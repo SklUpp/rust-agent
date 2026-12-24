@@ -105,17 +105,21 @@ impl CellCollector {
 		}
 	}
 
-	/// Streamed text plus formatted display outputs, upstream shape:
-	/// trimmed stdout, blank line, display text, blank line, image
-	/// notes (each part omitted when empty).
+	/// Streamed text plus formatted display outputs. With display
+	/// parts present the upstream join shape applies (trimmed
+	/// stdout, blank line, displays); with none, the raw streamed
+	/// text is returned untouched so kernel output matches the
+	/// legacy shell eval byte-for-byte (trailing newline included,
+	/// see EvalTool's exit annotation expectations).
 	fn text(&self) -> String {
 		let guard = self.inner.lock().unwrap_or_else(|poison| poison.into_inner());
 		let display_text = format_display_outputs_for_text(&guard.displays);
 		let mut image_notes: Vec<String> = Vec::new();
+		let mut image_index = 0usize;
 		for output in &guard.displays {
 			if let EvalDisplayOutput::Image { data, mime_type } = output {
-				let index = image_notes.len() + 1;
-				if let Some(note) = dimension_note(index, mime_type, data) {
+				image_index += 1;
+				if let Some(note) = dimension_note(image_index, mime_type, data) {
 					image_notes.push(note);
 				}
 			}
@@ -127,6 +131,9 @@ impl CellCollector {
 			(true, false) => image_text,
 			(true, true) => String::new(),
 		};
+		if visible.is_empty() {
+			return guard.text.clone();
+		}
 		let trimmed = guard.text.trim();
 		match (trimmed.is_empty(), visible.is_empty()) {
 			(false, false) => format!("{trimmed}\n\n{visible}"),
@@ -164,6 +171,7 @@ pub struct AndroidEvalKernel {
 	tmp_dir: PathBuf,
 	session_mode: bool,
 	registry: Arc<SessionRegistry>,
+	sweep_started: AtomicBool,
 }
 
 impl AndroidEvalKernel {
@@ -174,22 +182,33 @@ impl AndroidEvalKernel {
 
 	pub fn new_with_mode(python: Option<PathBuf>, workspace: PathBuf, session_mode: bool) -> Self {
 		let tmp_dir = workspace.join(crate::workspace::TEMP_DIR_NAME);
-		let registry = Arc::new(SessionRegistry::new());
-		if session_mode {
-			// Retained kernels must not outlive their usefulness:
-			// sweep idle slots hourly-ish (every 5 min tick, 30 min
-			// idle window). The task ends with the process; the
-			// registry Arc keeps slots alive only while sweeping.
-			let sweep_registry = Arc::clone(&registry);
-			tokio::spawn(async move {
-				let mut tick = tokio::time::interval(Duration::from_secs(300));
-				loop {
-					tick.tick().await;
-					sweep_registry.evict_idle(Duration::from_secs(1800)).await;
-				}
-			});
+		Self {
+			python,
+			workspace,
+			tmp_dir,
+			session_mode,
+			registry: Arc::new(SessionRegistry::new()),
+			sweep_started: AtomicBool::new(false),
 		}
-		Self { python, workspace, tmp_dir, session_mode, registry }
+	}
+
+	/// Start the idle sweeper exactly once, from inside the runtime
+	/// (first session-mode eval). Construction happens synchronously
+	/// in Bridge::new before the runtime exists, so spawning there
+	/// would panic; retained kernels also cannot exist before the
+	/// first eval, so a lazy start loses nothing.
+	fn ensure_sweeper(&self) {
+		if !self.session_mode || self.sweep_started.swap(true, Ordering::SeqCst) {
+			return;
+		}
+		let sweep_registry = Arc::clone(&self.registry);
+		tokio::spawn(async move {
+			let mut tick = tokio::time::interval(Duration::from_secs(300));
+			loop {
+				tick.tick().await;
+				sweep_registry.evict_idle(Duration::from_secs(1800)).await;
+			}
+		});
 	}
 
 	/// Whether this port retains kernels across calls (session mode).
@@ -322,6 +341,7 @@ impl AndroidEvalKernel {
 			cwd: normalize_cwd(cwd),
 			interpreter: Some(runtime.program.display().to_string()),
 		};
+		self.ensure_sweeper();
 		let kernel = match self
 			.registry
 			.acquire(&self.tmp_dir, key.clone(), runtime, HashMap::new(), request.reset, token.clone())
@@ -335,8 +355,12 @@ impl AndroidEvalKernel {
 				return Err(map_eval_error(error));
 			},
 		};
+		// Busy lease for the whole execution: idle eviction must
+		// never shut down a kernel mid-cell (including cells with
+		// no deadline).
+		self.registry.execution_started(&key).await;
 		let outcome = execute_on(&kernel, request, cwd, token, timed_out, true).await;
-		self.registry.touch(&key).await;
+		self.registry.execution_done(&key).await;
 		outcome
 	}
 }

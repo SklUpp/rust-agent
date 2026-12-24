@@ -2094,7 +2094,7 @@ impl AppHost {
 		// Retained eval kernels belong to sessions other than the
 		// active one too; dispose them all or the processes outlive
 		// the host.
-		if let Some(port) = &self.eval_kernel {
+		if let Some(port) = self.eval_kernel_port() {
 			port.dispose_all().await;
 		}
 	}

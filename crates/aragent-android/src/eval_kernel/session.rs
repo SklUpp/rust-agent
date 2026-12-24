@@ -49,8 +49,12 @@ struct Slot {
 	key: KernelKey,
 	generation: AtomicU64,
 	kernel: AsyncMutex<Option<Arc<Kernel>>>,
-	/// Last successful execute/acquire instant; idle eviction reads it.
-	last_used: AsyncMutex<Option<std::time::Instant>>,
+	/// Last acquire/execute instant; idle eviction reads it.
+	/// Stamped at slot creation, so a fresh slot is never stale.
+	last_used: AsyncMutex<std::time::Instant>,
+	/// In-flight executions + an in-progress acquire/boot. Idle
+	/// eviction never touches a busy slot.
+	busy: AtomicU64,
 }
 
 /// Owned kernel registry.
@@ -72,7 +76,8 @@ impl SessionRegistry {
 				key: key.clone(),
 				generation: AtomicU64::new(0),
 				kernel: AsyncMutex::new(None),
-				last_used: AsyncMutex::new(None),
+				last_used: AsyncMutex::new(std::time::Instant::now()),
+				busy: AtomicU64::new(0),
 			})
 		}))
 	}
@@ -112,6 +117,22 @@ impl SessionRegistry {
 		cancellation: CancellationToken,
 	) -> Result<Arc<Kernel>, EvalError> {
 		let slot = self.slot(&key);
+		slot.busy.fetch_add(1, Ordering::SeqCst);
+		let acquired = self.acquire_inner(&slot, staging_dir, &key, runtime, extra_env, reset, cancellation).await;
+		slot.busy.fetch_sub(1, Ordering::SeqCst);
+		acquired
+	}
+
+	async fn acquire_inner(
+		&self,
+		slot: &Slot,
+		staging_dir: &Path,
+		key: &KernelKey,
+		runtime: InterpreterRuntime,
+		extra_env: HashMap<String, String>,
+		reset: bool,
+		cancellation: CancellationToken,
+	) -> Result<Arc<Kernel>, EvalError> {
 		let mut guard = slot.kernel.lock().await;
 		if reset {
 			slot.generation.fetch_add(1, Ordering::SeqCst);
@@ -122,7 +143,10 @@ impl SessionRegistry {
 		if let Some(kernel) = guard.as_ref()
 			&& kernel.is_alive()
 		{
-			return Ok(Arc::clone(kernel));
+			let kernel = Arc::clone(kernel);
+			drop(guard);
+			*slot.last_used.lock().await = std::time::Instant::now();
+			return Ok(kernel);
 		}
 		if let Some(dead) = guard.take() {
 			slot.generation.fetch_add(1, Ordering::SeqCst);
@@ -137,7 +161,32 @@ impl SessionRegistry {
 		};
 		let kernel = Arc::new(Kernel::start(spawn, cancellation).await?);
 		*guard = Some(Arc::clone(&kernel));
+		drop(guard);
+		*slot.last_used.lock().await = std::time::Instant::now();
 		Ok(kernel)
+	}
+
+	/// Mark execution start on a retained kernel (busy lease +
+	/// last-used stamp). Returns an RAII-free counter the caller
+	/// releases with [`Self::execution_done`].
+	pub async fn execution_started(&self, key: &KernelKey) {
+		if let Some(slot) = self.find_slot(key) {
+			slot.busy.fetch_add(1, Ordering::SeqCst);
+			*slot.last_used.lock().await = std::time::Instant::now();
+		}
+	}
+
+	/// Release the busy lease from [`Self::execution_started`].
+	pub async fn execution_done(&self, key: &KernelKey) {
+		if let Some(slot) = self.find_slot(key) {
+			slot.busy.fetch_sub(1, Ordering::SeqCst);
+			*slot.last_used.lock().await = std::time::Instant::now();
+		}
+	}
+
+	fn find_slot(&self, key: &KernelKey) -> Option<Arc<Slot>> {
+		let slots = self.slots.lock().unwrap_or_else(|poison| poison.into_inner());
+		slots.get(&key.storage_key()).map(Arc::clone)
 	}
 
 	/// Live retained kernel for `key`, without booting a replacement.
@@ -208,28 +257,38 @@ impl SessionRegistry {
 	}
 
 	/// Evict kernels idle for at least `idle`: shut down and drop
-	/// every slot whose last use is older than the window (slots
-	/// never used count evictable immediately). Returns the number
-	/// of kernels shut down.
+	/// every slot whose last use is older than the window. Busy
+	/// slots (acquire in flight or executing) and slots whose
+	/// last-used lock is contended are skipped, never evicted.
+	/// Returns the number of kernels shut down.
 	pub async fn evict_idle(&self, idle: std::time::Duration) -> usize {
 		let now = std::time::Instant::now();
-		let removed: Vec<Arc<Slot>> = {
-			let mut slots = self.slots.lock().unwrap_or_else(|poison| poison.into_inner());
-			let mut stale: Vec<String> = Vec::new();
+		let mut stale: Vec<String> = Vec::new();
+		{
+			let slots = self.slots.lock().unwrap_or_else(|poison| poison.into_inner());
 			for (storage, slot) in slots.iter() {
-				let last = slot.last_used.try_lock().ok().and_then(|guard| *guard);
-				let evictable = match last {
-					None => true,
-					Some(instant) => now.checked_duration_since(instant).is_some_and(|age| age >= idle),
-				};
-				if evictable {
+				if slot.busy.load(Ordering::SeqCst) > 0 {
+					continue;
+				}
+				let Ok(last) = slot.last_used.try_lock() else { continue };
+				if now.checked_duration_since(*last).is_some_and(|age| age >= idle) {
 					stale.push(storage.clone());
 				}
 			}
+		}
+		let removed: Vec<Arc<Slot>> = {
+			let mut slots = self.slots.lock().unwrap_or_else(|poison| poison.into_inner());
 			stale.into_iter().filter_map(|key| slots.remove(&key)).collect()
 		};
 		let mut evicted = 0usize;
 		for slot in removed {
+			// Re-check busy: a slot may have become busy between the
+			// scan and removal; restoring keeps it registered.
+			if slot.busy.load(Ordering::SeqCst) > 0 {
+				let mut slots = self.slots.lock().unwrap_or_else(|poison| poison.into_inner());
+				slots.entry(slot.key.storage_key()).or_insert(slot);
+				continue;
+			}
 			if let Some(kernel) = slot.kernel.lock().await.take() {
 				kernel.shutdown().await;
 				evicted += 1;
@@ -238,13 +297,10 @@ impl SessionRegistry {
 		evicted
 	}
 
-	/// Stamp a slot as just-used (called by the port after execute).
+	/// Stamp a slot as just-used.
 	pub async fn touch(&self, key: &KernelKey) {
-		if let Some(slot) = {
-			let slots = self.slots.lock().unwrap_or_else(|poison| poison.into_inner());
-			slots.get(&key.storage_key()).map(Arc::clone)
-		} {
-			*slot.last_used.lock().await = Some(std::time::Instant::now());
+		if let Some(slot) = self.find_slot(key) {
+			*slot.last_used.lock().await = std::time::Instant::now();
 		}
 	}
 
