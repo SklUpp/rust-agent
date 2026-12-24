@@ -175,15 +175,77 @@ impl AppPrivateWorkspace {
 		}
 		Ok(target)
 	}
-}
-
-#[async_trait]
-impl Workspace for AppPrivateWorkspace {
-	fn root(&self) -> Option<&Path> {
-		Some(&self.root)
+	fn external_context_files_sync(&self) -> Vec<(String, String)> {
+		let mut seen: HashSet<PathBuf> = HashSet::new();
+		let mut out: Vec<(String, String)> = Vec::new();
+		if let Some(dir) = &self.user_context_dir {
+			for name in USER_CONTEXT_NAMES {
+				Self::push_external(&dir.join(name), &mut seen, &mut out);
+			}
+		}
+		let mut ancestors: Vec<PathBuf> = Vec::new();
+		let mut current = self.root.parent().map(Path::to_path_buf);
+		while let Some(dir) = current {
+			let parent = dir.parent().map(Path::to_path_buf);
+			let at_fs_root = parent.is_none() || parent.as_deref() == Some(dir.as_path());
+			ancestors.push(dir);
+			if ancestors.len() >= MAX_ANCESTOR_DIRS || at_fs_root {
+				break;
+			}
+			current = parent;
+		}
+		ancestors.reverse();
+		for dir in ancestors {
+			for name in ANCESTOR_CONTEXT_NAMES {
+				if out.len() >= MAX_EXTERNAL_CONTEXT_FILES {
+					return out;
+				}
+				Self::push_external(&dir.join(name), &mut seen, &mut out);
+			}
+		}
+		out
 	}
-
-	async fn read_text(
+	fn edit_text_sync(&self, path: &str, old: &str, new: &str) -> Result<(PathBuf, PathBuf, Vec<u8>)> {
+		if old.is_empty() {
+			return Err(ApiError::invalid_request("old text must not be empty"));
+		}
+		let target = self.resolve_existing(path)?;
+		let text = read_bounded(&target, "file is too large to edit")?;
+		// OMP parity (edit/modes/replace.ts): search in LF-normalized space,
+		// restore the file's dominant ending and BOM on write.
+		let (bom, body) = match text.strip_prefix('\u{feff}') {
+			Some(rest) => (true, rest),
+			None => (false, text.as_str()),
+		};
+		let crlf = body.contains("\r\n");
+		let lf_text = body.replace("\r\n", "\n");
+		let lf_old = old.replace("\r\n", "\n");
+		let lf_new = new.replace("\r\n", "\n");
+		if lf_old == lf_new {
+			return Err(ApiError::invalid_request("edit does not change the file"));
+		}
+		let matches = lf_text.matches(lf_old.as_str()).count();
+		if matches != 1 {
+			let mut lines: Vec<String> = Vec::new();
+			for (index, _) in lf_text.match_indices(lf_old.as_str()) {
+				let line = 1 + lf_text[..index].bytes().filter(|b| *b == b'\n').count();
+				lines.push(line.to_string());
+				if lines.len() >= 5 {
+					break;
+				}
+			}
+			let hint =
+				if lines.is_empty() { String::new() } else { format!(" at lines {}", lines.join(", ")) };
+			return Err(ApiError::invalid_request(format!(
+				"expected exactly one match, found {matches}{hint}"
+			)));
+		}
+		let replaced = lf_text.replacen(lf_old.as_str(), lf_new.as_str(), 1);
+		let restored = if crlf { replaced.replace('\n', "\r\n") } else { replaced };
+		let out = if bom { format!("\u{feff}{restored}") } else { restored };
+		Ok((self.root.clone(), target, out.into_bytes()))
+	}
+	fn read_text_sync(
 		&self,
 		path: &str,
 		offset: Option<usize>,
@@ -233,6 +295,32 @@ impl Workspace for AppPrivateWorkspace {
 		}
 		Ok(selected)
 	}
+}
+
+#[async_trait]
+impl Workspace for AppPrivateWorkspace {
+	fn root(&self) -> Option<&Path> {
+		Some(&self.root)
+	}
+
+
+
+
+	async fn read_text(
+		&self,
+		path: &str,
+		offset: Option<usize>,
+		limit: Option<usize>,
+	) -> Result<String> {
+		let workspace = AppPrivateWorkspace {
+			root: self.root.clone(),
+			user_context_dir: self.user_context_dir.clone(),
+		};
+		let path = path.to_owned();
+		tokio::task::spawn_blocking(move || workspace.read_text_sync(&path, offset, limit))
+			.await
+			.map_err(blocking_error)?
+	}
 
 	async fn write_text(&self, path: &str, content: &str) -> Result<()> {
 		let target = self.resolve_new_file(path)?;
@@ -240,44 +328,18 @@ impl Workspace for AppPrivateWorkspace {
 	}
 
 	async fn edit_text(&self, path: &str, old: &str, new: &str) -> Result<()> {
-		if old.is_empty() {
-			return Err(ApiError::invalid_request("old text must not be empty"));
-		}
-		let target = self.resolve_existing(path)?;
-		let text = read_bounded(&target, "file is too large to edit")?;
-		// OMP parity (edit/modes/replace.ts): search in LF-normalized space,
-		// restore the file's dominant ending and BOM on write.
-		let (bom, body) = match text.strip_prefix('\u{feff}') {
-			Some(rest) => (true, rest),
-			None => (false, text.as_str()),
+		let workspace = AppPrivateWorkspace {
+			root: self.root.clone(),
+			user_context_dir: self.user_context_dir.clone(),
 		};
-		let crlf = body.contains("\r\n");
-		let lf_text = body.replace("\r\n", "\n");
-		let lf_old = old.replace("\r\n", "\n");
-		let lf_new = new.replace("\r\n", "\n");
-		if lf_old == lf_new {
-			return Err(ApiError::invalid_request("edit does not change the file"));
-		}
-		let matches = lf_text.matches(lf_old.as_str()).count();
-		if matches != 1 {
-			let mut lines: Vec<String> = Vec::new();
-			for (index, _) in lf_text.match_indices(lf_old.as_str()) {
-				let line = 1 + lf_text[..index].bytes().filter(|b| *b == b'\n').count();
-				lines.push(line.to_string());
-				if lines.len() >= 5 {
-					break;
-				}
-			}
-			let hint =
-				if lines.is_empty() { String::new() } else { format!(" at lines {}", lines.join(", ")) };
-			return Err(ApiError::invalid_request(format!(
-				"expected exactly one match, found {matches}{hint}"
-			)));
-		}
-		let replaced = lf_text.replacen(lf_old.as_str(), lf_new.as_str(), 1);
-		let restored = if crlf { replaced.replace('\n', "\r\n") } else { replaced };
-		let out = if bom { format!("\u{feff}{restored}") } else { restored };
-		write_atomic(&self.root, &target, out.as_bytes()).await
+		let path = path.to_owned();
+		let old = old.to_owned();
+		let new = new.to_owned();
+		let (root, target, bytes) =
+			tokio::task::spawn_blocking(move || workspace.edit_text_sync(&path, &old, &new))
+				.await
+				.map_err(blocking_error)??;
+		write_atomic(&root, &target, &bytes).await
 	}
 
 	/// Ordered least → most authoritative: user-level files from the host
@@ -288,34 +350,13 @@ impl Workspace for AppPrivateWorkspace {
 	/// OMP TS `system-prompt.ts:451-490` depth order and legacy
 	/// `discover_agents_md` (crates/aragent/src/prompts.rs:572-601).
 	async fn external_context_files(&self) -> Vec<(String, String)> {
-		let mut seen: HashSet<PathBuf> = HashSet::new();
-		let mut out: Vec<(String, String)> = Vec::new();
-		if let Some(dir) = &self.user_context_dir {
-			for name in USER_CONTEXT_NAMES {
-				Self::push_external(&dir.join(name), &mut seen, &mut out);
-			}
-		}
-		let mut ancestors: Vec<PathBuf> = Vec::new();
-		let mut current = self.root.parent().map(Path::to_path_buf);
-		while let Some(dir) = current {
-			let parent = dir.parent().map(Path::to_path_buf);
-			let at_fs_root = parent.is_none() || parent.as_deref() == Some(dir.as_path());
-			ancestors.push(dir);
-			if ancestors.len() >= MAX_ANCESTOR_DIRS || at_fs_root {
-				break;
-			}
-			current = parent;
-		}
-		ancestors.reverse();
-		for dir in ancestors {
-			for name in ANCESTOR_CONTEXT_NAMES {
-				if out.len() >= MAX_EXTERNAL_CONTEXT_FILES {
-					return out;
-				}
-				Self::push_external(&dir.join(name), &mut seen, &mut out);
-			}
-		}
-		out
+		let workspace = AppPrivateWorkspace {
+			root: self.root.clone(),
+			user_context_dir: self.user_context_dir.clone(),
+		};
+		tokio::task::spawn_blocking(move || workspace.external_context_files_sync())
+			.await
+			.unwrap_or_default()
 	}
 }
 
@@ -711,6 +752,10 @@ async fn write_atomic(root: &Path, target: &Path, bytes: &[u8]) -> Result<()> {
 
 fn io_error(error: std::io::Error) -> ApiError {
 	ApiError::internal(format!("workspace error: {error}"))
+}
+
+fn blocking_error(error: tokio::task::JoinError) -> ApiError {
+	ApiError::internal(format!("workspace blocking task failed: {error}"))
 }
 
 fn set_dir_mode(path: &Path) {

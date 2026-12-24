@@ -246,11 +246,7 @@ impl WalkerFileSearch {
 		};
 		(normalized_base_fix(base), Some(segments[index..].join("/")))
 	}
-}
-
-#[async_trait]
-impl FileSearch for WalkerFileSearch {
-	async fn list_files(
+	fn list_files_sync(
 		&self,
 		pattern: Option<&str>,
 		sub_path: Option<&str>,
@@ -320,8 +316,7 @@ impl FileSearch for WalkerFileSearch {
 		}
 		Ok(paths)
 	}
-
-	async fn grep_text(&self, request: &GrepRequest, cancel: CancelSignal) -> Result<String> {
+	fn grep_text_sync(&self, request: &GrepRequest, cancel: CancelSignal) -> Result<String> {
 		let deadline = Instant::now() + GREP_SCAN_TIMEOUT;
 		let regex = regex::RegexBuilder::new(&request.pattern)
 			.case_insensitive(!request.case_sensitive)
@@ -542,8 +537,7 @@ impl FileSearch for WalkerFileSearch {
 		}
 		Ok(output.trim_end_matches('\n').to_string())
 	}
-
-	async fn ast_grep_text(
+	fn ast_grep_text_sync(
 		&self,
 		pat: &str,
 		sub_path: Option<&str>,
@@ -553,7 +547,7 @@ impl FileSearch for WalkerFileSearch {
 		// Candidates via list_files (no pattern for a plain dir/file target;
 		// a glob target keeps its leading-segment base). Filtered below
 		// through is_supported_file so compiled-out grammars never parse.
-		let (single_file, candidates) = self.ast_candidates(sub_path, &cancel).await?;
+		let (single_file, candidates) = self.ast_candidates_sync(sub_path, &cancel)?;
 		let deadline = Instant::now() + AST_SCAN_TIMEOUT;
 
 		let mut compiled: HashMap<&'static str, std::result::Result<Vec<Pattern>, String>> =
@@ -710,26 +704,30 @@ impl FileSearch for WalkerFileSearch {
 		append_ast_parse_errors_block(&mut lines, &capped_errors, parse_errors_total);
 		Ok(lines.join("\n"))
 	}
-
 	/// Dry-run structural rewrite (legacy `compute_edits`,
 	/// crates/pi-agent/src/tools/ast_edit.rs:511-747 narrowed): candidates
 	/// resolve through the same `ast_candidates` walk as ast_grep, rules
 	/// compile per language via `pi_ast::ops::compile_rewrite_rules`, and
 	/// `rewrite_source` produces each file's prepared output. Nothing is
 	/// written; the engine stages the returned previews.
-	async fn ast_edit_preview(
+	fn ast_edit_preview_sync(
 		&self,
 		ops: &[(String, String)],
 		paths: &[String],
 		cancel: CancelSignal,
 	) -> Result<AstEditPreview> {
-		let mut candidates: Vec<String> = Vec::new();
+		let mut owned: Vec<String> = Vec::new();
 		for path in paths {
-			let (_single, found) = self.ast_candidates(Some(path), &cancel).await?;
-			for file in found {
-				if !candidates.contains(&file) {
-					candidates.push(file);
-				}
+			let (_single, found) = self.ast_candidates_sync(Some(path), &cancel)?;
+			owned.extend(found);
+		}
+		// First-seen dedupe via a HashSet<&str> built once over `owned`
+		// (was an O(N^2) `Vec::contains` scan per candidate).
+		let mut seen: HashSet<&str> = HashSet::new();
+		let mut candidates: Vec<&str> = Vec::new();
+		for file in &owned {
+			if seen.insert(file.as_str()) {
+				candidates.push(file.as_str());
 			}
 		}
 		let deadline = Instant::now() + AST_SCAN_TIMEOUT;
@@ -740,7 +738,7 @@ impl FileSearch for WalkerFileSearch {
 		let mut parse_errors: Vec<String> = Vec::new();
 		let mut files: Vec<AstEditFilePreview> = Vec::new();
 		let mut files_searched = 0usize;
-		for display in &candidates {
+		for &display in &candidates {
 			if *cancel.borrow() {
 				return Err(ApiError::cancelled());
 			}
@@ -788,7 +786,7 @@ impl FileSearch for WalkerFileSearch {
 				Ok((after, replacements)) => {
 					if replacements > 0 && after != source {
 						files.push(AstEditFilePreview {
-							path: display.clone(),
+							path: display.to_owned(),
 							before_hash: stable_text_hash(&source),
 							before: source,
 							after,
@@ -805,6 +803,102 @@ impl FileSearch for WalkerFileSearch {
 		parse_errors.truncate(MAX_PARSE_ERRORS);
 		Ok(AstEditPreview { files, files_searched, parse_errors })
 	}
+	/// ast_grep candidates through `list_files`: a plain file target is a
+	/// single candidate; dirs/globs list files (hidden included, legacy
+	/// ast walk), language filtering happens in the caller.
+	fn ast_candidates_sync(
+		&self,
+		sub_path: Option<&str>,
+		cancel: &CancelSignal,
+	) -> Result<(bool, Vec<String>)> {
+		let Some(raw) = sub_path.filter(|value| !value.trim().is_empty()) else {
+			let files =
+				self.list_files_sync(None, None, true, true, usize::MAX, cancel.clone())?;
+			return Ok((false, files));
+		};
+		let (base_rel, pattern) = Self::split_glob_target(raw);
+		let base = self.resolve_sub(Some(&base_rel))?;
+		if pattern.is_none() && base.is_file() {
+			return Ok((true, vec![self.display_rel(&base)]));
+		}
+		if !base.exists() {
+			return Err(ApiError::new(ErrorCode::NotFound, format!("Path not found: {raw}")));
+		}
+		let files = self.list_files_sync(
+			pattern.as_deref(),
+			Some(&base_rel),
+			true,
+			true,
+			usize::MAX,
+			cancel.clone(),
+		)?;
+		Ok((false, files))
+	}
+}
+
+#[async_trait]
+impl FileSearch for WalkerFileSearch {
+	async fn list_files(
+		&self,
+		pattern: Option<&str>,
+		sub_path: Option<&str>,
+		hidden: bool,
+		gitignore: bool,
+		limit: usize,
+		cancel: CancelSignal,
+	) -> Result<Vec<String>> {
+		let search = WalkerFileSearch { root: self.root.clone() };
+		let pattern = pattern.map(str::to_owned);
+		let sub_path = sub_path.map(str::to_owned);
+		tokio::task::spawn_blocking(move || {
+			search.list_files_sync(pattern.as_deref(), sub_path.as_deref(), hidden, gitignore, limit, cancel)
+		})
+		.await
+		.map_err(blocking_error)?
+	}
+
+	async fn grep_text(&self, request: &GrepRequest, cancel: CancelSignal) -> Result<String> {
+		let search = WalkerFileSearch { root: self.root.clone() };
+		let request = request.clone();
+		tokio::task::spawn_blocking(move || search.grep_text_sync(&request, cancel))
+			.await
+			.map_err(blocking_error)?
+	}
+
+	async fn ast_grep_text(
+		&self,
+		pat: &str,
+		sub_path: Option<&str>,
+		skip: usize,
+		cancel: CancelSignal,
+	) -> Result<String> {
+		let search = WalkerFileSearch { root: self.root.clone() };
+		let pat = pat.to_owned();
+		let sub_path = sub_path.map(str::to_owned);
+		tokio::task::spawn_blocking(move || {
+			search.ast_grep_text_sync(&pat, sub_path.as_deref(), skip, cancel)
+		})
+		.await
+		.map_err(blocking_error)?
+	}
+
+	async fn ast_edit_preview(
+		&self,
+		ops: &[(String, String)],
+		paths: &[String],
+		cancel: CancelSignal,
+	) -> Result<AstEditPreview> {
+		let search = WalkerFileSearch { root: self.root.clone() };
+		let ops = ops.to_vec();
+		let paths = paths.to_vec();
+		tokio::task::spawn_blocking(move || search.ast_edit_preview_sync(&ops, &paths, cancel))
+			.await
+			.map_err(blocking_error)?
+	}
+}
+
+fn blocking_error(error: tokio::task::JoinError) -> ApiError {
+	ApiError::internal(format!("file search blocking task failed: {error}"))
 }
 
 impl WalkerFileSearch {
@@ -837,34 +931,6 @@ impl WalkerFileSearch {
 		Ok((base, pattern, false))
 	}
 
-	/// ast_grep candidates through `list_files`: a plain file target is a
-	/// single candidate; dirs/globs list files (hidden included, legacy
-	/// ast walk), language filtering happens in the caller.
-	async fn ast_candidates(
-		&self,
-		sub_path: Option<&str>,
-		cancel: &CancelSignal,
-	) -> Result<(bool, Vec<String>)> {
-		let Some(raw) = sub_path.filter(|value| !value.trim().is_empty()) else {
-			let files = self
-				.list_files(None, None, true, true, usize::MAX, cancel.clone())
-				.await?;
-			return Ok((false, files));
-		};
-		let (base_rel, pattern) = Self::split_glob_target(raw);
-		let base = self.resolve_sub(Some(&base_rel))?;
-		if pattern.is_none() && base.is_file() {
-			return Ok((true, vec![self.display_rel(&base)]));
-		}
-		if !base.exists() {
-			return Err(ApiError::new(ErrorCode::NotFound, format!("Path not found: {raw}")));
-		}
-		let files = self
-			.list_files(pattern.as_deref(), Some(&base_rel), true, true, usize::MAX, cancel.clone())
-			.await?;
-		Ok((false, files))
-	}
-}
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 struct AstMatchKey {

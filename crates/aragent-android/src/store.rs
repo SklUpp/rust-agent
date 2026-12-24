@@ -76,18 +76,7 @@ impl JsonlSessionStore {
 		set_file_mode(&lock_path);
 		Ok(file)
 	}
-}
-
-/// Directory-entry durability: syncing the file alone does not persist
-/// its name (create/fork/delete/meta-rename) across power loss.
-/// Best-effort at call sites: some filesystems reject dir sync.
-pub(crate) fn sync_dir(path: &Path) -> std::io::Result<()> {
-	File::open(path)?.sync_all()
-}
-
-#[async_trait]
-impl SessionLog for JsonlSessionStore {
-	async fn list(&self) -> Result<Vec<SessionSummary>> {
+	fn list_sync(&self) -> Result<Vec<SessionSummary>> {
 		let entries = fs::read_dir(&self.sessions_dir).map_err(io_error)?;
 		let mut sessions = Vec::new();
 		for entry in entries.flatten() {
@@ -138,33 +127,7 @@ impl SessionLog for JsonlSessionStore {
 		});
 		Ok(sessions)
 	}
-
-	async fn create(&self, session_id: &str, workspace: &str) -> Result<SessionHeader> {
-		let path = self.session_path(session_id)?;
-		let header = SessionHeader::new(session_id, workspace);
-		let mut options = OpenOptions::new();
-		options.write(true).create_new(true);
-		#[cfg(unix)]
-		options.mode(FILE_MODE);
-		let mut file = match options.open(&path) {
-			Ok(file) => file,
-			Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-				return Err(ApiError::conflict("session already exists"));
-			},
-			Err(error) => return Err(io_error(error)),
-		};
-		let mut line = serde_json::to_string(&header).map_err(serialize_error)?;
-		line.push('\n');
-		file.write_all(line.as_bytes()).map_err(io_error)?;
-		file.sync_all().map_err(io_error)?;
-		set_file_mode(&path);
-		let _ = sync_dir(&self.sessions_dir);
-		let meta_path = meta_path_for(&self.sessions_dir, session_id);
-		let _ = write_meta(&meta_path, &SessionMeta::empty(line.len() as u64));
-		Ok(header)
-	}
-
-	async fn open_writer(&self, session_id: &str) -> Result<OpenedSession> {
+	fn open_writer_sync(&self, session_id: &str) -> Result<OpenedSession> {
 		let path = self.session_path(session_id)?;
 		if !path.exists() {
 			return Err(ApiError::new(ErrorCode::NotFound, "session not found"));
@@ -276,6 +239,58 @@ impl SessionLog for JsonlSessionStore {
 		let _ = write_meta(&meta_path, &writer.meta);
 		Ok(OpenedSession { header, events, writer: Box::new(writer), corrupt: false })
 	}
+}
+
+/// Directory-entry durability: syncing the file alone does not persist
+/// its name (create/fork/delete/meta-rename) across power loss.
+/// Best-effort at call sites: some filesystems reject dir sync.
+pub(crate) fn sync_dir(path: &Path) -> std::io::Result<()> {
+	File::open(path)?.sync_all()
+}
+
+#[async_trait]
+impl SessionLog for JsonlSessionStore {
+	async fn list(&self) -> Result<Vec<SessionSummary>> {
+		let store = JsonlSessionStore { sessions_dir: self.sessions_dir.clone() };
+		tokio::task::spawn_blocking(move || store.list_sync())
+			.await
+			.map_err(blocking_error)?
+	}
+
+	async fn open_writer(&self, session_id: &str) -> Result<OpenedSession> {
+		let store = JsonlSessionStore { sessions_dir: self.sessions_dir.clone() };
+		let session_id = session_id.to_owned();
+		tokio::task::spawn_blocking(move || store.open_writer_sync(&session_id))
+			.await
+			.map_err(blocking_error)?
+	}
+
+
+	async fn create(&self, session_id: &str, workspace: &str) -> Result<SessionHeader> {
+		let path = self.session_path(session_id)?;
+		let header = SessionHeader::new(session_id, workspace);
+		let mut options = OpenOptions::new();
+		options.write(true).create_new(true);
+		#[cfg(unix)]
+		options.mode(FILE_MODE);
+		let mut file = match options.open(&path) {
+			Ok(file) => file,
+			Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+				return Err(ApiError::conflict("session already exists"));
+			},
+			Err(error) => return Err(io_error(error)),
+		};
+		let mut line = serde_json::to_string(&header).map_err(serialize_error)?;
+		line.push('\n');
+		file.write_all(line.as_bytes()).map_err(io_error)?;
+		file.sync_all().map_err(io_error)?;
+		set_file_mode(&path);
+		let _ = sync_dir(&self.sessions_dir);
+		let meta_path = meta_path_for(&self.sessions_dir, session_id);
+		let _ = write_meta(&meta_path, &SessionMeta::empty(line.len() as u64));
+		Ok(header)
+	}
+
 
 	async fn delete(&self, session_id: &str) -> Result<()> {
 		let path = self.session_path(session_id)?;
@@ -405,6 +420,10 @@ pub(crate) fn file_modified_ms(path: &Path) -> u64 {
 
 pub(crate) fn io_error(error: std::io::Error) -> ApiError {
 	ApiError::internal(format!("storage error: {error}"))
+}
+
+fn blocking_error(error: tokio::task::JoinError) -> ApiError {
+	ApiError::internal(format!("storage blocking task failed: {error}"))
 }
 
 pub(crate) fn serialize_error(error: serde_json::Error) -> ApiError {
