@@ -378,13 +378,10 @@ fun AssistantMessageCard(
                 }
 
                 if (message.text.isNotEmpty()) {
-                    val markdown = @Composable {
-                        MarkdownText(
-                            text = message.text,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    SelectionContainer { markdown() }
+                    MarkdownText(
+                        text = message.text,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
 
                 val turnMetaModel = modelName?.takeIf { it.isNotBlank() }

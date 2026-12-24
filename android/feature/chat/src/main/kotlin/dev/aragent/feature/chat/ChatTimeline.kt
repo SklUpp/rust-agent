@@ -191,12 +191,10 @@ internal fun TerminalAssistantBlock(
                 }
             }
             if (message.text.isNotEmpty()) {
-                SelectionContainer {
-                    MarkdownText(
-                        text = message.text,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                MarkdownText(
+                    text = message.text,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }

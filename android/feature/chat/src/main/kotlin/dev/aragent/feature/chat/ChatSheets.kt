@@ -1043,12 +1043,10 @@ private fun TranscriptMessageRow(message: ChatMessage) {
                 )
             }
             if (message.text.isNotBlank()) {
-                SelectionContainer {
-                    MarkdownText(
-                        text = message.text,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                MarkdownText(
+                    text = message.text,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }

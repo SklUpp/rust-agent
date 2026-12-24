@@ -64,8 +64,12 @@ fun MarkdownText(
     val blocks = remember(text) { parseMarkdownBlocksCached(text) }
     LaunchedEffect(blocks.size, blockLimit) { onTruncated(blocks.size > blockLimit) }
     val visibleBlocks = if (blocks.size > blockLimit) blocks.take(blockLimit) else blocks
-    val inlineCodeBg = MaterialTheme.colorScheme.surfaceContainerHighest
-    val inlineCodeFg = MaterialTheme.colorScheme.onSurfaceVariant
+    // Selection is scoped per text block inside each branch below (code fences
+    // via CodeBlockCard's own container): a whole-turn SelectionContainer made
+    // handle drags traverse every Text in the turn and lagged severely.
+    // Inline-code tokens: neutral container tone + onSurface text (no tinted fill).
+    val inlineCodeBg = MaterialTheme.colorScheme.surfaceContainerHigh
+    val inlineCodeFg = MaterialTheme.colorScheme.onSurface
 
     Column(
         modifier = modifier,
@@ -79,10 +83,12 @@ fun MarkdownText(
                         2 -> MaterialTheme.typography.titleSmall
                         else -> MaterialTheme.typography.labelLarge
                     }
-                    Text(
-                        text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
-                        style = style,
-                    )
+                    SelectionContainer {
+                        Text(
+                            text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
+                            style = style,
+                        )
+                    }
                 }
                 is MarkdownBlock.Bullet -> {
                     Row(
@@ -95,18 +101,21 @@ fun MarkdownText(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontWeight = FontWeight.SemiBold,
                         )
-                        Text(
-                            text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f),
-                        )
+                        SelectionContainer(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                     }
                 }
                 is MarkdownBlock.Paragraph -> {
-                    Text(
-                        text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                    SelectionContainer {
+                        Text(
+                            text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
                 }
                 is MarkdownBlock.CodeFence -> {
                     CodeBlockCard(
@@ -129,12 +138,14 @@ fun MarkdownText(
                                     .fillMaxHeight()
                                     .background(MaterialTheme.colorScheme.onSurfaceVariant),
                             )
-                            Text(
-                                text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs),
-                            )
+                            SelectionContainer {
+                                Text(
+                                    text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs),
+                                )
+                            }
                         }
                     }
                 }
@@ -320,18 +331,21 @@ private fun MarkdownTableRow(
             },
     ) {
         cells.forEachIndexed { index, cell ->
-            Text(
-                text = rememberInlineMarkdown(cell.ifBlank { " " }, inlineCodeBg, inlineCodeFg),
-                style = if (isHeader) {
-                    MaterialTheme.typography.labelMedium
-                } else {
-                    MaterialTheme.typography.bodySmall
-                },
-                fontWeight = if (isHeader) FontWeight.SemiBold else null,
+            SelectionContainer(
                 modifier = Modifier
                     .width(widths.getOrElse(index) { 120.dp })
                     .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs),
-            )
+            ) {
+                Text(
+                    text = rememberInlineMarkdown(cell.ifBlank { " " }, inlineCodeBg, inlineCodeFg),
+                    style = if (isHeader) {
+                        MaterialTheme.typography.labelMedium
+                    } else {
+                        MaterialTheme.typography.bodySmall
+                    },
+                    fontWeight = if (isHeader) FontWeight.SemiBold else null,
+                )
+            }
         }
     }
 }
@@ -389,7 +403,6 @@ private fun AnnotatedString.Builder.appendInlineSegment(
                     withStyle(
                         SpanStyle(
                             fontFamily = AragentMono.label.fontFamily,
-                            fontSize = AragentMono.label.fontSize,
                             background = codeBg,
                             color = codeFg,
                         ),
