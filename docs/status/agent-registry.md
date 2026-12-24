@@ -174,6 +174,8 @@ domain: core
 | MockupElabA-15 | Mockup v26: completed QA feature set (incl. phone 8 approval queue), implemented-state reference |
 | MockupElabA-16 | Mockups v27 (superseded — muddled per user) → v28 clean before/after unification pairs built from v26 base |
 | ColorStripesA | Colored highlight bgs → black-shade fills + 3dp left stripes in semantic color (diff rows, grep span exception, approval receipt, error/context banners, composer stop); shared LeftStripe component |
+| PillBottomA | Time pill to bottom-left contour (10dp straddle); digest header block-expand button removed, tap-to-toggle + chevron indicator |
+| HeaderExpandA | Header-content expander button: only at header, only block-expanded && truncated; wraps full header pushing body; EN/RU strings |
 
 ## Ревьюеры (по областям)
 
