@@ -1285,7 +1285,7 @@ private fun TodoBodyView(
         }
     }
     if (!showAll && allLines.size > EXPANDED_LINE_CAP) {
-        ShowAllLinesRow(total = allLines.size, onShowAll = onShowAll)
+        ShowAllLinesRow(total = allLines.size) { onShowAll() }
     }
 }
 

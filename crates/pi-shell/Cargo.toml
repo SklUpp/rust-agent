@@ -14,7 +14,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 bytes.workspace = true
-pi-builtins = { workspace = true, default-features = false }
+pi-builtins = { path = "../pi-builtins", default-features = false }
 pi-sys.workspace = true
 brush-core.workspace = true
 brush-parser.workspace = true
