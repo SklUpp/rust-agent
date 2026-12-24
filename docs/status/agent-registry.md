@@ -206,6 +206,11 @@ domain: core
 | UiTemplatesA | core/ui FullScreenDialog + AragentCopyButton/rememberCopiedState; 3 dialogs + 5 copy sites migrated; core/ui strings en+ru |
 | DocsEnumA | scripts/enumerate-contracts.py (protocol methods + tools vs docs/contracts) wired into docs-lint; execution-contract drift fixed |
 | OpenFoldA | open_session single-pass fold replacing 11 journal scans; legacy per-output fns kept as wrappers; rewind path untouched |
+| BlobGcA | Orphan-blob GC on session delete (referenced-set scan, 60s grace, delete hook) |
+| ArcStrAttachA | Attachment.data_base64 String to Arc str; wire-identical, all sites migrated |
+| UiQaFix | Chat QA: single chevron affordance, header insets, pill dedup + createdAt fallback, todo header restored, thinking merge across tool entries |
+| DtoMigrate1A | 12 request-builder sites use generated ProtocolDtos; responses untouched; unit-param DTOs still missing |
+| TypedSseA | Typed chunk envelope primary path in framing.rs; Value fallback retained for leniency divergences |
 
 ## Ревьюеры (по областям)
 

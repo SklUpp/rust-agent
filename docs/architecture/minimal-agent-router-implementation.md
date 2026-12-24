@@ -2055,6 +2055,31 @@ python3 .github/scripts/check-docs.py
   Gradle -PincludeLegacy), код сохранён.
 - Контракт: ProtocolDtos.kt генерится из protocol.rs (CI --check);
   миграция точек вызова на DTO — follow-up.
+- Миграция request-билдеров на DTO выполнена (12 точек);
+  response-парсеры пока на JsonObject (follow-up).
+- Blob GC: при удалении сессии удаляются осиротевшие блобы
+  (referenced-set по остающимся сессиям, grace 60с).
+- Attachment.data_base64: String → Arc<str> (wire идентичен).
+- SSE: типизированный envelope (choices/delta/tool_calls) как
+  primary path; Value-путь сохранён как fallback на расхождениях
+  ленивости (non-primary non-object choice, дубли ключей).
+
+### Не завершено / не решено (2026-12-25)
+
+- Eval этап 2 в работе: py-kernel вырезается в aragent-android
+  (решение пользователя: extract, не зависимость от pi-agent);
+  session-режим — env ARAGENT_EVAL_SESSION=1 (решение пользователя).
+- Response-парсеры не мигрированы на DTO (follow-up после этапа 2).
+- Генератор DTO не эмитит unit-params классы: models.list и
+  session.list остались на ручных билдерах {}.
+- SSE Value-fallback: удаление отложено до аудита divergence-кейсов.
+- Ревью диапазонов после 3908fc0f: RevStoreUiA / RevDtoA / RevSseA
+  запущены параллельно; push — только после APPROVE каждого диапазона.
+- Все коммиты после 3908fc0f не проверялись локально (cargo/gradle
+  запрещены на Termux): первая компиляция — CI. Статус: CI-pending.
+- Принятые, но не начатые: нет. Parked-решения (approval tiers,
+  /v1/search в Go, followUpMode, skills wiring, cost table,
+  manual /compact) не трогать без явной команды пользователя.
 - pi-builtins: android-shell фича срезает 20 утилит из shipped shell;
   выигрыш ограничен утилами, чьи зависимости не нужны keep-набору.
 
