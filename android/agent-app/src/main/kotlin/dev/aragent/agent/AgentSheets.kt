@@ -55,6 +55,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -433,6 +436,12 @@ internal fun AskCard(
         selections[question.id].orEmpty().isNotEmpty() ||
             customs[question.id].orEmpty().isNotBlank()
     }
+    val focusManager = LocalFocusManager.current
+    val hapticFeedback = LocalHapticFeedback.current
+    LaunchedEffect(ask.requestId) {
+        focusManager.clearFocus()
+        hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -451,6 +460,7 @@ internal fun AskCard(
         // Scrollable answers (capped); Cancel/Answer row below stays pinned.
         Column(
             modifier = Modifier
+                .weight(1f, fill = false)
                 .fillMaxWidth()
                 .heightIn(max = 420.dp)
                 .verticalScroll(rememberScrollState()),
@@ -498,6 +508,8 @@ internal fun AskCard(
                 )
                 question.options.forEachIndexed { index, option ->
                     val selected = option.label in selections[question.id].orEmpty()
+                    // Display only: submitted/stored value stays the raw option.label.
+                    val displayLabel = stripMarkdownLite(option.label)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -522,7 +534,7 @@ internal fun AskCard(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = option.label +
+                                text = displayLabel +
                                     if (question.recommended == index) recommendedSuffix else "",
                                 style = MaterialTheme.typography.bodyMedium,
                             )
@@ -598,6 +610,31 @@ internal fun AskCard(
             }
         }
     }
+}
+
+private val markdownLinkRegex = Regex("""\[([^\]]+)\]\([^)]*\)""")
+private val markdownBoldStarRegex = Regex("""\*\*([^*]+)\*\*""")
+private val markdownBoldUnderscoreRegex = Regex("""(?<![A-Za-z0-9])__([^_]+)__(?![A-Za-z0-9])""")
+private val markdownItalicStarRegex = Regex("""\*([^*]+)\*""")
+private val markdownItalicUnderscoreRegex = Regex("""(?<![A-Za-z0-9])_([^_]+)_(?![A-Za-z0-9])""")
+
+/** Lite markdown strip for option labels (display only): `[text](url)` -> `text`,
+ * backtick markers removed, `**`/`__`/`*`/`_` emphasis markers removed keeping
+ * the inner text. Underscore emphasis requires a non-alphanumeric boundary so
+ * identifiers like `snake_case` stay untouched, as does any marker-free text. */
+internal fun stripMarkdownLite(input: String): String {
+    if (input.none { it == '`' || it == '*' || it == '_' || it == '[' }) return input
+    var result = markdownLinkRegex.replace(input) { it.groupValues[1] }
+    result = result.replace("`", "")
+    var previous = ""
+    do {
+        previous = result
+        result = markdownBoldStarRegex.replace(result) { it.groupValues[1] }
+        result = markdownBoldUnderscoreRegex.replace(result) { it.groupValues[1] }
+        result = markdownItalicStarRegex.replace(result) { it.groupValues[1] }
+        result = markdownItalicUnderscoreRegex.replace(result) { it.groupValues[1] }
+    } while (result != previous)
+    return result
 }
 
 internal data class SessionGroups(
