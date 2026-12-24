@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -258,7 +260,7 @@ internal fun ApprovalCard(
             .fillMaxWidth()
             .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.dense),
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
+        Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)) {
             LeftStripe(
                 color = if (receiptMode) statusColors.success else statusColors.warning,
                 modifier = Modifier.align(Alignment.CenterStart),
@@ -1060,7 +1062,7 @@ private fun SessionRow(
                 onLongClick = { menuOpen = true },
             ),
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
+        Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)) {
             if (isCurrent) {
                 LeftStripe(
                     color = MaterialTheme.colorScheme.primary,

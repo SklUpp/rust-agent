@@ -299,8 +299,8 @@ class ToolPresentationTest {
 
     @Test
     fun factsStringValueTrueFalseAreNotFlagFormatted() {
-        // eval title now occupies the collapsed header segment (below),
-        // so it is not repeated as a fact.
+        // Eval language occupies the collapsed header segment (below),
+        // so neither language nor title is repeated as a fact.
         assertEquals(
             emptyList<String>(),
             presentation("eval", """{"language":"py","code":"x","title":"true"}""").factsLines,
@@ -312,36 +312,38 @@ class ToolPresentationTest {
     }
 
     @Test
-    fun evalTitleBecomesCollapsedInput() {
+    fun evalHeaderShowsLanguageNotTitle() {
         val titled = presentation("eval", """{"language":"py","code":"x","title":"Run checks"}""")
-        assertEquals("Run checks", titled.collapsedInput)
-        assertEquals("Run checks", titled.targetLine)
+        assertEquals("py", titled.collapsedInput)
+        assertEquals("py", titled.targetLine)
+        assertEquals(listOf("py"), titled.headerSegments)
         assertEquals(emptyList<String>(), titled.factsLines)
         assertEquals(
-            setOf("title"),
+            setOf("language"),
             headerDeclaredArgKeys(
                 "eval",
                 strArgs("title" to "Run checks", "language" to "py"),
-                "Run checks",
+                "py",
             ),
         )
     }
 
     @Test
-    fun evalNoTitleHasNoHeaderSegment() {
+    fun evalHeaderFallsBackToLanguageWithoutTitle() {
         val untitled = presentation("eval", """{"language":"py","code":"x"}""")
-        assertEquals("", untitled.collapsedInput)
-        assertEquals("", untitled.targetLine)
+        assertEquals("py", untitled.collapsedInput)
+        assertEquals("py", untitled.targetLine)
         val blankTitle = presentation("eval", """{"language":"py","code":"x","title":"   "}""")
-        assertEquals("", blankTitle.collapsedInput)
-        // Language is not declared by the header when there is no title.
+        assertEquals("py", blankTitle.collapsedInput)
+        // Blank collapsed input declares nothing; the language header
+        // segment declares the language arg.
         assertEquals(
             emptySet<String>(),
             headerDeclaredArgKeys("eval", strArgs("language" to "py", "code" to "x"), ""),
         )
         assertEquals(
-            emptySet<String>(),
-            headerDeclaredArgKeys("eval", strArgs("language" to "py", "code" to "x"), "Py"),
+            setOf("language"),
+            headerDeclaredArgKeys("eval", strArgs("language" to "py", "code" to "x"), "py"),
         )
     }
 
@@ -452,7 +454,7 @@ class ToolPresentationTest {
             """{"language":"py","code":"print(1)","title":"Cell","timeout":120,"reset":true}""",
         )
         assertEquals(listOf("reset"), p.factsLines)
-        assertEquals("Cell", p.collapsedInput)
+        assertEquals("py", p.collapsedInput)
     }
 
     @Test
@@ -582,12 +584,63 @@ class ToolPresentationTest {
     }
 
     @Test
-    fun expandedTargetShownWhenItDiffersFromCollapsedSegment() {
+    fun expandedTargetSuppressedWhenHeaderSegmentsShowTarget() {
         val glob = presentation("glob", """{"pattern":"*.kt","path":"src"}""")
         assertEquals("*.kt in src", glob.targetLine)
-        assertEquals(true, shouldShowExpandedTarget(glob, isShell = false, toolName = "glob"))
+        assertEquals(false, shouldShowExpandedTarget(glob, isShell = false, toolName = "glob"))
+        val astGrep = presentation("ast_grep", """{"pat":"x","path":"src"}""")
+        assertEquals("x in src", astGrep.targetLine)
+        assertEquals(false, shouldShowExpandedTarget(astGrep, isShell = false, toolName = "ast_grep"))
+        val astEdit = presentation("ast_edit", """{"paths":["a.kt","b.kt"]}""")
+        assertEquals("a.kt; b.kt", astEdit.targetLine)
+        assertEquals(false, shouldShowExpandedTarget(astEdit, isShell = false, toolName = "ast_edit"))
         val blank = presentation("think", """{"thoughts":"hi"}""")
         assertEquals(false, shouldShowExpandedTarget(blank, isShell = false, toolName = "think"))
+        // A contributing segment clipped by middle-truncation still shows it.
+        val longPath = "src/" + "a".repeat(60) + ".kt"
+        val longEdit = presentation("edit", """{"path":"$longPath"}""")
+        assertEquals(true, shouldShowExpandedTarget(longEdit, isShell = false, toolName = "edit"))
+    }
+    @Test
+    fun globSentinelOutputHasNoCountSegment() {
+        val p = presentation("glob", """{"pattern":"*.kt"}""", output = "No files found matching pattern")
+        assertEquals(listOf("*.kt"), p.headerSegments)
+    }
+
+    @Test
+    fun grepPatternContainingInIsNotSplitWhenArgsPresent() {
+        val withPath = presentation("grep", """{"pattern":"a in b","path":"src"}""")
+        assertEquals(listOf("a in b", "src"), withPath.headerSegments)
+        val dotPath = presentation("grep", """{"pattern":"foo","path":"."}""")
+        assertEquals(listOf("foo"), dotPath.headerSegments)
+    }
+
+    @Test
+    fun headerPartsUsesLocalizedCountLabels() {
+        val tool = ToolRun(id = "c1", name = "read", args = "{}", running = false)
+        val read = headerPartsPresentation(
+            toolName = "read",
+            displayName = "Read",
+            args = null,
+            tool = tool,
+            collapsedInput = "x.kt",
+            targetLine = "x.kt",
+            outputText = "",
+            readFilesLabel = { count -> "$count файлов" },
+        )
+        assertEquals(listOf("(1 файлов)"), read.segments)
+        val grep = headerPartsPresentation(
+            toolName = "grep",
+            displayName = "Grep",
+            args = null,
+            tool = tool,
+            collapsedInput = "",
+            targetLine = "",
+            outputText = "",
+            grepMatchCount = 3,
+            grepMatchesLabel = { count -> "$count совпадений" },
+        )
+        assertEquals(listOf("3 совпадений"), grep.segments)
     }
 
     @Test
@@ -778,29 +831,40 @@ class ToolPresentationTest {
     }
 
     @Test
-    fun todoLineDimmedClassifiesStructuredAndRawItems() {
-        // Dimmed = pending and completed-before (empty before snapshot:
-        // completed lines are just-now, not dimmed). In-progress ●/! and
-        // bracket active states render normal; headers/error normal.
-        assertFalse(todoLineDimmed("├─ ✓ ship it"))
-        assertFalse(todoLineDimmed("└─ — dropped task"))
-        assertFalse(todoLineDimmed("├─ ● ship it"))
-        assertFalse(todoLineDimmed("├─ ! blocked task"))
-        assertTrue(todoLineDimmed("└─ ○ later task"))
-        assertFalse(todoLineDimmed("I. Phase one"))
-        assertFalse(todoLineDimmed("error: boom"))
-        assertFalse(todoLineDimmed("    - [X] done task"))
-        assertFalse(todoLineDimmed("    - [x] done task"))
-        assertTrue(todoLineDimmed("    - [ ] open task"))
-        assertFalse(todoLineDimmed("    - [ ] current task (in progress)"))
-        assertFalse(todoLineDimmed("    - [ ] stuck task (blocked: waiting)"))
-        assertFalse(todoLineDimmed("    - [ ] old task (dropped)"))
-        assertFalse(todoLineDimmed("  P:"))
-        assertFalse(todoLineDimmed("  - ship it [in_progress] (P)"))
-        assertTrue(todoLineDimmed("  - later task [pending] (P)"))
-        assertFalse(todoLineDimmed("  - done task [completed] (P)"))
-        // With a before snapshot, previously-done lines dim.
-        assertTrue(todoLineDimmed("├─ ✓ ship it", setOf("ship it")))
+    fun todoCompletedTasksInDetailsOverridesArgsTarget() {
+        val p = presentation(
+            "todo",
+            """{"op":"done","task":"ship it"}""",
+            output = "  - [X] old task\n  - [X] ship it",
+            detailsJson = """{"completedTasks":[{"content":"old task"}]}""",
+        )
+        assertEquals(setOf("ship it"), p.todoBeforeDoneTitles)
+    }
+
+    @Test
+    fun todoLineStateClassifiesStructuredAndRawItems() {
+        // Empty before snapshot: completed lines are just-now, not dimmed.
+        // In-progress ●/! and bracket active states; headers/error normal.
+        val none = emptySet<String>()
+        assertEquals(TodoLineState.DoneJustNow, todoLineState("├─ ✓ ship it", none))
+        assertEquals(TodoLineState.DoneJustNow, todoLineState("└─ — dropped task", none))
+        assertEquals(TodoLineState.InProgress, todoLineState("├─ ● ship it", none))
+        assertEquals(TodoLineState.InProgress, todoLineState("├─ ! blocked task", none))
+        assertEquals(TodoLineState.Pending, todoLineState("└─ ○ later task", none))
+        assertEquals(TodoLineState.Normal, todoLineState("I. Phase one", none))
+        assertEquals(TodoLineState.Normal, todoLineState("error: boom", none))
+        assertEquals(TodoLineState.DoneJustNow, todoLineState("    - [X] done task", none))
+        assertEquals(TodoLineState.DoneJustNow, todoLineState("    - [x] done task", none))
+        assertEquals(TodoLineState.Pending, todoLineState("    - [ ] open task", none))
+        assertEquals(TodoLineState.InProgress, todoLineState("    - [ ] current task (in progress)", none))
+        assertEquals(TodoLineState.InProgress, todoLineState("    - [ ] stuck task (blocked: waiting)", none))
+        assertEquals(TodoLineState.DoneJustNow, todoLineState("    - [ ] old task (dropped)", none))
+        assertEquals(TodoLineState.Normal, todoLineState("  P:", none))
+        assertEquals(TodoLineState.InProgress, todoLineState("  - ship it [in_progress] (P)", none))
+        assertEquals(TodoLineState.Pending, todoLineState("  - later task [pending] (P)", none))
+        assertEquals(TodoLineState.DoneJustNow, todoLineState("  - done task [completed] (P)", none))
+        // With a before snapshot, previously-done lines are DoneBefore.
+        assertEquals(TodoLineState.DoneBefore, todoLineState("├─ ✓ ship it", setOf("ship it")))
     }
 
     @Test
@@ -868,8 +932,8 @@ class ToolPresentationTest {
         val astGrep = presentation("ast_grep", """{"pat":"x","path":"src"}""")
         assertEquals("AstGrep:", astGrep.headerName)
         assertEquals(listOf("x", "src"), astGrep.headerSegments)
-        // eval title, else language
-        assertEquals(listOf("Run checks"), presentation("eval", """{"language":"py","title":"Run checks","code":"x"}""").headerSegments)
+        // eval language only (generated title never reaches the header)
+        assertEquals(listOf("py"), presentation("eval", """{"language":"py","title":"Run checks","code":"x"}""").headerSegments)
         assertEquals(listOf("py"), presentation("eval", """{"language":"py","code":"x"}""").headerSegments)
         // think name only; web_search query
         val think = presentation("think", """{"thoughts":"hi"}""", output = "hi")

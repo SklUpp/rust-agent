@@ -332,7 +332,11 @@ internal data class ToolPresentation(
     val grepTrailer: List<String> = emptyList(),
 )
 
-internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
+internal fun buildToolPresentation(
+    tool: ToolRun,
+    readFilesLabel: (Int) -> String = { count -> if (count == 1) "1 file" else "$count files" },
+    grepMatchesLabel: (Int) -> String = { count -> if (count == 1) "1 match" else "$count matches" },
+): ToolPresentation {
     val toolName = tool.name.lowercase()
     val args = parseToolArgs(tool.args)
     val hasDiffArgs = args?.let { parsed ->
@@ -462,6 +466,8 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         targetLine = targetLine,
         outputText = outputText,
         grepMatchCount = grepParsed?.groups?.sumOf { it.matches.size } ?: 0,
+        readFilesLabel = readFilesLabel,
+        grepMatchesLabel = grepMatchesLabel,
     )
     val header = renderHeaderPlain(headerParts.name, headerParts.segments, headerParts.firstJoiner) +
         formatDiffStatsSuffix(allDiffLines)
@@ -513,7 +519,7 @@ internal fun toolDisplayName(toolName: String): String {
  *  `Read (<n> file/files)` (no path); glob `Glob: <pattern> | <count?> |
  *  <relpath?>`; bash/shell `Bash: | $ <cmd>`; grep `Grep: <pattern> |
  *  <relpath?> | <matches?>`; ast_grep `AstGrep: <pattern> | <relpath?>`;
- *  eval `Eval: <title|language>`; todo `Todo: <current item>`; think
+ *  eval `Eval: <language>`; todo `Todo: <current item>`; think
  *  name only; web_search/web_fetch `Name: <query|url>`; default
  *  `Name: <target>` when a target exists, else `Name`. Glob's count is
  *  the non-blank output lines; grep's is the parsed match count. */
@@ -540,6 +546,8 @@ internal fun headerPartsPresentation(
     targetLine: String,
     outputText: String,
     grepMatchCount: Int = 0,
+    readFilesLabel: (Int) -> String = { count -> if (count == 1) "1 file" else "$count files" },
+    grepMatchesLabel: (Int) -> String = { count -> if (count == 1) "1 match" else "$count matches" },
 ): HeaderParts {
     fun colon(segments: List<String>, firstJoiner: String = " "): HeaderParts =
         if (segments.isEmpty()) HeaderParts(displayName) else HeaderParts("$displayName:", segments, firstJoiner)
@@ -556,13 +564,13 @@ internal fun headerPartsPresentation(
                 ?: (args?.get("paths") as? JsonValue.Arr)?.items?.size
             val count = files ?: if (collapsedInput.isNotBlank() || targetLine.isNotBlank()) 1 else 0
             if (count > 0) {
-                HeaderParts(displayName, listOf("($count ${if (count == 1) "file" else "files"})"))
+                HeaderParts(displayName, listOf("(${readFilesLabel(count)})"))
             } else {
                 HeaderParts(displayName)
             }
         }
         "glob" -> {
-            val count = splitVerbatimLines(outputText).count { it.isNotBlank() }
+            val count = splitVerbatimLines(outputText).count { it.isNotBlank() && it.trim() != "No files found matching pattern" }
             colon(
                 listOfNotNull(
                     blank(verbatimStringArg(args, "pattern")) ?: blank(collapsedInput),
@@ -572,15 +580,17 @@ internal fun headerPartsPresentation(
             )
         }
         "grep" -> {
-            val pattern = blank(verbatimStringArg(args, "pattern"))
-                ?: blank(collapsedInput)?.substringBefore(" in ")
-            val path = relPath(verbatimStringArg(args, "path"))
-                ?: blank(collapsedInput)?.substringAfter(" in ", "")?.takeIf { it.isNotEmpty() && it != collapsedInput }
+            val argPattern = blank(verbatimStringArg(args, "pattern"))
+            val argPath = relPath(verbatimStringArg(args, "path"))
+            val collapsed = blank(collapsedInput)
+            val maySplit = argPattern == null && argPath == null
+            val pattern = argPattern ?: if (maySplit) collapsed?.substringBefore(" in ") else null
+            val path = argPath ?: if (maySplit) relPath(collapsed?.substringAfter(" in ", "")) else null
             colon(
                 listOfNotNull(
                     pattern,
                     path,
-                    grepMatchCount.takeIf { it > 0 }?.let { if (it == 1) "1 match" else "$it matches" },
+                    grepMatchCount.takeIf { it > 0 }?.let { grepMatchesLabel(it) },
                 ),
             )
         }
@@ -596,9 +606,8 @@ internal fun headerPartsPresentation(
         )
         "eval" -> colon(
             listOfNotNull(
-                blank(collapsedInput)
-                    ?: blank(verbatimStringArg(args, "title"))
-                    ?: blank(verbatimStringArg(args, "language")),
+                blank(verbatimStringArg(args, "language"))
+                    ?: blank(collapsedInput),
             ),
         )
         "todo" -> colon(listOfNotNull(blank(todoCurrentItem(tool, args))))
@@ -778,8 +787,9 @@ private fun collapsedInputLine(
         "web_search" -> verbatimStringArg(args, "query")
             ?: partialStringField(tool.args, "query")
             ?: partialStringField(tool.argsPreview, "query")
-        "eval" -> verbatimStringArg(args, "title")?.trim()?.takeIf { it.isNotEmpty() }
-            ?: partialStringField(tool.args, "title")?.trim()?.takeIf { it.isNotEmpty() }
+        "eval" -> verbatimStringArg(args, "language")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: partialStringField(tool.args, "language")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: partialStringField(tool.argsPreview, "language")?.trim()?.takeIf { it.isNotEmpty() }
         "ask" -> toolTargetSummary(toolName, args)
             ?: partialStringField(tool.args, "question")
             ?: partialStringField(tool.argsPreview, "question")
@@ -821,7 +831,7 @@ internal fun todoFailureTarget(tool: ToolRun): String {
             is JsonValue.Str -> bounded(value.value)?.let { texts += it }
             is JsonValue.Arr -> value.items.forEach { collect(it) }
             is JsonValue.Obj -> {
-                val direct = listOf("content", "name", "title", "task", "item")
+                val direct = listOf("content", "item")
                     .firstNotNullOfOrNull { key -> (value.entries[key] as? JsonValue.Str)?.value }
                 if (direct != null) {
                     bounded(direct)?.let { texts += it }
@@ -962,14 +972,6 @@ internal fun todoLineState(line: String, beforeDoneTitles: Set<String>): TodoLin
     return TodoLineState.Normal
 }
 
-/** Whether todo expanded-body [line] renders dimmed under the current
- *  states: pending items and items completed before this call.
- *  In-progress/blocked items and just-completed items are not dimmed.
- *  Kept for callers that do not carry a before snapshot. */
-internal fun todoLineDimmed(line: String, beforeDoneTitles: Set<String> = emptySet()): Boolean =
-    todoLineState(line, beforeDoneTitles).let {
-        it == TodoLineState.Pending || it == TodoLineState.DoneBefore
-    }
 
 private val TODO_CHECKBOX_REGEX = Regex("""-\s*\[([ Xx])\]""")
 
@@ -990,15 +992,20 @@ internal fun dedentTodoLines(text: String): String {
  *  contents, plus the `task`/`item` target of a `done` op. */
 private fun todoJustCompletedTitles(tool: ToolRun, args: Map<String, JsonValue>?): Set<String> {
     val titles = HashSet<String>()
+    var hasCompletedTasks = false
     if (tool.detailsJson.isNotBlank()) {
         val root = ToolJsonParser(tool.detailsJson).parse() as? JsonValue.Obj
-        (root?.entries?.get("completedTasks") as? JsonValue.Arr)?.items?.forEach { entry ->
-            val obj = entry as? JsonValue.Obj ?: return@forEach
-            (obj.entries["content"] as? JsonValue.Str)?.value?.let { titles += normalizeTodoTitle(it) }
+        val completedTasks = root?.entries?.get("completedTasks") as? JsonValue.Arr
+        if (completedTasks != null) {
+            hasCompletedTasks = true
+            completedTasks.items.forEach { entry ->
+                val obj = entry as? JsonValue.Obj ?: return@forEach
+                (obj.entries["content"] as? JsonValue.Str)?.value?.let { titles += normalizeTodoTitle(it) }
+            }
         }
     }
     val op = verbatimStringArg(args, "op") ?: partialStringField(tool.args, "op")
-    if (op.equals("done", ignoreCase = true)) {
+    if (!hasCompletedTasks && op.equals("done", ignoreCase = true)) {
         verbatimStringArg(args, "task", "item")?.let { titles += normalizeTodoTitle(it) }
     }
     return titles
@@ -1466,7 +1473,7 @@ private fun factsPresentation(
         else -> {
             val declared = headerDeclaredArgKeys(toolName, args, collapsedInput)
             args.entries
-                .filter { it.key !in declared && it.key != "hidden" }
+                .filter { it.key !in declared && it.key != "hidden" && it.key !in setOf("name", "title", "task", "intent") }
                 .mapNotNull { (_, value) -> inlineValue(value).takeIf { it.isNotBlank() } }
         }
     }
@@ -1485,8 +1492,8 @@ internal fun headerDeclaredArgKeys(
         "todo", "think" -> emptySet()
         "bash", "shell" -> setOf("command", "cmd")
         "web_search" -> setOf("query")
-        "eval" -> if ((args["title"] as? JsonValue.Str)?.value?.isNotBlank() == true) {
-            setOf("title")
+        "eval" -> if ((args["language"] as? JsonValue.Str)?.value?.isNotBlank() == true) {
+            setOf("language")
         } else {
             emptySet()
         }
@@ -1718,12 +1725,15 @@ internal fun splitVerbatimLines(text: String): List<String> {
     return if (lines.size > 1 && lines.last().isEmpty()) lines.dropLast(1) else lines
 }
 
-/** Expanded Target row visibility: shown when the full target carries
- *  information the collapsed header does not — a different segment
- *  (glob/ast_grep `pattern in path`, ast_edit joined paths) or the
- *  header's 52-char middle-truncation clipped it. Read/bash/shell never
- *  show it: the header already carries the target (full text stays
- *  available via the copy menu), even when truncation clipped it. */
+/** Expanded Target row visibility: shown only when the full target
+ *  carries information the collapsed header does not already show.
+ *  The header segments are the source of truth: glob/ast_grep show
+ *  pattern and path as separate segments (count included for glob),
+ *  ast_grep likewise, and ast_edit shows its joined paths as the
+ *  segment — in all those cases the Target row is suppressed unless
+ *  a contributing segment was middle-truncated in the header.
+ *  Read/bash/shell never show it (header already carries the target,
+ *  full text stays available via the copy menu). */
 internal fun shouldShowExpandedTarget(
     presentation: ToolPresentation,
     isShell: Boolean,
@@ -1733,9 +1743,19 @@ internal fun shouldShowExpandedTarget(
     if (isShell || name == "read" || name == "bash" || name == "shell") return false
     val target = presentation.targetLine
     if (target.isBlank()) return false
-    val headerSegment = presentation.collapsedInput
+    val segments = presentation.headerSegments
+    val main = target.substringBeforeLast(" in ", target)
+    val pathPart = target.substringAfterLast(" in ", "")
+    val headerShows = segments.contains(target) ||
+        (pathPart.isNotEmpty() && segments.contains(main) && segments.contains(pathPart)) ||
+        presentation.collapsedInput == target
+    if (headerShows) {
+        val contributing = setOf(target, presentation.collapsedInput, main, pathPart)
+        val segmentTruncated = segments.any { it in contributing && middleTruncate(it) != it }
+        return segmentTruncated
+    }
     val headerTruncated = middleTruncate(presentation.collapsedInput) != presentation.collapsedInput
-    return target != headerSegment || headerTruncated
+    return target != presentation.collapsedInput || headerTruncated
 }
 
 /** Lines visible in a capped verbatim section: head-kept by default,

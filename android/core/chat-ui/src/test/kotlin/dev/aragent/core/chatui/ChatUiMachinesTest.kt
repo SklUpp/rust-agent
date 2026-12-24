@@ -212,8 +212,6 @@ class ChatUiMachinesTest {
         val failed = tool("f", 1_000L, 2_500L).copy(isError = true)
         assertEquals("1.5s", toolPillLabel(failed, nowMs = 9_999L))
         assertNull(toolPillLabel(tool("n", null, null), nowMs = 1_000L))
-        assertEquals("Read" to "(2)", groupHeaderParts("read", 2))
-        assertEquals("AstGrep" to "(3)", groupHeaderParts("ast_grep", 3))
     }
 
     // ---- threshold scroll gate ----

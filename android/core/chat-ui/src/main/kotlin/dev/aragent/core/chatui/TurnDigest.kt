@@ -22,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +38,8 @@ import androidx.compose.ui.text.withStyle
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
+import dev.aragent.core.ui.AragentAlpha
+import dev.aragent.core.ui.LocalStatusColors
 
 /**
  * Pure per-turn verb aggregation for the inline digest row. [durationMs]
@@ -209,6 +212,7 @@ fun TurnDigestRow(
     var expanded by rememberSaveable(turnKey) { mutableStateOf(false) }
     var headerExpanded by remember(turnKey) { mutableStateOf(false) }
     var headerHasOverflow by remember(turnKey) { mutableStateOf(false) }
+    LaunchedEffect(expanded) { if (!expanded) headerExpanded = false }
     val runningNowMs = rememberRunningElapsedNow(aggregateElapsedTickEnabled(tools))
     val pillLabel = aggregatePillLabel(tools, runningNowMs)
     ContourWithTimePill(label = pillLabel, modifier = modifier) {
@@ -252,10 +256,18 @@ fun TurnDigestRow(
                     pluralStringResource(R.plurals.turn_digest_files_changed, digest.changedFiles.size, digest.changedFiles.size)
                 },
             )
+            val digestKind = aggregateToolStatusKind(tools)
+            val digestNameColor = when (digestKind) {
+                ToolStatusKind.Failed -> MaterialTheme.colorScheme.error
+                ToolStatusKind.Running -> LocalStatusColors.current.warning
+                ToolStatusKind.Pending ->
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
             Text(
                 text = buildAnnotatedString {
                     val boldPart = if (digest.isRunning) headerText else headerText.substringBefore(" | ")
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(boldPart) }
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = digestNameColor)) { append(boldPart) }
                     append(headerText.removePrefix(boldPart))
                 },
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal),

@@ -2,6 +2,8 @@
 <resources>
     <plurals name="turn_digest_files_changed"><item quantity="one">%1$d файл изменён</item><item quantity="few">%1$d файла изменены</item><item quantity="many">%1$d файлов изменены</item><item quantity="other">%1$d файла изменены</item></plurals>
     <plurals name="turn_digest_actions_count"><item quantity="one">%1$d действие</item><item quantity="few">%1$d действия</item><item quantity="many">%1$d действий</item><item quantity="other">%1$d действия</item></plurals>
+    <plurals name="tool_read_files_count"><item quantity="one">%1$d файл</item><item quantity="few">%1$d файла</item><item quantity="many">%1$d файлов</item><item quantity="other">%1$d файла</item></plurals>
+    <plurals name="tool_grep_matches_count"><item quantity="one">%1$d совпадение</item><item quantity="few">%1$d совпадения</item><item quantity="many">%1$d совпадений</item><item quantity="other">%1$d совпадения</item></plurals>
     <string name="tool_collapse_header">Свернуть заголовок</string>
     <string name="tool_expand_header">Развернуть заголовок</string>
 </resources>

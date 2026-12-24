@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -843,7 +844,7 @@ private fun ChatContent(
                         vertical = LocalAragentSpacingTokens.current.xs,
                     ),
             ) {
-                Box(modifier = Modifier.fillMaxWidth()) {
+                Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)) {
                     LeftStripe(
                         color = LocalStatusColors.current.warning,
                         modifier = Modifier.align(Alignment.CenterStart),
@@ -907,7 +908,7 @@ private fun ChatContent(
                         vertical = LocalAragentSpacingTokens.current.xs,
                     ),
             ) {
-                Box(modifier = Modifier.fillMaxWidth()) {
+                Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)) {
                     LeftStripe(
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.align(Alignment.CenterStart),
@@ -1348,7 +1349,7 @@ private fun TimelineNotice(message: ChatMessage) {
             .fillMaxWidth()
             .semantics { contentDescription = noticeDescription },
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
+        Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)) {
             LeftStripe(
                 color = if (neutral) Color.Transparent else MaterialTheme.colorScheme.error,
                 modifier = Modifier.align(Alignment.CenterStart),
@@ -1369,7 +1370,7 @@ private fun TimelineNotice(message: ChatMessage) {
                 },
                 contentDescription = null,
                 tint = if (neutral) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.lg),
+                modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
             )
             Text(
                 text = label,
@@ -1503,7 +1504,7 @@ private fun CorruptBanner(state: AgentChatUiState) {
             shape = MaterialTheme.shapes.small,
             modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs).fillMaxWidth(),
         ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
+        Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)) {
             LeftStripe(
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.align(Alignment.CenterStart),
@@ -1557,17 +1558,14 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifi
                     maxLines = 1,
                 )
                 if (canExpand) {
+                    val toggleDescription = stringResource(if (listExpanded) R.string.chat_todo_collapse else R.string.chat_todo_expand)
                     IconButton(
                         onClick = { listExpanded = !listExpanded },
                         modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
                     ) {
                         ChevronGlyph(
                             expanded = listExpanded,
-                            modifier = Modifier.semantics {
-                                contentDescription = stringResource(
-                                    if (listExpanded) R.string.chat_todo_collapse else R.string.chat_todo_expand,
-                                )
-                            },
+                            modifier = Modifier.semantics { contentDescription = toggleDescription },
                         )
                     }
                 }

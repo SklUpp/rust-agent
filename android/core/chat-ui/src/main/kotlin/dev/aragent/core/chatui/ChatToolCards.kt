@@ -2,12 +2,7 @@ package dev.aragent.core.chatui
 
 import android.graphics.BitmapFactory
 import android.util.Base64
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
@@ -41,6 +36,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.Canvas
@@ -81,6 +77,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -127,10 +124,14 @@ internal fun toolElapsedLabel(tool: ToolRun): String? {
  * Leading semantic stripe for a highlighted block: 3dp rounded bar at
  * the block's left wall, inset 4dp top/bottom. The block itself uses a
  * neutral (black-shade) fill; this stripe carries the semantic color
- * (success/warning/error). Callers in a [Row] give the row
- * `height(IntrinsicSize.Max)` so [fillMaxHeight] spans it; in a [Box]
- * align it `CenterStart` over already-padded content. Pass
- * [Color.Transparent] for neutral rows to keep alignment.
+ * (success/warning/error). Callers must bound the stripe's height by
+ * wrapping the containing [Box]/[Row] in `height(IntrinsicSize.Max)`
+ * so [fillMaxHeight] spans the sibling content height — without it a
+ * bounded Column gives the stripe the full column height and a
+ * LazyColumn item collapses it to the 8dp vertical padding. In an
+ * overlay [Box] align it `CenterStart` over already-padded content
+ * inside an intrinsically-sized outer Box. Pass [Color.Transparent]
+ * for neutral rows to keep alignment.
  */
 @Composable
 fun LeftStripe(color: Color, modifier: Modifier = Modifier) {
@@ -226,10 +227,6 @@ internal fun aggregatePillLabel(tools: List<ToolRun>, nowMs: Long? = null): Stri
 internal fun aggregateElapsedTickEnabled(tools: List<ToolRun>): Boolean =
     tools.any { runningElapsedTickEnabled(it) }
 
-/** Grouped header parts: bold display [name] and the normalweight
- *  `(count)` suffix, rendered by grouped headers as `Name (N)`. */
-internal fun groupHeaderParts(name: String, count: Int): Pair<String, String> =
-    toolDisplayName(name) to "($count)"
 
 /** Time pill shown on a block contour: rounded-full
  *  surfaceContainerHighest fill, no border, onSurfaceVariant
@@ -265,7 +262,7 @@ internal fun ContourWithTimePill(
     content: @Composable () -> Unit,
 ) {
     if (label == null) {
-        content()
+        Box(modifier = modifier) { content() }
         return
     }
     Box(modifier = modifier.padding(bottom = 10.dp)) {
@@ -513,10 +510,6 @@ internal fun CopyIconButton(
         )
     }
 }
-/** Header un-truncate toggle: [androidx.compose.material3.IconButton] with
- *  the small expand/collapse glyph, so its tap is consumed here and never
- *  reaches the card/digest header tap that toggles the block. */
-@Composable
 /** Two-stroke angle glyph: two adjacent sides, no third side; apex down
  *  when collapsed, up when expanded (user rule, 2026-12-24). */
 @Composable
@@ -533,18 +526,21 @@ fun ChevronGlyph(expanded: Boolean, modifier: Modifier = Modifier) {
         drawLine(color, apex, right, stroke, StrokeCap.Round)
     }
 }
+/** Header un-truncate toggle: [androidx.compose.material3.IconButton] with
+ *  the small expand/collapse glyph, so its tap is consumed here and never
+ *  reaches the card/digest header tap that toggles the block. */
+@Composable
 internal fun HeaderExpandIconButton(headerExpanded: Boolean, onClick: () -> Unit) {
+    val description = stringResource(
+        if (headerExpanded) R.string.tool_collapse_header else R.string.tool_expand_header,
+    )
     IconButton(
         onClick = onClick,
         modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
     ) {
         ChevronGlyph(
             expanded = headerExpanded,
-            modifier = Modifier.semantics {
-                contentDescription = stringResource(
-                    if (headerExpanded) R.string.tool_collapse_header else R.string.tool_expand_header,
-                )
-            },
+            modifier = Modifier.semantics { contentDescription = description },
         )
     }
 }
@@ -584,8 +580,10 @@ fun ToolExecutionCard(
     var menuExpanded by rememberSaveable(tool.id) { mutableStateOf(false) }
     var headerExpanded by remember(tool.id) { mutableStateOf(false) }
     var headerHasOverflow by remember(tool.id) { mutableStateOf(false) }
+    LaunchedEffect(expanded) { if (!expanded) headerExpanded = false }
     val benign = tool.isBenignSkip()
     val failed = tool.isError && !benign
+    val resources = LocalContext.current.resources
     val presentation = remember(
         tool.name,
         tool.args,
@@ -599,17 +597,19 @@ fun ToolExecutionCard(
         tool.editContextBefore,
         tool.editContextAfter,
     ) {
-        buildToolPresentation(tool)
+        buildToolPresentation(
+            tool,
+            readFilesLabel = { count -> resources.getQuantityString(R.plurals.tool_read_files_count, count, count) },
+            grepMatchesLabel = { count -> resources.getQuantityString(R.plurals.tool_grep_matches_count, count, count) },
+        )
     }
     val accent = when {
         failed -> MaterialTheme.colorScheme.error
-        benign -> MaterialTheme.colorScheme.onSurfaceVariant
         tool.running -> LocalStatusColors.current.warning
         toolStatusKind(tool) == ToolStatusKind.Pending ->
             MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val runningAlpha = rememberRunningTitleAlpha(tool.running)
     val runningNowMs = rememberRunningElapsedNow(runningElapsedTickEnabled(tool))
     val titleColor = accent
     @Suppress("DEPRECATION")
@@ -655,7 +655,7 @@ fun ToolExecutionCard(
                             SpanStyle(
                                 fontWeight = FontWeight.SemiBold,
                                 fontStyle = if (tool.name.equals("think", ignoreCase = true)) FontStyle.Italic else FontStyle.Normal,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = runningAlpha),
+                                color = accent,
                             ),
                         ) {
                             append(presentation.headerName.ifBlank { presentation.header })
@@ -798,21 +798,6 @@ internal fun FoldVisibility(
     }
 }
 
-@Composable
-private fun rememberRunningTitleAlpha(running: Boolean): Float {
-    if (!running) return 1f
-    val transition = rememberInfiniteTransition(label = "tool-running-title")
-    val alpha by transition.animateFloat(
-        initialValue = 0.55f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 750),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "tool-running-title-alpha",
-    )
-    return alpha
-}
 
 
 /** Expanded body, unified for single cards, grouped children and
