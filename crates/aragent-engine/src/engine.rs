@@ -2416,7 +2416,7 @@ impl AppHost {
 		// timeline undercounts (merged tool rows keep call-site
 		// seq/ts), so clients must not re-derive it from `timeline`.
 		let (last_seq, last_event_ts) = crate::ports::journal_watermark(&events);
-		let snapshot = SessionSnapshot {
+		let mut snapshot = SessionSnapshot {
 			header,
 			interrupted_calls,
 			interrupted_turns,
@@ -2429,6 +2429,11 @@ impl AppHost {
 			last_event_ts,
 			corrupt,
 		};
+		// UI-facing parcel budget: `session.open`/`session.fork` (and
+		// create) replies carry this snapshot in one Binder reply, so
+		// bound it here — the single construction site all three share.
+		// The actor history below folds from journal events, untouched.
+		snapshot.elide_to_parcel_budget();
 		if corrupt {
 			// Degraded read-only open: the snapshot folds from the valid
 			// journal prefix; no actor is spawned (prompts find no active
@@ -6123,6 +6128,73 @@ mod tests {
 		);
 
 		assert_eq!(stored_events(&store, &source_id).len(), 3);
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn open_and_fork_snapshots_elide_oversized_attachment_payloads() {
+		use crate::domain::{
+			Attachment, ELIDED_ATTACHMENT_DATA, SNAPSHOT_PARCEL_BUDGET_BYTES, snapshot_parcel_cost,
+		};
+
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let store = Arc::new(MemorySessionLog::default());
+		let host = test_host(Arc::clone(&store), Arc::clone(&sink_events), &["ok"]);
+		let created = host.execute("session.create", json!({})).await.expect("create");
+		let session_id =
+			created["session"]["header"]["session_id"].as_str().expect("session id").to_string();
+
+		// Seed a journaled user message carrying a 2 MiB inline payload
+		// (post blob-resolve shape) directly in the memory store.
+		{
+			let sessions = store.sessions.lock().expect("sessions");
+			let (_, events) = sessions.get(&session_id).expect("stored session");
+			events.lock().expect("events").push(JournalEvent {
+				seq: 1,
+				event_id: "ev-big-attachment".to_string(),
+				ts: 0,
+				kind: EventKind::UserMessage {
+					turn_id: "t-big".to_string(),
+					data: UserMessageData {
+						text: "see attached".to_string(),
+						prompt_id: Some("p-big".to_string()),
+						attachments: vec![Attachment {
+							kind: "image".to_string(),
+							mime: "image/png".to_string(),
+							name: Some("big.png".to_string()),
+							data_base64: "A".repeat(2 * 1024 * 1024),
+						}],
+					},
+				},
+			});
+		}
+
+		for (method, params) in [
+			("session.open", json!({"session_id": session_id})),
+			("session.fork", json!({"session_id": session_id})),
+		] {
+			let response = host.execute(method, params).await.expect("snapshot reply");
+			let snapshot: SessionSnapshot =
+				serde_json::from_value(response["session"].clone()).expect("decode snapshot");
+			let cost = snapshot_parcel_cost(&snapshot).expect("cost");
+			assert!(cost <= SNAPSHOT_PARCEL_BUDGET_BYTES, "{method} cost {cost} over budget");
+			assert!(
+				response.to_string().len() <= SNAPSHOT_PARCEL_BUDGET_BYTES,
+				"{method} reply JSON over budget"
+			);
+			let attachment = &snapshot.timeline[0];
+			let crate::domain::TimelineItem::Message { attachments, .. } = attachment else {
+				panic!("{method}: first timeline item is the user message");
+			};
+			assert_eq!(attachments[0].data_base64, ELIDED_ATTACHMENT_DATA, "{method}");
+			assert_eq!(attachments[0].name.as_deref(), Some("big.png"), "{method} shell kept");
+		}
+		// The journal itself is untouched: elision is snapshot-only.
+		let events = stored_events(&store, &session_id);
+		assert!(
+			matches!(&events[0].kind, EventKind::UserMessage { data, .. }
+				if data.attachments[0].data_base64.len() == 2 * 1024 * 1024)
+		);
 		host.shutdown().await;
 	}
 

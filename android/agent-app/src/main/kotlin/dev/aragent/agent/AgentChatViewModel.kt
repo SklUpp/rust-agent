@@ -2003,17 +2003,7 @@ class AgentChatViewModel(
     private fun parseAttachments(element: JsonElement?): List<UiAttachment> {
         val array = element as? JsonArray ?: return emptyList()
         return array.mapNotNull { entry ->
-            val obj = entry as? JsonObject ?: return@mapNotNull null
-            val kind = obj.stringOrNull("kind")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val mime = obj.stringOrNull("mime")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val data = obj.stringOrNull("data_base64").orEmpty()
-            if (data.isEmpty()) return@mapNotNull null
-            UiAttachment(
-                kind = kind,
-                mime = mime,
-                name = obj.stringOrNull("name").orEmpty(),
-                dataBase64 = data,
-            )
+            (entry as? JsonObject)?.let { parseAttachmentEntry(it) }
         }.take(MAX_PENDING_ATTACHMENTS)
     }
 
@@ -3532,6 +3522,28 @@ internal fun isRouterStopSuccessful(resultCode: Int): Boolean = resultCode == 0
 
 internal fun JsonObject.stringOrNull(key: String): String? =
     (this[key] as? JsonPrimitive)?.contentOrNull
+
+/** Sentinel the engine's snapshot parcel-budget elision substitutes
+ *  for an attachment payload (`ELIDED_ATTACHMENT_DATA` in
+ *  `domain.rs`): the `blob:` prefix is never valid base64, and the
+ *  parser maps it to empty data while keeping the attachment shell,
+ *  so thumbnails render their placeholder instead of attempting a
+ *  bogus decode. Empty/missing data still skips the entry entirely. */
+internal const val ELIDED_ATTACHMENT_DATA = "blob:elided"
+
+internal fun parseAttachmentEntry(obj: JsonObject): UiAttachment? {
+    val kind = obj.stringOrNull("kind")?.takeIf { it.isNotBlank() } ?: return null
+    val mime = obj.stringOrNull("mime")?.takeIf { it.isNotBlank() } ?: return null
+    val rawData = obj.stringOrNull("data_base64").orEmpty()
+    if (rawData.isEmpty()) return null
+    val data = if (rawData == ELIDED_ATTACHMENT_DATA) "" else rawData
+    return UiAttachment(
+        kind = kind,
+        mime = mime,
+        name = obj.stringOrNull("name").orEmpty(),
+        dataBase64 = data,
+    )
+}
 
 internal fun JsonObject.boolOrNull(key: String): Boolean? =
     (this[key] as? JsonPrimitive)?.booleanOrNull

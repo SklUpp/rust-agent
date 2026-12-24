@@ -597,6 +597,25 @@ pub struct SessionSummary {
 	pub corrupt: bool,
 }
 
+/// Estimated Binder parcel budget for one `session.open`/`session.fork`
+/// snapshot reply. Snapshot responses cross Binder as a single
+/// `request()` reply, which shares the ~1 MiB per-process buffer with
+/// concurrent 512 KiB event batches (`MAX_EVENT_BATCH_PARCEL_BYTES` in
+/// the Android bridge), so the snapshot cap stays well under both:
+/// an unbounded reply fails with `TransactionTooLarge` and the client
+/// reads it as connection loss, leaving the session unopenable.
+pub const SNAPSHOT_PARCEL_BUDGET_BYTES: usize = 384 * 1024;
+
+/// Placeholder replacing an attachment payload elided by
+/// [`SessionSnapshot::elide_to_parcel_budget`]. The `blob:` prefix is
+/// never valid base64 (`:` is outside the alphabet), so the sentinel
+/// can never decode as a bogus image downstream; the UI renders the
+/// attachment shell (kind/mime/name kept) as a placeholder instead.
+pub const ELIDED_ATTACHMENT_DATA: &str = "blob:elided";
+
+const SNAPSHOT_TRUNCATION_MARKER: &str = "\n...[truncated for snapshot budget]";
+const SNAPSHOT_ELISION_MAX_ROUNDS: usize = 4096;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSnapshot {
 	pub header: SessionHeader,
@@ -625,6 +644,342 @@ pub struct SessionSnapshot {
 	pub last_event_ts: Option<u64>,
 	#[serde(default)]
 	pub corrupt: bool,
+}
+
+impl SessionSnapshot {
+	/// Bounds this UI-facing snapshot to [`SNAPSHOT_PARCEL_BUDGET_BYTES`]
+	/// of estimated Binder parcel cost (escaped UTF-16 units x2, the
+	/// bridge's `parcel_cost` accounting) so a `session.open`/`fork`
+	/// reply can never blow the shared parcel buffer. Applied only to
+	/// the snapshot handed to clients: the engine actor's history and
+	/// provider replay fold from journal events, never from the
+	/// snapshot, so elision here loses nothing durable.
+	///
+	/// Elision order, largest-first, stopping as soon as the estimate
+	/// fits: (a) inline attachment payloads replaced by
+	/// [`ELIDED_ATTACHMENT_DATA`], (b) tool content/details (and edit
+	/// contexts / error payloads) string leaves halved with a head +
+	/// marker, (c) the remaining largest timeline strings the same
+	/// way. Snapshots already under budget are byte-identical.
+	pub fn elide_to_parcel_budget(&mut self) {
+		let Some(mut cost) = snapshot_parcel_cost(self) else {
+			return;
+		};
+		if cost <= SNAPSHOT_PARCEL_BUDGET_BYTES {
+			return;
+		}
+		// (a) Attachment payloads, largest first.
+		let sentinel_units = json_string_utf16_units(ELIDED_ATTACHMENT_DATA);
+		let mut payloads: Vec<(usize, usize, usize)> = Vec::new();
+		for (item_index, item) in self.timeline.iter().enumerate() {
+			if let TimelineItem::Message { attachments, .. } = item {
+				for (attachment_index, attachment) in attachments.iter().enumerate() {
+					let units = json_string_utf16_units(&attachment.data_base64);
+					if units > sentinel_units {
+						payloads.push((item_index, attachment_index, units));
+					}
+				}
+			}
+		}
+		payloads.sort_by(|left, right| right.2.cmp(&left.2));
+		for (item_index, attachment_index, units) in payloads {
+			if cost <= SNAPSHOT_PARCEL_BUDGET_BYTES {
+				break;
+			}
+			let TimelineItem::Message { attachments, .. } = &mut self.timeline[item_index]
+			else {
+				continue;
+			};
+			let Some(attachment) = attachments.get_mut(attachment_index) else {
+				continue;
+			};
+			attachment.data_base64 = ELIDED_ATTACHMENT_DATA.to_string();
+			cost = cost.saturating_sub(units.saturating_sub(sentinel_units).saturating_mul(2));
+		}
+		// (b) Tool content/details strings, largest first, halved per round.
+		let mut rounds = 0usize;
+		while cost > SNAPSHOT_PARCEL_BUDGET_BYTES && rounds < SNAPSHOT_ELISION_MAX_ROUNDS {
+			rounds += 1;
+			let target = self.timeline.iter().map(tool_timeline_max_len).max().unwrap_or(0);
+			if target <= SNAPSHOT_TRUNCATION_MARKER.len() {
+				break;
+			}
+			let mut removed = 0usize;
+			for item in &mut self.timeline {
+				removed = removed.saturating_add(tool_timeline_truncate_largest(item, target));
+			}
+			if removed == 0 {
+				break;
+			}
+			cost = cost.saturating_sub(removed.saturating_mul(2));
+		}
+		// (c) Last resort: the remaining largest timeline strings.
+		let mut rounds = 0usize;
+		while cost > SNAPSHOT_PARCEL_BUDGET_BYTES && rounds < SNAPSHOT_ELISION_MAX_ROUNDS {
+			rounds += 1;
+			let target = self.timeline.iter().map(timeline_string_max_len).max().unwrap_or(0);
+			if target <= SNAPSHOT_TRUNCATION_MARKER.len() {
+				break;
+			}
+			let mut removed = 0usize;
+			for item in &mut self.timeline {
+				removed = removed.saturating_add(timeline_truncate_largest(item, target));
+				if removed > 0 {
+					break;
+				}
+			}
+			if removed == 0 {
+				break;
+			}
+			cost = cost.saturating_sub(removed.saturating_mul(2));
+		}
+	}
+}
+
+/// Escaped UTF-16 unit count of `text` inside a JSON string, mirroring
+/// the bridge's `parcel_cost`: `"`/`\`/newline/CR/tab cost 2 units,
+/// other controls 6 (`\u00XX`), everything else its UTF-16 length.
+fn json_string_utf16_units(text: &str) -> usize {
+	text.chars()
+		.map(|c| match c {
+			'"' | '\\' | '\n' | '\r' | '\t' => 2,
+			c if (c as u32) < 0x20 => 6,
+			c => c.len_utf16(),
+		})
+		.sum()
+}
+
+/// Estimated Binder parcel bytes of `snapshot` serialized as JSON:
+/// 2 bytes per escaped UTF-16 unit, plus quotes/comma slack.
+pub(crate) fn snapshot_parcel_cost(snapshot: &SessionSnapshot) -> Option<usize> {
+	let json = serde_json::to_string(snapshot).ok()?;
+	Some(json_string_utf16_units(&json).saturating_mul(2).saturating_add(4))
+}
+
+/// Halves `text` by chars, keeping the head plus the truncation
+/// marker. Returns the escaped-unit count removed (0 when the string
+/// is already marker-sized, so callers can stop instead of looping).
+fn truncate_string_head(text: &mut String) -> usize {
+	if text.len() <= SNAPSHOT_TRUNCATION_MARKER.len() {
+		return 0;
+	}
+	let old_units = json_string_utf16_units(text);
+	let keep = text.chars().count() / 2;
+	let mut head: String = text.chars().take(keep).collect();
+	head.push_str(SNAPSHOT_TRUNCATION_MARKER);
+	let removed = old_units.saturating_sub(json_string_utf16_units(&head));
+	if removed > 0 {
+		*text = head;
+	}
+	removed
+}
+
+fn truncate_if_matches(text: &mut String, target: usize) -> usize {
+	if text.len() == target {
+		truncate_string_head(text)
+	} else {
+		0
+	}
+}
+
+fn value_string_max_len(value: &Value) -> usize {
+	match value {
+		Value::String(text) => text.len(),
+		Value::Array(items) => items.iter().map(value_string_max_len).max().unwrap_or(0),
+		Value::Object(map) => map.values().map(value_string_max_len).max().unwrap_or(0),
+		_ => 0,
+	}
+}
+
+fn value_truncate_largest(value: &mut Value, target: usize) -> usize {
+	match value {
+		Value::String(text) if text.len() == target => truncate_string_head(text),
+		Value::Array(items) => {
+			for item in items {
+				let removed = value_truncate_largest(item, target);
+				if removed > 0 {
+					return removed;
+				}
+			}
+			0
+		},
+		Value::Object(map) => {
+			for item in map.values_mut() {
+				let removed = value_truncate_largest(item, target);
+				if removed > 0 {
+					return removed;
+				}
+			}
+			0
+		},
+		_ => 0,
+	}
+}
+
+fn api_error_max_len(error: &ApiError) -> usize {
+	let details = error.details.as_ref().map_or(0, value_string_max_len);
+	error.message.len().max(details)
+}
+
+fn api_error_truncate_largest(error: &mut ApiError, target: usize) -> usize {
+	if error.message.len() == target {
+		let removed = truncate_string_head(&mut error.message);
+		if removed > 0 {
+			return removed;
+		}
+	}
+	match &mut error.details {
+		Some(details) => value_truncate_largest(details, target),
+		None => 0,
+	}
+}
+
+fn tool_timeline_max_len(item: &TimelineItem) -> usize {
+	let TimelineItem::Tool {
+		content,
+		details,
+		edit_context_before,
+		edit_context_after,
+		error,
+		..
+	} = item
+	else {
+		return 0;
+	};
+	let mut max = content.as_ref().map_or(0, String::len);
+	max = max.max(details.as_ref().map_or(0, value_string_max_len));
+	max = max.max(edit_context_before.as_ref().map_or(0, String::len));
+	max = max.max(edit_context_after.as_ref().map_or(0, String::len));
+	if let Some(error) = error {
+		max = max.max(api_error_max_len(error));
+	}
+	max
+}
+
+fn tool_timeline_truncate_largest(item: &mut TimelineItem, target: usize) -> usize {
+	let TimelineItem::Tool {
+		content,
+		details,
+		edit_context_before,
+		edit_context_after,
+		error,
+		..
+	} = item
+	else {
+		return 0;
+	};
+	if let Some(content) = content {
+		let removed = truncate_if_matches(content, target);
+		if removed > 0 {
+			return removed;
+		}
+	}
+	if let Some(details) = details {
+		let removed = value_truncate_largest(details, target);
+		if removed > 0 {
+			return removed;
+		}
+	}
+	if let Some(before) = edit_context_before {
+		let removed = truncate_if_matches(before, target);
+		if removed > 0 {
+			return removed;
+		}
+	}
+	if let Some(after) = edit_context_after {
+		let removed = truncate_if_matches(after, target);
+		if removed > 0 {
+			return removed;
+		}
+	}
+	match error {
+		Some(error) => api_error_truncate_largest(error, target),
+		None => 0,
+	}
+}
+
+fn timeline_string_max_len(item: &TimelineItem) -> usize {
+	match item {
+		TimelineItem::Message { text, thinking, tool_calls, attachments, .. } => {
+			let mut max = text.len().max(thinking.len());
+			for call in tool_calls {
+				max = max.max(value_string_max_len(&call.arguments));
+			}
+			for attachment in attachments {
+				max = max.max(attachment.name.as_deref().map_or(0, str::len));
+			}
+			max
+		},
+		TimelineItem::Tool { .. } => tool_timeline_max_len(item),
+		TimelineItem::Notice { status, reason, error, .. } => {
+			let mut max = status.len().max(reason.as_deref().map_or(0, str::len));
+			if let Some(error) = error {
+				max = max.max(api_error_max_len(error));
+			}
+			max
+		},
+		TimelineItem::Compaction { summary, .. } => summary.len(),
+	}
+}
+
+fn timeline_truncate_largest(item: &mut TimelineItem, target: usize) -> usize {
+	match item {
+		TimelineItem::Message { text, thinking, tool_calls, attachments, .. } => {
+			if text.len() == target {
+				let removed = truncate_string_head(text);
+				if removed > 0 {
+					return removed;
+				}
+			}
+			if thinking.len() == target {
+				let removed = truncate_string_head(thinking);
+				if removed > 0 {
+					return removed;
+				}
+			}
+			for call in tool_calls {
+				let removed = value_truncate_largest(&mut call.arguments, target);
+				if removed > 0 {
+					return removed;
+				}
+			}
+			for attachment in attachments {
+				if let Some(name) = &mut attachment.name {
+					let removed = truncate_if_matches(name, target);
+					if removed > 0 {
+						return removed;
+					}
+				}
+			}
+			0
+		},
+		TimelineItem::Tool { .. } => tool_timeline_truncate_largest(item, target),
+		TimelineItem::Notice { status, reason, error, .. } => {
+			if status.len() == target {
+				let removed = truncate_string_head(status);
+				if removed > 0 {
+					return removed;
+				}
+			}
+			if let Some(reason) = reason {
+				let removed = truncate_if_matches(reason, target);
+				if removed > 0 {
+					return removed;
+				}
+			}
+			match error {
+				Some(error) => api_error_truncate_largest(error, target),
+				None => 0,
+			}
+		},
+		TimelineItem::Compaction { summary, .. } => {
+			if summary.len() == target {
+				truncate_string_head(summary)
+			} else {
+				0
+			}
+		},
+	}
 }
 
 /// Per-turn rollup folded from the journal by the engine (`ports::turn_summaries`),
@@ -1426,5 +1781,126 @@ mod tests {
 		let decoded: UserMessageData =
 			serde_json::from_str(r#"{"text":"hi","prompt_id":"p1"}"#).expect("legacy journal");
 		assert!(decoded.attachments.is_empty());
+	}
+
+	fn snapshot_with_timeline(timeline: Vec<TimelineItem>) -> SessionSnapshot {
+		SessionSnapshot {
+			header: SessionHeader::new("s-1", "workspace"),
+			interrupted_calls: Vec::new(),
+			interrupted_turns: Vec::new(),
+			context: None,
+			turns: Vec::new(),
+			stats: None,
+			timeline,
+			last_model: None,
+			last_seq: None,
+			last_event_ts: None,
+			corrupt: false,
+		}
+	}
+
+	fn message_item(text: &str, attachments: Vec<Attachment>) -> TimelineItem {
+		TimelineItem::Message {
+			seq: 1,
+			ts: 0,
+			turn_id: "t-1".to_string(),
+			role: "user".to_string(),
+			text: text.to_string(),
+			thinking: String::new(),
+			tool_calls: Vec::new(),
+			usage: None,
+			model: None,
+			attachments,
+		}
+	}
+
+	#[test]
+	fn small_snapshot_is_byte_identical_after_elision() {
+		let attachment = Attachment {
+			kind: "image".to_string(),
+			mime: "image/png".to_string(),
+			name: Some("tiny.png".to_string()),
+			data_base64: "aGVsbG8=".to_string(),
+		};
+		let mut snapshot = snapshot_with_timeline(vec![message_item("hello", vec![attachment])]);
+		let before = serde_json::to_string(&snapshot).expect("encode");
+		snapshot.elide_to_parcel_budget();
+		assert_eq!(serde_json::to_string(&snapshot).expect("encode"), before);
+	}
+
+	#[test]
+	fn snapshot_elision_caps_oversized_attachment_and_tool_content() {
+		let big_attachment = Attachment {
+			kind: "image".to_string(),
+			mime: "image/png".to_string(),
+			name: Some("big.png".to_string()),
+			data_base64: "A".repeat(2 * 1024 * 1024),
+		};
+		let tool_content = "x".repeat(600 * 1024);
+		let mut snapshot = snapshot_with_timeline(vec![
+			message_item("with attachment", vec![big_attachment]),
+			TimelineItem::Tool {
+				seq: 2,
+				ts: 0,
+				turn_id: "t-1".to_string(),
+				call_id: "c-1".to_string(),
+				name: "read".to_string(),
+				arguments: serde_json::json!({"path": "note.txt"}),
+				content: Some(tool_content),
+				error: None,
+				ok: true,
+				truncated: false,
+				details: Some(serde_json::json!({"blob": "y".repeat(300 * 1024)})),
+				edit_context_before: None,
+				edit_context_after: None,
+				finished: true,
+				finished_at: None,
+			},
+		]);
+		snapshot.elide_to_parcel_budget();
+		let cost = snapshot_parcel_cost(&snapshot).expect("cost");
+		assert!(cost <= SNAPSHOT_PARCEL_BUDGET_BYTES, "cost {cost} over budget");
+		let TimelineItem::Message { attachments, .. } = &snapshot.timeline[0] else {
+			panic!("first item is the attachment message");
+		};
+		assert_eq!(attachments[0].data_base64, ELIDED_ATTACHMENT_DATA);
+		assert_eq!(attachments[0].name.as_deref(), Some("big.png"));
+		assert!(
+			decode_base64(ELIDED_ATTACHMENT_DATA).is_err(),
+			"sentinel must never decode as a valid payload"
+		);
+		let TimelineItem::Tool { content, details, .. } = &snapshot.timeline[1] else {
+			panic!("second item is the tool row");
+		};
+		let content = content.as_ref().expect("tool content kept");
+		assert!(content.len() < 600 * 1024, "tool content truncated");
+		assert!(content.contains("truncated for snapshot budget"), "marker kept");
+		let details_text = details.as_ref().expect("details kept").to_string();
+		assert!(details_text.len() < 300 * 1024, "details string leaf truncated");
+		assert!(details_text.contains("truncated for snapshot budget"), "details marker kept");
+	}
+
+	#[test]
+	fn snapshot_elision_drops_only_the_largest_attachments_first() {
+		let largest = Attachment {
+			kind: "image".to_string(),
+			mime: "image/png".to_string(),
+			name: None,
+			data_base64: "A".repeat(400 * 1024),
+		};
+		let small = Attachment {
+			kind: "file".to_string(),
+			mime: "text/plain".to_string(),
+			name: Some("small.txt".to_string()),
+			data_base64: "aGVsbG8=".to_string(),
+		};
+		let mut snapshot = snapshot_with_timeline(vec![message_item("hi", vec![largest, small])]);
+		snapshot.elide_to_parcel_budget();
+		assert!(snapshot_parcel_cost(&snapshot).expect("cost") <= SNAPSHOT_PARCEL_BUDGET_BYTES);
+		let TimelineItem::Message { attachments, .. } = &snapshot.timeline[0] else {
+			panic!("message item");
+		};
+		assert_eq!(attachments[0].data_base64, ELIDED_ATTACHMENT_DATA);
+		assert_eq!(attachments[1].data_base64, "aGVsbG8=", "small payload untouched");
 	}
 }

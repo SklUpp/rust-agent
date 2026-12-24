@@ -44,8 +44,8 @@ impl BlobStore {
 
 	/// Stores `bytes` under their sha256 (no rewrite when already present)
 	/// via temp file + `sync_data` + atomic rename, and returns the hex
-	/// digest. Hash verification on read is skipped for perf: a torn or
-	/// tampered blob surfaces as a missing payload, never as corrupt
+	/// digest. Reads verify the digest (see [`BlobStore::get`]): a torn
+	/// or tampered blob surfaces as a missing payload, never as corrupt
 	/// journal structure.
 	pub(crate) fn put(&self, bytes: &[u8]) -> Result<String> {
 		let sha256 = sha256_hex(bytes);
@@ -85,7 +85,16 @@ impl BlobStore {
 		if !is_sha256_hex(sha256) {
 			return None;
 		}
-		fs::read(self.blob_path(sha256)).ok()
+		let bytes = fs::read(self.blob_path(sha256)).ok()?;
+		// Verify the content against its CAS address: sha2 over an
+		// attachment-sized payload is cheap next to the session-open
+		// resolve path this serves, and a mismatch means torn or
+		// tampered bytes — treat it as missing so load clears the
+		// payload instead of handing corrupt bytes to the UI/provider.
+		if sha256_hex(&bytes) != sha256 {
+			return None;
+		}
+		Some(bytes)
 	}
 
 	pub(crate) fn exists(&self, sha256: &str) -> bool {
@@ -255,6 +264,19 @@ mod tests {
 		assert!(store.get(&"0".repeat(64)).is_none());
 		assert!(store.get("../../etc/passwd").is_none());
 		assert!(store.get("blob:xyz").is_none());
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn get_rejects_tampered_blob_bytes() {
+		let dir = temp_root("aragent-blob-tamper");
+		let store = BlobStore::new(dir.join("blobs")).expect("blob store");
+		let payload = vec![7u8; 2048];
+		let sha = store.put(&payload).expect("put");
+		assert_eq!(store.get(&sha).expect("get before tamper"), payload);
+		// Overwrite the CAS file in place: same address, wrong bytes.
+		fs::write(store.blob_path(&sha), vec![9u8; 2048]).expect("tamper");
+		assert!(store.get(&sha).is_none(), "hash mismatch must surface as missing");
 		let _ = fs::remove_dir_all(&dir);
 	}
 

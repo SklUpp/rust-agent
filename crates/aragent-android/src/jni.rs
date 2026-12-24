@@ -35,6 +35,18 @@ fn install_panic_hook() {
 	});
 }
 
+/// Log message hygiene: logcat/stderr lines are single-line, so every
+/// control character (NUL, CR/LF from a multi-line panic payload, tab,
+/// DEL/C1) collapses to a space before the text reaches `CString` or
+/// stderr — a forged newline in a panic detail can never spoof extra
+/// log lines. Printable characters (including non-ASCII) pass through.
+fn sanitize_log_message(message: &str) -> String {
+	message
+		.chars()
+		.map(|c| if c.is_control() { ' ' } else { c })
+		.collect()
+}
+
 /// Log one error line: Android logcat (`__android_log_write`, tag
 /// `aragent`, `ANDROID_LOG_ERROR`) on Android, stderr elsewhere. Mirrors
 /// the `emit_platform` shim in `aragent-jni`'s logcat module.
@@ -49,7 +61,7 @@ fn log_error(message: &str) {
 		fn __android_log_write(prio: c_int, tag: *const c_char, text: *const c_char) -> c_int;
 	}
 
-	let safe_text = message.replace('\0', "?");
+	let safe_text = sanitize_log_message(message);
 	let Ok(tag) = CString::new("aragent") else {
 		return;
 	};
@@ -66,7 +78,7 @@ fn log_error(message: &str) {
 
 #[cfg(not(target_os = "android"))]
 fn log_error(message: &str) {
-	eprintln!("[aragent-android] {message}");
+	eprintln!("[aragent-android] {}", sanitize_log_message(message));
 }
 
 fn error_json(message: &str) -> String {
@@ -229,4 +241,16 @@ pub extern "system" fn Java_dev_aragent_agent_AgentNative_nativeShutdown<'local>
 			bridge.shutdown();
 		}
 	});
+}
+
+#[cfg(test)]
+mod tests {
+	use super::sanitize_log_message;
+
+	#[test]
+	fn sanitize_replaces_control_chars_with_spaces() {
+		assert_eq!(sanitize_log_message("a\nb\rc\u{0}d\te\u{7f}f"), "a b c d e f");
+		assert_eq!(sanitize_log_message("plain text 123"), "plain text 123");
+		assert_eq!(sanitize_log_message("café"), "café");
+	}
 }
