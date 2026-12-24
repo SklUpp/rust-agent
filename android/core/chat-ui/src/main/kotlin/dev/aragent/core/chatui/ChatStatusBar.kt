@@ -14,7 +14,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -128,9 +127,9 @@ fun ChatStatusBar(
         if (model.isNotBlank()) {
             Box(
                 modifier = Modifier
-                    // Invisible 48dp touch layer; visual row stays dense
-                    // (~24dp). See design-patterns §13.
-                    .minimumInteractiveComponentSize()
+                    // No 48dp touch floor: minimumInteractiveComponentSize
+                    // is a layout modifier and would grow this dense bar
+                    // to 52dp (registered deviation, design-patterns §13).
                     .clickable(enabled = onModelClick != null) { onModelClick?.invoke() }
                     .semantics { contentDescription = modelDescription },
                 contentAlignment = Alignment.Center,
@@ -149,8 +148,7 @@ fun ChatStatusBar(
         }
         Box(
                 modifier = Modifier
-                    // Invisible 48dp touch layer; visual row stays dense.
-                    .minimumInteractiveComponentSize()
+                    // No 48dp touch floor here either (§13 deviation).
                     .clickable(enabled = onSessionInfoClick != null) { onSessionInfoClick?.invoke() }
                 .semantics {
                     if (onSessionInfoClick != null) {

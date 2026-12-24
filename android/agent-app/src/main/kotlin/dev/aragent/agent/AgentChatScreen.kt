@@ -41,7 +41,6 @@ import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
@@ -1194,14 +1193,20 @@ private fun PendingAttachmentStrip(
                     onClick = { onRemove(index) },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .minimumInteractiveComponentSize()
-                        .size(20.dp),
+                        .size(48.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = stringResource(R.string.attachment_remove_description),
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                    )
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopEnd,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = stringResource(R.string.attachment_remove_description),
+                            modifier = Modifier
+                                .padding(top = 3.dp, end = 3.dp)
+                                .size(LocalAragentDimensTokens.current.iconSm),
+                        )
+                    }
                 }
             }
         }
