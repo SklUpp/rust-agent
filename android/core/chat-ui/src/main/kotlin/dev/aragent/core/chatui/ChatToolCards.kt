@@ -1897,7 +1897,7 @@ private fun DiffLinesView(
                     // the +/- gutter sign carries the kind.
                     Row(
                         modifier = Modifier
-                            .then(if (softWrap) Modifier.fillMaxWidth() else Modifier),
+                            .then(if (softWrap) Modifier.fillMaxWidth() else Modifier)
                             .padding(horizontal = LocalAragentSpacingTokens.current.sm)
                     ) {
                         Text(

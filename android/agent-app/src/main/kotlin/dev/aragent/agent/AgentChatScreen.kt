@@ -529,6 +529,8 @@ private fun ChatContent(
     LaunchedEffect(listState, state.sessionId) {
         var prevTotal = 0
         var prevViewportHeight = 0
+        var prevAnchorKey: Any? = null
+        var prevAnchorIndex = -1
         snapshotFlow {
             val info = listState.layoutInfo
             // Reverse layout: index 0 is the newest row at the visual
@@ -568,9 +570,13 @@ private fun ChatContent(
                 atContentEnd = info.totalItemsCount > 0 && !listState.canScrollBackward,
                 isProgrammaticScroll = programmaticScrollCount > 0,
                 bottomVisibleIndex = bottomVisible?.index ?: -1,
+                anchorKey = info.visibleItemsInfo.lastOrNull()?.key,
+                anchorIndex = info.visibleItemsInfo.lastOrNull()?.index ?: -1,
+                avgVisibleSizePx = info.visibleItemsInfo.map { it.size }.average().toFloat(),
             )
         }.collect { (stickTriple, jumpSnapshot) ->
             val (total, _, _) = stickTriple
+            val totalChanged = total != prevTotal
             val contentGrew = total > prevTotal
             val viewportHeight = jumpSnapshot.viewportHeightPx
             val viewportShrank = isViewportShrink(prevViewportHeight, viewportHeight)
@@ -596,6 +602,29 @@ private fun ChatContent(
             )
             // Rows below the fold are indices < bottomVisibleIndex.
             unseenBelowCount = jumpSnapshot.bottomVisibleIndex.coerceAtLeast(0)
+            // Append-shift compensation: chronological appends are
+            // prepends in the reversed list; LazyListState anchors by
+            // index+offset, so each new row shifts the scrolled-up
+            // viewport. When the total changed while the same anchor
+            // row (visually topmost visible) stayed on screen, scroll
+            // by the index drift at average row height to hold the
+            // reading position.
+            if (totalChanged &&
+                !jumpSnapshot.atContentEnd &&
+                !jumpSnapshot.isScrollInProgress &&
+                !jumpSnapshot.isProgrammaticScroll &&
+                jumpSnapshot.anchorKey != null &&
+                jumpSnapshot.anchorKey == prevAnchorKey
+            ) {
+                val driftPx = (jumpSnapshot.anchorIndex - prevAnchorIndex) * jumpSnapshot.avgVisibleSizePx
+                if (kotlin.math.abs(driftPx) > 2f) {
+                    withProgrammaticScroll { listState.scrollBy(driftPx) }
+                }
+            }
+            if (jumpSnapshot.anchorKey != null) {
+                prevAnchorKey = jumpSnapshot.anchorKey
+                prevAnchorIndex = jumpSnapshot.anchorIndex
+            }
             // No follow scroll: reverseLayout anchors index 0 at the
             // viewport bottom, so appended/growing rows push content
             // up during layout itself (smooth streaming, no snap).
@@ -615,10 +644,21 @@ private fun ChatContent(
             )
         }
     }
+    // Session switch: listState persists (unkeyed) while stick resets
+    // per session — without this the reversed list would reopen at
+    // the stale numeric index instead of the newest row. Wait for
+    // the first laid-out item, then pin index 0 (clamp snap covers
+    // reverse offset semantics).
+    LaunchedEffect(listState, state.sessionId) {
+        snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
+        listState.scrollToItem(0)
+        if (listState.canScrollBackward) listState.scrollBy(-1_000_000f)
+    }
     // No follow/animate-on-row-change effects: reverseLayout pins the
     // newest row at the bottom during layout itself, so streaming
-    // growth and appends never need scroll calls; animated scrolls
-    // remain jump-pill/send only.
+    // growth needs no scroll calls (exceptions: the session-open pin
+    // above and anchor compensation in the collector); animated
+    // scrolls remain jump-pill/send only.
     val emptyLabel = stringResource(R.string.chat_empty_state)
     val connectionLostTitle = stringResource(R.string.connection_lost_title)
     val serverUnreachable = stringResource(R.string.server_unreachable)
@@ -1782,6 +1822,12 @@ private data class JumpSnapshot(
      *  instead of reading layoutInfo during composition: unseen rows
      *  are indices below it. */
     val bottomVisibleIndex: Int = -1,
+    /** Key/index of the visually topmost visible row (anchor for
+     *  append-shift compensation in the collector) and the average
+     *  visible row size used to price index drift in px. */
+    val anchorKey: Any? = null,
+    val anchorIndex: Int = -1,
+    val avgVisibleSizePx: Float = 0f,
 )
 
 /**
