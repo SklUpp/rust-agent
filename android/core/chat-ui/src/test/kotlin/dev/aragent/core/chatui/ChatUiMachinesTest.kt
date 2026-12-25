@@ -438,12 +438,12 @@ class ChatUiMachinesTest {
         val base = ChatTurnSummary(
             hasAssistant = true, tokensIn = 100L, tokensOut = 50L, cacheRead = null, cacheWrite = 25L,
         )
-        assertEquals(listOf("in", "out", "cache", "duration"), turnFooterCollapsedSegmentKeys(base, 1_000L))
-        assertEquals(listOf("in", "out", "cache"), turnFooterCollapsedSegmentKeys(base.copy(cacheRead = 0L), null))
-        assertEquals(listOf("in", "out", "cache"), turnFooterCollapsedSegmentKeys(base.copy(cacheRead = 2_048L), 0L))
-        // No usage known -> no token segments (duration still collapses).
-        assertEquals(listOf("duration"), turnFooterCollapsedSegmentKeys(base.copy(tokensIn = null), 1_000L))
-        assertEquals(emptyList<String>(), turnFooterCollapsedSegmentKeys(base.copy(hasAssistant = false), 1_000L))
+        assertEquals(listOf("in", "out", "cache"), turnFooterCollapsedSegmentKeys(base))
+        assertEquals(listOf("in", "out", "cache"), turnFooterCollapsedSegmentKeys(base.copy(cacheRead = 0L)))
+        assertEquals(listOf("in", "out", "cache"), turnFooterCollapsedSegmentKeys(base.copy(cacheRead = 2_048L)))
+        // No usage known -> no token segments.
+        assertEquals(emptyList<String>(), turnFooterCollapsedSegmentKeys(base.copy(tokensIn = null)))
+        assertEquals(emptyList<String>(), turnFooterCollapsedSegmentKeys(base.copy(hasAssistant = false)))
     }
 
     @Test
@@ -457,9 +457,10 @@ class ChatUiMachinesTest {
             cost = 0.5,
             premiumRequests = 3L,
         )
-        val collapsed = turnFooterCollapsedSegmentKeys(summary, 1_000L)
+        val collapsed = turnFooterCollapsedSegmentKeys(summary)
         val detail = turnFooterDetailSegmentKeys(summary)
         assertEquals(listOf("rate", "cost", "premium"), detail)
+        assertEquals(listOf("cost", "premium"), detail)
         assertFalse("cache" in detail)
         assertEquals(1, collapsed.count { it == "cache" })
         assertTrue(collapsed.intersect(detail.toSet()).isEmpty())
