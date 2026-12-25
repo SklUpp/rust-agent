@@ -1,7 +1,17 @@
 package dev.aragent.agent
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AskCoordinatorTest {
@@ -58,5 +68,81 @@ class AskCoordinatorTest {
 
         assertSame(queue, removeApprovalsForCall(queue, ""))
         assertSame(queue, removeApprovalsForCall(queue, "   "))
+    }
+
+    private fun askEvent(requestId: String): JsonObject =
+        Json.parseToJsonElement(
+            """{"request_id":"$requestId","call_id":"c","questions":[{"id":"q1","question":"Q?","options":[{"label":"x"}]}]}""",
+        ).jsonObject
+
+    private fun errorResponse() = JsonObject(mapOf("ok" to JsonPrimitive(false), "error" to JsonPrimitive("boom")))
+
+    @Test
+    fun staleFailureDoesNotClobberNewerAsk() = runTest {
+        val state = MutableStateFlow(AgentChatUiState())
+        val gate = CompletableDeferred<JsonObject>()
+        val coordinator = AskCoordinator(
+            state = state,
+            scope = backgroundScope,
+            sendRequest = { _, _ -> gate.await() },
+            responseError = { "boom" },
+            responseErrorCode = { null },
+            toolArgs = { "" },
+        )
+        coordinator.onAskRequested(askEvent("a"))
+        coordinator.respondAsk(listOf(UiAskAnswer(id = "q1", selectedOptions = listOf("x"))), cancelled = false)
+        assertNull(state.value.ask)
+
+        coordinator.onAskRequested(askEvent("b"))
+        state.update { it.copy(askSubmitting = true) }
+        gate.complete(errorResponse())
+        advanceUntilIdle()
+
+        assertEquals("b", state.value.ask?.requestId)
+        assertTrue(state.value.askSubmitting)
+        assertNull(state.value.error)
+    }
+
+    @Test
+    fun failureAfterSessionChangeDoesNotRestore() = runTest {
+        val state = MutableStateFlow(AgentChatUiState())
+        val gate = CompletableDeferred<JsonObject>()
+        val coordinator = AskCoordinator(
+            state = state,
+            scope = backgroundScope,
+            sendRequest = { _, _ -> gate.await() },
+            responseError = { "boom" },
+            responseErrorCode = { null },
+            toolArgs = { "" },
+        )
+        coordinator.onAskRequested(askEvent("a"))
+        coordinator.respondAsk(listOf(UiAskAnswer(id = "q1", selectedOptions = listOf("x"))), cancelled = false)
+        state.update { it.copy(sessionId = "s2") }
+        gate.complete(errorResponse())
+        advanceUntilIdle()
+
+        assertNull(state.value.ask)
+        assertNull(state.value.error)
+    }
+
+    @Test
+    fun failureRestoresAskWhenStillCurrent() = runTest {
+        val state = MutableStateFlow(AgentChatUiState())
+        val gate = CompletableDeferred<JsonObject>()
+        val coordinator = AskCoordinator(
+            state = state,
+            scope = backgroundScope,
+            sendRequest = { _, _ -> gate.await() },
+            responseError = { "boom" },
+            responseErrorCode = { null },
+            toolArgs = { "" },
+        )
+        coordinator.onAskRequested(askEvent("a"))
+        coordinator.respondAsk(listOf(UiAskAnswer(id = "q1", selectedOptions = listOf("x"))), cancelled = false)
+        gate.complete(errorResponse())
+        advanceUntilIdle()
+
+        assertEquals("a", state.value.ask?.requestId)
+        assertEquals("boom", state.value.error)
     }
 }
