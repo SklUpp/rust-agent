@@ -2152,6 +2152,16 @@ python3 .github/scripts/check-docs.py
   Cargo.lock для рёбер base64/uuid/httpdate обновлён (684cc7f1:
   httpdate 1.0.4 добавлен, uuid 1.26.1 под Rust 1.88). Kotlin-consumption
   duration_ms/ts и Phase 0.5 characterization-тесты выполнены.
+- Запушено `b096e9d8` (2026-12-25; диапазон после `3121a16a` без
+  локальных design-patterns §§10-16): QA-аудиты, usage A–G, Phase 0.5
+  тесты VM, measurement-контракт, средняя волна унификации
+  (крейты base64/uuid/httpdate, clipboard, :core:json, меню/tnum),
+  simplifier ×2. Ревью по областям APPROVE (RevScrollVmA,
+  RevCardsFooterA, RevRustTokensA). CI run 51709362052 зелёный
+  (после фиксов redact_text/host-log/ClipEntry/deref/RFC850-теста);
+  APK `~/apk/agent-b096e9d8/` 54,989,334 B, sha256 `5524d628…eac71e8`.
+  Локально в agent/main поверх пуша: тривиальные delta-ханки
+  (мёртвые импорты/SpanStyle-строка) уедут следующим пушем.
 
 ### Правила процесса и UI из рабочих сессий (2026-12-25)
 
