@@ -1,15 +1,15 @@
 name: Aragent CI
 
-# Dedicated CI for the standalone agent branch. Legacy jobs stay on
-# feat/android-apk; this workflow validates and packages only the new contour.
+# Dedicated CI for the standalone agent (single main branch). Legacy jobs stay on
+# the legacy contour; this workflow validates and packages only the new contour.
 on:
   push:
-    branches: [agent/main]
+    branches: [main]
     paths-ignore:
       - "docs/**"
       - "*.md"
   pull_request:
-    branches: [agent/main]
+    branches: [main]
     paths-ignore:
       - "docs/**"
       - "*.md"

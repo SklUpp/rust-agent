@@ -9,12 +9,12 @@ name: Android APK
 # wlynxg/anet uses //go:linkname for net.zoneCache.
 on:
   push:
-    branches: [feat/android-apk]
+    branches: [main]
     paths-ignore:
       - "docs/**"
       - "*.md"
   pull_request:
-    branches: [feat/android-apk]
+    branches: [main]
     paths-ignore:
       - "docs/**"
       - "*.md"

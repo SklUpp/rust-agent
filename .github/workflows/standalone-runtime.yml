@@ -6,7 +6,7 @@ name: Standalone runtime
 # statically linked Android arm64, not a claim of pure-Rust dependencies.
 on:
   push:
-    branches: [main, feat/standalone-runtime]
+    branches: [main]
     tags: ["v*"]
     paths-ignore:
       - "docs/**"
