@@ -142,10 +142,11 @@ fun ChatTurnFooter(
         modifier = modifier
             .fillMaxWidth()
             .clickable { metricsExpanded = !metricsExpanded }
-            // Was bottom=xxl (32dp): text sat high in its block and the
-            // gap to the next block ballooned to 44dp. xs/md restores
-            // the feed rhythm (audit: 20-24dp total to next block).
-            .padding(top = LocalAragentSpacingTokens.current.xs, bottom = LocalAragentSpacingTokens.current.md),
+            // Was bottom=xxl (32dp), then md: composed gap to the next
+            // block also includes Lazy spacedBy(md=12dp) + next block's
+            // top padding, so md summed to ~32dp of void (user QA).
+            // xs here + spacedBy 12 + next top ~4 = ~20dp rhythm.
+            .padding(top = LocalAragentSpacingTokens.current.xs, bottom = LocalAragentSpacingTokens.current.xs),
         verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
     ) {
         Row(
@@ -195,11 +196,11 @@ fun ChatTurnFooter(
                 }
             }
             if (showMetrics) {
-                TurnMetricsRow(
-                    summary = summary,
-                    showDetails = metricsExpanded,
-                    modifier = Modifier.weight(1.2f),
-                )
+                // No weight: segments keep intrinsic width and never
+                // ellipsize (user QA: each token indicator compressed
+                // to "…" under pressure). Pressure lands on the time
+                // label (weight(1f)+Ellipsis, full text in semantics).
+                TurnMetricsRow(summary = summary, showDetails = metricsExpanded)
             }
         }
     }
@@ -282,13 +283,13 @@ private fun TurnMetricsRow(
             key = "premium",
         )
     }
-    // Segment Row, NOT one ellipsizing Text (user QA: the clock/rate
-    // metric was cut to `...` in both collapsed and expanded views).
-    // Token segments (in/out/cache) may ellipsize under real pressure
-    // (weight fill=false); the rate segment carries NO weight and
-    // overflow=Visible — intrinsic width, never truncated, in BOTH
-    // states. Footer tint sits one step dimmer than block fills
-    // (hierarchy ladder: background < footer < ContainerLow < ...).
+    // Segment Row, NOT one ellipsizing Text (user QA: metrics cut to
+    // `...`). Every segment (in/out/cache/rate/cost/premium) renders
+    // at intrinsic width, softWrap=false, overflow=Visible — never
+    // truncated individually; under real pressure the time label
+    // ellipsizes instead (it carries full text in semantics).
+    // Footer tint sits one step dimmer than block fills (hierarchy
+    // ladder: background < footer < ContainerLow < ...).
     val spacing = LocalAragentSpacingTokens.current
     val tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75)
     val metricStyle = MaterialTheme.typography.labelSmall.tnum
@@ -307,15 +308,9 @@ private fun TurnMetricsRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 collapsedSegments.forEach { segment ->
-                    val neverEllipsize = segment.key == "rate"
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
-                        modifier = if (neverEllipsize) {
-                            Modifier
-                        } else {
-                            Modifier.weight(1f, fill = false)
-                        },
                     ) {
                         if (segment.icon != null) {
                             Icon(
@@ -330,8 +325,8 @@ private fun TurnMetricsRow(
                             style = metricStyle,
                             color = tint,
                             maxLines = 1,
-                            softWrap = !neverEllipsize,
-                            overflow = if (neverEllipsize) TextOverflow.Visible else TextOverflow.Ellipsis,
+                            softWrap = false,
+                            overflow = TextOverflow.Visible,
                         )
                     }
                 }
@@ -349,7 +344,8 @@ private fun TurnMetricsRow(
                         style = metricStyle,
                         color = tint,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        softWrap = false,
+                        overflow = TextOverflow.Visible,
                     )
                 }
             }
