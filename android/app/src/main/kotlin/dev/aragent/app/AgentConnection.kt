@@ -522,6 +522,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
             return
         }
         var baseUrl: String? = null
+        var identityVerified = false
         for (attempt in 0 until ROUTER_RETRIES) {
             val status = runCatching { agent.routerStatus() }.getOrNull().orEmpty()
             baseUrl = RouterConfigs.baseUrl(status)
@@ -531,6 +532,25 @@ class AgentConnection(private val context: Context) : AgentBackend {
                     AragentLog.i(AragentLog.TAG_APP, "startRuntimeFor starting router attempt=$attempt state=$state")
                     runCatching { agent.startRouter(routerConfigJson()) }
                         .onFailure { AragentLog.w(AragentLog.TAG_APP, "startRouter threw", it) }
+                }
+            } else if (!identityVerified) {
+                // Re-auth verification (user decision: keep the secret,
+                // harden re-auth): a router that survived this process
+                // (separate :router process) may hold the previous
+                // secret after Keystore-key loss regenerated ours. The
+                // engine still works (apiKey union-merged in Go) but the
+                // panel sends the new secret against the old one -> 401
+                // forever. Probe identity once per bootstrap: identical
+                // config returns status; a different one is rejected,
+                // which is the desync signal -> restart with ours.
+                identityVerified = true
+                val probe = runCatching { agent.startRouter(routerConfigJson()) }.getOrElse { "" }
+                if (probe.contains("different configuration")) {
+                    AragentLog.w(AragentLog.TAG_APP, "startRuntimeFor restarting router: live config differs (secret desync)")
+                    runCatching { agent.stopRouter() }
+                    runCatching { agent.startRouter(routerConfigJson()) }
+                        .onFailure { AragentLog.w(AragentLog.TAG_APP, "startRouter after desync restart threw", it) }
+                    baseUrl = null
                 }
             }
             if (baseUrl != null) break
