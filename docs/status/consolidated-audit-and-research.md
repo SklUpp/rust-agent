@@ -54,25 +54,28 @@ in Russian.
 
 - **Current batch review (`RevDeferredBatch1`):** APPROVE for the 58-file
   working-tree batch after PASS 1 (compile/API) and PASS 2 (behavior/edges)
-  fixes. Commits on `main` (local, push pending): `f9626330f5` (engine),
+  fixes. Commits pushed on `main`: `f9626330f5` (engine),
   `058727dea8` (pi-shell), `7269cef38c` (aragent-android),
-  `583bc56ce6` (Android UI), `f590c2a211` (docs). Earlier fold commits:
-  `4025660b` + compile fix `6366c9ae` (CI green; Aragent `51789151549`,
-  Android APK `51789151452`). These five local commits have **not yet seen CI**
-  and cannot be treated as green until pushed and verified.
-- **Overflow follow-up:** `bridge.overflow` resync + read-only
-  `session.status` probe in working tree; `RevDeferredBatch1` returned
-  APPROVE-WITH-NITS after two fix rounds, then the delta was committed:
-  `6ae3f62619` (engine read-only `session.status` RPC) and `7f33e820b9` (UI
-  resync via status probe + generated DTO). Non-blocking nits to record:
-  bound probe RPC timeout while holding `sessionBusy`; return explicit
-  active/match flag from engine for mismatch vs idle; tighten liveness to
-  post-`applyEvents` accepted events.
+  `583bc56ce6` (Android UI), `f590c2a211` (docs).
+- **Exact-SHA Gate 0 status (2026-12-25):** code HEAD
+  `443716d25db911ce93e9f0d581aea82e102c0a12` (plus docs commits):
+  Aragent CI `51802684050` success, Android APK `51802683994` success,
+  APK downloaded/verified from Aragent CI (`~/apk/agent-443716d2/`,
+  54,756,642 B, sha256
+  `6b820da95d60acfe8122f8ca3ee30f8434d68c009b38858d6c2b1f577d4f5aa3`);
+  §14 recorded; docs closeout commit pending (new docs-lint run expected).
 - **Security audit (`SecurityAuditBatch`):** completed 2026-12-25; findings
-  and fix status in §6. Code fixes for findings 1 (parcel-cost escape
-  mismatch) and 3 (test compile regression) are in working tree pending
-  independent verification/commit; finding 2 (control-event drop) documented
-  residual.
+  and fix status in §6. Findings 1/3 fixed (`38458edb`, `ad00b524`), finding
+  2 accepted documented fail-closed residual.
+- **Overflow follow-up:** committed `6ae3f62619` (read-only `session.status`)
+  and `7f33e820b9` (UI resync/status probe); review APPROVE-WITH-NITS with
+  Wave A residuals recorded in §6/§10.
+- **Plan:** `docs/status/deferred-implementation-plan.md` authored by
+  PlannerGlobalPlan and self-reviewed; corrections applied after two
+  REQUEST-CHANGES passes; final verdict APPROVE.
+- **Overflow non-blocking nits (Wave A):** bound probe RPC timeout while
+  holding `sessionBusy`; return explicit active/match flag from engine for
+  mismatch vs idle; tighten liveness to post-`applyEvents` accepted events.
 - **OMP TS research (double pass each):** upstream
   `https://github.com/can1357/oh-my-pi` pinned at
   `3766207235cff9469925705895436938820722e6` (2026-12-25). Every scout

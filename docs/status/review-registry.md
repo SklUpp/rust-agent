@@ -12,6 +12,30 @@ domain: android
 Cross-crate review ledger transcribed from reviewer reports (chunks 02a–04 + pi-shell + chat-ui + legacy).
 Status legend: findings are **open** unless a later fix batch resolves them; check code before acting.
 
+## Gate 0 batch status (2026-12-25, HEAD `443716d2`)
+
+Verified-fixed in the pushed batch (engine `f9626330`, pi-shell `058727de`,
+aragent-android `7269cef3`, UI `583bc56c`, overflow `6ae3f626`/`7f33e820`,
+security `38458edb`/`ad00b524`, CI fixes `05493691..443716d2`): rewind
+validation/tracker, compaction guard+cooldown, sanitize/history sequencing,
+todo target validation and args bash subshell/truncate, tool argument
+hardening, non-blocking ChannelSink/PendingGate, eval magic deny and runner
+fixes, store temp/atomic fixes, dead eval session/types, SSE typed single
+parse, router cache TTL, web_search hardening, cancel lost-wakeup/policy/
+shell env/dead-state/minimizer gate, UI prefs/TableBlock/footer/WebView/
+edge-to-edge/strings, tool presentation grep/noise and error handling.
+Accepted residuals / still open for Wave A–C:
+- low: bounded bridge channel drops interactive control events under full
+  backlog (fail-closed, documented); Wave A adds reserved/priority control
+  path;
+- overflow nits: bound status-probe timeout, explicit active/match flag,
+  liveness only on post-`applyEvents` accepted events;
+- engine `parcel_cost` duplicate in `bridge.rs` vs exported domain helper;
+- C1a old-session no-compat cleanup, C1b core boundary, C4b UI owner,
+  and all remaining items below remain open unless verified closed by code.
+
+Items below remain the historical ledger; check code before acting.
+
 ## crates/aragent-engine
 
 - `args.rs#bash_command_with_cwd` — `(cd -- '<dir>' && <cmd>)` runs the `;`/`||` tail in the old cwd if `cd` fails; does not constrain absolute/`..` cwd.

@@ -2493,6 +2493,46 @@ UI (chat-ui, этот батч + хвосты прошлого):
   `51789151549` success, Android APK `51789151452` success
   (APK не скачивался — перекрыт следующим батчем).
 
+- Отложенный пакет L1/L2/L3/L11 + UI-аудит (2026-12-25):
+  `f9626330f5` engine (rewind `RewindTracker`, compaction guard,
+  sanitize/history, todo target validation, `bash_command_with_cwd`
+  subshell, single-pass truncate, folds/diff/domain, tool argument
+  fixes, L3b tests), `058727dea8` pi-shell (cancel lost-wakeup и
+  compare-exchange, policy quoting/wrapper, env fallback, output
+  buffer reuse, dead-state `x`, minimizer feature gate),
+  `7269cef38c` aragent-android (non-blocking `ChannelSink` +
+  `bridge.overflow`, `PendingGate`, approval/ask emit вне
+  pending-lock, sanitized log, store temp/atomic fixes, eval magic
+  deny + runner encoding/bash/`_magic_who`, dead eval session/types,
+  SSE single parse, router caches, web_search hardening),
+  `583bc56ce6` Android UI (ModelPicker prefs/scroll gate, TableBlock
+  expand affordance, markdown/footer/WebView cleanup, edge-to-edge/
+  strings, regex/formatter/tool presentation). Документы:
+  `f590c2a211`. Ревью `RevDeferredBatch1` — APPROVE после двух
+  проходов; security audit `SecurityAuditBatch` (independent) —
+  3 findings: escape-cost mismatch `domain.rs` fixed `38458edb`,
+  test-only `retained_count` restored `ad00b524`, control-event drop
+  under backlog accepted documented fail-closed residual (Wave A).
+  Overflow/session.status доработка: `6ae3f62619` read-only
+  `session.status` RPC, `7f33e820b9` Kotlin marker/resync + status
+  probe + helper tests, `ProtocolDtos.kt` regenerated; review
+  APPROVE-WITH-NITS (residual nits: bound probe timeout, explicit
+  active/match flag, accepted-events liveness). CI-фиксы: `05493691`
+  stream delta pattern/eval schema test, `1cb12b38` non-boolean
+  status, `19803166` `booleanOrNull` import, `7857cde3` pi-shell
+  pin binding, `7f9fa87e` SSE wire structs, `db57deb6`/`fa643856`/
+  `23081d4b` docs, `443716d2` multi-thread gate tests.
+  Exact-SHA `443716d25d`: Aragent CI `51802684050` success, Android
+  APK `51802683994` success. APK: 54 756 642 B, sha256
+  `6b820da95d60acfe8122f8ca3ee30f8434d68c009b38858d6c2b1f577d4f5aa3`,
+  `~/apk/agent-443716d2/`; manifest + `libarm64-v8a` native libs +
+  `python314.zip` verified. Решения D1 B+/D4 strict v1/D2-D3
+  временные baseline, старые сессии без совместимости, prelude split
+  и шесть швов — `docs/status/consolidated-audit-and-research.md`
+  §10, план волн —
+  `docs/status/deferred-implementation-plan.md` (self-review
+  PlannerGlobalPlan).
+
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
 слоистая архитектура (архив вне git: `docs/architecture/native-android-agent-architecture.md`),
