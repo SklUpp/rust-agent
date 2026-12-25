@@ -11,7 +11,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -349,26 +350,34 @@ fun TurnDigestRow(
                     MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
             }
-            Text(
-                text = buildAnnotatedString {
-                    val boldPart = if (digest.isRunning) headerText else headerText.substringBefore(" | ")
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = digestNameColor)) { append(boldPart) }
-                    append(headerText.removePrefix(boldPart))
-                },
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                // weight(fill=false): text takes intrinsic width (chevron
-                // sits right after stats) capped at its weighted share —
-                // unweighted pills measure first, so a long header
-                // ellipsizes instead of starving chevron/time (review P2).
-                modifier = Modifier.weight(1f, fill = false),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (expanded) {
-                ChevronGlyph(expanded = expanded)
+            // Single weighted Box owns the flexible width: inside it the
+            // text caps at the box width (weight fill=false) with the
+            // chevron right after intrinsic text; pills after the box
+            // always reach the far edge (review P1: Text+Spacer as two
+            // weighted siblings split the remainder and starved both).
+            Box(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                ) {
+                    Text(
+                        text = buildAnnotatedString {
+                            val boldPart = if (digest.isRunning) headerText else headerText.substringBefore(" | ")
+                            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = digestNameColor)) { append(boldPart) }
+                            append(headerText.removePrefix(boldPart))
+                        },
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f, fill = false),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (expanded) {
+                        ChevronGlyph(expanded = expanded)
+                    }
+                }
             }
-            Spacer(modifier = Modifier.weight(1f))
             DigestTimePill(tools)
             // Turn pill on settled turns, suppressed when identical
             // to the aggregate exec pill above (duplicate pills for

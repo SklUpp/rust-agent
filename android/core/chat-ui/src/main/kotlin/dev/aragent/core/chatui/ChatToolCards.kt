@@ -401,7 +401,7 @@ internal fun ToolTimePill(
         if (label != null) {
             TimePill(label = label, modifier = modifier, onClick = onExpandClick, trailingChevronExpanded = trailingChevron)
         } else if (onExpandClick != null) {
-            HeaderExpandIconButton(contentShown = headerShown, onClick = onExpandClick)
+            HeaderExpandIconButton(contentShown = headerShown, onClick = onExpandClick, modifier = modifier)
         }
         return
     }
@@ -413,7 +413,7 @@ internal fun ToolTimePill(
     if (currentLabel != null) {
         TimePill(label = currentLabel, modifier = modifier, onClick = onExpandClick, trailingChevronExpanded = trailingChevron)
     } else if (onExpandClick != null) {
-        HeaderExpandIconButton(contentShown = headerShown, onClick = onExpandClick)
+        HeaderExpandIconButton(contentShown = headerShown, onClick = onExpandClick, modifier = modifier)
     }
 }
 
@@ -548,13 +548,13 @@ fun ChevronGlyph(expanded: Boolean, modifier: Modifier = Modifier) {
  *  expanded FlowRow header; tap is consumed here and never reaches the
  *  card tap that toggles the block. */
 @Composable
-internal fun HeaderExpandIconButton(contentShown: Boolean, onClick: () -> Unit) {
+internal fun HeaderExpandIconButton(contentShown: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val description = stringResource(
         if (contentShown) R.string.tool_collapse_header else R.string.tool_expand_header,
     )
     IconButton(
         onClick = onClick,
-        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+        modifier = modifier.size(LocalAragentDimensTokens.current.touchTarget),
     ) {
         ChevronGlyph(
             expanded = contentShown,
@@ -739,7 +739,24 @@ fun ToolExecutionCard(
                             ) {
                                 Text(text = nameAnnotated(), style = segmentStyle, color = MaterialTheme.colorScheme.onSurface)
                                 if (useFullCommand) {
-                                    Text(text = " | ", style = segmentStyle, color = MaterialTheme.colorScheme.onSurface)
+                                    // Eval language is the first segment only
+                                    // when it is not the collapsed code fallback
+                                    // (segment builder: language ?: collapsedInput);
+                                    // render it before the command with the same
+                                    // joiner as the collapsed header (review P1).
+                                    val evalLanguage = if (isEvalTool) {
+                                        firstSegment?.takeIf { it != presentation.collapsedInput }
+                                    } else {
+                                        null
+                                    }
+                                    if (evalLanguage != null) {
+                                        Text(
+                                            text = presentation.headerFirstJoiner + insertHeaderBreaks(headerSegmentDisplay(evalLanguage)),
+                                            style = segmentStyle,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                    Text(text = presentation.headerFirstJoiner, style = segmentStyle, color = MaterialTheme.colorScheme.onSurface)
                                     Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
                                         // No maxLines cap: fullCommand keeps raw
                                         // newlines (review P1); softWrap=false +
@@ -749,15 +766,6 @@ fun ToolExecutionCard(
                                             style = AragentMono.label,
                                             color = MaterialTheme.colorScheme.onSurface,
                                             softWrap = false,
-                                        )
-                                    }
-                                    if (isEvalTool && firstSegment != null) {
-                                        // Eval language label lost in the old
-                                        // command-only branch (review P1).
-                                        Text(
-                                            text = presentation.headerFirstJoiner + insertHeaderBreaks(headerSegmentDisplay(firstSegment)),
-                                            style = segmentStyle,
-                                            color = MaterialTheme.colorScheme.onSurface,
                                         )
                                     }
                                 } else {
