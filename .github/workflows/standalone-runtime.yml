@@ -6,16 +6,7 @@ name: Standalone runtime
 # statically linked Android arm64, not a claim of pure-Rust dependencies.
 on:
   push:
-    branches: [main]
     tags: ["v*"]
-    paths-ignore:
-      - "docs/**"
-      - "*.md"
-  pull_request:
-    branches: [main]
-    paths-ignore:
-      - "docs/**"
-      - "*.md"
   workflow_dispatch:
     inputs:
       refresh_patch_lock:
