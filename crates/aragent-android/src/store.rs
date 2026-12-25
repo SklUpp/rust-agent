@@ -255,6 +255,162 @@ impl JsonlSessionStore {
 		let _ = write_meta(&meta_path, &writer.meta);
 		Ok(OpenedSession { header, events, writer: Box::new(writer), corrupt: false })
 	}
+	fn create_sync(&self, session_id: &str, workspace: &str) -> Result<SessionHeader> {
+		let path = self.session_path(session_id)?;
+		let header = SessionHeader::new(session_id, workspace);
+		let mut options = OpenOptions::new();
+		options.write(true).create_new(true);
+		#[cfg(unix)]
+		options.mode(FILE_MODE);
+		let mut file = match options.open(&path) {
+			Ok(file) => file,
+			Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+				return Err(ApiError::conflict("session already exists"));
+			},
+			Err(error) => return Err(io_error(error)),
+		};
+		let mut line = serde_json::to_string(&header).map_err(serialize_error)?;
+		line.push('\n');
+		file.write_all(line.as_bytes()).map_err(io_error)?;
+		file.sync_all().map_err(io_error)?;
+		set_file_mode(&path);
+		let _ = sync_dir(&self.sessions_dir);
+		let meta_path = meta_path_for(&self.sessions_dir, session_id);
+		let _ = write_meta(&meta_path, &SessionMeta::empty(line.len() as u64));
+		Ok(header)
+	}
+
+	fn delete_sync(&self, session_id: &str) -> Result<()> {
+		let path = self.session_path(session_id)?;
+		let lock_path = self.lock_path(session_id)?;
+		let _lock = if path.exists() || lock_path.exists() {
+			Some(self.acquire_lock(session_id)?)
+		} else {
+			None
+		};
+		match fs::remove_file(&path) {
+			Ok(()) => {},
+			Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+			Err(error) => return Err(io_error(error)),
+		}
+		match fs::remove_file(&lock_path) {
+			Ok(()) => {},
+			Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+			Err(error) => return Err(io_error(error)),
+		}
+		let meta_path = meta_path_for(&self.sessions_dir, session_id);
+		match fs::remove_file(&meta_path) {
+			Ok(()) => {},
+			Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+			Err(error) => return Err(io_error(error)),
+		}
+		let _ = sync_dir(&self.sessions_dir);
+		// Best-effort orphan GC: the session is already deleted, so a
+		// failed sweep (or an unreadable journal aborting it) must not
+		// fail the delete. The deleted session's lock is still held;
+		// other sessions' in-flight puts are grace-protected.
+		// The scan+unlink sweep runs inline here: `delete_sync` already
+		// executes on a blocking thread, journals are big, and the
+		// lifecycle gate must not stall on them.
+		let blobs_root = self.sessions_dir.join("blobs");
+		if blobs_root.exists() {
+			if let Some(referenced) = referenced_blob_shas(&self.sessions_dir) {
+				if let Ok(blobs) = BlobStore::new(blobs_root) {
+					let _ = blobs.gc_unreferenced(&referenced);
+				}
+			}
+		}
+		Ok(())
+	}
+
+	fn fork_sync(
+		&self,
+		source_session_id: &str,
+		new_session_id: &str,
+		at_seq: Option<u64>,
+	) -> Result<SessionHeader> {
+		let source_path = self.session_path(source_session_id)?;
+		let new_path = self.session_path(new_session_id)?;
+		if !source_path.exists() {
+			return Err(ApiError::new(ErrorCode::NotFound, "session not found"));
+		}
+		// Snapshot copy without the writer lock: forking the active (even running) session is allowed because fork never mutates the source (legacy fork settles writes, copies, then switches: crates/aragent/src/rpc/session.rs:1828-1830,1900). read_journal drops a torn final line left by a concurrent append (partial-tail recovery in parse_journal), so the copy is a consistent prefix.
+		let parsed = read_journal(&source_path, source_session_id)?;
+		if parsed.corrupt {
+			return Err(ApiError::new(
+				ErrorCode::Corrupt,
+				"session journal is corrupt; fork unavailable (valid prefix is not silently truncated)",
+			));
+		}
+		let prefix: Vec<&JournalEvent> = parsed
+			.events
+			.iter()
+			.filter(|event| at_seq.is_none_or(|seq| event.seq <= seq))
+			.collect();
+		// Unknown entry fails before any write (legacy fork semantics for an
+		// unknown entry id: crates/aragent/src/rpc/session.rs fork validation).
+		if let Some(seq) = at_seq {
+			if seq == 0 {
+				return Err(ApiError::new(
+					ErrorCode::InvalidRequest,
+					"at_seq 0 is invalid; journal seqs start at 1",
+				));
+			}
+			let max_seq = parsed.events.last().map_or(0, |event| event.seq);
+			if seq > max_seq {
+				return Err(ApiError::new(
+					ErrorCode::InvalidRequest,
+					format!("at_seq {seq} is beyond last event seq {max_seq}"),
+				));
+			}
+		}
+		let last_seq = prefix.last().map_or(0, |event| event.seq);
+		// Forked header: fresh id and timestamp, parent provenance (adapted from legacy fork header rewrite: crates/aragent/src/session.rs:5507-5512, kept in place).
+		let header = SessionHeader::forked(
+			new_session_id,
+			parsed.header.workspace.clone(),
+			source_session_id,
+			last_seq,
+		);
+		let mut options = OpenOptions::new();
+		options.write(true).create_new(true);
+		#[cfg(unix)]
+		options.mode(FILE_MODE);
+		let mut file = match options.open(&new_path) {
+			Ok(file) => file,
+			Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+				return Err(ApiError::conflict("session already exists"));
+			},
+			Err(error) => return Err(io_error(error)),
+		};
+		let result = (|file: &mut File| -> Result<()> {
+			let mut line = serde_json::to_string(&header).map_err(serialize_error)?;
+			line.push('\n');
+			file.write_all(line.as_bytes()).map_err(io_error)?;
+			for event in &prefix {
+				let mut line = serde_json::to_string(event).map_err(serialize_error)?;
+				line.push('\n');
+				file.write_all(line.as_bytes()).map_err(io_error)?;
+			}
+			file.sync_all().map_err(io_error)
+		})(&mut file);
+		if let Err(error) = result {
+			let _ = fs::remove_file(&new_path);
+			let _ = sync_dir(&self.sessions_dir);
+			return Err(error);
+		}
+		set_file_mode(&new_path);
+		let _ = sync_dir(&self.sessions_dir);
+		let journal_len = fs::metadata(&new_path)
+			.map(|metadata| metadata.len())
+			.unwrap_or(0);
+		let mut meta = SessionMeta::empty(journal_len);
+		for event in &prefix {
+			meta.apply(&event.kind, event.ts);
+		}
+		let _ = write_meta(&meta_path_for(&self.sessions_dir, new_session_id), &meta);
+		Ok(header)
+	}
 }
 
 /// Blob shas referenced by any live journal in `sessions_dir`, scanned
@@ -345,74 +501,20 @@ impl SessionLog for JsonlSessionStore {
 	}
 
 	async fn create(&self, session_id: &str, workspace: &str) -> Result<SessionHeader> {
-		let path = self.session_path(session_id)?;
-		let header = SessionHeader::new(session_id, workspace);
-		let mut options = OpenOptions::new();
-		options.write(true).create_new(true);
-		#[cfg(unix)]
-		options.mode(FILE_MODE);
-		let mut file = match options.open(&path) {
-			Ok(file) => file,
-			Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-				return Err(ApiError::conflict("session already exists"));
-			},
-			Err(error) => return Err(io_error(error)),
-		};
-		let mut line = serde_json::to_string(&header).map_err(serialize_error)?;
-		line.push('\n');
-		file.write_all(line.as_bytes()).map_err(io_error)?;
-		file.sync_all().map_err(io_error)?;
-		set_file_mode(&path);
-		let _ = sync_dir(&self.sessions_dir);
-		let meta_path = meta_path_for(&self.sessions_dir, session_id);
-		let _ = write_meta(&meta_path, &SessionMeta::empty(line.len() as u64));
-		Ok(header)
+		let store = JsonlSessionStore { sessions_dir: self.sessions_dir.clone() };
+		let session_id = session_id.to_owned();
+		let workspace = workspace.to_owned();
+		tokio::task::spawn_blocking(move || store.create_sync(&session_id, &workspace))
+			.await
+			.map_err(blocking_error)?
 	}
 
 	async fn delete(&self, session_id: &str) -> Result<()> {
-		let path = self.session_path(session_id)?;
-		let lock_path = self.lock_path(session_id)?;
-		let _lock = if path.exists() || lock_path.exists() {
-			Some(self.acquire_lock(session_id)?)
-		} else {
-			None
-		};
-		match fs::remove_file(&path) {
-			Ok(()) => {},
-			Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-			Err(error) => return Err(io_error(error)),
-		}
-		match fs::remove_file(&lock_path) {
-			Ok(()) => {},
-			Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-			Err(error) => return Err(io_error(error)),
-		}
-		let meta_path = meta_path_for(&self.sessions_dir, session_id);
-		match fs::remove_file(&meta_path) {
-			Ok(()) => {},
-			Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-			Err(error) => return Err(io_error(error)),
-		}
-		let _ = sync_dir(&self.sessions_dir);
-		// Best-effort orphan GC: the session is already deleted, so a
-		// failed sweep (or an unreadable journal aborting it) must not
-		// fail the delete. The deleted session's lock is still held;
-		// other sessions' in-flight puts are grace-protected.
-		// The scan+unlink sweep runs off the async runtime: journals
-		// are big and the lifecycle gate must not stall on them.
-		let blobs_root = self.sessions_dir.join("blobs");
-		if blobs_root.exists() {
-			let sessions_dir = self.sessions_dir.clone();
-			let _ = tokio::task::spawn_blocking(move || {
-				if let Some(referenced) = referenced_blob_shas(&sessions_dir) {
-					if let Ok(blobs) = BlobStore::new(blobs_root) {
-						let _ = blobs.gc_unreferenced(&referenced);
-					}
-				}
-			})
-			.await;
-		}
-		Ok(())
+		let store = JsonlSessionStore { sessions_dir: self.sessions_dir.clone() };
+		let session_id = session_id.to_owned();
+		tokio::task::spawn_blocking(move || store.delete_sync(&session_id))
+			.await
+			.map_err(blocking_error)?
 	}
 
 	async fn fork(
@@ -421,87 +523,14 @@ impl SessionLog for JsonlSessionStore {
 		new_session_id: &str,
 		at_seq: Option<u64>,
 	) -> Result<SessionHeader> {
-		let source_path = self.session_path(source_session_id)?;
-		let new_path = self.session_path(new_session_id)?;
-		if !source_path.exists() {
-			return Err(ApiError::new(ErrorCode::NotFound, "session not found"));
-		}
-		// Snapshot copy without the writer lock: forking the active (even running) session is allowed because fork never mutates the source (legacy fork settles writes, copies, then switches: crates/aragent/src/rpc/session.rs:1828-1830,1900). read_journal drops a torn final line left by a concurrent append (partial-tail recovery in parse_journal), so the copy is a consistent prefix.
-		let parsed = read_journal(&source_path, source_session_id)?;
-		if parsed.corrupt {
-			return Err(ApiError::new(
-				ErrorCode::Corrupt,
-				"session journal is corrupt; fork unavailable (valid prefix is not silently truncated)",
-			));
-		}
-		let prefix: Vec<&JournalEvent> = parsed
-			.events
-			.iter()
-			.filter(|event| at_seq.is_none_or(|seq| event.seq <= seq))
-			.collect();
-		// Unknown entry fails before any write (legacy fork semantics for an
-		// unknown entry id: crates/aragent/src/rpc/session.rs fork validation).
-		if let Some(seq) = at_seq {
-			if seq == 0 {
-				return Err(ApiError::new(
-					ErrorCode::InvalidRequest,
-					"at_seq 0 is invalid; journal seqs start at 1",
-				));
-			}
-			let max_seq = parsed.events.last().map_or(0, |event| event.seq);
-			if seq > max_seq {
-				return Err(ApiError::new(
-					ErrorCode::InvalidRequest,
-					format!("at_seq {seq} is beyond last event seq {max_seq}"),
-				));
-			}
-		}
-		let last_seq = prefix.last().map_or(0, |event| event.seq);
-		// Forked header: fresh id and timestamp, parent provenance (adapted from legacy fork header rewrite: crates/aragent/src/session.rs:5507-5512, kept in place).
-		let header = SessionHeader::forked(
-			new_session_id,
-			parsed.header.workspace.clone(),
-			source_session_id,
-			last_seq,
-		);
-		let mut options = OpenOptions::new();
-		options.write(true).create_new(true);
-		#[cfg(unix)]
-		options.mode(FILE_MODE);
-		let mut file = match options.open(&new_path) {
-			Ok(file) => file,
-			Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-				return Err(ApiError::conflict("session already exists"));
-			},
-			Err(error) => return Err(io_error(error)),
-		};
-		let result = (|file: &mut File| -> Result<()> {
-			let mut line = serde_json::to_string(&header).map_err(serialize_error)?;
-			line.push('\n');
-			file.write_all(line.as_bytes()).map_err(io_error)?;
-			for event in &prefix {
-				let mut line = serde_json::to_string(event).map_err(serialize_error)?;
-				line.push('\n');
-				file.write_all(line.as_bytes()).map_err(io_error)?;
-			}
-			file.sync_all().map_err(io_error)
-		})(&mut file);
-		if let Err(error) = result {
-			let _ = fs::remove_file(&new_path);
-			let _ = sync_dir(&self.sessions_dir);
-			return Err(error);
-		}
-		set_file_mode(&new_path);
-		let _ = sync_dir(&self.sessions_dir);
-		let journal_len = fs::metadata(&new_path)
-			.map(|metadata| metadata.len())
-			.unwrap_or(0);
-		let mut meta = SessionMeta::empty(journal_len);
-		for event in &prefix {
-			meta.apply(&event.kind, event.ts);
-		}
-		let _ = write_meta(&meta_path_for(&self.sessions_dir, new_session_id), &meta);
-		Ok(header)
+		let store = JsonlSessionStore { sessions_dir: self.sessions_dir.clone() };
+		let source_session_id = source_session_id.to_owned();
+		let new_session_id = new_session_id.to_owned();
+		tokio::task::spawn_blocking(move || {
+			store.fork_sync(&source_session_id, &new_session_id, at_seq)
+		})
+		.await
+		.map_err(blocking_error)?
 	}
 }
 

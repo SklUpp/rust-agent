@@ -84,6 +84,8 @@ fn runner_hash(content: &str) -> u64 {
 
 /// Stage the runner script under `staging_root`, keyed by content
 /// hash. `None` falls back to the host temp root.
+/// Synchronous filesystem staging: async-runtime callers must run this
+/// via `tokio::task::spawn_blocking` (see `Kernel::start_with_timeout`).
 pub(crate) fn stage_runner(
 	_language: EvalLanguage,
 	_program: &Path,

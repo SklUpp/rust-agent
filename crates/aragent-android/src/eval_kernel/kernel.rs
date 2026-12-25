@@ -120,11 +120,16 @@ impl Kernel {
 		cancellation: CancellationToken,
 		timeout: Duration,
 	) -> Result<Self, EvalError> {
-		let script = languages::stage_runner(
-			spawn.language,
-			&spawn.runtime.program,
-			Some(&spawn.staging_dir),
-		)?;
+		let staging_language = spawn.language;
+		let staging_program = spawn.runtime.program.clone();
+		let staging_root = spawn.staging_dir.clone();
+		let script = tokio::task::spawn_blocking(move || {
+			languages::stage_runner(staging_language, &staging_program, Some(&staging_root))
+		})
+		.await
+		.map_err(|error| {
+			EvalError::Kernel(format!("runner staging blocking task failed: {error}"))
+		})??;
 		let argv = languages::argv(spawn.language, &spawn.runtime.program, &script);
 		let env = build_child_env(&spawn.runtime.env, &spawn.extra_env);
 		// Runtime (not compile-time) gate: the bridge prelude parses only
