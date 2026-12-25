@@ -110,13 +110,15 @@ posture. It does not pre-decide options B–D below.
 - Compatibility: harmless in-process magics and magic-like literals must
   stay allowed (`policy.rs:1220-1224` fixtures: `%time`, `%who`,
   `print('!ls')`, modulo, `'%pip install x'` in a string). Skill snippets
-  using denied magics will error with the `bash` hint until/unless a
-  final decision opens a scoped path.
+  using denied magics will error — with the `bash` hint only where
+  runner dispatch is reached; on a host-denied cell the bare host Deny
+  applies (§3) — until/unless a final decision opens a scoped path.
 - Scope if implemented later: `crates/aragent-android/src/policy.rs`
   (tabular tiers), `crates/aragent-android/src/eval_kernel/runners/runner.py`
   (`transform_cell`, dispatch tables, hint text), parity tests on both
-  sides. No frozen `crates/pi-agent/` changes. Coordination with the
-  prelude split (§A1) on `runner.py` ordering applies.
+  sides. No frozen `crates/pi-agent/` changes. The prelude side is
+  already split (§A1: `prelude_core.py`/`prelude_bridge.py`); future
+  `runner.py` edits stay single-owner.
 
 ## 6. Decision requested
 

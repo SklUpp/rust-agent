@@ -118,20 +118,27 @@ Actions:
 ### A1. Split prelude (do not delete)
 - Files: `crates/aragent-android/src/eval_kernel/runners/prelude.py` →
   new `prelude_core.py` + `prelude_bridge.py`;
-  `crates/aragent-android/src/eval_kernel/languages.rs:18-32` (`PY_PRELUDE`,
-  `ScriptAssets`); `eval_kernel/kernel.rs:119,127-138,150-155`;
-  `eval_kernel/port.rs:224,310` (`extra_env` currently `HashMap::new()`);
-  `runner.py:887` env allowlist; eval tests.
-- Changes: core always loaded (`display`, core helpers); bridge helpers
-  (`env`, URI read helpers, `parallel`/`pipeline`, `budget`, `log`, `phase`,
-  `tool`, `completion`, `agent`) loaded only when `PI_TOOL_BRIDGE_URL` is
-  present. Kernel spawn uses `.env_clear().envs(&env)` with `extra_env`
-  merged at `kernel.rs:119`; `port.rs:224` builds runtime from `kernel_env()`
-  and `port.rs:310` passes `extra_env: HashMap::new()`, so `PI_TOOL_BRIDGE_URL`
-  cannot reach the kernel today unless the host populates `extra_env`.
-  Verify/propagate the env through that host hook (runner allowlist alone is
-  insufficient) and add a test proving `extra_env` reaches the child; runtime
-  decision, not compile-time.
+  `crates/aragent-android/src/eval_kernel/languages.rs` (`PY_PRELUDE_CORE`/
+  `PY_PRELUDE_BRIDGE`, `BRIDGE_URL_ENV`, `bridge_prelude_enabled`,
+  `ScriptAssets`); `eval_kernel/kernel.rs` (`build_child_env`, startup
+  `run_startup(..., env)` calls); `eval_kernel/port.rs`
+  (`bridge_extra_env`/`host_bridge_env`, `KernelSpawn.extra_env`,
+  per-cell env); `runner.py:887` env allowlist (unchanged); eval tests.
+- Changes: core always loaded (`display`, endpoint-free local helpers, and
+  minimal unavailable-fallbacks for bridge-dependent names so no helper
+  name is ever missing); bridge helpers (`tool`, `completion`, `agent`,
+  `_bridge_call`, `_concurrency_limit`, `_Budget`/`budget`) loaded only when
+  `PI_TOOL_BRIDGE_URL` is present and non-blank. Endpoint-free helpers (`env`,
+  local read/write/output, URI/path resolution, `parallel`/`pipeline`, `log`,
+  `phase`) stay in core because they do not use the host bridge on Android
+  and moving them would regress cold cells with `NameError`. Kernel spawn
+  uses `.env_clear().envs(&env)` with `extra_env` merged at `kernel.rs`
+  (`build_child_env`); host propagation forwards only `PI_TOOL_BRIDGE_URL`
+  through `port.rs` `bridge_extra_env`/`host_bridge_env` (runner allowlist
+  alone is insufficient), and startup executions receive the merged child
+  env so the runner does not strip the managed key before prelude execution.
+  Runtime tests cover merged-env propagation, startup env visibility, and
+  present/absent/blank gating; runtime decision, not compile-time.
 - Acceptance: cold-start parses only core; bridge loads when env set and not
   otherwise; no missing-helper regressions; env propagation test green.
 - Order: before A7 (prelude read helper) and C8 (prelude references). Risk:
