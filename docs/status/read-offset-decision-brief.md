@@ -50,12 +50,12 @@ Active contour today is contradictory (verified in current code):
   `workspace.rs:294-305` that suggests `:1` / `:{total}` selectors.
 - Test double disagrees: production uses `saturating_sub(1)` so `offset:1`
   starts at the first line (`workspace.rs:274-277`), while `MemoryWorkspace`
-  at `crates/aragent-engine/src/engine.rs:3164-3169` (impl `:3147-3170`) does
+  at `crates/aragent-engine/src/engine.rs:3183-3188` (impl `:3166-3189`) does
   `.skip(offset.unwrap_or(0))` — `offset:1` skips the first line there
   (`offset:0` is first line in both). Same argument, different window
   depending on host. Other `Workspace` doubles: `BarrierWorkspace` at
-  `engine.rs:5944-5957` disregards offset/limit (`_offset`/`_limit`), while
-  `FailSecondReadWorkspace` at `engine.rs:7572-7594` forwards them
+  `engine.rs:6009-6022` disregards offset/limit (`_offset`/`_limit`), while
+  `FailSecondReadWorkspace` at `engine.rs:7637-7659` forwards them
   unchanged.
 - UI and prelude already assume 1-based:
   `android/core/chat-ui/src/main/kotlin/dev/aragent/core/chatui/ToolPresentation.kt:2046-2056` clamps
@@ -107,7 +107,7 @@ API shape (option B below remains open).
 ## 4. Options
 | Option | Pros | Cons / risk | Recommendation |
 |---|---|---|---|
-| **A. Keep current** | No change | Schema/impl/test-double contradiction persists; `offset:1` means first line in production (`workspace.rs:277`) but second line in `MemoryWorkspace` (`engine.rs:3166`); upstream divergence grows | No |
+| **A. Keep current** | No change | Schema/impl/test-double contradiction persists; `offset:1` means first line in production (`workspace.rs:277`) but second line in `MemoryWorkspace` (`engine.rs:3185`); upstream divergence grows | No |
 | **B. Full upstream path-only schema** (drop `offset`/`limit` args; selector only) | Exact parity; one grammar to document and test | Breaking: engine schema consumers, UI `ToolPresentation`, prelude, and models/hosts emitting `offset`/`limit` must all migrate at once; `offset:0` callers break hard | No for this release; candidate long-term shape |
 | **C. Compatibility bridge (active contour only)** — 1-based args, refuse 0/non-integer, negative-without-limit = tail, inline selector as accepted alias, conflict = error | Upstream-observable semantics; non-breaking for well-formed 1-based callers; fixes the contradiction in one contour-wide pass; frozen pi-agent untouched | `offset:0`-as-first-line callers now error (upstream-identical); selector grammar + conflict rules add surface to specify and test | **Provisional recommendation** |
 
@@ -122,7 +122,7 @@ API shape (option B below remains open).
   (schema/validation), `crates/aragent-engine/src/ports.rs`
   (`Workspace::read_text` offset type), `crates/aragent-engine/src/args.rs`
   (signed parsing), `crates/aragent-engine/src/engine.rs`
-  (`MemoryWorkspace` at `engine.rs:3164-3169` + doubles at `:5944`, `:7572`), `tools/eval.rs`
+  (`MemoryWorkspace` at `engine.rs:3183-3188` + doubles at `:6009`, `:7637`), `tools/eval.rs`
   test double (`eval.rs:272-273`), `crates/aragent-android/src/workspace.rs`
   (windowed + in-memory paths incl. beyond-EOF text at `:299-305`),
   `ToolPresentation.kt:2046-2056`, prelude read helper in
