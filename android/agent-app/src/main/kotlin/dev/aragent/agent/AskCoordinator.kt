@@ -301,6 +301,7 @@ internal class AskCoordinator(
                 clearInFlightAsk(requestId)
             }
         }
+    }
 
     /** `android.util.Log` throws on the JVM stub in local unit tests;
      *  swallow that (same pattern as AragentLog in :core:data, which
