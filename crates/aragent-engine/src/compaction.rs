@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::{
-	domain::{EventKind, Message, MessageRole, ModelRequest},
+	domain::{EventKind, HistoryEntry, Message, MessageRole, ModelRequest},
 	engine::SessionActor,
 	ports::{COMPACTION_SUMMARY_PREFIX, CancelSignal, ModelGateway, estimate_message_tokens},
 };
@@ -42,15 +42,15 @@ const COMPACTION_ERROR_COOLDOWN: Duration = Duration::from_secs(60);
 /// the kept tail, so pairing survives, only its prompting user row is
 /// folded into the summary.
 fn find_compaction_cut(
-	history: &[Message],
+	history: &[HistoryEntry],
 	keep_recent: u64,
 	assistant_too: bool,
 ) -> Option<(usize, u64)> {
 	let mut acc = 0u64;
 	for idx in (0..history.len()).rev() {
-		acc = acc.saturating_add(estimate_message_tokens(&history[idx]));
-		let boundary = history[idx].role == MessageRole::User
-			|| (assistant_too && history[idx].role == MessageRole::Assistant);
+		acc = acc.saturating_add(estimate_message_tokens(&history[idx].message));
+		let boundary = history[idx].message.role == MessageRole::User
+			|| (assistant_too && history[idx].message.role == MessageRole::Assistant);
 		if acc >= keep_recent && boundary && idx > 0 {
 			return Some((idx, acc));
 		}
@@ -131,7 +131,7 @@ impl SessionActor {
 		{
 			return;
 		}
-		if self.history_seqs.len() != self.history.len() || self.history.len() < 2 {
+		if self.history.len() < 2 {
 			return;
 		}
 		let keep_recent = self
@@ -152,11 +152,11 @@ impl SessionActor {
 		// summary has nothing new to fold into it.
 		let dropped_has_real = self.history[..cut_idx]
 			.iter()
-			.any(|message| !message.text.starts_with(COMPACTION_SUMMARY_PREFIX));
+			.any(|entry| !entry.message.text.starts_with(COMPACTION_SUMMARY_PREFIX));
 		if !dropped_has_real {
 			return;
 		}
-		let compacted_until_seq = self.history_seqs[cut_idx - 1];
+		let compacted_until_seq = self.history[cut_idx - 1].seq;
 		let mut previous_summary: Option<String> = None;
 		let mut conversation = String::new();
 		let mut input_truncated = false;
@@ -179,7 +179,8 @@ impl SessionActor {
 				false
 			}
 		};
-		'build: for message in &self.history[..cut_idx] {
+		'build: for entry in &self.history[..cut_idx] {
+			let message = &entry.message;
 			if message.text.starts_with(COMPACTION_SUMMARY_PREFIX) {
 				previous_summary = Some(Self::unwrap_summary_fence(
 					message.text[COMPACTION_SUMMARY_PREFIX.len()..].trim(),

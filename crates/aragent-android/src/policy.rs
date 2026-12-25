@@ -1080,10 +1080,15 @@ mod tests {
 		BashAwarePolicy::new(ToolPolicy::new(config))
 	}
 
+	fn config_with(tool: &str, action: PolicyAction) -> PolicyConfig {
+		let mut config = PolicyConfig::default();
+		config.overrides.insert(tool.to_string(), action);
+		config
+	}
+
 	#[test]
 	fn destructive_bash_is_denied_even_when_matrix_allows() {
-		let mut config = PolicyConfig::default();
-		config.bash = PolicyAction::Allow;
+		let config = config_with("bash", PolicyAction::Allow);
 		let policy = policy(config);
 		assert_eq!(policy.evaluate("bash", &json!({ "command": "rm -rf /" })), PolicyAction::Deny);
 		assert_eq!(
@@ -1095,16 +1100,14 @@ mod tests {
 	#[test]
 	fn prompt_verdict_follows_matrix() {
 		// YOLO default: matrix Allow lets a Prompt-tier command through.
-		let mut config = PolicyConfig::default();
-		config.bash = PolicyAction::Allow;
+		let config = config_with("bash", PolicyAction::Allow);
 		assert_eq!(
 			policy(config).evaluate("bash", &json!({ "command": "rm -rf ~" })),
 			PolicyAction::Allow
 		);
 
 		// An explicit Ask matrix still prompts for the same command.
-		let mut config = PolicyConfig::default();
-		config.bash = PolicyAction::Ask;
+		let config = config_with("bash", PolicyAction::Ask);
 		assert_eq!(
 			policy(config).evaluate("bash", &json!({ "command": "rm -rf ~" })),
 			PolicyAction::Ask
@@ -1113,30 +1116,26 @@ mod tests {
 
 	#[test]
 	fn matrix_deny_is_not_raised_by_policy_prompt() {
-		let mut config = PolicyConfig::default();
-		config.bash = PolicyAction::Deny;
+		let config = config_with("bash", PolicyAction::Deny);
 		let policy = policy(config);
 		assert_eq!(policy.evaluate("bash", &json!({ "command": "rm -rf ~" })), PolicyAction::Deny);
 	}
 
 	#[test]
 	fn benign_bash_follows_matrix() {
-		let mut config = PolicyConfig::default();
-		config.bash = PolicyAction::Allow;
+		let config = config_with("bash", PolicyAction::Allow);
 		assert_eq!(
 			policy(config).evaluate("bash", &json!({ "command": "ls -la" })),
 			PolicyAction::Allow
 		);
 
-		let mut config = PolicyConfig::default();
-		config.bash = PolicyAction::Ask;
+		let config = config_with("bash", PolicyAction::Ask);
 		assert_eq!(
 			policy(config).evaluate("bash", &json!({ "command": "ls -la" })),
 			PolicyAction::Ask
 		);
 
-		let mut config = PolicyConfig::default();
-		config.bash = PolicyAction::Deny;
+		let config = config_with("bash", PolicyAction::Deny);
 		assert_eq!(
 			policy(config).evaluate("bash", &json!({ "command": "ls -la" })),
 			PolicyAction::Deny
@@ -1145,8 +1144,7 @@ mod tests {
 
 	#[test]
 	fn malformed_bash_args_fail_closed() {
-		let mut config = PolicyConfig::default();
-		config.bash = PolicyAction::Allow;
+		let config = config_with("bash", PolicyAction::Allow);
 		let policy = policy(config);
 		assert_eq!(policy.evaluate("bash", &json!({})), PolicyAction::Deny);
 		assert_eq!(policy.evaluate("bash", &json!({ "command": "" })), PolicyAction::Deny);
@@ -1157,21 +1155,12 @@ mod tests {
 
 	#[test]
 	fn read_write_edit_unchanged() {
-		let config = PolicyConfig {
-			read: PolicyAction::Allow,
-			write: PolicyAction::Ask,
-			edit: PolicyAction::Deny,
-			bash: PolicyAction::Ask,
-			glob: PolicyAction::Allow,
-			grep: PolicyAction::Ask,
-			ast_grep: PolicyAction::Deny,
-			todo: PolicyAction::Allow,
-			think: PolicyAction::Allow,
-			web_search: PolicyAction::Allow,
-			ask: PolicyAction::Allow,
-			ast_edit: PolicyAction::Allow,
-			eval: PolicyAction::Allow,
-		};
+		let mut config = PolicyConfig::default();
+		config.overrides.insert("write".to_string(), PolicyAction::Ask);
+		config.overrides.insert("edit".to_string(), PolicyAction::Deny);
+		config.overrides.insert("bash".to_string(), PolicyAction::Ask);
+		config.overrides.insert("grep".to_string(), PolicyAction::Ask);
+		config.overrides.insert("ast_grep".to_string(), PolicyAction::Deny);
 		let policy = policy(config);
 		assert_eq!(policy.evaluate("read", &json!({ "path": "a.txt" })), PolicyAction::Allow);
 		assert_eq!(
@@ -1191,8 +1180,7 @@ mod tests {
 	}
 
 	fn eval_policy(eval: PolicyAction) -> BashAwarePolicy {
-		let mut config = PolicyConfig::default();
-		config.eval = eval;
+		let config = config_with("eval", eval);
 		policy(config)
 	}
 

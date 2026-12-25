@@ -6,8 +6,26 @@ use crate::{
 	args::{ensure_only_keys, required_nonempty_str, truncate_head},
 	diff::{diff_lines_from_ops, diff_ops, numbered_diff, numbered_diff_from_ops},
 	domain::{ApiError, Result},
-	ports::{AstEditPreview, StagedAstEdit, StagedAstEditFile, Tool, ToolContext, ToolExecution, is_cancelled, stable_text_hash},
+	ports::{AstEditPreview, Tool, ToolContext, ToolExecution, is_cancelled, stable_text_hash},
 };
+
+/// One staged ast_edit file awaiting `write xd://resolve` (legacy
+/// PendingStore/staged_ops shape, crates/pi-agent/src/tools/pending.rs:1-12):
+/// the preview-time content hash gates the apply.
+#[derive(Debug, Clone)]
+pub(crate) struct StagedAstEditFile {
+	pub(crate) path: String,
+	pub(crate) before_hash: u64,
+	pub(crate) before: String,
+	pub(crate) after: String,
+	pub(crate) replacements: u32,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct StagedAstEdit {
+	pub(crate) label: String,
+	pub(crate) files: Vec<StagedAstEditFile>,
+}
 
 /// Slice-2 caps (OMP/legacy schemas carry no explicit ceilings).
 const MAX_AST_EDIT_OPS: usize = 16;

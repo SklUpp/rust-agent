@@ -5,8 +5,11 @@ use serde_json::{Value, json};
 use crate::{
 	args::{ensure_only_keys, optional_str, required_str},
 	domain::{ApiError, Result},
-	ports::{TodoOp, TodoPhase, Tool, ToolContext, ToolExecution, is_cancelled},
-	todo::{apply_todo_params, format_todo_summary, resolve_todo_params, todo_completion_transitions},
+	ports::{Tool, ToolContext, ToolExecution, is_cancelled},
+	todo::{
+		TodoOp, TodoPhase, apply_todo_params, format_todo_summary, resolve_todo_params,
+		todo_completion_transitions,
+	},
 };
 
 /// `todo` tool: phased todo state machine (legacy

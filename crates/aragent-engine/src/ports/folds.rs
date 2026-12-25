@@ -151,12 +151,7 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 			Some(ts) => ts.max(event.ts),
 			None => event.ts,
 		});
-		apply_history_event(
-			&mut history.messages,
-			&mut history.history_seqs,
-			&mut history.prompt_records,
-			event,
-		);
+		apply_history_event(&mut history.entries, &mut history.prompt_records, event);
 		match &event.kind {
 			EventKind::UserMessage { turn_id, data } => {
 				if insert_seen(&mut seen_user_turns, turn_id) {
@@ -717,8 +712,8 @@ mod tests {
 	#[test]
 	fn open_fold_empty_journal_is_empty() {
 		let fold = fold_open_session(&[], None);
-		assert!(fold.history.messages.is_empty());
-		assert!(fold.history.history_seqs.is_empty());
+		assert!(fold.history.entries.is_empty());
+		assert!(fold.history.seqs().is_empty());
 		assert!(fold.history.prompt_records.is_empty());
 		assert!(fold.interrupted_calls.is_empty());
 		assert!(fold.interrupted_turns.is_empty());
@@ -750,10 +745,16 @@ mod tests {
 			assistant(8, "t2", "m-synth", 99, &[], true),
 		];
 		let fold = fold_open_session(&events, None);
-		assert_eq!(fold.history.history_seqs, vec![1, 2, 3, 4, 6, 7]);
-		assert_eq!(fold.history.messages.len(), 6);
-		assert_eq!(fold.history.messages[2].role, MessageRole::Tool);
-		assert_eq!(fold.history.messages[2].text, "done");
+		assert_eq!(fold.history.seqs(), vec![1, 2, 3, 4, 6, 7]);
+		assert_eq!(fold.history.entries.len(), 6);
+		assert_eq!(fold.history.entries[2].message.role, MessageRole::Tool);
+		assert_eq!(fold.history.entries[2].message.text, "done");
+		// Parent chain skips the non-message seqs (5 finished, 8
+		// synthetic): entry parents point at the previous entry seq.
+		assert_eq!(
+			fold.history.entries.iter().map(|entry| entry.parent_seq).collect::<Vec<_>>(),
+			vec![None, Some(1), Some(2), Some(3), Some(4), Some(6)]
+		);
 		assert_eq!(fold.interrupted_turns, vec!["t2".to_string()]);
 		assert_eq!(fold.interrupted_calls, vec!["c2".to_string()]);
 		assert_eq!(fold.turns.len(), 2);
@@ -869,10 +870,11 @@ mod tests {
 		];
 		let fold = fold_open_session(&events, None);
 		// Summary heads the kept tail; seqs are no longer ascending.
-		assert_eq!(fold.history.history_seqs, vec![4, 2, 3]);
-		assert_eq!(fold.history.messages.len(), 3);
-		assert_eq!(fold.history.messages[0].role, MessageRole::User);
-		assert!(fold.history.messages[0].text.contains("<summary>\nsum\n</summary>"));
+		assert_eq!(fold.history.seqs(), vec![4, 2, 3]);
+		assert_eq!(fold.history.entries.len(), 3);
+		assert_eq!(fold.history.entries[0].message.role, MessageRole::User);
+		assert!(fold.history.entries[0].message.text.contains("<summary>\nsum\n</summary>"));
+		assert_eq!(fold.history.entries[0].parent_seq, Some(1));
 		assert_eq!(fold.turns.len(), 1);
 		assert_eq!(fold.turns[0].status, "interrupted");
 		assert_eq!(fold.turns[0].seq_end, Some(3), "compaction does not extend the turn");

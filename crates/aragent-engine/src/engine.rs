@@ -17,20 +17,20 @@ use crate::{
 	diff::*,
 	domain::{
 		AgentEvent, ApiError, AskAnswer, AskOption, AskQuestion, AssistantMessageData, ContextUsage,
-		ErrorCode, EventKind, JournalEvent, Message, MessageRole, ModelDelta, ModelRequest,
-		ModelUsage, Result, SessionSnapshot, ToolCall, ToolResultData, TurnFinishedData, TurnStatus,
-		UserMessageData, now_ms, unique_id, validate_session_id,
+		ErrorCode, EventKind, HistoryEntry, JournalEvent, Message, MessageRole, ModelDelta,
+		ModelRequest, ModelUsage, Result, SessionSnapshot, ToolCall, ToolResultData,
+		TurnFinishedData, TurnStatus, UserMessageData, now_ms, unique_id, validate_session_id,
 	},
 	policy::PolicyAction,
 	ports::{
 		ApprovalDecision, ApprovalPort, ApprovalPrompt, AskOutcome, AskPort, AskPrompt, CancelSignal,
 		DeltaCallback, EventSink, EvalKernelPort, FileSearch, GrepRequest, ModelGateway, OpenedSession, Policy,
-		PromptRecord, SessionLog, SessionWriter, Shell, ShellProgressCallback, StagedAstEdit,
-		StagedAstEditFile, ToolConcurrency, ToolContext, ToolExecution, ToolInvoker, ToolProgress,
-		ToolProgressBuffer, UnavailableAskPort, UnavailableWebSearchPort, WebSearchPort,
-		WebSearchRequest, Workspace, MAX_NESTED_DEPTH, apply_history_event,
-		ensure_known_tool, evict_oldest_prompt_records, history_snapshot_from_events, is_cancelled,
-		sanitize_history_with_seqs, stable_text_hash, todo_phases_from_events, wait_cancelled,
+		PromptRecord, SessionLog, SessionWriter, Shell, ShellProgressCallback, ToolConcurrency,
+		ToolContext, ToolExecution, ToolInvoker, ToolProgress, UnavailableAskPort,
+		UnavailableWebSearchPort, WebSearchPort, WebSearchRequest, Workspace, MAX_NESTED_DEPTH,
+		apply_history_event, ensure_known_tool, evict_oldest_prompt_records,
+		history_snapshot_from_events, is_cancelled, sanitize_history_entries, stable_text_hash,
+		todo_phases_from_events, wait_cancelled,
 	},
 	protocol::{
 		ApprovalRespondParams, AskRespondParams, QueueDropParams, QueueListParams,
@@ -39,16 +39,8 @@ use crate::{
 		parse_params,
 	},
 	todo::*,
-	tools::{execute_todo_with_state, parse_ask_questions, shared_registry},
+	tools::{StagedAstEdit, execute_todo_with_state, parse_ask_questions, shared_registry},
 	turn_loop::{AssistantOutcome, AttemptOutcome, BatchOutcome, TurnState},
-};
-
-/// Todo state-machine types live in `ports` (shared with the todo
-/// tool's `ToolContext` state); re-exported here for `crate::todo`
-/// and the actor's own uses.
-pub(crate) use crate::ports::{
-	DEFAULT_TODO_INIT_PHASE, TodoCompletionTransition, TodoInitListEntry, TodoItem, TodoOp,
-	TodoParams, TodoPhase, TodoStatus,
 };
 
 pub use crate::compaction::{COMPACTION_KEEP_RECENT_TOKENS, COMPACTION_THRESHOLD_PERCENT};
@@ -370,11 +362,11 @@ impl RewindTracker {
 pub(crate) struct SessionActor {
 	pub(crate) session_id: String,
 	writer: Box<dyn SessionWriter>,
-	pub(crate) history: Vec<Message>,
-	/// Journal seq parallel to `history` (invariant maintained by the
-	/// single `apply_history_event` fold): compaction cuts and the
-	/// journaled `compacted_until_seq` read this vector.
-	pub(crate) history_seqs: Vec<u64>,
+	/// Stored history entries: message plus journal seq and linear
+	/// `parent_seq` chain in one row (maintained by the single
+	/// `apply_history_event` fold); compaction cuts and the journaled
+	/// `compacted_until_seq` read `seq` off these entries.
+	pub(crate) history: Vec<HistoryEntry>,
 	/// Whether `history` already equals its sanitized form (see
 	/// `ports::sanitize_history`): set at open/rewind (the snapshot fold
 	/// is sanitized once in `new`/`apply_rewind`), cleared transiently
@@ -449,14 +441,22 @@ pub(crate) struct SessionActor {
 	pending_rename: Arc<std::sync::Mutex<Option<String>>>,
 }
 
-
+/// Buffered live-progress state for one bash call: the progress
+/// callback appends chunks and emits at most once per
+/// `TOOL_UPDATE_MIN_INTERVAL`; the engine flushes the tail after
+/// exec returns. Engine-local (no longer a `ToolContext` field):
+/// `make_tool_context` returns it alongside the context for the
+/// caller's post-exec flush.
+pub(crate) struct ToolProgressBuffer {
+	pub pending: String,
+	pub last_emit: Option<Instant>,
+}
 
 impl SessionActor {
 	fn new(
 		session_id: String,
 		writer: Box<dyn SessionWriter>,
-		history: Vec<Message>,
-		history_seqs: Vec<u64>,
+		history: Vec<HistoryEntry>,
 		prompt_records: HashMap<String, PromptRecord>,
 		last_context: Option<ContextUsage>,
 		todo_phases: Vec<TodoPhase>,
@@ -474,24 +474,22 @@ impl SessionActor {
 	) -> Self {
 		// Sanitize-once at open: the journal fold (snapshot /
 		// `apply_history_event`) stays journal-true, and the actor's
-		// stored history + seqs become the sanitized pair here, so
-		// later steps only re-sanitize after a dirtying append.
-		let (history, history_seqs) = sanitize_history_with_seqs(&history, &history_seqs);
+		// stored entries become the sanitized rows here, so later
+		// steps only re-sanitize after a dirtying append.
+		let history = sanitize_history_entries(&history);
 		let seen_call_ids = Self::collect_call_ids(&history);
 		let rewind_tracker = Arc::new(Mutex::new(RewindTracker {
 			user_seqs: history
 				.iter()
-				.zip(&history_seqs)
-				.filter(|(message, _seq)| message.role == MessageRole::User)
-				.map(|(_message, seq)| *seq)
+				.filter(|entry| entry.message.role == MessageRole::User)
+				.map(|entry| entry.seq)
 				.collect(),
-			last_journal_seq: history_seqs.iter().copied().max().unwrap_or(0),
+			last_journal_seq: history.iter().map(|entry| entry.seq).max().unwrap_or(0),
 		}));
 		Self {
 			session_id,
 			writer,
 			history,
-			history_seqs,
 			history_clean: true,
 			pending_tool_calls: 0,
 			pending_batch_clean: false,
@@ -522,20 +520,18 @@ impl SessionActor {
 		}
 	}
 
-	fn collect_call_ids(history: &[Message]) -> HashSet<String> {
+	fn collect_call_ids(history: &[HistoryEntry]) -> HashSet<String> {
 		history
 			.iter()
-			.flat_map(|message| message.tool_calls.iter().map(|call| call.id.clone()))
+			.flat_map(|entry| entry.message.tool_calls.iter().map(|call| call.id.clone()))
 			.collect()
 	}
 
-	/// Sanitize the stored history in place (seqs rebuilt parallel)
-	/// and reset the clean-tracking state: used at the request build
-	/// when live appends dirtied the history, and after a rewind fold.
+	/// Sanitize the stored entries in place and reset the
+	/// clean-tracking state: used at the request build when live
+	/// appends dirtied the history, and after a rewind fold.
 	pub(crate) fn sanitize_in_place(&mut self) {
-		let (messages, seqs) = sanitize_history_with_seqs(&self.history, &self.history_seqs);
-		self.history = messages;
-		self.history_seqs = seqs;
+		self.history = sanitize_history_entries(&self.history);
 		self.history_clean = true;
 		self.pending_tool_calls = 0;
 		self.pending_batch_clean = false;
@@ -747,17 +743,17 @@ impl SessionActor {
 		self.drop_pending_followups();
 		*self.pending_rename.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 		let folded = history_snapshot_from_events(&rewound.events);
-		self.history = folded.messages;
+		self.history = folded.entries;
 		self.prompt_records = folded.prompt_records;
 		*self.todo_phases.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
 			todo_phases_from_events(&rewound.events)
 				.into_iter()
 				.filter_map(|value| serde_json::from_value(value).ok())
 				.collect();
-		// Keep history_seqs parallel to history (the compaction guard
-		// compares lengths) and drop pre-rewind context/pending state:
-		// the discarded tail must not feed the next compaction cut.
-		self.history_seqs = folded.history_seqs;
+		// Drop pre-rewind context/pending state: the discarded tail
+		// must not feed the next compaction cut. Surviving entries
+		// keep their folded `parent_seq` chain (the fold stops at the
+		// rewind target, so every parent points at a kept seq).
 		self.rewind_tracker
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1219,12 +1215,7 @@ impl SessionActor {
 			.record(event);
 		// Live incremental fold: delegates to the single ports.rs match
 		// shared with bulk replay, so history/prompt_records cannot drift.
-		apply_history_event(
-			&mut self.history,
-			&mut self.history_seqs,
-			&mut self.prompt_records,
-			event,
-		);
+		apply_history_event(&mut self.history, &mut self.prompt_records, event);
 		// Clean-tracking for the sanitize-once request build. Every
 		// live append funnels through here (`append_event_with_context`
 		// is the sole journal writer); the kinds and their effect:
@@ -1768,16 +1759,18 @@ impl SessionActor {
 		self.execute_tool_inner(name, args, cancel, "").await
 	}
 
-	/// Builds the `ToolContext` for one (possibly nested) tool call:
-	/// ports and shared state cloned from the actor's single owners;
-	/// a non-empty `call_id` wires the buffered live-progress sink
-	/// (flushed by `execute_tool_inner` after exec, so an update
-	/// always precedes its `tool.result`).
+	/// Builds the `ToolContext` for one (possibly nested) tool call
+	/// plus its engine-local progress buffer: ports and shared
+	/// state cloned from the actor's single owners; a non-empty
+	/// `call_id` wires the buffered live-progress sink (the buffer
+	/// is flushed by `execute_tool_inner` after exec, so an update
+	/// always precedes its `tool.result`); direct callers without a
+	/// call id get `None`.
 	pub(crate) fn make_tool_context(
 		&self,
 		cancel: &CancelSignal,
 		call_id: Option<String>,
-	) -> ToolContext<'static> {
+	) -> (ToolContext<'static>, Option<Arc<Mutex<ToolProgressBuffer>>>) {
 		let mut ctx = ToolContext::new(
 			Arc::clone(&self.workspace),
 			Arc::clone(&self.file_search),
@@ -1791,7 +1784,6 @@ impl SessionActor {
 		ctx.todo_state = Arc::clone(&self.todo_phases);
 		ctx.ast_state = Arc::clone(&self.ast_pending);
 		ctx.session_id = self.session_id.clone();
-		ctx.model = None;
 		ctx.call_id = call_id.clone().filter(|id| !id.is_empty());
 		ctx.parent_call_id = ctx.call_id.clone();
 		ctx.cancel_slot = Some(Arc::clone(&self.cancel_slot));
@@ -1800,12 +1792,15 @@ impl SessionActor {
 			policy: Arc::clone(&self.policy),
 			approval: Arc::clone(&self.approval),
 		});
-		if let Some(id) = &ctx.call_id {
-			let (callback, buffer) = self.tool_progress_callback(id);
-			ctx.progress = ToolProgress::from_callback(callback);
-			ctx.progress_buffer = Some(buffer);
-		}
-		ctx
+		let buffer = match &ctx.call_id {
+			Some(id) => {
+				let (callback, buffer) = self.tool_progress_callback(id);
+				ctx.progress = ToolProgress::from_callback(callback);
+				Some(buffer)
+			},
+			None => None,
+		};
+		(ctx, buffer)
 	}
 
 	/// Registry dispatch for every tool (Phase 2b: the former
@@ -1826,9 +1821,8 @@ impl SessionActor {
 		let Some(tool) = shared_registry().by_name(name) else {
 			return Err(ApiError::invalid_request(format!("unknown tool: {name}")));
 		};
-		let ctx =
+		let (ctx, buffer) =
 			self.make_tool_context(cancel, Some(call_id.to_string()).filter(|id| !id.is_empty()));
-		let buffer = ctx.progress_buffer.clone();
 		let started_at = Instant::now();
 		let result = tool.execute(&ctx, args.clone()).await;
 		if let Some(buffer) = &buffer {
@@ -1934,9 +1928,7 @@ impl ToolInvoker for ActorToolInvoker {
 			let mut child = ctx.clone();
 			child.depth = ctx.depth + 1;
 			child.parent_call_id = ctx.call_id.clone().or_else(|| ctx.parent_call_id.clone());
-			child.outer_approved = true;
 			child.progress = ToolProgress::noop();
-			child.progress_buffer = None;
 			tool.execute(&child, args).await
 		})
 	}
@@ -2554,8 +2546,7 @@ impl AppHost {
 			last_usage,
 			last_compaction,
 		} = crate::ports::fold_open_session(&events, header.forked_from_seq);
-		let crate::ports::HistorySnapshot { messages: history, history_seqs, prompt_records } =
-			folded_history;
+		let crate::ports::HistorySnapshot { entries: history, prompt_records } = folded_history;
 		let last_usage_seq = last_usage.as_ref().map(|(_, _, seq)| *seq);
 		self.sync_model_windows_from_gateway();
 		let mut context = match last_usage {
@@ -2632,7 +2623,6 @@ impl AppHost {
 			session_id.to_string(),
 			writer,
 			history,
-			history_seqs,
 			prompt_records,
 			actor_context,
 			todo_phases,
@@ -3711,7 +3701,6 @@ mod tests {
 		SessionActor::new(
 			"s-batch-a".to_string(),
 			Box::new(MemoryWriter { events: Arc::new(Mutex::new(Vec::new())), seq: 0 }),
-			Vec::new(),
 			Vec::new(),
 			HashMap::new(),
 			None,
@@ -6571,7 +6560,7 @@ mod tests {
 			})
 			.collect();
 		assert_eq!(titles, vec!["My Title", "Second"]);
-		assert_eq!(history_snapshot_from_events(&events).messages.len(), 2);
+		assert_eq!(history_snapshot_from_events(&events).entries.len(), 2);
 		let live = sink_events
 			.lock()
 			.expect("sink")
@@ -6965,6 +6954,21 @@ mod tests {
 		host.shutdown().await;
 	}
 
+	/// Test rows with the linear prev-entry parent chain the fold
+	/// would have assigned (`parent_seq` = previous row's seq).
+	fn history_entries(messages: Vec<Message>, seqs: &[u64]) -> Vec<HistoryEntry> {
+		let mut parent_seq = None;
+		messages
+			.into_iter()
+			.zip(seqs)
+			.map(|(message, seq)| {
+				let entry = HistoryEntry::new(*seq, parent_seq, message);
+				parent_seq = Some(*seq);
+				entry
+			})
+			.collect()
+	}
+
 	fn test_actor(files: &[(&str, &str)]) -> SessionActor {
 		test_actor_with_external(files, Vec::new())
 	}
@@ -6980,7 +6984,6 @@ mod tests {
 		SessionActor::new(
 			"s-test".to_string(),
 			Box::new(MemoryWriter { events: Arc::new(Mutex::new(Vec::new())), seq: 0 }),
-			Vec::new(),
 			Vec::new(),
 			HashMap::new(),
 			None,
@@ -7053,8 +7056,7 @@ mod tests {
 		let mut actor = SessionActor::new(
 			"s-test".to_string(),
 			Box::new(MemoryWriter { events: Arc::clone(&writer_events), seq: 10 }),
-			history,
-			vec![1, 2, 3, 4, 5, 6],
+			history_entries(history, &[1, 2, 3, 4, 5, 6]),
 			HashMap::new(),
 			Some(ContextUsage { used_tokens: 900, window: Some(1000), percent: Some(90) }),
 			Vec::new(),
@@ -7102,9 +7104,14 @@ mod tests {
 		}
 		drop(journaled);
 		assert_eq!(actor.history.len(), 5);
-		assert!(actor.history[0].text.contains("ship the thing"));
-		assert_eq!(actor.history[1].text, "second ask");
-		assert_eq!(actor.history_seqs.len(), actor.history.len());
+		assert!(actor.history[0].message.text.contains("ship the thing"));
+		assert_eq!(actor.history[1].message.text, "second ask");
+		// Compaction summary parents to the cut seq; kept tail rows
+		// keep their folded linear parents.
+		assert_eq!(actor.history[0].parent_seq, Some(2));
+		assert_eq!(actor.history[1].parent_seq, Some(2));
+		assert_eq!(actor.history[2].parent_seq, Some(3));
+		assert_eq!(actor.history[1].seq, 3);
 		// Second trigger over the same crossing is a no-op (anti-loop:
 		// only the framed summary precedes the next user boundary).
 		actor.last_context =
@@ -7128,8 +7135,7 @@ mod tests {
 		let mut actor = SessionActor::new(
 			"s-test".to_string(),
 			Box::new(MemoryWriter { events: Arc::clone(&writer_events), seq: 10 }),
-			history,
-			vec![1, 2, 3, 4, 5, 6],
+			history_entries(history, &[1, 2, 3, 4, 5, 6]),
 			HashMap::new(),
 			Some(ContextUsage { used_tokens: 900, window: Some(1000), percent: Some(90) }),
 			Vec::new(),
@@ -7175,7 +7181,9 @@ mod tests {
 		drop(journaled);
 		// History untouched: no summary folded in.
 		assert_eq!(actor.history.len(), 6);
-		assert_eq!(actor.history[0].text, big);
+		assert_eq!(actor.history[0].message.text, big);
+		assert_eq!(actor.history[0].parent_seq, None);
+		assert_eq!(actor.history[1].parent_seq, Some(1));
 	}
 
 	#[tokio::test]
@@ -7889,7 +7897,7 @@ mod tests {
 				arguments: json!({"pattern": "**/*.toml"}),
 			},
 		];
-		let ctx = actor.make_tool_context(&cancel, None);
+		let (ctx, _buffer) = actor.make_tool_context(&cancel, None);
 		let executions = SessionActor::execute_read_only_run_concurrent(ctx, &calls, &cancel).await;
 		assert_eq!(executions.len(), calls.len());
 		assert!(

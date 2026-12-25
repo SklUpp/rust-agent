@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::domain::Message;
+use crate::domain::{HistoryEntry, Message, MessageRole};
 
 /// Ensures every assistant tool_call has exactly one paired tool result
 /// before a new model request, and neutralizes journals the live path
@@ -22,42 +22,44 @@ use crate::domain::Message;
 pub fn sanitize_history(history: &[Message]) -> Vec<Message> {
 	sanitize_history_indexed(history)
 		.into_iter()
-		.map(|(message, _)| message)
+		.map(|(message, _, _synthetic)| message)
 		.collect()
 }
 
-/// Like [`sanitize_history`], plus the journal seq rebuilt parallel to
-/// the sanitized output: kept messages keep their source seq, dropped
-/// messages lose theirs, and a synthesized missing-result tool row
-/// inherits its assistant's seq (duplicate seqs are harmless for the
+/// [`sanitize_history`] over stored [`HistoryEntry`] rows: kept rows
+/// retain their `seq`/`parent_seq` with the (possibly id-rewritten)
+/// message, dropped rows lose theirs, and a synthesized
+/// missing-result row is an entry whose `seq` and `parent_seq` are
+/// both its assistant's seq (duplicate seqs are harmless for the
 /// compaction fold, which only cuts at user boundaries past the
-/// assistant). Lets the actor sanitize its stored history in place
-/// without breaking the `history_seqs` parallel invariant. Length
-/// mismatches cannot be aligned without inventing seqs, and invented
-/// seqs are unsafe downstream (duplicates/zeros corrupt replay cuts
-/// and rewind validation), so: seqs at least as long as the history
-/// align every source exactly (surplus seqs dropped); shorter seqs
-/// yield an empty vec — the lengths then differ and the compaction
-/// guard declines to compact (safe) instead of folding on fabricated
-/// data.
+/// assistant). This is the sole sanitize path the actor uses; the
+/// former parallel-seq variant is gone, so entry/message desync is
+/// impossible by construction.
 #[must_use]
-pub fn sanitize_history_with_seqs(history: &[Message], seqs: &[u64]) -> (Vec<Message>, Vec<u64>) {
-	if seqs.len() < history.len() {
-		return (sanitize_history(history), Vec::new());
-	}
-	// Every source index is `< history.len() <= seqs.len()`, so the
-	// indexing below cannot panic and never invents a seq.
-	let (messages, out_seqs): (Vec<Message>, Vec<u64>) = sanitize_history_indexed(history)
+pub fn sanitize_history_entries(entries: &[HistoryEntry]) -> Vec<HistoryEntry> {
+	let messages: Vec<Message> = entries.iter().map(|entry| entry.message.clone()).collect();
+	sanitize_history_indexed(&messages)
 		.into_iter()
-		.map(|(message, source)| (message, seqs[source]))
-		.unzip();
-	(messages, out_seqs)
+		.map(|(message, source, synthetic)| {
+			let source_entry = &entries[source];
+			if synthetic {
+				HistoryEntry::new(
+					source_entry.seq,
+					Some(source_entry.seq),
+					message,
+				)
+			} else {
+				HistoryEntry::new(source_entry.seq, source_entry.parent_seq, message)
+			}
+		})
+		.collect()
 }
 
-fn sanitize_history_indexed(history: &[Message]) -> Vec<(Message, usize)> {
-	use crate::domain::MessageRole;
-
-	let mut out: Vec<(Message, usize)> = Vec::new();
+/// Core walk returning `(message, source_index, synthetic)` per kept
+/// row; `synthetic` marks rows the walk itself created (missing
+/// tool results), whose source index is their assistant's.
+fn sanitize_history_indexed(history: &[Message]) -> Vec<(Message, usize, bool)> {
+	let mut out: Vec<(Message, usize, bool)> = Vec::new();
 	let mut call_counts: HashMap<String, usize> = HashMap::new();
 	let original_ids: std::collections::HashSet<String> = history
 		.iter()
@@ -94,7 +96,7 @@ fn sanitize_history_indexed(history: &[Message]) -> Vec<(Message, usize)> {
 			for (call, (_, replay_id)) in assistant.tool_calls.iter_mut().zip(&pending) {
 				call.id = replay_id.clone();
 			}
-			out.push((assistant, index));
+			out.push((assistant, index, false));
 			let mut cursor = index + 1;
 			while cursor < history.len() && history[cursor].role == MessageRole::Tool {
 				let tool = &history[cursor];
@@ -104,7 +106,7 @@ fn sanitize_history_indexed(history: &[Message]) -> Vec<(Message, usize)> {
 						let (_, replay_id) = pending.remove(position);
 						let mut kept = tool.clone();
 						kept.tool_call_id = Some(replay_id);
-						out.push((kept, cursor));
+						out.push((kept, cursor, false));
 					}
 					// No unmatched call with this id: orphan or
 					// duplicate result — dropped, never replayed.
@@ -118,6 +120,7 @@ fn sanitize_history_indexed(history: &[Message]) -> Vec<(Message, usize)> {
 							"interrupted before execution; not retried".to_string(),
 						),
 						index,
+						true,
 					));
 				}
 			index = cursor;
@@ -131,10 +134,9 @@ fn sanitize_history_indexed(history: &[Message]) -> Vec<(Message, usize)> {
 		{
 			index += 1;
 		} else {
-			out.push((message.clone(), index));
+			out.push((message.clone(), index, false));
 			index += 1;
 		}
 	}
 	out
 }
-

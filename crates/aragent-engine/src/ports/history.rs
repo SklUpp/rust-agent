@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use crate::domain::{EventKind, JournalEvent, Message};
+use crate::domain::{EventKind, HistoryEntry, JournalEvent, Message};
 
 /// Idempotency record for one user prompt, keyed by `prompt_id`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,14 +60,21 @@ pub fn is_todo_tool_result(data: &crate::domain::ToolResultData) -> bool {
 
 /// Pure journal-to-actor-state projection: history plus the prompt
 /// idempotency records rebuilt from the same events, in journal order.
+/// Entries carry their journal seq and linear `parent_seq` chain (see
+/// [`HistoryEntry`]); the synthetic compaction summary carries its
+/// `session.compacted` event's seq at the head.
 #[derive(Debug, Clone, Default)]
 pub struct HistorySnapshot {
-	pub messages: Vec<Message>,
-	/// Journal seq parallel to `messages` (the synthetic compaction
-	/// summary carries its `session.compacted` event's seq); the actor
-	/// keeps the same vector so cut points survive reopen.
-	pub history_seqs: Vec<u64>,
+	pub entries: Vec<HistoryEntry>,
 	pub prompt_records: HashMap<String, PromptRecord>,
+}
+
+impl HistorySnapshot {
+	/// Journal seqs of the stored entries, in stored order.
+	#[must_use]
+	pub fn seqs(&self) -> Vec<u64> {
+		self.entries.iter().map(|entry| entry.seq).collect()
+	}
 }
 
 /// Framing for the synthetic user message a compaction fold inserts
@@ -121,6 +128,17 @@ pub fn estimate_message_tokens(message: &Message) -> u64 {
 	tokens
 }
 
+/// Append one folded entry, chaining `parent_seq` to the previous
+/// entry's `seq` (linear prev-entry chain; the first entry's parent
+/// is `None`). Compaction inserts its summary separately (parent =
+/// `compacted_until_seq`), and sanitize-synthesized rows parent to
+/// their assistant — every other row keeps the parent this assigns,
+/// so a rewind that drops the tail leaves survivors' parents valid.
+fn push_entry(entries: &mut Vec<HistoryEntry>, seq: u64, message: Message) {
+	let parent_seq = entries.last().map(|entry| entry.seq);
+	entries.push(HistoryEntry::new(seq, parent_seq, message));
+}
+
 /// The single `EventKind` match behind every journal-to-history projection:
 /// bulk replay (`history_snapshot_from_events`) and the live actor both go
 /// through here, so a new durable kind lands in exactly one Rust branch
@@ -128,15 +146,17 @@ pub fn estimate_message_tokens(message: &Message) -> u64 {
 /// `prompt_id` overwrites the earlier record (last wins); the live actor
 /// pre-checks duplicates before journaling, so this only matters on replay.
 pub fn apply_history_event(
-	messages: &mut Vec<Message>,
-	history_seqs: &mut Vec<u64>,
+	entries: &mut Vec<HistoryEntry>,
 	prompt_records: &mut HashMap<String, PromptRecord>,
 	event: &JournalEvent,
 ) {
 	match &event.kind {
 		EventKind::UserMessage { turn_id, data } => {
-			messages.push(Message::user_with_attachments(data.text.clone(), data.attachments.clone()));
-			history_seqs.push(event.seq);
+			push_entry(
+				entries,
+				event.seq,
+				Message::user_with_attachments(data.text.clone(), data.attachments.clone()),
+			);
 			if let Some(prompt_id) = &data.prompt_id {
 				prompt_records.insert(
 					prompt_id.clone(),
@@ -155,18 +175,20 @@ pub fn apply_history_event(
 			// failed empty turn): never replayed as conversation, while
 			// `turn_summaries` / `session_stats` still fold their usage.
 			if !data.synthetic {
-				messages.push(Message::assistant_with_reasoning(
-					data.text.clone(),
-					data.tool_calls.clone(),
-					data.reasoning.clone(),
-				));
-				history_seqs.push(event.seq);
+				push_entry(
+					entries,
+					event.seq,
+					Message::assistant_with_reasoning(
+						data.text.clone(),
+						data.tool_calls.clone(),
+						data.reasoning.clone(),
+					),
+				);
 			}
 		},
 		EventKind::ToolResult { data, .. } => {
 			let text = tool_result_text(data);
-			messages.push(Message::tool(data.call_id.clone(), text));
-			history_seqs.push(event.seq);
+			push_entry(entries, event.seq, Message::tool(data.call_id.clone(), text));
 		},
 		// Compaction (OMP TS `buildSessionContext` latest-compaction fold,
 		// ~/omp-work/packages/coding-agent/src/session/session-context.ts:413-483,
@@ -180,31 +202,29 @@ pub fn apply_history_event(
 		// `compacted_until_seq`, which sweeps the leading summary into
 		// the dropped prefix.
 		EventKind::ContextCompacted { summary, compacted_until_seq, .. } => {
-			// Clamp both drains to the shorter vector so a length
-			// desync (e.g. `sanitize_history_with_seqs` returned an
-			// empty seq vec for unalignable input) degrades to a
-			// conservative partial fold instead of panicking
-			// mid-replay or inventing seqs: both vectors drain and
-			// insert in lockstep from the head, so repeated folds
-			// still replace (never stack) the leading summary. In
-			// practice the paired pushes above keep lengths equal.
-			// `compacted_until_seq` itself is journal-written by the
-			// live compaction path from a length-checked actor, so it
-			// is a real seq here, never a sanitizer-fabricated one.
-			let keep_from = history_seqs
+			// Single-vector cut: the last position at or before
+			// `compacted_until_seq` sweeps the dropped prefix (and any
+			// previous leading summary, whose newest seq sits at index
+			// 0) in one drain. `compacted_until_seq` is journal-written
+			// by the live compaction path from the actor's entries, so
+			// it is a real seq here. The summary entry parents to it;
+			// kept tail entries keep the parents they were folded
+			// with (the head kept entry's parent is the last dropped
+			// seq), so the chain stays walkable.
+			let keep_from = entries
 				.iter()
-				.rposition(|seq| *seq <= *compacted_until_seq)
-				.map_or(0, |index| index + 1)
-				.min(messages.len())
-				.min(history_seqs.len());
-			messages.drain(..keep_from);
-			history_seqs.drain(..keep_from);
-			if summary.trim().is_empty() {
-				messages.insert(0, Message::user(COMPACTION_SUMMARY_UNAVAILABLE));
+				.rposition(|entry| entry.seq <= *compacted_until_seq)
+				.map_or(0, |index| index + 1);
+			entries.drain(..keep_from);
+			let summary_message = if summary.trim().is_empty() {
+				Message::user(COMPACTION_SUMMARY_UNAVAILABLE)
 			} else {
-				messages.insert(0, compaction_summary_message(summary));
-			}
-			history_seqs.insert(0, event.seq);
+				compaction_summary_message(summary)
+			};
+			entries.insert(
+				0,
+				HistoryEntry::new(event.seq, Some(*compacted_until_seq), summary_message),
+			);
 		},
 		EventKind::TurnFinished { .. } => {},
 		// Non-message journal kinds are folded out of history (cf. omp2 fold ignoring unknown kinds, ~/tmp/omp2-blyzer/crates/session/src/fold.rs:23-36).
@@ -217,12 +237,7 @@ pub fn apply_history_event(
 pub fn history_snapshot_from_events(events: &[JournalEvent]) -> HistorySnapshot {
 	let mut snapshot = HistorySnapshot::default();
 	for event in events {
-		apply_history_event(
-			&mut snapshot.messages,
-			&mut snapshot.history_seqs,
-			&mut snapshot.prompt_records,
-			event,
-		);
+		apply_history_event(&mut snapshot.entries, &mut snapshot.prompt_records, event);
 	}
 	snapshot
 }
@@ -230,7 +245,11 @@ pub fn history_snapshot_from_events(events: &[JournalEvent]) -> HistorySnapshot 
 /// Builds the portable message history from durable journal events.
 #[must_use]
 pub fn history_from_events(events: &[JournalEvent]) -> Vec<Message> {
-	history_snapshot_from_events(events).messages
+	history_snapshot_from_events(events)
+		.entries
+		.into_iter()
+		.map(|entry| entry.message)
+		.collect()
 }
 
 /// Last successful todo phases from durable tool results, for actor restore

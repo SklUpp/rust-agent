@@ -29,7 +29,7 @@ pub use history::{
 	evict_oldest_prompt_records, history_from_events, history_snapshot_from_events,
 	todo_phases_from_events, tool_result_text,
 };
-pub use sanitize::{sanitize_history, sanitize_history_with_seqs};
+pub use sanitize::{sanitize_history, sanitize_history_entries};
 
 pub type CancelSignal = tokio::sync::watch::Receiver<bool>;
 pub type DeltaCallback = Arc<dyn Fn(ModelDelta) + Send + Sync>;
@@ -424,10 +424,11 @@ impl std::fmt::Debug for ToolProgress {
 /// tools' ports (`shell`, `ask`, `web_search`), the shared session
 /// tool state (`todo_state`, `ast_state` — the actor owns the single
 /// `Arc` for each and clones it into every context), and the nested
-/// invocation seam (`invoker`, `depth`, `parent_call_id`,
-/// `outer_approved`). All fields are owned `Arc`s, so the lifetime is
-/// a phantom tie to the executing future. [`ToolContext::new`] fills
-/// unavailable defaults; the engine overrides every field per call.
+/// invocation seam (`invoker`, `depth`, `parent_call_id` — the live
+/// approval fallback — and `cancel_slot`, kept for C1b-2). All fields
+/// are owned `Arc`s, so the lifetime is a phantom tie to the
+/// executing future. [`ToolContext::new`] fills unavailable defaults;
+/// the engine overrides every field per call.
 #[derive(Clone)]
 pub struct ToolContext<'a> {
 	pub workspace: Arc<dyn Workspace>,
@@ -436,19 +437,16 @@ pub struct ToolContext<'a> {
 	pub ask: Arc<dyn AskPort>,
 	pub web_search: Arc<dyn WebSearchPort>,
 	pub eval_kernel: Option<Arc<dyn EvalKernelPort>>,
-	pub todo_state: Arc<std::sync::Mutex<Vec<TodoPhase>>>,
-	pub ast_state: Arc<std::sync::Mutex<Vec<StagedAstEdit>>>,
-	pub model: Option<String>,
+	pub todo_state: Arc<std::sync::Mutex<Vec<crate::todo::TodoPhase>>>,
+	pub ast_state: Arc<std::sync::Mutex<Vec<crate::tools::StagedAstEdit>>>,
 	pub session_id: String,
 	pub call_id: Option<String>,
 	pub cancel_slot: Option<Arc<std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>>>,
 	pub cancel: CancelSignal,
 	pub progress: ToolProgress,
-	pub progress_buffer: Option<Arc<std::sync::Mutex<ToolProgressBuffer>>>,
 	pub invoker: Arc<dyn ToolInvoker>,
 	pub depth: u32,
 	pub parent_call_id: Option<String>,
-	pub outer_approved: bool,
 	pub max_output_bytes: usize,
 	pub max_text_bytes: usize,
 	_marker: PhantomData<&'a ()>,
@@ -470,17 +468,14 @@ impl<'a> ToolContext<'a> {
 			eval_kernel: None,
 			todo_state: Arc::new(std::sync::Mutex::new(Vec::new())),
 			ast_state: Arc::new(std::sync::Mutex::new(Vec::new())),
-			model: None,
 			session_id: String::new(),
 			call_id: None,
 			cancel_slot: None,
 			cancel,
 			progress: ToolProgress::noop(),
-			progress_buffer: None,
 			invoker: Arc::new(NoopToolInvoker),
 			depth: 0,
 			parent_call_id: None,
-			outer_approved: false,
 			max_output_bytes,
 			max_text_bytes: usize::MAX,
 			_marker: PhantomData,
@@ -507,118 +502,11 @@ impl Shell for UnavailableShell {
 	}
 }
 
-/// Buffered live-progress state for one bash call (moved from
-/// `engine.rs`): the progress callback appends chunks and emits at
-/// most once per `TOOL_UPDATE_MIN_INTERVAL`; the engine flushes the
-/// tail after exec returns.
-pub struct ToolProgressBuffer {
-	pub pending: String,
-	pub last_emit: Option<std::time::Instant>,
-}
-
-/// One staged ast_edit file awaiting `write xd://resolve` (legacy
-/// PendingStore/staged_ops shape, crates/pi-agent/src/tools/pending.rs:1-12):
-/// the preview-time content hash gates the apply.
-#[derive(Debug, Clone)]
-pub struct StagedAstEditFile {
-	pub path: String,
-	pub before_hash: u64,
-	pub before: String,
-	pub after: String,
-	pub replacements: u32,
-}
-
-#[derive(Debug, Clone)]
-pub struct StagedAstEdit {
-	pub label: String,
-	pub files: Vec<StagedAstEditFile>,
-}
-
-/// Phase name used by a flat `items` init when no `phase` is given
-/// (crates/pi-agent/src/tools/todo.rs DEFAULT_INIT_PHASE).
-pub(crate) const DEFAULT_TODO_INIT_PHASE: &str = "Tasks";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum TodoStatus {
-	Pending,
-	InProgress,
-	Completed,
-	Abandoned,
-	Blocked,
-}
-
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct TodoItem {
-	pub(crate) content: String,
-	pub(crate) status: TodoStatus,
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub(crate) blocker: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct TodoPhase {
-	pub(crate) name: String,
-	pub(crate) tasks: Vec<TodoItem>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum TodoOp {
-	Init,
-	Start,
-	Done,
-	Rm,
-	Drop,
-	Block,
-	Unblock,
-	Append,
-	View,
-}
-
-impl TodoOp {
-	pub(crate) fn as_str(self) -> &'static str {
-		match self {
-			Self::Init => "init",
-			Self::Start => "start",
-			Self::Done => "done",
-			Self::Rm => "rm",
-			Self::Drop => "drop",
-			Self::Block => "block",
-			Self::Unblock => "unblock",
-			Self::Append => "append",
-			Self::View => "view",
-		}
-	}
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub(crate) struct TodoCompletionTransition {
-	pub(crate) phase: String,
-	pub(crate) content: String,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-pub(crate) struct TodoInitListEntry {
-	pub(crate) phase: String,
-	pub(crate) items: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, serde::Deserialize)]
-pub(crate) struct TodoParams {
-	pub(crate) op: Option<TodoOp>,
-	pub(crate) list: Option<Vec<TodoInitListEntry>>,
-	pub(crate) task: Option<String>,
-	pub(crate) phase: Option<String>,
-	pub(crate) items: Option<Vec<String>>,
-	pub(crate) reason: Option<String>,
-}
-
 /// Nested tool invocation seam: a running tool invokes another tool
 /// through the engine, depth-bounded by [`MAX_NESTED_DEPTH`]. The
-/// engine's implementation validates+executes directly (policy and
-/// approval already ran at depth 0 on the outer call; the child
-/// context records `outer_approved`).
+/// engine's implementation validates+executes directly: policy and
+/// approval run again on the nested call itself (no outer-approval
+/// shortcut is recorded on the child context).
 /// Boxed futures (`Pin<Box<dyn Future>>`) keep this trait object-safe
 /// for `Arc<dyn ToolInvoker>` dispatch, unlike the `async_trait` ports
 /// below which never need trait-object storage.
@@ -1255,22 +1143,37 @@ mod tests {
 
 		let snapshot = history_snapshot_from_events(&events);
 		// TurnFinished and SessionRenamed contribute no messages.
-		assert_eq!(snapshot.messages.len(), 5);
-		assert_eq!(snapshot.messages[0].role, MessageRole::User);
-		assert_eq!(snapshot.messages[0].text, "hello");
-		assert_eq!(snapshot.messages[1].role, MessageRole::Assistant);
-		assert_eq!(snapshot.messages[1].text, "answer");
-		assert_eq!(snapshot.messages[1].tool_calls.len(), 1);
-		assert_eq!(snapshot.messages[1].tool_calls[0].id, "c1");
-		assert_eq!(snapshot.messages[1].reasoning, "thinking", "fold preserves reasoning");
-		assert_eq!(snapshot.messages[2].role, MessageRole::Tool);
-		assert_eq!(snapshot.messages[2].tool_call_id.as_deref(), Some("c1"));
-		assert_eq!(snapshot.messages[2].text, "file content");
-		assert_eq!(snapshot.messages[3].role, MessageRole::Tool);
-		assert_eq!(snapshot.messages[3].tool_call_id.as_deref(), Some("c2"));
-		assert_eq!(snapshot.messages[3].text, "boom");
-		assert_eq!(snapshot.messages[4].role, MessageRole::User);
-		assert_eq!(snapshot.messages[4].text, "hello v2");
+		assert_eq!(snapshot.entries.len(), 5);
+		assert_eq!(snapshot.entries[0].message.role, MessageRole::User);
+		assert_eq!(snapshot.entries[0].message.text, "hello");
+		assert_eq!(snapshot.entries[1].message.role, MessageRole::Assistant);
+		assert_eq!(snapshot.entries[1].message.text, "answer");
+		assert_eq!(snapshot.entries[1].message.tool_calls.len(), 1);
+		assert_eq!(snapshot.entries[1].message.tool_calls[0].id, "c1");
+		assert_eq!(snapshot.entries[1].message.reasoning, "thinking", "fold preserves reasoning");
+		assert_eq!(snapshot.entries[2].message.role, MessageRole::Tool);
+		assert_eq!(snapshot.entries[2].message.tool_call_id.as_deref(), Some("c1"));
+		assert_eq!(snapshot.entries[2].message.text, "file content");
+		assert_eq!(snapshot.entries[3].message.role, MessageRole::Tool);
+		assert_eq!(snapshot.entries[3].message.tool_call_id.as_deref(), Some("c2"));
+		assert_eq!(snapshot.entries[3].message.text, "boom");
+		assert_eq!(snapshot.entries[4].message.role, MessageRole::User);
+		assert_eq!(snapshot.entries[4].message.text, "hello v2");
+		// Linear prev-entry parent chain over the folded seqs.
+		assert_eq!(snapshot.seqs(), vec![1, 2, 3, 4, 7]);
+		assert_eq!(
+			snapshot.entries.iter().map(|entry| entry.parent_seq).collect::<Vec<_>>(),
+			vec![None, Some(1), Some(2), Some(3), Some(4)]
+		);
+		// Rewind folds the kept prefix through this same snapshot:
+		// dropping the tail (seq 7 user row) leaves survivors' parents
+		// pointing at kept seqs.
+		let prefix = history_snapshot_from_events(&events[..5]);
+		assert_eq!(prefix.seqs(), vec![1, 2, 3, 4]);
+		assert_eq!(
+			prefix.entries.iter().map(|entry| entry.parent_seq).collect::<Vec<_>>(),
+			vec![None, Some(1), Some(2), Some(3)]
+		);
 		assert_eq!(snapshot.prompt_records.len(), 1);
 		let record = &snapshot.prompt_records["p1"];
 		assert_eq!(record.text, "hello v2");
@@ -1278,21 +1181,25 @@ mod tests {
 		assert_eq!(record.seq, Some(7));
 
 		// Live path: applying one event at a time reaches the same state.
-		let mut messages = Vec::new();
-		let mut live_seqs = Vec::new();
+		let mut live_entries = Vec::new();
 		let mut prompt_records = HashMap::new();
 		for event in &events {
-			apply_history_event(&mut messages, &mut live_seqs, &mut prompt_records, event);
+			apply_history_event(&mut live_entries, &mut prompt_records, event);
 		}
-		assert_eq!(live_seqs, snapshot.history_seqs);
+		assert_eq!(
+			live_entries.iter().map(|entry| entry.seq).collect::<Vec<_>>(),
+			snapshot.seqs()
+		);
 		assert_eq!(prompt_records, snapshot.prompt_records);
-		assert_eq!(messages.len(), snapshot.messages.len());
-		for (live, replay) in messages.iter().zip(snapshot.messages.iter()) {
-			assert_eq!(live.role, replay.role);
-			assert_eq!(live.text, replay.text);
-			assert_eq!(live.tool_call_id, replay.tool_call_id);
-			assert_eq!(live.reasoning, replay.reasoning);
-			assert_eq!(live.tool_calls, replay.tool_calls);
+		assert_eq!(live_entries.len(), snapshot.entries.len());
+		for (live, replay) in live_entries.iter().zip(snapshot.entries.iter()) {
+			assert_eq!(live.seq, replay.seq);
+			assert_eq!(live.parent_seq, replay.parent_seq);
+			assert_eq!(live.message.role, replay.message.role);
+			assert_eq!(live.message.text, replay.message.text);
+			assert_eq!(live.message.tool_call_id, replay.message.tool_call_id);
+			assert_eq!(live.message.reasoning, replay.message.reasoning);
+			assert_eq!(live.message.tool_calls, replay.message.tool_calls);
 		}
 	}
 
@@ -1350,8 +1257,8 @@ mod tests {
 			),
 		];
 		let snapshot = history_snapshot_from_events(&events);
-		assert_eq!(snapshot.messages.len(), 2, "synthetic row not replayed: {:?}", snapshot.messages);
-		assert_eq!(snapshot.messages[1].text, "answer");
+		assert_eq!(snapshot.entries.len(), 2, "synthetic row not replayed: {:?}", snapshot.entries);
+		assert_eq!(snapshot.entries[1].message.text, "answer");
 		let turns = turn_summaries(&events);
 		let synthetic_usage = turns[0].usage.as_ref().expect("synthetic turn usage");
 		assert_eq!(synthetic_usage.input_tokens, Some(10));
@@ -1484,24 +1391,31 @@ mod tests {
 			),
 		];
 		let snapshot = history_snapshot_from_events(&events);
-		assert_eq!(snapshot.messages.len(), 3);
-		assert_eq!(snapshot.messages[0].role, MessageRole::User);
+		assert_eq!(snapshot.entries.len(), 3);
+		assert_eq!(snapshot.entries[0].message.role, MessageRole::User);
 		assert!(
-			snapshot.messages[0]
+			snapshot.entries[0]
+				.message
 				.text
 				.contains(COMPACTION_SUMMARY_PREFIX)
 		);
-		assert!(snapshot.messages[0].text.contains("goals: ship it"));
+		assert!(snapshot.entries[0].message.text.contains("goals: ship it"));
 		assert!(
-			snapshot.messages[0]
+			snapshot.entries[0]
+				.message
 				.text
 				.contains("<summary>\ngoals: ship it\n</summary>"),
 			"summary fenced: {}",
-			snapshot.messages[0].text
+			snapshot.entries[0].message.text
 		);
-		assert_eq!(snapshot.messages[1].text, "second ask");
-		assert_eq!(snapshot.messages[2].text, "second answer");
-		assert_eq!(snapshot.history_seqs, vec![4, 3, 5]);
+		assert_eq!(snapshot.entries[1].message.text, "second ask");
+		assert_eq!(snapshot.entries[2].message.text, "second answer");
+		assert_eq!(snapshot.seqs(), vec![4, 3, 5]);
+		// Summary parents to the compacted-until seq (2); kept tail
+		// keeps folded parents (3's parent is 2, 5's parent is 3).
+		assert_eq!(snapshot.entries[0].parent_seq, Some(2));
+		assert_eq!(snapshot.entries[1].parent_seq, Some(2));
+		assert_eq!(snapshot.entries[2].parent_seq, Some(3));
 		// Dropped prompt stays idempotent.
 		assert_eq!(snapshot.prompt_records["p1"].text, "first ask");
 		// Timeline carries the divider row; stats count the compaction.
@@ -1608,11 +1522,13 @@ mod tests {
 			compacted(8, "goals: later", 6),
 		];
 		let snapshot = history_snapshot_from_events(&events);
-		assert_eq!(snapshot.messages.len(), 2);
-		assert_eq!(snapshot.messages[0].role, MessageRole::User);
-		assert!(snapshot.messages[0].text.contains("goals: later"));
-		assert_eq!(snapshot.messages[1].text, "third answer");
-		assert_eq!(snapshot.history_seqs, vec![8, 7]);
+		assert_eq!(snapshot.entries.len(), 2);
+		assert_eq!(snapshot.entries[0].message.role, MessageRole::User);
+		assert!(snapshot.entries[0].message.text.contains("goals: later"));
+		assert_eq!(snapshot.entries[1].message.text, "third answer");
+		assert_eq!(snapshot.seqs(), vec![8, 7]);
+		assert_eq!(snapshot.entries[0].parent_seq, Some(6));
+		assert_eq!(snapshot.entries[1].parent_seq, Some(6));
 		assert_eq!(snapshot.prompt_records["p1"].text, "first ask");
 	}
 
@@ -1761,6 +1677,44 @@ mod tests {
 	}
 
 	#[test]
+	fn sanitize_entries_synthesized_result_parents_to_assistant_seq() {
+		use crate::domain::{HistoryEntry, ToolCall};
+
+		let call = ToolCall {
+			id: "c1".to_string(),
+			name: "read".to_string(),
+			arguments: serde_json::json!({}),
+		};
+		let entries = vec![
+			HistoryEntry::new(1, None, Message::user("hi".to_string())),
+			HistoryEntry::new(
+				2,
+				Some(1),
+				Message::assistant(String::new(), vec![call]),
+			),
+			// Orphan result (no contiguous window): dropped, and its
+			// seq leaves with it; survivors keep their parents.
+			HistoryEntry::new(3, Some(2), Message::tool("zz".to_string(), "orphan".to_string())),
+			HistoryEntry::new(4, Some(3), Message::user("next".to_string())),
+		];
+		let sanitized = sanitize_history_entries(&entries);
+		assert_eq!(sanitized.len(), 4);
+		assert_eq!(sanitized[0].parent_seq, None);
+		assert_eq!(sanitized[1].seq, 2);
+		assert_eq!(sanitized[1].parent_seq, Some(1));
+		// Synthesized missing result: seq and parent are the
+		// assistant's seq (2), inserted before the next user row.
+		assert_eq!(sanitized[2].seq, 2);
+		assert_eq!(sanitized[2].parent_seq, Some(2));
+		assert_eq!(sanitized[2].message.tool_call_id.as_deref(), Some("c1"));
+		assert_eq!(sanitized[3].message.text, "next");
+		assert_eq!(sanitized[3].seq, 4);
+		// Kept rows retain folded parents even though the orphan
+		// entry (seq 3) between them was dropped.
+		assert_eq!(sanitized[3].parent_seq, Some(3));
+	}
+
+	#[test]
 	fn empty_summary_fold_inserts_unavailable_marker() {
 		use crate::domain::MessageRole;
 
@@ -1789,10 +1743,11 @@ mod tests {
 			),
 		];
 		let snapshot = history_snapshot_from_events(&events);
-		assert_eq!(snapshot.messages.len(), 1);
-		assert_eq!(snapshot.messages[0].role, MessageRole::User);
-		assert_eq!(snapshot.messages[0].text, COMPACTION_SUMMARY_UNAVAILABLE);
-		assert_eq!(snapshot.history_seqs, vec![2]);
+		assert_eq!(snapshot.entries.len(), 1);
+		assert_eq!(snapshot.entries[0].message.role, MessageRole::User);
+		assert_eq!(snapshot.entries[0].message.text, COMPACTION_SUMMARY_UNAVAILABLE);
+		assert_eq!(snapshot.seqs(), vec![2]);
+		assert_eq!(snapshot.entries[0].parent_seq, Some(1));
 	}
 
 	#[test]

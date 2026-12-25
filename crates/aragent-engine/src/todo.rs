@@ -3,10 +3,85 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 use crate::domain::{ApiError, Result};
 
-use crate::engine::{
-	DEFAULT_TODO_INIT_PHASE, TodoCompletionTransition, TodoInitListEntry, TodoItem, TodoOp,
-	TodoParams, TodoPhase, TodoStatus,
-};
+/// Phase name used by a flat `items` init when no `phase` is given
+/// (crates/pi-agent/src/tools/todo.rs DEFAULT_INIT_PHASE).
+pub(crate) const DEFAULT_TODO_INIT_PHASE: &str = "Tasks";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TodoStatus {
+	Pending,
+	InProgress,
+	Completed,
+	Abandoned,
+	Blocked,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct TodoItem {
+	pub(crate) content: String,
+	pub(crate) status: TodoStatus,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) blocker: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct TodoPhase {
+	pub(crate) name: String,
+	pub(crate) tasks: Vec<TodoItem>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum TodoOp {
+	Init,
+	Start,
+	Done,
+	Rm,
+	Drop,
+	Block,
+	Unblock,
+	Append,
+	View,
+}
+
+impl TodoOp {
+	pub(crate) fn as_str(self) -> &'static str {
+		match self {
+			Self::Init => "init",
+			Self::Start => "start",
+			Self::Done => "done",
+			Self::Rm => "rm",
+			Self::Drop => "drop",
+			Self::Block => "block",
+			Self::Unblock => "unblock",
+			Self::Append => "append",
+			Self::View => "view",
+		}
+	}
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct TodoCompletionTransition {
+	pub(crate) phase: String,
+	pub(crate) content: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub(crate) struct TodoInitListEntry {
+	pub(crate) phase: String,
+	pub(crate) items: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub(crate) struct TodoParams {
+	pub(crate) op: Option<TodoOp>,
+	pub(crate) list: Option<Vec<TodoInitListEntry>>,
+	pub(crate) task: Option<String>,
+	pub(crate) phase: Option<String>,
+	pub(crate) items: Option<Vec<String>>,
+	pub(crate) reason: Option<String>,
+}
 
 fn todo_non_empty(value: &Option<String>) -> Option<&str> {
 	value.as_deref().filter(|value| !value.is_empty())

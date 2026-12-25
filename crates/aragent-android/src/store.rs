@@ -560,7 +560,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn unsupported_v2_header_lists_corrupt_and_open_fails_without_healing() {
+	async fn unsupported_v1_header_lists_corrupt_and_open_fails_without_healing() {
 		let dir = temp_dir("aragent-store");
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
 		let path = dir.join("bad.jsonl");
@@ -569,19 +569,20 @@ mod tests {
 				.expect("event json")
 		};
 		let mut journal = String::from(
-			"{\"type\":\"session.header\",\"v\":2,\"session_id\":\"bad\",\"created_at\":7,\"workspace\":\"default\"}\n",
+			"{\"type\":\"session.header\",\"v\":1,\"session_id\":\"bad\",\"created_at\":7,\"workspace\":\"default\"}\n",
 		);
-		journal.push_str(&event_line(1, 11, user("v2 hello")));
+		journal.push_str(&event_line(1, 11, user("v1 hello")));
 		journal.push('\n');
 		journal.push_str(&event_line(2, 12, assistant("hi", None)));
 		journal.push('\n');
 		journal.push_str("{\"seq\":3");
 		fs::write(&path, journal.as_bytes()).expect("write");
 		let before = fs::read(&path).expect("read");
-		// v=2 is unsupported by strict header validation: the journal is
-		// listed corrupt (display fields still read best-effort), open
-		// fails Corrupt, and the bytes are never rewritten — the torn
-		// tail and the v2 header stay exactly as written.
+		// v=1 is unsupported since the C1b-1 header bump to v=2 (old
+		// journals are unreadable by design): the journal is listed
+		// corrupt (display fields still read best-effort), open fails
+		// Corrupt, and the bytes are never rewritten — the torn tail
+		// and the v1 header stay exactly as written.
 		let sessions = store.list().await.expect("list");
 		let bad = sessions
 			.iter()
@@ -594,7 +595,7 @@ mod tests {
 			.open_writer("bad")
 			.await
 			.err()
-			.expect("v2 open must fail");
+			.expect("v1 open must fail");
 		assert_eq!(error.code, ErrorCode::Corrupt);
 		assert!(error.message.contains("cannot be recovered"), "clear message: {}", error.message);
 		assert!(
@@ -1032,7 +1033,7 @@ mod tests {
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
 		let header = |id: &str, created_at: u64| {
 			format!(
-				"{{\"type\":\"session.header\",\"v\":1,\"session_id\":\"{id}\",\"created_at\":{created_at},\"workspace\":\"default\"}}\n"
+				"{{\"type\":\"session.header\",\"v\":2,\"session_id\":\"{id}\",\"created_at\":{created_at},\"workspace\":\"default\"}}\n"
 			)
 		};
 		fs::write(dir.join("s-old-empty.jsonl"), header("s-old-empty", 100)).expect("old empty");
@@ -1296,7 +1297,7 @@ mod tests {
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
 		let path = dir.join("s-legacy.jsonl");
 		let journal = concat!(
-			"{\"type\":\"session.header\",\"v\":1,\"session_id\":\"s-legacy\",\"created_at\":7,\"workspace\":\"default\"}\n",
+			"{\"type\":\"session.header\",\"v\":2,\"session_id\":\"s-legacy\",\"created_at\":7,\"workspace\":\"default\"}\n",
 			"{\"seq\":1,\"event_id\":\"ev-1\",\"ts\":11,\"type\":\"user.message\",\"turn_id\":\"t-1\",\"data\":{\"text\":\"legacy hello\"}}\n",
 			"{\"seq\":2,\"event_id\":\"ev-2\",\"ts\":12,\"type\":\"assistant.message\",\"turn_id\":\"t-1\",\"data\":{\"text\":\"hi\"}}\n",
 		);

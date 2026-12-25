@@ -359,6 +359,32 @@ impl Message {
 	}
 }
 
+/// One stored history row pairing a journaled message with its
+/// provenance: `seq` is the journal seq that produced it (the
+/// synthetic compaction summary carries its `session.compacted`
+/// event's seq; a sanitize-synthesized tool result reuses its
+/// assistant's seq), and `parent_seq` chains it to the previous
+/// entry in the linear fold (`None` for the first entry). Internal
+/// only: never serialized (journal events stay the wire shape).
+#[derive(Debug, Clone)]
+pub struct HistoryEntry {
+	pub seq: u64,
+	pub parent_seq: Option<u64>,
+	pub message: Message,
+}
+
+impl HistoryEntry {
+	#[must_use]
+	pub fn new(seq: u64, parent_seq: Option<u64>, message: Message) -> Self {
+		Self { seq, parent_seq, message }
+	}
+}
+
+/// Current journal header version. Bumped once for the
+/// `HistoryEntry` internalization (C1b-1); v1 journals are rejected
+/// by [`SessionHeader::validate`] as unsupported.
+pub const SESSION_HEADER_VERSION: u32 = 2;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionHeader {
 	#[serde(rename = "type")]
@@ -378,7 +404,7 @@ impl SessionHeader {
 	pub fn new(session_id: impl Into<String>, workspace: impl Into<String>) -> Self {
 		Self {
 			kind: "session.header".to_string(),
-			v: 1,
+			v: SESSION_HEADER_VERSION,
 			session_id: session_id.into(),
 			created_at: now_ms(),
 			workspace: workspace.into(),
@@ -404,7 +430,7 @@ impl SessionHeader {
 		if self.kind != "session.header" {
 			return Err(ApiError::new(ErrorCode::Corrupt, "invalid session header type"));
 		}
-		if self.v != 1 {
+		if self.v != SESSION_HEADER_VERSION {
 			return Err(ApiError::new(ErrorCode::Corrupt, "unsupported session log version"));
 		}
 		if self.session_id != expected_id {
@@ -1835,6 +1861,23 @@ mod tests {
 			EventKind::AssistantMessage { data, .. } => assert!(data.model.is_none()),
 			other => panic!("unexpected kind: {other:?}"),
 		}
+	}
+
+	#[test]
+	fn header_v2_validates_and_v1_is_rejected() {
+		let current = SessionHeader::new("s-1", "workspace");
+		assert_eq!(current.v, SESSION_HEADER_VERSION);
+		assert_eq!(SESSION_HEADER_VERSION, 2);
+		assert!(current.validate("s-1").is_ok());
+		// v1 still parses (legacy shape above) but validation rejects
+		// it: old journals are unreadable by design after the bump.
+		let legacy: SessionHeader = serde_json::from_str(
+			r#"{"type":"session.header","v":1,"session_id":"s-1","created_at":7,"workspace":"default"}"#,
+		)
+		.expect("legacy header parses");
+		let error = legacy.validate("s-1").expect_err("v1 rejected");
+		assert_eq!(error.code, ErrorCode::Corrupt);
+		assert_eq!(error.message, "unsupported session log version");
 	}
 
 	#[test]

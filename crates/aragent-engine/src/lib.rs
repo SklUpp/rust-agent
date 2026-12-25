@@ -5,18 +5,22 @@
 //! legacy `aragent`/`pi-agent` crates.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, reason = "tests assert on known-good fixtures"))]
 
-pub mod args;
-pub mod compaction;
-pub mod context_build;
-pub mod diff;
-pub mod domain;
-pub mod engine;
-pub mod policy;
-pub mod ports;
+// Internal modules are crate-private; the public surface is the root
+// re-exports below plus `protocol` (the one module path external
+// crates name directly, e.g. `aragent_engine::protocol::parse_id_only`
+// from the Android JNI bridge).
+pub(crate) mod args;
+pub(crate) mod compaction;
+pub(crate) mod context_build;
+pub(crate) mod diff;
+pub(crate) mod domain;
+pub(crate) mod engine;
+pub(crate) mod policy;
+pub(crate) mod ports;
 pub mod protocol;
-pub mod todo;
-pub mod tools;
-pub mod turn_loop;
+pub(crate) mod todo;
+pub(crate) mod tools;
+pub(crate) mod turn_loop;
 
 pub use domain::*;
 pub use engine::{AppHost, EngineConfig};
