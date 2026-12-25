@@ -1,8 +1,10 @@
 package dev.aragent.agent
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -14,6 +16,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class AskCoordinatorTest {
     private fun approval(requestId: String, callId: String = ""): UiApproval =
         UiApproval(
@@ -96,7 +99,7 @@ class AskCoordinatorTest {
         coordinator.onAskRequested(askEvent("b"))
         state.update { it.copy(askSubmitting = true) }
         gate.complete(errorResponse())
-        advanceUntilIdle()
+        runCurrent()
 
         assertEquals("b", state.value.ask?.requestId)
         assertTrue(state.value.askSubmitting)
@@ -119,7 +122,7 @@ class AskCoordinatorTest {
         coordinator.respondAsk(listOf(UiAskAnswer(id = "q1", selectedOptions = listOf("x"))), cancelled = false)
         state.update { it.copy(sessionId = "s2") }
         gate.complete(errorResponse())
-        advanceUntilIdle()
+        runCurrent()
 
         assertNull(state.value.ask)
         assertNull(state.value.error)
@@ -140,9 +143,34 @@ class AskCoordinatorTest {
         coordinator.onAskRequested(askEvent("a"))
         coordinator.respondAsk(listOf(UiAskAnswer(id = "q1", selectedOptions = listOf("x"))), cancelled = false)
         gate.complete(errorResponse())
-        advanceUntilIdle()
+        runCurrent()
 
         assertEquals("a", state.value.ask?.requestId)
         assertEquals("boom", state.value.error)
+    }
+
+    @Test
+    fun externalClearAfterOptimisticClearDoesNotRestore() = runTest {
+        val state = MutableStateFlow(AgentChatUiState())
+        val gate = CompletableDeferred<JsonObject>()
+        val coordinator = AskCoordinator(
+            state = state,
+            scope = backgroundScope,
+            sendRequest = { _, _ -> gate.await() },
+            responseError = { "boom" },
+            responseErrorCode = { null },
+            toolArgs = { "" },
+        )
+        coordinator.onAskRequested(askEvent("a"))
+        coordinator.respondAsk(listOf(UiAskAnswer(id = "q1", selectedOptions = listOf("x"))), cancelled = false)
+        // VM-side clear (session switch/disconnect/new turn) after the
+        // optimistic clear already nulled the ask: invisible to any
+        // state-transition collector, so the VM invalidates explicitly.
+        coordinator.invalidateAsk()
+        gate.complete(errorResponse())
+        runCurrent()
+
+        assertNull(state.value.ask)
+        assertNull(state.value.error)
     }
 }
