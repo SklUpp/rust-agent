@@ -16,27 +16,41 @@ Inputs: `docs/status/consolidated-audit-and-research.md` (§10 authoritative),
 Authored by PlannerGlobalPlan, reconciled against HEAD
 `23081d4b3cc32fc2d2ee02a66d6d5aa0da7e06d1` (2026-12-25), updated after two
 self-review passes (first REQUEST-CHANGES findings applied, final APPROVE).
-Current code HEAD is
-`fdacf6cfe462a71e6b5fef7c2afccfcfe5808fe9`; Gate 0 was closed at
-`443716d25db911ce93e9f0d581aea82e102c0a12`. No local `cargo`/`gradle`/
-`kotlinc` on Termux; light validation now also permits limited-thread
-`cargo check`/`clippy`, `ktlint`, and `detekt`/`rust-analyzer` where usable.
+Current code HEAD is `2aa2022f25aa915dbe74f7fc0dd9106d4fc885aa` (local
+unpushed; last pushed code `fdca58632b1550ee8d0112c80fd1bc70aacd3a9c`);
+Gate 0 was closed at `443716d25db911ce93e9f0d581aea82e102c0a12`. No local
+`cargo`/`gradle`/`kotlinc` builds on Termux; local formatter checks only
+for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
+--check`, `py_compile`, DTO/docs checks). Linters (`clippy`, `ktlint`,
+`detekt`, Android lint) run in CI.
 
-## Batch status (2026-12-25, HEAD `fdacf6cf`)
+## Batch status (2026-12-25, HEAD `2aa2022f`)
 
-- **Landed and pushed**: A1 prelude split (`be01293d`, `ca641406`), A0
-  bridge/session.status/overflow liveness (`9e496bc4`, `34f931c4`,
-  `04cbf42b`), B2 `:core:router-bridge` + CI C launcher move
-  (`e41fce3b`, `34f931c4`), B3 D2/D3 briefs (`2c1c06c0`, `ba33069b`,
-  `5066e68f`, `2ce6b9e7`), reviewer-approved and recorded in §14.
-- **CI**: `fdacf6cf` Aragent CI `51810996957` success, Android APK
-  `51810996942` success; APK verified at
-  `~/apk/agent-fdacf6cf/agent-app-release.apk` (54,754,318 B, sha256
-  `40e6108d9b72991a6a8677f4f9c8647af413d297368570eeb2acc622a5b99582`).
-- **In flight (isolated agents)**: A2 eval-kernel bounded channel/teardown,
-  A4/L6 typed Shell cwd, A6/D2 token-aware magic scanner + bash hint.
-- **Next serial gates**: A3 `spawn_blocking`, A7/D3 read-offset baseline,
-  B1/D4 strict v1 schemas, then C1a/C1b/C1c/C2... per Wave order below.
+- **Landed and pushed through `fdca5863`**:
+  - Wave A2 `41abe62b` (bounded kernel channel/teardown/sweeper),
+    A4 `135a974e` (typed Shell cwd), A6 `5b724aec` + `3adfceac` +
+    `78456e91` (token-aware magic scanner + policy deny hint), A3
+    `26bc6df4` (spawn_blocking store/staging) + `b1cd1745` (SSE/timeout CI
+    fixes).
+  - A7/D3 read-offset baseline `e7f2b302` + `348b5742` + `fc2f80f7`.
+  - L8 `84589c6a` + `42803c9a` (Compose stability/prefs/spinner), L11a
+    `7b881a78` (SSE single parser, image cache TTL, dead weight).
+  - C1a Kotlin P2/P3 `5d59f7f2` + KDoc `fdca5863` (snapshot timeline only,
+    removed replayTimeline + bare-array parse fallback).
+  - CI lint additions `cecc7ba6` + `967a04d7` + `86a0dd3e` (Python compile,
+    Rust report-only fmt/clippy, Android report-only lint, transform tests).
+  - Reviewers: A3 APPROVE, A7 APPROVE, L8 APPROVE, L11a
+    APPROVE-WITH-NITS, CI APPROVE, C1a Kotlin APPROVE-WITH-NITS.
+- **Unpushed / review gate**:
+  - B1/D4 strict v1 `687d4fc3` — reviewer `RevWaveB1` pending.
+  - L10a JSON parser `70fa3d5a` — reviewer `RevWaveCL10a` pending.
+  - CI fix `2aa2022f` (SSE total_tokens-only assertion) — unpushed; last
+    pushed `fdca5863` failed only that test (Aragent CI `51816560080`,
+    Android APK `51816560090`; 433/434 host tests passed, JVM tests green).
+- **Next serial/parallel gates**: finish B1/L10a reviews, push green
+  batch; then C1a Rust P1 after B1, C1b/L5a, C2/L4, C3/L7; L9 after
+  L10a; C4b process seam; L11b legacy transfer. See exact wave sections
+  below.
 
 ## Goal and non-goals
 
