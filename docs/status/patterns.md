@@ -13,7 +13,7 @@ domain: core
 
 ## UI: токены и типографика
 
-- Доступ к spacing/dimens — только `LocalAragentSpacingTokens.current` / `LocalAragentDimensTokens.current` (`Tokens.kt`, провайдеры в `AragentTheme`). Объекты `AragentSpacingTokens` / `AragentDimensTokens` — plain-легаси-геттеры default-токенов, deprecated-алиасы совместимости только для модулей вне agent-app/chat-ui; новый код их не использует, сигнатуры публичных composable и эти алиасы не менять (легаси-экраны могут визуально дрейфовать при неизменной компиляции).
+- Доступ к spacing/dimens — только `LocalAragentSpacingTokens.current` / `LocalAragentDimensTokens.current` (`Tokens.kt`, провайдеры в `AragentTheme`). Объекты `AragentSpacingTokens` / `AragentDimensTokens` — plain-легаси-геттеры default-токенов, compat-алиасы (не @Deprecated) только для модулей вне agent-app/chat-ui; новый код их не использует, сигнатуры публичных composable и эти алиасы не менять (легаси-экраны могут визуально дрейфовать при неизменной компиляции).
 - Шкала размеров — `AragentTheme.kt#Typography` + `AragentMono`; ad-hoc `fontSize=` в компонентах запрещён. `copy()` допустим только для веса (заголовки карточек — SemiBold); lineHeight локально не урезать.
 - Значение без токена не округлять молча: завести токен в `Tokens.kt` или оставить литерал осознанно (разовые max-width/height, пороги жестов).
 - Радиусы — `MaterialTheme.shapes` (`AragentShapes` в `AragentTheme.kt`: extraSmall = 6dp, small = medium = 14dp, large = 20dp, extraLarge = 28dp); hex-цвета только в `AragentTheme.kt`; `.copy(alpha=…)` на токен-цветах только через `AragentAlpha`.

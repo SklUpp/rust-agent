@@ -129,14 +129,14 @@ fun formatSessionTime(createdAt: Long?): String? {
  *  formatted in the default locale. Null when absent or negative. */
 fun formatSessionSize(bytes: Long?): String? {
     if (bytes == null || bytes < 0L) return null
-    if (bytes < 1024L) return "$bytes B"
-    val units = arrayOf("KB", "MB", "GB")
+    val units = arrayOf("B", "KB", "MB", "GB")
     var value = bytes.toDouble()
     var unitIndex = 0
     while (value >= 1024.0 && unitIndex < units.lastIndex) {
         value /= 1024.0
         unitIndex++
     }
+    if (unitIndex == 0) return "$bytes B"
     return String.format(Locale.getDefault(), "%.1f %s", value, units[unitIndex])
 }
 

@@ -257,4 +257,23 @@ class UiHelpersTest {
         assertEquals("1.5M", formatCompactCount(1_500_000))
         assertEquals("0", formatCompactCount(-5))
     }
+
+    @Test
+    fun formatSessionSizeUsesBinaryUnitsAndBounds() {
+        assertEquals("0 B", formatSessionSize(0))
+        assertEquals("1023 B", formatSessionSize(1023))
+        assertEquals("1.0 KB", formatSessionSize(1024))
+        assertEquals(
+            String.format(java.util.Locale.getDefault(), "%.1f KB", 24.0),
+            formatSessionSize(24 * 1024),
+        )
+        assertEquals("1.0 MB", formatSessionSize(1024L * 1024))
+        assertEquals("1.0 GB", formatSessionSize(1024L * 1024 * 1024))
+        assertEquals(
+            String.format(java.util.Locale.getDefault(), "%.1f GB", 1024.0),
+            formatSessionSize(1024L * 1024 * 1024 * 1024),
+        )
+        assertEquals(null, formatSessionSize(null))
+        assertEquals(null, formatSessionSize(-1))
+    }
 }
