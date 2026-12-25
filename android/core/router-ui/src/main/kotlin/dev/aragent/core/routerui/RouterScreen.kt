@@ -203,7 +203,7 @@ fun RouterScreen(
                             Text(stringResource(R.string.router_action_stop), maxLines = 1)
                         }
                     } else {
-                        Button(
+                        FilledTonalButton(
                             onClick = onStart,
                             enabled = !state.busy,
                             contentPadding = PaddingValues(

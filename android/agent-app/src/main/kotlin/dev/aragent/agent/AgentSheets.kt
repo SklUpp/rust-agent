@@ -630,7 +630,7 @@ internal fun AskCard(
                 ) {
                     Text(stringResource(R.string.ask_cancel))
                 }
-                Button(
+                FilledTonalButton(
                     onClick = {
                         onRespond(
                             ask.questions.map { question ->
@@ -739,7 +739,7 @@ private fun InlineApprovalRow(
         ) {
             Text(stringResource(R.string.approval_deny))
         }
-        Button(
+        FilledTonalButton(
             onClick = { onRespond(true) },
             enabled = !submitting,
             modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
