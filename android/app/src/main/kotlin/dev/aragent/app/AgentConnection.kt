@@ -545,19 +545,23 @@ class AgentConnection(private val context: Context) : AgentBackend {
                 // which is the desync signal -> restart with ours.
                 val probe = runCatching { agent.startRouter(routerConfigJson()) }
                 probe.onFailure { AragentLog.w(AragentLog.TAG_APP, "startRuntimeFor identity probe threw; retrying next attempt", it) }
-                if (probe.isSuccess) {
-                    identityVerified = true
-                    if (probe.getOrNull().orEmpty().contains("different configuration")) {
+                val probeBody = probe.getOrNull().orEmpty()
+                when {
+                    // Definitive desync signal (errorPayload): restart with
+                    // our config; identity stays unverified until a later
+                    // probe returns the live running payload.
+                    probeBody.contains("different configuration") -> {
                         AragentLog.w(AragentLog.TAG_APP, "startRuntimeFor restarting router: live config differs (secret desync)")
                         runCatching { agent.stopRouter() }
                         runCatching { agent.startRouter(routerConfigJson()) }
                             .onFailure { AragentLog.w(AragentLog.TAG_APP, "startRouter after desync restart threw", it) }
                         baseUrl = null
                     }
-                } else {
-                    // Probe inconclusive: do not mark verified — retry on a
-                    // later attempt instead of accepting a desynced router.
-                    baseUrl = null
+                    // Verified only on the actual running status payload
+                    // (statusLocked) — never on starting/stopping, empty or
+                    // timeout bodies, which stay inconclusive and retry.
+                    probeBody.contains(""""status":"running"""") -> identityVerified = true
+                    else -> baseUrl = null
                 }
             }
             if (baseUrl != null) break

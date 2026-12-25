@@ -1,6 +1,6 @@
 package dev.aragent.agent
 
-import android.util.Log
+import dev.aragent.core.data.log.AragentLog
 import dev.aragent.core.json.boolOrNull
 import dev.aragent.core.json.doubleOrNull
 import dev.aragent.core.json.longOrNull
@@ -75,6 +75,28 @@ internal class AskCoordinator(
      *  the current ask's error/submitting state (review blocker). */
     private var askGeneration = 0L
 
+    /** Generation whose optimistic clear is in flight (set by [respondAsk]
+     *  before clearing); the collector below must not treat that clear as
+     *  an external invalidation. */
+    private var optimisticClearGeneration = -1L
+
+    init {
+        // External clears (session switch/reset/disconnect/new turn in the
+        // VM copies ask=null directly) must invalidate in-flight responses
+        // exactly like a newer ask does — otherwise a late failure would
+        // resurrect the old ask into the new state (review blocker).
+        scope.launch {
+            var previousAskId: String? = null
+            state.collect { snapshot ->
+                val currentAskId = snapshot.ask?.requestId
+                if (previousAskId != null && currentAskId == null && askGeneration != optimisticClearGeneration) {
+                    askGeneration++
+                }
+                previousAskId = currentAskId
+            }
+        }
+    }
+
     fun onAskRequested(event: JsonObject) {
         val requestId = event.stringOrNull("request_id") ?: return
         val callId = event.stringOrNull("call_id").orEmpty()
@@ -113,8 +135,9 @@ internal class AskCoordinator(
         } else {
             // No parsable questions: no card can be shown, so cancel
             // immediately instead of leaving the engine waiting.
-            Log.w(TAG, "ask.requested with no parsable questions; cancelling request_id=$requestId")
-            launchAskResponse(requestId, emptyList(), cancelled = true)
+            AragentLog.w(TAG, "ask.requested with no parsable questions; cancelling request_id=$requestId")
+            askGeneration++
+            launchAskResponse(requestId, emptyList(), cancelled = true, generation = askGeneration)
         }
     }
 
@@ -155,11 +178,16 @@ internal class AskCoordinator(
         val snapshot = state.value
         val ask = snapshot.ask ?: return
         if (snapshot.askSubmitting) return
+        // Capture BEFORE clearing: generation + session identity decide
+        // whether the async outcome may still touch state when it lands.
+        val generation = askGeneration
+        val sessionId = snapshot.sessionId
+        optimisticClearGeneration = generation
         state.update { it.copy(ask = null, askSubmitting = false) }
-        launchAskResponse(ask.requestId, answers, cancelled, restoreOnError = ask, generation = askGeneration)
+        launchAskResponse(ask.requestId, answers, cancelled, restoreOnError = ask, generation = generation, sessionId = sessionId, captureSession = true)
     }
 
-    fun launchAskResponse(requestId: String, answers: List<UiAskAnswer>, cancelled: Boolean, restoreOnError: UiAsk? = null, generation: Long = -1L) {
+    fun launchAskResponse(requestId: String, answers: List<UiAskAnswer>, cancelled: Boolean, restoreOnError: UiAsk? = null, generation: Long = -1L, sessionId: String? = null, captureSession: Boolean = false) {
         scope.launch {
             val response = sendRequest(
                 "ask.respond",
@@ -178,12 +206,14 @@ internal class AskCoordinator(
                 ).jsonObject,
             )
             val ok = response.boolOrNull("ok") == true
-            // Stale-response guard: a newer ask superseded this one while
-            // the request was in flight — its outcome must not touch the
-            // current ask's error/submitting state or resurrect the old ask.
-            val current = generation < 0L || generation == askGeneration
+            // Stale-response guard: a newer ask, an external clear, or a
+            // session switch superseded this ask while the request was in
+            // flight — its outcome must not touch current state (no
+            // resurrection, no error clobber of the current ask).
+            val current = (generation < 0L || generation == askGeneration) &&
+                (!captureSession || sessionId == state.value.sessionId)
             if (!current) {
-                Log.w(TAG, "ask.respond stale generation=$generation current=$askGeneration request_id=$requestId; ignoring")
+                AragentLog.w(TAG, "ask.respond stale generation=$generation session=$sessionId request_id=$requestId; ignoring")
                 return@launch
             }
             if (ok || responseErrorCode(response) == "NotFound") {

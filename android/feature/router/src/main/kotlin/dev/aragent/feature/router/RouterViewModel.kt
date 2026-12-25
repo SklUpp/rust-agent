@@ -32,10 +32,11 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
     }
 
     fun refresh() {
-        // A manual/resume refresh supersedes the init poll: cancel it so a
-        // late NOT_READY cannot overwrite this fresh status (review).
-        pollJob?.cancel()
-        pollJob = null
+        // Do NOT cancel pollJob here: the init poll may be the only
+        // thing that observes a cold-start router reaching "running"
+        // (cancelling it on a resume-refresh regressed process-death
+        // recovery — review). Both apply real statuses and the last
+        // writer wins; the poll exits on its own once it sees running.
         viewModelScope.launch {
             repository.routerStatus()
                 .onSuccess(::applyStatus)
