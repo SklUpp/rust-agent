@@ -1,0 +1,233 @@
+---
+title: "Large deferred-work plan (agent handoff)"
+kind: status
+status: active
+date: 2026-12-25
+updated: 2026-12-25
+domain: cross-platform
+---
+
+# Large deferred-work plan (for agents)
+
+Finding sources: [review-registry.md](review-registry.md),
+[improvement-roadmap-vs-original.md](../architecture/improvement-roadmap-vs-original.md),
+[decomposition-optimization-plan.md](../architecture/decomposition-optimization-plan.md).
+Small/medium fixes run as stream 0 and must not overlap files with the packages below.
+
+## Package rules
+
+- One agent per package, edits only its listed files; shared files (`ports.rs`, `protocol.rs`,
+  `ChatToolCards.kt`, `AgentChatViewModel.kt`) are split into sequential steps, never parallelized.
+- No local `cargo`/`gradle`/`kotlinc` on Termux: allowed `git diff --check`, `rustfmt` on touched `.rs`,
+  `python3 scripts/gen-protocol-dto.py --check`; compilation/tests are CI-only.
+- Mandatory double pass on own diff (PASS 1 compile/API, PASS 2 behavior/edge cases), then `reviewer` agent on
+  the exact file/commit range before push. Green CI does not replace review.
+- Preserve existing test behavior; when a contract intentionally changes, update tests and docs.
+- End each package with an entry in `docs/architecture/minimal-agent-router-implementation.md` §14.
+
+## Streams and dependencies
+
+```
+L1 runtime/bridge ──┐
+L2 eval policy ─────┼─ Rust P0 (parallel, disjoint files)
+L3 engine core ─────┘
+L4 typed IPC (engine protocol.rs → generator → agent-app) ── after L3 (protocol.rs)
+L5 core boundary (ports.rs / ToolContext / lib.rs / OCP) ── after L3/L4, single agent
+L6 typed cwd (Shell port) ── after L5 (ports.rs)
+L7 God-ViewModel / UI-logic split (agent-app) ── after L4 (typed events)
+L8 Compose stability & state access (chat-ui/agent-app) ── parallel to L7 on disjoint files only
+L9 design-system unification (core/ui + screens) ── after L8 (shared screens)
+L10 UI tool-presentation registry + JSON parser ── in chat-ui, after L7/L8; not parallel with L9
+L11 dead weight & split-brain cleanup ── parallel, avoids active files
+```
+
+## L1 — Runtime/bridge P0 (Rust `crates/aragent-android`)
+
+- **Goal:** remove deadlock and starvation on the 2-thread Tokio runtime; make temp/FS/channel handling race-safe.
+- **Files:** `bridge.rs`, `approval.rs`, `ask.rs`, `store/{meta.rs,journal.rs,blob.rs}`, `eval_kernel/{kernel.rs,port.rs,languages.rs}`.
+- **Steps:**
+  1. `ChannelSink::emit`: replace blocking `SyncSender::send` on Tokio workers with non-blocking `try_send` + explicit
+     resync/overflow marker (or a dedicated writer thread). Move `sink.emit` out of `pending.lock()` in
+     `ApprovalQueue::request` / `AskQueue::ask` (insert pending first, emit after unlock while keeping the
+     emit-before-respond invariant, or a double-check that the entry is still pending).
+  2. Collapse `ApprovalQueue`/`AskQueue` into a generic `PendingGate<T>` (near-identical ~100-line implementations).
+  3. Move sync `std::fs` adapter calls off Tokio workers (`spawn_blocking`/blocking executor): `store::{create,delete,fork}`,
+     `workspace::{write_text,resolve_new_file}`, `stage_runner`.
+  4. Unique temp names (pid/atomic counter) for `write_meta`, `heal_header_file`, `stage_runner`; atomic rename.
+  5. `eval_kernel/kernel.rs`: bounded frame channel, abort reader/stderr-drain in `shutdown()`; `port.rs#ensure_sweeper`
+     stops on `dispose_all()`; `CellCollector` reuses `BoundedText` from `shell.rs`.
+  6. Tests: channel tests exist; add temp-race, repeated-shutdown and sweeper-stop coverage.
+- **Acceptance:** no `SyncSender::send` under `pending.lock()`; CI `cargo test -p aragent-android` green; reviewer confirms
+  no remaining deadlock path.
+- **Risks:** `try_send` overflow semantics (must emit explicit resync/error, not silent event loss); align with Kotlin
+  Binder batch cap.
+
+## L2 — Eval policy P0 (Rust `aragent-android` policy + runner.py)
+
+- **Goal:** close the `BashAwarePolicy` bypass through IPython magics (`!cmd`, `%%bash`, `%pip`, `%run`, `%writefile`, `%load`).
+- **Files:** `crates/aragent-android/src/policy.rs`, `eval_kernel/runners/runner.py`, `eval_kernel/runners/prelude.py`.
+- **Steps:**
+  1. Fix the contract: either disable shell magics in the Android runner (safest) or translate them into commands checked
+     through the same `BashPolicy` before execution. Record the decision in docs/ADR.
+  2. Sync `rm -rf ~` verdict between bash and eval (currently `Allow` vs `Deny`); cover `rm -rf /..`.
+  3. `runner.py`: `errors="replace"`, `_resolve_bash` must not hardcode `/bin/bash`, fix precedence bug in `_magic_who`.
+  4. `prelude.py`: trim dead host-bridge code (28 KB parsed per per-call eval) keeping actually available helpers; verify
+     eval tests do not depend on removed functions.
+- **Acceptance:** policy/eval tests green in CI; no magic yields `Allow` bypassing BashPolicy; cold-start eval no longer
+  parses removed code.
+- **Risks:** `prelude.py` semantics — verify eval results, exceptions and output handling.
+
+## L3 — Engine core P0/P1 (Rust `crates/aragent-engine`)
+
+- **Goal:** close remaining correctness/contract gaps after the current batch.
+- **Files:** `protocol.rs`, `args.rs`, `engine.rs`, `turn_loop.rs`, `compaction.rs`, `context_build.rs`,
+  `ports/{folds.rs,history.rs,sanitize.rs}`, `domain.rs`, `policy.rs`, `todo.rs`, `tools/*`, `lib.rs`.
+- **Already in the current batch (verify in review):** `Retry-After` cap, `first_delta_at`, pair-start for
+  truncated/cancelled/steer, `ContextOverflow` retry, `eval` exit-shell fallback, ask recommended, write nested,
+  ast_edit depth-0, fork actor stop, rewind validation before cancel, append_event error, diff prefix/suffix, folds/domain.
+- **Remaining large items:**
+  1. `protocol.rs`: `#[serde(deny_unknown_fields)]` on every `*Params` (compatibility risk — see open decisions);
+     typed `*Result` instead of hand-built `json!` (L4).
+  2. `args.rs#bash_command_with_cwd`: `(cd -- ... && cmd)` must not run the tail in the old cwd when `cd` fails (use a
+     group/`|| exit`), reject absolute/`..` cwd at engine level.
+  3. `todo.rs`: `done/drop/rm` without `task`/`phase` must be a validation error, never "apply to every phase".
+  4. `tools/*`: remove double arg parsing (`validate` + `execute`) via `ParsedArgs`; unify `read.offset` base with
+     `AppPrivateWorkspace`; `glob.hidden` default matches KDoc; `web_search` description must not recommend `read` for URLs;
+     `think`/`web_search` use `Shared` concurrency.
+  5. `compaction.rs`: summarizer-error cooldown, RAII for `compaction_in_flight`, escape `</conversation>`, keep
+     reasoning/attachments, trigger before `models.list`.
+  6. `context_build.rs`: attach `Date/Workspace` to the first real user message, skip empty project-context header,
+     use `Clock` instead of `SystemTime::now()`.
+  7. `policy.rs`: replace 13 `PolicyConfig` fields with `default + overrides: HashMap<String, PolicyAction>`.
+  8. `lib.rs`: internal modules `pub(crate) mod` (public surface: domain/ports/EngineConfig/AppHost only).
+- **Acceptance:** engine tests green in CI; new test per contract (cwd, todo default, unknown fields, offset, policy overrides).
+- **Risks:** offset migration, unknown-fields compatibility, compaction regressions on long sessions.
+
+## L4 — Typed IPC (Rust protocol → Kotlin DTO) — large
+
+- **Goal:** remove manual `JsonObject` parsing of responses/events and the one-way schema.
+- **Files:** `crates/aragent-engine/src/{protocol.rs,engine.rs,domain.rs}`, `scripts/gen-protocol-dto.py`,
+  `android/agent-app/.../ProtocolDtos.kt`, `AgentChatViewModel.kt` (decoder first), tests.
+- **Steps:**
+  1. Declare typed `*Result` structs in Rust for all response methods (session.list/create/open/delete/rename/fork/rewind,
+     turn.prompt/cancel, queue.list/drop, approval.respond, ask.respond, models.list) and typed `AgentEvent`; keep the
+     wire JSON byte-identical (compare existing test snapshots).
+  2. Extend `gen-protocol-dto.py` to emit result and event DTOs into `ProtocolDtos.kt`; enforce `--check` in CI.
+  3. Kotlin: add typed decoder on `kotlinx.serialization` (already a dependency in `agent-app`) beside the old path;
+     migrate group by group (sessions → models → events → queue/approval/ask) and delete manual branches.
+  4. Remove the manual `JsonObject` response/event parsing from `AgentChatViewModel`.
+- **Acceptance:** generator `--check` in CI; Kotlin decoder unit tests (valid/unknown-field/error); generated DTOs used
+  by the VM; wire snapshots unchanged.
+- **Risks:** large volume; incremental per-command commits with review. Depends on L3 (`protocol.rs`).
+
+## L5 — Core boundary and OCP (Rust `aragent-engine`) — single agent
+
+- **Goal:** clean `ports.rs`/tool context, remove circular dependencies and hardcoded switches.
+- **Steps:**
+  1. Move `Todo*`/`StagedAstEdit*`/`ToolProgressBuffer` out of `ports.rs` into `todo.rs`/`tools/ast_edit.rs`; drop
+     circular re-exports.
+  2. `ToolContext` (21 fields): remove `cancel_slot` (Ask returns an outcome/flag in `ToolExecution`), dead `model`,
+     `outer_approved`, `PhantomData<&'a ()>`; split into smaller ports where needed.
+  3. Move `summarize_tool_capped` into trait `Tool::summarize`; `PolicyConfig` per L3.7.
+  4. `domain.rs`: string roles/statuses/kinds → enums (`MessageRole`, `TurnStatus`, `AttachmentKind`);
+     `SessionId/TurnId/EventId` newtypes without wire changes.
+  5. Public surface of `lib.rs` (L3.8).
+- **Acceptance:** engine/UI contract tests green; no private types in `ports.rs`; no `dead_code` warnings.
+- **Risks:** touches many tests/instruments; land in reviewed sub-steps. Depends on L3/L4.
+
+## L6 — Typed cwd for Shell (Rust) — medium/large
+
+- **Goal:** remove "pack cwd into string + reverse parse" (`args.rs#bash_command_with_cwd` ↔ `shell.rs#parse_wrapped_cwd`).
+- **Steps:** add `cwd: Option<&str>` to the typed `Shell::exec_with_progress` request (or `ShellExecRequest`); `BashTool`
+  passes cwd as a field; adapter validates through `ContainedRoot`; delete `parse_wrapped_cwd`; update tests.
+- **Depends on:** L3.2/L5 (can be merged into L3.2 owner). **Acceptance:** relative/absolute/`..` cwd handling tested;
+  shell/args tests updated.
+
+## L7 — God-ViewModel and UI business logic extraction (Kotlin `agent-app`) — large
+
+- **Goal:** split `AgentChatViewModel` (~3.7k lines, 4 roles); move timeline projection/todo parsing/autoscroll policy out of
+  composables.
+- **Steps:**
+  1. Extract `RouterController` (start/stop/poll/router snapshot/models) and `ProtocolEventDecoder` (typed after L4) from
+     the VM, keeping public methods/state stable so the screen does not change.
+  2. Extract `ChatTimelineProjector` (buildTimelineRows, mergeConsecutiveThinking, summarizeTurn, todo parsing, timeline rows)
+     into `core/chat-ui` or a dedicated class; composables only render state.
+  3. Move scroll policy (`follow`, programmatic-scroll accounting, thresholds) into a `ChatScrollState`/VM-level holder;
+     remove `programmaticScrollCount` from composition.
+  4. Tests: existing + new unit tests for projector/router controller (JVM-friendly).
+- **Acceptance:** `AgentChatScreen.kt` has no `summarizeTurn`/JSON/todo parsing; VM below ~2k lines; CI tests green.
+- **Risks:** scroll/streaming regressions — device QA via axui/video. Depends on L4.
+
+## L8 — Compose stability, state and sync I/O (Kotlin UI)
+
+- **Goal:** remove recomposition issues and main-thread blocking.
+- **Steps:**
+  1. `@Immutable` on `AgentChatUiState`, `ChatMessage`, `ToolRun`, `ChatModelOption`, `ChatAttachment`, `Ui*` models;
+     immutable collections where cheap.
+  2. String discriminants → enums (`themeMode`, `status`, `role`, `kind`, `errorCode`); `ToolRun.isBenignSkip()` uses a
+     typed error code/flag instead of substring heuristics.
+  3. `ModelPickerSheet`: move SharedPreferences read out of composition (provider/VM/async remember), stop scrolling on
+     every search character (debounce/only on result change), remove duplicate TalkBack `contentDescription` on favorite.
+  4. `AgentChatScreen`: `providerManagementSecret()` must not run in `remember(...)` on the UI thread; `formatSessionTime`
+     uses a cached `DateTimeFormatter`; `PendingAttachmentStrip` keys by stable id, not `index+hashCode`.
+  5. `TurnDigest`/`ToolExecutionCard`: eliminate double `buildToolPresentation` (build once in digest and pass it down).
+  6. `TableBlock`: resolve `SelectionContainer` cell vs whole-table `.clickable` conflict; add `SelectionContainer` in
+     `FullScreenDialog`; single TalkBack focus in `TodoFloatingBar`.
+- **Acceptance:** compile/tests in CI; per-component review; device visual check. **Risks:** `@Immutable` may hide real
+  mutations — audit all mutation sites.
+
+## L9 — Design-system unification (Kotlin `core/ui` + screens)
+
+- **Goal:** one active design system for `agent-app` without legacy singletons or colored fills; keep legacy build
+  (`-PincludeLegacy=true`) compiling.
+- **Steps:**
+  1. Inventory: `LocalAragent*Tokens` vs `Aragent*Tokens`; `Components.kt`/`StatusComponents.kt` (colored backgrounds,
+     hardcoded strings), `RouterScreen`, `ChatComposerCore`, `ChatMessageCards`/`TimelineComponents`, `TurnDigest` (manual
+     stripe), `ModelPickerSheet`.
+  2. Introduce one token set (AMOLED ramp from `design-patterns.md`); migrate new screens to `Local*Tokens`; keep legacy
+     tokens only as a compatibility layer for `:app`.
+  3. Replace colored backgrounds (`secondaryContainer`/`errorContainer`) in active screens with neutral surfaces +
+     `LeftStripe` and semantic colors only for state/errors; localize hardcoded strings (`Details`, `Dismiss`, `All projects`).
+  4. Replace raw `DropdownMenuItem`/manual `drawBehind` stripes with shared primitives; icons use
+     `LocalAragentDimensTokens`; align padding/touch targets to 48dp.
+- **Acceptance:** all `agent-app` screens use unified tokens/components; legacy opt-in build unaffected; device visual check.
+- **Risks:** touches nearly every screen — land per-screen reviewed commits. After L8.
+
+## L10 — Tool presentation registry and JSON parser (Kotlin `chat-ui`)
+
+- **Goal:** remove duplicated `when (toolName)` switches across files, hand-written `ToolJsonParser`, engine default drift.
+- **Steps:**
+  1. Unified `ToolPresentationSpec` registry (title, facts, icon, body renderer, truncation) replacing switches in
+     `ToolPresentation.kt`, `ChatToolCards.kt` (`toolIconFor`), `TurnDigest.kt` (`failureTarget`).
+  2. Replace `ToolJsonParser` with `kotlinx.serialization` (`JsonElement`/DTO) — add dependency to `core/chat-ui` or reuse
+     `core/json`; delete the 140-line parser.
+  3. Defaults: `eval.timeout` = 30 (matches engine), `withoutWorkspaceRoot` boundary `/` check, glob `hidden`.
+  4. Hoist `Regex` to static `val`; `DiffLinesView` indexes `lineNumbers` by `lines`, not `rows`; `remember` heavy pure
+     helpers; unify `formatSessionSize`/`formatSessionBytes`/`formatTokens` in `Formatters.kt`.
+- **Acceptance:** `ToolPresentationTest` + new tests; no `ToolJsonParser`; no `Regex(...)` in hot paths.
+- **Depends on:** L7/L8; not parallel with L9 in `chat-ui`.
+
+## L11 — Dead weight and split-brain cleanup (Rust/Kotlin, parallel)
+
+- **Goal:** remove unused code from the mobile artifact and freeze the split-brain decision.
+- **Steps:**
+  1. `aragent-android/eval_kernel/{session,types}.rs`: drop dead pi-agent methods/types (`adopt`, `execution_lease`,
+     `live`, `evict`, `touch`, `generation`, `EvalBackendId`, extra `EvalError` variants) and single-variant `EvalLanguage`.
+  2. `store/journal.rs`: drop `serde_json::to_value` on every `append()` (only UserMessage/overflow), share the line
+     scanner with `meta.rs`, log `sync_dir` failures instead of silent `let _ =`.
+  3. `router/sse/framing.rs`: remove the double `Value` wrapper/duplicate `*_value` parser (or restore a single fast path).
+  4. `router.rs`: TTL/invalidation for `image_cache`/`model_windows`; cache attachment base64 decoding.
+  5. Duplicates `agent-app` vs `core/native`/`feature/*`: legacy stack is frozen (`-PincludeLegacy=true`), do not
+     sync new infrastructure; extracting shared `RouterClient`/`NativeLog`/`RouterCredentials` only if the user confirms.
+     `RouterUrlGuard.DEFAULT_PORT = 8199` is intentional legacy (confirmed); agent-app passes 8299 explicitly.
+  6. `pi-shell/minimizer`: feature-gate (already in current batch — verify).
+- **Acceptance:** CI green; `.so`/eval cold-start not larger; lint/deny clean.
+
+## Open decisions needing user confirmation
+
+1. **Legacy stack:** keep it frozen in `-PincludeLegacy=true`, or extract shared infrastructure into a module?
+   (default plan: freeze, no merge).
+2. **Eval magics:** fully disable on Android or route through `BashPolicy`? (default: disable shell magics in the Android
+   runner; check whether `%pip`/`%run` are actually needed).
+3. **`read.offset`:** standardize on 0-based or 1-based across engine and Android adapter?
+4. **`deny_unknown_fields`:** accept breaking strictness in v1 or introduce v2/lenient handling?
