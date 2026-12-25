@@ -27,6 +27,7 @@ use aragent_engine::{
 	is_cancelled, wait_cancelled,
 };
 use async_trait::async_trait;
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -193,6 +194,13 @@ fn map_eval_error(error: EvalError) -> ApiError {
 	}
 }
 
+/// Live idle sweeper: cancelling `stop` ends the loop after the
+/// current eviction pass; `task` is its join handle.
+struct Sweeper {
+	stop: CancellationToken,
+	task: JoinHandle<()>,
+}
+
 /// [`EvalKernelPort`] backed by the extracted Python kernel.
 pub struct AndroidEvalKernel {
 	python: Option<PathBuf>,
@@ -200,7 +208,7 @@ pub struct AndroidEvalKernel {
 	tmp_dir: PathBuf,
 	session_mode: bool,
 	registry: Arc<SessionRegistry>,
-	sweep_started: AtomicBool,
+	sweeper: Mutex<Option<Sweeper>>,
 }
 
 impl AndroidEvalKernel {
@@ -217,27 +225,55 @@ impl AndroidEvalKernel {
 			tmp_dir,
 			session_mode,
 			registry: Arc::new(SessionRegistry::new()),
-			sweep_started: AtomicBool::new(false),
+			sweeper: Mutex::new(None),
 		}
 	}
 
-	/// Start the idle sweeper exactly once, from inside the runtime
-	/// (first session-mode eval). Construction happens synchronously
-	/// in Bridge::new before the runtime exists, so spawning there
-	/// would panic; retained kernels also cannot exist before the
-	/// first eval, so a lazy start loses nothing.
+	/// Start the idle sweeper once, from inside the runtime (first
+	/// session-mode eval). Construction happens synchronously in
+	/// Bridge::new before the runtime exists, so spawning there would
+	/// panic; retained kernels also cannot exist before the first
+	/// eval, so a lazy start loses nothing. After [`stop_sweeper`]
+	/// (via `dispose_all`) the next eval starts a fresh sweeper.
 	fn ensure_sweeper(&self) {
-		if !self.session_mode || self.sweep_started.swap(true, Ordering::SeqCst) {
+		if !self.session_mode {
 			return;
 		}
+		let mut slot = self.sweeper.lock().unwrap_or_else(|poison| poison.into_inner());
+		if slot.is_some() {
+			return;
+		}
+		let stop = CancellationToken::new();
+		let sweep_stop = stop.clone();
 		let sweep_registry = Arc::clone(&self.registry);
-		tokio::spawn(async move {
+		let task = tokio::spawn(async move {
 			let mut tick = tokio::time::interval(Duration::from_secs(300));
 			loop {
-				tick.tick().await;
-				sweep_registry.evict_idle(Duration::from_secs(1800)).await;
+				tokio::select! {
+					() = sweep_stop.cancelled() => break,
+					_ = tick.tick() => {
+						sweep_registry.evict_idle(Duration::from_secs(1800)).await;
+					},
+				}
 			}
 		});
+		*slot = Some(Sweeper { stop, task });
+	}
+
+	/// Stop the idle sweeper, if running: cancel its loop and join it.
+	/// Cancellation is cooperative — an eviction pass already running
+	/// finishes its (internally bounded) kernel shutdowns first, so
+	/// no teardown is abandoned mid-flight. The bounded join is a
+	/// backstop: on timeout the task is aborted and joined again, so
+	/// `dispose_all` cannot hang on the sweeper. Idempotent.
+	async fn stop_sweeper(&self) {
+		let sweeper = self.sweeper.lock().unwrap_or_else(|poison| poison.into_inner()).take();
+		let Some(Sweeper { stop, mut task }) = sweeper else { return };
+		stop.cancel();
+		if tokio::time::timeout(Duration::from_secs(10), &mut task).await.is_err() {
+			task.abort();
+			let _ = task.await;
+		}
 	}
 
 	/// Whether this port retains kernels across calls (session mode).
@@ -318,6 +354,10 @@ impl EvalKernelPort for AndroidEvalKernel {
 	}
 
 	async fn dispose_all(&self) {
+		// Stop the sweeper first so no idle eviction races the drain
+		// below; both halves are idempotent, so repeat calls are no-ops
+		// and a later eval can start a fresh sweeper.
+		self.stop_sweeper().await;
 		if self.session_mode {
 			self.registry.dispose_all().await;
 		}
@@ -673,5 +713,32 @@ mod tests {
 		let (request, _tx) = test_request("print(1)", "s1", false, 10_000, workspace);
 		let error = port.eval_python(request).await.expect_err("no interpreter");
 		assert_eq!(error.code, ErrorCode::NotFound);
+	}
+
+	#[tokio::test]
+	async fn dispose_all_stops_sweeper_repeatedly_and_allows_restart() {
+		let workspace = temp_workspace();
+		let port = AndroidEvalKernel::new_with_mode(None, workspace.clone(), true);
+		let sweeper_live = |port: &AndroidEvalKernel| {
+			port.sweeper.lock().unwrap_or_else(|poison| poison.into_inner()).is_some()
+		};
+		assert!(!sweeper_live(&port), "sweeper started before first eval");
+		port.ensure_sweeper();
+		port.ensure_sweeper();
+		assert!(sweeper_live(&port), "sweeper did not start");
+		port.dispose_all().await;
+		assert!(!sweeper_live(&port), "dispose_all left the sweeper running");
+		port.dispose_all().await;
+		assert!(!sweeper_live(&port), "repeat dispose_all restarted the sweeper");
+		port.ensure_sweeper();
+		assert!(sweeper_live(&port), "sweeper did not restart after dispose_all");
+		port.dispose_all().await;
+		assert!(!sweeper_live(&port), "second dispose_all left the sweeper running");
+		// Per-call mode never starts a sweeper; dispose stays a no-op.
+		let per_call = AndroidEvalKernel::new_with_mode(None, workspace, false);
+		per_call.ensure_sweeper();
+		assert!(!sweeper_live(&per_call), "per-call mode started a sweeper");
+		per_call.dispose_all().await;
+		per_call.dispose_all().await;
 	}
 }

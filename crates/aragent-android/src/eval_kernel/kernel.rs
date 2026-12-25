@@ -40,6 +40,12 @@ use super::{
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 /// Retained runner stderr for diagnostics.
 const STDERR_TAIL_BYTES: usize = 4 * 1024;
+/// Bounded frame queue between the stdout reader task and `execute`.
+/// When full the reader suspends, so backpressure reaches the child's
+/// stdout pipe instead of buffering without bound; frames are never
+/// dropped. Runner capture chunks are at most 64KiB, so 256 frames
+/// bound queued output to roughly 16MiB.
+const FRAME_CHANNEL_CAPACITY: usize = 256;
 
 enum KernelEvent {
 	Frame(KernelFrame),
@@ -67,9 +73,14 @@ pub struct Kernel {
 	pub id: String,
 	stdin: AsyncMutex<ChildStdin>,
 	child: AsyncMutex<Child>,
-	frames: AsyncMutex<mpsc::UnboundedReceiver<KernelEvent>>,
+	frames: AsyncMutex<mpsc::Receiver<KernelEvent>>,
 	alive: AtomicBool,
 	shutdown_confirmed: AtomicBool,
+	/// Serializes `shutdown()`: concurrent callers queue here instead of
+	/// racing the teardown, and repeat callers after completion return
+	/// at once. Held for the whole procedure, so a dropped shutdown
+	/// future frees it and a retry redoes the (idempotent) steps.
+	shutdown_lock: AsyncMutex<()>,
 	/// Set once the runner emits its protocol `started` frame. Startup failure
 	/// text uses it to say whether the interpreter reached runner code at all.
 	started_seen: AtomicBool,
@@ -200,7 +211,7 @@ impl Kernel {
 			.take()
 			.ok_or_else(|| EvalError::Kernel("kernel stderr was not captured".to_string()))?;
 
-		let (frames_tx, frames_rx) = mpsc::unbounded_channel();
+		let (frames_tx, frames_rx) = mpsc::channel(FRAME_CHANNEL_CAPACITY);
 		let reader = tokio::spawn(read_frames(stdout, frames_tx));
 		let stderr_tail = Arc::new(Mutex::new(String::new()));
 		let stderr_drain = tokio::spawn(drain_stderr(stderr, Arc::clone(&stderr_tail)));
@@ -213,6 +224,7 @@ impl Kernel {
 			frames: AsyncMutex::new(frames_rx),
 			alive: AtomicBool::new(true),
 			shutdown_confirmed: AtomicBool::new(false),
+			shutdown_lock: AsyncMutex::new(()),
 			started_seen: AtomicBool::new(false),
 			execution: AsyncMutex::new(()),
 			reader: Mutex::new(Some(reader)),
@@ -483,9 +495,17 @@ impl Kernel {
 		}
 	}
 
-	/// Graceful exit with SIGTERM/SIGKILL escalation and a group sweep.
+	/// Graceful exit with SIGTERM/SIGKILL escalation and a group sweep,
+	/// then the reader/stderr tasks are aborted and joined. Serialized
+	/// and idempotent: concurrent callers wait for the first teardown
+	/// to finish, repeat callers return at once, and a caller whose
+	/// future was dropped mid-teardown may simply call again (every
+	/// step tolerates repetition). Frames still queued when teardown
+	/// reaches the reader are discarded with it; `execute` after
+	/// shutdown fails on the `alive` gate before touching them.
 	pub async fn shutdown(&self) {
-		if self.shutdown_confirmed.swap(true, Ordering::SeqCst) {
+		let _teardown = self.shutdown_lock.lock().await;
+		if self.shutdown_confirmed.load(Ordering::SeqCst) {
 			return;
 		}
 		self.alive.store(false, Ordering::SeqCst);
@@ -502,18 +522,26 @@ impl Kernel {
 			let _ = stdin.shutdown().await;
 		};
 		let _ = tokio::time::timeout(grace, graceful).await;
-		let mut child = self.child.lock().await;
-		if tokio::time::timeout(grace, child.wait()).await.is_ok() {
-			return;
+		{
+			let mut child = self.child.lock().await;
+			if tokio::time::timeout(grace, child.wait()).await.is_err() {
+				signal_group(self.pid, TERM_SIGNAL);
+				if tokio::time::timeout(grace, child.wait()).await.is_ok() {
+					signal_group(self.pid, KILL_SIGNAL);
+				} else {
+					let _ = child.start_kill();
+					signal_group(self.pid, KILL_SIGNAL);
+					let _ = tokio::time::timeout(grace, child.wait()).await;
+				}
+			}
 		}
-		signal_group(self.pid, TERM_SIGNAL);
-		if tokio::time::timeout(grace, child.wait()).await.is_ok() {
-			signal_group(self.pid, KILL_SIGNAL);
-			return;
-		}
-		let _ = child.start_kill();
-		signal_group(self.pid, KILL_SIGNAL);
-		let _ = tokio::time::timeout(grace, child.wait()).await;
+		// The child is dead or past the last escalation bound, so its
+		// pipes are closed or abandoned: aborting ends a reader blocked
+		// on a full frame channel or a stderr drain blocked on read
+		// instead of leaving either task parked until `Drop`.
+		abort_and_join(&self.reader, grace).await;
+		abort_and_join(&self.stderr_drain, grace).await;
+		self.shutdown_confirmed.store(true, Ordering::SeqCst);
 	}
 
 	/// Total owned time for diagnostics/tests.
@@ -608,6 +636,18 @@ impl Drop for AbortOnDrop {
 	}
 }
 
+/// Abort the task in `slot` (if any) and join it within `bound`. The
+/// slot is emptied before awaiting so a repeat call — or `Drop` —
+/// finds nothing; on timeout the abort has still been requested and
+/// the task ends at its next cancellation point, but the join is not
+/// waited out (callers are themselves bounded by `bound`).
+async fn abort_and_join(slot: &Mutex<Option<JoinHandle<()>>>, bound: Duration) {
+	let handle = slot.lock().unwrap_or_else(|poison| poison.into_inner()).take();
+	let Some(handle) = handle else { return };
+	handle.abort();
+	let _ = tokio::time::timeout(bound, handle).await;
+}
+
 fn combine(external: CancellationToken, idle: CancellationToken) -> (CancellationToken, JoinHandle<()>) {
 	let combined = CancellationToken::new();
 	let target = combined.clone();
@@ -639,7 +679,7 @@ fn signal_group(pid: Option<u32>, signal: i32) {
 	}
 }
 
-async fn read_frames(stdout: tokio::process::ChildStdout, sender: mpsc::UnboundedSender<KernelEvent>) {
+async fn read_frames(stdout: tokio::process::ChildStdout, sender: mpsc::Sender<KernelEvent>) {
 	let mut reader = BufReader::new(stdout);
 	let mut line = Vec::new();
 	loop {
@@ -655,20 +695,23 @@ async fn read_frames(stdout: tokio::process::ChildStdout, sender: mpsc::Unbounde
 		if text.trim().is_empty() {
 			continue;
 		}
+		// Bounded send: a full queue suspends the reader (backpressure
+		// to the child's pipe) rather than dropping the frame. A send
+		// error means the receiver is gone (kernel dropped), so stop.
 		match serde_json::from_str::<KernelFrame>(text.trim()) {
 			Ok(frame) => {
-				if sender.send(KernelEvent::Frame(frame)).is_err() {
+				if sender.send(KernelEvent::Frame(frame)).await.is_err() {
 					break;
 				}
 			},
 			Err(_) => {
-				if sender.send(KernelEvent::Raw(text.into_owned())).is_err() {
+				if sender.send(KernelEvent::Raw(text.into_owned())).await.is_err() {
 					break;
 				}
 			},
 		}
 	}
-	let _ = sender.send(KernelEvent::Closed);
+	let _ = sender.send(KernelEvent::Closed).await;
 }
 
 async fn drain_stderr(stderr: tokio::process::ChildStderr, tail: Arc<Mutex<String>>) {
@@ -869,6 +912,112 @@ done"#;
 		assert!(!kernel.is_alive(), "kernel was retired");
 		assert!(!pid_alive(pid), "stalled kernel survived teardown");
 		hold.abort();
+	}
+
+	/// A full bounded queue must park the reader on send (backpressure
+	/// to the child's stdout pipe), never drop or reorder frames, and
+	/// the parked frames must all arrive once the consumer drains.
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn bounded_reader_backpressures_without_losing_frames() {
+		let script = r##"i=0; while [ $i -lt 6 ]; do printf '{"type":"stdout","id":"r","data":"%s"}\n' "$i"; i=$((i + 1)); done; exec sleep 30"##;
+		let mut child = tokio::process::Command::new("sh")
+			.args(["-c", script])
+			.stdout(std::process::Stdio::piped())
+			.spawn()
+			.expect("frame emitter spawn");
+		let stdout = child.stdout.take().expect("stdout piped");
+		let (tx, mut rx) = mpsc::channel(2);
+		let probe = tx.clone();
+		let reader = tokio::spawn(read_frames(stdout, tx));
+		let deadline = Instant::now() + Duration::from_secs(5);
+		while probe.capacity() > 0 {
+			assert!(Instant::now() < deadline, "reader never filled the bounded queue");
+			tokio::time::sleep(Duration::from_millis(10)).await;
+		}
+		assert!(!reader.is_finished(), "reader finished despite a full queue and a live pipe");
+		for expected in 0..6 {
+			let wanted = expected.to_string();
+			let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+				.await
+				.expect("frame arrives")
+				.expect("channel open");
+			match event {
+				KernelEvent::Frame(frame) => {
+					assert_eq!(frame.data.as_deref(), Some(wanted.as_str()), "frame order changed");
+				},
+				_ => panic!("unexpected non-frame event while expecting {wanted}"),
+			}
+		}
+		child.start_kill().expect("kill emitter");
+		let _ = child.wait().await;
+		let closed = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+			.await
+			.expect("closed arrives")
+			.expect("channel open");
+		assert!(matches!(closed, KernelEvent::Closed), "EOF did not close the stream");
+		tokio::time::timeout(Duration::from_secs(5), reader)
+			.await
+			.expect("reader join hung")
+			.expect("reader task");
+	}
+
+	/// Floods the protocol pipe past the bounded queue (reader parks on
+	/// send), writes runner stderr (drain parks on read), then sleeps:
+	/// shutdown must still kill the child, abort and join both tasks,
+	/// and stay a prompt no-op on repeat/concurrent calls.
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn shutdown_aborts_reader_and_stderr_and_tolerates_repeats() {
+		const FLOOD: &str = r##"printf 'runner-err\n' >&2; i=0; while [ $i -lt 1000 ]; do printf '{"type":"stdout","id":"x","data":"%s"}\n' "$i"; i=$((i + 1)); done; exec sleep 30"##;
+		let kernel = Arc::new(
+			Kernel::spawn_process(
+				EvalLanguage::Py,
+				&["sh".to_string(), "-c".to_string(), FLOOD.to_string()],
+				Path::new("."),
+				test_env(),
+			)
+			.expect("flood kernel spawn"),
+		);
+		let pid = kernel.pid().expect("kernel pid");
+		tokio::time::sleep(Duration::from_millis(300)).await;
+		tokio::time::timeout(Duration::from_secs(10), kernel.shutdown())
+			.await
+			.expect("shutdown hung on a blocked reader or stderr drain");
+		assert!(!kernel.is_alive(), "kernel was not retired");
+		assert!(!pid_alive(pid), "flood kernel survived teardown");
+		assert!(kernel.stderr_tail().contains("runner-err"), "stderr drain never ran");
+		let reader_taken = kernel.reader.lock().unwrap_or_else(|poison| poison.into_inner()).is_none();
+		let drain_taken =
+			kernel.stderr_drain.lock().unwrap_or_else(|poison| poison.into_inner()).is_none();
+		assert!(reader_taken, "reader task was not taken by shutdown");
+		assert!(drain_taken, "stderr drain task was not taken by shutdown");
+		let first = Arc::clone(&kernel);
+		let second = Arc::clone(&kernel);
+		tokio::time::timeout(
+			Duration::from_secs(5),
+			tokio::join!(async move { first.shutdown().await }, async move { second.shutdown().await }),
+		)
+		.await
+		.expect("repeat/concurrent shutdown hung");
+		let env = HashMap::new();
+		let error = kernel
+			.execute(
+				"ignored",
+				KernelExecuteOptions {
+					run_id: "after-shutdown".to_string(),
+					cwd: Path::new("."),
+					env: &env,
+					silent: false,
+					store_history: false,
+					cancellation: CancellationToken::new(),
+					on_chunk: None,
+					on_display: None,
+				},
+			)
+			.await
+			.expect_err("execute after shutdown must fail deterministically");
+		assert!(error.to_string().contains("not running"), "{error}");
 	}
 
 	/// Blocks until killed and ignores SIGINT, so only the startup deadline's
