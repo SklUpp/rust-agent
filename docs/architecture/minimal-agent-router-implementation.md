@@ -2082,14 +2082,15 @@ python3 .github/scripts/check-docs.py
 - Ревью диапазонов после 3908fc0f: RevDtoA APPROVE (25a3513e +
   ac968b73); RevSseA APPROVE (896a0235 + 596b3697); RevStoreUiA
   APPROVE (401f9fe6..3151788e); RevEvalA APPROVE
-  (0bca732b..081c2a43); push — после сборки push-range без
-  локальных pattern-коммитов.
-- Все коммиты после 3908fc0f не проверялись локально (cargo/gradle
-  запрещены на Termux): первая компиляция — CI. Статус: CI-pending.
-- Датированные residual-записи «on-device smoke pending» в журналах
-  выше superseded QA-раундами пользователя (APK до agent-3908fc0f
-  проверялись на устройстве); актуальный остаток — CI-pending
-  компиляция коммитов после 3908fc0f.
+  (0bca732b..081c2a43); все диапазоны APPROVE; CI-фиксы
+  3c9efc5d/511b2aea/9cb76bda/549f27bb — APPROVE.
+- Push выполнен (2026-12-25): remote agent/main = 3121a16a;
+  CI run 51689912025 ALL SUCCESS (host tests, native build,
+  JVM tests, cargo-deny, APK, docs-lint); APK
+  ~/apk/agent-3121a16a (54,984,682 B, sha256 cfbb27ed…b772).
+  Push-range собран cherry-pick на временной ветке без локальных
+  pattern-коммитов (§§10–16 остались в локальном дереве).
+- Остаток: on-device smoke нового APK (QA-гейт пользователя).
 - Принятые, но не начатые: нет. Parked-решения (approval tiers,
   /v1/search в Go, followUpMode, skills wiring, cost table,
   manual /compact) не трогать без явной команды пользователя.
