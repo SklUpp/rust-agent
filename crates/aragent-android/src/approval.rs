@@ -8,7 +8,7 @@ use std::{
 
 use aragent_engine::{
 	AgentEvent, ApiError, ApprovalDecision, ApprovalPort, ApprovalPrompt, CancelSignal, ErrorCode,
-	EventSink, Result, unique_id, wait_cancelled,
+	EventSink, Result, now_ms, unique_id, wait_cancelled,
 };
 use async_trait::async_trait;
 use tokio::sync::oneshot;
@@ -73,6 +73,7 @@ impl ApprovalPort for ApprovalQueue {
 				tool: prompt.tool,
 				summary: prompt.summary,
 				arguments: prompt.arguments,
+				ts: Some(now_ms()),
 			});
 		}
 		let mut cancel = cancel;

@@ -158,5 +158,6 @@ fn wrap_nested(ctx: &ToolContext<'_>, name: &str, inner: ToolExecution) -> ToolE
 		edit_context_before: inner.edit_context_before,
 		edit_context_after: inner.edit_context_after,
 		details,
+		duration_ms: inner.duration_ms,
 	}
 }

@@ -571,6 +571,10 @@ pub struct ToolExecution {
 	pub edit_context_before: Option<String>,
 	pub edit_context_after: Option<String>,
 	pub details: Option<Value>,
+	/// Engine-measured `tool.execute` duration in ms, stamped by the
+	/// engine after execution; tools leave it `None` and results that
+	/// never executed keep `None` through to the journal.
+	pub duration_ms: Option<u64>,
 }
 
 impl ToolExecution {
@@ -584,6 +588,7 @@ impl ToolExecution {
 			edit_context_before: None,
 			edit_context_after: None,
 			details: None,
+			duration_ms: None,
 		}
 	}
 
@@ -609,6 +614,7 @@ impl ToolExecution {
 			truncated: false,
 			edit_context_before: None,
 			edit_context_after: None,
+			duration_ms: None,
 			details: None,
 		}
 	}
@@ -1097,6 +1103,7 @@ mod tests {
 						edit_context_before: None,
 						edit_context_after: None,
 						details: None,
+						duration_ms: None,
 					},
 				},
 			),
@@ -1114,6 +1121,7 @@ mod tests {
 						edit_context_before: None,
 						edit_context_after: None,
 						details: None,
+						duration_ms: None,
 					},
 				},
 			),
@@ -1771,6 +1779,7 @@ mod tests {
 						edit_context_before: None,
 						edit_context_after: None,
 						details: None,
+						duration_ms: None,
 					},
 				},
 			),
@@ -1910,6 +1919,7 @@ mod tests {
 						edit_context_before: None,
 						edit_context_after: None,
 						details: None,
+						duration_ms: None,
 					},
 				},
 			),
@@ -2039,6 +2049,7 @@ mod tests {
 						edit_context_before: None,
 						edit_context_after: None,
 						details,
+						duration_ms: None,
 					},
 				},
 			)

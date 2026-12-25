@@ -233,6 +233,7 @@ fn execution_from_output(
 		edit_context_before: None,
 		edit_context_after: None,
 		details: Some(details),
+		duration_ms: None,
 	};
 	if timed_out {
 		execution.ok = false;

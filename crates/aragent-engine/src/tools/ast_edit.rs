@@ -248,6 +248,7 @@ async fn execute_ast_edit_resolve(ctx: &ToolContext<'_>, reason: &str) -> Result
 			edit_context_before: None,
 			edit_context_after: None,
 			details: None,
+			duration_ms: None,
 		});
 	};
 	let mut applied: Vec<String> = Vec::new();
@@ -326,6 +327,7 @@ async fn execute_ast_edit_resolve(ctx: &ToolContext<'_>, reason: &str) -> Result
 		edit_context_before: None,
 		edit_context_after: None,
 		details: Some(details),
+		duration_ms: None,
 	})
 }
 

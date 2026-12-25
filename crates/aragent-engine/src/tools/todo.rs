@@ -173,6 +173,7 @@ pub(crate) fn execute_todo_with_state(
 				edit_context_before: None,
 				edit_context_after: None,
 				details: Some(details),
+				duration_ms: None,
 			};
 		},
 	};
@@ -213,6 +214,7 @@ pub(crate) fn execute_todo_with_state(
 			edit_context_before: None,
 			edit_context_after: None,
 			details: Some(details),
+			duration_ms: None,
 		}
 	} else {
 		ToolExecution::success(content, false).with_details(Some(details))

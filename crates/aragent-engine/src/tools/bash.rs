@@ -121,6 +121,7 @@ impl Tool for BashTool {
 				edit_context_before: None,
 				edit_context_after: None,
 				details: None,
+				duration_ms: None,
 			};
 			execution.truncated = execution.truncated || output.truncated;
 			if output.timed_out {

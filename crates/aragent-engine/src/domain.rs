@@ -485,6 +485,11 @@ pub struct ToolResultData {
 	pub edit_context_after: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub details: Option<Value>,
+	/// Engine-measured wall-clock duration of `tool.execute` in ms.
+	/// `None` on legacy journals (field absent) and on results that
+	/// never executed (denied, skipped, or cancelled before start).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub duration_ms: Option<u64>,
 }
 /// One selectable answer in an `ask` question (OMP TS
 /// `~/omp-work/packages/coding-agent/src/tools/ask.ts:54-67` OptionItem;
@@ -1189,6 +1194,11 @@ pub enum TimelineItem {
 		/// call-site ts); absent while unfinished or name-only rows.
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		finished_at: Option<u64>,
+		/// Engine-measured `tool.execute` duration carried from the
+		/// merging `ToolResult`; absent on legacy journals and while no
+		/// durable result exists.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		duration_ms: Option<u64>,
 	},
 	#[serde(rename = "notice")]
 	Notice {
@@ -1469,6 +1479,8 @@ pub enum AgentEvent {
 		arguments: Value,
 		#[serde(default, skip_serializing_if = "String::is_empty")]
 		args_summary: String,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		ts: Option<u64>,
 	},
 	/// Incremental output chunk from a still-running tool (bash via the
 	/// `Shell::exec_with_progress` port): delta semantics like
@@ -1530,6 +1542,8 @@ pub enum AgentEvent {
 		edit_context_after: Option<String>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		details: Option<Value>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		duration_ms: Option<u64>,
 	},
 	#[serde(rename = "approval.requested")]
 	ApprovalRequested {
@@ -1540,6 +1554,8 @@ pub enum AgentEvent {
 		summary: String,
 		#[serde(default)]
 		arguments: Value,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		ts: Option<u64>,
 	},
 	/// Ephemeral interactive `ask` prompt (OMP TS `ask.ts` dialog; legacy
 	/// `AskChannel`, crates/pi-agent/src/tools/ask.rs:103-106): the tool is
@@ -1552,6 +1568,8 @@ pub enum AgentEvent {
 		session_id: String,
 		call_id: String,
 		questions: Vec<AskQuestion>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		ts: Option<u64>,
 	},
 	#[serde(rename = "turn.finished")]
 	TurnFinished {
@@ -1971,6 +1989,7 @@ mod tests {
 				edit_context_after: None,
 				finished: true,
 				finished_at: None,
+				duration_ms: None,
 			},
 		]);
 		snapshot.elide_to_parcel_budget();
@@ -2139,6 +2158,7 @@ mod tests {
 			edit_context_after: None,
 			finished: false,
 			finished_at: None,
+			duration_ms: None,
 		};
 		let mut snapshot = snapshot_with_timeline(vec![row]);
 		assert!(
@@ -2174,5 +2194,111 @@ mod tests {
 		let before = serde_json::to_string(&snapshot).expect("encode");
 		snapshot.elide_to_parcel_budget();
 		assert_eq!(serde_json::to_string(&snapshot).expect("encode"), before);
+	}
+
+	#[test]
+	fn timing_fields_round_trip_and_absent_when_none() {
+		// Durable journal payload carries the measured duration.
+		let data = ToolResultData {
+			call_id: "c1".to_string(),
+			name: Some("read".to_string()),
+			ok: true,
+			content: Some("body".to_string()),
+			error: None,
+			truncated: false,
+			edit_context_before: None,
+			edit_context_after: None,
+			details: None,
+			duration_ms: Some(123),
+		};
+		let value: serde_json::Value =
+			serde_json::from_str(&serde_json::to_string(&data).expect("encode")).expect("parse");
+		assert_eq!(value["duration_ms"], 123);
+		let back: ToolResultData = serde_json::from_value(value).expect("decode");
+		assert_eq!(back.duration_ms, Some(123));
+
+		// Snapshot timeline row carries duration + finished_at together.
+		let row = TimelineItem::Tool {
+			seq: 2,
+			ts: 1000,
+			turn_id: "t-1".to_string(),
+			call_id: "c1".to_string(),
+			name: "read".to_string(),
+			arguments: serde_json::json!({"path": "a.txt"}),
+			content: Some("body".to_string()),
+			error: None,
+			ok: true,
+			truncated: false,
+			details: None,
+			edit_context_before: None,
+			edit_context_after: None,
+			finished: true,
+			finished_at: Some(1123),
+			duration_ms: Some(123),
+		};
+		let encoded = serde_json::to_string(&row).expect("encode row");
+		let value: serde_json::Value = serde_json::from_str(&encoded).expect("parse row");
+		assert_eq!(value["kind"], "tool");
+		assert_eq!(value["duration_ms"], 123);
+		assert_eq!(value["finished_at"], 1123);
+		let back: TimelineItem = serde_json::from_value(value).expect("decode row");
+		assert!(matches!(
+			&back,
+			TimelineItem::Tool { finished_at: Some(1123), duration_ms: Some(123), .. }
+		));
+
+		// Live prompt/start events carry `ts` under the `type` tag.
+		let events = [
+			AgentEvent::ToolStarted {
+				session_id: "s".to_string(),
+				call_id: "c1".to_string(),
+				name: "read".to_string(),
+				arguments: serde_json::Value::Null,
+				args_summary: String::new(),
+				ts: Some(42),
+			},
+			AgentEvent::ApprovalRequested {
+				request_id: "r1".to_string(),
+				session_id: "s".to_string(),
+				call_id: "c1".to_string(),
+				tool: "read".to_string(),
+				summary: "ok?".to_string(),
+				arguments: serde_json::Value::Null,
+				ts: Some(42),
+			},
+			AgentEvent::AskRequested {
+				request_id: "r2".to_string(),
+				session_id: "s".to_string(),
+				call_id: "c1".to_string(),
+				questions: Vec::new(),
+				ts: Some(42),
+			},
+		];
+		for event in &events {
+			let encoded = serde_json::to_string(event).expect("encode event");
+			let value: serde_json::Value = serde_json::from_str(&encoded).expect("parse event");
+			assert_eq!(value["ts"], 42, "encoded: {encoded}");
+			let back: AgentEvent = serde_json::from_value(value).expect("decode event");
+			let ts = match &back {
+				AgentEvent::ToolStarted { ts, .. }
+				| AgentEvent::ApprovalRequested { ts, .. }
+				| AgentEvent::AskRequested { ts, .. } => *ts,
+				other => panic!("unexpected event {other:?}"),
+			};
+			assert_eq!(ts, Some(42));
+		}
+
+		// `None` renders as absent on the wire (no fabricated keys).
+		let bare = AgentEvent::ToolStarted {
+			session_id: "s".to_string(),
+			call_id: "c1".to_string(),
+			name: "read".to_string(),
+			arguments: serde_json::Value::Null,
+			args_summary: String::new(),
+			ts: None,
+		};
+		let value: serde_json::Value =
+			serde_json::from_str(&serde_json::to_string(&bare).expect("encode")).expect("parse");
+		assert!(value.get("ts").is_none(), "bare event: {value}");
 	}
 }

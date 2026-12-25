@@ -115,6 +115,7 @@ impl Tool for AskTool {
 						edit_context_before: None,
 						edit_context_after: None,
 						details: Some(json!({"cancelled": true})),
+						duration_ms: None,
 					})
 				},
 				AskOutcome::Answered(answers) => {

@@ -21,7 +21,7 @@ use crate::{
 		AgentEvent, ApiError, AskAnswer, AskOption, AskQuestion, AssistantMessageData, ContextUsage,
 		ErrorCode, EventKind, JournalEvent, Message, MessageRole, ModelDelta, ModelRequest,
 		ModelUsage, Result, SessionSnapshot, ToolCall, ToolResultData, TurnFinishedData, TurnStatus,
-		UserMessageData, unique_id, validate_session_id,
+		UserMessageData, now_ms, unique_id, validate_session_id,
 	},
 	policy::PolicyAction,
 	ports::{
@@ -1440,6 +1440,7 @@ impl SessionActor {
 					edit_context_before: execution.edit_context_before.clone(),
 					edit_context_after: execution.edit_context_after.clone(),
 					details: execution.details.clone(),
+					duration_ms: execution.duration_ms,
 				},
 			})
 			.await
@@ -1462,6 +1463,7 @@ impl SessionActor {
 			name: call.name.clone(),
 			arguments: call.arguments.clone(),
 			args_summary: summarize_tool(&call.name, &call.arguments),
+			ts: Some(now_ms()),
 		});
 		if call.id.trim().is_empty() {
 			return Ok(ToolExecution::failed(ApiError::invalid_request("missing tool call id")));
@@ -1503,7 +1505,8 @@ impl SessionActor {
 		}
 
 		// Started already emitted at entry (above).
-		let execution = match self
+		let started_at = Instant::now();
+		let mut execution = match self
 			.execute_tool_inner(&call.name, &call.arguments, cancel, &call.id)
 			.await
 		{
@@ -1517,6 +1520,11 @@ impl SessionActor {
 				}
 			},
 		};
+		if execution.duration_ms.is_none() {
+			// `tool.execute` returned `Err` (no execution to stamp in
+			// `execute_tool_inner`); use the dispatch elapsed instead.
+			execution.duration_ms = Some(elapsed_ms(started_at));
+		}
 		// A completed execution keeps its real result even if cancel
 		// landed while it ran; the batch loop ends cancelled before
 		// the next not-started tool.
@@ -1571,12 +1579,14 @@ impl SessionActor {
 				let tool_cancel = cancel.clone();
 				ctx.cancel = tool_cancel.clone();
 				join_set.spawn(async move {
+					let started_at = Instant::now();
 					let result = tokio::select! {
 						biased;
 						result = tool.execute(&ctx, args) => result,
 						_ = wait_cancelled(&mut cancel_wait) => Err(ApiError::cancelled()),
 					};
-					let execution = match result {
+					let duration_ms = elapsed_ms(started_at);
+					let mut execution = match result {
 						Ok(execution) => execution,
 						Err(error) => {
 							if is_cancelled(&tool_cancel) || error.code == ErrorCode::Cancelled {
@@ -1586,6 +1596,7 @@ impl SessionActor {
 							}
 						},
 					};
+					execution.duration_ms = Some(duration_ms);
 					(index, execution)
 				});
 			}
@@ -1678,11 +1689,15 @@ impl SessionActor {
 		let ctx =
 			self.make_tool_context(cancel, Some(call_id.to_string()).filter(|id| !id.is_empty()));
 		let buffer = ctx.progress_buffer.clone();
+		let started_at = Instant::now();
 		let result = tool.execute(&ctx, args.clone()).await;
 		if let Some(buffer) = &buffer {
 			self.flush_tool_progress(buffer, call_id);
 		}
-		result
+		result.map(|mut execution| {
+			execution.duration_ms = Some(elapsed_ms(started_at));
+			execution
+		})
 	}
 
 	/// Todo execution over the shared state (the `TodoTool` impl in
@@ -1783,6 +1798,11 @@ impl ToolInvoker for ActorToolInvoker {
 	}
 }
 
+/// Wall-clock milliseconds elapsed since `started_at`, saturating at
+/// `u64::MAX` (mirrors the `ModelUsage` duration idiom in `turn_loop`).
+fn elapsed_ms(started_at: Instant) -> u64 {
+	u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
 
 // Borrowed/adapted from crates/aragent/src/rpc/session.rs:4008-4013 (legacy aragent, kept in place).
 fn clean_title(name: &str) -> String {
@@ -2474,6 +2494,7 @@ fn project_journal_event(
 			edit_context_before: data.edit_context_before.clone(),
 			edit_context_after: data.edit_context_after.clone(),
 			details: data.details.clone(),
+			duration_ms: data.duration_ms,
 		}),
 		EventKind::TurnFinished { turn_id, data } => Some(AgentEvent::TurnFinished {
 			session_id: session_id.to_string(),
@@ -5951,6 +5972,7 @@ mod tests {
 					edit_context_before: Some("before".to_string()),
 					edit_context_after: Some("after".to_string()),
 					details: Some(json!({"phases": [{"name": "P", "tasks": []}]})),
+					duration_ms: Some(42),
 				},
 			},
 		};
@@ -5961,6 +5983,7 @@ mod tests {
 				edit_context_before,
 				edit_context_after,
 				details,
+				duration_ms,
 				..
 			}) => {
 				assert_eq!(seq, 3);
@@ -5968,6 +5991,7 @@ mod tests {
 				assert_eq!(edit_context_before.as_deref(), Some("before"));
 				assert_eq!(edit_context_after.as_deref(), Some("after"));
 				assert_eq!(details, Some(json!({"phases": [{"name": "P", "tasks": []}]})));
+				assert_eq!(duration_ms, Some(42));
 			},
 			other => panic!("unexpected projection: {other:?}"),
 		}
@@ -7382,5 +7406,59 @@ mod tests {
 			serde_json::from_str(r#"{"call_id":"c1","ok":true,"content":"x","truncated":false}"#)
 				.expect("legacy tool result");
 		assert_eq!(legacy.details, None);
+	}
+
+	#[tokio::test]
+	async fn executed_tool_stamps_duration_ms_sequential_and_error_paths() {
+		let mut actor = test_actor(&[]);
+		let (_tx, cancel) = watch::channel(false);
+		// Sequential Ok path: stamped around `tool.execute`.
+		let executed = actor
+			.execute_tool("write", &json!({"path": "a.txt", "content": "x"}), &cancel)
+			.await
+			.expect("write executes");
+		assert!(executed.ok, "write must succeed: {:?}", executed.error);
+		assert!(executed.duration_ms.is_some(), "executed tool must carry measured duration");
+		// Error path: `tool.execute` returns `Err`, `execute_call` converts
+		// it to a failed execution and stamps the dispatch elapsed.
+		let call = ToolCall {
+			id: "c-err".to_string(),
+			name: "edit".to_string(),
+			arguments: json!({"path": "a.txt", "old": "absent", "new": "y"}),
+		};
+		let mut cancelled = false;
+		let failed = actor
+			.execute_call(&call, &cancel, &mut cancelled)
+			.await
+			.expect("execute_call returns a failed execution");
+		assert!(!failed.ok);
+		assert!(failed.duration_ms.is_some(), "error-path execution must carry duration");
+	}
+
+	#[tokio::test]
+	async fn concurrent_read_only_run_stamps_duration_ms() {
+		let actor = test_actor(&[]);
+		let (_tx, cancel) = watch::channel(false);
+		let calls = vec![
+			ToolCall {
+				id: "g1".to_string(),
+				name: "glob".to_string(),
+				arguments: json!({"pattern": "**/*.rs"}),
+			},
+			ToolCall {
+				id: "g2".to_string(),
+				name: "glob".to_string(),
+				arguments: json!({"pattern": "**/*.toml"}),
+			},
+		];
+		let ctx = actor.make_tool_context(&cancel, None);
+		let executions = SessionActor::execute_read_only_run_concurrent(ctx, &calls, &cancel).await;
+		assert_eq!(executions.len(), calls.len());
+		assert!(
+			executions
+				.iter()
+				.all(|execution| execution.duration_ms.is_some()),
+			"every concurrent execution must carry measured duration: {executions:?}"
+		);
 	}
 }

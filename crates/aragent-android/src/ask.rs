@@ -16,7 +16,7 @@ use std::{
 
 use aragent_engine::{
 	AgentEvent, ApiError, AskAnswer, AskOutcome, AskPort, AskPrompt, CancelSignal, ErrorCode,
-	EventSink, Result, unique_id, wait_cancelled,
+	EventSink, Result, now_ms, unique_id, wait_cancelled,
 };
 use async_trait::async_trait;
 use tokio::sync::oneshot;
@@ -78,6 +78,7 @@ impl AskPort for AskQueue {
 				session_id: prompt.session_id,
 				call_id: prompt.call_id,
 				questions: prompt.questions,
+				ts: Some(now_ms()),
 			});
 		}
 		let mut cancel = cancel;

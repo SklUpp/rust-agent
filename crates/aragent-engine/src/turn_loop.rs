@@ -12,7 +12,7 @@ use crate::{
 	context_build::prepended_first_user,
 	domain::{
 		AgentEvent, ApiError, AssistantMessageData, ErrorCode, EventKind, Message, ModelDelta,
-		ModelRequest, ModelResponse, ModelUsage, Result, ToolCall, TurnStatus,
+		ModelRequest, ModelResponse, ModelUsage, Result, ToolCall, TurnStatus, now_ms,
 	},
 	engine::{SessionActor, is_shared_tool},
 	ports::{
@@ -629,6 +629,7 @@ impl SessionActor {
 						edit_context_before: None,
 						edit_context_after: None,
 						details: None,
+						duration_ms: None,
 					};
 					self.append_tool_result(turn_id, remaining, &execution).await?;
 				}
@@ -662,6 +663,7 @@ impl SessionActor {
 							name: run_call.name.clone(),
 							arguments: run_call.arguments.clone(),
 							args_summary: summarize_tool(&run_call.name, &run_call.arguments),
+							ts: Some(now_ms()),
 						});
 					}
 					let ctx = self.make_tool_context(cancel, None);

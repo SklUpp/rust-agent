@@ -241,6 +241,7 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 							edit_context_after: None,
 							finished: false,
 							finished_at: None,
+							duration_ms: None,
 						});
 					}
 					if let Some(usage) = &data.usage
@@ -278,6 +279,7 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 							edit_context_before,
 							edit_context_after,
 							finished,
+							duration_ms,
 							finished_at,
 							..
 						} = &mut timeline[index]
@@ -291,6 +293,7 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 							*edit_context_after = data.edit_context_after.clone();
 							*finished = true;
 							*finished_at = Some(event.ts);
+							*duration_ms = data.duration_ms;
 						}
 					},
 					None => {
@@ -311,6 +314,7 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 							edit_context_after: data.edit_context_after.clone(),
 							finished: true,
 							finished_at: Some(event.ts),
+							duration_ms: data.duration_ms,
 						});
 					},
 				}
@@ -413,6 +417,18 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 			&& !finished_turns.contains(summary.turn_id.as_str())
 		{
 			summary.status = "interrupted".to_string();
+		}
+	}
+	// Interrupted snapshot rows carry `finished_at` (call-site `ts`)
+	// so a reopened session renders them settled (cancelled) without
+	// clients re-deriving it; `finished` stays `false` and
+	// `duration_ms` stays `None` (no durable result was measured).
+	let interrupted: HashSet<String> = interrupted_calls.iter().cloned().collect();
+	for item in &mut timeline {
+		if let TimelineItem::Tool { call_id, ts, finished_at, .. } = item
+			&& interrupted.contains(call_id.as_str())
+		{
+			*finished_at = Some(*ts);
 		}
 	}
 	if let Some(boundary) = fork_boundary {
@@ -647,6 +663,7 @@ mod tests {
 					edit_context_before: None,
 					edit_context_after: None,
 					details,
+					duration_ms: None,
 				},
 			},
 		)
@@ -799,7 +816,7 @@ mod tests {
 			vec![
 				("c0".to_string(), true, false, Some(100)),
 				("c1".to_string(), true, false, Some(300)),
-				("c2".to_string(), false, true, None),
+				("c2".to_string(), false, true, Some(500)),
 			]
 		);
 		let plain = fold_open_session(&events, None);
@@ -923,6 +940,7 @@ mod tests {
 						edit_context_before: None,
 						edit_context_after: None,
 						details: None,
+						duration_ms: None,
 					},
 				},
 			),
@@ -952,5 +970,36 @@ mod tests {
 		assert_eq!(timeline_last_ts, Some(200), "timeline undercounts ts");
 		assert_eq!(journal_watermark(&events), (Some(4), Some(400)));
 		assert_eq!(journal_watermark(&[]), (None, None));
+	}
+
+	#[test]
+	fn timeline_carries_duration_and_interrupted_finished_at() {
+		let mut result = tool_result(3, "t1", "c1", Some("probe"), None);
+		if let EventKind::ToolResult { data, .. } = &mut result.kind {
+			data.duration_ms = Some(123);
+		}
+		let events = vec![
+			user(1, "t1"),
+			assistant(2, "t1", "m1", 0, &["c1"], false),
+			result,
+			assistant(5, "t1", "m1", 0, &["c2"], false),
+		];
+		let fold = fold_open_session(&events, None);
+		let row = |call_id: &str| {
+			fold.timeline.iter().find_map(|item| match item {
+				TimelineItem::Tool { call_id: id, finished, finished_at, duration_ms, .. }
+					if id == call_id =>
+				{
+					Some((*finished, *finished_at, *duration_ms))
+				},
+				_ => None,
+			})
+		};
+		// Merged row: call-site ts stays, result instant + duration merge in.
+		assert_eq!(row("c1"), Some((true, Some(300), Some(123))));
+		// Interrupted row: no durable result, but snapshot carries
+		// `finished_at` (= call-site ts) and no measured duration.
+		assert_eq!(row("c2"), Some((false, Some(500), None)));
+		assert_eq!(fold.interrupted_calls, vec!["c2".to_string()]);
 	}
 }

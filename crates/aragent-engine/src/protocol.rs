@@ -286,11 +286,13 @@ mod tests {
 			edit_context_before: None,
 			edit_context_after: None,
 			details: Some(serde_json::json!({"phases": [{"name": "P"}]})),
+			duration_ms: Some(7),
 		};
 		let value: Value = serde_json::from_str(&encode_event(&tool)).expect("parse event");
 		assert_eq!(value["type"], "tool.result");
 		assert_eq!(value["ts"], 1235);
 		assert_eq!(value["details"]["phases"][0]["name"], "P");
+		assert_eq!(value["duration_ms"], 7);
 
 		let started = AgentEvent::ToolStarted {
 			session_id: "s-1".to_string(),
@@ -298,11 +300,13 @@ mod tests {
 			name: "bash".to_string(),
 			arguments: serde_json::json!({"command": "ls"}),
 			args_summary: "bash ls".to_string(),
+			ts: Some(999),
 		};
 		let value: Value = serde_json::from_str(&encode_event(&started)).expect("parse event");
 		assert_eq!(value["type"], "tool.started");
 		assert_eq!(value["arguments"]["command"], "ls");
 		assert_eq!(value["args_summary"], "bash ls");
+		assert_eq!(value["ts"], 999);
 
 		let update = AgentEvent::ToolUpdate {
 			session_id: "s-1".to_string(),
@@ -376,5 +380,57 @@ mod tests {
 		let value: Value = serde_json::from_str(&encode_event(&finished)).expect("parse event");
 		assert_eq!(value["type"], "turn.finished");
 		assert_eq!(value["ts"], 1236);
+	}
+
+	#[test]
+	fn legacy_payloads_without_new_fields_still_parse() {
+		use crate::domain::{JournalEvent, TimelineItem, ToolResultData};
+
+		// Pre-`duration_ms` journal row: field defaults to `None`.
+		let legacy: ToolResultData =
+			serde_json::from_str(r#"{"call_id":"c1","ok":true,"content":"done"}"#)
+				.expect("legacy tool result");
+		assert_eq!(legacy.duration_ms, None);
+		let journal: JournalEvent = serde_json::from_str(
+			r#"{"seq":3,"event_id":"ev-3","ts":300,"type":"tool.result","turn_id":"t1","data":{"call_id":"c1","ok":true}}"#,
+		)
+		.expect("legacy journal event");
+		assert_eq!(journal.ts, 300);
+
+		// Pre-`ts` live events: `ts` defaults to `None` instead of failing.
+		for (json, expected) in [
+			(
+				r#"{"type":"tool.started","session_id":"s","call_id":"c","name":"bash"}"#,
+				"tool.started",
+			),
+			(
+				r#"{"type":"approval.requested","request_id":"r","session_id":"s","call_id":"c","tool":"bash","summary":"run"}"#,
+				"approval.requested",
+			),
+			(
+				r#"{"type":"ask.requested","request_id":"r","session_id":"s","call_id":"c","questions":[]}"#,
+				"ask.requested",
+			),
+		] {
+			let event: AgentEvent = serde_json::from_str(json).expect("legacy live event");
+			let ts = match &event {
+				AgentEvent::ToolStarted { ts, .. }
+				| AgentEvent::ApprovalRequested { ts, .. }
+				| AgentEvent::AskRequested { ts, .. } => *ts,
+				other => panic!("unexpected event {other:?}"),
+			};
+			assert_eq!(ts, None, "{expected} legacy ts");
+		}
+
+		// Pre-`duration_ms` timeline row (snapshot payloads): defaults too.
+		let row: TimelineItem = serde_json::from_str(
+			r#"{"kind":"tool","seq":1,"ts":10,"turn_id":"t","call_id":"c","name":"read","ok":true,"finished":false}"#,
+		)
+		.expect("legacy timeline row");
+		assert!(matches!(row, TimelineItem::Tool { duration_ms: None, finished_at: None, .. }));
+
+		// Absent optionals serialize as absent (never fabricated keys).
+		let encoded = serde_json::to_string(&legacy).expect("encode legacy");
+		assert!(!encoded.contains("duration_ms"), "encoded: {encoded}");
 	}
 }

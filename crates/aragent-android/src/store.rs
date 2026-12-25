@@ -1534,6 +1534,7 @@ mod tests {
 					edit_context_before: None,
 					edit_context_after: None,
 					details: Some(serde_json::json!({"readings": readings})),
+					duration_ms: None,
 				},
 			})
 			.await

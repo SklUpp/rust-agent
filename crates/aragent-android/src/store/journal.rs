@@ -1200,6 +1200,7 @@ mod tests {
 					edit_context_before: None,
 					edit_context_after: None,
 					details: None,
+					duration_ms: None,
 				},
 			},
 			EventKind::SessionRenamed { title: "t".to_string() },
