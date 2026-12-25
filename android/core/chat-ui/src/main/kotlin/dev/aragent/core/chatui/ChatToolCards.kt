@@ -64,6 +64,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -877,7 +878,7 @@ val LocalFoldScrollCompensation = staticCompositionLocalOf<FoldScrollCompensatio
  *  is hidden or disposed, nested folds must give back scroll compensation
  *  they still hold, otherwise the list stays offset after the subtree. */
 private class FoldRefundGroup {
-    private class Entry(val take: () -> Int, val refund: () -> Unit)
+    class Entry(val take: () -> Int, val refund: () -> Unit)
 
     private val entries = mutableListOf<Entry>()
 
