@@ -239,6 +239,8 @@ fun TurnDigestRow(
     modifier: Modifier = Modifier,
 ) {
     if (tools.isEmpty()) return
+    // Hoisted: @Composable theme getters cannot run inside drawBehind.
+    val stripeColor = MaterialTheme.colorScheme.error
     if (tools.size == 1) {
         // Tool #1 renders as its own plain card (stable identity with
         // the pre-digest era); the wrapper only appears at >=2 tools
@@ -258,7 +260,7 @@ fun TurnDigestRow(
                             .background(MaterialTheme.colorScheme.surfaceContainerLow)
                             .drawBehind {
                                 drawRect(
-                                    color = MaterialTheme.colorScheme.error,
+                                    color = stripeColor,
                                     topLeft = androidx.compose.ui.geometry.Offset(0f, 0f),
                                     size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height),
                                 )
@@ -297,7 +299,7 @@ fun TurnDigestRow(
                 .drawBehind {
                     if (cancelled) {
                         drawRect(
-                            color = MaterialTheme.colorScheme.error,
+                            color = stripeColor,
                             topLeft = androidx.compose.ui.geometry.Offset(0f, 0f),
                             size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height),
                         )

@@ -203,6 +203,13 @@ class ChatUiMachinesTest {
         assertEquals("5s", aggregatePillLabel(listOf(tool("1", 1_000L, 3_000L), tool("2", 2_000L, 6_000L))))
         // Running tool ends at nowMs.
         assertEquals(4_000L, aggregateDurationMs(listOf(tool("1", 1_000L, 3_000L), tool("2", 2_000L, null, running = true)), nowMs = 5_000L))
+        // Zero-length orphan row (createdAt == finishedAt) must not
+        // inflate the wall-clock span.
+        val orphan = ToolRun(
+            id = "o", name = "bash", args = "{}", running = false,
+            createdAt = 5_000L, finishedAt = 5_000L,
+        )
+        assertEquals(1_000L, aggregateDurationMs(listOf(tool("1", 1_000L, 2_000L), orphan)))
         // No countable timestamps.
         assertNull(aggregateDurationMs(listOf(tool("1", null, null), tool("2", 1_000L, null))))
         assertNull(aggregateDurationMs(emptyList()))

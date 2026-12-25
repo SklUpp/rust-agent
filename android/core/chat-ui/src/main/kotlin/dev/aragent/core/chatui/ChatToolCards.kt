@@ -203,7 +203,7 @@ internal fun runningElapsedTickEnabled(tool: ToolRun): Boolean =
 /** Pill label for one tool: running elapsed (realtime via [nowMs]) or,
  *  for a finished tool with both instants, its elapsed span — including
  *  failed tools (the pill reports time, not status). Null when no
- *  elapsed is known or it is negative. */
+ *  elapsed is known or it is zero/negative. */
 internal fun toolPillLabel(tool: ToolRun, nowMs: Long): String? {
     if (tool.running) return runningElapsedLabel(tool, nowMs)
     val start = tool.toolStartMs() ?: return null

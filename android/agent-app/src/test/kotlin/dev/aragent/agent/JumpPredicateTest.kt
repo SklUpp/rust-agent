@@ -297,7 +297,7 @@ class JumpPredicateTest {
             ),
             0.001f,
         )
-        // No laid-out row yet: every row counts as unseen.
+        // Pure-core edge: lastVisibleIndex -1 (wrapper returns 0f before this when nothing is laid out).
         assertEquals(
             300f,
             remainingScrollEstimatePx(

@@ -149,7 +149,9 @@ impl BlobStore {
 				}
 			});
 			let Some(observed) = observed else { continue };
-			let Some(age) = now.duration_since(observed).ok() else { continue };
+			let Some(age) = now.duration_since(observed).ok() else {
+				continue;
+			};
 			if age < GC_GRACE {
 				continue;
 			}
@@ -158,11 +160,15 @@ impl BlobStore {
 			// before the rename (mtime changed, we restore) or finds
 			// the path missing afterwards and re-stores fresh at the
 			// real path (the trash copy is then redundant).
-			let trash = self.root.join(format!(".gc-{name}-{}", unique_id("blobgc")));
+			let trash = self
+				.root
+				.join(format!(".gc-{name}-{}", unique_id("blobgc")));
 			if fs::rename(entry.path(), &trash).is_err() {
 				continue;
 			}
-			let current = fs::metadata(&trash).ok().and_then(|meta| meta.modified().ok());
+			let current = fs::metadata(&trash)
+				.ok()
+				.and_then(|meta| meta.modified().ok());
 			if current == Some(observed) {
 				// Untouched: delete the trash copy directly. The
 				// canonical path is either absent (deleted) or a
@@ -294,12 +300,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
 	}
 	hex
 }
-
-/// Standard-alphabet base64 with padding (inverse of
-/// `aragent_engine::decode_base64`), encoded by the engine so blob
-/// payloads and the wire decoder share one encoder. Re-exported here
-/// for the store tests that import `super::blob::encode_base64`.
-pub(crate) use aragent_engine::encode_base64;
 
 #[cfg(test)]
 mod tests {
@@ -440,8 +440,13 @@ mod tests {
 	}
 
 	fn age_file(path: &Path) {
-		let file = fs::OpenOptions::new().write(true).open(path).expect("open to age");
-		file.set_modified(SystemTime::now() - Duration::from_secs(120)).expect("age file");
+		let file = fs::OpenOptions::new()
+			.write(true)
+			.open(path)
+			.expect("open to age");
+		file
+			.set_modified(SystemTime::now() - Duration::from_secs(120))
+			.expect("age file");
 	}
 
 	#[test]
@@ -476,7 +481,12 @@ mod tests {
 		// grace window (its journal append has not landed yet).
 		age_file(&store.blob_path(&sha));
 		assert_eq!(store.put(&vec![3u8; 2048]).expect("re-put"), sha);
-		assert_eq!(store.gc_unreferenced(&HashSet::new()).expect("gc after re-put"), 0);
+		assert_eq!(
+			store
+				.gc_unreferenced(&HashSet::new())
+				.expect("gc after re-put"),
+			0
+		);
 		assert!(store.exists(&sha), "young blob kept by grace window");
 		let _ = fs::remove_dir_all(&dir);
 	}

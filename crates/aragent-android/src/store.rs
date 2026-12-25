@@ -15,8 +15,8 @@ use aragent_engine::{
 };
 use async_trait::async_trait;
 
-pub(crate) use aragent_engine::{EventKind, SessionWriter, unique_id};
 pub(crate) use crate::io_error;
+pub(crate) use aragent_engine::{EventKind, SessionWriter, unique_id};
 
 mod blob;
 mod journal;
@@ -270,8 +270,12 @@ fn referenced_blob_shas(sessions_dir: &Path) -> Option<HashSet<String>> {
 	for entry in entries {
 		let entry = entry.ok()?;
 		let file_name = entry.file_name();
-		let Some(name) = file_name.to_str() else { continue };
-		let Some(session_id) = name.strip_suffix(".jsonl") else { continue };
+		let Some(name) = file_name.to_str() else {
+			continue;
+		};
+		let Some(session_id) = name.strip_suffix(".jsonl") else {
+			continue;
+		};
 		if validate_session_id(session_id).is_err() {
 			continue;
 		}
@@ -1318,7 +1322,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn large_attachment_extracts_to_blob_on_append_and_resolves_on_load() {
-		use super::blob::encode_base64;
+		use aragent_engine::encode_base64;
 		let dir = temp_dir("aragent-store-blob");
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
 		store.create("s-blob", "default").await.expect("create");
@@ -1353,7 +1357,8 @@ mod tests {
 			EventKind::UserMessage { data, .. } => {
 				assert_eq!(data.attachments.len(), 1);
 				assert_eq!(
-					data.attachments[0].data_base64.as_ref(), encoded.as_str(),
+					data.attachments[0].data_base64.as_ref(),
+					encoded.as_str(),
 					"payload resolved on load"
 				);
 				assert_eq!(data.attachments[0].mime, "image/png", "sibling fields kept");
@@ -1405,7 +1410,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn rewind_prefix_resolves_blobbed_attachments() {
-		use super::blob::encode_base64;
+		use aragent_engine::encode_base64;
 		let dir = temp_dir("aragent-store-rewind-blob");
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
 		store
@@ -1449,7 +1454,8 @@ mod tests {
 		match &rewound.events[0].kind {
 			EventKind::UserMessage { data, .. } => {
 				assert_eq!(
-					data.attachments[0].data_base64.as_ref(), encoded.as_str(),
+					data.attachments[0].data_base64.as_ref(),
+					encoded.as_str(),
 					"prefix attachment restored inline by rewind"
 				);
 			},
@@ -1461,7 +1467,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn tool_call_data_base64_argument_roundtrips_byte_identical() {
-		use super::blob::encode_base64;
+		use aragent_engine::encode_base64;
 		let dir = temp_dir("aragent-store-toolarg");
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
 		store.create("s-toolarg", "default").await.expect("create");
@@ -1574,7 +1580,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn tool_call_nested_attachments_argument_roundtrips_byte_identical() {
-		use super::blob::encode_base64;
+		use aragent_engine::encode_base64;
 		let dir = temp_dir("aragent-store-nested-attachments");
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
 		store
@@ -1711,11 +1717,7 @@ mod tests {
 		let _ = fs::remove_dir_all(&dir);
 	}
 
-	async fn append_large_attachment(
-		store: &JsonlSessionStore,
-		session_id: &str,
-		encoded: &str,
-	) {
+	async fn append_large_attachment(store: &JsonlSessionStore, session_id: &str, encoded: &str) {
 		let mut opened = store.open_writer(session_id).await.expect("open");
 		opened
 			.writer
@@ -1749,13 +1751,14 @@ mod tests {
 			.write(true)
 			.open(dir.join("blobs").join(sha))
 			.expect("open blob to age");
-		file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120))
+		file
+			.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120))
 			.expect("age blob");
 	}
 
 	#[tokio::test]
 	async fn delete_gc_keeps_blob_shared_with_surviving_session_then_removes_after_last() {
-		use super::blob::encode_base64;
+		use aragent_engine::encode_base64;
 		let dir = temp_dir("aragent-store-blob-gc-shared");
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
 		store.create("s-one", "default").await.expect("create one");
@@ -1779,7 +1782,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn delete_gc_removes_blob_only_referenced_by_deleted_session() {
-		use super::blob::encode_base64;
+		use aragent_engine::encode_base64;
 		let dir = temp_dir("aragent-store-blob-gc-solo");
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
 		store.create("s-solo", "default").await.expect("create");

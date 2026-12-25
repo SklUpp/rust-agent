@@ -1689,7 +1689,7 @@ class AgentChatViewModel(
                 // text containing "interrupt" — guarantee the marker
                 // regardless of reason wording.
                 text = cancelText?.let {
-                    if (it.contains("interrupt", ignoreCase = true)) it else "interrupted: $it"
+                    if (it.startsWith("interrupted", ignoreCase = true)) it else "interrupted: $it"
                 } ?: "interrupted",
                 createdAt = timestamp,
             )

@@ -1299,7 +1299,7 @@ internal fun todoDisplayLine(line: String): String {
         text.startsWith("[x]") || text.startsWith("[X]") -> text.drop(3)
         else -> text
     }.trimStart()
-    val glyphs = if (hadTreePrefix) "●○■□☑☒✓✔!" else "●○■□☑☒✓✔"
+    val glyphs = if (hadTreePrefix) "●○■□☑☒✓✔!—" else "●○■□☑☒✓✔—"
     val first = text.firstOrNull()
     return if (first != null && first in glyphs) text.drop(1).trimStart() else text
 }
@@ -1318,10 +1318,10 @@ internal fun todoIconStatus(line: String, state: TodoLineState): String? {
         trimmed
     }
     return when {
-        state == TodoLineState.DoneBefore || state == TodoLineState.DoneJustNow -> "completed"
         body.firstOrNull() == '—' -> "abandoned"
         body.firstOrNull() == '!' -> "blocked"
-        body.contains("[blocked]") -> "blocked"
+        body.contains("[blocked]") || body.contains("(blocked") -> "blocked"
+        state == TodoLineState.DoneBefore || state == TodoLineState.DoneJustNow -> "completed"
         state == TodoLineState.InProgress -> "in_progress"
         state == TodoLineState.Pending -> "pending"
         else -> null

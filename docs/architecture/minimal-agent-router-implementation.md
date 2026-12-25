@@ -2130,8 +2130,8 @@ python3 .github/scripts/check-docs.py
   стриме висит над StreamingDock, а не над полем ввода; пилюля прыжка
   без AnimatedVisibility; эллипсис target/grep-строк тела — по дизайну;
   светлая/dynamic схемы ненейтральны осознанно (brand-owned);
-  compact-thinking без inline-выделения — решение владельца,
-  копирование через long-press меню (комментарий в коде);
+  compact-thinking без inline-выделения — решение владельца;
+  thinking в compact не копируется (меню копирует только text);
   legacy feature/chat футер эллипсит tok/s (legacy-путь заморожен).
 - План разделения UI/backend (UiBackendSplitA, 2026-12-25): Phase 0.5
   characterization-тесты VM и measurement-контракт Phase 2
@@ -2146,11 +2146,13 @@ python3 .github/scripts/check-docs.py
   RouterConfig сливается в :core:router-ui с параметром порта.
   Исполнение — волнами после ревью диапазона; до исполнения это
   принятые, не начатые работы.
-- Ограничения на момент записи: Kotlin-consumption duration_ms/ts
-  (Phase 2 планнера, Rust-emit готов, VM/AskCoordinator ещё не читают);
-  Cargo.lock потребует рёбер base64/uuid/httpdate; log-фасад по-прежнему
-  отложен (решение 2026-12-23), унифицируется только sink;
-  thiserror мёртв только в engine (в android используется в EvalError).
+- Ограничения на момент записи: Cargo.lock требует рёбер
+  base64/uuid/httpdate (сеть crates.io с устройства недоступна —
+  lock обновится при первой сетевой сборке; CI --locked до этого
+  не пройдёт); log-фасад по-прежнему отложен (решение 2026-12-23),
+  унифицируется только sink; thiserror мёртв только в engine
+  (в android используется в EvalError). Kotlin-consumption
+  duration_ms/ts и Phase 0.5 characterization-тесты выполнены.
 
 ### Правила процесса и UI из рабочих сессий (2026-12-25)
 
