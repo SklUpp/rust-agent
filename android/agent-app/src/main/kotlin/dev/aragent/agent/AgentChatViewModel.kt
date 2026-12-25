@@ -2461,18 +2461,25 @@ class AgentChatViewModel(
     }
 
     /** Non-destructive authoritative check via session.status: true
-     *  only when the backend explicitly reports no running turn for
-     *  the session (stale-running confirmed). Running, a missing
-     *  result, or an RPC error all return false — callers must leave
-     *  a live/inconclusive turn untouched. */
+     *  only when the backend explicitly reports an *active, matched*
+     *  actor with no running turn for the session (stale-running
+     *  confirmed). Running, a mismatched/no-active report, a missing
+     *  result, a timeout, or an RPC error all return false — callers
+     *  must leave a live/inconclusive turn untouched. The probe RPC
+     *  is bounded by [SESSION_STATUS_PROBE_TIMEOUT_MS] so a hung
+     *  backend cannot hold the caller's `sessionBusy` fence forever:
+     *  on timeout this returns false, the fence releases, and the
+     *  pending-overflow resync mark stays set for a later retry. */
     private suspend fun sessionStatusConfirmsStaleRunning(sessionId: String): Boolean {
         val response =
-            sendRequest(
-                "session.status",
-                buildJsonObject { put("session_id", sessionId) },
-            )
+            withTimeoutOrNull(SESSION_STATUS_PROBE_TIMEOUT_MS) {
+                sendRequest(
+                    "session.status",
+                    buildJsonObject { put("session_id", sessionId) },
+                )
+            } ?: return false
         if (response.boolOrNull("ok") != true) return false
-        return parseSessionStatusRunning(response.objectOrNull("result")) == false
+        return sessionStatusConfirmsStale(response.objectOrNull("result"))
     }
 
     private fun startPolling() {
@@ -2514,31 +2521,30 @@ class AgentChatViewModel(
                         "poll: dropped ${events.size - liveEvents.size} bridge.overflow marker(s)",
                     )
                 }
-                // Only events for (or session-less, hence applyable to)
-                // the active session count as liveness for the
-                // stale-running quiet window; other sessions' batches
-                // must not defer the probe.
-                val observedSessionId = _state.value.sessionId
-                if (liveEvents.any { event ->
-                        val eventSession = event.stringOrNull("session_id")
-                        eventSession == null || eventSession == observedSessionId
-                    }
-                ) {
+                // Liveness for the stale-running quiet window counts
+                // only events applyEvents actually accepted for the
+                // active session (post-apply, below) — events merely
+                // observed in the batch but rejected (stale epoch,
+                // suppressed, duplicate durable seq, other session,
+                // unfenced delta) must not defer the probe.
+                val acceptedLiveEvent = applyEvents(liveEvents, batchEpoch)
+                if (acceptedLiveEvent) {
                     lastLivePollEventMs = nowMs()
                 }
-                applyEvents(liveEvents, batchEpoch)
                 if (_state.value.running && foreground) {
                     tickerMs.value = System.currentTimeMillis()
                 }
                 if (overflowSessionId != null) {
                     // Every marker (also for the already-pending
-                    // session) restarts the quiet/probe windows: drops
-                    // are still occurring, so the turn is not yet
-                    // provably silent-stale.
+                    // session) restarts the probe window: drops are
+                    // still occurring, so the turn is not yet provably
+                    // silent-stale. The marker itself is not an
+                    // accepted event, so it does not bump liveness —
+                    // the reset probe timestamp alone enforces the
+                    // quiet window after the last marker.
                     if (pendingOverflowResyncSessionId != overflowSessionId) {
                         pendingOverflowResyncSessionId = overflowSessionId
                     }
-                    lastLivePollEventMs = nowMs()
                     lastOverflowProbeMs = 0L
                 }
                 if (
@@ -2597,14 +2603,16 @@ class AgentChatViewModel(
                     // and every resync/open path guarded off forever.
                     // After a bounded quiet window with no turn RPC in
                     // flight, probe the read-only session.status: only
-                    // an explicit running=false confirms staleness and
-                    // reconciles via the normal resync (which clears
-                    // running); running/missing/error leaves the turn
+                    // an explicit active+matched running=false confirms
+                    // staleness and reconciles via the normal resync
+                    // (which clears running); running, mismatch/no
+                    // active, missing, timeout, or error leaves the turn
                     // untouched and re-probes after another window.
                     // sessionBusy is held across probe + decision +
                     // resync (the re-set inside resyncSessionFromPoll
                     // is synchronous, so no new send can interleave),
-                    // and pending/session/connected/RPC state is
+                    // bounded by the probe timeout itself, and
+                    // pending/session/connected/RPC state is
                     // rechecked after the probe suspends.
                     lastOverflowProbeMs = nowMs()
                     _state.update { it.copy(sessionBusy = true) }
@@ -2697,8 +2705,15 @@ class AgentChatViewModel(
         }
     }
 
-    private fun applyEvents(events: List<JsonObject>, batchEpoch: Long) {
-        if (events.isEmpty()) return
+    /** Applies [events] in order; returns true when at least one event
+     *  was accepted for the active session (fence-passing delta, or an
+     *  [applyEvent] that was not ignored). The poll loop uses this —
+     *  never raw batch observation — as liveness for the
+     *  stale-running quiet window. */
+    private fun applyEvents(events: List<JsonObject>, batchEpoch: Long): Boolean {
+        if (events.isEmpty()) return false
+        var acceptedAny = false
+
         val deltaBuffer = StringBuilder()
         fun flushDeltas() {
             if (deltaBuffer.isEmpty()) return
@@ -2713,6 +2728,7 @@ class AgentChatViewModel(
                     flushDeltas()
                     continue
                 }
+                acceptedAny = true
                 val delta = event.stringOrNull("text").orEmpty()
                 if (delta.isNotEmpty()) deltaBuffer.append(delta)
                 continue
@@ -2720,6 +2736,7 @@ class AgentChatViewModel(
             if (type == "assistant.reasoning_delta") {
                 flushDeltas()
                 if (canAcceptAssistantDelta(event)) {
+                    acceptedAny = true
                     val delta = event.stringOrNull("text").orEmpty()
                     if (delta.isNotEmpty()) appendAssistantReasoning(delta)
                 }
@@ -2744,9 +2761,10 @@ class AgentChatViewModel(
                 // pre-rewind fragment create a phantom preview row.
                 continue
             }
-            applyEvent(event)
+            if (applyEvent(event)) acceptedAny = true
         }
         flushDeltas()
+        return acceptedAny
     }
 
     private fun canAcceptAssistantDelta(event: JsonObject): Boolean {
@@ -2850,12 +2868,16 @@ class AgentChatViewModel(
         }
     }
 
-    private fun applyEvent(event: JsonObject) {
+    /** Applies one non-delta event; returns false when the event was
+     *  ignored (other session, suppressed, duplicate durable seq,
+     *  unknown type, or a blank-payload early exit) so the poll loop's
+     *  liveness only counts accepted events. */
+    private fun applyEvent(event: JsonObject): Boolean {
         val eventSession = event.stringOrNull("session_id")
-        if (eventSession != null && eventSession != _state.value.sessionId) return
-        if (rewindController.isSuppressed(eventSession)) return
-        val type = event.stringOrNull("type") ?: return
-        if (isDurableEventType(type) && !acceptDurableEvent(event)) return
+        if (eventSession != null && eventSession != _state.value.sessionId) return false
+        if (rewindController.isSuppressed(eventSession)) return false
+        val type = event.stringOrNull("type") ?: return false
+        if (isDurableEventType(type) && !acceptDurableEvent(event)) return false
         when (type) {
             "turn.started" -> {
                 activeTurnStarted = true
@@ -3126,7 +3148,7 @@ class AgentChatViewModel(
                 currentAssistantMessageId = null
             }
             "tool.started" -> {
-                val callId = event.stringOrNull("call_id")?.takeIf { it.isNotBlank() } ?: return
+                val callId = event.stringOrNull("call_id")?.takeIf { it.isNotBlank() } ?: return false
                 val name = event.stringOrNull("name")?.takeIf { it.isNotBlank() } ?: "tool"
                 val eventArgs = event["arguments"]?.let { if (it is kotlinx.serialization.json.JsonNull) "" else it.toString() }.orEmpty()
                 rememberToolCall(callId, name, eventArgs.takeIf { it.isNotBlank() })
@@ -3158,9 +3180,9 @@ class AgentChatViewModel(
                 // and clears partialOutput. The row lookup (not arrival
                 // order) is what makes this safe if updates for
                 // concurrent calls interleave.
-                val callId = event.stringOrNull("call_id")?.takeIf { it.isNotBlank() } ?: return
+                val callId = event.stringOrNull("call_id")?.takeIf { it.isNotBlank() } ?: return false
                 val text = event.stringOrNull("text").orEmpty()
-                if (text.isEmpty()) return
+                if (text.isEmpty()) return false
                 _state.update { state ->
                     val index = state.timeline.indexOfFirst {
                         it is ChatTimelineItem.Tool && it.tool.id == callId
@@ -3214,7 +3236,7 @@ class AgentChatViewModel(
                 val fragment = event.stringOrNull("arguments_delta").orEmpty()
                 val callId = event.stringOrNull("call_id")?.takeIf { it.isNotBlank() }
                 val name = event.stringOrNull("name")?.takeIf { it.isNotBlank() }
-                if (fragment.isEmpty() && callId == null) return
+                if (fragment.isEmpty() && callId == null) return false
                 val key = "$turnId|$attempt|$slot"
                 if (callId == null) {
                     if (fragment.isNotEmpty()) {
@@ -3223,7 +3245,7 @@ class AgentChatViewModel(
                             MAX_ARGS_PREVIEW_CHARS,
                         )
                     }
-                    return
+                    return true
                 }
                 val seeded = pendingPartialArgs.remove(key).orEmpty()
                 rememberToolCall(callId, name)
@@ -3283,7 +3305,7 @@ class AgentChatViewModel(
                 }
             }
             "tool.result" -> {
-                val callId = event.stringOrNull("call_id")?.takeIf { it.isNotBlank() } ?: return
+                val callId = event.stringOrNull("call_id")?.takeIf { it.isNotBlank() } ?: return false
                 val ok = event.boolOrNull("ok") == true
                 val truncated = event.boolOrNull("truncated") == true
                 val editContextBefore = event.stringOrNull("edit_context_before").orEmpty()
@@ -3540,8 +3562,10 @@ class AgentChatViewModel(
                 // in replayTimeline, and in isDurableEventType before the
                 // new kind ships - otherwise it stays invisible.
                 Log.w(TAG, "applyEvent: unknown event type=$type seq=${event.longOrNull("seq")} ignored")
+                return false
             }
         }
+        return true
     }
 
     /** Tail-cap for streamed preview buffers: keeps at most [max]
@@ -3646,6 +3670,7 @@ class AgentChatViewModel(
         private const val POLL_INTERVAL_IDLE_MS = 400L
         private const val POLL_INTERVAL_BACKGROUND_MS = 1000L
         private const val OVERFLOW_STALE_RUNNING_QUIET_MS = 30_000L
+        private const val SESSION_STATUS_PROBE_TIMEOUT_MS = 5_000L
         private const val MAX_ROUTER_POLLS = 30
         private const val ROUTER_POLL_INTERVAL_MS = 500L
         private const val NO_MODELS_ERROR = "router returned no models"
@@ -3705,6 +3730,22 @@ internal fun parseSessionStatusRunning(result: JsonObject?): Boolean? {
     if (value.isString) return null
     return value.booleanOrNull
 }
+
+/** True only when the session.status result explicitly reports both
+ *  `active` and `matched` as JSON booleans true: the probed session is
+ *  the engine's active session and its actor answered. Missing,
+ *  false, or string-typed fields are inconclusive (an older engine
+ *  without the signal never confirms staleness). */
+internal fun sessionStatusActiveMatch(result: JsonObject?): Boolean =
+    result != null && result.boolOrNull("active") == true && result.boolOrNull("matched") == true
+
+/** Stale-running confirmation from a session.status result: an
+ *  active, matched actor reporting `running=false`. A plain
+ *  `running=false` without the active/match signal (mismatched or
+ *  no active session, unanswered actor, older engine) is
+ *  inconclusive, never stale. */
+internal fun sessionStatusConfirmsStale(result: JsonObject?): Boolean =
+    sessionStatusActiveMatch(result) && parseSessionStatusRunning(result) == false
 
 /** Maps one engine snapshot `tool` row; null when `call_id` is blank.
  *  [fallbackTs] supplies createdAt when the row carries no `ts`. */

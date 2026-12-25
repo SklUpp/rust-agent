@@ -2180,8 +2180,15 @@ impl AppHost {
 				validate_session_id(&params.session_id)?;
 				// Read-only probe: never closes/opens the actor and never
 				// takes lifecycle_gate (which would block behind, e.g., a
-				// fork closing this session); a mismatch or a dead actor
-				// channel simply reads as not running.
+				// fork closing this session). The result distinguishes
+				// an idle *matched* actor from no-active/mismatch and
+				// from a matched actor that failed to answer:
+				// - `matched`: the requested id is the active session.
+				// - `active`: that matched actor answered this probe.
+				// Only `active && matched && !running` confirms an idle
+				// matched actor; every other shape (no active session,
+				// id mismatch, dead channel) reads `running: false` but
+				// must be treated as inconclusive by callers.
 				let tx = {
 					let guard = self.active.lock().await;
 					guard
@@ -2190,17 +2197,32 @@ impl AppHost {
 						.map(|active| active.tx.clone())
 				};
 				let Some(tx) = tx else {
-					return Ok(json!({"running": false}));
+					return Ok(json!({
+						"running": false,
+						"active": false,
+						"matched": false,
+					}));
 				};
 				let (reply_tx, reply_rx) = oneshot::channel();
 				if tx.send(ActorCommand::Status { reply: reply_tx }).await.is_err() {
-					return Ok(json!({"running": false}));
+					return Ok(json!({
+						"running": false,
+						"active": false,
+						"matched": true,
+					}));
 				}
 				match reply_rx.await {
-					Ok(status) => {
-						Ok(json!({"running": status.running, "turn_id": status.turn_id}))
-					},
-					Err(_) => Ok(json!({"running": false})),
+					Ok(status) => Ok(json!({
+						"running": status.running,
+						"turn_id": status.turn_id,
+						"active": true,
+						"matched": true,
+					})),
+					Err(_) => Ok(json!({
+						"running": false,
+						"active": false,
+						"matched": true,
+					})),
 				}
 			},
 			"turn.prompt" => {
@@ -5470,9 +5492,17 @@ mod tests {
 			async move { host.execute("session.status", json!({"session_id": id})).await }
 		};
 		let idle = status(&session_id).await.expect("status idle");
+		// Idle matched actor: running=false WITH the active/match
+		// signal — the only shape that confirms a stale UI turn.
 		assert_eq!(idle["running"], false, "idle before prompt: {idle}");
+		assert_eq!(idle["active"], true, "idle actor answered: {idle}");
+		assert_eq!(idle["matched"], true, "idle actor is the requested session: {idle}");
 		let wrong = status("s-other").await.expect("status wrong session");
-		assert_eq!(wrong, json!({"running": false}), "mismatched session reads not running: {wrong}");
+		assert_eq!(
+			wrong,
+			json!({"running": false, "active": false, "matched": false}),
+			"mismatched session reads not running, without the active/match signal: {wrong}"
+		);
 
 		let prompted = host
 			.execute(
@@ -5484,6 +5514,8 @@ mod tests {
 		let turn_id = prompted["turn_id"].as_str().expect("turn id").to_string();
 		let busy = status(&session_id).await.expect("status busy");
 		assert_eq!(busy["running"], true, "running during gated turn: {busy}");
+		assert_eq!(busy["active"], true, "busy actor answered: {busy}");
+		assert_eq!(busy["matched"], true, "busy actor matched: {busy}");
 		assert_eq!(busy["turn_id"], turn_id, "busy status carries the running turn: {busy}");
 
 		release.notify_one();
@@ -5495,6 +5527,8 @@ mod tests {
 			let done = status(&session_id).await.expect("status after finish");
 			if done["running"] == false {
 				assert_eq!(done["turn_id"], Value::Null, "finished status has no turn: {done}");
+				assert_eq!(done["active"], true, "finished actor still answers: {done}");
+				assert_eq!(done["matched"], true, "finished actor still matched: {done}");
 				break;
 			}
 			assert!(
@@ -5504,6 +5538,15 @@ mod tests {
 			tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 		}
 		host.shutdown().await;
+		// After shutdown there is no active actor at all: same
+		// running=false, but no active/match signal — inconclusive,
+		// never a stale confirmation.
+		let gone = status(&session_id).await.expect("status after shutdown");
+		assert_eq!(
+			gone,
+			json!({"running": false, "active": false, "matched": false}),
+			"no active session after shutdown: {gone}"
+		);
 	}
 
 	#[tokio::test]

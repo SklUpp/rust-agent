@@ -327,9 +327,12 @@ class ViewModelContractTest {
         assertEquals(events, live)
     }
 
-    // Pins the stale-running probe gate: only an explicit
-    // session.status running=false confirms staleness; running,
-    // missing, or malformed results stay inconclusive (live).
+    // Pins the stale-running probe gate: parseSessionStatusRunning
+    // alone distinguishes running / not-running / unknown, but a
+    // plain running=false is NOT stale confirmation — only an
+    // active+matched running=false is (sessionStatusConfirmsStale).
+    // Mismatch/no-active, an unanswered actor, missing signal (older
+    // engine), and string-typed booleans all stay inconclusive.
     @Test
     fun parseSessionStatusRunningDistinguishesRunningStaleAndUnknown() {
         assertEquals(false, parseSessionStatusRunning(obj("""{"running":false,"turn_id":null}""")))
@@ -337,5 +340,57 @@ class ViewModelContractTest {
         assertNull(parseSessionStatusRunning(obj("""{"turn_id":null}""")))
         assertNull(parseSessionStatusRunning(obj("""{"running":"false"}""")))
         assertNull(parseSessionStatusRunning(null))
+    }
+
+    @Test
+    fun sessionStatusConfirmsStaleOnlyForActiveMatchedIdle() {
+        // Idle active actor for the probed session: stale confirmed.
+        assertTrue(
+            sessionStatusConfirmsStale(
+                obj("""{"running":false,"turn_id":null,"active":true,"matched":true}"""),
+            ),
+        )
+        // Running matched actor: live, never stale.
+        assertFalse(
+            sessionStatusConfirmsStale(
+                obj("""{"running":true,"turn_id":"t1","active":true,"matched":true}"""),
+            ),
+        )
+    }
+
+    @Test
+    fun sessionStatusMismatchOrNoActiveIsInconclusiveNotStale() {
+        // Mismatched session id (another session is active) and no
+        // active session at all share this wire shape: running=false
+        // WITHOUT the active/match signal must not confirm stale.
+        assertFalse(
+            sessionStatusConfirmsStale(
+                obj("""{"running":false,"active":false,"matched":false}"""),
+            ),
+        )
+        // Matched id but actor never answered: still inconclusive.
+        assertFalse(
+            sessionStatusConfirmsStale(
+                obj("""{"running":false,"active":false,"matched":true}"""),
+            ),
+        )
+        assertFalse(sessionStatusActiveMatch(obj("""{"active":false,"matched":true}""")))
+        assertFalse(sessionStatusActiveMatch(obj("""{"active":true,"matched":false}""")))
+    }
+
+    @Test
+    fun sessionStatusMissingOrMalformedSignalIsInconclusive() {
+        // Older engine: plain running=false carries no signal.
+        assertFalse(sessionStatusConfirmsStale(obj("""{"running":false,"turn_id":null}""")))
+        // Partial signal, string-typed booleans, and absent result.
+        assertFalse(sessionStatusConfirmsStale(obj("""{"running":false,"active":true}""")))
+        assertFalse(sessionStatusConfirmsStale(obj("""{"running":false,"matched":true}""")))
+        assertFalse(
+            sessionStatusConfirmsStale(
+                obj("""{"running":false,"active":"true","matched":true}"""),
+            ),
+        )
+        assertFalse(sessionStatusConfirmsStale(null))
+        assertFalse(sessionStatusActiveMatch(null))
     }
 }

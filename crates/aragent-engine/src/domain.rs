@@ -769,9 +769,18 @@ impl SessionSnapshot {
 /// Escaped UTF-16 unit count of `text` inside a JSON string, mirroring
 /// serde_json's output: `"`/`\`/newline/CR/tab/BS/FF cost 2 units
 /// (`\b`/`\f` are two-char escapes), other controls 6 (`\u00XX`),
-/// everything else its UTF-16 length. The bridge `parcel_cost` is
-/// conservative for BS/FF (counts 6), which never understates Binder size.
-fn json_string_utf16_units(text: &str) -> usize {
+/// everything else its UTF-16 length.
+///
+/// Public so hosts estimating Binder parcel bytes (the Android
+/// bridge's drained-event batches) share this one accounting instead
+/// of a private copy. The bridge previously charged BS/FF as 6 units
+/// (a conservative overestimate); this exact count charges 2. That
+/// only lowers the estimate, and only for raw BS/FF characters —
+/// serialized JSON never contains them raw (serde emits `\b`/`\f`),
+/// so real wire batches are counted identically either way and the
+/// parcel budget stays safe (see the bridge `parcel_cost` note).
+#[must_use]
+pub fn json_string_utf16_units(text: &str) -> usize {
 	text.chars()
 		.map(|c| match c {
 			'"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
@@ -2237,6 +2246,23 @@ mod tests {
 		assert_eq!(json_string_utf16_units("\u{1}"), 6);
 		assert_eq!(json_string_utf16_units("\u{8}"), 2);
 		assert_eq!(json_string_utf16_units("\u{c}"), 2);
+	}
+
+	#[test]
+	fn utf16_helper_matches_serde_escape_units() {
+		// BS/FF are two-char escapes (2 units), other controls \u00XX
+		// (6); the helper must equal the plain UTF-16 length of
+		// serde's serialized string body for any raw text. This is
+		// the parity the Android bridge relies on after dropping its
+		// conservative BS/FF=6 copy: identical counts on real wire
+		// text, exact (never understated) counts on raw text.
+		for raw in ["", "plain", "\"\\/\n\r\t\u{8}\u{c}\u{1}\u{1f}", "emoji \u{1F600} \u{301}"] {
+			let serialized = serde_json::to_string(raw).expect("encode");
+			let body_units = serialized.encode_utf16().count() - 2;
+			assert_eq!(json_string_utf16_units(raw), body_units, "raw={raw:?}");
+		}
+		assert_eq!(json_string_utf16_units("\u{8}\u{c}"), 4);
+		assert_eq!(json_string_utf16_units("\u{1F600}"), 2);
 	}
 
 	#[test]

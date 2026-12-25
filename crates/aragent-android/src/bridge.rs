@@ -1,6 +1,10 @@
 use std::{
+	collections::VecDeque,
 	path::{Path, PathBuf},
-	sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}, mpsc},
+	sync::{
+		Arc, Mutex,
+		atomic::{AtomicU64, Ordering},
+	},
 };
 
 use aragent_engine::{
@@ -21,28 +25,133 @@ use crate::{
 	workspace::AppPrivateWorkspace,
 };
 
-/// Number of events buffered between engine producers and the
-/// [`Bridge::events`] drain. The channel is bounded (see
-/// [`EVENT_CHANNEL_CAP`]) so a client that stops draining cannot grow
+/// Total number of events buffered between engine producers and the
+/// [`Bridge::events`] drain. The queue is bounded by this total (see
+/// [`EventQueue`]) so a client that stops draining cannot grow
 /// process RAM without limit.
 pub const EVENT_CHANNEL_CAP: usize = 1024;
 
-fn event_channel() -> (mpsc::SyncSender<String>, mpsc::Receiver<String>) {
-	mpsc::sync_channel(EVENT_CHANNEL_CAP)
+/// Slots of [`EVENT_CHANNEL_CAP`] reserved for interactive control
+/// events ([`AgentEvent::ApprovalRequested`] /
+/// [`AgentEvent::AskRequested`] / [`AgentEvent::TurnFinished`]):
+/// non-control events are admitted only below
+/// `EVENT_CHANNEL_CAP - CONTROL_EVENT_RESERVE`, while control events
+/// may use the full total. A >960-event backlog of ordinary events
+/// therefore cannot starve a pending approval/ask prompt or the
+/// `turn.finished` that clears the UI's running state.
+pub const CONTROL_EVENT_RESERVE: usize = 64;
+
+/// Admission watermark for non-control events.
+const NORMAL_EVENT_LIMIT: usize = EVENT_CHANNEL_CAP - CONTROL_EVENT_RESERVE;
+
+/// Interactive control events that must not be crowded out by a
+/// backlog of ordinary (delta/tool) events.
+fn is_control_event(event: &AgentEvent) -> bool {
+	matches!(
+		event,
+		AgentEvent::ApprovalRequested { .. }
+			| AgentEvent::AskRequested { .. }
+			| AgentEvent::TurnFinished { .. }
+	)
+}
+
+/// Outcome of one non-blocking [`EventQueue::try_push`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Admission {
+	Admitted,
+	/// At the caller's watermark (full for control, reserve-guarded
+	/// for ordinary events): the sink counts a drop + overflow marker.
+	Full,
+	/// Queue closed by shutdown: drop silently, like a disconnected
+	/// receiver did before.
+	Closed,
+}
+
+struct EventQueueState {
+	queue: VecDeque<String>,
+	closed: bool,
+}
+
+/// Single FIFO behind both the sink and the drain. One queue (not a
+/// side priority channel) keeps emission order exact: a control
+/// event admitted into the reserve still lands *behind* every event
+/// emitted before it (e.g. `assistant.delta`s ahead of their
+/// `turn.finished`), it is only guaranteed space, not immediacy.
+/// Push/pop hold the mutex for O(1) work only — producers never wait
+/// on a full queue, so the 2-thread runtime cannot deadlock on a
+/// paused Kotlin drain.
+struct EventQueue {
+	state: Mutex<EventQueueState>,
+}
+
+impl EventQueue {
+	fn new() -> Self {
+		Self { state: Mutex::new(EventQueueState { queue: VecDeque::new(), closed: false }) }
+	}
+
+	fn try_push(&self, encoded: String, control: bool) -> Admission {
+		let mut state = self
+			.state
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		if state.closed {
+			return Admission::Closed;
+		}
+		let limit = if control {
+			EVENT_CHANNEL_CAP
+		} else {
+			NORMAL_EVENT_LIMIT
+		};
+		if state.queue.len() >= limit {
+			return Admission::Full;
+		}
+		state.queue.push_back(encoded);
+		Admission::Admitted
+	}
+
+	fn pop_front(&self) -> Option<String> {
+		self
+			.state
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.queue
+			.pop_front()
+	}
+
+	#[cfg(test)]
+	fn len(&self) -> usize {
+		self
+			.state
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.queue
+			.len()
+	}
+
+	/// Shutdown: discard queued events and refuse later pushes.
+	fn close(&self) {
+		let mut state = self
+			.state
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		state.closed = true;
+		state.queue.clear();
+	}
 }
 
 struct ChannelSink {
-	sender: mpsc::SyncSender<String>,
-	/// Events dropped because the bounded channel was full, awaiting
-	/// exactly one `bridge.overflow` marker at the next drain that
-	/// reaches an empty queue (see [`EventDrain::drain_batch`]).
+	queue: Arc<EventQueue>,
+	/// Events dropped because the bounded queue was at the caller's
+	/// watermark, awaiting exactly one `bridge.overflow` marker at
+	/// the next drain that reaches an empty queue (see
+	/// [`EventDrain::drain_batch`]).
 	dropped: Arc<AtomicU64>,
 }
 
 impl EventSink for ChannelSink {
 	fn emit(&self, event: AgentEvent) {
 		// Non-blocking by design: producers run on the 2-thread Tokio
-		// runtime, so a blocking send on a full channel would starve
+		// runtime, so a blocking send on a full queue would starve
 		// both workers (and, from the approval/ask gate, stall
 		// `set_foreground`) whenever the Kotlin client pauses
 		// draining. Overflow drops the event and counts it; the
@@ -50,17 +159,26 @@ impl EventSink for ChannelSink {
 		// count, so loss is always observable, never silent. The
 		// consumer must treat the marker as resync (reload the
 		// authoritative session snapshot), like a malformed durable
-		// payload. Durable events replay from that snapshot; an
-		// approval/ask prompt dropped under a >1024-event backlog
-		// leaves its gate entry pending until respond/background/
-		// cancel — accepted trade-off over deadlocking the runtime.
-		// A disconnected receiver (shutdown) drops immediately.
-		match self.sender.try_send(encode_event(&event)) {
-			Ok(()) => {},
-			Err(mpsc::TrySendError::Full(_)) => {
+		// payload. Durable events replay from that snapshot.
+		//
+		// Control events (approval/ask requests, turn.finished) are
+		// admitted into the reserve past the ordinary watermark, so
+		// a >960-event backlog cannot drop them. Residual risk,
+		// fail-closed: control events beyond the *total* cap (64
+		// control events already queued while the client is paused)
+		// still drop and count toward the marker; a dropped
+		// approval/ask leaves its gate entry pending until
+		// respond/background/cancel, and the marker-triggered resync
+		// is the recovery path. A closed queue (shutdown) drops
+		// immediately without counting.
+		match self
+			.queue
+			.try_push(encode_event(&event), is_control_event(&event))
+		{
+			Admission::Admitted | Admission::Closed => {},
+			Admission::Full => {
 				self.dropped.fetch_add(1, Ordering::SeqCst);
 			},
-			Err(mpsc::TrySendError::Disconnected(_)) => {},
 		}
 	}
 }
@@ -86,16 +204,21 @@ pub const MAX_EVENT_BATCH_PARCEL_BYTES: usize = 512 * 1024;
 
 /// Approximate Binder parcel cost of one event inside the drain envelope:
 /// 2 bytes per UTF-16 unit of its JSON-escaped form, plus quotes/comma.
+///
+/// Delegates to the engine's [`aragent_engine::json_string_utf16_units`]
+/// — the single escape accounting also used by snapshot elision —
+/// instead of a bridge-local copy. Behavior change vs the old copy:
+/// BS/FF were charged 6 units (conservative), now the exact 2 of
+/// their two-char escapes (`\b`/`\f`). Budget-safe: serialized wire
+/// events never contain raw BS/FF (serde emits the escapes), so real
+/// batches are counted identically; for raw text the lower charge is
+/// exact, never an underestimate of the re-serialized parcel, and
+/// the 512 KiB batch cap still sits well under the ~1 MiB shared
+/// Binder buffer.
 fn parcel_cost(event: &str) -> usize {
-	let units: usize = event
-		.chars()
-		.map(|c| match c {
-			'"' | '\\' | '\n' | '\r' | '\t' => 2,
-			c if (c as u32) < 0x20 => 6,
-			c => c.len_utf16(),
-		})
-		.sum();
-	units.saturating_mul(2).saturating_add(4)
+	aragent_engine::json_string_utf16_units(event)
+		.saturating_mul(2)
+		.saturating_add(4)
 }
 
 /// One capped drain of the event channel.
@@ -106,30 +229,30 @@ pub struct EventBatch {
 	pub has_more: bool,
 }
 
-/// Channel receiver plus a one-event lookahead, so the batch cap can stop
+/// Shared event queue plus a one-event lookahead, so the batch cap can stop
 /// *before* an event that would overflow it without dropping it.
 struct EventDrain {
-	receiver: mpsc::Receiver<String>,
+	queue: Arc<EventQueue>,
 	pending: Option<String>,
 	cap_parcel_bytes: usize,
 	/// Overflow drops counted by the sink (`ChannelSink::dropped`).
 	dropped: Arc<AtomicU64>,
 	/// Overflow marker held behind every queued real event; drained
-	/// only once the channel is empty (see `next_event`).
+	/// only once the queue is empty (see `next_event`).
 	overflow_pending: Option<String>,
 }
 
 impl EventDrain {
 	fn next_event(&mut self) -> Option<String> {
-		// Priority: held lookahead, then queued channel events, then
+		// Priority: held lookahead, then queued events, then
 		// the overflow marker — a marker therefore lands after every
 		// event enqueued before its drops were counted.
 		if let Some(event) = self.pending.take() {
 			return Some(event);
 		}
-		match self.receiver.try_recv() {
-			Ok(event) => Some(event),
-			Err(_) => self.overflow_pending.take(),
+		match self.queue.pop_front() {
+			Some(event) => Some(event),
+			None => self.overflow_pending.take(),
 		}
 	}
 
@@ -137,12 +260,12 @@ impl EventDrain {
 		if self.pending.is_some() || self.overflow_pending.is_some() {
 			return true;
 		}
-		match self.receiver.try_recv() {
-			Ok(event) => {
+		match self.queue.pop_front() {
+			Some(event) => {
 				self.pending = Some(event);
 				true
 			},
-			Err(_) => false,
+			None => false,
 		}
 	}
 
@@ -195,25 +318,31 @@ impl EventDrain {
 #[cfg(test)]
 mod event_batch_tests {
 	use super::{
-		EVENT_CHANNEL_CAP, EventBatch, EventDrain, MAX_EVENT_BATCH_PARCEL_BYTES, event_channel,
+		Admission, CONTROL_EVENT_RESERVE, EVENT_CHANNEL_CAP, EventBatch, EventDrain, EventQueue,
+		MAX_EVENT_BATCH_PARCEL_BYTES, NORMAL_EVENT_LIMIT,
 	};
-	use std::sync::{Arc, atomic::AtomicU64, mpsc};
+	use std::sync::{
+		Arc,
+		atomic::{AtomicU64, Ordering},
+		mpsc,
+	};
 
-	fn drain_with(payloads: Vec<String>, cap: usize) -> (mpsc::Sender<String>, EventDrain) {
-		let (sender, receiver) = mpsc::channel();
-		for payload in &payloads {
-			sender.send(payload.clone()).expect("send fixture event");
+	fn drain_with(payloads: Vec<String>, cap: usize) -> EventDrain {
+		let queue = Arc::new(EventQueue::new());
+		for payload in payloads {
+			assert_eq!(
+				queue.try_push(payload, false),
+				Admission::Admitted,
+				"fixture payload within cap"
+			);
 		}
-		(
-			sender,
-			EventDrain {
-				receiver,
-				pending: None,
-				cap_parcel_bytes: cap,
-				dropped: Arc::new(AtomicU64::new(0)),
-				overflow_pending: None,
-			},
-		)
+		EventDrain {
+			queue,
+			pending: None,
+			cap_parcel_bytes: cap,
+			dropped: Arc::new(AtomicU64::new(0)),
+			overflow_pending: None,
+		}
 	}
 
 	fn contents(batch: &EventBatch) -> Vec<&str> {
@@ -223,7 +352,7 @@ mod event_batch_tests {
 	#[test]
 	fn splits_past_cap_preserving_order_and_content() {
 		let payloads = vec!["a".repeat(10), "b".repeat(10), "c".repeat(10), "d".repeat(10)];
-		let (_sender, mut drain) = drain_with(payloads, 48);
+		let mut drain = drain_with(payloads, 48);
 
 		let first = drain.drain_batch();
 		assert_eq!(contents(&first), vec!["a".repeat(10).as_str(), "b".repeat(10).as_str()]);
@@ -236,7 +365,7 @@ mod event_batch_tests {
 
 	#[test]
 	fn exact_cap_fit_is_single_batch_without_more() {
-		let (_sender, mut drain) = drain_with(vec!["x".repeat(10), "y".repeat(15)], 58);
+		let mut drain = drain_with(vec!["x".repeat(10), "y".repeat(15)], 58);
 
 		let batch = drain.drain_batch();
 
@@ -247,7 +376,7 @@ mod event_batch_tests {
 	#[test]
 	fn oversized_single_event_returned_alone_unsplit() {
 		let big = "z".repeat(MAX_EVENT_BATCH_PARCEL_BYTES + 1);
-		let (_sender, mut drain) =
+		let mut drain =
 			drain_with(vec![big.clone(), "after".to_string()], MAX_EVENT_BATCH_PARCEL_BYTES);
 
 		let first = drain.drain_batch();
@@ -262,7 +391,7 @@ mod event_batch_tests {
 
 	#[test]
 	fn empty_channel_is_empty_batch_without_more() {
-		let (_sender, mut drain) = drain_with(Vec::new(), MAX_EVENT_BATCH_PARCEL_BYTES);
+		let mut drain = drain_with(Vec::new(), MAX_EVENT_BATCH_PARCEL_BYTES);
 
 		let batch = drain.drain_batch();
 
@@ -279,16 +408,70 @@ mod event_batch_tests {
 		assert_eq!(super::parcel_cost("\n"), 8);
 		assert_eq!(super::parcel_cost("\u{1}"), 16);
 		assert_eq!(super::parcel_cost("\u{1F600}"), 8);
+		// BS/FF: the old bridge-local copy charged 6 units (16 bytes)
+		// conservatively; the shared engine helper charges the exact
+		// 2 units of the `\b`/`\f` escapes (8 bytes). Serialized wire
+		// events never carry raw BS/FF, so batch budgets are unchanged
+		// in practice — see the `parcel_cost` doc.
+		assert_eq!(super::parcel_cost("\u{8}"), 8);
+		assert_eq!(super::parcel_cost("\u{c}"), 8);
+		// Parity with the engine helper on a mixed string.
+		let mixed = "a\"\\\n\u{8}\u{c}\u{1}\u{1F600}";
+		assert_eq!(
+			super::parcel_cost(mixed),
+			aragent_engine::json_string_utf16_units(mixed) * 2 + 4
+		);
+	}
+
+	fn approval_event() -> aragent_engine::AgentEvent {
+		aragent_engine::AgentEvent::ApprovalRequested {
+			request_id: "r1".to_string(),
+			session_id: "s".to_string(),
+			call_id: "c1".to_string(),
+			tool: "bash".to_string(),
+			summary: "run".to_string(),
+			arguments: Default::default(),
+			ts: None,
+		}
+	}
+
+	fn ask_event() -> aragent_engine::AgentEvent {
+		aragent_engine::AgentEvent::AskRequested {
+			request_id: "r2".to_string(),
+			session_id: "s".to_string(),
+			call_id: "c2".to_string(),
+			questions: Vec::new(),
+			ts: None,
+		}
+	}
+
+	fn turn_finished_event() -> aragent_engine::AgentEvent {
+		aragent_engine::AgentEvent::TurnFinished {
+			session_id: "s".to_string(),
+			seq: 9,
+			ts: 123,
+			turn_id: "t1".to_string(),
+			status: aragent_engine::TurnStatus::Completed,
+			error: None,
+			reason: None,
+		}
+	}
+
+	fn fill_normal_watermark(queue: &EventQueue) {
+		for _ in 0..NORMAL_EVENT_LIMIT {
+			assert_eq!(queue.try_push("filler".to_string(), false), Admission::Admitted);
+		}
 	}
 
 	#[test]
-	fn emit_on_full_channel_drops_and_counts_without_blocking() {
+	fn emit_past_normal_watermark_drops_and_counts_without_blocking() {
 		use aragent_engine::EventSink as _;
-		use std::{sync::atomic::Ordering, time::Duration};
+		use std::time::Duration;
 
-		let (sender, receiver) = mpsc::sync_channel(2);
+		let queue = Arc::new(EventQueue::new());
+		fill_normal_watermark(&queue);
 		let dropped = Arc::new(AtomicU64::new(0));
-		let sink = super::ChannelSink { sender, dropped: dropped.clone() };
+		let sink = super::ChannelSink { queue: Arc::clone(&queue), dropped: dropped.clone() };
 		let (done_tx, done_rx) = mpsc::channel();
 		let emitter = std::thread::spawn(move || {
 			for _ in 0..6 {
@@ -301,20 +484,124 @@ mod event_batch_tests {
 		});
 		done_rx
 			.recv_timeout(Duration::from_secs(2))
-			.expect("emit must not block on a full channel");
+			.expect("emit must not block on a full queue");
 		emitter.join().expect("emitter thread");
-		assert_eq!(dropped.load(Ordering::SeqCst), 4, "6 emits, capacity 2");
-		assert!(receiver.try_recv().is_ok());
-		assert!(receiver.try_recv().is_ok());
-		assert!(receiver.try_recv().is_err(), "only the 2 admitted events are queued");
+		assert_eq!(dropped.load(Ordering::SeqCst), 6, "6 ordinary emits past the watermark");
+		assert_eq!(queue.len(), NORMAL_EVENT_LIMIT, "reserve slots stay free for control");
+	}
+
+	#[test]
+	fn full_queue_admits_control_events_into_reserve_in_emission_order() {
+		use aragent_engine::EventSink as _;
+
+		let queue = Arc::new(EventQueue::new());
+		fill_normal_watermark(&queue);
+		let dropped = Arc::new(AtomicU64::new(0));
+		let sink = super::ChannelSink { queue: Arc::clone(&queue), dropped: dropped.clone() };
+		sink.emit(approval_event());
+		sink.emit(ask_event());
+		sink.emit(turn_finished_event());
+		assert_eq!(dropped.load(Ordering::SeqCst), 0, "control events admitted into reserve");
+		assert_eq!(queue.len(), NORMAL_EVENT_LIMIT + 3);
+		// Ordinary events still count drops while the reserve is in use.
+		sink.emit(aragent_engine::AgentEvent::TurnStarted {
+			session_id: "s".to_string(),
+			turn_id: "t".to_string(),
+		});
+		assert_eq!(dropped.load(Ordering::SeqCst), 1);
+
+		let queued: Vec<String> = std::iter::from_fn(|| queue.pop_front()).collect();
+		assert_eq!(queued.len(), NORMAL_EVENT_LIMIT + 3);
+		assert!(
+			queued[NORMAL_EVENT_LIMIT].contains(r#""approval.requested""#),
+			"{}",
+			queued[NORMAL_EVENT_LIMIT]
+		);
+		assert!(
+			queued[NORMAL_EVENT_LIMIT + 1].contains(r#""ask.requested""#),
+			"{}",
+			queued[NORMAL_EVENT_LIMIT + 1]
+		);
+		assert!(
+			queued[NORMAL_EVENT_LIMIT + 2].contains(r#""turn.finished""#),
+			"{}",
+			queued[NORMAL_EVENT_LIMIT + 2]
+		);
+	}
+
+	#[test]
+	fn control_events_do_not_jump_ahead_of_earlier_events() {
+		use aragent_engine::EventSink as _;
+
+		let queue = Arc::new(EventQueue::new());
+		let dropped = Arc::new(AtomicU64::new(0));
+		let sink = super::ChannelSink { queue: Arc::clone(&queue), dropped };
+		sink.emit(aragent_engine::AgentEvent::TurnStarted {
+			session_id: "s".to_string(),
+			turn_id: "t1".to_string(),
+		});
+		sink.emit(turn_finished_event());
+		sink.emit(aragent_engine::AgentEvent::TurnStarted {
+			session_id: "s".to_string(),
+			turn_id: "t2".to_string(),
+		});
+		let first = queue.pop_front().expect("turn.started queued");
+		let finished = queue.pop_front().expect("turn.finished queued");
+		let after = queue.pop_front().expect("second turn.started queued");
+		assert!(first.contains(r#""turn.started""#), "{first}");
+		assert!(finished.contains(r#""turn.finished""#), "{finished}");
+		assert!(after.contains(r#""turn.started""#), "{after}");
+	}
+
+	#[test]
+	fn control_beyond_total_cap_drops_and_counts_then_recovers_on_drain() {
+		use aragent_engine::EventSink as _;
+
+		let queue = Arc::new(EventQueue::new());
+		fill_normal_watermark(&queue);
+		let dropped = Arc::new(AtomicU64::new(0));
+		let sink = super::ChannelSink { queue: Arc::clone(&queue), dropped: dropped.clone() };
+		for _ in 0..CONTROL_EVENT_RESERVE {
+			sink.emit(approval_event());
+		}
+		assert_eq!(queue.len(), EVENT_CHANNEL_CAP);
+		assert_eq!(dropped.load(Ordering::SeqCst), 0, "reserve admits control up to total cap");
+		sink.emit(approval_event());
+		assert_eq!(dropped.load(Ordering::SeqCst), 1, "control past the total cap drops+counts");
+		assert!(queue.pop_front().is_some(), "drain one event frees a slot");
+		sink.emit(aragent_engine::AgentEvent::TurnStarted {
+			session_id: "s".to_string(),
+			turn_id: "t".to_string(),
+		});
+		assert_eq!(dropped.load(Ordering::SeqCst), 2, "ordinary emit still reserve-guarded");
+		sink.emit(turn_finished_event());
+		assert_eq!(dropped.load(Ordering::SeqCst), 2, "control readmitted after drain");
+		assert_eq!(queue.len(), EVENT_CHANNEL_CAP);
+	}
+
+	#[test]
+	fn closed_queue_drops_silently_without_counting() {
+		use aragent_engine::EventSink as _;
+
+		let queue = Arc::new(EventQueue::new());
+		let dropped = Arc::new(AtomicU64::new(0));
+		let sink = super::ChannelSink { queue: Arc::clone(&queue), dropped: dropped.clone() };
+		queue.close();
+		sink.emit(aragent_engine::AgentEvent::TurnStarted {
+			session_id: "s".to_string(),
+			turn_id: "t".to_string(),
+		});
+		sink.emit(approval_event());
+		assert_eq!(dropped.load(Ordering::SeqCst), 0, "shutdown drops are not overflow drops");
+		assert_eq!(queue.pop_front(), None);
+		assert_eq!(queue.try_push("x".to_string(), true), Admission::Closed);
 	}
 
 	#[test]
 	fn drain_emits_overflow_marker_once() {
 		use std::sync::atomic::Ordering;
 
-		let (_sender, mut drain) =
-			drain_with(vec!["x".to_string()], MAX_EVENT_BATCH_PARCEL_BYTES);
+		let mut drain = drain_with(vec!["x".to_string()], MAX_EVENT_BATCH_PARCEL_BYTES);
 		drain.dropped.store(3, Ordering::SeqCst);
 		let batch = drain.drain_batch();
 		assert_eq!(batch.events.len(), 2);
@@ -335,7 +622,7 @@ mod event_batch_tests {
 		use std::sync::atomic::Ordering;
 
 		let payloads = vec!["a".repeat(10), "b".repeat(10), "c".repeat(10), "d".repeat(10)];
-		let (_sender, mut drain) = drain_with(payloads, 48);
+		let mut drain = drain_with(payloads, 48);
 		drain.dropped.store(2, Ordering::SeqCst);
 
 		let first = drain.drain_batch();
@@ -353,18 +640,28 @@ mod event_batch_tests {
 }
 
 	#[test]
-	fn bounded_event_channel_holds_cap_then_accepts_after_drain() {
+	fn bounded_event_queue_holds_cap_then_accepts_after_drain() {
 		assert_eq!(EVENT_CHANNEL_CAP, 1024);
-		let (sender, receiver) = event_channel();
+		assert_eq!(CONTROL_EVENT_RESERVE, 64);
+		let queue = EventQueue::new();
 		for index in 0..EVENT_CHANNEL_CAP {
-			sender.try_send(index.to_string()).expect("within cap");
+			assert_eq!(
+				queue.try_push(index.to_string(), true),
+				Admission::Admitted,
+				"control pushes within total cap"
+			);
 		}
-		assert!(
-			matches!(sender.try_send("overflow".to_string()), Err(mpsc::TrySendError::Full(_))),
-			"channel must be full at cap"
+		assert_eq!(
+			queue.try_push("overflow".to_string(), true),
+			Admission::Full,
+			"queue must be full at cap"
 		);
-		assert!(receiver.recv().is_ok(), "drain one event");
-		sender.try_send("after drain".to_string()).expect("space freed by drain");
+		assert!(queue.pop_front().is_some(), "drain one event");
+		assert_eq!(
+			queue.try_push("after drain".to_string(), true),
+			Admission::Admitted,
+			"space freed by drain"
+		);
 	}
 
 /// Testable host boundary with no Android dependencies.
@@ -384,10 +681,10 @@ impl Bridge {
 		router_api_key: String,
 	) -> Result<Self> {
 		let config = EngineConfig::default();
-		let (sender, receiver) = event_channel();
+		let queue = Arc::new(EventQueue::new());
 		let dropped = Arc::new(AtomicU64::new(0));
 		let sink: Arc<dyn EventSink> =
-			Arc::new(ChannelSink { sender, dropped: dropped.clone() });
+			Arc::new(ChannelSink { queue: Arc::clone(&queue), dropped: dropped.clone() });
 		let store: Arc<dyn SessionLog> =
 			Arc::new(JsonlSessionStore::new(PathBuf::from(&sessions_dir))?);
 		// User-level context files resolve from the host support dir: the
@@ -453,7 +750,7 @@ impl Bridge {
 			approval,
 			ask,
 			events: Mutex::new(EventDrain {
-				receiver,
+				queue,
 				pending: None,
 				cap_parcel_bytes: MAX_EVENT_BATCH_PARCEL_BYTES,
 				dropped,
@@ -514,19 +811,17 @@ impl Bridge {
 	}
 
 	pub fn shutdown(&self) {
-		// Drop the live receiver first so queued events are discarded
-		// and later emits hit a disconnected channel. Producers never
-		// block (`try_send` in `ChannelSink`), so shutdown cannot hang
-		// on a full channel even if the client stopped draining.
-		// Events after this point are moot.
+		// Close the shared queue first so queued events are discarded
+		// and later emits drop silently. Producers never block
+		// (`try_push` in `ChannelSink`), so shutdown cannot hang on a
+		// full queue even if the client stopped draining. Events
+		// after this point are moot.
 		{
-			let mut drain = self
+			let drain = self
 				.events
 				.lock()
 				.unwrap_or_else(std::sync::PoisonError::into_inner);
-			let (sender, receiver) = mpsc::channel();
-			drain.receiver = receiver;
-			drop(sender);
+			drain.queue.close();
 		}
 		self.runtime.block_on(self.host.shutdown());
 	}
