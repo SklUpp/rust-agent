@@ -1015,8 +1015,9 @@ fn status_error(status: reqwest::StatusCode) -> ApiError {
 }
 
 /// Parse a `Retry-After` header into milliseconds: delay-seconds
-/// (integer or fractional) or an IMF-fixdate HTTP-date (RFC 9110
-/// preferred form). Past dates and garbage yield `None`.
+/// (integer or fractional) or an HTTP-date in any RFC 9110 form
+/// (IMF-fixdate, RFC 850, asctime — via the `httpdate` crate).
+/// Past dates and garbage yield `None`.
 fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
 	let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim();
 	if value.is_empty() {

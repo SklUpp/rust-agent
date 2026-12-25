@@ -2146,12 +2146,11 @@ python3 .github/scripts/check-docs.py
   RouterConfig сливается в :core:router-ui с параметром порта.
   Исполнение — волнами после ревью диапазона; до исполнения это
   принятые, не начатые работы.
-- Ограничения на момент записи: Cargo.lock требует рёбер
-  base64/uuid/httpdate (сеть crates.io с устройства недоступна —
-  lock обновится при первой сетевой сборке; CI --locked до этого
-  не пройдёт); log-фасад по-прежнему отложен (решение 2026-12-23),
-  унифицируется только sink; thiserror мёртв только в engine
-  (в android используется в EvalError). Kotlin-consumption
+- Ограничения на момент записи: log-фасад по-прежнему отложен
+  (решение 2026-12-23), унифицируется только sink; thiserror мёртв
+  только в engine (в android используется в EvalError).
+  Cargo.lock для рёбер base64/uuid/httpdate обновлён (684cc7f1:
+  httpdate 1.0.4 добавлен, uuid 1.26.1 под Rust 1.88). Kotlin-consumption
   duration_ms/ts и Phase 0.5 characterization-тесты выполнены.
 
 ### Правила процесса и UI из рабочих сессий (2026-12-25)
