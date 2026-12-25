@@ -273,14 +273,11 @@ impl BlobStore {
 	}
 }
 
-/// Missing-blob diagnostic: Android logs through the JNI sink
-/// (the `jni` module is android-only); host builds print to stderr.
+/// Missing-blob diagnostic through the shared [`crate::log`] sink
+/// (logcat on Android, stderr on host builds).
 fn log_missing_blob(sha256: &str) {
 	let message = format!("blob {sha256} missing for session attachment; payload dropped on load");
-	#[cfg(target_os = "android")]
-	crate::jni::log_error(&message);
-	#[cfg(not(target_os = "android"))]
-	eprintln!("[aragent-android] {message}");
+	crate::log::log_error(&message);
 }
 
 pub(crate) fn is_sha256_hex(value: &str) -> bool {

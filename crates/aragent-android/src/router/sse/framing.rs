@@ -7,7 +7,11 @@ use std::collections::VecDeque;
 
 use aragent_engine::{ApiError, ErrorCode, Result};
 use futures::{Stream, StreamExt};
-use serde::{Deserialize, Deserializer};
+use serde::{
+	Deserialize, Deserializer,
+	de::{Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor},
+};
+use serde::de::value::MapAccessDeserializer;
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -363,25 +367,132 @@ impl<'de> Deserialize<'de> for ChoicesWire {
 	where
 		D: Deserializer<'de>,
 	{
-		match Option::<Value>::deserialize(deserializer)? {
-			None => Ok(Self::Null),
-			Some(Value::Array(items)) => items
-				.into_iter()
-				.map(|item| {
-					if !matches!(item, Value::Object(_)) {
-						return Err(<D::Error as serde::de::Error>::custom(
-							"router choice must be a JSON object",
-						));
-					}
-					serde_json::from_value::<ChoiceWire>(item)
-						.map_err(|error| <D::Error as serde::de::Error>::custom(error.to_string()))
-				})
-				.collect::<std::result::Result<Vec<_>, _>>()
-				.map(Self::Array),
-			Some(_) => {
-				Err(<D::Error as serde::de::Error>::custom("router SSE choices must be an array"))
-			},
+		struct ChoicesVisitor;
+
+		impl<'de> Visitor<'de> for ChoicesVisitor {
+			type Value = ChoicesWire;
+
+			fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+				formatter.write_str("choices array or null")
+			}
+
+			fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+				Ok(ChoicesWire::Null)
+			}
+
+			fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+				Ok(ChoicesWire::Null)
+			}
+
+			fn visit_some<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+			where
+				D: Deserializer<'de>,
+			{
+				deserializer.deserialize_any(ChoicesVisitor)
+			}
+
+			fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+			where
+				A: SeqAccess<'de>,
+			{
+				let mut choices = Vec::new();
+				while let Some(choice) = seq.next_element::<ObjectOnly<ChoiceWire>>()? {
+					choices.push(choice.0);
+				}
+				Ok(ChoicesWire::Array(choices))
+			}
+
+			fn visit_str<E>(self, _value: &str) -> std::result::Result<Self::Value, E>
+			where
+				E: serde::de::Error,
+			{
+				Err(E::custom("router SSE choices must be an array"))
+			}
+
+			fn visit_string<E>(self, _value: String) -> std::result::Result<Self::Value, E>
+			where
+				E: serde::de::Error,
+			{
+				Err(E::custom("router SSE choices must be an array"))
+			}
+
+			fn visit_bool<E>(self, _value: bool) -> std::result::Result<Self::Value, E>
+			where
+				E: serde::de::Error,
+			{
+				Err(E::custom("router SSE choices must be an array"))
+			}
+
+			fn visit_i64<E>(self, _value: i64) -> std::result::Result<Self::Value, E>
+			where
+				E: serde::de::Error,
+			{
+				Err(E::custom("router SSE choices must be an array"))
+			}
+
+			fn visit_u64<E>(self, _value: u64) -> std::result::Result<Self::Value, E>
+			where
+				E: serde::de::Error,
+			{
+				Err(E::custom("router SSE choices must be an array"))
+			}
+
+			fn visit_f64<E>(self, _value: f64) -> std::result::Result<Self::Value, E>
+			where
+				E: serde::de::Error,
+			{
+				Err(E::custom("router SSE choices must be an array"))
+			}
+
+			fn visit_map<A>(self, _map: A) -> std::result::Result<Self::Value, A::Error>
+			where
+				A: MapAccess<'de>,
+			{
+				Err(<A::Error as serde::de::Error>::custom(
+					"router SSE choices must be an array",
+				))
+			}
 		}
+
+		deserializer.deserialize_option(ChoicesVisitor)
+	}
+}
+
+/// Deserialize `T` only from a JSON object: derived structs would
+/// otherwise accept positional arrays via `visit_seq`, a shape the
+/// `Value` path rejects. Non-objects fail the typed parse, and the
+/// entry points fall back to the `Value` path for exact errors.
+struct ObjectOnly<T>(T);
+
+impl<'de, T> Deserialize<'de> for ObjectOnly<T>
+where
+	T: Deserialize<'de>,
+{
+	fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+	where
+		D: Deserializer<'de>,
+	{
+		struct ObjectVisitor<T>(std::marker::PhantomData<T>);
+
+		impl<'de, T> Visitor<'de> for ObjectVisitor<T>
+		where
+			T: Deserialize<'de>,
+		{
+			type Value = ObjectOnly<T>;
+
+			fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+				formatter.write_str("a JSON object")
+			}
+
+			fn visit_map<A>(self, map: A) -> std::result::Result<Self::Value, A::Error>
+			where
+				A: MapAccess<'de>,
+			{
+				T::deserialize(MapAccessDeserializer::new(map)).map(ObjectOnly)
+			}
+		}
+
+		deserializer.deserialize_any(ObjectVisitor(std::marker::PhantomData))
 	}
 }
 
@@ -424,64 +535,268 @@ impl<'de> Deserialize<'de> for ToolCallsWire {
 	where
 		D: Deserializer<'de>,
 	{
-		match Option::<Value>::deserialize(deserializer)? {
-			None => Ok(Self(Vec::new())),
-			Some(Value::Array(items)) => items
-				.into_iter()
-				.map(|item| {
-					if !matches!(item, Value::Object(_)) {
-						return Err(<D::Error as serde::de::Error>::custom(
-							"router tool call must be a JSON object",
-						));
-					}
-					serde_json::from_value::<ToolCallWire>(item)
-						.map_err(|error| <D::Error as serde::de::Error>::custom(error.to_string()))
-				})
-				.collect::<std::result::Result<Vec<_>, _>>()
-				.map(Self),
-			Some(_) => {
-				Err(<D::Error as serde::de::Error>::custom("router tool_calls must be an array"))
-			},
+		struct ToolCallsVisitor;
+
+		impl<'de> Visitor<'de> for ToolCallsVisitor {
+			type Value = ToolCallsWire;
+
+			fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+				formatter.write_str("tool_calls array or null")
+			}
+
+			fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+				Ok(ToolCallsWire(Vec::new()))
+			}
+
+			fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+				Ok(ToolCallsWire(Vec::new()))
+			}
+
+			fn visit_some<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+			where
+				D: Deserializer<'de>,
+			{
+				deserializer.deserialize_any(ToolCallsVisitor)
+			}
+
+			fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+			where
+				A: SeqAccess<'de>,
+			{
+				let mut calls = Vec::new();
+				while let Some(call) = seq.next_element::<ObjectOnly<ToolCallWire>>()? {
+					calls.push(call.0);
+				}
+				Ok(ToolCallsWire(calls))
+			}
+
+			fn visit_str<E>(self, _value: &str) -> std::result::Result<Self::Value, E>
+			where
+				E: serde::de::Error,
+			{
+				Err(E::custom("router tool_calls must be an array"))
+			}
+
+			fn visit_string<E>(self, _value: String) -> std::result::Result<Self::Value, E>
+			where
+				E: serde::de::Error,
+			{
+				Err(E::custom("router tool_calls must be an array"))
+			}
+
+			fn visit_bool<E>(self, _value: bool) -> std::result::Result<Self::Value, E>
+			where
+				E: serde::de::Error,
+			{
+				Err(E::custom("router tool_calls must be an array"))
+			}
+
+			fn visit_i64<E>(self, _value: i64) -> std::result::Result<Self::Value, E>
+			where
+				E: serde::de::Error,
+			{
+				Err(E::custom("router tool_calls must be an array"))
+			}
+
+			fn visit_u64<E>(self, _value: u64) -> std::result::Result<Self::Value, E>
+			where
+				E: serde::de::Error,
+			{
+				Err(E::custom("router tool_calls must be an array"))
+			}
+
+			fn visit_f64<E>(self, _value: f64) -> std::result::Result<Self::Value, E>
+			where
+				E: serde::de::Error,
+			{
+				Err(E::custom("router tool_calls must be an array"))
+			}
+
+			fn visit_map<A>(self, _map: A) -> std::result::Result<Self::Value, A::Error>
+			where
+				A: MapAccess<'de>,
+			{
+				Err(<A::Error as serde::de::Error>::custom(
+					"router tool_calls must be an array",
+				))
+			}
 		}
+
+		deserializer.deserialize_option(ToolCallsVisitor)
 	}
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct ToolCallWire {
-	#[serde(deserialize_with = "de_lenient_usize")]
-	index: Option<usize>,
-	#[serde(deserialize_with = "de_nonempty_string")]
-	id: Option<String>,
-	#[serde(deserialize_with = "de_nonempty_string")]
-	name: Option<String>,
-	#[serde(deserialize_with = "de_function")]
-	function: Option<FunctionWire>,
-	arguments: Option<Value>,
+/// Consume-and-discard a seq/map payload so lenient scalar fields fold
+/// exotic wire shapes to `None` (the `Value` path's `as_*` semantics)
+/// instead of failing the typed parse.
+fn consume_seq<'de, A>(mut seq: A) -> std::result::Result<(), A::Error>
+where
+	A: SeqAccess<'de>,
+{
+	while seq.next_element::<IgnoredAny>()?.is_some() {}
+	Ok(())
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct FunctionWire {
-	#[serde(deserialize_with = "de_nonempty_string")]
-	name: Option<String>,
-	arguments: Option<Value>,
+fn consume_map<'de, A>(mut map: A) -> std::result::Result<(), A::Error>
+where
+	A: MapAccess<'de>,
+{
+	while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+	Ok(())
+}
+
+struct LenientU64Visitor;
+
+impl<'de> Visitor<'de> for LenientU64Visitor {
+	type Value = Option<u64>;
+
+	fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		formatter.write_str("a lenient u64")
+	}
+
+	fn visit_u64<E>(self, value: u64) -> std::result::Result<Self::Value, E> {
+		Ok(Some(value))
+	}
+
+	fn visit_i64<E>(self, value: i64) -> std::result::Result<Self::Value, E> {
+		Ok(u64::try_from(value).ok())
+	}
+
+	fn visit_f64<E>(self, _value: f64) -> std::result::Result<Self::Value, E> {
+		Ok(None)
+	}
+
+	fn visit_str<E>(self, _value: &str) -> std::result::Result<Self::Value, E> {
+		Ok(None)
+	}
+
+	fn visit_bool<E>(self, _value: bool) -> std::result::Result<Self::Value, E> {
+		Ok(None)
+	}
+
+	fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+		Ok(None)
+	}
+
+	fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+		Ok(None)
+	}
+
+	fn visit_some<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+	where
+		D: Deserializer<'de>,
+	{
+		deserializer.deserialize_any(LenientU64Visitor)
+	}
+
+	fn visit_seq<A>(self, seq: A) -> std::result::Result<Self::Value, A::Error>
+	where
+		A: SeqAccess<'de>,
+	{
+		consume_seq(seq)?;
+		Ok(None)
+	}
+
+	fn visit_map<A>(self, map: A) -> std::result::Result<Self::Value, A::Error>
+	where
+		A: MapAccess<'de>,
+	{
+		consume_map(map)?;
+		Ok(None)
+	}
 }
 
 fn de_lenient_u64<'de, D>(deserializer: D) -> std::result::Result<Option<u64>, D::Error>
 where
 	D: Deserializer<'de>,
 {
-	Ok(Option::<Value>::deserialize(deserializer)?.and_then(|value| value.as_u64()))
+	deserializer.deserialize_any(LenientU64Visitor)
 }
 
 fn de_lenient_usize<'de, D>(deserializer: D) -> std::result::Result<Option<usize>, D::Error>
 where
 	D: Deserializer<'de>,
 {
-	Ok(Option::<Value>::deserialize(deserializer)?
-		.and_then(|value| value.as_u64())
+	Ok(deserializer
+		.deserialize_any(LenientU64Visitor)?
 		.and_then(|index| usize::try_from(index).ok()))
+}
+
+#[derive(Clone, Copy)]
+enum StrMode {
+	Raw,
+	TrimmedNonempty,
+	Nonempty,
+}
+
+struct LenientStrVisitor {
+	mode: StrMode,
+}
+
+impl<'de> Visitor<'de> for LenientStrVisitor {
+	type Value = Option<String>;
+
+	fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		formatter.write_str("a lenient string")
+	}
+
+	fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E> {
+		Ok(match self.mode {
+			StrMode::Raw => Some(value.to_string()),
+			StrMode::TrimmedNonempty => {
+				let trimmed = value.trim();
+				(!trimmed.is_empty()).then(|| trimmed.to_string())
+			},
+			StrMode::Nonempty => (!value.is_empty()).then(|| value.to_string()),
+		})
+	}
+
+	fn visit_bool<E>(self, _value: bool) -> std::result::Result<Self::Value, E> {
+		Ok(None)
+	}
+
+	fn visit_i64<E>(self, _value: i64) -> std::result::Result<Self::Value, E> {
+		Ok(None)
+	}
+
+	fn visit_u64<E>(self, _value: u64) -> std::result::Result<Self::Value, E> {
+		Ok(None)
+	}
+
+	fn visit_f64<E>(self, _value: f64) -> std::result::Result<Self::Value, E> {
+		Ok(None)
+	}
+
+	fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+		Ok(None)
+	}
+
+	fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+		Ok(None)
+	}
+
+	fn visit_some<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+	where
+		D: Deserializer<'de>,
+	{
+		deserializer.deserialize_any(self)
+	}
+
+	fn visit_seq<A>(self, seq: A) -> std::result::Result<Self::Value, A::Error>
+	where
+		A: SeqAccess<'de>,
+	{
+		consume_seq(seq)?;
+		Ok(None)
+	}
+
+	fn visit_map<A>(self, map: A) -> std::result::Result<Self::Value, A::Error>
+	where
+		A: MapAccess<'de>,
+	{
+		consume_map(map)?;
+		Ok(None)
+	}
 }
 
 /// `finish_reason`: `as_str` only, untrimmed, empty kept — a strict
@@ -492,88 +807,266 @@ fn de_lenient_string<'de, D>(deserializer: D) -> std::result::Result<Option<Stri
 where
 	D: Deserializer<'de>,
 {
-	Ok(Option::<Value>::deserialize(deserializer)?
-		.and_then(|value| value.as_str().map(str::to_string)))
+	deserializer.deserialize_any(LenientStrVisitor { mode: StrMode::Raw })
 }
 
 fn de_nonempty_string<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
 where
 	D: Deserializer<'de>,
 {
-	Ok(nonempty_string(Option::<Value>::deserialize(deserializer)?.as_ref()))
+	deserializer.deserialize_any(LenientStrVisitor { mode: StrMode::TrimmedNonempty })
+}
+
+/// One array element of a `content` value: a string chunk or an object
+/// part's `text` (untrimmed, matching `extract_content`); anything else
+/// is dropped.
+enum ContentPartWire {
+	Text(String),
+	Ignored,
+}
+
+impl<'de> Deserialize<'de> for ContentPartWire {
+	fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+	where
+		D: Deserializer<'de>,
+	{
+		struct PartVisitor;
+
+		impl<'de> Visitor<'de> for PartVisitor {
+			type Value = ContentPartWire;
+
+			fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+				formatter.write_str("a content part")
+			}
+
+			fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E> {
+				Ok(ContentPartWire::Text(value.to_string()))
+			}
+
+			fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+			where
+				A: MapAccess<'de>,
+			{
+				let mut text = None;
+				while let Some(key) = map.next_key::<String>()? {
+					if key == "text" {
+						text = map.next_value::<LenientStrValue>()?.0;
+					} else {
+						let _ = map.next_value::<IgnoredAny>()?;
+					}
+				}
+				Ok(match text {
+					Some(text) => ContentPartWire::Text(text),
+					None => ContentPartWire::Ignored,
+				})
+			}
+
+			fn visit_seq<A>(self, seq: A) -> std::result::Result<Self::Value, A::Error>
+			where
+				A: SeqAccess<'de>,
+			{
+				consume_seq(seq)?;
+				Ok(ContentPartWire::Ignored)
+			}
+
+			fn visit_bool<E>(self, _value: bool) -> std::result::Result<Self::Value, E> {
+				Ok(ContentPartWire::Ignored)
+			}
+
+			fn visit_i64<E>(self, _value: i64) -> std::result::Result<Self::Value, E> {
+				Ok(ContentPartWire::Ignored)
+			}
+
+			fn visit_u64<E>(self, _value: u64) -> std::result::Result<Self::Value, E> {
+				Ok(ContentPartWire::Ignored)
+			}
+
+			fn visit_f64<E>(self, _value: f64) -> std::result::Result<Self::Value, E> {
+				Ok(ContentPartWire::Ignored)
+			}
+
+			fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+				Ok(ContentPartWire::Ignored)
+			}
+
+			fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+				Ok(ContentPartWire::Ignored)
+			}
+		}
+
+		deserializer.deserialize_any(PartVisitor)
+	}
+}
+
+/// Nested `text` value: raw string only, every other shape folds to
+/// `None` (the `Value` path's `as_str`).
+struct LenientStrValue(Option<String>);
+
+impl<'de> Deserialize<'de> for LenientStrValue {
+	fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+	where
+		D: Deserializer<'de>,
+	{
+		Ok(LenientStrValue(deserializer.deserialize_any(LenientStrVisitor {
+			mode: StrMode::Raw,
+		})?))
+	}
+}
+
+/// Streaming fold of `extract_content`: string (untrimmed, non-empty),
+/// array of parts (joined), or an object's trimmed `text`.
+struct ContentVisitor;
+
+impl<'de> Visitor<'de> for ContentVisitor {
+	type Value = Option<String>;
+
+	fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		formatter.write_str("OpenAI content")
+	}
+
+	fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E> {
+		Ok((!value.is_empty()).then(|| value.to_string()))
+	}
+
+	fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+	where
+		A: SeqAccess<'de>,
+	{
+		let mut text = String::new();
+		while let Some(part) = seq.next_element::<ContentPartWire>()? {
+			if let ContentPartWire::Text(part) = part {
+				text.push_str(&part);
+			}
+		}
+		Ok((!text.is_empty()).then_some(text))
+	}
+
+	fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+	where
+		A: MapAccess<'de>,
+	{
+		let mut text = None;
+		while let Some(key) = map.next_key::<String>()? {
+			if key == "text" {
+				text = map.next_value::<LenientStrValue>()?.0;
+			} else {
+				let _ = map.next_value::<IgnoredAny>()?;
+			}
+		}
+		Ok(text.and_then(|text| {
+			let trimmed = text.trim();
+			(!trimmed.is_empty()).then(|| trimmed.to_string())
+		}))
+	}
+
+	fn visit_bool<E>(self, _value: bool) -> std::result::Result<Self::Value, E> {
+		Ok(None)
+	}
+
+	fn visit_i64<E>(self, _value: i64) -> std::result::Result<Self::Value, E> {
+		Ok(None)
+	}
+
+	fn visit_u64<E>(self, _value: u64) -> std::result::Result<Self::Value, E> {
+		Ok(None)
+	}
+
+	fn visit_f64<E>(self, _value: f64) -> std::result::Result<Self::Value, E> {
+		Ok(None)
+	}
+
+	fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+		Ok(None)
+	}
+
+	fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+		Ok(None)
+	}
 }
 
 fn de_content<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
 where
 	D: Deserializer<'de>,
 {
-	Ok(extract_content(Option::<Value>::deserialize(deserializer)?.as_ref()))
+	deserializer.deserialize_any(ContentVisitor)
 }
 
+/// Reasoning folds identically to content: `extract_content` wins for
+/// every shape `nonempty_string` could also produce (untrimmed string,
+/// joined parts, trimmed object text).
 fn de_reasoning<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
 where
 	D: Deserializer<'de>,
 {
-	let value = Option::<Value>::deserialize(deserializer)?;
-	Ok(extract_content(value.as_ref()).or_else(|| nonempty_string(value.as_ref())))
+	deserializer.deserialize_any(ContentVisitor)
 }
 
 fn de_refusal<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
 where
 	D: Deserializer<'de>,
 {
-	Ok(extract_refusal(Option::<Value>::deserialize(deserializer)?.as_ref()))
+	deserializer.deserialize_any(LenientStrVisitor { mode: StrMode::Nonempty })
 }
 
-fn payload_from_value<E>(
-	value: Option<Value>,
-	message: &'static str,
-) -> std::result::Result<Option<PayloadWire>, E>
+/// Optional nested object payload (`delta`/`message`/`function`):
+/// missing and `null` fold to `None`, objects stream into `T`, and
+/// every other shape fails the typed parse so the entry points fall
+/// back to the `Value` path with its exact error messages.
+fn de_object_payload<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
 where
-	E: serde::de::Error,
+	D: Deserializer<'de>,
+	T: Deserialize<'de>,
 {
-	match value {
-		None => Ok(None),
-		Some(Value::Object(map)) => serde_json::from_value::<PayloadWire>(Value::Object(map))
-			.map(Some)
-			.map_err(|error| E::custom(error.to_string())),
-		Some(_) => Err(E::custom(message)),
+	struct OptVisitor<T>(std::marker::PhantomData<T>);
+
+	impl<'de, T> Visitor<'de> for OptVisitor<T>
+	where
+		T: Deserialize<'de>,
+	{
+		type Value = Option<T>;
+
+		fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+			formatter.write_str("an optional JSON object")
+		}
+
+		fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+			Ok(None)
+		}
+
+		fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+			Ok(None)
+		}
+
+		fn visit_some<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+		where
+			D: Deserializer<'de>,
+		{
+			ObjectOnly::<T>::deserialize(deserializer).map(|object| Some(object.0))
+		}
 	}
+
+	deserializer.deserialize_option(OptVisitor(std::marker::PhantomData))
 }
 
 fn de_delta<'de, D>(deserializer: D) -> std::result::Result<Option<PayloadWire>, D::Error>
 where
 	D: Deserializer<'de>,
 {
-	payload_from_value(
-		Option::<Value>::deserialize(deserializer)?,
-		"router choice delta must be a JSON object",
-	)
+	de_object_payload(deserializer)
 }
 
 fn de_message<'de, D>(deserializer: D) -> std::result::Result<Option<PayloadWire>, D::Error>
 where
 	D: Deserializer<'de>,
 {
-	payload_from_value(
-		Option::<Value>::deserialize(deserializer)?,
-		"router choice message must be a JSON object",
-	)
+	de_object_payload(deserializer)
 }
 
 fn de_function<'de, D>(deserializer: D) -> std::result::Result<Option<FunctionWire>, D::Error>
 where
 	D: Deserializer<'de>,
 {
-	match Option::<Value>::deserialize(deserializer)? {
-		None => Ok(None),
-		Some(Value::Object(map)) => serde_json::from_value::<FunctionWire>(Value::Object(map))
-			.map(Some)
-			.map_err(|error| <D::Error as serde::de::Error>::custom(error.to_string())),
-		Some(_) => Err(<D::Error as serde::de::Error>::custom(
-			"router tool call function must be a JSON object",
-		)),
-	}
+	de_object_payload(deserializer)
 }
 
 fn de_choices<'de, D>(deserializer: D) -> std::result::Result<ChoicesWire, D::Error>

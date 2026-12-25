@@ -1,5 +1,5 @@
-use std::sync::LazyLock;
-use std::{collections::HashMap, fmt, pin::Pin, sync::RwLock, time::Duration};
+use std::sync::{Arc, LazyLock};
+use std::{collections::HashMap, fmt, pin::Pin, sync::RwLock, time::{Duration, Instant}};
 
 use aragent_engine::{
 	ApiError, CancelSignal, DeltaCallback, ErrorCode, Message, MessageRole, ModelCost, ModelGateway,
@@ -84,19 +84,41 @@ fn declares_image_support(model: &ModelInfo) -> bool {
 	})
 }
 
+/// TTL for negative image-support resolutions and recorded model
+/// windows: the next stream after expiry re-fetches the models list
+/// instead of trusting stale knowledge for the process lifetime.
+const MODEL_CACHE_TTL: Duration = Duration::from_secs(300);
+
+/// Hard bound on the per-model caches (expired entries pruned on
+/// insert; new keys beyond the bound are not recorded).
+const MODEL_CACHE_MAX_ENTRIES: usize = 1024;
+
+/// Bound on the decoded-attachment cache (successful decodes only;
+/// cleared wholesale when full).
+const DECODED_ATTACHMENT_MAX_ENTRIES: usize = 16;
+
 pub struct RouterModelGateway {
 	config: RouterConfig,
 	client: reqwest::Client,
 	/// Resolved image support per model id (`true` only when the
-	/// declared input modalities include `image`). Resolved once per
-	/// model from a *successful* models fetch; failed/timed-out
-	/// fetches cache nothing, so a transient outage does not poison
-	/// the model as text-only for the process lifetime.
-	image_cache: RwLock<HashMap<String, bool>>,
+	/// declared input modalities include `image`), stamped at
+	/// resolution time. Resolved once per model from a *successful*
+	/// models fetch; failed/timed-out fetches cache nothing, so a
+	/// transient outage does not poison the model as text-only.
+	/// Negative (`false`) entries expire after [`MODEL_CACHE_TTL`]
+	/// so a gateway-side capability change is picked up without a
+	/// restart; positive entries never expire.
+	image_cache: RwLock<HashMap<String, (bool, Instant)>>,
 	/// Context windows learned from successful models fetches,
 	/// exposed to the engine via `known_model_windows` so
 	/// auto-compaction works before any explicit `models.list` RPC.
-	model_windows: RwLock<HashMap<String, u64>>,
+	/// Entries expire after [`MODEL_CACHE_TTL`]; the next stream
+	/// re-fetches on a miss or expiry.
+	model_windows: RwLock<HashMap<String, (u64, Instant)>>,
+	/// Successful non-image attachment base64 decodes, reused across
+	/// request builds (history replay re-decodes every turn).
+	/// Bounded and cleared wholesale past the entry cap.
+	decoded_attachments: DecodedAttachmentCache,
 }
 
 /// Outcome of the (at most one) models-list fetch attempted for a
@@ -128,6 +150,7 @@ impl RouterModelGateway {
 			client,
 			image_cache: RwLock::new(HashMap::new()),
 			model_windows: RwLock::new(HashMap::new()),
+			decoded_attachments: RwLock::new(HashMap::new()),
 		})
 	}
 
@@ -206,7 +229,7 @@ impl RouterModelGateway {
 		let supports_images = self
 			.resolve_supports_images_after_warm(&request, &cancel, &warm)
 			.await;
-		let body = chat_request_body(&request, supports_images)?;
+		let body = chat_request_body(&request, supports_images, &self.decoded_attachments)?;
 		let request_builder = self
 			.request(reqwest::Method::POST, "/v1/chat/completions")?
 			.header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -264,20 +287,58 @@ impl RouterModelGateway {
 		self.consume_stream_chunks(chunks, &cancel, &on_delta).await
 	}
 
+	/// Cached image resolution for `model`, expiring stale negative
+	/// entries (positive resolutions never expire).
+	fn cached_image_support(&self, model: &str) -> Option<bool> {
+		let now = Instant::now();
+		let mut cache = self.image_cache.write().ok()?;
+		match cache.get(model) {
+			Some(&(supports, stamped))
+				if supports || now.duration_since(stamped) < MODEL_CACHE_TTL =>
+			{
+				Some(supports)
+			},
+			Some(_) => {
+				cache.remove(model);
+				None
+			},
+			None => None,
+		}
+	}
+
+	/// Recorded context window for `model`, expiring stale entries.
+	fn cached_model_window(&self, model: &str) -> Option<u64> {
+		let now = Instant::now();
+		let mut cache = self.model_windows.write().ok()?;
+		match cache.get(model) {
+			Some(&(window, stamped)) if now.duration_since(stamped) < MODEL_CACHE_TTL => {
+				Some(window)
+			},
+			Some(_) => {
+				cache.remove(model);
+				None
+			},
+			None => None,
+		}
+	}
+
 	/// Record one successful models fetch: image support for every
 	/// listed model plus its positive context window, when declared.
 	/// Callers invoke this only on the `Ok(models)` path — failures
 	/// must not be recorded as negative knowledge.
 	fn record_models(&self, models: &[ModelInfo]) {
+		let now = Instant::now();
 		if let Ok(mut cache) = self.image_cache.write() {
+			prune_expired_images(&mut cache, now);
 			for model in models {
-				cache.insert(model.id.clone(), declares_image_support(model));
+				insert_bounded(&mut cache, model.id.clone(), (declares_image_support(model), now));
 			}
 		}
 		if let Ok(mut windows) = self.model_windows.write() {
+			prune_expired_windows(&mut windows, now);
 			for model in models {
 				if let Some(window) = model.context_window.filter(|w| *w > 0) {
-					windows.insert(model.id.clone(), window);
+					insert_bounded(&mut windows, model.id.clone(), (window, now));
 				}
 			}
 		}
@@ -301,7 +362,7 @@ impl RouterModelGateway {
 				self.record_models(&models);
 				if !models.iter().any(|listed| listed.id == model) {
 					if let Ok(mut cache) = self.image_cache.write() {
-						cache.insert(model.to_string(), false);
+						insert_bounded(&mut cache, model.to_string(), (false, Instant::now()));
 					}
 				}
 				ModelsFetch::Fetched(models)
@@ -322,8 +383,8 @@ impl RouterModelGateway {
 	/// returned so the image gate reuses this stream's attempt
 	/// instead of refetching.
 	async fn warm_model_windows(&self, model: &str, cancel: &CancelSignal) -> ModelsFetch {
-		let known = self.model_windows.read().is_ok_and(|cache| cache.contains_key(model))
-			|| self.image_cache.read().is_ok_and(|cache| cache.contains_key(model));
+		let known =
+			self.cached_model_window(model).is_some() || self.cached_image_support(model).is_some();
 		if known {
 			return ModelsFetch::Known;
 		}
@@ -372,9 +433,7 @@ impl RouterModelGateway {
 		if !has_image {
 			return false;
 		}
-		if let Ok(cache) = self.image_cache.read()
-			&& let Some(supports) = cache.get(&request.model).copied()
-		{
+		if let Some(supports) = self.cached_image_support(&request.model) {
 			return supports;
 		}
 		match warm {
@@ -529,7 +588,17 @@ impl ModelGateway for RouterModelGateway {
 	}
 
 	fn known_model_windows(&self) -> HashMap<String, u64> {
-		self.model_windows.read().map(|cache| cache.clone()).unwrap_or_default()
+		let now = Instant::now();
+		self.model_windows
+			.read()
+			.map(|cache| {
+				cache
+					.iter()
+					.filter(|(_, (_, stamped))| now.duration_since(*stamped) < MODEL_CACHE_TTL)
+					.map(|(id, (window, _))| (id.clone(), *window))
+					.collect()
+			})
+			.unwrap_or_default()
 	}
 
 
@@ -1095,13 +1164,66 @@ fn serialize_tools(tools: &[ToolDefinition]) -> String {
 	serde_json::to_string(&values).expect("tool definitions are plain JSON values")
 }
 
-fn chat_request_body(request: &ModelRequest<'_>, supports_images: bool) -> Result<String> {
+/// Successful attachment base64 decodes shared across request builds.
+type DecodedAttachmentCache = RwLock<HashMap<Arc<str>, Arc<[u8]>>>;
+
+/// Decode `data_base64` through the bounded cache (keyed by the exact
+/// payload, so a hit can never serve another attachment's bytes);
+/// failures are not cached.
+fn decode_attachment_cached(
+	cache: &DecodedAttachmentCache,
+	data_base64: &Arc<str>,
+) -> Option<Arc<[u8]>> {
+	if let Ok(read) = cache.read()
+		&& let Some(bytes) = read.get(&**data_base64)
+	{
+		return Some(Arc::clone(bytes));
+	}
+	let decoded: Arc<[u8]> = aragent_engine::decode_base64(data_base64).ok()?.into();
+	if let Ok(mut write) = cache.write() {
+		if write.len() >= DECODED_ATTACHMENT_MAX_ENTRIES {
+			write.clear();
+		}
+		write.insert(Arc::clone(data_base64), Arc::clone(&decoded));
+	}
+	Some(decoded)
+}
+
+/// Drop expired image resolutions (negatives past the TTL; positives
+/// are kept) before recording a fresh models fetch.
+fn prune_expired_images(cache: &mut HashMap<String, (bool, Instant)>, now: Instant) {
+	cache.retain(|_, (supports, stamped)| {
+		*supports || now.duration_since(*stamped) < MODEL_CACHE_TTL
+	});
+}
+
+/// Drop expired model windows before recording a fresh fetch.
+fn prune_expired_windows(cache: &mut HashMap<String, (u64, Instant)>, now: Instant) {
+	cache.retain(|_, (_, stamped)| now.duration_since(*stamped) < MODEL_CACHE_TTL);
+}
+
+/// Insert unless the cache is at its bound and the key is new.
+fn insert_bounded<K, V>(cache: &mut HashMap<K, V>, key: K, value: V)
+where
+	K: Eq + std::hash::Hash,
+{
+	if cache.len() >= MODEL_CACHE_MAX_ENTRIES && !cache.contains_key(&key) {
+		return;
+	}
+	cache.insert(key, value);
+}
+
+fn chat_request_body(
+	request: &ModelRequest<'_>,
+	supports_images: bool,
+	decode_cache: &DecodedAttachmentCache,
+) -> Result<String> {
 	if request.model.trim().is_empty() {
 		return Err(ApiError::invalid_request("model must not be empty"));
 	}
 	let messages = request
 		.iter_messages()
-		.map(|message| wire_message(message, supports_images))
+		.map(|message| wire_message(message, supports_images, decode_cache))
 		.collect::<Vec<_>>();
 	// Manual assembly instead of a `RawValue` embed (the workspace
 	// `serde_json` enables only `preserve_order`, not `raw_value`):
@@ -1136,7 +1258,11 @@ fn chat_request_body(request: &ModelRequest<'_>, supports_images: bool) -> Resul
 	Ok(body)
 }
 
-fn wire_message(message: &Message, supports_images: bool) -> Value {
+fn wire_message(
+	message: &Message,
+	supports_images: bool,
+	decode_cache: &DecodedAttachmentCache,
+) -> Value {
 	let role = match message.role {
 		MessageRole::System => "system",
 		MessageRole::User => "user",
@@ -1145,7 +1271,7 @@ fn wire_message(message: &Message, supports_images: bool) -> Value {
 	};
 	let mut value = json!({
 		"role": role,
-		"content": wire_content(message, supports_images),
+		"content": wire_content(message, supports_images, decode_cache),
 	});
 	// Replay preserved reasoning for thinking providers (OMP
 	// `transform-messages.ts:972-976`): `Message.reasoning` is added by
@@ -1185,7 +1311,11 @@ fn wire_message(message: &Message, supports_images: bool) -> Value {
 /// become `image_url` data-URI parts for capable models and a named
 /// placeholder (never a silent drop, cf. TS `vision-guard.ts:14-25`)
 /// otherwise; text files inline as a fenced block.
-fn wire_content(message: &Message, supports_images: bool) -> Value {
+fn wire_content(
+	message: &Message,
+	supports_images: bool,
+	decode_cache: &DecodedAttachmentCache,
+) -> Value {
 	if message.attachments.is_empty() {
 		return json!(message.text);
 	}
@@ -1214,8 +1344,8 @@ fn wire_content(message: &Message, supports_images: bool) -> Value {
 				.as_deref()
 				.unwrap_or("attachment")
 				.replace(['"', '`'], "'");
-			match aragent_engine::decode_base64(&attachment.data_base64) {
-				Ok(bytes) => {
+			match decode_attachment_cached(decode_cache, &attachment.data_base64) {
+				Some(bytes) => {
 					let content = String::from_utf8_lossy(&bytes).into_owned();
 					parts.push(json!({
 						"type": "text",
@@ -1225,7 +1355,7 @@ fn wire_content(message: &Message, supports_images: bool) -> Value {
 						),
 					}));
 				},
-				Err(_) => text.push_str(&format!("\n[File #{} could not be decoded]", index + 1)),
+				None => text.push_str(&format!("\n[File #{} could not be decoded]", index + 1)),
 			}
 		}
 	}
@@ -1355,7 +1485,7 @@ mod tests {
 			first_user_override: None,
 			tools: std::borrow::Cow::Borrowed(&[]),
 		};
-		let body = chat_request_body(&request, false).expect("body");
+		let body = chat_request_body(&request, false, &DecodedAttachmentCache::default()).expect("body");
 		let body: Value = serde_json::from_str(&body).expect("body parses");
 		assert_eq!(body["stream"], true);
 		assert_eq!(body["stream_options"]["include_usage"], true);
@@ -1371,8 +1501,8 @@ mod tests {
 			first_user_override: None,
 			tools: std::borrow::Cow::Borrowed(tool_definitions()),
 		};
-		let first = chat_request_body(&request, false).expect("body");
-		let second = chat_request_body(&request, false).expect("body");
+		let first = chat_request_body(&request, false, &DecodedAttachmentCache::default()).expect("body");
+		let second = chat_request_body(&request, false, &DecodedAttachmentCache::default()).expect("body");
 		assert_eq!(first, second);
 		let segment = |body: &str| {
 			let start = body.find("\"tools\":").expect("tools key") + "\"tools\":".len();
@@ -1415,7 +1545,7 @@ mod tests {
 			first_user_override: None,
 			tools: std::borrow::Cow::Owned(custom),
 		};
-		let body = chat_request_body(&request, false).expect("body");
+		let body = chat_request_body(&request, false, &DecodedAttachmentCache::default()).expect("body");
 		assert!(body.contains("\"name\":\"custom_tool\""), "{body}");
 		assert!(body.ends_with(",\"tool_choice\":\"auto\"}"), "{body}");
 
@@ -1426,7 +1556,7 @@ mod tests {
 			first_user_override: None,
 			tools: std::borrow::Cow::Borrowed(&[]),
 		};
-		let body = chat_request_body(&request, false).expect("body");
+		let body = chat_request_body(&request, false, &DecodedAttachmentCache::default()).expect("body");
 		assert!(!body.contains("\"tools\""), "{body}");
 	}
 
@@ -1446,19 +1576,53 @@ mod tests {
 			data_base64: "aGVsbG8=".into(),
 		};
 		let mut message = Message::user_with_attachments("look", vec![image.clone(), file]);
-		let capable = wire_message(&message, true);
+		let decode_cache = DecodedAttachmentCache::default();
+		let capable = wire_message(&message, true, &decode_cache);
 		let content = capable["content"].as_array().expect("parts");
 		assert_eq!(content[0], json!({"type": "text", "text": "look"}));
 		assert_eq!(content[1]["image_url"]["url"], "data:image/png;base64,aGVsbG8=");
 		assert!(content[2]["text"].as_str().expect("file text").contains("hello"));
 
-		let incapable = wire_message(&message, false);
+		let incapable = wire_message(&message, false, &decode_cache);
 		let rendered = incapable["content"].to_string();
 		assert!(rendered.contains("[Image #1 attached: cat.png]"), "{rendered}");
 		assert!(!rendered.contains("image_url"), "{rendered}");
 
 		message.attachments.clear();
-		assert_eq!(wire_message(&message, true)["content"], "look");
+		assert_eq!(wire_message(&message, true, &decode_cache)["content"], "look");
+	}
+
+	#[test]
+	fn attachment_decodes_are_cached_and_failures_are_not() {
+		use aragent_engine::Attachment;
+		let cache = DecodedAttachmentCache::default();
+		let file = Attachment {
+			kind: "file".to_string(),
+			mime: "text/plain".to_string(),
+			name: Some("notes.txt".to_string()),
+			data_base64: "aGVsbG8=".into(),
+		};
+		let message = Message::user_with_attachments("look", vec![file]);
+		let first = wire_message(&message, false, &cache);
+		assert!(first["content"].to_string().contains("hello"), "{first}");
+		assert_eq!(cache.read().expect("cache").len(), 1, "successful decode cached");
+		let second = wire_message(&message, false, &cache);
+		assert_eq!(first, second);
+		assert_eq!(cache.read().expect("cache").len(), 1, "second build reuses the cache");
+
+		let bad = Attachment {
+			kind: "file".to_string(),
+			mime: "text/plain".to_string(),
+			name: None,
+			data_base64: "!!!not-base64!!!".into(),
+		};
+		let message = Message::user_with_attachments("look", vec![bad]);
+		let rendered = wire_message(&message, false, &cache);
+		assert!(
+			rendered["content"].to_string().contains("could not be decoded"),
+			"{rendered}"
+		);
+		assert_eq!(cache.read().expect("cache").len(), 1, "failed decode is not cached");
 	}
 
 	#[test]
@@ -1725,9 +1889,11 @@ mod tests {
 	#[test]
 	fn wire_message_emits_reasoning_content_only_when_present() {
 		let mut message = Message::assistant("answer", Vec::new());
-		assert!(wire_message(&message, false).get("reasoning_content").is_none());
+		assert!(wire_message(&message, false, &DecodedAttachmentCache::default())
+			.get("reasoning_content")
+			.is_none());
 		message.reasoning = "thinking".to_string();
-		let wired = wire_message(&message, false);
+		let wired = wire_message(&message, false, &DecodedAttachmentCache::default());
 		assert_eq!(wired["reasoning_content"], "thinking");
 		assert_eq!(wired["content"], "answer");
 	}
@@ -1757,11 +1923,32 @@ mod tests {
 			RouterConfig::new("http://127.0.0.1:9", "key").expect("config"),
 		)
 		.expect("gateway");
-		gateway.image_cache.write().expect("cache").insert("vision".to_string(), true);
-		gateway.image_cache.write().expect("cache").insert("text".to_string(), false);
+		gateway.image_cache.write().expect("cache").insert("vision".to_string(), (true, Instant::now()));
+		gateway.image_cache.write().expect("cache").insert("text".to_string(), (false, Instant::now()));
 		let (_tx, cancel) = tokio::sync::watch::channel(false);
 		assert!(gateway.resolve_supports_images(&image_request("vision"), &cancel).await);
 		assert!(!gateway.resolve_supports_images(&image_request("text"), &cancel).await);
+	}
+
+	#[tokio::test]
+	async fn expired_negative_image_resolution_refetches() {
+		let stub = ModelsStub::start(
+			"200 OK",
+			r#"{"data":[{"id":"vision","context_window":128000,"input":["text","image"]}]}"#,
+		);
+		let gateway = RouterModelGateway::new(
+			RouterConfig::new(format!("http://{}", stub.addr), "key").expect("config"),
+		)
+		.expect("gateway");
+		let stale = Instant::now() - MODEL_CACHE_TTL - Duration::from_secs(1);
+		gateway.image_cache.write().expect("cache").insert("vision".to_string(), (false, stale));
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		assert!(
+			gateway.resolve_supports_images(&image_request("vision"), &cancel).await,
+			"expired negative resolution must re-fetch and observe image support"
+		);
+		assert_eq!(stub.hits(), 1, "expired negative entry triggered exactly one fetch");
+		stub.stop();
 	}
 
 	#[tokio::test]
@@ -1806,8 +1993,8 @@ mod tests {
 		gateway.record_models(&models);
 		assert_eq!(gateway.known_model_windows().get("vision"), Some(&128_000));
 		assert!(!gateway.known_model_windows().contains_key("plain"));
-		assert_eq!(gateway.image_cache.read().expect("cache").get("vision"), Some(&true));
-		assert_eq!(gateway.image_cache.read().expect("cache").get("plain"), Some(&false));
+		assert_eq!(gateway.image_cache.read().expect("cache").get("vision").map(|entry| entry.0), Some(true));
+		assert_eq!(gateway.image_cache.read().expect("cache").get("plain").map(|entry| entry.0), Some(false));
 	}
 
 	/// Loopback HTTP stub serving one canned `/v1/models` response
@@ -1887,7 +2074,7 @@ mod tests {
 			"listed image model resolves supported"
 		);
 		assert_eq!(stub.hits(), 1, "warm-up and image gate share one fetch");
-		assert_eq!(gateway.image_cache.read().expect("cache").get("vision"), Some(&true));
+		assert_eq!(gateway.image_cache.read().expect("cache").get("vision").map(|entry| entry.0), Some(true));
 		assert_eq!(gateway.known_model_windows().get("vision"), Some(&128_000));
 		stub.stop();
 	}
@@ -1913,8 +2100,8 @@ mod tests {
 		);
 		assert_eq!(stub.hits(), 1, "warm-up and image gate share one fetch");
 		assert_eq!(
-			gateway.image_cache.read().expect("cache").get("ghost"),
-			Some(&false),
+			gateway.image_cache.read().expect("cache").get("ghost").map(|entry| entry.0),
+			Some(false),
 			"successful list without the model caches unsupported"
 		);
 		stub.stop();

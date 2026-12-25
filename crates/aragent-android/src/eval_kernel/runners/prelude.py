@@ -6,7 +6,6 @@ if "__omp_prelude_loaded__" not in globals():
     from pathlib import Path
     import os, json, math, re
 
-    INTENT_FIELD = "i"
 
     # __omp_display is injected by runner.py before the prelude executes; it
     # mirrors IPython's display() semantics with the same MIME bundle output.
@@ -393,193 +392,47 @@ if "__omp_prelude_loaded__" not in globals():
 
         return current
 
-    def _tool_proxy_from_env() -> tuple[str, str, str]:
-        base = os.environ.get("PI_TOOL_BRIDGE_URL")
-        token = os.environ.get("PI_TOOL_BRIDGE_TOKEN")
-        session = os.environ.get("PI_TOOL_BRIDGE_SESSION")
-        if not base or not token or not session:
-            raise RuntimeError("tool bridge is unavailable in this kernel")
-        return (base.rstrip("/"), token, session)
-
-    import urllib.error, urllib.request
-
-    # urllib discovers environment and macOS SystemConfiguration proxies. This
-    # host-owned loopback endpoint must always connect directly.
-    _BRIDGE_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
+    # The host tool bridge is not copied into the Android kernel (see
+    # eval_kernel/mod.rs): no loopback endpoint, token, or session exists
+    # for cells to call. Keep the helper names raising the same
+    # "unavailable" error the real bridge raised for a missing endpoint,
+    # instead of parsing the HTTP client/proxy machinery on every boot.
+    # `_concurrency_limit` already falls back to unbounded on any bridge
+    # error, and `_Budget.__repr__` catches it, so those paths are
+    # unchanged; `read()` scheme delegation via `_bridge_call` raises the
+    # same RuntimeError as before.
     def _bridge_call(name: str, args: dict):
-        """POST one request to the host tool bridge and return its `value`."""
-        base, token, session = _tool_proxy_from_env()
-        _run_id_getter = globals().get("__omp_current_run_id__")
-        _run_id = (
-            _run_id_getter()
-            if callable(_run_id_getter)
-            else globals().get("__omp_run_id__")
-        )
-        payload = json.dumps(
-            {"session": session, "run": _run_id, "name": name, "args": args}
-        ).encode("utf-8")
-        req = urllib.request.Request(
-            f"{base}/v1/tool",
-            data=payload,
-            method="POST",
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {token}",
-            },
-        )
-        try:
-            with _BRIDGE_OPENER.open(req) as resp:
-                body = resp.read()
-        except urllib.error.HTTPError as exc:
-            body = exc.read()
-        try:
-            data = json.loads(body)
-        except json.JSONDecodeError:
-            raise RuntimeError(
-                f"bridge call {name!r}: non-JSON response: {body[:200]!r}"
-            ) from None
-        if not isinstance(data, dict) or not data.get("ok"):
-            msg = (data or {}).get("error") if isinstance(data, dict) else None
-            raise RuntimeError(msg or f"bridge call {name!r} failed")
-        return data.get("value")
-
-    class _ToolCallable:
-        """Invokes one host-side tool via the loopback HTTP bridge."""
-
-        __slots__ = ("_name",)
-
-        def __init__(self, name: str):
-            self._name = name
-
-        def __repr__(self) -> str:
-            return f"<tool.{self._name}>"
-
-        def __call__(self, args=None, /, **kwargs):
-            if args is None:
-                merged: dict = {}
-            elif isinstance(args, dict):
-                merged = dict(args)
-            else:
-                raise TypeError(
-                    f"tool.{self._name}(...) expects a dict of arguments (got {type(args).__name__})"
-                )
-            merged.update(kwargs)
-            if INTENT_FIELD not in merged:
-                merged[INTENT_FIELD] = "py prelude"
-            return _bridge_call(self._name, merged)
+        raise RuntimeError("tool bridge is unavailable in this kernel")
 
     class _ToolProxy:
-        """`tool.<name>(args)` proxy mirroring the JS runtime bridge."""
+        """`tool.<name>(args)` placeholder: every call raises unavailable."""
 
         __slots__ = ()
 
-        def __getattr__(self, name: str) -> _ToolCallable:
+        def __getattr__(self, name: str):
             if name.startswith("_"):
                 raise AttributeError(name)
-            return _ToolCallable(name)
 
-        def __getitem__(self, name: str) -> _ToolCallable:
-            return _ToolCallable(name)
+            def _call(*_args, **_kwargs):
+                raise RuntimeError("tool bridge is unavailable in this kernel")
+
+            return _call
+
+        def __getitem__(self, name: str):
+            return self.__getattr__(name)
 
         def __repr__(self) -> str:
-            session = os.environ.get("PI_TOOL_BRIDGE_SESSION")
-            return (
-                f"<tool proxy session={session}>"
-                if session
-                else "<tool proxy unavailable>"
-            )
+            return "<tool proxy unavailable>"
 
     tool = _ToolProxy()
 
-    def completion(prompt, *, model="default", system=None, schema=None):
-        """Oneshot, stateless completion against a model tier.
+    def completion(*_args, **_kwargs):
+        """Unavailable in this kernel (no host bridge); see `_bridge_call`."""
+        raise RuntimeError("tool bridge is unavailable in this kernel")
 
-        `model` selects a tier: "smol", "default" (the session's active model),
-        or "slow". Pass `system` for a system prompt. Pass a JSON-Schema dict
-        as `schema` to force a structured response; the parsed object is then
-        returned instead of the completion text.
-        """
-        args = {"prompt": prompt, "model": model}
-        if system is not None:
-            args["system"] = system
-        if schema is not None:
-            args["schema"] = schema
-        res = _bridge_call("__completion__", args)
-        text = res.get("text") if isinstance(res, dict) else res
-        return json.loads(text) if schema is not None else text
-
-    def agent(
-        prompt,
-        *,
-        agent="task",
-        label=None,
-        schema=None,
-        schema_mode=None,
-        isolated=None,
-        apply=None,
-        merge=None,
-        handle=False,
-    ):
-        """Run a subagent and return its final output or structured data.
-
-        `schema` overrides agent and session schemas. `schema_mode` is
-        `"permissive"` or `"strict"`. `handle=True` returns the child output
-        reference and metadata, with parsed data under `"data"` when available.
-        """
-        args = {"prompt": prompt}
-        if agent is not None:
-            args["agent"] = agent
-        if label is not None:
-            args["label"] = label
-        if schema is not None:
-            args["schema"] = schema
-        if schema_mode is not None:
-            args["schemaMode"] = schema_mode
-        if isolated is not None:
-            args["isolated"] = bool(isolated)
-        if apply is not None:
-            args["apply"] = bool(apply)
-        if merge is not None:
-            args["merge"] = bool(merge)
-        if handle:
-            args["handle"] = True
-        res = _bridge_call("__agent__", args)
-        text = res.get("text") if isinstance(res, dict) else res
-        has_data = isinstance(res, dict) and "data" in res
-        parsed = res["data"] if has_data else json.loads(text) if schema is not None else text
-        if not handle:
-            return parsed
-        details = res.get("details") if isinstance(res, dict) else None
-        if not isinstance(details, dict) or details.get("outputId") is None:
-            return {
-                "text": text,
-                "output": text,
-                "handle": None,
-                "id": details.get("id") if isinstance(details, dict) else None,
-                "agent": details.get("agent") if isinstance(details, dict) else None,
-            }
-        node = {
-            "text": text,
-            "output": text,
-            "handle": f"agent://{details['outputId']}",
-            "id": details["id"],
-            "outputId": details["outputId"],
-            "agent": details.get("agent"),
-        }
-        if has_data or schema is not None:
-            node["data"] = parsed
-        for src_key, dst_key in (
-            ("isolated", "isolated"),
-            ("patchPath", "patch_path"),
-            ("branchName", "branch_name"),
-            ("nestedPatches", "nested_patches"),
-            ("changesApplied", "changes_applied"),
-            ("isolationSummary", "isolation_summary"),
-        ):
-            if src_key in details:
-                node[dst_key] = details[src_key]
-        return node
+    def agent(*_args, **_kwargs):
+        """Unavailable in this kernel (no host bridge); see `_bridge_call`."""
+        raise RuntimeError("tool bridge is unavailable in this kernel")
 
     def _concurrency_limit():
         """Worker-pool ceiling from the host ``task.maxConcurrency`` setting.

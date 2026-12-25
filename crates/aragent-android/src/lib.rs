@@ -9,6 +9,7 @@ pub mod ask;
 pub mod bridge;
 pub mod eval_kernel;
 pub mod file_search;
+pub(crate) mod log;
 pub mod paths;
 pub mod policy;
 pub mod router;

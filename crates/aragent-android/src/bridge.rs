@@ -1,11 +1,11 @@
 use std::{
 	path::{Path, PathBuf},
-	sync::{Arc, Mutex, mpsc},
+	sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}, mpsc},
 };
 
 use aragent_engine::{
 	AgentEvent, ApiError, AppHost, ApprovalPort, AskPort, EngineConfig, EventSink, FileSearch,
-	ModelGateway, Policy, Result, SessionLog, Shell, WebSearchPort, Workspace,
+	ModelGateway, Policy, Result, SessionLog, Shell, WebSearchPort, Workspace, now_ms,
 	protocol::{encode_error, encode_event, encode_response, parse_command, parse_id_only},
 };
 
@@ -33,19 +33,47 @@ fn event_channel() -> (mpsc::SyncSender<String>, mpsc::Receiver<String>) {
 
 struct ChannelSink {
 	sender: mpsc::SyncSender<String>,
+	/// Events dropped because the bounded channel was full, awaiting
+	/// exactly one `bridge.overflow` marker at the next drain that
+	/// reaches an empty queue (see [`EventDrain::drain_batch`]).
+	dropped: Arc<AtomicU64>,
 }
 
 impl EventSink for ChannelSink {
 	fn emit(&self, event: AgentEvent) {
-		// Blocking send is deliberate: the drain runs on the JNI/Kotlin
-		// polling thread (`Bridge::events`), independent of the tokio
-		// workers that emit. A full channel therefore backpressures
-		// producers (an emit stalls) instead of buffering unboundedly.
-		// If the client never drains, emission stalls rather than OOM —
-		// accepted trade-off. A dropped receiver errors immediately
-		// instead of blocking.
-		let _ = self.sender.send(encode_event(&event));
+		// Non-blocking by design: producers run on the 2-thread Tokio
+		// runtime, so a blocking send on a full channel would starve
+		// both workers (and, from the approval/ask gate, stall
+		// `set_foreground`) whenever the Kotlin client pauses
+		// draining. Overflow drops the event and counts it; the
+		// drain synthesizes one `bridge.overflow` marker carrying the
+		// count, so loss is always observable, never silent. The
+		// consumer must treat the marker as resync (reload the
+		// authoritative session snapshot), like a malformed durable
+		// payload. Durable events replay from that snapshot; an
+		// approval/ask prompt dropped under a >1024-event backlog
+		// leaves its gate entry pending until respond/background/
+		// cancel — accepted trade-off over deadlocking the runtime.
+		// A disconnected receiver (shutdown) drops immediately.
+		match self.sender.try_send(encode_event(&event)) {
+			Ok(()) => {},
+			Err(mpsc::TrySendError::Full(_)) => {
+				self.dropped.fetch_add(1, Ordering::SeqCst);
+			},
+			Err(mpsc::TrySendError::Disconnected(_)) => {},
+		}
 	}
+}
+
+/// Wire shape of the overflow marker queued by the drain: same
+/// `{"v":1,"kind":"event",...}` envelope as `encode_event`, with an
+/// ephemeral `type` and no `seq`, so watermark/replay paths ignore it
+/// as non-durable. Only numeric interpolation — no escaping needed.
+fn overflow_marker(dropped: u64) -> String {
+	format!(
+		r#"{{"v":1,"kind":"event","type":"bridge.overflow","dropped":{dropped},"ts":{}}}"#,
+		now_ms()
+	)
 }
 
 /// Maximum estimated Binder parcel bytes of one [`Bridge::events`] batch.
@@ -84,18 +112,29 @@ struct EventDrain {
 	receiver: mpsc::Receiver<String>,
 	pending: Option<String>,
 	cap_parcel_bytes: usize,
+	/// Overflow drops counted by the sink (`ChannelSink::dropped`).
+	dropped: Arc<AtomicU64>,
+	/// Overflow marker held behind every queued real event; drained
+	/// only once the channel is empty (see `next_event`).
+	overflow_pending: Option<String>,
 }
 
 impl EventDrain {
 	fn next_event(&mut self) -> Option<String> {
+		// Priority: held lookahead, then queued channel events, then
+		// the overflow marker — a marker therefore lands after every
+		// event enqueued before its drops were counted.
 		if let Some(event) = self.pending.take() {
 			return Some(event);
 		}
-		self.receiver.try_recv().ok()
+		match self.receiver.try_recv() {
+			Ok(event) => Some(event),
+			Err(_) => self.overflow_pending.take(),
+		}
 	}
 
 	fn has_pending(&mut self) -> bool {
-		if self.pending.is_some() {
+		if self.pending.is_some() || self.overflow_pending.is_some() {
 			return true;
 		}
 		match self.receiver.try_recv() {
@@ -126,6 +165,28 @@ impl EventDrain {
 				break;
 			}
 		}
+		// Overflow marker: swap the drop counter exactly once per
+		// burst. Fits in this batch (and no held lookahead ahead of
+		// it) -> append now; otherwise park it in `overflow_pending`,
+		// where `next_event` delivers it only after every queued
+		// real event. Drops landing after the swap form the next
+		// marker.
+		if self.overflow_pending.is_none() {
+			let dropped = self.dropped.swap(0, Ordering::SeqCst);
+			if dropped > 0 {
+				let marker = overflow_marker(dropped);
+				let cost = parcel_cost(&marker);
+				if self.pending.is_none()
+					&& (events.is_empty()
+						|| parcel_bytes.saturating_add(cost) <= self.cap_parcel_bytes)
+				{
+					parcel_bytes = parcel_bytes.saturating_add(cost);
+					events.push(marker);
+				} else {
+					self.overflow_pending = Some(marker);
+				}
+			}
+		}
 		let has_more = self.has_pending();
 		EventBatch { events, has_more }
 	}
@@ -136,14 +197,23 @@ mod event_batch_tests {
 	use super::{
 		EVENT_CHANNEL_CAP, EventBatch, EventDrain, MAX_EVENT_BATCH_PARCEL_BYTES, event_channel,
 	};
-	use std::sync::mpsc;
+	use std::sync::{Arc, atomic::AtomicU64, mpsc};
 
 	fn drain_with(payloads: Vec<String>, cap: usize) -> (mpsc::Sender<String>, EventDrain) {
 		let (sender, receiver) = mpsc::channel();
 		for payload in &payloads {
 			sender.send(payload.clone()).expect("send fixture event");
 		}
-		(sender, EventDrain { receiver, pending: None, cap_parcel_bytes: cap })
+		(
+			sender,
+			EventDrain {
+				receiver,
+				pending: None,
+				cap_parcel_bytes: cap,
+				dropped: Arc::new(AtomicU64::new(0)),
+				overflow_pending: None,
+			},
+		)
 	}
 
 	fn contents(batch: &EventBatch) -> Vec<&str> {
@@ -210,6 +280,76 @@ mod event_batch_tests {
 		assert_eq!(super::parcel_cost("\u{1}"), 16);
 		assert_eq!(super::parcel_cost("\u{1F600}"), 8);
 	}
+
+	#[test]
+	fn emit_on_full_channel_drops_and_counts_without_blocking() {
+		use aragent_engine::EventSink as _;
+		use std::{sync::atomic::Ordering, time::Duration};
+
+		let (sender, receiver) = mpsc::sync_channel(2);
+		let dropped = Arc::new(AtomicU64::new(0));
+		let sink = super::ChannelSink { sender, dropped: dropped.clone() };
+		let (done_tx, done_rx) = mpsc::channel();
+		let emitter = std::thread::spawn(move || {
+			for _ in 0..6 {
+				sink.emit(aragent_engine::AgentEvent::TurnStarted {
+					session_id: "s".to_string(),
+					turn_id: "t".to_string(),
+				});
+			}
+			let _ = done_tx.send(());
+		});
+		done_rx
+			.recv_timeout(Duration::from_secs(2))
+			.expect("emit must not block on a full channel");
+		emitter.join().expect("emitter thread");
+		assert_eq!(dropped.load(Ordering::SeqCst), 4, "6 emits, capacity 2");
+		assert!(receiver.try_recv().is_ok());
+		assert!(receiver.try_recv().is_ok());
+		assert!(receiver.try_recv().is_err(), "only the 2 admitted events are queued");
+	}
+
+	#[test]
+	fn drain_emits_overflow_marker_once() {
+		use std::sync::atomic::Ordering;
+
+		let (_sender, mut drain) =
+			drain_with(vec!["x".to_string()], MAX_EVENT_BATCH_PARCEL_BYTES);
+		drain.dropped.store(3, Ordering::SeqCst);
+		let batch = drain.drain_batch();
+		assert_eq!(batch.events.len(), 2);
+		assert_eq!(batch.events[0], "x");
+		assert!(
+			batch.events[1].contains(r#""type":"bridge.overflow""#),
+			"{}",
+			batch.events[1]
+		);
+		assert!(batch.events[1].contains(r#""dropped":3"#), "{}", batch.events[1]);
+		assert!(!batch.has_more);
+		let again = drain.drain_batch();
+		assert!(again.events.is_empty() && !again.has_more, "marker must not repeat");
+	}
+
+	#[test]
+	fn drain_delivers_overflow_marker_after_queued_events() {
+		use std::sync::atomic::Ordering;
+
+		let payloads = vec!["a".repeat(10), "b".repeat(10), "c".repeat(10), "d".repeat(10)];
+		let (_sender, mut drain) = drain_with(payloads, 48);
+		drain.dropped.store(2, Ordering::SeqCst);
+
+		let first = drain.drain_batch();
+		assert_eq!(first.events.len(), 2, "marker must not jump the queue");
+		assert!(first.has_more);
+		let second = drain.drain_batch();
+		assert_eq!(second.events.len(), 2);
+		assert!(second.has_more, "overflow marker still pending");
+		let third = drain.drain_batch();
+		assert_eq!(third.events.len(), 1);
+		assert!(third.events[0].contains(r#""type":"bridge.overflow""#), "{}", third.events[0]);
+		assert!(third.events[0].contains(r#""dropped":2"#), "{}", third.events[0]);
+		assert!(!third.has_more);
+	}
 }
 
 	#[test]
@@ -245,7 +385,9 @@ impl Bridge {
 	) -> Result<Self> {
 		let config = EngineConfig::default();
 		let (sender, receiver) = event_channel();
-		let sink: Arc<dyn EventSink> = Arc::new(ChannelSink { sender });
+		let dropped = Arc::new(AtomicU64::new(0));
+		let sink: Arc<dyn EventSink> =
+			Arc::new(ChannelSink { sender, dropped: dropped.clone() });
 		let store: Arc<dyn SessionLog> =
 			Arc::new(JsonlSessionStore::new(PathBuf::from(&sessions_dir))?);
 		// User-level context files resolve from the host support dir: the
@@ -314,6 +456,8 @@ impl Bridge {
 				receiver,
 				pending: None,
 				cap_parcel_bytes: MAX_EVENT_BATCH_PARCEL_BYTES,
+				dropped,
+				overflow_pending: None,
 			}),
 		})
 	}
@@ -339,6 +483,13 @@ impl Bridge {
 	/// [`MAX_EVENT_BATCH_PARCEL_BYTES`]) in emission order. `has_more` is true
 	/// whenever the channel still holds events after this batch.
 	///
+	/// If producers dropped events on a full channel since the last
+	/// drain, one ephemeral `bridge.overflow` marker (carrying the
+	/// dropped count, no `seq`) is appended at the end of the drain
+	/// that empties the queue. The consumer must treat it as resync:
+	/// reload the authoritative session snapshot instead of trusting
+	/// the live tail.
+	///
 	/// Residual risk: a single event whose parcel cost exceeds the cap is
 	/// returned alone, unsplit (truncating it would corrupt its JSON), and
 	/// can still exceed the Binder limit in the pathological case; the
@@ -363,10 +514,11 @@ impl Bridge {
 	}
 
 	pub fn shutdown(&self) {
-		// Drop the live receiver first: producers blocked in
-		// `SyncSender::send` on a full bounded channel then fail
-		// immediately instead of hanging shutdown forever when the
-		// client stopped draining. Events after this point are moot.
+		// Drop the live receiver first so queued events are discarded
+		// and later emits hit a disconnected channel. Producers never
+		// block (`try_send` in `ChannelSink`), so shutdown cannot hang
+		// on a full channel even if the client stopped draining.
+		// Events after this point are moot.
 		{
 			let mut drain = self
 				.events

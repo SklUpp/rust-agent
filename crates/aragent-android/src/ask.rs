@@ -1,145 +1,78 @@
 //! `AskPort` adapter: the interactive question queue behind the `ask`
-//! tool, modeled on `approval.rs` (foreground fail-closed, emit while
-//! holding the pending lock, background transition cancels pending).
-//! Exclusive by construction: at most one pending question set, matching
-//! OMP TS `concurrency="exclusive"` for the ask tool
-//! (~/omp-work/packages/coding-agent/src/tools/ask.ts) and the engine's
-//! single-actor sequential execution.
+//! tool. Pending mechanics (`PendingGate`, prompt emitted outside the
+//! pending lock, background transition cancels pending) are shared
+//! with `approval.rs`. Exclusive by construction: at most one pending
+//! question set, matching OMP TS `concurrency="exclusive"` for the ask
+//! tool (~/omp-work/packages/coding-agent/src/tools/ask.ts) and the
+//! engine's single-actor sequential execution.
 
-use std::{
-	collections::HashMap,
-	sync::{
-		Arc, Mutex,
-		atomic::{AtomicBool, Ordering},
-	},
-};
+use std::sync::Arc;
 
 use aragent_engine::{
-	AgentEvent, ApiError, AskAnswer, AskOutcome, AskPort, AskPrompt, CancelSignal, ErrorCode,
-	EventSink, Result, now_ms, unique_id, wait_cancelled,
+	AgentEvent, AskAnswer, AskOutcome, AskPort, AskPrompt, CancelSignal, EventSink, Result,
+	now_ms,
 };
 use async_trait::async_trait;
-use tokio::sync::oneshot;
+
+use crate::approval::{GateWait, PendingGate};
 
 const MAX_PENDING_ASKS: usize = 1;
 
-struct AskInner {
-	pending: Mutex<HashMap<String, oneshot::Sender<AskOutcome>>>,
-	foreground: AtomicBool,
-}
-
 pub struct AskQueue {
-	inner: AskInner,
-	sink: Arc<dyn EventSink>,
+	gate: Arc<PendingGate<AskOutcome>>,
 }
 
 impl AskQueue {
 	#[must_use]
 	pub fn new(sink: Arc<dyn EventSink>) -> Arc<Self> {
-		Arc::new(Self {
-			inner: AskInner {
-				pending: Mutex::new(HashMap::new()),
-				foreground: AtomicBool::new(false),
-			},
-			sink,
-		})
-	}
-
-	fn remove_pending(&self, request_id: &str) {
-		let _ = self
-			.inner
-			.pending
-			.lock()
-			.unwrap_or_else(std::sync::PoisonError::into_inner)
-			.remove(request_id);
+		Arc::new(Self { gate: PendingGate::new(sink, MAX_PENDING_ASKS) })
 	}
 }
 
 #[async_trait]
 impl AskPort for AskQueue {
 	async fn ask(&self, prompt: AskPrompt, cancel: CancelSignal) -> AskOutcome {
-		let request_id = unique_id("ask");
-		let (sender, mut receiver) = oneshot::channel();
-		{
-			let mut pending = self
-				.inner
-				.pending
-				.lock()
-				.unwrap_or_else(std::sync::PoisonError::into_inner);
-			if !self.inner.foreground.load(Ordering::SeqCst) || pending.len() >= MAX_PENDING_ASKS {
-				return AskOutcome::Cancelled;
-			}
-			pending.insert(request_id.clone(), sender);
-			// Emit while holding the pending lock so `set_foreground(false)`
-			// or `respond` cannot remove/cancel this entry before its prompt
-			// is emitted (same invariant as approval.rs).
-			self.sink.emit(AgentEvent::AskRequested {
-				request_id: request_id.clone(),
+		let Some((request_id, receiver)) = self.gate.register("ask", |request_id| {
+			AgentEvent::AskRequested {
+				request_id,
 				session_id: prompt.session_id,
 				call_id: prompt.call_id,
 				questions: prompt.questions,
 				ts: Some(now_ms()),
-			});
-		}
-		let mut cancel = cancel;
-		let outcome = tokio::select! {
-			result = &mut receiver => result.unwrap_or(AskOutcome::Cancelled),
-			_ = wait_cancelled(&mut cancel) => AskOutcome::Cancelled,
+			}
+		}) else {
+			return AskOutcome::Cancelled;
 		};
-		self.remove_pending(&request_id);
-		outcome
+		match self.gate.wait(&request_id, receiver, cancel).await {
+			GateWait::Answered(outcome) => outcome,
+			GateWait::Closed | GateWait::Cancelled => AskOutcome::Cancelled,
+		}
 	}
 
 	fn respond(&self, request_id: &str, answers: Vec<AskAnswer>, cancelled: bool) -> Result<()> {
-		let (sender, foreground) = {
-			let mut pending = self
-				.inner
-				.pending
-				.lock()
-				.unwrap_or_else(std::sync::PoisonError::into_inner);
-			let foreground = self.inner.foreground.load(Ordering::SeqCst);
-			(pending.remove(request_id), foreground)
-		};
-		if !foreground {
-			if let Some(sender) = sender {
-				let _ = sender.send(AskOutcome::Cancelled);
-			}
-			return Err(ApiError::new(ErrorCode::Denied, "ask is unavailable in background"));
-		}
-		let Some(sender) = sender else {
-			return Err(ApiError::new(ErrorCode::NotFound, "ask request not found"));
-		};
-		let _ = sender.send(if cancelled {
-			AskOutcome::Cancelled
-		} else {
-			AskOutcome::Answered(answers)
-		});
-		Ok(())
+		self.gate.respond(
+			request_id,
+			move || {
+				if cancelled {
+					AskOutcome::Cancelled
+				} else {
+					AskOutcome::Answered(answers)
+				}
+			},
+			AskOutcome::Cancelled,
+			"ask is unavailable in background",
+			"ask request not found",
+		)
 	}
 
 	fn set_foreground(&self, active: bool) {
-		let drained = {
-			let mut pending = self
-				.inner
-				.pending
-				.lock()
-				.unwrap_or_else(std::sync::PoisonError::into_inner);
-			self.inner.foreground.store(active, Ordering::SeqCst);
-			if active {
-				HashMap::new()
-			} else {
-				std::mem::take(&mut *pending)
-			}
-		};
-		for (_id, sender) in drained {
-			let _ = sender.send(AskOutcome::Cancelled);
-		}
+		self.gate.set_foreground(active, || AskOutcome::Cancelled);
 	}
 }
 
 #[cfg(test)]
 mod tests {
-	use std::time::Duration;
+	use std::{sync::Mutex, time::Duration};
 
 	use super::*;
 	use aragent_engine::{AskOption, AskQuestion};
@@ -229,5 +162,82 @@ mod tests {
 				custom_input: None,
 			}])
 		);
+	}
+
+	/// Sink whose `emit` blocks until released (see approval.rs tests
+	/// for the deadlock shape this guards against).
+	struct BlockingSink {
+		state: Mutex<BlockingState>,
+		released: std::sync::Condvar,
+	}
+
+	#[derive(Default)]
+	struct BlockingState {
+		entered: bool,
+		released: bool,
+	}
+
+	impl BlockingSink {
+		fn new() -> Arc<Self> {
+			Arc::new(Self {
+				state: Mutex::new(BlockingState::default()),
+				released: std::sync::Condvar::new(),
+			})
+		}
+
+		fn wait_entered(&self) {
+			for _ in 0..2000 {
+				if self.state.lock().expect("sink state").entered {
+					return;
+				}
+				std::thread::sleep(Duration::from_millis(1));
+			}
+			panic!("emit never entered");
+		}
+
+		fn release(&self) {
+			self.state.lock().expect("sink state").released = true;
+			self.released.notify_all();
+		}
+	}
+
+	impl EventSink for BlockingSink {
+		fn emit(&self, _event: AgentEvent) {
+			let mut state = self.state.lock().expect("sink state");
+			state.entered = true;
+			self.released.notify_all();
+			while !state.released {
+				let (guard, timeout) =
+					self.released.wait_timeout(state, Duration::from_secs(5)).expect("condvar");
+				state = guard;
+				if timeout.timed_out() {
+					break;
+				}
+			}
+		}
+	}
+
+	#[tokio::test]
+	async fn background_transition_completes_while_emit_is_blocked() {
+		let sink = BlockingSink::new();
+		let queue = AskQueue::new(sink.clone());
+		queue.set_foreground(true);
+		let (_tx, cancel) = cancel_pair();
+		let ask_queue = queue.clone();
+		let task = tokio::spawn(async move { ask_queue.ask(prompt(), cancel).await });
+		sink.wait_entered();
+		let (done_tx, done_rx) = std::sync::mpsc::channel();
+		let backgrounding = queue.clone();
+		std::thread::spawn(move || {
+			backgrounding.set_foreground(false);
+			let _ = done_tx.send(());
+		});
+		assert_eq!(
+			done_rx.recv_timeout(Duration::from_secs(2)),
+			Ok(()),
+			"set_foreground must not wait for the blocked emit"
+		);
+		sink.release();
+		assert_eq!(task.await.expect("ask task"), AskOutcome::Cancelled);
 	}
 }

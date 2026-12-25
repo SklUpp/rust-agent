@@ -22,7 +22,9 @@ impl BashAwarePolicy {
 
 	/// Vet one `eval` cell (py only — the only language this host
 	/// wires). Deny tier (never overridden, YOLO included): `rm -rf`
-	/// of a root-ish target outside literals, and `rmtree`/`os.remove`/
+	/// of a root-ish target outside literals, rejected shell magics
+	/// (`!cmd`, `%%bash`, `%pip`, `%run`, `%load`, `%%writefile`) at
+	/// statement start or assignment RHS, and `rmtree`/`os.remove`/
 	/// `os.unlink`/`Path.unlink` of a root-ish literal. Prompt tier:
 	/// subprocess spawning (`os.system`, `subprocess.*`, …) and
 	/// dynamic `eval`/`exec`/`compile`/`__import__`/deletion
@@ -917,6 +919,37 @@ fn shell_rm_rf_rootish(toks: &[Tok]) -> bool {
 	}
 	false
 }
+/// `!cmd` shell escapes and the shell/process/file magics below are
+/// translated by the eval runner, not visible as Python calls, so token
+/// patterns for subprocess spawning cannot see them. Deny them at the
+/// positions the runner transforms: logical-line start (or after `;`)
+/// and assignment RHS (`x = !cmd`, `x = %pip ...`). Valid Python cannot
+/// start a statement with `!`/`%` or follow `=` with them (`!=` and
+/// modulo with an identifier operand are excluded by the prev-token
+/// checks), string interiors tokenize as `Str`, so this does not fire
+/// on benign code. The runner rejects the same magics at dispatch as
+/// the authoritative backstop (e.g. inside brackets, where this
+/// logical-line view cannot see a physical-line magic).
+fn rejected_eval_magic(toks: &[Tok], i: usize) -> bool {
+	let at_statement_start =
+		i == 0 || matches!(toks.get(i - 1), Some(Tok::Newline) | Some(Tok::Punct(';')));
+	let after_assignment = i >= 1 && tok_punct(toks, i - 1, '=');
+	if tok_punct(toks, i, '!') {
+		return (at_statement_start || after_assignment) && !tok_punct(toks, i + 1, '=');
+	}
+	if !tok_punct(toks, i, '%') || !(at_statement_start || after_assignment) {
+		return false;
+	}
+	let cell_magic = tok_punct(toks, i + 1, '%');
+	let Some(name) = tok_ident(toks, if cell_magic { i + 2 } else { i + 1 }) else {
+		return false;
+	};
+	if cell_magic {
+		matches!(name, "bash" | "writefile")
+	} else {
+		matches!(name, "pip" | "run" | "load")
+	}
+}
 
 /// Scan the token stream once: (deny, prompt). Deny = root-ish
 /// literal deletion (`rmtree`/`os.remove`/`os.unlink`/`.unlink` with a
@@ -928,6 +961,9 @@ fn scan_eval_tokens(toks: &[Tok]) -> (bool, bool) {
 	let mut deny = shell_rm_rf_rootish(toks);
 	let mut prompt = false;
 	for i in 0..toks.len() {
+		if rejected_eval_magic(toks, i) {
+			deny = true;
+		}
 		// Dotted dangerous chains.
 		if tok_ident(toks, i) == Some("os") && tok_punct(toks, i + 1, '.') {
 			if let Some(attr) = tok_ident(toks, i + 2) {
@@ -1162,6 +1198,30 @@ mod tests {
 			policy.evaluate("eval", &json!({ "language": "py", "code": "import os; os.system(cmd)" })),
 			PolicyAction::Deny
 		);
+	}
+
+	#[test]
+	fn eval_shell_magics_denied_even_under_yolo() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		for code in [
+			"!ls -la",
+			"x = !ls",
+			"%pip install requests",
+			"x = %pip install requests",
+			"%run script.py",
+			"%load script.py",
+			"%%bash\nid",
+			"%%writefile out.txt\nhello",
+			"print(1)\n!ls",
+		] {
+			assert_eq!(eval(code), PolicyAction::Deny, "{code}");
+		}
+		// Harmless in-process magics, modulo expressions, and magic-like
+		// text inside literals are not denied.
+		for code in ["%time x + 1", "%who", "print('!ls')", "x = a % pip", "s = '%pip install x'"] {
+			assert_eq!(eval(code), PolicyAction::Allow, "{code}");
+		}
 	}
 
 	#[test]

@@ -72,7 +72,19 @@ pub(crate) fn stage_runner(
 		Err(_) => true,
 	};
 	if stale {
-		std::fs::write(&path, assets.runner)?;
+		// Write to a unique sibling temp, then rename: parallel
+		// per-call kernels must never read a partially written runner.
+		let tmp = dir.join(format!(
+			".runner-{hash:016x}.{}-{}",
+			assets.extension,
+			aragent_engine::unique_id("stage")
+		));
+		let staged = std::fs::write(&tmp, assets.runner)
+			.and_then(|()| std::fs::rename(&tmp, &path));
+		if staged.is_err() {
+			let _ = std::fs::remove_file(&tmp);
+		}
+		staged?;
 	}
 	Ok(path)
 }

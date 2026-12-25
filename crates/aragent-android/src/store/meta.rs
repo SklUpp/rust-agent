@@ -11,7 +11,9 @@ use super::journal::{
 	MAX_EVENT_LINE_BYTES, read_header_bounded, read_line_capped, read_line_into,
 	salvage_header_value,
 };
-use super::{MAX_HEADER_BYTES, MAX_JOURNAL_BYTES, file_modified_ms, set_file_mode, sync_dir};
+use super::{
+	MAX_HEADER_BYTES, MAX_JOURNAL_BYTES, file_modified_ms, set_file_mode, sync_dir, unique_id,
+};
 /// Aggregated list metadata cached next to the journal (`<id>.meta.json`).
 /// Written at create/open/rewind/fork and by the `session.list` heal path;
 /// `session.list` trusts it only when its `journal_len` matches the journal
@@ -52,7 +54,9 @@ impl SessionMeta {
 					self.first_user_title = title_from_user_text(&data.text);
 				}
 			},
-			EventKind::AssistantMessage { data, .. } => {
+			// Synthetic assistant rows are hidden by the folds: they
+			// count neither as a message nor as the model's source.
+			EventKind::AssistantMessage { data, .. } if !data.synthetic => {
 				self.message_count += 1;
 				if data.model.is_some() {
 					self.model = data.model.clone();
@@ -64,7 +68,8 @@ impl SessionMeta {
 					self.title = Some(title.to_string());
 				}
 			},
-			EventKind::ToolResult { .. }
+			EventKind::AssistantMessage { .. }
+			| EventKind::ToolResult { .. }
 			| EventKind::TurnFinished { .. }
 			| EventKind::ContextCompacted { .. } => {},
 		}
@@ -92,18 +97,24 @@ pub(crate) fn read_meta(path: &Path) -> Option<SessionMeta> {
 	serde_json::from_slice(&data).ok()
 }
 pub(crate) fn write_meta(path: &Path, meta: &SessionMeta) -> std::io::Result<()> {
-	let tmp_path = path.with_extension("meta.tmp");
-	let data = serde_json::to_string(meta)
-		.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-	fs::write(&tmp_path, data.as_bytes())?;
-	OpenOptions::new().write(true).open(&tmp_path)?.sync_all()?;
-	set_file_mode(&tmp_path);
-	fs::rename(&tmp_path, path)?;
-	set_file_mode(path);
-	if let Some(parent) = path.parent() {
-		let _ = sync_dir(parent);
+	let tmp_path = path.with_extension(format!("{}.tmp", unique_id("meta")));
+	let result = (|tmp_path: &Path| -> std::io::Result<()> {
+		let data = serde_json::to_string(meta)
+			.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+		fs::write(tmp_path, data.as_bytes())?;
+		OpenOptions::new().write(true).open(tmp_path)?.sync_all()?;
+		set_file_mode(tmp_path);
+		fs::rename(tmp_path, path)?;
+		set_file_mode(path);
+		if let Some(parent) = path.parent() {
+			let _ = sync_dir(parent);
+		}
+		Ok(())
+	})(&tmp_path);
+	if result.is_err() {
+		let _ = fs::remove_file(&tmp_path);
 	}
-	Ok(())
+	result
 }
 /// Bounded streaming recomputation of list aggregates (self-heal path when
 /// the sidecar cache is missing or stale): header and every event line are
@@ -257,4 +268,35 @@ pub(crate) fn corrupt_summary(
 fn title_from_user_text(text: &str) -> Option<String> {
 	let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
 	Some(line.chars().take(80).collect())
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn assistant(model: Option<&str>, synthetic: bool) -> EventKind {
+		EventKind::AssistantMessage {
+			turn_id: "t-1".to_string(),
+			data: aragent_engine::AssistantMessageData {
+				text: String::new(),
+				tool_calls: Vec::new(),
+				reasoning: String::new(),
+				usage: None,
+				model: model.map(str::to_string),
+				synthetic,
+			},
+		}
+	}
+
+	#[test]
+	fn synthetic_assistant_counts_neither_message_nor_model() {
+		let mut meta = SessionMeta::empty(0);
+		meta.apply(&assistant(Some("synthetic-model"), true), 5);
+		assert_eq!(meta.message_count, 0);
+		assert_eq!(meta.model, None);
+		assert_eq!(meta.last_activity_at, Some(5));
+		meta.apply(&assistant(Some("real-model"), false), 7);
+		assert_eq!(meta.message_count, 1);
+		assert_eq!(meta.model.as_deref(), Some("real-model"));
+	}
 }

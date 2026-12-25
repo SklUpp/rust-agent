@@ -62,6 +62,18 @@ impl GatewayWebSearch {
 				"web search gateway URL must not contain credentials, query or fragment",
 			));
 		}
+		let host = url.host_str().unwrap_or_default();
+		let host = host.trim_start_matches('[').trim_end_matches(']');
+		let loopback = host.eq_ignore_ascii_case("localhost")
+			|| host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+		if !loopback {
+			return Err(ApiError::invalid_request(
+				"web search gateway URL is allowed only for loopback hosts",
+			));
+		}
+		if url.path() != "/v1/search" {
+			return Err(ApiError::invalid_request("web search gateway base URL must be a root URL"));
+		}
 		let api_key = api_key.into();
 		let api_key = api_key.trim().to_string();
 		if api_key.chars().any(char::is_control) {
@@ -171,9 +183,9 @@ impl GatewayWebSearch {
 			429 => ErrorCode::RateLimited,
 			_ => ErrorCode::Network,
 		};
-		// Scrub before truncation so a key cannot straddle the cut.
-		let scrubbed = self.redact(body).trim().to_string();
-		let snippet: String = scrubbed.chars().take(MAX_ERROR_BODY_CHARS).collect();
+		// Scrub + collapse before truncation so a key cannot straddle
+		// the cut and controls cannot forge error structure.
+		let snippet = sanitize_error_detail(body, &self.api_key).unwrap_or_default();
 		let message = if snippet.is_empty() {
 			format!("search gateway: {detail}")
 		} else {
@@ -184,6 +196,11 @@ impl GatewayWebSearch {
 }
 
 async fn read_bounded_body(mut response: reqwest::Response, api_key: &str) -> Result<String> {
+	if response.content_length().is_some_and(|length| length > MAX_RESPONSE_BYTES as u64) {
+		return Err(ApiError::internal(format!(
+			"search gateway response exceeded {MAX_RESPONSE_BYTES} bytes"
+		)));
+	}
 	let mut buf: Vec<u8> = Vec::new();
 	while let Some(chunk) = response.chunk().await.map_err(|error| {
 		ApiError::new(
@@ -199,6 +216,33 @@ async fn read_bounded_body(mut response: reqwest::Response, api_key: &str) -> Re
 		buf.extend_from_slice(&chunk);
 	}
 	Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// Redact the API key before truncating, then collapse control
+/// characters and whitespace into single spaces so a gateway body
+/// cannot forge log/error structure (mirrors the router's
+/// `sanitize_error_detail`, which is private there).
+fn sanitize_error_detail(text: &str, secret: &str) -> Option<String> {
+	let text = crate::router::redact_text(secret, text);
+	let mut collapsed = String::new();
+	let mut pending_space = false;
+	for ch in text.chars() {
+		if ch.is_control() || ch.is_whitespace() {
+			if !collapsed.is_empty() {
+				pending_space = true;
+			}
+		} else {
+			if pending_space {
+				collapsed.push(' ');
+				pending_space = false;
+			}
+			collapsed.push(ch);
+		}
+	}
+	if collapsed.is_empty() {
+		return None;
+	}
+	Some(collapsed.chars().take(MAX_ERROR_BODY_CHARS).collect())
 }
 
 fn truncate_chars(text: &str, max: usize) -> String {
@@ -242,7 +286,6 @@ fn gateway_answer(value: Option<&Value>) -> Option<String> {
 /// `map_gateway_response`, narrowed: no age computation, titles/snippets
 /// only). Errors are scrubbed of `api_key` before returning.
 pub(crate) fn map_and_format(payload: &Value, limit: usize, api_key: &str) -> Result<String> {
-	let redact = |text: &str| -> String { crate::router::redact_text(api_key, text) };
 	let results: &[Value] = match payload.get("results") {
 		None | Some(Value::Null) => &[],
 		Some(Value::Array(items)) => items.as_slice(),
@@ -312,7 +355,8 @@ pub(crate) fn map_and_format(payload: &Value, limit: usize, api_key: &str) -> Re
 						_ => None,
 					})
 					.unwrap_or_else(|| "upstream search failed".to_string());
-				truncate_chars(&redact(&first), MAX_ERROR_BODY_CHARS)
+				sanitize_error_detail(&first, api_key)
+					.unwrap_or_else(|| "upstream search failed".to_string())
 			});
 		return Err(match upstream {
 			Some(detail) => ApiError::new(ErrorCode::Unavailable, format!("search gateway: {detail}")),
@@ -378,7 +422,24 @@ mod tests {
 	fn gateway_new_strips_trailing_v1_and_rejects_bad_urls() {
 		let search = GatewayWebSearch::new("http://127.0.0.1:20128/v1/", "k").expect("host");
 		assert_eq!(search.endpoint(), "http://127.0.0.1:20128/v1/search");
+		assert!(GatewayWebSearch::new("http://localhost:20128", "k").is_ok());
+		assert!(GatewayWebSearch::new("https://[::1]:20128", "k").is_ok());
 		assert!(GatewayWebSearch::new("http://127.0.0.1:20128/?q=1", "k").is_err());
 		assert!(GatewayWebSearch::new("ftp://127.0.0.1", "k").is_err());
+		assert!(GatewayWebSearch::new("http://example.com:20128", "k").is_err());
+		assert!(GatewayWebSearch::new("http://10.0.0.5:20128", "k").is_err());
+		assert!(GatewayWebSearch::new("http://127.0.0.1:20128/prefix", "k").is_err());
+	}
+
+	#[test]
+	fn sanitize_collapses_controls_redacts_and_caps() {
+		let detail = sanitize_error_detail("\n\t  hello\r\n\x00SECRET world\x1b[31m  again \t\n", "SECRET")
+			.expect("detail");
+		assert_eq!(detail, "hello [redacted] world [31m again");
+		assert!(!detail.chars().any(char::is_control));
+		assert!(sanitize_error_detail(" \r\n\t\x00", "").is_none());
+		let capped = sanitize_error_detail(&"a".repeat(MAX_ERROR_BODY_CHARS + 100), "")
+			.expect("detail");
+		assert_eq!(capped.chars().count(), MAX_ERROR_BODY_CHARS);
 	}
 }

@@ -30,24 +30,17 @@ import ast
 import asyncio
 import base64
 import builtins
-import codecs
 import contextvars
 import inspect
 import io
 import json
-import locale
 import os
 import re
-import runpy
-import shlex
-import shutil
 import signal
-import subprocess
 import sys
 import threading
 import time
 import traceback
-from pathlib import Path
 from typing import Any, Callable
 
 # ---------------------------------------------------------------------------
@@ -249,9 +242,6 @@ def _start_capture_drain() -> None:
 # ---------------------------------------------------------------------------
 
 
-_MAGIC_LINE_RE = re.compile(
-    r"^(?P<indent>[ \t]*)(?P<name>[A-Za-z_][A-Za-z_0-9]*)(?:[ \t]+(?P<args>.*))?$"
-)
 _ASSIGN_LINE_RE = re.compile(
     r"^(?P<indent>[ \t]*)(?P<lhs>[A-Za-z_][A-Za-z_0-9.\[\], ]*?)\s*=\s*(?P<rhs>.+)$"
 )
@@ -296,6 +286,11 @@ def transform_cell(source: str) -> str:
     text before parsing, but the scanner only fires on the first token of each
     physical line and never touches the body of triple-quoted strings because
     those bodies are never first tokens themselves.
+
+    Shell/process/file magics (`!`, `%%bash`, `%pip`, `%run`, `%load`,
+    `%%writefile`) are translated like the rest but rejected at dispatch
+    (`__omp_magic`/`__omp_magic_cell`/`__omp_shell` raise `RuntimeError`):
+    the host policy cannot vet the shell command they would run.
     """
 
     if "%" not in source and "!" not in source:
@@ -412,204 +407,6 @@ def _emit_status(op: str, **data: Any) -> None:
     _emit({"type": "display", "id": rid, "bundle": bundle})
 
 
-_SHELL_READ_CHUNK_BYTES = 8192
-_SHELL_OUTPUT_MAX_BYTES = 1024 * 1024
-_SHELL_OUTPUT_MAX_LINES = 3000
-_SHELL_RESULT_CAPTURE_BYTES = _SHELL_OUTPUT_MAX_BYTES
-_PIP_LINE_SCAN_CHARS = 64 * 1024
-_SHELL_TRUNCATION_NOTICE = (
-    f"[output truncated: shell helper exceeded {_SHELL_OUTPUT_MAX_BYTES} bytes "
-    f"or {_SHELL_OUTPUT_MAX_LINES} lines; remaining output discarded]\n"
-)
-
-
-def _process_output_encoding() -> str:
-    return locale.getpreferredencoding(False) or "utf-8"
-
-
-def _process_output_decoder(encoding: str) -> codecs.IncrementalDecoder:
-    return codecs.getincrementaldecoder(encoding)(errors="strict")
-
-
-def _take_prefix_by_lines(text: str, max_lines: int) -> str:
-    if max_lines <= 0:
-        return ""
-    cursor = 0
-    for _ in range(max_lines):
-        newline = text.find("\n", cursor)
-        if newline < 0:
-            return text
-        cursor = newline + 1
-    return text[:cursor]
-
-
-def _take_prefix_by_encoded_bytes(text: str, max_bytes: int, encoding: str) -> str:
-    if max_bytes <= 0:
-        return ""
-    if len(text.encode(encoding, errors="strict")) <= max_bytes:
-        return text
-    lo = 0
-    hi = len(text)
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if len(text[:mid].encode(encoding, errors="strict")) <= max_bytes:
-            lo = mid
-        else:
-            hi = mid - 1
-    return text[:lo]
-
-
-class _ShellOutputLimiter:
-    def __init__(self, *, max_bytes: int, max_lines: int, encoding: str) -> None:
-        self._remaining_bytes = max_bytes
-        self._remaining_lines = max_lines
-        self._encoding = encoding
-        self._truncated = False
-        self._at_line_start = True
-
-    def write(self, text: str) -> None:
-        if not text or self._truncated:
-            return
-        limited = _take_prefix_by_lines(text, self._remaining_lines)
-        truncated = limited != text
-        byte_limited = _take_prefix_by_encoded_bytes(
-            limited, self._remaining_bytes, self._encoding
-        )
-        truncated = truncated or byte_limited != limited
-        if byte_limited:
-            sys.stdout.write(byte_limited)
-            sys.stdout.flush()
-            self._remaining_bytes -= len(
-                byte_limited.encode(self._encoding, errors="strict")
-            )
-            self._remaining_lines -= byte_limited.count("\n")
-            self._at_line_start = byte_limited.endswith("\n")
-        if truncated:
-            self._emit_truncation_notice()
-
-    def _emit_truncation_notice(self) -> None:
-        if self._truncated:
-            return
-        prefix = "" if self._at_line_start else "\n"
-        sys.stdout.write(prefix + _SHELL_TRUNCATION_NOTICE)
-        sys.stdout.flush()
-        self._truncated = True
-
-
-def _stream_process_output(
-    proc: subprocess.Popen, on_text: Callable[[str], None] | None = None
-) -> None:
-    assert proc.stdout is not None
-    encoding = _process_output_encoding()
-    decoder = _process_output_decoder(encoding)
-    limiter = _ShellOutputLimiter(
-        max_bytes=_SHELL_OUTPUT_MAX_BYTES,
-        max_lines=_SHELL_OUTPUT_MAX_LINES,
-        encoding=encoding,
-    )
-    while True:
-        chunk = os.read(proc.stdout.fileno(), _SHELL_READ_CHUNK_BYTES)
-        if not chunk:
-            break
-        text = decoder.decode(chunk)
-        if text:
-            limiter.write(text)
-            if on_text is not None:
-                on_text(text)
-    tail = decoder.decode(b"", final=True)
-    if tail:
-        limiter.write(tail)
-        if on_text is not None:
-            on_text(tail)
-
-
-class _BoundedTextCapture:
-    def __init__(self, max_bytes: int, max_lines: int, encoding: str) -> None:
-        self._remaining_bytes = max_bytes
-        self._remaining_lines = max_lines
-        self._encoding = encoding
-        self._parts: list[str] = []
-
-    def add(self, text: str) -> None:
-        if self._remaining_bytes <= 0 or self._remaining_lines <= 0:
-            return
-        line_limited = _take_prefix_by_lines(text, self._remaining_lines)
-        part = _take_prefix_by_encoded_bytes(
-            line_limited, self._remaining_bytes, self._encoding
-        )
-        if not part:
-            return
-        self._parts.append(part)
-        self._remaining_bytes -= len(part.encode(self._encoding, errors="strict"))
-        self._remaining_lines -= part.count("\n")
-
-    def text(self) -> str:
-        return "".join(self._parts)
-
-
-class _BoundedLineScanner:
-    def __init__(self, max_chars: int, on_line: Callable[[str], None]) -> None:
-        self._max_chars = max_chars
-        self._on_line = on_line
-        self._partial = ""
-
-    def add(self, text: str) -> None:
-        data = self._partial + text
-        lines = data.splitlines(keepends=True)
-        if not lines:
-            return
-        if lines[-1].endswith(("\n", "\r")):
-            self._partial = ""
-        else:
-            self._partial = lines.pop()
-        for line in lines:
-            self._on_line(line)
-        if len(self._partial) > self._max_chars:
-            self._partial = self._partial[-self._max_chars :]
-
-    def finish(self) -> None:
-        if self._partial:
-            self._on_line(self._partial)
-            self._partial = ""
-
-
-@line_magic("pip")
-def _magic_pip(args: str) -> None:
-    argv = shlex.split(args) if args else ["--help"]
-    cmd = [sys.executable, "-m", "pip", *argv]
-    # stdin=DEVNULL: see _run_shell_body.
-    proc = subprocess.Popen(
-        cmd,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
-    installed_packages: list[str] = []
-
-    def scan_pip_line(raw_line: str) -> None:
-        m = re.search(r"Successfully installed\s+(.+)$", raw_line)
-        if m:
-            for token in m.group(1).split():
-                # Token is name-version; drop the version suffix.
-                pkg = token.rsplit("-", 1)[0]
-                installed_packages.append(pkg.replace("_", "-"))
-
-    scanner = _BoundedLineScanner(_PIP_LINE_SCAN_CHARS, scan_pip_line)
-    _stream_process_output(proc, scanner.add)
-    scanner.finish()
-    proc.wait()
-    if installed_packages:
-        import importlib
-
-        importlib.invalidate_caches()
-        prefixes = {pkg.lower().replace("-", "_") for pkg in installed_packages}
-        for mod_name in list(sys.modules):
-            head = mod_name.split(".", 1)[0].lower()
-            if head in prefixes:
-                sys.modules.pop(mod_name, None)
-    _emit_status(
-        "pip", args=args, installed=installed_packages, exit_code=proc.returncode
-    )
 
 
 @line_magic("cd")
@@ -681,14 +478,17 @@ def _magic_timeit(args: str) -> None:
 
 @line_magic("who")
 def _magic_who(_args: str) -> list[str]:
-    names = sorted(
+    # IPython %who: user variables only — exclude private names, callables
+    # (functions/classes) and modules. (The previous `A and B or C` filter
+    # admitted almost everything because `hasattr(value, "__class__")` is
+    # true for nearly every object.)
+    return sorted(
         name
         for name, value in _STATE.user_ns.items()
         if not name.startswith("_")
         and not callable(value)
-        or hasattr(value, "__class__")
+        and not inspect.ismodule(value)
     )
-    return [n for n in names if not n.startswith("__")]
 
 
 @line_magic("whos")
@@ -712,65 +512,6 @@ def _magic_reset(_args: str) -> None:
     _emit_status("reset")
 
 
-@line_magic("load")
-def _magic_load(args: str) -> None:
-    path = Path(os.path.expanduser(args.strip()))
-    source = path.read_text(encoding="utf-8")
-    _emit(
-        {"type": "display", "id": _CURRENT_RID.get(), "bundle": {"text/plain": source}}
-    )
-    _exec_source(source, _STATE.user_ns)
-
-
-@line_magic("run")
-def _magic_run(args: str) -> None:
-    parts = shlex.split(args) if args else []
-    if not parts:
-        raise ValueError("Usage: %run <path>")
-    target = os.path.expanduser(parts[0])
-    saved_argv = sys.argv
-    try:
-        sys.argv = [target, *parts[1:]]
-        result_ns = runpy.run_path(target, run_name="__main__")
-    finally:
-        sys.argv = saved_argv
-    for name, value in result_ns.items():
-        if name.startswith("__"):
-            continue
-        _STATE.user_ns[name] = value
-
-
-def _resolve_bash() -> str:
-    if os.name != "nt":
-        return "/bin/bash"
-    # Prefer Git Bash over WSL's System32 bash.exe, which runs inside a
-    # separate Linux environment and does not share the Windows filesystem
-    # layout or PATH.
-    for env_var, suffix in (
-        ("ProgramFiles", r"Git\bin\bash.exe"),
-        ("ProgramFiles(x86)", r"Git\bin\bash.exe"),
-        ("LOCALAPPDATA", r"Programs\Git\bin\bash.exe"),
-    ):
-        root = os.environ.get(env_var)
-        if root:
-            candidate = os.path.join(root, suffix)
-            if os.path.isfile(candidate):
-                return candidate
-    found = shutil.which("bash")
-    if found and "system32" not in found.lower():
-        return found
-    # WSL's System32 bash.exe runs in a separate Linux environment, so
-    # silently falling back to it would execute the cell somewhere the user
-    # did not intend; fail loudly instead.
-    raise RuntimeError(
-        "%%bash requires a POSIX bash, but none was found. "
-        "Install Git for Windows or add a non-WSL bash to PATH."
-    )
-
-
-@cell_magic("bash")
-def _magic_cell_bash(args: str, body: str) -> int:
-    return _run_shell_body(body, shell_arg=_resolve_bash())
 
 
 @cell_magic("capture")
@@ -801,31 +542,27 @@ def _magic_cell_timeit(args: str, body: str) -> None:
     _emit_status("timeit", loops=iters, total_ms=round(total * 1000, 3))
 
 
-@cell_magic("writefile")
-def _magic_cell_writefile(args: str, body: str) -> str:
-    path = Path(os.path.expanduser(args.strip()))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(body, encoding="utf-8")
-    _emit_status("writefile", path=str(path), bytes=len(body))
-    return str(path)
+# Shell/process/file magics are disabled in this runner by design: the host
+# policy (`BashAwarePolicy`) vets Python AST/token patterns and cannot see
+# the shell command a magic would run, so translating `!cmd`/`%%bash`/`%pip`
+# here would bypass it entirely (including under YOLO). Reject them with a
+# clear error instead; harmless in-process magics (`%time`, `%who`, ...)
+# remain registered below/above. Decision recorded for L2 (eval policy P0).
+_REJECTED_LINE_MAGICS = frozenset({"pip", "run", "load"})
+_REJECTED_CELL_MAGICS = frozenset({"bash", "writefile"})
 
 
-def _run_shell_body(body: str, *, shell_arg: str) -> int:
-    # stdin=DEVNULL: children must not inherit the runner's stdin, which is
-    # the host's NDJSON control channel (a reading child would steal frames,
-    # and inheriting the pipe deadlocks nested interpreters on Windows).
-    proc = subprocess.Popen(
-        [shell_arg, "-c", body],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+def _unsupported_magic(prefix: str, name: str) -> RuntimeError:
+    return RuntimeError(
+        f"{prefix}{name} is disabled in the Android eval runner: shell, "
+        "process-spawning and file-writing magics are not policy-checked. "
+        "Use the bash tool for shell commands instead."
     )
-    _stream_process_output(proc)
-    proc.wait()
-    return proc.returncode
 
 
 def __omp_magic(name: str, args: str) -> Any:
+    if name in _REJECTED_LINE_MAGICS:
+        raise _unsupported_magic("%", name)
     fn = _LINE_MAGICS.get(name)
     if fn is None:
         raise NameError(f"UsageError: Line magic function '%{name}' not found.")
@@ -833,44 +570,19 @@ def __omp_magic(name: str, args: str) -> Any:
 
 
 def __omp_magic_cell(name: str, args: str, body: str) -> Any:
+    if name in _REJECTED_CELL_MAGICS:
+        raise _unsupported_magic("%%", name)
     fn = _CELL_MAGICS.get(name)
     if fn is None:
         raise NameError(f"UsageError: Cell magic function '%%{name}' not found.")
     return fn(args, body)
 
 
-class _ShellResult(list):
-    """Result of ``!cmd`` — list of stripped output lines."""
-
-    def __init__(self, lines: list[str], returncode: int) -> None:
-        super().__init__(lines)
-        self.returncode = returncode
-
-    @property
-    def n(self) -> str:  # IPython compat
-        return "\n".join(self)
-
-    @property
-    def s(self) -> str:  # IPython compat
-        return " ".join(self)
-
-
-def __omp_shell(cmd: str) -> _ShellResult:
-    # stdin=DEVNULL: see _run_shell_body.
-    proc = subprocess.Popen(
-        cmd,
-        shell=True,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+def __omp_shell(cmd: str) -> Any:
+    raise RuntimeError(
+        "! shell escapes are disabled in the Android eval runner: shell "
+        "commands are not policy-checked here. Use the bash tool instead."
     )
-    capture = _BoundedTextCapture(
-        _SHELL_RESULT_CAPTURE_BYTES, _SHELL_OUTPUT_MAX_LINES, _process_output_encoding()
-    )
-    _stream_process_output(proc, capture.add)
-    proc.wait()
-    lines = [line for line in capture.text().splitlines()]
-    return _ShellResult(lines, proc.returncode)
 
 
 # ---------------------------------------------------------------------------

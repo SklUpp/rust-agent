@@ -860,7 +860,7 @@ pub(crate) fn heal_header_file(
 	let mut line = serde_json::to_string(&healed)
 		.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
 	line.push('\n');
-	let tmp_path = path.with_extension("heal.tmp");
+	let tmp_path = path.with_extension(format!("{}.tmp", unique_id("heal")));
 	let result = (|tmp_path: &Path| -> std::io::Result<()> {
 		let mut tmp = File::create(tmp_path)?;
 		tmp.write_all(line.as_bytes())?;

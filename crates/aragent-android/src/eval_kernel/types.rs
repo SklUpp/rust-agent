@@ -15,84 +15,14 @@ pub enum EvalLanguage {
 }
 
 impl EvalLanguage {
-	pub const ALL: [Self; 1] = [Self::Py];
-
 	pub fn token(self) -> &'static str {
 		"py"
-	}
-
-	/// Long name used by transcript renderers and approval text.
-	pub fn runtime_name(self) -> &'static str {
-		"python"
 	}
 
 	pub fn display_name(self) -> &'static str {
 		"Python"
 	}
 
-	pub fn parse(token: &str) -> Option<Self> {
-		Self::ALL.into_iter().find(|language| language.token() == token)
-	}
-
-	/// Parse a wire backend id (`python`) or an input token (`py`).
-	pub fn from_wire(id: &str) -> Option<Self> {
-		Self::ALL
-			.into_iter()
-			.find(|language| language.runtime_name() == id || language.token() == id)
-	}
-}
-
-/// Backend id emitted in cell outputs. Deserialization accepts both
-/// spellings so persisted cells written by older builds still parse.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct EvalBackendId(EvalLanguage);
-
-impl EvalBackendId {
-	pub fn of(language: EvalLanguage) -> Self {
-		Self(language)
-	}
-
-	pub fn language(self) -> EvalLanguage {
-		self.0
-	}
-
-	pub fn as_str(self) -> &'static str {
-		self.0.runtime_name()
-	}
-}
-
-impl From<EvalLanguage> for EvalBackendId {
-	fn from(language: EvalLanguage) -> Self {
-		Self(language)
-	}
-}
-
-impl Serialize for EvalBackendId {
-	fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-		serializer.serialize_str(self.as_str())
-	}
-}
-
-impl<'de> Deserialize<'de> for EvalBackendId {
-	fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-		struct Visitor;
-
-		impl<'de> serde::de::Visitor<'de> for Visitor {
-			type Value = EvalBackendId;
-
-			fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-				formatter.write_str("an eval backend id (python or py)")
-			}
-
-			fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
-				EvalLanguage::from_wire(value).map(EvalBackendId).ok_or_else(|| {
-					E::custom(format!("unknown eval backend id `{value}`"))
-				})
-			}
-		}
-
-		deserializer.deserialize_str(Visitor)
-	}
 }
 
 /// Status event emitted by a prelude helper.
@@ -104,9 +34,6 @@ pub struct EvalStatusEvent {
 }
 
 impl EvalStatusEvent {
-	pub fn new(op: impl Into<String>) -> Self {
-		Self { op: op.into(), fields: Map::new() }
-	}
 
 	/// Build from the `application/x-omp-status` bundle value.
 	pub fn from_bundle(value: &Value) -> Option<Self> {
@@ -117,14 +44,6 @@ impl EvalStatusEvent {
 		Some(Self { op, fields })
 	}
 
-	/// Upsert by `op`, merging fields.
-	pub fn upsert(events: &mut Vec<Self>, incoming: Self) {
-		if let Some(existing) = events.iter_mut().find(|event| event.op == incoming.op) {
-			existing.fields.extend(incoming.fields);
-			return;
-		}
-		events.push(incoming);
-	}
 }
 
 /// Rich output captured from a kernel MIME bundle.
@@ -209,16 +128,10 @@ pub struct KernelExecuteOptions<'a> {
 pub enum EvalError {
 	#[error("Unknown eval language `{0}`")]
 	UnknownLanguage(String),
-	#[error("Eval backend unavailable: {0}")]
-	Unavailable(String),
 	#[error("Eval kernel failed: {0}")]
 	Kernel(String),
-	#[error("Eval bridge: {0}")]
-	Bridge(String),
 	#[error("Invalid eval arguments: {0}")]
 	InvalidArguments(String),
-	#[error("Eval operation aborted: {0}")]
-	Aborted(String),
 	#[error("Eval I/O: {0}")]
 	Io(#[from] std::io::Error),
 }
@@ -228,15 +141,12 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn backend_ids_serialize_long_and_accept_both_spellings() {
-		assert_eq!(serde_json::to_value(EvalBackendId::of(EvalLanguage::Py)).unwrap(), "python");
-		for (wire, language) in [("python", EvalLanguage::Py), ("py", EvalLanguage::Py)] {
-			let parsed: EvalBackendId =
-				serde_json::from_value(Value::String(wire.to_string())).unwrap();
-			assert_eq!(parsed.language(), language);
-		}
-		assert_eq!(EvalLanguage::parse("py"), Some(EvalLanguage::Py));
-		assert_eq!(EvalLanguage::parse("python"), None);
-		assert_eq!(EvalLanguage::parse("js"), None);
+	fn language_token_display_and_wire_spelling() {
+		assert_eq!(EvalLanguage::Py.token(), "py");
+		assert_eq!(EvalLanguage::Py.display_name(), "Python");
+		assert_eq!(serde_json::to_value(EvalLanguage::Py).unwrap(), "py");
+		let parsed: EvalLanguage =
+			serde_json::from_value(Value::String("py".to_string())).unwrap();
+		assert_eq!(parsed, EvalLanguage::Py);
 	}
 }
