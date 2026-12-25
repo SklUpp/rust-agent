@@ -2274,6 +2274,91 @@ UI (правила пользователя, часть не отражена в
 - Выделение текста: по-блочные контейнеры (trade-off подтверждён
   пользователем: лаг перетаскивания важнее сквозного выделения).
 
+### Ask/router hardening и UI QA-батч (2026-12-25, продолжение)
+
+Весь пакет — после независимого двойного ревью (PASS 1/PASS 2),
+пуш только при `last-reviewed SHA == HEAD`.
+
+Ask (`AskCoordinator`, agent-app):
+
+- Ответ оптимистично скрывает карточку в момент тапа; при ошибке
+  запроса карточка восстанавливается с ошибкой (`restoreOnError`),
+  но только если ответ ещё актуален.
+- Актуальность определяет generation-guard: монотонный
+  `askGeneration` + захваченные до очистки generation и sessionId.
+  Устаревший ответ не воскрешает карточку и не пишет error/
+  askSubmitting в текущее состояние.
+- Generation инвалидируется синхронно на КАЖДОМ внешнем сбросе
+  ask в VM через `askCoordinator.invalidateAsk()` (session
+  open/reset/switch, send, foreground-off, disconnect,
+  `tool.result` своей карточки, `turn.finished`, rewound) —
+  collector переходов состояния остаётся только страховочным:
+  после optimistic clear переход null→null невидим коллектору.
+- Malformed ask (нет парсимых questions) авто-отменяется запросом;
+  если в момент события был валидный pending ask, исход
+  авто-отмены полностью подавляется (`suppressOutcome`), состояние
+  не трогается. Generation при этом не инкрементируется.
+- Тесты: `AskCoordinatorTest` (stale vs newer ask, session change,
+  restore-on-error, external clear после optimistic, malformed
+  suppress).
+
+Router:
+
+- Resume после смерти процесса: `MainActivity.onResume` повторно
+  зовёт bootstrap при STOPPED; `pendingBootstrap` не сбрасывается;
+  панель перечитывает статус на ON_RESUME и перезагружает WebView
+  с auth-заголовками (URL только через `RouterUrlGuard`).
+- Секрет панели не удалён (выбор пользователя): при рассинхроне
+  секрета (Keystore-key loss) живой роутер перезапускается с
+  нашим конфигом. Проба идентичности в `AgentConnection`:
+  verified ТОЛЬКО по payload `status:"running"`; `different
+  configuration` → stop+start и повторная проба; starting/
+  stopping/пустые тела — inconclusive, retry без verified.
+- `RouterViewModel`: все писатели статуса (refresh, итерации poll,
+  результат start) идут через issue-token `statusRequestSeq`:
+  результат применяется только если его токен всё ещё последний
+  выданный. `refresh()` НЕ отменяет cold-start poll; failure-
+  писатели условны (не даунгрейдят running, терминальный
+  NOT_READY только вне running, applyStatus чистит transient
+  NOT_READY/UNAVAILABLE). Fail-fast poll для start сохранён.
+- Тесты: `RouterViewModelTest` (refresh во время cold-start poll
+  доходит до running; refresh failure не кладёт running; stale
+  poll payload не перезаписывает refresh-running) — модуль
+  `:feature:router` legacy-only, запуск с `-PincludeLegacy=true`.
+
+UI (chat-ui, этот батч + хвосты прошлого):
+
+- Уведомление `AgentService` получило кнопку Stop
+  (`ACTION_STOP` → `stopSelf()` → shutdown в onDestroy).
+- Заголовок tool-карточки: Row выровнена по верху, раскрытая
+  шапка пинится к верху — иконка и имя остаются на первой строке
+  при росте FlowRow. Кнопка раскрытия шапки больше НЕ вшита в
+  пилюлю времени: она стоит отдельным блоком прямо под пилюлей,
+  склеена без зазора (supersession merged-chevron).
+- Тело карточки: `OutputDivider` (два правила + подпись Output)
+  между вводной секцией (args/code) и результатом.
+- read: в шапке только счётчик файлов в скобках; facts
+  offset/limit убраны; суффикс диапазона в body-line — только из
+  реальных offset/limit аргументов, никогда не выводится из
+  пронумерованных строк тела (без диапазона — ни цифр, ни
+  двоеточия).
+- edit diff: левые LeftStripe-полосы на diff-строках УБРАНЫ
+  (supersession правила «3dp LeftStripe в diff-строках» выше;
+  вид строки несёт gutter-знак +/− и номер). Инлайн-diff теперь
+  горизонтально прокручивается (`softWrap=false`), как и
+  полноэкранный вид; approval-args команды не переносятся.
+- Анимации раскрытия: FoldVisibility и размер дайджеста — tween
+  200 мс вместо spring (конец точно в цели: нет пиксельного
+  схлопывания после исчезновения; подтяжка блоков быстрая).
+  Alpha тела FoldVisibility читается в draw-фазе
+  (`graphicsLayer{}`), без рекомпозиции поддерева каждый кадр.
+- Footer turn'а: одна `TimePill` (время+длительность слиты),
+  метрики FlowRow без ellipsis по сегментам, верхний паддинг 0.
+- Streaming: `StreamingDock` припинен над композером только при
+  `running && stickToBottom`; thinking-строки остаются в ленте,
+  текст карточки в compact подавляется; `viewportGrew`-guard
+  не даёт dock'у перепрыгнуть непрочитанное при росте вьюпорта.
+
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
 слоистая архитектура (архив вне git: `docs/architecture/native-android-agent-architecture.md`),
