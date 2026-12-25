@@ -73,7 +73,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -81,7 +82,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
@@ -142,8 +142,7 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
         !state.running &&
         !state.sessionBusy &&
         !state.sessionsLoading
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val copiedMessage = stringResource(R.string.message_copied)
@@ -162,8 +161,8 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
     ) {
         MessageMenuActions(
             onCopy = { message ->
-                clipboard.setText(AnnotatedString(message.text))
                 scope.launch {
+                    clipboard.setClipEntry(ClipEntry.withText(plainText = message.text))
                     snackbarHostState.showSnackbar(copiedMessage)
                 }
             },

@@ -57,20 +57,21 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebResourceErrorCompat
@@ -88,6 +89,7 @@ import dev.aragent.core.ui.StatusDot
 import dev.aragent.core.ui.rememberCopiedState
 import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -115,8 +117,8 @@ fun RouterScreen(
     var renderEpoch by remember(panelUrl) { mutableIntStateOf(0) }
     val copiedUrl = rememberCopiedState(state.baseUrl)
     var menuOpen by remember { mutableStateOf(false) }
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
+    val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(panelUrl) { canGoBack = false }
 
@@ -322,9 +324,11 @@ fun RouterScreen(
                                         )
                                     },
                                     onClick = {
-                                        clipboard.setText(AnnotatedString(url))
-                                        copiedUrl.markCopied()
-                                        menuOpen = false
+                                        coroutineScope.launch {
+                                            clipboard.setClipEntry(ClipEntry.withText(plainText = url))
+                                            copiedUrl.markCopied()
+                                            menuOpen = false
+                                        }
                                     },
                                     modifier = Modifier.heightIn(min = dimens.touchTarget),
                                 )

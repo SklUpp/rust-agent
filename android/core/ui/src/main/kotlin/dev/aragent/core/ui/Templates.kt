@@ -27,19 +27,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Full-screen dialog shell: title row (weight-1 title, optional subtitle,
  *  [headerActions], close) over a divider, with [content] filling the rest
@@ -175,13 +177,15 @@ fun AragentCopyButton(
     resetDelayMs: Long = 2_000L,
 ) {
     val copiedState = rememberCopiedState(text, resetDelayMs)
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
+    val coroutineScope = rememberCoroutineScope()
     val copyDescription = contentDescription ?: stringResource(R.string.copy)
     val copiedDesc = copiedDescription ?: stringResource(R.string.copied)
     val onCopy = {
-        clipboard.setText(AnnotatedString(text))
-        copiedState.markCopied()
+        coroutineScope.launch {
+            clipboard.setClipEntry(ClipEntry.withText(plainText = text))
+            copiedState.markCopied()
+        }
     }
     when (variant) {
         AragentCopyButtonVariant.Icon -> IconButton(
