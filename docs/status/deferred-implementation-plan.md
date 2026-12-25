@@ -24,33 +24,34 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
 --check`, `py_compile`, DTO/docs checks). Linters (`clippy`, `ktlint`,
 `detekt`, Android lint) run in CI.
 
-## Batch status (2026-12-25, HEAD `2aa2022f`)
+## Batch status (2026-12-25, HEAD `2aa2022f` + docs)
 
 - **Landed and pushed through `fdca5863`**:
-  - Wave A2 `41abe62b` (bounded kernel channel/teardown/sweeper),
-    A4 `135a974e` (typed Shell cwd), A6 `5b724aec` + `3adfceac` +
-    `78456e91` (token-aware magic scanner + policy deny hint), A3
-    `26bc6df4` (spawn_blocking store/staging) + `b1cd1745` (SSE/timeout CI
-    fixes).
+  - Wave A2 `41abe62b` (bounded kernel channel/teardown), A4 `135a974e`
+    (typed Shell cwd), A6 `5b724aec`/`3adfceac`/`78456e91` (token-aware
+    magic scanner + policy deny hint), A3 `26bc6df4` (spawn_blocking) +
+    `b1cd1745` (SSE/timeout CI fixes).
   - A7/D3 read-offset baseline `e7f2b302` + `348b5742` + `fc2f80f7`.
-  - L8 `84589c6a` + `42803c9a` (Compose stability/prefs/spinner), L11a
-    `7b881a78` (SSE single parser, image cache TTL, dead weight).
-  - C1a Kotlin P2/P3 `5d59f7f2` + KDoc `fdca5863` (snapshot timeline only,
-    removed replayTimeline + bare-array parse fallback).
-  - CI lint additions `cecc7ba6` + `967a04d7` + `86a0dd3e` (Python compile,
-    Rust report-only fmt/clippy, Android report-only lint, transform tests).
-  - Reviewers: A3 APPROVE, A7 APPROVE, L8 APPROVE, L11a
-    APPROVE-WITH-NITS, CI APPROVE, C1a Kotlin APPROVE-WITH-NITS.
-- **Unpushed / review gate**:
-  - B1/D4 strict v1 `687d4fc3` — reviewer `RevWaveB1` pending.
-  - L10a JSON parser `70fa3d5a` — reviewer `RevWaveCL10a` pending.
-  - CI fix `2aa2022f` (SSE total_tokens-only assertion) — unpushed; last
-    pushed `fdca5863` failed only that test (Aragent CI `51816560080`,
-    Android APK `51816560090`; 433/434 host tests passed, JVM tests green).
-- **Next serial/parallel gates**: finish B1/L10a reviews, push green
-  batch; then C1a Rust P1 after B1, C1b/L5a, C2/L4, C3/L7; L9 after
-  L10a; C4b process seam; L11b legacy transfer. See exact wave sections
-  below.
+  - L8 `84589c6a` + `42803c9a`; L11a `7b881a78`; C1a Kotlin
+    `5d59f7f2` + `fdca5863`; CI lint `cecc7ba6` + `967a04d7` +
+    `86a0dd3e` (Python compile, Rust report-only fmt/clippy, Android
+    report-only lint, transform tests).
+  - Reviewers: A3/A7/L8/CI APPROVE, L11a/C1a Kotlin APPROVE-WITH-NITS.
+- **Approved and ready to push now**:
+  - B1/D4 strict v1 `687d4fc3` — `RevWaveB1` APPROVE-WITH-NITS (P3
+    KDoc fixed); all 13 Params/envelope closed, `Attachment`/`AskAnswer`
+    closed, required `Tool::validate`, 8 top-level + 4 nested closed
+    schemas, accepted-key errors/tests.
+  - L10a JSON parser `70fa3d5a` — `RevWaveCL10a` APPROVE-WITH-NITS
+    (clean cutover in ToolPresentation/ChatToolCards, analyzer tests,
+    dependency wiring).
+  - CI test fix `2aa2022f` — APPROVE (`RevWaveCL10a`).
+- **CI note**: pushed batch `fdca5863` failed only SSE
+  `total_tokens`-only usage expectation (`51816560080`); fixed in
+  `2aa2022f`; exact-SHA CI/APK for new push pending.
+- **Next serial/parallel gates**: push reviewed batch and confirm green
+  CI/APK; then C1a Rust P1, C1b-1 → C1b-2, C1c/C1d, C2/C3, L9/C7
+  (L10b), C4b, C8/L11b per Wave order below.
 
 ## Goal and non-goals
 
@@ -64,9 +65,9 @@ builds; deleting/merging the legacy stack; implementing final D2/D3 approval
 modes before their separate briefs are approved; treating the external
 architecture proposal as already validated.
 
-## Gate 0 — hard blocker
+## Gate 0 — DONE (closed at `443716d2`)
 
-Current state at HEAD `443716d2`:
+Verified state:
 - `main == origin/main` at `443716d25db911ce93e9f0d581aea82e102c0a12`;
   the Gate 0 closeout commit records §14, review-registry, consolidated,
   README index, and this plan.
@@ -85,27 +86,9 @@ Current state at HEAD `443716d2`:
   `1cb12b38` (UI non-boolean status), `19803166` (booleanOrNull import),
   `7857cde3` (pi-shell notified pin), `7f9fa87e` (SSE tool-call wire structs),
   `db57deb6`/`fa643856`/`23081d4b` docs, `443716d2` (multi-thread gate tests).
-- Gate 0 code/CI/APK conditions are satisfied; closeout docs (§14, registry,
-  consolidated, this plan/README) are being committed/pushed and docs-lint
-  must confirm them.
-
-Actions:
-1. If either exact-SHA workflow is red: fetch authenticated logs
-   (`gh run view <run> --log-failed`), fix in a dedicated package, double
-   pass, reviewer on exact range, user-approved push, wait exact-SHA green.
-   Do not start Wave A/B/C on red.
-2. Gate 0 closeout (only after green):
-   - Record current batch, security fixes, overflow follow-up, accepted
-     residual (control-event drop under backlog; fail-closed) and overflow
-     nits in `docs/architecture/minimal-agent-router-implementation.md` §14.
-   - Update stale "not yet pushed"/working-tree phrasing in
-     `docs/status/consolidated-audit-and-research.md` §1 and the outdated
-     "Pending verification/commit" notes.
-   - Reconcile `docs/status/review-registry.md` with code-verified fixes
-     (e.g. grouped `bash_command_with_cwd` at `args.rs:151-170`, actor-routed
-     fork/rewind, agent-app `RouterClient` `@Volatile`/`@Synchronized`,
-     router cache TTL, PendingGate, non-blocking ChannelSink).
-   - Record APK run ID/hash and the decision/legacy-freeze record.
+- Gate 0 code/CI/APK conditions are satisfied; §14, registry, consolidated,
+  this plan and README were committed/pushed and docs-lint confirmed them.
+  Later batches are tracked in Batch status above.
 
 ## Process gates (every package)
 
@@ -121,9 +104,9 @@ Actions:
 - Two-pass scout before each deferred stream.
 - End each package with a §14 entry and review-registry status update.
 
-## Wave A — system tails and temporary baselines
+## Wave A — system tails and temporary baselines (A0–A7 DONE)
 
-### A0. Bridge follow-ups + parcel_cost de-duplication
+### A0. Bridge follow-ups + parcel_cost de-duplication — DONE (`9e496bc4`, `34f931c4`, `04cbf42b`)
 - Files: `crates/aragent-android/src/bridge.rs`,
   `crates/aragent-engine/src/engine.rs`,
   `crates/aragent-engine/src/protocol.rs`,
@@ -146,7 +129,7 @@ Actions:
 - Order: before B1 (shared `protocol.rs`/`engine.rs`). Risk: channel
   semantics vs Kotlin `EventBatch`; Binder batch cap.
 
-### A1. Split prelude (do not delete)
+### A1. Split prelude (do not delete) — DONE (`be01293d`, `ca641406`)
 - Files: `crates/aragent-android/src/eval_kernel/runners/prelude.py` →
   new `prelude_core.py` + `prelude_bridge.py`;
   `crates/aragent-android/src/eval_kernel/languages.rs` (`PY_PRELUDE_CORE`/
@@ -173,10 +156,10 @@ Actions:
 - Acceptance: cold-start parses only core; bridge loads when env set and not
   otherwise; no missing-helper regressions; env propagation test green.
 - Order: before A7 (prelude read helper) and C8 (prelude references). Risk:
-  init order and `_omp_display` injection; bridge prelude stays dormant if
-  host never sets `PI_TOOL_BRIDGE_URL` (verify intent).
+  init order and `_omp_display` injection; host env propagation is now
+  implemented and covered by runtime tests (`bridge_extra_env`/startup env).
 
-### A2. Eval kernel bounded channel + teardown
+### A2. Eval kernel bounded channel + teardown — DONE (`41abe62b`, `35911958`)
 - Files: `eval_kernel/kernel.rs` (`mpsc::unbounded_channel` `:185`,
   `shutdown` `:465-515`, `read_frames`/`drain_stderr`), `eval_kernel/port.rs`
   (`ensure_sweeper` `:200-213`, `dispose_all` `:288-292`),
@@ -186,7 +169,7 @@ Actions:
   for overflow, repeated shutdown, sweeper stop.
 - Order: after A1 one owner (shared `kernel.rs`/`languages.rs`; not parallel).
 
-### A3. Move sync std::fs to spawn_blocking
+### A3. Move sync std::fs to spawn_blocking — DONE (`26bc6df4`; workspace part in A7)
 - Files: `crates/aragent-android/src/store.rs` (`create` `:347`, `delete`
   `:372`, `fork` `:418`), `workspace.rs` (`write_text` `:360` /
   `resolve_new_file` `:125`), `eval_kernel/kernel.rs:112` +
@@ -196,7 +179,7 @@ Actions:
 - Acceptance: CI tests green; no sync fs on listed async paths.
 - Order: after A2 on shared kernel/languages files.
 
-### A4. L6 typed cwd
+### A4. L6 typed cwd — DONE (`135a974e`)
 - Files: `crates/aragent-engine/src/ports.rs` (Shell trait),
   `args.rs:151-170` (`bash_command_with_cwd` + tests),
   `tools/bash.rs:76,93`, `crates/aragent-android/src/shell.rs:157-180,219-300`
@@ -206,7 +189,7 @@ Actions:
 - Acceptance: cwd/containment tests; no `parse_wrapped_cwd`.
 - Order: sequential with B1 (shared `ports.rs`/`args.rs`); A4 → B1.
 
-### A6. D2 temporary baseline (final modes deferred)
+### A6. D2 temporary baseline (final modes deferred) — DONE (`5b724aec`, `3adfceac`, `78456e91`, `86a0dd3e`)
 - Files: `crates/aragent-android/src/policy.rs` (token-based
   `rejected_eval_magic` at `:933-958`; parity tests `:1204`),
   `eval_kernel/runners/runner.py` (`transform_cell` raw-line scanner
@@ -224,7 +207,7 @@ Actions:
 - Risk: runner/policy scanner divergence; coordinate with A1 on runner.py
   (shared-file order A1 → A6).
 
-### A7. D3 temporary baseline (active contour only)
+### A7. D3 temporary baseline (active contour only) — DONE (`e7f2b302`, `348b5742`, `fc2f80f7`)
 - Files: `crates/aragent-engine/src/tools/read.rs` (`:24-45`),
   `crates/aragent-engine/src/ports.rs` (`Workspace::read_text` currently
   `offset: Option<usize>` at `:145-146`),
@@ -242,15 +225,18 @@ Actions:
   colon-containing paths; prelude currently only builds selectors for
   delegated URLs at `:142-149`); sync schema/`MemoryWorkspace`/
   `ToolPresentation`; frozen pi-agent untouched (document residual).
-- Open detail: negative offset with explicit `limit` (likely error; confirm),
-  plus selector conflicts/colon paths.
+- Resolved semantics: negative offset with explicit `limit` errors; inline
+  selectors conflict with explicit offset/limit; selector grammar is
+  `path:N`, `path:N-M`, `path:N-`, `path:-N`; colon paths remain literal
+  unless suffix matches the grammar; negative tail display renders
+  `path:-N`; prelude matches `\n`-only segments and beyond-EOF messages.
 - Order: strictly before B1 (shared `tools/read.rs`, `ports.rs`, `args.rs`),
   after A1; shared-file order `ports.rs` A4 → A7 → B1, `prelude_core.py`
   A1 → A7.
 
 ## Wave B — decided packages and briefs
 
-### B1. D4 strict v1
+### B1. D4 strict v1 — IMPLEMENTED `687d4fc3`, review pending (`RevWaveB1`)
 - Files: `protocol.rs` (`#[serde(deny_unknown_fields)]` on `CommandEnvelope`
   and all `*Params`), `crates/aragent-engine/src/domain.rs` (nested wire
   structs `Attachment` at `:159`, `AskAnswer` at `:495`),
@@ -269,7 +255,7 @@ Actions:
   A0 → B1 → C1a → C1b → C2. Risk: intentional breaking v1 (no out-of-tree
   client evidenced; document).
 
-### B2. D1 B+ router bridge extraction + CI cleanup
+### B2. D1 B+ router bridge extraction + CI cleanup — DONE (`e41fce3b`, `34f931c4`)
 - New module `android/core/router-bridge/`: move canonical agent-app
   `RouterClient`/`RouterService`/`RouterIpc`/`RouterJni`/`NativeLog` preserving
   Kotlin package `dev.aragent.core.nativebridge`. `NativeLog` is currently
@@ -308,50 +294,61 @@ Actions:
   `AgentConnection`, pi-agent).
 - Acceptance: CI green, APK verified, reviewer approve. Parallel to Wave A/C1.
 
-### B3. D2/D3 briefs
+### B3. D2/D3 briefs — DONE (`2c1c06c0`, `ba33069b`, `5066e68f`, `2ce6b9e7`); final options still require approval
 - Docs-only, parallel; final option changes only after explicit approval.
   Temporary baselines A6/A7 proceed independently.
 
 ## Wave C — structural refactor and seams (corrected graph)
 
 ### C1a. Old-session / no-backward-compatibility cleanup
-- Files: `crates/aragent-engine/src/domain.rs` (`SessionHeader`/version
-  check `:362-407`; header bump only — no `HistoryEntry` changes),
-  `crates/aragent-android/src/store/journal.rs` (`salvage_journal:828`,
-  `heal_header_file:851`; keep torn-tail recovery only), `store.rs:180-185`,
-  `store/meta.rs:32` (`corrupt: Option<bool>` → bool),
-  `AndroidAgentRuntime.kt:49-59` (remove bare-array fallback),
-  `android/agent-app/src/test/kotlin/dev/aragent/agent/EventBatchParserTest.kt:31-34`
-  (update assertion), `AgentChatViewModel.kt:962,1337,1490,1538,2764`
-  (remove `replayTimeline` and fallback docs/branches), tests.
-- The "double `EvalBackendId` parsing" item was stale: `EvalBackendId` exists
-  only in frozen `crates/pi-agent/src/eval/types.rs:72-116`; active kernel is
-  Python-only (`eval_kernel/types.rs:12`). Replace with the real duplicate
-  language validation risk: `crates/aragent-engine/src/tools/eval.rs:49-52`
-  vs `crates/aragent-android/src/eval_kernel/port.rs:159-162`.
-- Acceptance: old header versions rejected with explicit
-  unsupported-version/corrupt error (`domain.rs:375-407`); torn-tail still
-  recovers; parseEventBatch only envelope shape; tests updated.
-- Order: after A2/A3 (store/journal/session overlap) and B1 (shared
-  `domain.rs`); explicit `C1a → C1b`; before C3.
+- **Kotlin P2/P3 DONE** (`5d59f7f2`, KDoc `fdca5863`): bare-array
+  `parseEventBatch` fallback removed/`EventBatchParserTest` updated;
+  `replayTimeline` and snapshot fallback deleted; comments aligned.
+- **Rust P1 pending after B1** (exclusive file owners; do not touch frozen
+  pi-agent): `crates/aragent-android/src/store/journal.rs`
+  (`salvage_header_value`, `salvaged_header_from_value`, `SalvagedJournal`,
+  `salvage_journal`, `heal_header_file`; keep torn-tail recovery),
+  `store.rs:180-228` header-heal branch, `store/meta.rs:32`
+  (`corrupt: Option<bool>` → bool and callers), `store.rs` list/open paths;
+  keep `ParsedJournal.corrupt: bool` and `meta::corrupt_summary`/`empty()`
+  behavior adjusted to new bool; tests converted (header fixture v2 heal test
+  becomes clean-remove; legacy-journal test stays v1; unrecoverable header
+  behavior already matches). Do **not** bump `SessionHeader` version here —
+  wire schema changes land in C1b-1 (`domain.rs`), single bump there.
+- Note: `EvalBackendId` is absent from active Rust tree (only frozen
+  `crates/pi-agent/src/eval/types.rs:72-116`); no removal item for active
+  code. Active kernel is Python-only (`eval_kernel/types.rs:12`).
+- Acceptance: Rust P1 removes salvage/heal with no dead imports/tests;
+  torn-tail recovery and corrupt-middle read-only prefix still pass; old
+  header v2 is rejected as corrupt/unsupported by existing `validate`; no
+  legacy fallback remains in active Kotlin. Tests updated in write set.
+- Order: Rust P1 after A2/A3 and B1 (shared `domain.rs`/store/meta boundaries);
+  explicit `C1a → C1b`; before C2/C3.
 
-### C1b. L5a domain/core boundary
-- Files: `crates/aragent-engine/src/domain.rs` (newtypes, enums,
-  **`HistoryEntry` definition with new `parent_seq: Option<u64>`**),
-  `crates/aragent-engine/src/ports.rs` (move Todo*/StagedAstEdit*/
-  ToolProgressBuffer out; slim ToolContext),
-  `crates/aragent-engine/src/ports/{history.rs,folds.rs}`,
-  `crates/aragent-engine/src/{compaction.rs,sanitize.rs,engine.rs}` (define
-  `HistoryEntry` here and merge parallel `Vec<Message>` + `history_seqs`;
-  these files belong exclusively to C1b, not C1a), `policy.rs` (default +
-  overrides under `RwLock`; snapshot in sync `evaluate`), `args.rs`
-  (`summarize` via `Tool::summarize`), `tools/ast_edit.rs`, `todo.rs`,
-  `lib.rs` `pub(crate)`, TypedTool, `similar` diff (workspace dep
-  `Cargo.toml:314`, add crate edge — confirm), pi-ast policy tokenizer only
-  after D2 brief.
-- Acceptance: contract tests green; wire JSON unchanged; no private types in
-  ports.rs; no dead-code warnings.
-- Order: single owner; after C1a; before C2.
+### C1b-1. L5a domain/ports/PolicyConfig boundary (safety split)
+- **Header version bump + schema changes here** (`domain.rs`: `SessionHeader`
+  v2 only once; newtypes/enums; **`HistoryEntry` definition with
+  `parent_seq: Option<u64>`**; journal/Event replay format version bump, no
+  migrators). Files: `domain.rs`, `ports.rs` (move `Todo*`/`StagedAstEdit*`/
+  `ToolProgressBuffer` out; slim `ToolContext`), `ports/history.rs`,
+  `ports/folds.rs`, `compaction.rs`, `sanitize.rs`, `engine.rs` (merge
+  parallel `Vec<Message>` + `history_seqs` into `HistoryEntry`; all history
+  ops through actor; observe/unsupported-version errors), `policy.rs`
+  (`default` + `overrides` under `RwLock`, snapshot in sync `evaluate`),
+  `lib.rs` `pub(crate)`, tests.
+- Order: after C1a; before C1b-2/C2.
+
+### C1b-2. L5a tools/OCP boundary (follows C1b-1)
+- Files: `args.rs` (`summarize` via `Tool::summarize`),
+  `tools/ast_edit.rs`, `tools/todo.rs`, `ports.rs`/tool modules, `lib.rs`,
+  tests; `TypedTool` pipeline; `similar` diff in `diff.rs` (workspace dep
+  `Cargo.toml:314`; adding crate edge requires explicit approval — confirm
+  or defer); pi-ast policy tokenizer only after final D2 approval.
+- Acceptance: contract tests green; wire JSON unchanged beyond planned
+  header bump; no private types in ports.rs; no dead-code warnings; two
+  separate reviewer passes for C1b-1 and C1b-2 to keep CI-feedback loops
+  bounded.
+- Order: after C1b-1; before C2.
 
 ### C1c. WorkspaceManager seam
 - Files: `crates/aragent-android/src/bridge.rs:382,398-442` (including
@@ -417,9 +414,12 @@ Actions:
 
 ### C4b. UI seam (process runtime owner, AppDestination, DataStore)
 - Files: `AgentRuntime.kt`, `AndroidAgentRuntime.kt`, `AgentChatViewModel.kt`,
-  `AgentChatScreen.kt`, `AgentService.kt`, `IAgentService.aidl`,
-  `AndroidManifest.xml` (`:28-31`), `MainActivity.kt`/factory (`:11-13`), new
-  navigation/destination files, prefs classes.
+  `AgentChatScreen.kt`, `AndroidManifest.xml` (`:28-31`),
+  `MainActivity.kt`/factory (`:11-13`), new navigation/destination files,
+  prefs classes. The existing `:server` process (`AgentService.kt`,
+  `IAgentService.aidl`) is out of scope unless the client runtime ownership
+  change requires a protocol/IPC change; moving client ownership to
+  Application does not touch them.
 - Changes: process-level `AgentRuntime` owner must integrate with the existing
   separate `:server` process (`AgentService`, `IAgentService.aidl`,
   manifest, and `MainActivity` factory call sites), not create another
@@ -429,7 +429,7 @@ Actions:
   after explicit approval (secrets remain in Keystore).
 - Order: after C4; coordinate screens with C6/C7.
 
-### C5. L10a ToolJsonParser -> kotlinx.serialization.json
+### C5. L10a ToolJsonParser -> kotlinx.serialization.json — DONE `70fa3d5a` (APPROVE-WITH-NITS; clean cutover in ToolPresentation/ChatToolCards)
 - Files: `ToolPresentation.kt:62,243,777,875,948,960,1299,1407,1460`,
   `core/chat-ui/build.gradle.kts`, tests (`ToolPresentationTest.kt`,
   `ChatUiMachinesTest.kt`).
@@ -483,24 +483,29 @@ Actions:
 
 ## Critical path and parallelization
 
-- Critical path: Gate 0 → A0/A1 → A2 → A3 → A4 → A6/A7 → B1 → C1a/C1b →
-  C1c/C1d → C2 → C3 → C4 → C4b → C5 → C6/C7 → C8/L11b.
-- Parallelizable lanes: `{A1 → A2 → A3}` one serial kernel/languages lane;
-  `{A0}` engine/bridge/protocol owner; A4 and A7 are NOT parallel with A0 on
-  shared `engine.rs`/`ports.rs` unless their edits are split and serialized
-  (shared order `engine.rs: A0 → A4/A7`; `ports.rs: A4 → A7`); A6 may run
-  after A1 in parallel with A2/A3 (runner.py vs kernel/languages); B2 and B3
-  docs run parallel; C8 L11a parts after file owners release.
+- Completed: Gate 0; Wave A A0–A7; Wave B B2/B3; L8/L11a; C1a
+  Kotlin P2/P3; C5/L10a. Pending review: B1 (`687d4fc3`). Pending
+  implementation: C1a Rust P1, C1b-1/C1b-2, C1c/C1d, C2/C3, C4b, C6/C7
+  (including C7 `ToolRendererRegistry`), C8/L11b.
+- Critical path: B1 review+push/green CI → C1a Rust P1 → C1b-1 → C1b-2 →
+  C1c/C1d → C2 → C3 → C4b → C6/C7 → C8/L11b. UI lane: C5 done, C6 (L9)
+  after C4; C7 (L10b) after C5/C6; keep C1c/C1d and C7 explicitly in the
+  queue (do not drop when planning C2/C3/L9).
+- Parallelizable lanes when files are disjoint: `{C1c (android/engine seam),
+  C1d (router dynamic tools/ModelGateway)}` after C1b-1, then serialize on
+  `engine.rs`/`ports.rs` before C2; C8/L11a cleanup parts after A2/A3;
+  C8/L11b transfer after B2 (legacy boundary); C4b after C4.
 - Shared-file order:
   - `kernel.rs`/`languages.rs`: A1 → A2 → A3.
   - `ports.rs`: A4 → A7 → B1 (A7 adds Workspace tail support).
   - `args.rs`: A4 → A7 → B1.
-  - `domain.rs`: A0 → B1 → C1a → C1b → C2.
-  - `tools/read.rs`: A7 → B1.
-  - `runner.py`: A1 → A6; `prelude_core.py`: A1 → A7.
-  - `protocol.rs`: A0 → B1 → C2.
-  - `engine.rs`: A0 → A4/A7 (serialize or split cleanly) → B1 →
-    C1a/C1b → C1c/C1d → C2.
+  - `engine.rs`: A0 → A4/A7 (done) → B1 → C1a Rust → C1b-1 → C1b-2 →
+    C1c/C1d → C2.
+  - `ports.rs`: A4 → A7 → B1 → C1b-1 → C1b-2 → C1c/C1d → C2.
+  - `domain.rs`: A0 → B1 → C1b-1 (header bump + HistoryEntry) → C2.
+  - `store/{journal,meta}.rs`: C1a Rust P1 only; no B1/A7 overlap.
+  - `C1c/C1d/B1`: B1 must land before C1a Rust; C1c/C1d/C7 must be
+    scheduled explicitly after their predecessors (do not fold into C2/C3).
   - `bridge.rs`: A0 → C1c.
   - `AgentChatViewModel.kt`: A0 → C1a → C2 → C3 → C4 → C4b.
   - VM/screen: C3 → C4 → C4b; chat-ui: C4 → C5 → C6/C7 (all serial).
@@ -511,24 +516,30 @@ Actions:
 
 ## Risks and open decisions
 
-- Gate 0: `443716d2` Aragent CI (`51802684050`) and Android APK
-  (`51802683994`) are both green; APK verified. Closeout docs commit/push
-  and docs-lint remain the final closure step.
-- D3 negative offset with explicit `limit` semantics unspecified; selector
-  conflicts (`path:10-20` vs offset/limit) and colon-containing paths need
-  explicit rules before A7.
-- A1: `PI_TOOL_BRIDGE_URL` currently cannot reach kernel (`extra_env` empty at
-  `port.rs:310`); verify/propagate before bridge prelude can load.
-- Seam 3 empty capability traits: confirm whether to declare now or add with
-  first consumer.
-- Seam 5 DataStore/Navigation dependency approval.
-- `PolicyConfig` under `RwLock` API break (`ToolPolicy::new` const).
-- Old journals become unreadable by design; UI must surface unsupported
-  version cleanly.
-- D2/D3 final options remain deferred; temporary baselines are not decisions
-  on final modes.
-- B2: `:core:router-bridge` must be an unconditional Gradle include and
-  `NativeLog` needs public API/facade before extraction.
+- **Resolved / no longer blocking**: Gate 0 green and recorded (`443716d2`);
+  A1 host env propagation done and runtime-tested; A7 D3 semantics
+  implemented (negative+limit errors; selector conflicts/colon rules; empty
+  file tail message; `path:-N` display); B2 unconditional Gradle include +
+  public `NativeLog`/facade done; C1a Kotlin fallback removed; C5 clean
+  cutover done; CI test fix `2aa2022f` approved.
+- **Final D2/D3 mode decisions** remain open after the landed temporary
+  baselines; approve brief options or defer before C1b-2/C2 changes that
+  depend on policy behavior (D2 table/hint and D3 read contract). Until
+  then, baselines are fail-closed and active contour only.
+- **C1d decisions**: confirm whether to declare empty capability traits now
+  (recommended: no, add `Option<Arc<...>>` seam only when first consumer
+  lands) and approve adding `similar` as an `aragent-engine` dependency edge
+  (crate already in workspace) or defer diff replacement.
+- **Dependency approvals**: DataStore, Navigation Compose, any new crates
+  require explicit approval; `pi-ast`/`similar` already in workspace but new
+  dependency edges still need approval; `PolicyConfig` under `RwLock` changes
+  `ToolPolicy::new` const/API (follow-up in C1b-1).
+- **Old journals** become unreadable by design after C1b-1 bump; UI must
+  surface unsupported version cleanly; restore/legacy migrations not planned.
+- **C4b/C7 ownership**: keep `AgentService.kt`/`IAgentService.aidl` out of
+  C4b unless IPC changes; schedule C7 explicitly after C6 and keep
+  `AgentChatScreen.kt`/`AgentChatViewModel.kt` owners disjoint across
+  C3/C4/C4b/L9.
 
 ## Evidence
 
@@ -536,13 +547,18 @@ Actions:
   `docs/status/large-work-plan.md:20-60,258-314`;
   `docs/status/review-registry.md:15-70`;
   `docs/architecture/minimal-agent-router-implementation.md:998-1123,2440-2499`.
-- Commits: `23081d4b3cc32fc2d2ee02a66d6d5aa0da7e06d1`, `7f9fa87e`, `19803166`,
+- Current batch commits: A2 `41abe62b`, A4 `135a974e`, A6 `5b724aec`/
+  `3adfceac`/`78456e91`, A3 `26bc6df4`/`b1cd1745`, A7
+  `e7f2b302`/`348b5742`/`fc2f80f7`, L8 `84589c6a`/`42803c9a`, L11a
+  `7b881a78`, C1a Kotlin `5d59f7f2`/`fdca5863`, CI `cecc7ba6`/`967a04d7`/
+  `86a0dd3e`/`35911958`, B1 `687d4fc3`, C5 `70fa3d5a`, test fix `2aa2022f`;
+  status docs `4d2a0a9a`.
+- Prior Gate 0 commits: `443716d25d`, `23081d4b`, `7f9fa87e`, `19803166`,
   `7857cde3`, `db57deb6`, `fa643856`, `1cb12b38`, `05493691`, `c914213a`,
-  `ad00b524`, `38458edb`, `7f33e820`, `6ae3f626`; plus follow-up
-  `443716d25d`.
-- CI: Aragent CI `51802684050` (success for `443716d2`), Android APK
-  `51802683994` (success); earlier superseded `51802373345`,
-  `51802373373`, `51802373365`.
+  `ad00b524`, `38458edb`, `7f33e820`, `6ae3f626`.
+- CI: Gate 0 `51802684050`/`51802683994` success; Wave A/B/A7/L8/L11a/C1a
+  batch `fdca5863` had host failure `51816560080` fixed by `2aa2022f`;
+  exact-SHA CI/APK for the next push pending.
 - Code anchors: `prelude.py`, `languages.rs:18-32`, `kernel.rs:119,127-138,
   150-155,185,465-515,620-670`, `port.rs:200-213,224,288-292,310`,
   `runner.py:273-525,887`, `policy.rs:16-84,922-958,1204`,

@@ -55,9 +55,29 @@ Verified-fixed in the next reviewed batch (A0/A1/B2/B3):
 - B3 decision briefs (`2c1c06c0`/`ba33069b`/`5066e68f`/`2ce6b9e7`):
   D2/D3 options, temporary baselines and anchors synced; decisions
   D1 B+ / D4 strict v1 recorded in consolidated audit.
-Review verdicts: A1 APPROVE, B2/B3 APPROVE, A0 APPROVE-WITH-NITS
-(non-blocking KDoc/style notes). Remaining open items below still
-require code verification.
+- **Wave A2–A7 / UI / CI package (reviewed, pushed before `2aa2022f`)**:
+  A2 bounded channel/teardown `41abe62b`/`35911958`; A4 typed cwd
+  `135a974e`; A6 token-aware magic scanner + policy `denial_hint`
+  `5b724aec`/`3adfceac`/`78456e91`; A3 spawn_blocking `26bc6df4` +
+  SSE/timeout fixes `b1cd1745`; A7/D3 brief implementation
+  `e7f2b302`/`348b5742`/`fc2f80f7`; L8 `84589c6a`/`42803c9a`; L11a
+  `7b881a78`; C1a Kotlin fallback removal `5d59f7f2`/`fdca5863`; CI
+  linters `cecc7ba6`/`967a04d7`/`86a0dd3e` + test fix `2aa2022f`.
+  Reviewer verdicts: A3 APPROVE, A7 APPROVE, L8 APPROVE, L11a
+  APPROVE-WITH-NITS, C1a Kotlin APPROVE-WITH-NITS, CI APPROVE.
+- **B1/D4 strict v1 `687d4fc3` — APPROVE-WITH-NITS (RevWaveB1)**:
+  `protocol.rs` `deny_unknown_fields` on envelope/all 13 `*Params`,
+  `domain.rs` closed `Attachment`/`AskAnswer`, required
+  `Tool::validate`, 8 top-level + 4 nested closed schemas, accepted-key
+  errors/tests; `session.list`/`models.list` param-less residual
+  documented in `scripts/gen-protocol-dto.py:11-13`; `Attachment`
+  unknown-field forward-compat/journal risk accepted; KDoc nit fixed.
+- **L10a ToolJsonParser replacement `70fa3d5a` — APPROVE-WITH-NITS
+  (RevWaveCL10a; `2aa2022f` APPROVE)**: kotlinx.serialization clean
+  cutover in ToolPresentation/ChatToolCards, analyzer tests and chat-ui
+  dependency wiring; prelude read display retains path:-N tail form.
+Review verdicts: A1 APPROVE, B2/B3 APPROVE, A0 APPROVE-WITH-NITS.
+Remaining open items below still require code verification.
 
 ## crates/aragent-engine
 

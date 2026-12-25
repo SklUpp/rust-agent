@@ -64,11 +64,11 @@ in Russian.
   `5b724aec`/`3adfceac`/`78456e91`, A3 `26bc6df4`/`b1cd1745`, A7
   `e7f2b302`/`348b5742`/`fc2f80f7`, L8 `84589c6a`/`42803c9a`, L11a
   `7b881a78`, C1a Kotlin `5d59f7f2`/`fdca5863`, CI lint
-  `cecc7ba6`/`967a04d7`/`86a0dd3e`; reviewers APPROVE (A0/A3/A7/L8/CI),
-  APPROVE-WITH-NITS (L11a/C1a Kotlin). Pushed batch `fdca5863`: JVM/Android
-  green, one host test expectation failed (`total_tokens`-only usage),
-  fixed locally `2aa2022f`. Unpushed review gate: B1 `687d4fc3`, L10a
-  `70fa3d5a`; exact-SHA CI/APK pending after push.
+  `cecc7ba6`/`967a04d7`/`86a0dd3e`; reviewer verdicts A0/A3/A7/L8/CI
+  APPROVE, L11a/C1a Kotlin APPROVE-WITH-NITS, B1 `687d4fc3` and L10a
+  `70fa3d5a` APPROVE-WITH-NITS, SSE test fix `2aa2022f` APPROVE. Pushed
+  batch `fdca5863` had one host test failure (`51816560080`) fixed locally;
+  exact-SHA CI/APK for the new batch pending push.
 - **Gate 0 status:** closed at `443716d25db911ce93e9f0d581aea82e102c0a12`
   (Aragent CI `51802684050` success, Android APK `51802683994` success,
   APK verified `~/apk/agent-443716d2/`, 54,756,642 B, sha256

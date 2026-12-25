@@ -2565,6 +2565,30 @@ UI (chat-ui, этот батч + хвосты прошлого):
   (sidecar совпал; `lib/arm64-v8a/*.so`, `python314.zip`,
   `AndroidManifest.xml` проверены).
 
+- Пакет Wave A2–A7 / UI / CI / B1 / L10a (2026-12-25):
+  `41abe62b`+`35911958` (A2 bounded-канал eval-kernel + teardown/sweeper),
+  `135a974e` (A4/L6 типизированный Shell cwd), `5b724aec`+`3adfceac`+
+  `78456e91` (A6 token-aware magic scanner + `Policy::denial_hint`),
+  `26bc6df4`+`b1cd1745` (A3 `spawn_blocking` store/staging + SSE/тест
+  таймаута), `e7f2b302`+`348b5742`+`fc2f80f7` (A7/D3 временный baseline
+  1-based read offset, `path:10-20`, prelude/UI синхронизация),
+  `84589c6a`+`42803c9a` (L8 стабильность Compose, IO prefs, spinner),
+  `7b881a78` (L11a SSE single parser, image cache TTL, dead weight),
+  `5d59f7f2`+`fdca5863` (C1a Kotlin: удалены `replayTimeline` и
+  bare-array fallback), `cecc7ba6`+`967a04d7`+`86a0dd3e` (CI: py_compile,
+  Rust report-only fmt/clippy, Android report-only lint, transform тесты),
+  `687d4fc3` (B1/D4 strict v1: `deny_unknown_fields` всех Params +
+  `Attachment`/`AskAnswer`, обязательный `Tool::validate`, 8 top-level +
+  4 nested closed schemas, тесты), `70fa3d5a` (L10a kotlinx.serialization
+  parser cutover), `2aa2022f` (исправлен SSE usage-тест). Ревью:
+  A3/A7/L8/CI/2aa2022f APPROVE, L11a/C1a Kotlin/B1/L10a
+  APPROVE-WITH-NITS. Остаточные: `session.list`/`models.list` без Params
+  (документировано в `gen-protocol-dto.py`), `Attachment` strict-риск,
+  prelude read inline smoke не оформлен отдельным Python-тестом.
+  Аудит/план: `docs/status/deferred-implementation-plan.md`.
+  CI: `fdca5863` упал на одном SSE-тесте (`51816560080`), исправлен
+  `2aa2022f`; новый exact-SHA прогон после push.
+
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
 слоистая архитектура (архив вне git: `docs/architecture/native-android-agent-architecture.md`),
