@@ -27,10 +27,10 @@ class EventBatchParserTest {
     }
 
     @Test
-    fun parsesLegacyBareArrayAsExhausted() {
+    fun bareArrayPayloadIsEmptyExhaustedBatch() {
         val batch = parseEventBatch("""["a","b"]""")
 
-        assertEquals(listOf("a", "b"), batch.events)
+        assertEquals(emptyList<String>(), batch.events)
         assertFalse(batch.hasMore)
     }
 

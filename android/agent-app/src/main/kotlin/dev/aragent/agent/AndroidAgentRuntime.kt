@@ -42,10 +42,10 @@ import kotlinx.serialization.json.JsonPrimitive
 /** Agent app's router port, passed explicitly to [RouterConfigs] (no shared default). */
 internal const val AGENT_ROUTER_PORT = 8299
 
-/** Parses one `drainEvents` payload. Current wire format is
- *  `{"events":[...],"hasMore":bool}`; a legacy bare JSON array is also
- *  accepted (hasMore=false) for transition safety. Malformed input
- *  yields an empty, exhausted batch. */
+/** Parses one `drainEvents` payload. The sole wire format is the
+ *  envelope `{"events":[...],"hasMore":bool}` (missing `hasMore`
+ *  defaults to false). Malformed or non-envelope input (including a
+ *  bare JSON array) yields an empty, exhausted batch. */
 internal fun parseEventBatch(raw: String): EventBatch {
     val root = runCatching { Json.parseToJsonElement(raw) }.getOrNull()
         ?: return EventBatch(emptyList(), hasMore = false)
@@ -56,7 +56,6 @@ internal fun parseEventBatch(raw: String): EventBatch {
             events = (root["events"] as? JsonArray)?.let(::strings) ?: emptyList(),
             hasMore = (root["hasMore"] as? JsonPrimitive)?.booleanOrNull ?: false,
         )
-        is JsonArray -> EventBatch(events = strings(root), hasMore = false)
         else -> EventBatch(emptyList(), hasMore = false)
     }
 }

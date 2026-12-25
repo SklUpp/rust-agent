@@ -951,15 +951,13 @@ class AgentChatViewModel(
         }.orEmpty()
         val timelineItems = (session["timeline"] as? JsonArray)
             ?.mapNotNull { it as? JsonObject }
-        val replay = timelineItems?.let {
-            mapTimelineItems(
-                it,
-                interruptedTurns,
-                session.longOrNull("last_seq"),
-                session.longOrNull("last_event_ts"),
-            )
-        }
-            ?: replayTimeline(emptyList(), interrupted, interruptedTurns)
+            .orEmpty()
+        val replay = mapTimelineItems(
+            timelineItems,
+            interruptedTurns,
+            session.longOrNull("last_seq"),
+            session.longOrNull("last_event_ts"),
+        )
         saveCurrentDraft()
         pendingPartialArgs.clear()
         runtime.setLastOpenedSessionId(header.id)
@@ -1334,212 +1332,13 @@ class AgentChatViewModel(
         val maxSeq: Long,
     )
 
-    private fun replayTimeline(
-        events: List<JsonObject>,
-        interruptedCalls: List<String>,
-        interruptedTurns: List<String> = emptyList(),
-    ): ReplayTimelineResult {
-        var entries: List<ChatTimelineItem> = emptyList()
-        var maxSeq = -1L
-        var lastEventTs: Long? = null
-        // Fork-from-message resolves journal seqs from this map; replay rebuilds it.
-        messageSeqById.clear()
-        val toolNames = mutableMapOf<String, String>()
-        val toolArgs = mutableMapOf<String, String>()
-        // Journal has no durable `tool.started`; the assistant.message ts
-        // that carries the call is the best available start instant.
-        val toolCallTs = mutableMapOf<String, Long>()
-        val seenToolResults = mutableSetOf<String>()
-        events.forEachIndexed { index, event ->
-            val eventSeq = event.longOrNull("seq")
-            if (eventSeq != null && eventSeq > maxSeq) maxSeq = eventSeq
-            val type = event.stringOrNull("type") ?: return@forEachIndexed
-            val data = event.objectOrNull("data")
-            val seq = eventSeq?.toString() ?: index.toString()
-            val eventTs = eventTimestamp(event)
-            if (eventTs != null) lastEventTs = eventTs
-            when (type) {
-                "user.message" -> {
-                    val text = data?.stringOrNull("text").orEmpty()
-                    entries = entries + ChatTimelineItem.Message(
-                        ChatMessage(
-                            id = "event-$seq-$index",
-                            role = "user",
-                            text = text,
-                            createdAt = eventTs ?: lastEventTs ?: nowMs(),
-                            seq = eventSeq,
-                            turnId = event.stringOrNull("turn_id").orEmpty(),
-                            attachments = parseAttachments(data?.get("attachments"))
-                                .map { it.toChatAttachment() },
-                        ),
-                    )
-                    if (eventSeq != null) messageSeqById["event-$seq-$index"] = eventSeq
-                }
-                "assistant.message" -> {
-                    val text = data?.stringOrNull("text").orEmpty()
-                    val reasoning = data?.stringOrNull("reasoning").orEmpty()
-                    val usage = parseAssistantUsage(data?.get("usage"))
-                    if (text.isNotEmpty() || reasoning.isNotEmpty()) {
-                        entries = entries + ChatTimelineItem.Message(
-                            ChatMessage(
-                                id = "event-$seq-$index",
-                                role = "assistant",
-                                text = text,
-                                thinking = reasoning,
-                                tokensIn = usage?.inputTokens,
-                                tokensOut = usage?.outputTokens,
-                                cacheRead = usage?.cacheReadTokens,
-                                cacheWrite = usage?.cacheWriteTokens,
-                                ttftMs = usage?.ttftMs,
-                                durationMs = usage?.durationMs,
-                                model = data?.stringOrNull("model")?.takeIf { it.isNotBlank() },
-                                cost = usage?.cost,
-                                premiumRequests = usage?.premiumRequests,
-                                createdAt = eventTs ?: nowMs(),
-                                seq = eventSeq,
-                                turnId = event.stringOrNull("turn_id").orEmpty(),
-                            ),
-                        )
-                        if (eventSeq != null) messageSeqById["event-$seq-$index"] = eventSeq
-                    }
-                    parseToolCalls(data?.get("tool_calls")).forEach { (callId, info) ->
-                        toolNames[callId] = info.name
-                        if (info.args.isNotBlank()) toolArgs[callId] = info.args
-                        eventTs?.let { toolCallTs[callId] = it }
-                    }
-                }
-                "tool.result" -> {
-                    val toolData = event.objectOrNull("data") ?: return@forEachIndexed
-                    val callId = toolData.stringOrNull("call_id")?.takeIf { it.isNotBlank() }
-                        ?: return@forEachIndexed
-                    seenToolResults += callId
-                    val ok = toolData.boolOrNull("ok") == true
-                    val truncated = toolData.boolOrNull("truncated") == true
-                    val editContextBefore = toolData.stringOrNull("edit_context_before").orEmpty()
-                    val editContextAfter = toolData.stringOrNull("edit_context_after").orEmpty()
-                    val detailsJson = toolData.objectOrNull("details")?.toString().orEmpty()
-                    val content = toolData.stringOrNull("content")
-                    val error = toolData.objectOrNull("error")
-                    val errorCode = error?.stringOrNull("code").orEmpty()
-                    val text = toolResultText(ok, content, error)
-                    val name = toolNames[callId]?.takeIf { it.isNotBlank() } ?: "tool"
-                    val args = toolArgs[callId].orEmpty()
-                    val existingCreatedAt = entries
-                        .filterIsInstance<ChatTimelineItem.Tool>()
-                        .firstOrNull { it.tool.id == callId }
-                        ?.tool
-                        ?.createdAt
-                    val createdAt = eventTs ?: existingCreatedAt ?: nowMs()
-                    val tool = ToolRun(
-                        id = callId,
-                        name = name,
-                        args = args,
-                        argsSummary = toolArgsSummary(args, name),
-                        output = text,
-                        running = false,
-                        isError = !ok,
-                        truncated = truncated,
-                        createdAt = createdAt,
-                        startedAt = toolCallTs[callId] ?: existingCreatedAt,
-                        finishedAt = createdAt,
-                        editContextBefore = editContextBefore,
-                        editContextAfter = editContextAfter,
-                        detailsJson = detailsJson,
-                        errorCode = errorCode,
-                    )
-                    entries = upsertTool(entries, tool)
-                }
-                "turn.finished" -> {
-                    val status = data?.stringOrNull("status") ?: "completed"
-                    val error = data?.objectOrNull("error")
-                    val reason = data?.stringOrNull("reason")
-                    val notice = turnNotice(
-                        status = status,
-                        error = error,
-                        reason = reason,
-                        id = "event-$seq-$index",
-                        createdAt = eventTs ?: lastEventTs ?: nowMs(),
-                    )
-                    if (notice != null) {
-                        entries = entries + ChatTimelineItem.Message(notice)
-                        if (eventSeq != null) messageSeqById[notice.id] = eventSeq
-                    }
-                }
-                "session.renamed" -> {
-                    // Durable rename: no timeline entry (mirrors the Rust
-                    // history fold); the title comes from the session
-                    // snapshot/list, refreshed by renameSessionInternal.
-                }
-                "session.compacted" -> {
-                    val id = "event-$seq-$index"
-                    val note = compactionNote(
-                        tokensBefore = event.longOrNull("tokens_before"),
-                        tokensAfter = event.longOrNull("tokens_after"),
-                        id = id,
-                        createdAt = eventTs ?: lastEventTs ?: nowMs(),
-                    )
-                    entries = entries + ChatTimelineItem.Message(note)
-                    if (eventSeq != null) messageSeqById[id] = eventSeq
-                }
-                else -> {
-                    // Unknown/future durable kind: no timeline entry. NOTE:
-                    // maxSeq above already advanced for this event, so it
-                    // counts as seen - a new durable kind must add branches
-                    // here, in live applyEvent, and in isDurableEventType,
-                    // or it will be silently lost after replay.
-                    Log.w(TAG, "replayTimeline: unknown event type=$type seq=${eventSeq ?: seq} (maxSeq advanced)")
-                }
-            }
-        }
-        interruptedCalls.forEach { callId ->
-            if (callId.isNotBlank() && seenToolResults.add(callId)) {
-                val name = toolNames[callId]?.takeIf { it.isNotBlank() } ?: "tool"
-                val args = toolArgs[callId].orEmpty()
-                // Same shape as the snapshot unfinished row: no
-                // invented "interrupted: <callId>" output text.
-                val createdAt = lastEventTs ?: nowMs()
-                val startedAt = toolCallTs[callId] ?: createdAt
-                entries = upsertTool(
-                    entries,
-                    ToolRun(
-                        id = callId,
-                        name = name,
-                        args = args,
-                        argsSummary = toolArgsSummary(args, name),
-                        output = "",
-                        running = false,
-                        isError = true,
-                        truncated = false,
-                        createdAt = createdAt,
-                        startedAt = startedAt,
-                        finishedAt = startedAt,
-                        errorCode = "Cancelled",
-                    ),
-                )
-            }
-        }
-        interruptedTurns.forEach { turnId ->
-            if (turnId.isNotBlank()) {
-                entries = entries + ChatTimelineItem.Message(
-                    ChatMessage(
-                        id = "interrupted-$turnId",
-                        role = "cancel",
-                        text = "interrupted turn $turnId (no turn.finished)",
-                        createdAt = lastEventTs ?: nowMs(),
-                    ),
-                )
-            }
-        }
-        return ReplayTimelineResult(entries, maxSeq)
-    }
-
     /**
      * Maps the engine-folded snapshot timeline (`project_timeline`) to chat
-     * rows, mirroring replayTimeline semantics: empty assistant bubbles are
-     * skipped, plain completed notices disappear via turnNotice, unresolved
-     * tool rows become interrupted placeholders, and interrupted turns get
-     * the trailing cancel message. The caller falls back to replayTimeline
-     * when the snapshot carries no timeline (older engine).
+     * rows: empty assistant bubbles are skipped, plain completed notices
+     * disappear via turnNotice, unresolved tool rows become interrupted
+     * placeholders, and interrupted turns get the trailing cancel message.
+     * The snapshot timeline is the sole restore path; there is no
+     * old-session event-replay fallback.
      */
     private fun mapTimelineItems(
         items: List<JsonObject>,
@@ -2794,7 +2593,7 @@ class AgentChatViewModel(
         // Everything else - including future durable kinds - is not
         // watermarked on the live path, so an unhandled durable event is
         // not silently marked seen. Add a new durable kind here together
-        // with its replayTimeline and applyEvent branches.
+        // with its applyEvent branch and snapshot projection.
         // session.renamed is deliberately excluded: its title arrives via
         // session.list, not the timeline. session.rewound is excluded too:
         // it is ephemeral and its target_seq is a dropped journal seq,
@@ -3580,9 +3379,9 @@ class AgentChatViewModel(
                 // Unknown/future event type: ignore rendering. A durable
                 // kind (carries seq) unknown to this build is NOT marked
                 // seen above (acceptDurableEvent is gated by
-                // isDurableEventType), but it still needs a branch here,
-                // in replayTimeline, and in isDurableEventType before the
-                // new kind ships - otherwise it stays invisible.
+                // isDurableEventType), but it still needs a branch here
+                // and an entry in isDurableEventType before the new kind
+                // ships - otherwise it stays invisible.
                 Log.w(TAG, "applyEvent: unknown event type=$type seq=${event.longOrNull("seq")} ignored")
                 return false
             }
