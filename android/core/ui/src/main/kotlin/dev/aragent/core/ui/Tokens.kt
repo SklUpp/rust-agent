@@ -96,8 +96,8 @@ object AragentDimensTokens {
     val iconSm: Dp get() = AragentDimens.Default.iconSm
     val iconSmMd: Dp get() = AragentDimens.Default.iconSmMd
     val iconMd: Dp get() = AragentDimens.Default.iconMd
-    val iconLg: Dp get() = AragentDimens.Default.iconLg
     val iconMdLg: Dp get() = AragentDimens.Default.iconMdLg
+    val iconLg: Dp get() = AragentDimens.Default.iconLg
     val iconButton: Dp get() = AragentDimens.Default.iconButton
     val thinkingMaxHeight: Dp get() = AragentDimens.Default.thinkingMaxHeight
     val row: Dp get() = AragentDimens.Default.row
