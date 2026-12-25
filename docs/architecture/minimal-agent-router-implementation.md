@@ -2614,8 +2614,19 @@ UI (chat-ui, этот батч + хвосты прошлого):
   (sidecar совпал; native libs + `python314.zip` проверены).
   `56637637` (L9b: `drawBehind`-полоса заменена `LeftStripe` overlay,
   `InlineApprovalRow` кнопки как `ApprovalCard`) — `RevWaveCL9b`
-  APPROVE; локально, готов к следующему push. В работе: C1b-1
-  (`WaveC1b1DomainHistory`).
+  APPROVE; push `83f7addd` (L9b + docs): Aragent CI `51824098674`
+  success, Android APK `51824098709` success, docs-lint `51824098654`
+  success; APK sha verification rolled into next push. C1b-1
+  `4f31493b`/`6d921196`/`776e194c` — `RevWaveC1b1` APPROVE после P0 fix
+  (`ToolPolicy::Clone` snapshot, удалён unused re-export, KDoc);
+  `PolicyConfig` overrides под `RwLock`, `HistoryEntry`/`parent_seq`,
+  `SESSION_HEADER_VERSION = 2`, `ToolContext` trim, модули `pub(crate)`;
+  `ModelRequest.messages` остаётся owned-снимком (отложено). L10b Slice A
+  `a509e167`/`7dbb6484` — `RevWaveCL10b` APPROVE: чистый
+  `ToolRendererRegistry` ведёт card/digest/context классификацию, generic
+  fallback/`xd://`/uppercase сохранены, content synthesis и legacy
+  `feature/chat` не тронуты. Scout PASS 2 C1c/C1d готов; C1b-1 + L10b
+  готовы к push.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

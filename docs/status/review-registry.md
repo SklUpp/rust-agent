@@ -96,8 +96,28 @@ Verified-fixed in the next reviewed batch (A0/A1/B2/B3):
   (54 736 350 B, sha256 `cdc0b013…391ffd`).
 - **L9b `56637637` — APPROVE (`RevWaveCL9b`)**: TurnDigest cancelled
   stripes via `LeftStripe` intrinsic overlay (square corners preserved),
-  InlineApprovalRow OutlinedButton/FilledTonalButton parity; local
-  only, ready for next push; intrinsic visual QA device-pending.
+  InlineApprovalRow OutlinedButton/FilledTonalButton parity; pushed in
+  `83f7addd` (CI `51824098674`/APK `51824098709`/docs `51824098654`
+  success); intrinsic visual QA device-pending.
+- **C1b-1 `4f31493b`/`6d921196`/`776e194c` — APPROVE (`RevWaveC1b1`)**:
+  initial REQUEST-CHANGES on P0 `ToolPolicy` `Clone` derive over `RwLock`
+  (fixed via manual snapshot `Clone`), unused `StagedAstEditFile`
+  re-export and stale KDoc resolved; `PolicyConfig` default+overrides,
+  `HistoryEntry`/`parent_seq`, header v2 single bump, type moves, module
+  visibility verified. Residual: `ModelRequest.messages` materialized
+  `Cow<[Message]>` per step (documented deferral).
+- **L10b Slice A `a509e167`/`7dbb6484` — APPROVE (`RevWaveCL10b`)**:
+  pure internal `ToolRendererRegistry` classification facets, generic
+  fallback/exact lowercase lookup, `xd://` and uppercase parity; icon
+  mapping test coverage P3 fixed by `7dbb6484`; content synthesis and
+  legacy `feature/chat` untouched.
+- **Two-pass scouts C1c/C1d completed at `776e194c`**: C1c resolves
+  per-workspace bundles (resolver optional fallback, `WorkspaceBundle`,
+  manager cache keyed by canonical root, dispose fan-out), C1d keeps
+  static `TOOLS_JSON`/`ptr::eq`, add defaulted `complete_oneshot` and
+  optional prompt fields; open product decisions recorded in deferred
+  plan.
+
 Review verdicts: A1 APPROVE, B2/B3 APPROVE, A0 APPROVE-WITH-NITS.
 Remaining open items below still require code verification.
 

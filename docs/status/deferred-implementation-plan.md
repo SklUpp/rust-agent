@@ -16,15 +16,15 @@ Inputs: `docs/status/consolidated-audit-and-research.md` (§10 authoritative),
 Authored by PlannerGlobalPlan, reconciled against HEAD
 `23081d4b3cc32fc2d2ee02a66d6d5aa0da7e06d1` (2026-12-25), updated after two
 self-review passes (first REQUEST-CHANGES findings applied, final APPROVE).
-Current code HEAD is `2aa2022f25aa915dbe74f7fc0dd9106d4fc885aa` (local
-unpushed; last pushed code `fdca58632b1550ee8d0112c80fd1bc70aacd3a9c`);
-Gate 0 was closed at `443716d25db911ce93e9f0d581aea82e102c0a12`. No local
+Current code HEAD is `7dbb648474337a07afcdc88148122cb0de1fbde3` (local
+unpushed with approved C1b-1 and L10b Slice A; last pushed `83f7addd` includes
+L9b); Gate 0 was closed at `443716d25db911ce93e9f0d581aea82e102c0a12`. No local
 `cargo`/`gradle`/`kotlinc` builds on Termux; local formatter checks only
 for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
 --check`, `py_compile`, DTO/docs checks). Linters (`clippy`, `ktlint`,
 `detekt`, Android lint) run in CI.
 
-## Batch status (2026-12-25, HEAD `56637637` + docs)
+## Batch status (2026-12-25, HEAD `7dbb6484` + docs)
 
 - **Landed and pushed through `fb7d0838`**:
   - C1a Rust P1 `4e8f6c29` (`RevWaveC1aRust` APPROVE); L9a
@@ -33,15 +33,39 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
     Rust fmt/clippy job), Android APK `51822719413` success, docs-lint
     `51822719496` success; APK `~/apk/agent-fb7d0838/` verified
     (54,736,350 B, sha256 `cdc0b013…391ffd`).
-- **Approved locally, ready for next push**:
-  - L9b `56637637` — `RevWaveCL9b` APPROVE: TurnDigest cancelled
-    stripes replaced drawBehind with intrinsic LeftStripe overlay;
-    InlineApprovalRow OutlinedButton/FilledTonalButton parity. Device
-    intrinsic visual QA pending.
-- **In flight**: C1b-1 (`WaveC1b1DomainHistory`) isolated — PolicyConfig
-  default+overrides/RwLock, type moves, HistoryEntry/parent_seq,
-  header v2, lib visibility. Next: review C1b-1, push with L9b/docs,
-  then C1c/C1d, C1b-2, C2/C3, L10b C7, C4b, C8/L11b.
+- **Pushed through `83f7addd` (CI green; APK sha verification rolled into
+  next push)**: L9b `56637637` (`RevWaveCL9b` APPROVE: TurnDigest
+  cancelled stripes via intrinsic `LeftStripe` overlay, InlineApprovalRow
+  OutlinedButton/FilledTonalButton parity; device intrinsic visual QA
+  pending). Exact-SHA `83f7addd`: Aragent CI `51824098674` success,
+  Android APK `51824098709` success, docs-lint `51824098654` success.
+- **Reviewed locally, ready for next push**:
+  - C1b-1 `4f31493b` + `6d921196` + `776e194c` — `RevWaveC1b1`
+    APPROVE after P0 fix (manual `ToolPolicy::Clone` config snapshot
+    because `RwLock` is not `Clone`; unused re-export removed; KDoc fixed):
+    `PolicyConfig { default, overrides }` under `RwLock`, unknown-tool
+    Deny preserved; `Todo*` → `todo.rs`, `StagedAstEdit*` →
+    `tools/ast_edit.rs`, `ToolProgressBuffer` engine-local, dead
+    `ToolContext` fields removed; `HistoryEntry { seq, parent_seq, message }`
+    merged history path; `SESSION_HEADER_VERSION = 2` single bump
+    (v1 parseable display only, rejected by validate); `lib.rs` modules
+    `pub(crate)` with public re-exports. Residual: `ModelRequest.messages`
+    deliberately stays materialized `Cow<[Message]>` (deferred conversion);
+    per-step owned vector replaces zero-clone borrow.
+  - L10b Slice A `a509e167` + `7dbb6484` — `RevWaveCL10b` APPROVE after
+    icon-mapping test coverage: pure internal `ToolRendererRegistry`
+    (`iconKind`/`bodyKind`/`commandMode`/digest bucket/failure target/
+    header flags) drives ChatToolCards, TurnDigest, context wrappers;
+    exact lowercase full-name lookup with generic fallback, `xd://` and
+    uppercase behavior preserved, ChatToolCards/TurnDigest name-switch
+    dispatch removed; content synthesis `when`s and legacy `feature/chat`
+    untouched; `ToolRendererRegistryTest` pins table, fallback, digest
+    gates, headers, grouped label, every icon branch.
+- **Scout PASS 2 complete**: C1c WorkspaceManager and C1d seams re-surveyed
+  at `776e194c`; plans/current anchors recorded below. C1c and C1d await
+  product decisions (workspace identity/header value/cache bound; C1d
+  wire names/field source). Next: push C1b-1 + L10b, verify exact-SHA
+  CI/APK, then C1c/C1d after decisions, C1b-2, C2/C3, C4b, C8/L11b.
 
 ## Goal and non-goals
 
@@ -315,7 +339,7 @@ Verified state:
 - Order: Rust P1 after A2/A3 and B1 (shared `domain.rs`/store/meta boundaries);
   explicit `C1a → C1b`; before C2/C3.
 
-### C1b-1. L5a domain/ports/PolicyConfig boundary (safety split)
+### C1b-1. L5a domain/ports/PolicyConfig boundary (safety split) — DONE (`4f31493b`, `6d921196`, `776e194c`)
 - **Header version bump + schema changes here** (`domain.rs`: `SessionHeader`
   v2 only once; **`HistoryEntry` definition with `parent_seq: Option<u64>`**;
   no newtypes/enums yet — defer `AttachmentKind`/role/status enums and
@@ -485,13 +509,19 @@ Verified state:
   tokens only as `:app` compatibility; 48dp targets/localized strings.
 - Order: serial with C7 on shared chat-ui files; device visual QA.
 
-### C7. L10b ToolRendererRegistry
-- Files: `ToolPresentation.kt`, `ChatToolCards.kt`, `TurnDigest.kt:155`,
-  tests.
-- Changes: registry replacing tool-name switches with universal fallback;
-  align defaults (`eval.timeout` 30, glob hidden, `withoutWorkspaceRoot`
-  boundary `/`); fix `DiffLinesView` indexing; hoist Regex; unify formatters.
-- Order: after C5, serial with C6.
+### C7. L10b ToolRendererRegistry — Slice A DONE (`a509e167`, `7dbb6484`)
+- Files: `ToolPresentation.kt`, `ChatToolCards.kt`, `TurnDigest.kt`, new
+  `ToolRendererRegistry.kt`, tests.
+- Slice A landed: pure classification registry (`iconKind`, `bodyKind`,
+  `commandMode`, digest bucket, failure target, header/body flags) drives
+  card/digest/context dispatch with exact lowercase full-name lookup and
+  generic fallback; `ToolPresentationTest` + new `ToolRendererRegistryTest`
+  goldens; legacy `feature/chat` grouping untouched; content synthesis
+  `when`s untouched. Remaining slice (if approved later): content-facet
+  migration, defaults alignment (`eval.timeout` 30, glob hidden,
+  `withoutWorkspaceRoot`), `DiffLinesView` indexing, Regex hoisting,
+  formatter unification — separately reviewed.
+- Order: after C5, serial with C6 on shared chat-ui files.
 
 ### C8. L11a dead weight + L11b legacy boundary
 - L11a (after A2/A3): `eval_kernel/{session.rs,types.rs}` dead methods/types
@@ -514,14 +544,15 @@ Verified state:
 
 ## Critical path and parallelization
 
-- Completed: Gate 0; Wave A A0–A7; Wave B B2/B3; L8/L11a; C1a
-  Kotlin P2/P3; C5/L10a. Pending review: B1 (`687d4fc3`). Pending
-  implementation: C1a Rust P1, C1b-1/C1b-2, C1c/C1d, C2/C3, C4b, C6/C7
-  (including C7 `ToolRendererRegistry`), C8/L11b.
-- Critical path: B1 review+push/green CI → C1a Rust P1 → C1b-1 → C1b-2 →
-  C1c/C1d → C2 → C3 → C4b → C6/C7 → C8/L11b. UI lane: C5 done, C6 (L9)
-  after C4; C7 (L10b) after C5/C6; keep C1c/C1d and C7 explicitly in the
-  queue (do not drop when planning C2/C3/L9).
+- Completed/reviewed: Gate 0; Wave A A0–A7; Wave B B1/B2/B3; L8/L11a;
+  C1a Kotlin + Rust; C1b-1; L9a/L9b; C5/L10a; L10b Slice A. Pending
+  decisions/implementation: C1b-2, C1c, C1d, C2/C3, C4b, C6, L10b
+  remaining slice (content/defaults), C8/L11b. C7 Slice A done; place
+  remaining L10b work explicitly after C6.
+- Critical path: C1b-1 review+push/green CI → C1b-2 → C1c/C1d (after
+  product decisions) → C2 → C3 → C4b → C6 → L10b remainder → C8/L11b.
+  UI lane: C5/C7 Slice A done, C6 (L9) after C4; keep C1c/C1d explicitly
+  in the queue (do not drop when planning C2/C3/C6).
 - Parallelizable lanes when files are disjoint: `{C1c (android/engine seam),
   C1d (router dynamic tools/ModelGateway)}` after C1b-1, then serialize on
   `engine.rs`/`ports.rs` before C2; C8/L11a cleanup parts after A2/A3;
@@ -562,8 +593,19 @@ Verified state:
   `Option<Arc<...>>` seam with first consumer); approve adding `similar`
   as an `aragent-engine` dependency edge (crate already in workspace) or
   defer diff replacement; approve outbound wire names
-  (`reasoning_effort`/`max_completion_tokens`) and per-prompt vs
-  `EngineConfig` default before C1d model fields.
+  (`reasoning_effort`/`max_completion_tokens`), `Option<String>` vs enum/
+  allowlist, per-prompt vs `EngineConfig` default, and whether legacy `btw`
+  becomes a `complete_oneshot` consumer; C1d PASS2 confirms
+  `TOOLS_JSON`/`ptr::eq` stays unchanged and no new `AppHost` ctor params.
+- **C1c decisions (PASS2)**: canonical abs path vs opaque id stored in
+  `SessionHeader.workspace` (affects Kotlin grouping exact strings); whether
+  legacy `"default"` headers alias to the canonical dir in UI; whether VM's
+  `session.create` payload starts sending workspace in C1c or follow-up;
+  unbounded per-workspace bundle cache for v1; whether `session.open` does
+  a pre-close header peek or accepts close-then-fail. PASS2 confirms header
+  salvage is gone, `ToolPolicy` stays AppHost-global, eval resets are
+  workspace-scoped once per-bundle kernels land, and `resolve_python3` is
+  now `pub(crate)` for reuse.
 - **Dependency approvals**: DataStore, Navigation Compose, any new crates
   require explicit approval; `pi-ast`/`similar` already in workspace but new
   dependency edges still need approval; `PolicyConfig` under `RwLock` changes
@@ -584,9 +626,10 @@ Verified state:
 - Current batch commits: A2 `41abe62b`, A4 `135a974e`, A6 `5b724aec`/
   `3adfceac`/`78456e91`, A3 `26bc6df4`/`b1cd1745`, A7
   `e7f2b302`/`348b5742`/`fc2f80f7`, L8 `84589c6a`/`42803c9a`, L11a
-  `7b881a78`, C1a Kotlin `5d59f7f2`/`fdca5863`, CI `cecc7ba6`/`967a04d7`/
-  `86a0dd3e`/`35911958`, B1 `687d4fc3`, C5 `70fa3d5a`, test fix `2aa2022f`;
-  status docs `4d2a0a9a`.
+  `7b881a78`, C1a Kotlin `5d59f7f2`/`fdca5863`, C1a Rust P1 `4e8f6c29`,
+  B1 `687d4fc3`, C5 `70fa3d5a`, L9a `85acf16a`/`69fdac0b`/`3fddddd6`,
+  L9b `56637637`, C1b-1 `4f31493b`/`6d921196`/`776e194c`, L10b Slice A
+  `a509e167`/`7dbb6484`; status docs `4d2a0a9a`.
 - Prior Gate 0 commits: `443716d25d`, `23081d4b`, `7f9fa87e`, `19803166`,
   `7857cde3`, `db57deb6`, `fa643856`, `1cb12b38`, `05493691`, `c914213a`,
   `ad00b524`, `38458edb`, `7f33e820`, `6ae3f626`.

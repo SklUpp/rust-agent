@@ -82,8 +82,25 @@ in Russian.
   `51822719413` success, APK verified `~/apk/agent-fb7d0838/`
   (54,736,350 B, sha256
   `cdc0b013ec30b199144c7c825e75946387d0dc274983675cbb8f44e242391ffd`).
-  L9b `56637637` approved (`RevWaveCL9b`) locally; C1b-1 isolated in
-  flight; C1c/C1d two-pass scouts recorded in plan.
+  L9b `56637637` (`RevWaveCL9b` APPROVE) pushed in `83f7addd`:
+  Aragent CI `51824098674`, Android APK `51824098709`, docs-lint
+  `51824098654` all success (APK sha verification rolled into next push).
+  C1b-1 `4f31493b`/`6d921196`/`776e194c` (`RevWaveC1b1` APPROVE after P0
+  manual `ToolPolicy::Clone` snapshot, unused re-export/KDoc trim):
+  `PolicyConfig { default, overrides }` under `RwLock`, unknown-tool Deny
+  preserved; `Todo*` → `todo.rs`, `StagedAstEdit*` → `tools/ast_edit.rs`,
+  `ToolProgressBuffer` engine-local, dead `ToolContext` fields removed;
+  `HistoryEntry { seq, parent_seq, message }`; single
+  `SESSION_HEADER_VERSION = 2` (v1 display-only/rejected); `lib.rs` modules
+  `pub(crate)`. Residual: `ModelRequest.messages` stays materialized
+  `Cow<[Message]>` per step (deferred conversion). L10b Slice A
+  `a509e167`/`7dbb6484` (`RevWaveCL10b` APPROVE after icon-mapping test
+  coverage): pure `ToolRendererRegistry` drives card/digest/context
+  classification with generic fallback, exact lowercase lookup and
+  preserved `xd://`/uppercase; content synthesis and legacy `feature/chat`
+  untouched. Two-pass C1c/C1d scouts re-surveyed at `776e194c`; both await
+  product decisions (workspace identity/header/cache bound; wire names/
+  per-prompt source) recorded in deferred plan.
 - **Gate 0 status:** closed at `443716d25db911ce93e9f0d581aea82e102c0a12`
   (Aragent CI `51802684050` success, Android APK `51802683994` success,
   APK verified `~/apk/agent-443716d2/`, 54,756,642 B, sha256
