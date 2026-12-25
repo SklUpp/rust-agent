@@ -33,10 +33,5 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="coding_agent" />
         </service>
-
-        <service
-            android:name="dev.aragent.core.nativebridge.RouterService"
-            android:exported="false"
-            android:process=":router" />
     </application>
 </manifest>

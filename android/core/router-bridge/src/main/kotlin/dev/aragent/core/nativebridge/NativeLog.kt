@@ -7,14 +7,16 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
 /**
- * Lightweight logcat helper for `:core:native` services and JNI wrappers.
+ * Lightweight logcat helper for `:core:router-bridge` and legacy
+ * `:core:native` services and JNI wrappers. Public because it is shared
+ * across modules (agent-app, `:core:native`).
  *
  * After [init] lines are also appended to a rotating file (1 MiB cap, `.1`
  * segment). Each service points [init] at its own file so the app viewer can
  * attribute `native.log` to the agent process and `router-svc.log` to the
  * dedicated `:router` process.
  */
-internal object NativeLog {
+object NativeLog {
     const val TAG = "AragentSvc"
 
     private const val MAX_LOG_BYTES = 1024L * 1024L

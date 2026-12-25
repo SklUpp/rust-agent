@@ -30,6 +30,7 @@ include(":core:ui")
 include(":core:chat-ui")
 include(":core:router-ui")
 include(":core:json")
+include(":core:router-bridge")
 if (includeLegacy) {
     include(":app")
     include(":core:native")

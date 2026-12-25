@@ -253,6 +253,12 @@ jobs:
             :core:chat-ui:testDebugUnitTest \
             :core:router-ui:testDebugUnitTest \
             :core:ui:testDebugUnitTest
+      - name: Compile legacy native module
+        run: |
+          set -euo pipefail
+          cd android
+          ./gradlew --no-daemon --build-cache --stacktrace \
+            -PincludeLegacy=true :core:native:assembleDebug
 
   build-native-eval:
     name: Build Python & QuickJS eval runtimes
@@ -318,8 +324,8 @@ jobs:
           CC="$TOOLCHAIN/aarch64-linux-android${API}-clang"
           STRIP="$TOOLCHAIN/llvm-strip"
           READELF="$TOOLCHAIN/llvm-readelf"
-          JNI="android/app/src/main/jniLibs/arm64-v8a"
-          ASSETS="android/app/src/main/assets"
+          JNI="android/agent-app/src/main/jniLibs/arm64-v8a"
+          ASSETS="android/agent-app/src/main/assets"
           mkdir -p "$JNI" "$ASSETS"
 
           # --- Python (PEP 738) -------------------------------------------------
@@ -439,7 +445,7 @@ jobs:
           # --- Python argv launcher --------------------------------------------
           "$CC" -O2 -fPIE -pie \
             -o "$JNI/libaragent_py.so" \
-            android/app/src/main/cpp/aragent_py_launcher.c \
+            android/agent-app/src/main/cpp/aragent_py_launcher.c \
             -L"$JNI" -lpython3.14 \
             -Wl,-rpath,'$ORIGIN' \
             -Wl,-z,max-page-size=16384
@@ -458,7 +464,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: android-native-eval
-          path: android/app/src/main/jniLibs/arm64-v8a/
+          path: android/agent-app/src/main/jniLibs/arm64-v8a/
           if-no-files-found: error
           retention-days: 7
           compression-level: "1"
@@ -466,7 +472,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: android-python-stdlib
-          path: android/app/src/main/assets/python314.zip
+          path: android/agent-app/src/main/assets/python314.zip
           if-no-files-found: error
           retention-days: 7
           compression-level: "1"

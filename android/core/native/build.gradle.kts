@@ -19,6 +19,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":core:router-bridge"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
 

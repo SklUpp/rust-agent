@@ -6,8 +6,8 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
-import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
@@ -20,7 +20,13 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * Synchronous client for [RouterService]'s Messenger IPC. Each call blocks the
  * caller until the `:router` process replies (or times out); call only from a
- * worker thread.
+ * worker thread — never the main thread. Replies are dispatched on a dedicated
+ * [HandlerThread], so no `Looper` of the caller's thread is involved.
+ *
+ * [unbind] is terminal: it sets the one-way `closed` fence, completes or fails
+ * every pending bind/request wait, and quits the reply thread with
+ * [HandlerThread.quitSafely]. A closed client never binds again; create a new
+ * instance to reconnect.
  */
 class RouterClient(private val context: Context) {
 
@@ -38,13 +44,18 @@ class RouterClient(private val context: Context) {
     @Volatile
     private var closed = false
 
+    /** Completed `true` on connect, `false` on disconnect/bind failure/[unbind]. */
+    @Volatile
+    private var bindWaiter: CompletableDeferred<Boolean>? = null
+
     private var connection: ServiceConnection? = null
 
     var onConnected: (() -> Unit)? = null
 
     val isConnected: Boolean get() = messenger != null
 
-    private val replyHandler = Handler(Looper.getMainLooper()) { message ->
+    private val replyThread = HandlerThread("router-client-reply").apply { start() }
+    private val replyHandler = Handler(replyThread.looper) { message ->
         pending.remove(message.arg1)?.result?.complete(message.data ?: Bundle())
         true
     }
@@ -55,11 +66,14 @@ class RouterClient(private val context: Context) {
         if (closed) return
         if (connection != null) return
         NativeLog.i("RouterClient.bind")
+        val waiter = CompletableDeferred<Boolean>()
+        bindWaiter = waiter
         val serviceConnection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, service: IBinder) {
                 if (closed) return
                 NativeLog.i("RouterClient.onServiceConnected")
                 messenger = Messenger(service)
+                waiter.complete(true)
                 onConnected?.invoke()
             }
 
@@ -68,6 +82,7 @@ class RouterClient(private val context: Context) {
                 NativeLog.w("RouterClient.onServiceDisconnected")
                 connection = null
                 messenger = null
+                waiter.complete(false)
                 failPending()
             }
 
@@ -76,6 +91,7 @@ class RouterClient(private val context: Context) {
                 NativeLog.w("RouterClient.onBindingDied")
                 connection = null
                 messenger = null
+                waiter.complete(false)
                 failPending()
             }
         }
@@ -88,6 +104,7 @@ class RouterClient(private val context: Context) {
         if (!bound) {
             NativeLog.e("RouterClient.bind failed (bindService returned false)")
             connection = null
+            waiter.complete(false)
             failPending()
         }
     }
@@ -99,7 +116,9 @@ class RouterClient(private val context: Context) {
         connection?.let { runCatching { context.unbindService(it) } }
         connection = null
         messenger = null
+        bindWaiter?.complete(false)
         failPending()
+        replyThread.quitSafely()
     }
 
     fun start(configJson: String): String =
@@ -123,14 +142,19 @@ class RouterClient(private val context: Context) {
         if (service == null) {
             bind()
             if (closed) return null
-            val deadline = System.currentTimeMillis() + REBIND_WAIT_MS
-            while (messenger == null && !closed && System.currentTimeMillis() < deadline) {
-                try {
-                    Thread.sleep(50)
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    break
+            val waiter = bindWaiter
+            val connected: Boolean =
+                if (waiter == null) {
+                    false
+                } else {
+                    runBlocking {
+                        withTimeoutOrNull(REBIND_WAIT_MS) { waiter.await() }
+                    } ?: false
                 }
+            if (!connected) {
+                if (closed) return null
+                NativeLog.w("RouterClient request what=$what skipped: not connected")
+                return null
             }
             if (closed) return null
             service = messenger ?: run {

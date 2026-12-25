@@ -157,76 +157,6 @@ jobs:
           path: dist-native/librouter.so
           if-no-files-found: error
 
-  build-aragent-lib:
-    name: Build 16 KB libaragent.so
-    runs-on: ubuntu-24.04
-    # Fat LTO + one codegen unit on the android-apk profile costs a few extra
-    # minutes on a cold cache.
-    timeout-minutes: 50
-    steps:
-      - uses: actions/checkout@v7
-      - name: Load shared toolchain versions
-        run: |
-          set -euo pipefail
-          while IFS='=' read -r key value || [ -n "$key" ]; do
-            case "$key" in ''|'#'*) continue ;; esac
-            value="${value%$'\r'}"
-            value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
-            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
-          done < .github/versions.env
-      - name: Setup Rust toolchain
-        id: setup-rust
-        uses: ./.github/actions/setup-rust
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          target: aarch64-linux-android
-          rustup-cache-suffix: android
-          cargo-cache-key: android-apk-native-v2
-          cache-workspace-crates: "true"
-          ndk-version: ${{ env.NDK_VERSION }}
-      - name: Build libaragent.so for aarch64-linux-android
-        env:
-          NDK_HOME: ${{ steps.setup-rust.outputs.ndk-path }}
-          # 16 KB page size is mandatory for Android 15+ devices (D71/D83).
-          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
-        run: |
-          set -euo pipefail
-          API="$ANDROID_API"
-          TOOLCHAIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android${API}-clang"
-          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$AR_aarch64_linux_android"
-          # ring and other cc-rs consumers read the unprefixed target vars.
-          export TARGET_CC="$CC_aarch64_linux_android"
-          export TARGET_AR="$AR_aarch64_linux_android"
-          # `android-apk` (= release + opt-level "z" + fat LTO + panic=unwind) is
-          # the size-shipped profile: this .so is what the APK installs, so the
-          # CI profile's thin LTO and 16 codegen units are the wrong trade here.
-          cargo build --profile android-apk --locked -p aragent-jni --target aarch64-linux-android
-          # The crate cannot be named `aragent` (it depends on it), so cargo emits
-          # libaragent_jni.so; ship it under the JNI name Kotlin loads.
-          BIN="target/aarch64-linux-android/android-apk/libaragent_jni.so"
-          test -s "$BIN"
-          mkdir -p dist-native
-          cp "$BIN" dist-native/libaragent.so
-          # `profile.android-apk` already strips at link time; strip once more so
-          # packaging can never pick up an unstripped cdylib from a stale cache.
-          "$TOOLCHAIN/llvm-strip" dist-native/libaragent.so
-          test -s dist-native/libaragent.so
-      - name: Assert libaragent.so PT_LOAD alignment (16 KB)
-        env:
-          NDK_HOME: ${{ steps.setup-rust.outputs.ndk-path }}
-        run: |
-          .github/scripts/check-16kb-elf.sh \
-            "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" \
-            dist-native/libaragent.so
-      - name: Upload libaragent.so
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-aragent-lib
-          path: dist-native/libaragent.so
-          if-no-files-found: error
   build-native-eval:
     name: Build Python & QuickJS eval runtimes
     runs-on: ubuntu-24.04
@@ -289,8 +219,8 @@ jobs:
           CC="$TOOLCHAIN/aarch64-linux-android${API}-clang"
           STRIP="$TOOLCHAIN/llvm-strip"
           READELF="$TOOLCHAIN/llvm-readelf"
-          JNI="android/app/src/main/jniLibs/arm64-v8a"
-          ASSETS="android/app/src/main/assets"
+          JNI="android/agent-app/src/main/jniLibs/arm64-v8a"
+          ASSETS="android/agent-app/src/main/assets"
           mkdir -p "$JNI" "$ASSETS"
 
           # --- Python (PEP 738) -------------------------------------------------
@@ -410,7 +340,7 @@ jobs:
           # --- Python argv launcher --------------------------------------------
           "$CC" -O2 -fPIE -pie \
             -o "$JNI/libaragent_py.so" \
-            android/app/src/main/cpp/aragent_py_launcher.c \
+            android/agent-app/src/main/cpp/aragent_py_launcher.c \
             -L"$JNI" -lpython3.14 \
             -Wl,-rpath,'$ORIGIN' \
             -Wl,-z,max-page-size=16384
@@ -429,13 +359,13 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: android-native-eval
-          path: android/app/src/main/jniLibs/arm64-v8a/
+          path: android/agent-app/src/main/jniLibs/arm64-v8a/
           if-no-files-found: error
       - name: Upload Python stdlib zip
         uses: actions/upload-artifact@v4
         with:
           name: android-python-stdlib
-          path: android/app/src/main/assets/python314.zip
+          path: android/agent-app/src/main/assets/python314.zip
           if-no-files-found: error
   license-audit:
     name: License policy and APK notices (D83)
@@ -825,6 +755,12 @@ jobs:
           chmod +x android/gradlew
           cd android
           ./gradlew --no-daemon --build-cache --stacktrace testDebugUnitTest
+      - name: Compile legacy native module
+        run: |
+          set -euo pipefail
+          cd android
+          ./gradlew --no-daemon --build-cache --stacktrace \
+            -PincludeLegacy=true :core:native:assembleDebug
 
   agent-apk:
     name: Build Aragent APK
