@@ -2465,11 +2465,14 @@ class AgentChatViewModel(
      *  actor with no running turn for the session (stale-running
      *  confirmed). Running, a mismatched/no-active report, a missing
      *  result, a timeout, or an RPC error all return false — callers
-     *  must leave a live/inconclusive turn untouched. The probe RPC
-     *  is bounded by [SESSION_STATUS_PROBE_TIMEOUT_MS] so a hung
-     *  backend cannot hold the caller's `sessionBusy` fence forever:
-     *  on timeout this returns false, the fence releases, and the
-     *  pending-overflow resync mark stays set for a later retry. */
+     * must leave a live/inconclusive turn untouched. The engine
+     * bounds its own probe (`SESSION_STATUS_TIMEOUT` in engine.rs),
+     * so the RPC always returns and the Binder call completes;
+     * [SESSION_STATUS_PROBE_TIMEOUT_MS] here is only an outer
+     * cooperative guard — it cannot interrupt a blocking Binder/JNI
+     * call mid-flight. On timeout this returns false, the fence
+     * releases, and the pending-overflow resync mark stays set for
+     * a later retry. */
     private suspend fun sessionStatusConfirmsStaleRunning(sessionId: String): Boolean {
         val response =
             withTimeoutOrNull(SESSION_STATUS_PROBE_TIMEOUT_MS) {
@@ -2536,16 +2539,19 @@ class AgentChatViewModel(
                 }
                 if (overflowSessionId != null) {
                     // Every marker (also for the already-pending
-                    // session) restarts the probe window: drops are
-                    // still occurring, so the turn is not yet provably
-                    // silent-stale. The marker itself is not an
-                    // accepted event, so it does not bump liveness —
-                    // the reset probe timestamp alone enforces the
-                    // quiet window after the last marker.
+                    // session) restarts the probe window at receipt
+                    // time: drops are still occurring, so the turn is
+                    // not yet provably silent-stale, and repeated
+                    // markers keep pushing the first probe out by a
+                    // full quiet window instead of probing every
+                    // poll. The marker itself is not an accepted
+                    // event, so it does not bump liveness — the
+                    // probe timestamp alone enforces the quiet
+                    // window after the last marker.
                     if (pendingOverflowResyncSessionId != overflowSessionId) {
                         pendingOverflowResyncSessionId = overflowSessionId
                     }
-                    lastOverflowProbeMs = 0L
+                    lastOverflowProbeMs = nowMs()
                 }
                 if (
                     malformedDurable &&
@@ -2595,8 +2601,12 @@ class AgentChatViewModel(
                     _state.value.ask == null &&
                     _state.value.connected &&
                     inFlightTurnRpcs == 0 &&
-                    nowMs() - lastLivePollEventMs >= OVERFLOW_STALE_RUNNING_QUIET_MS &&
-                    nowMs() - lastOverflowProbeMs >= OVERFLOW_STALE_RUNNING_QUIET_MS
+                    overflowProbeEligible(
+                        nowMs(),
+                        lastLivePollEventMs,
+                        lastOverflowProbeMs,
+                        OVERFLOW_STALE_RUNNING_QUIET_MS,
+                    )
                 ) {
                     // Stale-running recovery: the dropped batch may have
                     // carried turn.finished, leaving `running` stuck true
@@ -2611,7 +2621,8 @@ class AgentChatViewModel(
                     // sessionBusy is held across probe + decision +
                     // resync (the re-set inside resyncSessionFromPoll
                     // is synchronous, so no new send can interleave),
-                    // bounded by the probe timeout itself, and
+                    // bounded by the engine-side probe timeout (the
+                    // withTimeoutOrNull here is an outer guard), and
                     // pending/session/connected/RPC state is
                     // rechecked after the probe suspends.
                     lastOverflowProbeMs = nowMs()
@@ -2770,9 +2781,12 @@ class AgentChatViewModel(
 
     private fun canAcceptAssistantDelta(event: JsonObject): Boolean {
         val state = _state.value
-        val sessionId = state.sessionId ?: return false
-        if (!state.running || !activeTurnStarted) return false
-        return event.stringOrNull("session_id") == sessionId
+        return deltaFenceAccepts(
+            eventSessionId = event.stringOrNull("session_id"),
+            activeSessionId = state.sessionId,
+            running = state.running,
+            activeTurnStarted = activeTurnStarted,
+        )
     }
 
     private fun isDurableEventType(type: String): Boolean = when (type) {
@@ -2797,8 +2811,8 @@ class AgentChatViewModel(
         val sessionId = state.sessionId
         val seq = event.longOrNull("seq")
         if (sessionId != null && state.connected && lastReplayedSessionId == sessionId) {
+            if (durableSeqIgnored(seq, lastReplayedSeq)) return false
             if (seq != null) {
-                if (seq <= lastReplayedSeq) return false
                 lastReplayedSeq = seq
             }
         }
@@ -2875,8 +2889,15 @@ class AgentChatViewModel(
      *  liveness only counts accepted events. */
     private fun applyEvent(event: JsonObject): Boolean {
         val eventSession = event.stringOrNull("session_id")
-        if (eventSession != null && eventSession != _state.value.sessionId) return false
-        if (rewindController.isSuppressed(eventSession)) return false
+        if (
+            eventSessionIgnored(
+                eventSession,
+                _state.value.sessionId,
+                rewindController.isSuppressed(eventSession),
+            )
+        ) {
+            return false
+        }
         val type = event.stringOrNull("type") ?: return false
         if (isDurableEventType(type) && !acceptDurableEvent(event)) return false
         when (type) {
@@ -3149,7 +3170,7 @@ class AgentChatViewModel(
                 currentAssistantMessageId = null
             }
             "tool.started" -> {
-                val callId = event.stringOrNull("call_id")?.takeIf { it.isNotBlank() } ?: return false
+                val callId = eventCallId(event) ?: return false
                 val name = event.stringOrNull("name")?.takeIf { it.isNotBlank() } ?: "tool"
                 val eventArgs = event["arguments"]?.let { if (it is kotlinx.serialization.json.JsonNull) "" else it.toString() }.orEmpty()
                 rememberToolCall(callId, name, eventArgs.takeIf { it.isNotBlank() })
@@ -3181,7 +3202,7 @@ class AgentChatViewModel(
                 // and clears partialOutput. The row lookup (not arrival
                 // order) is what makes this safe if updates for
                 // concurrent calls interleave.
-                val callId = event.stringOrNull("call_id")?.takeIf { it.isNotBlank() } ?: return false
+                val callId = eventCallId(event) ?: return false
                 val text = event.stringOrNull("text").orEmpty()
                 if (text.isEmpty()) return false
                 _state.update { state ->
@@ -3306,7 +3327,7 @@ class AgentChatViewModel(
                 }
             }
             "tool.result" -> {
-                val callId = event.stringOrNull("call_id")?.takeIf { it.isNotBlank() } ?: return false
+                val callId = eventCallId(event) ?: return false
                 val ok = event.boolOrNull("ok") == true
                 val truncated = event.boolOrNull("truncated") == true
                 val editContextBefore = event.stringOrNull("edit_context_before").orEmpty()
@@ -3747,6 +3768,57 @@ internal fun sessionStatusActiveMatch(result: JsonObject?): Boolean =
  *  inconclusive, never stale. */
 internal fun sessionStatusConfirmsStale(result: JsonObject?): Boolean =
     sessionStatusActiveMatch(result) && parseSessionStatusRunning(result) == false
+
+/** Pure assistant-delta fence: a delta is accepted only for the
+ *  active session while its turn is running and started. Extracted
+ *  from `canAcceptAssistantDelta` so the acceptance classes are
+ *  unit-testable without a ViewModel. */
+internal fun deltaFenceAccepts(
+    eventSessionId: String?,
+    activeSessionId: String?,
+    running: Boolean,
+    activeTurnStarted: Boolean,
+): Boolean =
+    activeSessionId != null &&
+        running &&
+        activeTurnStarted &&
+        eventSessionId == activeSessionId
+
+/** Pure session/suppression guard for non-delta live events:
+ *  ignored when suppressed, or when the event names a session other
+ *  than the active one. Session-less events are applyable to the
+ *  active session (not ignored) unless suppressed. */
+internal fun eventSessionIgnored(
+    eventSessionId: String?,
+    activeSessionId: String?,
+    suppressed: Boolean,
+): Boolean =
+    suppressed || (eventSessionId != null && eventSessionId != activeSessionId)
+
+/** Pure duplicate-seq check for durable live events: a seq at or
+ *  below the replay watermark was already applied; a missing seq is
+ *  never ignored by the watermark. */
+internal fun durableSeqIgnored(seq: Long?, lastReplayedSeq: Long): Boolean =
+    seq != null && seq <= lastReplayedSeq
+
+/** Non-blank `call_id` of a tool event, or null (event ignored by
+ *  its branch) when missing/blank. */
+internal fun eventCallId(event: JsonObject): String? =
+    event.stringOrNull("call_id")?.takeIf { it.isNotBlank() }
+
+/** Overflow stale-running probe gate: both quiet windows must have
+ *  elapsed — no accepted live event and no overflow probe/marker
+ *  within [quietMs]. A marker receipt stamps [lastProbeMs] (see the
+ *  poll loop), so repeated markers keep deferring the probe by a
+ *  full window instead of probing on every poll, without the
+ *  marker itself counting as accepted-event liveness. */
+internal fun overflowProbeEligible(
+    nowMs: Long,
+    lastLiveEventMs: Long,
+    lastProbeMs: Long,
+    quietMs: Long,
+): Boolean =
+    nowMs - lastLiveEventMs >= quietMs && nowMs - lastProbeMs >= quietMs
 
 /** Maps one engine snapshot `tool` row; null when `call_id` is blank.
  *  [fallbackTs] supplies createdAt when the row carries no `ts`. */

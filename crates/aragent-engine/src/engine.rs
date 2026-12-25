@@ -98,6 +98,14 @@ type CancelSlot = Arc<Mutex<Option<watch::Sender<bool>>>>;
 
 const SHUTDOWN_TURN_GRACE: Duration = Duration::from_secs(1);
 
+/// Upper bound for one `session.status` actor probe (channel send +
+/// reply await). The actor answers `Status` promptly from both its
+/// idle loop and its mid-turn select, so this fires only on a wedged
+/// actor; bounding it keeps the RPC — and the Android Binder call
+/// carrying it — finite. The timeout shape (matched, not active) is
+/// inconclusive for callers, never an idle confirmation.
+const SESSION_STATUS_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Minimum spacing between live `tool.update` events for one running
 /// tool. OMP TS coalesces live tool-block repaints to its spinner-glyph
 /// cadence (80ms, `tool-execution.ts:266` `SPINNER_RENDER_INTERVAL_MS`);
@@ -142,6 +150,23 @@ fn signal_cancel(cancel_slot: &CancelSlot) {
 struct SessionStatusView {
 	running: bool,
 	turn_id: Option<String>,
+}
+
+/// One bounded `session.status` probe against a matched actor:
+/// `Some(view)` only when the actor answered within `timeout`.
+/// Send failure, a dropped reply, and timeout all collapse to
+/// `None`, which the caller maps to matched-but-not-active — never
+/// a falsely active/idle answer.
+async fn status_view_with_timeout(
+	tx: &mpsc::Sender<ActorCommand>,
+	timeout: Duration,
+) -> Option<SessionStatusView> {
+	let (reply_tx, reply_rx) = oneshot::channel();
+	let probe = async {
+		tx.send(ActorCommand::Status { reply: reply_tx }).await.ok()?;
+		reply_rx.await.ok()
+	};
+	tokio::time::timeout(timeout, probe).await.ok().flatten()
 }
 
 enum ActorCommand {
@@ -2187,8 +2212,10 @@ impl AppHost {
 				// - `active`: that matched actor answered this probe.
 				// Only `active && matched && !running` confirms an idle
 				// matched actor; every other shape (no active session,
-				// id mismatch, dead channel) reads `running: false` but
-				// must be treated as inconclusive by callers.
+				// id mismatch, dead channel, wedged actor past
+				// `SESSION_STATUS_TIMEOUT`) reads `running: false` but
+				// must be treated as inconclusive by callers. The probe
+				// itself is timeout-bounded so this RPC always returns.
 				let tx = {
 					let guard = self.active.lock().await;
 					guard
@@ -2203,22 +2230,14 @@ impl AppHost {
 						"matched": false,
 					}));
 				};
-				let (reply_tx, reply_rx) = oneshot::channel();
-				if tx.send(ActorCommand::Status { reply: reply_tx }).await.is_err() {
-					return Ok(json!({
-						"running": false,
-						"active": false,
-						"matched": true,
-					}));
-				}
-				match reply_rx.await {
-					Ok(status) => Ok(json!({
+				match status_view_with_timeout(&tx, SESSION_STATUS_TIMEOUT).await {
+					Some(status) => Ok(json!({
 						"running": status.running,
 						"turn_id": status.turn_id,
 						"active": true,
 						"matched": true,
 					})),
-					Err(_) => Ok(json!({
+					None => Ok(json!({
 						"running": false,
 						"active": false,
 						"matched": true,
@@ -5546,6 +5565,52 @@ mod tests {
 			gone,
 			json!({"running": false, "active": false, "matched": false}),
 			"no active session after shutdown: {gone}"
+		);
+	}
+
+	#[tokio::test]
+	async fn status_view_with_timeout_bounds_wedged_actor_and_passes_reply() {
+		// Wedged actor: receives the command, holds the reply sender,
+		// and never replies. The bounded probe must return None
+		// promptly instead of hanging the session.status RPC (and the
+		// Android Binder call carrying it) forever.
+		let (tx, mut rx) = mpsc::channel::<ActorCommand>(1);
+		let wedged = tokio::spawn(async move {
+			let _command = rx.recv().await;
+			std::future::pending::<()>().await;
+		});
+		let started = std::time::Instant::now();
+		let view =
+			status_view_with_timeout(&tx, std::time::Duration::from_millis(30)).await;
+		assert!(view.is_none(), "wedged actor probe must time out, not hang");
+		assert!(
+			started.elapsed() < std::time::Duration::from_secs(1),
+			"probe returned promptly: {:?}",
+			started.elapsed()
+		);
+		wedged.abort();
+
+		// Answering actor: the view passes through untouched.
+		let (tx, mut rx) = mpsc::channel::<ActorCommand>(1);
+		tokio::spawn(async move {
+			if let Some(ActorCommand::Status { reply }) = rx.recv().await {
+				let _ = reply.send(SessionStatusView {
+					running: true,
+					turn_id: Some("t1".to_string()),
+				});
+			}
+		});
+		let view = status_view_with_timeout(&tx, std::time::Duration::from_secs(2))
+			.await
+			.expect("answered view");
+		assert!(view.running);
+		assert_eq!(view.turn_id.as_deref(), Some("t1"));
+
+		// Dead channel: send fails immediately, still None.
+		let (tx, rx) = mpsc::channel::<ActorCommand>(1);
+		drop(rx);
+		assert!(
+			status_view_with_timeout(&tx, std::time::Duration::from_secs(2)).await.is_none()
 		);
 	}
 

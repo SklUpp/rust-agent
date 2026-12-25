@@ -393,4 +393,99 @@ class ViewModelContractTest {
         assertFalse(sessionStatusConfirmsStale(null))
         assertFalse(sessionStatusActiveMatch(null))
     }
+
+    // (a) Accepted-vs-ignored live-event classification: the poll
+    // loop bumps liveness only when applyEvents accepted >=1 event,
+    // and acceptance is exactly these fences (extracted pure helpers
+    // used by canAcceptAssistantDelta / applyEvent /
+    // acceptDurableEvent). Each ignored class below must NOT count
+    // as liveness; the accepted shapes must.
+    @Test
+    fun deltaFenceAcceptsOnlyActiveSessionRunningTurn() {
+        assertTrue(deltaFenceAccepts("s1", "s1", running = true, activeTurnStarted = true))
+        // Other session / session-less delta: ignored.
+        assertFalse(deltaFenceAccepts("s2", "s1", running = true, activeTurnStarted = true))
+        assertFalse(deltaFenceAccepts(null, "s1", running = true, activeTurnStarted = true))
+        // No active session, idle turn, or turn not started: ignored.
+        assertFalse(deltaFenceAccepts("s1", null, running = true, activeTurnStarted = true))
+        assertFalse(deltaFenceAccepts("s1", "s1", running = false, activeTurnStarted = true))
+        assertFalse(deltaFenceAccepts("s1", "s1", running = true, activeTurnStarted = false))
+    }
+
+    @Test
+    fun eventSessionIgnoredCoversOtherSessionAndSuppression() {
+        // Accepted: active session, and session-less (applyable).
+        assertFalse(eventSessionIgnored("s1", "s1", suppressed = false))
+        assertFalse(eventSessionIgnored(null, "s1", suppressed = false))
+        // Ignored: other session, no-active mismatch, suppressed
+        // (including session-less while its session is suppressed).
+        assertTrue(eventSessionIgnored("s2", "s1", suppressed = false))
+        assertTrue(eventSessionIgnored("s1", null, suppressed = false))
+        assertTrue(eventSessionIgnored("s1", "s1", suppressed = true))
+        assertTrue(eventSessionIgnored(null, "s1", suppressed = true))
+    }
+
+    @Test
+    fun durableSeqIgnoredCoversDuplicateAndMissingSeq() {
+        assertFalse(durableSeqIgnored(6L, lastReplayedSeq = 5L))
+        assertTrue(durableSeqIgnored(5L, lastReplayedSeq = 5L))
+        assertTrue(durableSeqIgnored(4L, lastReplayedSeq = 5L))
+        assertFalse(durableSeqIgnored(null, lastReplayedSeq = 5L))
+    }
+
+    @Test
+    fun eventCallIdBlankPayloadIsIgnored() {
+        assertEquals("c1", eventCallId(obj("""{"call_id":"c1"}""")))
+        assertNull(eventCallId(obj("""{"call_id":"  "}""")))
+        assertNull(eventCallId(obj("""{"call_id":""}""")))
+        assertNull(eventCallId(obj("""{"type":"tool.result"}""")))
+    }
+
+    @Test
+    fun staleEpochBatchForRewoundSessionIsIgnored() {
+        val controller = RewindController()
+        val batchEpoch = controller.epoch
+        controller.begin("s1")
+        // Drained before the rewind began: stale for the target only.
+        assertTrue(controller.isStaleBatch(batchEpoch, "s1"))
+        assertFalse(controller.isStaleBatch(controller.epoch, "s1"))
+        assertFalse(controller.isStaleBatch(batchEpoch, "s2"))
+        assertFalse(controller.isStaleBatch(batchEpoch, null))
+        assertTrue(controller.isSuppressed("s1"))
+    }
+
+    // (b) Overflow marker quiet-window restart: a marker stamps
+    // lastOverflowProbeMs at receipt (poll loop), so repeated
+    // markers defer the first probe by a full quiet window each
+    // time — no per-poll probe storm — while the marker itself
+    // never counts as accepted-event liveness (lastLive untouched).
+    @Test
+    fun overflowMarkerRestartsQuietWindowWithoutLivenessBump() {
+        val quiet = 30_000L
+        var lastProbeMs = 100_000L // first marker receipt time
+        val lastLiveMs = 0L // no accepted event: liveness stays ancient
+        assertFalse(overflowProbeEligible(129_999L, lastLiveMs, lastProbeMs, quiet))
+        assertTrue(overflowProbeEligible(130_000L, lastLiveMs, lastProbeMs, quiet))
+        // Second marker 20s later pushes eligibility out again.
+        lastProbeMs = 120_000L
+        assertFalse(overflowProbeEligible(149_999L, lastLiveMs, lastProbeMs, quiet))
+        assertTrue(overflowProbeEligible(150_000L, lastLiveMs, lastProbeMs, quiet))
+    }
+
+    @Test
+    fun overflowProbeEligibleRequiresBothQuietWindows() {
+        val quiet = 30_000L
+        // Accepted event recently bumped liveness: probe waits even
+        // though the probe/marker timestamp is ancient.
+        assertFalse(overflowProbeEligible(169_999L, 140_000L, 100_000L, quiet))
+        assertTrue(overflowProbeEligible(170_000L, 140_000L, 100_000L, quiet))
+        // After an (inconclusive) probe attempt stamps lastProbeMs,
+        // the next probe is a full quiet window later, not next poll:
+        // the fence releases and the pending resync stays retryable
+        // exactly at the window edge (probe timeout semantics (c):
+        // engine timeout shape is matched-not-active, asserted
+        // inconclusive in sessionStatusMismatchOrNoActive... above).
+        assertFalse(overflowProbeEligible(229_999L, 0L, 200_000L, quiet))
+        assertTrue(overflowProbeEligible(230_000L, 0L, 200_000L, quiet))
+    }
 }
