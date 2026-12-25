@@ -106,6 +106,7 @@ fun RouterScreen(
     val statusColors = LocalStatusColors.current
     val spacing = AragentSpacingTokens
     val dimens = AragentDimensTokens
+    val touchTargetModifier = Modifier.heightIn(min = dimens.touchTarget)
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
@@ -184,41 +185,38 @@ fun RouterScreen(
                                 contentDescription = portDescription
                             },
                     )
-                    if (state.running) {
+                    // Keyed on running so a flip recreates the button, as the
+                    // former if/else branches did (no focus/interaction carry-over).
+                    key(state.running) {
                         FilledTonalButton(
-                            onClick = onStop,
+                            onClick = if (state.running) onStop else onStart,
                             enabled = !state.busy,
                             contentPadding = PaddingValues(
                                 horizontal = spacing.lg,
                                 vertical = spacing.xs,
                             ),
-                            modifier = Modifier.heightIn(min = dimens.touchTarget),
+                            modifier = touchTargetModifier,
                         ) {
                             Icon(
-                                imageVector = AragentIcons.Outlined.Stop,
+                                imageVector = if (state.running) {
+                                    AragentIcons.Outlined.Stop
+                                } else {
+                                    Icons.Outlined.PlayArrow
+                                },
                                 contentDescription = null,
                                 modifier = Modifier.size(dimens.iconSmMd),
                             )
                             Spacer(Modifier.width(spacing.xs))
-                            Text(stringResource(R.string.router_action_stop), maxLines = 1)
-                        }
-                    } else {
-                        FilledTonalButton(
-                            onClick = onStart,
-                            enabled = !state.busy,
-                            contentPadding = PaddingValues(
-                                horizontal = spacing.lg,
-                                vertical = spacing.xs,
-                            ),
-                            modifier = Modifier.heightIn(min = dimens.touchTarget),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(dimens.iconSmMd),
+                            Text(
+                                text = stringResource(
+                                    if (state.running) {
+                                        R.string.router_action_stop
+                                    } else {
+                                        R.string.router_action_start
+                                    },
+                                ),
+                                maxLines = 1,
                             )
-                            Spacer(Modifier.width(spacing.xs))
-                            Text(stringResource(R.string.router_action_start), maxLines = 1)
                         }
                     }
                     Box {
@@ -243,7 +241,7 @@ fun RouterScreen(
                                         menuOpen = false
                                         openInBrowser(context, panelUrl)
                                     },
-                                    modifier = Modifier.heightIn(min = dimens.touchTarget),
+                                    modifier = touchTargetModifier,
                                 )
                             }
                             if (panelUrl != null && canGoBack) {
@@ -253,7 +251,7 @@ fun RouterScreen(
                                         menuOpen = false
                                         webViewRef?.goBack()
                                     },
-                                    modifier = Modifier.heightIn(min = dimens.touchTarget),
+                                    modifier = touchTargetModifier,
                                 )
                             }
                             if (panelUrl != null && panelFailure == null) {
@@ -272,7 +270,7 @@ fun RouterScreen(
                                             }
                                         }
                                     },
-                                    modifier = Modifier.heightIn(min = dimens.touchTarget),
+                                    modifier = touchTargetModifier,
                                 )
                             } else if (panelUrl == null) {
                                 AragentMenuItem(
@@ -281,7 +279,7 @@ fun RouterScreen(
                                         menuOpen = false
                                         onRefresh()
                                     },
-                                    modifier = Modifier.heightIn(min = dimens.touchTarget),
+                                    modifier = touchTargetModifier,
                                 )
                             }
                             state.baseUrl?.let { url ->
@@ -299,7 +297,7 @@ fun RouterScreen(
                                             menuOpen = false
                                         }
                                     },
-                                    modifier = Modifier.heightIn(min = dimens.touchTarget),
+                                    modifier = touchTargetModifier,
                                 )
                             }
                         }

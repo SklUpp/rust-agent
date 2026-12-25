@@ -335,12 +335,13 @@ private fun ModelPickerRow(
     val favoriteDescription = stringResource(
         if (favorite) R.string.model_favorite_remove else R.string.model_favorite_add,
     )
+    val subtitle = buildList {
+        if (model.provider.isNotBlank()) add(model.provider)
+        addAll(badges)
+    }.joinToString(" · ")
     ListRowItem(
         title = model.headline,
-        subtitle = listOf(model.provider)
-            .filter { it.isNotBlank() }
-            .plus(badges)
-            .joinToString(" · "),
+        subtitle = subtitle,
         selected = selected,
         selectable = true,
         onClick = onSelect,

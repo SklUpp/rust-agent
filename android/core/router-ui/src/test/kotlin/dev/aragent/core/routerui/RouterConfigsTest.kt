@@ -2,7 +2,6 @@ package dev.aragent.core.routerui
 
 import java.io.File
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -54,8 +53,6 @@ class RouterConfigsTest {
             """{"stateDir":"/data/user/0/dev.aragent/files/router","port":8199,"config":{"host":"127.0.0.1","port":8199,"api-keys":["api-key"],"request-retry":0,"logging-to-file":true,"logs-max-total-size-mb":5,"remote-management":{"secret-key":"management-secret","allow-remote":false,"disable-auto-update-panel":true}}}""",
             json,
         )
-        assertFalse(json.contains("fallbackDNS"))
-        assertFalse(json.contains("openCodeKey"))
     }
 
     @Test

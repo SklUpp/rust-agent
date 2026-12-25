@@ -267,11 +267,12 @@ private fun StatusWaveDotIndicator(
     val spread = 1f - clampedCollapse
     // Triangle apex factor: 0 at both ends, 1 mid-collapse.
     val triangle = sin(PI.toFloat() * clampedCollapse)
+    val quarterTurn = PI.toFloat() / 2f
     Box(
         modifier = modifier.size(width = dotSize + step * 2, height = dotSize + amplitude * 2),
     ) {
         for (index in -1..1) {
-            val wave = sin(phase + index * (PI.toFloat() / 2f))
+            val wave = sin(phase + index * quarterTurn)
             val alpha = if (index == 0) 1f - 0.55f * clampedCollapse else spread
             val apexLift = if (index == 0) amplitude * 2f * triangle else 0.dp
             Box(

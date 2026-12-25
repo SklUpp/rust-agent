@@ -162,7 +162,7 @@ fun rememberCopiedState(
 fun rememberClipboardCopy(): (text: String, afterCopy: suspend () -> Unit) -> Unit {
     val clipboard = LocalClipboard.current
     val coroutineScope = rememberCoroutineScope()
-    return remember(clipboard, coroutineScope) {
+    return remember(clipboard) {
         { text: String, afterCopy: suspend () -> Unit ->
             coroutineScope.launch {
                 clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(null, text)))
@@ -200,6 +200,11 @@ fun AragentCopyButton(
     val copyDescription = contentDescription ?: stringResource(R.string.copy)
     val copiedDesc = copiedDescription ?: stringResource(R.string.copied)
     val onCopy = { copyText(text) { copiedState.markCopied() } }
+    val copyIcon = if (copiedState.copied) {
+        AragentIcons.Outlined.Check
+    } else {
+        AragentIcons.Outlined.ContentCopy
+    }
     when (variant) {
         AragentCopyButtonVariant.Icon -> IconButton(
             onClick = onCopy,
@@ -207,11 +212,7 @@ fun AragentCopyButton(
             modifier = modifier.size(LocalAragentDimensTokens.current.touchTarget),
         ) {
             Icon(
-                imageVector = if (copiedState.copied) {
-                    AragentIcons.Outlined.Check
-                } else {
-                    AragentIcons.Outlined.ContentCopy
-                },
+                imageVector = copyIcon,
                 contentDescription = if (copiedState.copied) copiedDesc else copyDescription,
                 // Unspecified while disabled so IconButton's disabled
                 // content color still dims the glyph.
@@ -234,11 +235,7 @@ fun AragentCopyButton(
             modifier = modifier,
         ) {
             Icon(
-                imageVector = if (copiedState.copied) {
-                    AragentIcons.Outlined.Check
-                } else {
-                    AragentIcons.Outlined.ContentCopy
-                },
+                imageVector = copyIcon,
                 contentDescription = if (copiedState.copied) {
                     copiedDescription
                 } else {

@@ -27,7 +27,7 @@ object RouterConfigs {
 
     /** Known loopback URL used to initialize the server before the router is ready. */
     fun defaultBaseUrl(port: Int): String {
-        require(port in 1..65535) { "invalid router port" }
+        requireValidPort(port)
         return "http://127.0.0.1:$port"
     }
 
@@ -40,7 +40,7 @@ object RouterConfigs {
         fallbackDns: List<String> = emptyList(),
     ): String {
         require(stateDir.isAbsolute) { "stateDir must be absolute" }
-        require(port in 1..65535) { "invalid router port" }
+        requireValidPort(port)
         require(apiKey.isNotBlank()) { "apiKey must not be blank" }
         require(managementSecret.isNotBlank()) { "managementSecret must not be blank" }
 
@@ -86,4 +86,8 @@ object RouterConfigs {
 
     /** Appends the OpenAI-compatible path to the router's advertised base URL. */
     fun openAiBaseUrl(routerBaseUrl: String): String = routerBaseUrl.trimEnd('/') + "/v1"
+
+    private fun requireValidPort(port: Int) {
+        require(port in 1..65535) { "invalid router port" }
+    }
 }

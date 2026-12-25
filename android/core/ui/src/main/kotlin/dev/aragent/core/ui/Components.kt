@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -120,15 +119,10 @@ fun LeftStripe(
         modifier = modifier
             .width(3.dp)
             .fillMaxHeight()
-            .padding(vertical = verticalInset),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(if (rounded) Modifier.clip(RoundedCornerShape(999.dp)) else Modifier)
-                .background(color),
-        )
-    }
+            .padding(vertical = verticalInset)
+            .then(if (rounded) Modifier.clip(RoundedCornerShape(999.dp)) else Modifier)
+            .background(color),
+    )
 }
 
 /** Colour-only status marker that still exposes its state to accessibility. */
@@ -229,7 +223,6 @@ fun ListRowItem(
     onLongClickLabel: String? = null,
 ) {
     val clickable = onClick != null || onLongClick != null
-    val rowSelected = selected
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -262,7 +255,7 @@ fun ListRowItem(
             )
             .semantics {
                 if (clickable) role = if (selectable) Role.RadioButton else Role.Button
-                this.selected = rowSelected
+                this.selected = selected
             },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.md),
@@ -416,6 +409,7 @@ fun AragentAlertDialog(
     dismissLabel: String? = null,
     onDismiss: () -> Unit = onDismissRequest,
 ) {
+    val buttonModifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget)
     AlertDialog(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
@@ -434,7 +428,7 @@ fun AragentAlertDialog(
             TextButton(
                 onClick = onConfirm,
                 enabled = confirmEnabled,
-                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+                modifier = buttonModifier,
             ) {
                 Text(
                     text = confirmLabel,
@@ -446,7 +440,7 @@ fun AragentAlertDialog(
             {
                 TextButton(
                     onClick = onDismiss,
-                    modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+                    modifier = buttonModifier,
                 ) {
                     Text(dismissLabel)
                 }

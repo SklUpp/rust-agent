@@ -1043,8 +1043,6 @@ private fun SessionRow(
     val rawModel = session.model.trim().ifBlank {
         if (isCurrent) currentModel.trim() else ""
     }
-    val meta = listOfNotNull(age, size, rawModel.takeIf { it.isNotBlank() })
-        .joinToString(" | ")
     var menuOpen by remember(session.id) { mutableStateOf(false) }
     val statusColors = LocalStatusColors.current
     val openDescription = stringResource(R.string.sessions_open_description, title)
@@ -1052,7 +1050,7 @@ private fun SessionRow(
         ListRowItem(
             title = title,
             subtitle = path,
-            meta = meta,
+            meta = listOfNotNull(age, size, rawModel.takeIf { it.isNotBlank() }).joinToString(" | "),
             selected = isCurrent,
             enabled = canOpen,
             onClick = onOpen,
@@ -1075,27 +1073,28 @@ private fun SessionRow(
                 }
             },
             trailing = {
-                if (session.corrupt) {
+                val badges = listOfNotNull(
+                    if (session.corrupt) {
+                        stringResource(R.string.sessions_corrupt) to MaterialTheme.colorScheme.error
+                    } else {
+                        null
+                    },
+                    if (needsYou) {
+                        stringResource(R.string.sessions_needs_you) to statusColors.warning
+                    } else {
+                        null
+                    },
+                    if (isCurrent) {
+                        stringResource(R.string.sessions_current) to statusColors.warning
+                    } else {
+                        null
+                    },
+                )
+                for ((text, color) in badges) {
                     Text(
-                        text = stringResource(R.string.sessions_corrupt),
+                        text = text,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                        maxLines = 1,
-                    )
-                }
-                if (needsYou) {
-                    Text(
-                        text = stringResource(R.string.sessions_needs_you),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = statusColors.warning,
-                        maxLines = 1,
-                    )
-                }
-                if (isCurrent) {
-                    Text(
-                        text = stringResource(R.string.sessions_current),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = LocalStatusColors.current.warning,
+                        color = color,
                         maxLines = 1,
                     )
                 }
@@ -1165,17 +1164,14 @@ private fun RenameSessionDialog(
         onConfirm = { onConfirm(trimmed) },
         confirmEnabled = trimmed.isNotEmpty(),
         dismissLabel = stringResource(R.string.cancel),
-        onDismiss = onDismiss,
         content = {
-            Column(verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm)) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    singleLine = true,
-                    placeholder = { Text(stringResource(R.string.sessions_rename_hint)) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                singleLine = true,
+                placeholder = { Text(stringResource(R.string.sessions_rename_hint)) },
+                modifier = Modifier.fillMaxWidth(),
+            )
         },
     )
 }
@@ -1216,7 +1212,6 @@ private fun DeleteSessionDialog(
             MaterialTheme.colorScheme.onSurfaceVariant
         },
         dismissLabel = stringResource(R.string.cancel),
-        onDismiss = onDismiss,
     )
 }
 
