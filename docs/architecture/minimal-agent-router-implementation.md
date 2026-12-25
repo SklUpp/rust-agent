@@ -2475,6 +2475,24 @@ UI (chat-ui, этот батч + хвосты прошлого):
   → `gh run rerun --failed` → success. APK: 54 995 322 B,
   sha256 `4d4195b2…4225f9bf`, `~/apk/agent-4fa83285/`.
 
+- Фолд-компенсация в обратном `LazyColumn` (2026-12-25):
+  `4025660b` — `FoldVisibility` переписан на `Layout` с
+  пофреймовой высотой/альфой (`withFrameNanos`, 220 мс,
+  `FastOutSlowInEasing`) и `FoldScrollCompensation` /
+  `LocalFoldScrollCompensation`: раскрытие держит верхнюю кромку
+  закреплённой через `dispatchRawDelta` с учётом `roomBelow`
+  (минимум 48dp), бюджета consumed-пикселей и вложенных
+  `FoldRefundGroup` (refund при сворачивании/`takeAll`,
+  `rememberSaveable` для `compensatedPx`); интервалы
+  `Arrangement.spacedBy` убраны из карточки и перенесены в тело
+  фолда; `AgentChatScreen` предоставляет компенсацию из
+  `remember(listState, state.sessionId)`, `follow=false` при
+  раскрытии. Ревью `RevFoldA` — APPROVE. `6366c9ae` — фикс
+  компиляции (`CompositionLocalProvider` импорт, видимость
+  `FoldRefundGroup.Entry`). CI на `6366c9ae`: Aragent CI
+  `51789151549` success, Android APK `51789151452` success
+  (APK не скачивался — перекрыт следующим батчем).
+
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
 слоистая архитектура (архив вне git: `docs/architecture/native-android-agent-architecture.md`),

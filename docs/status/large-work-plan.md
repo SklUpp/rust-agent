@@ -223,6 +223,32 @@ L11 dead weight & split-brain cleanup ── parallel, avoids active files
   6. `pi-shell/minimizer`: feature-gate (already in current batch — verify).
 - **Acceptance:** CI green; `.so`/eval cold-start not larger; lint/deny clean.
 
+## Global research backlog (deferred; prepare before each stream)
+
+Do not start these from memory or previous reports. Before each stream, run a fresh
+read-only scout pass that independently re-fetches the current upstream OMP TypeScript
+source at a pinned commit/tag and re-inspects the local code, then record an ADR or
+options table with pros/cons before edits.
+
+- **L4 typed IPC research:** OMP TS protocol/event schemas, generated types and
+  forward-compatibility rules; compare `protocol.rs`, `gen-protocol-dto.py`,
+  `ProtocolDtos.kt`, and manual `AgentChatViewModel` parsing.
+- **L5 core boundary/OCP research:** OMP TS tool registry/context/policy composition;
+  map against `ports.rs`, `ToolContext`, `ToolRegistry`, `PolicyConfig`.
+- **L6 typed cwd research:** OMP TS shell/exec cwd contract and error semantics; map
+  against `args.rs#bash_command_with_cwd` and `shell.rs#parse_wrapped_cwd` plus
+  Android `ContainedRoot`.
+- **L7 God-ViewModel research:** OMP TS agent/session/controller and event-projection
+  boundaries; map against `AgentChatViewModel` and `AgentChatScreen` composables.
+- **L8 Compose stability research:** local measurement/audit of recomposition, `@Immutable`
+  mutation sites, string discriminants, sync I/O in composition, debounce/scroll keys.
+- **L9 design-system research:** local token/component inventory and `design-patterns.md`
+  audit for legacy vs AMOLED/`LeftStripe` primitives; requires L8 decisions.
+- **L10 tool presentation research:** OMP TS tool renderers/summary/facts and JSON
+  parsing primitives; map against `ToolPresentation.kt`, `ChatToolCards.kt`, `TurnDigest.kt`.
+- **L11b legacy stack research:** depends on the legacy-stack decision and the
+  `LegacyStackAudit` inventory; do not merge legacy and new code before deciding.
+
 ## Open decisions needing user confirmation
 
 1. **Legacy stack:** keep it frozen in `-PincludeLegacy=true`, or extract shared infrastructure into a module?
