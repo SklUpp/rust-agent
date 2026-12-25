@@ -1006,10 +1006,9 @@ done"#;
 		assert!(drain_taken, "stderr drain task was not taken by shutdown");
 		let first = Arc::clone(&kernel);
 		let second = Arc::clone(&kernel);
-		tokio::time::timeout(
-			Duration::from_secs(5),
-			tokio::join!(async move { first.shutdown().await }, async move { second.shutdown().await }),
-		)
+		tokio::time::timeout(Duration::from_secs(5), async move {
+			tokio::join!(first.shutdown(), second.shutdown());
+		})
 		.await
 		.expect("repeat/concurrent shutdown hung");
 		let env = HashMap::new();

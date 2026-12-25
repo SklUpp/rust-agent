@@ -1009,53 +1009,53 @@ mod parser_tests {
 
 	#[test]
 	fn content_and_tool_calls_mix() {
-		let chunk = chunk(
+		let parsed = chunk(
 			r#"{"choices":[{"delta":{"content":"hi ","reasoning_content":"think","tool_calls":[{"index":0,"id":"call-1","function":{"name":"read","arguments":"{\"path\":"}}]}}]}"#,
 		);
-		assert_eq!(chunk.content.as_deref(), Some("hi "));
-		assert_eq!(chunk.reasoning.as_deref(), Some("think"));
-		let delta = &chunk.tool_call_deltas[0];
+		assert_eq!(parsed.content.as_deref(), Some("hi "));
+		assert_eq!(parsed.reasoning.as_deref(), Some("think"));
+		let delta = &parsed.tool_call_deltas[0];
 		assert_eq!(delta.name.as_deref(), Some("read"));
 		assert_eq!(delta.arguments_delta.as_deref(), Some("{\"path\":"));
 	}
 
 	#[test]
 	fn object_form_arguments_and_call_level_fallback() {
-		let chunk = chunk(
+		let parsed = chunk(
 			r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"write","arguments":{"path":"a","nested":{"x":1}}}},{"index":1,"id":"c2","name":"bash","arguments":{"command":"ls"}}]}}]}"#,
 		);
 		assert_eq!(
-			chunk.tool_call_deltas[0].arguments_object,
+			parsed.tool_call_deltas[0].arguments_object,
 			Some(json!({"path": "a", "nested": {"x": 1}}))
 		);
 		assert_eq!(
-			chunk.tool_call_deltas[1].arguments_object,
+			parsed.tool_call_deltas[1].arguments_object,
 			Some(json!({"command": "ls"}))
 		);
 		// Empty string-form function arguments fall back to call-level.
-		let chunk = chunk(
+		let parsed = chunk(
 			r#"{"choices":[{"delta":{"tool_calls":[{"id":"c1","function":{"name":"read","arguments":""},"arguments":"{}"}]}}]}"#,
 		);
-		assert_eq!(chunk.tool_call_deltas[0].arguments_delta.as_deref(), Some("{}"));
+		assert_eq!(parsed.tool_call_deltas[0].arguments_delta.as_deref(), Some("{}"));
 	}
 
 	#[test]
 	fn lenient_content_shapes() {
 		// Numeric content is dropped, not an error; the tool call survives.
-		let chunk = chunk(
+		let parsed = chunk(
 			r#"{"choices":[{"delta":{"content":42,"tool_calls":[{"index":0,"id":"c1","function":{"name":"read","arguments":"{}"}}]}}]}"#,
 		);
-		assert_eq!(chunk.content, None);
-		assert_eq!(chunk.tool_call_deltas.len(), 1);
+		assert_eq!(parsed.content, None);
+		assert_eq!(parsed.tool_call_deltas.len(), 1);
 		// Object-form text is trimmed; numeric reasoning folds to None.
-		let chunk = chunk(r#"{"choices":[{"delta":{"content":{"text":" part "},"reasoning":7}}]}"#);
-		assert_eq!(chunk.content.as_deref(), Some("part"));
-		assert_eq!(chunk.reasoning, None);
+		let parsed = chunk(r#"{"choices":[{"delta":{"content":{"text":" part "},"reasoning":7}}]}"#);
+		assert_eq!(parsed.content.as_deref(), Some("part"));
+		assert_eq!(parsed.reasoning, None);
 		// Array-of-parts content joins in order.
-		let chunk = chunk(
+		let parsed = chunk(
 			r#"{"choices":[{"delta":{"content":[{"type":"text","text":"hi "},{"type":"text","text":"there"}]}}]}"#,
 		);
-		assert_eq!(chunk.content.as_deref(), Some("hi there"));
+		assert_eq!(parsed.content.as_deref(), Some("hi there"));
 	}
 
 	#[test]
@@ -1084,18 +1084,18 @@ mod parser_tests {
 		assert!(chunk(r#"{"choices":null,"usage":{"total_tokens":3}}"#).usage.is_some());
 		assert!(parse_sse_data("{}").is_none(), "empty ping is skipped");
 		assert!(parse_sse_data(r#"{"unexpected":true}"#).is_none(), "unknown frame is skipped");
-		let chunk = chunk(r#"{"choices":[]}"#);
-		assert_eq!(chunk.content, None);
-		assert!(chunk.usage.is_none());
+		let parsed = chunk(r#"{"choices":[]}"#);
+		assert_eq!(parsed.content, None);
+		assert!(parsed.usage.is_none());
 	}
 
 	#[test]
 	fn embedded_error_frames() {
 		assert!(frame_error(r#"{"error":{"message":"boom","type":"server_error"}}"#).contains("boom"));
 		// Error plus choices: content parses, error rides along.
-		let chunk = chunk(r#"{"error":{"message":"boom"},"choices":[{"delta":{"content":"hi"}}]}"#);
-		assert_eq!(chunk.content.as_deref(), Some("hi"));
-		assert!(chunk.embedded_error.is_some());
+		let parsed = chunk(r#"{"error":{"message":"boom"},"choices":[{"delta":{"content":"hi"}}]}"#);
+		assert_eq!(parsed.content.as_deref(), Some("hi"));
+		assert!(parsed.embedded_error.is_some());
 		assert!(frame_error(r#"{"type":"error","message":"bad","code":500}"#).contains("bad"));
 	}
 
