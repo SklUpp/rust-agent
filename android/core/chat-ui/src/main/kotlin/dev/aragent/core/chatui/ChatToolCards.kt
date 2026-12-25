@@ -115,14 +115,8 @@ import kotlinx.coroutines.withContext
  * instant is missing/non-positive, or when the elapsed time is negative.
  * Sub-second elapsed renders as `Nms` (including `0ms`).
  */
-internal fun toolElapsedLabel(tool: ToolRun): String? {
-    if (tool.running || tool.isError) return null
-    val start = tool.startedAt ?: return null
-    val finish = tool.finishedAt ?: return null
-    val elapsedMs = finish - start
-    if (elapsedMs < 0L) return null
-    return formatDuration(elapsedMs)
-}
+internal fun toolElapsedLabel(tool: ToolRun): String? =
+    if (tool.running || tool.isError) null else toolPillLabel(tool, nowMs = 0L)
 
 /**
  * Leading semantic stripe for a highlighted block: 3dp rounded bar at
@@ -205,30 +199,32 @@ internal fun runningElapsedTickEnabled(tool: ToolRun): Boolean =
 internal fun toolPillLabel(tool: ToolRun, nowMs: Long): String? {
     if (tool.running) return runningElapsedLabel(tool, nowMs)
     val start = tool.startedAt ?: tool.createdAt ?: return null
-    // Interrupted tools may lack finished_at (engine fold gap):
-    // fall back to createdAt so the pill still shows a duration
-    // instead of appearing only after re-scroll/reload (QA). The
-    // backend `duration_ms` field (planner contract A) replaces
-    // this arithmetic entirely.
     val finish = tool.finishedAt ?: tool.createdAt ?: return null
     val elapsedMs = finish - start
-    if (elapsedMs < 0L) return null
+    // Zero/negative elapsed (interrupted fallback start==finish, or
+    // instant tools) renders NO pill — a bogus `0ms` chip per replayed
+    // row is worse than none (pass-2 audit). Backend `duration_ms`
+    // replaces this arithmetic entirely.
+    if (elapsedMs <= 0L) return null
     return formatDuration(elapsedMs)
 }
 
 /** Zero-width-space break opportunities after path/command
  *  separators (user QA: header wraps at natural points instead of
- *  horizontal scroll). Break AFTER: `/` (not `//` scheme), `_`, `-`,
- *  `=`, `,` between non-spaces; `.`/`:` between word chars; `&`/`;`/`>`
- *  shell chains; closing brackets/quotes; and long runs (>18 chars
- *  without spaces). ZWSP is invisible — pure break hints. */
+ *  horizontal scroll). Break AFTER: `/` (not `//` scheme), `\`, `_`,
+ *  `-` (not digit-digit), `=`, `,`, `$`, `"`, `'`, backtick, `(`, `|`,
+ *  `+`, `<`; `.`/`:` only BETWEEN LETTERS (never inside numbers like
+ *  `3.5`/`1,000`); `&`/`;`/`>` shell chains; closing brackets/quotes;
+ *  and long letter/digit runs (>18 chars without spaces). ZWSP is
+ *  invisible — pure break hints. */
 internal fun insertHeaderBreaks(text: String): String {
-    if (text.length < 24) return text
+    if (text.length < 8) return text
     val out = StringBuilder(text.length + text.length / 8)
     var runStart = 0
     for (index in text.indices) {
         val ch = text[index]
         out.append(ch)
+        val prev = text.getOrNull(index - 1)
         val next = text.getOrNull(index + 1)
         val breakAfter = when (ch) {
             '/' -> next != '/' && next != null
@@ -262,12 +258,12 @@ internal fun aggregateDurationMs(tools: List<ToolRun>, nowMs: Long? = null): Lon
         val end = when {
             tool.finishedAt != null -> tool.finishedAt
             tool.running -> nowMs
-            else -> null
+            else -> tool.createdAt
         }
         if (start != null && end != null && end >= start) {
             minStart = minStart?.let { minOf(it, start) } ?: start
             maxEnd = maxEnd?.let { maxOf(it, end) } ?: end
-            if (tool.finishedAt != null) {
+            if (!tool.running) {
                 hasFinishedPair = true
                 sumMs += end - start
             }
@@ -654,13 +650,6 @@ fun ToolExecutionCard(
             val useFullCommand = (isBashTool || isEvalTool) && presentation.fullCommand.isNotBlank()
             val fullShown = expanded && contentVisible && !blankHeader
             val headerNameText = presentation.headerName.ifBlank { presentation.header }
-            val namePrefix = if (useFullCommand && !presentation.headerName.endsWith(":")) {
-                headerNameText + ": "
-            } else if (presentation.headerSegments.isEmpty()) {
-                headerNameText
-            } else {
-                headerNameText + presentation.headerFirstJoiner
-            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -700,7 +689,7 @@ fun ToolExecutionCard(
                                     SpanStyle(
                                         fontWeight = FontWeight.SemiBold,
                                         fontStyle = if (tool.name.equals("think", ignoreCase = true)) FontStyle.Italic else FontStyle.Normal,
-                                        color = accent,
+                                        color = titleColor,
                                     ),
                                 ) {
                                     append(headerNameText)
@@ -735,8 +724,11 @@ fun ToolExecutionCard(
                             },
                             style = toolTitleStyle(MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal), tool.name),
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            // Expanded+visible header wraps fully (pass-2:
+                            // a long first segment had no reveal path);
+                            // collapsed/content-hidden keeps 1-line ellipsis.
+                            maxLines = if (expanded && contentVisible) Int.MAX_VALUE else 1,
+                            overflow = if (expanded && contentVisible) TextOverflow.Clip else TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
                         // Time pill (execution duration of THIS element)
@@ -783,9 +775,9 @@ fun ToolExecutionCard(
                             append(proposedLabel)
                         } else if (diffStats != null) {
                             append(" [+")
-                            append(diffStats.first.toString())
+                            append(diffStats.added.toString())
                             append("/−")
-                            append(diffStats.second.toString())
+                            append(diffStats.removed.toString())
                             append("]")
                         }
                     }
@@ -1293,21 +1285,36 @@ private fun TodoBodyView(
                 else -> color
             }
             val rootPrefix = LocalWorkspaceRoot.current.trimEnd('/')
-            Text(
-                text = todoDisplayLine(line).let { if (rootPrefix.isBlank()) it else it.replace("$rootPrefix/", "") }.ifEmpty { " " },
-                style = AragentMono.label.copy(
-                    textDecoration = if (!isTodoErrorLine(line) && state == TodoLineState.DoneJustNow) {
-                        TextDecoration.LineThrough
-                    } else {
-                        TextDecoration.None
-                    },
-                ),
-                color = lineColor,
-                softWrap = true,
+            val statusString = when {
+                isTodoErrorLine(line) -> "blocked"
+                state == TodoLineState.DoneBefore || state == TodoLineState.DoneJustNow -> "completed"
+                state == TodoLineState.Current -> "in_progress"
+                else -> "pending"
+            }
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = spacing.lg * todoLineDepth(line, presentation.todoBeforeDoneTitles)),
-            )
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+            ) {
+                // Square/check/green-check glyphs, same set as the bar
+                // (pass-2: body rendered bare glyph-prefixed text).
+                TodoStatusIcon(status = statusString)
+                Text(
+                    text = todoDisplayLine(line).let { if (rootPrefix.isBlank()) it else it.replace("$rootPrefix/", "") }.ifEmpty { " " },
+                    style = AragentMono.label.copy(
+                        textDecoration = if (!isTodoErrorLine(line) && state == TodoLineState.DoneJustNow) {
+                            TextDecoration.LineThrough
+                        } else {
+                            TextDecoration.None
+                        },
+                    ),
+                    color = lineColor,
+                    softWrap = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
     if (!showAll && allLines.size > EXPANDED_LINE_CAP) {
@@ -1437,21 +1444,35 @@ private fun GrepGroupsView(
  *  tinted error; abandoned dims the outline. Single source for the
  *  todo floating bar and the todo tool-card body. */
 @Composable
-internal fun TodoStatusIcon(status: String, modifier: Modifier = Modifier) {
+fun TodoStatusIcon(status: String, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     val (icon, tint) = when (status) {
-        "completed" -> AragentIcons.Outlined.CheckBoxChecked to AragentStatusColors.current.success
+        "completed" -> AragentIcons.Outlined.CheckBoxChecked to LocalStatusColors.current.success
         "in_progress" -> AragentIcons.Outlined.CheckBoxChecked to colors.onSurface
         "blocked" -> AragentIcons.Outlined.CheckBoxOutline to colors.error
         "abandoned" -> AragentIcons.Outlined.CheckBoxOutline to colors.onSurfaceVariant.copy(alpha = 0.6f)
         else -> AragentIcons.Outlined.CheckBoxOutline to colors.onSurfaceVariant.copy(alpha = 0.75f)
     }
-    Icon(
-        imageVector = icon,
-        contentDescription = null,
-        tint = tint,
-        modifier = modifier.size(LocalAragentDimensTokens.current.iconSm),
-    )
+    val iconSize = LocalAragentDimensTokens.current.iconSm
+    Box(modifier = modifier.size(iconSize)) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(iconSize),
+        )
+        if (status == "blocked") {
+            // Error `!` inside the square frame (empty checkbox alone
+            // carried no blocked signal).
+            Text(
+                text = "!",
+                color = tint,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
+    }
 }
 
 /** One `details.images` entry (host shape: base64 `data` + `mimeType`;

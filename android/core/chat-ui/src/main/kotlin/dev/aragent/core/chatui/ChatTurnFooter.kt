@@ -175,13 +175,29 @@ fun ChatTurnFooter(
                     )
                 }
                 if (timeLabel.isNotEmpty()) {
+                    // Time ellipsizes under pressure but carries the
+                    // full label in semantics; duration is a separate
+                    // unweighted, never-ellipsized text (user QA).
                     Text(
-                        text = timeLabel,
+                        text = time ?: "",
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics { contentDescription = timeLabel },
                     )
+                    durationMs?.takeIf { it > 0L }?.let { elapsed ->
+                        Text(
+                            text = formatDuration(elapsed),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Visible,
+                        )
+                    }
                 }
             }
             if (showMetrics) {

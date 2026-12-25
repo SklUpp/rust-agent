@@ -246,8 +246,31 @@ fun TurnDigestRow(
         // the pre-digest era); the wrapper only appears at >=2 tools
         // INSIDE this composable, so no row type/key swap occurs —
         // LazyColumn still sees one TurnDigest row whose content
-        // grows a header + siblings.
-        Box(modifier = modifier.fillMaxWidth()) {
+        // grows a header + siblings. Cancelled single tools get the
+        // same square + 3dp stripe chrome as the multi path (only
+        // while cancelled; settled non-cancelled stays plain).
+        val singleCancelled = !tools.first().running && digestIsCancelled(outcome)
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .then(
+                    if (singleCancelled) {
+                        Modifier
+                            .clip(RoundedCornerShape(0.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .drawBehind {
+                                drawRect(
+                                    color = MaterialTheme.colorScheme.error,
+                                    topLeft = androidx.compose.ui.geometry.Offset(0f, 0f),
+                                    size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height),
+                                )
+                            }
+                            .padding(horizontal = LocalAragentSpacingTokens.current.xs)
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
             toolCardsContent(tools)
         }
         return
@@ -258,9 +281,9 @@ fun TurnDigestRow(
     var expanded by rememberSaveable(turnKey) { mutableStateOf(false) }
     // Turn duration pill (footer turn-time stays textual): same pill
     // style, immediately after the execution-time pill. While running
-    // the exec pill already ticks live, so the turn pill is suppressed;
-    // on settled turns both pills always render (QA: identical labels
-    // are preferable to a missing turn time).
+    // the exec pill already ticks live, so the turn pill is suppressed.
+    // On settled turns it renders unless its label duplicates the
+    // aggregate exec pill (span covering the whole turn).
     val turnPillLabel = turnPillLabelOf(digest)
     // Cancelled turn: red 3dp left indicator + square corners while
     // the indicator is active; plain rounded card otherwise.
@@ -338,25 +361,28 @@ fun TurnDigestRow(
                 overflow = TextOverflow.Ellipsis,
             )
             DigestTimePill(tools)
-            // Turn pill always renders on settled turns (QA), even
-            // when its label equals the aggregate exec label.
-            turnPillLabel?.let { TimePill(label = it) }
+            // Turn pill on settled turns, suppressed when identical
+            // to the aggregate exec pill above (duplicate pills for
+            // one span read as a rendering bug).
+            val execPillLabel = if (digest.isRunning) null else aggregatePillLabel(tools)
+            if (turnPillLabel != null && turnPillLabel != execPillLabel) {
+                TimePill(label = turnPillLabel)
+            }
             if (expanded) {
                 ChevronGlyph(expanded = expanded)
             }
         }
         FoldVisibility(visible = expanded) {
-            // One low-tone container groups the turn's flat tool cards;
-            // the inner cards keep their own surfaceContainer look
-            // (hierarchy ladder: background < digest Low < cards
-            // Container — one step apart, never bright; nesting is
-            // readable by tone alone).
+            // Hierarchy ladder, one neutral step apart each (user QA:
+            // nested elements must read clearly, never bright):
+            // background #000 < digest container Low #05 < tool cards
+            // Container #0B < highlighted/active surfaces #1A. The
+            // inner group Box carries NO fill of its own — cards sit
+            // directly on the digest tone, one step up.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = LocalAragentSpacingTokens.current.xs, bottom = LocalAragentSpacingTokens.current.xs)
-                    .clip(MaterialTheme.shapes.small)
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
                     .padding(horizontal = LocalAragentSpacingTokens.current.xxs, vertical = LocalAragentSpacingTokens.current.sm),
             ) {
                 Column(

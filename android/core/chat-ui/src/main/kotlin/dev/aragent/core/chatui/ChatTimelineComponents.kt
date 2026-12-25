@@ -369,6 +369,12 @@ fun AssistantMessageCard(
                 }
 
                 if (message.thinking.isNotEmpty()) {
+                    // Compact (agent-app) path: thinking text is not
+                    // inline-selectable — copy goes through the card
+                    // long-press menu (owner decision recorded in the
+                    // audit pass). The feature/chat path passes
+                    // selectable = true and wraps blocks in
+                    // SelectionContainer.
                     ThinkingBlock(
                         message = message,
                         selectable = !compact,

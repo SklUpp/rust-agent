@@ -154,9 +154,11 @@ class RowsGroupingTest {
         assertEquals(1, segments.size)
         assertEquals(listOf("first part", "second part"), segments[0].thinkingParts)
         val message = (segments[0].entry as ChatTimelineItem.Message).message
-        // Identity follows the streaming message so the feed
-        // filter withholds the merged row into the dock.
-        assertEquals("th2", message.id)
+        // Phase-stable identity: the merged row keeps the FIRST
+        // entry's id for the whole phase (never flips to the
+        // streaming id mid-phase); streaming state still follows
+        // the tail entry.
+        assertEquals("th1", message.id)
         assertEquals("first part\n\nsecond part", message.thinking)
         assertTrue(message.streaming)
     }

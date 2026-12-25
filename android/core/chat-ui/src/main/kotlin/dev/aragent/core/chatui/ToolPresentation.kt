@@ -789,11 +789,17 @@ internal fun askBodyText(args: Map<String, JsonValue>?, tool: ToolRun): String? 
             ?: partialStringField(tool.argsPreview, "question")
         single?.trim()?.takeIf { it.isNotEmpty() }?.let { lines += it }
     }
-    if (lines.isEmpty()) return null
     // Cancelled ask (user QA): the header row turns red; the body
     // never shows the `cancelled: operation cancelled` error text.
     val cancelled = tool.errorCode.equals("cancelled", true) ||
-        tool.errorCode.equals("canceled", true) || tool.isError && tool.output.contains("cancelled", ignoreCase = true)
+        tool.errorCode.equals("canceled", true) ||
+        tool.errorCode.equals("aborted", true) ||
+        tool.errorCode.equals("interrupted", true) ||
+        (tool.isError && tool.output.contains("cancelled", ignoreCase = true))
+    // Empty string (not null) for cancelled rows with no parsable
+    // question: null would fall back to raw outputText at the call
+    // site and leak the cancelled prose into the body.
+    if (lines.isEmpty()) return if (cancelled) "" else null
     val answers = if (cancelled) "" else tool.output.trim()
     return if (answers.isEmpty()) {
         lines.joinToString("\n")
@@ -1254,14 +1260,21 @@ internal fun todoCountsOf(
     return if (active + upcoming + done > 0) TodoCounts(active, upcoming, done) else null
 }
 
-/** Todo body line with tree glyphs (`├─`/`└─`) removed; status glyphs,
- *  roman phase numbers and checkbox text are kept verbatim. */
+/** Todo body line with tree glyphs (`├─`/`└─`), a leading checkbox
+ *  (`[ ]`/`[x]`) and a leading state glyph removed: the body renders
+ *  [TodoStatusIcon] per row, so raw markers would duplicate it.
+ *  Roman phase numbers and the remaining text stay verbatim. */
 internal fun todoDisplayLine(line: String): String {
-    val trimmed = line.trimStart()
-    return when {
-        trimmed.startsWith("├─") || trimmed.startsWith("└─") -> trimmed.drop(2).trim()
-        else -> line.trim()
-    }
+    var text = line.trim()
+    val hadTreePrefix = text.startsWith("├─") || text.startsWith("└─")
+    if (hadTreePrefix) text = text.drop(2).trim()
+    text = when {
+        text.startsWith("[ ]") -> text.drop(3)
+        text.startsWith("[x]") || text.startsWith("[X]") -> text.drop(3)
+        else -> text
+    }.trimStart()
+    val glyphs = if (hadTreePrefix) "●○■□☑☒✓✔!" else "●○■□☑☒✓✔"
+    return if (text.firstOrNull() in glyphs) text.drop(1).trimStart() else text
 }
 
 /** Indent depth of a todo body line: task rows (tree-prefixed or

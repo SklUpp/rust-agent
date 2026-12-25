@@ -516,12 +516,14 @@ internal fun AskCard(
                 Icon(
                     imageVector = AragentIcons.AutoMirrored.Outlined.Chat,
                     contentDescription = null,
+                    tint = if (ask.cancelled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                 )
                 Text(
                     text = stringResource(R.string.ask_required),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
+                    color = if (ask.cancelled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
                 WaitingAgeTag(ask.requestedAtMs)
@@ -557,6 +559,7 @@ internal fun AskCard(
                             .fillMaxWidth()
                             .selectable(
                                 selected = selected,
+                                enabled = !ask.cancelled,
                                 role = if (question.multi) Role.Checkbox else Role.RadioButton,
                             ) {
                                 val current = selections[question.id].orEmpty()
@@ -602,7 +605,7 @@ internal fun AskCard(
                     onValueChange = { text -> customs = customs + (question.id to text) },
                     label = { Text(stringResource(R.string.ask_other)) },
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = !submitting,
+                    enabled = !submitting && !ask.cancelled,
                 )
             }
             }
@@ -622,7 +625,7 @@ internal fun AskCard(
             ) {
                 OutlinedButton(
                     onClick = { onRespond(emptyList(), true) },
-                    enabled = !submitting,
+                    enabled = !submitting && !ask.cancelled,
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(stringResource(R.string.ask_cancel))
@@ -640,7 +643,7 @@ internal fun AskCard(
                             false,
                         )
                     },
-                    enabled = allAnswered && !submitting,
+                    enabled = allAnswered && !submitting && !ask.cancelled,
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(stringResource(R.string.ask_answer))

@@ -136,7 +136,10 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 	// every CPA-core wire (CPA passes DeepSeek usage through verbatim,
 	// openai_openai_response.go:38/:52; Claude/Codex translators
 	// synthesize inclusive prompts) — closes the hypothetical at ~6 lines.
-	let exclusive_prompt = match (prompt_tokens, deepseek_hit, deepseek_miss) {
+	// Hit may live only in prompt_tokens_details.cached_tokens
+	// (top-level stripped variant) — include it so shape F is
+	// detected there too (pass-2 tokens audit residual).
+	let exclusive_prompt = match (prompt_tokens, hit_any, deepseek_miss) {
 		(Some(prompt), Some(hit), Some(miss)) => prompt == miss && hit > 0 && prompt != hit.saturating_add(miss),
 		_ => false,
 	};
@@ -175,11 +178,17 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 	//    (no prompt) -> verbatim; disjoint by construction.
 	//  E Responses native {input:P, input_tokens_details:{cached:H, cache_write:W}}
 	//    -> (P-H-W, H, W): input_tokens inclusive here, so subtract —
-	//    detected by the presence of input_tokens_details (shape D
-	//    carries top-level cache counters, never details).
+	//    detected by counted fields inside input_tokens_details
+	//    (shape D carries top-level cache counters, never details;
+	//    an empty boilerplate details object must not flip shape D).
 	//  F exclusive {prompt:M, hit:H, miss:M} -> (M, H, explicit-or-None).
 	//  G miss-only {prompt:P, miss:M} -> (P-M, None, M) via fallback.
-	let responses_details_present = usage.contains_key("input_tokens_details");
+	let responses_details_present = usage
+		.get("input_tokens_details")
+		.and_then(|value| value.as_object())
+		.is_some_and(|details| {
+			details.contains_key("cached_tokens") || details.contains_key("cache_write_tokens")
+		});
 	let input_tokens = match prompt_tokens {
 		Some(prompt) if exclusive_prompt => Some(prompt),
 		Some(prompt) if deepseek_style => Some(prompt.saturating_sub(cache_read_tokens.unwrap_or(0))),

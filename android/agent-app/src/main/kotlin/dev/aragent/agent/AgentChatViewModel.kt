@@ -97,7 +97,11 @@ data class UiAsk(
     val questions: List<UiAskQuestion> = emptyList(),
     /** Receipt wall-clock ms; 0 = unknown (waiting-age tag hidden). */
     val requestedAtMs: Long = 0L,
-)
+    /** Turn ended cancelled/interrupted while this prompt was live:
+     *  the sheet stays visible in its cancelled (red, disabled)
+     *  state instead of vanishing silently. Cleared by the next
+     *  ask/session reset like any other cleared ask. */
+    val cancelled: Boolean = false,
 
 /** One answer submitted for an `ask` prompt (selected labels and/or free text). */
 data class UiAskAnswer(
@@ -482,7 +486,7 @@ class AgentChatViewModel(
                 .onSuccess { resultCode ->
                     if (generation != routerGeneration) return@launch
                     cancelRouterRefresh()
-                    if (isRouterStopSuccessful(resultCode)) {
+                    if (resultCode == 0) {
                         _state.update { it.copy(router = it.router.copy(busy = false)) }
                         refreshRouterStatus()
                     } else {
@@ -1584,7 +1588,10 @@ class AgentChatViewModel(
                             // Snapshot `ts` is the call-site instant;
                             // `finished_at` (additive engine field) the result.
                             startedAt = ts,
-                            finishedAt = item.longOrNull("finished_at"),
+                            // Additive engine field; absent on interrupted
+                            // rows — fall back to call ts so duration
+                            // arithmetic still yields a span.
+                            finishedAt = item.longOrNull("finished_at") ?: ts,
                             editContextBefore = item.stringOrNull("edit_context_before").orEmpty(),
                             editContextAfter = item.stringOrNull("edit_context_after").orEmpty(),
                             detailsJson = item.objectOrNull("details")?.toString().orEmpty(),
@@ -1596,12 +1603,18 @@ class AgentChatViewModel(
                             name = name,
                             args = args,
                             argsSummary = toolArgsSummary(args, name),
-                            output = "interrupted: $callId",
+                            // Unfinished snapshot row: no invented
+                            // "interrupted: <callId>" output text.
+                            // finishedAt = call ts keeps span
+                            // arithmetic defined; the pill guard
+                            // suppresses the resulting 0ms span.
+                            output = "",
                             running = false,
                             isError = true,
                             truncated = false,
                             createdAt = ts ?: nowMs(),
                             startedAt = ts,
+                            finishedAt = ts,
                             errorCode = "Cancelled",
                         )
                     }
@@ -1694,17 +1707,27 @@ class AgentChatViewModel(
             null
         }
         val timestamp = createdAt ?: nowMs()
+        // Status outranks the error object: a cancelled turn carrying
+        // an error payload must classify as cancel (role "cancel"),
+        // not as a failure (role "status") — otherwise the digest
+        // outcome never shows the cancelled indicator.
         return when {
+            status == "cancelled" || status == "canceled" -> ChatMessage(
+                id = id,
+                role = "cancel",
+                text = reason ?: message ?: "cancelled",
+                createdAt = timestamp,
+            )
+            status == "interrupted" -> ChatMessage(
+                id = id,
+                role = "cancel",
+                text = reason ?: message ?: "interrupted",
+                createdAt = timestamp,
+            )
             !message.isNullOrBlank() -> ChatMessage(
                 id = id,
                 role = "status",
                 text = message,
-                createdAt = timestamp,
-            )
-            status == "cancelled" -> ChatMessage(
-                id = id,
-                role = "cancel",
-                text = reason ?: "cancelled",
                 createdAt = timestamp,
             )
             status == "failed" -> ChatMessage(
@@ -3269,8 +3292,13 @@ class AgentChatViewModel(
                         pendingApprovals = emptyList(),
                         approvalReceipt = null,
                         approvalSubmitting = false,
-                        ask = null,
-                        askSubmitting = false,
+                        ask = if (status.equals("cancelled", true) || status.equals("canceled", true) ||
+                            status.equals("interrupted", true)
+                        ) {
+                            state.ask?.copy(cancelled = true)
+                        } else {
+                            null
+                        },
                         timeline = nextTimeline,
                         rateLimitRetryAfterMs = if (status.equals("failed", ignoreCase = true)) {
                             error?.longOrNull("retry_after_ms")?.takeIf { it > 0L }
@@ -3500,7 +3528,6 @@ class AgentChatViewModel(
     }
 }
 
-internal fun isRouterStopSuccessful(resultCode: Int): Boolean = resultCode == 0
 
 internal fun JsonObject.stringOrNull(key: String): String? =
     (this[key] as? JsonPrimitive)?.contentOrNull

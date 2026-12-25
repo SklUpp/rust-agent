@@ -2096,6 +2096,48 @@ python3 .github/scripts/check-docs.py
   manual /compact) не трогать без явной команды пользователя.
 - pi-builtins: android-shell фича срезает 20 утилит из shipped shell;
   выигрыш ограничен утилами, чьи зависимости не нужны keep-набору.
+- QA-батч после 3121a16a (2026-12-25; supersede fade/footer/stick/ask/todo/токенов
+  выше): fade — единый непрерывный градиент 36dp на `background` без
+  offset-ступеньки, пик smoothstep от snapshot-дистанции (рампа 48dp);
+  `animateScrollToItem(animationSpec)` заменён на `animateScrollBy`
+  (параметр отсутствует в доказуемых upstream foundation);
+  viewport-shrink — семантика предыдущей эмиссии (не running-max);
+  `programmaticScroll` захватывается внутри snapshot; stick idle
+  никогда не снимает пин по дистанции (рост последней строки),
+  снимает только активный user-scroll; футер: duration отдельным
+  неусекаемым текстом, время эллипсится с полным текстом в
+  semantics; ask-cancelled: единый детект шапки, тело подавляет
+  вывод при всех cancel-кодах и не протекает через fallback при
+  пустых questions, живой AskCard остаётся красным и disabled;
+  todo: иконка статуса в баре и теле (blocked — `!` в квадрате),
+  сырые глифы/checkbox-ы строк срезаются, кнопка бара 40dp;
+  digest: single-child cancelled получает те же square+stripe,
+  дублирующие одинаковые exec/turn пилюли подавлены; stream-filter
+  не прячет thinking-only строки и не дублирует text+thinking в доке;
+  unfinished snapshot-tool: output пуст (без фабрикации
+  `interrupted: <callId>`), finishedAt=call ts, 0ms-пилюля подавлена.
+- Usage-нормализация A–G (2026-12-25, supersede прежнего inclusive-only
+  чтения): exclusive-форма F детектируется по prompt==miss (включая
+  hit только в details), Responses-inclusive E — по counted-полям в
+  `input_tokens_details` (пустой объект форму D не переворачивает),
+  explicit write — first-positive цепочка. Расхождение с замороженным
+  pi-agent намеренное и зафиксировано в docs/status/patterns.md.
+- Row8-проверка планнера (2026-12-25): все текущие
+  `ToolExecution::failed` несут ApiError с кодом, но blank-code
+  достижим в replay исторических журналов и snapshot без error-объекта;
+  подстрочный fallback `isBenignSkip` сохранён осознанно.
+- Принятые остатки аудитов (2026-12-25, не дефекты батча): fade при
+  стриме висит над StreamingDock, а не над полем ввода; пилюля прыжка
+  без AnimatedVisibility; эллипсис target/grep-строк тела — по дизайну;
+  светлая/dynamic схемы ненейтральны осознанно (brand-owned);
+  compact-thinking без inline-выделения — решение владельца,
+  копирование через long-press меню (комментарий в коде);
+  legacy feature/chat футер эллипсит tok/s (legacy-путь заморожен).
+- План разделения UI/backend (UiBackendSplitA, 2026-12-25): Phase 0.5
+  characterization-тесты VM и measurement-контракт Phase 2
+  (duration_ms инструментов, ts в live-событиях, finished_at
+  прерванных) запускаются отдельными агентами после этого коммита;
+  пуш — только после ревью по областям.
 
 ### Правила процесса и UI из рабочих сессий (2026-12-25)
 

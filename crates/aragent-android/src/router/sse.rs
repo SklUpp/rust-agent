@@ -837,10 +837,13 @@ mod tests {
 		let response = accumulator.finish().expect("response");
 		assert_eq!(response.text, "answer");
 		assert_eq!(response.reasoning, "plan");
+		// Frame 2 is Responses-inclusive shape E (input_tokens_details
+		// carries cached_tokens): input normalizes to 12 - 4 - 7 = 1,
+		// disjoint from cache_read=4 / cache_write=7.
 		assert_eq!(
 			response.usage,
 			Some(ModelUsage {
-				input_tokens: Some(12),
+				input_tokens: Some(1),
 				output_tokens: Some(6),
 				cache_read_tokens: Some(4),
 				cache_write_tokens: Some(7),
@@ -1108,6 +1111,19 @@ mod tests {
 		assert_eq!(details_hit.cache_read_tokens, Some(800));
 		assert_eq!(details_hit.cache_write_tokens, None);
 		assert_eq!(details_hit.input_tokens, Some(200));
+		// Shape F-details variant: exclusive prompt==miss with the hit
+		// ONLY inside prompt_tokens_details (top-level stripped) —
+		// detection must use the details hit too (pass-2 residual).
+		let exclusive_details = parse_usage(Some(&json!({
+			"prompt_tokens": 200,
+			"completion_tokens": 5,
+			"prompt_tokens_details": {"cached_tokens": 800},
+			"prompt_cache_miss_tokens": 200,
+		})))
+		.expect("exclusive-details usage");
+		assert_eq!(exclusive_details.cache_read_tokens, Some(800));
+		assert_eq!(exclusive_details.cache_write_tokens, None);
+		assert_eq!(exclusive_details.input_tokens, Some(200));
 	}
 
 
