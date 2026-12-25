@@ -40,6 +40,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import dev.aragent.core.ui.LoadingRow
 import dev.aragent.core.ui.ListRowItem
 import dev.aragent.core.ui.LocalAragentDimensTokens
@@ -77,6 +80,7 @@ internal fun encodeModelIds(ids: Collection<String>): String =
 internal fun decodeModelIds(raw: String?): List<String> =
     raw?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct().orEmpty()
 
+@Immutable
 internal data class ModelPickerGroups(
     val favorites: List<ChatModelOption>,
     val recents: List<ChatModelOption>,
@@ -151,8 +155,16 @@ fun ModelPickerSheet(
     var recents by remember { mutableStateOf(emptyList<String>()) }
     var prefsLoaded by remember { mutableStateOf(false) }
     LaunchedEffect(prefs) {
-        favorites = prefs.getStringSet(MODEL_PICKER_KEY_FAVORITES, null)?.toSet().orEmpty()
-        recents = decodeModelIds(prefs.getString(MODEL_PICKER_KEY_RECENTS, null))
+        // First SharedPreferences access can block on the on-disk load;
+        // keep it off the main thread. apply() writes below already
+        // persist asynchronously and update the in-memory map at once,
+        // so a toggle racing this read still reads back consistently.
+        val (loadedFavorites, loadedRecents) = withContext(Dispatchers.IO) {
+            prefs.getStringSet(MODEL_PICKER_KEY_FAVORITES, null)?.toSet().orEmpty() to
+                decodeModelIds(prefs.getString(MODEL_PICKER_KEY_RECENTS, null))
+        }
+        favorites = loadedFavorites
+        recents = loadedRecents
         // Set last: flipping this relaunches the scroll effect below, which
         // must already see the loaded favorites/recents.
         prefsLoaded = true
@@ -366,7 +378,7 @@ private fun ModelPickerRow(
             ) {
                 Icon(
                     imageVector = if (favorite) Icons.Filled.Star else Icons.Outlined.Star,
-                    contentDescription = favoriteDescription,
+                    contentDescription = null,
                     modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
                     tint = if (favorite) {
                         LocalStatusColors.current.warning

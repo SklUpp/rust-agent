@@ -285,17 +285,36 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    RouterScreen(
-                        state = state.router,
-                        managementKey = remember(state.providerOpen, state.router.status, state.connected, state.connecting) {
+                    var managementKey by remember { mutableStateOf<String?>(null) }
+                    LaunchedEffect(state.providerOpen, state.router.status, state.connected, state.connecting) {
+                        // Keystore/prefs read must not run in composition on
+                        // the main thread. Keep the last loaded key until the
+                        // refresh lands: RouterScreen only sends it with the
+                        // initial/reload WebView loads, so an empty-key first
+                        // frame would bake in unauthenticated headers.
+                        managementKey = withContext(Dispatchers.IO) {
                             viewModel.providerManagementSecret()
-                        },
-                        onStart = viewModel::startRouter,
-                        onStop = viewModel::stopRouter,
-                        onRefresh = viewModel::refreshRouterStatus,
-                        onDismissError = viewModel::dismissRouterError,
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                    )
+                        }
+                    }
+                    val loadedManagementKey = managementKey
+                    if (loadedManagementKey != null) {
+                        RouterScreen(
+                            state = state.router,
+                            managementKey = loadedManagementKey,
+                            onStart = viewModel::startRouter,
+                            onStop = viewModel::stopRouter,
+                            onRefresh = viewModel::refreshRouterStatus,
+                            onDismissError = viewModel::dismissRouterError,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                    }
                 }
             } else {
                 when {

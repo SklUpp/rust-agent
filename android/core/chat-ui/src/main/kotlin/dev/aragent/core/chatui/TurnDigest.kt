@@ -18,6 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.derivedStateOf
@@ -46,6 +47,7 @@ import dev.aragent.core.ui.formatDuration
  * is the caller-supplied turn duration (backend summary or wall clock)
  * when known; otherwise the sum of finished tool durations.
  */
+@Immutable
 internal data class TurnDigest(
     val toolCount: Int,
     val durationMs: Long?,
@@ -109,8 +111,18 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
     for (tool in tools) {
         val name = tool.name.lowercase()
         val benignSkip = tool.isBenignSkip()
-        val presentation = buildToolPresentation(tool)
-        if (name in DIGEST_CHANGED_NAMES) {
+        // Presentation is only consumed by changed/read/grep tools and
+        // finished-tool failure matching; building it for every tool
+        // (then again in ToolExecutionCard) doubles the parse cost.
+        val presentation = if (
+            name in DIGEST_CHANGED_NAMES || name == "read" || name == "grep" ||
+                (!tool.running && name != "eval" && name != "todo")
+        ) {
+            buildToolPresentation(tool)
+        } else {
+            null
+        }
+        if (presentation != null && name in DIGEST_CHANGED_NAMES) {
             val stats = diffStatsOf(presentation.diffLines)
             added += stats.added
             removed += stats.removed
@@ -119,14 +131,14 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
             name == "read" -> reads++
             name in CONTEXT_TOOL_NAMES -> searches++
         }
-        if (name in DIGEST_CHANGED_NAMES && presentation.collapsedInput.isNotBlank()) {
+        if (presentation != null && name in DIGEST_CHANGED_NAMES && presentation.collapsedInput.isNotBlank()) {
             changedFiles += presentation.collapsedInput
         }
-        if (name == "read") {
+        if (presentation != null && name == "read") {
             val readPath = presentation.targetLine.ifBlank { presentation.collapsedInput }.trim()
             if (readPath.isNotEmpty()) studiedFiles += readPath
         }
-        if (name == "grep") {
+        if (presentation != null && name == "grep") {
             presentation.grepGroups.forEach { group ->
                 val file = group.file.trim()
                 if (file.isNotEmpty()) studiedFiles += file
@@ -155,7 +167,7 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
             val failureTarget = when (name) {
                 "eval" -> tool.args
                 "todo" -> todoFailureTarget(tool)
-                else -> presentation.collapsedInput
+                else -> presentation?.collapsedInput.orEmpty()
             }
             val failureKey = name + "|" + failureTarget
             if (tool.isError && !benignSkip) {
@@ -184,7 +196,7 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
         codeSucceeded = codeOk,
         codeFailed = codeFail,
         errorsFixed = errorsFixed,
-        fixedErrorIds = fixedErrorIds,
+        fixedErrorIds = LinkedHashSet(fixedErrorIds),
         isRunning = tools.any { it.running },
         currentToolName = (tools.lastOrNull { it.running } ?: tools.lastOrNull())
             ?.let { toolDisplayName(it.name) }.orEmpty(),

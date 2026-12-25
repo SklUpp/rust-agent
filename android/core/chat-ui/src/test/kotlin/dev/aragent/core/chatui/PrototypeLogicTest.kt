@@ -135,6 +135,28 @@ class PrototypeLogicTest {
         assertEquals(0, digest.errorsFixed)
     }
 
+    @Test
+    fun digestRunningToolsAndEvalTargetsSkipPresentation() {
+        val digest = summarizeTurnDigest(
+            listOf(
+                // Running tools render no presentation-driven counts and
+                // never match failures; the digest builds none for them.
+                tool("1", "bash", """{"command":"sleep 5"}""", running = true),
+                tool("2", "eval", """{"code":"1/0"}""", isError = true),
+                tool("3", "eval", """{"code":"1/0"}"""),
+                tool("4", "web_search", """{"query":"kotlin"}""", isError = true),
+                tool("5", "web_search", """{"query":"kotlin"}"""),
+            ),
+        )
+        assertTrue(digest.isRunning)
+        assertEquals(0, digest.bashSucceeded)
+        assertEquals(0, digest.bashFailed)
+        // Eval failure matching keys on raw args; other finished tools
+        // key on the presentation collapsed input. Both still match.
+        assertEquals(setOf("2", "4"), digest.fixedErrorIds)
+        assertEquals(2, digest.errorsFixed)
+    }
+
     // ---- grep grouping + highlight ----
 
     @Test

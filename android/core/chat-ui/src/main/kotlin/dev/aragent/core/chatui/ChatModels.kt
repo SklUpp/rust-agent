@@ -1,5 +1,7 @@
 package dev.aragent.core.chatui
 
+import androidx.compose.runtime.Immutable
+@Immutable
 data class ChatMessage(
     val id: String,
     val role: String,
@@ -29,6 +31,7 @@ data class ChatMessage(
 /** One prompt attachment on a user bubble (`kind`: "image" renders a
  *  thumbnail, "file" a name chip). Wire/journal bounds live in the VM
  *  and the engine (`MAX_ATTACHMENTS`, 2 MiB decoded per file). */
+@Immutable
 data class ChatAttachment(
     val kind: String,
     val mime: String,
@@ -45,6 +48,7 @@ data class MessageMenuActions(
     val onRewind: ((ChatMessage) -> Unit)? = null,
 )
 
+@Immutable
 data class ToolRun(
     val id: String,
     val name: String,
@@ -78,6 +82,7 @@ data class ToolRun(
 
 /** Upstream-declared cost rates for one token class, as sent (units are
  *  the upstream's). A field is null when the upstream did not declare it. */
+@Immutable
 data class ChatModelCost(
     val input: Double? = null,
     val output: Double? = null,
@@ -85,6 +90,7 @@ data class ChatModelCost(
     val cacheWrite: Double? = null,
 )
 
+@Immutable
 data class ChatModelOption(
     val provider: String,
     val modelId: String,
@@ -147,14 +153,17 @@ fun romanPhaseLabel(index: Int): String {
 sealed interface ChatTimelineItem {
     val key: String
 
+    @Immutable
     data class Message(val message: ChatMessage) : ChatTimelineItem {
         override val key: String get() = message.id
     }
 
+    @Immutable
     data class Tool(val tool: ToolRun) : ChatTimelineItem {
         override val key: String get() = "tool-${tool.id}"
     }
 
+    @Immutable
     data class BashResult(
         val id: String,
         val command: String,
