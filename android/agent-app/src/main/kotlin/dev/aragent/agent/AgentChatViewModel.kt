@@ -1128,11 +1128,12 @@ class AgentChatViewModel(
 
     /**
      * Forks the active session at [message]. The journal seq rides on the
-     * model (`ChatMessage.seq`, populated during replay and on live
-     * assistant.message finalization); the side map remains a fallback for
-     * messages created without one (turn notices, optimistic user messages
-     * whose seq arrives with the `turn.prompt` response). Messages without
-     * a known seq fail via [onFailure] instead of forking the whole journal.
+     * model (`ChatMessage.seq`, populated during snapshot timeline restore
+     * and on live assistant.message finalization); the side map remains a
+     * fallback for messages created without one (turn notices, optimistic
+     * user messages whose seq arrives with the `turn.prompt` response).
+     * Messages without a known seq fail via [onFailure] instead of forking
+     * the whole journal.
      */
     fun forkFromMessage(message: ChatMessage, onFailure: () -> Unit = {}) {
         val sessionId = _state.value.sessionId?.takeIf { it.isNotBlank() }
@@ -1351,7 +1352,7 @@ class AgentChatViewModel(
         // events): timeline rows alone undercount — a merged tool row
         // keeps its call-site seq/ts (the result's seq appears in no
         // row) and synthetic assistant rows project nothing, so a
-        // timeline-derived cursor would let replay double-apply the
+        // timeline-derived cursor would let live events re-apply the
         // tail. The timeline-derived values remain only as the
         // fallback for older engines that send no scalars.
         var maxSeq = -1L
