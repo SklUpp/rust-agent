@@ -68,6 +68,7 @@ domain: meta
 | `status/engine-review-chunk-02bc.md` | внешнее ревью crates/aragent-engine (кусок 02b/c): подтверждённые баги и контракты, перф, архитектура/типизация, сводка P0/P1/P2; реализация отложена (2026-12-25) |
 | `status/engine-review-chunk-03.md` | внешнее ревью crates/aragent-android (кусок 03): критические дефекты (cfg-гейт log_error, обход eval-политики, deadlock bridge/approval), перф, паттерны, сводка P0/P1/P2; реализация отложена (2026-12-25) |
 | `status/ui-review-chunk-04.md` | внешнее ревью android/agent-app + android/core/ui (кусок 04): баги/гонки/перф (Regex на рендере, Keystore I/O на UI-потоке, AskCoordinator-гонка, утечка routerStartScope), расхождения с design-patterns/patterns, god-VM, дублирование, типизация; реализация отложена (2026-12-25) |
+| `status/review-registry.md` | сводный реестр находок аудита (2026-12-25): crates/aragent-engine, crates/aragent-android, crates/pi-shell, android/agent-app + core/{ui,router-ui,nativebridge}, android/core/chat-ui, legacy android/feature | обновляется при закрытии находки |
 | `status/android-apk-agent-plan.md` | план реализации Android APK-агента (e15) пивота 2026-12-08, спасён из feat/standalone-runtime, исторический статус (2026-12-25) |
 
 ## Архив вне git
