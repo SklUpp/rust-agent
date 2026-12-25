@@ -40,10 +40,13 @@ User decisions (2026-12-25, final correction):
   present). Keep `EvalLanguage` (for `qjs`), `ChatTimelineItem.BashResult`,
   shared `:core:ui` primitives, and `pi-shell::minimizer` behind its Cargo
   feature.
-- **Process/gates:** Gate 0 + light validation + reviewer gate; no local
-  cargo/gradle/kotlinc; scouts must do two research passes; review exact range
-  before push; new dependencies require explicit approval (`pi-ast` and
-  `similar` already exist in workspace).
+- **Process/gates:** Gate 0 + light validation + reviewer gate; no full
+  local gradle builds/test suites; light checks allowed: `git diff --check`,
+  `rustfmt --check`, limited-thread `cargo check`/`clippy` (`-j1`,
+  `CARGO_BUILD_JOBS=1`) and `rust-analyzer`, `ktlint`, `detekt`, `py_compile`;
+  scouts deliver two research passes; review exact range before push; new
+  dependencies require explicit approval (`pi-ast` and `similar` already
+  exist in workspace).
 
 Single entry point for the planner: current-batch review and security audit,
 double-pass OMP TS research for open decisions, legacy split-brain audit, and
@@ -57,13 +60,19 @@ in Russian.
   fixes. Commits pushed on `main`: `f9626330f5` (engine),
   `058727dea8` (pi-shell), `7269cef38c` (aragent-android),
   `583bc56ce6` (Android UI), `f590c2a211` (docs).
-- **Exact-SHA Gate 0 status (2026-12-25):** code HEAD
-  `443716d25db911ce93e9f0d581aea82e102c0a12` (plus docs commits):
-  Aragent CI `51802684050` success, Android APK `51802683994` success,
-  APK downloaded/verified from Aragent CI (`~/apk/agent-443716d2/`,
-  54,756,642 B, sha256
-  `6b820da95d60acfe8122f8ca3ee30f8434d68c009b38858d6c2b1f577d4f5aa3`);
-  §14 recorded; docs closeout commit pending (new docs-lint run expected).
+- **Wave A/B first package (2026-12-25):** `be01293d`/`ca641406` A1,
+  `9e496bc4`/`34f931c4`/`04cbf42b` A0, `e41fce3b`/`34f931c4` B2,
+  `2c1c06c0`/`ba33069b`/`5066e68f`/`2ce6b9e7` B3 + CI fix `fdacf6cf`;
+  reviewer verdicts A1 APPROVE, B2/B3 APPROVE, A0 APPROVE-WITH-NITS.
+  Exact-SHA `fdacf6cfe462a71e6b5fef7c2afccfcfe5808fe9`: Aragent CI
+  `51810996957` success, Android APK `51810996942` success; APK verified
+  (`~/apk/agent-fdacf6cf/agent-app-release.apk`, 54,754,318 B, sha256
+  `40e6108d9b72991a6a8677f4f9c8647af413d297368570eeb2acc622a5b99582`).
+  Next isolated packages A2/A4/A6 in flight; A3/A7/B1 follow.
+- **Gate 0 status:** closed at `443716d25db911ce93e9f0d581aea82e102c0a12`
+  (Aragent CI `51802684050` success, Android APK `51802683994` success,
+  APK verified `~/apk/agent-443716d2/`, 54,756,642 B, sha256
+  `6b820da95d60acfe8122f8ca3ee30f8434d68c009b38858d6c2b1f577d4f5aa3`).
 - **Security audit (`SecurityAuditBatch`):** completed 2026-12-25; findings
   and fix status in §6. Findings 1/3 fixed (`38458edb`, `ad00b524`), finding
   2 accepted documented fail-closed residual.

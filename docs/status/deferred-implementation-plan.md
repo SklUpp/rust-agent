@@ -17,9 +17,26 @@ Authored by PlannerGlobalPlan, reconciled against HEAD
 `23081d4b3cc32fc2d2ee02a66d6d5aa0da7e06d1` (2026-12-25), updated after two
 self-review passes (first REQUEST-CHANGES findings applied, final APPROVE).
 Current code HEAD is
-`443716d25db911ce93e9f0d581aea82e102c0a12` (test-runtime fix); Gate 0
-closeout commits this plan, the README index, and §14/registry/consolidated
-updates. No local `cargo`/`gradle`/`kotlinc` on Termux.
+`fdacf6cfe462a71e6b5fef7c2afccfcfe5808fe9`; Gate 0 was closed at
+`443716d25db911ce93e9f0d581aea82e102c0a12`. No local `cargo`/`gradle`/
+`kotlinc` on Termux; light validation now also permits limited-thread
+`cargo check`/`clippy`, `ktlint`, and `detekt`/`rust-analyzer` where usable.
+
+## Batch status (2026-12-25, HEAD `fdacf6cf`)
+
+- **Landed and pushed**: A1 prelude split (`be01293d`, `ca641406`), A0
+  bridge/session.status/overflow liveness (`9e496bc4`, `34f931c4`,
+  `04cbf42b`), B2 `:core:router-bridge` + CI C launcher move
+  (`e41fce3b`, `34f931c4`), B3 D2/D3 briefs (`2c1c06c0`, `ba33069b`,
+  `5066e68f`, `2ce6b9e7`), reviewer-approved and recorded in §14.
+- **CI**: `fdacf6cf` Aragent CI `51810996957` success, Android APK
+  `51810996942` success; APK verified at
+  `~/apk/agent-fdacf6cf/agent-app-release.apk` (54,754,318 B, sha256
+  `40e6108d9b72991a6a8677f4f9c8647af413d297368570eeb2acc622a5b99582`).
+- **In flight (isolated agents)**: A2 eval-kernel bounded channel/teardown,
+  A4/L6 typed Shell cwd, A6/D2 token-aware magic scanner + bash hint.
+- **Next serial gates**: A3 `spawn_blocking`, A7/D3 read-offset baseline,
+  B1/D4 strict v1 schemas, then C1a/C1b/C1c/C2... per Wave order below.
 
 ## Goal and non-goals
 

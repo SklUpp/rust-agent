@@ -2553,7 +2553,17 @@ UI (chat-ui, этот батч + хвосты прошлого):
   refresh; `RevWaveA0Bridge` — APPROVE-WITH-NITS (KDoc spacing nits,
   unreachable suppression combo note; non-blocking). Аудит/план:
   `docs/status/consolidated-audit-and-research.md`,
-  `docs/status/deferred-implementation-plan.md`.
+  `docs/status/deferred-implementation-plan.md`. CI: первый push
+  `88079e4a` упал на `Android JVM unit tests`
+  (`sessionStatusMissingOrMalformedSignalIsInconclusive` — строковые
+  JSON-булевы принимались за true); исправлено `fdacf6cf` (строгий
+  `strictBooleanField` для `active`/`matched`/`running`). Exact-SHA
+  `fdacf6cf`: Aragent CI `51810996957` success, Android APK
+  `51810996942` success. APK: `~/apk/agent-fdacf6cf/agent-app-release.apk`,
+  54 754 318 B, sha256
+  `40e6108d9b72991a6a8677f4f9c8647af413d297368570eeb2acc622a5b99582`
+  (sidecar совпал; `lib/arm64-v8a/*.so`, `python314.zip`,
+  `AndroidManifest.xml` проверены).
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
