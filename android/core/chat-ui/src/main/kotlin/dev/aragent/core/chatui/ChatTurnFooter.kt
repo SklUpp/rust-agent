@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens

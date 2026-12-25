@@ -1788,7 +1788,7 @@ private fun factsPresentation(
     return when (toolName) {
         // Read header carries only the bracketed file count; offset/
         // limit range digits belong to the body lines (user QA).
-        "read" -> emptyList(),
+        "read" -> emptyList()
         "grep" -> listOfNotNull(
             factIf("context") { it.trim() != "0" },
             factIf("case") { it == "false" },
