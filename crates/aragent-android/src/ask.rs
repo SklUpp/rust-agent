@@ -217,7 +217,7 @@ mod tests {
 		}
 	}
 
-	#[tokio::test]
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 	async fn background_transition_completes_while_emit_is_blocked() {
 		let sink = BlockingSink::new();
 		let queue = AskQueue::new(sink.clone());

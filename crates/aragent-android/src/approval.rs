@@ -376,7 +376,7 @@ mod tests {
 		}
 	}
 
-	#[tokio::test]
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 	async fn respond_completes_while_emit_is_blocked() {
 		let sink = BlockingSink::new();
 		let queue = ApprovalQueue::new(sink.clone());
@@ -399,7 +399,7 @@ mod tests {
 		assert_eq!(handle.await.expect("join"), ApprovalDecision::Allow);
 	}
 
-	#[tokio::test]
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 	async fn background_transition_completes_while_emit_is_blocked() {
 		let sink = BlockingSink::new();
 		let queue = ApprovalQueue::new(sink.clone());
