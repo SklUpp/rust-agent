@@ -264,15 +264,23 @@ impl BlobStore {
 				match self.get(sha256) {
 					Some(bytes) => attachment.data_base64 = encode_base64(&bytes).into(),
 					None => {
-						crate::jni::log_error(&format!(
-							"blob {sha256} missing for session attachment; payload dropped on load"
-						));
+						log_missing_blob(sha256);
 						attachment.data_base64 = "".into();
 					},
 				}
 			}
 		}
 	}
+}
+
+/// Missing-blob diagnostic: Android logs through the JNI sink
+/// (the `jni` module is android-only); host builds print to stderr.
+fn log_missing_blob(sha256: &str) {
+	let message = format!("blob {sha256} missing for session attachment; payload dropped on load");
+	#[cfg(target_os = "android")]
+	crate::jni::log_error(&message);
+	#[cfg(not(target_os = "android"))]
+	eprintln!("[aragent-android] {message}");
 }
 
 pub(crate) fn is_sha256_hex(value: &str) -> bool {

@@ -1,4 +1,5 @@
 package dev.aragent.core.ui
+import android.content.ClipData
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -164,7 +165,7 @@ fun rememberClipboardCopy(): (text: String, afterCopy: suspend () -> Unit) -> Un
     return remember(clipboard, coroutineScope) {
         { text: String, afterCopy: suspend () -> Unit ->
             coroutineScope.launch {
-                clipboard.setClipEntry(ClipEntry.withText(plainText = text))
+                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(null, text)))
                 afterCopy()
             }
         }
