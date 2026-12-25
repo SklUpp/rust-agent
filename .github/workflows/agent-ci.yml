@@ -34,6 +34,17 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Compile Python runners and scripts
+        run: |
+          set -euo pipefail
+          python3 -m py_compile \
+            scripts/gen-protocol-dto.py \
+            scripts/enumerate-contracts.py \
+            .github/scripts/check-docs.py \
+            crates/aragent-android/src/eval_kernel/runners/runner.py \
+            crates/aragent-android/src/eval_kernel/runners/prelude_core.py \
+            crates/aragent-android/src/eval_kernel/runners/prelude_bridge.py \
+            crates/aragent-android/src/eval_kernel/runners/test_transform_cell.py
       - name: Load shared toolchain versions
         run: |
           set -euo pipefail
@@ -53,6 +64,39 @@ jobs:
       - name: Test agent engine crates
         run: |
           cargo nextest run --no-fail-fast --locked -p aragent-engine -p aragent-android
+
+  rust-lint:
+    name: Rust format and clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Report-only first rollout: format/clippy findings do not gate APK yet.
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Load shared toolchain versions
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r key value || [ -n "$key" ]; do
+            case "$key" in ''|'#'*) continue ;; esac
+            value="${value%$'\r'}"
+            value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
+            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+          done < .github/versions.env
+      - name: Setup Rust toolchain
+        uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          rustup-cache-suffix: lint
+          cargo-cache-key: agent-ci-lint-v1
+      - name: Install rustfmt and clippy
+        run: rustup component add rustfmt clippy --toolchain "$RUST_TOOLCHAIN"
+      - name: Check Rust formatting
+        continue-on-error: true
+        run: cargo +"$RUST_TOOLCHAIN" fmt -p aragent-engine -p aragent-android -- --check
+      - name: Run clippy (deny groups only)
+        continue-on-error: true
+        run: cargo +"$RUST_TOOLCHAIN" clippy --locked -p aragent-engine -p aragent-android --all-targets
 
   agent-native:
     name: Build native Android runtime library
@@ -253,6 +297,18 @@ jobs:
             :core:chat-ui:testDebugUnitTest \
             :core:router-ui:testDebugUnitTest \
             :core:ui:testDebugUnitTest
+      - name: Run Android lint (report only)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          cd android
+          ./gradlew --no-daemon --build-cache --stacktrace \
+            :agent-app:lintDebug \
+            :core:ui:lintDebug \
+            :core:chat-ui:lintDebug \
+            :core:router-ui:lintDebug \
+            :core:json:lintDebug \
+            :core:router-bridge:lintDebug
       - name: Compile legacy native module
         run: |
           set -euo pipefail
