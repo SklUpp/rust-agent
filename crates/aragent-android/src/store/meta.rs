@@ -7,13 +7,14 @@ use std::{
 use aragent_engine::{EventKind, JournalEvent, SessionHeader, SessionSummary};
 use serde::{Deserialize, Serialize};
 
-use super::journal::{
-	MAX_EVENT_LINE_BYTES, read_header_bounded, read_line_capped, read_line_into,
-	salvage_header_value,
-};
+use super::journal::{MAX_EVENT_LINE_BYTES, read_header_bounded, read_line_capped, read_line_into};
 use super::{
 	MAX_HEADER_BYTES, MAX_JOURNAL_BYTES, file_modified_ms, set_file_mode, sync_dir, unique_id,
 };
+
+fn is_false(value: &bool) -> bool {
+	!*value
+}
 /// Aggregated list metadata cached next to the journal (`<id>.meta.json`).
 /// Written at create/open/rewind/fork and by the `session.list` heal path;
 /// `session.list` trusts it only when its `journal_len` matches the journal
@@ -28,8 +29,8 @@ pub(crate) struct SessionMeta {
 	pub(crate) last_activity_at: Option<u64>,
 	pub(crate) message_count: u64,
 	pub(crate) model: Option<String>,
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub(crate) corrupt: Option<bool>,
+	#[serde(default, skip_serializing_if = "is_false")]
+	pub(crate) corrupt: bool,
 }
 
 impl SessionMeta {
@@ -41,7 +42,7 @@ impl SessionMeta {
 			last_activity_at: None,
 			message_count: 0,
 			model: None,
-			corrupt: None,
+			corrupt: false,
 		}
 	}
 
@@ -208,17 +209,13 @@ pub(crate) fn load_meta_parts(
 	if let (Some(size), Some(meta)) = (file_size_bytes, read_meta(&meta_path)) {
 		if meta.journal_len == size {
 			if let Some(header) = read_header_bounded(path, session_id) {
-				// Legacy sidecars (written before the corrupt verdict was
-				// persisted) carry None: fall through to recomputation,
-				// which rewrites the sidecar with the verdict known.
-				if let Some(cached_corrupt) = meta.corrupt {
-					return Some((header, meta, file_size_bytes, cached_corrupt || oversized));
-				}
+				let corrupt = meta.corrupt || oversized;
+				return Some((header, meta, file_size_bytes, corrupt));
 			}
 		}
 	}
 	let (header, mut meta, corrupt) = compute_meta_parts(path, session_id)?;
-	meta.corrupt = Some(corrupt);
+	meta.corrupt = corrupt;
 	if !oversized {
 		let _ = write_meta(&meta_path, &meta);
 	}
@@ -235,14 +232,20 @@ pub(crate) fn corrupt_summary(
 	let metadata = fs::metadata(path).ok();
 	let file_size_bytes = metadata.as_ref().map(|metadata| metadata.len());
 	let modified_ms = file_modified_ms(path);
-	let salvaged = salvage_header_value(path);
-	let workspace = salvaged
+	// Best-effort display fields only: bounded first-line JSON parse, no
+	// validation, no rewrite — the journal stays corrupt and deletable.
+	let header_value: Option<serde_json::Value> = File::open(path).ok().and_then(|file| {
+		let mut reader = BufReader::with_capacity(8 * 1024, file);
+		let line = read_line_capped(&mut reader, MAX_HEADER_BYTES as usize)??;
+		serde_json::from_slice(&line).ok()
+	});
+	let workspace = header_value
 		.as_ref()
 		.and_then(|value| value.get("workspace"))
 		.and_then(serde_json::Value::as_str)
 		.unwrap_or_default()
 		.to_string();
-	let created_at = salvaged
+	let created_at = header_value
 		.as_ref()
 		.and_then(|value| value.get("created_at"))
 		.and_then(serde_json::Value::as_u64)
@@ -298,5 +301,27 @@ mod tests {
 		meta.apply(&assistant(Some("real-model"), false), 7);
 		assert_eq!(meta.message_count, 1);
 		assert_eq!(meta.model.as_deref(), Some("real-model"));
+	}
+
+	#[test]
+	fn corrupt_bool_defaults_false_for_legacy_sidecars_and_skips_false() {
+		// Legacy sidecars predate the persisted verdict: no `corrupt` key.
+		let legacy: SessionMeta = serde_json::from_str(
+			r#"{"journal_len":3,"title":null,"first_user_title":null,"last_activity_at":null,"message_count":0,"model":null}"#,
+		)
+		.expect("legacy sidecar");
+		assert!(!legacy.corrupt);
+		let corrupt: SessionMeta = serde_json::from_str(
+			r#"{"journal_len":3,"title":null,"first_user_title":null,"last_activity_at":null,"message_count":0,"model":null,"corrupt":true}"#,
+		)
+		.expect("corrupt sidecar");
+		assert!(corrupt.corrupt);
+		assert!(!SessionMeta::empty(0).corrupt);
+		let healthy_json = serde_json::to_string(&SessionMeta::empty(0)).expect("healthy json");
+		assert!(!healthy_json.contains("corrupt"), "false is skipped: {healthy_json}");
+		let mut meta = SessionMeta::empty(0);
+		meta.corrupt = true;
+		let corrupt_json = serde_json::to_string(&meta).expect("corrupt json");
+		assert!(corrupt_json.contains("\"corrupt\":true"), "true is kept: {corrupt_json}");
 	}
 }

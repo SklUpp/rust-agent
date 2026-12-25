@@ -1,6 +1,6 @@
 use std::{
-	fs::{self, File},
-	io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
+	fs::File,
+	io::{BufRead, BufReader},
 	path::{Path, PathBuf},
 };
 
@@ -12,10 +12,7 @@ use async_trait::async_trait;
 use tokio::io::{AsyncWriteExt, BufReader as TokioBufReader};
 
 use super::meta::{SessionMeta, meta_from_events, write_meta};
-use super::{
-	BlobStore, MAX_HEADER_BYTES, MAX_JOURNAL_BYTES, file_modified_ms, io_error, serialize_error,
-	set_file_mode, sync_dir,
-};
+use super::{BlobStore, MAX_HEADER_BYTES, MAX_JOURNAL_BYTES, io_error, serialize_error};
 /// Outcome of one capped line read: `consumed` counts every byte taken
 /// from the reader (including a discarded over-cap tail), `terminated`
 /// records whether the line ended at `\n` (vs EOF mid-line).
@@ -756,137 +753,10 @@ pub(crate) struct ParsedJournal {
 	pub(crate) corrupt: bool,
 }
 
-// Heal-scan line bound: covers the worst validation-legal event line
+// Event-line cap: covers the worst validation-legal event line
 // (4 attachments ≈ 11.2 MiB base64 + text/prompt_id/model JSON-escaped
-// bounded by max_text_bytes); larger configured text bounds could still
-// exceed it — then only meta heals incompletely, the journal stays
-// authoritative.
+// bounded by max_text_bytes).
 pub(crate) const MAX_EVENT_LINE_BYTES: usize = 32 * 1024 * 1024;
-/// Lenient first-line parse for corrupt journals: extracts header fields
-/// without validation. Bounded by MAX_HEADER_BYTES; an oversized/unterminated
-/// first line yields nothing.
-pub(crate) fn salvage_header_value(path: &Path) -> Option<serde_json::Value> {
-	let file = File::open(path).ok()?;
-	let mut reader = BufReader::with_capacity(8 * 1024, file);
-	let line = read_line_capped(&mut reader, MAX_HEADER_BYTES as usize)??;
-	serde_json::from_slice(&line).ok()
-}
-/// Header recoverable enough for a salvage open: a workspace is present
-/// and any session_id in the file matches the requested id. Version/type
-/// mismatches are tolerated (the healed rewrite stamps v=1);
-/// identity is taken from the requested id, which delete/list also use.
-fn salvaged_header_from_value(
-	value: &serde_json::Value,
-	path: &Path,
-	session_id: &str,
-) -> Option<SessionHeader> {
-	let workspace = value.get("workspace")?.as_str()?.trim();
-	if workspace.is_empty() {
-		return None;
-	}
-	if let Some(file_id) = value.get("session_id").and_then(serde_json::Value::as_str) {
-		if file_id != session_id {
-			return None;
-		}
-	}
-	let created_at = value
-		.get("created_at")
-		.and_then(serde_json::Value::as_u64)
-		.filter(|created_at| *created_at > 0)
-		.unwrap_or_else(|| file_modified_ms(path));
-	Some(SessionHeader {
-		kind: "session.header".to_string(),
-		v: value
-			.get("v")
-			.and_then(serde_json::Value::as_u64)
-			.and_then(|v| u32::try_from(v).ok())
-			.unwrap_or(1),
-		session_id: session_id.to_string(),
-		created_at,
-		workspace: workspace.to_string(),
-		parent_session_id: value
-			.get("parent_session_id")
-			.and_then(serde_json::Value::as_str)
-			.map(str::to_string),
-		forked_from_seq: value
-			.get("forked_from_seq")
-			.and_then(serde_json::Value::as_u64),
-	})
-}
-/// Salvaged header plus its body parse: `body_valid_len` is the byte
-/// length of the valid contiguous body prefix (raw bytes preserved by
-/// the heal rewrite); `contiguous_valid` is false when the body itself
-/// is corrupt-middle / seq-gapped (prefix events still returned).
-pub(crate) struct SalvagedJournal {
-	pub(crate) header: SessionHeader,
-	pub(crate) events: Vec<JournalEvent>,
-	pub(crate) body_start: u64,
-	pub(crate) body_valid_len: u64,
-	pub(crate) contiguous_valid: bool,
-}
-
-pub(crate) fn salvage_journal(path: &Path, session_id: &str) -> Option<SalvagedJournal> {
-	let file = File::open(path).ok()?;
-	let mut reader = BufReader::with_capacity(64 * 1024, file);
-	let mut buf: Vec<u8> = Vec::new();
-	let header_len = match read_line_into(&mut reader, MAX_HEADER_BYTES as usize, &mut buf)? {
-		CappedLine::Line { consumed, .. } => consumed,
-		CappedLine::TooLong { .. } => return None,
-	};
-	let value: serde_json::Value = serde_json::from_slice(&buf).ok()?;
-	let header = salvaged_header_from_value(&value, path, session_id)?;
-	let body = parse_body(&mut reader, header_len, MAX_EVENT_LINE_BYTES);
-	Some(SalvagedJournal {
-		header,
-		events: body.events,
-		body_start: header_len,
-		body_valid_len: body.valid_end.saturating_sub(header_len),
-		contiguous_valid: !body.corrupt,
-	})
-}
-/// Rewrites a salvageable journal with a valid header line (v=1,
-/// salvaged workspace/id/created_at/provenance) followed by the raw
-/// valid body bytes verbatim, via temp file + fsync + atomic rename +
-/// dir sync. Returns the healed header now live in the file.
-pub(crate) fn heal_header_file(
-	path: &Path,
-	header: &SessionHeader,
-	body_start: u64,
-	body_valid_len: u64,
-) -> std::io::Result<SessionHeader> {
-	let mut healed = header.clone();
-	healed.kind = "session.header".to_string();
-	healed.v = 1;
-	let mut line = serde_json::to_string(&healed)
-		.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-	line.push('\n');
-	let tmp_path = path.with_extension(format!("{}.tmp", unique_id("heal")));
-	let result = (|tmp_path: &Path| -> std::io::Result<()> {
-		let mut tmp = File::create(tmp_path)?;
-		tmp.write_all(line.as_bytes())?;
-		let mut source = File::open(path)?;
-		source.seek(SeekFrom::Start(body_start))?;
-		let copied = std::io::copy(&mut source.take(body_valid_len), &mut tmp)?;
-		if copied != body_valid_len {
-			return Err(std::io::Error::new(
-				std::io::ErrorKind::UnexpectedEof,
-				"salvaged body shrank during heal",
-			));
-		}
-		tmp.sync_all()?;
-		set_file_mode(tmp_path);
-		fs::rename(tmp_path, path)?;
-		set_file_mode(path);
-		if let Some(parent) = path.parent() {
-			let _ = sync_dir(parent);
-		}
-		Ok(())
-	})(&tmp_path);
-	if result.is_err() {
-		let _ = fs::remove_file(&tmp_path);
-	}
-	result.map(|()| healed)
-}
 pub(crate) fn read_journal(path: &Path, session_id: &str) -> Result<ParsedJournal> {
 	let file = File::open(path).map_err(io_error)?;
 	let metadata = file.metadata().map_err(io_error)?;
@@ -898,20 +768,18 @@ pub(crate) fn read_journal(path: &Path, session_id: &str) -> Result<ParsedJourna
 	let mut reader = BufReader::with_capacity(64 * 1024, file);
 	parse_journal(&mut reader, session_id)
 }
-/// Streaming body parse shared by the strict journal parse and the
-/// salvage path. Seq continuity (1..=N) is enforced; a malformed
+/// Streaming body parse for the strict journal parse. Seq continuity
+/// (1..=N) is enforced; a malformed
 /// (unparsable / invalid-UTF-8 / over-cap) FINAL line — terminated by
 /// `\n` or not — is a recoverable torn tail (`recover_len` = its start
 /// offset, valid prefix kept, `corrupt` stays false), while a bad line
 /// with anything after it, a blank line, or a seq gap/dup is corrupt.
 /// An unterminated final fragment is torn even when it happens to
 /// parse (its event was never acked): dropped, `recover_len` its start.
-/// `valid_end` is the offset just past the last valid event line.
 struct BodyParse {
 	events: Vec<JournalEvent>,
 	corrupt: bool,
 	recover_len: Option<u64>,
-	valid_end: u64,
 }
 
 fn parse_body<R: BufRead>(reader: &mut R, start_offset: u64, cap: usize) -> BodyParse {
@@ -920,7 +788,6 @@ fn parse_body<R: BufRead>(reader: &mut R, start_offset: u64, cap: usize) -> Body
 	let mut corrupt = false;
 	let mut recover_len: Option<u64> = None;
 	let mut offset = start_offset;
-	let mut valid_end = start_offset;
 	let mut pending_bad: Option<u64> = None;
 	let mut buf: Vec<u8> = Vec::new();
 	loop {
@@ -962,7 +829,6 @@ fn parse_body<R: BufRead>(reader: &mut R, start_offset: u64, cap: usize) -> Body
 					break;
 				}
 				expected_seq += 1;
-				valid_end = offset;
 				events.push(event);
 			},
 			None => pending_bad = Some(line_start),
@@ -973,7 +839,7 @@ fn parse_body<R: BufRead>(reader: &mut R, start_offset: u64, cap: usize) -> Body
 			recover_len = Some(start);
 		}
 	}
-	BodyParse { events, corrupt, recover_len, valid_end }
+	BodyParse { events, corrupt, recover_len }
 }
 fn parse_journal<R: BufRead>(reader: &mut R, session_id: &str) -> Result<ParsedJournal> {
 	let mut buf: Vec<u8> = Vec::new();
@@ -1227,7 +1093,7 @@ mod tests {
 		use super::super::JsonlSessionStore;
 		use aragent_engine::{SessionLog, UserMessageData};
 		let dir = std::env::temp_dir().join(format!("aragent-journal-sync-{}", unique_id("test")));
-		fs::create_dir_all(&dir).expect("temp dir");
+		std::fs::create_dir_all(&dir).expect("temp dir");
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
 		store.create("s-sync", "default").await.expect("create");
 		let mut opened = store.open_writer("s-sync").await.expect("open");
@@ -1252,6 +1118,6 @@ mod tests {
 		assert_eq!(reopened.events.len(), 1, "page-cache append survives reopen without flush");
 		assert_eq!(reopened.events[0].seq, 1);
 		drop(reopened);
-		let _ = fs::remove_dir_all(&dir);
+		let _ = std::fs::remove_dir_all(&dir);
 	}
 }

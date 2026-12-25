@@ -22,9 +22,7 @@ mod blob;
 mod journal;
 mod meta;
 
-pub(crate) use journal::{
-	JsonlSessionWriter, ReadOnlyWriter, heal_header_file, read_journal, salvage_journal,
-};
+pub(crate) use journal::{JsonlSessionWriter, ReadOnlyWriter, read_journal};
 
 pub(crate) use blob::BlobStore;
 pub(crate) use meta::{
@@ -158,68 +156,16 @@ impl JsonlSessionStore {
 				});
 			},
 			Err(error) if error.code == ErrorCode::Corrupt => {
-				// Header-corrupt journal: where a header is salvageable
-				// (workspace present, session_id not contradicting the
-				// request) and the body is seq-contiguous, the body events
-				// are returned and the header line is healed in place
-				// (atomic rewrite via temp file + rename) before appends
-				// resume with the next seq. A corrupt body degrades to a
-				// read-only prefix open. Oversized journals keep the
-				// original Corrupt error.
-				let too_large =
-					fs::metadata(&path).map_or(false, |meta| meta.len() > MAX_JOURNAL_BYTES);
-				if too_large {
-					return Err(ApiError::new(
-						ErrorCode::Corrupt,
-						format!(
-							"session journal header is corrupt and cannot be recovered ({}) — open read-only unavailable; delete the session from the session list if unwanted",
-							error.message
-						),
-					));
-				}
-				match salvage_journal(&path, session_id) {
-					Some(salvaged) if salvaged.contiguous_valid => {
-						match heal_header_file(
-							&path,
-							&salvaged.header,
-							salvaged.body_start,
-							salvaged.body_valid_len,
-						) {
-							Ok(healed_header) => (healed_header, salvaged.events, None),
-							Err(_) => {
-								let writer = ReadOnlyWriter { _lock: lock };
-								let mut salvaged_events = salvaged.events;
-								blobs.resolve_events(&mut salvaged_events);
-								return Ok(OpenedSession {
-									header: salvaged.header,
-									events: salvaged_events,
-									writer: Box::new(writer),
-									corrupt: true,
-								});
-							},
-						}
-					},
-					Some(salvaged) => {
-						let writer = ReadOnlyWriter { _lock: lock };
-						let mut salvaged_events = salvaged.events;
-						blobs.resolve_events(&mut salvaged_events);
-						return Ok(OpenedSession {
-							header: salvaged.header,
-							events: salvaged_events,
-							writer: Box::new(writer),
-							corrupt: true,
-						});
-					},
-					None => {
-						return Err(ApiError::new(
-							ErrorCode::Corrupt,
-							format!(
-								"session journal header is corrupt and cannot be recovered ({}) — open read-only unavailable; delete the session from the session list if unwanted",
-								error.message
-							),
-						));
-					},
-				}
+				// Header-corrupt journal (bad/oversized/unsupported header):
+				// never rewritten or opened. The session stays listed as
+				// corrupt and deletable via `corrupt_summary`.
+				return Err(ApiError::new(
+					ErrorCode::Corrupt,
+					format!(
+						"session journal header is corrupt and cannot be recovered ({}) — open read-only unavailable; delete the session from the session list if unwanted",
+						error.message
+					),
+				));
 			},
 			Err(error) => return Err(error),
 		};
@@ -614,7 +560,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn salvage_header_heals_and_returns_body_events() {
+	async fn unsupported_v2_header_lists_corrupt_and_open_fails_without_healing() {
 		let dir = temp_dir("aragent-store");
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
 		let path = dir.join("bad.jsonl");
@@ -625,40 +571,40 @@ mod tests {
 		let mut journal = String::from(
 			"{\"type\":\"session.header\",\"v\":2,\"session_id\":\"bad\",\"created_at\":7,\"workspace\":\"default\"}\n",
 		);
-		journal.push_str(&event_line(1, 11, user("salvaged hello")));
+		journal.push_str(&event_line(1, 11, user("v2 hello")));
 		journal.push('\n');
 		journal.push_str(&event_line(2, 12, assistant("hi", None)));
 		journal.push('\n');
 		journal.push_str("{\"seq\":3");
 		fs::write(&path, journal.as_bytes()).expect("write");
-		// v=2 header is validate-corrupt but salvageable (workspace +
-		// matching session_id), and the body is seq-contiguous: body
-		// events come back, the torn partial tail is dropped, and the
-		// header line is healed to a valid v=1 header before appends.
-		let mut opened = store.open_writer("bad").await.expect("salvage open");
-		assert!(!opened.corrupt);
-		assert_eq!(opened.events.len(), 2);
-		assert_eq!(opened.events[0].seq, 1);
-		assert_eq!(opened.events[1].seq, 2);
-		assert_eq!(opened.header.session_id, "bad");
-		assert_eq!(opened.header.workspace, "default");
-		assert_eq!(opened.header.v, 1);
-		assert_eq!(opened.header.created_at, 7);
-		let appended = opened
-			.writer
-			.append(user("after heal"))
+		let before = fs::read(&path).expect("read");
+		// v=2 is unsupported by strict header validation: the journal is
+		// listed corrupt (display fields still read best-effort), open
+		// fails Corrupt, and the bytes are never rewritten — the torn
+		// tail and the v2 header stay exactly as written.
+		let sessions = store.list().await.expect("list");
+		let bad = sessions
+			.iter()
+			.find(|s| s.id == "bad")
+			.expect("corrupt listed");
+		assert!(bad.corrupt);
+		assert_eq!(bad.workspace, "default");
+		assert_eq!(bad.created_at, 7);
+		let error = store
+			.open_writer("bad")
 			.await
-			.expect("append after heal");
-		assert_eq!(appended.seq, 3);
-		drop(opened);
-		let reopened = store.open_writer("bad").await.expect("reopen healed");
-		assert!(!reopened.corrupt);
-		assert_eq!(reopened.events.len(), 3);
-		assert_eq!(reopened.header.v, 1);
-		drop(reopened);
-		let bytes = fs::read(&path).expect("read");
-		assert!(bytes.ends_with(b"\n"));
-		assert!(!String::from_utf8_lossy(&bytes).contains("\"v\":2"));
+			.err()
+			.expect("v2 open must fail");
+		assert_eq!(error.code, ErrorCode::Corrupt);
+		assert!(error.message.contains("cannot be recovered"), "clear message: {}", error.message);
+		assert!(
+			error.message.contains("unsupported session log version"),
+			"validate diagnostic preserved: {}",
+			error.message
+		);
+		assert_eq!(fs::read(&path).expect("read"), before, "journal bytes untouched");
+		store.delete("bad").await.expect("delete corrupt");
+		assert!(!path.exists());
 		let _ = fs::remove_dir_all(&dir);
 	}
 
@@ -818,7 +764,7 @@ mod tests {
 			.open_writer("junk")
 			.await
 			.err()
-			.expect("unsalvageable open");
+			.expect("unrecoverable open");
 		assert_eq!(error.code, ErrorCode::Corrupt);
 		assert!(error.message.contains("cannot be recovered"), "clear message: {}", error.message);
 		store.delete("junk").await.expect("delete corrupt");
@@ -966,6 +912,62 @@ mod tests {
 		assert_eq!(corrupt.model.as_deref(), Some("m-1"));
 		assert_eq!(corrupt.message_count, Some(2));
 		assert!(meta_path.exists(), "list recomputes and rewrites the sidecar");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn list_recomputes_after_missing_or_corrupt_meta_sidecar() {
+		let dir = temp_dir("aragent-store");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store.create("s-meta", "default").await.expect("create");
+		let meta_path = meta_path_for(&dir, "s-meta");
+		let journal_path = dir.join("s-meta.jsonl");
+		{
+			let mut opened = store.open_writer("s-meta").await.expect("open");
+			opened
+				.writer
+				.append(user("meta hello"))
+				.await
+				.expect("user");
+			opened
+				.writer
+				.append(assistant("answer", Some("m-meta")))
+				.await
+				.expect("assistant");
+		}
+		// Missing sidecar: recomputed and rewritten, healthy verdict.
+		fs::remove_file(&meta_path).expect("remove sidecar");
+		let sessions = store.list().await.expect("list after removal");
+		let listed = sessions.iter().find(|s| s.id == "s-meta").expect("listed");
+		assert!(!listed.corrupt);
+		assert_eq!(listed.message_count, Some(2));
+		assert_eq!(listed.title.as_deref(), Some("meta hello"));
+		let rewritten = read_meta(&meta_path).expect("sidecar rewritten");
+		assert!(!rewritten.corrupt);
+		// Unparseable sidecar: same clean recomputation.
+		fs::write(&meta_path, b"not json").expect("corrupt sidecar");
+		let sessions = store.list().await.expect("list after corruption");
+		let listed = sessions.iter().find(|s| s.id == "s-meta").expect("listed");
+		assert!(!listed.corrupt);
+		assert_eq!(listed.message_count, Some(2));
+		assert!(!read_meta(&meta_path).expect("sidecar rewritten").corrupt);
+		// Legacy sidecar without the `corrupt` key defaults to healthy
+		// and is trusted while its journal_len matches.
+		let journal_len = fs::metadata(&journal_path).expect("journal meta").len();
+		let legacy = serde_json::json!({
+			"journal_len": journal_len,
+			"title": null,
+			"first_user_title": "legacy cached",
+			"last_activity_at": 12,
+			"message_count": 2,
+			"model": null,
+		});
+		fs::write(&meta_path, legacy.to_string()).expect("legacy sidecar");
+		let sessions = store.list().await.expect("list legacy sidecar");
+		let listed = sessions.iter().find(|s| s.id == "s-meta").expect("listed");
+		assert!(!listed.corrupt, "legacy sidecar defaults corrupt=false");
+		assert_eq!(listed.title.as_deref(), Some("legacy cached"));
+		assert_eq!(listed.message_count, Some(2));
 		let _ = fs::remove_dir_all(&dir);
 	}
 
