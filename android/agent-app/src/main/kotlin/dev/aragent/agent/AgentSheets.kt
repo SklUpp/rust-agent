@@ -496,7 +496,9 @@ internal fun AskCard(
         focusManager.clearFocus()
         hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
-    PromptCardShell {
+    PromptCardShell(
+        stripeColor = if (ask.cancelled) MaterialTheme.colorScheme.error else null,
+    ) {
         // Scrollable answers (capped); Cancel/Answer row below stays pinned.
         Column(
             modifier = Modifier

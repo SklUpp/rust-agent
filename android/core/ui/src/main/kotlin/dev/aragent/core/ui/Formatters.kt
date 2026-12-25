@@ -85,17 +85,25 @@ fun formatPercent(fraction: Double): String {
 fun formatRate(tokensPerSecond: Double): String =
     String.format(Locale.US, "%.1f", tokensPerSecond)
 
+// Patterns are compiled once; withLocale at call site keeps the current
+// default locale (a runtime language switch must not leave stale month names).
+private val chatTimeTodayFormatter =
+    java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+
+private val chatTimeOlderFormatter =
+    java.time.format.DateTimeFormatter.ofPattern("dd MMM HH:mm")
+
 /** Local turn timestamp: today renders `HH:mm` only; older days render
  *  `dd MMM HH:mm` (no seconds). Null when absent or unparsable. */
 fun formatChatTime(createdAt: Long?): String? {
     if (createdAt == null || createdAt <= 0L) return null
     return runCatching {
         val dateTime = java.time.Instant.ofEpochMilli(createdAt).atZone(java.time.ZoneId.systemDefault())
-        val pattern = if (dateTime.toLocalDate() == java.time.LocalDate.now()) {
-            "HH:mm"
+        val formatter = if (dateTime.toLocalDate() == java.time.LocalDate.now()) {
+            chatTimeTodayFormatter
         } else {
-            "dd MMM HH:mm"
+            chatTimeOlderFormatter
         }
-        java.time.format.DateTimeFormatter.ofPattern(pattern, Locale.getDefault()).format(dateTime)
+        formatter.withLocale(Locale.getDefault()).format(dateTime)
     }.getOrNull()
 }

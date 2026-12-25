@@ -453,7 +453,7 @@ class ToolPresentationTest {
     fun factsEvalExcludesLanguageHeaderFactAndDefaultTimeout() {
         val p = presentation(
             "eval",
-            """{"language":"py","code":"print(1)","title":"Cell","timeout":120,"reset":true}""",
+            """{"language":"py","code":"print(1)","title":"Cell","timeout":30,"reset":true}""",
         )
         assertEquals(listOf("reset"), p.factsLines)
         assertEquals("py", p.collapsedInput)
@@ -1209,5 +1209,12 @@ class ToolPresentationTest {
         assertEquals(listOf(null, "7", "4"), diffLineNumbers(patchEdit))
         assertFalse(isDiffHunkHeader(DiffLine("@@ -1 +2 @@", DiffKind.Added, number = "5")))
         assertTrue(isDiffHunkHeader(DiffLine("@@ -1 +2 @@", DiffKind.Context)))
+    }
+
+    @Test
+    fun withoutWorkspaceRootStripsOnlyRootBoundary() {
+        assertEquals("src/a.kt", "/ws/src/a.kt".withoutWorkspaceRoot("/ws"))
+        assertEquals("/ws2/a", "/ws2/a".withoutWorkspaceRoot("/ws"))
+        assertEquals("", "/ws".withoutWorkspaceRoot("/ws"))
     }
 }

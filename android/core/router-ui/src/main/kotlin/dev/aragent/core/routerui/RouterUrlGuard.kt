@@ -5,6 +5,10 @@ import java.util.Locale
 
 /** Loopback-only policy for the embedded router panel. */
 object RouterUrlGuard {
+    // Intentionally the legacy (:app) router port, not agent-app's 8299:
+    // the two stacks use distinct loopback ports (see RouterConfigs), and
+    // agent-app passes its AGENT_ROUTER_PORT=8299 explicitly everywhere.
+    // Do not "align" this to 8299 — that would break the legacy panel guard.
     const val DEFAULT_PORT = 8199
 
     private val LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost", "::1", "[::1]")

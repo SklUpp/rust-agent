@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_title">Aragent</string>
+    <string name="agent_runtime_running">Agent runtime is running</string>
+    <string name="agent_runtime_stop">Stop</string>
+    <string name="agent_runtime_channel_name">Aragent runtime</string>
     <string name="back">Back</string>
     <string name="close">Close</string>
     <string name="cancel">Cancel</string>

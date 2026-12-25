@@ -141,10 +141,13 @@ fun ChatTurnFooter(
         MaterialTheme.colorScheme.onSurfaceVariant
     }
     var metricsExpanded by rememberSaveable(startedAt ?: 0L, finishedAt ?: 0L) { mutableStateOf(false) }
+    // Tapping only toggles the detail row; with no cost/premium detail
+    // segments to show the footer must not present as clickable.
+    val hasDetails = showMetrics && turnFooterDetailSegmentKeys(summary).isNotEmpty()
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clickable { metricsExpanded = !metricsExpanded }
+            .then(if (hasDetails) Modifier.clickable { metricsExpanded = !metricsExpanded } else Modifier)
             // Top=0 (user QA round 2: void above the footer is Lazy
             // spacedBy alone). Bottom=md kept (user decision on review
             // nits: the xs bottom variant shrank the tap target).

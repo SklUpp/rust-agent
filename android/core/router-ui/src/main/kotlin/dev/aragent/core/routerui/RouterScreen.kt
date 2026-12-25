@@ -534,6 +534,10 @@ private fun RouterPanelWebView(
     var loadedPanelUrl by remember { mutableStateOf<String?>(null) }
     var loadedReloadTick by remember { mutableStateOf(0) }
     var pageLoaded by remember { mutableStateOf(false) }
+    // Popup windows from onCreateWindow are never attached to a hierarchy
+    // and may park on about:blank without ever routing (routeTarget);
+    // track them so dispose destroys any still-live popup.
+    val popupWebViews = remember { mutableListOf<WebView>() }
 
     LaunchedEffect(appDark, pageLoaded) {
         val view = webView
@@ -546,6 +550,13 @@ private fun RouterPanelWebView(
         onDispose {
             onWebViewCreated(null)
             onCanGoBackChange(false)
+            popupWebViews.toList().also { popupWebViews.clear() }.forEach { stalePopup ->
+                runCatching {
+                    (stalePopup.parent as? ViewGroup)?.removeView(stalePopup)
+                    stalePopup.stopLoading()
+                    stalePopup.destroy()
+                }
+            }
             webView?.apply {
                 removeJavascriptInterface(PANEL_BRIDGE_NAME)
                 stopLoading()
@@ -616,6 +627,7 @@ private fun RouterPanelWebView(
                                         }
                                     }
                                     popupView.post {
+                                        popupWebViews.remove(popupView)
                                         popupView.stopLoading()
                                         popupView.destroy()
                                     }
@@ -653,6 +665,7 @@ private fun RouterPanelWebView(
                                 }
                             }
                         }
+                        popupWebViews += popup
                         transport.webView = popup
                         resultMsg.sendToTarget()
                         return true

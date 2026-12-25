@@ -1,7 +1,6 @@
 package dev.aragent.core.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -16,12 +15,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -172,41 +170,65 @@ private fun TableBlock(
     }
 
     var showFullView by remember(table) { mutableStateOf(false) }
-    val expandDescription = stringResource(R.string.table_expand_details)
+    val expandLabel = stringResource(R.string.table_expand_details)
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = MaterialTheme.shapes.small,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { showFullView = true }
-            .semantics { contentDescription = expandDescription },
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-        ) {
-            MarkdownTableRow(
-                cells = table.header,
-                widths = columnWidths,
-                isHeader = true,
-                borderColor = borderColor,
-                headerColor = headerColor,
-                inlineCodeBg = inlineCodeBg,
-                inlineCodeFg = inlineCodeFg,
-            )
-            table.rows.forEach { row ->
-                HorizontalDivider(color = borderColor.copy(alpha = AragentAlpha.alpha60))
-                MarkdownTableRow(
-                    cells = row,
-                    widths = columnWidths,
-                    isHeader = false,
-                    borderColor = borderColor,
-                    headerColor = headerColor,
-                    inlineCodeBg = inlineCodeBg,
-                    inlineCodeFg = inlineCodeFg,
-                )
+        Column {
+            // Expand affordance lives in the header chrome, outside the
+            // SelectionContainer: cell taps/long-presses select text and
+            // must not open the full view (gesture arbitration).
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = LocalAragentSpacingTokens.current.md,
+                        end = LocalAragentSpacingTokens.current.xs,
+                        top = LocalAragentSpacingTokens.current.xxs,
+                        bottom = LocalAragentSpacingTokens.current.xxs,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = { showFullView = true }) {
+                    Text(
+                        text = expandLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
+            HorizontalDivider(color = borderColor.copy(alpha = AragentAlpha.alpha60))
+            SelectionContainer {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                ) {
+                    MarkdownTableRow(
+                        cells = table.header,
+                        widths = columnWidths,
+                        isHeader = true,
+                        borderColor = borderColor,
+                        headerColor = headerColor,
+                        inlineCodeBg = inlineCodeBg,
+                        inlineCodeFg = inlineCodeFg,
+                    )
+                    table.rows.forEach { row ->
+                        HorizontalDivider(color = borderColor.copy(alpha = AragentAlpha.alpha60))
+                        MarkdownTableRow(
+                            cells = row,
+                            widths = columnWidths,
+                            isHeader = false,
+                            borderColor = borderColor,
+                            headerColor = headerColor,
+                            inlineCodeBg = inlineCodeBg,
+                            inlineCodeFg = inlineCodeFg,
+                        )
+                    }
+                }
             }
         }
     }
@@ -224,13 +246,15 @@ private fun TableBlock(
                     .verticalScroll(rememberScrollState())
                     .padding(LocalAragentSpacingTokens.current.md),
             ) {
-                Text(
-                    text = plainText,
-                    style = AragentMono.body,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    softWrap = false,
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                )
+                SelectionContainer {
+                    Text(
+                        text = plainText,
+                        style = AragentMono.body,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        softWrap = false,
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    )
+                }
             }
         }
     }
@@ -274,7 +298,7 @@ private fun MarkdownTableRow(
             },
     ) {
         cells.forEachIndexed { index, cell ->
-            SelectionContainer(
+            Box(
                 modifier = Modifier
                     .width(widths.getOrElse(index) { 120.dp })
                     .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs),

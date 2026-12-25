@@ -141,7 +141,7 @@ fun ChatComposerCore(
             FilledIconButton(
                 onClick = if (showStop) onAbort else onSend,
                 enabled = when {
-                    cancelling -> enabled && !cancelling
+                    cancelling -> false
                     showStop -> enabled
                     else -> canSend
                 },

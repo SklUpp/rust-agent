@@ -119,9 +119,10 @@ fun ToolRun.isBenignSkip(): Boolean {
     }
     if (errorCode.isNotBlank()) return false
     val text = "$output $args".lowercase()
-    val interruption = listOf("interrupt", "aborted", "cancelled", "canceled", "skipped", "steering")
-        .any { it in text }
-    val hardFailure = listOf("failed", "panic", "exception", "denied", "not found").any { it in text }
+    val interruption = "interrupt" in text || "aborted" in text || "cancelled" in text ||
+        "canceled" in text || "skipped" in text || "steering" in text
+    val hardFailure = "failed" in text || "panic" in text || "exception" in text ||
+        "denied" in text || "not found" in text
     return interruption && !hardFailure
 }
 

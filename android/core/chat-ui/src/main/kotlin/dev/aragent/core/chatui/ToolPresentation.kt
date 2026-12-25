@@ -44,9 +44,10 @@ val LocalWorkspaceRoot = compositionLocalOf { "" }
 internal fun String.withoutWorkspaceRoot(root: String): String {
     if (root.isBlank()) return this
     val prefix = root.trimEnd('/')
+    if (prefix.isEmpty()) return this
     return when {
         startsWith("$prefix/") -> removePrefix("$prefix/")
-        startsWith(prefix) -> removePrefix(prefix).trimStart('/')
+        this == prefix -> ""
         else -> this
     }
 }
@@ -735,7 +736,7 @@ internal fun headerPartsPresentation(
 internal fun grepSkippedCount(outputText: String): Int {
     var skipped = 0
     for (line in grepGroupsOf(outputText).trailer) {
-        val filesMatch = Regex("""[\[(](\d+) file\(s\) skipped""").find(line)
+        val filesMatch = GREP_SKIPPED_COUNT_REGEX.find(line)
         if (filesMatch != null) {
             skipped += filesMatch.groupValues[1].toIntOrNull() ?: 0
             continue
@@ -1021,7 +1022,7 @@ private fun collapsedInputLine(
         "bash", "shell" -> (verbatimStringArg(args, "command")
             ?: partialStringField(tool.args, "command")
             ?: partialStringField(tool.argsPreview, "command"))
-            ?.replace(Regex("\\s+"), " ")?.trim()
+            ?.replace(WHITESPACE_RUN_REGEX, " ")?.trim()
         "web_search" -> verbatimStringArg(args, "query")
             ?: partialStringField(tool.args, "query")
             ?: partialStringField(tool.argsPreview, "query")
@@ -1056,7 +1057,7 @@ private fun collapsedInputLine(
 internal fun todoFailureTarget(tool: ToolRun): String {
     val args = parseToolArgs(tool.args)
     fun bounded(raw: String?): String? =
-        raw?.replace(Regex("\\s+"), " ")?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
+        raw?.replace(WHITESPACE_RUN_REGEX, " ")?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
     val op = bounded(
         verbatimStringArg(args, "op")
             ?: partialStringField(tool.args, "op")
@@ -1098,6 +1099,14 @@ private data class TodoTaskView(val content: String, val status: String, val blo
 private data class TodoPhaseView(val name: String, val tasks: List<TodoTaskView>)
 
 /** Header of the raw-engine `Remaining items (7):` summary section. */
+private val WHITESPACE_RUN_REGEX = Regex("\\s+")
+private val GREP_SKIPPED_COUNT_REGEX = Regex("""[\[(](\d+) file\(s\) skipped""")
+private val TODO_TRAILING_STATUS_REGEX =
+    Regex("""\s*\[(completed|in_progress|pending|blocked)\]\s*(\([^)]*\))?\s*$""")
+private val TODO_TRAILING_PAREN_REGEX =
+    Regex("""\s*\((in progress|blocked[^)]*|dropped)\)\s*$""")
+private val ROMAN_ITEM_PREFIX_REGEX = Regex("""^[IVXLCDM]+\.\s""")
+private val GREP_INLINE_SKIPPED_REGEX = Regex("""\s*\(\d+ file\(s\) skipped: unreadable\)""")
 private val TODO_REMAINING_ITEMS_HEADER_REGEX = Regex("""^\s*Remaining items(\s*\(\d+\))?\s*:.*$""")
 
 /** [text] without the `Remaining items …:` section that precedes the
@@ -1171,7 +1180,7 @@ internal enum class TodoLineState { DoneBefore, DoneJustNow, InProgress, Pending
 
 /** Normalized todo title used for before/just-now comparison. */
 internal fun normalizeTodoTitle(raw: String): String =
-    raw.replace(Regex("\\s+"), " ").trim().lowercase()
+    raw.replace(WHITESPACE_RUN_REGEX, " ").trim().lowercase()
 
 /** Extractable task title from a todo body [line]: tree branch, status
  *  glyph, checkbox, bracket status, phase/blocker/dropped suffixes are
@@ -1189,8 +1198,8 @@ internal fun todoLineTitle(line: String): String {
     } else if (text.startsWith("- ")) {
         text = text.drop(2).trim()
     }
-    text = text.replace(Regex("""\s*\[(completed|in_progress|pending|blocked)\]\s*(\([^)]*\))?\s*$"""), "")
-    text = text.replace(Regex("""\s*\((in progress|blocked[^)]*|dropped)\)\s*$"""), "")
+    text = text.replace(TODO_TRAILING_STATUS_REGEX, "")
+    text = text.replace(TODO_TRAILING_PAREN_REGEX, "")
     text = text.substringBefore(" — ").trim()
     return text
 }
@@ -1375,7 +1384,7 @@ internal fun todoIconStatus(line: String, state: TodoLineState): String? {
 internal fun todoLineDepth(line: String, beforeDoneTitles: Set<String> = emptySet()): Int {
     val trimmed = line.trim()
     if (trimmed.startsWith("├─") || trimmed.startsWith("└─")) return 1
-    if (Regex("""^[IVXLCDM]+\.\s""").containsMatchIn(trimmed)) return 0
+    if (ROMAN_ITEM_PREFIX_REGEX.containsMatchIn(trimmed)) return 0
     if (isTodoErrorLine(trimmed)) return 0
     return when (todoLineState(line, beforeDoneTitles)) {
         TodoLineState.Normal -> 0
@@ -1724,7 +1733,7 @@ private fun cleanGrepLine(line: String): String? {
     if (isGrepTechnicalNotice(line)) return null
     val trimmed = line.trim()
     if (trimmed.startsWith("No matches found") && trimmed.contains("file(s) skipped: unreadable")) {
-        return trimmed.replace(Regex("""\s*\(\d+ file\(s\) skipped: unreadable\)"""), "").trim()
+        return trimmed.replace(GREP_INLINE_SKIPPED_REGEX, "").trim()
     }
     return line
 }
@@ -1820,7 +1829,7 @@ private fun targetLinePresentation(
 /** Header facts segments (bare values joined by single spaces at
  *  render as dim meta tokens in the card header), scalar metadata
  *  only, present-and-non-default only (defaults pinned to the engine
- *  schema: bash timeout 300, eval timeout 120, web_search limit 10,
+ *  schema: bash timeout 300, eval timeout 30, web_search limit 10,
  *  grep/glob gitignore true, grep case true, read offset /
  *  grep context+skip / ast_grep skip 0). Segment forms:
  *  string/number = bare value, timeout = value+`s`, true-flag = bare
@@ -1899,7 +1908,7 @@ private fun factsPresentation(
             factIf("async") { it == "true" },
         )
         "eval" -> listOfNotNull(
-            factIf("timeout") { it.trim() != "120" },
+            factIf("timeout") { it.trim() != "30" },
             factIf("reset") { it == "true" },
         )
         "web_search" -> listOfNotNull(

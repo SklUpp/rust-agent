@@ -100,8 +100,8 @@ class AgentService : Service() {
         )
         val notification = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Aragent")
-            .setContentText("Agent runtime is running")
+            .setContentTitle(getString(R.string.app_title))
+            .setContentText(getString(R.string.agent_runtime_running))
             .setContentIntent(
                 PendingIntent.getActivity(
                     this,
@@ -113,7 +113,7 @@ class AgentService : Service() {
             .addAction(
                 Notification.Action.Builder(
                     Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
-                    "Stop",
+                    getString(R.string.agent_runtime_stop),
                     stopPendingIntent,
                 ).build(),
             )
@@ -171,7 +171,7 @@ class AgentService : Service() {
         val manager = getSystemService(NotificationManager::class.java)
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Aragent runtime",
+            getString(R.string.agent_runtime_channel_name),
             NotificationManager.IMPORTANCE_LOW,
         )
         manager.createNotificationChannel(channel)

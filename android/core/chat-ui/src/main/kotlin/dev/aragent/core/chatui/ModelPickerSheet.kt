@@ -147,11 +147,15 @@ fun ModelPickerSheet(
     val prefs = remember(context) {
         context.applicationContext.getSharedPreferences(MODEL_PICKER_PREFS, Context.MODE_PRIVATE)
     }
-    var favorites by remember {
-        mutableStateOf(prefs.getStringSet(MODEL_PICKER_KEY_FAVORITES, null)?.toSet().orEmpty())
-    }
-    var recents by remember {
-        mutableStateOf(decodeModelIds(prefs.getString(MODEL_PICKER_KEY_RECENTS, null)))
+    var favorites by remember { mutableStateOf(emptySet<String>()) }
+    var recents by remember { mutableStateOf(emptyList<String>()) }
+    var prefsLoaded by remember { mutableStateOf(false) }
+    LaunchedEffect(prefs) {
+        favorites = prefs.getStringSet(MODEL_PICKER_KEY_FAVORITES, null)?.toSet().orEmpty()
+        recents = decodeModelIds(prefs.getString(MODEL_PICKER_KEY_RECENTS, null))
+        // Set last: flipping this relaunches the scroll effect below, which
+        // must already see the loaded favorites/recents.
+        prefsLoaded = true
     }
     val searching = query.isNotBlank()
     val groups = remember(models, favorites, recents) { groupModelsForPicker(models, favorites, recents) }
@@ -253,7 +257,8 @@ fun ModelPickerSheet(
                     groups.all.takeIf { it.isNotEmpty() },
                 )
                 val pickerSections = if (searching) listOf(rankedModels) else groupedSections
-                LaunchedEffect(currentModel, query, models) {
+                LaunchedEffect(currentModel, query, models, prefsLoaded) {
+                    if (!prefsLoaded) return@LaunchedEffect
                     val selectedIndex = filteredModels.indexOfFirst {
                         it.modelId == currentModel || it.label == currentModel
                     }

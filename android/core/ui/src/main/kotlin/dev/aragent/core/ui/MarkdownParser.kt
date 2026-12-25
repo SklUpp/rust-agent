@@ -20,6 +20,10 @@ private val markdownHeadingMarker = Regex("""^#{1,6}\s+""")
 
 private val markdownListItemMarker = Regex("""^(?:[-*+•]|\d+\.)\s+""")
 
+private val markdownHeading = Regex("""^(#{1,6})\s+(.+)$""")
+
+private val markdownBullet = Regex("""^([-*+•]|\d+\.)\s+(.+)$""")
+
 private fun startsOtherMarkdownBlock(line: String): Boolean {
     val trimmed = line.trimStart()
     return trimmed.startsWith("```") ||
@@ -77,7 +81,7 @@ fun parseMarkdownBlocks(input: String): List<MarkdownBlock> {
             idx++
             continue
         }
-        val headingMatch = Regex("""^(#{1,4})\s+(.+)$""").matchEntire(trimmed)
+        val headingMatch = markdownHeading.matchEntire(trimmed)
         if (headingMatch != null) {
             flushParagraph()
             blocks += MarkdownBlock.Heading(
@@ -133,11 +137,14 @@ fun parseMarkdownBlocks(input: String): List<MarkdownBlock> {
             blocks += MarkdownBlock.Blockquote(quoteBuf.joinToString("\n"))
             continue
         }
-        val bulletMatch = Regex("""^([-*•]|\d+\.)\s+(.+)$""").matchEntire(trimmed)
+        val bulletMatch = markdownBullet.matchEntire(trimmed)
         if (bulletMatch != null) {
             flushParagraph()
             blocks += MarkdownBlock.Bullet(
-                prefix = if (bulletMatch.groupValues[1] in listOf("-", "*", "•")) "•" else bulletMatch.groupValues[1],
+                prefix = when (bulletMatch.groupValues[1]) {
+                    "-", "*", "+", "•" -> "•"
+                    else -> bulletMatch.groupValues[1]
+                },
                 text = bulletMatch.groupValues[2],
             )
             idx++

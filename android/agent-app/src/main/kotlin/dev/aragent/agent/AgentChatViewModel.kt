@@ -2775,7 +2775,8 @@ class AgentChatViewModel(
                     ?.takeIf { it.isNotEmpty() }
                 val usage = parseAssistantUsage(event["usage"] ?: data?.get("usage"))
                 val ts = eventTimestamp(event)
-                parseToolCalls(event["tool_calls"] ?: data?.get("tool_calls")).forEach { (callId, info) ->
+                val parsedToolCalls = parseToolCalls(event["tool_calls"] ?: data?.get("tool_calls"))
+                parsedToolCalls.forEach { (callId, info) ->
                     if (knownToolCalls[callId]?.args.isNullOrBlank()) {
                         rememberToolCall(callId, info.name, info.args)
                     } else {
@@ -2911,7 +2912,7 @@ class AgentChatViewModel(
                     state.sessionStats?.let { stats ->
                         var next = stats.copy(
                             assistantMessages = stats.assistantMessages + 1,
-                            toolCalls = stats.toolCalls + parseToolCalls(event["tool_calls"] ?: data?.get("tool_calls")).size,
+                            toolCalls = stats.toolCalls + parsedToolCalls.size,
                         )
                         if (usage != null) {
                             next = next.copy(
@@ -3485,8 +3486,10 @@ internal fun toolResultText(ok: Boolean, content: String?, error: JsonObject?): 
     return listOfNotNull(code, message, content).joinToString(": ").ifBlank { "tool failed" }
 }
 
+private val whitespaceRunRegex = Regex("\\s+")
+
 internal fun toolArgsSummary(args: String, fallback: String): String {
-    val compact = args.trim().replace(Regex("\\s+"), " ")
+    val compact = args.trim().replace(whitespaceRunRegex, " ")
     if (compact.isEmpty()) return fallback
     return if (compact.length <= MAX_ARGS_SUMMARY_CHARS) {
         compact

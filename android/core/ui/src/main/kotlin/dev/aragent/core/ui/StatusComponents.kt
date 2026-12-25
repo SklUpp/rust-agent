@@ -114,11 +114,17 @@ data class SummarizedError(
     val hasDetails: Boolean,
 )
 
+private val httpStatusRegex = Regex("""HTTP status (\d{3})""")
+
+private val modelFieldRegex = Regex(""""?model"?\s*:\s*"?([a-zA-Z0-9._:/-]+)"?""")
+
+private val messageFieldRegex = Regex(""""message"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+
 fun summarizeError(raw: String): SummarizedError {
     val trimmed = raw.trim()
-    val httpMatch = Regex("""HTTP status (\d{3})""").find(trimmed)
-    val modelMatch = Regex(""""?model"?\s*:\s*"?([a-zA-Z0-9._:/-]+)"?""").find(trimmed)
-    val msgMatch = Regex(""""message"\s*:\s*"((?:[^"\\]|\\.)*)"""").find(trimmed)
+    val httpMatch = httpStatusRegex.find(trimmed)
+    val modelMatch = modelFieldRegex.find(trimmed)
+    val msgMatch = messageFieldRegex.find(trimmed)
     val decodedMsg = msgMatch?.groupValues?.get(1)
         ?.replace("\\n", " ")
         ?.replace("\\\"", "\"")
