@@ -9,3 +9,4 @@ credentials.json
 .codegraph/
 __pycache__/
 *.pyc
+design-patterns.local.md

@@ -2361,6 +2361,22 @@ UI (chat-ui, этот батч + хвосты прошлого):
   `running && stickToBottom`; thinking-строки остаются в ленте,
   текст карточки в compact подавляется; `viewportGrew`-guard
   не даёт dock'у перепрыгнуть непрочитанное при росте вьюпорта.
+- Пуш пакета (2026-12-25): `26f21b91..f39ec91c` через push-ready
+  (design-patterns локально). CI #10/#11 упали на компиляции
+  (починены: скобка SelectionContainer, запятая read-ветки,
+  импорт dp в футере, `.build()` у Notification.Action); CI #12
+  — Rust store-тест `valid_prefix_before_torn_final_line`
+  упал один раз на неизменном Rust-дереве и прошёл на rerun
+  (флейк). APK (CI #12): 54 988 442 B,
+  sha256 `8f952b86…e89e3b98`, `~/apk/agent-f39ec91c/`.
+- Ветки консолидированы в одну `main` (решение пользователя):
+  remote `agent/main` и `feat/*` удалены, default→main;
+  локальные §§10–16 design-patterns извлечены в игнорируемый
+  `design-patterns.local.md` в корне репозитория (tracked-файл
+  на main — только §§1–9); push-ready больше не нужен.
+  Автор коммитов закреплён в конфиге репозитория (SklUpp);
+  уже запушенные копии части коммитов остались под старым
+  именем автора (force-push rewrite не делался).
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
