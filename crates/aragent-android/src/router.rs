@@ -105,9 +105,8 @@ pub struct RouterModelGateway {
 	/// resolution time. Resolved once per model from a *successful*
 	/// models fetch; failed/timed-out fetches cache nothing, so a
 	/// transient outage does not poison the model as text-only.
-	/// Negative (`false`) entries expire after [`MODEL_CACHE_TTL`]
-	/// so a gateway-side capability change is picked up without a
-	/// restart; positive entries never expire.
+	/// Entries expire after [`MODEL_CACHE_TTL`] so a gateway-side
+	/// capability change is picked up without a restart.
 	image_cache: RwLock<HashMap<String, (bool, Instant)>>,
 	/// Context windows learned from successful models fetches,
 	/// exposed to the engine via `known_model_windows` so
@@ -287,15 +286,15 @@ impl RouterModelGateway {
 		self.consume_stream_chunks(chunks, &cancel, &on_delta).await
 	}
 
-	/// Cached image resolution for `model`, expiring stale negative
-	/// entries (positive resolutions never expire).
+	/// Cached image resolution for `model`, expiring entries past
+	/// [`MODEL_CACHE_TTL`]. A failed re-fetch after expiry caches
+	/// nothing and resolves unsupported for that request
+	/// (fail-closed); later streams retry.
 	fn cached_image_support(&self, model: &str) -> Option<bool> {
 		let now = Instant::now();
 		let mut cache = self.image_cache.write().ok()?;
 		match cache.get(model) {
-			Some(&(supports, stamped))
-				if supports || now.duration_since(stamped) < MODEL_CACHE_TTL =>
-			{
+			Some(&(supports, stamped)) if now.duration_since(stamped) < MODEL_CACHE_TTL => {
 				Some(supports)
 			},
 			Some(_) => {
@@ -1189,12 +1188,9 @@ fn decode_attachment_cached(
 	Some(decoded)
 }
 
-/// Drop expired image resolutions (negatives past the TTL; positives
-/// are kept) before recording a fresh models fetch.
+/// Drop expired image resolutions before recording a fresh fetch.
 fn prune_expired_images(cache: &mut HashMap<String, (bool, Instant)>, now: Instant) {
-	cache.retain(|_, (supports, stamped)| {
-		*supports || now.duration_since(*stamped) < MODEL_CACHE_TTL
-	});
+	cache.retain(|_, (_, stamped)| now.duration_since(*stamped) < MODEL_CACHE_TTL);
 }
 
 /// Drop expired model windows before recording a fresh fetch.
@@ -1948,6 +1944,27 @@ mod tests {
 			"expired negative resolution must re-fetch and observe image support"
 		);
 		assert_eq!(stub.hits(), 1, "expired negative entry triggered exactly one fetch");
+		stub.stop();
+	}
+
+	#[tokio::test]
+	async fn expired_positive_image_resolution_refetches() {
+		let stub = ModelsStub::start(
+			"200 OK",
+			r#"{"data":[{"id":"vision","context_window":128000,"input":["text"]}]}"#,
+		);
+		let gateway = RouterModelGateway::new(
+			RouterConfig::new(format!("http://{}", stub.addr), "key").expect("config"),
+		)
+		.expect("gateway");
+		let stale = Instant::now() - MODEL_CACHE_TTL - Duration::from_secs(1);
+		gateway.image_cache.write().expect("cache").insert("vision".to_string(), (true, stale));
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		assert!(
+			!gateway.resolve_supports_images(&image_request("vision"), &cancel).await,
+			"expired positive resolution must re-fetch and observe text-only input"
+		);
+		assert_eq!(stub.hits(), 1, "expired positive entry triggered exactly one fetch");
 		stub.stop();
 	}
 

@@ -111,19 +111,6 @@ impl SessionRegistry {
 		Self::default()
 	}
 
-	fn slot(&self, key: &KernelKey) -> Arc<Slot> {
-		let storage = key.storage_key();
-		let mut slots = self.slots.lock().unwrap_or_else(|poison| poison.into_inner());
-		Arc::clone(slots.entry(storage).or_insert_with(|| {
-			Arc::new(Slot {
-				key: key.clone(),
-				kernel: AsyncMutex::new(None),
-				last_used_ms: AtomicU64::new(aragent_engine::now_ms()),
-				busy: AtomicU64::new(0),
-			})
-		}))
-	}
-
 	/// Create a busy lease on the slot for `key` (creating the slot
 	/// if needed). Slot lookup/creation AND the busy increment
 	/// happen under one registry lock, so idle eviction (same lock)

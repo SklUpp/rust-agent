@@ -7,11 +7,6 @@ use std::collections::VecDeque;
 
 use aragent_engine::{ApiError, ErrorCode, Result};
 use futures::{Stream, StreamExt};
-use serde::{
-	Deserialize, Deserializer,
-	de::{Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor},
-};
-use serde::de::value::MapAccessDeserializer;
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -309,997 +304,6 @@ fn parse_tool_call_deltas(value: Option<&Value>, streaming: bool) -> Result<Vec<
 	}
 	Ok(deltas)
 }
-// ---- Typed wire envelope (primary path) ----
-//
-// `ChunkEnvelope` and friends are the typed shape of one SSE frame's
-// choices/delta/tool_calls subtree. Field leniency mirrors the legacy
-// `Value` navigation in `parse_sse_data_value` exactly (see the
-// `de_*` helpers: `as_str`/`as_u64`/`nonempty_string`/`extract_content`
-// semantics, never strict `String`/`usize` fields), so a frame the
-// typed parse accepts folds to the same `StreamChunk` the `Value`
-// path produced. Where eager typed validation could still diverge —
-// e.g. a non-object choice *after* the primary (`index: 0`) choice,
-// which the `Value` path never inspects, or a non-object `delta` on a
-// non-primary choice — the typed parse fails and the entry points
-// fall back to the retained `Value` path, which reproduces the exact
-// legacy outcome (including error messages). `usage` stays
-// `serde_json::Value` and is handed to `parse_usage` unchanged.
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct ChunkEnvelope {
-	#[serde(deserialize_with = "de_choices")]
-	choices: ChoicesWire,
-	usage: Option<Value>,
-	// Error-frame fields, kept so `embedded_error` can run over a
-	// reconstructed object map exactly as it ran over the whole frame.
-	error: Option<Value>,
-	message: Option<Value>,
-	detail: Option<Value>,
-	#[serde(rename = "type")]
-	error_type: Option<Value>,
-	code: Option<Value>,
-	kind: Option<Value>,
-	status: Option<Value>,
-	status_code: Option<Value>,
-	retry_after_ms: Option<Value>,
-	#[serde(rename = "retryAfterMs")]
-	retry_after_ms_camel: Option<Value>,
-	retry_after: Option<Value>,
-	#[serde(rename = "retryAfter")]
-	retry_after_camel: Option<Value>,
-}
-
-/// `choices` presence matters: the streaming path treats missing and
-/// `null` alike (empty), but recognition (`contains_key`) and the
-/// non-streaming body path (present-but-non-array is a protocol
-/// error) distinguish all three.
-#[derive(Debug, Default)]
-enum ChoicesWire {
-	#[default]
-	Missing,
-	Null,
-	Array(Vec<ChoiceWire>),
-}
-
-impl<'de> Deserialize<'de> for ChoicesWire {
-	fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-	where
-		D: Deserializer<'de>,
-	{
-		struct ChoicesVisitor;
-
-		impl<'de> Visitor<'de> for ChoicesVisitor {
-			type Value = ChoicesWire;
-
-			fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-				formatter.write_str("choices array or null")
-			}
-
-			fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
-				Ok(ChoicesWire::Null)
-			}
-
-			fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
-				Ok(ChoicesWire::Null)
-			}
-
-			fn visit_some<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
-			where
-				D: Deserializer<'de>,
-			{
-				deserializer.deserialize_any(ChoicesVisitor)
-			}
-
-			fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
-			where
-				A: SeqAccess<'de>,
-			{
-				let mut choices = Vec::new();
-				while let Some(choice) = seq.next_element::<ObjectOnly<ChoiceWire>>()? {
-					choices.push(choice.0);
-				}
-				Ok(ChoicesWire::Array(choices))
-			}
-
-			fn visit_str<E>(self, _value: &str) -> std::result::Result<Self::Value, E>
-			where
-				E: serde::de::Error,
-			{
-				Err(E::custom("router SSE choices must be an array"))
-			}
-
-			fn visit_string<E>(self, _value: String) -> std::result::Result<Self::Value, E>
-			where
-				E: serde::de::Error,
-			{
-				Err(E::custom("router SSE choices must be an array"))
-			}
-
-			fn visit_bool<E>(self, _value: bool) -> std::result::Result<Self::Value, E>
-			where
-				E: serde::de::Error,
-			{
-				Err(E::custom("router SSE choices must be an array"))
-			}
-
-			fn visit_i64<E>(self, _value: i64) -> std::result::Result<Self::Value, E>
-			where
-				E: serde::de::Error,
-			{
-				Err(E::custom("router SSE choices must be an array"))
-			}
-
-			fn visit_u64<E>(self, _value: u64) -> std::result::Result<Self::Value, E>
-			where
-				E: serde::de::Error,
-			{
-				Err(E::custom("router SSE choices must be an array"))
-			}
-
-			fn visit_f64<E>(self, _value: f64) -> std::result::Result<Self::Value, E>
-			where
-				E: serde::de::Error,
-			{
-				Err(E::custom("router SSE choices must be an array"))
-			}
-
-			fn visit_map<A>(self, _map: A) -> std::result::Result<Self::Value, A::Error>
-			where
-				A: MapAccess<'de>,
-			{
-				Err(<A::Error as serde::de::Error>::custom(
-					"router SSE choices must be an array",
-				))
-			}
-		}
-
-		deserializer.deserialize_option(ChoicesVisitor)
-	}
-}
-
-/// Deserialize `T` only from a JSON object: derived structs would
-/// otherwise accept positional arrays via `visit_seq`, a shape the
-/// `Value` path rejects. Non-objects fail the typed parse, and the
-/// entry points fall back to the `Value` path for exact errors.
-struct ObjectOnly<T>(T);
-
-impl<'de, T> Deserialize<'de> for ObjectOnly<T>
-where
-	T: Deserialize<'de>,
-{
-	fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-	where
-		D: Deserializer<'de>,
-	{
-		struct ObjectVisitor<T>(std::marker::PhantomData<T>);
-
-		impl<'de, T> Visitor<'de> for ObjectVisitor<T>
-		where
-			T: Deserialize<'de>,
-		{
-			type Value = ObjectOnly<T>;
-
-			fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-				formatter.write_str("a JSON object")
-			}
-
-			fn visit_map<A>(self, map: A) -> std::result::Result<Self::Value, A::Error>
-			where
-				A: MapAccess<'de>,
-			{
-				T::deserialize(MapAccessDeserializer::new(map)).map(ObjectOnly)
-			}
-		}
-
-		deserializer.deserialize_any(ObjectVisitor(std::marker::PhantomData))
-	}
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct ChoiceWire {
-	#[serde(deserialize_with = "de_lenient_u64")]
-	index: Option<u64>,
-	#[serde(deserialize_with = "de_delta")]
-	delta: Option<PayloadWire>,
-	#[serde(deserialize_with = "de_message")]
-	message: Option<PayloadWire>,
-	#[serde(deserialize_with = "de_lenient_string")]
-	finish_reason: Option<String>,
-	usage: Option<Value>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct PayloadWire {
-	#[serde(deserialize_with = "de_content")]
-	content: Option<String>,
-	#[serde(deserialize_with = "de_reasoning")]
-	reasoning_content: Option<String>,
-	#[serde(deserialize_with = "de_reasoning")]
-	reasoning: Option<String>,
-	#[serde(deserialize_with = "de_reasoning")]
-	reasoning_text: Option<String>,
-	#[serde(deserialize_with = "de_refusal")]
-	refusal: Option<String>,
-	#[serde(deserialize_with = "de_tool_calls")]
-	tool_calls: ToolCallsWire,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct ToolCallWire {
-	#[serde(deserialize_with = "de_lenient_usize")]
-	index: Option<usize>,
-	#[serde(deserialize_with = "de_nonempty_string")]
-	id: Option<String>,
-	#[serde(deserialize_with = "de_nonempty_string")]
-	name: Option<String>,
-	#[serde(deserialize_with = "de_function")]
-	function: Option<FunctionWire>,
-	arguments: Option<Value>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct FunctionWire {
-	#[serde(deserialize_with = "de_nonempty_string")]
-	name: Option<String>,
-	arguments: Option<Value>,
-}
-
-#[derive(Debug, Default)]
-struct ToolCallsWire(Vec<ToolCallWire>);
-
-impl<'de> Deserialize<'de> for ToolCallsWire {
-	fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-	where
-		D: Deserializer<'de>,
-	{
-		struct ToolCallsVisitor;
-
-		impl<'de> Visitor<'de> for ToolCallsVisitor {
-			type Value = ToolCallsWire;
-
-			fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-				formatter.write_str("tool_calls array or null")
-			}
-
-			fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
-				Ok(ToolCallsWire(Vec::new()))
-			}
-
-			fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
-				Ok(ToolCallsWire(Vec::new()))
-			}
-
-			fn visit_some<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
-			where
-				D: Deserializer<'de>,
-			{
-				deserializer.deserialize_any(ToolCallsVisitor)
-			}
-
-			fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
-			where
-				A: SeqAccess<'de>,
-			{
-				let mut calls = Vec::new();
-				while let Some(call) = seq.next_element::<ObjectOnly<ToolCallWire>>()? {
-					calls.push(call.0);
-				}
-				Ok(ToolCallsWire(calls))
-			}
-
-			fn visit_str<E>(self, _value: &str) -> std::result::Result<Self::Value, E>
-			where
-				E: serde::de::Error,
-			{
-				Err(E::custom("router tool_calls must be an array"))
-			}
-
-			fn visit_string<E>(self, _value: String) -> std::result::Result<Self::Value, E>
-			where
-				E: serde::de::Error,
-			{
-				Err(E::custom("router tool_calls must be an array"))
-			}
-
-			fn visit_bool<E>(self, _value: bool) -> std::result::Result<Self::Value, E>
-			where
-				E: serde::de::Error,
-			{
-				Err(E::custom("router tool_calls must be an array"))
-			}
-
-			fn visit_i64<E>(self, _value: i64) -> std::result::Result<Self::Value, E>
-			where
-				E: serde::de::Error,
-			{
-				Err(E::custom("router tool_calls must be an array"))
-			}
-
-			fn visit_u64<E>(self, _value: u64) -> std::result::Result<Self::Value, E>
-			where
-				E: serde::de::Error,
-			{
-				Err(E::custom("router tool_calls must be an array"))
-			}
-
-			fn visit_f64<E>(self, _value: f64) -> std::result::Result<Self::Value, E>
-			where
-				E: serde::de::Error,
-			{
-				Err(E::custom("router tool_calls must be an array"))
-			}
-
-			fn visit_map<A>(self, _map: A) -> std::result::Result<Self::Value, A::Error>
-			where
-				A: MapAccess<'de>,
-			{
-				Err(<A::Error as serde::de::Error>::custom(
-					"router tool_calls must be an array",
-				))
-			}
-		}
-
-		deserializer.deserialize_option(ToolCallsVisitor)
-	}
-}
-
-/// Consume-and-discard a seq/map payload so lenient scalar fields fold
-/// exotic wire shapes to `None` (the `Value` path's `as_*` semantics)
-/// instead of failing the typed parse.
-fn consume_seq<'de, A>(mut seq: A) -> std::result::Result<(), A::Error>
-where
-	A: SeqAccess<'de>,
-{
-	while seq.next_element::<IgnoredAny>()?.is_some() {}
-	Ok(())
-}
-
-fn consume_map<'de, A>(mut map: A) -> std::result::Result<(), A::Error>
-where
-	A: MapAccess<'de>,
-{
-	while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-	Ok(())
-}
-
-struct LenientU64Visitor;
-
-impl<'de> Visitor<'de> for LenientU64Visitor {
-	type Value = Option<u64>;
-
-	fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-		formatter.write_str("a lenient u64")
-	}
-
-	fn visit_u64<E>(self, value: u64) -> std::result::Result<Self::Value, E> {
-		Ok(Some(value))
-	}
-
-	fn visit_i64<E>(self, value: i64) -> std::result::Result<Self::Value, E> {
-		Ok(u64::try_from(value).ok())
-	}
-
-	fn visit_f64<E>(self, _value: f64) -> std::result::Result<Self::Value, E> {
-		Ok(None)
-	}
-
-	fn visit_str<E>(self, _value: &str) -> std::result::Result<Self::Value, E> {
-		Ok(None)
-	}
-
-	fn visit_bool<E>(self, _value: bool) -> std::result::Result<Self::Value, E> {
-		Ok(None)
-	}
-
-	fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
-		Ok(None)
-	}
-
-	fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
-		Ok(None)
-	}
-
-	fn visit_some<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
-	where
-		D: Deserializer<'de>,
-	{
-		deserializer.deserialize_any(LenientU64Visitor)
-	}
-
-	fn visit_seq<A>(self, seq: A) -> std::result::Result<Self::Value, A::Error>
-	where
-		A: SeqAccess<'de>,
-	{
-		consume_seq(seq)?;
-		Ok(None)
-	}
-
-	fn visit_map<A>(self, map: A) -> std::result::Result<Self::Value, A::Error>
-	where
-		A: MapAccess<'de>,
-	{
-		consume_map(map)?;
-		Ok(None)
-	}
-}
-
-fn de_lenient_u64<'de, D>(deserializer: D) -> std::result::Result<Option<u64>, D::Error>
-where
-	D: Deserializer<'de>,
-{
-	deserializer.deserialize_any(LenientU64Visitor)
-}
-
-fn de_lenient_usize<'de, D>(deserializer: D) -> std::result::Result<Option<usize>, D::Error>
-where
-	D: Deserializer<'de>,
-{
-	Ok(deserializer
-		.deserialize_any(LenientU64Visitor)?
-		.and_then(|index| usize::try_from(index).ok()))
-}
-
-#[derive(Clone, Copy)]
-enum StrMode {
-	Raw,
-	TrimmedNonempty,
-	Nonempty,
-}
-
-struct LenientStrVisitor {
-	mode: StrMode,
-}
-
-impl<'de> Visitor<'de> for LenientStrVisitor {
-	type Value = Option<String>;
-
-	fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-		formatter.write_str("a lenient string")
-	}
-
-	fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E> {
-		Ok(match self.mode {
-			StrMode::Raw => Some(value.to_string()),
-			StrMode::TrimmedNonempty => {
-				let trimmed = value.trim();
-				(!trimmed.is_empty()).then(|| trimmed.to_string())
-			},
-			StrMode::Nonempty => (!value.is_empty()).then(|| value.to_string()),
-		})
-	}
-
-	fn visit_bool<E>(self, _value: bool) -> std::result::Result<Self::Value, E> {
-		Ok(None)
-	}
-
-	fn visit_i64<E>(self, _value: i64) -> std::result::Result<Self::Value, E> {
-		Ok(None)
-	}
-
-	fn visit_u64<E>(self, _value: u64) -> std::result::Result<Self::Value, E> {
-		Ok(None)
-	}
-
-	fn visit_f64<E>(self, _value: f64) -> std::result::Result<Self::Value, E> {
-		Ok(None)
-	}
-
-	fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
-		Ok(None)
-	}
-
-	fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
-		Ok(None)
-	}
-
-	fn visit_some<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
-	where
-		D: Deserializer<'de>,
-	{
-		deserializer.deserialize_any(self)
-	}
-
-	fn visit_seq<A>(self, seq: A) -> std::result::Result<Self::Value, A::Error>
-	where
-		A: SeqAccess<'de>,
-	{
-		consume_seq(seq)?;
-		Ok(None)
-	}
-
-	fn visit_map<A>(self, map: A) -> std::result::Result<Self::Value, A::Error>
-	where
-		A: MapAccess<'de>,
-	{
-		consume_map(map)?;
-		Ok(None)
-	}
-}
-
-/// `finish_reason`: `as_str` only, untrimmed, empty kept — a strict
-/// `Option<String>` field would reject numeric reasons the `Value`
-/// path folds to `None`, and a trimming one would change the
-/// unknown-reason error text for `" stop"`.
-fn de_lenient_string<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
-where
-	D: Deserializer<'de>,
-{
-	deserializer.deserialize_any(LenientStrVisitor { mode: StrMode::Raw })
-}
-
-fn de_nonempty_string<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
-where
-	D: Deserializer<'de>,
-{
-	deserializer.deserialize_any(LenientStrVisitor { mode: StrMode::TrimmedNonempty })
-}
-
-/// One array element of a `content` value: a string chunk or an object
-/// part's `text` (untrimmed, matching `extract_content`); anything else
-/// is dropped.
-enum ContentPartWire {
-	Text(String),
-	Ignored,
-}
-
-impl<'de> Deserialize<'de> for ContentPartWire {
-	fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-	where
-		D: Deserializer<'de>,
-	{
-		struct PartVisitor;
-
-		impl<'de> Visitor<'de> for PartVisitor {
-			type Value = ContentPartWire;
-
-			fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-				formatter.write_str("a content part")
-			}
-
-			fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E> {
-				Ok(ContentPartWire::Text(value.to_string()))
-			}
-
-			fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
-			where
-				A: MapAccess<'de>,
-			{
-				let mut text = None;
-				while let Some(key) = map.next_key::<String>()? {
-					if key == "text" {
-						text = map.next_value::<LenientStrValue>()?.0;
-					} else {
-						let _ = map.next_value::<IgnoredAny>()?;
-					}
-				}
-				Ok(match text {
-					Some(text) => ContentPartWire::Text(text),
-					None => ContentPartWire::Ignored,
-				})
-			}
-
-			fn visit_seq<A>(self, seq: A) -> std::result::Result<Self::Value, A::Error>
-			where
-				A: SeqAccess<'de>,
-			{
-				consume_seq(seq)?;
-				Ok(ContentPartWire::Ignored)
-			}
-
-			fn visit_bool<E>(self, _value: bool) -> std::result::Result<Self::Value, E> {
-				Ok(ContentPartWire::Ignored)
-			}
-
-			fn visit_i64<E>(self, _value: i64) -> std::result::Result<Self::Value, E> {
-				Ok(ContentPartWire::Ignored)
-			}
-
-			fn visit_u64<E>(self, _value: u64) -> std::result::Result<Self::Value, E> {
-				Ok(ContentPartWire::Ignored)
-			}
-
-			fn visit_f64<E>(self, _value: f64) -> std::result::Result<Self::Value, E> {
-				Ok(ContentPartWire::Ignored)
-			}
-
-			fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
-				Ok(ContentPartWire::Ignored)
-			}
-
-			fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
-				Ok(ContentPartWire::Ignored)
-			}
-		}
-
-		deserializer.deserialize_any(PartVisitor)
-	}
-}
-
-/// Nested `text` value: raw string only, every other shape folds to
-/// `None` (the `Value` path's `as_str`).
-struct LenientStrValue(Option<String>);
-
-impl<'de> Deserialize<'de> for LenientStrValue {
-	fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-	where
-		D: Deserializer<'de>,
-	{
-		Ok(LenientStrValue(deserializer.deserialize_any(LenientStrVisitor {
-			mode: StrMode::Raw,
-		})?))
-	}
-}
-
-/// Streaming fold of `extract_content`: string (untrimmed, non-empty),
-/// array of parts (joined), or an object's trimmed `text`.
-struct ContentVisitor;
-
-impl<'de> Visitor<'de> for ContentVisitor {
-	type Value = Option<String>;
-
-	fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-		formatter.write_str("OpenAI content")
-	}
-
-	fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E> {
-		Ok((!value.is_empty()).then(|| value.to_string()))
-	}
-
-	fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
-	where
-		A: SeqAccess<'de>,
-	{
-		let mut text = String::new();
-		while let Some(part) = seq.next_element::<ContentPartWire>()? {
-			if let ContentPartWire::Text(part) = part {
-				text.push_str(&part);
-			}
-		}
-		Ok((!text.is_empty()).then_some(text))
-	}
-
-	fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
-	where
-		A: MapAccess<'de>,
-	{
-		let mut text = None;
-		while let Some(key) = map.next_key::<String>()? {
-			if key == "text" {
-				text = map.next_value::<LenientStrValue>()?.0;
-			} else {
-				let _ = map.next_value::<IgnoredAny>()?;
-			}
-		}
-		Ok(text.and_then(|text| {
-			let trimmed = text.trim();
-			(!trimmed.is_empty()).then(|| trimmed.to_string())
-		}))
-	}
-
-	fn visit_bool<E>(self, _value: bool) -> std::result::Result<Self::Value, E> {
-		Ok(None)
-	}
-
-	fn visit_i64<E>(self, _value: i64) -> std::result::Result<Self::Value, E> {
-		Ok(None)
-	}
-
-	fn visit_u64<E>(self, _value: u64) -> std::result::Result<Self::Value, E> {
-		Ok(None)
-	}
-
-	fn visit_f64<E>(self, _value: f64) -> std::result::Result<Self::Value, E> {
-		Ok(None)
-	}
-
-	fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
-		Ok(None)
-	}
-
-	fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
-		Ok(None)
-	}
-}
-
-fn de_content<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
-where
-	D: Deserializer<'de>,
-{
-	deserializer.deserialize_any(ContentVisitor)
-}
-
-/// Reasoning folds identically to content: `extract_content` wins for
-/// every shape `nonempty_string` could also produce (untrimmed string,
-/// joined parts, trimmed object text).
-fn de_reasoning<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
-where
-	D: Deserializer<'de>,
-{
-	deserializer.deserialize_any(ContentVisitor)
-}
-
-fn de_refusal<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
-where
-	D: Deserializer<'de>,
-{
-	deserializer.deserialize_any(LenientStrVisitor { mode: StrMode::Nonempty })
-}
-
-/// Optional nested object payload (`delta`/`message`/`function`):
-/// missing and `null` fold to `None`, objects stream into `T`, and
-/// every other shape fails the typed parse so the entry points fall
-/// back to the `Value` path with its exact error messages.
-fn de_object_payload<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
-where
-	D: Deserializer<'de>,
-	T: Deserialize<'de>,
-{
-	struct OptVisitor<T>(std::marker::PhantomData<T>);
-
-	impl<'de, T> Visitor<'de> for OptVisitor<T>
-	where
-		T: Deserialize<'de>,
-	{
-		type Value = Option<T>;
-
-		fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-			formatter.write_str("an optional JSON object")
-		}
-
-		fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
-			Ok(None)
-		}
-
-		fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
-			Ok(None)
-		}
-
-		fn visit_some<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
-		where
-			D: Deserializer<'de>,
-		{
-			ObjectOnly::<T>::deserialize(deserializer).map(|object| Some(object.0))
-		}
-	}
-
-	deserializer.deserialize_option(OptVisitor(std::marker::PhantomData))
-}
-
-fn de_delta<'de, D>(deserializer: D) -> std::result::Result<Option<PayloadWire>, D::Error>
-where
-	D: Deserializer<'de>,
-{
-	de_object_payload(deserializer)
-}
-
-fn de_message<'de, D>(deserializer: D) -> std::result::Result<Option<PayloadWire>, D::Error>
-where
-	D: Deserializer<'de>,
-{
-	de_object_payload(deserializer)
-}
-
-fn de_function<'de, D>(deserializer: D) -> std::result::Result<Option<FunctionWire>, D::Error>
-where
-	D: Deserializer<'de>,
-{
-	de_object_payload(deserializer)
-}
-
-fn de_choices<'de, D>(deserializer: D) -> std::result::Result<ChoicesWire, D::Error>
-where
-	D: Deserializer<'de>,
-{
-	ChoicesWire::deserialize(deserializer)
-}
-
-fn de_tool_calls<'de, D>(deserializer: D) -> std::result::Result<ToolCallsWire, D::Error>
-where
-	D: Deserializer<'de>,
-{
-	ToolCallsWire::deserialize(deserializer)
-}
-
-impl ChunkEnvelope {
-	/// Run the unchanged `embedded_error` over just the fields it
-	/// reads, reconstructed into the map shape it expects. The
-	/// `choices` marker preserves its `contains_key("choices")`
-	/// suppression of the `type: "error"` branch.
-	fn embedded_error(&self) -> Option<ApiError> {
-		let has_error = self.error.as_ref().is_some_and(|value| !value.is_null());
-		let error_type = self
-			.error_type
-			.as_ref()
-			.and_then(Value::as_str)
-			.is_some_and(|kind| kind.eq_ignore_ascii_case("error"));
-		if !has_error && !error_type {
-			return None;
-		}
-		let mut object = Map::new();
-		for (key, field) in [
-			("error", &self.error),
-			("message", &self.message),
-			("type", &self.error_type),
-			("code", &self.code),
-			("kind", &self.kind),
-			("status", &self.status),
-			("status_code", &self.status_code),
-			("retry_after_ms", &self.retry_after_ms),
-			("retryAfterMs", &self.retry_after_ms_camel),
-			("retry_after", &self.retry_after),
-			("retryAfter", &self.retry_after_camel),
-		] {
-			if let Some(value) = field {
-				object.insert(key.to_string(), value.clone());
-			}
-		}
-		if !matches!(self.choices, ChoicesWire::Missing) {
-			object.insert("choices".to_string(), Value::Array(Vec::new()));
-		}
-		embedded_error(&object)
-	}
-
-	fn choices_vec(self) -> (Vec<ChoiceWire>, Option<Value>, Option<ApiError>) {
-		let embedded = self.embedded_error();
-		let usage = self.usage;
-		let choices = match self.choices {
-			ChoicesWire::Array(choices) => choices,
-			ChoicesWire::Missing | ChoicesWire::Null => Vec::new(),
-		};
-		(choices, usage, embedded)
-	}
-
-	/// Streaming-frame conversion, mirroring `parse_sse_data_value`:
-	/// unrecognized frames skip (or surface a pure embedded error),
-	/// recognized frames fold the primary choice plus usage.
-	fn into_streaming_chunk(self) -> Option<Result<StreamChunk>> {
-		let recognized = !matches!(self.choices, ChoicesWire::Missing)
-			|| self.usage.as_ref().is_some_and(Value::is_object);
-		if !recognized {
-			return match self.embedded_error() {
-				Some(error) => Some(Err(error)),
-				None => None,
-			};
-		}
-		let (choices, usage, embedded) = self.choices_vec();
-		let mut chunk = match primary_choice_wire(&choices) {
-			Some(choice) => {
-				let mut chunk = choice_chunk(choice, true);
-				chunk.usage =
-					parse_usage(usage.as_ref()).or_else(|| parse_usage(choice.usage.as_ref()));
-				chunk
-			},
-			None => {
-				let mut chunk = empty_chunk(false);
-				chunk.usage = parse_usage(usage.as_ref());
-				chunk
-			},
-		};
-		chunk.embedded_error = embedded;
-		Some(Ok(chunk))
-	}
-
-	/// Non-streaming-body conversion, mirroring
-	/// `parse_completion_json_value` (missing `choices` is the
-	/// provider-error branch, present-but-non-array was already
-	/// rejected by the typed parse and reaches the fallback there;
-	/// `null` is reclassified here to the same protocol error).
-	fn into_completion_chunk(self) -> Result<StreamChunk> {
-		if matches!(self.choices, ChoicesWire::Missing) {
-			if let Some(error) = self.embedded_error() {
-				return Err(error);
-			}
-			if let Some(message) = [&self.message, &self.detail]
-				.into_iter()
-				.find_map(|field| nonempty_string(field.as_ref()))
-			{
-				return Err(ApiError::new(ErrorCode::Protocol, format!("provider error: {message}")));
-			}
-			return Err(ApiError::new(ErrorCode::Protocol, "router JSON response has no choices"));
-		}
-		if matches!(self.choices, ChoicesWire::Null) {
-			return Err(ApiError::new(ErrorCode::Protocol, "router choices must be an array"));
-		}
-		let (choices, usage, embedded) = self.choices_vec();
-		let choice = primary_choice_wire(&choices).ok_or_else(|| {
-			ApiError::new(ErrorCode::Protocol, "router returned a completion without choices")
-		})?;
-		let mut chunk = choice_chunk(choice, false);
-		chunk.is_done = true;
-		chunk.usage = parse_usage(usage.as_ref()).or_else(|| parse_usage(choice.usage.as_ref()));
-		chunk.embedded_error = embedded;
-		Ok(chunk)
-	}
-}
-
-fn primary_choice_wire(choices: &[ChoiceWire]) -> Option<&ChoiceWire> {
-	choices
-		.iter()
-		.find(|choice| choice.index == Some(0))
-		.or_else(|| choices.first())
-}
-
-fn tool_call_deltas_wire(calls: &[ToolCallWire], streaming: bool) -> Vec<ToolCallDelta> {
-	let batch_len = calls.len();
-	calls
-		.iter()
-		.enumerate()
-		.map(|(position, call)| {
-			let (index, fallback_index) = if streaming {
-				match call.index {
-					Some(index) => (Some(index), None),
-					None if batch_len > 1 => (None, Some(position)),
-					None => (None, None),
-				}
-			} else {
-				(call.index.or(Some(position)), None)
-			};
-			let function = call.function.as_ref();
-			let name = function
-				.and_then(|function| function.name.clone())
-				.or_else(|| call.name.clone());
-			let (arguments_delta, arguments_object) = match function
-				.and_then(|function| function.arguments.as_ref())
-				.map(|value| arguments_fragment(Some(value)))
-				.filter(|(text, object)| text.is_some() || object.is_some())
-			{
-				Some(parts) => parts,
-				None => arguments_fragment(call.arguments.as_ref()),
-			};
-			ToolCallDelta {
-				index,
-				fallback_index,
-				id: call.id.clone(),
-				name,
-				arguments_delta,
-				arguments_object,
-			}
-		})
-		.collect()
-}
-
-fn choice_chunk(choice: &ChoiceWire, streaming: bool) -> StreamChunk {
-	let payload = choice.delta.as_ref().or(choice.message.as_ref());
-	let (content, reasoning, refusal, tool_call_deltas) = match payload {
-		Some(payload) => (
-			payload.content.clone(),
-			payload
-				.reasoning_content
-				.clone()
-				.or_else(|| payload.reasoning.clone())
-				.or_else(|| payload.reasoning_text.clone()),
-			payload.refusal.clone(),
-			tool_call_deltas_wire(&payload.tool_calls.0, streaming),
-		),
-		None => (None, None, None, Vec::new()),
-	};
-	let finish_reason = choice.finish_reason.clone();
-	let (stop_reason, error_message) = match finish_reason.as_deref() {
-		Some(reason) => {
-			let (mapped, message) = map_openai_finish_reason(reason);
-			(Some(mapped), message)
-		},
-		None => (None, None),
-	};
-	StreamChunk {
-		content,
-		reasoning,
-		refusal,
-		tool_call_deltas,
-		usage: None,
-		is_done: false,
-		stop_reason,
-		finish_reason,
-		error_message,
-		embedded_error: None,
-	}
-}
-
 struct ParsedMessageFields {
 	content: Option<String>,
 	reasoning: Option<String>,
@@ -1409,27 +413,7 @@ fn map_openai_finish_reason(reason: &str) -> (StopReason, Option<String>) {
 /// chunk with `embedded_error` set so the accumulator can apply its
 /// content/usage before raising; a pure error frame errors directly.
 /// Malformed JSON and non-object frames stay protocol errors.
-/// Typed-envelope entry point; frames the typed parse rejects (see
-/// the envelope notes above) fall back to the `Value` path, which
-/// reproduces the legacy outcome and error messages exactly.
 fn parse_sse_data(data: &str) -> Option<Result<StreamChunk>> {
-	let data = data.trim();
-	if data == "[DONE]" {
-		return Some(Ok(empty_chunk(true)));
-	}
-	// serde_json accepts JSON arrays as positional structs
-	// (visit_seq); the typed path is object-only, anything else
-	// takes the legacy Value path with its exact outcomes.
-	if !data.starts_with('{') {
-		return parse_sse_data_value(data);
-	}
-	match serde_json::from_str::<ChunkEnvelope>(data) {
-		Ok(envelope) => envelope.into_streaming_chunk(),
-		Err(_) => parse_sse_data_value(data),
-	}
-}
-
-fn parse_sse_data_value(data: &str) -> Option<Result<StreamChunk>> {
 	let data = data.trim();
 	if data == "[DONE]" {
 		return Some(Ok(empty_chunk(true)));
@@ -1508,22 +492,6 @@ pub(crate) fn parse_sse_line(line: &str) -> Option<Result<StreamChunk>> {
 /// parser itself adds no body snippet, while the non-SSE fallback in
 /// [`sse_stream`] and the router attach a bounded raw body snippet on errors.
 pub(crate) fn parse_completion_json(body: &[u8]) -> Result<StreamChunk> {
-	if body.iter().all(|byte| byte.is_ascii_whitespace()) {
-		return Err(ApiError::new(ErrorCode::Protocol, "router returned an empty response body"));
-	}
-	let first = body
-		.iter()
-		.find(|byte| !byte.is_ascii_whitespace());
-	if first != Some(&b'{') {
-		return parse_completion_json_value(body);
-	}
-	match serde_json::from_slice::<ChunkEnvelope>(body) {
-		Ok(envelope) => envelope.into_completion_chunk(),
-		Err(_) => parse_completion_json_value(body),
-	}
-}
-
-fn parse_completion_json_value(body: &[u8]) -> Result<StreamChunk> {
 	if body.iter().all(|byte| byte.is_ascii_whitespace()) {
 		return Err(ApiError::new(ErrorCode::Protocol, "router returned an empty response body"));
 	}
@@ -2028,133 +996,175 @@ where
 }
 
 #[cfg(test)]
-mod envelope_equivalence_tests {
+mod parser_tests {
 	use super::*;
 
-	fn outcome(data: &str) -> String {
-		match parse_sse_data(data) {
-			None => "skip".to_string(),
-			Some(Ok(chunk)) => format!("ok:{chunk:?}"),
-			Some(Err(error)) => format!("err:{:?}:{}:{:?}", error.code, error.message, error.details),
-		}
+	fn chunk(data: &str) -> StreamChunk {
+		parse_sse_data(data).expect("frame").expect("chunk")
 	}
 
-	fn value_outcome(data: &str) -> String {
-		match parse_sse_data_value(data) {
-			None => "skip".to_string(),
-			Some(Ok(chunk)) => format!("ok:{chunk:?}"),
-			Some(Err(error)) => format!("err:{:?}:{}:{:?}", error.code, error.message, error.details),
-		}
-	}
-
-	/// The typed-envelope entry point must produce exactly the chunk
-	/// (or skip/error) the retained `Value` path produces.
-	fn assert_equivalent(data: &str) {
-		assert_eq!(outcome(data), value_outcome(data), "frame: {data}");
+	fn frame_error(data: &str) -> String {
+		parse_sse_data(data).expect("frame").expect_err("error").message
 	}
 
 	#[test]
 	fn content_and_tool_calls_mix() {
-		assert_equivalent(
+		let chunk = chunk(
 			r#"{"choices":[{"delta":{"content":"hi ","reasoning_content":"think","tool_calls":[{"index":0,"id":"call-1","function":{"name":"read","arguments":"{\"path\":"}}]}}]}"#,
 		);
+		assert_eq!(chunk.content.as_deref(), Some("hi "));
+		assert_eq!(chunk.reasoning.as_deref(), Some("think"));
+		let delta = &chunk.tool_call_deltas[0];
+		assert_eq!(delta.name.as_deref(), Some("read"));
+		assert_eq!(delta.arguments_delta.as_deref(), Some("{\"path\":"));
 	}
 
 	#[test]
 	fn object_form_arguments_and_call_level_fallback() {
-		assert_equivalent(
+		let chunk = chunk(
 			r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"write","arguments":{"path":"a","nested":{"x":1}}}},{"index":1,"id":"c2","name":"bash","arguments":{"command":"ls"}}]}}]}"#,
 		);
-		// Empty string-form function arguments fall back to the
-		// call-level `arguments`, exactly as the `Value` path did.
-		assert_equivalent(
+		assert_eq!(
+			chunk.tool_call_deltas[0].arguments_object,
+			Some(json!({"path": "a", "nested": {"x": 1}}))
+		);
+		assert_eq!(
+			chunk.tool_call_deltas[1].arguments_object,
+			Some(json!({"command": "ls"}))
+		);
+		// Empty string-form function arguments fall back to call-level.
+		let chunk = chunk(
 			r#"{"choices":[{"delta":{"tool_calls":[{"id":"c1","function":{"name":"read","arguments":""},"arguments":"{}"}]}}]}"#,
 		);
+		assert_eq!(chunk.tool_call_deltas[0].arguments_delta.as_deref(), Some("{}"));
 	}
 
 	#[test]
-	fn numeric_content_is_dropped_not_an_error() {
-		assert_equivalent(
+	fn lenient_content_shapes() {
+		// Numeric content is dropped, not an error; the tool call survives.
+		let chunk = chunk(
 			r#"{"choices":[{"delta":{"content":42,"tool_calls":[{"index":0,"id":"c1","function":{"name":"read","arguments":"{}"}}]}}]}"#,
 		);
-		assert_equivalent(r#"{"choices":[{"delta":{"content":{"text":" part "},"reasoning":7}}]}"#);
-		assert_equivalent(
+		assert_eq!(chunk.content, None);
+		assert_eq!(chunk.tool_call_deltas.len(), 1);
+		// Object-form text is trimmed; numeric reasoning folds to None.
+		let chunk = chunk(r#"{"choices":[{"delta":{"content":{"text":" part "},"reasoning":7}}]}"#);
+		assert_eq!(chunk.content.as_deref(), Some("part"));
+		assert_eq!(chunk.reasoning, None);
+		// Array-of-parts content joins in order.
+		let chunk = chunk(
 			r#"{"choices":[{"delta":{"content":[{"type":"text","text":"hi "},{"type":"text","text":"there"}]}}]}"#,
 		);
+		assert_eq!(chunk.content.as_deref(), Some("hi there"));
 	}
 
 	#[test]
 	fn missing_delta_and_finish_reason_chunks() {
-		assert_equivalent(r#"{"choices":[{"finish_reason":"stop"}]}"#);
-		assert_equivalent(r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#);
-		assert_equivalent(r#"{"choices":[{"delta":null,"message":null,"finish_reason":"length"}]}"#);
-		// Empty-string and non-string finish reasons fold like `as_str`.
-		assert_equivalent(r#"{"choices":[{"delta":{},"finish_reason":""}]}"#);
-		assert_equivalent(r#"{"choices":[{"delta":{"content":"x"},"finish_reason":3}]}"#);
+		assert_eq!(chunk(r#"{"choices":[{"finish_reason":"stop"}]}"#).stop_reason, Some(StopReason::Stop));
+		assert_eq!(
+			chunk(r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#).stop_reason,
+			Some(StopReason::ToolUse)
+		);
+		assert_eq!(
+			chunk(r#"{"choices":[{"delta":null,"message":null,"finish_reason":"length"}]}"#).stop_reason,
+			Some(StopReason::Length)
+		);
+		// Empty-string finish folds to the unknown-reason error branch.
+		assert_eq!(
+			chunk(r#"{"choices":[{"delta":{},"finish_reason":""}]}"#).stop_reason,
+			Some(StopReason::Error)
+		);
+		// Non-string finish folds like `as_str`: no reason.
+		assert_eq!(chunk(r#"{"choices":[{"delta":{"content":"x"},"finish_reason":3}]}"#).stop_reason, None);
 	}
 
 	#[test]
 	fn usage_only_null_choices_and_skipped_frames() {
-		assert_equivalent(r#"{"usage":{"prompt_tokens":3,"completion_tokens":2}}"#);
-		assert_equivalent(r#"{"choices":null,"usage":{"total_tokens":3}}"#);
-		assert_equivalent(r#"{}"#);
-		assert_equivalent(r#"{"unexpected":true}"#);
-		assert_equivalent(r#"{"choices":[]}"#);
+		assert!(chunk(r#"{"usage":{"prompt_tokens":3,"completion_tokens":2}}"#).usage.is_some());
+		assert!(chunk(r#"{"choices":null,"usage":{"total_tokens":3}}"#).usage.is_some());
+		assert!(parse_sse_data("{}").is_none(), "empty ping is skipped");
+		assert!(parse_sse_data(r#"{"unexpected":true}"#).is_none(), "unknown frame is skipped");
+		let chunk = chunk(r#"{"choices":[]}"#);
+		assert_eq!(chunk.content, None);
+		assert!(chunk.usage.is_none());
 	}
 
 	#[test]
-	fn embedded_error_frames_match() {
-		assert_equivalent(r#"{"error":{"message":"boom","type":"server_error"}}"#);
-		assert_equivalent(r#"{"error":{"message":"boom"},"choices":[{"delta":{"content":"hi"}}]}"#);
-		assert_equivalent(r#"{"type":"error","message":"bad","code":500}"#);
+	fn embedded_error_frames() {
+		assert!(frame_error(r#"{"error":{"message":"boom","type":"server_error"}}"#).contains("boom"));
+		// Error plus choices: content parses, error rides along.
+		let chunk = chunk(r#"{"error":{"message":"boom"},"choices":[{"delta":{"content":"hi"}}]}"#);
+		assert_eq!(chunk.content.as_deref(), Some("hi"));
+		assert!(chunk.embedded_error.is_some());
+		assert!(frame_error(r#"{"type":"error","message":"bad","code":500}"#).contains("bad"));
 	}
 
 	#[test]
-	fn structural_divergences_fall_back_to_value_path() {
-		// Non-object choice after the primary: never inspected by the
-		// `Value` path, rejected by eager typed validation.
-		assert_equivalent(r#"{"choices":[{"index":0,"delta":{"content":"hi"}},7]}"#);
-		// Non-object delta / tool_calls / function keep legacy messages.
-		assert_equivalent(r#"[{"delta":1}]"#);
-		assert_equivalent(r#"{"choices":[{"delta":1}]}"#);
-		assert_equivalent(r#"{"choices":[{"delta":{"tool_calls":{}}}]}"#);
-		assert_equivalent(r#"{"choices":[{"delta":{"tool_calls":[{"function":1}]}}]}"#);
-		assert_equivalent(r#"{"choices":7}"#);
-		assert_equivalent(r#"[]"#);
-		assert_equivalent(r#"{not json}"#);
-	}
-
-	fn completion_outcome(body: &[u8]) -> String {
-		match parse_completion_json(body) {
-			Ok(chunk) => format!("ok:{chunk:?}"),
-			Err(error) => format!("err:{:?}:{}:{:?}", error.code, error.message, error.details),
-		}
-	}
-
-	fn completion_value_outcome(body: &[u8]) -> String {
-		match parse_completion_json_value(body) {
-			Ok(chunk) => format!("ok:{chunk:?}"),
-			Err(error) => format!("err:{:?}:{}:{:?}", error.code, error.message, error.details),
-		}
+	fn structural_frames_keep_exact_errors() {
+		// Non-object choice after the primary is never inspected.
+		assert_eq!(
+			chunk(r#"{"choices":[{"index":0,"delta":{"content":"hi"}},7]}"#).content.as_deref(),
+			Some("hi")
+		);
+		assert_eq!(frame_error(r#"[{"delta":1}]"#), "router SSE frame must be a JSON object");
+		assert_eq!(
+			frame_error(r#"{"choices":[{"delta":1}]}"#),
+			"router choice delta must be a JSON object"
+		);
+		assert_eq!(
+			frame_error(r#"{"choices":[{"delta":{"tool_calls":{}}}]}"#),
+			"router tool_calls must be an array"
+		);
+		assert_eq!(
+			frame_error(r#"{"choices":[{"delta":{"tool_calls":[{"function":1}]}}]}"#),
+			"router tool call function must be a JSON object"
+		);
+		assert_eq!(frame_error(r#"{"choices":7}"#), "router SSE choices must be an array");
+		assert_eq!(frame_error("[]"), "router SSE frame must be a JSON object");
+		assert_eq!(frame_error("{not json}"), "invalid router SSE JSON frame");
 	}
 
 	#[test]
-	fn non_streaming_completion_matches_value_path() {
-		for body in [
-			br#"{"choices":[{"index":0,"message":{"role":"assistant","content":"answer","reasoning_text":"think"},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":7}}"#.as_slice(),
-			br#"{"choices":[{"message":{"content":[{"text":"a"}],"tool_calls":[{"id":"c1","function":{"name":"read","arguments":{"p":1}}}]},"finish_reason":"tool_calls"}]}"#.as_slice(),
-			br#"{"choices":null}"#.as_slice(),
-			br#"{"choices":[]}"#.as_slice(),
-			br#"{"message":"upstream error"}"#.as_slice(),
-			br#"{"error":{"message":"boom"}}"#.as_slice(),
-			br#"{"choices":[{"message":{"content":9},"finish_reason":"stop"}]}"#.as_slice(),
-		] {
-			assert_eq!(
-				completion_outcome(body),
-				completion_value_outcome(body),
-				"body: {}",
-				String::from_utf8_lossy(body)
-			);
-		}
+	fn non_streaming_completion() {
+		let chunk = parse_completion_json(
+			br#"{"choices":[{"index":0,"message":{"role":"assistant","content":"answer","reasoning_text":"think"},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":7}}"#,
+		)
+		.expect("chunk");
+		assert_eq!(chunk.content.as_deref(), Some("answer"));
+		assert_eq!(chunk.reasoning.as_deref(), Some("think"));
+		assert!(chunk.is_done);
+		assert!(chunk.usage.is_some());
+		let chunk = parse_completion_json(
+			br#"{"choices":[{"message":{"content":[{"text":"a"}],"tool_calls":[{"id":"c1","function":{"name":"read","arguments":{"p":1}}}]},"finish_reason":"tool_calls"}]}"#,
+		)
+		.expect("chunk");
+		assert_eq!(chunk.content.as_deref(), Some("a"));
+		assert_eq!(
+			chunk.tool_call_deltas[0].arguments_object,
+			Some(json!({"p": 1}))
+		);
+		assert_eq!(
+			parse_completion_json(br#"{"choices":null}"#).expect_err("error").message,
+			"router choices must be an array"
+		);
+		assert_eq!(
+			parse_completion_json(br#"{"choices":[]}"#).expect_err("error").message,
+			"router returned a completion without choices"
+		);
+		assert_eq!(
+			parse_completion_json(br#"{"message":"upstream error"}"#).expect_err("error").message,
+			"provider error: upstream error"
+		);
+		assert!(
+			parse_completion_json(br#"{"error":{"message":"boom"}}"#)
+				.expect_err("error")
+				.message
+				.contains("boom")
+		);
+		// Numeric message content is dropped, not an error.
+		let chunk = parse_completion_json(br#"{"choices":[{"message":{"content":9},"finish_reason":"stop"}]}"#)
+			.expect("chunk");
+		assert_eq!(chunk.content, None);
+		assert!(chunk.is_done);
 	}
 }
