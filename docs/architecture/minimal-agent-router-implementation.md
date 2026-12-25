@@ -2208,6 +2208,13 @@ python3 .github/scripts/check-docs.py
   Архивы: компактный tar.xz пересобирается; repomix-сплиты УДАЛЕНЫ
   по прямому указанию пользователя (supersede запись выше про
   ~/repomix-out — там остался только repomix.config.json).
+- Запушена QA-партия `26f21b91` (2026-12-25; поверх `4a3446f0`,
+  push-ready без design-patterns): футер/dock/шапки как выше, ревью
+  RevScrollVmA + RevCardsFooterA APPROVE на диапазонах. CI run
+  `51722513490`: первый прогон упал на flake
+  `fork_of_open_writer_and_torn_tail_succeeds` (гонка fork vs flush
+  писателя, Rust не тронут), rerun --failed зелёный; APK
+  `~/apk/agent-26f21b91/` 54,987,986 B, sha256 `0368c656…95f563`.
 
 ### Правила процесса и UI из рабочих сессий (2026-12-25)
 
