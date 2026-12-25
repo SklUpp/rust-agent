@@ -17,7 +17,7 @@ import kotlinx.serialization.json.longOrNull
  * string-encoded numbers (`"42"`, `"1.5"`) still parse.
  */
 fun JsonObject.stringOrNull(key: String): String? =
-    (this[key] as? JsonPrimitive)?.contentOrNull
+    (this[key] as? JsonPrimitive)?.let { if (it.isString) it.content else null }
 
 fun JsonObject.boolOrNull(key: String): Boolean? =
     (this[key] as? JsonPrimitive)?.booleanOrNull
