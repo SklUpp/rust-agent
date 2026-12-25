@@ -977,23 +977,6 @@ internal fun FoldVisibility(
 
 
 
-/** Expanded body, unified for single cards, grouped children and
- *  digest-hosted cards. Sections in order: target row ONLY when the full
- *  [ToolPresentation.targetLine] differs from the collapsed header segment
- *  ([shouldShowExpandedTarget]; workspace-root stripped; never for
- *  read/bash/shell — the header carries their target), payload ([ToolPresentation.argsText] — write content /
- *  think thoughts / eval code / apply_patch input — capped like the
- *  primary body, divider above iff the Target row is present), then the
- *  existing body views (diff / grep groups / primary text). Facts live in
- *  the collapsed header, not here. Shell primary output is tail-kept;
- *  payloads stay head-kept. Payload and diff are capped at
- *  [EXPANDED_LINE_CAP] lines with a ShowAll disclosure; diff context gaps
- *  fold only while the tool is not running.
- *  For edit/apply_patch with a diff, any differing text (primaryText, else
- *  the error outputText) renders BEFORE the diff under a divider, so the
- *  diff stays last. Non-edit diff tools keep the failed secondary text
- *  after the diff.
- *  Images and the truncated-output notice close the preview. */
 /** Divider between the body's introductory section (args/code/target
  *  in the body, never the header) and the execution output (user QA):
  *  short rule, `Output` label near the left, long rule to the edge —
@@ -1001,7 +984,9 @@ internal fun FoldVisibility(
 @Composable
 private fun OutputDivider() {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = LocalAragentSpacingTokens.current.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         HorizontalDivider(
@@ -1022,6 +1007,23 @@ private fun OutputDivider() {
         )
     }
 }
+/** Expanded body, unified for single cards, grouped children and
+ *  digest-hosted cards. Sections in order: target row ONLY when the full
+ *  [ToolPresentation.targetLine] differs from the collapsed header segment
+ *  ([shouldShowExpandedTarget]; workspace-root stripped; never for
+ *  read/bash/shell — the header carries their target), payload ([ToolPresentation.argsText] — write content /
+ *  think thoughts / eval code / apply_patch input — capped like the
+ *  primary body, divider above iff the Target row is present), then the
+ *  existing body views (diff / grep groups / primary text). Facts live in
+ *  the collapsed header, not here. Shell primary output is tail-kept;
+ *  payloads stay head-kept. Payload and diff are capped at
+ *  [EXPANDED_LINE_CAP] lines with a ShowAll disclosure; diff context gaps
+ *  fold only while the tool is not running.
+ *  For edit/apply_patch with a diff, any differing text (primaryText, else
+ *  the error outputText) renders BEFORE the diff under a divider, so the
+ *  diff stays last. Non-edit diff tools keep the failed secondary text
+ *  after the diff.
+ *  Images and the truncated-output notice close the preview. */
 @Composable
 private fun ExpandedToolPreview(
     presentation: ToolPresentation,
