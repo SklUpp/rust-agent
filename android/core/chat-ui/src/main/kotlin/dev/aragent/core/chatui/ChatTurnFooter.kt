@@ -341,9 +341,9 @@ private fun TurnMetricsRow(
             }
         }
         if (showDetails && detailSegments.isNotEmpty()) {
-            Row(
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(spacing.dense, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(spacing.xxs),
             ) {
                 detailSegments.forEach { segment ->
                     Text(

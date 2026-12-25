@@ -392,8 +392,12 @@ fun AssistantMessageCard(
                         // agent-app rows carrying thinking stay in-feed
                         // for the thinking block only — the dock carries
                         // their text, so suppress it here (no duplicate).
-                        val dockCarriesText = compact &&
-                            (message.thinking.isNotEmpty() || !thinkingParts.isNullOrEmpty())
+                        // Gate mirrors ThinkingBlock (message.thinking
+                        // only; merged parts join into it, see
+                        // mergeThinkingMessages). Tradeoff: while the user
+                        // is scrolled up (dock hidden), that text is
+                        // invisible until jump-to-latest/finalization.
+                        val dockCarriesText = compact && message.thinking.isNotEmpty()
                         if (!dockCarriesText) {
                             Text(
                                 text = message.text,
