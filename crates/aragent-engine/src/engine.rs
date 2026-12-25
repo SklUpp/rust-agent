@@ -34,7 +34,7 @@ use crate::{
 	},
 	protocol::{
 		ApprovalRespondParams, AskRespondParams, QueueDropParams, QueueListParams,
-		SessionCreateParams, SessionDeleteParams, SessionForkParams, SessionOpenParams,
+		SessionCreateParams, SessionDeleteParams, SessionForkParams, SessionOpenParams, SessionStatusParams,
 		SessionRenameParams, SessionRewindParams, TurnCancelParams, TurnPromptParams, invalid_method,
 		parse_params,
 	},
@@ -135,11 +135,21 @@ fn signal_cancel(cancel_slot: &CancelSlot) {
 	}
 }
 
+/// Read-only actor liveness snapshot (`session.status`): answered
+/// by whichever loop currently owns the actor, never disturbing
+/// the turn, queue, journal, or cancel state.
+#[derive(Debug, Clone)]
+struct SessionStatusView {
+	running: bool,
+	turn_id: Option<String>,
+}
+
 enum ActorCommand {
 	Prompt { input: TurnPromptInput, reply: oneshot::Sender<Result<(String, Option<u64>)>> },
 	Rename { title: String, reply: oneshot::Sender<Result<()>> },
 	QueueList { reply: oneshot::Sender<Vec<QueuedPromptView>> },
 	QueueDrop { prompt_id: String, reply: oneshot::Sender<bool> },
+	Status { reply: oneshot::Sender<SessionStatusView> },
 	Rewind { seq: u64, reply: oneshot::Sender<Result<String>> },
 	Shutdown { reply: oneshot::Sender<()> },
 }
@@ -529,6 +539,9 @@ impl SessionActor {
 				ActorCommand::QueueList { reply } => {
 					let _ = reply.send(snapshot_queue(&self.pending_followups));
 				},
+				ActorCommand::Status { reply } => {
+					let _ = reply.send(SessionStatusView { running: false, turn_id: None });
+				},
 				ActorCommand::QueueDrop { prompt_id, reply } => {
 					// Idle-side queue (follow-ups queued behind a pending
 					// one): same drop semantics as mid-turn, OMP TS
@@ -896,6 +909,12 @@ impl SessionActor {
 						},
 						Some(ActorCommand::QueueList { reply }) => {
 							let _ = reply.send(snapshot_queue(&followups));
+						},
+						Some(ActorCommand::Status { reply }) => {
+							let _ = reply.send(SessionStatusView {
+								running: true,
+								turn_id: Some(turn_id.to_string()),
+							});
 						},
 						Some(ActorCommand::QueueDrop { prompt_id, reply }) => {
 							// Mid-turn steer drop: remove from the shared
@@ -2155,6 +2174,34 @@ impl AppHost {
 				validate_session_id(&params.session_id)?;
 				let text = self.rewind_session(&params.session_id, params.seq).await?;
 				Ok(json!({"session_id": params.session_id, "seq": params.seq, "text": text}))
+			},
+			"session.status" => {
+				let params: SessionStatusParams = parse_params(params)?;
+				validate_session_id(&params.session_id)?;
+				// Read-only probe: never closes/opens the actor and never
+				// takes lifecycle_gate (which would block behind, e.g., a
+				// fork closing this session); a mismatch or a dead actor
+				// channel simply reads as not running.
+				let tx = {
+					let guard = self.active.lock().await;
+					guard
+						.as_ref()
+						.filter(|active| active.session_id == params.session_id)
+						.map(|active| active.tx.clone())
+				};
+				let Some(tx) = tx else {
+					return Ok(json!({"running": false}));
+				};
+				let (reply_tx, reply_rx) = oneshot::channel();
+				if tx.send(ActorCommand::Status { reply: reply_tx }).await.is_err() {
+					return Ok(json!({"running": false}));
+				}
+				match reply_rx.await {
+					Ok(status) => {
+						Ok(json!({"running": status.running, "turn_id": status.turn_id}))
+					},
+					Err(_) => Ok(json!({"running": false})),
+				}
 			},
 			"turn.prompt" => {
 				let params: TurnPromptParams = parse_params(params)?;
@@ -5368,6 +5415,93 @@ mod tests {
 				)
 			});
 			assert_eq!(journaled.count(), 1, "{prompt_id} journaled exactly once");
+		}
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn session_status_reports_idle_running_and_finished() {
+		struct GatedModel {
+			release: Arc<tokio::sync::Notify>,
+		}
+		#[async_trait::async_trait]
+		impl ModelGateway for GatedModel {
+			async fn stream(
+				&self,
+				_request: ModelRequest<'_>,
+				_cancel: CancelSignal,
+				_on_delta: DeltaCallback,
+			) -> Result<ModelResponse> {
+				self.release.notified().await;
+				Ok(ModelResponse {
+					text: "ok".to_string(),
+					tool_calls: Vec::new(),
+					reasoning: String::new(),
+					usage: None,
+					finish_reason: Some("stop".to_string()),
+				})
+			}
+
+			async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+				Ok(Vec::new())
+			}
+		}
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let release = Arc::new(tokio::sync::Notify::new());
+		let store = Arc::new(MemorySessionLog::default());
+		let store_dyn: Arc<dyn SessionLog> = store.clone();
+		let host = AppHost::new(
+			store_dyn,
+			Arc::new(GatedModel { release: Arc::clone(&release) }),
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		);
+		let created = host.execute("session.create", json!({})).await.expect("create session");
+		let session_id =
+			created["session"]["header"]["session_id"].as_str().expect("session id").to_string();
+		let status = |id: &str| {
+			let host = Arc::clone(&host);
+			let id = id.to_string();
+			async move { host.execute("session.status", json!({"session_id": id})).await }
+		};
+		let idle = status(&session_id).await.expect("status idle");
+		assert_eq!(idle["running"], false, "idle before prompt: {idle}");
+		let wrong = status("s-other").await.expect("status wrong session");
+		assert_eq!(wrong, json!({"running": false}), "mismatched session reads not running: {wrong}");
+
+		let prompted = host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
+			)
+			.await
+			.expect("prompt");
+		let turn_id = prompted["turn_id"].as_str().expect("turn id").to_string();
+		let busy = status(&session_id).await.expect("status busy");
+		assert_eq!(busy["running"], true, "running during gated turn: {busy}");
+		assert_eq!(busy["turn_id"], turn_id, "busy status carries the running turn: {busy}");
+
+		release.notify_one();
+		wait_for_completed(&sink_events, 1).await;
+		// Poll: the finish event lands just before the actor returns to
+		// its idle loop, so one probe may still observe the tail.
+		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+		loop {
+			let done = status(&session_id).await.expect("status after finish");
+			if done["running"] == false {
+				assert_eq!(done["turn_id"], Value::Null, "finished status has no turn: {done}");
+				break;
+			}
+			assert!(
+				std::time::Instant::now() < deadline,
+				"status never returned to idle after finish"
+			);
+			tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 		}
 		host.shutdown().await;
 	}

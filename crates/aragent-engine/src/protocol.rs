@@ -130,6 +130,14 @@ pub struct SessionRewindParams {
 	pub seq: u64,
 }
 
+/// `session.status`: read-only liveness probe for the active
+/// session's actor (running turn id when busy). Never opens,
+/// closes, or otherwise disturbs the active session.
+#[derive(Debug, Deserialize)]
+pub struct SessionStatusParams {
+	pub session_id: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct TurnPromptParams {
 	pub session_id: String,
