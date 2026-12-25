@@ -45,6 +45,8 @@ jobs:
             crates/aragent-android/src/eval_kernel/runners/prelude_core.py \
             crates/aragent-android/src/eval_kernel/runners/prelude_bridge.py \
             crates/aragent-android/src/eval_kernel/runners/test_transform_cell.py
+      - name: Run eval magic transform regression tests
+        run: python3 crates/aragent-android/src/eval_kernel/runners/test_transform_cell.py
       - name: Load shared toolchain versions
         run: |
           set -euo pipefail
