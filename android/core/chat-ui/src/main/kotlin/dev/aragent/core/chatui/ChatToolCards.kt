@@ -37,6 +37,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.Canvas
 import androidx.compose.material.icons.Icons
@@ -546,7 +548,7 @@ private fun AnnotatedString.Builder.appendDiffStats(
     append("]")
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun ToolExecutionCard(
     tool: ToolRun,
@@ -557,8 +559,8 @@ fun ToolExecutionCard(
 ) {
     var expanded by rememberSaveable(tool.id) { mutableStateOf(false) }
     var menuExpanded by rememberSaveable(tool.id) { mutableStateOf(false) }
-    var contentVisible by rememberSaveable(tool.id) { mutableStateOf(true) }
-    LaunchedEffect(expanded) { if (!expanded) contentVisible = true }
+    var headerExpanded by rememberSaveable(tool.id) { mutableStateOf(false) }
+    LaunchedEffect(expanded) { if (!expanded) headerExpanded = false }
     val benign = tool.isBenignSkip()
     val failed = tool.isError && !benign
     val resources = LocalContext.current.resources
@@ -623,7 +625,6 @@ fun ToolExecutionCard(
                 tool.name.equals("shell", ignoreCase = true)
             val isEvalTool = tool.name.equals("eval", ignoreCase = true)
             val useFullCommand = (isBashTool || isEvalTool) && presentation.fullCommand.isNotBlank()
-            val fullShown = expanded && contentVisible && !blankHeader
             val headerNameText = presentation.headerName.ifBlank { presentation.header }
             Column(
                 modifier = Modifier
@@ -632,19 +633,21 @@ fun ToolExecutionCard(
                     .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
                     .padding(horizontal = LocalAragentSpacingTokens.current.xs, vertical = LocalAragentSpacingTokens.current.xs)
                     .semantics { stateDescription = expandStateDescription },
+                // Center the header band inside the 48dp-minimum block
+                // (user QA: header sat above center everywhere) — the
+                // Row itself already centers its children vertically.
+                verticalArrangement = Arrangement.Center,
             ) {
-                // Header line 1 (always, same insets in both states):
-                // icon + name + first segment inline; time pill at the
-                // right edge; the ONE expand-affordance button lives
-                // here only while the block is expanded (collapse /
-                // content toggle). Collapsed blocks offer no header
-                // button — the whole-block tap expands them, per the
-                // tap-to-expand contract. Line 2 (expanded only,
-                // content visible): the remaining header content wraps
-                // onto its own line with a small indent relative to the
-                // header text (after the icon), breaking at natural
-                // points (see insertHeaderBreaks) instead of the
-                // old common horizontal scroll.
+                // Header states (user QA redesign): collapsed = one
+                // line, name + joiner + all segments + stats, ellipsis.
+                // Expanded = FlowRow of segments wrapping under the
+                // header line by line (name pinned first, never
+                // scrolled); a segment that still cannot fit (bash
+                // full command) scrolls horizontally on its own. The
+                // expand button shows only while the block is expanded
+                // AND the collapsed header actually overflows (argument
+                // doesn't fit — e.g. hidden for short Read headers);
+                // header is collapsed by default on block expand.
                 val workspaceRoot = LocalWorkspaceRoot.current
                 fun headerSegmentDisplay(segment: String): String =
                     if (segment.startsWith("$ ")) {
@@ -652,6 +655,19 @@ fun ToolExecutionCard(
                     } else {
                         segment.withoutWorkspaceRoot(workspaceRoot)
                     }
+                fun nameAnnotated(): androidx.compose.ui.text.AnnotatedString =
+                    buildAnnotatedString {
+                        withStyle(
+                            SpanStyle(
+                                fontWeight = FontWeight.SemiBold,
+                                fontStyle = if (tool.name.equals("think", ignoreCase = true)) FontStyle.Italic else FontStyle.Normal,
+                                color = titleColor,
+                            ),
+                        ) {
+                            append(headerNameText)
+                        }
+                    }
+                val segmentStyle = toolTitleStyle(MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal), tool.name)
                 val restPlain = buildString {
                     presentation.headerSegments.drop(1).forEach { segment ->
                         append(" | ")
@@ -662,6 +678,7 @@ fun ToolExecutionCard(
                         append(fact)
                     }
                 }
+                var headerOverflow by remember(tool.id) { mutableStateOf(false) }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -675,22 +692,94 @@ fun ToolExecutionCard(
                             modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                         )
                         val firstSegment = presentation.headerSegments.firstOrNull()
-                        Text(
-                            text = buildAnnotatedString {
-                                withStyle(
-                                    SpanStyle(
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontStyle = if (tool.name.equals("think", ignoreCase = true)) FontStyle.Italic else FontStyle.Normal,
-                                        color = titleColor,
-                                    ),
-                                ) {
-                                    append(headerNameText)
+                        if (expanded && headerExpanded) {
+                            FlowRow(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
+                            ) {
+                                Text(text = nameAnnotated(), style = segmentStyle, color = MaterialTheme.colorScheme.onSurface)
+                                if (useFullCommand) {
+                                    Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                        Text(
+                                            text = presentation.fullCommand,
+                                            style = AragentMono.label,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            softWrap = false,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                } else {
+                                    if (firstSegment != null) {
+                                        Text(
+                                            text = presentation.headerFirstJoiner + insertHeaderBreaks(headerSegmentDisplay(firstSegment)),
+                                            style = segmentStyle,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                    presentation.headerSegments.drop(1).forEach { segment ->
+                                        val display = headerSegmentDisplay(segment)
+                                        if (display.isNotEmpty() && display.all { it.isDigit() }) {
+                                            // Bare-digit argument (glob count): icon +
+                                            // tnum digit cue the hierarchy without
+                                            // spending state color (user research A).
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
+                                            ) {
+                                                Text(text = " | ", style = segmentStyle, color = MaterialTheme.colorScheme.onSurface)
+                                                Icon(
+                                                    imageVector = AragentIcons.Outlined.BarChart,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60),
+                                                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                                                )
+                                                Text(text = display, style = segmentStyle.tnum, color = MaterialTheme.colorScheme.onSurface)
+                                            }
+                                        } else {
+                                            Text(
+                                                text = " | " + insertHeaderBreaks(display),
+                                                style = segmentStyle,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
+                                    }
+                                    presentation.factsLines.forEach { fact ->
+                                        Text(
+                                            text = " | " + insertHeaderBreaks(fact),
+                                            style = segmentStyle,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                    if (showsProposed) {
+                                        Text(
+                                            text = " | $proposedLabel",
+                                            style = segmentStyle,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    } else {
+                                        Text(
+                                            text = buildAnnotatedString {
+                                                appendDiffStats(
+                                                    stats = diffStats,
+                                                    addedColor = statusColors.success,
+                                                    removedColor = MaterialTheme.colorScheme.error,
+                                                )
+                                            },
+                                            style = segmentStyle,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
                                 }
-                                if (firstSegment != null) {
-                                    append(presentation.headerFirstJoiner)
-                                    append(if (expanded && contentVisible) insertHeaderBreaks(headerSegmentDisplay(firstSegment)) else headerSegmentDisplay(firstSegment))
-                                }
-                                if (!fullShown) {
+                            }
+                        } else {
+                            Text(
+                                text = buildAnnotatedString {
+                                    append(nameAnnotated())
+                                    if (firstSegment != null) {
+                                        append(presentation.headerFirstJoiner)
+                                        append(headerSegmentDisplay(firstSegment))
+                                    }
                                     append(restPlain)
                                     if (showsProposed) {
                                         withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
@@ -704,23 +793,21 @@ fun ToolExecutionCard(
                                             removedColor = MaterialTheme.colorScheme.error,
                                         )
                                     }
-                                }
-                            },
-                            style = toolTitleStyle(MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal), tool.name),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            // Expanded+visible header wraps fully (pass-2:
-                            // a long first segment had no reveal path);
-                            // collapsed/content-hidden keeps 1-line ellipsis.
-                            maxLines = if (expanded && contentVisible) Int.MAX_VALUE else 1,
-                            overflow = if (expanded && contentVisible) TextOverflow.Clip else TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
+                                },
+                                style = segmentStyle,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                onTextLayout = { headerOverflow = it.hasVisualOverflow },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                         // Time pill (execution duration of THIS element)
                         // always at the right edge, before the buttons.
                         ToolTimePill(tool)
-                        if (expanded) {
-                            HeaderExpandIconButton(contentShown = fullShown) {
-                                contentVisible = !contentVisible
+                        if (expanded && (headerExpanded || headerOverflow)) {
+                            HeaderExpandIconButton(contentShown = headerExpanded) {
+                                headerExpanded = !headerExpanded
                             }
                         }
                         if (isBashTool && tool.running && onStopTurn != null) {
@@ -738,44 +825,10 @@ fun ToolExecutionCard(
                         }
                     } else {
                         // Ask blank header: pill only, NO expand button
-                        // (audit Req4b: the button toggled contentVisible
+                        // (audit Req4b: the button toggled header state
                         // which blankHeader bodies ignore — dead control).
                         Spacer(modifier = Modifier.weight(1f))
                         ToolTimePill(tool)
-                    }
-                }
-                if (fullShown && !blankHeader) {
-                    val restText = buildString {
-                        // Line 2: restPlain segments without the leading
-                        // separator (line 1 keeps " | name …" joins).
-                        val displayParts = presentation.headerSegments.drop(1)
-                            .map { headerSegmentDisplay(it) } + presentation.factsLines
-                        append(displayParts.joinToString(" | "))
-                        if (showsProposed) {
-                            if (displayParts.isNotEmpty()) append(" | ")
-                            append(proposedLabel)
-                        } else if (diffStats.added > 0 || diffStats.removed > 0) {
-                            append(" [")
-                            if (diffStats.added > 0) append("+${diffStats.added}")
-                            if (diffStats.added > 0 && diffStats.removed > 0) append("/")
-                            if (diffStats.removed > 0) append("−${diffStats.removed}")
-                            append("]")
-                        }
-                    }
-                    val fullCommandText = if (useFullCommand) presentation.fullCommand else restText
-                    // Wrap, don't scroll (user QA): softWrap breaks only
-                    // at spaces/hyphens; insert zero-width spaces after
-                    // path/command separators so long tokens (URLs,
-                    // paths, `cd x && cargo …`) fold at natural points.
-                    val wrappedText = insertHeaderBreaks(fullCommandText)
-                    if (fullCommandText.isNotBlank() || useFullCommand) {
-                        Text(
-                            text = wrappedText,
-                            style = if (useFullCommand) AragentMono.label else toolTitleStyle(MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal), tool.name),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            softWrap = true,
-                            modifier = Modifier.fillMaxWidth().padding(start = LocalAragentSpacingTokens.current.lg),
-                        )
                     }
                 }
             }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -356,10 +357,16 @@ fun TurnDigestRow(
                 },
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
+                // No weight (user QA): stats text ends naturally, the
+                // expand chevron sits right after "N file(s) changed",
+                // and the time pill takes the far edge via the spacer.
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (expanded) {
+                ChevronGlyph(expanded = expanded)
+            }
+            Spacer(modifier = Modifier.weight(1f))
             DigestTimePill(tools)
             // Turn pill on settled turns, suppressed when identical
             // to the aggregate exec pill above (duplicate pills for
@@ -367,9 +374,6 @@ fun TurnDigestRow(
             val execPillLabel = if (digest.isRunning) null else aggregatePillLabel(tools)
             if (turnPillLabel != null && turnPillLabel != execPillLabel) {
                 TimePill(label = turnPillLabel)
-            }
-            if (expanded) {
-                ChevronGlyph(expanded = expanded)
             }
         }
         FoldVisibility(visible = expanded) {
