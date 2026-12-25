@@ -156,9 +156,8 @@ fun ModelPickerSheet(
     var prefsLoaded by remember { mutableStateOf(false) }
     LaunchedEffect(prefs) {
         // First SharedPreferences access can block on the on-disk load;
-        // keep it off the main thread. apply() writes below already
-        // persist asynchronously and update the in-memory map at once,
-        // so a toggle racing this read still reads back consistently.
+        // keep it off the main thread. Handlers below ignore input until
+        // prefsLoaded so a tap cannot be overwritten by the pending load.
         val (loadedFavorites, loadedRecents) = withContext(Dispatchers.IO) {
             prefs.getStringSet(MODEL_PICKER_KEY_FAVORITES, null)?.toSet().orEmpty() to
                 decodeModelIds(prefs.getString(MODEL_PICKER_KEY_RECENTS, null))
@@ -176,15 +175,19 @@ fun ModelPickerSheet(
     }
     val filteredModels = if (searching) rankedModels else groups.favorites + groups.recents + groups.all
     val handleSelect = { model: ChatModelOption ->
-        val updated = addRecentModel(recents, model.modelId)
-        recents = updated
-        prefs.edit().putString(MODEL_PICKER_KEY_RECENTS, encodeModelIds(updated)).apply()
-        onSelect(model)
+        if (prefsLoaded) {
+            val updated = addRecentModel(recents, model.modelId)
+            recents = updated
+            prefs.edit().putString(MODEL_PICKER_KEY_RECENTS, encodeModelIds(updated)).apply()
+            onSelect(model)
+        }
     }
     val handleToggleFavorite = { model: ChatModelOption ->
-        val updated = toggleFavoriteModel(favorites, model.modelId)
-        favorites = updated
-        prefs.edit().putStringSet(MODEL_PICKER_KEY_FAVORITES, updated).apply()
+        if (prefsLoaded) {
+            val updated = toggleFavoriteModel(favorites, model.modelId)
+            favorites = updated
+            prefs.edit().putStringSet(MODEL_PICKER_KEY_FAVORITES, updated).apply()
+        }
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {

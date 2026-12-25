@@ -11,6 +11,7 @@
     <string name="copied">Copied</string>
     <string name="retry">Retry</string>
     <string name="providers_title">Providers</string>
+    <string name="providers_loading_content_description">Loading provider management</string>
 
     <string name="status_running">Running</string>
     <string name="status_connecting">Connecting…</string>

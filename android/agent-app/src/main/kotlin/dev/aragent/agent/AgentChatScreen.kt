@@ -308,11 +308,18 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                         )
                     } else {
+                        val loadingDescription = stringResource(
+                            R.string.providers_loading_content_description,
+                        )
                         Box(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                             contentAlignment = Alignment.Center,
                         ) {
-                            CircularProgressIndicator()
+                            CircularProgressIndicator(
+                                modifier = Modifier.semantics {
+                                    contentDescription = loadingDescription
+                                },
+                            )
                         }
                     }
                 }
