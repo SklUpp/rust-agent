@@ -2,15 +2,10 @@ package dev.aragent.core.chatui
 
 import android.graphics.BitmapFactory
 import android.util.Base64
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -54,12 +49,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateMapOf
@@ -74,6 +75,11 @@ import androidx.compose.runtime.State
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -82,6 +88,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -96,7 +103,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntSize
 import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
@@ -115,6 +121,8 @@ import dev.aragent.core.ui.LocalToolSyntaxColors
 import dev.aragent.core.ui.ToolSyntaxColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.first
+import kotlin.math.roundToInt
 
 
 /**
@@ -658,7 +666,6 @@ fun ToolExecutionCard(
                 )
                 .heightIn(min = 20.dp)
                 .padding(horizontal = LocalAragentSpacingTokens.current.sm),
-            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
         ) {
             val expandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
             val proposedLabel = stringResource(R.string.tool_proposed)
@@ -787,7 +794,16 @@ fun ToolExecutionCard(
                 }
             }
             FoldVisibility(visible = expanded) {
-                Box(modifier = Modifier.padding(bottom = LocalAragentSpacingTokens.current.sm)) {
+                // The inter-section gap lives inside the animated body (not
+                // in the card Column's arrangement): a collapsed card must
+                // not carry the always-present zero-height fold as a blank
+                // 8dp strip, and the gap now animates/scrolls with the body.
+                Box(
+                    modifier = Modifier.padding(
+                        top = LocalAragentSpacingTokens.current.sm,
+                        bottom = LocalAragentSpacingTokens.current.sm,
+                    ),
+                ) {
                     Column {
                         ExpandedToolPreview(
                             presentation = presentation,
@@ -831,49 +847,269 @@ fun ToolExecutionCard(
 }
 
 
-/** Shared fold duration for card bodies and the turn digest: one spec
- *  (duration + easing) drives the alpha fraction and the height
- *  enter/exit together, so both stay in sync. 220ms reads smooth
- *  without feeling slow (user QA: the former 120ms was jerky). */
+/** Shared fold duration for card bodies and the turn digest: one
+ *  spec (duration + easing) drives the alpha fraction and the height
+ *  together, so both stay in sync. 220ms reads smooth without feeling
+ *  slow (user QA: the former 120ms was jerky). */
 internal const val FOLD_DURATION_MS = 220
 
+/** Scroll hook for folds hosted inside a reverse-layout (bottom-anchored)
+ *  scrolling list. [compensate] receives the signed pixel delta the host
+ *  must scroll by (positive = forward: in a reverse layout that moves
+ *  content DOWN). [roomBelow] answers how many free viewport pixels exist
+ *  below a root Y position (the fold's collapsed bottom): expansion
+ *  compensation is budgeted to that space, and a fold sitting at the very
+ *  bottom of the viewport gets none at all so its body stays visible
+ *  (the list's own bottom anchor) instead of growing out of view.
+ *  Absent (null) outside a list: folds still animate, without
+ *  compensation. */
+interface FoldScrollCompensation {
+    /** Applies the signed pixel delta and returns the signed amount the
+     *  list actually consumed (dispatchRawDelta can clamp at scroll
+     *  boundaries and early frames). */
+    fun compensate(deltaPx: Int): Int
+    fun roomBelow(foldBottomRootY: Int): Int
+}
+
+val LocalFoldScrollCompensation = staticCompositionLocalOf<FoldScrollCompensation?> { null }
+
+/** Refund callbacks of folds nested inside one fold: when an outer body
+ *  is hidden or disposed, nested folds must give back scroll compensation
+ *  they still hold, otherwise the list stays offset after the subtree. */
+private class FoldRefundGroup {
+    private class Entry(val take: () -> Int, val refund: () -> Unit)
+
+    private val entries = mutableListOf<Entry>()
+
+    fun add(entry: Entry) {
+        entries += entry
+    }
+
+    fun remove(entry: Entry) {
+        entries -= entry
+    }
+
+    /** Takes (and zeroes) the outstanding compensation of every nested
+     *  fold without touching the list, so an outer collapse can refund it
+     *  smoothly within its own animation frames. */
+    fun takeAll(): Int {
+        var total = 0
+        entries.toList().forEach { total += it.take() }
+        return total
+    }
+
+    fun refundAll() {
+        entries.toList().forEach { it.refund() }
+    }
+
+    companion object {
+        fun entry(take: () -> Int, refund: () -> Unit): Entry = Entry(take, refund)
+    }
+}
+
+private val LocalFoldRefundGroup = compositionLocalOf<FoldRefundGroup?> { null }
+
+/** Minimum free viewport space below a fold's collapsed bottom before its
+ *  expansion is scroll-compensated: less than one comfortable row means
+ *  the body would be almost entirely below the viewport edge, so the
+ *  list's bottom anchor (header moves up, body stays visible) is better. */
+private val FOLD_MIN_COMPENSATION_ROOM = 48.dp
+
 /** Shared expand/collapse fold for card bodies: the top edge stays
- *  fixed and the body grows **downward** (`expandFrom`/`shrinkTowards`
- *  = [Alignment.Top]; the defaults reveal from the bottom and read as
- *  expanding upward). The tween fraction also drives content alpha
- *  (see [foldContentAlpha]), so text stays invisible until the block
- *  is mostly expanded and is gone before a collapse finishes.
- *  Content stays mounted through the exit animation. Tween (not
- *  spring) so the fold settles exactly at its target with no
- *  residual-pixel snap on removal. */
+ *  fixed and the body grows **downward**.  Replaces AnimatedVisibility:
+ *  its clip height is driven from the same [fraction] state the alpha
+ *  (see [foldContentAlpha]) reads in draw phase.  Every animation frame
+ *  updates the fraction and the host scroll in the same frame callback
+ *  with the delta of the ACTUAL displayed height, so the header never
+ *  travels with the layout anchor (a reverse-layout chat list anchors
+ *  the bottom, which made the fold grow upward and look jerky), content
+ *  resizing mid-animation cannot desync the scroll, and expansion stops
+ *  compensating once the fold's bottom reaches the viewport edge.
+ *  Content stays mounted through the exit animation and is dropped
+ *  after the collapse settles.  Tween (not spring) so the fold settles
+ *  exactly at its target with no residual-pixel snap on removal. */
 @Composable
 internal fun FoldVisibility(
     visible: Boolean,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val fractionSpec = tween<Float>(durationMillis = FOLD_DURATION_MS, easing = FastOutSlowInEasing)
-    val sizeSpec = tween<IntSize>(durationMillis = FOLD_DURATION_MS, easing = FastOutSlowInEasing)
-    val fraction by animateFloatAsState(
-        targetValue = if (visible) 1f else 0f,
-        animationSpec = fractionSpec,
-        label = "fold-fraction",
-    )
-    AnimatedVisibility(
-        visible = visible,
-        modifier = modifier,
-        enter = expandVertically(expandFrom = Alignment.Top, animationSpec = sizeSpec),
-        exit = shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = sizeSpec),
-    ) {
-        // Alpha read deferred to the draw phase (graphicsLayer lambda):
-        // reading fraction in composition would recompose the whole
-        // body subtree on every animation frame.
-        Box(modifier = Modifier.graphicsLayer { alpha = foldContentAlpha(fraction) }) {
-            content()
+    val compensation = LocalFoldScrollCompensation.current
+    val parentRefundGroup = LocalFoldRefundGroup.current
+    val childRefundGroup = remember { FoldRefundGroup() }
+    val minCompensationRoomPx = with(LocalDensity.current) {
+        FOLD_MIN_COMPENSATION_ROOM.roundToPx()
+    }
+    val fraction = remember { mutableFloatStateOf(if (visible) 1f else 0f) }
+    var keepComposed by remember { mutableStateOf(false) }
+    var contentHeight by remember { mutableIntStateOf(0) }
+    // [0] = fold node bottom in root coordinates, updated every layout
+    // (plain array: read from the animation effect only, no snapshot).
+    val foldBottomRootY = remember { intArrayOf(0) }
+    // Cumulative scroll compensation actually consumed for the current
+    // expansion; collapse only gives back what the list took. Saved across
+    // Lazy item recycling: an expanded fold scrolled out of the viewport
+    // and back must still refund its share on collapse, and generic
+    // composition disposal must NOT shift the feed while the user scrolls.
+    var compensatedPx by rememberSaveable { mutableStateOf(0) }
+
+    // Takes this fold's outstanding compensation plus every nested fold's
+    // (zeroing them) so an outer collapse can animate the whole refund.
+    val takeSubtreeOutstanding: () -> Int = {
+        var total = childRefundGroup.takeAll()
+        val own = compensatedPx
+        compensatedPx = 0
+        total += own
+        total
+    }
+
+    // Gives back compensation held by this fold and every fold nested in
+    // its body; idempotent so both an ancestor refund and settle call it.
+    val refundSubtree: () -> Unit = {
+        childRefundGroup.refundAll()
+        val outstanding = compensatedPx
+        val host = compensation
+        if (outstanding > 0 && host != null) {
+            val consumed = host.compensate(-outstanding)
+            compensatedPx = (outstanding + consumed).coerceAtLeast(0)
+        }
+    }
+    DisposableEffect(parentRefundGroup, compensation) {
+        val entry = parentRefundGroup?.let {
+            FoldRefundGroup.entry(takeSubtreeOutstanding, refundSubtree).also(it::add)
+        }
+        onDispose {
+            if (entry != null) parentRefundGroup?.remove(entry)
+        }
+    }
+
+    LaunchedEffect(visible) {
+        val target = if (visible) 1f else 0f
+        if (visible) keepComposed = true
+        val start = fraction.floatValue
+        if (start == target) {
+            if (!visible) {
+                refundSubtree()
+                compensatedPx = 0
+                keepComposed = false
+            }
+            return@LaunchedEffect
+        }
+        if (!visible && contentHeight == 0) {
+            // Nothing measured to animate away from (empty fold restored
+            // as expanded): close instantly and drop the body, refunding
+            // both this fold and any nested compensation first.
+            fraction.floatValue = 0f
+            refundSubtree()
+            compensatedPx = 0
+            keepComposed = false
+            return@LaunchedEffect
+        }
+        if (contentHeight == 0) {
+            // First expansion: wait for the freshly composed body to be
+            // measured once so height and scroll move together per frame.
+            snapshotFlow { contentHeight }.first { it > 0 }
+        }
+        if (!visible) {
+            // Nested folds inside the body are still composed while this
+            // fold animates shut: take their outstanding compensation into
+            // this collapse budget so the whole refund is smooth framewise
+            // instead of a settle-time jump.
+            compensatedPx += childRefundGroup.takeAll()
+        }
+        // Expansion budget from the collapsed position: the current node
+        // bottom minus compensation already applied is where the collapsed
+        // fold bottom sits in root coordinates.
+        val maxCompensationPx = if (visible) {
+            compensation?.roomBelow(foldBottomRootY[0] - compensatedPx) ?: Int.MAX_VALUE
+        } else {
+            Int.MAX_VALUE
+        }
+        val compensateExpand = visible && compensation != null &&
+            maxCompensationPx >= minCompensationRoomPx
+        val durationNanos = FOLD_DURATION_MS * 1_000_000L
+        var startNanos = -1L
+        var lastFraction = start
+        var displayedBefore = (contentHeight * start).roundToInt()
+        while (true) {
+            val settled = withFrameNanos { now ->
+                if (startNanos < 0L) startNanos = now
+                val t = ((now - startNanos).toFloat() / durationNanos).coerceIn(0f, 1f)
+                val value = start + (target - start) * FastOutSlowInEasing.transform(t)
+                if (value != lastFraction) {
+                    lastFraction = value
+                    fraction.floatValue = value
+                    val displayedNow = (contentHeight * value).roundToInt()
+                    val deltaPx = displayedNow - displayedBefore
+                    displayedBefore = displayedNow
+                    if (deltaPx != 0 && compensation != null) {
+                        if (deltaPx > 0) {
+                            if (compensateExpand) {
+                                val px = minOf(
+                                    deltaPx,
+                                    (maxCompensationPx - compensatedPx).coerceAtLeast(0),
+                                )
+                                if (px > 0) {
+                                    val consumed = compensation.compensate(px)
+                                    if (consumed > 0) compensatedPx += consumed
+                                }
+                            }
+                        } else {
+                            val px = maxOf(deltaPx, -compensatedPx)
+                            if (px < 0) {
+                                val consumed = compensation.compensate(px)
+                                if (consumed < 0) {
+                                    compensatedPx = (compensatedPx + consumed).coerceAtLeast(0)
+                                }
+                            }
+                        }
+                    }
+                }
+                t >= 1f
+            }
+            if (settled) break
+        }
+        fraction.floatValue = target
+        if (!visible) {
+            // Nested folds are about to leave composition: give back any
+            // compensation they still hold while the body is hidden.
+            refundSubtree()
+            compensatedPx = 0
+            keepComposed = false
+        }
+    }
+
+    // The node is always emitted (empty when collapsed) so a parent
+    // Column's spacing stays constant; dropping it would shift the rows
+    // below by the inter-child gap on every toggle.
+    CompositionLocalProvider(LocalFoldRefundGroup provides childRefundGroup) {
+        Layout(
+            modifier = modifier
+                .onGloballyPositioned {
+                    foldBottomRootY[0] = it.boundsInRoot().bottom.roundToInt()
+                }
+                .clipToBounds(),
+            content = {
+                if (visible || keepComposed) {
+                    Box(
+                        modifier = Modifier
+                            .onSizeChanged { contentHeight = it.height }
+                            .graphicsLayer { alpha = foldContentAlpha(fraction.floatValue) },
+                    ) {
+                        content()
+                    }
+                }
+            },
+        ) { measurables, constraints ->
+            val placeable = measurables.firstOrNull()?.measure(constraints)
+            val fullHeight = placeable?.height ?: 0
+            val height = (fullHeight * fraction.floatValue).roundToInt().coerceIn(0, fullHeight)
+            layout(placeable?.width ?: constraints.maxWidth, height) {
+                placeable?.place(0, 0)
+            }
         }
     }
 }
-
 
 
 /** Divider between the body's introductory section (args/code/target
@@ -1758,7 +1994,8 @@ private fun DiffLinesView(
         }
     }
     Column(modifier = if (softWrap) modifier.fillMaxWidth() else modifier) {
-        rows.forEachIndexed { rowIndex, row ->
+        var lineIndex = 0
+        rows.forEach { row ->
             when (row) {
                 is DiffDisplayRow.Gap -> {
                     Row(
@@ -1782,7 +2019,8 @@ private fun DiffLinesView(
                 }
                 is DiffDisplayRow.Line -> {
                     val line = row.line
-                    val displayNumber = lineNumbers?.getOrNull(rowIndex) ?: line.number
+                    val displayNumber = lineNumbers?.getOrNull(lineIndex) ?: line.number
+                    lineIndex += 1
                     val isHeader = isDiffHunkHeader(line)
                     val sign = if (isHeader) {
                         ""

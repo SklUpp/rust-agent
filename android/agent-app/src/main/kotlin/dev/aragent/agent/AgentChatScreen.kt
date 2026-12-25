@@ -6,6 +6,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import dev.aragent.core.chatui.decodeChatAttachmentBitmap
 import android.provider.OpenableColumns
@@ -80,6 +82,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import kotlin.math.roundToInt
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonArray
@@ -100,6 +103,8 @@ import dev.aragent.core.chatui.ToolRun
 import dev.aragent.core.chatui.ChatTurnFooter
 import dev.aragent.core.chatui.LocalWorkspaceRoot
 import dev.aragent.core.chatui.LocalTickerMs
+import dev.aragent.core.chatui.FoldScrollCompensation
+import dev.aragent.core.chatui.LocalFoldScrollCompensation
 import dev.aragent.core.chatui.ChatTurnOutcome
 import dev.aragent.core.chatui.ChatTurnSummary
 import dev.aragent.core.chatui.MessageMenuActions
@@ -735,9 +740,39 @@ private fun ChatContent(
                 )
             }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            // Folds inside the feed keep their header fixed while the
+            // body grows downward: every animation frame the fold
+            // reports its height delta, and the list scrolls by the
+            // same amount in the same frame (reverse layout anchors the
+            // bottom, so without this the header rides the anchor up).
+            // Viewport bottom (root px) for the fold expansion budget:
+            // [FoldScrollCompensation.roomBelow] caps compensation to the
+            // space left below the fold, and a fold at the very bottom of
+            // the viewport is not compensated at all (its body stays
+            // visible through the list's own bottom anchor).
+            val foldViewport = remember { FoldScrollViewport() }
+            val foldBottomPaddingPx = with(density) {
+                LocalAragentSpacingTokens.current.sm.roundToPx()
+            }
+            val foldScrollCompensation = remember(listState, state.sessionId, foldBottomPaddingPx) {
+                object : FoldScrollCompensation {
+                    override fun compensate(deltaPx: Int): Int {
+                        if (deltaPx == 0) return 0
+                        if (deltaPx > 0) follow = false
+                        return listState.dispatchRawDelta(deltaPx.toFloat()).roundToInt()
+                    }
+
+                    override fun roomBelow(foldBottomRootY: Int): Int {
+                        val viewportBottom = foldViewport.bottomRootY
+                        if (viewportBottom == FoldScrollViewport.UNKNOWN) return Int.MAX_VALUE
+                        return (viewportBottom - foldBottomPaddingPx - foldBottomRootY).coerceAtLeast(0)
+                    }
+                }
+            }
             CompositionLocalProvider(
                 LocalWorkspaceRoot provides state.sessionInfo.workspace,
                 LocalTickerMs provides viewModel.tickerMs,
+                LocalFoldScrollCompensation provides foldScrollCompensation,
             ) {
             LazyColumn(
                 state = listState,
@@ -746,7 +781,11 @@ private fun ChatContent(
                 // and appends push older rows up during layout, which
                 // is what makes streaming smooth (no follow scrolls).
                 reverseLayout = true,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned {
+                        foldViewport.bottomRootY = it.boundsInRoot().bottom.roundToInt()
+                    },
                 contentPadding = PaddingValues(
                     start = LocalAragentSpacingTokens.current.sm,
                     end = LocalAragentSpacingTokens.current.sm,
@@ -2305,11 +2344,15 @@ internal fun workspaceDisplayName(path: String): String {
         .ifBlank { trimmed }
 }
 
+private val sessionTimeFormatter: java.time.format.DateTimeFormatter =
+    java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+
 internal fun formatSessionTime(createdAt: Long?): String? {
     if (createdAt == null || createdAt <= 0L) return null
     return runCatching {
-        java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
-            .format(java.util.Date(createdAt))
+        sessionTimeFormatter
+            .withLocale(java.util.Locale.getDefault())
+            .format(java.time.Instant.ofEpochMilli(createdAt).atZone(java.time.ZoneId.systemDefault()))
     }.getOrDefault(createdAt.toString())
 }
 
@@ -2344,3 +2387,13 @@ internal fun formatRelativeAge(timestampMs: Long?, nowMs: Long = System.currentT
     }
 }
 
+/** Root-coordinate bottom of the chat list viewport: written from layout
+ *  callbacks and read from fold animation effects only (plain holder, no
+ *  snapshot state). */
+private class FoldScrollViewport {
+    var bottomRootY: Int = UNKNOWN
+
+    companion object {
+        const val UNKNOWN = Int.MIN_VALUE
+    }
+}
