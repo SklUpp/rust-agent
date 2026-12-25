@@ -56,10 +56,11 @@ Active contour (Android host + embedded runner):
   `_unsupported_magic` hint at `runner.py:555-560`, `__omp_shell` raising
   at `runner.py:581-585`.
 - Frozen boundary: `crates/pi-agent/` (desktop parity stack) is **not**
-  in scope and stays untouched. Upstream OMP/top-level `exec` approval and
-  the frozen runner's hardcoded `/bin/bash`
-  (`crates/pi-agent/src/eval/runners/runner.py:745`) remain divergences to
-  document, not to fix here.
+  in scope and stays untouched. Upstream OMP/top-level `exec` approval
+  characterization comes from the consolidated audit §2 D2 (double-pass
+  upstream research); the frozen runner's hardcoded `/bin/bash`
+  (`crates/pi-agent/src/eval/runners/runner.py:745`) is a locally verified
+  divergence to document, not fix here.
 
 ## 3. Temporary baseline already scheduled (not the final decision)
 
@@ -71,7 +72,11 @@ brief's outcome:
   `%pip`, `%run`, `%load`, `%%writefile`) at both host policy and runner
   dispatch. Do **not** open `%pip`/`%load`/`%run`/`%%writefile`.
 - Keep the explicit model hint to use the `bash` tool instead
-  (`runner.py:555-560` wording; host deny reason likewise).
+  (`runner.py:555-560` wording). Note: host policy currently returns a bare
+  `PolicyAction::Deny` with no model-facing reason (`policy.rs:50-52`), so
+  on a host-denied cell this runner hint is unreachable; the baseline must
+  ensure the hint reaches the model despite that bare host Deny (e.g. host
+  deny-reason mapping or acceptance of a generic deny with follow-up hint).
 - Port the token-aware `_magic_line_indices` only into
   `runner.py#transform_cell` (the raw physical-line scanner with
   multiline-string corruption risk). `policy.rs` is already token-based
@@ -81,8 +86,9 @@ brief's outcome:
 - Keep the magic rules tabular (name → tier) so a future approval mode is
   a data change, not a rewrite.
 
-This baseline is correctness hardening (false-positive corruption) plus
-fail-closed posture. It does not pre-decide options B–D below.
+This baseline is correctness hardening (false-positive corruption),
+model-guidance plumbing (hint reachable on host deny), plus fail-closed
+posture. It does not pre-decide options B–D below.
 
 ## 4. Options
 

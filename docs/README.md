@@ -3,7 +3,7 @@ title: "Документация aragent"
 kind: index
 status: active
 date: 2026-12-09
-updated: 2026-12-23
+updated: 2026-12-25
 domain: meta
 ---
 

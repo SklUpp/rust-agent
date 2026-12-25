@@ -48,20 +48,24 @@ Active contour today is contradictory (verified in current code):
   `crates/aragent-android/src/workspace.rs:274-277`
   (`skip = offset.saturating_sub(1)`), plus a beyond-EOF signal at
   `workspace.rs:294-305` that suggests `:1` / `:{total}` selectors.
-- Test double disagrees: `MemoryWorkspace` at
-  `crates/aragent-engine/src/engine.rs:3142-3147` does
-  `.skip(offset.unwrap_or(0))` — 0-based. Same call, different window
-  depending on host. Other `Workspace` doubles at `engine.rs:5913` and
-  `engine.rs:7539-7551` propagate whatever base they are given.
+- Test double disagrees: production uses `saturating_sub(1)` so `offset:1`
+  starts at the first line (`workspace.rs:274-277`), while `MemoryWorkspace`
+  at `crates/aragent-engine/src/engine.rs:3142-3147` does
+  `.skip(offset.unwrap_or(0))` — `offset:1` skips the first line there
+  (`offset:0` is first line in both). Same argument, different window
+  depending on host. Other `Workspace` doubles: `BarrierWorkspace` at
+  `engine.rs:5913` disregards offset/limit (`_offset`/`_limit`), while
+  `FailSecondReadWorkspace` at `engine.rs:7539-7551` forwards them
+  unchanged.
 - UI and prelude already assume 1-based:
   `android/core/chat-ui/src/main/kotlin/dev/aragent/core/chatui/ToolPresentation.kt:2046-2056` clamps
   `(offset ?: 1).coerceAtLeast(1)` when rendering the range suffix;
   prelude `read()` at
-  `crates/aragent-android/src/eval_kernel/runners/prelude.py:142-156`
+  `crates/aragent-android/src/eval_kernel/runners/prelude_core.py:152-164`
   documents 1-indexed lines, and its delegated-URL path builds
   `path:{start}-{end}` selectors via `_read_line_selector`
-  (`prelude.py:66-72`, used at `prelude.py:144-149`) — but plain local
-  paths never use the selector spelling.
+  (`prelude_core.py:76-82`, used at `prelude_core.py:154-159`) — but plain
+  local paths never use the selector spelling.
 - Frozen boundary: `crates/pi-agent/` keeps its own upstream-style
   selector grammar (`crates/pi-agent/src/tools/read.rs:1-14`: `:N`,
   `:N-M`, `:N+K`, `:N-`, ranges, `:raw`, …) and stays **untouched**. Any
@@ -71,7 +75,7 @@ Active contour today is contradictory (verified in current code):
 Upstream OMP (per consolidated audit §2 D3): path-only schema with inline
 1-based selectors; legacy `offset`/`limit` args are translated as
 1-based, `offset:0` is refused, and a negative offset without limit means
-tail. The local contour matches none of these fully today.
+tail. The local contour does not implement this combination today.
 
 ## 3. Temporary baseline already scheduled (not the final decision)
 
@@ -103,7 +107,7 @@ API shape (option B below remains open).
 ## 4. Options
 | Option | Pros | Cons / risk | Recommendation |
 |---|---|---|---|
-| **A. Keep current** | No change | Schema/impl/test-double contradiction persists; `0` silently means first line in production but second line in `MemoryWorkspace`; upstream divergence grows | No |
+| **A. Keep current** | No change | Schema/impl/test-double contradiction persists; `offset:1` means first line in production (`workspace.rs:277`) but second line in `MemoryWorkspace` (`engine.rs:3144`); upstream divergence grows | No |
 | **B. Full upstream path-only schema** (drop `offset`/`limit` args; selector only) | Exact parity; one grammar to document and test | Breaking: engine schema consumers, UI `ToolPresentation`, prelude, and models/hosts emitting `offset`/`limit` must all migrate at once; `offset:0` callers break hard | No for this release; candidate long-term shape |
 | **C. Compatibility bridge (active contour only)** — 1-based args, refuse 0/non-integer, negative-without-limit = tail, inline selector as accepted alias, conflict = error | Upstream-observable semantics; non-breaking for well-formed 1-based callers; fixes the contradiction in one contour-wide pass; frozen pi-agent untouched | `offset:0`-as-first-line callers now error (upstream-identical); selector grammar + conflict rules add surface to specify and test | **Provisional recommendation** |
 
