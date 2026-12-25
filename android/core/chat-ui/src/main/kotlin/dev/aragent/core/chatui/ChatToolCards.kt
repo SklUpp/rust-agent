@@ -668,7 +668,10 @@ fun ToolExecutionCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
-                    .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                    // Blank ask header collapsed is a pill-only bar: keep
+                    // it compact instead of a 48dp empty slab (user QA
+                    // screenshot: empty block, content only on expand).
+                    .heightIn(min = if (blankHeader && !expanded) 28.dp else LocalAragentDimensTokens.current.touchTarget)
                     .padding(horizontal = LocalAragentSpacingTokens.current.xs, vertical = LocalAragentSpacingTokens.current.xs)
                     .semantics { stateDescription = expandStateDescription },
                 // Center the header band inside the 48dp-minimum block
