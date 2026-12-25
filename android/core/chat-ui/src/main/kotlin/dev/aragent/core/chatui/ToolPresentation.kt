@@ -1640,9 +1640,9 @@ private fun grepTreeText(text: String): String? {
 }
 
 /** Tools that only gather context (read/glob/grep family). */
-fun isContextToolName(name: String): Boolean = name.lowercase() in CONTEXT_TOOL_NAMES
+fun isContextToolName(name: String): Boolean = ToolRendererRegistry.isContextTool(name)
 
-val CONTEXT_TOOL_NAMES = setOf("read", "glob", "grep", "ast_grep")
+val CONTEXT_TOOL_NAMES: Set<String> = ToolRendererRegistry.contextToolNames
 
 
 /** `done/total done` while a group is still running; null once every

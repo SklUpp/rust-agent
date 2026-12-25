@@ -159,7 +159,7 @@ fun stripeAwareShape(active: Boolean, radius: Dp = 14.dp): Shape {
 /** Header title style for a tool card: the `think` tool renders italic
  *  (mirroring the inline thinking block); every other tool keeps [base]. */
 internal fun toolTitleStyle(base: TextStyle, toolName: String): TextStyle =
-    if (toolName.equals("think", ignoreCase = true)) {
+    if (ToolRendererRegistry.specFor(toolName).titleItalic) {
         base.copy(fontStyle = FontStyle.Italic)
     } else {
         base
@@ -383,7 +383,7 @@ internal fun rememberTickerNowMsState(): State<Long> {
  *  anything else falls back to the header verb. */
 internal fun groupedChildLabel(toolName: String, presentation: ToolPresentation): String {
     if (presentation.collapsedInput.isNotBlank()) return presentation.collapsedInput
-    if (toolName.equals("todo", ignoreCase = true)) {
+    if (ToolRendererRegistry.specFor(toolName).bodyKind == ToolBodyKind.Todo) {
         val facts = presentation.factsLines.filter { it.isNotBlank() }
         if (facts.isNotEmpty()) return facts.joinToString(" | ")
     }
@@ -648,7 +648,8 @@ fun ToolExecutionCard(
     // Ask header is a blank tap row; its content lives in the expanded
     // body. Cancelled ask: the HEADER row itself turns red (user QA).
     val askCancelled = tool.isCancelledAsk(benign)
-    val blankHeader = tool.name.equals("ask", ignoreCase = true) && !askCancelled
+    val toolSpec = ToolRendererRegistry.specFor(tool.name)
+    val blankHeader = toolSpec.blankHeader && !askCancelled
     val titleColor = if (askCancelled) MaterialTheme.colorScheme.error else syntax.title
     val copyText = rememberClipboardCopy()
 
@@ -672,10 +673,8 @@ fun ToolExecutionCard(
             val proposedLabel = stringResource(R.string.tool_proposed)
             val diffStats = diffStatsOf(presentation.diffLines)
             val showsProposed = showsProposedDiffSegment(tool, presentation.diffLines)
-            val isBashTool = tool.name.equals("bash", ignoreCase = true) ||
-                tool.name.equals("shell", ignoreCase = true)
-            val isEvalTool = tool.name.equals("eval", ignoreCase = true)
-            val useFullCommand = (isBashTool || isEvalTool) && presentation.fullCommand.isNotBlank()
+            val isEvalTool = toolSpec.commandMode == ToolCommandMode.Eval
+            val useFullCommand = toolSpec.commandMode != ToolCommandMode.None && presentation.fullCommand.isNotBlank()
             val headerNameText = presentation.headerName.ifBlank { presentation.header }
             // OMP header grammar, always one wrapping AnnotatedString:
             // `icon Name: <args> <meta>`, lazy wrap with zero hanging
@@ -709,14 +708,14 @@ fun ToolExecutionCard(
                         val tokens = presentation.headerTokens.ifEmpty {
                             presentation.headerSegments.map { HeaderToken(it, HeaderTokenKind.Value) }
                         }
-                        val splitIn = tool.name.lowercase() in setOf("grep", "glob", "ast_grep")
+                        val splitIn = toolSpec.splitInJoiner
                         Text(
                             text = buildAnnotatedString {
                                 val hasColon = headerNameText.endsWith(":")
                                 withStyle(
                                     SpanStyle(
                                         fontWeight = FontWeight.SemiBold,
-                                        fontStyle = if (tool.name.equals("think", ignoreCase = true)) FontStyle.Italic else FontStyle.Normal,
+                                        fontStyle = if (toolSpec.titleItalic) FontStyle.Italic else FontStyle.Normal,
                                         color = titleColor,
                                     ),
                                 ) {
@@ -776,7 +775,7 @@ fun ToolExecutionCard(
                             softWrap = true,
                             modifier = Modifier.weight(1f),
                         )
-                        if (isBashTool && tool.running && onStopTurn != null) {
+                        if (toolSpec.commandMode == ToolCommandMode.Shell && tool.running && onStopTurn != null) {
                             IconButton(
                                 onClick = onStopTurn,
                                 modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
@@ -811,9 +810,9 @@ fun ToolExecutionCard(
                             isError = failed,
                             truncated = tool.truncated,
                             toolId = tool.id,
-                            isShell = isBashTool,
                             toolRunning = tool.running,
-                            toolName = tool.name,
+                            spec = toolSpec,
+                            displayName = toolDisplayName(tool.name),
                         )
                     }
                 }
@@ -1167,9 +1166,9 @@ private fun ExpandedToolPreview(
     isError: Boolean,
     truncated: Boolean = false,
     toolId: String? = null,
-    isShell: Boolean = false,
     toolRunning: Boolean = false,
-    toolName: String = "",
+    spec: ToolSpec,
+    displayName: String,
 ) {
     val syntax = LocalToolSyntaxColors.current
     val outputColor = if (isError) syntax.error else syntax.output
@@ -1182,13 +1181,16 @@ private fun ExpandedToolPreview(
     var diffGapExpanded by remember(toolId, presentation.diffLines) { mutableStateOf<Map<Int, Int>>(emptyMap()) }
     var showDiffFullView by rememberSaveable(toolId, diffLines?.size ?: 0) { mutableStateOf(false) }
     var diffWrap by rememberSaveable(toolId) { mutableStateOf(true) }
-    val showTarget = shouldShowExpandedTarget(presentation, isShell, toolName)
+    // spec.showExpandedTarget already gates the name-suppressed tools
+    // (read/bash/shell/ask/todo); shouldShowExpandedTarget then applies
+    // its header-segment logic with an empty name (no name suppression).
+    val showTarget = spec.showExpandedTarget &&
+        shouldShowExpandedTarget(presentation, spec.commandMode == ToolCommandMode.Shell, "")
     val hasHeaderSection = showTarget
     // Eval code already shows in the flowing full header; the body
     // keeps only eval output (no duplicated code section).
     val showPayload = presentation.argsText.isNotBlank() &&
-        !(toolName.equals("eval", ignoreCase = true) && presentation.fullCommand.isNotBlank())
-    val displayName = toolDisplayName(toolName)
+        !(spec.commandMode == ToolCommandMode.Eval && presentation.fullCommand.isNotBlank())
     val argsTitle = stringResource(R.string.tool_full_view_title, displayName, stringResource(R.string.tool_args))
     val outputTitle = stringResource(R.string.tool_full_view_title, displayName, stringResource(R.string.tool_output))
     var showGrepFullView by rememberSaveable(toolId) { mutableStateOf(false) }
@@ -1218,9 +1220,9 @@ private fun ExpandedToolPreview(
                 text = presentation.argsText,
                 color = syntax.output,
                 keepTail = true,
-                wrap = toolName.equals("write", ignoreCase = true),
-                fontStyle = if (toolName.equals("think", ignoreCase = true)) FontStyle.Italic else FontStyle.Normal,
-                markdown = !toolName.equals("ask", ignoreCase = true),
+                wrap = spec.payloadWrap,
+                fontStyle = if (spec.titleItalic) FontStyle.Italic else FontStyle.Normal,
+                markdown = spec.payloadMarkdown,
                 dialogTitle = argsTitle,
             )
         }
@@ -1233,9 +1235,8 @@ private fun ExpandedToolPreview(
                 dialogTitle = outputTitle,
             )
         } else if (!diffLines.isNullOrEmpty()) {
-            val isEditFamily = toolName.equals("edit", ignoreCase = true) ||
-                toolName.equals("apply_patch", ignoreCase = true) ||
-                toolName.equals("ast_edit", ignoreCase = true)
+            val isEditFamily = spec.bodyKind == ToolBodyKind.DiffEdit ||
+                spec.bodyKind == ToolBodyKind.AstEdit
             if (isEditFamily) {
                 val diffRendering = diffLines.joinToString("\n") { line ->
                     val num = line.number?.let { "$it|" } ?: ""
@@ -1262,7 +1263,7 @@ private fun ExpandedToolPreview(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (toolName.equals("ast_edit", ignoreCase = true)) {
+                if (spec.bodyKind == ToolBodyKind.AstEdit) {
                     // ast_edit headings carry counts only ([+N/−M]).
                     Text(
                         text = formatDiffStatsSuffix(diffStatsOf(diffLines)).trim(),
@@ -1377,7 +1378,7 @@ private fun ExpandedToolPreview(
                 }
                 FullTextDialog(title = outputTitle, text = fullGrepText, markdown = false) { showGrepFullView = false }
             }
-        } else if (toolName.equals("read", ignoreCase = true) && !isError && presentation.readBodyLine.isNotBlank()) {
+        } else if (spec.bodyKind == ToolBodyKind.Read && !isError && presentation.readBodyLine.isNotBlank()) {
             if (showPayload) {
                 OutputDivider()
             }
@@ -1386,24 +1387,21 @@ private fun ExpandedToolPreview(
             if (showPayload) {
                 OutputDivider()
             }
-            if (toolName.equals("todo", ignoreCase = true)) {
+            if (spec.bodyKind == ToolBodyKind.Todo) {
                 TodoBodyView(
                     presentation = presentation,
                     color = outputColor,
                     dialogTitle = outputTitle,
                 )
             } else {
-                val lowerName = toolName.lowercase()
-                val isListTool = lowerName in setOf("glob", "ast_grep", "find")
-                val isAsk = lowerName == "ask"
                 CappedVerbatimSection(
                     text = presentation.primaryText,
                     color = outputColor,
-                    keepTail = !isListTool && !isAsk,
+                    keepTail = !spec.isListBody && !spec.uncappedBody,
                     wrap = isError,
-                    cap = if (isListTool) TOOL_INLINE_MATCH_CAP else TOOL_INLINE_LINE_CAP,
-                    uncapped = isAsk,
-                    footerKind = if (isListTool) TruncatedFooterKind.Matches else TruncatedFooterKind.Lines,
+                    cap = if (spec.isListBody) TOOL_INLINE_MATCH_CAP else TOOL_INLINE_LINE_CAP,
+                    uncapped = spec.uncappedBody,
+                    footerKind = if (spec.isListBody) TruncatedFooterKind.Matches else TruncatedFooterKind.Lines,
                     dialogTitle = outputTitle,
                 )
             }
@@ -2127,7 +2125,7 @@ fun ApprovalArgsPreview(
                 ) {
                     // Args render as markdown (user QA); ask keeps the
                     // verbatim mono h-scroll preview.
-                    if (toolName.equals("ask", ignoreCase = true)) {
+                    if (!ToolRendererRegistry.specFor(toolName).payloadMarkdown) {
                         Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
                             Text(
                                 text = args,
@@ -2146,13 +2144,13 @@ fun ApprovalArgsPreview(
 }
 
 
-internal fun toolIconFor(name: String): ImageVector = when (name.lowercase()) {
-    "bash", "shell" -> AragentIcons.Outlined.Terminal
-    "read" -> AragentIcons.Outlined.Description
-    "write", "edit", "apply_patch", "ast_edit" -> AragentIcons.Outlined.EditNote
-    "todo" -> AragentIcons.Outlined.TodoChecklist
-    "grep", "glob", "ast_grep", "web_search" -> Icons.Outlined.Search
-    "eval" -> AragentIcons.Outlined.Code
-    "ask" -> AragentIcons.AutoMirrored.Outlined.Chat
-    else -> Icons.Outlined.Build
+internal fun toolIconFor(name: String): ImageVector = when (ToolRendererRegistry.specFor(name).iconKind) {
+    ToolIconKind.Terminal -> AragentIcons.Outlined.Terminal
+    ToolIconKind.Description -> AragentIcons.Outlined.Description
+    ToolIconKind.Edit -> AragentIcons.Outlined.EditNote
+    ToolIconKind.Todo -> AragentIcons.Outlined.TodoChecklist
+    ToolIconKind.Search -> Icons.Outlined.Search
+    ToolIconKind.Code -> AragentIcons.Outlined.Code
+    ToolIconKind.Chat -> AragentIcons.AutoMirrored.Outlined.Chat
+    ToolIconKind.Build -> Icons.Outlined.Build
 }

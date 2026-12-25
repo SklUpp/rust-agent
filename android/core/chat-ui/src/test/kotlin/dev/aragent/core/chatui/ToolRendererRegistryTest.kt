@@ -1,0 +1,228 @@
+package dev.aragent.core.chatui
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ToolRendererRegistryTest {
+
+    private fun presentation(
+        name: String,
+        args: String,
+        output: String = "",
+        detailsJson: String = "",
+    ): ToolPresentation = buildToolPresentation(
+        ToolRun(id = "r1", name = name, args = args, output = output, running = false, detailsJson = detailsJson),
+    )
+
+    private fun spec(name: String) = ToolRendererRegistry.specFor(name)
+
+    @Test
+    fun specTableMatchesLegacyCardDispatches() {
+        val shell = spec("bash")
+        assertEquals(shell, spec("shell"))
+        assertEquals(ToolIconKind.Terminal, shell.iconKind)
+        assertEquals(ToolCommandMode.Shell, shell.commandMode)
+        assertEquals(ToolDigestBucket.Shell, shell.digestBucket)
+        assertFalse(shell.showExpandedTarget)
+        assertTrue(shell.payloadMarkdown)
+
+        val read = spec("read")
+        assertEquals(ToolIconKind.Description, read.iconKind)
+        assertEquals(ToolBodyKind.Read, read.bodyKind)
+        assertEquals(ToolDigestBucket.Read, read.digestBucket)
+        assertFalse(read.showExpandedTarget)
+
+        assertEquals(ToolIconKind.Edit, spec("edit").iconKind)
+        assertEquals(ToolBodyKind.DiffEdit, spec("edit").bodyKind)
+        assertEquals(ToolBodyKind.DiffEdit, spec("apply_patch").bodyKind)
+        assertEquals(ToolDigestBucket.Changed, spec("edit").digestBucket)
+        assertEquals(ToolBodyKind.AstEdit, spec("ast_edit").bodyKind)
+        assertEquals(ToolIconKind.Edit, spec("write").iconKind)
+        assertEquals(ToolBodyKind.Standard, spec("write").bodyKind)
+        assertEquals(ToolDigestBucket.Changed, spec("write").digestBucket)
+        assertTrue(spec("write").payloadWrap)
+        assertFalse(spec("edit").payloadWrap)
+
+        for (name in listOf("glob", "ast_grep")) {
+            assertEquals(ToolIconKind.Search, spec(name).iconKind)
+            assertEquals(ToolDigestBucket.SearchContext, spec(name).digestBucket)
+            assertTrue(spec(name).splitInJoiner)
+            assertTrue(spec(name).isListBody)
+        }
+        assertEquals(ToolDigestBucket.Grep, spec("grep").digestBucket)
+        assertTrue(spec("grep").splitInJoiner)
+        assertFalse(spec("grep").isListBody)
+
+        val eval = spec("eval")
+        assertEquals(ToolIconKind.Code, eval.iconKind)
+        assertEquals(ToolCommandMode.Eval, eval.commandMode)
+        assertEquals(ToolDigestBucket.Eval, eval.digestBucket)
+        assertEquals(ToolFailureTarget.RawArgs, eval.failureTarget)
+
+        val todo = spec("todo")
+        assertEquals(ToolIconKind.Todo, todo.iconKind)
+        assertEquals(ToolBodyKind.Todo, todo.bodyKind)
+        assertEquals(ToolFailureTarget.Todo, todo.failureTarget)
+        assertFalse(todo.showExpandedTarget)
+
+        val ask = spec("ask")
+        assertEquals(ToolIconKind.Chat, ask.iconKind)
+        assertTrue(ask.blankHeader)
+        assertFalse(ask.payloadMarkdown)
+        assertTrue(ask.uncappedBody)
+        assertFalse(ask.showExpandedTarget)
+
+        assertEquals(ToolIconKind.Search, spec("web_search").iconKind)
+        assertEquals(ToolDigestBucket.None, spec("web_search").digestBucket)
+        assertTrue(spec("think").titleItalic)
+        assertEquals(ToolIconKind.Build, spec("think").iconKind)
+        assertEquals(ToolIconKind.Build, spec("find").iconKind)
+        assertTrue(spec("find").isListBody)
+        assertEquals(ToolDigestBucket.None, spec("find").digestBucket)
+    }
+
+    @Test
+    fun specLookupIsExactLowercaseFullNameWithGenericFallback() {
+        val fallback = ToolRendererRegistry.fallback
+        assertEquals(ToolIconKind.Build, fallback.iconKind)
+        assertEquals(ToolBodyKind.Standard, fallback.bodyKind)
+        assertEquals(ToolCommandMode.None, fallback.commandMode)
+        assertEquals(ToolDigestBucket.None, fallback.digestBucket)
+        assertEquals(ToolFailureTarget.Collapsed, fallback.failureTarget)
+        assertTrue(fallback.payloadMarkdown)
+        assertTrue(fallback.showExpandedTarget)
+        assertFalse(fallback.titleItalic)
+        assertFalse(fallback.blankHeader)
+        assertFalse(fallback.payloadWrap)
+        assertFalse(fallback.splitInJoiner)
+        assertFalse(fallback.isListBody)
+        assertFalse(fallback.uncappedBody)
+
+        // Uppercase resolves through lowercasing, like every legacy site.
+        assertEquals(spec("bash"), spec("BASH"))
+        assertEquals(spec("read"), spec("READ"))
+        assertEquals(toolIconFor("bash"), toolIconFor("BASH"))
+        assertEquals(toolIconFor("bash"), toolIconFor("shell"))
+        assertNotEquals(toolIconFor("bash"), toolIconFor("read"))
+
+        // No scheme stripping in the registry: xd:// names never match
+        // a plain row, while display naming stays humanized-local.
+        assertEquals(fallback, spec("xd://x/ast_edit"))
+        assertEquals(fallback, spec("XD://X/AST_EDIT"))
+        assertEquals(fallback, spec("web_fetch"))
+        assertEquals(fallback, spec("custom_tool"))
+        assertEquals(fallback, spec(""))
+        assertEquals("Ast edit", toolDisplayName("xd://x/ast_edit"))
+        assertEquals("AstEdit", toolDisplayName("ast_edit"))
+    }
+
+    @Test
+    fun xdAstEditPresentationStaysGenericWithDetailsDiff() {
+        val plain = presentation("xd://x/ast_edit", """{"path":"src/Foo.kt"}""")
+        assertEquals("Ast edit: src/Foo.kt", plain.header)
+        assertNull(plain.diffLines)
+
+        // details.diff is not name-gated, so a generic diff still lands.
+        val withDiff = presentation(
+            "xd://x/ast_edit", """{"path":"src/Foo.kt"}""",
+            detailsJson = """{"diff":"-1|old\n+1|new"}""",
+        )
+        assertNotNull(withDiff.diffLines)
+        assertEquals(2, withDiff.diffLines?.size)
+    }
+
+    @Test
+    fun digestGateMatchesLegacyPresentationBuildRule() {
+        for (name in listOf("edit", "write", "apply_patch", "ast_edit", "read", "grep")) {
+            assertTrue("$name running", spec(name).needsPresentationForDigest(running = true))
+        }
+        for (name in listOf("bash", "shell", "eval", "todo", "ask", "glob", "ast_grep", "think", "web_search", "web_fetch", "find", "custom")) {
+            assertFalse("$name running", spec(name).needsPresentationForDigest(running = true))
+            assertEquals(
+                "$name finished builds unless eval/todo",
+                name != "eval" && name != "todo",
+                spec(name).needsPresentationForDigest(running = false),
+            )
+        }
+    }
+
+    @Test
+    fun digestBucketsShellEvalAndContextNames() {
+        fun tool(id: String, name: String, isError: Boolean = false) = ToolRun(
+            id = id, name = name, args = "{}", running = false, isError = isError,
+        )
+        val digest = summarizeTurnDigest(
+            listOf(
+                tool("1", "shell"),
+                tool("2", "BASH", isError = true),
+                tool("3", "eval"),
+                tool("4", "eval", isError = true),
+                tool("5", "find"),
+            ),
+        )
+        assertEquals(1, digest.bashSucceeded)
+        assertEquals(1, digest.bashFailed)
+        assertEquals(1, digest.codeSucceeded)
+        assertEquals(1, digest.codeFailed)
+        assertEquals(0, digest.readCount)
+        assertEquals(0, digest.searchCount)
+
+        assertEquals(setOf("read", "glob", "grep", "ast_grep"), CONTEXT_TOOL_NAMES)
+        assertEquals(CONTEXT_TOOL_NAMES, ToolRendererRegistry.contextToolNames)
+        assertTrue(isContextToolName("READ"))
+        assertTrue(isContextToolName("ast_grep"))
+        assertFalse(isContextToolName("find"))
+        assertFalse(isContextToolName("xd://x/read"))
+
+        val liveXd = summarizeTurnDigest(
+            listOf(ToolRun(id = "1", name = "xd://x/ast_edit", args = "{}", running = true)),
+        )
+        assertEquals("Ast edit", liveXd.currentToolName)
+    }
+
+    @Test
+    fun characterizationHeadersForShellFindWebFetchAndUppercase() {
+        val shell = presentation("shell", """{"command":"ls -la"}""", output = "x")
+        assertEquals("Shell:", shell.headerName)
+        assertEquals(listOf("$ ls -la"), shell.headerSegments)
+        assertEquals("Shell: $ ls -la", shell.header)
+        assertEquals("$ ls -la", shell.targetLine)
+        assertEquals("ls -la", shell.fullCommand)
+
+        // Presentation lowercases the name before synthesis, as before.
+        assertEquals("Bash: $ ls -la", presentation("BASH", """{"command":"ls -la"}""").header)
+
+        val find = presentation("find", """{"pattern":"*.kt"}""")
+        assertEquals("Find:", find.headerName)
+        assertEquals(listOf("*.kt"), find.headerSegments)
+        assertEquals("Find: *.kt", find.header)
+
+        val webFetch = presentation("web_fetch", """{"url":"https://example.com/a"}""")
+        assertEquals("Web_fetch:", webFetch.headerName)
+        assertEquals(listOf("https://example.com/a"), webFetch.headerSegments)
+
+        val write = presentation("write", """{"path":"src/Foo.kt","content":"hi"}""")
+        assertEquals("Write:", write.headerName)
+        assertEquals(listOf("src/Foo.kt"), write.headerSegments)
+        assertEquals("hi", write.argsText)
+    }
+
+    @Test
+    fun groupedChildLabelTodoCheckIsCaseInsensitiveViaSpec() {
+        val append = buildToolPresentation(
+            ToolRun(
+                id = "1", name = "todo",
+                args = """{"op":"append","items":["x"]}""",
+                running = false,
+                detailsJson = """{"phases":[{"name":"P","tasks":[{"content":"x","status":"completed"},{"content":"y","status":"pending"}]}]}""",
+            ),
+        )
+        assertEquals("append | 1/2", groupedChildLabel("TODO", append))
+        assertEquals("append | 1/2", groupedChildLabel("todo", append))
+    }
+}

@@ -92,7 +92,8 @@ internal fun turnDigestHeaderText(
             .joinToString(" | ")
     }
 
-private val DIGEST_CHANGED_NAMES = setOf("edit", "write", "apply_patch", "ast_edit")
+// Changed/read/grep/eval/shell classification and the failure-key
+// source now live in ToolRendererRegistry (ToolSpec facets).
 
 internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null): TurnDigest {
     var reads = 0
@@ -112,46 +113,45 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
     var spanEnd: Long? = null
     for (tool in tools) {
         val name = tool.name.lowercase()
+        val spec = ToolRendererRegistry.specFor(name)
         val benignSkip = tool.isBenignSkip()
         // Presentation is only consumed by changed/read/grep tools and
         // finished-tool failure matching; building it for every tool
         // (then again in ToolExecutionCard) doubles the parse cost.
-        val presentation = if (
-            name in DIGEST_CHANGED_NAMES || name == "read" || name == "grep" ||
-                (!tool.running && name != "eval" && name != "todo")
-        ) {
+        val presentation = if (spec.needsPresentationForDigest(tool.running)) {
             buildToolPresentation(tool)
         } else {
             null
         }
-        if (presentation != null && name in DIGEST_CHANGED_NAMES) {
+        if (presentation != null && spec.digestBucket == ToolDigestBucket.Changed) {
             val stats = diffStatsOf(presentation.diffLines)
             added += stats.added
             removed += stats.removed
         }
-        when {
-            name == "read" -> reads++
-            name in CONTEXT_TOOL_NAMES -> searches++
+        when (spec.digestBucket) {
+            ToolDigestBucket.Read -> reads++
+            ToolDigestBucket.Grep, ToolDigestBucket.SearchContext -> searches++
+            else -> Unit
         }
-        if (presentation != null && name in DIGEST_CHANGED_NAMES && presentation.collapsedInput.isNotBlank()) {
+        if (presentation != null && spec.digestBucket == ToolDigestBucket.Changed && presentation.collapsedInput.isNotBlank()) {
             changedFiles += presentation.collapsedInput
         }
-        if (presentation != null && name == "read") {
+        if (presentation != null && spec.digestBucket == ToolDigestBucket.Read) {
             val readPath = presentation.targetLine.ifBlank { presentation.collapsedInput }.trim()
             if (readPath.isNotEmpty()) studiedFiles += readPath
         }
-        if (presentation != null && name == "grep") {
+        if (presentation != null && spec.digestBucket == ToolDigestBucket.Grep) {
             presentation.grepGroups.forEach { group ->
                 val file = group.file.trim()
                 if (file.isNotEmpty()) studiedFiles += file
             }
         }
-        if (name == "bash" || name == "shell") {
+        if (spec.digestBucket == ToolDigestBucket.Shell) {
             if (!tool.running) {
                 if (tool.isError && !benignSkip) bashFail++ else if (!benignSkip) bashOk++
             }
         }
-        if (name == "eval") {
+        if (spec.digestBucket == ToolDigestBucket.Eval) {
             if (!tool.running) {
                 if (tool.isError && !benignSkip) codeFail++ else if (!benignSkip) codeOk++
             }
@@ -166,10 +166,10 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
             // A failure counts as fixed only when the SAME tool on the
             // SAME target later succeeds (an unrelated success after an
             // intentional probe failure is not a fix).
-            val failureTarget = when (name) {
-                "eval" -> tool.args
-                "todo" -> todoFailureTarget(tool)
-                else -> presentation?.collapsedInput.orEmpty()
+            val failureTarget = when (spec.failureTarget) {
+                ToolFailureTarget.RawArgs -> tool.args
+                ToolFailureTarget.Todo -> todoFailureTarget(tool)
+                ToolFailureTarget.Collapsed -> presentation?.collapsedInput.orEmpty()
             }
             val failureKey = name + "|" + failureTarget
             if (tool.isError && !benignSkip) {
