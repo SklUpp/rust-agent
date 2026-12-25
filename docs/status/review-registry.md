@@ -125,3 +125,77 @@ Status legend: findings are **open** unless a later fix batch resolves them; che
 - [engine-review-chunk-02bc.md](engine-review-chunk-02bc.md)
 - [engine-review-chunk-03.md](engine-review-chunk-03.md)
 - [ui-review-chunk-04.md](ui-review-chunk-04.md)
+
+## Architecture and pattern findings (cross-cutting review notes, 2026-12-25)
+
+These are structural, not one-line bugs; each needs a scoped design pass before code.
+User directive: record here and process like the rest of the deferred backlog
+(small by orchestrator, medium by agents; large/conflict-prone -> ask).
+
+### Architecture
+- Split-brain between the new and legacy Android stacks: `agent-app`
+  (aragent-engine/aragent-android) and `app` (`feature/*`/`core/nativebridge`) live side by
+  side. Infrastructure (`RouterClient`, `RouterService`, `NativeLog`, `PythonProvisioning`,
+  `RouterConfig`, `RouterCredentials`) is copied between them and already drifting
+  (`@Volatile closed` only in agent-app/RouterClient; `RouterUrlGuard.DEFAULT_PORT = 8199`
+  vs `RouterConfig.DEFAULT_PORT = 8299`).
+- One-way IPC typing: `protocol.rs` + codegen `ProtocolDtos.kt` cover only incoming
+  `*Params`; responses and events are untyped JSON parsed manually by string keys in
+  `AgentChatViewModel`. Schema drift (`read.offset`, `eval.timeout`) is only caught at runtime.
+- Blurred core/tool-detail boundary: `ports.rs` holds private todo/ast_edit types;
+  `ToolContext` grew to 21 fields and hands `AskTool` a direct `cancel_slot` of the actor
+  (a tool cancels the turn instead of returning an outcome); `lib.rs` in aragent-engine and
+  aragent-android exposes internal modules via `pub mod`.
+- Layers coupled through string parsing instead of types: the engine packs `bash.cwd` into
+  a command string (`cd -- '...' && ...`) and `PiShellAdapter` parses it back via
+  `parse_wrapped_cwd`; `BashAwarePolicy` and `runner.py` share no syntax contract, so
+  IPython magics bypass policy.
+- Backpressure mixed with sync I/O on a 2-thread Tokio runtime: in aragent-android one tiny
+  pool hosts network streams, synchronous `std::fs` (store, workspace, stage_runner) and
+  blocking `SyncSender::send` under the `ApprovalQueue`/`AskQueue` mutex; a client that stops
+  draining events can paralyze the runtime.
+- God-ViewModel with partial decomposition: `AgentChatViewModel` (~164 KB) still owns router
+  lifecycle, polling, protocol parsing, prompt queue and chat state; extracted `DraftStore`,
+  `RewindController`, `AskCoordinator` cover only the periphery.
+- Dead weight in the mobile build: `pi-shell::minimizer` (disabled but compiled into the
+  `.so`), 28 KB `prelude.py` dead host-bridge code parsed on every per-call eval, unused
+  `eval_kernel/{session,types}.rs` methods.
+
+### UI/UX architecture
+- Business logic and rendering mixed in composables: `AgentChatScreen.kt` builds the turn
+  projection (`buildTimelineRows`, `mergeConsecutiveThinking`, `summarizeTurn`), parses JSON
+  todo and runs the ref-counted programmaticScrollCount scroll machine inside the UI tree;
+  `ToolPresentation.kt` duplicates engine domain defaults and output formats.
+- Two incompatible design-system versions in one `core/ui`: legacy `Aragent*Tokens`
+  singletons and colored M3 fills (`errorContainer`/`secondaryContainer` in
+  `Components.kt`/`StatusComponents.kt`) next to the new AMOLED style (`LeftStripe` +
+  neutral surfaces). Screen files (`RouterScreen`, `ChatComposerCore`, `ChatMessageCards`,
+  `TurnDigest`) mix old/new primitives (raw `DropdownMenuItem`, manual `drawBehind`,
+  spacing tokens for icons).
+- Compose stability/main-thread load: key models (`AgentChatUiState`, `ChatMessage`,
+  `ToolRun`, `ChatModelOption`, `UiSession`) lack `@Immutable` and carry plain `List`/`Map`;
+  `TurnDigest`/`ToolExecutionCard` call `buildToolPresentation` twice; `ModelPickerSheet`
+  and `AgentChatScreen` read SharedPreferences/Keystore synchronously in composition.
+- Interaction/a11y conflicts: `StreamingDock` detached from scroll state; `TableBlock`
+  cell `SelectionContainer` conflicts with `.clickable` and the fullscreen dialog has no
+  selection; duplicate focus/contentDescription zones in `TodoFloatingBar` and
+  `ModelPickerRow`; `ChatTurnFooter` clickability ignores empty details.
+
+### Patterns and design
+- OCP violation around the tool set: despite `trait Tool` + `ToolRegistry`, tool lists are
+  hardcoded in `PolicyConfig`/`ToolPolicy`, `ToolPresentation.kt`, `ChatToolCards.kt`
+  (`toolIconFor`) and `TurnDigest.kt`.
+- Stringly-typed state and text heuristics: roles, statuses, attachment kinds, theme and
+  error codes are strings (`role`, `status`, `kind`, `themeMode`, `errorCode`);
+  `ToolRun.isBenignSkip()` and `summarizeTurn` recover semantics from error substrings
+  instead of typed enums.
+- Hand-rolled parsers/local duplicates where primitives exist: 140-line `ToolJsonParser` in
+  `ToolPresentation.kt` with kotlinx.serialization available; 450-line hand-written Python
+  tokenizer in `aragent-android/policy.rs`; double `ChunkEnvelope`->`Value` wrapper in
+  `router/sse/framing.rs`; duplicate `ApprovalQueue`/`AskQueue`, `CellCollector`/`BoundedText`,
+  `formatSessionSize`/`formatSessionBytes`/`formatTokens`, `parcel_cost`, `runner_hash`.
+- Asymmetric contracts and duplicated work: `Tool::validate`/`Tool::execute` parse the same
+  `Value` twice in all 13 tools; `todo.rs` requires an explicit target for block/unblock but
+  silently applies done/drop/rm to the whole plan without one; `MarkdownParser`,
+  `ToolPresentation`, `StatusComponents` and `pi-shell/policy.rs` compile Regex inside hot
+  calls instead of static/cached values.
