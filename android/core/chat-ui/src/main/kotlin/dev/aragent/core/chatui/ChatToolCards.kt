@@ -5,7 +5,6 @@ import android.util.Base64
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.shrinkVertically
@@ -277,12 +276,31 @@ internal fun aggregateElapsedTickEnabled(tools: List<ToolRun>): Boolean =
  *  row's far right (before the header-expander, chevron last) so it
  *  never straddles or overflows the card contour. */
 @Composable
-internal fun TimePill(label: String, modifier: Modifier = Modifier) {
+internal fun TimePill(
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    trailingChevronExpanded: Boolean? = null,
+) {
     AragentPill(
         text = label,
         modifier = modifier,
         container = MaterialTheme.colorScheme.surfaceContainerHighest,
         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        onClick = onClick,
+        trailing = if (trailingChevronExpanded != null) {
+            {
+                val description = stringResource(
+                    if (trailingChevronExpanded) R.string.tool_collapse_header else R.string.tool_expand_header,
+                )
+                ChevronGlyph(
+                    expanded = trailingChevronExpanded,
+                    modifier = Modifier.semantics { contentDescription = description },
+                )
+            }
+        } else {
+            null
+        },
         textStyle = MaterialTheme.typography.labelSmall.tnum,
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
     )
@@ -364,19 +382,38 @@ internal fun rememberTickerNowMsState(): State<Long> {
  *  ticker is never read); running tools subscribe to the ticker here,
  *  in the leaf, via [derivedStateOf] so tick recompositions stay
  *  scoped to this pill — and are skipped entirely while the formatted
- *  label is unchanged. */
+ *  label is unchanged. When [onExpandClick] is set, the pill doubles
+ *  as the header expand toggle (merged affordance, user QA): chevron
+ *  trails the duration inside the pill; AragentPill's clickable branch
+ *  keeps the 48dp minimum interactive size. Without a duration label
+ *  the standalone [HeaderExpandIconButton] renders instead. */
 @Composable
-internal fun ToolTimePill(tool: ToolRun, modifier: Modifier = Modifier) {
+internal fun ToolTimePill(
+    tool: ToolRun,
+    modifier: Modifier = Modifier,
+    onExpandClick: (() -> Unit)? = null,
+    headerShown: Boolean = false,
+) {
+    val trailingChevron = if (onExpandClick != null) headerShown else null
     if (!tool.running) {
         // The finished branch of toolPillLabel ignores nowMs.
-        toolPillLabel(tool, nowMs = 0L)?.let { TimePill(label = it, modifier = modifier) }
+        val label = toolPillLabel(tool, nowMs = 0L)
+        if (label != null) {
+            TimePill(label = label, modifier = modifier, onClick = onExpandClick, trailingChevronExpanded = trailingChevron)
+        } else if (onExpandClick != null) {
+            HeaderExpandIconButton(contentShown = headerShown, onClick = onExpandClick)
+        }
         return
     }
     val nowState = rememberTickerNowMsState()
     val label by remember(tool, nowState) {
         derivedStateOf { toolPillLabel(tool, nowState.value) }
     }
-    label?.let { TimePill(label = it, modifier = modifier) }
+    if (label != null) {
+        TimePill(label = label!!, modifier = modifier, onClick = onExpandClick, trailingChevronExpanded = trailingChevron)
+    } else if (onExpandClick != null) {
+        HeaderExpandIconButton(contentShown = headerShown, onClick = onExpandClick)
+    }
 }
 
 /** Label of a grouped child row: its collapsed input when present; a todo
@@ -504,12 +541,11 @@ fun ChevronGlyph(expanded: Boolean, modifier: Modifier = Modifier) {
         drawLine(color, apex, right, stroke, StrokeCap.Round)
     }
 }
-/** Header content toggle: [androidx.compose.material3.IconButton] with
- *  the small expand/collapse glyph, so its tap is consumed here and never
- *  reaches the card header tap that toggles the block. Rendered only
- *  while the block is expanded and the header is truncated or its
- *  content row is hidden; the tap toggles the content row (glyph up =
- *  full header shown, tap hides; glyph down = tap re-shows). */
+/** Header expand toggle fallback: standalone icon button used when no
+ *  duration pill exists to merge into (see [ToolTimePill]). Toggles
+ *  [headerExpanded] between the collapsed single-line header and the
+ *  expanded FlowRow header; tap is consumed here and never reaches the
+ *  card tap that toggles the block. */
 @Composable
 internal fun HeaderExpandIconButton(contentShown: Boolean, onClick: () -> Unit) {
     val description = stringResource(
@@ -601,12 +637,13 @@ fun ToolExecutionCard(
     val copyText = rememberClipboardCopy()
     val statusColors = LocalStatusColors.current
 
-    // While running, animateContentSize is gated off (below) so streaming growth and per-tick pill width changes don't animate; expand/collapse still animates via the inner fold, and settled cards size-animate here.
+    // No animateContentSize here (user QA): nested inside the digest
+    // fold spring it compounded into a slow pull-up of blocks below on
+    // expand/collapse. FoldVisibility owns the body animation alone.
     Box(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (!tool.running) Modifier.animateContentSize() else Modifier)
                 .clip(MaterialTheme.shapes.small)
                 .background(MaterialTheme.colorScheme.surfaceContainer)
                 .combinedClickable(
@@ -695,18 +732,31 @@ fun ToolExecutionCard(
                         if (expanded && headerExpanded) {
                             FlowRow(
                                 modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                                // No horizontal spacedBy: segments already carry
+                                // " | " prefixes (avoid double spacing, review nit).
                                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
                             ) {
                                 Text(text = nameAnnotated(), style = segmentStyle, color = MaterialTheme.colorScheme.onSurface)
                                 if (useFullCommand) {
+                                    Text(text = " | ", style = segmentStyle, color = MaterialTheme.colorScheme.onSurface)
                                     Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                        // No maxLines cap: fullCommand keeps raw
+                                        // newlines (review P1); softWrap=false +
+                                        // horizontal scroll preserves every line.
                                         Text(
                                             text = presentation.fullCommand,
                                             style = AragentMono.label,
                                             color = MaterialTheme.colorScheme.onSurface,
                                             softWrap = false,
-                                            maxLines = 1,
+                                        )
+                                    }
+                                    if (isEvalTool && firstSegment != null) {
+                                        // Eval language label lost in the old
+                                        // command-only branch (review P1).
+                                        Text(
+                                            text = presentation.headerFirstJoiner + insertHeaderBreaks(headerSegmentDisplay(firstSegment)),
+                                            style = segmentStyle,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                         )
                                     }
                                 } else {
@@ -744,32 +794,35 @@ fun ToolExecutionCard(
                                             )
                                         }
                                     }
-                                    presentation.factsLines.forEach { fact ->
-                                        Text(
-                                            text = " | " + insertHeaderBreaks(fact),
-                                            style = segmentStyle,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                    }
-                                    if (showsProposed) {
-                                        Text(
-                                            text = " | $proposedLabel",
-                                            style = segmentStyle,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    } else {
-                                        Text(
-                                            text = buildAnnotatedString {
-                                                appendDiffStats(
-                                                    stats = diffStats,
-                                                    addedColor = statusColors.success,
-                                                    removedColor = MaterialTheme.colorScheme.error,
-                                                )
-                                            },
-                                            style = segmentStyle,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                    }
+                                }
+                                // Facts + stats shared: the old command-only
+                                // branch dropped cwd/timeout/pty facts and
+                                // diff stats visible in the collapsed header.
+                                presentation.factsLines.forEach { fact ->
+                                    Text(
+                                        text = " | " + insertHeaderBreaks(fact),
+                                        style = segmentStyle,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                                if (showsProposed) {
+                                    Text(
+                                        text = " | $proposedLabel",
+                                        style = segmentStyle,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                } else if (diffStats.added > 0 || diffStats.removed > 0) {
+                                    Text(
+                                        text = buildAnnotatedString {
+                                            appendDiffStats(
+                                                stats = diffStats,
+                                                addedColor = statusColors.success,
+                                                removedColor = MaterialTheme.colorScheme.error,
+                                            )
+                                        },
+                                        style = segmentStyle,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
                                 }
                             }
                         } else {
@@ -802,14 +855,16 @@ fun ToolExecutionCard(
                                 modifier = Modifier.weight(1f),
                             )
                         }
-                        // Time pill (execution duration of THIS element)
-                        // always at the right edge, before the buttons.
-                        ToolTimePill(tool)
-                        if (expanded && (headerExpanded || headerOverflow)) {
-                            HeaderExpandIconButton(contentShown = headerExpanded) {
-                                headerExpanded = !headerExpanded
-                            }
-                        }
+                        // Time pill at the right edge doubles as the header
+                        // expand toggle when the collapsed header overflows
+                        // (merged affordance, user QA); standalone button
+                        // only as pill-less fallback inside ToolTimePill.
+                        val headerExpandable = expanded && (headerExpanded || headerOverflow)
+                        ToolTimePill(
+                            tool = tool,
+                            onExpandClick = if (headerExpandable) ({ headerExpanded = !headerExpanded }) else null,
+                            headerShown = headerExpanded,
+                        )
                         if (isBashTool && tool.running && onStopTurn != null) {
                             IconButton(
                                 onClick = onStopTurn,

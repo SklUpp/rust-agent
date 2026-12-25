@@ -357,9 +357,11 @@ fun TurnDigestRow(
                 },
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                // No weight (user QA): stats text ends naturally, the
-                // expand chevron sits right after "N file(s) changed",
-                // and the time pill takes the far edge via the spacer.
+                // weight(fill=false): text takes intrinsic width (chevron
+                // sits right after stats) capped at its weighted share —
+                // unweighted pills measure first, so a long header
+                // ellipsizes instead of starving chevron/time (review P2).
+                modifier = Modifier.weight(1f, fill = false),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
