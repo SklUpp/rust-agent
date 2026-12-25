@@ -165,7 +165,9 @@ private fun PromptCardShell(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(
-                        horizontal = LocalAragentSpacingTokens.current.xs,
+                        // sm to the stripe (user QA: xs(4dp) read cramped
+                        // against the stripe; matches ThinkingBlock's 8dp).
+                        horizontal = LocalAragentSpacingTokens.current.sm,
                         vertical = LocalAragentSpacingTokens.current.sm,
                     ),
                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
