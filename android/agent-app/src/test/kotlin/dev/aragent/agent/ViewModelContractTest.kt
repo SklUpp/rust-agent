@@ -22,7 +22,7 @@ class ViewModelContractTest {
     private fun obj(raw: String) = Json.parseToJsonElement(raw).jsonObject
 
     // Fixture 1 — interrupted snapshot tool row (finished=false).
-    // Pins snapshotToolRun unfinished branch, VM :3489-3508.
+    // Pins snapshotToolRun unfinished branch.
     @Test
     fun interruptedSnapshotToolRowBecomesCancelledPlaceholder() {
         val tool = snapshotToolRun(
@@ -59,7 +59,7 @@ class ViewModelContractTest {
     }
 
     // Fixture 3 — result-only snapshot tool row carries no name.
-    // Pins the `?: "tool"` fallback at VM :3461 (and finished branch :3466-3488).
+    // Pins the `?: "tool"` name fallback in snapshotToolRun.
     @Test
     fun resultOnlySnapshotToolRowDefaultsNameToTool() {
         val tool = snapshotToolRun(
@@ -96,7 +96,7 @@ class ViewModelContractTest {
     }
 
     // Fixture 2 — assistant.delta without an existing message id.
-    // Pins appendedAssistantDelta id generation, VM :3560-3569.
+    // Pins appendedAssistantDelta id generation.
     @Test
     fun assistantDeltaWithoutIdGeneratesUuidShapedStreamingBubble() {
         val (timeline, id) = appendedAssistantDelta(
@@ -159,7 +159,7 @@ class ViewModelContractTest {
     }
 
     // Fixture 4 — live tool.result with no prior tool.started/row.
-    // Pins orphanToolResultRun, VM :3515-3547.
+    // Pins orphanToolResultRun.
     @Test
     fun orphanToolResultHasNoStartAndCreatedEqualsFinishedAtEventTs() {
         val tool = orphanToolResultRun(
@@ -237,7 +237,7 @@ class ViewModelContractTest {
         assertEquals("{}", tool.argsSummary)
     }
 
-    // Fixture 5 — usage key spellings. Pins parseAssistantUsage, VM :3648-3661.
+    // Fixture 5 — usage key spellings. Pins parseAssistantUsage.
     // CURRENT behavior at HEAD: snake_case only for input/cache tokens;
     // camelCase fallback exists for ttftMs/durationMs/premiumRequests.
     @Test

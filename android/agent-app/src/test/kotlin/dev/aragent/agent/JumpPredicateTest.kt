@@ -274,4 +274,38 @@ class JumpPredicateTest {
             ),
         )
     }
+
+    @Test
+    fun remainingScrollEstimateCombinesPartialAndUnseen() {
+        // Last visible row fully inside viewport, nothing unseen.
+        assertEquals(
+            0f,
+            remainingScrollEstimatePx(
+                totalItemsCount = 5, lastVisibleIndex = 4, lastVisibleSize = 100,
+                lastVisibleOffset = 900, viewportEndOffset = 1_000,
+                avgVisibleSizePx = 100f,
+            ),
+            0.001f,
+        )
+        // Partial overflow 950+100-1000=50 plus 2 unseen at avg 100.
+        assertEquals(
+            250f,
+            remainingScrollEstimatePx(
+                totalItemsCount = 5, lastVisibleIndex = 2, lastVisibleSize = 100,
+                lastVisibleOffset = 950, viewportEndOffset = 1_000,
+                avgVisibleSizePx = 100f,
+            ),
+            0.001f,
+        )
+        // No laid-out row yet: every row counts as unseen.
+        assertEquals(
+            300f,
+            remainingScrollEstimatePx(
+                totalItemsCount = 3, lastVisibleIndex = -1, lastVisibleSize = 0,
+                lastVisibleOffset = 0, viewportEndOffset = 1_000,
+                avgVisibleSizePx = 100f,
+            ),
+            0.001f,
+        )
+    }
 }

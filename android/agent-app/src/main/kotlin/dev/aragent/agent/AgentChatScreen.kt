@@ -540,16 +540,25 @@ private fun ChatContent(
     }
     // Programmatic-scroll guard for the stick machine: follow/jump/send
     // scrolls set this so their own emissions never read as user intent.
-    var programmaticScroll by remember { mutableStateOf(false) }
+    // Reference-counted: the send animation overlaps the collector's
+    // follow scroll, and a plain boolean would be cleared by whichever
+    // finisher runs first while the other scroll is still in flight
+    // (RevScrollVmA pass-2 blocker).
+    var programmaticScrollCount by remember { mutableStateOf(0) }
     suspend fun withProgrammaticScroll(block: suspend () -> Unit) {
-        programmaticScroll = true
+        programmaticScrollCount++
         try {
             block()
         } finally {
-            programmaticScroll = false
+            programmaticScrollCount--
         }
     }
-    LaunchedEffect(listState) {
+    // Keyed by session too: the scroll states above are recreated per
+    // session via remember(sessionId), but listState persists across
+    // switches (ChatContent stays composed) — without the session key
+    // this collector would keep writing the OLD state instances while
+    // the UI reads the new ones.
+    LaunchedEffect(listState, state.sessionId) {
         var prevTotal = 0
         var prevViewportHeight = 0
         snapshotFlow {
@@ -584,7 +593,7 @@ private fun ChatContent(
                 // Captured inside the snapshot (snapshot state);
                 // reading live at collect time raced the layout pass.
                 atContentEnd = info.totalItemsCount > 0 && !listState.canScrollForward,
-                isProgrammaticScroll = programmaticScroll,
+                isProgrammaticScroll = programmaticScrollCount > 0,
                 lastVisibleIndex = lastVisible?.index ?: -1,
             )
         }.collect { (stickTriple, jumpSnapshot) ->
@@ -614,7 +623,7 @@ private fun ChatContent(
             // Follow regardless of last-item visibility while pinned:
             // a fresh append sits below the fold by definition, and the
             // old isLastVisible gate meant the follow never fired.
-            if (stickToBottom && !jumpSnapshot.isScrollInProgress) {
+            if (stickToBottom && !jumpSnapshot.isScrollInProgress && !jumpSnapshot.isProgrammaticScroll) {
                 withProgrammaticScroll { listState.scrollToItem(total - 1, Int.MAX_VALUE) }
             }
             showJumpToLatest = shouldShowJumpToLatest(
@@ -1141,30 +1150,40 @@ private fun ChatContent(
                 stickToBottom = true
                 val sendBaseline = turnRows.size
                 val animateOnSend = !state.running
+                // Arm the programmatic guard synchronously, before the
+                // optimistic row lands: collector emissions between the
+                // append and the animation start must not read the
+                // growth as follow-eligible and instant-jump under the
+                // tween (RevScrollVmA pass-2 race).
+                if (animateOnSend) programmaticScrollCount++
                 viewModel.sendMessage()
                 if (animateOnSend) {
                     attachScope.launch {
-                        withTimeoutOrNull(2_000L) {
-                            snapshotFlow { listState.layoutInfo.totalItemsCount }
-                                .first { it > sendBaseline }
-                        } ?: return@launch
-                        withProgrammaticScroll {
-                            val estimate = remainingScrollEstimatePx(listState)
-                            if (estimate > 0f) {
-                                listState.animateScrollBy(
-                                    estimate,
-                                    androidx.compose.animation.core.tween(
-                                        durationMillis = 350,
-                                        easing = androidx.compose.animation.core.FastOutSlowInEasing,
-                                    ),
-                                )
+                        try {
+                            withTimeoutOrNull(2_000L) {
+                                snapshotFlow { listState.layoutInfo.totalItemsCount }
+                                    .first { it > sendBaseline }
+                            } ?: return@launch
+                            withProgrammaticScroll {
+                                val estimate = remainingScrollEstimatePx(listState)
+                                if (estimate > 0f) {
+                                    listState.animateScrollBy(
+                                        estimate,
+                                        androidx.compose.animation.core.tween(
+                                            durationMillis = 350,
+                                            easing = androidx.compose.animation.core.FastOutSlowInEasing,
+                                        ),
+                                    )
+                                }
+                                if (listState.canScrollForward) {
+                                    listState.scrollToItem(
+                                        listState.layoutInfo.totalItemsCount - 1,
+                                        Int.MAX_VALUE,
+                                    )
+                                }
                             }
-                            if (listState.canScrollForward) {
-                                listState.scrollToItem(
-                                    listState.layoutInfo.totalItemsCount - 1,
-                                    Int.MAX_VALUE,
-                                )
-                            }
+                        } finally {
+                            programmaticScrollCount--
                         }
                     }
                 }
@@ -1802,6 +1821,9 @@ internal fun shouldShowJumpToLatest(
  * - Otherwise (idle snapshot, no growth): keep [prev] — in-place
  *   growth of the last row (streaming output) must never unpin.
  *   Only an explicit user scroll unpins; proximity/at-end pins.
+ * [isLastItemVisible] and [stickExitPx] are retained compatibility
+ * parameters (pre-idle-semantics callers/tests); the idle path no
+ * longer reads them.
  */
 internal fun nextStickToBottom(
     prev: Boolean,
@@ -1856,9 +1878,29 @@ internal fun remainingScrollEstimatePx(
     val info = listState.layoutInfo
     val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return 0f
     val avgSize = info.visibleItemsInfo.map { it.size }.average().toFloat().coerceAtLeast(1f)
-    val partial = (lastVisible.offset + lastVisible.size - info.viewportEndOffset).coerceAtLeast(0)
-    val unseen = (info.totalItemsCount - 1 - lastVisible.index).coerceAtLeast(0)
-    return partial + unseen * avgSize
+    return remainingScrollEstimatePx(
+        totalItemsCount = info.totalItemsCount,
+        lastVisibleIndex = lastVisible.index,
+        lastVisibleSize = lastVisible.size,
+        lastVisibleOffset = lastVisible.offset,
+        viewportEndOffset = info.viewportEndOffset,
+        avgVisibleSizePx = avgSize,
+    )
+}
+
+/** Pure core of [remainingScrollEstimatePx]: partially visible last
+ *  row overflow plus unseen rows at the average visible height. */
+internal fun remainingScrollEstimatePx(
+    totalItemsCount: Int,
+    lastVisibleIndex: Int,
+    lastVisibleSize: Int,
+    lastVisibleOffset: Int,
+    viewportEndOffset: Int,
+    avgVisibleSizePx: Float,
+): Float {
+    val partial = (lastVisibleOffset + lastVisibleSize - viewportEndOffset).coerceAtLeast(0)
+    val unseen = (totalItemsCount - 1 - lastVisibleIndex).coerceAtLeast(0)
+    return partial + unseen * avgVisibleSizePx
 }
 
 /** Last [maxLines] logical lines of [text], joined with `\n` (dock tail). */
@@ -2130,7 +2172,7 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
                 when {
                     message.role == "status" -> hasFailed = true
                     message.role == "cancel" -> {
-                        if (message.text.contains("interrupt", ignoreCase = true)) {
+                        if (message.text.startsWith("interrupted", ignoreCase = true)) {
                             hasInterrupted = true
                         } else {
                             hasCancelled = true
