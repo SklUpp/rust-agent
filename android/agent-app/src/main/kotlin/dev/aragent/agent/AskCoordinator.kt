@@ -161,6 +161,7 @@ internal class AskCoordinator(
                 generation = askGeneration,
                 sessionId = state.value.sessionId,
                 captureSession = true,
+                suppressOutcome = state.value.ask != null,
             )
         }
     }
@@ -211,7 +212,7 @@ internal class AskCoordinator(
         launchAskResponse(ask.requestId, answers, cancelled, restoreOnError = ask, generation = generation, sessionId = sessionId, captureSession = true)
     }
 
-    fun launchAskResponse(requestId: String, answers: List<UiAskAnswer>, cancelled: Boolean, restoreOnError: UiAsk? = null, generation: Long = -1L, sessionId: String? = null, captureSession: Boolean = false) {
+    fun launchAskResponse(requestId: String, answers: List<UiAskAnswer>, cancelled: Boolean, restoreOnError: UiAsk? = null, generation: Long = -1L, sessionId: String? = null, captureSession: Boolean = false, suppressOutcome: Boolean = false) {
         scope.launch {
             val response = sendRequest(
                 "ask.respond",
@@ -238,6 +239,13 @@ internal class AskCoordinator(
                 (!captureSession || sessionId == state.value.sessionId)
             if (!current) {
                 warn("ask.respond stale generation=$generation session=$sessionId request_id=$requestId; ignoring")
+                return@launch
+            }
+            if (suppressOutcome) {
+                // Malformed auto-cancel arrived while a valid ask was
+                // pending: its outcome must not touch state at all
+                // (the cancel request itself was already sent).
+                warn("ask.respond malformed outcome suppressed request_id=$requestId")
                 return@launch
             }
             if (ok || responseErrorCode(response) == "NotFound") {

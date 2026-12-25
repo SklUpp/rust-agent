@@ -23,9 +23,12 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
 
     private var pollJob: Job? = null
 
-    /** Monotonic token for [refresh] calls: a slow earlier refresh must
-     *  never overwrite a newer refresh result (stale-writer race). */
-    private var refreshGeneration = 0L
+    /** Monotonic issue token for every status read (refresh/poll/start):
+     *  a result applies only while its token is still the latest
+     *  issued, so a slow earlier read can never overwrite a newer
+     *  applied status (stale-writer race, review). start()/stop()
+     *  bump it to invalidate reads issued before the operation. */
+    private var statusRequestSeq = 0L
 
     init {
         // Poll until running instead of one-shot refresh (user QA after
@@ -44,14 +47,14 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
         // running state (review): refresh results are generation-guarded,
         // a refresh failure never downgrades a running router, and
         // applyStatus clears transient NOT_READY/UNAVAILABLE errors.
-        val generation = ++refreshGeneration
+        val requestId = ++statusRequestSeq
         viewModelScope.launch {
             repository.routerStatus()
                 .onSuccess { element ->
-                    if (generation == refreshGeneration) applyStatus(element)
+                    if (requestId == statusRequestSeq) applyStatus(element, requestId)
                 }
                 .onFailure { error ->
-                    if (generation == refreshGeneration) {
+                    if (requestId == statusRequestSeq) {
                         AragentLog.w(AragentLog.TAG_UI, "RouterViewModel.refresh failed", error)
                         _state.update { current ->
                             if (current.status == "running" && current.baseUrl != null) {
@@ -79,13 +82,14 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
             return
         }
         AragentLog.i(AragentLog.TAG_UI, "RouterViewModel.start")
+        statusRequestSeq++
         pollJob?.cancel()
         pollJob = null
         _state.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
             repository.startRouter(configJson)
                 .onSuccess { status ->
-                    applyStatus(status)
+                    applyStatus(status, ++statusRequestSeq)
                     val ready = _state.value.status == "running" && _state.value.baseUrl != null
                     AragentLog.i(
                         AragentLog.TAG_UI,
@@ -113,22 +117,25 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
         pollJob?.cancel()
         pollJob = viewModelScope.launch {
             repeat(MAX_POLLS) {
+                val requestId = ++statusRequestSeq
                 delay(POLL_INTERVAL_MS)
                 val status = repository.routerStatus().getOrElse { error ->
                     AragentLog.w(AragentLog.TAG_UI, "RouterViewModel.poll failed", error)
                     if (!tolerateFailures) {
-                        _state.update {
-                            it.copy(
-                                busy = false,
-                                error = RouterErrorCodes.UNAVAILABLE,
-                            )
+                        if (requestId == statusRequestSeq) {
+                            _state.update {
+                                it.copy(
+                                    busy = false,
+                                    error = RouterErrorCodes.UNAVAILABLE,
+                                )
+                            }
                         }
                         return@launch
                     }
                     return@getOrElse null
                 }
                 if (status != null) {
-                    applyStatus(status)
+                    applyStatus(status, requestId)
                     if (_state.value.status == "running" && _state.value.baseUrl != null) {
                         _state.update { it.copy(busy = false) }
                         return@launch
@@ -151,6 +158,7 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
         AragentLog.i(AragentLog.TAG_UI, "RouterViewModel.stop")
         pollJob?.cancel()
         pollJob = null
+        statusRequestSeq++
         _state.update { it.copy(busy = true) }
         viewModelScope.launch {
             repository.stopRouter()
@@ -174,7 +182,8 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
         _state.update { it.copy(error = null) }
     }
 
-    private fun applyStatus(element: JsonElement) {
+    private fun applyStatus(element: JsonElement, requestId: Long) {
+        if (requestId != statusRequestSeq) return
         val snapshot = RouterStatusParser.parse(element, _state.value.expectedPort) ?: return
         _state.update { current ->
             val clearsOperationFailure = when (current.error) {

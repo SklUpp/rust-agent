@@ -702,6 +702,9 @@ class AgentChatViewModel(
         activeTurnStarted = false
         currentAssistantMessageId = null
         resetReplayWatermark()
+        // An in-flight ask response must not resurrect the prompt into
+        // the disconnected state after an explicit disconnect (review).
+        askCoordinator.invalidateAsk()
         _state.update {
             it.copy(
                 running = false,
@@ -3119,6 +3122,7 @@ class AgentChatViewModel(
                         )
                     } ?: state
                 }
+                if (_state.value.ask?.callId == callId) askCoordinator.invalidateAsk()
                 _state.update { state ->
                     val existing = state.timeline
                         .filterIsInstance<ChatTimelineItem.Tool>()
@@ -3189,6 +3193,9 @@ class AgentChatViewModel(
             "approval.requested" -> askCoordinator.onApprovalRequested(event)
             "ask.requested" -> askCoordinator.onAskRequested(event)
             "turn.finished" -> {
+                // Turn finished supersedes any in-flight ask response:
+                // a late failure must not resurrect the ask here.
+                askCoordinator.invalidateAsk()
                 val status = event.stringOrNull("status") ?: "completed"
                 val error = event.objectOrNull("error")
                 val reason = event.stringOrNull("reason")
