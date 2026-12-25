@@ -531,38 +531,43 @@ private fun ChatContent(
         var prevViewportHeight = 0
         snapshotFlow {
             val info = listState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()
-            val lastItem = info.visibleItemsInfo.lastOrNull { it.index == info.totalItemsCount - 1 }
-            val distance = if (lastVisible == null) {
+            // Reverse layout: index 0 is the newest row at the visual
+            // bottom; visibleItemsInfo is index-ascending, so the
+            // visually lowest visible row is firstOrNull().
+            val bottomVisible = info.visibleItemsInfo.firstOrNull()
+            val bottomItem = info.visibleItemsInfo.firstOrNull { it.index == 0 }
+            val distance = if (bottomVisible == null) {
                 Int.MAX_VALUE
             } else {
-                (lastVisible.offset + lastVisible.size) - info.viewportEndOffset
+                (bottomVisible.offset + bottomVisible.size) - info.viewportEndOffset
             }
-            val lastDistance = if (lastItem == null) {
+            val bottomDistance = if (bottomItem == null) {
                 Int.MAX_VALUE
             } else {
-                (lastItem.offset + lastItem.size) - info.viewportEndOffset
+                (bottomItem.offset + bottomItem.size) - info.viewportEndOffset
             }
-            val lastFullyVisible = lastItem != null &&
-                lastItem.offset >= info.viewportStartOffset &&
-                (lastItem.offset + lastItem.size) <= info.viewportEndOffset
+            val bottomFullyVisible = bottomItem != null &&
+                bottomItem.offset >= info.viewportStartOffset &&
+                (bottomItem.offset + bottomItem.size) <= info.viewportEndOffset
             // Triple tail fields are unread by the collector but keep
-            // snapshotFlow emissions keyed to last-visible movement.
+            // snapshotFlow emissions keyed to bottom-visible movement.
             Triple(
                 info.totalItemsCount,
-                lastVisible?.index == info.totalItemsCount - 1,
+                bottomVisible?.index == 0,
                 distance,
             ) to JumpSnapshot(
-                isLastItemVisible = lastItem != null && info.totalItemsCount > 0,
-                isLastItemFullyVisible = lastFullyVisible,
-                distanceFromBottomPx = lastDistance,
+                isLastItemVisible = bottomItem != null && info.totalItemsCount > 0,
+                isLastItemFullyVisible = bottomFullyVisible,
+                distanceFromBottomPx = bottomDistance,
                 viewportHeightPx = info.viewportEndOffset - info.viewportStartOffset,
                 isScrollInProgress = listState.isScrollInProgress,
                 // Captured inside the snapshot (snapshot state);
                 // reading live at collect time raced the layout pass.
-                atContentEnd = info.totalItemsCount > 0 && !listState.canScrollForward,
+                // Reverse layout: at the newest end = cannot scroll
+                // backward toward index 0.
+                atContentEnd = info.totalItemsCount > 0 && !listState.canScrollBackward,
                 isProgrammaticScroll = programmaticScrollCount > 0,
-                lastVisibleIndex = lastVisible?.index ?: -1,
+                bottomVisibleIndex = bottomVisible?.index ?: -1,
             )
         }.collect { (stickTriple, jumpSnapshot) ->
             val (total, _, _) = stickTriple
@@ -589,13 +594,11 @@ private fun ChatContent(
                 viewportShrank = viewportShrank,
                 viewportGrew = viewportGrew,
             )
-            unseenBelowCount = (total - 1 - jumpSnapshot.lastVisibleIndex).coerceAtLeast(0)
-            // Follow regardless of last-item visibility while pinned:
-            // a fresh append sits below the fold by definition, and the
-            // old isLastVisible gate meant the follow never fired.
-            if (stickToBottom && !jumpSnapshot.isScrollInProgress && !jumpSnapshot.isProgrammaticScroll) {
-                withProgrammaticScroll { listState.scrollToItem(total - 1, Int.MAX_VALUE) }
-            }
+            // Rows below the fold are indices < bottomVisibleIndex.
+            unseenBelowCount = jumpSnapshot.bottomVisibleIndex.coerceAtLeast(0)
+            // No follow scroll: reverseLayout anchors index 0 at the
+            // viewport bottom, so appended/growing rows push content
+            // up during layout itself (smooth streaming, no snap).
             showJumpToLatest = shouldShowJumpToLatest(
                 isLastItemFullyVisible = jumpSnapshot.isLastItemFullyVisible,
                 isLastItemVisible = jumpSnapshot.isLastItemVisible,
@@ -612,9 +615,10 @@ private fun ChatContent(
             )
         }
     }
-    // No animate-on-row-change effect: it fired on every streaming insert
-    // (thinking/tool/digest) while stick was stale-true. Pinned follow is
-    // the instant scrollToItem above; animated scroll is jump-pill/send only.
+    // No follow/animate-on-row-change effects: reverseLayout pins the
+    // newest row at the bottom during layout itself, so streaming
+    // growth and appends never need scroll calls; animated scrolls
+    // remain jump-pill/send only.
     val emptyLabel = stringResource(R.string.chat_empty_state)
     val connectionLostTitle = stringResource(R.string.connection_lost_title)
     val serverUnreachable = stringResource(R.string.server_unreachable)
@@ -692,6 +696,11 @@ private fun ChatContent(
             ) {
             LazyColumn(
                 state = listState,
+                // Bottom-anchored feed: index 0 (newest row, passed
+                // reversed below) sits at the viewport bottom; growth
+                // and appends push older rows up during layout, which
+                // is what makes streaming smooth (no follow scrolls).
+                reverseLayout = true,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     start = LocalAragentSpacingTokens.current.sm,
@@ -771,7 +780,7 @@ private fun ChatContent(
                     }
                 }
                 items(
-                    turnRows,
+                    turnRows.asReversed(),
                     key = { it.key },
                     contentType = { row ->
                         when (row) {
@@ -850,16 +859,17 @@ private fun ChatContent(
                             // smoother than the default spec's end-fling):
                             // ~0.45ms/px clamped to [220, 900]ms, easing out.
                             val distancePx = listState.layoutInfo.visibleItemsInfo
-                                .lastOrNull()?.let { last ->
-                                    (listState.layoutInfo.totalItemsCount - 1 - last.index) *
-                                        (last.size.coerceAtLeast(1))
+                                .firstOrNull()?.let { first ->
+                                    first.index * (first.size.coerceAtLeast(1))
                                 } ?: 0
                             val durationMs = (distancePx * 0.45f).toInt().coerceIn(220, 900)
                             withProgrammaticScroll {
                                 val estimate = remainingScrollEstimatePx(listState)
                                 if (estimate > 0f) {
+                                    // Reverse layout: toward the newest
+                                    // end (index 0) is a negative delta.
                                     listState.animateScrollBy(
-                                        estimate,
+                                        -estimate,
                                         androidx.compose.animation.core.tween(
                                             durationMillis = durationMs,
                                             easing = androidx.compose.animation.core.FastOutSlowInEasing,
@@ -867,12 +877,11 @@ private fun ChatContent(
                                     )
                                 }
                                 // Undershoot (rows taller than the
-                                // visible average) snaps the rest.
-                                if (listState.canScrollForward) {
-                                    listState.scrollToItem(
-                                        listState.layoutInfo.totalItemsCount - 1,
-                                        Int.MAX_VALUE,
-                                    )
+                                // visible average) snaps the rest: a huge
+                                // backward delta clamps at the newest end
+                                // regardless of item-offset semantics.
+                                if (listState.canScrollBackward) {
+                                    listState.scrollBy(-1_000_000f)
                                 }
                             }
                         }
@@ -1140,19 +1149,18 @@ private fun ChatContent(
                             withProgrammaticScroll {
                                 val estimate = remainingScrollEstimatePx(listState)
                                 if (estimate > 0f) {
+                                    // Reverse layout: newest end is a
+                                    // negative scroll delta.
                                     listState.animateScrollBy(
-                                        estimate,
+                                        -estimate,
                                         androidx.compose.animation.core.tween(
                                             durationMillis = 350,
                                             easing = androidx.compose.animation.core.FastOutSlowInEasing,
                                         ),
                                     )
                                 }
-                                if (listState.canScrollForward) {
-                                    listState.scrollToItem(
-                                        listState.layoutInfo.totalItemsCount - 1,
-                                        Int.MAX_VALUE,
-                                    )
+                                if (listState.canScrollBackward) {
+                                    listState.scrollBy(-1_000_000f)
                                 }
                             }
                         } finally {
@@ -1194,24 +1202,38 @@ private fun StreamingDock(
     val tailText = remember(streamingText) { streamingTailLines(streamingText) }
     if (tailText.isNotBlank()) {
         val tailScroll = rememberScrollState()
-        LaunchedEffect(tailText) {
-            // Pin to tail as layout settles: maxValue is 0 before first
-            // layout, so a one-shot scrollTo(maxValue) raced the layout
-            // and left the head visible with the tail below the fold
-            // ("text slides under blocks and disappears", user QA).
-            snapshotFlow { tailScroll.maxValue }.collect { tailScroll.scrollTo(it) }
+        // One collector for the dock lifetime (no per-token restart):
+        // pin to tail whenever maxValue grows; the scroll applies
+        // before draw, so tokens stream without slide-then-snap.
+        // maxValue is 0 before first layout — the flow emits again
+        // once layout settles (earlier one-shot raced it, user QA).
+        LaunchedEffect(tailScroll) {
+            snapshotFlow { tailScroll.maxValue }.collect { max ->
+                if (tailScroll.value != max) tailScroll.scrollTo(max)
+            }
         }
+        // Fixed height (not heightIn growth): the dock sits in the
+        // Column flow, so per-line growth shrank the feed viewport
+        // stepwise and read as blocks creeping under the header.
+        // Short text bottom-aligns via the Box alignment; overflow
+        // scrolls inside the fixed viewport.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 320.dp)
+                .height(320.dp)
                 .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+            contentAlignment = Alignment.BottomStart,
         ) {
-            Text(
-                text = tailText,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.verticalScroll(tailScroll),
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(tailScroll),
+            ) {
+                Text(
+                    text = tailText,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
         }
     }
 }
@@ -1735,27 +1757,31 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, sessionKey: String = "", mo
     }
 }
 
-/** One layout snapshot for jump-pill decisions: whether the last item is
- *  at all visible / fully visible, its distance below the viewport end,
- *  and the viewport height — all from `layoutInfo` in one pass. */
+/** One layout snapshot for jump-pill decisions (reverse layout):
+ *  whether the newest item (index 0, visual bottom) is at all visible
+ *  / fully visible, its distance past the viewport end, and the
+ *  viewport height — all from `layoutInfo` in one pass. Field names
+ *  keep "last item" = newest-row semantics post-inversion. */
 private data class JumpSnapshot(
     val isLastItemVisible: Boolean,
     val isLastItemFullyVisible: Boolean,
     val distanceFromBottomPx: Int,
     val viewportHeightPx: Int,
     val isScrollInProgress: Boolean = false,
-    /** Captured inside the snapshotFlow (snapshot state): content end
-     *  at emission time. Reading listState.canScrollForward live at
+    /** Captured inside the snapshotFlow (snapshot state): newest end
+     *  at emission time. Reading listState.canScrollBackward live at
      *  collect time raced the layout pass (audit Req3 cause 3). */
     val atContentEnd: Boolean = false,
     /** Programmatic-scroll flag captured inside the snapshot: the
      *  collector must not read it live after jump/send finally-blocks
      *  already reset it (conflated emission race). */
     val isProgrammaticScroll: Boolean = false,
-    /** Index of the last laid-out visible item (-1 when none). The
-     *  jump pill derives unseen-below from this snapshot state
-     *  instead of reading layoutInfo during composition. */
-    val lastVisibleIndex: Int = -1,
+    /** Index of the visually lowest laid-out visible item (-1 when
+     *  none); in reverse layout that is the minimum visible index.
+     *  The jump pill derives unseen-below from this snapshot state
+     *  instead of reading layoutInfo during composition: unseen rows
+     *  are indices below it. */
+    val bottomVisibleIndex: Int = -1,
 )
 
 /**
@@ -1856,39 +1882,40 @@ internal fun isViewportShrink(prevHeightPx: Int, heightPx: Int): Boolean =
 internal fun isViewportGrow(prevHeightPx: Int, heightPx: Int): Boolean =
     prevHeightPx > 0 && heightPx > prevHeightPx
 
-/** Estimated px still below the viewport: the partially visible last
- *  row's overflow plus unseen rows at the average visible row height.
- *  Used as the `animateScrollBy` target — the interpolation must run
- *  0→distance, so a huge sentinel value would spend the whole scroll
- *  on the first frame. Overshoot clamps at the content end. */
+/** Estimated px still below the viewport (reverse layout): the
+ *  partially visible bottom row's overflow past the viewport end
+ *  plus unseen rows below it (indices smaller than the bottom-most
+ *  visible index) at the average visible row height.
+ *  Used as the `animateScrollBy` magnitude toward the newest end —
+ *  the interpolation must run 0→distance, so a huge sentinel value
+ *  would spend the whole scroll on the first frame. Overshoot
+ *  clamps at the content end. */
 internal fun remainingScrollEstimatePx(
     listState: androidx.compose.foundation.lazy.LazyListState,
 ): Float {
     val info = listState.layoutInfo
-    val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return 0f
+    val bottomVisible = info.visibleItemsInfo.firstOrNull() ?: return 0f
     val avgSize = info.visibleItemsInfo.map { it.size }.average().toFloat().coerceAtLeast(1f)
     return remainingScrollEstimatePx(
-        totalItemsCount = info.totalItemsCount,
-        lastVisibleIndex = lastVisible.index,
-        lastVisibleSize = lastVisible.size,
-        lastVisibleOffset = lastVisible.offset,
+        bottomVisibleIndex = bottomVisible.index,
+        bottomVisibleSize = bottomVisible.size,
+        bottomVisibleOffset = bottomVisible.offset,
         viewportEndOffset = info.viewportEndOffset,
         avgVisibleSizePx = avgSize,
     )
 }
 
-/** Pure core of [remainingScrollEstimatePx]: partially visible last
- *  row overflow plus unseen rows at the average visible height. */
+/** Pure core of [remainingScrollEstimatePx]: partially visible bottom
+ *  row overflow plus unseen rows below at the average visible height. */
 internal fun remainingScrollEstimatePx(
-    totalItemsCount: Int,
-    lastVisibleIndex: Int,
-    lastVisibleSize: Int,
-    lastVisibleOffset: Int,
+    bottomVisibleIndex: Int,
+    bottomVisibleSize: Int,
+    bottomVisibleOffset: Int,
     viewportEndOffset: Int,
     avgVisibleSizePx: Float,
 ): Float {
-    val partial = (lastVisibleOffset + lastVisibleSize - viewportEndOffset).coerceAtLeast(0)
-    val unseen = (totalItemsCount - 1 - lastVisibleIndex).coerceAtLeast(0)
+    val partial = (bottomVisibleOffset + bottomVisibleSize - viewportEndOffset).coerceAtLeast(0)
+    val unseen = bottomVisibleIndex.coerceAtLeast(0)
     return partial + unseen * avgVisibleSizePx
 }
 

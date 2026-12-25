@@ -331,32 +331,35 @@ class JumpPredicateTest {
 
     @Test
     fun remainingScrollEstimateCombinesPartialAndUnseen() {
-        // Last visible row fully inside viewport, nothing unseen.
+        // Bottom row fully inside viewport, nothing unseen (reverse
+        // layout: bottomVisibleIndex 0 is the newest row).
         assertEquals(
             0f,
             remainingScrollEstimatePx(
-                totalItemsCount = 5, lastVisibleIndex = 4, lastVisibleSize = 100,
-                lastVisibleOffset = 900, viewportEndOffset = 1_000,
+                bottomVisibleIndex = 0, bottomVisibleSize = 100,
+                bottomVisibleOffset = 900, viewportEndOffset = 1_000,
                 avgVisibleSizePx = 100f,
             ),
             0.001f,
         )
-        // Partial overflow 950+100-1000=50 plus 2 unseen at avg 100.
+        // Partial overflow 950+100-1000=50 plus 2 unseen below (indices
+        // 0,1 under the fold) at avg 100.
         assertEquals(
             250f,
             remainingScrollEstimatePx(
-                totalItemsCount = 5, lastVisibleIndex = 2, lastVisibleSize = 100,
-                lastVisibleOffset = 950, viewportEndOffset = 1_000,
+                bottomVisibleIndex = 2, bottomVisibleSize = 100,
+                bottomVisibleOffset = 950, viewportEndOffset = 1_000,
                 avgVisibleSizePx = 100f,
             ),
             0.001f,
         )
-        // Pure-core edge: lastVisibleIndex -1 (wrapper returns 0f before this when nothing is laid out).
+        // Pure-core edge: bottomVisibleIndex -1 (wrapper returns 0f
+        // before this when nothing is laid out) clamps both terms to 0.
         assertEquals(
-            300f,
+            0f,
             remainingScrollEstimatePx(
-                totalItemsCount = 3, lastVisibleIndex = -1, lastVisibleSize = 0,
-                lastVisibleOffset = 0, viewportEndOffset = 1_000,
+                bottomVisibleIndex = -1, bottomVisibleSize = 0,
+                bottomVisibleOffset = 0, viewportEndOffset = 1_000,
                 avgVisibleSizePx = 100f,
             ),
             0.001f,
