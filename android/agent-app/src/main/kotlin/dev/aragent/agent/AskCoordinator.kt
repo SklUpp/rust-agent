@@ -237,67 +237,70 @@ internal class AskCoordinator(
 
     fun launchAskResponse(requestId: String, answers: List<UiAskAnswer>, cancelled: Boolean, restoreOnError: UiAsk? = null, generation: Long = -1L, sessionId: String? = null, captureSession: Boolean = false, suppressOutcome: Boolean = false) {
         scope.launch {
-            val response = sendRequest(
-                "ask.respond",
-                Json.encodeToJsonElement(
-                    AskRespondParams(
-                        requestId = requestId,
-                        answers = answers.map { answer ->
-                            AskAnswer(
-                                id = answer.id,
-                                selectedOptions = answer.selectedOptions,
-                                customInput = answer.customInput.trim().takeIf { it.isNotEmpty() },
-                            )
-                        },
-                        cancelled = cancelled,
-                    ),
-                ).jsonObject,
-            )
-            val ok = response.boolOrNull("ok") == true
-            // Stale-response guard: a newer ask, an external clear, or a
-            // session switch superseded this ask while the request was in
-            // flight — its outcome must not touch current state (no
-            // resurrection, no error clobber of the current ask).
-            val current = (generation < 0L || generation == askGeneration) &&
-                (!captureSession || sessionId == state.value.sessionId)
-            if (!current) {
-                warn("ask.respond stale generation=$generation session=$sessionId request_id=$requestId; ignoring")
-                clearInFlightAsk(requestId)
-                return@launch
-            }
-            if (suppressOutcome) {
-                // Malformed auto-cancel arrived while a valid ask was
-                // pending: its outcome must not touch state at all
-                // (the cancel request itself was already sent).
-                warn("ask.respond malformed outcome suppressed request_id=$requestId")
-                clearInFlightAsk(requestId)
-                return@launch
-            }
-            if (ok || responseErrorCode(response) == "NotFound") {
-                state.update { state ->
-                    if (state.ask?.requestId == requestId) {
-                        state.copy(ask = null, askSubmitting = false)
-                    } else {
-                        state.copy(askSubmitting = false)
+            try {
+                val response = sendRequest(
+                    "ask.respond",
+                    Json.encodeToJsonElement(
+                        AskRespondParams(
+                            requestId = requestId,
+                            answers = answers.map { answer ->
+                                AskAnswer(
+                                    id = answer.id,
+                                    selectedOptions = answer.selectedOptions,
+                                    customInput = answer.customInput.trim().takeIf { it.isNotEmpty() },
+                                )
+                            },
+                            cancelled = cancelled,
+                        ),
+                    ).jsonObject,
+                )
+                val ok = response.boolOrNull("ok") == true
+                // Stale-response guard: a newer ask, an external clear, or a
+                // session switch superseded this ask while the request was in
+                // flight — its outcome must not touch current state (no
+                // resurrection, no error clobber of the current ask).
+                val current = (generation < 0L || generation == askGeneration) &&
+                    (!captureSession || sessionId == state.value.sessionId)
+                if (!current) {
+                    warn("ask.respond stale generation=$generation session=$sessionId request_id=$requestId; ignoring")
+                    return@launch
+                }
+                if (suppressOutcome) {
+                    // Malformed auto-cancel arrived while a valid ask was
+                    // pending: its outcome must not touch state at all
+                    // (the cancel request itself was already sent).
+                    warn("ask.respond malformed outcome suppressed request_id=$requestId")
+                    return@launch
+                }
+                if (ok || responseErrorCode(response) == "NotFound") {
+                    state.update { state ->
+                        if (state.ask?.requestId == requestId) {
+                            state.copy(ask = null, askSubmitting = false)
+                        } else {
+                            state.copy(askSubmitting = false)
+                        }
+                    }
+                } else {
+                    state.update {
+                        when {
+                            restoreOnError != null && it.ask == null ->
+                                it.copy(ask = restoreOnError, askSubmitting = false, error = responseError(response))
+                            // Malformed auto-cancel outcome (no restore
+                            // payload) landing while a valid ask owns the
+                            // state: stay silent instead of clobbering its
+                            // error/submitting state.
+                            restoreOnError == null && it.ask != null -> it
+                            else -> it.copy(askSubmitting = false, error = responseError(response))
+                        }
                     }
                 }
-            } else {
-                state.update {
-                    when {
-                        restoreOnError != null && it.ask == null ->
-                            it.copy(ask = restoreOnError, askSubmitting = false, error = responseError(response))
-                        // Malformed auto-cancel outcome (no restore
-                        // payload) landing while a valid ask owns the
-                        // state: stay silent instead of clobbering its
-                        // error/submitting state.
-                        restoreOnError == null && it.ask != null -> it
-                        else -> it.copy(askSubmitting = false, error = responseError(response))
-                    }
-                }
+            } finally {
+                // Every exit (normal, stale, suppressed, cancellation,
+                // throwing sendRequest): never leak the in-flight
+                // marker into later asks (review nit).
+                clearInFlightAsk(requestId)
             }
-            clearInFlightAsk(requestId)
         }
-    }
 
     /** `android.util.Log` throws on the JVM stub in local unit tests;
      *  swallow that (same pattern as AragentLog in :core:data, which
