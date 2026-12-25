@@ -540,7 +540,8 @@ fun AppNavHost(
                         deepLinks = listOf(navDeepLink { uriPattern = "aragent://${Route.Router.route}" }),
                     ) {
                         val routerState by routerVm.state.collectAsState()
-                        val managementKey = remember { connection.managementSecret() }
+                        val connectionPhase by connection.phase.collectAsState()
+                        val managementKey = remember(connectionPhase) { connection.managementSecret() }
                         RouterScreen(
                             state = routerState,
                             managementKey = managementKey,

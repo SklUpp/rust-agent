@@ -274,13 +274,23 @@ fun RouterScreen(
                                     onClick = {
                                         menuOpen = false
                                         webViewRef?.let { view ->
+                                            // Reload WITH auth headers (user QA):
+                                            // WebView.reload() drops loadUrl
+                                            // headers, so no fresh session
+                                            // cookie is issued after a router
+                                            // restart and the panel stays 401.
                                             val current = view.url
-                                            if (current != null &&
+                                            val target = if (current != null &&
                                                 RouterUrlGuard.isLocalManagementNavigation(current, state.expectedPort)
                                             ) {
-                                                view.reload()
-                                            } else if (RouterUrlGuard.isAllowedPanelUrl(panelUrl, state.expectedPort)) {
-                                                view.loadUrl(panelUrl, panelAuthHeaders(managementKey))
+                                                current
+                                            } else {
+                                                panelUrl
+                                            }
+                                            if (target != null &&
+                                                RouterUrlGuard.isAllowedPanelUrl(target, state.expectedPort)
+                                            ) {
+                                                view.loadUrl(target, panelAuthHeaders(managementKey))
                                             }
                                         }
                                     },
