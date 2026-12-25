@@ -3699,7 +3699,11 @@ internal fun stripBridgeOverflowMarkers(events: List<JsonObject>): Pair<List<Jso
 /** Parses the session.status result's `running` flag: null when the
  *  result is missing or `running` is not a JSON boolean — inconclusive,
  *  never treated as stale. */
-internal fun parseSessionStatusRunning(result: JsonObject?): Boolean? = result?.boolOrNull("running")
+internal fun parseSessionStatusRunning(result: JsonObject?): Boolean? {
+    val value = result?.get("running") as? JsonPrimitive ?: return null
+    if (value.isString) return null
+    return value.booleanOrNull
+}
 
 /** Maps one engine snapshot `tool` row; null when `call_id` is blank.
  *  [fallbackTs] supplies createdAt when the row carries no `ts`. */
