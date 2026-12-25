@@ -293,4 +293,49 @@ class ViewModelContractTest {
         assertNull(parseAssistantUsage(null))
         assertNull(parseAssistantUsage(Json.parseToJsonElement("5")))
     }
+
+    // Fixture — bridge.overflow wire marker (crates/aragent-android
+    // bridge.rs): ephemeral, no seq/session. Pins that the marker is
+    // detected and stripped before applyEvents (never rendered or
+    // watermarked); the poll loop resyncs instead.
+    @Test
+    fun bridgeOverflowMarkerIsDetectedAndStripped() {
+        val marker = obj("""{"v":1,"kind":"event","type":"bridge.overflow","dropped":3,"ts":123}""")
+        val delta = obj("""{"type":"assistant.delta","text":"hi"}""")
+        val resultEvent = obj("""{"type":"tool.result","seq":7}""")
+
+        assertTrue(isBridgeOverflowEvent(marker))
+        assertFalse(isBridgeOverflowEvent(delta))
+        assertFalse(isBridgeOverflowEvent(resultEvent))
+
+        val (live, stripped) = stripBridgeOverflowMarkers(listOf(delta, marker, resultEvent))
+        assertTrue(stripped)
+        assertEquals(listOf(delta, resultEvent), live)
+    }
+
+    @Test
+    fun markerFreeBatchPassesThroughUnchanged() {
+        val events =
+            listOf(
+                obj("""{"type":"assistant.delta","text":"hi"}"""),
+                obj("""{"type":"tool.result","seq":7}"""),
+            )
+
+        val (live, stripped) = stripBridgeOverflowMarkers(events)
+
+        assertFalse(stripped)
+        assertEquals(events, live)
+    }
+
+    // Pins the stale-running probe gate: only an explicit
+    // session.status running=false confirms staleness; running,
+    // missing, or malformed results stay inconclusive (live).
+    @Test
+    fun parseSessionStatusRunningDistinguishesRunningStaleAndUnknown() {
+        assertEquals(false, parseSessionStatusRunning(obj("""{"running":false,"turn_id":null}""")))
+        assertEquals(true, parseSessionStatusRunning(obj("""{"running":true,"turn_id":"t1"}""")))
+        assertNull(parseSessionStatusRunning(obj("""{"turn_id":null}""")))
+        assertNull(parseSessionStatusRunning(obj("""{"running":"false"}""")))
+        assertNull(parseSessionStatusRunning(null))
+    }
 }

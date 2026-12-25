@@ -322,6 +322,16 @@ class AgentChatViewModel(
     private var activeTurnStarted = false
     private var lastReplayedSessionId: String? = null
     private var lastReplayedSeq: Long = -1L
+
+    /** Session owing a resync after a `bridge.overflow` marker arrived while
+     *  busy; cleared on successful resync, session change, or disconnect. */
+    private var pendingOverflowResyncSessionId: String? = null
+    private var lastLivePollEventMs: Long = 0L
+    private var lastOverflowProbeMs: Long = 0L
+
+    /** turn.prompt/steer/turn.cancel RPCs in flight (main-confined, like
+     *  the other VM fields); the stale-running probe must not race them. */
+    private var inFlightTurnRpcs = 0
     private val messageSeqById = mutableMapOf<String, Long>()
 
     @Volatile
@@ -699,6 +709,7 @@ class AgentChatViewModel(
     fun disconnect() {
         saveCurrentDraft()
         pendingPartialArgs.clear()
+        pendingOverflowResyncSessionId = null
         activeTurnStarted = false
         currentAssistantMessageId = null
         resetReplayWatermark()
@@ -730,6 +741,7 @@ class AgentChatViewModel(
 
     override fun onCleared() {
         activeTurnStarted = false
+        pendingOverflowResyncSessionId = null
         currentAssistantMessageId = null
         resetReplayWatermark()
         _state.update {
@@ -956,6 +968,9 @@ class AgentChatViewModel(
         currentAssistantMessageId = null
         knownToolCalls.clear()
         resetReplayWatermark(header.id, replay.maxSeq)
+        // A fresh open (manual switch or overflow resync) reloads the
+        // timeline, superseding any pending overflow mark.
+        pendingOverflowResyncSessionId = null
         askCoordinator.invalidateAsk()
         _state.update {
             it.copy(
@@ -1234,6 +1249,7 @@ class AgentChatViewModel(
     private fun resetActiveSession() {
         saveCurrentDraft()
         pendingPartialArgs.clear()
+        pendingOverflowResyncSessionId = null
         activeTurnStarted = false
         currentAssistantMessageId = null
         knownToolCalls.clear()
@@ -1809,6 +1825,12 @@ class AgentChatViewModel(
                 )
             }
         }
+        // Fence the poll-loop stale-running probe against this RPC:
+        // incremented synchronously before launch, decremented in the
+        // finally below when the response lands (post-response handling
+        // is synchronous on the main dispatcher, so nothing can
+        // interleave between decrement and completion).
+        inFlightTurnRpcs++
         viewModelScope.launch {
             val response = try {
                 sendRequest(
@@ -1843,6 +1865,8 @@ class AgentChatViewModel(
                         put("message", failure.message ?: "send failed")
                     }
                 }
+            } finally {
+                inFlightTurnRpcs--
             }
             if (response.boolOrNull("ok") == true) {
                 // Fork-from-message needs this message's journal seq; the
@@ -1942,13 +1966,20 @@ class AgentChatViewModel(
     fun cancelTurn() {
         val snapshot = _state.value
         if (!snapshot.running || snapshot.cancelling) return
+        if (snapshot.sessionBusy) return
         val sessionId = snapshot.sessionId ?: return
         _state.update { it.copy(cancelling = true) }
+        inFlightTurnRpcs++
         viewModelScope.launch {
-            val response = sendRequest(
-                "turn.cancel",
-                Json.encodeToJsonElement(TurnCancelParams(sessionId = sessionId)).jsonObject,
-            )
+            val response =
+                try {
+                    sendRequest(
+                        "turn.cancel",
+                        Json.encodeToJsonElement(TurnCancelParams(sessionId = sessionId)).jsonObject,
+                    )
+                } finally {
+                    inFlightTurnRpcs--
+                }
             if (response.boolOrNull("ok") != true) {
                 _state.update {
                     it.copy(cancelling = false, error = responseError(response))
@@ -2359,6 +2390,7 @@ class AgentChatViewModel(
         val sessionId = header.id
         saveCurrentDraft()
         pendingPartialArgs.clear()
+        pendingOverflowResyncSessionId = null
         runtime.setLastOpenedSessionId(sessionId)
         activeTurnStarted = false
         currentAssistantMessageId = null
@@ -2399,6 +2431,49 @@ class AgentChatViewModel(
         fetchSessions()
     }
 
+    /**
+     * Poll-loop resync serialized against user RPCs: sessionBusy fences
+     * the sendMessage/openSession/newSession/deleteSession guards for
+     * the whole suspending reopen, so a user action cannot race it and
+     * clobber state. Callers must already hold the idle fence
+     * (!sessionBusy). Returns true when openSessionInternal returned
+     * normally (including its ok:false backend-error path, surfaced via
+     * state), false when it threw — callers retain any pending mark on
+     * false so a later poll retries.
+     */
+    private suspend fun resyncSessionFromPoll(
+        sessionId: String,
+        source: String,
+    ): Boolean {
+        _state.update { it.copy(sessionBusy = true) }
+        return try {
+            openSessionInternal(sessionId)
+            true
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Log.w(TAG, "poll: resync after $source failed: ${failure.message}")
+            false
+        } finally {
+            _state.update { it.copy(sessionBusy = false) }
+        }
+    }
+
+    /** Non-destructive authoritative check via session.status: true
+     *  only when the backend explicitly reports no running turn for
+     *  the session (stale-running confirmed). Running, a missing
+     *  result, or an RPC error all return false — callers must leave
+     *  a live/inconclusive turn untouched. */
+    private suspend fun sessionStatusConfirmsStaleRunning(sessionId: String): Boolean {
+        val response =
+            sendRequest(
+                "session.status",
+                buildJsonObject { put("session_id", sessionId) },
+            )
+        if (response.boolOrNull("ok") != true) return false
+        return parseSessionStatusRunning(response.objectOrNull("result")) == false
+    }
+
     private fun startPolling() {
         pollJob?.cancel()
         pollJob = viewModelScope.launch {
@@ -2426,9 +2501,44 @@ class AgentChatViewModel(
                         }
                     }
                 }
-                applyEvents(events, batchEpoch)
+                val (liveEvents, bridgeOverflow) = stripBridgeOverflowMarkers(events)
+                // Attribute the marker to the session active now that it
+                // is observed, not batchSessionId captured before the
+                // suspending drain: a switch during drain must not
+                // re-fence this session's drops onto the old session.
+                val overflowSessionId = if (bridgeOverflow) _state.value.sessionId else null
+                if (bridgeOverflow) {
+                    Log.w(
+                        TAG,
+                        "poll: dropped ${events.size - liveEvents.size} bridge.overflow marker(s)",
+                    )
+                }
+                // Only events for (or session-less, hence applyable to)
+                // the active session count as liveness for the
+                // stale-running quiet window; other sessions' batches
+                // must not defer the probe.
+                val observedSessionId = _state.value.sessionId
+                if (liveEvents.any { event ->
+                        val eventSession = event.stringOrNull("session_id")
+                        eventSession == null || eventSession == observedSessionId
+                    }
+                ) {
+                    lastLivePollEventMs = nowMs()
+                }
+                applyEvents(liveEvents, batchEpoch)
                 if (_state.value.running && foreground) {
                     tickerMs.value = System.currentTimeMillis()
+                }
+                if (overflowSessionId != null) {
+                    // Every marker (also for the already-pending
+                    // session) restarts the quiet/probe windows: drops
+                    // are still occurring, so the turn is not yet
+                    // provably silent-stale.
+                    if (pendingOverflowResyncSessionId != overflowSessionId) {
+                        pendingOverflowResyncSessionId = overflowSessionId
+                    }
+                    lastLivePollEventMs = nowMs()
+                    lastOverflowProbeMs = 0L
                 }
                 if (
                     malformedDurable &&
@@ -2440,12 +2550,86 @@ class AgentChatViewModel(
                     _state.value.ask == null &&
                     _state.value.connected
                 ) {
+                    val malformedResynced = resyncSessionFromPoll(batchSessionId, "malformed durable payload")
+                    if (malformedResynced && pendingOverflowResyncSessionId == batchSessionId) {
+                        pendingOverflowResyncSessionId = null
+                    }
+                }
+
+                val pendingOverflowSessionId = pendingOverflowResyncSessionId
+                if (pendingOverflowSessionId != null && pendingOverflowSessionId != _state.value.sessionId) {
+                    // Session changed since the marker arrived: never
+                    // resync against the wrong session.
+                    pendingOverflowResyncSessionId = null
+                } else if (
+                    pendingOverflowSessionId != null &&
+                    !(malformedDurable && pendingOverflowSessionId == batchSessionId) &&
+                    !_state.value.sessionBusy &&
+                    !_state.value.running &&
+                    _state.value.approval == null &&
+                    _state.value.ask == null &&
+                    _state.value.connected
+                ) {
+                    // openSessionInternal surfaces backend failures via
+                    // ok:false in state (authoritative corrupt/not-found,
+                    // already shown to the user) instead of throwing.
+                    // Clearing on a non-throwing return therefore loses
+                    // no transient failure — those throw, retain the
+                    // mark, and retry on a later poll. Retaining on
+                    // !ok would re-open the session every poll.
+                    if (resyncSessionFromPoll(pendingOverflowSessionId, "bridge overflow")) {
+                        pendingOverflowResyncSessionId = null
+                    }
+                } else if (
+                    pendingOverflowSessionId != null &&
+                    _state.value.running &&
+                    !_state.value.sessionBusy &&
+                    _state.value.approval == null &&
+                    _state.value.ask == null &&
+                    _state.value.connected &&
+                    inFlightTurnRpcs == 0 &&
+                    nowMs() - lastLivePollEventMs >= OVERFLOW_STALE_RUNNING_QUIET_MS &&
+                    nowMs() - lastOverflowProbeMs >= OVERFLOW_STALE_RUNNING_QUIET_MS
+                ) {
+                    // Stale-running recovery: the dropped batch may have
+                    // carried turn.finished, leaving `running` stuck true
+                    // and every resync/open path guarded off forever.
+                    // After a bounded quiet window with no turn RPC in
+                    // flight, probe the read-only session.status: only
+                    // an explicit running=false confirms staleness and
+                    // reconciles via the normal resync (which clears
+                    // running); running/missing/error leaves the turn
+                    // untouched and re-probes after another window.
+                    // sessionBusy is held across probe + decision +
+                    // resync (the re-set inside resyncSessionFromPoll
+                    // is synchronous, so no new send can interleave),
+                    // and pending/session/connected/RPC state is
+                    // rechecked after the probe suspends.
+                    lastOverflowProbeMs = nowMs()
+                    _state.update { it.copy(sessionBusy = true) }
                     try {
-                        openSessionInternal(batchSessionId)
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                        throw cancelled
-                    } catch (failure: Exception) {
-                        Log.w(TAG, "poll: resync after malformed durable payload failed: ${failure.message}")
+                        val staleConfirmed =
+                            try {
+                                sessionStatusConfirmsStaleRunning(pendingOverflowSessionId)
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (failure: Exception) {
+                                Log.w(TAG, "poll: bridge overflow status probe failed: ${failure.message}")
+                                false
+                            }
+                        if (staleConfirmed &&
+                            pendingOverflowResyncSessionId == pendingOverflowSessionId &&
+                            _state.value.sessionId == pendingOverflowSessionId &&
+                            _state.value.connected &&
+                            inFlightTurnRpcs == 0
+                        ) {
+                            Log.w(TAG, "poll: bridge overflow left stale running; session.status confirms no running turn")
+                            if (resyncSessionFromPoll(pendingOverflowSessionId, "bridge overflow (stale running)")) {
+                                pendingOverflowResyncSessionId = null
+                            }
+                        }
+                    } finally {
+                        _state.update { it.copy(sessionBusy = false) }
                     }
                 }
                 if (runtime.disconnected.value) {
@@ -2481,6 +2665,7 @@ class AgentChatViewModel(
 
     private fun handleDisconnected() {
         pendingPartialArgs.clear()
+        pendingOverflowResyncSessionId = null
         activeTurnStarted = false
         currentAssistantMessageId = null
         resetReplayWatermark()
@@ -3459,6 +3644,7 @@ class AgentChatViewModel(
         private const val POLL_INTERVAL_MS = 120L
         private const val POLL_INTERVAL_IDLE_MS = 400L
         private const val POLL_INTERVAL_BACKGROUND_MS = 1000L
+        private const val OVERFLOW_STALE_RUNNING_QUIET_MS = 30_000L
         private const val MAX_ROUTER_POLLS = 30
         private const val ROUTER_POLL_INTERVAL_MS = 500L
         private const val NO_MODELS_ERROR = "router returned no models"
@@ -3497,6 +3683,23 @@ internal fun toolArgsSummary(args: String, fallback: String): String {
         compact.take(MAX_ARGS_SUMMARY_CHARS - 1) + "…"
     }
 }
+
+/** True for the bridge's ephemeral overflow marker (no seq/session): its
+ *  dropped events are unrecoverable from the channel, so the caller resyncs
+ *  the session instead of rendering or watermarking the marker. */
+internal fun isBridgeOverflowEvent(event: JsonObject): Boolean = event.stringOrNull("type") == "bridge.overflow"
+
+/** [events] minus any bridge overflow markers, paired with whether any were
+ *  present. Returns the input list unchanged when the batch is marker-free. */
+internal fun stripBridgeOverflowMarkers(events: List<JsonObject>): Pair<List<JsonObject>, Boolean> {
+    if (events.none(::isBridgeOverflowEvent)) return events to false
+    return events.filterNot(::isBridgeOverflowEvent) to true
+}
+
+/** Parses the session.status result's `running` flag: null when the
+ *  result is missing or `running` is not a JSON boolean — inconclusive,
+ *  never treated as stale. */
+internal fun parseSessionStatusRunning(result: JsonObject?): Boolean? = result?.boolOrNull("running")
 
 /** Maps one engine snapshot `tool` row; null when `call_id` is blank.
  *  [fallbackTs] supplies createdAt when the row carries no `ts`. */

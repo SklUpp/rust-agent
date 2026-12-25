@@ -57,6 +57,11 @@ data class SessionRewindParams(
 )
 
 @Serializable
+data class SessionStatusParams(
+    @SerialName("session_id") val sessionId: String
+)
+
+@Serializable
 data class TurnPromptParams(
     @SerialName("session_id") val sessionId: String,
     @SerialName("prompt_id") val promptId: String,
