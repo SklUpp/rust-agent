@@ -101,6 +101,7 @@ import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentMono
+import dev.aragent.core.ui.tnum
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.AragentCopyButton
@@ -312,7 +313,7 @@ internal fun TimePill(label: String, modifier: Modifier = Modifier) {
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+            style = MaterialTheme.typography.labelSmall.tnum,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )

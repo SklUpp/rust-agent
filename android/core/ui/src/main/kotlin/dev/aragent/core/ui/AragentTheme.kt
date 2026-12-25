@@ -185,6 +185,15 @@ object AragentMono {
 }
 
 /**
+ * Tabular lining figures (feature `tnum`) for counters, timers and
+ * metric rows: `MaterialTheme.typography.labelSmall.tnum` keeps every
+ * metric of the base style and only swaps in equal-width digits, so
+ * ticking values do not jitter. Sole definition of the literal.
+ */
+val TextStyle.tnum: TextStyle
+    get() = copy(fontFeatureSettings = "tnum")
+
+/**
  * Static brand schemes reproduce the upstream agent palette; "dynamic" opts into
  * wallpaper colours on Android 12+ instead of replacing the brand by default.
  */

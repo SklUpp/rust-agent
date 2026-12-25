@@ -68,6 +68,7 @@ import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentColors
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentIcons
+import dev.aragent.core.ui.ExpandableSection
 import dev.aragent.core.ui.MarkdownText
 import dev.aragent.core.ui.StatusPill
 import dev.aragent.core.ui.StatusTone
@@ -76,6 +77,7 @@ import dev.aragent.core.ui.formatCost
 import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.formatRate
 import dev.aragent.core.ui.formatTokens
+import dev.aragent.core.ui.tnum
 
 // Expanded thinking caps at the `thinkingMaxHeight` dimens token; collapsed
 // thinking is not rendered at all.
@@ -518,13 +520,16 @@ private fun ThinkingBlock(
         ) {
             ThinkingStripe(color = barColor)
             Spacer(modifier = Modifier.width(8.dp))
-            Row(
+            ExpandableSection(
+                expanded = expanded,
+                onToggle = { expanded = !expanded },
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
-                    .clip(MaterialTheme.shapes.small)
-                    .clickable { expanded = !expanded },
-                verticalAlignment = Alignment.CenterVertically,
+                    .clip(MaterialTheme.shapes.small),
+                chevronTint = headerColor,
+                chevronContentDescription = stringResource(
+                    if (expanded) R.string.chat_thinking_collapse else R.string.chat_thinking_expand,
+                ),
             ) {
                 Text(
                     text = thinkingDurationLabel(null)?.let { stringResource(R.string.thought_for_duration, it) }
@@ -534,18 +539,6 @@ private fun ThinkingBlock(
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                )
-                Icon(
-                    imageVector = if (expanded) {
-                        AragentIcons.Outlined.ExpandLess
-                    } else {
-                        AragentIcons.Outlined.ExpandMore
-                    },
-                    contentDescription = stringResource(
-                        if (expanded) R.string.chat_thinking_collapse else R.string.chat_thinking_expand,
-                    ),
-                    tint = headerColor,
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                 )
             }
         }
@@ -702,7 +695,7 @@ private fun LegacyMessageFooter(message: ChatMessage) {
         if (time != null) {
             Text(
                 text = time,
-                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                style = MaterialTheme.typography.labelSmall.tnum,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -711,7 +704,7 @@ private fun LegacyMessageFooter(message: ChatMessage) {
         if (metrics.isNotEmpty()) {
             Text(
                 text = metrics,
-                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                style = MaterialTheme.typography.labelSmall.tnum,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

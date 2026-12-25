@@ -32,6 +32,7 @@ import dev.aragent.core.ui.formatCost
 import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.formatRate
 import dev.aragent.core.ui.formatTokens
+import dev.aragent.core.ui.tnum
 enum class ChatTurnOutcome {
     Completed,
     Cancelled,
@@ -172,7 +173,7 @@ fun ChatTurnFooter(
                     // announce the duration twice.
                     Text(
                         text = time ?: "",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        style = MaterialTheme.typography.labelSmall.tnum,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -183,7 +184,7 @@ fun ChatTurnFooter(
                     durationMs?.takeIf { it > 0L }?.let { elapsed ->
                         Text(
                             text = formatDuration(elapsed),
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            style = MaterialTheme.typography.labelSmall.tnum,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             softWrap = false,
@@ -289,7 +290,7 @@ private fun TurnMetricsRow(
     // (hierarchy ladder: background < footer < ContainerLow < ...).
     val spacing = LocalAragentSpacingTokens.current
     val tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
-    val metricStyle = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+    val metricStyle = MaterialTheme.typography.labelSmall.tnum
     val collapsedKeys = turnFooterCollapsedSegmentKeys(summary)
     val detailKeys = turnFooterDetailSegmentKeys(summary)
     val collapsedSegments = segments.filter { it.key in collapsedKeys }

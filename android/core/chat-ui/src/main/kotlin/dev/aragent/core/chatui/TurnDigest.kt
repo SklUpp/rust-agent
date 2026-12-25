@@ -4,16 +4,14 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.unit.dp
@@ -25,10 +23,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -40,6 +35,8 @@ import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentAlpha
+import dev.aragent.core.ui.ExpandableChevronVariant
+import dev.aragent.core.ui.ExpandableSection
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.formatDuration
 
@@ -309,15 +306,15 @@ fun TurnDigestRow(
                 .padding(horizontal = LocalAragentSpacingTokens.current.xs),
     ) {
         val expandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
-        Row(
+        ExpandableSection(
+            expanded = expanded,
+            onToggle = { expanded = !expanded },
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
-                .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
-                .clickable { expanded = !expanded }
-                .padding(horizontal = LocalAragentSpacingTokens.current.xs)
-                .semantics { stateDescription = expandStateDescription },
-            verticalAlignment = Alignment.CenterVertically,
+                .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)),
+            chevronVariant = ExpandableChevronVariant.Hidden,
+            stateDescription = expandStateDescription,
+            contentPadding = PaddingValues(horizontal = LocalAragentSpacingTokens.current.xs),
             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {
             if (!digest.isRunning) {

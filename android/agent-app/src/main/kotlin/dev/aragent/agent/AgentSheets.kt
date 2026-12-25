@@ -43,7 +43,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.ModalBottomSheet
@@ -71,6 +70,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import dev.aragent.core.ui.AragentMono
+import dev.aragent.core.ui.tnum
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -84,6 +84,7 @@ import dev.aragent.core.ui.SearchField
 import dev.aragent.core.ui.SheetSectionHeader
 import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.AragentCopyButton
+import dev.aragent.core.ui.AragentMenuItem
 import dev.aragent.core.ui.LoadingRow
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.formatCompactCount
@@ -117,7 +118,7 @@ internal fun WaitingAgeTag(requestedAtMs: Long) {
         } else {
             stringResource(R.string.approval_waiting_minutes, elapsedSeconds / 60L)
         },
-        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+        style = MaterialTheme.typography.labelSmall.tnum,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 1,
     )
@@ -1164,31 +1165,26 @@ private fun SessionRow(
                     expanded = menuOpen,
                     onDismissRequest = { menuOpen = false },
                 ) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.sessions_action_open), maxLines = 1) },
+                    AragentMenuItem(
+                        text = stringResource(R.string.sessions_action_open),
                         enabled = canOpen,
                         onClick = {
                             menuOpen = false
                             onOpen()
                         },
                     )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.sessions_rename_title), maxLines = 1) },
+                    AragentMenuItem(
+                        text = stringResource(R.string.sessions_rename_title),
                         enabled = canRename,
                         onClick = {
                             menuOpen = false
                             onRename()
                         },
                     )
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = stringResource(R.string.sessions_delete_confirm),
-                                color = MaterialTheme.colorScheme.error,
-                                maxLines = 1,
-                            )
-                        },
+                    AragentMenuItem(
+                        text = stringResource(R.string.sessions_delete_confirm),
                         enabled = canDelete,
+                        destructive = true,
                         onClick = {
                             menuOpen = false
                             onDelete()

@@ -3,10 +3,12 @@ package dev.aragent.core.ui
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,8 +18,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -33,6 +37,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -273,6 +278,121 @@ fun ActionRow(
                 else -> MaterialTheme.colorScheme.onSurface
             },
         )
+    }
+}
+
+/**
+ * Shared dropdown-menu row over [DropdownMenuItem]: colours, content
+ * padding and min height stay at Material 3 defaults (no overrides), so
+ * a row renders pixel-identically to a bare DropdownMenuItem. The label
+ * is capped at one line; [destructive] paints label and icon in error
+ * (label keeps the error colour even while disabled, matching the
+ * inline delete row this replaces). [icon], when present, uses the
+ * menu-item precedent: onSurfaceVariant tint at iconMd.
+ */
+@Composable
+fun AragentMenuItem(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    enabled: Boolean = true,
+    destructive: Boolean = false,
+) {
+    DropdownMenuItem(
+        text = {
+            Text(
+                text = text,
+                color = if (destructive) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    LocalContentColor.current
+                },
+                maxLines = 1,
+            )
+        },
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        leadingIcon = icon?.let { vector ->
+            @Composable {
+                Icon(
+                    imageVector = vector,
+                    contentDescription = null,
+                    tint = if (destructive) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(AragentDimensTokens.iconMd),
+                )
+            }
+        },
+        trailingIcon = trailing,
+    )
+}
+
+/** Which chevron an [ExpandableSection] header renders. */
+enum class ExpandableChevronVariant {
+    /** Shell-owned ExpandLess/ExpandMore icon (iconMd) after [content]. */
+    Full,
+
+    /** No shell chevron; the caller renders any trailing glyph itself. */
+    Hidden,
+}
+
+/**
+ * Shared expandable-header row: a touch-target-minimum clickable Row with
+ * [content] slots and, for [ExpandableChevronVariant.Full], the
+ * ExpandLess/ExpandMore chevron. Per-site chrome (clip, weight,
+ * fillMaxWidth) rides in [modifier] BEFORE the shell's height/clickable,
+ * which preserves each adopter's original modifier order; [contentPadding]
+ * lands after the click (ripple covers it) exactly as at the TurnDigest
+ * header. Body expansion animation stays with callers (FoldVisibility /
+ * plain if) — this shell owns only the header row.
+ */
+@Composable
+fun ExpandableSection(
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    chevronVariant: ExpandableChevronVariant = ExpandableChevronVariant.Full,
+    chevronTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    chevronContentDescription: String? = null,
+    stateDescription: String? = null,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.Start,
+    content: @Composable RowScope.() -> Unit,
+) {
+    Row(
+        modifier = modifier
+            .heightIn(min = AragentDimensTokens.touchTarget)
+            .clickable { onToggle() }
+            .padding(contentPadding)
+            .then(
+                if (stateDescription != null) {
+                    Modifier.semantics { this.stateDescription = stateDescription }
+                } else {
+                    Modifier
+                },
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = horizontalArrangement,
+    ) {
+        content()
+        if (chevronVariant == ExpandableChevronVariant.Full) {
+            Icon(
+                imageVector = if (expanded) {
+                    AragentIcons.Outlined.ExpandLess
+                } else {
+                    AragentIcons.Outlined.ExpandMore
+                },
+                contentDescription = chevronContentDescription,
+                tint = chevronTint,
+                modifier = Modifier.size(AragentDimensTokens.iconMd),
+            )
+        }
     }
 }
 
