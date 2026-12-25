@@ -141,12 +141,108 @@ pub trait SessionLog: Send + Sync {
 	}
 }
 
+/// Validate a `read` line window (D3 baseline, strict 1-based):
+/// `offset: 0` is an error (never "first line"), a negative offset is a
+/// tail request and cannot carry an explicit `limit`, and `limit: 0`
+/// is an error. Shared by the read tool and every `Workspace` impl so
+/// a window accepted at one layer cannot silently mean another at the
+/// next.
+pub fn validate_read_range(offset: Option<i64>, limit: Option<usize>) -> Result<()> {
+	match offset {
+		Some(0) => {
+			return Err(ApiError::invalid_request(
+				"read offset is 1-based: 0 is invalid, use offset 1 or selector :1 for the first line",
+			));
+		},
+		Some(value) if value < 0 && limit.is_some() => {
+			return Err(ApiError::invalid_request(
+				"negative read offset (tail) cannot be combined with limit",
+			));
+		},
+		_ => {},
+	}
+	if limit == Some(0) {
+		return Err(ApiError::invalid_request("read limit must be at least 1"));
+	}
+	Ok(())
+}
+
+/// Resolve a validated window against `total` lines: `(skip, take)`
+/// segment indices. Negative offset = last `|offset|` lines (clamped
+/// to the whole file); absent offset/limit = whole file.
+pub fn read_window(
+	total: usize,
+	offset: Option<i64>,
+	limit: Option<usize>,
+) -> Result<(usize, usize)> {
+	validate_read_range(offset, limit)?;
+	let (skip, take) = match offset {
+		None => (0, limit.unwrap_or(usize::MAX)),
+		Some(value) if value > 0 => {
+			let start = usize::try_from(value).unwrap_or(usize::MAX);
+			(start.saturating_sub(1), limit.unwrap_or(usize::MAX))
+		},
+		Some(value) => {
+			let tail = usize::try_from(value.unsigned_abs()).unwrap_or(usize::MAX);
+			let skip = total.saturating_sub(tail);
+			(skip, total - skip)
+		},
+	};
+	Ok((skip, take.min(total.saturating_sub(skip))))
+}
+
+/// Apply a read window to in-memory `text`, byte-faithful via
+/// `split_inclusive('\n')` segments (CRLF and a trailing newline
+/// survive, like the Android workspace's ranged path). A window
+/// starting past EOF returns an explanatory message instead of an
+/// empty string so "past EOF" is distinguishable from "empty".
+pub fn slice_read_text(text: &str, offset: Option<i64>, limit: Option<usize>) -> Result<String> {
+	validate_read_range(offset, limit)?;
+	if offset.is_none() && limit.is_none() {
+		return Ok(text.to_owned());
+	}
+	let segments: Vec<&str> = text.split_inclusive('\n').collect();
+	let (skip, take) = read_window(segments.len(), offset, limit)?;
+	if skip >= segments.len() {
+		let line_no = match offset {
+			Some(value) if value > 0 => usize::try_from(value).unwrap_or(usize::MAX),
+			_ => 1,
+		};
+		let total = segments.len();
+		return Ok(if total == 0 {
+			format!("Line {line_no} is beyond end of file (0 lines total). The file is empty.")
+		} else {
+			format!(
+				"Line {line_no} is beyond end of file ({total} lines total). Use :1 to read from the start, or :{total} to read the last line."
+			)
+		});
+	}
+	let capacity: usize = segments
+		.iter()
+		.skip(skip)
+		.take(take)
+		.map(|segment| segment.len())
+		.sum();
+	let mut selected = String::with_capacity(capacity);
+	for segment in segments.iter().skip(skip).take(take) {
+		selected.push_str(segment);
+	}
+	Ok(selected)
+}
+
 #[async_trait]
 pub trait Workspace: Send + Sync {
+	/// Read `path` with an optional 1-based line window:
+	/// `offset: None`/`Some(1)` starts at the first line, `Some(n>1)`
+	/// at line `n`, `Some(n<0)` yields the last `|n|` lines (tail;
+	/// `limit` must be absent), `limit: Some(k)` caps the line count.
+	/// `offset: 0`, negative offset with `limit`, and `limit: 0` are
+	/// errors (see [`validate_read_range`]); implementations must not
+	/// silently reinterpret them.
 	async fn read_text(
 		&self,
 		path: &str,
-		offset: Option<usize>,
+		offset: Option<i64>,
 		limit: Option<usize>,
 	) -> Result<String>;
 	async fn write_text(&self, path: &str, content: &str) -> Result<()>;

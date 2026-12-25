@@ -13,7 +13,9 @@ use crate::{
 	io_error,
 	paths::{AbsPath, ContainError, ContainedRoot, set_dir_mode},
 };
-use aragent_engine::{ApiError, ErrorCode, Result, Workspace};
+use aragent_engine::{
+	ApiError, ErrorCode, Result, Workspace, slice_read_text, validate_read_range,
+};
 use async_trait::async_trait;
 
 const MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
@@ -267,54 +269,37 @@ impl AppPrivateWorkspace {
 	fn read_text_sync(
 		&self,
 		path: &str,
-		offset: Option<usize>,
+		offset: Option<i64>,
 		limit: Option<usize>,
 	) -> Result<String> {
+		// Strict 1-based window (0 / negative+limit / limit 0 error);
+		// validated here so direct trait callers cannot smuggle an
+		// invalid window past the read tool's own validation.
+		validate_read_range(offset, limit)?;
 		let target = self.resolve_existing(path)?;
-		// `offset` is 1-based (0 ≡ 1): convert once here so both the
-		// windowed dispatch and the in-memory ranged path skip
-		// `offset - 1` lines.
-		let skip = offset.map_or(0, |value| value.saturating_sub(1));
-		// Files past the cap are window-read by streaming (OMP read.ts
-		// streamed windowed collection): skip `skip` lines, collect up
-		// to `limit` lines bounded by the cap, and mark truncation when
-		// the cap stops collection — never a whole-file rejection.
+		// Files past the cap are window-read by streaming: skip
+		// `offset - 1` lines (or keep the tail for a negative offset),
+		// collect up to `limit` lines bounded by the cap, and mark
+		// truncation when the cap stops collection — never a
+		// whole-file rejection.
 		if fs::metadata(&target).map_or(0, |meta| meta.len()) > MAX_READ_BYTES {
-			return read_windowed(&target, skip, limit);
+			return match offset {
+				Some(value) if value < 0 => {
+					let tail = usize::try_from(value.unsigned_abs()).unwrap_or(usize::MAX);
+					read_windowed_tail(&target, tail)
+				},
+				_ => {
+					let skip = offset.map_or(0, |value| {
+						usize::try_from(value)
+							.unwrap_or(usize::MAX)
+							.saturating_sub(1)
+					});
+					read_windowed(&target, skip, limit)
+				},
+			};
 		}
 		let text = read_bounded(&target, "file is too large to read")?;
-		if offset.is_none() && limit.is_none() {
-			return Ok(text);
-		}
-		let take = limit.unwrap_or(usize::MAX);
-		// Byte-faithful ranged read: rebuild from `split_inclusive('\n')`
-		// segments so CRLF endings and a trailing newline survive
-		// (the previous `lines().join("\n")` stripped both).
-		let segments: Vec<&str> = text.split_inclusive('\n').collect();
-		if skip >= segments.len() {
-			// OMP read.ts beyond-EOF signal instead of an empty string:
-			// the model must be able to tell "past EOF" from "empty".
-			let line_no = offset.map_or(1, |value| value.max(1));
-			let total = segments.len();
-			return Ok(if total == 0 {
-				format!("Line {line_no} is beyond end of file (0 lines total). The file is empty.")
-			} else {
-				format!(
-					"Line {line_no} is beyond end of file ({total} lines total). Use :1 to read from the start, or :{total} to read the last line."
-				)
-			});
-		}
-		let capacity: usize = segments
-			.iter()
-			.skip(skip)
-			.take(take)
-			.map(|segment| segment.len())
-			.sum();
-		let mut selected = String::with_capacity(capacity);
-		for segment in segments.iter().skip(skip).take(take) {
-			selected.push_str(segment);
-		}
-		Ok(selected)
+		slice_read_text(&text, offset, limit)
 	}
 }
 
@@ -343,7 +328,7 @@ impl Workspace for AppPrivateWorkspace {
 	async fn read_text(
 		&self,
 		path: &str,
-		offset: Option<usize>,
+		offset: Option<i64>,
 		limit: Option<usize>,
 	) -> Result<String> {
 		let workspace = AppPrivateWorkspace {
@@ -358,7 +343,19 @@ impl Workspace for AppPrivateWorkspace {
 	}
 
 	async fn write_text(&self, path: &str, content: &str) -> Result<()> {
-		let target = self.resolve_new_file(path)?;
+		// `resolve_new_file` does sync fs (parent canonicalization +
+		// symlink_metadata); keep it off the async runtime like the
+		// other sync bodies. `write_atomic` already spawn_blocking's
+		// its byte write; no lock is held across either await.
+		let workspace = AppPrivateWorkspace {
+			contained: self.contained.clone(),
+			user_context_dir: self.user_context_dir.clone(),
+			tmp_dir_path: self.tmp_dir_path.clone(),
+		};
+		let path = path.to_owned();
+		let target = tokio::task::spawn_blocking(move || workspace.resolve_new_file(&path))
+			.await
+			.map_err(blocking_error)??;
 		write_atomic(self.contained.root(), &target, content.as_bytes()).await
 	}
 
@@ -416,6 +413,50 @@ fn read_bounded(target: &Path, too_large_message: &str) -> Result<String> {
 	String::from_utf8(bytes).map_err(|_| ApiError::invalid_request("file is not valid UTF-8"))
 }
 
+/// Pull one raw line collecting at most `budget` bytes; returns
+/// `None` only at clean EOF, plus whether the line overflowed
+/// `budget` (remainder discarded). The raw line keeps its `\r\n` /
+/// `\n` terminator when one is present within budget, matching
+/// `split_inclusive('\n')` segments.
+fn next_line_bounded(
+	reader: &mut BufReader<fs::File>,
+	budget: usize,
+) -> std::io::Result<Option<(Vec<u8>, bool)>> {
+	use std::io::BufRead as _;
+	let mut buf: Vec<u8> = Vec::new();
+	let mut overflow = false;
+	let mut saw_any = false;
+	loop {
+		let avail = reader.fill_buf()?;
+		if avail.is_empty() {
+			break;
+		}
+		saw_any = true;
+		match avail.iter().position(|byte| *byte == b'\n') {
+			Some(pos) => {
+				let room = budget.saturating_sub(buf.len());
+				let take = (pos + 1).min(room);
+				buf.extend_from_slice(&avail[..take]);
+				overflow |= pos + 1 > room;
+				reader.consume(pos + 1);
+				break;
+			},
+			None => {
+				let room = budget.saturating_sub(buf.len());
+				let take = avail.len().min(room);
+				buf.extend_from_slice(&avail[..take]);
+				overflow |= avail.len() > room;
+				let consumed = avail.len();
+				reader.consume(consumed);
+			},
+		}
+	}
+	if !saw_any {
+		return Ok(None);
+	}
+	Ok(Some((buf, overflow)))
+}
+
 /// Streaming windowed read for files past `MAX_READ_BYTES`: skip `offset`
 /// lines without materializing them, collect up to `limit` raw lines
 /// (terminators included, matching the in-memory ranged path's
@@ -427,50 +468,6 @@ fn read_bounded(target: &Path, too_large_message: &str) -> Result<String> {
 /// collected window is an error; bytes past the window are never
 /// materialized.
 fn read_windowed(target: &Path, skip: usize, limit: Option<usize>) -> Result<String> {
-	use std::io::BufRead as _;
-	/// Pull one raw line collecting at most `budget` bytes; returns
-	/// `None` only at clean EOF, plus whether the line overflowed
-	/// `budget` (remainder discarded). The raw line keeps its `\r\n` /
-	/// `\n` terminator when one is present within budget, matching
-	/// `split_inclusive('\n')` segments.
-	fn next_line_bounded(
-		reader: &mut BufReader<fs::File>,
-		budget: usize,
-	) -> std::io::Result<Option<(Vec<u8>, bool)>> {
-		let mut buf: Vec<u8> = Vec::new();
-		let mut overflow = false;
-		let mut saw_any = false;
-		loop {
-			let avail = reader.fill_buf()?;
-			if avail.is_empty() {
-				break;
-			}
-			saw_any = true;
-			match avail.iter().position(|byte| *byte == b'\n') {
-				Some(pos) => {
-					let room = budget.saturating_sub(buf.len());
-					let take = (pos + 1).min(room);
-					buf.extend_from_slice(&avail[..take]);
-					overflow |= pos + 1 > room;
-					reader.consume(pos + 1);
-					break;
-				},
-				None => {
-					let room = budget.saturating_sub(buf.len());
-					let take = avail.len().min(room);
-					buf.extend_from_slice(&avail[..take]);
-					overflow |= avail.len() > room;
-					let consumed = avail.len();
-					reader.consume(consumed);
-				},
-			}
-		}
-		if !saw_any {
-			return Ok(None);
-		}
-		Ok(Some((buf, overflow)))
-	}
-
 	let cap = MAX_READ_BYTES as usize;
 	let file = fs::File::open(target).map_err(io_error)?;
 	let mut reader = BufReader::new(file);
@@ -483,17 +480,6 @@ fn read_windowed(target: &Path, skip: usize, limit: Option<usize>) -> Result<Str
 			// known without scanning the whole oversized file).
 			return Ok(format!("Line {} is beyond end of file.", skip.saturating_add(1)));
 		}
-	}
-	if limit == Some(0) {
-		// Match the small-file path, which checks EOF before applying
-		// the limit: past-EOF still signals, in-range returns empty.
-		if next_line_bounded(&mut reader, 0)
-			.map_err(io_error)?
-			.is_none()
-		{
-			return Ok(format!("Line {} is beyond end of file.", skip.saturating_add(1)));
-		}
-		return Ok(String::new());
 	}
 	let mut out = String::new();
 	let mut collected = 0usize;
@@ -541,6 +527,58 @@ fn read_windowed(target: &Path, skip: usize, limit: Option<usize>) -> Result<Str
 	}
 	if truncated {
 		if !out.is_empty() && !out.ends_with('\n') {
+			out.push('\n');
+		}
+		out.push_str(&format!(
+			"[truncated: {} MiB read cap reached]",
+			MAX_READ_BYTES / (1024 * 1024)
+		));
+	}
+	Ok(out)
+}
+
+/// Streaming tail read for files past `MAX_READ_BYTES` (negative
+/// offset): scan once keeping only the last `count` raw lines,
+/// bounded by ~`MAX_READ_BYTES` retained (oldest retained lines are
+/// evicted past the byte cap and the truncation marker appended).
+/// Invalid UTF-8 inside a retained line is an error; bytes evicted
+/// before the tail window are never validated, matching
+/// [`read_windowed`]'s past-window rule.
+fn read_windowed_tail(target: &Path, count: usize) -> Result<String> {
+	use std::collections::VecDeque;
+	let cap = MAX_READ_BYTES as usize;
+	let file = fs::File::open(target).map_err(io_error)?;
+	let mut reader = BufReader::new(file);
+	let mut retained: VecDeque<(Vec<u8>, bool)> = VecDeque::new();
+	let mut retained_bytes = 0usize;
+	let mut truncated = false;
+	while let Some((bytes, overflow)) = next_line_bounded(&mut reader, cap).map_err(io_error)? {
+		truncated |= overflow;
+		retained_bytes += bytes.len();
+		retained.push_back((bytes, overflow));
+		while retained.len() > count || (retained_bytes > cap && retained.len() > 1) {
+			let evicted = retained.pop_front().expect("non-empty while over bound");
+			retained_bytes -= evicted.0.len();
+			if retained_bytes > cap {
+				truncated = true;
+			}
+		}
+	}
+	let mut out = String::new();
+	for (bytes, overflow) in &retained {
+		let line = match std::str::from_utf8(bytes) {
+			Ok(text) => text.to_owned(),
+			Err(error) if *overflow && error.error_len().is_none() => {
+				std::str::from_utf8(&bytes[..error.valid_up_to()])
+					.expect("valid prefix")
+					.to_owned()
+			},
+			Err(_) => return Err(ApiError::invalid_request("file is not valid UTF-8")),
+		};
+		out.push_str(&line);
+	}
+	if truncated && !out.is_empty() {
+		if !out.ends_with('\n') {
 			out.push('\n');
 		}
 		out.push_str(&format!(
@@ -1057,16 +1095,17 @@ mod tests {
 			.await
 			.expect("read whole file");
 		assert_eq!(whole.as_str(), content);
-		// 1-based offset (0 ≡ 1); byte-faithful segments keep CRLF and
-		// the trailing newline.
+		// Strictly 1-based; byte-faithful segments keep CRLF and the
+		// trailing newline. Negative = tail (last |offset| lines).
 		for (offset, limit, expected) in [
-			(Some(0), None, content),
 			(Some(1), None, content),
 			(None, Some(2), "a\r\n\r\n"),
 			(Some(2), Some(2), "\r\nb\n"),
 			(Some(4), None, "c\n"),
 			(Some(3), Some(5), "b\nc\n"),
-			(Some(1), Some(0), ""),
+			(Some(-1), None, "c\n"),
+			(Some(-2), None, "b\nc\n"),
+			(Some(-99), None, content),
 			(
 				Some(5),
 				None,
@@ -1083,6 +1122,14 @@ mod tests {
 				.await
 				.expect("read range");
 			assert_eq!(actual, expected, "offset={offset:?} limit={limit:?}");
+		}
+		// Invalid windows are errors, never silently reinterpreted.
+		for (offset, limit) in [(Some(0), None), (Some(-1), Some(1)), (Some(1), Some(0))] {
+			let error = workspace
+				.read_text("lines.txt", offset, limit)
+				.await
+				.expect_err("invalid window must error");
+			assert_eq!(error.code, ErrorCode::InvalidRequest, "offset={offset:?} limit={limit:?}");
 		}
 		fs::write(root.join("empty.txt"), "").expect("write empty");
 		let empty = workspace
@@ -1167,6 +1214,11 @@ mod tests {
 			.await
 			.expect("windowed read past EOF");
 		assert_eq!(beyond, "Line 1100001 is beyond end of file.", "windowed EOF (no total)");
+		let tail = workspace
+			.read_text("big.txt", Some(-3), None)
+			.await
+			.expect("windowed tail read");
+		assert_eq!(tail, "line\nline\nline\n", "last lines of oversized file");
 		let _ = fs::remove_dir_all(root);
 	}
 
@@ -1222,8 +1274,8 @@ mod tests {
 		let beyond_zero = workspace
 			.read_text("crlf.txt", Some(1_400_001), Some(0))
 			.await
-			.expect("windowed limit-zero past EOF");
-		assert_eq!(beyond_zero, "Line 1400001 is beyond end of file.", "EOF precedes limit");
+			.expect_err("windowed limit-zero is invalid");
+		assert_eq!(beyond_zero.code, ErrorCode::InvalidRequest, "limit 0 errors, never empty");
 		let _ = fs::remove_dir_all(root);
 	}
 

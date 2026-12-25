@@ -2046,12 +2046,26 @@ internal fun readBodyLineOf(
     val offset = scalarIntArg(args, "offset")
     val limit = scalarIntArg(args, "limit")
     val lineCount = splitVerbatimLines(strippedText).size
-    val range = if (offset != null || limit != null) {
-        val start = (offset ?: 1).coerceAtLeast(1)
-        val count = if (lineCount <= 0) 0 else minOf(limit ?: lineCount, lineCount)
-        if (count > 0) "$start-${start + count - 1}" else null
-    } else {
-        null
+    // Strict 1-based display, mirroring the engine: a negative offset
+    // is a tail read (last |offset| lines, never combined with limit),
+    // and offset 0 is invalid — neither is clamped into a fabricated
+    // range. An inline `path:N-M` selector needs no suffix here: the
+    // path itself already carries it and offset/limit stay absent.
+    val range = when {
+        offset != null && offset < 0 ->
+            if (limit != null || lineCount <= 0) {
+                null
+            } else {
+                val start = (lineCount + offset + 1).coerceAtLeast(1)
+                "$start-$lineCount"
+            }
+        offset == 0 -> null
+        offset != null || limit != null -> {
+            val start = offset ?: 1
+            val count = if (lineCount <= 0) 0 else minOf(limit ?: lineCount, lineCount)
+            if (count > 0) "$start-${start + count - 1}" else null
+        }
+        else -> null
     }
     return if (range != null) "$path:$range" else path
 }

@@ -80,6 +80,26 @@ pub(crate) fn optional_usize(args: &Value, key: &str) -> Result<Option<usize>> {
 	}
 }
 
+/// Signed integer argument (read `offset`): unlike [`optional_usize`]
+/// this preserves negatives (tail reads) and rejects non-integral
+/// numbers instead of flooring them, so `1.5` is an error, never `1`.
+pub(crate) fn optional_i64(args: &Value, key: &str) -> Result<Option<i64>> {
+	match args.get(key) {
+		None | Some(Value::Null) => Ok(None),
+		Some(value) if value.is_i64() || value.is_u64() => value
+			.as_i64()
+			.map(Some)
+			.ok_or_else(|| ApiError::invalid_request(format!("{key} is out of range"))),
+		Some(value) => match value.as_f64().filter(|number| number.is_finite()) {
+			Some(number) if number.fract() == 0.0 => i64::try_from(number as i128)
+				.map(Some)
+				.map_err(|_| ApiError::invalid_request(format!("{key} is out of range"))),
+			Some(_) => Err(ApiError::invalid_request(format!("{key} must be an integer"))),
+			None => Err(ApiError::invalid_request(format!("{key} must be an integer"))),
+		},
+	}
+}
+
 pub(crate) fn optional_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>> {
 	match args.get(key) {
 		None | Some(Value::Null) => Ok(None),

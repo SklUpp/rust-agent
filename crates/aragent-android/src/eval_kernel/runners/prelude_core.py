@@ -74,12 +74,62 @@ if "__omp_prelude_loaded__" not in globals():
         )
 
     def _read_line_selector(offset: int, limit: int | None) -> str | None:
+        if offset < 0:
+            return f"-{-offset}"
         if offset <= 1 and limit is None:
             return None
         start = max(1, offset)
         if limit is None:
             return f"{start}-"
         return f"{start}-{start + limit - 1}"
+
+    def _ascii_digits(text: str) -> bool:
+        return text != "" and text.isascii() and text.isdigit()
+
+    def _split_read_selector(path: str) -> tuple[str, int, int | None] | None:
+        """Split inline `path:<range>` (D3 baseline grammar, mirroring
+        the engine read tool): `path:N`, `path:N-M`, `path:N-`, or
+        `path:-N` (tail). Returns `(base, offset, limit)` or `None`
+        when the suffix after the last `:` does not match the grammar
+        exactly (colon-containing paths stay literal). Matching but
+        invalid selectors (`:0`, `:5-3`) raise ValueError."""
+        idx = path.rfind(":")
+        if idx <= 0:
+            return None
+        base, suffix = path[:idx], path[idx + 1 :]
+        if suffix.startswith("-"):
+            tail = suffix[1:]
+            if not _ascii_digits(tail):
+                return None
+            count = int(tail)
+            if count == 0:
+                raise ValueError("read selector is 1-based: 0 is invalid, use :1 for the first line")
+            return base, -count, None
+        if not suffix or suffix[0] not in "0123456789":
+            return None
+        if "-" not in suffix:
+            if not _ascii_digits(suffix):
+                return None
+            start = int(suffix)
+            if start == 0:
+                raise ValueError("read selector is 1-based: 0 is invalid, use :1 for the first line")
+            return base, start, 1
+        start_s, end_s = suffix.split("-", 1)
+        if not _ascii_digits(start_s):
+            return None
+        start = int(start_s)
+        if start == 0:
+            raise ValueError("read selector is 1-based: 0 is invalid, use :1 for the first line")
+        if end_s == "":
+            return base, start, None
+        if not _ascii_digits(end_s):
+            return None
+        end = int(end_s)
+        if end == 0:
+            raise ValueError("read selector is 1-based: 0 is invalid, use :1 for the first line")
+        if end < start:
+            raise ValueError("read selector range end is before its start (1-based, e.g. :10-20)")
+        return base, start, end - start + 1
 
     def _read_tool_text(path: str) -> str:
         result = _bridge_call("read", {"path": path})
@@ -150,18 +200,43 @@ if "__omp_prelude_loaded__" not in globals():
         return Path(resolved)
 
     def read(path: str | Path, offset: int = 1, limit: int | None = None) -> str:
-        """Read file or read-tool URI contents. offset/limit are 1-indexed lines."""
+        """Read file or read-tool URI contents. offset/limit are strict
+        1-indexed lines: offset 1 is the first line, 0 is an error, a
+        negative offset without limit reads the tail (last |offset|
+        lines). An inline `path:10-20` selector is an accepted alias
+        and cannot be combined with explicit offset/limit."""
+        if isinstance(offset, bool) or not isinstance(offset, int):
+            raise TypeError("read offset must be an integer")
+        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int)):
+            raise TypeError("read limit must be an integer")
+        if isinstance(path, str):
+            split = _split_read_selector(path)
+            if split is not None:
+                if offset != 1 or limit is not None:
+                    raise ValueError(
+                        "inline line selector in path cannot be combined with offset/limit arguments"
+                    )
+                path, offset, limit = split
+        if offset == 0:
+            raise ValueError(
+                "read offset is 1-based: 0 is invalid, use offset 1 or selector :1 for the first line"
+            )
+        if offset < 0 and limit is not None:
+            raise ValueError("negative read offset (tail) cannot be combined with limit")
+        if limit is not None and limit < 1:
+            raise ValueError("read limit must be at least 1")
         if _should_delegate_read(path):
-            if limit is not None and limit <= 0:
-                return ""
             selector = _read_line_selector(offset, limit)
             tool_path = path if selector is None else f"{path}:{selector}"
             return _read_tool_text(tool_path)
         p = _resolve_omp_path(path)
         data = p.read_text(encoding="utf-8")
         lines = data.splitlines(keepends=True)
-        if offset > 1 or limit is not None:
-            start = max(0, offset - 1)
+        if offset < 0:
+            lines = lines[offset:]
+            data = "".join(lines)
+        elif offset > 1 or limit is not None:
+            start = offset - 1
             end = start + limit if limit else len(lines)
             lines = lines[start:end]
             data = "".join(lines)

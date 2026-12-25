@@ -3172,7 +3172,7 @@ mod tests {
 		async fn read_text(
 			&self,
 			path: &str,
-			offset: Option<usize>,
+			offset: Option<i64>,
 			limit: Option<usize>,
 		) -> Result<String> {
 			let text = self
@@ -3182,15 +3182,10 @@ mod tests {
 				.get(path)
 				.cloned()
 				.ok_or_else(|| ApiError::new(ErrorCode::NotFound, "file not found"))?;
-			if offset.is_none() && limit.is_none() {
-				return Ok(text);
-			}
-			Ok(text
-				.lines()
-				.skip(offset.unwrap_or(0))
-				.take(limit.unwrap_or(usize::MAX))
-				.collect::<Vec<_>>()
-				.join("\n"))
+			// Same 1-based window semantics as the production Android
+			// workspace (shared helper): offset 1 = first line,
+			// negative = tail, 0 / negative+limit / limit 0 = error.
+			crate::ports::slice_read_text(&text, offset, limit)
 		}
 
 		async fn write_text(&self, path: &str, content: &str) -> Result<()> {
@@ -3244,6 +3239,66 @@ mod tests {
 			self.files.lock().expect("files").remove(rel);
 			Ok(())
 		}
+	}
+
+	#[tokio::test]
+	async fn memory_workspace_matches_production_read_windows() {
+		let mut files = HashMap::new();
+		files.insert("lines.txt".to_string(), "a\r\n\r\nb\nc\n".to_string());
+		let workspace = MemoryWorkspace {
+			files: Mutex::new(files),
+			external: Vec::new(),
+			write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
+			removed_files: Arc::new(Mutex::new(Vec::new())),
+		};
+		// 1-based, byte-faithful (CRLF + trailing newline survive).
+		assert_eq!(
+			workspace
+				.read_text("lines.txt", Some(1), None)
+				.await
+				.expect("offset 1"),
+			"a\r\n\r\nb\nc\n"
+		);
+		assert_eq!(
+			workspace
+				.read_text("lines.txt", Some(2), Some(2))
+				.await
+				.expect("window"),
+			"\r\nb\n"
+		);
+		// Negative without limit = tail; clamped to the whole file.
+		assert_eq!(
+			workspace
+				.read_text("lines.txt", Some(-2), None)
+				.await
+				.expect("tail"),
+			"b\nc\n"
+		);
+		assert_eq!(
+			workspace
+				.read_text("lines.txt", Some(-99), None)
+				.await
+				.expect("tail clamp"),
+			"a\r\n\r\nb\nc\n"
+		);
+		// Invalid windows error instead of silently reinterpreting.
+		for (offset, limit) in [(Some(0), None), (Some(-1), Some(1)), (Some(1), Some(0))] {
+			assert!(
+				workspace
+					.read_text("lines.txt", offset, limit)
+					.await
+					.is_err(),
+				"offset={offset:?} limit={limit:?}"
+			);
+		}
+		// Beyond EOF mirrors the production message.
+		assert_eq!(
+			workspace
+				.read_text("lines.txt", Some(5), None)
+				.await
+				.expect("beyond EOF"),
+			"Line 5 is beyond end of file (4 lines total). Use :1 to read from the start, or :4 to read the last line."
+		);
 	}
 
 	struct MemoryShell;
@@ -6047,7 +6102,7 @@ mod tests {
 		async fn read_text(
 			&self,
 			path: &str,
-			_offset: Option<usize>,
+			_offset: Option<i64>,
 			_limit: Option<usize>,
 		) -> Result<String> {
 			// Missing files (e.g. context-file probes at turn start)
@@ -7673,7 +7728,7 @@ mod tests {
 		async fn read_text(
 			&self,
 			path: &str,
-			offset: Option<usize>,
+			offset: Option<i64>,
 			limit: Option<usize>,
 		) -> Result<String> {
 			let count = {

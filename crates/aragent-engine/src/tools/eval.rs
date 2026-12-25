@@ -273,7 +273,7 @@ mod tests {
 		async fn read_text(
 			&self,
 			_path: &str,
-			_offset: Option<usize>,
+			_offset: Option<i64>,
 			_limit: Option<usize>,
 		) -> Result<String> {
 			Err(ApiError::new(ErrorCode::NotFound, "file not found"))
