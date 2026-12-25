@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
@@ -1843,8 +1842,12 @@ private fun DiffLinesView(
             when (row) {
                 is DiffDisplayRow.Gap -> {
                     Row(
+                        // Conditional fill like Line rows: inside the
+                        // inline diff's horizontal-scroll box an
+                        // unconditional fillMaxWidth would measure
+                        // against infinite width.
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .then(if (softWrap) Modifier.fillMaxWidth() else Modifier)
                             .heightIn(min = 48.dp)
                             .clickable { expandGap(row.gapIndex) },
                         verticalAlignment = Alignment.CenterVertically,
