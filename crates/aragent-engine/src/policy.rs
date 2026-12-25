@@ -80,9 +80,15 @@ impl PolicyConfig {
 /// can retune the matrix at runtime (`set_override` /
 /// `remove_override` / `replace_config`) while `evaluate` snapshots
 /// the effective action under a brief read lock.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ToolPolicy {
 	config: RwLock<PolicyConfig>,
+}
+
+impl Clone for ToolPolicy {
+	fn clone(&self) -> Self {
+		Self::new(self.config())
+	}
 }
 
 impl ToolPolicy {

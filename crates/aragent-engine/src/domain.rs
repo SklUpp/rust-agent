@@ -1317,8 +1317,8 @@ pub struct ModelRequest<'a> {
 	pub model: String,
 	/// Owned system-context prefix, sent before `messages`.
 	pub system_messages: Vec<Message>,
-	/// History messages: borrowed from the actor's stored history on
-	/// the per-step path, owned for one-off requests (compaction).
+	/// History messages: materialized from the actor's typed history
+	/// entries per step (owned snapshot; one-off requests also owned).
 	pub messages: std::borrow::Cow<'a, [Message]>,
 	/// Date/cwd-prepended replacement for `messages[index]` (the first
 	/// user message): only this one clone is built per step, the
