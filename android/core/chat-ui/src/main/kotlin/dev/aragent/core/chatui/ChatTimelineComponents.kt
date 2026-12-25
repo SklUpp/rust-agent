@@ -387,10 +387,10 @@ fun AssistantMessageCard(
 
                 if (message.text.isNotEmpty()) {
                     if (message.streaming) {
-                        // Plain text while streaming: merged thinking
-                        // segments containing the streaming message stay
-                        // in the feed (the unmerged tail lives in the
-                        // bottom dock); markdown lands at finalization.
+                        // Plain text while streaming (feature/chat host
+                        // path and any non-docked streaming row): markdown
+                        // lands at finalization when the flag clears. The
+                        // agent-app docked path filters these rows out.
                         Text(
                             text = message.text,
                             style = MaterialTheme.typography.bodyMedium,

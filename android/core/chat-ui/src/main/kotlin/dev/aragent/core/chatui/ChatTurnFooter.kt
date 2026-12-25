@@ -156,6 +156,7 @@ fun ChatTurnFooter(
         ) {
             Row(
                 modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
                 // CenterVertically: the duration pill is ~4dp taller
                 // than labelSmall text; Top left its baseline ~2dp low.
                 verticalAlignment = Alignment.CenterVertically,
