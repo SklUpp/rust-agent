@@ -3,6 +3,7 @@ package dev.aragent.core.chatui
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
@@ -191,11 +192,18 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
     )
 }
 
-/** Turn-duration pill label: suppressed while running (the live exec
- *  pill already ticks); on settled turns always rendered alongside
- *  the exec pill, even when both labels coincide. */
+/** Turn-duration pill label: null while running (the live exec pill
+ *  ticks; a second ticking pill would flicker). On settled turns it
+ *  renders ALWAYS next to the exec pill (user QA: turn time was
+ *  missing on device even when the aggregate pill showed). */
 internal fun turnPillLabelOf(digest: TurnDigest): String? =
     if (digest.isRunning) null else digest.durationMs?.let { formatDuration(it) }
+
+/** A settled digest whose TURN ended cancelled/interrupted: driven by
+ *  the turn outcome, not per-tool any-match (a steering-skipped tool
+ *  mid-turn must not paint a completed digest red+square). */
+internal fun digestIsCancelled(outcome: ChatTurnOutcome): Boolean =
+    outcome == ChatTurnOutcome.Cancelled || outcome == ChatTurnOutcome.Interrupted
 
 /** Aggregate time pill for the digest header. Settled turns render a
  *  static label (the ticker is never read); while any tool runs,
@@ -224,32 +232,57 @@ internal fun DigestTimePill(tools: List<ToolRun>, modifier: Modifier = Modifier)
 fun TurnDigestRow(
     turnKey: String,
     tools: List<ToolRun>,
-    /** Renders a single tool as its own flat card inside the expanded
-     *  digest (completed turns visually live here, not as loose feed cards). */
+    /** Turn outcome from the backend summary; drives the cancelled
+     *  indicator. Defaults Completed (live/running rows). */
+    outcome: ChatTurnOutcome = ChatTurnOutcome.Completed,
+    /** Single-child runs render the tool directly (no digest chrome
+     *  double-wrap); multi-tool runs expand into flat cards. */
     toolCardsContent: @Composable (List<ToolRun>) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     if (tools.isEmpty()) return
+    if (tools.size == 1) {
+        // Tool #1 renders as its own plain card (stable identity with
+        // the pre-digest era); the wrapper only appears at >=2 tools
+        // INSIDE this composable, so no row type/key swap occurs —
+        // LazyColumn still sees one TurnDigest row whose content
+        // grows a header + siblings.
+        Box(modifier = modifier.fillMaxWidth()) {
+            toolCardsContent(tools)
+        }
+        return
+    }
     val digest = androidx.compose.runtime.remember(tools) {
         summarizeTurnDigest(tools)
     }
     var expanded by rememberSaveable(turnKey) { mutableStateOf(false) }
     // Turn duration pill (footer turn-time stays textual): same pill
     // style, immediately after the execution-time pill. While running
-    // the exec pill already ticks live, so the turn pill is suppressed
-    // (it would flicker between spans); on settled turns it renders
-    // only when its label differs from the aggregate exec label
-    // (identical duplicates read as a rendering bug).
+    // the exec pill already ticks live, so the turn pill is suppressed;
+    // on settled turns both pills always render (QA: identical labels
+    // are preferable to a missing turn time).
     val turnPillLabel = turnPillLabelOf(digest)
-    val aggregateLabel = if (digest.isRunning) null else aggregatePillLabel(tools)
+    // Cancelled turn: red 3dp left indicator + square corners while
+    // the indicator is active; plain rounded card otherwise.
+    val cancelled = !digest.isRunning && digestIsCancelled(outcome)
     // While running, size animation is gated off (below) so ticking pill width and streaming card growth don't animate; expand/collapse animates via the inner fold.
-    Column(
-        modifier = Modifier
-            .then(if (!digest.isRunning) Modifier.animateContentSize() else Modifier)
-            .fillMaxWidth()
-            .clip(MaterialTheme.shapes.small)
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .then(if (!digest.isRunning) Modifier.animateContentSize() else Modifier)
+                .fillMaxWidth()
+                .clip(if (cancelled) RoundedCornerShape(0.dp) else MaterialTheme.shapes.small)
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .drawBehind {
+                    if (cancelled) {
+                        drawRect(
+                            color = MaterialTheme.colorScheme.error,
+                            topLeft = androidx.compose.ui.geometry.Offset(0f, 0f),
+                            size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height),
+                        )
+                    }
+                }
+                .padding(horizontal = LocalAragentSpacingTokens.current.xs),
     ) {
         val expandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
         Row(
@@ -305,19 +338,26 @@ fun TurnDigestRow(
                 overflow = TextOverflow.Ellipsis,
             )
             DigestTimePill(tools)
-            turnPillLabel?.takeIf { it != aggregateLabel }?.let { TimePill(label = it) }
-            ChevronGlyph(expanded = expanded)
+            // Turn pill always renders on settled turns (QA), even
+            // when its label equals the aggregate exec label.
+            turnPillLabel?.let { TimePill(label = it) }
+            if (expanded) {
+                ChevronGlyph(expanded = expanded)
+            }
         }
         FoldVisibility(visible = expanded) {
             // One low-tone container groups the turn's flat tool cards;
-            // the inner cards keep their own surfaceContainer look.
+            // the inner cards keep their own surfaceContainer look
+            // (hierarchy ladder: background < digest Low < cards
+            // Container — one step apart, never bright; nesting is
+            // readable by tone alone).
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = LocalAragentSpacingTokens.current.xs, bottom = LocalAragentSpacingTokens.current.xs)
                     .clip(MaterialTheme.shapes.small)
                     .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                    .padding(horizontal = LocalAragentSpacingTokens.current.xs, vertical = LocalAragentSpacingTokens.current.sm),
+                    .padding(horizontal = LocalAragentSpacingTokens.current.xxs, vertical = LocalAragentSpacingTokens.current.sm),
             ) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -328,6 +368,7 @@ fun TurnDigestRow(
                     }
                 }
             }
+        }
         }
     }
 }

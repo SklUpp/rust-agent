@@ -69,12 +69,14 @@ data class ChatTurnSummary(
 
 /**
  * Pure collapsed-footer segment keys: in/out + cache (always, once usage
- * is known) plus duration when positive. No token segments when
- * [ChatTurnSummary.tokensIn] is null (no usage known) or no assistant.
+ * is known) plus the throughput rate when computable. Duration is NOT
+ * a metric segment anymore — it lives in the left time label next to
+ * the turn start time (user QA: turn time must sit next to the time,
+ * and the rate must never be ellipsized behind `...`).
  */
 internal fun turnFooterCollapsedSegmentKeys(
     summary: ChatTurnSummary,
-    durationMs: Long?,
+    @Suppress("UNUSED_PARAMETER") durationMs: Long?,
 ): List<String> {
     if (!summary.hasAssistant) return emptyList()
     return buildList {
@@ -83,17 +85,16 @@ internal fun turnFooterCollapsedSegmentKeys(
             add("out")
             add("cache")
         }
-        if (durationMs != null && durationMs > 0L) add("duration")
+        val requestDurationMs = summary.requestDurationMs
+        val tokensOut = summary.tokensOut
+        if (requestDurationMs != null && requestDurationMs > 100L && tokensOut != null && tokensOut > 0L) {
+            add("rate")
+        }
     }
 }
 
 /** Pure expanded-detail segment keys (everything not collapsed). */
 internal fun turnFooterDetailSegmentKeys(summary: ChatTurnSummary): List<String> = buildList {
-    val requestDurationMs = summary.requestDurationMs
-    val tokensOut = summary.tokensOut
-    if (requestDurationMs != null && requestDurationMs > 100L && tokensOut != null && tokensOut > 0L) {
-        add("rate")
-    }
     if ((summary.cost ?: 0.0) > 0.0) add("cost")
     if ((summary.premiumRequests ?: 0L) > 0L) add("premium")
 }
@@ -119,13 +120,14 @@ fun ChatTurnFooter(
     } else {
         null
     }
+    // Duration ALWAYS sits next to the turn start time (user QA),
+    // regardless of assistant presence; it is never part of the
+    // metrics row (whose segments may ellipsize — duration may not).
     val timeLabel = buildString {
         append(time ?: "")
-        if (!summary.hasAssistant) {
-            durationMs?.takeIf { it > 0L }?.let { elapsed ->
-                if (isNotEmpty()) append(" | ")
-                append(formatDuration(elapsed))
-            }
+        durationMs?.takeIf { it > 0L }?.let { elapsed ->
+            if (isNotEmpty()) append(" | ")
+            append(formatDuration(elapsed))
         }
     }
     val showMetrics = summary.hasAssistant
@@ -147,7 +149,10 @@ fun ChatTurnFooter(
         modifier = modifier
             .fillMaxWidth()
             .clickable { metricsExpanded = !metricsExpanded }
-            .padding(top = 0.dp, bottom = LocalAragentSpacingTokens.current.xxl),
+            // Was bottom=xxl (32dp): text sat high in its block and the
+            // gap to the next block ballooned to 44dp. xs/md restores
+            // the feed rhythm (audit: 20-24dp total to next block).
+            .padding(top = LocalAragentSpacingTokens.current.xs, bottom = LocalAragentSpacingTokens.current.md),
         verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
     ) {
         Row(
@@ -236,18 +241,9 @@ private fun TurnMetricsRow(
             key = "cache",
         )
     }
-    // Collapsed footer shows the token segments (in/out, above) alongside
-    // duration (status/time live in the footer row to its left); the
-    // remaining segments stay in the expanded details behind the tap.
-    val durationSegment = durationMs?.takeIf { it > 0L }?.let { elapsed ->
-        val elapsedText = formatDuration(elapsed)
-        TurnMetricSegment(
-            AragentIcons.Outlined.Clock,
-            elapsedText,
-            stringResource(R.string.chat_metrics_duration, elapsedText),
-            key = "duration",
-        )
-    }
+    // Duration lives in the left time label now (see ChatTurnFooter);
+    // no duration segment here. Rate is a collapsed segment (key list);
+    // cost/premium stay in expanded details.
     // Throughput over summed per-request durations (OMP usage-row.ts:64-69:
     // rate only when duration > 100ms), never over the whole multi-step
     // turn wall-clock, which includes tool execution and idle gaps.
@@ -278,73 +274,77 @@ private fun TurnMetricsRow(
             key = "premium",
         )
     }
-    // One Text with inline icon placeholders: single-line end ellipsis is
-    // guaranteed by the text layout (segment Rows could measure later
-    // segments to zero width instead), and one semantics node carries
-    // labeled descriptions (in/out/cache/duration/rate) for TalkBack.
-    // Collapsed shows in/out/cache tokens plus duration; rate/
-    // cost/premium are details behind the footer tap (cache appears
-    // once, in the collapsed line only).
-    val tint = MaterialTheme.colorScheme.onSurfaceVariant
-    val iconSize = with(LocalDensity.current) { LocalAragentDimensTokens.current.iconSm.toSp() }
+    // Segment Row, NOT one ellipsizing Text (user QA: the clock/rate
+    // metric was cut to `...` in both collapsed and expanded views).
+    // Token segments (in/out/cache) may ellipsize under real pressure
+    // (weight fill=false); the rate segment carries NO weight and
+    // overflow=Visible — intrinsic width, never truncated, in BOTH
+    // states. Footer tint sits one step dimmer than block fills
+    // (hierarchy ladder: background < footer < ContainerLow < ...).
+    val spacing = LocalAragentSpacingTokens.current
+    val tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+    val metricStyle = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
     val collapsedKeys = turnFooterCollapsedSegmentKeys(summary, durationMs)
     val detailKeys = turnFooterDetailSegmentKeys(summary)
-    val collapsedSegments = segments.filter { it.key in collapsedKeys } + listOfNotNull(durationSegment)
+    val collapsedSegments = segments.filter { it.key in collapsedKeys }
     val detailSegments = segments.filter { it.key in detailKeys }
-    val inlineContent = collapsedSegments.mapIndexedNotNull { index, segment ->
-        segment.icon?.let { icon ->
-            "icon-$index" to InlineTextContent(
-                Placeholder(iconSize, iconSize, PlaceholderVerticalAlign.Center),
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = tint,
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                )
-            }
-        }
-    }.toMap()
-    val annotated = buildAnnotatedString {
-        collapsedSegments.forEachIndexed { index, segment ->
-            if (index > 0) append(" ")
-            if (segment.icon != null) {
-                appendInlineContent("icon-$index")
-                append("\u2009")
-            }
-            append(segment.text)
-        }
-    }
     val description = (collapsedSegments + detailSegments).joinToString(", ") { it.description }
     Column(modifier = modifier, horizontalAlignment = Alignment.End) {
         if (collapsedSegments.isNotEmpty()) {
-            Text(
-                text = annotated,
-                inlineContent = inlineContent,
-                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                color = tint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.End,
+            Row(
                 modifier = Modifier.semantics(mergeDescendants = true) {
                     contentDescription = description
                 },
-            )
+                horizontalArrangement = Arrangement.spacedBy(spacing.dense, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                collapsedSegments.forEach { segment ->
+                    val neverEllipsize = segment.key == "rate"
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
+                        modifier = if (neverEllipsize) {
+                            Modifier
+                        } else {
+                            Modifier.weight(1f, fill = false)
+                        },
+                    ) {
+                        if (segment.icon != null) {
+                            Icon(
+                                imageVector = segment.icon,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                            )
+                        }
+                        Text(
+                            text = segment.text,
+                            style = metricStyle,
+                            color = tint,
+                            maxLines = 1,
+                            softWrap = !neverEllipsize,
+                            overflow = if (neverEllipsize) TextOverflow.Visible else TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }
         if (showDetails && detailSegments.isNotEmpty()) {
-            Text(
-                text = detailSegments.joinToString(" | ") { it.text },
-                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                color = tint,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.End,
-                modifier = if (collapsedSegments.isEmpty()) {
-                    Modifier.semantics(mergeDescendants = true) { contentDescription = description }
-                } else {
-                    Modifier
-                },
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(spacing.dense, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                detailSegments.forEach { segment ->
+                    Text(
+                        text = segment.text,
+                        style = metricStyle,
+                        color = tint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }

@@ -556,6 +556,31 @@ object AragentIcons {
                 close()
             }
         }
+        /** Empty todo square (pending): hollow square, stroke only. */
+        val CheckBoxOutline: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.CheckBoxOutline") {
+                moveTo(4.0f, 4.0f)
+                lineTo(20.0f, 4.0f)
+                lineTo(20.0f, 20.0f)
+                lineTo(4.0f, 20.0f)
+                close()
+            }
+        }
+        /** Checked todo square: check glyph at todo-icon size, tint
+         *  inherited (neutral for done-pending states; completed uses
+         *  this with success tint for the green-check state). */
+        val CheckBoxChecked: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.CheckBoxChecked") {
+                moveTo(4.0f, 4.0f)
+                lineTo(20.0f, 4.0f)
+                lineTo(20.0f, 20.0f)
+                lineTo(4.0f, 20.0f)
+                close()
+                moveTo(8.0f, 12.5f)
+                lineTo(11.0f, 15.5f)
+                lineTo(16.5f, 8.5f)
+            }
+        }
         val ChevronRight: ImageVector by lazy {
             aragentIcon("Outlined.ChevronRight") {
                 moveTo(10.0f, 6.0f)

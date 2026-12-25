@@ -790,7 +790,11 @@ internal fun askBodyText(args: Map<String, JsonValue>?, tool: ToolRun): String? 
         single?.trim()?.takeIf { it.isNotEmpty() }?.let { lines += it }
     }
     if (lines.isEmpty()) return null
-    val answers = tool.output.trim()
+    // Cancelled ask (user QA): the header row turns red; the body
+    // never shows the `cancelled: operation cancelled` error text.
+    val cancelled = tool.errorCode.equals("cancelled", true) ||
+        tool.errorCode.equals("canceled", true) || tool.isError && tool.output.contains("cancelled", ignoreCase = true)
+    val answers = if (cancelled) "" else tool.output.trim()
     return if (answers.isEmpty()) {
         lines.joinToString("\n")
     } else {

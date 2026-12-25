@@ -205,10 +205,47 @@ internal fun runningElapsedTickEnabled(tool: ToolRun): Boolean =
 internal fun toolPillLabel(tool: ToolRun, nowMs: Long): String? {
     if (tool.running) return runningElapsedLabel(tool, nowMs)
     val start = tool.startedAt ?: tool.createdAt ?: return null
-    val finish = tool.finishedAt ?: return null
+    // Interrupted tools may lack finished_at (engine fold gap):
+    // fall back to createdAt so the pill still shows a duration
+    // instead of appearing only after re-scroll/reload (QA). The
+    // backend `duration_ms` field (planner contract A) replaces
+    // this arithmetic entirely.
+    val finish = tool.finishedAt ?: tool.createdAt ?: return null
     val elapsedMs = finish - start
     if (elapsedMs < 0L) return null
     return formatDuration(elapsedMs)
+}
+
+/** Zero-width-space break opportunities after path/command
+ *  separators (user QA: header wraps at natural points instead of
+ *  horizontal scroll). Break AFTER: `/` (not `//` scheme), `_`, `-`,
+ *  `=`, `,` between non-spaces; `.`/`:` between word chars; `&`/`;`/`>`
+ *  shell chains; closing brackets/quotes; and long runs (>18 chars
+ *  without spaces). ZWSP is invisible — pure break hints. */
+internal fun insertHeaderBreaks(text: String): String {
+    if (text.length < 24) return text
+    val out = StringBuilder(text.length + text.length / 8)
+    var runStart = 0
+    for (index in text.indices) {
+        val ch = text[index]
+        out.append(ch)
+        val next = text.getOrNull(index + 1)
+        val breakAfter = when (ch) {
+            '/' -> next != '/' && next != null
+            '_', '-', '=', ',' -> next != null && !next.isWhitespace()
+            '.', ':' -> next != null && next.isLetterOrDigit() && index > 0 && text[index - 1].isLetterOrDigit()
+            '&', ';', '>' -> true
+            ')', ']', '}' -> next != null && !next.isWhitespace()
+            else -> false
+        }
+        val longRun = index - runStart >= 18 && ch.isLetterOrDigit()
+        if (breakAfter || longRun) {
+            out.append('\u200B')
+            runStart = index + 1
+        }
+        if (ch.isWhitespace()) runStart = index + 1
+    }
+    return out.toString()
 }
 
 /** Aggregate duration for a group/digest pill: wall-clock span
@@ -577,10 +614,16 @@ fun ToolExecutionCard(
             MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    // Ask header is a blank tap row (pill + chevron only); its content
-    // lives entirely in the expanded body. Todo keeps a text header.
-    val blankHeader = tool.name.equals("ask", ignoreCase = true)
-    val titleColor = accent
+    // Ask header is a blank tap row (pill only); its content lives in
+    // the expanded body. Todo keeps a text header. Cancelled ask:
+    // the HEADER row itself turns red (user QA) — no `cancelled: …`
+    // text inside the content container.
+    val askCancelled = tool.name.equals("ask", ignoreCase = true) &&
+        !tool.running &&
+        (tool.errorCode.equals("cancelled", true) || tool.errorCode.equals("canceled", true) ||
+            tool.output.contains("cancelled", ignoreCase = true))
+    val blankHeader = tool.name.equals("ask", ignoreCase = true) && !askCancelled
+    val titleColor = if (askCancelled) MaterialTheme.colorScheme.error else accent
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     val statusColors = LocalStatusColors.current
@@ -598,7 +641,7 @@ fun ToolExecutionCard(
                     onLongClick = { menuExpanded = true },
                 )
                 .heightIn(min = 20.dp)
-                .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+                .padding(horizontal = LocalAragentSpacingTokens.current.xxs),
             verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {
             val expandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
@@ -618,91 +661,39 @@ fun ToolExecutionCard(
             } else {
                 headerNameText + presentation.headerFirstJoiner
             }
-            Row(
+            Column(
                 modifier = Modifier
+                    .fillMaxWidth()
                     .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
                     .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
                     .padding(horizontal = LocalAragentSpacingTokens.current.xs, vertical = LocalAragentSpacingTokens.current.xs)
                     .semantics { stateDescription = expandStateDescription },
-                verticalAlignment = if (fullShown) Alignment.Top else Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
             ) {
-                val contentButtonShown = expanded && (fullShown || headerHasOverflow || !contentVisible)
-                if (!blankHeader) {
-                    Icon(
-                        imageVector = toolIconFor(tool.name),
-                        contentDescription = null,
-                        tint = titleColor,
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                    )
-                    // Expanded+visible: Row(prefix bold, content box) —
-                    // content never wraps; it sits in ONE commonly
-                    // horizontally-scrollable container (softWrap=false,
-                    // internal newlines preserved for bash/eval), its
-                    // lines aligned at the content start after the
-                    // prefix. Collapsed / expanded+hidden keeps the
-                    // one-line truncated single Text. Bash/eval full
-                    // content is the raw command/code in mono.
-                    if (fullShown) {
-                        Row(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = namePrefix,
-                                style = toolTitleStyle(
-                                    MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    tool.name,
-                                ),
-                                color = accent,
-                                softWrap = false,
-                            )
-                            Box(
-                                modifier = Modifier.weight(1f)
-                                    .horizontalScroll(rememberScrollState()),
-                            ) {
-                                if (useFullCommand) {
-                                    Text(
-                                        text = presentation.fullCommand,
-                                        style = AragentMono.label,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        softWrap = false,
-                                    )
-                                } else {
-                                    Text(
-                                        text = buildAnnotatedString {
-                                            val workspaceRoot = LocalWorkspaceRoot.current
-                                            presentation.headerSegments.forEachIndexed { index, segment ->
-                                                if (index > 0) append(" | ")
-                                                val stripped = if (segment.startsWith("$ ")) {
-                                                    "$ " + segment.removePrefix("$ ").withoutWorkspaceRoot(workspaceRoot)
-                                                } else {
-                                                    segment.withoutWorkspaceRoot(workspaceRoot)
-                                                }
-                                                append(stripped)
-                                            }
-                                            presentation.factsLines.forEach { fact ->
-                                                append(" | ")
-                                                append(fact)
-                                            }
-                                            if (showsProposed) {
-                                                withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
-                                                    append(" | ")
-                                                    append(proposedLabel)
-                                                }
-                                            } else {
-                                                appendDiffStats(
-                                                    stats = diffStats,
-                                                    addedColor = statusColors.success,
-                                                    removedColor = MaterialTheme.colorScheme.error,
-                                                )
-                                            }
-                                        },
-                                        style = toolTitleStyle(MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal), tool.name),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
-                        }
-                    } else {
+                // Header line 1 (always, same insets in both states):
+                // icon + name + first segment inline; time pill at the
+                // right edge; the ONE expand-affordance button lives
+                // here only while the block is expanded (collapse /
+                // content toggle). Collapsed blocks offer no header
+                // button — the whole-block tap expands them, per the
+                // tap-to-expand contract. Line 2 (expanded only,
+                // content visible): the remaining header content wraps
+                // onto its own line with a small indent relative to the
+                // header text (after the icon), breaking at natural
+                // points (see headerBreakOpportunities) instead of the
+                // old common horizontal scroll.
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                ) {
+                    if (!blankHeader) {
+                        Icon(
+                            imageVector = toolIconFor(tool.name),
+                            contentDescription = null,
+                            tint = titleColor,
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                        )
+                        val firstSegment = presentation.headerSegments.firstOrNull()
                         Text(
                             text = buildAnnotatedString {
                                 withStyle(
@@ -714,72 +705,105 @@ fun ToolExecutionCard(
                                 ) {
                                     append(headerNameText)
                                 }
-                                val workspaceRoot = LocalWorkspaceRoot.current
-                                presentation.headerSegments.forEachIndexed { index, segment ->
-                                    append(if (index == 0) presentation.headerFirstJoiner else " | ")
-                                    val stripped = if (segment.startsWith("$ ")) {
-                                        "$ " + segment.removePrefix("$ ").withoutWorkspaceRoot(workspaceRoot)
-                                    } else {
-                                        segment.withoutWorkspaceRoot(workspaceRoot)
-                                    }
-                                    append(
-                                        if (tool.name.equals("todo", ignoreCase = true)) {
-                                            endTruncate(stripped)
-                                        } else {
-                                            middleTruncate(stripped)
-                                        },
-                                    )
+                                if (firstSegment != null) {
+                                    append(presentation.headerFirstJoiner)
+                                    append(firstSegment.withoutWorkspaceRoot(LocalWorkspaceRoot.current))
                                 }
-                                presentation.factsLines.forEach { fact ->
-                                    append(" | ")
-                                    append(fact)
-                                }
-                                if (showsProposed) {
-                                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
+                                if (!expanded) {
+                                    val workspaceRoot = LocalWorkspaceRoot.current
+                                    presentation.headerSegments.drop(1).forEach { segment ->
                                         append(" | ")
-                                        append(proposedLabel)
+                                        append(segment.withoutWorkspaceRoot(workspaceRoot))
                                     }
-                                } else {
-                                    appendDiffStats(
-                                        stats = diffStats,
-                                        addedColor = statusColors.success,
-                                        removedColor = MaterialTheme.colorScheme.error,
-                                    )
+                                    presentation.factsLines.forEach { fact ->
+                                        append(" | ")
+                                        append(fact)
+                                    }
+                                    if (showsProposed) {
+                                        withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
+                                            append(" | ")
+                                            append(proposedLabel)
+                                        }
+                                    } else {
+                                        appendDiffStats(
+                                            stats = diffStats,
+                                            addedColor = statusColors.success,
+                                            removedColor = MaterialTheme.colorScheme.error,
+                                        )
+                                    }
                                 }
                             },
                             style = toolTitleStyle(MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal), tool.name),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            onTextLayout = { layout -> headerHasOverflow = layout.hasVisualOverflow },
                             modifier = Modifier.weight(1f),
                         )
-                    }
-                    ToolTimePill(tool)
-                    if (contentButtonShown) {
-                        HeaderExpandIconButton(contentShown = fullShown) {
-                            contentVisible = !contentVisible
+                        // Time pill (execution duration of THIS element)
+                        // always at the right edge, before the buttons.
+                        ToolTimePill(tool)
+                        if (expanded) {
+                            HeaderExpandIconButton(contentShown = fullShown) {
+                                contentVisible = !contentVisible
+                            }
                         }
-                    }
-                    if (isBashTool && tool.running && onStopTurn != null) {
-                        IconButton(
-                            onClick = onStopTurn,
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                        ) {
-                            Icon(
-                                imageVector = AragentIcons.Outlined.Stop,
-                                contentDescription = stringResource(R.string.stop_command),
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                            )
+                        if (isBashTool && tool.running && onStopTurn != null) {
+                            IconButton(
+                                onClick = onStopTurn,
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                            ) {
+                                Icon(
+                                    imageVector = AragentIcons.Outlined.Stop,
+                                    contentDescription = stringResource(R.string.stop_command),
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                                )
+                            }
                         }
+                    } else {
+                        // Ask blank header: pill only, NO expand button
+                        // (audit Req4b: the button toggled contentVisible
+                        // which blankHeader bodies ignore — dead control).
+                        Spacer(modifier = Modifier.weight(1f))
+                        ToolTimePill(tool)
                     }
-                } else {
-                    Spacer(modifier = Modifier.weight(1f))
-                    ToolTimePill(tool)
                 }
-                if (!contentButtonShown) {
-                    ChevronGlyph(expanded = expanded)
+                if (fullShown && !blankHeader) {
+                    val restText = buildString {
+                        presentation.headerSegments.drop(1).forEach { segment ->
+                            append(" | ")
+                            append(segment.withoutWorkspaceRoot(LocalWorkspaceRoot.current))
+                        }
+                        presentation.factsLines.forEach { fact ->
+                            append(" | ")
+                            append(fact)
+                        }
+                        if (showsProposed) {
+                            append(" | ")
+                            append(proposedLabel)
+                        } else if (diffStats != null) {
+                            append(" [+")
+                            append(diffStats.first.toString())
+                            append("/−")
+                            append(diffStats.second.toString())
+                            append("]")
+                        }
+                    }
+                    val fullCommandText = if (useFullCommand) presentation.fullCommand else restText
+                    // Wrap, don't scroll (user QA): softWrap breaks only
+                    // at spaces/hyphens; insert zero-width spaces after
+                    // path/command separators so long tokens (URLs,
+                    // paths, `cd x && cargo …`) fold at natural points.
+                    val wrappedText = insertHeaderBreaks(fullCommandText)
+                    if (fullCommandText.isNotBlank() || useFullCommand) {
+                        Text(
+                            text = wrappedText,
+                            style = if (useFullCommand) AragentMono.label else toolTitleStyle(MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal), tool.name),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            softWrap = true,
+                            modifier = Modifier.fillMaxWidth().padding(start = LocalAragentSpacingTokens.current.lg),
+                        )
+                    }
                 }
             }
             FoldVisibility(visible = expanded) {
@@ -1405,6 +1429,29 @@ private fun GrepGroupsView(
             )
         }
     }
+}
+
+/** Todo status glyph (user QA): hollow square = pending, square+check
+ *  = in-progress (neutral check), GREEN square+check = completed.
+ *  Blocked keeps the error `!` in a square frame via CheckBoxOutline
+ *  tinted error; abandoned dims the outline. Single source for the
+ *  todo floating bar and the todo tool-card body. */
+@Composable
+internal fun TodoStatusIcon(status: String, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val (icon, tint) = when (status) {
+        "completed" -> AragentIcons.Outlined.CheckBoxChecked to AragentStatusColors.current.success
+        "in_progress" -> AragentIcons.Outlined.CheckBoxChecked to colors.onSurface
+        "blocked" -> AragentIcons.Outlined.CheckBoxOutline to colors.error
+        "abandoned" -> AragentIcons.Outlined.CheckBoxOutline to colors.onSurfaceVariant.copy(alpha = 0.6f)
+        else -> AragentIcons.Outlined.CheckBoxOutline to colors.onSurfaceVariant.copy(alpha = 0.75f)
+    }
+    Icon(
+        imageVector = icon,
+        contentDescription = null,
+        tint = tint,
+        modifier = modifier.size(LocalAragentDimensTokens.current.iconSm),
+    )
 }
 
 /** One `details.images` entry (host shape: base64 `data` + `mimeType`;

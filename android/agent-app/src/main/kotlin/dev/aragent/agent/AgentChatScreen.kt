@@ -491,12 +491,23 @@ private fun ChatContent(
         }
     }
     val turnRows = remember(state.timeline, state.running, state.turnSummaries, streamingMessage) {
+        val allRows = buildTimelineRows(state.timeline, state.running, state.turnSummaries)
         val streamingId = streamingMessage?.message?.id
-        buildTimelineRows(state.timeline, state.running, state.turnSummaries)
-            .filterNot { row ->
-                streamingId != null && row is TimelineRow.Entry &&
-                    (row.entry as? ChatTimelineItem.Message)?.message?.id == streamingId
+        if (streamingId == null) {
+            allRows
+        } else {
+            // Membership filter (audit Req3): drop the row only when it
+            // IS the unmerged streaming message. A merged thinking
+            // segment that merely CONTAINS the streaming message must
+            // stay in the feed — filtering it made thinking blocks
+            // vanish while streaming and pop back at finalization.
+            allRows.filterNot { row ->
+                row is TimelineRow.Entry &&
+                    (row.entry as? ChatTimelineItem.Message)?.message?.let { message ->
+                        message.id == streamingId && row.thinkingParts.size <= 1
+                    } == true
             }
+        }
     }
     val density = LocalDensity.current
     val stickEnterPx = remember(density) { with(density) { 160.dp.roundToPx() } }
@@ -518,9 +529,13 @@ private fun ChatContent(
             workingSinceMs = null
         }
     }
+    // Programmatic-scroll guard for the stick machine: follow/jump/send
+    // scrolls set this so their own emissions never read as user intent.
+    var programmaticScroll by remember { mutableStateOf(false) }
     // One scroll snapshot flow drives stick-to-bottom, snap-to-end and
     // the jump pill (was three effects reading layoutInfo in composition).
     LaunchedEffect(listState) {
+        var prevTotal = 0
         snapshotFlow {
             val info = listState.layoutInfo
             val lastVisible = info.visibleItemsInfo.lastOrNull()
@@ -548,25 +563,36 @@ private fun ChatContent(
                 distanceFromBottomPx = lastDistance,
                 viewportHeightPx = info.viewportEndOffset - info.viewportStartOffset,
                 isScrollInProgress = listState.isScrollInProgress,
+                // Captured inside the snapshot (it is snapshot state);
+                // reading live at collect time raced the layout pass.
+                atContentEnd = info.totalItemsCount > 0 && !listState.canScrollForward,
             )
         }.collect { (stickTriple, jumpSnapshot) ->
             val (total, isLastVisible, _) = stickTriple
-            // Deterministic pinned machine on EVERY emission (incl. the
-            // missing clear: last item below fold -> unpinned). The old
-            // branches never cleared stick in that state, so a later row
-            // insert animated a sharp yank to the end.
+            val contentGrew = total > prevTotal
+            prevTotal = total
             stickToBottom = nextStickToBottom(
                 prev = stickToBottom,
                 distancePx = jumpSnapshot.distanceFromBottomPx,
-                atContentEnd = total > 0 && !listState.canScrollForward,
+                atContentEnd = jumpSnapshot.atContentEnd,
                 hasItems = total > 0,
                 isLastItemVisible = jumpSnapshot.isLastItemVisible,
                 isScrollInProgress = jumpSnapshot.isScrollInProgress,
                 stickEnterPx = stickEnterPx,
                 stickExitPx = stickExitPx,
+                programmaticScroll = programmaticScroll,
+                contentGrew = contentGrew,
             )
-            if (stickToBottom && isLastVisible && !jumpSnapshot.isScrollInProgress) {
-                listState.scrollToItem(total - 1, Int.MAX_VALUE)
+            // Follow regardless of last-item visibility while pinned:
+            // a fresh append sits below the fold by definition, and the
+            // old isLastVisible gate meant the follow never fired.
+            if (stickToBottom && !jumpSnapshot.isScrollInProgress) {
+                programmaticScroll = true
+                try {
+                    listState.scrollToItem(total - 1, Int.MAX_VALUE)
+                } finally {
+                    programmaticScroll = false
+                }
             }
             showJumpToLatest = shouldShowJumpToLatest(
                 isLastItemFullyVisible = jumpSnapshot.isLastItemFullyVisible,
@@ -577,17 +603,7 @@ private fun ChatContent(
                 isScrollInProgress = jumpSnapshot.isScrollInProgress,
                 previouslyShown = showJumpToLatest,
             )
-            // Same snapshot flow: thin 4dp scrim above the composer, alpha
-            // fades in over the last 15dp from the feed bottom (see
-            // scrimAlphaFor). When scrolled away from the bottom
-            // (canScrollForward), the taller gradient scrim at the render
-            // site takes over instead.
-            scrolledAwayFromBottom = total > 0 && listState.canScrollForward
-            scrimAlpha = scrimAlphaFor(
-                distancePx = jumpSnapshot.distanceFromBottomPx,
-                fadePx = scrimFadePx,
-                hasItems = total > 0,
-            )
+            scrolledAwayFromBottom = total > 0 && jumpSnapshot.atContentEnd.not()
         }
     }
     // No animate-on-row-change effect: it fired on every streaming insert
@@ -777,6 +793,7 @@ private fun ChatContent(
                         is TimelineRow.TurnDigest -> TurnDigestRow(
                             turnKey = row.key,
                             tools = row.tools,
+                            outcome = row.outcome,
                             toolCardsContent = { tools ->
                                 ToolExecutionCard(
                                     tool = tools.first(),
@@ -790,37 +807,32 @@ private fun ChatContent(
                 }
             }
             }
-            // Scrim anchored at the bottom of the feed box (the edge
-            // directly above the composer dock). Pinned to the bottom:
-            // subtle 4dp strip, alpha 0 at the feed bottom ramping to 1
-            // by 15dp from bottom (see scrimAlphaFor). Scrolled away
-            // from the bottom (canScrollForward): a 48dp gradient from
-            // transparent to solid surfaceContainerHigh at the composer
-            // edge, so the fade stays visible instead of a near-black
-            // strip on the dark background. Overlay only: no layout
-            // shift, no pointer handling.
+            // Fade above the composer (audit Req1): ONE always-rendered
+            // gradient while scrolled away from bottom, anchored at the
+            // feed bottom edge — NOT two modes (old 48dp solid
+            // surfaceContainerHigh block + 4dp strip popped at the
+            // boundary and drew a hard bright contour at the composer
+            // edge). 32dp tall (< old 48dp), peak alpha 0.72 of the
+            // FEED tone (background, not the brightest container step),
+            // long transparent ramp (0→60% transparent) so the fade
+            // starts far above and eases down gently. Overlay only:
+            // no layout shift, no pointer handling.
             if (scrolledAwayFromBottom) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .height(32.dp)
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = scrimAlpha),
+                                colorStops = arrayOf(
+                                    0f to Color.Transparent,
+                                    0.6f to MaterialTheme.colorScheme.background.copy(alpha = 0.18f),
+                                    0.85f to MaterialTheme.colorScheme.background.copy(alpha = 0.45f),
+                                    1f to MaterialTheme.colorScheme.background.copy(alpha = 0.72f),
                                 ),
                             ),
                         ),
-                )
-            } else if (scrimAlpha > 0f) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .background(MaterialTheme.colorScheme.background.copy(alpha = scrimAlpha)),
                 )
             }
             if (showJumpToLatest && turnRows.isNotEmpty()) {
@@ -832,7 +844,28 @@ private fun ChatContent(
                         stickToBottom = true
                         showJumpToLatest = false
                         attachScope.launch {
-                            listState.animateScrollToItem(turnRows.lastIndex, Int.MAX_VALUE)
+                            // Distance-proportional tween (user QA:
+                            // smoother than the default spec's end-fling):
+                            // ~0.45ms/px clamped to [220, 900]ms, easing out.
+                            val distancePx = listState.layoutInfo.visibleItemsInfo
+                                .lastOrNull()?.let { last ->
+                                    (listState.layoutInfo.totalItemsCount - 1 - last.index) *
+                                        (last.size.coerceAtLeast(1))
+                                } ?: 0
+                            val durationMs = (distancePx * 0.45f).toInt().coerceIn(220, 900)
+                            programmaticScroll = true
+                            try {
+                                listState.animateScrollToItem(
+                                    turnRows.lastIndex,
+                                    Int.MAX_VALUE,
+                                    animationSpec = androidx.compose.animation.core.tween(
+                                        durationMillis = durationMs,
+                                        easing = androidx.compose.animation.core.FastOutSlowInEasing,
+                                    ),
+                                )
+                            } finally {
+                                programmaticScroll = false
+                            }
                         }
                     },
                     modifier = Modifier
@@ -1446,13 +1479,17 @@ internal sealed interface TimelineRow {
         override val key: String get() = "turn-meta-$lastEntryKey"
     }
 
-    /** Actions digest for one run of >=2 consecutive tools, placed at the
-     *  run's position in the feed (live from the first tool). Its expanded
-     *  categories render the run's tool cards. */
+    /** Actions digest wrapper for one run of consecutive tools, placed
+     *  at the run's position in the feed (live from the first tool).
+     *  Uniform from tool #1 — no type/key swap at tool #2 (audit Req3). */
     data class TurnDigest(
         val turnKey: String,
         val summary: ChatTurnSummary,
         val tools: List<ToolRun>,
+        /** Settled turn outcome drives the cancelled indicator/square
+         *  (audit Req8: per-tool any-match false-positives on
+         *  steering-skipped mid-turn tools). */
+        val outcome: ChatTurnOutcome = ChatTurnOutcome.Completed,
     ) : TimelineRow {
         override val key: String get() = "turn-digest-$turnKey"
     }
@@ -1575,8 +1612,14 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifi
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
+            // Summary row: whole-row tap toggles (user QA) AND the button
+            // toggles — both affordances on one 40dp-min row.
             Row(
-                modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 40.dp)
+                    .clickable { if (canExpand) listExpanded = !listExpanded }
+                    .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.xxs),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
             ) {
@@ -1632,21 +1675,7 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifi
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
                         ) {
-                            Text(
-                                text = when (item.status) {
-                                    "completed" -> "✓"
-                                    "in_progress" -> "●"
-                                    "blocked" -> "!"
-                                    "abandoned" -> "—"
-                                    else -> "○"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (item.status == "blocked") {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    itemColor
-                                },
-                            )
+                            TodoStatusIcon(status = item.status)
                             Text(
                                 text = if (item.blocker.isNotBlank()) "${item.content} — ${item.blocker}" else item.content,
                                 style = MaterialTheme.typography.bodySmall,
@@ -1672,6 +1701,10 @@ private data class JumpSnapshot(
     val distanceFromBottomPx: Int,
     val viewportHeightPx: Int,
     val isScrollInProgress: Boolean = false,
+    /** Captured inside the snapshotFlow (snapshot state): content end
+     *  at emission time. Reading listState.canScrollForward live at
+     *  collect time raced the layout pass (audit Req3 cause 3). */
+    val atContentEnd: Boolean = false,
 )
 
 /**
@@ -1702,13 +1735,18 @@ internal fun shouldShowJumpToLatest(
 
 /**
  * Stick-to-bottom pinned machine, evaluated on every scroll snapshot.
- * The old inline branches never cleared stick when the last item was
- * below the fold and no scroll was in progress (only clear paths
- * required isLastVisible / isScrollInProgress), leaving stick stale-true
- * for the row-change animate effect to yank on. Rules: empty -> false;
- * at content end -> true; last item not visible -> false;
- * distance <= enter -> true; distance > exit -> false; dead zone
- * between enter and exit keeps [prev].
+ * Rules (audit Req3 — autoscroll died during active work):
+ * - empty -> false; at content end -> true.
+ * - Growth-driven states NEVER clear a pinned stick: last item
+ *   below fold because a NEW row was appended below (prev=true),
+ *   distance > exit because the viewport shrank (StreamingDock /
+ *   TodoFloatingBar appear in the outer Column), or a programmatic
+ *   scroll is in flight — all keep [prev]. Only an explicit user
+ *   scroll counts as intent to unpin: that is exactly
+ *   `isScrollInProgress && !programmaticScroll` with distance > exit
+ *   (or the last item scrolled away upward by the user).
+ * - distance <= enter -> true; user-scroll distance > exit -> false;
+ *   dead zone between enter/exit keeps [prev].
  */
 internal fun nextStickToBottom(
     prev: Boolean,
@@ -1719,12 +1757,18 @@ internal fun nextStickToBottom(
     isScrollInProgress: Boolean = false,
     stickEnterPx: Int,
     stickExitPx: Int,
+    programmaticScroll: Boolean = false,
+    contentGrew: Boolean = false,
 ): Boolean {
     if (!hasItems) return false
     if (atContentEnd) return true
-    if (!isLastItemVisible) return false
     if (distancePx <= stickEnterPx) return true
-    if (isScrollInProgress) return false
+    val userScrolling = isScrollInProgress && !programmaticScroll
+    // Append below the fold / viewport shrink / programmatic flight:
+    // growth is not user intent — keep the previous pin state.
+    if (!userScrolling && (contentGrew || isScrollInProgress)) return prev
+    if (!isLastItemVisible) return false
+    if (userScrolling && distancePx > stickExitPx) return false
     if (distancePx > stickExitPx) return false
     return prev
 }
@@ -1854,15 +1898,14 @@ private fun mergeThinkingMessages(messages: List<ChatMessage>): ChatMessage {
         }
         return acc
     }
-    // Identity follows the streaming message when one is present:
-    // the feed filters the merged row out by streamingMessage id
-    // (streaming dock contract), so a merged row carrying a
-    // finalized first id would render live in the feed.
-    val identity = messages.lastOrNull { it.streaming } ?: first
-    return identity.copy(
+    // Phase-stable identity: ALWAYS the first message id. The feed
+    // filters by membership (thinkingParts size), never by this id,
+    // so the LazyColumn key must not flip first→streaming→first as
+    // deltas land (that disposed/recreated the row = flicker and
+    // lost ThinkingBlock saveable state).
+    return first.copy(
         text = "",
         thinking = messages.joinToString("\n\n") { it.thinking },
-        id = identity.id,
         streaming = messages.any { it.streaming },
         tokensIn = sumLong { it.tokensIn },
         tokensOut = sumLong { it.tokensOut },
@@ -1940,10 +1983,10 @@ internal fun buildTimelineRows(
         val segmentSummary = if (active) null else summarizeTurn(turn, backend)
         val segmentTools = turn.filterIsInstance<ChatTimelineItem.Tool>().map { it.tool }
         // Actions runs: consecutive tools (thinking-only entries do not
-        // break a run; assistant text does). Size >= 2 collapses to one
-        // digest row at the run's position — live from the first tool,
-        // running tools included; size == 1 stays a plain tool card.
-        val runs = toolRunIndices(entries).filter { it.size >= 2 }
+        // break a run; assistant text does). Digest wrapper from tool #1
+        // (audit Req3): the old >=2 collapse swapped row type/key when
+        // the second tool arrived, destroying card #1 = flicker.
+        val runs = toolRunIndices(entries).filter { it.isNotEmpty() }
         val digestByFirst = runs.associateBy { run -> run.first() }
         val swallowed = runs.flatten().toSet()
         entries.forEachIndexed { i, entry ->
@@ -1955,6 +1998,7 @@ internal fun buildTimelineRows(
                     turnKey = tools.first().id,
                     summary = segmentSummary ?: ChatTurnSummary(),
                     tools = tools,
+                    outcome = segmentSummary?.outcome ?: ChatTurnOutcome.Completed,
                 )
             }
             if (i !in swallowed) {

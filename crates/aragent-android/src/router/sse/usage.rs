@@ -117,13 +117,33 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 	let cache_write_top =
 		usage_count_any(usage, &["cache_creation_input_tokens", "cache_write_tokens"]);
 	let deepseek_miss = usage_count(usage, "prompt_cache_miss_tokens");
+	let deepseek_hit = usage_count(usage, "prompt_cache_hit_tokens");
 	// OMP `isDeepSeekUsage`: hit+miss both reported, no explicit write
-	// counter (detail or top-level) defined, and a positive miss.
-	let deepseek_style = usage_count(usage, "prompt_cache_hit_tokens").is_some()
+	// counter (detail or top-level) defined, and a positive miss. The
+	// hit may arrive only inside prompt_tokens_details (B2: top-level
+	// stripped variant) — resolved presence counts.
+	let hit_present = deepseek_hit.is_some()
+		|| nested_usage_count(usage, "prompt_tokens_details", "cached_tokens").is_some();
+	let deepseek_style = hit_present
 		&& deepseek_miss.is_some_and(|miss| miss > 0)
 		&& write_detail.is_none()
 		&& cache_write_top.is_none();
-	let cache_write_tokens = if deepseek_style {
+	// Exclusive-prompt detection (shape F, defense-in-depth): a wire
+	// carrying prompt == miss with a positive hit cannot be inclusive
+	// (inclusive DeepSeek invariant: prompt == hit + miss, per DeepSeek
+	// API docs). Such a prompt is already the uncached remainder:
+	// never subtract the hit, never charge the miss as write. Inert on
+	// every CPA-core wire (CPA passes DeepSeek usage through verbatim,
+	// openai_openai_response.go:38/:52; Claude/Codex translators
+	// synthesize inclusive prompts) — closes the hypothetical at ~6 lines.
+	let exclusive_prompt = match (prompt_tokens, deepseek_hit, deepseek_miss) {
+		(Some(prompt), Some(hit), Some(miss)) => prompt == miss && hit > 0 && prompt != hit.saturating_add(miss),
+		_ => false,
+	};
+	let explicit_write = write_detail.or(cache_write_top);
+	let cache_write_tokens = if exclusive_prompt {
+		explicit_write
+	} else if deepseek_style {
 		None
 	} else {
 		// A defined write count at either level (detail or
@@ -143,24 +163,39 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 			.find(|value| *value > 0)
 			.or_else(|| write_detail.or(cache_write_top).or(miss_fallback))
 	};
-	// `prompt_tokens` is treated as inclusive (prompt =
-	// input + cache-read + cache-write) on every wire seen in
-	// this repo. Switch this branch to exclusive form only on
-	// captured evidence: a raw CPA frame that carries
-	// `input_tokens` with `prompt_tokens == input_tokens` while
-	// Anthropic-style cache counters are also present (so
-	// prompt != input + cache-read + cache-write). No such
-	// fixture exists in `router-android/patches/cpa` or the
-	// router tests today; capture raw SSE usage frames from the
-	// CPA localhost port (one OpenCode Go turn) to decide.
+	// Wire shapes to disjoint (input, cache_read, cache_write), full
+	// prompt counted exactly once (H=hit/read, M=miss, W=write):
+	//  A DeepSeek passthrough {prompt:H+M, hit, miss, details.cached=H}
+	//    -> (M, H, None); CPA openai_openai_response.go:38/:52 verbatim.
+	//  B CPA Claude->OpenAI {prompt:M+H+W, details:{cached:H, cache_write:W}}
+	//    -> (M, H, W); claude_openai_response.go:96 synthesizes prompt.
+	//  C CPA Codex->OpenAI {prompt:P, details:{cached:H, cache_write:W}}
+	//    -> (P-H-W, H, W); codex_openai_response.go:225-229.
+	//  D Anthropic exclusive {input:M, cache_read:H, cache_creation:W}
+	//    (no prompt) -> verbatim; disjoint by construction.
+	//  E Responses native {input:P, input_tokens_details:{cached:H, cache_write:W}}
+	//    -> (P-H-W, H, W): input_tokens inclusive here, so subtract —
+	//    detected by the presence of input_tokens_details (shape D
+	//    carries top-level cache counters, never details).
+	//  F exclusive {prompt:M, hit:H, miss:M} -> (M, H, explicit-or-None).
+	//  G miss-only {prompt:P, miss:M} -> (P-M, None, M) via fallback.
+	let responses_details_present = usage.contains_key("input_tokens_details");
 	let input_tokens = match prompt_tokens {
+		Some(prompt) if exclusive_prompt => Some(prompt),
 		Some(prompt) if deepseek_style => Some(prompt.saturating_sub(cache_read_tokens.unwrap_or(0))),
 		Some(prompt) => Some(
 			prompt
 				.saturating_sub(cache_read_tokens.unwrap_or(0))
 				.saturating_sub(cache_write_tokens.unwrap_or(0)),
 		),
-		None => usage_count(usage, "input_tokens"),
+		None => match usage_count(usage, "input_tokens") {
+			Some(input) if responses_details_present => Some(
+				input
+					.saturating_sub(cache_read_tokens.unwrap_or(0))
+					.saturating_sub(cache_write_tokens.unwrap_or(0)),
+			),
+			other => other,
+		},
 	};
 	let parsed = ModelUsage {
 		input_tokens,

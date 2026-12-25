@@ -1061,6 +1061,53 @@ mod tests {
 		assert_eq!(deepseek_zero_top.cache_read_tokens, Some(800));
 		assert_eq!(deepseek_zero_top.cache_write_tokens, Some(0));
 		assert_eq!(deepseek_zero_top.input_tokens, Some(200));
+		// Shape F (defense-in-depth): exclusive prompt == miss with a
+		// positive hit — input stays verbatim, never miss-as-write.
+		let exclusive = parse_usage(Some(&json!({
+			"prompt_tokens": 200,
+			"completion_tokens": 5,
+			"prompt_cache_hit_tokens": 800,
+			"prompt_cache_miss_tokens": 200,
+		})))
+		.expect("exclusive-prompt usage");
+		assert_eq!(exclusive.cache_read_tokens, Some(800));
+		assert_eq!(exclusive.cache_write_tokens, None);
+		assert_eq!(exclusive.input_tokens, Some(200));
+		// Shape E: Responses-native inclusive input_tokens with
+		// input_tokens_details — subtract read+write.
+		let responses = parse_usage(Some(&json!({
+			"input_tokens": 1000,
+			"output_tokens": 5,
+			"input_tokens_details": {"cached_tokens": 800, "cache_write_tokens": 100},
+		})))
+		.expect("responses usage");
+		assert_eq!(responses.cache_read_tokens, Some(800));
+		assert_eq!(responses.cache_write_tokens, Some(100));
+		assert_eq!(responses.input_tokens, Some(100));
+		// Shape D guard: Anthropic exclusive trio (no details object)
+		// stays verbatim — input is already disjoint.
+		let anthropic = parse_usage(Some(&json!({
+			"input_tokens": 200,
+			"output_tokens": 5,
+			"cache_read_input_tokens": 800,
+			"cache_creation_input_tokens": 100,
+		})))
+		.expect("anthropic usage");
+		assert_eq!(anthropic.input_tokens, Some(200));
+		assert_eq!(anthropic.cache_read_tokens, Some(800));
+		assert_eq!(anthropic.cache_write_tokens, Some(100));
+		// B2 variant: hit only inside prompt_tokens_details (top-level
+		// hit stripped) still selects the DeepSeek branch.
+		let details_hit = parse_usage(Some(&json!({
+			"prompt_tokens": 1000,
+			"completion_tokens": 5,
+			"prompt_tokens_details": {"cached_tokens": 800},
+			"prompt_cache_miss_tokens": 200,
+		})))
+		.expect("details-hit usage");
+		assert_eq!(details_hit.cache_read_tokens, Some(800));
+		assert_eq!(details_hit.cache_write_tokens, None);
+		assert_eq!(details_hit.input_tokens, Some(200));
 	}
 
 
