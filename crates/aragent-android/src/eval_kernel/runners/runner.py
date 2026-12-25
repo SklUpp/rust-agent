@@ -40,6 +40,7 @@ import signal
 import sys
 import threading
 import time
+import tokenize
 import traceback
 from typing import Any, Callable
 
@@ -269,6 +270,62 @@ def _quote_arg(text: str) -> str:
     return json.dumps(text, ensure_ascii=False)
 
 
+def _magic_line_indices(source: str) -> set[int]:
+    """Physical lines (0-based) where a magic may legitimately start.
+
+    Token-aware gate for ``transform_cell``: a line is eligible when
+    its first significant token is ``%``/``!`` and the previous
+    significant token cannot end an expression (statement boundary,
+    or an operator/open bracket — the bracket-internal physical-line
+    magic the host policy cannot see), or when the token directly
+    follows ``=`` on the same line (assignment form). Lines inside
+    multiline strings have no token starting on them, and a ``%``
+    continuing a bracketed/backslash-continued expression follows an
+    operand, so neither is eligible — magic-shaped text there is
+    never rewritten. On tokenize failure (unterminated
+    string/bracket) fall back to every line: such a cell fails
+    parsing either way, so the raw scan cannot corrupt a runnable cell.
+    """
+    separators = {tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT}
+    insignificant = {tokenize.NL, tokenize.COMMENT, tokenize.ENDMARKER} | separators
+    non_ending_keywords = {
+        "and", "else", "elif", "for", "if", "in", "is",
+        "not", "or", "return", "while", "yield", "await",
+    }
+    eligible: set[int] = set()
+    seen_lines: set[int] = set()
+    prev_type: int | None = None
+    prev_string = ""
+    prev_end_line = -1
+    try:
+        toks = tokenize.generate_tokens(io.StringIO(source).readline)
+        for tok in toks:
+            if tok.type in insignificant:
+                if tok.type in separators:
+                    prev_type, prev_string, prev_end_line = tok.type, tok.string, tok.end[0]
+                continue
+            line_no = tok.start[0] - 1
+            if tok.type == tokenize.OP and tok.string in ("%", "!"):
+                prev_ends_expr = prev_type is not None and (
+                    prev_type in (tokenize.NUMBER, tokenize.STRING)
+                    or (prev_type == tokenize.NAME and prev_string not in non_ending_keywords)
+                    or (prev_type == tokenize.OP and prev_string in (")", "]", "}"))
+                )
+                after_assign = (
+                    prev_type == tokenize.OP
+                    and prev_string == "="
+                    and prev_end_line == tok.start[0]
+                )
+                first_on_line = line_no not in seen_lines
+                if (first_on_line and not prev_ends_expr) or after_assign:
+                    eligible.add(line_no)
+            seen_lines.add(line_no)
+            prev_type, prev_string, prev_end_line = tok.type, tok.string, tok.end[0]
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return set(range(len(source.splitlines())))
+    return eligible
+
+
 def transform_cell(source: str) -> str:
     """Translate IPython-style magics + shell escapes into plain Python.
 
@@ -282,10 +339,10 @@ def transform_cell(source: str) -> str:
       (cell magic must be the first non-whitespace token of a top-level line and
       consumes the remainder of the cell)
 
-    Lines inside strings or comments are left alone — we operate on the raw
-    text before parsing, but the scanner only fires on the first token of each
-    physical line and never touches the body of triple-quoted strings because
-    those bodies are never first tokens themselves.
+    Lines inside strings or comments are left alone: eligibility is
+    token-aware (`_magic_line_indices`), so a magic-shaped first token
+    of a physical line inside a multiline string or a comment is never
+    rewritten, and neither is a ``%`` continuing a bracketed expression.
 
     Shell/process/file magics (`!`, `%%bash`, `%pip`, `%run`, `%load`,
     `%%writefile`) are translated like the rest but rejected at dispatch
@@ -297,6 +354,7 @@ def transform_cell(source: str) -> str:
         return source
 
     lines = source.splitlines()
+    magic_lines = _magic_line_indices(source)
     out: list[str] = []
     i = 0
     while i < len(lines):
@@ -305,7 +363,7 @@ def transform_cell(source: str) -> str:
         indent = line[: len(line) - len(stripped)]
 
         # Cell magic — consumes from here to EOF.
-        if stripped.startswith("%%"):
+        if i in magic_lines and stripped.startswith("%%"):
             head, _ = _split_magic_head(stripped[2:])
             name, args = head
             body_lines = lines[i + 1 :]
@@ -316,7 +374,7 @@ def transform_cell(source: str) -> str:
             return "\n".join(out)
 
         # Line magic / shell at start of line.
-        if stripped.startswith("%") and not stripped.startswith("%%"):
+        if i in magic_lines and stripped.startswith("%") and not stripped.startswith("%%"):
             folded, consumed = _fold_continuations(lines, i)
             stripped_folded = folded.lstrip()
             indent = folded[: len(folded) - len(stripped_folded)]
@@ -326,7 +384,7 @@ def transform_cell(source: str) -> str:
             i += consumed
             continue
 
-        if stripped.startswith("!"):
+        if i in magic_lines and stripped.startswith("!"):
             folded, consumed = _fold_continuations(lines, i)
             stripped_folded = folded.lstrip()
             indent = folded[: len(folded) - len(stripped_folded)]
@@ -336,7 +394,7 @@ def transform_cell(source: str) -> str:
             continue
 
         # Assignment forms: var = %magic / var = !cmd
-        m = _ASSIGN_LINE_RE.match(line)
+        m = _ASSIGN_LINE_RE.match(line) if i in magic_lines else None
         if m:
             rhs = m.group("rhs").strip()
             if rhs.startswith("!"):

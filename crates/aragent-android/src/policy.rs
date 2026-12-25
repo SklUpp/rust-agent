@@ -951,6 +951,28 @@ fn rejected_eval_magic(toks: &[Tok], i: usize) -> bool {
 	}
 }
 
+/// Model-facing hint paired with the rejected-eval-magic Deny tier.
+/// `Policy::evaluate` returns a bare `PolicyAction`, so this mapping
+/// is the Android-side source the engine deny message should carry;
+/// `Decision` semantics are unchanged (still `Deny`).
+pub const EVAL_MAGIC_BASH_HINT: &str = "shell/file magics (!cmd, %pip, %run, %load, %%bash, %%writefile) are disabled in eval; use the bash tool for shell commands instead";
+
+/// `Some(EVAL_MAGIC_BASH_HINT)` iff `code` contains a rejected eval
+/// magic at a transform position (same token scan as `evaluate_eval`,
+/// so string/comment interiors and modulo never match). Other deny
+/// tiers (root-ish deletion, `rm -rf`) return `None` — the bash hint
+/// is only correct guidance for the magic tier.
+#[must_use]
+pub fn eval_magic_hint(code: &str) -> Option<&'static str> {
+	let toks = normalize_paren_callees(tokenize(code));
+	for i in 0..toks.len() {
+		if rejected_eval_magic(&toks, i) {
+			return Some(EVAL_MAGIC_BASH_HINT);
+		}
+	}
+	None
+}
+
 /// Scan the token stream once: (deny, prompt). Deny = root-ish
 /// literal deletion (`rmtree`/`os.remove`/`os.unlink`/`.unlink` with a
 /// single root-ish string arg, complete first arg only) or shell
@@ -1222,6 +1244,60 @@ mod tests {
 		for code in ["%time x + 1", "%who", "print('!ls')", "x = a % pip", "s = '%pip install x'"] {
 			assert_eq!(eval(code), PolicyAction::Allow, "{code}");
 		}
+	}
+
+	#[test]
+	fn eval_shell_magics_parity_multiline_strings_and_comments() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		// Magic-shaped lines inside multiline strings (statement-start
+		// and assignment forms) and comments are interiors, not magics:
+		// the runner token gate must leave them byte-identical too.
+		for code in [
+			"s = \"\"\"\n%pip install x\n\"\"\"",
+			"s = '''\n!ls -la\n'''",
+			"s = \"\"\"\nx = !ls\n\"\"\"",
+			"s = r\"\"\"\n%%bash\nid\n\"\"\"",
+			"# %pip install x\nprint(1)",
+			"# !ls\nprint(1)",
+			"x = (a\n% pip)",
+			"print(1); x = a % pip",
+		] {
+			assert_eq!(eval(code), PolicyAction::Allow, "{code}");
+		}
+		// Genuine magics still deny after a multiline string/comment
+		// closes, and after `;` at statement start.
+		for code in [
+			"s = \"\"\"\ntext\n\"\"\"\n%pip install x",
+			"# note\n!ls",
+			"print(1); %pip install x",
+			"s = \"x\"\n%%writefile out.txt\nhello",
+		] {
+			assert_eq!(eval(code), PolicyAction::Deny, "{code}");
+		}
+	}
+
+	#[test]
+	fn eval_magic_hint_only_for_rejected_magics() {
+		for code in
+			["!ls", "x = !ls", "%pip install x", "x = %run s.py", "%%bash\nid", "%%writefile o\nx"]
+		{
+			assert_eq!(eval_magic_hint(code), Some(EVAL_MAGIC_BASH_HINT), "{code}");
+		}
+		// Harmless magics, interiors, modulo, and other deny/prompt
+		// tiers get no bash hint (Decision semantics unchanged).
+		for code in [
+			"%time x + 1",
+			"x = a % pip",
+			"s = \"\"\"\n%pip install x\n\"\"\"",
+			"# !ls\nprint(1)",
+			"import shutil; shutil.rmtree(\"/\")",
+			"import os; os.system(cmd)",
+			"print(1)",
+		] {
+			assert_eq!(eval_magic_hint(code), None, "{code}");
+		}
+		assert!(EVAL_MAGIC_BASH_HINT.contains("bash tool"));
 	}
 
 	#[test]
