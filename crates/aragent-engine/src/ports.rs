@@ -956,6 +956,11 @@ impl WebSearchPort for UnavailableWebSearchPort {
 
 pub trait Policy: Send + Sync {
 	fn evaluate(&self, tool: &str, args: &Value) -> crate::policy::PolicyAction;
+
+	/// Optional model-facing guidance appended to a `Deny` error.
+	fn denial_hint(&self, _tool: &str, _args: &Value) -> Option<&'static str> {
+		None
+	}
 }
 
 /// Tool definitions advertised to an OpenAI-compatible model: built

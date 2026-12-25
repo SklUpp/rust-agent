@@ -87,6 +87,14 @@ impl Policy for BashAwarePolicy {
 			PolicyDecision::Prompt | PolicyDecision::Allow => inner,
 		}
 	}
+
+	fn denial_hint(&self, tool: &str, args: &Value) -> Option<&'static str> {
+		if tool == "eval" {
+			args.get("code").and_then(Value::as_str).and_then(eval_magic_hint)
+		} else {
+			None
+		}
+	}
 }
 
 /// Root-ish literal targets for destructive deletions: removing any of

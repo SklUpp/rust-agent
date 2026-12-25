@@ -1613,10 +1613,11 @@ impl SessionActor {
 		let action = self.policy.evaluate(&call.name, &call.arguments);
 		match action {
 			PolicyAction::Deny => {
-				return Ok(ToolExecution::failed(ApiError::new(
-					ErrorCode::Denied,
-					"tool denied by policy",
-				)));
+				let message = match self.policy.denial_hint(&call.name, &call.arguments) {
+					Some(hint) => format!("tool denied by policy: {hint}"),
+					None => "tool denied by policy".to_string(),
+				};
+				return Ok(ToolExecution::failed(ApiError::new(ErrorCode::Denied, message)));
 			},
 			PolicyAction::Ask => {
 				let prompt = ApprovalPrompt {
@@ -1899,7 +1900,11 @@ impl ToolInvoker for ActorToolInvoker {
 			if !is_staged_preview_resolution(name, &args) {
 				match self.policy.evaluate(name, &args) {
 					PolicyAction::Deny => {
-						return Err(ApiError::new(ErrorCode::Denied, "tool denied by policy"));
+						let message = match self.policy.denial_hint(name, &args) {
+							Some(hint) => format!("tool denied by policy: {hint}"),
+							None => "tool denied by policy".to_string(),
+						};
+						return Err(ApiError::new(ErrorCode::Denied, message));
 					},
 					PolicyAction::Ask => {
 						let prompt = ApprovalPrompt {
