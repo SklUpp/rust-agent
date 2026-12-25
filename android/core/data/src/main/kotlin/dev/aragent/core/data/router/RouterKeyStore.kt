@@ -31,7 +31,11 @@ class RouterKeyStore(
     private fun readOrCreate(key: String): String {
         memory[key]?.let { return it }
         preferences.getString(key, null)?.let { stored ->
+            // One retry: a cold-start KeyStore/decrypt hiccup must not
+            // silently rotate credentials against a live router/panel
+            // session (re-auth after process death, user QA).
             val decrypted = cipher.decrypt(stored)?.takeIf { it.isNotBlank() }
+                ?: cipher.decrypt(stored)?.takeIf { it.isNotBlank() }
             if (decrypted != null) {
                 memory[key] = decrypted
                 return decrypted
@@ -42,7 +46,10 @@ class RouterKeyStore(
         memory[key] = generated
         runCatching { cipher.encrypt(generated) }
             .onSuccess { encrypted ->
-                preferences.edit().putString(key, encrypted).apply()
+                // commit(), not apply(): an async write lost to process
+                // death leaves the next start regenerating yet another
+                // secret while the router config already holds this one.
+                preferences.edit().putString(key, encrypted).commit()
                 AragentLog.i(AragentLog.TAG_REPO, "RouterKeyStore persisted $key")
             }
             .onFailure { AragentLog.e(AragentLog.TAG_REPO, "RouterKeyStore failed to encrypt $key", it) }

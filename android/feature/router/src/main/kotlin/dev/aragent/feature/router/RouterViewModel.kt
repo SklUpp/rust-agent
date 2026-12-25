@@ -24,7 +24,11 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
     private var pollJob: Job? = null
 
     init {
-        refresh()
+        // Poll until running instead of one-shot refresh (user QA after
+        // process death): a single init status almost always catches the
+        // transient starting/stopped of a cold bootstrap and latched
+        // panelUrl=null forever, even after the router came up.
+        pollUntilRunning(tolerateFailures = true)
     }
 
     fun refresh() {
@@ -84,25 +88,29 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
         }
     }
 
-    private fun pollUntilRunning() {
+    private fun pollUntilRunning(tolerateFailures: Boolean = false) {
         pollJob?.cancel()
         pollJob = viewModelScope.launch {
             repeat(MAX_POLLS) {
                 delay(POLL_INTERVAL_MS)
                 val status = repository.routerStatus().getOrElse { error ->
                     AragentLog.w(AragentLog.TAG_UI, "RouterViewModel.poll failed", error)
-                    _state.update {
-                        it.copy(
-                            busy = false,
-                            error = RouterErrorCodes.UNAVAILABLE,
-                        )
+                    if (!tolerateFailures) {
+                        _state.update {
+                            it.copy(
+                                busy = false,
+                                error = RouterErrorCodes.UNAVAILABLE,
+                            )
+                        }
                     }
-                    return@launch
+                    return@getOrElse null
                 }
-                applyStatus(status)
-                if (_state.value.status == "running" && _state.value.baseUrl != null) {
-                    _state.update { it.copy(busy = false) }
-                    return@launch
+                if (status != null) {
+                    applyStatus(status)
+                    if (_state.value.status == "running" && _state.value.baseUrl != null) {
+                        _state.update { it.copy(busy = false) }
+                        return@launch
+                    }
                 }
             }
             _state.update {
