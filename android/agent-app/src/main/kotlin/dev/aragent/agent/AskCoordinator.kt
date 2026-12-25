@@ -1,6 +1,6 @@
 package dev.aragent.agent
 
-import dev.aragent.core.data.log.AragentLog
+import android.util.Log
 import dev.aragent.core.json.boolOrNull
 import dev.aragent.core.json.doubleOrNull
 import dev.aragent.core.json.longOrNull
@@ -89,12 +89,30 @@ internal class AskCoordinator(
             var previousAskId: String? = null
             state.collect { snapshot ->
                 val currentAskId = snapshot.ask?.requestId
-                if (previousAskId != null && currentAskId == null && askGeneration != optimisticClearGeneration) {
-                    askGeneration++
+                if (previousAskId != null && currentAskId == null) {
+                    if (askGeneration == optimisticClearGeneration) {
+                        // Our own optimistic clear consumed: reset so a
+                        // later external clear cannot be mistaken for it.
+                        optimisticClearGeneration = -1L
+                    } else {
+                        askGeneration++
+                    }
                 }
                 previousAskId = currentAskId
             }
         }
+    }
+
+    /** Synchronous invalidation for ask clears performed outside this
+     *  coordinator (VM session switch/reset/disconnect/new turn copy
+     *  `ask = null` directly — invisible to the collector once the ask
+     *  was already optimistically cleared). Callers MUST invoke this
+     *  alongside every external ask clear; an in-flight response then
+     *  lands as stale and can neither resurrect the ask nor write
+     *  error/submitting state. */
+    fun invalidateAsk() {
+        askGeneration++
+        optimisticClearGeneration = -1L
     }
 
     fun onAskRequested(event: JsonObject) {
@@ -135,9 +153,15 @@ internal class AskCoordinator(
         } else {
             // No parsable questions: no card can be shown, so cancel
             // immediately instead of leaving the engine waiting.
-            AragentLog.w(TAG, "ask.requested with no parsable questions; cancelling request_id=$requestId")
-            askGeneration++
-            launchAskResponse(requestId, emptyList(), cancelled = true, generation = askGeneration)
+            warn("ask.requested with no parsable questions; cancelling request_id=$requestId")
+            launchAskResponse(
+                requestId,
+                emptyList(),
+                cancelled = true,
+                generation = askGeneration,
+                sessionId = state.value.sessionId,
+                captureSession = true,
+            )
         }
     }
 
@@ -213,7 +237,7 @@ internal class AskCoordinator(
             val current = (generation < 0L || generation == askGeneration) &&
                 (!captureSession || sessionId == state.value.sessionId)
             if (!current) {
-                AragentLog.w(TAG, "ask.respond stale generation=$generation session=$sessionId request_id=$requestId; ignoring")
+                warn("ask.respond stale generation=$generation session=$sessionId request_id=$requestId; ignoring")
                 return@launch
             }
             if (ok || responseErrorCode(response) == "NotFound") {
@@ -226,13 +250,29 @@ internal class AskCoordinator(
                 }
             } else {
                 state.update {
-                    if (restoreOnError != null && it.ask == null) {
-                        it.copy(ask = restoreOnError, askSubmitting = false, error = responseError(response))
-                    } else {
-                        it.copy(askSubmitting = false, error = responseError(response))
+                    when {
+                        restoreOnError != null && it.ask == null ->
+                            it.copy(ask = restoreOnError, askSubmitting = false, error = responseError(response))
+                        // Malformed auto-cancel outcome (no restore
+                        // payload) landing while a valid ask owns the
+                        // state: stay silent instead of clobbering its
+                        // error/submitting state.
+                        restoreOnError == null && it.ask != null -> it
+                        else -> it.copy(askSubmitting = false, error = responseError(response))
                     }
                 }
             }
+        }
+    }
+
+    /** `android.util.Log` throws on the JVM stub in local unit tests;
+     *  swallow that (same pattern as AragentLog in :core:data, which
+     *  agent-app does not depend on). */
+    private fun warn(message: String) {
+        try {
+            Log.w(TAG, message)
+        } catch (_: RuntimeException) {
+            // Unit-test stub: logging is best-effort.
         }
     }
 

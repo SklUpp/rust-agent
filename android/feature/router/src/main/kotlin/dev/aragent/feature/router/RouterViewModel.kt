@@ -23,6 +23,10 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
 
     private var pollJob: Job? = null
 
+    /** Monotonic token for [refresh] calls: a slow earlier refresh must
+     *  never overwrite a newer refresh result (stale-writer race). */
+    private var refreshGeneration = 0L
+
     init {
         // Poll until running instead of one-shot refresh (user QA after
         // process death): a single init status almost always catches the
@@ -35,21 +39,33 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
         // Do NOT cancel pollJob here: the init poll may be the only
         // thing that observes a cold-start router reaching "running"
         // (cancelling it on a resume-refresh regressed process-death
-        // recovery — review). Both apply real statuses and the last
-        // writer wins; the poll exits on its own once it sees running.
+        // recovery — review). Both apply real statuses, but writers are
+        // conditional so a stale error path cannot clobber a fresh
+        // running state (review): refresh results are generation-guarded,
+        // a refresh failure never downgrades a running router, and
+        // applyStatus clears transient NOT_READY/UNAVAILABLE errors.
+        val generation = ++refreshGeneration
         viewModelScope.launch {
             repository.routerStatus()
-                .onSuccess(::applyStatus)
+                .onSuccess { element ->
+                    if (generation == refreshGeneration) applyStatus(element)
+                }
                 .onFailure { error ->
-                    AragentLog.w(AragentLog.TAG_UI, "RouterViewModel.refresh failed", error)
-                    _state.update {
-                        it.copy(
-                            status = "stopped",
-                            baseUrl = null,
-                            panelUrl = null,
-                            busy = false,
-                            error = RouterErrorCodes.UNAVAILABLE,
-                        )
+                    if (generation == refreshGeneration) {
+                        AragentLog.w(AragentLog.TAG_UI, "RouterViewModel.refresh failed", error)
+                        _state.update { current ->
+                            if (current.status == "running" && current.baseUrl != null) {
+                                current.copy(busy = false)
+                            } else {
+                                current.copy(
+                                    status = "stopped",
+                                    baseUrl = null,
+                                    panelUrl = null,
+                                    busy = false,
+                                    error = RouterErrorCodes.UNAVAILABLE,
+                                )
+                            }
+                        }
                     }
                 }
         }
@@ -119,8 +135,14 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
                     }
                 }
             }
-            _state.update {
-                it.copy(busy = false, error = RouterErrorCodes.NOT_READY)
+            // Terminal NOT_READY only when no fresher writer already
+            // reached running (a resume refresh may have beaten the poll).
+            _state.update { current ->
+                if (current.status == "running" && current.baseUrl != null) {
+                    current.copy(busy = false)
+                } else {
+                    current.copy(busy = false, error = RouterErrorCodes.NOT_READY)
+                }
             }
         }
     }
@@ -160,12 +182,16 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
                 RouterErrorCodes.STOP_FAILED -> snapshot.status != "running"
                 else -> false
             }
+            // A fresh successful status read supersedes transient
+            // availability errors from the poll/refresh error paths.
+            val clearsTransientError = current.error == RouterErrorCodes.NOT_READY ||
+                current.error == RouterErrorCodes.UNAVAILABLE
             current.copy(
                 status = snapshot.status,
                 baseUrl = snapshot.baseUrl,
                 panelUrl = snapshot.panelUrl,
                 callbackPorts = snapshot.callbackPorts,
-                error = if (clearsOperationFailure) null else current.error,
+                error = if (clearsOperationFailure || clearsTransientError) null else current.error,
             )
         }
     }

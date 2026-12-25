@@ -690,6 +690,7 @@ class AgentChatViewModel(
         if (active && !wasForeground) {
             pollWake.trySend(Unit)
         } else if (!active) {
+            askCoordinator.invalidateAsk()
             _state.update { it.copy(approval = null, pendingApprovals = emptyList(), approvalReceipt = null, approvalSubmitting = false, ask = null, askSubmitting = false) }
         }
         viewModelScope.launch { runtime.setForeground(active) }
@@ -952,6 +953,7 @@ class AgentChatViewModel(
         currentAssistantMessageId = null
         knownToolCalls.clear()
         resetReplayWatermark(header.id, replay.maxSeq)
+        askCoordinator.invalidateAsk()
         _state.update {
             it.copy(
                 sessionId = header.id,
@@ -1234,6 +1236,7 @@ class AgentChatViewModel(
         knownToolCalls.clear()
         messageSeqById.clear()
         resetReplayWatermark()
+        askCoordinator.invalidateAsk()
         _state.update {
             it.copy(
                 sessionId = null,
@@ -1772,6 +1775,7 @@ class AgentChatViewModel(
             }
         } else {
             activeTurnStarted = false
+            askCoordinator.invalidateAsk()
             _state.update { state ->
                 state.copy(
                     input = "",
@@ -2159,6 +2163,7 @@ class AgentChatViewModel(
         knownToolCalls.clear()
         messageSeqById.clear()
         resetReplayWatermark()
+        askCoordinator.invalidateAsk()
         _state.update {
             it.copy(
                 connecting = true,
@@ -2357,6 +2362,7 @@ class AgentChatViewModel(
         messageSeqById.clear()
         knownToolCalls.clear()
         resetReplayWatermark(sessionId)
+        askCoordinator.invalidateAsk()
         _state.update {
             it.copy(
                 sessionId = sessionId,
@@ -2475,6 +2481,7 @@ class AgentChatViewModel(
         activeTurnStarted = false
         currentAssistantMessageId = null
         resetReplayWatermark()
+        askCoordinator.invalidateAsk()
         _state.update {
             it.copy(
                 connected = false,
@@ -3299,6 +3306,7 @@ class AgentChatViewModel(
                 activeTurnStarted = false
                 currentAssistantMessageId = null
                 pendingPartialArgs.clear()
+                askCoordinator.invalidateAsk()
                 _state.update {
                     it.copy(
                         running = false,
