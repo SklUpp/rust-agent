@@ -1321,8 +1321,8 @@ pub struct ModelRequest<'a> {
 	/// entries per step (owned snapshot; one-off requests also owned).
 	pub messages: std::borrow::Cow<'a, [Message]>,
 	/// Date/cwd-prepended replacement for `messages[index]` (the first
-	/// user message): only this one clone is built per step, the
-	/// stored history is never mutated for the wire.
+	/// user message): one additional cloned message, and the stored
+	/// history is never mutated for the wire.
 	pub first_user_override: Option<(usize, Message)>,
 	/// Tool definitions advertised to the model: borrowed from the
 	/// process-wide static slice (`ports::tool_definitions`) on the
