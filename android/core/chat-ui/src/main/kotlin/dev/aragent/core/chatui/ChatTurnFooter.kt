@@ -142,11 +142,11 @@ fun ChatTurnFooter(
         modifier = modifier
             .fillMaxWidth()
             .clickable { metricsExpanded = !metricsExpanded }
-            // Was bottom=xxl (32dp), then md: composed gap to the next
-            // block also includes Lazy spacedBy(md=12dp) + next block's
-            // top padding, so md summed to ~32dp of void (user QA).
-            // xs here + spacedBy 12 + next top ~4 = ~20dp rhythm.
-            .padding(top = LocalAragentSpacingTokens.current.xs, bottom = LocalAragentSpacingTokens.current.xs),
+            // Bottom=md kept (user decision on review nits: gap cut
+            // reverted; the xs variant shrank the tap target to ~24dp).
+            // Was bottom=xxl (32dp) historically — that ballooned the
+            // gap to the next block; md is the settled rhythm.
+            .padding(top = LocalAragentSpacingTokens.current.xs, bottom = LocalAragentSpacingTokens.current.md),
         verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
     ) {
         Row(
@@ -184,23 +184,20 @@ fun ChatTurnFooter(
                             .semantics { contentDescription = time ?: "" },
                     )
                     durationMs?.takeIf { it > 0L }?.let { elapsed ->
-                        Text(
-                            text = formatDuration(elapsed),
-                            style = MaterialTheme.typography.labelSmall.tnum,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Visible,
-                        )
+                        // Duration as a pill next to the time (user QA):
+                        // intrinsic width, never ellipsized, readable as
+                        // its own TalkBack node.
+                        TimePill(label = formatDuration(elapsed))
                     }
                 }
             }
             if (showMetrics) {
-                // No weight: segments keep intrinsic width and never
-                // ellipsize (user QA: each token indicator compressed
-                // to "…" under pressure). Pressure lands on the time
-                // label (weight(1f)+Ellipsis, full text in semantics).
-                TurnMetricsRow(summary = summary, showDetails = metricsExpanded)
+                // Weighted share bounds the metrics column (time row
+                // keeps its own share — no starvation either way);
+                // segments inside render at intrinsic width and never
+                // ellipsize per segment (user QA). Only on
+                // pathological widths do later segments clip.
+                TurnMetricsRow(summary = summary, showDetails = metricsExpanded, modifier = Modifier.weight(1.2f))
             }
         }
     }
@@ -219,6 +216,7 @@ private data class TurnMetricSegment(
 private fun TurnMetricsRow(
     summary: ChatTurnSummary,
     showDetails: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     if (!summary.hasAssistant) return
     val placeholder = stringResource(R.string.chat_metrics_placeholder)
@@ -285,14 +283,16 @@ private fun TurnMetricsRow(
     // Segment Row, NOT one ellipsizing Text (user QA: metrics cut to
     // `...`). Every segment (in/out/cache/rate/cost/premium) renders
     // at intrinsic width, softWrap=false, overflow=Visible — never
-    // truncated individually; the time label ellipsizes under
-    // pressure instead (full text in semantics). Tradeoff: the
-    // metrics column is an unweighted Row child measured first, so
-    // on pathological widths it keeps its intrinsic width (later
-    // segments clip at the edge) rather than shrinking per segment.
-    // The detail row must NOT fillMaxWidth: inside this unweighted
-    // column that would claim the whole footer width and starve
-    // the weighted time row to zero (review blocker).
+    // truncated individually. The metrics column carries a weighted
+    // share of the footer row, so the time label keeps its own share
+    // and ellipsizes only under real pressure (full text in
+    // semantics); segments squeeze sequentially inside their share
+    // on pathological widths instead of each ellipsizing (accepted
+    // tradeoff, user decision: fix anyway).
+    // The detail row wraps content (no fillMaxWidth): inside the
+    // weighted share it stays bounded, and wrap-content keeps the
+    // starvation-proof shape from the unweighted variant (review
+    // blocker history).
     // Footer tint sits one step dimmer than block fills (hierarchy
     // ladder: background < footer < ContainerLow < ...).
     val spacing = LocalAragentSpacingTokens.current
@@ -303,7 +303,7 @@ private fun TurnMetricsRow(
     val collapsedSegments = segments.filter { it.key in collapsedKeys }
     val detailSegments = segments.filter { it.key in detailKeys }
     val description = (collapsedSegments + detailSegments).joinToString(", ") { it.description }
-    Column(horizontalAlignment = Alignment.End) {
+    Column(modifier = modifier, horizontalAlignment = Alignment.End) {
         if (collapsedSegments.isNotEmpty()) {
             Row(
                 modifier = Modifier.semantics(mergeDescendants = true) {
