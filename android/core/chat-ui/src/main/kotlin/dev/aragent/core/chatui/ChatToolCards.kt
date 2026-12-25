@@ -739,16 +739,16 @@ fun ToolExecutionCard(
                             ) {
                                 Text(text = nameAnnotated(), style = segmentStyle, color = MaterialTheme.colorScheme.onSurface)
                                 if (useFullCommand) {
-                                    // Eval language is the first segment only
-                                    // when it is not the collapsed code fallback
-                                    // (segment builder: language ?: collapsedInput);
-                                    // render it before the command with the same
-                                    // joiner as the collapsed header (review P1).
-                                    val evalLanguage = if (isEvalTool) {
-                                        firstSegment?.takeIf { it != presentation.collapsedInput }
-                                    } else {
-                                        null
-                                    }
+                                    // Eval first segment IS the language
+                                    // when present (segment builder:
+                                    // language ?: collapsedInput, and eval
+                                    // collapsedInput derives only from the
+                                    // language arg — absent language means
+                                    // no segment at all). Render it before
+                                    // the command; separator before the
+                                    // command is " | " after a language
+                                    // segment, else the collapsed joiner.
+                                    val evalLanguage = if (isEvalTool) firstSegment else null
                                     if (evalLanguage != null) {
                                         Text(
                                             text = presentation.headerFirstJoiner + insertHeaderBreaks(headerSegmentDisplay(evalLanguage)),
@@ -756,7 +756,11 @@ fun ToolExecutionCard(
                                             color = MaterialTheme.colorScheme.onSurface,
                                         )
                                     }
-                                    Text(text = presentation.headerFirstJoiner, style = segmentStyle, color = MaterialTheme.colorScheme.onSurface)
+                                    Text(
+                                        text = if (evalLanguage != null) " | " else presentation.headerFirstJoiner,
+                                        style = segmentStyle,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
                                     Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
                                         // No maxLines cap: fullCommand keeps raw
                                         // newlines (review P1); softWrap=false +
