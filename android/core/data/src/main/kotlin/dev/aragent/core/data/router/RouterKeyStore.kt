@@ -49,8 +49,12 @@ class RouterKeyStore(
                 // commit(), not apply(): an async write lost to process
                 // death leaves the next start regenerating yet another
                 // secret while the router config already holds this one.
-                preferences.edit().putString(key, encrypted).commit()
-                AragentLog.i(AragentLog.TAG_REPO, "RouterKeyStore persisted $key")
+                val persisted = preferences.edit().putString(key, encrypted).commit()
+                if (persisted) {
+                    AragentLog.i(AragentLog.TAG_REPO, "RouterKeyStore persisted $key")
+                } else {
+                    AragentLog.e(AragentLog.TAG_REPO, "RouterKeyStore commit failed for $key")
+                }
             }
             .onFailure { AragentLog.e(AragentLog.TAG_REPO, "RouterKeyStore failed to encrypt $key", it) }
         return generated

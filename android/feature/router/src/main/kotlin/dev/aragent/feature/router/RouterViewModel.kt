@@ -32,6 +32,10 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
     }
 
     fun refresh() {
+        // A manual/resume refresh supersedes the init poll: cancel it so a
+        // late NOT_READY cannot overwrite this fresh status (review).
+        pollJob?.cancel()
+        pollJob = null
         viewModelScope.launch {
             repository.routerStatus()
                 .onSuccess(::applyStatus)
@@ -102,6 +106,7 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
                                 error = RouterErrorCodes.UNAVAILABLE,
                             )
                         }
+                        return@launch
                     }
                     return@getOrElse null
                 }

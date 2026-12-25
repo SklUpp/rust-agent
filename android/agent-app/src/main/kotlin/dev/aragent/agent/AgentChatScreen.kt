@@ -280,7 +280,7 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                     }
                     RouterScreen(
                         state = state.router,
-                        managementKey = remember(state.providerOpen) {
+                        managementKey = remember(state.providerOpen, state.router.status) {
                             viewModel.providerManagementSecret()
                         },
                         onStart = viewModel::startRouter,

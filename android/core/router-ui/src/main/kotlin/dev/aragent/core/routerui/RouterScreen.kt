@@ -59,6 +59,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -124,9 +125,10 @@ fun RouterScreen(
     // Refresh on resume (user QA): health was init-only, so a cold start
     // that caught the router still booting latched a stale stopped face.
     val lifecycleOwner = LocalContext.current as? LifecycleOwner
-    DisposableEffect(lifecycleOwner, onRefresh) {
+    val currentOnRefresh by rememberUpdatedState(onRefresh)
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) onRefresh()
+            if (event == Lifecycle.Event.ON_RESUME) currentOnRefresh()
         }
         lifecycleOwner?.lifecycle?.addObserver(observer)
         onDispose { lifecycleOwner?.lifecycle?.removeObserver(observer) }
@@ -280,8 +282,15 @@ fun RouterScreen(
                                             // cookie is issued after a router
                                             // restart and the panel stays 401.
                                             val current = view.url
+                                            // Hash/query panel routes (SPA) fail
+                                            // isAllowedPanelUrl by design, so an
+                                            // in-panel current URL must pass BOTH
+                                            // guards to be reused; otherwise fall
+                                            // back to the clean panel URL (review
+                                            // blocker: reload was a silent no-op).
                                             val target = if (current != null &&
-                                                RouterUrlGuard.isLocalManagementNavigation(current, state.expectedPort)
+                                                RouterUrlGuard.isLocalManagementNavigation(current, state.expectedPort) &&
+                                                RouterUrlGuard.isAllowedPanelUrl(current, state.expectedPort)
                                             ) {
                                                 current
                                             } else {
