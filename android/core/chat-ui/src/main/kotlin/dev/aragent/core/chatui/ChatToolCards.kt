@@ -77,6 +77,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -956,10 +957,13 @@ internal fun FoldVisibility(
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
-        enter = expandVertically(animationSpec = tween(durationMillis = 220)),
+        enter = expandVertically(animationSpec = tween(durationMillis = 200)),
         exit = shrinkVertically(animationSpec = tween(durationMillis = 200)),
     ) {
-        Box(modifier = Modifier.alpha(foldContentAlpha(fraction))) {
+        // Alpha read deferred to the draw phase (graphicsLayer lambda):
+        // reading fraction in composition would recompose the whole
+        // body subtree on every animation frame.
+        Box(modifier = Modifier.graphicsLayer { alpha = foldContentAlpha(fraction) }) {
             content()
         }
     }

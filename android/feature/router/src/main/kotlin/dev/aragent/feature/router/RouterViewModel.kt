@@ -89,7 +89,8 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
         viewModelScope.launch {
             repository.startRouter(configJson)
                 .onSuccess { status ->
-                    applyStatus(status, ++statusRequestSeq)
+                    val requestId = ++statusRequestSeq
+                    applyStatus(status, requestId)
                     val ready = _state.value.status == "running" && _state.value.baseUrl != null
                     AragentLog.i(
                         AragentLog.TAG_UI,
