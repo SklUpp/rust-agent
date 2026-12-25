@@ -22,7 +22,7 @@ pub fn base64_decode(data: &str) -> Option<Vec<u8>> {
 	let normalized: Cow<'_, str> = if data.len() % 4 == 0
 		&& data.is_ascii()
 		&& data.bytes().all(|byte| !byte.is_ascii_whitespace())
-		&& data.bytes().rev().take_while(|byte| byte == b'=').count() <= 2
+		&& data.bytes().rev().take_while(|byte| *byte == b'=').count() <= 2
 	{
 		Cow::Borrowed(data)
 	} else {
