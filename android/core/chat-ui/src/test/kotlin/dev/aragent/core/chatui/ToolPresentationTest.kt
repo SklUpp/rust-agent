@@ -672,6 +672,36 @@ class ToolPresentationTest {
     }
 
     @Test
+    fun grepTechnicalHostNoticesStrippedFromBodyAndTrailer() {
+        val output = "src/a.kt:1: foo\n" + listOf(
+            "[2 file(s) skipped: unreadable]",
+            "[searched first 4 MiB of oversized file; 1 file(s)]",
+            "[Search limit reached: 2000 files scanned; scan truncated]",
+            "[3 file(s) capped at 20 result lines; narrow pattern/path or paginate with skip]",
+            "[grep output truncated]",
+            "Skipped missing paths: a.kt, b.kt",
+        ).joinToString("\n")
+        val p = presentation("grep", """{"pattern":"foo","path":"src"}""", output = output)
+        // Header still surfaces the skipped count derived from the raw trailer.
+        assertEquals(listOf("foo in src", "1 match", "2 skipped"), p.headerSegments)
+        assertEquals(emptyList<String>(), p.grepTrailer)
+        assertEquals("└─ src/a.kt\n   1: foo", p.primaryText)
+        // No-match variants: technical notices only -> empty body.
+        val limitOnly = presentation(
+            "grep",
+            """{"pattern":"foo"}""",
+            output = "Search limit reached (2000 files scanned); scan truncated, more matching files may exist beyond this window\n[1 file(s) skipped: unreadable]",
+        )
+        assertEquals("", limitOnly.primaryText)
+        val pastEnd = presentation(
+            "grep",
+            """{"pattern":"foo","skip":99}""",
+            output = "No more results (4 files total; skip=99 is past the end)",
+        )
+        assertEquals("", pastEnd.primaryText)
+    }
+
+    @Test
     fun grepHeaderFallsBackToPathWhenPatternMissing() {
         val p = presentation("grep", """{"path":"src"}""")
         assertEquals(listOf("src"), p.headerSegments)

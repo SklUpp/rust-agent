@@ -450,7 +450,7 @@ internal fun buildToolPresentation(
         toolName == "think" && outputText.trim().let { it.length >= 3 && it.all { c -> c == '-' } } -> ""
         toolName == "write" -> stripWriteSuccessSentence(outputText)
         toolName == "read" -> stripReadSnapshotHeader(outputText, readPathHint)
-        toolName == "grep" -> grepTreeText(outputText) ?: outputText
+        toolName == "grep" -> grepTreeText(outputText) ?: stripGrepTechnicalNotices(outputText)
         toolName == "ask" -> askBodyText(args, tool) ?: outputText
         toolName == "web_search" && tool.isError && outputText.isBlank() ->
             detailsStringField(tool.detailsJson, "error", "message", "error_message", "errorMessage").orEmpty()
@@ -556,7 +556,7 @@ internal fun buildToolPresentation(
         images = if ("\"images\"" in tool.detailsJson) toolImagesFromDetails(tool.detailsJson) else emptyList(),
         grepGroups = grepParsed?.groups ?: emptyList(),
         grepQuery = if (toolName == "grep") grepQueryOf(args, tool) else null,
-        grepTrailer = grepParsed?.trailer ?: emptyList(),
+        grepTrailer = grepParsed?.trailer?.filterNot(::isGrepTechnicalNotice) ?: emptyList(),
     )
 }
 
@@ -1678,10 +1678,30 @@ internal fun highlightRanges(text: String, query: String?): List<IntRange> {
     return ranges
 }
 
+/** Host-internal grep diagnostics (scan caps, oversized reads, per-file
+ *  match caps, unreadable skips, past-the-end pagination) are model-facing
+ *  only; the card shows its own truncation footer instead, so these lines
+ *  are dropped from the visible body/trailer (user QA). */
+internal fun isGrepTechnicalNotice(line: String): Boolean {
+    val text = line.trim()
+    return (text.startsWith("[searched first ") && text.endsWith("file(s)]")) ||
+        text.startsWith("[Search limit reached") ||
+        text.startsWith("Search limit reached (") ||
+        (text.startsWith("[") && text.contains("file(s) capped at ")) ||
+        text.contains("file(s) skipped: unreadable") ||
+        text.startsWith("Skipped missing paths:") ||
+        text == "[grep output truncated]" ||
+        (text.startsWith("No more results (") && text.contains("skip="))
+}
+
+private fun stripGrepTechnicalNotices(text: String): String =
+    text.lineSequence().filterNot(::isGrepTechnicalNotice).joinToString("\n").trimEnd()
+
 /** Grep output grouped by file as a tree (OMP style): file headers with
  *  `├─`/`└─`, matches indented under their file, host trailer lines
- *  (`[...]`, notices) kept verbatim after the groups. Presentation only;
- *  returns null when no line parses as a match so callers show raw output. */
+ *  (`[...]`, notices) kept verbatim after the groups except the technical
+ *  host diagnostics ([isGrepTechnicalNotice]). Presentation only; returns
+ *  null when no line parses as a match so callers show filtered raw output. */
 private fun grepTreeText(text: String): String? {
     val parsed = grepGroupsOf(text)
     if (parsed.groups.isEmpty()) return null
@@ -1692,7 +1712,7 @@ private fun grepTreeText(text: String): String? {
         val prefix = if (lastFile) "   " else "│  "
         group.matches.forEach { lines += "$prefix${it.lineNo}${it.marker} ${it.text}" }
     }
-    lines += parsed.trailer
+    lines += parsed.trailer.filterNot(::isGrepTechnicalNotice)
     return lines.joinToString("\n")
 }
 
