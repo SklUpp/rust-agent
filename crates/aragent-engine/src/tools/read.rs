@@ -164,7 +164,8 @@ impl Tool for ReadTool {
 				},
 				"limit": {"type": "integer", "minimum": 1}
 			},
-			"required": ["path"]
+			"required": ["path"],
+			"additionalProperties": false
 		})
 	}
 

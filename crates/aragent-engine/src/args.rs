@@ -338,12 +338,16 @@ pub(crate) fn combine_output(output: &crate::ports::ShellOutput) -> String {
 	combined
 }
 
-/// Reject any argument key outside `allowed` (first offender named).
+/// Reject any argument key outside `allowed`, naming the first
+/// offender and the accepted keys.
 pub(crate) fn ensure_only_keys(args: &Value, allowed: &[&str]) -> Result<()> {
 	if let Some(object) = args.as_object() {
 		for key in object.keys() {
 			if !allowed.contains(&key.as_str()) {
-				return Err(ApiError::invalid_request(format!("unknown argument: {key}")));
+				return Err(ApiError::invalid_request(format!(
+					"unknown argument: {key} (accepted: {})",
+					allowed.join(", ")
+				)));
 			}
 		}
 	}

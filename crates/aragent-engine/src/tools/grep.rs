@@ -42,7 +42,8 @@ impl Tool for GrepTool {
 				"gitignore": {"type": "boolean", "description": "respect .gitignore rules (default true)"},
 				"limit": {"type": "number", "description": "max matches to return"}
 			},
-			"required": ["pattern"]
+			"required": ["pattern"],
+			"additionalProperties": false
 		})
 	}
 

@@ -39,7 +39,8 @@ impl Tool for GlobTool {
 				"gitignore": {"type": "boolean", "description": "respect .gitignore rules (default true)"},
 				"limit": {"type": "number", "description": "max results"}
 			},
-			"required": ["pattern"]
+			"required": ["pattern"],
+			"additionalProperties": false
 		})
 	}
 

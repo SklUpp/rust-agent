@@ -29,7 +29,8 @@ impl Tool for EditTool {
 				"old": {"type": "string"},
 				"new": {"type": "string"}
 			},
-			"required": ["path", "old", "new"]
+			"required": ["path", "old", "new"],
+			"additionalProperties": false
 		})
 	}
 

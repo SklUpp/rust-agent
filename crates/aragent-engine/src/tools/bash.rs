@@ -36,7 +36,8 @@ impl Tool for BashTool {
 				"pty": {"type": "boolean", "description": "not supported by this host; rejected when true"},
 				"async": {"type": "boolean", "description": "not supported by this host; rejected when true"}
 			},
-			"required": ["command"]
+			"required": ["command"],
+			"additionalProperties": false
 		})
 	}
 

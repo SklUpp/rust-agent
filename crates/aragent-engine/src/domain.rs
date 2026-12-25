@@ -156,6 +156,7 @@ fn arc_str_is_empty(s: &Arc<str>) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Attachment {
 	pub kind: String,
 	pub mime: String,
@@ -492,6 +493,7 @@ pub struct AskQuestion {
 /// Answer for one `ask` question: the chosen option labels and/or a
 /// free-text ("Other") entry. `custom_input` absent renders as absent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AskAnswer {
 	pub id: String,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]

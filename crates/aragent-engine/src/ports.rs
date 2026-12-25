@@ -733,9 +733,7 @@ pub trait Tool: Send + Sync {
 	fn concurrency(&self) -> ToolConcurrency {
 		ToolConcurrency::Exclusive
 	}
-	fn validate(&self, _args: &Value, _max_text_bytes: usize) -> Result<()> {
-		Ok(())
-	}
+	fn validate(&self, args: &Value, max_text_bytes: usize) -> Result<()>;
 	fn execute<'a>(
 		&'a self,
 		ctx: &'a ToolContext<'a>,

@@ -63,3 +63,112 @@ pub fn shared_registry() -> &'static ToolRegistry {
 	static REGISTRY: LazyLock<ToolRegistry> = LazyLock::new(default_registry);
 	&REGISTRY
 }
+
+#[cfg(test)]
+mod tests {
+	use serde_json::{Value, json};
+
+	use super::default_registry;
+	use crate::ports::Tool;
+
+	fn closed(schema: &Value) -> bool {
+		schema.get("additionalProperties") == Some(&Value::Bool(false))
+	}
+
+	#[test]
+	fn all_thirteen_schemas_closed_and_reject_unknown_args() {
+		let registry = default_registry();
+		let definitions = registry.definitions();
+		assert_eq!(definitions.len(), 13, "13 builtin definitions");
+		let names: Vec<&str> = definitions.iter().map(|d| d.name.as_str()).collect();
+		assert_eq!(
+			names,
+			[
+				"read",
+				"write",
+				"edit",
+				"bash",
+				"glob",
+				"grep",
+				"ast_grep",
+				"todo",
+				"think",
+				"web_search",
+				"ask",
+				"ast_edit",
+				"eval",
+			]
+		);
+
+		for definition in &definitions {
+			assert!(closed(&definition.parameters), "{} schema must be closed", definition.name);
+		}
+
+		// Nested object schemas are closed too.
+		let ask = registry.by_name("ask").expect("ask tool");
+		let ask_schema = ask.schema();
+		let question = ask_schema
+			.pointer("/properties/questions/items")
+			.expect("question schema");
+		assert!(closed(question), "ask question schema must be closed");
+		let option = ask_schema
+			.pointer("/properties/questions/items/properties/options/items")
+			.expect("option schema");
+		assert!(closed(option), "ask option schema must be closed");
+
+		let ast_edit = registry.by_name("ast_edit").expect("ast_edit tool");
+		let ops_item = ast_edit
+			.schema()
+			.pointer("/properties/ops/items")
+			.expect("ops item schema")
+			.clone();
+		assert!(closed(&ops_item), "ast_edit ops item schema must be closed");
+
+		let todo = registry.by_name("todo").expect("todo tool");
+		let list_item = todo
+			.schema()
+			.pointer("/properties/list/items")
+			.expect("list item schema")
+			.clone();
+		assert!(closed(&list_item), "todo list item schema must be closed");
+
+		// Every tool rejects an unknown top-level key, naming it and
+		// the accepted keys, on top of otherwise-valid minimal args.
+		let minimal: [(&str, Value); 13] = [
+			("read", json!({"path": "a.txt"})),
+			("write", json!({"path": "a.txt", "content": "x"})),
+			("edit", json!({"path": "a.txt", "old": "a", "new": "b"})),
+			("bash", json!({"command": "ls"})),
+			("glob", json!({"pattern": "*.rs"})),
+			("grep", json!({"pattern": "x"})),
+			("ast_grep", json!({"pat": "$A"})),
+			("todo", json!({"op": "view"})),
+			("think", json!({"thoughts": "t"})),
+			("web_search", json!({"query": "q"})),
+			(
+				"ask",
+				json!({"questions": [{"id": "q1", "question": "?", "options": [{"label": "Yes"}]}]}),
+			),
+			("ast_edit", json!({"ops": [{"pat": "a", "out": "b"}], "paths": ["a.txt"]})),
+			("eval", json!({"language": "py", "code": "print(1)"})),
+		];
+		for (name, valid) in minimal {
+			let tool = registry.by_name(name).expect("tool");
+			assert!(tool.validate(&valid, 1_000_000).is_ok(), "{name} minimal args must validate");
+			let mut args = valid.as_object().expect("object").clone();
+			args.insert("__bogus__".to_string(), json!(1));
+			let error = tool
+				.validate(&Value::Object(args), 1_000_000)
+				.expect_err("unknown key must fail");
+			assert!(error.message.contains("__bogus__"), "{name} error: {}", error.message);
+			let schema = tool.schema();
+			for key in schema["properties"].as_object().expect("properties").keys() {
+				assert!(
+					error.message.contains(key.as_str()),
+					"{name} error must list accepted key {key}: {}",
+					error.message
+				);
+			}
+		}
+	}
+}

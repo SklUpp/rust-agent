@@ -52,13 +52,15 @@ impl Tool for AskTool {
 										"description": {"type": "string", "description": "optional explanatory text displayed below the label"},
 										"preview": {"type": "string", "description": "optional rich preview content"}
 									},
-									"required": ["label"]
+									"required": ["label"],
+									"additionalProperties": false
 								}
 							},
 							"multi": {"type": "boolean", "description": "allow multiple selections"},
 							"recommended": {"type": "number", "description": "recommended option index (0-based)"}
 						},
-						"required": ["id", "question", "options"]
+						"required": ["id", "question", "options"],
+						"additionalProperties": false
 					}
 				}
 			},

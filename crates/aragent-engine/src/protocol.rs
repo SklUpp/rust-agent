@@ -6,6 +6,7 @@ use crate::domain::{AgentEvent, ApiError, Attachment, ErrorCode, Result};
 pub const PROTOCOL_VERSION: u32 = 1;
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CommandEnvelope {
 	#[serde(default)]
 	pub v: Option<u32>,
@@ -94,28 +95,33 @@ pub fn parse_id_only(raw: &str) -> String {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SessionCreateParams {
 	#[serde(default)]
 	pub workspace: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SessionOpenParams {
 	pub session_id: String,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SessionDeleteParams {
 	pub session_id: String,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SessionRenameParams {
 	pub session_id: String,
 	pub title: String,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SessionForkParams {
 	pub session_id: String,
 	#[serde(default)]
@@ -125,6 +131,7 @@ pub struct SessionForkParams {
 /// `session.rewind`: truncate this session's journal before the user
 /// message at `seq` (exclusive), returning its text for draft restore.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SessionRewindParams {
 	pub session_id: String,
 	pub seq: u64,
@@ -134,11 +141,13 @@ pub struct SessionRewindParams {
 /// session's actor (running turn id when busy). Never opens,
 /// closes, or otherwise disturbs the active session.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SessionStatusParams {
 	pub session_id: String,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TurnPromptParams {
 	pub session_id: String,
 	pub prompt_id: String,
@@ -150,6 +159,7 @@ pub struct TurnPromptParams {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TurnCancelParams {
 	#[serde(default)]
 	pub session_id: Option<String>,
@@ -159,6 +169,7 @@ pub struct TurnCancelParams {
 /// follow-ups) of the active session, FIFO order. `session_id` absent
 /// targets the active session, like `turn.cancel`.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QueueListParams {
 	#[serde(default)]
 	pub session_id: Option<String>,
@@ -167,6 +178,7 @@ pub struct QueueListParams {
 /// `queue.drop`: remove one queued (not yet journaled) prompt by id.
 /// Absorbed/journaled prompts are unaffected (`dropped: false`).
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QueueDropParams {
 	#[serde(default)]
 	pub session_id: Option<String>,
@@ -174,6 +186,7 @@ pub struct QueueDropParams {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ApprovalRespondParams {
 	pub request_id: String,
 	pub allow: bool,
@@ -183,6 +196,7 @@ pub struct ApprovalRespondParams {
 /// entry per question (id + selected labels and/or free text);
 /// `cancelled: true` dismisses instead. Mirrors `approval.respond`.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AskRespondParams {
 	pub request_id: String,
 	#[serde(default)]
@@ -208,6 +222,87 @@ mod tests {
 		assert_eq!(error.code, ErrorCode::InvalidRequest);
 		assert!(parse_command(r#"{"v":2,"id":"3","method":"session.list"}"#).is_err());
 		assert!(parse_command(r#"{"v":"1","id":"4","method":"session.list"}"#).is_err());
+	}
+
+	#[test]
+	fn command_envelope_rejects_unknown_fields() {
+		let (id, error) = parse_command(r#"{"v":1,"id":"9","method":"session.list","bogus":1}"#)
+			.expect_err("unknown envelope field must fail");
+		// Deserialization fails before `id` can be extracted.
+		assert_eq!(id, "");
+		assert_eq!(error.code, ErrorCode::InvalidRequest);
+		assert!(error.message.contains("bogus"), "error: {}", error.message);
+		assert!(error.message.contains("unknown field"), "error: {}", error.message);
+	}
+
+	#[test]
+	fn all_params_accept_minimal_and_reject_unknown_fields() {
+		macro_rules! check {
+			($t:ty, $valid:expr) => {{
+				let valid: Value = serde_json::from_str($valid).expect("valid json");
+				assert!(
+					parse_params::<$t>(valid.clone()).is_ok(),
+					concat!(stringify!($t), " minimal must parse")
+				);
+				let mut unknown = valid.as_object().expect("object").clone();
+				unknown.insert("__bogus__".to_string(), serde_json::json!(1));
+				let error = parse_params::<$t>(Value::Object(unknown))
+					.expect_err(concat!(stringify!($t), " must reject unknown fields"));
+				assert!(
+					error.message.contains("__bogus__") && error.message.contains("unknown field"),
+					"{} error: {}",
+					stringify!($t),
+					error.message
+				);
+			}};
+		}
+		check!(SessionCreateParams, "{}");
+		check!(SessionOpenParams, r#"{"session_id":"s"}"#);
+		check!(SessionDeleteParams, r#"{"session_id":"s"}"#);
+		check!(SessionRenameParams, r#"{"session_id":"s","title":"t"}"#);
+		check!(SessionForkParams, r#"{"session_id":"s"}"#);
+		check!(SessionRewindParams, r#"{"session_id":"s","seq":1}"#);
+		check!(SessionStatusParams, r#"{"session_id":"s"}"#);
+		check!(TurnPromptParams, r#"{"session_id":"s","prompt_id":"p","text":"hi","model":"m"}"#);
+		check!(TurnCancelParams, "{}");
+		check!(QueueListParams, "{}");
+		check!(QueueDropParams, r#"{"prompt_id":"p"}"#);
+		check!(ApprovalRespondParams, r#"{"request_id":"r","allow":true}"#);
+		check!(AskRespondParams, r#"{"request_id":"r"}"#);
+	}
+
+	#[test]
+	fn session_id_typo_is_rejected() {
+		for error in [
+			parse_params::<TurnCancelParams>(serde_json::json!({"sessionId": "s"}))
+				.expect_err("turn.cancel sessionId typo"),
+			parse_params::<QueueListParams>(serde_json::json!({"sessionId": "s"}))
+				.expect_err("queue.list sessionId typo"),
+			parse_params::<QueueDropParams>(serde_json::json!({"sessionId": "s", "prompt_id": "p"}))
+				.expect_err("queue.drop sessionId typo"),
+		] {
+			assert!(error.message.contains("sessionId"), "error: {}", error.message);
+		}
+	}
+
+	#[test]
+	fn nested_wire_structs_reject_unknown_fields() {
+		let error = parse_params::<TurnPromptParams>(serde_json::json!({
+			"session_id": "s",
+			"prompt_id": "p",
+			"text": "hi",
+			"model": "m",
+			"attachments": [{"kind": "image", "mime": "image/png", "data_base64": "AA==", "bogus": 1}]
+		}))
+		.expect_err("Attachment unknown field");
+		assert!(error.message.contains("bogus"), "error: {}", error.message);
+
+		let error = parse_params::<AskRespondParams>(serde_json::json!({
+			"request_id": "r",
+			"answers": [{"id": "q1", "bogus": 1}]
+		}))
+		.expect_err("AskAnswer unknown field");
+		assert!(error.message.contains("bogus"), "error: {}", error.message);
 	}
 
 	#[test]
@@ -392,7 +487,7 @@ mod tests {
 
 	#[test]
 	fn legacy_payloads_without_new_fields_still_parse() {
-		use crate::domain::{JournalEvent, TimelineItem, ToolResultData};
+		use crate::domain::{JournalEvent, TimelineItem, ToolResultData, UserMessageData};
 
 		// Pre-`duration_ms` journal row: field defaults to `None`.
 		let legacy: ToolResultData =
@@ -436,6 +531,11 @@ mod tests {
 		)
 		.expect("legacy timeline row");
 		assert!(matches!(row, TimelineItem::Tool { duration_ms: None, finished_at: None, .. }));
+
+		// Legacy journal user message without `attachments`: defaults to empty.
+		let user: UserMessageData =
+			serde_json::from_str(r#"{"text":"hello","prompt_id":"p1"}"#).expect("legacy user message");
+		assert!(user.attachments.is_empty());
 
 		// Absent optionals serialize as absent (never fabricated keys).
 		let encoded = serde_json::to_string(&legacy).expect("encode legacy");

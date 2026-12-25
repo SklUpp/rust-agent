@@ -47,7 +47,8 @@ impl Tool for TodoTool {
 								"description": "tasks for this phase"
 							}
 						},
-						"required": ["phase", "items"]
+						"required": ["phase", "items"],
+						"additionalProperties": false
 					}
 				},
 				"task": {"type": "string", "description": "task content"},
@@ -60,6 +61,7 @@ impl Tool for TodoTool {
 				"reason": {"type": "string", "description": "blocker note (block op)"}
 			},
 			"required": ["op"],
+			"additionalProperties": false,
 			"description": "apply a single todo operation"
 		})
 	}

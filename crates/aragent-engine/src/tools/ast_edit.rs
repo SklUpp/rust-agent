@@ -42,7 +42,8 @@ impl Tool for AstEditTool {
 							"pat": {"type": "string", "description": "ast pattern"},
 							"out": {"type": "string", "description": "replacement template; reuse named captures such as $NAME from pat"}
 						},
-						"required": ["pat", "out"]
+						"required": ["pat", "out"],
+						"additionalProperties": false
 					}
 				},
 				"paths": {

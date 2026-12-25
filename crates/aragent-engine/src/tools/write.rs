@@ -40,7 +40,8 @@ impl Tool for WriteTool {
 				"path": {"type": "string"},
 				"content": {"type": "string"}
 			},
-			"required": ["path", "content"]
+			"required": ["path", "content"],
+			"additionalProperties": false
 		})
 	}
 
