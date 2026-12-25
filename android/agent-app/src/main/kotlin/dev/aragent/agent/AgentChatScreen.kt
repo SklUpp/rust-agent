@@ -476,14 +476,12 @@ private fun ChatContent(
             allRows.filterNot { row ->
                 row is TimelineRow.Entry &&
                     (row.entry as? ChatTimelineItem.Message)?.message?.let { message ->
-                        // Hide single-part streaming rows (dock carries
-                        // their text). Known baseline tradeoff: a
-                        // combined single message carrying BOTH thinking
-                        // and text is hidden whole while streaming (the
-                        // VM appends both to the same message id), so its
-                        // thinking appears only at finalization; merged
-                        // multi-part segments stay visible in-feed.
-                        message.id == streamingId && (message.text.isNotBlank() || (message.thinking.isBlank() && row.thinkingParts.size <= 1))
+                        // Hide single-part streaming rows whose thinking is
+                        // blank (dock carries their text). A row carrying
+                        // thinking stays visible in-feed (thinking block
+                        // must not vanish until finalization — user QA);
+                        // the card suppresses its text in that case.
+                        message.id == streamingId && message.thinking.isBlank() && (message.text.isNotBlank() || row.thinkingParts.size <= 1)
                     } == true
             }
         }
