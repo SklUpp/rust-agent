@@ -386,10 +386,22 @@ fun AssistantMessageCard(
                 }
 
                 if (message.text.isNotEmpty()) {
-                    MarkdownText(
-                        text = message.text,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    if (message.streaming) {
+                        // Plain text while streaming (user QA): the row
+                        // lives in the feed and grows in place (stick
+                        // follow tracks it); markdown formatting lands
+                        // at finalization when the streaming flag clears.
+                        Text(
+                            text = message.text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        MarkdownText(
+                            text = message.text,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
 
                 val turnMetaModel = modelName?.takeIf { it.isNotBlank() }

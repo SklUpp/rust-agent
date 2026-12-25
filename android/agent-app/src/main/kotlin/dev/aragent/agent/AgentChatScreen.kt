@@ -450,42 +450,12 @@ private fun ChatContent(
             }
         }
     }
-    // In-progress assistant tail (ChatMessage.streaming, set/cleared by the
-    // VM on delta/finish) renders in the bottom dock, not the feed, while
-    // running — feed heights stay stable during streaming.
-    val streamingMessage = remember(state.timeline, state.running) {
-        if (state.running) {
-            state.timeline.filterIsInstance<ChatTimelineItem.Message>()
-                .lastOrNull { it.message.streaming }
-        } else {
-            null
-        }
-    }
-    val turnRows = remember(state.timeline, state.running, state.turnSummaries, streamingMessage) {
-        val allRows = buildTimelineRows(state.timeline, state.running, state.turnSummaries)
-        val streamingId = streamingMessage?.message?.id
-        if (streamingId == null) {
-            allRows
-        } else {
-            // Membership filter (audit Req3): drop the row only when it
-            // IS the unmerged streaming message. A merged thinking
-            // segment that merely CONTAINS the streaming message must
-            // stay in the feed — filtering it made thinking blocks
-            // vanish while streaming and pop back at finalization.
-            allRows.filterNot { row ->
-                row is TimelineRow.Entry &&
-                    (row.entry as? ChatTimelineItem.Message)?.message?.let { message ->
-                        // Membership filter (pass-2): hide only a
-                        // streaming row whose thinking is ALREADY
-                        // represented in the dock — blank-thinking
-                        // single-part rows. A thinking-carrying merged
-                        // segment (parts>=1 with real thinking) must
-                        // stay visible in-feed, not vanish until the
-                        // second part/finalization.
-                        message.id == streamingId && (message.text.isNotBlank() || (message.thinking.isBlank() && row.thinkingParts.size <= 1))
-                    } == true
-            }
-        }
+    // Streaming assistant text stays in the feed as a plain-text row
+    // (user QA): no separate dock — the stick follow tracks the row
+    // growing in place, and finalization swaps in markdown at the
+    // same position instead of jumping rows in from a dock.
+    val turnRows = remember(state.timeline, state.running, state.turnSummaries) {
+        buildTimelineRows(state.timeline, state.running, state.turnSummaries)
     }
     val density = LocalDensity.current
     val stickEnterPx = remember(density) { with(density) { 160.dp.roundToPx() } }
@@ -573,7 +543,7 @@ private fun ChatContent(
             prevTotal = total
             // Previous-emission semantics (not running max): a sticky
             // peak would report shrink on every emission while the
-            // dock stays visible and permanently disable idle unpins.
+            // floating todo bar stays visible and disable idle unpins.
             prevViewportHeight = viewportHeight
             stickToBottom = nextStickToBottom(
                 prev = stickToBottom,
@@ -816,8 +786,8 @@ private fun ChatContent(
             // Continuous fade at the feed/composer boundary: 36dp tall,
             // peak alpha exactly on the boundary (no offset step — an
             // offset leaves an uncovered band where the blend edge
-            // shows as a line). Below the boundary the dock sits on
-            // the same `background` tone, so the fade reads as
+            // shows as a line). Below the boundary the composer area
+            // sits on the same `background` tone, so the fade reads as
             // starting inside the composer area. Peak eases with
             // snapshot distance (48dp ramp) instead of popping by mode.
             if (scrimPeakAlpha > 0f) {
@@ -1018,13 +988,6 @@ private fun ChatContent(
                 }
             }
         }
-        // Bottom streaming dock: list -> dock -> approval/ask -> composer.
-        // Feed pinned logic is independent; dock never scrolls the feed.
-        if (state.running) {
-            StreamingDock(
-                streamingText = streamingMessage?.message?.text.orEmpty(),
-            )
-        }
         val approval = state.approval
         val approvalReceipt = state.approvalReceipt
         val ask = state.ask
@@ -1174,37 +1137,6 @@ private fun ChatContent(
             },
         )
         statusBar()
-    }
-}
-
-/**
- * Bottom streaming dock (pinned between feed and approval/composer):
- * the in-progress assistant tail as plain last-lines text, so streaming
- * growth never churns LazyColumn heights. Final full markdown renders
- * in the feed once the turn finishes (streaming flag clears and the
- * row re-enters turnRows). No status words here: work indication lives
- * inside the feed blocks and the bottom status bar.
- */
-@Composable
-private fun StreamingDock(
-    streamingText: String,
-) {
-    val tailText = remember(streamingText) { streamingTailLines(streamingText) }
-    if (tailText.isNotBlank()) {
-        val tailScroll = rememberScrollState()
-        LaunchedEffect(tailText) { tailScroll.scrollTo(tailScroll.maxValue) }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 320.dp)
-                .padding(horizontal = LocalAragentSpacingTokens.current.sm),
-        ) {
-            Text(
-                text = tailText,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.verticalScroll(tailScroll),
-            )
-        }
     }
 }
 
@@ -1785,7 +1717,7 @@ internal fun shouldShowJumpToLatest(
  *   the user left it (no snap-back yank on the next emission).
  * - Growth is not user intent: appended rows below the fold
  *   ([contentGrew]), a shrinking viewport ([viewportShrank]:
- *   StreamingDock/TodoFloatingBar appear in the outer Column), or a
+ *   TodoFloatingBar appears in the outer Column), or a
  *   programmatic scroll in flight keep [prev] untouched.
  * - Otherwise (idle snapshot, no growth): keep [prev] — in-place
  *   growth of the last row (streaming output) must never unpin.
@@ -1872,12 +1804,6 @@ internal fun remainingScrollEstimatePx(
     return partial + unseen * avgVisibleSizePx
 }
 
-/** Last [maxLines] logical lines of [text], joined with `\n` (dock tail). */
-internal fun streamingTailLines(text: String, maxLines: Int = 12): String {
-    if (text.isEmpty() || maxLines <= 0) return ""
-    val lines = text.lines().let { if (it.lastOrNull() == "") it.dropLast(1) else it }
-    return lines.takeLast(maxLines).joinToString("\n")
-}
 
 /** True when a working->idle transition after a long turn (>=30s) should
  *  play the completion haptic. */
