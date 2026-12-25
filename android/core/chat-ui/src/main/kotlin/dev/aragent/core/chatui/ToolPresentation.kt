@@ -1205,7 +1205,7 @@ internal fun todoLineState(line: String, beforeDoneTitles: Set<String>): TodoLin
         }
     }
     if (trimmed.contains("[in_progress]") || trimmed.contains("[blocked]") ||
-        trimmed.contains("(in progress)") || Regex("""\(blocked[:)]""").containsMatchIn(trimmed)
+        trimmed.contains("(in progress)") || TODO_BLOCKED_REGEX.containsMatchIn(trimmed)
     ) {
         return TodoLineState.InProgress
     }
@@ -1214,6 +1214,10 @@ internal fun todoLineState(line: String, beforeDoneTitles: Set<String>): TodoLin
     }
     return TodoLineState.Normal
 }
+
+/** `(blocked:` / `(blocked)` marker, shared by [todoLineState] and
+ *  [todoIconStatus] so both classify blocked rows identically. */
+private val TODO_BLOCKED_REGEX = Regex("""\(blocked[:)]""")
 
 
 private val TODO_CHECKBOX_REGEX = Regex("""-\s*\[([ Xx])\]""")
@@ -1319,9 +1323,9 @@ internal fun todoIconStatus(line: String, state: TodoLineState): String? {
     }
     return when {
         body.firstOrNull() == '—' -> "abandoned"
-        body.firstOrNull() == '!' -> "blocked"
-        body.contains("[blocked]") || body.contains("(blocked") -> "blocked"
         state == TodoLineState.DoneBefore || state == TodoLineState.DoneJustNow -> "completed"
+        body.firstOrNull() == '!' -> "blocked"
+        body.contains("[blocked]") || TODO_BLOCKED_REGEX.containsMatchIn(body) -> "blocked"
         state == TodoLineState.InProgress -> "in_progress"
         state == TodoLineState.Pending -> "pending"
         else -> null

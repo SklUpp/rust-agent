@@ -759,6 +759,8 @@ class ToolPresentationTest {
         assertEquals("blocked", todoIconStatus("├─ ! blocked task", TodoLineState.InProgress))
         assertEquals("abandoned", todoIconStatus("├─ — dropped task", todoLineState("├─ — dropped task", emptySet())))
         assertEquals("blocked", todoIconStatus("task (blocked: waiting)", todoLineState("task (blocked: waiting)", emptySet())))
+        assertEquals("completed", todoIconStatus("├─ ✓ task (blocked: earlier)", todoLineState("├─ ✓ task (blocked: earlier)", emptySet())))
+        assertEquals(null, todoIconStatus("I. Phase (blocked upstream)", TodoLineState.Normal))
         assertEquals(null, todoIconStatus("I. Phase", TodoLineState.Normal))
         assertEquals("completed", todoIconStatus("├─ ● done task", TodoLineState.DoneJustNow))
         assertEquals("z2", todoDisplayLine("- [X] z2"))
