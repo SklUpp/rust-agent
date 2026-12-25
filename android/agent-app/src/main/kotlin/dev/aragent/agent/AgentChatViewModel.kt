@@ -3637,7 +3637,7 @@ internal fun parseAttachmentEntry(obj: JsonObject): UiAttachment? {
 internal fun JsonObject.boolOrNull(key: String): Boolean? =
     (this[key] as? JsonPrimitive)?.booleanOrNull
 
-private fun JsonObject.longOrNull(key: String): Long? {
+internal fun JsonObject.longOrNull(key: String): Long? {
     val primitive = this[key] as? JsonPrimitive ?: return null
     return primitive.longOrNull ?: primitive.contentOrNull?.toLongOrNull()
 }
