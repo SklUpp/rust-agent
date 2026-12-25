@@ -2587,7 +2587,13 @@ UI (chat-ui, этот батч + хвосты прошлого):
   prelude read inline smoke не оформлен отдельным Python-тестом.
   Аудит/план: `docs/status/deferred-implementation-plan.md`.
   CI: `fdca5863` упал на одном SSE-тесте (`51816560080`), исправлен
-  `2aa2022f`; новый exact-SHA прогон после push.
+  `2aa2022f`; `008b561d` упал на Android JVM compile
+  (`ToolPresentation.kt:80` `mapValues` на Set), исправлен `5d5685dc`
+  (`entries.associate`). Exact-SHA `5d5685dc`: Aragent CI `51818832610`
+  success, Android APK `51818832613` success; APK
+  `~/apk/agent-5d5685dc/agent-app-release.apk`, 54 733 542 B, sha256
+  `a6530a959f6febab6d6f4fac6b6f481801eb08f619815a8fc0909acaef817412`
+  (sidecar совпал; native libs + `python314.zip` проверены).
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

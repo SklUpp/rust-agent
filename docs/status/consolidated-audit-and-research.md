@@ -66,9 +66,16 @@ in Russian.
   `7b881a78`, C1a Kotlin `5d59f7f2`/`fdca5863`, CI lint
   `cecc7ba6`/`967a04d7`/`86a0dd3e`; reviewer verdicts A0/A3/A7/L8/CI
   APPROVE, L11a/C1a Kotlin APPROVE-WITH-NITS, B1 `687d4fc3` and L10a
-  `70fa3d5a` APPROVE-WITH-NITS, SSE test fix `2aa2022f` APPROVE. Pushed
-  batch `fdca5863` had one host test failure (`51816560080`) fixed locally;
-  exact-SHA CI/APK for the new batch pending push.
+  `70fa3d5a` APPROVE-WITH-NITS, SSE test fix `2aa2022f` APPROVE, L10a
+  compile fix `5d5685dc` APPROVE. Pushed batch `fdca5863` failed one
+  host test (`51816560080`), fixed `2aa2022f`; `008b561d` failed
+  Android compile (`ToolPresentation.kt:80`), fixed `5d5685dc`.
+  Exact-SHA `5d5685dc`: Aragent CI `51818832610` success, Android APK
+  `51818832613` success; APK verified at
+  `~/apk/agent-5d5685dc/agent-app-release.apk` (54,733,542 B, sha256
+  `a6530a959f6febab6d6f4fac6b6f481801eb08f619815a8fc0909acaef817412`).
+  Next C1a Rust P1 running isolated; C1b-1/C1c/C1d two-pass scouts done
+  with plan refinements recorded.
 - **Gate 0 status:** closed at `443716d25db911ce93e9f0d581aea82e102c0a12`
   (Aragent CI `51802684050` success, Android APK `51802683994` success,
   APK verified `~/apk/agent-443716d2/`, 54,756,642 B, sha256

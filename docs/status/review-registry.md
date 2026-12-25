@@ -73,9 +73,13 @@ Verified-fixed in the next reviewed batch (A0/A1/B2/B3):
   documented in `scripts/gen-protocol-dto.py:11-13`; `Attachment`
   unknown-field forward-compat/journal risk accepted; KDoc nit fixed.
 - **L10a ToolJsonParser replacement `70fa3d5a` — APPROVE-WITH-NITS
-  (RevWaveCL10a; `2aa2022f` APPROVE)**: kotlinx.serialization clean
-  cutover in ToolPresentation/ChatToolCards, analyzer tests and chat-ui
+  (RevWaveCL10a; `2aa2022f` APPROVE; compile fix `5d5685dc` APPROVE)**:
+  kotlinx.serialization clean cutover in ToolPresentation/ChatToolCards,
+  `JsonObject.entries.associate` compile fix, analyzer tests and chat-ui
   dependency wiring; prelude read display retains path:-N tail form.
+- **Exact-SHA `5d5685dc`**: Aragent CI `51818832610` success, Android
+  APK `51818832613` success; APK `~/apk/agent-5d5685dc/` verified
+  (54 733 542 B, sha256 `a6530a95…ef817412`).
 Review verdicts: A1 APPROVE, B2/B3 APPROVE, A0 APPROVE-WITH-NITS.
 Remaining open items below still require code verification.
 

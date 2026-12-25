@@ -24,7 +24,7 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
 --check`, `py_compile`, DTO/docs checks). Linters (`clippy`, `ktlint`,
 `detekt`, Android lint) run in CI.
 
-## Batch status (2026-12-25, HEAD `2aa2022f` + docs)
+## Batch status (2026-12-25, HEAD `5d5685dc` + docs)
 
 - **Landed and pushed through `fdca5863`**:
   - Wave A2 `41abe62b` (bounded kernel channel/teardown), A4 `135a974e`
@@ -37,21 +37,24 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
     `86a0dd3e` (Python compile, Rust report-only fmt/clippy, Android
     report-only lint, transform tests).
   - Reviewers: A3/A7/L8/CI APPROVE, L11a/C1a Kotlin APPROVE-WITH-NITS.
-- **Approved and ready to push now**:
+- **Approved and pushed batch ends at `5d5685dc`**:
   - B1/D4 strict v1 `687d4fc3` — `RevWaveB1` APPROVE-WITH-NITS (P3
-    KDoc fixed); all 13 Params/envelope closed, `Attachment`/`AskAnswer`
+    KDoc fixed): envelope/all `*Params` closed, `Attachment`/`AskAnswer`
     closed, required `Tool::validate`, 8 top-level + 4 nested closed
     schemas, accepted-key errors/tests.
-  - L10a JSON parser `70fa3d5a` — `RevWaveCL10a` APPROVE-WITH-NITS
-    (clean cutover in ToolPresentation/ChatToolCards, analyzer tests,
-    dependency wiring).
-  - CI test fix `2aa2022f` — APPROVE (`RevWaveCL10a`).
-- **CI note**: pushed batch `fdca5863` failed only SSE
-  `total_tokens`-only usage expectation (`51816560080`); fixed in
-  `2aa2022f`; exact-SHA CI/APK for new push pending.
-- **Next serial/parallel gates**: push reviewed batch and confirm green
-  CI/APK; then C1a Rust P1, C1b-1 → C1b-2, C1c/C1d, C2/C3, L9/C7
-  (L10b), C4b, C8/L11b per Wave order below.
+  - L10a JSON parser `70fa3d5a` + compile fix `5d5685dc` —
+    `RevWaveCL10a` APPROVE-WITH-NITS/APPROVE (clean cutover, associate
+    over JsonObject.entries, analyzer tests).
+  - SSE test fix `2aa2022f` — APPROVE.
+- **Exact-SHA `5d5685dc` CI/APK green**: Aragent CI `51818832610`
+  success, Android APK `51818832613` success; APK
+  `~/apk/agent-5d5685dc/agent-app-release.apk`, 54 733 542 B, sha256
+  `a6530a959f6febab6d6f4fac6b6f481801eb08f619815a8fc0909acaef817412`
+  verified.
+- **In flight/next**: C1a Rust P1 isolated agent running; C1b-1 (amended
+  per pass-2 scout), C1c/C1d (amended) queued after it. Next gates: push
+  this docs/plan update when clean, then C1a review/commit; then C1b-1 →
+  C1b-2 → C1c/C1d → C2/C3 → C6/C7 → C4b/C8/L11b.
 
 ## Goal and non-goals
 
@@ -327,23 +330,35 @@ Verified state:
 
 ### C1b-1. L5a domain/ports/PolicyConfig boundary (safety split)
 - **Header version bump + schema changes here** (`domain.rs`: `SessionHeader`
-  v2 only once; newtypes/enums; **`HistoryEntry` definition with
-  `parent_seq: Option<u64>`**; journal/Event replay format version bump, no
-  migrators). Files: `domain.rs`, `ports.rs` (move `Todo*`/`StagedAstEdit*`/
-  `ToolProgressBuffer` out; slim `ToolContext`), `ports/history.rs`,
-  `ports/folds.rs`, `compaction.rs`, `sanitize.rs`, `engine.rs` (merge
-  parallel `Vec<Message>` + `history_seqs` into `HistoryEntry`; all history
-  ops through actor; observe/unsupported-version errors), `policy.rs`
-  (`default` + `overrides` under `RwLock`, snapshot in sync `evaluate`),
-  `lib.rs` `pub(crate)`, tests.
-- Order: after C1a; before C1b-2/C2.
+  v2 only once; **`HistoryEntry` definition with `parent_seq: Option<u64>`**;
+  no newtypes/enums yet — defer `AttachmentKind`/role/status enums and
+  `SessionId`/`TurnId`/`EventId` newtypes to C1b-2 because they change
+  whole-journal deserialization/prompt rejection). Files: `domain.rs`,
+  `ports.rs` (move `Todo*` to `todo.rs`, `StagedAstEdit*` to
+  `tools/ast_edit.rs`, `ToolProgressBuffer` engine-local; slim `ToolContext`
+  by deleting dead `model`/`outer_approved`, keep live `parent_call_id` and
+  `cancel_slot`), `ports/history.rs`, `ports/folds.rs`, `compaction.rs`,
+  `sanitize.rs`, `engine.rs` (merge parallel `Vec<Message>` + `history_seqs`
+  into `HistoryEntry`; all history ops through actor; observe/unsupported
+  version errors), `policy.rs` (`default` + `overrides` under `RwLock`,
+  snapshot in sync `evaluate`, convert android tests to overrides),
+  `lib.rs` `pub(crate)`, tests. `ModelRequest.messages` may become
+  `Cow<[HistoryEntry]>` with `iter_messages()` (android consumes messages
+  only via iter; zero gateway edits).
+- Scout-verified hazards: keep `parent_call_id` (live approval fallback),
+  `Tool::validate`/Policy default semantics confirm; `AttachmentKind` enum
+  would corrupt journals on unknown kinds; header v2 has zero Kotlin impact
+  (`parseSessionHeader` ignores `v`; protocol envelope v1 unchanged).
+- Order: after C1a Rust P1; before C1b-2/C2.
 
 ### C1b-2. L5a tools/OCP boundary (follows C1b-1)
 - Files: `args.rs` (`summarize` via `Tool::summarize`),
   `tools/ast_edit.rs`, `tools/todo.rs`, `ports.rs`/tool modules, `lib.rs`,
-  tests; `TypedTool` pipeline; `similar` diff in `diff.rs` (workspace dep
-  `Cargo.toml:314`; adding crate edge requires explicit approval — confirm
-  or defer); pi-ast policy tokenizer only after final D2 approval.
+  tests; `TypedTool` pipeline; deferred domain enums/newtypes and
+  `ToolContext` lifetime/cancel conversion if approved; `similar` diff in
+  `diff.rs` (workspace dep `Cargo.toml:314`; adding crate edge requires
+  explicit approval — confirm or defer); pi-ast policy tokenizer only
+  after final D2 approval.
 - Acceptance: contract tests green; wire JSON unchanged beyond planned
   header bump; no private types in ports.rs; no dead-code warnings; two
   separate reviewer passes for C1b-1 and C1b-2 to keep CI-feedback loops
@@ -355,7 +370,26 @@ Verified state:
   `AndroidEvalKernel` construction with initial `workspace_dir` at `:440-443`),
   `crates/aragent-android/src/jni.rs:110-130`,
   `crates/aragent-engine/src/{ports.rs,engine.rs}` (session workspace switch;
-  tool context workspace update).
+  tool context workspace update). Confirmed seam: `ToolContext` needs no
+  change if `open_session` builds the actor from a resolved bundle.
+- Scout PASS 2 minimal design: new `WorkspaceBundle { workspace_id,
+  workspace, shell, file_search, eval_kernel: Option<Arc<dyn EvalKernelPort>> }`
+  + `WorkspaceResolver` (`resolve(&str)`, async `dispose_session`/
+  `dispose_all`, no-op defaults) beside `EvalKernelPort` in `ports.rs`;
+  `AppHost` gets `Mutex<Option<Arc<dyn WorkspaceResolver>>>` +
+  `set_workspace_resolver` (constructor signatures unchanged). `session.create`
+  resolves before `lifecycle_gate`/`close_active`; `session.open` resolves
+  after the corrupt-snapshot branch from `snapshot.header.workspace`; fallback
+  preserves singleton fields when no resolver installed (keeps `unsupported
+  workspace` rejection for current tests). New android `workspace_manager.rs`
+  caches canonical bundles, reuses seeded shell pinned Python, validates
+  workspace names (reject empty/NUL/relative except `"default"` alias)
+  **before any mkdir/canonicalize filesystem side effect** (journal headers
+  are persisted untrusted-ish input), snapshots cache under lock and disposes
+  concurrently outside the lock; per-workspace dispose_session is no-op on
+  non-owning bundles. `Bridge::new`/JNI signatures unchanged; wire seeded
+  arcs as fallback ports. Open: canonical abs path in header/UI grouping,
+  client send-path for `session.create.workspace` scope, unbounded cache v1.
 - Changes: replace single `workspace_dir` in `Bridge::new` with cache keyed
   by canonical path (`ContainedRoot`/`Workspace`/`FileSearch`/`Shell`);
   `session.create(workspace)` and `session.open` switch project without
@@ -365,20 +399,30 @@ Verified state:
 - Order: after C1b; coordinate `engine.rs` with C2.
 
 ### C1d. Rust seams (dynamic tools, capability ports, ModelGateway)
-- Dynamic tools: `crates/aragent-android/src/router.rs:1144,1248` replace
-  `TOOLS_JSON`/`std::ptr::eq` with registry generation tags; touches
-  `domain.rs`/`ports.rs` tool registry; coordinate C1b → C2.
-- Optional capability ports: `engine.rs` AppHost `Option<Arc<...>>` setters
-  like `set_eval_kernel`; add concrete `SubagentPort`/`McpPort`/`MemoryPort`/
-  `ArtifactPort`/`SettingsPort` when first consumer lands (or declare now
-  only if user explicitly wants interfaces — flagged decision). Never grow
-  ToolContext.
-- Extensible ModelGateway: optional `thinking_level`/`max_output_tokens` in
-  `ModelRequest` (`domain.rs:1278`) and shared stateless
-  `complete_oneshot()` (`ports.rs`, used by `compaction.rs:280`; later
-  `/btw`/eval). Verify existing `max_output_tokens` placement (`:1225`).
+- **Scout PASS 2 demotions**: dynamic registry/generation (`router.rs`
+  `TOOLS_JSON`/`ptr::eq`) has no producer today (static `LazyLock` only,
+  empty slice guard precedes `ptr::eq`); **do not invent generation
+  machinery now** — keep static cache and revisit when a real dynamic
+  producer (MCP/plugins) lands. Optional capability ports (`SubagentPort`/
+  `McpPort`/`MemoryPort`/`ArtifactPort`/`SettingsPort`): do **not** declare
+  empty traits now; follow `set_eval_kernel` `Option<Arc<...>>` pattern
+  when first consumer lands.
+- **Minimal C1d now**: add defaulted `ModelGateway::complete_oneshot`
+  (wraps `stream`, noop delta; compaction `compaction.rs:280` becomes first
+  caller; legacy `btw` if ported is future second caller, do not build
+  speculatively); add optional `thinking_level: Option<String>` +
+  `max_output_tokens: Option<u64>` to `ModelRequest` (`domain.rs:1290`,
+  update 7 literals incl. tests) and additive `#[serde(default)]` fields on
+  `TurnPromptParams`/`TurnPromptInput`/`build_model_request`; validate
+  non-empty thinking and nonzero max tokens; emit only when `Some` as
+  `reasoning_effort` + `max_completion_tokens` in `router.rs:1212` while
+  `None` keeps byte-identical existing wire/tests. All 13 `ModelGateway`
+  impls unaffected by defaulted method.
+- Open approvals: outbound wire names vs 9Router/provider strictness;
+  `Option<String>` vs enum/allowlist; per-prompt field vs `EngineConfig`
+  default source; whether `btw` port is in scope later (not now).
 - Acceptance: wire/request tests; additive fields default-safe; no behavior
-  change to current turns.
+  change to current turns; no new crates.
 
 ### C2. L4 typed IPC
 - Files: `crates/aragent-engine/src/{protocol.rs,engine.rs,domain.rs}`,
@@ -526,10 +570,13 @@ Verified state:
   baselines; approve brief options or defer before C1b-2/C2 changes that
   depend on policy behavior (D2 table/hint and D3 read contract). Until
   then, baselines are fail-closed and active contour only.
-- **C1d decisions**: confirm whether to declare empty capability traits now
-  (recommended: no, add `Option<Arc<...>>` seam only when first consumer
-  lands) and approve adding `similar` as an `aragent-engine` dependency edge
-  (crate already in workspace) or defer diff replacement.
+- **C1d decisions**: dynamic tool generation demoted (no producer; keep
+  static cache); do not declare empty capability traits now (add
+  `Option<Arc<...>>` seam with first consumer); approve adding `similar`
+  as an `aragent-engine` dependency edge (crate already in workspace) or
+  defer diff replacement; approve outbound wire names
+  (`reasoning_effort`/`max_completion_tokens`) and per-prompt vs
+  `EngineConfig` default before C1d model fields.
 - **Dependency approvals**: DataStore, Navigation Compose, any new crates
   require explicit approval; `pi-ast`/`similar` already in workspace but new
   dependency edges still need approval; `PolicyConfig` under `RwLock` changes
