@@ -123,8 +123,8 @@ internal fun WaitingAgeTag(requestedAtMs: Long) {
 /**
  * Shared container for approval/ask prompt cards and their folded rows:
  * surfaceContainerHigh fill on the stripe-aware shape, an optional warning
- * [LeftStripe] while awaiting, and the shared outer-sm + inner-xs padding
- * (net 12dp to the title). Clickable use clips the ripple to the shape.
+ * [LeftStripe] while awaiting, and the shared outer-sm + inner-sm padding
+ * (net 16dp to the title; stripe-to-text gap is the inner sm). Clickable use clips the ripple to the shape.
  */
 @Composable
 private fun PromptCardShell(
