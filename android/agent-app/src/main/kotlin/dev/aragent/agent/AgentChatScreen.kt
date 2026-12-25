@@ -1020,7 +1020,11 @@ private fun ChatContent(
             }
         }
         // Bottom streaming dock: list -> dock -> approval/ask -> composer.
-        if (state.running) {
+        // Pinned-only (user QA): while the user reads old messages above
+        // the fold, the growing dock must not shrink the feed viewport
+        // and crawl over old text; jump-to-latest already signals unseen
+        // content below. Dock returns when the user jumps back down.
+        if (state.running && stickToBottom) {
             StreamingDock(
                 streamingText = streamingMessage?.message?.text.orEmpty(),
             )
