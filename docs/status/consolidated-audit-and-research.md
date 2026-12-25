@@ -9,16 +9,41 @@ domain: cross-platform
 
 # Consolidated audit and research handoff
 
-User decisions (2026-12-25):
-- **D1 legacy:** chosen **B+** (freeze + extract router bridge/fix RouterClient);
-  later plan to mine useful pieces out of legacy; follow the external
-  architecture proposal as direction.
-- **D2 eval magics:** not decided; user asked for a deeper, separate brief
-  explaining essence/goal and detailed options.
-- **D3 read.offset:** not decided; user asked for a separate brief explaining
-  essence/goal and options.
-- **D4 unknown fields:** chosen **strict v1** (`deny_unknown_fields` on all
-  `*Params`/envelope + close advertised schemas + accepted-key errors).
+User decisions (2026-12-25, final correction):
+- **D1 legacy:** **B+** — extract `:core:router-bridge` from agent-app
+  canonical sources, rewrite `RouterClient` from `MainLooper + Thread.sleep`
+  to `HandlerThread` (`quitSafely()` in `unbind()`) + `CompletableDeferred`,
+  move `aragent_py_launcher.c`/CI staging paths, delete `build-aragent-lib`,
+  keep `RouterJni` keep-rules. Frozen legacy does **not** block
+  `:core:ui`/`:core:chat-ui` cleanup. Later mine useful legacy pieces.
+- **D4 unknown fields:** **strict v1** — `#[serde(deny_unknown_fields)]` on
+  all `*Params` + envelope, close remaining 8/13 tool schemas
+  (`additionalProperties:false`), remove default `Tool::validate -> Ok(())`,
+  list accepted keys in errors, add registry test; never copy OMP
+  drop-and-proceed.
+- **D2 eval magics:** **deferred for separate brief.** Temporary base: full
+  Deny on Android + explicit hint to the model to use `bash`; port
+  `_magic_line_indices`; do not open `%pip`/`%load`/`%run`/`%%writefile`;
+  keep rules tabular for future approval modes.
+- **D3 `read.offset`:** **deferred for separate brief.** Temporary base
+  (active contour only, frozen pi-agent untouched): strictly 1-based, `0`
+  is an error, negative without limit means tail, synchronize schema /
+  `MemoryWorkspace` / `ToolPresentation`, support `path:10-20` selector
+  compatible with `prelude.py`.
+- **Old sessions:** no backward compatibility required; bump journal header
+  version without migrators. Remove `replayTimeline`, bare-array fallback in
+  `parseEventBatch`, `corrupt: Option<bool>`, heavy
+  `salvage_journal`/`heal_header_file` (keep only torn-tail recovery), and
+  double `EvalBackendId` parsing.
+- **Growth points:** do not cut `prelude.py`; split into `prelude_core.py`
+  (always loaded) + `prelude_bridge.py` (only when `PI_TOOL_BRIDGE_URL` is
+  present). Keep `EvalLanguage` (for `qjs`), `ChatTimelineItem.BashResult`,
+  shared `:core:ui` primitives, and `pi-shell::minimizer` behind its Cargo
+  feature.
+- **Process/gates:** Gate 0 + light validation + reviewer gate; no local
+  cargo/gradle/kotlinc; scouts must do two research passes; review exact range
+  before push; new dependencies require explicit approval (`pi-ast` and
+  `similar` already exist in workspace).
 
 Single entry point for the planner: current-batch review and security audit,
 double-pass OMP TS research for open decisions, legacy split-brain audit, and
@@ -364,8 +389,10 @@ silent-ignore risk).
 Planner: consume this file together with
 `docs/status/review-registry.md`, `docs/status/large-work-plan.md`,
 `docs/architecture/minimal-agent-router-implementation.md` §14, and verify
-current `git log`/tree state. Produce a sequenced implementation plan with
-this order and gates:
+current `git log`/tree state. **§10 is authoritative for the latest
+user-confirmed wave sequence, temporary baselines, and the six extension
+seams; reconcile this section with §10 on any conflict.** Produce a sequenced
+implementation plan with this order and gates:
 
 - **Gate 0 (hard blocker, do not start L4–L11 before it passes):** resolve
   remaining §6 security audit verification (fixes applied); commit; push the
@@ -449,4 +476,76 @@ Parent spot-checks already contradict parts of the proposal:
   Waves A-C but **must be reconciled with §5 corrected graph**: L5a domain
   typing before L4 DTO generation, L8 before L9, and the hard Gate 0
   (security audit + current batch CI/APK) before any Wave A work.
+
+## 10. User-confirmed plan corrections (2026-12-25)
+
+This section supersedes conflicting wording above; planner must reconcile
+its plan with these settled choices.
+
+### 10.1 Wave sequence
+
+- **Gate 0 (hard blocker):** push local commits, wait for green exact-SHA CI
+  and APK build/download/verification, record §14. No Wave A/B/C before green.
+- **Wave A — system tails/reliability:** finish `bridge.overflow` /
+  `session.status` follow-ups (priority/reserved capacity for
+  `ApprovalRequested`/`AskRequested`/`TurnFinished`, probe timeout, explicit
+  active/match flag, liveness only for accepted events) and remove duplicate
+  `bridge.rs#parcel_cost` in favor of the engine function; split `prelude.py`
+  into `prelude_core.py` (~always loaded) + `prelude_bridge.py` (only with
+  `PI_TOOL_BRIDGE_URL`) — do not delete it; bounded frame channel + teardown
+  for `eval_kernel/kernel.rs` reader/stderr_drain/sweeper; move sync `std::fs`
+  (`store::{create,delete,fork}`, `workspace::resolve_new_file`,
+  `stage_runner`) to `spawn_blocking`; close L6 typed cwd in Shell.
+- **Wave B — decisions + bridge extraction:** Rust D4 pack (§2 D4); Android/CI
+  D1 B+ pack (router bridge extraction, RouterClient rewrite, launcher/CI
+  moves, `build-aragent-lib` removal); D2/D3 only after separate briefs are
+  approved.
+- **Wave C — structural refactor:** Rust/IPC order
+  **L5a → L4 → L7** (domain.rs typing/HistoryEntry parent_seq/header bump
+  without migrators, private todo/ast_edit types out of ports.rs, slimmer
+  ToolContext, PolicyConfig default+overrides under RwLock, TypedTool,
+  `similar` diff, pi-ast policy tokenizer; then typed `*Result`/event DTOs and
+  expanded `gen-protocol-dto.py`; then strip AgentChatViewModel into
+  RouterSessionController, ProtocolEventDecoder, ChatStateReducer,
+  TimelineProjector). UI order **L8 → L10a → L9 + L10b** (no parallel
+  `chat-ui` edits): `@Immutable`, remove double `buildToolPresentation`,
+  sync main-thread reads; replace `ToolJsonParser` with
+  `kotlinx.serialization.json` (keep ~30-line partial-string helper only);
+  unify design system (`Local*Tokens`, `AragentMenuItem`, `LeftStripe` +
+  `stripeAwareShape`, neutral AMOLED, no colored container fills) and
+  `ToolRendererRegistry` with universal fallback. **L11b** legacy feature
+  closure after D1 and feature migration.
+- **Legacy migration boundary for L11b:** mine only UI/local domain helpers
+  (`WorkspaceSafRepository`, `ProjectsPaneLayout`, `WorkspaceFileIndex`,
+  `SessionTreeSheet`, ZIP/HTML export, `LogsViewerPane`, `/slash`/`/btw`/
+  `!bash`), **not** old RPC `:core:data`, `AgentConnection`, or pi-agent.
+
+### 10.2 Six extension seams for future feature migration
+
+Design these into Wave C so future modules (projects, sessions tree,
+settings, inspector, subagents, `/slash`, `!bash`, logs) are additive, not
+core rewrites:
+
+1. **Multi-workspace in aragent-android:** replace single hardcoded
+   `workspace_dir` in `Bridge::new` with `WorkspaceManager` caching
+   `ContainedRoot`/`Workspace`/`FileSearch`/`Shell` by canonical path;
+   `session.create(workspace)` and `session.open` switch project without
+   process restart.
+2. **Dynamic tools in router.rs:** drop `TOOLS_JSON` cache keyed by
+   `std::ptr::eq` against a static `&'static [ToolDefinition]`; use registry
+   generation tags (unblocks MCP/plugins).
+3. **Optional capability ports on AppHost:** add future `SubagentPort`,
+   `McpPort`, `MemoryPort`, `ArtifactPort`, `SettingsPort` via
+   `set_eval_kernel(Option<Arc<...>>)`-style attachment without growing
+   ToolContext.
+4. **Extensible ModelGateway:** optional `thinking_level`/`max_output_tokens`
+   in `ModelRequest` and a shared stateless `complete_oneshot()` for
+   compaction, `/btw`, and eval `completion()`.
+5. **UI shell/settings ownership:** detach `AgentRuntime` from a single
+   `AgentChatViewModel` into a process-level owner; replace screen booleans
+   (`sessionsOpen`, `providerOpen`) with sealed `AppDestination` (Navigation
+   Compose scaffold + deep links); consolidate SharedPreferences into async
+   DataStore except secrets in Keystore.
+6. **Legacy transfer boundary:** only UI/local domain helpers per §10.1; keep
+   old RPC layer and pi-agent out of active contour.
 

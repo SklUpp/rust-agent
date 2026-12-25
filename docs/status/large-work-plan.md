@@ -28,17 +28,23 @@ Small/medium fixes run as stream 0 and must not overlap files with the packages 
 ## Streams and dependencies
 
 ```
-L1 runtime/bridge ──┐
-L2 eval policy ─────┼─ Rust P0 (parallel, disjoint files)
-L3 engine core ─────┘
-L4 typed IPC (engine protocol.rs → generator → agent-app) ── after L3 (protocol.rs)
-L5 core boundary (ports.rs / ToolContext / lib.rs / OCP) ── after L3/L4, single agent
-L6 typed cwd (Shell port) ── after L5 (ports.rs)
-L7 God-ViewModel / UI-logic split (agent-app) ── after L4 (typed events)
-L8 Compose stability & state access (chat-ui/agent-app) ── parallel to L7 on disjoint files only
-L9 design-system unification (core/ui + screens) ── after L8 (shared screens)
-L10 UI tool-presentation registry + JSON parser ── in chat-ui, after L7/L8; not parallel with L9
-L11 dead weight & split-brain cleanup ── parallel, avoids active files
+Gate 0 (exact-SHA CI green + APK verified + §14) ── hard blocker before waves
+Wave A tails: bridge control-event priority + session.status follow-ups,
+  prelude_core/prelude_bridge split, eval kernel bounded channel/teardown,
+  spawn_blocking FS, L6 typed cwd (independent) ── parallel disjoint files
+Wave B: D4 strict v1 Rust pack; D1 B+ router-bridge/CI pack;
+  D2/D3 only after separate briefs approved
+Wave C: L5a (domain/ports/ToolContext/PolicyConfig/TypedTool/diff/policy)
+        → L4 (typed *Result/event DTO + generator)
+        → L7 (RouterSessionController, ProtocolEventDecoder, ChatStateReducer,
+              TimelineProjector; thin AgentChatViewModel)
+        and UI: L8 (stability/state/main-thread I/O)
+        → L10a (ToolJsonParser → kotlinx.serialization.json)
+        → L9 (unified design system) + L10b (ToolRendererRegistry)
+        with extension seams: WorkspaceManager, dynamic tool generation,
+        optional capability ports, extensible ModelGateway, UI shell/settings
+L11b legacy feature closure ── after D1; only UI/local domain helpers migrated,
+  no :core:data RPC / AgentConnection / pi-agent
 ```
 
 ## L1 — Runtime/bridge P0 (Rust `crates/aragent-android`)
@@ -253,18 +259,56 @@ options table with pros/cons before edits.
 
 1. **Legacy stack — DECIDED B+:** keep legacy frozen behind `-PincludeLegacy=true`,
    extract `:core:router-bridge` (canonical agent-app `RouterClient`, rewrite off
-   `MainLooper + Thread.sleep` to `HandlerThread + CompletableDeferred`), move the
-   C launcher/CI paths, delete orphan `build-aragent-lib`; later mine useful legacy
-   pieces; frozen legacy does not block L9 `core:ui/chat-ui` cleanup.
-2. **Eval magics — DEFERRED for detailed separate brief:** user requested a deeper
-   options brief explaining goal/essence and variants before deciding; current Android
-   Deny stays in place meanwhile.
-3. **`read.offset` — DEFERRED for detailed separate brief:** user requested essence/goal
-   and variants separately; draft compatibility-bridge option is not yet a decision.
+   `MainLooper + Thread.sleep` to `HandlerThread` with `quitSafely()` in `unbind()`
+   + `CompletableDeferred`), move `aragent_py_launcher.c`/CI staging paths, delete
+   orphan `build-aragent-lib`, preserve `RouterJni` keep-rules. Frozen legacy does
+   not block L9 `core:ui/chat-ui` cleanup. Later mine only UI/local domain helpers
+   (`WorkspaceSafRepository`, `ProjectsPaneLayout`, `WorkspaceFileIndex`,
+   `SessionTreeSheet`, ZIP/HTML export, `LogsViewerPane`, `/slash`/`/btw`/`!bash`),
+   never `:core:data` RPC, `AgentConnection`, or pi-agent.
+2. **Eval magics — DEFERRED for detailed separate brief:** temporary base = full Deny
+   on Android + explicit hint to use `bash`, port `_magic_line_indices`, do not open
+   `%pip`/`%load`/`%run`/`%%writefile`; keep rules tabular for future approval modes.
+3. **`read.offset` — DEFERRED for detailed separate brief:** temporary base = active
+   contour only (pi-agent untouched): strictly 1-based, `0` error, negative without
+   limit → tail, synchronize schema/`MemoryWorkspace`/`ToolPresentation`, accept
+   `path:10-20` selector compatible with `prelude.py`.
 4. **`deny_unknown_fields` — DECIDED strict v1:** add `#[serde(deny_unknown_fields)]`
-   to all `*Params` + `CommandEnvelope`, close remaining 8 tool schemas with
-   `additionalProperties:false`, remove the permissive default `Tool::validate -> Ok(())`,
-   list accepted keys in unknown-key errors, and add registry tests.
+   to all `*Params` + envelope, close remaining 8 tool schemas with
+   `additionalProperties:false`, remove permissive default `Tool::validate -> Ok(())`,
+   list accepted keys in unknown-key errors, add registry tests; never copy OMP
+   drop-and-proceed.
+5. **Old sessions — DECIDED no backward compatibility:** bump journal header version
+   without migrators; remove `replayTimeline`, bare-array fallback in
+   `parseEventBatch`, `corrupt: Option<bool>`, heavy
+   `salvage_journal`/`heal_header_file` (keep torn-tail recovery only), double
+   `EvalBackendId` parsing.
+6. **Growth points — DECIDED keep, don't cut:** split `prelude.py` into
+   `prelude_core.py` (always loaded) + `prelude_bridge.py` (only when
+   `PI_TOOL_BRIDGE_URL` is present); keep `EvalLanguage` (qjs),
+   `ChatTimelineItem.BashResult`, shared `:core:ui` primitives, and
+   `pi-shell::minimizer` behind its Cargo feature.
+7. **Process gates:** Gate 0 + light validation + reviewer gate; no local
+   cargo/gradle/kotlinc; scouts must do two research passes; review exact range
+   before push; explicit approval for new dependencies (`pi-ast` and `similar`
+   already exist in workspace).
+
+### Six extension seams for Wave C
+
+- Multi-workspace `WorkspaceManager` in `aragent-android` replacing single
+  `workspace_dir` in `Bridge::new`; per-project cache of
+  `ContainedRoot`/`Workspace`/`FileSearch`/`Shell`.
+- Dynamic tools in `router.rs`: registry generation tags instead of
+  `std::ptr::eq` against static `&'static [ToolDefinition]` (unblocks MCP/plugins).
+- Optional capability ports on `AppHost` (`SubagentPort`, `McpPort`, `MemoryPort`,
+  `ArtifactPort`, `SettingsPort`) via `Option<Arc<...>>` setters, not ToolContext.
+- Extensible `ModelGateway`: optional `thinking_level`/`max_output_tokens` in
+  `ModelRequest` + shared stateless `complete_oneshot()`.
+- UI shell/settings ownership: process-level `AgentRuntime` owner, sealed
+  `AppDestination` replacing screen booleans, async DataStore for prefs (secrets
+  stay in Keystore).
+- Legacy transfer boundary per decision 1 above.
 
 Full evidence, pros/cons, double-pass research, security audit and external proposal
-caveats: [consolidated-audit-and-research.md](consolidated-audit-and-research.md).
+caveats: [consolidated-audit-and-research.md](consolidated-audit-and-research.md)
+(§10 is authoritative for the latest confirmed wave plan and seams).
