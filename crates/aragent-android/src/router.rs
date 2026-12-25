@@ -1617,7 +1617,8 @@ mod tests {
 		assert_eq!(parse_retry_after_ms(&headers("Wed, 21 Oct 2015 07:28:00 GMT")), None);
 		// RFC 850 and asctime forms parse via httpdate; impossible
 		// calendar dates reject.
-		assert!(parse_retry_after_ms(&headers("Wednesday, 21-Oct-99 07:28:00 GMT")).is_some_and(|ms| ms > 0));
+		// RFC 850 two-digit year 29 maps to 2029 (future, Sunday).
+		assert!(parse_retry_after_ms(&headers("Sunday, 21-Oct-29 07:28:00 GMT")).is_some_and(|ms| ms > 0));
 		assert!(parse_retry_after_ms(&headers("Wed Oct 21 07:28:00 2099")).is_some_and(|ms| ms > 0));
 		assert_eq!(parse_retry_after_ms(&headers("Mon, 30 Feb 2099 00:00:00 GMT")), None);
 		assert_eq!(parse_retry_after_ms(&headers("soon")), None);
