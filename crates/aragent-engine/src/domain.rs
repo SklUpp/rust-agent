@@ -767,12 +767,14 @@ impl SessionSnapshot {
 }
 
 /// Escaped UTF-16 unit count of `text` inside a JSON string, mirroring
-/// the bridge's `parcel_cost`: `"`/`\`/newline/CR/tab cost 2 units,
-/// other controls 6 (`\u00XX`), everything else its UTF-16 length.
+/// serde_json's output: `"`/`\`/newline/CR/tab/BS/FF cost 2 units
+/// (`\b`/`\f` are two-char escapes), other controls 6 (`\u00XX`),
+/// everything else its UTF-16 length. The bridge `parcel_cost` is
+/// conservative for BS/FF (counts 6), which never understates Binder size.
 fn json_string_utf16_units(text: &str) -> usize {
 	text.chars()
 		.map(|c| match c {
-			'"' | '\\' | '\n' | '\r' | '\t' => 2,
+			'"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
 			c if (c as u32) < 0x20 => 6,
 			c => c.len_utf16(),
 		})
@@ -2233,6 +2235,27 @@ mod tests {
 		// (what elision deltas subtract), matching serde's escapes.
 		assert_eq!(json_string_utf16_units("\""), 2);
 		assert_eq!(json_string_utf16_units("\u{1}"), 6);
+		assert_eq!(json_string_utf16_units("\u{8}"), 2);
+		assert_eq!(json_string_utf16_units("\u{c}"), 2);
+	}
+
+	#[test]
+	fn snapshot_elision_bounds_control_char_mix() {
+		// Regression: BS/FF serialize as two-char escapes, not \u00XX.
+		// Under-counting them while halving strings used to zero the
+		// tracked cost and skip structural elision, leaving an
+		// over-budget snapshot.
+		let unit = "\u{8}\"\u{8}\"x";
+		let text = unit.repeat(60_000);
+		let mut snapshot = snapshot_with_timeline(vec![message_item(&text, vec![])]);
+		let before = snapshot_parcel_cost(&snapshot).expect("cost");
+		assert!(
+			before > SNAPSHOT_PARCEL_BUDGET_BYTES,
+			"mixed control/quote snapshot must start over budget, got {before}"
+		);
+		snapshot.elide_to_parcel_budget();
+		let cost = snapshot_parcel_cost(&snapshot).expect("cost");
+		assert!(cost <= SNAPSHOT_PARCEL_BUDGET_BYTES, "cost {cost} over budget");
 	}
 
 	#[test]
