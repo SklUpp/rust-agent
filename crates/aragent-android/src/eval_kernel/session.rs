@@ -248,6 +248,16 @@ impl SessionRegistry {
 		}
 	}
 
+	/// Test-only introspection used by `port.rs` owner-isolation tests.
+	#[cfg(test)]
+	pub fn retained_count(&self, owner: Option<&str>) -> usize {
+		let slots = self.slots.lock().unwrap_or_else(|poison| poison.into_inner());
+		slots
+			.values()
+			.filter(|slot| slot.key.owner.as_deref() == owner)
+			.count()
+	}
+
 	/// Evict kernels idle for at least `idle`: shut down and drop
 	/// every slot idle longer than the window. Selection and
 	/// removal happen under ONE registry lock with exact slot
