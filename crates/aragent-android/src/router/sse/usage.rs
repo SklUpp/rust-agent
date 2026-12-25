@@ -10,14 +10,22 @@ use serde_json::{Map, Value, json};
 /// either form) count; fractional, negative or non-finite values do not.
 pub(super) fn integral_count(value: &Value) -> Option<u64> {
 	fn from_f64(value: f64) -> Option<u64> {
-		(value.is_finite() && value >= 0.0 && value.fract() == 0.0 && value < 18_446_744_073_709_551_616.0)
+		(value.is_finite()
+			&& value >= 0.0
+			&& value.fract() == 0.0
+			&& value < 18_446_744_073_709_551_616.0)
 			.then(|| value as u64)
 	}
 	match value {
-		Value::Number(number) => number.as_u64().or_else(|| number.as_f64().and_then(from_f64)),
+		Value::Number(number) => number
+			.as_u64()
+			.or_else(|| number.as_f64().and_then(from_f64)),
 		Value::String(text) => {
 			let text = text.trim();
-			text.parse::<u64>().ok().or_else(|| text.parse::<f64>().ok().and_then(from_f64))
+			text
+				.parse::<u64>()
+				.ok()
+				.or_else(|| text.parse::<f64>().ok().and_then(from_f64))
 		},
 		_ => None,
 	}
@@ -76,7 +84,8 @@ pub(crate) fn attach_usage_to_error(mut error: ApiError, usage: Option<&ModelUsa
 /// listing carries no pricing, so cost is never derived locally.
 fn usage_cost(usage: &Map<String, Value>) -> Option<f64> {
 	let cost = usage.get("cost")?;
-	cost.as_f64()
+	cost
+		.as_f64()
 		.or_else(|| cost.get("total").and_then(Value::as_f64))
 		.filter(|value| value.is_finite() && *value >= 0.0)
 }
@@ -94,13 +103,14 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 	// miss-only report counts the miss as the write. Anthropic-style
 	// `input_tokens` excludes caches and is kept as-is.
 	let prompt_tokens = usage_count(usage, "prompt_tokens");
+	let hit_detail = nested_usage_count(usage, "prompt_tokens_details", "cached_tokens");
 	// firstPositiveNumber chain: an explicit zero in an early spelling
 	// must not shadow a positive count in a later spelling. Presence is
 	// still preserved when every spelling reports zero.
 	let cache_read_candidates = [
 		usage_count(usage, "cached_tokens"),
 		usage_count(usage, "prompt_cache_hit_tokens"),
-		nested_usage_count(usage, "prompt_tokens_details", "cached_tokens"),
+		hit_detail,
 		nested_usage_count(usage, "input_tokens_details", "cached_tokens"),
 		usage_count(usage, "cachedContentTokenCount"),
 		usage_count(usage, "cache_read_input_tokens"),
@@ -118,16 +128,22 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 		usage_count_any(usage, &["cache_creation_input_tokens", "cache_write_tokens"]);
 	let deepseek_miss = usage_count(usage, "prompt_cache_miss_tokens");
 	let deepseek_hit = usage_count(usage, "prompt_cache_hit_tokens");
+	// Resolved DeepSeek hit: the top-level hit counter, else the hit
+	// carried only inside prompt_tokens_details (stripped variant).
+	let hit_any = deepseek_hit.or(hit_detail);
+	// First-positive like the generic write chain: a detail zero must
+	// not shadow a positive top-level write (shape F included).
+	let explicit_write = [write_detail, cache_write_top]
+		.into_iter()
+		.flatten()
+		.find(|value| *value > 0)
+		.or_else(|| write_detail.or(cache_write_top));
 	// OMP `isDeepSeekUsage`: hit+miss both reported, no explicit write
 	// counter (detail or top-level) defined, and a positive miss. The
 	// hit may arrive only inside prompt_tokens_details (B2: top-level
 	// stripped variant) — resolved presence counts.
-	let hit_present = deepseek_hit.is_some()
-		|| nested_usage_count(usage, "prompt_tokens_details", "cached_tokens").is_some();
-	let deepseek_style = hit_present
-		&& deepseek_miss.is_some_and(|miss| miss > 0)
-		&& write_detail.is_none()
-		&& cache_write_top.is_none();
+	let deepseek_style =
+		hit_any.is_some() && deepseek_miss.is_some_and(|miss| miss > 0) && explicit_write.is_none();
 	// Exclusive-prompt detection (shape F, defense-in-depth): a wire
 	// carrying prompt == miss with a positive hit cannot be inclusive
 	// (inclusive DeepSeek invariant: prompt == hit + miss, per DeepSeek
@@ -140,10 +156,11 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 	// (top-level stripped variant) — include it so shape F is
 	// detected there too (pass-2 tokens audit residual).
 	let exclusive_prompt = match (prompt_tokens, hit_any, deepseek_miss) {
-		(Some(prompt), Some(hit), Some(miss)) => prompt == miss && hit > 0 && prompt != hit.saturating_add(miss),
+		(Some(prompt), Some(hit), Some(miss)) => {
+			prompt == miss && hit > 0 && prompt != hit.saturating_add(miss)
+		},
 		_ => false,
 	};
-	let explicit_write = write_detail.or(cache_write_top);
 	let cache_write_tokens = if exclusive_prompt {
 		explicit_write
 	} else if deepseek_style {
@@ -158,13 +175,16 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 		// as write would zero `input`. A defined zero still
 		// cannot shadow a positive write counter at the other
 		// level (first-positive chain below).
-		let miss_fallback =
-			if write_detail.is_some() || cache_write_top.is_some() { None } else { deepseek_miss };
+		let miss_fallback = if explicit_write.is_some() {
+			None
+		} else {
+			deepseek_miss
+		};
 		[write_detail, cache_write_top, miss_fallback]
 			.into_iter()
 			.flatten()
 			.find(|value| *value > 0)
-			.or_else(|| write_detail.or(cache_write_top).or(miss_fallback))
+			.or_else(|| explicit_write.or(miss_fallback))
 	};
 	// Wire shapes to disjoint (input, cache_read, cache_write), full
 	// prompt counted exactly once (H=hit/read, M=miss, W=write):
@@ -189,20 +209,17 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 		.is_some_and(|details| {
 			details.contains_key("cached_tokens") || details.contains_key("cache_write_tokens")
 		});
+	let subtract_caches = |value: u64| {
+		value
+			.saturating_sub(cache_read_tokens.unwrap_or(0))
+			.saturating_sub(cache_write_tokens.unwrap_or(0))
+	};
 	let input_tokens = match prompt_tokens {
 		Some(prompt) if exclusive_prompt => Some(prompt),
 		Some(prompt) if deepseek_style => Some(prompt.saturating_sub(cache_read_tokens.unwrap_or(0))),
-		Some(prompt) => Some(
-			prompt
-				.saturating_sub(cache_read_tokens.unwrap_or(0))
-				.saturating_sub(cache_write_tokens.unwrap_or(0)),
-		),
+		Some(prompt) => Some(subtract_caches(prompt)),
 		None => match usage_count(usage, "input_tokens") {
-			Some(input) if responses_details_present => Some(
-				input
-					.saturating_sub(cache_read_tokens.unwrap_or(0))
-					.saturating_sub(cache_write_tokens.unwrap_or(0)),
-			),
+			Some(input) if responses_details_present => Some(subtract_caches(input)),
 			other => other,
 		},
 	};

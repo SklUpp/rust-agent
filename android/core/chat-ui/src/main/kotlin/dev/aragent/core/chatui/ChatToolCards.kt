@@ -176,13 +176,17 @@ internal fun toolTitleStyle(base: TextStyle, toolName: String): TextStyle =
         base
     }
 
+/** Start instant for elapsed arithmetic: [ToolRun.startedAt] when known,
+ *  else the creation stamp every pill path falls back to. */
+private fun ToolRun.toolStartMs(): Long? = startedAt ?: createdAt
+
 /** Ticking elapsed label for a still-running tool, same [formatDuration]
  *  scale as the finished [toolElapsedLabel]; null when not running, when
  *  the start instant is missing, or when [nowMs] precedes it. Sub-second
  *  elapsed renders as `Nms` (including `0ms`). */
 internal fun runningElapsedLabel(tool: ToolRun, nowMs: Long): String? {
     if (!tool.running) return null
-    val start = tool.startedAt ?: tool.createdAt ?: return null
+    val start = tool.toolStartMs() ?: return null
     val elapsedMs = nowMs - start
     if (elapsedMs < 0L) return null
     return formatDuration(elapsedMs)
@@ -190,7 +194,7 @@ internal fun runningElapsedLabel(tool: ToolRun, nowMs: Long): String? {
 
 /** Whether the realtime elapsed ticker should run for [tool]. */
 internal fun runningElapsedTickEnabled(tool: ToolRun): Boolean =
-    tool.running && (tool.startedAt != null || tool.createdAt != null)
+    tool.running && tool.toolStartMs() != null
 
 /** Pill label for one tool: running elapsed (realtime via [nowMs]) or,
  *  for a finished tool with both instants, its elapsed span — including
@@ -198,7 +202,7 @@ internal fun runningElapsedTickEnabled(tool: ToolRun): Boolean =
  *  elapsed is known or it is negative. */
 internal fun toolPillLabel(tool: ToolRun, nowMs: Long): String? {
     if (tool.running) return runningElapsedLabel(tool, nowMs)
-    val start = tool.startedAt ?: tool.createdAt ?: return null
+    val start = tool.toolStartMs() ?: return null
     val finish = tool.finishedAt ?: tool.createdAt ?: return null
     val elapsedMs = finish - start
     // Zero/negative elapsed (interrupted fallback start==finish, or
@@ -228,10 +232,11 @@ internal fun insertHeaderBreaks(text: String): String {
         val next = text.getOrNull(index + 1)
         val breakAfter = when (ch) {
             '/' -> next != '/' && next != null
-            '_', '-', '=', ',' -> next != null && !next.isWhitespace()
-            '.', ':' -> next != null && next.isLetterOrDigit() && index > 0 && text[index - 1].isLetterOrDigit()
+            '\\', '_', '=', '$', '"', '\'', '`', '(', '|', '+', '<', ')', ']', '}' ->
+                next != null && !next.isWhitespace()
+            ',', '.', ':' -> next != null && next.isLetter() && prev?.isLetter() == true
+            '-' -> next != null && !next.isWhitespace() && !(prev?.isDigit() == true && next.isDigit())
             '&', ';', '>' -> true
-            ')', ']', '}' -> next != null && !next.isWhitespace()
             else -> false
         }
         val longRun = index - runStart >= 18 && ch.isLetterOrDigit()
@@ -254,7 +259,11 @@ internal fun aggregateDurationMs(tools: List<ToolRun>, nowMs: Long? = null): Lon
     var sumMs = 0L
     var hasFinishedPair = false
     for (tool in tools) {
-        val start = tool.startedAt ?: if (tool.running) tool.createdAt else null
+        val start = tool.toolStartMs()
+        // Settled tools without finished_at (interrupted fold gap on
+        // replay): end falls back to createdAt like the per-tool pill
+        // so digest aggregates don't vanish. Zero spans are dropped
+        // by the >0 guards below.
         val end = when {
             tool.finishedAt != null -> tool.finishedAt
             tool.running -> nowMs
@@ -578,7 +587,6 @@ fun ToolExecutionCard(
     var expanded by rememberSaveable(tool.id) { mutableStateOf(false) }
     var menuExpanded by rememberSaveable(tool.id) { mutableStateOf(false) }
     var contentVisible by rememberSaveable(tool.id) { mutableStateOf(true) }
-    var headerHasOverflow by rememberSaveable(tool.id) { mutableStateOf(false) }
     LaunchedEffect(expanded) { if (!expanded) contentVisible = true }
     val benign = tool.isBenignSkip()
     val failed = tool.isError && !benign
@@ -613,11 +621,8 @@ fun ToolExecutionCard(
     // Ask header is a blank tap row (pill only); its content lives in
     // the expanded body. Todo keeps a text header. Cancelled ask:
     // the HEADER row itself turns red (user QA) — no `cancelled: …`
-    // text inside the content container.
-    val askCancelled = tool.name.equals("ask", ignoreCase = true) &&
-        !tool.running &&
-        (tool.errorCode.equals("cancelled", true) || tool.errorCode.equals("canceled", true) ||
-            tool.output.contains("cancelled", ignoreCase = true))
+    // text inside the content container (see ToolRun.isCancelledAsk).
+    val askCancelled = tool.isCancelledAsk(benign)
     val blankHeader = tool.name.equals("ask", ignoreCase = true) && !askCancelled
     val titleColor = if (askCancelled) MaterialTheme.colorScheme.error else accent
     @Suppress("DEPRECATION")
@@ -670,6 +675,17 @@ fun ToolExecutionCard(
                 // header text (after the icon), breaking at natural
                 // points (see headerBreakOpportunities) instead of the
                 // old common horizontal scroll.
+                val workspaceRoot = LocalWorkspaceRoot.current
+                val restPlain = buildString {
+                    presentation.headerSegments.drop(1).forEach { segment ->
+                        append(" | ")
+                        append(segment.withoutWorkspaceRoot(workspaceRoot))
+                    }
+                    presentation.factsLines.forEach { fact ->
+                        append(" | ")
+                        append(fact)
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -696,18 +712,10 @@ fun ToolExecutionCard(
                                 }
                                 if (firstSegment != null) {
                                     append(presentation.headerFirstJoiner)
-                                    append(firstSegment.withoutWorkspaceRoot(LocalWorkspaceRoot.current))
+                                    append(if (expanded && contentVisible) insertHeaderBreaks(firstSegment.withoutWorkspaceRoot(workspaceRoot)) else firstSegment.withoutWorkspaceRoot(workspaceRoot))
                                 }
                                 if (!expanded) {
-                                    val workspaceRoot = LocalWorkspaceRoot.current
-                                    presentation.headerSegments.drop(1).forEach { segment ->
-                                        append(" | ")
-                                        append(segment.withoutWorkspaceRoot(workspaceRoot))
-                                    }
-                                    presentation.factsLines.forEach { fact ->
-                                        append(" | ")
-                                        append(fact)
-                                    }
+                                    append(restPlain)
                                     if (showsProposed) {
                                         withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
                                             append(" | ")
@@ -762,18 +770,11 @@ fun ToolExecutionCard(
                 }
                 if (fullShown && !blankHeader) {
                     val restText = buildString {
-                        presentation.headerSegments.drop(1).forEach { segment ->
-                            append(" | ")
-                            append(segment.withoutWorkspaceRoot(LocalWorkspaceRoot.current))
-                        }
-                        presentation.factsLines.forEach { fact ->
-                            append(" | ")
-                            append(fact)
-                        }
+                        append(restPlain)
                         if (showsProposed) {
                             append(" | ")
                             append(proposedLabel)
-                        } else if (diffStats != null) {
+                        } else {
                             append(" [+")
                             append(diffStats.added.toString())
                             append("/−")
@@ -806,8 +807,7 @@ fun ToolExecutionCard(
                             isError = failed,
                             truncated = tool.truncated,
                             toolId = tool.id,
-                            isShell = tool.name.equals("bash", ignoreCase = true) ||
-                                tool.name.equals("shell", ignoreCase = true),
+                            isShell = isBashTool,
                             toolRunning = tool.running,
                             toolName = tool.name,
                         )

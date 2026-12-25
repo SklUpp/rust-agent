@@ -755,6 +755,16 @@ internal fun astEditDiffLines(detailsJson: String, outputText: String): List<Dif
     return lines.takeIf { it.isNotEmpty() }
 }
 
+/** Settled cancelled-ask signal for the card header (red row): an ask
+ *  that finished as a benign skip — cancelled/canceled/aborted/
+ *  interrupted error code, or a blank code with interruption text
+ *  (see [ToolRun.isBenignSkip], which itself requires an error row).
+ *  Equivalent to the former inline header predicate in ChatToolCards;
+ *  the looser body-side check in [askBodyText] is deliberately
+ *  separate (see there). */
+internal fun ToolRun.isCancelledAsk(benignSkip: Boolean = isBenignSkip()): Boolean =
+    name.equals("ask", ignoreCase = true) && !running && benignSkip
+
 /** Ask expanded body: every question with its options (label +
  *  description), then the engine answer text (`User answers:…`) when
  *  present. Null when no question survives parsing (caller falls back
@@ -791,6 +801,13 @@ internal fun askBodyText(args: Map<String, JsonValue>?, tool: ToolRun): String? 
     }
     // Cancelled ask (user QA): the header row turns red; the body
     // never shows the `cancelled: operation cancelled` error text.
+    // Deliberately looser than [ToolRun.isCancelledAsk] (header): the
+    // body suppresses the answer text on the error code alone, or on
+    // an error output mentioning "cancelled", without requiring a
+    // settled error row — unifying either way would paint successful
+    // asks red or leak the raw cancelled text here. The code set
+    // matches the header's cancel codes so an `aborted` ask cannot
+    // paint red while still printing its raw output below.
     val cancelled = tool.errorCode.equals("cancelled", true) ||
         tool.errorCode.equals("canceled", true) ||
         tool.errorCode.equals("aborted", true) ||

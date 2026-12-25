@@ -521,7 +521,6 @@ private fun ChatContent(
     val stickExitPx = remember(density) { with(density) { 320.dp.roundToPx() } }
     val scrimFadePx = remember(density) { with(density) { 48.dp.roundToPx() } }
     var scrimPeakAlpha by remember(state.sessionId) { mutableFloatStateOf(0f) }
-    var scrolledAwayFromBottom by remember(state.sessionId) { mutableStateOf(false) }
     var stickToBottom by rememberSaveable(state.sessionId) { mutableStateOf(true) }
     var showJumpToLatest by remember(state.sessionId) { mutableStateOf(false) }
     var unseenBelowCount by remember(state.sessionId) { mutableStateOf(0) }
@@ -540,6 +539,14 @@ private fun ChatContent(
     // Programmatic-scroll guard for the stick machine: follow/jump/send
     // scrolls set this so their own emissions never read as user intent.
     var programmaticScroll by remember { mutableStateOf(false) }
+    suspend fun withProgrammaticScroll(block: suspend () -> Unit) {
+        programmaticScroll = true
+        try {
+            block()
+        } finally {
+            programmaticScroll = false
+        }
+    }
     LaunchedEffect(listState) {
         var prevTotal = 0
         var prevViewportHeight = 0
@@ -560,6 +567,8 @@ private fun ChatContent(
             val lastFullyVisible = lastItem != null &&
                 lastItem.offset >= info.viewportStartOffset &&
                 (lastItem.offset + lastItem.size) <= info.viewportEndOffset
+            // Triple tail fields are unread by the collector but keep
+            // snapshotFlow emissions keyed to last-visible movement.
             Triple(
                 info.totalItemsCount,
                 lastVisible?.index == info.totalItemsCount - 1,
@@ -577,11 +586,15 @@ private fun ChatContent(
                 lastVisibleIndex = lastVisible?.index ?: -1,
             )
         }.collect { (stickTriple, jumpSnapshot) ->
-            val (total, isLastVisible, _) = stickTriple
+            val (total, _, _) = stickTriple
             val contentGrew = total > prevTotal
             val viewportHeight = jumpSnapshot.viewportHeightPx
             val viewportShrank = isViewportShrink(prevViewportHeight, viewportHeight)
             prevTotal = total
+            // Previous-emission semantics (not running max): a sticky
+            // peak would report shrink on every emission while the
+            // dock stays visible and permanently disable idle unpins.
+            prevViewportHeight = viewportHeight
             stickToBottom = nextStickToBottom(
                 prev = stickToBottom,
                 distancePx = jumpSnapshot.distanceFromBottomPx,
@@ -600,12 +613,7 @@ private fun ChatContent(
             // a fresh append sits below the fold by definition, and the
             // old isLastVisible gate meant the follow never fired.
             if (stickToBottom && !jumpSnapshot.isScrollInProgress) {
-                programmaticScroll = true
-                try {
-                    listState.scrollToItem(total - 1, Int.MAX_VALUE)
-                } finally {
-                    programmaticScroll = false
-                }
+                withProgrammaticScroll { listState.scrollToItem(total - 1, Int.MAX_VALUE) }
             }
             showJumpToLatest = shouldShowJumpToLatest(
                 isLastItemFullyVisible = jumpSnapshot.isLastItemFullyVisible,
@@ -621,7 +629,6 @@ private fun ChatContent(
                 fadePx = scrimFadePx,
                 hasItems = total > 0,
             )
-            scrolledAwayFromBottom = total > 0 && jumpSnapshot.atContentEnd.not()
         }
     }
     // No animate-on-row-change effect: it fired on every streaming insert
@@ -867,8 +874,7 @@ private fun ChatContent(
                                         (last.size.coerceAtLeast(1))
                                 } ?: 0
                             val durationMs = (distancePx * 0.45f).toInt().coerceIn(220, 900)
-                            programmaticScroll = true
-                            try {
+                            withProgrammaticScroll {
                                 // animateScrollBy clamps to the max scroll
                                 // value, so Float.MAX_VALUE animates to
                                 // the content end at our tween duration.
@@ -881,8 +887,6 @@ private fun ChatContent(
                                         easing = androidx.compose.animation.core.FastOutSlowInEasing,
                                     ),
                                 )
-                            } finally {
-                                programmaticScroll = false
                             }
                         }
                     },
@@ -1136,7 +1140,15 @@ private fun ChatContent(
                             snapshotFlow { listState.layoutInfo.totalItemsCount }
                                 .first { it > sendBaseline }
                         } ?: return@launch
-                        listState.animateScrollToItem(total - 1, Int.MAX_VALUE)
+                        withProgrammaticScroll {
+                            listState.animateScrollBy(
+                                Float.MAX_VALUE,
+                                androidx.compose.animation.core.tween(
+                                    durationMillis = 350,
+                                    easing = androidx.compose.animation.core.FastOutSlowInEasing,
+                                ),
+                            )
+                        }
                     }
                 }
             },

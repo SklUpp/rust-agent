@@ -19,19 +19,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.foundation.text.InlineTextContent
-import androidx.compose.ui.text.Placeholder
-import androidx.compose.ui.text.PlaceholderVerticalAlign
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.foundation.text.appendInlineContent
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
@@ -76,7 +68,6 @@ data class ChatTurnSummary(
  */
 internal fun turnFooterCollapsedSegmentKeys(
     summary: ChatTurnSummary,
-    @Suppress("UNUSED_PARAMETER") durationMs: Long?,
 ): List<String> {
     if (!summary.hasAssistant) return emptyList()
     return buildList {
@@ -101,7 +92,7 @@ internal fun turnFooterDetailSegmentKeys(summary: ChatTurnSummary): List<String>
 
 /**
  * Compact turn-level footer: local start time and wall-clock duration on the
- * left; collapsed metrics show token usage (in/out) alongside duration, with
+ * left; collapsed metrics show token usage (in/out/cache/rate), with
  * the remaining aggregated metrics behind the footer tap. Message cards
  * carry no per-message time/token footer.
  */
@@ -203,7 +194,6 @@ fun ChatTurnFooter(
             if (showMetrics) {
                 TurnMetricsRow(
                     summary = summary,
-                    durationMs = durationMs,
                     showDetails = metricsExpanded,
                     modifier = Modifier.weight(1.2f),
                 )
@@ -224,7 +214,6 @@ private data class TurnMetricSegment(
 @Composable
 private fun TurnMetricsRow(
     summary: ChatTurnSummary,
-    durationMs: Long?,
     showDetails: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -300,7 +289,7 @@ private fun TurnMetricsRow(
     val spacing = LocalAragentSpacingTokens.current
     val tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
     val metricStyle = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
-    val collapsedKeys = turnFooterCollapsedSegmentKeys(summary, durationMs)
+    val collapsedKeys = turnFooterCollapsedSegmentKeys(summary)
     val detailKeys = turnFooterDetailSegmentKeys(summary)
     val collapsedSegments = segments.filter { it.key in collapsedKeys }
     val detailSegments = segments.filter { it.key in detailKeys }

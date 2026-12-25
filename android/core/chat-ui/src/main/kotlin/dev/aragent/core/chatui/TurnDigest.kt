@@ -110,6 +110,7 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
     var spanEnd: Long? = null
     for (tool in tools) {
         val name = tool.name.lowercase()
+        val benignSkip = tool.isBenignSkip()
         val presentation = buildToolPresentation(tool)
         if (name in DIGEST_CHANGED_NAMES) {
             val stats = diffStatsOf(presentation.diffLines)
@@ -135,12 +136,12 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
         }
         if (name == "bash" || name == "shell") {
             if (!tool.running) {
-                if (tool.isError && !tool.isBenignSkip()) bashFail++ else if (!tool.isBenignSkip()) bashOk++
+                if (tool.isError && !benignSkip) bashFail++ else if (!benignSkip) bashOk++
             }
         }
         if (name == "eval") {
             if (!tool.running) {
-                if (tool.isError && !tool.isBenignSkip()) codeFail++ else if (!tool.isBenignSkip()) codeOk++
+                if (tool.isError && !benignSkip) codeFail++ else if (!benignSkip) codeOk++
             }
         }
         val started = tool.startedAt
@@ -159,7 +160,7 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
                 else -> presentation.collapsedInput
             }
             val failureKey = name + "|" + failureTarget
-            if (tool.isError && !tool.isBenignSkip()) {
+            if (tool.isError && !benignSkip) {
                 pendingFailureIds.getOrPut(failureKey) { ArrayList() } += tool.id
             } else {
                 val pending = pendingFailureIds[failureKey]
@@ -275,7 +276,7 @@ fun TurnDigestRow(
         }
         return
     }
-    val digest = androidx.compose.runtime.remember(tools) {
+    val digest = remember(tools) {
         summarizeTurnDigest(tools)
     }
     var expanded by rememberSaveable(turnKey) { mutableStateOf(false) }
