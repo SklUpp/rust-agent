@@ -4,8 +4,8 @@ use serde_json::{Value, json};
 
 use crate::{
 	args::{
-		bash_command_with_cwd, command_timeout_notice, combine_output, ensure_bash_pty_async_supported,
-		ensure_only_keys, optional_str, optional_usize, required_nonempty_str, truncate_text,
+		combine_output, command_timeout_notice, ensure_bash_pty_async_supported, ensure_only_keys,
+		optional_str, optional_usize, required_nonempty_str, truncate_text,
 	},
 	domain::{ApiError, ErrorCode, Result},
 	ports::{Tool, ToolContext, ToolExecution, is_cancelled},
@@ -63,21 +63,17 @@ impl Tool for BashTool {
 			}
 			let max = ctx.max_output_bytes;
 			let command = required_nonempty_str(&args, "command")?;
-			// OMP parity: `cwd` runs the command in a subshell, so the
-			// persistent shell's cwd is untouched. `pty`/`async` true
-			// values are rejected explicitly, not silently ignored.
+			// OMP parity: `cwd` scopes this command to that directory
+			// without touching the persistent shell's cwd; it travels
+			// as the typed `Shell` port argument and the host shell
+			// adapter validates containment against the workspace
+			// root. `pty`/`async` true values are rejected explicitly,
+			// not silently ignored.
 			ensure_bash_pty_async_supported(&args)?;
 			let cwd = optional_str(&args, "cwd")?;
 			if cwd.is_some_and(|value| value.trim().is_empty()) {
 				return Err(ApiError::invalid_request("bash cwd must not be empty"));
 			}
-			let wrapped;
-			let command = if let Some(cwd) = cwd {
-				wrapped = bash_command_with_cwd(command, cwd, ctx.workspace.root());
-				wrapped.as_str()
-			} else {
-				command
-			};
 			// OMP parity: model-settable timeout in seconds, clamped
 			// 1..=3600; 0 disables; absent = host default.
 			let timeout = optional_usize(&args, "timeout")?.map(|seconds| {
@@ -90,7 +86,7 @@ impl Tool for BashTool {
 			let progress = ctx.progress.callback();
 			let output = ctx
 				.shell
-				.exec_with_progress(command, timeout, ctx.cancel.clone(), progress)
+				.exec_with_progress(command, cwd, timeout, ctx.cancel.clone(), progress)
 				.await;
 			let output = output?;
 			// Completed output keeps its real result even if cancel

@@ -130,39 +130,6 @@ pub(crate) fn ensure_bash_pty_async_supported(args: &Value) -> Result<()> {
 	Ok(())
 }
 
-/// Wrap `command` in a subshell that `cd`s first (OMP bash.ts `cwd`):
-/// `(cd -- <quoted> && (<command>\n))`. The whole command runs in an
-/// inner subshell grouped behind `&&`, so when `cd` fails nothing in
-/// the command (no `;`/`||`/newline tail) executes in the old cwd —
-/// with the plain `(cd && <command>)` form such tails escaped the
-/// `&&`. The inner subshell's exit status is the command's; a failed
-/// `cd` propagates its own status. The newline before the closing
-/// parens keeps heredoc terminator lines and trailing `#` comments
-/// from absorbing them. The outer subshell keeps the persistent
-/// shell's cwd unchanged after the call. The `(cd -- '<dir>' && `
-/// prefix is unchanged: aragent-android's `parse_wrapped_cwd` gates
-/// on exactly that prefix plus the ` && ` after the quoted dir.
-/// Resolution: an absolute `cwd` is used as-is; a relative one
-/// resolves against the workspace root when the host workspace
-/// exposes it, otherwise against the shell's current directory.
-/// Containment (rejecting absolute/`..` escapes) stays with the host
-/// shell adapter that owns the workspace root (android:
-/// `ContainedRoot::resolve_cwd` in `PiShellAdapter`).
-pub(crate) fn bash_command_with_cwd(
-	command: &str,
-	cwd: &str,
-	workspace_root: Option<&std::path::Path>,
-) -> String {
-	let resolved = if std::path::Path::new(cwd).is_absolute() {
-		cwd.to_string()
-	} else if let Some(root) = workspace_root {
-		root.join(cwd).to_string_lossy().into_owned()
-	} else {
-		cwd.to_string()
-	};
-	format!("(cd -- {} && ({command}\n))", shell_single_quote(&resolved))
-}
-
 /// Eval timeout (OMP eval.ts:97): absent = default, 0 = no deadline
 /// (`Duration::ZERO`, which the shell port maps to effectively-unbounded),
 /// otherwise clamped to `MAX_EVAL_TIMEOUT_SECS`.
@@ -324,28 +291,16 @@ mod truncate_head_single_pass_tests {
 }
 
 #[cfg(test)]
-mod bash_command_with_cwd_tests {
-	use super::bash_command_with_cwd;
+mod shell_cwd_tests {
+	use super::shell_single_quote;
 
 	#[test]
-	fn cwd_wraps_command_in_inner_subshell_behind_and() {
-		// Inner subshell grouped behind `&&`: a failed `cd`
-		// short-circuits the whole command (no tail runs in the old
-		// cwd), while the `(cd -- '<dir>' && ` prefix android's
-		// `parse_wrapped_cwd` gates on is preserved verbatim.
-		assert_eq!(
-			bash_command_with_cwd("pwd", "sub", Some(std::path::Path::new("/ws"))),
-			"(cd -- '/ws/sub' && (pwd\n))"
-		);
-		assert_eq!(
-			bash_command_with_cwd("pwd", "/abs/dir", Some(std::path::Path::new("/ws"))),
-			"(cd -- '/abs/dir' && (pwd\n))"
-		);
-		assert_eq!(
-			bash_command_with_cwd("pwd", "sub", None),
-			"(cd -- 'sub' && (pwd\n))",
-			"relative cwd (no workspace root) unchanged"
-		);
+	fn single_quote_escapes_literal_quotes() {
+		// Kept for the eval path, which still embeds paths in shell
+		// command text; `bash` cwd no longer travels through a
+		// quoted string (typed `Shell::exec_with_progress` cwd).
+		assert_eq!(shell_single_quote("/ws/sub"), "'/ws/sub'");
+		assert_eq!(shell_single_quote("a'b"), "'a'\\''b'");
 	}
 }
 

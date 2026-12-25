@@ -746,18 +746,25 @@ pub trait Shell: Send + Sync {
 		cancel: CancelSignal,
 	) -> Result<ShellOutput>;
 	/// Streaming exec: `on_progress` receives each output chunk while
-	/// the command still runs. The default keeps every existing port
-	/// working by ignoring the callback (buffered exec, no live
+	/// the command still runs. `cwd` is the typed `bash` working
+	/// directory (absolute, or relative to the host workspace root);
+	/// a host overriding this method MUST validate it against its
+	/// workspace root before running and keep the command scoped to
+	/// it (the Android adapter resolves it via
+	/// `ContainedRoot::resolve_cwd`; escapes are rejected, never
+	/// clamped). The default keeps every existing port working by
+	/// ignoring `cwd` and the callback (buffered exec, no live
 	/// updates); hosts whose shell streams — the Android adapter over
 	/// `pi-shell` — override it.
 	async fn exec_with_progress(
 		&self,
 		command: &str,
+		cwd: Option<&str>,
 		timeout: Option<std::time::Duration>,
 		cancel: CancelSignal,
 		on_progress: Option<ShellProgressCallback>,
 	) -> Result<ShellOutput> {
-		let _ = on_progress;
+		let _ = (cwd, on_progress);
 		self.exec(command, timeout, cancel).await
 	}
 	/// Host-resolved absolute `python3` for `eval` cells, pinned at host

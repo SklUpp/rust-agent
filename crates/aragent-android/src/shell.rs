@@ -162,25 +162,22 @@ pub(crate) fn resolve_python3() -> Option<PathBuf> {
 	)
 }
 
-/// Extract the cwd from the engine's subshell wrapping
-/// `(cd -- '<cwd>' && <command>\n)` (`bash_command_with_cwd` +
-/// POSIX single-quoting, where a literal `'` encodes as `'\''`).
-/// Returns `None` for any command not in exactly that form.
-fn parse_wrapped_cwd(command: &str) -> Option<String> {
-	let mut rest = command.strip_prefix("(cd -- ")?.strip_prefix('\'')?;
-	let mut cwd = String::new();
-	loop {
-		if let Some(stripped) = rest.strip_prefix("'\\''") {
-			cwd.push('\'');
-			rest = stripped;
-		} else if let Some(stripped) = rest.strip_prefix('\'') {
-			return stripped.starts_with(" && ").then_some(cwd);
-		} else {
-			let ch = rest.chars().next()?;
-			cwd.push(ch);
-			rest = &rest[ch.len_utf8()..];
-		}
-	}
+/// POSIX single-quote a value for shell embedding.
+fn shell_single_quote(value: &str) -> String {
+	format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// Scope `command` to an already-resolved `dir` in a subshell.
+/// `pi-shell`'s own `cwd` option becomes the persistent session's
+/// working directory, so it cannot scope a single call; the subshell
+/// leaves the session cwd untouched. Grouping behind `&&` keeps a
+/// failed `cd` (only possible via a race after `resolve_cwd`
+/// canonicalized the directory) from running any part of the command
+/// in the old cwd, and propagates the `cd` exit status. The newline
+/// before the closing parens keeps heredoc terminators and trailing
+/// `#` comments from absorbing them.
+fn command_in_cwd(command: &str, dir: &Path) -> String {
+	format!("(cd -- {} && ({command}\n))", shell_single_quote(&dir.to_string_lossy()))
 }
 
 #[async_trait]
@@ -192,7 +189,7 @@ impl Shell for PiShellAdapter {
 		cancel: CancelSignal,
 	) -> Result<ShellOutput> {
 		self
-			.exec_with_progress(command, timeout, cancel, None)
+			.exec_with_progress(command, None, timeout, cancel, None)
 			.await
 	}
 
@@ -212,6 +209,7 @@ impl Shell for PiShellAdapter {
 	async fn exec_with_progress(
 		&self,
 		command: &str,
+		cwd: Option<&str>,
 		timeout: Option<std::time::Duration>,
 		cancel: CancelSignal,
 		on_progress: Option<ShellProgressCallback>,
@@ -220,26 +218,36 @@ impl Shell for PiShellAdapter {
 			return Err(ApiError::cancelled());
 		}
 
-		// Engine `bash` cwd arrives pre-wrapped by `bash_command_with_cwd`
-		// (`(cd -- '<cwd>' && <command>)`; absolute cwds were passed
-		// through as-is). Clamp that cwd argument here, at the android
-		// shell that owns the workspace root: an absolute cwd outside the
-		// root (or a relative one escaping it) is rejected before anything
+		// The typed `bash` cwd is validated here, at the android shell
+		// that owns the workspace root: `resolve_cwd` canonicalizes it
+		// and rejects escapes (absolute outside the root, relative via
+		// `..`), missing paths, and non-directories before anything
 		// runs, matching workspace read semantics — never a silent
-		// fallback to the root. Plain commands (including a literal
-		// `cd …` in command text) are untouched: this gates the `cwd`
-		// argument form only, it does not sandbox the persistent shell.
-		if let Some(cwd) = parse_wrapped_cwd(command) {
-			self
-				.contained
-				.resolve_cwd(&cwd)
-				.map_err(ContainError::into_api_error)?;
-		}
+		// fallback to the root. The command itself is passed through
+		// untouched; scoping it to the resolved dir is the adapter's
+		// own subshell wrap (see `command_in_cwd`). This gates the
+		// `cwd` argument only, it does not sandbox the persistent
+		// shell: plain commands (including a literal `cd …` in command
+		// text) behave exactly as before.
+		let owned_command;
+		let command = match cwd {
+			Some(cwd) => {
+				let dir = self
+					.contained
+					.resolve_cwd(cwd)
+					.map_err(ContainError::into_api_error)?;
+				owned_command = command_in_cwd(command, &dir);
+				owned_command.as_str()
+			},
+			None => command,
+		};
 
 		// Pin cwd to the workspace until a command completes cleanly. A fresh
 		// session or one reset by cancel/timeout/exit may still have the host
 		// default cwd, so rely on adapter-local state rather than a snapshot.
-		let cwd = (!self.initialized.load(Ordering::SeqCst))
+		// (Scoped commands still land in their dir: the subshell `cd`s
+		// from wherever the session starts.)
+		let pin_cwd = (!self.initialized.load(Ordering::SeqCst))
 			.then(|| self.contained.root().to_string_lossy().into_owned());
 
 		// Bounded sink: the collector drains every chunk (backpressuring the
@@ -275,7 +283,7 @@ impl Shell for PiShellAdapter {
 
 		let options = ShellRunOptions {
 			command: command.to_string(),
-			cwd,
+			cwd: pin_cwd,
 			env: None,
 			timeout_ms: Some(timeout_ms),
 		};
@@ -535,30 +543,41 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn subshell_cwd_changes_dir_without_touching_session_cwd() {
-		// The engine's bash `cwd` wrapping: `(cd -- <quoted> && <command>)`
-		// must run in the target dir while the persistent session cwd
-		// stays at the workspace root.
+	async fn typed_cwd_scopes_command_without_touching_session_cwd() {
+		// The typed `bash` cwd must run in the target dir while the
+		// persistent session cwd stays at the workspace root.
 		let workspace = temp_workspace();
 		std::fs::create_dir_all(workspace.join("sub")).expect("sub dir");
+		std::fs::create_dir_all(workspace.join("a'b")).expect("quoted dir");
 		let shell = PiShellAdapter::new(workspace.clone(), 10_000, 65_536).expect("shell");
 		let canonical = std::fs::canonicalize(&workspace).expect("canonical");
 		let (_tx, rx) = watch::channel(false);
 		let sub = canonical.join("sub");
-		let wrapped = format!("(cd -- '{}' && pwd)", sub.display());
 		let inside = shell
-			.exec(&wrapped, None, rx.clone())
+			.exec_with_progress("pwd", Some(&*sub.to_string_lossy()), None, rx.clone(), None)
 			.await
-			.expect("wrapped pwd");
-		assert_eq!(inside.exit_code, Some(0), "wrapped: {wrapped} -> {}", inside.stdout);
+			.expect("typed pwd");
+		assert_eq!(inside.exit_code, Some(0), "typed cwd: {}", inside.stdout);
 		assert_eq!(inside.stdout.trim(), &*sub.to_string_lossy(), "runs in sub dir");
+		// Relative cwd resolves against the workspace root; a quote in
+		// the directory name survives the adapter's subshell scoping.
+		let quoted = shell
+			.exec_with_progress("pwd", Some("a'b"), None, rx.clone(), None)
+			.await
+			.expect("quoted cwd pwd");
+		assert_eq!(quoted.exit_code, Some(0), "quoted cwd: {}", quoted.stdout);
+		assert_eq!(
+			quoted.stdout.trim(),
+			&*canonical.join("a'b").to_string_lossy(),
+			"runs in quoted dir"
+		);
 		let after = shell.exec("pwd", None, rx).await.expect("pwd after");
 		assert_eq!(after.stdout.trim(), &*canonical.to_string_lossy(), "session cwd unchanged");
 		let _ = std::fs::remove_dir_all(workspace);
 	}
 
 	#[tokio::test]
-	async fn wrapped_cwd_outside_workspace_is_rejected() {
+	async fn typed_cwd_outside_workspace_is_rejected() {
 		let workspace = temp_workspace();
 		let outside = temp_workspace();
 		std::fs::create_dir_all(workspace.join("sub")).expect("sub dir");
@@ -566,18 +585,22 @@ mod tests {
 		let shell = PiShellAdapter::new(workspace.clone(), 10_000, 65_536).expect("shell");
 		let canonical_outside = std::fs::canonicalize(&outside).expect("canonical outside");
 		let (_tx, rx) = watch::channel(false);
-		// Absolute cwd outside the workspace (the engine passes absolute
-		// cwds through as-is): rejected before anything runs.
-		let wrapped = format!("(cd -- '{}' && pwd)", canonical_outside.display());
+		// Absolute cwd outside the workspace: rejected before anything runs.
 		let error = shell
-			.exec(&wrapped, None, rx.clone())
+			.exec_with_progress(
+				"pwd",
+				Some(&*canonical_outside.to_string_lossy()),
+				None,
+				rx.clone(),
+				None,
+			)
 			.await
 			.expect_err("abs escape");
 		assert_eq!(error.code, ErrorCode::InvalidRequest, "abs escape: {error:?}");
 		assert_eq!(error.message, "path escapes the workspace");
 		// Relative cwd escaping via `..` gets the lexical rejection.
 		let error = shell
-			.exec("(cd -- '../outside' && pwd)", None, rx.clone())
+			.exec_with_progress("pwd", Some("../outside"), None, rx.clone(), None)
 			.await
 			.expect_err("rel escape");
 		assert_eq!(error.code, ErrorCode::InvalidRequest, "rel escape: {error:?}");
@@ -598,15 +621,6 @@ mod tests {
 		assert_eq!(after.stdout.trim(), &*canonical.to_string_lossy(), "session cwd unchanged");
 		let _ = std::fs::remove_dir_all(workspace);
 		let _ = std::fs::remove_dir_all(outside);
-	}
-
-	#[test]
-	fn parse_wrapped_cwd_only_matches_engine_form() {
-		assert_eq!(parse_wrapped_cwd("(cd -- '/ws/sub' && pwd\n)"), Some("/ws/sub".to_string()));
-		assert_eq!(parse_wrapped_cwd("(cd -- 'a'\\''b' && pwd)"), Some("a'b".to_string()));
-		assert_eq!(parse_wrapped_cwd("cd /ws && pwd"), None);
-		assert_eq!(parse_wrapped_cwd("(cd -- /ws && pwd)"), None);
-		assert_eq!(parse_wrapped_cwd("(cd -- '/ws' pwd)"), None);
 	}
 
 	#[tokio::test]
@@ -659,7 +673,7 @@ mod tests {
 			})
 		};
 		let output = shell
-			.exec_with_progress("printf 'hel'; printf 'lo'", None, rx, Some(progress))
+			.exec_with_progress("printf 'hel'; printf 'lo'", None, None, rx, Some(progress))
 			.await
 			.expect("output");
 		let collected = chunks.lock().expect("chunks").join("");

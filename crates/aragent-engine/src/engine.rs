@@ -3285,6 +3285,7 @@ mod tests {
 		async fn exec_with_progress(
 			&self,
 			_command: &str,
+			_cwd: Option<&str>,
 			_timeout: Option<std::time::Duration>,
 			_cancel: CancelSignal,
 			on_progress: Option<ShellProgressCallback>,
@@ -3548,7 +3549,7 @@ mod tests {
 	}
 
 	struct RecordingShell {
-		commands: Arc<Mutex<Vec<(String, Option<Duration>)>>>,
+		commands: Arc<Mutex<Vec<(String, Option<String>, Option<Duration>)>>>,
 	}
 
 	#[async_trait::async_trait]
@@ -3559,18 +3560,40 @@ mod tests {
 			timeout: Option<Duration>,
 			_cancel: CancelSignal,
 		) -> Result<ShellOutput> {
-			self
-				.commands
-				.lock()
-				.expect("commands")
-				.push((command.to_string(), timeout));
-			Ok(ShellOutput {
+			self.record(command, None, timeout);
+			Ok(Self::ok_output())
+		}
+
+		async fn exec_with_progress(
+			&self,
+			command: &str,
+			cwd: Option<&str>,
+			timeout: Option<Duration>,
+			_cancel: CancelSignal,
+			_on_progress: Option<ShellProgressCallback>,
+		) -> Result<ShellOutput> {
+			self.record(command, cwd, timeout);
+			Ok(Self::ok_output())
+		}
+	}
+
+	impl RecordingShell {
+		fn record(&self, command: &str, cwd: Option<&str>, timeout: Option<Duration>) {
+			self.commands.lock().expect("commands").push((
+				command.to_string(),
+				cwd.map(str::to_string),
+				timeout,
+			));
+		}
+
+		fn ok_output() -> ShellOutput {
+			ShellOutput {
 				stdout: "ok".to_string(),
 				stderr: String::new(),
 				exit_code: Some(0),
 				truncated: false,
 				timed_out: false,
-			})
+			}
 		}
 	}
 
@@ -4026,15 +4049,10 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn bash_cwd_wraps_subshell_and_pty_async_rejected() {
-		assert_eq!(
-			bash_command_with_cwd("pwd", "sub", Some(std::path::Path::new("/ws"))),
-			"(cd -- '/ws/sub' && (pwd\n))"
-		);
-		assert_eq!(
-			bash_command_with_cwd("pwd", "/abs/dir", Some(std::path::Path::new("/ws"))),
-			"(cd -- '/abs/dir' && (pwd\n))"
-		);
+	async fn bash_cwd_passed_typed_to_shell_and_pty_async_rejected() {
+		// `cwd` travels as the typed `Shell` port argument, raw as the
+		// model sent it (resolution/containment is the host adapter's
+		// job); the command text itself is never rewritten.
 		let commands = Arc::new(Mutex::new(Vec::new()));
 		let shell: Arc<dyn Shell> = Arc::new(RecordingShell { commands: Arc::clone(&commands) });
 		let mut actor = batch_a_actor(
@@ -4051,9 +4069,14 @@ mod tests {
 			.execute_tool_inner("bash", &json!({"command": "pwd", "cwd": "/abs/dir"}), &cancel, "")
 			.await
 			.expect("bash abs cwd");
+		actor
+			.execute_tool_inner("bash", &json!({"command": "pwd"}), &cancel, "")
+			.await
+			.expect("bash no cwd");
 		let recorded = commands.lock().expect("commands").clone();
-		assert_eq!(recorded[0].0, "(cd -- 'sub' && (pwd\n))", "relative cwd (no workspace root) unchanged");
-		assert_eq!(recorded[1].0, "(cd -- '/abs/dir' && (pwd\n))");
+		assert_eq!(recorded[0], ("pwd".to_string(), Some("sub".to_string()), None));
+		assert_eq!(recorded[1], ("pwd".to_string(), Some("/abs/dir".to_string()), None));
+		assert_eq!(recorded[2], ("pwd".to_string(), None, None), "absent cwd stays absent");
 		for key in ["pty", "async"] {
 			let err = actor
 				.execute_tool_inner("bash", &json!({"command": "pwd", key: true}), &cancel, "")
@@ -4061,6 +4084,7 @@ mod tests {
 				.expect_err("pty/async true rejected");
 			assert!(err.message.contains(key), "{key} named: {err:?}");
 		}
+		assert_eq!(commands.lock().expect("commands").len(), 3, "pty/async never reach the shell");
 	}
 
 	#[test]
