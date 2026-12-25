@@ -44,7 +44,15 @@ def test_comment_interiors_untouched():
 
 
 def test_modulo_continuations_untouched():
-    for source in ["x = (a\n% pip)", "x = a \\\n% b", "x = a % pip"]:
+    for source in [
+        "x = (a\n% pip)",
+        "x = a \\\n% b",
+        "x = a % pip",
+        'x = (\n "x"\n % y\n)',
+        'x = (\n f"x"\n % y\n)',
+        'x = (\n t"x"\n % y\n)',
+        "x = (\n ...\n % y\n)",
+    ]:
         assert transform_cell(source) == source, source
 
 

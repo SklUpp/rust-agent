@@ -292,6 +292,15 @@ def _magic_line_indices(source: str) -> set[int]:
         "and", "else", "elif", "for", "if", "in", "is",
         "not", "or", "return", "while", "yield", "await",
     }
+    expr_ending_types = {
+        tokenize.NUMBER,
+        tokenize.STRING,
+        *(
+            getattr(tokenize, name)
+            for name in ("FSTRING_END", "TSTRING_END")
+            if hasattr(tokenize, name)
+        ),
+    }
     eligible: set[int] = set()
     seen_lines: set[int] = set()
     prev_type: int | None = None
@@ -307,9 +316,9 @@ def _magic_line_indices(source: str) -> set[int]:
             line_no = tok.start[0] - 1
             if tok.type == tokenize.OP and tok.string in ("%", "!"):
                 prev_ends_expr = prev_type is not None and (
-                    prev_type in (tokenize.NUMBER, tokenize.STRING)
+                    prev_type in expr_ending_types
                     or (prev_type == tokenize.NAME and prev_string not in non_ending_keywords)
-                    or (prev_type == tokenize.OP and prev_string in (")", "]", "}"))
+                    or (prev_type == tokenize.OP and prev_string in (")", "]", "}", "..."))
                 )
                 after_assign = (
                     prev_type == tokenize.OP
