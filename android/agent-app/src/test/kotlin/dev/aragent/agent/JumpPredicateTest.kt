@@ -157,6 +157,24 @@ class JumpPredicateTest {
                 viewportGrew = true,
             ),
         )
+        // Mid-drag growth emission (reviewer blocker): proximity and
+        // at-content-end must not re-pin while the finger is active.
+        assertFalse(
+            nextStickToBottom(
+                prev = false, distancePx = 100, atContentEnd = false,
+                hasItems = true, isLastItemVisible = true, isScrollInProgress = true,
+                stickEnterPx = 160, stickExitPx = 320,
+                viewportGrew = true,
+            ),
+        )
+        assertFalse(
+            nextStickToBottom(
+                prev = false, distancePx = -50, atContentEnd = true,
+                hasItems = true, isLastItemVisible = true, isScrollInProgress = true,
+                stickEnterPx = 160, stickExitPx = 320,
+                viewportGrew = true,
+            ),
+        )
     }
 
     @Test

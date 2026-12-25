@@ -1789,20 +1789,22 @@ internal fun shouldShowJumpToLatest(
 /**
  * Stick-to-bottom pinned machine, evaluated on every scroll snapshot.
  * Rules (audit Req3, second pass):
- * - empty -> false; at content end -> true; distance <= enter -> true.
+ * - empty -> false.
+ * - Viewport growth ([viewportGrew]: streaming dock hides on unpin,
+ *   floating bars leave) preserves [prev] BEFORE proximity checks —
+ *   layout alone must never re-pin (or unpin), including mid-drag
+ *   emissions where proximity would otherwise win.
+ * - Otherwise at content end -> true; distance <= enter -> true.
  * - Explicit user scroll (not programmatic) beyond ENTER clears the
  *   pin immediately — a drag ending in the dead zone must rest where
  *   the user left it (no snap-back yank on the next emission).
- * - Growth is not user intent: appended rows below the fold
- *   ([contentGrew]), a shrinking viewport ([viewportShrank]:
- *   TodoFloatingBar appears in the outer Column), or a
- *   programmatic scroll in flight keep [prev] untouched.
- * - Otherwise (idle snapshot, no growth): keep [prev] — in-place
- *   growth of the last row (streaming output) must never unpin.
+ * - Otherwise (idle snapshot): keep [prev] — in-place growth of the
+ *   last row (streaming output, appended rows) must never unpin.
  *   Only an explicit user scroll unpins; proximity/at-end pins.
- * [isLastItemVisible] and [stickExitPx] are retained compatibility
- * parameters (pre-idle-semantics callers/tests); the idle path no
- * longer reads them.
+ * [isLastItemVisible], [stickExitPx], [contentGrew] and
+ * [viewportShrank] are retained compatibility parameters
+ * (pre-idle-semantics callers/tests); the idle path no longer
+ * reads them (their old guard returned [prev], as idle does).
  */
 internal fun nextStickToBottom(
     prev: Boolean,
@@ -1822,9 +1824,11 @@ internal fun nextStickToBottom(
     val userScrolling = isScrollInProgress && !programmaticScroll
     // Viewport growth (streaming dock hides when the user unpins)
     // drops distance/atContentEnd by layout alone — preserving prev
-    // prevents a dock-induced re-pin yank back to the bottom. An
-    // active user scroll still wins via the checks below.
-    if (viewportGrew && !userScrolling) return prev
+    // prevents a dock-induced re-pin yank back to the bottom. The
+    // guard must precede proximity checks AND apply during active
+    // drags: the growth emission typically arrives mid-drag, where
+    // atContentEnd/distance<=enter would otherwise re-pin first.
+    if (viewportGrew) return prev
     if (atContentEnd) return true
     if (distancePx <= stickEnterPx) return true
     if (userScrolling) return false
