@@ -549,29 +549,35 @@ fn read_windowed_tail(target: &Path, count: usize) -> Result<String> {
 	let cap = MAX_READ_BYTES as usize;
 	let file = fs::File::open(target).map_err(io_error)?;
 	let mut reader = BufReader::new(file);
-	let mut retained: VecDeque<(Vec<u8>, bool)> = VecDeque::new();
+	let mut retained: VecDeque<(usize, Vec<u8>, bool)> = VecDeque::new();
 	let mut retained_bytes = 0usize;
-	// Set only when the byte cap (not the tail line count) evicts a
-	// line the count alone would have kept: that line is part of the
-	// requested tail yet omitted, so the marker is due. A line pushed
-	// out by the count bound falls outside the requested tail — no
-	// marker from it, even if it was oversized. Truncation of the
-	// surviving lines is judged from their own overflow flags below.
-	let mut cap_evicted = false;
+	// Track 0-based line indices: the marker is due only when a line
+	// evicted by the byte cap (not the line count) lies inside the
+	// final requested tail window. That window is known only at EOF
+	// (its start is `total - count`), so record the highest index
+	// cap-evicted; at EOF it is in-window iff `index >= total - count`.
+	// Indices are monotonic, so the highest subsumes earlier ones.
+	// A line pushed out by the count bound falls outside the final
+	// tail — no marker from it, even if it was oversized. Truncation
+	// of the surviving lines is judged from their overflow flags.
+	let mut next_index = 0usize;
+	let mut last_cap_evicted: Option<usize> = None;
 	while let Some((bytes, overflow)) = next_line_bounded(&mut reader, cap).map_err(io_error)? {
+		let index = next_index;
+		next_index += 1;
 		retained_bytes += bytes.len();
-		retained.push_back((bytes, overflow));
+		retained.push_back((index, bytes, overflow));
 		while retained.len() > count || (retained_bytes > cap && retained.len() > 1) {
 			let cap_caused = retained.len() <= count;
 			let evicted = retained.pop_front().expect("non-empty while over bound");
-			retained_bytes -= evicted.0.len();
+			retained_bytes -= evicted.1.len();
 			if cap_caused {
-				cap_evicted = true;
+				last_cap_evicted = Some(evicted.0);
 			}
 		}
 	}
 	let mut out = String::new();
-	for (bytes, overflow) in &retained {
+	for (_, bytes, overflow) in &retained {
 		let line = match std::str::from_utf8(bytes) {
 			Ok(text) => text.to_owned(),
 			Err(error) if *overflow && error.error_len().is_none() => {
@@ -583,7 +589,9 @@ fn read_windowed_tail(target: &Path, count: usize) -> Result<String> {
 		};
 		out.push_str(&line);
 	}
-	let truncated = cap_evicted || retained.iter().any(|(_, overflow)| *overflow);
+	let window_start = next_index.saturating_sub(count);
+	let cap_evicted_in_window = last_cap_evicted.is_some_and(|index| index >= window_start);
+	let truncated = cap_evicted_in_window || retained.iter().any(|(_, _, overflow)| *overflow);
 	if truncated && !out.is_empty() {
 		if !out.ends_with('\n') {
 			out.push('\n');
@@ -1268,6 +1276,23 @@ mod tests {
 			.await
 			.expect("tail read");
 		assert_eq!(out, "end\n", "oversized line outside requested tail: no marker");
+		let _ = fs::remove_dir_all(root);
+	}
+
+	#[tokio::test]
+	async fn oversized_first_line_cap_evicted_before_tail_has_no_marker() {
+		let root = temp_root();
+		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
+		let mut content = "a".repeat(5 * 1024 * 1024);
+		content.push('\n');
+		content.push_str("x\n");
+		content.push_str("y\n");
+		fs::write(root.join("big.txt"), &content).expect("write big");
+		let out = workspace
+			.read_text("big.txt", Some(-2), None)
+			.await
+			.expect("tail read");
+		assert_eq!(out, "x\ny\n", "oversized line cap-evicted before requested tail: no marker");
 		let _ = fs::remove_dir_all(root);
 	}
 

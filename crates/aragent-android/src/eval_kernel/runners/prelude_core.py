@@ -256,8 +256,11 @@ if "__omp_prelude_loaded__" not in globals():
                     f"Use :1 to read from the start, or :{total} to read the last line."
                 )
         elif offset < 0:
-            lines = lines[offset:]
-            data = "".join(lines)
+            if not lines:
+                data = "Line 1 is beyond end of file (0 lines total). The file is empty."
+            else:
+                lines = lines[offset:]
+                data = "".join(lines)
         elif offset > 1 or limit is not None:
             start = offset - 1
             end = start + limit if limit else len(lines)
