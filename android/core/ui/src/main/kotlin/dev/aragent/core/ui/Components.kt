@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -38,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -64,10 +67,10 @@ fun AragentPill(
     onClick: (() -> Unit)? = null,
     textStyle: TextStyle = MaterialTheme.typography.labelMedium,
     contentPadding: PaddingValues = PaddingValues(
-        horizontal = AragentSpacingTokens.md,
-        vertical = AragentSpacingTokens.xs,
+        horizontal = LocalAragentSpacingTokens.current.md,
+        vertical = LocalAragentSpacingTokens.current.xs,
     ),
-    contentSpacing: Dp = AragentSpacingTokens.xs,
+    contentSpacing: Dp = LocalAragentSpacingTokens.current.xs,
 ) {
     val clickModifier = if (onClick != null) {
         Modifier
@@ -178,11 +181,11 @@ fun SectionHeader(
         modifier = modifier
             .fillMaxWidth()
             .padding(
-                horizontal = AragentSpacingTokens.lg,
-                vertical = AragentSpacingTokens.sm,
+                horizontal = LocalAragentSpacingTokens.current.lg,
+                vertical = LocalAragentSpacingTokens.current.sm,
             ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
     ) {
         Column(modifier = Modifier.weight(1f)) {
             SheetSectionHeader(title = title)
@@ -228,10 +231,10 @@ fun ListRowItem(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = AragentDimensTokens.row)
+            .heightIn(min = LocalAragentDimensTokens.current.row)
             .clip(MaterialTheme.shapes.medium)
             .background(
-                if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                if (selected) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent,
             )
             .then(
                 when {
@@ -252,15 +255,15 @@ fun ListRowItem(
                 },
             )
             .padding(
-                horizontal = AragentSpacingTokens.lg,
-                vertical = AragentSpacingTokens.sm,
+                horizontal = LocalAragentSpacingTokens.current.lg,
+                vertical = LocalAragentSpacingTokens.current.sm,
             )
             .semantics {
                 if (clickable) role = if (selectable) Role.RadioButton else Role.Button
                 this.selected = selected
             },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.md),
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.md),
     ) {
         leading?.invoke()
         Column(modifier = Modifier.weight(1f)) {
@@ -311,14 +314,14 @@ fun ActionRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = AragentDimensTokens.row)
+            .heightIn(min = LocalAragentDimensTokens.current.row)
             .minimumInteractiveComponentSize()
             .clip(MaterialTheme.shapes.medium)
             .combinedClickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = AragentSpacingTokens.lg, vertical = AragentSpacingTokens.sm)
+            .padding(horizontal = LocalAragentSpacingTokens.current.lg, vertical = LocalAragentSpacingTokens.current.sm)
             .semantics { role = Role.Button },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.md),
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.md),
     ) {
         Icon(
             imageVector = icon,
@@ -487,7 +490,7 @@ fun ExpandableSection(
 ) {
     Row(
         modifier = modifier
-            .heightIn(min = AragentDimensTokens.touchTarget)
+            .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
             .clickable { onToggle() }
             .padding(contentPadding)
             .then(
@@ -510,7 +513,7 @@ fun ExpandableSection(
                 },
                 contentDescription = chevronContentDescription,
                 tint = chevronTint,
-                modifier = Modifier.size(AragentDimensTokens.iconMd),
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
             )
         }
     }
@@ -529,30 +532,36 @@ fun ErrorStateCard(
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.errorContainer,
-        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
-        Row(
-            modifier = Modifier.padding(AragentSpacingTokens.lg),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+        Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)) {
+            LeftStripe(
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.align(Alignment.CenterStart),
+            )
+            Row(
+                modifier = Modifier.padding(LocalAragentSpacingTokens.current.lg),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
             ) {
-                Text(text = title, style = MaterialTheme.typography.titleSmall)
-                Text(text = message, style = MaterialTheme.typography.bodySmall)
-                if (actionLabel != null && onAction != null && actionIcon == null) {
-                    FilledTonalButton(onClick = onAction) { Text(actionLabel) }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
+                ) {
+                    Text(text = title, style = MaterialTheme.typography.titleSmall)
+                    Text(text = message, style = MaterialTheme.typography.bodySmall)
+                    if (actionLabel != null && onAction != null && actionIcon == null) {
+                        FilledTonalButton(onClick = onAction) { Text(actionLabel) }
+                    }
                 }
-            }
-            if (actionLabel != null && onAction != null && actionIcon != null) {
-                androidx.compose.material3.IconButton(onClick = onAction) {
-                    androidx.compose.material3.Icon(
-                        imageVector = actionIcon,
-                        contentDescription = actionLabel,
-                    )
+                if (actionLabel != null && onAction != null && actionIcon != null) {
+                    androidx.compose.material3.IconButton(onClick = onAction) {
+                        androidx.compose.material3.Icon(
+                            imageVector = actionIcon,
+                            contentDescription = actionLabel,
+                        )
+                    }
                 }
             }
         }
@@ -561,15 +570,15 @@ fun ErrorStateCard(
 
 @Composable
 fun LoadingRow(
-    label: String = "Loading…",
+    label: String = stringResource(R.string.loading),
     modifier: Modifier = Modifier,
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(AragentSpacingTokens.lg),
+            .padding(LocalAragentSpacingTokens.current.lg),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.md),
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.md),
     ) {
         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
         Text(
@@ -590,9 +599,9 @@ fun ScrollableChipRow(
         modifier = modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = AragentSpacingTokens.lg),
+            .padding(horizontal = LocalAragentSpacingTokens.current.lg),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
         content = content,
     )
 }

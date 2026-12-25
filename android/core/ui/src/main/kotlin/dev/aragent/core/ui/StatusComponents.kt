@@ -41,8 +41,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -63,21 +63,19 @@ fun StatusPill(
     loading: Boolean = false,
 ) {
     val statusColors = LocalStatusColors.current
-    val (container, content, dot) = when (tone) {
-        StatusTone.Success -> Triple(statusColors.successContainer, statusColors.onSuccessContainer, statusColors.success)
-        StatusTone.Warning -> Triple(statusColors.warningContainer, statusColors.onWarningContainer, statusColors.warning)
-        StatusTone.Error -> Triple(
-            MaterialTheme.colorScheme.errorContainer,
-            MaterialTheme.colorScheme.onErrorContainer,
-            MaterialTheme.colorScheme.error,
-        )
-        StatusTone.Info -> Triple(statusColors.infoContainer, statusColors.onInfoContainer, statusColors.info)
-        StatusTone.Neutral -> Triple(
-            MaterialTheme.colorScheme.surfaceContainerHighest,
-            MaterialTheme.colorScheme.onSurfaceVariant,
-            MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+    val dot = when (tone) {
+        StatusTone.Success -> statusColors.success
+        StatusTone.Warning -> statusColors.warning
+        StatusTone.Error -> MaterialTheme.colorScheme.error
+        StatusTone.Info -> statusColors.info
+        StatusTone.Neutral -> MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val container = if (tone == StatusTone.Neutral) {
+        MaterialTheme.colorScheme.surfaceContainerHighest
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val content = MaterialTheme.colorScheme.onSurfaceVariant
     AragentPill(
         text = label,
         modifier = modifier,
@@ -152,6 +150,22 @@ fun summarizeError(raw: String): SummarizedError {
     return SummarizedError(title = title, summary = summary, hasDetails = hasDetails)
 }
 
+/** Localized display title for the plain-English kernel titles produced by
+ *  [summarizeError] (kept as the tested non-composable API); unknown
+ *  titles pass through unchanged. */
+@Composable
+private fun localizedErrorTitle(title: String): String = when {
+    title == "Rate limit exceeded (HTTP 429)" -> stringResource(R.string.error_title_rate_limit)
+    title.startsWith("Provider error (HTTP ") -> stringResource(
+        R.string.error_title_provider,
+        title.removePrefix("Provider error (HTTP ").removeSuffix(")"),
+    )
+    title == "Service disconnected" -> stringResource(R.string.error_title_disconnected)
+    title == "Router failed to start" -> stringResource(R.string.error_title_router_failed)
+    title == "Error" -> stringResource(R.string.error_title_generic)
+    else -> title
+}
+
 @Composable
 fun ErrorBannerCard(
     errorText: String,
@@ -164,8 +178,8 @@ fun ErrorBannerCard(
     var expanded by rememberSaveable(errorText) { mutableStateOf(false) }
 
     Surface(
-        color = MaterialTheme.colorScheme.errorContainer,
-        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         shape = MaterialTheme.shapes.medium,
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -181,11 +195,12 @@ fun ErrorBannerCard(
                 Icon(
                     imageVector = AragentIcons.Outlined.ErrorOutline,
                     contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.padding(top = LocalAragentSpacingTokens.current.xxs).size(LocalAragentDimensTokens.current.iconMd),
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs)) {
                     Text(
-                        text = parsed.title,
+                        text = localizedErrorTitle(parsed.title),
                         style = MaterialTheme.typography.titleSmall,
                     )
                     Text(
@@ -201,7 +216,7 @@ fun ErrorBannerCard(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
-                        contentDescription = "Dismiss error",
+                        contentDescription = stringResource(R.string.dismiss_error),
                         modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd),
                     )
                 }
@@ -209,7 +224,7 @@ fun ErrorBannerCard(
 
             AnimatedVisibility(visible = expanded) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = AragentAlpha.alpha55),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     shape = MaterialTheme.shapes.small,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -237,7 +252,7 @@ fun ErrorBannerCard(
                     TextButton(
                         onClick = { expanded = !expanded },
                         colors = ButtonDefaults.textButtonColors(
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            contentColor = MaterialTheme.colorScheme.error,
                         ),
                     ) {
                         Icon(
@@ -246,13 +261,13 @@ fun ErrorBannerCard(
                             modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd),
                         )
                         Spacer(Modifier.width(LocalAragentSpacingTokens.current.xs))
-                        Text(if (expanded) "Hide details" else "Details")
+                        Text(stringResource(if (expanded) R.string.hide_details else R.string.details))
                     }
                 }
                 AragentCopyButton(
                     text = errorText,
                     variant = AragentCopyButtonVariant.Text,
-                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.weight(1f))
                 if (actionLabel != null && onAction != null) {
@@ -272,8 +287,8 @@ fun NoticeBanner(
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         shape = MaterialTheme.shapes.small,
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -285,6 +300,7 @@ fun NoticeBanner(
             Icon(
                 imageVector = Icons.Outlined.Info,
                 contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd),
             )
             Text(
@@ -298,7 +314,7 @@ fun NoticeBanner(
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Close,
-                    contentDescription = "Dismiss",
+                    contentDescription = stringResource(R.string.dismiss),
                     modifier = Modifier.size(15.dp),
                 )
             }
@@ -327,8 +343,8 @@ fun EmptyStateCard(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 shape = CircleShape,
                 modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
             ) {

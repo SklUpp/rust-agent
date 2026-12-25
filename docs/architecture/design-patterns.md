@@ -3,7 +3,7 @@ title: Паттерны дизайна приложения (AMOLED-тема, ц
 kind: architecture
 status: active
 date: 2026-12-24
-updated: 2026-12-24
+updated: 2026-12-25
 domain: android
 ---
 
@@ -24,10 +24,11 @@ domain: android
 | Токен | Hex |
 |---|---|
 | background / surface / surfaceContainerLowest / scrim | `#000000` |
-| surfaceContainerLow | `#050505` |
-| surfaceContainer | `#0B0B0B` |
-| surfaceContainerHigh | `#111111` |
-| surfaceContainerHighest / surfaceVariant / selectionBg | `#171717` |
+| surfaceContainerLow | `#060606` |
+| surfaceContainer | `#101010` |
+| surfaceContainerHigh | `#1A1A1A` |
+| surfaceContainerHighest | `#242424` |
+| surfaceVariant / selectionBg | `#171717` |
 | onBackground / onSurface / inverseSurface | `#F2F2F2` |
 | onSurfaceVariant | `#A3A3A3` |
 | outline | `#2E2E2E` |
@@ -57,11 +58,21 @@ domain: android
 - Подсветка совпадений grep — нейтральный фон (`surfaceContainerHigh`) +
   жёлтый текст (`warning`); не розовая и не цветной фон.
 - Зарегистрированные исключения цветовых правил (чинить при касании):
-  `secondaryContainer` текущей строки и `StatChip` в `SessionsScreen`,
-  полоса `primary` у текущей строки в `AgentSheets`, warning-глифы
-  «Current», цветные `*Container`-заливки `StatusPill` у строк сессий и
-  активной карточки. §2 в первую очередь нормирует чат; поверхности
-  сессий приводятся к правилам по мере касания.
+  `StatChip` в `SessionsScreen`, полоса `primary` у текущей строки
+  в `AgentSheets`, warning-глифы «Current». §2 в первую очередь
+  нормирует чат; поверхности сессий приводятся к правилам по мере
+  касания. Приведено к §2 в L9a (`ListRowItem` selected —
+  нейтральный `surfaceContainerHigh`; `StatusPill`, `ErrorStateCard`,
+  `ErrorBannerCard`, `NoticeBanner` и круг иконки `EmptyStateCard` —
+  нейтральная поверхность + полоса 3dp / точка / цвет состояния, без
+  цветных `*Container`-заливок); легаси-вызывающие принимают
+  визуальный дрейф, но компилируются без изменений сигнатур.
+- Легаси-заморозка совместимости: объекты `AragentSpacingTokens` /
+  `AragentDimensTokens` (`Tokens.kt`) — plain-геттеры default-токенов,
+  легаси-алиасы совместимости только для модулей вне agent-app/chat-ui;
+  публичные сигнатуры composable и эти алиасы не меняются. Новый код
+  читает `LocalAragentSpacingTokens.current` /
+  `LocalAragentDimensTokens.current`.
 
 ## 3. Карточки: заливка без обводки
 
@@ -69,8 +80,9 @@ domain: android
   разделение — только тоном заливки поверх фона. `surfaceContainer` на
   pure black; контейнер дайджеста — `surfaceContainerLow`, дети внутри —
   свои карточки `surfaceContainer`.
-- Форма `shapes.small` (14dp) везде; радиус 20dp у пузыря пользователя —
-  исключение по смыслу, не по вкусу.
+- Форма — радиус 14dp (`AragentShapes`: small = medium = 14dp) везде;
+  `shapes.large` = 20dp — радиус пузыря пользователя, исключение по
+  смыслу, не по вкусу.
 - Заголовок карточки — **всегда полная шапка** (без свёрнутого
   однострочного режима и без кнопки раскрытия заголовка): одна
   `AnnotatedString`, ленивый перенос с нулевым висячим отступом
@@ -198,7 +210,8 @@ domain: android
   целиком прозрачный: строка ввода не залита общим прямоугольником.
 - Статус-строка: одна строка, вертикальные отступы минимальны (~24dp
   высоты); кликабельные сегменты — зарегистрированное отклонение:
-  невидимый тач-слой 48dp у них отсутствует (§13), чинить при касании.
+  невидимый тач-слой 48dp у них отсутствует — отклонение от правила
+  минимального тач-слоя 48dp, чинить при касании.
 - Пузырь пользователя: прижат вправо, ширина по тексту с капом 85%,
   высота стандартная: минимум 48dp, одна строка центрируется по
   вертикали, многострочный растёт по контенту; r20, заливка-оттенок §2.
@@ -208,8 +221,9 @@ domain: android
   Отдельных текстовых элементов секций (Favorites/Recent/All) нет:
   группировка списка — без подписей-строк.
   (Обновлено волной типізації: строки сессий/пикера — на шаблоне
-  ListRowItem, выделение через selected-контейнер и семантику, не
-  outline; пикер сохраняет Role+selected для TalkBack.)
+  ListRowItem, выделение — нейтральная selected-заливка
+  (`surfaceContainerHigh`) и семантика, не outline и не цветной
+  контейнер; пикер сохраняет Role+selected для TalkBack.)
 
 ## 8. Подвал хода (метрики)
 
@@ -217,7 +231,7 @@ domain: android
   duration отдельным неусекаемым текстом (`softWrap=false`,
   `TextOverflow.Visible`) — duration никогда не эллипсится; время при
   нехватке ширины эллипсится, но несёт полный текст в
-  `contentDescription` (§11).
+  `contentDescription`.
   (Обновлено QA-партией 2026-12-25: duration — таблеткой TimePill рядом
   со временем слева, а не отдельным текстом; токен-сегменты справа
   тоже никогда не эллипсятся по отдельности — давление принимает
@@ -264,6 +278,12 @@ domain: android
   отдельной кнопки копирования в карточках нет.
 - Токены/детали подвала открываются тапом по самой строке.
 - Текст ответов — в `SelectionContainer` (выделяемо частично).
+
+> Примечание о нумерации: §§10–16 велись в локальном каталоге и
+> извлечены в игнорируемый `design-patterns.local.md` (tracked-файл
+> содержит §§1–9 и §17; см. §14 `minimal-agent-router-implementation.md`).
+> Ссылки на §§10–16 в коде/доках — ссылки на локальный каталог;
+> нормативный tracked-текст — §§1–9 и §17.
 
 ## 17. Палитра синтаксиса инструментов (яркостная рампа)
 

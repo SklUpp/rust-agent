@@ -107,3 +107,54 @@ fun formatChatTime(createdAt: Long?): String? {
         formatter.withLocale(Locale.getDefault()).format(dateTime)
     }.getOrNull()
 }
+
+// Pattern compiled once; withLocale at call site keeps the current
+// default locale (runtime language switch must not leave stale output),
+// matching the former AgentChatScreen session helpers.
+private val sessionTimeFormatter =
+    java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+
+/** Session timestamp `yyyy-MM-dd HH:mm` in the default locale; falls
+ *  back to the raw epoch millis on format failure (former behaviour). */
+fun formatSessionTime(createdAt: Long?): String? {
+    if (createdAt == null || createdAt <= 0L) return null
+    return runCatching {
+        sessionTimeFormatter
+            .withLocale(Locale.getDefault())
+            .format(java.time.Instant.ofEpochMilli(createdAt).atZone(java.time.ZoneId.systemDefault()))
+    }.getOrDefault(createdAt.toString())
+}
+
+/** Binary byte size: `123 B`, else one decimal in KB/MB/GB (capped at GB),
+ *  formatted in the default locale. Null when absent or negative. */
+fun formatSessionSize(bytes: Long?): String? {
+    if (bytes == null || bytes < 0L) return null
+    if (bytes < 1024L) return "$bytes B"
+    val units = arrayOf("KB", "MB", "GB")
+    var value = bytes.toDouble()
+    var unitIndex = 0
+    while (value >= 1024.0 && unitIndex < units.lastIndex) {
+        value /= 1024.0
+        unitIndex++
+    }
+    return String.format(Locale.getDefault(), "%.1f %s", value, units[unitIndex])
+}
+
+/** Compact relative age in the OMP resume-list style: now, 2m, 1h, 5d, 1w;
+ *  older falls back to [formatSessionTime]. */
+fun formatRelativeAge(timestampMs: Long?, nowMs: Long = System.currentTimeMillis()): String? {
+    if (timestampMs == null || timestampMs <= 0L) return null
+    val diffMs = (nowMs - timestampMs).coerceAtLeast(0L)
+    val minutes = diffMs / 60_000L
+    val hours = minutes / 60L
+    val days = hours / 24L
+    val weeks = days / 7L
+    return when {
+        minutes < 1L -> "now"
+        minutes < 60L -> "${minutes}m"
+        hours < 24L -> "${hours}h"
+        days < 7L -> "${days}d"
+        weeks < 10L -> "${weeks}w"
+        else -> formatSessionTime(timestampMs) ?: "${days}d"
+    }
+}

@@ -3,7 +3,7 @@ title: "Паттерны кода и UI (конвенции)"
 kind: status
 status: active
 date: 2026-12-23
-updated: 2026-12-23
+updated: 2026-12-25
 domain: core
 ---
 
@@ -13,11 +13,11 @@ domain: core
 
 ## UI: токены и типографика
 
-- Доступ к spacing/dimens — только `LocalAragentSpacingTokens.current` / `LocalAragentDimensTokens.current` (`Tokens.kt`, провайдеры в `AragentTheme`). Объекты `AragentSpacingTokens` / `AragentDimensTokens` — plain-легаси-геттеры default-токенов только для модулей вне agent-app/chat-ui; новый код их не использует.
+- Доступ к spacing/dimens — только `LocalAragentSpacingTokens.current` / `LocalAragentDimensTokens.current` (`Tokens.kt`, провайдеры в `AragentTheme`). Объекты `AragentSpacingTokens` / `AragentDimensTokens` — plain-легаси-геттеры default-токенов, deprecated-алиасы совместимости только для модулей вне agent-app/chat-ui; новый код их не использует, сигнатуры публичных composable и эти алиасы не менять (легаси-экраны могут визуально дрейфовать при неизменной компиляции).
 - Шкала размеров — `AragentTheme.kt#Typography` + `AragentMono`; ad-hoc `fontSize=` в компонентах запрещён. `copy()` допустим только для веса (заголовки карточек — SemiBold); lineHeight локально не урезать.
 - Значение без токена не округлять молча: завести токен в `Tokens.kt` или оставить литерал осознанно (разовые max-width/height, пороги жестов).
-- Радиусы — `MaterialTheme.shapes` (small = 8dp); hex-цвета только в `AragentTheme.kt`; `.copy(alpha=…)` на токен-цветах только через `AragentAlpha`.
-- Форматтеры — единственный дом `Formatters.kt`: `formatTokens`, `formatDuration`, `formatPercent`, `formatCost(cost, withSymbol)`, `formatRate`, `formatChatTime`. Приватные дубли форматтеров запрещены. Символ валюты добавляет ресурс строки у футера (`withSymbol=false` там); канон — с символом.
+- Радиусы — `MaterialTheme.shapes` (`AragentShapes` в `AragentTheme.kt`: extraSmall = 6dp, small = medium = 14dp, large = 20dp, extraLarge = 28dp); hex-цвета только в `AragentTheme.kt`; `.copy(alpha=…)` на токен-цветах только через `AragentAlpha`.
+- Форматтеры — единственный дом `Formatters.kt`: `formatTokens`, `formatDuration`, `formatPercent`, `formatCost(cost, withSymbol)`, `formatRate`, `formatChatTime`, `formatSessionTime`, `formatSessionSize`, `formatRelativeAge`. Приватные дубли форматтеров запрещены. Символ валюты добавляет ресурс строки у футера (`withSymbol=false` там); канон — с символом.
 - Карточки: клик по всей карточке; состояние раскрытия группы — редуktor `GroupExpansion` в `ChatToolCards.kt` + `stateSaver =` (не `saver =`); вложенный скролл — `ThresholdScrollGate`: гейт кормит только `NestedScrollSource.UserInput`, reset на обеих fling-границах.
 - Kotlin regex: число групп паттерна обязано совпадать с `destructured`/`groupValues` (несоответствие = краш `No group 4` в рантайме, прецедент grep-парсера). `Saver.save` в runtime-saveable 1.13 — member-extension без suspend: вызов только с implicit dispatch receiver (`saver.run { with(scope) { save(v) } }`); `save` возвращает nullable, `restore` ждёт non-null — unwrap обязательна.
 

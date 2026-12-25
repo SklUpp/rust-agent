@@ -89,7 +89,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import java.util.Date
-import java.util.Locale
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aragent.core.chatui.AssistantMessageCard
@@ -113,6 +112,8 @@ import dev.aragent.core.chatui.ToolExecutionCard
 import dev.aragent.core.chatui.UserMessageBubble
 import dev.aragent.core.chatui.R as SharedR
 import dev.aragent.core.ui.LeftStripe
+import dev.aragent.core.ui.AragentAlpha
+import dev.aragent.core.ui.formatRelativeAge
 import dev.aragent.core.chatui.stripeAwareShape
 import dev.aragent.core.chatui.TodoStatusIcon
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -1834,7 +1835,7 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, sessionKey: String = "", mo
                         val itemColor = when (item.status) {
                             "in_progress", "blocked" -> MaterialTheme.colorScheme.onSurface
                             "completed", "abandoned" -> MaterialTheme.colorScheme.onSurfaceVariant
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
                         }
                         Row(
                             modifier = Modifier
@@ -2368,49 +2369,6 @@ internal fun workspaceDisplayName(path: String): String {
         .substringAfterLast('/')
         .substringAfterLast('\\')
         .ifBlank { trimmed }
-}
-
-private val sessionTimeFormatter: java.time.format.DateTimeFormatter =
-    java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
-
-internal fun formatSessionTime(createdAt: Long?): String? {
-    if (createdAt == null || createdAt <= 0L) return null
-    return runCatching {
-        sessionTimeFormatter
-            .withLocale(java.util.Locale.getDefault())
-            .format(java.time.Instant.ofEpochMilli(createdAt).atZone(java.time.ZoneId.systemDefault()))
-    }.getOrDefault(createdAt.toString())
-}
-
-internal fun formatSessionSize(bytes: Long?): String? {
-    if (bytes == null || bytes < 0L) return null
-    if (bytes < 1024L) return "$bytes B"
-    val units = arrayOf("KB", "MB", "GB")
-    var value = bytes.toDouble()
-    var unitIndex = 0
-    while (value >= 1024.0 && unitIndex < units.lastIndex) {
-        value /= 1024.0
-        unitIndex++
-    }
-    return String.format(java.util.Locale.getDefault(), "%.1f %s", value, units[unitIndex])
-}
-
-/** Compact relative age in the OMP resume-list style: now, 2m, 1h, 5d, 1w. */
-internal fun formatRelativeAge(timestampMs: Long?, nowMs: Long = System.currentTimeMillis()): String? {
-    if (timestampMs == null || timestampMs <= 0L) return null
-    val diffMs = (nowMs - timestampMs).coerceAtLeast(0L)
-    val minutes = diffMs / 60_000L
-    val hours = minutes / 60L
-    val days = hours / 24L
-    val weeks = days / 7L
-    return when {
-        minutes < 1L -> "now"
-        minutes < 60L -> "${minutes}m"
-        hours < 24L -> "${hours}h"
-        days < 7L -> "${days}d"
-        weeks < 10L -> "${weeks}w"
-        else -> formatSessionTime(timestampMs) ?: "${days}d"
-    }
 }
 
 /** Root-coordinate bottom of the chat list viewport: written from layout

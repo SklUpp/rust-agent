@@ -77,9 +77,9 @@ import androidx.webkit.WebResourceErrorCompat
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewClientCompat
 import androidx.webkit.WebViewFeature
-import dev.aragent.core.ui.AragentDimensTokens
+import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.AragentMono
-import dev.aragent.core.ui.AragentSpacingTokens
+import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.EmptyStateCard
 import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.ErrorStateCard
@@ -108,8 +108,8 @@ fun RouterScreen(
     }
     val appDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val statusColors = LocalStatusColors.current
-    val spacing = AragentSpacingTokens
-    val dimens = AragentDimensTokens
+    val spacing = LocalAragentSpacingTokens.current
+    val dimens = LocalAragentDimensTokens.current
     val touchTargetModifier = Modifier.heightIn(min = dimens.touchTarget)
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }

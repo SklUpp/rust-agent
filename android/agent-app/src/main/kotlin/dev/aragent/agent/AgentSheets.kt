@@ -83,6 +83,9 @@ import dev.aragent.core.ui.LoadingRow
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.formatCompactCount
 import dev.aragent.core.ui.formatCost
+import dev.aragent.core.ui.formatRelativeAge
+import dev.aragent.core.ui.formatSessionSize
+import dev.aragent.core.ui.formatSessionTime
 import kotlinx.coroutines.delay
 
 import dev.aragent.core.chatui.ApprovalArgsPreview
@@ -1419,7 +1422,7 @@ internal fun SessionInfoSheet(
                         currentSessionStats?.fileSizeBytes?.let { bytes ->
                             InfoRow(
                                 label = stringResource(R.string.chat_stats_size),
-                                value = formatSessionBytes(bytes),
+                                value = formatSessionSize(bytes) ?: "$bytes B",
                             )
                         }
                         currentSessionStats?.lastActivityAt?.let { updatedAt ->
@@ -1589,11 +1592,4 @@ private data class TimelineCounts(
             )
         }
     }
-}
-
-private fun formatSessionBytes(bytes: Long): String = when {
-    bytes < 1024 -> "$bytes B"
-    bytes < 1024 * 1024 -> "%.1f KB".format(bytes / 1024.0)
-    bytes < 1024 * 1024 * 1024 -> "%.1f MB".format(bytes / (1024.0 * 1024))
-    else -> "%.1f GB".format(bytes / (1024.0 * 1024 * 1024))
 }

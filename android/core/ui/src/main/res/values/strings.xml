@@ -5,4 +5,14 @@
     <string name="copy">Copy</string>
     <string name="copied">Copied</string>
     <string name="copy_code">Copy code</string>
+    <string name="loading">Loading…</string>
+    <string name="dismiss">Dismiss</string>
+    <string name="dismiss_error">Dismiss error</string>
+    <string name="details">Details</string>
+    <string name="hide_details">Hide details</string>
+    <string name="error_title_rate_limit">Rate limit exceeded (HTTP 429)</string>
+    <string name="error_title_provider">Provider error (HTTP %1$s)</string>
+    <string name="error_title_disconnected">Service disconnected</string>
+    <string name="error_title_router_failed">Router failed to start</string>
+    <string name="error_title_generic">Error</string>
 </resources>

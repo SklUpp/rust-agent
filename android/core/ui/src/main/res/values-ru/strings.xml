@@ -5,4 +5,14 @@
     <string name="copy">Копировать</string>
     <string name="copied">Скопировано</string>
     <string name="copy_code">Копировать код</string>
+    <string name="loading">Загрузка…</string>
+    <string name="dismiss">Скрыть</string>
+    <string name="dismiss_error">Скрыть ошибку</string>
+    <string name="details">Детали</string>
+    <string name="hide_details">Скрыть детали</string>
+    <string name="error_title_rate_limit">Превышен лимит запросов (HTTP 429)</string>
+    <string name="error_title_provider">Ошибка провайдера (HTTP %1$s)</string>
+    <string name="error_title_disconnected">Сервис отключён</string>
+    <string name="error_title_router_failed">Роутер не запустился</string>
+    <string name="error_title_generic">Ошибка</string>
 </resources>
