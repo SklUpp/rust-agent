@@ -558,4 +558,4 @@ brush-shell выполняется с cwd в workspace; при отмене/time
 Связанные документы:
 слоистая архитектура (архив вне git: `docs/architecture/native-android-agent-architecture.md`),
 [решения D04/D50](../decisions/architecture-decisions.md),
-Android APK design (архив вне git: `docs/architecture/android-apk-agent-design.md`).
+Android APK design (`docs/architecture/android-apk-agent-design.md`, в git с 2026-12-25).

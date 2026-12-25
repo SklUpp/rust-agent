@@ -617,7 +617,7 @@ LSP не планируется. Нужны встроенные замены/с
 
 ### Уточнения 2026-12-08: временный разворот на Android APK-агент (принято)
 
-Согласована спецификация Android APK-агента (архив вне git: `docs/architecture/android-apk-agent-design.md`) с фиксацией следующих решений (`1a, 2a, 3b, 4a`):
+Согласована спецификация Android APK-агента (`docs/architecture/android-apk-agent-design.md`, в git с 2026-12-25) с фиксацией следующих решений (`1a, 2a, 3b, 4a`):
 
 - **Временный сдвиг приоритета (`D02`, `SCOPE_LATEST.yaml`, `1a`):** Android GUI/APK вынесен в текущий приоритет (`ANDROID-APK` / `e15`) перед закрытием универсального CLI `0.2.0` (`R12` / `e14`), при сохранении границ крейтов: `crates/pi-agent` и `crates/aragent` не получают Android/JNI-зависимостей, а `crates/aragent-jni` работает как тонкий адаптер поверх `RpcMode`/`RpcSession`/`ExtensionUiBridge`.
 - **Active APK target (`targetSdk = 28`) & встроенные runtimes (уточнено 2026-12-09 поверх `2a`):** активный профиль APK фиксирует `targetSdk = 28` + `jniLibs.useLegacyPackaging = true` + `requestLegacyExternalStorage = true` (профиль `targetSdk 34+` W^X отложен до пост-APK). Наряду с pure-Rust слоем (`brush-core`, `pi-builtins`, `gix`, `russh`, `snapcompact`), APK включает встроенные `eval`-рантаймы (PEP 738 CPython `3.14.11` `libaragent_py.so` + `python314.zip`, QuickJS-NG `v0.18.0` `libaragent_qjs.so` + `runner_qjs.js`) и out-of-process `pluginhost` C-шим (`plugin_shim_android_arm64`, 16 KB `PT_LOAD`); PCRE2 JIT в `pi-builtins/src/grep.rs` остаётся выключен на `target_os = "android"`.
