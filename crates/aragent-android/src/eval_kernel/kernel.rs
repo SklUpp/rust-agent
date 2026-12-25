@@ -980,7 +980,14 @@ done"#;
 			.expect("flood kernel spawn"),
 		);
 		let pid = kernel.pid().expect("kernel pid");
-		tokio::time::sleep(Duration::from_millis(300)).await;
+		let deadline = std::time::Instant::now() + Duration::from_secs(5);
+		while !kernel.stderr_tail().contains("runner-err") {
+			assert!(
+				std::time::Instant::now() < deadline,
+				"stderr drain never observed runner-err"
+			);
+			tokio::time::sleep(Duration::from_millis(20)).await;
+		}
 		tokio::time::timeout(Duration::from_secs(10), kernel.shutdown())
 			.await
 			.expect("shutdown hung on a blocked reader or stderr drain");
