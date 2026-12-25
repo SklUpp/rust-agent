@@ -117,6 +117,10 @@ Verified-fixed in the next reviewed batch (A0/A1/B2/B3):
   static `TOOLS_JSON`/`ptr::eq`, add defaulted `complete_oneshot` and
   optional prompt fields; open product decisions recorded in deferred
   plan.
+- **Exact-SHA `7cf35f6b`**: Aragent CI `51826045879` success, Android APK
+  `51826045909` success, docs-lint `51826045865` success; APK
+  `~/apk/agent-7cf35f6b/` verified (54,737,514 B, sha256
+  `d2c21780…3e4df42f`).
 
 Review verdicts: A1 APPROVE, B2/B3 APPROVE, A0 APPROVE-WITH-NITS.
 Remaining open items below still require code verification.

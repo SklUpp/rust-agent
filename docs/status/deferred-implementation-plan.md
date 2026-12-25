@@ -16,9 +16,9 @@ Inputs: `docs/status/consolidated-audit-and-research.md` (§10 authoritative),
 Authored by PlannerGlobalPlan, reconciled against HEAD
 `23081d4b3cc32fc2d2ee02a66d6d5aa0da7e06d1` (2026-12-25), updated after two
 self-review passes (first REQUEST-CHANGES findings applied, final APPROVE).
-Current code HEAD is `7dbb648474337a07afcdc88148122cb0de1fbde3` (local
-unpushed with approved C1b-1 and L10b Slice A; last pushed `83f7addd` includes
-L9b); Gate 0 was closed at `443716d25db911ce93e9f0d581aea82e102c0a12`. No local
+Current code HEAD is `7cf35f6bb4bf08d5df5218c1327bdd8e02494003` (pushed
+and CI/APK verified; includes L9b, C1b-1, L10b Slice A); Gate 0 was closed at
+`443716d25db911ce93e9f0d581aea82e102c0a12`. No local
 `cargo`/`gradle`/`kotlinc` builds on Termux; local formatter checks only
 for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
 --check`, `py_compile`, DTO/docs checks). Linters (`clippy`, `ktlint`,
@@ -33,13 +33,13 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
     Rust fmt/clippy job), Android APK `51822719413` success, docs-lint
     `51822719496` success; APK `~/apk/agent-fb7d0838/` verified
     (54,736,350 B, sha256 `cdc0b013…391ffd`).
-- **Pushed through `83f7addd` (CI green; APK sha verification rolled into
-  next push)**: L9b `56637637` (`RevWaveCL9b` APPROVE: TurnDigest
-  cancelled stripes via intrinsic `LeftStripe` overlay, InlineApprovalRow
-  OutlinedButton/FilledTonalButton parity; device intrinsic visual QA
-  pending). Exact-SHA `83f7addd`: Aragent CI `51824098674` success,
-  Android APK `51824098709` success, docs-lint `51824098654` success.
-- **Reviewed locally, ready for next push**:
+- **Pushed through `83f7addd` (CI green)**: L9b `56637637`
+  (`RevWaveCL9b` APPROVE: TurnDigest cancelled stripes via intrinsic
+  `LeftStripe` overlay, InlineApprovalRow OutlinedButton/FilledTonalButton
+  parity; device intrinsic visual QA pending). Exact-SHA `83f7addd`:
+  Aragent CI `51824098674` success, Android APK `51824098709` success,
+  docs-lint `51824098654` success.
+- **Landed and pushed through `7cf35f6b` (CI/APK verified)**:
   - C1b-1 `4f31493b` + `6d921196` + `776e194c` — `RevWaveC1b1`
     APPROVE after P0 fix (manual `ToolPolicy::Clone` config snapshot
     because `RwLock` is not `Clone`; unused re-export removed; KDoc fixed):
@@ -61,11 +61,18 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
     dispatch removed; content synthesis `when`s and legacy `feature/chat`
     untouched; `ToolRendererRegistryTest` pins table, fallback, digest
     gates, headers, grouped label, every icon branch.
+  - Exact-SHA `7cf35f6b` (docs commit on top): Aragent CI `51826045879`
+    success (all 7 jobs incl. Rust fmt/clippy, host tests, Android JVM),
+    Android APK `51826045909` success (all 7 jobs), docs-lint
+    `51826045865` success; APK `~/apk/agent-7cf35f6b/` verified
+    (54,737,514 B, sha256
+    `d2c217809219002ee67ddf311c35edaa864027c68bd1731f581dae493e4df42f`,
+    sidecar matched; native libs + `python314.zip` present).
 - **Scout PASS 2 complete**: C1c WorkspaceManager and C1d seams re-surveyed
   at `776e194c`; plans/current anchors recorded below. C1c and C1d await
   product decisions (workspace identity/header value/cache bound; C1d
-  wire names/field source). Next: push C1b-1 + L10b, verify exact-SHA
-  CI/APK, then C1c/C1d after decisions, C1b-2, C2/C3, C4b, C8/L11b.
+  wire names/field source). Next: C1c/C1d after decisions, C1b-2,
+  C2/C3, C4b, C6/L10b remainder, C8/L11b.
 
 ## Goal and non-goals
 

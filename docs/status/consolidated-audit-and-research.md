@@ -84,7 +84,7 @@ in Russian.
   `cdc0b013ec30b199144c7c825e75946387d0dc274983675cbb8f44e242391ffd`).
   L9b `56637637` (`RevWaveCL9b` APPROVE) pushed in `83f7addd`:
   Aragent CI `51824098674`, Android APK `51824098709`, docs-lint
-  `51824098654` all success (APK sha verification rolled into next push).
+  `51824098654` all success.
   C1b-1 `4f31493b`/`6d921196`/`776e194c` (`RevWaveC1b1` APPROVE after P0
   manual `ToolPolicy::Clone` snapshot, unused re-export/KDoc trim):
   `PolicyConfig { default, overrides }` under `RwLock`, unknown-tool Deny
@@ -100,7 +100,12 @@ in Russian.
   preserved `xd://`/uppercase; content synthesis and legacy `feature/chat`
   untouched. Two-pass C1c/C1d scouts re-surveyed at `776e194c`; both await
   product decisions (workspace identity/header/cache bound; wire names/
-  per-prompt source) recorded in deferred plan.
+  per-prompt source) recorded in deferred plan. Exact-SHA `7cf35f6b`
+  (C1b-1 + L10b + docs): Aragent CI `51826045879` success, Android APK
+  `51826045909` success, docs-lint `51826045865` success; APK
+  `~/apk/agent-7cf35f6b/agent-app-release.apk` 54,737,514 B, sha256
+  `d2c217809219002ee67ddf311c35edaa864027c68bd1731f581dae493e4df42f`
+  (sidecar matched; native libs + `python314.zip` present).
 - **Gate 0 status:** closed at `443716d25db911ce93e9f0d581aea82e102c0a12`
   (Aragent CI `51802684050` success, Android APK `51802683994` success,
   APK verified `~/apk/agent-443716d2/`, 54,756,642 B, sha256

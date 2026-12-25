@@ -2625,8 +2625,13 @@ UI (chat-ui, этот батч + хвосты прошлого):
   `a509e167`/`7dbb6484` — `RevWaveCL10b` APPROVE: чистый
   `ToolRendererRegistry` ведёт card/digest/context классификацию, generic
   fallback/`xd://`/uppercase сохранены, content synthesis и legacy
-  `feature/chat` не тронуты. Scout PASS 2 C1c/C1d готов; C1b-1 + L10b
-  готовы к push.
+  `feature/chat` не тронуты. Scout PASS 2 C1c/C1d готов. Push
+  `7cf35f6b` (C1b-1 + L10b + docs): exact-SHA Aragent CI
+  `51826045879` success (включая Rust fmt/clippy, host tests, Android
+  JVM), Android APK `51826045909` success, docs-lint `51826045865`
+  success; APK `~/apk/agent-7cf35f6b/agent-app-release.apk`, 54 737 514
+  B, sha256 `d2c217809219002ee67ddf311c35edaa864027c68bd1731f581dae493e4df42f`
+  (sidecar совпал; native libs + `python314.zip` проверены).
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
