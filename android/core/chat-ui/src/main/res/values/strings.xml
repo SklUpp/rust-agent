@@ -76,7 +76,6 @@
     <string name="tool_action_search">Search %1$s</string>
     <string name="tool_action_write">Write %1$s</string>
     <string name="tool_args">Args</string>
-    <string name="tool_changes">Changes</string>
     <string name="tool_code">Code</string>
     <string name="tool_content">Content</string>
     <string name="tool_collapse_details">Collapse tool details</string>

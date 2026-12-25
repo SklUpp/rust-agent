@@ -711,6 +711,21 @@ class ToolPresentationTest {
     }
 
     @Test
+    fun grepSingleFileHeaderIsHiddenOnlyWhenItMatchesSearchPath() {
+        val p = presentation("grep", """{"pattern":"foo","path":"src/a.kt"}""", output = "src/a.kt:1: foo")
+        assertEquals("src/a.kt", p.grepPath)
+        assertTrue(shouldHideGrepGroupHeader(1, "src/a.kt", p.grepPath))
+        assertTrue(shouldHideGrepGroupHeader(1, "./src/a.kt", p.grepPath))
+        // Directory search or multiple groups keep the per-file headers.
+        assertFalse(shouldHideGrepGroupHeader(1, "src/b.kt", p.grepPath))
+        assertFalse(shouldHideGrepGroupHeader(2, "src/a.kt", p.grepPath))
+        assertFalse(shouldHideGrepGroupHeader(1, "src/a.kt", null))
+        // "." is treated as no explicit path.
+        val defaultPath = presentation("grep", """{"pattern":"foo","path":"."}""", output = "src/a.kt:1: foo")
+        assertEquals(null, defaultPath.grepPath)
+    }
+
+    @Test
     fun grepHeaderFallsBackToPathWhenPatternMissing() {
         val p = presentation("grep", """{"path":"src"}""")
         assertEquals(listOf("src"), p.headerSegments)

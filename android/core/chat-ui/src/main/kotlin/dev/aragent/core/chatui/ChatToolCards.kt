@@ -919,10 +919,10 @@ private fun OutputDivider() {
  *  [EXPANDED_LINE_CAP]; overflow sits behind a truncation footer
  *  opening the full content externally; diff context gaps fold only
  *  while the tool is not running.
- *  For edit/apply_patch with a diff, any differing text (primaryText, else
- *  the error outputText) renders BEFORE the diff under a divider, so the
- *  diff stays last. Non-edit diff tools keep the failed secondary text
- *  after the diff.
+ *  Failed (non-benign) tools replace the whole output section — diff,
+ *  grep groups, read body or primary text — with the error text alone.
+ *  For successful edit-family diffs, any differing primaryText renders
+ *  BEFORE the diff under a divider, so the diff stays last.
  *  Images and the truncated-output notice close the preview. */
 @Composable
 private fun ExpandedToolPreview(
@@ -936,6 +936,11 @@ private fun ExpandedToolPreview(
 ) {
     val syntax = LocalToolSyntaxColors.current
     val outputColor = if (isError) syntax.error else syntax.output
+    // Failed tools (non-benign): the error text replaces the output
+    // section (diff / grep groups / primary body) instead of being
+    // stacked above the normal output (user QA, e.g. failed edit).
+    val errorBodyText = if (isError) presentation.outputText.ifBlank { presentation.primaryText } else ""
+    val showErrorBody = isError && errorBodyText.isNotBlank()
     val diffLines = presentation.diffLines
     var diffGapExpanded by remember(toolId, presentation.diffLines) { mutableStateOf<Map<Int, Int>>(emptyMap()) }
     var showDiffFullView by rememberSaveable(toolId, diffLines?.size ?: 0) { mutableStateOf(false) }
@@ -950,7 +955,7 @@ private fun ExpandedToolPreview(
     val argsTitle = stringResource(R.string.tool_full_view_title, displayName, stringResource(R.string.tool_args))
     val outputTitle = stringResource(R.string.tool_full_view_title, displayName, stringResource(R.string.tool_output))
     var showGrepFullView by rememberSaveable(toolId) { mutableStateOf(false) }
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = LocalAragentSpacingTokens.current.lg), verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = LocalAragentSpacingTokens.current.sm), verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm)) {
         if (showTarget) {
             val root = LocalWorkspaceRoot.current
             val displayTarget = if (presentation.targetLine.startsWith("$ ")) {
@@ -982,7 +987,15 @@ private fun ExpandedToolPreview(
                 dialogTitle = argsTitle,
             )
         }
-        if (!diffLines.isNullOrEmpty()) {
+        if (showErrorBody) {
+            CappedVerbatimSection(
+                text = errorBodyText,
+                color = outputColor,
+                keepTail = true,
+                wrap = true,
+                dialogTitle = outputTitle,
+            )
+        } else if (!diffLines.isNullOrEmpty()) {
             val isEditFamily = toolName.equals("edit", ignoreCase = true) ||
                 toolName.equals("apply_patch", ignoreCase = true) ||
                 toolName.equals("ast_edit", ignoreCase = true)
@@ -995,19 +1008,14 @@ private fun ExpandedToolPreview(
                         DiffKind.Context -> " $num${line.text}"
                     }
                 }
-                val preDiffText = when {
-                    presentation.primaryText.isNotBlank() && presentation.primaryText != diffRendering ->
-                        presentation.primaryText
-                    isError && presentation.outputText.isNotBlank() && presentation.outputText != diffRendering ->
-                        presentation.outputText
-                    else -> null
-                }
+                val preDiffText = presentation.primaryText
+                    .takeIf { it.isNotBlank() && it != diffRendering }
                 if (preDiffText != null) {
                     CappedVerbatimSection(
                         text = preDiffText,
                         color = outputColor,
                         keepTail = true,
-                        wrap = isError,
+                        wrap = false,
                         dialogTitle = outputTitle,
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
@@ -1017,18 +1025,18 @@ private fun ExpandedToolPreview(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    // ast_edit headings carry counts only ([+N/−M]); the
-                    // word "Changes" belongs to the edit family heading.
-                    text = if (toolName.equals("ast_edit", ignoreCase = true)) {
-                        formatDiffStatsSuffix(diffStatsOf(diffLines)).trim()
-                    } else {
-                        stringResource(R.string.tool_changes)
-                    },
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
+                if (toolName.equals("ast_edit", ignoreCase = true)) {
+                    // ast_edit headings carry counts only ([+N/−M]).
+                    Text(
+                        text = formatDiffStatsSuffix(diffStatsOf(diffLines)).trim(),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    // edit/apply_patch: no "Changes" word (user QA).
+                    Spacer(modifier = Modifier.weight(1f))
+                }
                 IconButton(
                     onClick = { showDiffFullView = true },
                     modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
@@ -1102,31 +1110,6 @@ private fun ExpandedToolPreview(
                     onOpen = { showDiffFullView = true },
                 )
             }
-            if (isError && !isEditFamily) {
-                val diffRendering = diffLines.joinToString("\n") { line ->
-                    val num = line.number?.let { "$it|" } ?: ""
-                    when (line.kind) {
-                        DiffKind.Added -> "+$num${line.text}"
-                        DiffKind.Removed -> "-$num${line.text}"
-                        DiffKind.Context -> " $num${line.text}"
-                    }
-                }
-                // Failed-edit primaryText is the diff rendering itself;
-                // the error message lives in outputText — show whichever
-                // of the two actually differs from the diff.
-                val secondaryText = listOf(presentation.primaryText, presentation.outputText)
-                    .firstOrNull { it.isNotBlank() && it != diffRendering }
-                if (secondaryText != null) {
-                    OutputDivider()
-                    CappedVerbatimSection(
-                        text = secondaryText,
-                        color = outputColor,
-                        keepTail = true,
-                        wrap = isError,
-                        dialogTitle = outputTitle,
-                    )
-                }
-            }
         } else if (presentation.grepGroups.isNotEmpty()) {
             if (showPayload) {
                 OutputDivider()
@@ -1136,6 +1119,7 @@ private fun ExpandedToolPreview(
                 trailer = presentation.grepTrailer,
                 query = presentation.grepQuery,
                 color = outputColor,
+                searchPath = presentation.grepPath,
             )
             val totalMatches = presentation.grepGroups.sumOf { it.matches.size }
             if (totalMatches > TOOL_INLINE_MATCH_CAP) {
@@ -1429,13 +1413,16 @@ private fun CappedVerbatimSection(
 /** Grep expanded body: per-file header with match count, matches under
  *  it with the literal query substring highlighted, head-capped at
  *  [TOOL_INLINE_MATCH_CAP] matches (per-file headers preserved; groups
- *  past the cap are hidden whole). Trailer lines render after. */
+ *  past the cap are hidden whole). A single group whose file is the
+ *  searched path drops its header — the card header already shows it
+ *  ([shouldHideGrepGroupHeader]). Trailer lines render after. */
 @Composable
 private fun GrepGroupsView(
     groups: List<GrepFileGroup>,
     trailer: List<String>,
     query: String?,
     color: Color,
+    searchPath: String? = null,
 ) {
     val syntax = LocalToolSyntaxColors.current
     val highlightStyle = SpanStyle(
@@ -1446,14 +1433,16 @@ private fun GrepGroupsView(
     Column(modifier = Modifier.fillMaxWidth()) {
         groups.forEach { group ->
             if (renderedMatches >= TOOL_INLINE_MATCH_CAP) return@forEach
-            Text(
-                text = "${group.file} (${group.matches.size})",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            if (!shouldHideGrepGroupHeader(groups.size, group.file, searchPath)) {
+                Text(
+                    text = "${group.file} (${group.matches.size})",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             group.matches.forEach { match ->
                 if (renderedMatches >= TOOL_INLINE_MATCH_CAP) return@forEach
                 renderedMatches++

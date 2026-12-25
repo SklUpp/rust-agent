@@ -347,6 +347,9 @@ internal data class ToolPresentation(
     /** Grep query substring highlighted in expanded matches; null when
      *  the pattern is unknown or is a regex fragment. */
     val grepQuery: String? = null,
+    /** Grep `path` arg (raw, "." dropped); drives single-file header
+     *  dedupe in [shouldHideGrepGroupHeader]. Null for other tools. */
+    val grepPath: String? = null,
     /** Non-matching trailer lines of grep output (notices, counts),
      *  rendered verbatim under the groups in the expanded view. */
     val grepTrailer: List<String> = emptyList(),
@@ -556,6 +559,11 @@ internal fun buildToolPresentation(
         images = if ("\"images\"" in tool.detailsJson) toolImagesFromDetails(tool.detailsJson) else emptyList(),
         grepGroups = grepParsed?.groups ?: emptyList(),
         grepQuery = if (toolName == "grep") grepQueryOf(args, tool) else null,
+        grepPath = if (toolName == "grep") {
+            verbatimStringArg(args, "path")?.trim()?.takeIf { it.isNotEmpty() && it != "." }
+        } else {
+            null
+        },
         grepTrailer = grepParsed?.trailer?.mapNotNull(::cleanGrepLine) ?: emptyList(),
     )
 }
@@ -1649,6 +1657,17 @@ internal fun grepGroupsOf(text: String): GrepGroups {
         trailer = trailer,
     )
 }
+
+/** Whether the expanded grep body hides its single per-file header
+ *  because the card header already shows the searched path (single-file
+ *  grep: header `pattern in src/a.kt`, body lists the matches directly). */
+internal fun shouldHideGrepGroupHeader(groupCount: Int, file: String, searchPath: String?): Boolean {
+    if (groupCount != 1 || searchPath == null) return false
+    return normalizeGrepPath(file) == normalizeGrepPath(searchPath)
+}
+
+private fun normalizeGrepPath(path: String): String =
+    path.trim().removePrefix("./").trimEnd('/')
 
 /** Highlightable grep query: the literal `pattern` arg when it contains
  *  no regex syntax, so substring spans match the visible text exactly. */
