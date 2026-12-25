@@ -115,7 +115,7 @@ fun ChatTurnFooter(
     }
     // Duration ALWAYS sits next to the turn start time (user QA),
     // regardless of assistant presence; it is never part of the
-    // metrics row (whose segments may ellipsize — duration may not).
+    // metrics row (whose segments never ellipsize — neither may it).
     val timeLabel = buildString {
         append(time ?: "")
         durationMs?.takeIf { it > 0L }?.let { elapsed ->
@@ -219,7 +219,6 @@ private data class TurnMetricSegment(
 private fun TurnMetricsRow(
     summary: ChatTurnSummary,
     showDetails: Boolean = false,
-    modifier: Modifier = Modifier,
 ) {
     if (!summary.hasAssistant) return
     val placeholder = stringResource(R.string.chat_metrics_placeholder)
@@ -286,8 +285,14 @@ private fun TurnMetricsRow(
     // Segment Row, NOT one ellipsizing Text (user QA: metrics cut to
     // `...`). Every segment (in/out/cache/rate/cost/premium) renders
     // at intrinsic width, softWrap=false, overflow=Visible — never
-    // truncated individually; under real pressure the time label
-    // ellipsizes instead (it carries full text in semantics).
+    // truncated individually; the time label ellipsizes under
+    // pressure instead (full text in semantics). Tradeoff: the
+    // metrics column is an unweighted Row child measured first, so
+    // on pathological widths it keeps its intrinsic width (later
+    // segments clip at the edge) rather than shrinking per segment.
+    // The detail row must NOT fillMaxWidth: inside this unweighted
+    // column that would claim the whole footer width and starve
+    // the weighted time row to zero (review blocker).
     // Footer tint sits one step dimmer than block fills (hierarchy
     // ladder: background < footer < ContainerLow < ...).
     val spacing = LocalAragentSpacingTokens.current
@@ -298,7 +303,7 @@ private fun TurnMetricsRow(
     val collapsedSegments = segments.filter { it.key in collapsedKeys }
     val detailSegments = segments.filter { it.key in detailKeys }
     val description = (collapsedSegments + detailSegments).joinToString(", ") { it.description }
-    Column(modifier = modifier, horizontalAlignment = Alignment.End) {
+    Column(horizontalAlignment = Alignment.End) {
         if (collapsedSegments.isNotEmpty()) {
             Row(
                 modifier = Modifier.semantics(mergeDescendants = true) {
@@ -334,7 +339,6 @@ private fun TurnMetricsRow(
         }
         if (showDetails && detailSegments.isNotEmpty()) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(spacing.dense, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
