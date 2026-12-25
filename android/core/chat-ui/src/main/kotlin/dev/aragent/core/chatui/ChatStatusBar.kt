@@ -244,11 +244,14 @@ private fun StatusSeparator(color: androidx.compose.ui.graphics.Color) {
  * wave offset and a subtle scale pulse with the same spread factor, so
  * the idle dot sits still at rest.
  *
- * Geometry: dotSize comes from the spacing `sm` token (8.dp) and step
- * from the dimens `iconSm` token (14.dp); amplitude is a 2.5.dp literal
+ * Geometry: dotSize and step both come from the spacing `sm` token
+ * (8.dp) — a narrow 24.dp-wide cluster; amplitude is a 2.5.dp literal
  * because no token carries that value (`xxs` is 2.dp). The fixed
  * container (dotSize + 2*step wide, dotSize + 2*amplitude = 13.dp tall)
- * keeps the bar's layout stable across the collapse.
+ * keeps the bar's layout stable across the collapse. Mid-collapse the
+ * center dot lifts by `2*amplitude*sin(pi*collapse)`, so the three dots
+ * pass through a triangle formation (apex up) before merging into the
+ * single centered circle; expansion reverses the same path.
  */
 @Composable
 private fun StatusWaveDotIndicator(
@@ -258,20 +261,23 @@ private fun StatusWaveDotIndicator(
     modifier: Modifier = Modifier,
 ) {
     val dotSize = LocalAragentSpacingTokens.current.sm
-    val step = LocalAragentDimensTokens.current.iconSm
+    val step = LocalAragentSpacingTokens.current.sm
     val amplitude = 2.5.dp
     val clampedCollapse = collapse.coerceIn(0f, 1f)
     val spread = 1f - clampedCollapse
+    // Triangle apex factor: 0 at both ends, 1 mid-collapse.
+    val triangle = sin(PI.toFloat() * clampedCollapse)
     Box(
         modifier = modifier.size(width = dotSize + step * 2, height = dotSize + amplitude * 2),
     ) {
         for (index in -1..1) {
             val wave = sin(phase + index * (PI.toFloat() / 2f))
             val alpha = if (index == 0) 1f - 0.55f * clampedCollapse else spread
+            val apexLift = if (index == 0) amplitude * 2f * triangle else 0.dp
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .offset(x = step * index * spread, y = amplitude * wave * spread)
+                    .offset(x = step * index * spread, y = amplitude * wave * spread - apexLift)
                     .scale(1f + 0.18f * wave * spread)
                     .size(dotSize)
                     .background(color.copy(alpha = alpha), CircleShape),
