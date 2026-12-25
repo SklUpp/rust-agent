@@ -1784,7 +1784,7 @@ private const val TOOL_IMAGE_MAX_DIMENSION = 512
  */
 fun toolImagesFromDetails(detailsJson: String): List<ToolImageBlock> {
     if (detailsJson.isBlank()) return emptyList()
-    val root = ToolJsonParser(detailsJson).parse() as? JsonValue.Obj ?: return emptyList()
+    val root = parseToolJsonObject(detailsJson) ?: return emptyList()
     val items = (root.entries["images"] as? JsonValue.Arr)?.items ?: return emptyList()
     val images = ArrayList<ToolImageBlock>()
     for (item in items) {

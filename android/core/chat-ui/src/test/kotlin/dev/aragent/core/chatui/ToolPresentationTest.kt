@@ -178,6 +178,48 @@ class ToolPresentationTest {
         assertNull(detailsDiffLines(detailsWithDiff("")))
     }
 
+    // ---- parseToolJsonObject (kotlinx.serialization replacement) ----
+
+    @Test
+    fun parseToolJsonObjectDecodesNestedScalarsAndUnicodeEscapes() {
+        val root = parseToolJsonObject(
+            """{"text":"caf\u00e9 \"x\"","count":42,"ratio":1.5,"on":true,"off":false,"nil":null,"items":[1,"two",{"deep":[false]}]}""",
+        )
+        assertEquals(JsonValue.Str("café \"x\""), root?.entries?.get("text"))
+        assertEquals(JsonValue.Scalar("42"), root?.entries?.get("count"))
+        assertEquals(JsonValue.Scalar("1.5"), root?.entries?.get("ratio"))
+        assertEquals(JsonValue.Scalar("true"), root?.entries?.get("on"))
+        assertEquals(JsonValue.Scalar("false"), root?.entries?.get("off"))
+        assertEquals(JsonValue.Scalar("null"), root?.entries?.get("nil"))
+        assertEquals(
+            JsonValue.Arr(
+                listOf(
+                    JsonValue.Scalar("1"),
+                    JsonValue.Str("two"),
+                    JsonValue.Obj(mapOf("deep" to JsonValue.Arr(listOf(JsonValue.Scalar("false"))))),
+                ),
+            ),
+            root?.entries?.get("items"),
+        )
+    }
+
+    @Test
+    fun parseToolJsonObjectMalformedTruncatedOrNonObjectIsNull() {
+        assertNull(parseToolJsonObject(""))
+        assertNull(parseToolJsonObject("   "))
+        assertNull(parseToolJsonObject("""{"diff":"-1|old"""))
+        assertNull(parseToolJsonObject("""{"a":}"""))
+        assertNull(parseToolJsonObject("""["not","object"]"""))
+        assertNull(parseToolJsonObject("not json"))
+        assertNull(detailsDiffLines("""{"diff":"+1|new"""))
+    }
+
+    @Test
+    fun truncatedStreamingArgsStillPreviewViaPartialString() {
+        val p = presentation("bash", """{"command":"ls -la""")
+        assertEquals("ls -la", p.collapsedInput)
+    }
+
     // ---- stripReadSnapshotHeader ----
 
     @Test

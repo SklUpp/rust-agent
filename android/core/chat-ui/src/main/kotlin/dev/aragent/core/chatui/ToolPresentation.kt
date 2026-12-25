@@ -1,5 +1,10 @@
 package dev.aragent.core.chatui
 import androidx.compose.runtime.compositionLocalOf
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** Char budget for the single collapsed input line (variant A). */
 private const val COLLAPSED_INPUT_MAX_CHARS = 52
@@ -59,150 +64,22 @@ internal sealed interface JsonValue {
     data class Obj(val entries: Map<String, JsonValue>) : JsonValue
 }
 
-internal class ToolJsonParser(private val source: String) {
-    private var pos = 0
+/**
+ * Complete-JSON parse of a tool details/args object via
+ * kotlinx.serialization. Malformed, truncated, or non-object input
+ * yields null so callers keep their previous fallbacks; streamed
+ * (unterminated) argument previews are handled separately by
+ * [partialStringField], not here.
+ */
+internal fun parseToolJsonObject(source: String): JsonValue.Obj? {
+    val element = runCatching { Json.parseToJsonElement(source) }.getOrNull() ?: return null
+    return element.toToolJsonValue() as? JsonValue.Obj
+}
 
-    fun parse(): JsonValue? {
-        skipWs()
-        if (pos >= source.length || source[pos] != '{') return null
-        val value = parseValue() ?: return null
-        skipWs()
-        return if (pos == source.length) value else null
-    }
-
-    private fun parseValue(): JsonValue? {
-        skipWs()
-        if (pos >= source.length) return null
-        return when (source[pos]) {
-            '{' -> parseObject()
-            '[' -> parseArray()
-            '"' -> parseString()?.let { JsonValue.Str(it) }
-            't' -> if (source.startsWith("true", pos)) {
-                pos += 4
-                JsonValue.Scalar("true")
-            } else {
-                null
-            }
-            'f' -> if (source.startsWith("false", pos)) {
-                pos += 5
-                JsonValue.Scalar("false")
-            } else {
-                null
-            }
-            'n' -> if (source.startsWith("null", pos)) {
-                pos += 4
-                JsonValue.Scalar("null")
-            } else {
-                null
-            }
-            else -> parseNumber()
-        }
-    }
-
-    private fun parseObject(): JsonValue? {
-        pos++
-        skipWs()
-        val entries = linkedMapOf<String, JsonValue>()
-        if (pos < source.length && source[pos] == '}') {
-            pos++
-            return JsonValue.Obj(entries)
-        }
-        while (pos < source.length) {
-            skipWs()
-            if (pos >= source.length || source[pos] != '"') return null
-            val key = parseString() ?: return null
-            skipWs()
-            if (pos >= source.length || source[pos] != ':') return null
-            pos++
-            val value = parseValue() ?: return null
-            entries[key] = value
-            skipWs()
-            if (pos >= source.length) return null
-            when (source[pos]) {
-                ',' -> pos++
-                '}' -> {
-                    pos++
-                    return JsonValue.Obj(entries)
-                }
-                else -> return null
-            }
-        }
-        return null
-    }
-
-    private fun parseArray(): JsonValue? {
-        pos++
-        skipWs()
-        val items = ArrayList<JsonValue>()
-        if (pos < source.length && source[pos] == ']') {
-            pos++
-            return JsonValue.Arr(items)
-        }
-        while (pos < source.length) {
-            val value = parseValue() ?: return null
-            items += value
-            skipWs()
-            if (pos >= source.length) return null
-            when (source[pos]) {
-                ',' -> pos++
-                ']' -> {
-                    pos++
-                    return JsonValue.Arr(items)
-                }
-                else -> return null
-            }
-        }
-        return null
-    }
-
-    private fun parseString(): String? {
-        if (pos >= source.length || source[pos] != '"') return null
-        pos++
-        val builder = StringBuilder()
-        while (pos < source.length) {
-            val char = source[pos++]
-            when (char) {
-                '"' -> return builder.toString()
-                '\\' -> {
-                    if (pos >= source.length) return null
-                    when (val escaped = source[pos++]) {
-                        '"' -> builder.append('"')
-                        '\\' -> builder.append('\\')
-                        '/' -> builder.append('/')
-                        'b' -> builder.append('\b')
-                        'f' -> builder.append('\u000C')
-                        'n' -> builder.append('\n')
-                        'r' -> builder.append('\r')
-                        't' -> builder.append('\t')
-                        'u' -> {
-                            if (pos + 4 > source.length) return null
-                            val code = source.substring(pos, pos + 4).toIntOrNull(16) ?: return null
-                            builder.append(code.toChar())
-                            pos += 4
-                        }
-                        else -> builder.append(escaped)
-                    }
-                }
-                else -> builder.append(char)
-            }
-        }
-        return null
-    }
-
-    private fun parseNumber(): JsonValue? {
-        val start = pos
-        while (pos < source.length) {
-            val char = source[pos]
-            if (!char.isDigit() && char != '-' && char != '+' && char != '.' && char != 'e' && char != 'E') break
-            pos++
-        }
-        if (pos == start) return null
-        return JsonValue.Scalar(source.substring(start, pos))
-    }
-
-    private fun skipWs() {
-        while (pos < source.length && source[pos].isWhitespace()) pos++
-    }
+private fun JsonElement.toToolJsonValue(): JsonValue = when (this) {
+    is JsonObject -> JsonValue.Obj(entries.mapValues { (_, value) -> value.toToolJsonValue() })
+    is JsonArray -> JsonValue.Arr(map { it.toToolJsonValue() })
+    is JsonPrimitive -> if (isString) JsonValue.Str(content) else JsonValue.Scalar(content)
 }
 
 internal enum class DiffKind { Added, Removed, Context }
@@ -240,7 +117,7 @@ internal fun isAstEditProposed(tool: ToolRun): Boolean {
     val normalized = tool.name.lowercase().substringAfter("://").substringAfterLast('/')
     if (normalized != "ast_edit") return false
     if (tool.running) return true
-    val root = ToolJsonParser(tool.detailsJson).parse() as? JsonValue.Obj ?: return false
+    val root = parseToolJsonObject(tool.detailsJson) ?: return false
     return (root.entries["applied"] as? JsonValue.Scalar)?.value == "false"
 }
 
@@ -774,7 +651,7 @@ internal fun astEditDiffLines(detailsJson: String, outputText: String): List<Dif
     }
     if (fromOutput.isNotEmpty()) return fromOutput
     if (detailsJson.isBlank()) return null
-    val root = ToolJsonParser(detailsJson).parse() as? JsonValue.Obj ?: return null
+    val root = parseToolJsonObject(detailsJson) ?: return null
     val changes = (root.entries["changes"] as? JsonValue.Arr)?.items ?: return null
     val lines = ArrayList<DiffLine>()
     for (entry in changes) {
@@ -872,7 +749,7 @@ internal fun askBodyText(args: Map<String, JsonValue>?, tool: ToolRun): String? 
  *  in `details.phases`, else the args `task`/`item` target. */
 private fun todoCurrentItem(tool: ToolRun, args: Map<String, JsonValue>?): String? {
     if (tool.detailsJson.isNotBlank()) {
-        val root = ToolJsonParser(tool.detailsJson).parse() as? JsonValue.Obj
+        val root = parseToolJsonObject(tool.detailsJson)
         val phases = (root?.entries?.get("phases") as? JsonValue.Arr)?.items.orEmpty()
         for (phaseValue in phases) {
             val phase = phaseValue as? JsonValue.Obj ?: continue
@@ -945,7 +822,7 @@ private fun editPath(
 /** First non-blank string field of a details object (`path` etc.). */
 private fun detailsStringField(detailsJson: String, vararg keys: String): String? {
     if (detailsJson.isBlank()) return null
-    val root = ToolJsonParser(detailsJson).parse() as? JsonValue.Obj ?: return null
+    val root = parseToolJsonObject(detailsJson) ?: return null
     for (key in keys) {
         val value = (root.entries[key] as? JsonValue.Str)?.value?.trim()
         if (!value.isNullOrEmpty()) return value
@@ -957,7 +834,7 @@ private fun detailsStringField(detailsJson: String, vararg keys: String): String
  *  (contract S1+S2). Null when absent/blank/unparseable. */
 internal fun detailsDiffLines(detailsJson: String): List<DiffLine>? {
     if (detailsJson.isBlank()) return null
-    val root = ToolJsonParser(detailsJson).parse() as? JsonValue.Obj ?: return null
+    val root = parseToolJsonObject(detailsJson) ?: return null
     val diff = (root.entries["diff"] as? JsonValue.Str)?.value ?: return null
     if (diff.isBlank()) return null
     val allLines = splitVerbatimLines(diff)
@@ -1296,7 +1173,7 @@ internal fun todoCountsOf(
     beforeDoneTitles: Set<String>,
 ): TodoCounts? {
     if (detailsJson.isNotBlank()) {
-        val root = ToolJsonParser(detailsJson).parse() as? JsonValue.Obj
+        val root = parseToolJsonObject(detailsJson)
         val phases = (root?.entries?.get("phases") as? JsonValue.Arr)?.items
         if (phases != null) {
             var active = 0
@@ -1404,7 +1281,7 @@ private fun todoJustCompletedTitles(tool: ToolRun, args: Map<String, JsonValue>?
     var hasCompletedTasks = false
     var hasPhases = false
     if (tool.detailsJson.isNotBlank()) {
-        val root = ToolJsonParser(tool.detailsJson).parse() as? JsonValue.Obj
+        val root = parseToolJsonObject(tool.detailsJson)
         hasPhases = root?.entries?.get("phases") is JsonValue.Arr
         val completedTasks = root?.entries?.get("completedTasks") as? JsonValue.Arr
         if (completedTasks != null) {
@@ -1457,7 +1334,7 @@ internal fun computeTodoBeforeDoneTitles(
  */
 private fun todoExpandedText(detailsJson: String, args: Map<String, JsonValue>?, rawArgs: String): String? {
     if (detailsJson.isBlank()) return structuredTodoText(detailsJson)
-    val root = ToolJsonParser(detailsJson).parse() as? JsonValue.Obj ?: return structuredTodoText(detailsJson)
+    val root = parseToolJsonObject(detailsJson) ?: return structuredTodoText(detailsJson)
     val phaseValues = (root.entries["phases"] as? JsonValue.Arr)?.items ?: return structuredTodoText(detailsJson)
     val phases = phaseValues.mapNotNull { phaseValue ->
         val phase = phaseValue as? JsonValue.Obj ?: return@mapNotNull null
@@ -1568,7 +1445,7 @@ private fun toolTargetSummary(toolName: String, args: Map<String, JsonValue>?): 
  *  vocabulary as [structuredTodoText]); null when nothing countable. */
 private fun todoProgressLabel(detailsJson: String): String? {
     if (detailsJson.isBlank()) return null
-    val root = ToolJsonParser(detailsJson).parse() as? JsonValue.Obj ?: return null
+    val root = parseToolJsonObject(detailsJson) ?: return null
     val phases = (root.entries["phases"] as? JsonValue.Arr)?.items ?: return null
     var done = 0
     var total = 0
@@ -1592,7 +1469,7 @@ private fun todoProgressLabel(detailsJson: String): String? {
  *  absent/unparseable (caller falls back to the raw output text). */
 private fun structuredTodoText(detailsJson: String): String? {
     if (detailsJson.isBlank()) return null
-    val root = ToolJsonParser(detailsJson).parse() as? JsonValue.Obj ?: return null
+    val root = parseToolJsonObject(detailsJson) ?: return null
     val phases = (root.entries["phases"] as? JsonValue.Arr)?.items ?: return null
     val errorText = (root.entries["error"] as? JsonValue.Str)?.value?.takeIf { it.isNotBlank() }
     val lines = ArrayList<String>()
@@ -2081,7 +1958,7 @@ private fun inlineValue(value: JsonValue, multiline: Boolean = false): String = 
 private fun parseToolArgs(raw: String): Map<String, JsonValue>? {
     val trimmed = raw.trim()
     if (trimmed.isEmpty() || trimmed[0] != '{') return null
-    val parsed = ToolJsonParser(trimmed).parse() as? JsonValue.Obj ?: return null
+    val parsed = parseToolJsonObject(trimmed) ?: return null
     return parsed.entries
 }
 
