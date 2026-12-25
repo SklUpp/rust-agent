@@ -70,6 +70,11 @@ internal class AskCoordinator(
         }
     }
 
+    /** Monotonic ask generation: incremented per newly presented ask so a
+     *  late response for a superseded ask cannot resurrect it or clobber
+     *  the current ask's error/submitting state (review blocker). */
+    private var askGeneration = 0L
+
     fun onAskRequested(event: JsonObject) {
         val requestId = event.stringOrNull("request_id") ?: return
         val callId = event.stringOrNull("call_id").orEmpty()
@@ -98,6 +103,7 @@ internal class AskCoordinator(
             )
         }.orEmpty()
         if (questions.isNotEmpty()) {
+            askGeneration++
             state.update {
                 it.copy(
                     ask = UiAsk(requestId = requestId, callId = callId, questions = questions, requestedAtMs = event.longOrNull("ts") ?: System.currentTimeMillis()),
@@ -150,10 +156,10 @@ internal class AskCoordinator(
         val ask = snapshot.ask ?: return
         if (snapshot.askSubmitting) return
         state.update { it.copy(ask = null, askSubmitting = false) }
-        launchAskResponse(ask.requestId, answers, cancelled, restoreOnError = ask)
+        launchAskResponse(ask.requestId, answers, cancelled, restoreOnError = ask, generation = askGeneration)
     }
 
-    fun launchAskResponse(requestId: String, answers: List<UiAskAnswer>, cancelled: Boolean, restoreOnError: UiAsk? = null) {
+    fun launchAskResponse(requestId: String, answers: List<UiAskAnswer>, cancelled: Boolean, restoreOnError: UiAsk? = null, generation: Long = -1L) {
         scope.launch {
             val response = sendRequest(
                 "ask.respond",
@@ -172,6 +178,14 @@ internal class AskCoordinator(
                 ).jsonObject,
             )
             val ok = response.boolOrNull("ok") == true
+            // Stale-response guard: a newer ask superseded this one while
+            // the request was in flight — its outcome must not touch the
+            // current ask's error/submitting state or resurrect the old ask.
+            val current = generation < 0L || generation == askGeneration
+            if (!current) {
+                Log.w(TAG, "ask.respond stale generation=$generation current=$askGeneration request_id=$requestId; ignoring")
+                return@launch
+            }
             if (ok || responseErrorCode(response) == "NotFound") {
                 state.update { state ->
                     if (state.ask?.requestId == requestId) {

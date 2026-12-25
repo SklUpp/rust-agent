@@ -614,6 +614,7 @@ internal fun AskCard(
                             }
                         }
                     }
+                }
                 OutlinedTextField(
                     value = customs[question.id].orEmpty(),
                     onValueChange = { text -> customs = customs + (question.id to text) },
