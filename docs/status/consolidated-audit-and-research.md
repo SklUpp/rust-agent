@@ -77,9 +77,13 @@ in Russian.
   Next C1a Rust P1 + L9a now approved locally and ready to push:
   C1a `4e8f6c29` (`RevWaveC1aRust` APPROVE), L9a
   `85acf16a`/`69fdac0b`/`3fddddd6` (`RevWaveCL9a` APPROVE-WITH-NITS,
-  formatter binary-unit P1 + locale tests fixed); exact-SHA CI/APK
-  pending push. C1b-1 and L9b isolated agents in flight; C1c/C1d
-  two-pass scouts recorded in plan.
+  formatter binary-unit P1 + locale tests fixed); exact-SHA `fb7d0838`:
+  Aragent CI `51822719423` success (fmt/clippy included), Android APK
+  `51822719413` success, APK verified `~/apk/agent-fb7d0838/`
+  (54,736,350 B, sha256
+  `cdc0b013ec30b199144c7c825e75946387d0dc274983675cbb8f44e242391ffd`).
+  L9b `56637637` approved (`RevWaveCL9b`) locally; C1b-1 isolated in
+  flight; C1c/C1d two-pass scouts recorded in plan.
 - **Gate 0 status:** closed at `443716d25db911ce93e9f0d581aea82e102c0a12`
   (Aragent CI `51802684050` success, Android APK `51802683994` success,
   APK verified `~/apk/agent-443716d2/`, 54,756,642 B, sha256

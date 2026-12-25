@@ -90,6 +90,14 @@ Verified-fixed in the next reviewed batch (A0/A1/B2/B3):
   `Formatters.kt` consolidation + corrected binary units + locale-safe
   boundary tests, EN/RU resource parity, docs alignment; no
   ToolPresentation/VM/TurnDigest edits.
+- **Exact-SHA `fb7d0838`**: Aragent CI `51822719423` success (Rust
+  format/clippy job included), Android APK `51822719413` success,
+  docs-lint `51822719496` success; APK `~/apk/agent-fb7d0838/` verified
+  (54 736 350 B, sha256 `cdc0b013…391ffd`).
+- **L9b `56637637` — APPROVE (`RevWaveCL9b`)**: TurnDigest cancelled
+  stripes via `LeftStripe` intrinsic overlay (square corners preserved),
+  InlineApprovalRow OutlinedButton/FilledTonalButton parity; local
+  only, ready for next push; intrinsic visual QA device-pending.
 Review verdicts: A1 APPROVE, B2/B3 APPROVE, A0 APPROVE-WITH-NITS.
 Remaining open items below still require code verification.
 

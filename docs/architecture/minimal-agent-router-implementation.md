@@ -2605,10 +2605,17 @@ UI (chat-ui, этот батч + хвосты прошлого):
   единые `Formatters.kt` с кэшированным `DateTimeFormatter` и
   исправленной binary `formatSessionSize` B/KB/MB/GB, ресурсы EN/RU,
   `formatSessionTime`/`formatSessionSize` тесты, выравнивание
-  design-patterns/patterns; `RevWaveCL9a` APPROVE-WITH-NITS, nit
-  локали теста исправлен `3fddddd6`). CI/APK для нового push станет
-  первым компилятором (C1a/L9a локально не собирались). В работе:
-  C1b-1 (`WaveC1b1DomainHistory`) и L9b (`WaveCL9bUiPolish`).
+  дизайн-доки; `RevWaveCL9a` APPROVE-WITH-NITS, nit локали теста
+  исправлен `3fddddd6`). Exact-SHA `fb7d0838`: Aragent CI `51822719423`
+  success (включая Rust fmt/clippy job), Android APK `51822719413`
+  success, docs-lint `51822719496` success; APK
+  `~/apk/agent-fb7d0838/agent-app-release.apk`, 54 736 350 B, sha256
+  `cdc0b013ec30b199144c7c825e75946387d0dc274983675cbb8f44e242391ffd`
+  (sidecar совпал; native libs + `python314.zip` проверены).
+  `56637637` (L9b: `drawBehind`-полоса заменена `LeftStripe` overlay,
+  `InlineApprovalRow` кнопки как `ApprovalCard`) — `RevWaveCL9b`
+  APPROVE; локально, готов к следующему push. В работе: C1b-1
+  (`WaveC1b1DomainHistory`).
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

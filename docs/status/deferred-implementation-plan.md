@@ -24,24 +24,24 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
 --check`, `py_compile`, DTO/docs checks). Linters (`clippy`, `ktlint`,
 `detekt`, Android lint) run in CI.
 
-## Batch status (2026-12-25, HEAD `3fddddd6` + docs)
+## Batch status (2026-12-25, HEAD `56637637` + docs)
 
-- **Landed and pushed through `5d5685dc`**: Wave A2–A7, L8/L11a, C1a
-  Kotlin, CI linters, B1/D4 strict v1, L10a JSON parser + compile fix,
-  SSE test fix (exact-SHA `5d5685dc`: `51818832610`/`51818832613`
-  success; APK `~/apk/agent-5d5685dc/` verified).
-- **Approved locally and ready to push now**:
-  - C1a Rust P1 `4e8f6c29` — `RevWaveC1aRust` APPROVE: salvage/heal
-    removal, strict corrupt open without rewriting, `SessionMeta.corrupt:
-    bool`, bounded non-mutating `corrupt_summary`, tests.
-  - L9a `85acf16a`/`69fdac0b`/`3fddddd6` — `RevWaveCL9a`
-    APPROVE-WITH-NITS: neutral fills/tokens/Local*, Formatters
-    consolidation + fixed binary units + locale-safe tests, EN/RU
-    resources, docs alignment.
-- **In flight / next (isolated, disjoint files)**: C1b-1
-  (`WaveC1b1DomainHistory`) and L9b (`WaveCL9bUiPolish`) running; then
-  review/push, C1a+C1b-1 integration, C1c/C1d, C2/C3, L10b C7, C4b,
-  C8/L11b.
+- **Landed and pushed through `fb7d0838`**:
+  - C1a Rust P1 `4e8f6c29` (`RevWaveC1aRust` APPROVE); L9a
+    `85acf16a`/`69fdac0b`/`3fddddd6` (`RevWaveCL9a` APPROVE-WITH-NITS).
+  - Exact-SHA `fb7d0838`: Aragent CI `51822719423` success (including
+    Rust fmt/clippy job), Android APK `51822719413` success, docs-lint
+    `51822719496` success; APK `~/apk/agent-fb7d0838/` verified
+    (54,736,350 B, sha256 `cdc0b013…391ffd`).
+- **Approved locally, ready for next push**:
+  - L9b `56637637` — `RevWaveCL9b` APPROVE: TurnDigest cancelled
+    stripes replaced drawBehind with intrinsic LeftStripe overlay;
+    InlineApprovalRow OutlinedButton/FilledTonalButton parity. Device
+    intrinsic visual QA pending.
+- **In flight**: C1b-1 (`WaveC1b1DomainHistory`) isolated — PolicyConfig
+  default+overrides/RwLock, type moves, HistoryEntry/parent_seq,
+  header v2, lib visibility. Next: review C1b-1, push with L9b/docs,
+  then C1c/C1d, C1b-2, C2/C3, L10b C7, C4b, C8/L11b.
 
 ## Goal and non-goals
 
