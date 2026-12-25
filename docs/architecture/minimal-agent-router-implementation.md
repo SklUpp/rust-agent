@@ -2449,6 +2449,32 @@ UI (chat-ui, этот батч + хвосты прошлого):
   Ревью: `RevMainDeltaA` APPROVE-WITH-NITS → `RevQaBatch2`
   (reviewer) REQUEST-CHANGES → APPROVE после правок доков/KDoc.
 
+- QA-батч 3 (2026-12-25): `c43648cd` — `FoldVisibility`
+  раскрывается только вниз (`expandFrom`/`shrinkTowards = Top`),
+  единый `FOLD_DURATION_MS = 220` + `FastOutSlowInEasing` для
+  alpha и высоты; из дайджеста убран дублирующий
+  `animateContentSize(120)`; `fc9e1be2` — заголовки карточек
+  центрируются по вертикали (`Arrangement.Center` /
+  `CenterVertically`); `f965471d` — технические диагностики grep
+  (`searched first 4 MiB`, `Search limit reached`, `N file(s)
+  capped`, `skipped: unreadable`, `Skipped missing paths`,
+  `grep timeout`, `grep output truncated`, past-end) скрыты из
+  тела/trailer; `No matches found (N file(s) skipped…)` сохраняет
+  сообщение без скобок; заголовок skipped по-прежнему из сырого
+  trailer; `4fa83285` — упавшие (не benign) инструменты показывают
+  ошибку вместо секции вывода (diff/grep/read/primary), убрано
+  слово `Changes` (ресурс `tool_changes` удалён), отступ тела
+  карточки lg→sm, grep скрывает заголовок единственного файла,
+  совпадающего с искомым путём в шапке (`grepPath`,
+  `shouldHideGrepGroupHeader`). Ревью `RevFoldA`: REQUEST-CHANGES
+  (`tween<Int>` → `IntSize`) → APPROVE; `grep` REQUEST-CHANGES
+  (тест, timeout, inline skip) → APPROVE; батч APPROVE-WITH-NITS
+  (KDoc поправлены). CI на `4fa83285`: Aragent CI `51774207633`
+  success; Android APK `51774207774` упал на известном флейке
+  `task_process_kill::sigkill_after_admission_abandons_once_and_does_not_reexecute`
+  → `gh run rerun --failed` → success. APK: 54 995 322 B,
+  sha256 `4d4195b2…4225f9bf`, `~/apk/agent-4fa83285/`.
+
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
 слоистая архитектура (архив вне git: `docs/architecture/native-android-agent-architecture.md`),
