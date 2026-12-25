@@ -425,10 +425,10 @@ impl WalkerFileSearch {
 							.saturating_sub(context_lines)
 							.max(last_emitted.map_or(0, |last| last + 1));
 						for ctx_index in before_start..number {
-							let line_str = cap_chars(lines[ctx_index].trim(), MAX_GREP_LINE_CHARS);
+							let line_str = cap_chars(lines[ctx_index].trim_end(), MAX_GREP_LINE_CHARS);
 							file_lines.push((format!("{display}:{}- {line_str}\n", ctx_index + 1), false));
 						}
-						let line_str = cap_chars(lines[number].trim(), MAX_GREP_LINE_CHARS);
+						let line_str = cap_chars(lines[number].trim_end(), MAX_GREP_LINE_CHARS);
 						file_lines.push((format!("{display}:{}: {line_str}\n", number + 1), true));
 						file_match_count += 1;
 						let mut last = number;
@@ -439,7 +439,7 @@ impl WalkerFileSearch {
 								.unwrap_or(usize::MAX),
 						);
 						for ctx_index in (number + 1)..after_end {
-							let line_str = cap_chars(lines[ctx_index].trim(), MAX_GREP_LINE_CHARS);
+							let line_str = cap_chars(lines[ctx_index].trim_end(), MAX_GREP_LINE_CHARS);
 							file_lines.push((format!("{display}:{}- {line_str}\n", ctx_index + 1), false));
 							last = ctx_index;
 						}
@@ -1148,6 +1148,34 @@ mod tests {
 			}
 		}
 		assert_eq!(numbers, vec![1, 2, 3, 4, 5, 6, 7], "deduped forward context: {out}");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn grep_preserves_leading_indentation_and_strips_trailing_whitespace() {
+		let dir = std::env::temp_dir()
+			.join(format!("aragent-file-search-test-{}", aragent_engine::unique_id("test")));
+		fs::create_dir_all(&dir).expect("dir");
+		fs::write(
+			dir.join("indent.py"),
+			"def f(x):\n    y = x + 1   \n    return y\n",
+		)
+		.expect("indent file");
+		let search = WalkerFileSearch::new(dir.clone()).expect("walker");
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let request = GrepRequest {
+			pattern: "return".to_string(),
+			sub_path: Some("indent.py".to_string()),
+			case_sensitive: true,
+			multiline: false,
+			context: 1,
+			limit: 10,
+			skip: 0,
+			gitignore: true,
+		};
+		let out = search.grep_text(&request, cancel).await.expect("grep");
+		assert!(out.contains("indent.py:3:     return y\n"), "indent kept: {out:?}");
+		assert!(out.contains("indent.py:2-     y = x + 1\n"), "trailing ws stripped: {out:?}");
 		let _ = fs::remove_dir_all(&dir);
 	}
 

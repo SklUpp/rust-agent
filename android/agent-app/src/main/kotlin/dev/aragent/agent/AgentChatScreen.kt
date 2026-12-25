@@ -112,6 +112,7 @@ import dev.aragent.core.chatui.stripeAwareShape
 import dev.aragent.core.chatui.TodoStatusIcon
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.AragentAlertDialog
 import dev.aragent.core.routerui.RouterScreen
@@ -493,6 +494,13 @@ private fun ChatContent(
     val scrimFadePx = remember(density) { with(density) { 48.dp.roundToPx() } }
     var scrimPeakAlpha by remember(state.sessionId) { mutableFloatStateOf(0f) }
     var stickToBottom by rememberSaveable(state.sessionId) { mutableStateOf(true) }
+    // Minimal follow for reverse layout: true while pinned to the
+    // newest end. A user drag clears it; settling at the newest end
+    // (see collector) restores it. Content growth of the index-0 row
+    // never scrolls (reverse layout anchors the bottom during
+    // layout); only a row-count increase snaps to index 0.
+    var follow by rememberSaveable(state.sessionId) { mutableStateOf(true) }
+    val isListDragged by listState.interactionSource.collectIsDraggedAsState()
     var showJumpToLatest by remember(state.sessionId) { mutableStateOf(false) }
     var unseenBelowCount by remember(state.sessionId) { mutableStateOf(0) }
     val hapticFeedback = LocalHapticFeedback.current
@@ -530,8 +538,6 @@ private fun ChatContent(
     LaunchedEffect(listState, state.sessionId) {
         var prevTotal = 0
         var prevViewportHeight = 0
-        var prevAnchorKey: Any? = null
-        var prevAnchorIndex = -1
         snapshotFlow {
             val info = listState.layoutInfo
             // Reverse layout: index 0 is the newest row at the visual
@@ -571,13 +577,10 @@ private fun ChatContent(
                 atContentEnd = info.totalItemsCount > 0 && !listState.canScrollBackward,
                 isProgrammaticScroll = programmaticScrollCount > 0,
                 bottomVisibleIndex = bottomVisible?.index ?: -1,
-                anchorKey = info.visibleItemsInfo.lastOrNull()?.key,
-                anchorIndex = info.visibleItemsInfo.lastOrNull()?.index ?: -1,
-                avgVisibleSizePx = info.visibleItemsInfo.map { it.size }.average().toFloat(),
+                isDragged = isListDragged,
             )
         }.collect { (stickTriple, jumpSnapshot) ->
             val (total, _, _) = stickTriple
-            val totalChanged = total != prevTotal
             val contentGrew = total > prevTotal
             val viewportHeight = jumpSnapshot.viewportHeightPx
             val viewportShrank = isViewportShrink(prevViewportHeight, viewportHeight)
@@ -603,32 +606,29 @@ private fun ChatContent(
             )
             // Rows below the fold are indices < bottomVisibleIndex.
             unseenBelowCount = jumpSnapshot.bottomVisibleIndex.coerceAtLeast(0)
-            // Append-shift compensation: chronological appends are
-            // prepends in the reversed list; LazyListState anchors by
-            // index+offset, so each new row shifts the scrolled-up
-            // viewport. When the total changed while the same anchor
-            // row (visually topmost visible) stayed on screen, scroll
-            // by the index drift at average row height to hold the
-            // reading position.
-            if (totalChanged &&
-                !jumpSnapshot.atContentEnd &&
-                !jumpSnapshot.isScrollInProgress &&
-                !jumpSnapshot.isProgrammaticScroll &&
-                jumpSnapshot.anchorKey != null &&
-                jumpSnapshot.anchorKey == prevAnchorKey
+            // Follow state (minimal, reverse layout): a user drag
+            // clears follow; settling at the newest end restores it.
+            // While following, a row-count increase (new rows land at
+            // index 0) snaps to index 0 with no animation. Growth of
+            // the existing index-0 row never scrolls here:
+            // reverseLayout anchors the viewport bottom during layout
+            // and pushes older rows up, which is the smooth streaming
+            // behaviour. The former append-shift compensation is gone:
+            // LazyList anchors the viewport by the first visible item's
+            // key, so prepending rows keeps the anchor with no scroll
+            // at all; the compensation was a redundant approximate
+            // scrollBy (priced at average row height instead of the
+            // inserted rows' height), not a sign fix.
+            if (jumpSnapshot.isDragged) {
+                follow = false
+            } else if (!jumpSnapshot.isScrollInProgress &&
+                total > 0 && jumpSnapshot.atContentEnd
             ) {
-                val driftPx = (jumpSnapshot.anchorIndex - prevAnchorIndex) * jumpSnapshot.avgVisibleSizePx
-                if (kotlin.math.abs(driftPx) > 2f) {
-                    withProgrammaticScroll { listState.scrollBy(driftPx) }
-                }
+                follow = true
             }
-            if (jumpSnapshot.anchorKey != null) {
-                prevAnchorKey = jumpSnapshot.anchorKey
-                prevAnchorIndex = jumpSnapshot.anchorIndex
+            if (contentGrew && follow && !jumpSnapshot.isProgrammaticScroll) {
+                withProgrammaticScroll { listState.scrollToItem(0) }
             }
-            // No follow scroll: reverseLayout anchors index 0 at the
-            // viewport bottom, so appended/growing rows push content
-            // up during layout itself (smooth streaming, no snap).
             showJumpToLatest = shouldShowJumpToLatest(
                 isLastItemFullyVisible = jumpSnapshot.isLastItemFullyVisible,
                 isLastItemVisible = jumpSnapshot.isLastItemVisible,
@@ -645,20 +645,24 @@ private fun ChatContent(
             )
         }
     }
-    // Session switch: listState persists (unkeyed) while stick resets
-    // per session — without this the reversed list would reopen at
-    // the stale numeric index instead of the newest row. Wait for
-    // the first laid-out item, then pin index 0 (clamp snap covers
-    // reverse offset semantics).
+    // Session switch: listState persists (unkeyed) while stick/follow
+    // reset per session — without this the reversed list would reopen
+    // at the stale numeric index instead of the newest row. Keyed by
+    // sessionId, so this pins only when the session actually changes.
+    // No scrollBy clamp after scrollToItem(0): in reverse layout
+    // index 0 is laid out from the viewport end, so firstVisible=0
+    // already sits flush at the newest end (canScrollBackward=false);
+    // the extra huge backward delta was a second instant scroll the
+    // layout had just settled from — visible as a bounce.
     LaunchedEffect(listState, state.sessionId) {
         snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
+        follow = true
         listState.scrollToItem(0)
-        if (listState.canScrollBackward) listState.scrollBy(-1_000_000f)
     }
-    // No follow/animate-on-row-change effects: reverseLayout pins the
-    // newest row at the bottom during layout itself, so streaming
-    // growth needs no scroll calls (exceptions: the session-open pin
-    // above and anchor compensation in the collector); animated
+    // Streaming growth of the index-0 row needs no scroll calls
+    // (reverse layout pushes older rows up during layout); row-count
+    // growth snaps via the collector above when following, and the
+    // session-open pin is the only other instant scroll. Animated
     // scrolls remain jump-pill/send only.
     val emptyLabel = stringResource(R.string.chat_empty_state)
     val connectionLostTitle = stringResource(R.string.connection_lost_title)
@@ -894,6 +898,7 @@ private fun ChatContent(
                 SmallFloatingActionButton(
                     onClick = {
                         stickToBottom = true
+                        follow = true
                         showJumpToLatest = false
                         attachScope.launch {
                             // Distance-proportional tween (user QA:
@@ -1171,6 +1176,7 @@ private fun ChatContent(
                 // effect (VM sendMessage only mutates state): pin explicitly
                 // and animate once the optimistic row lands in layout.
                 stickToBottom = true
+                follow = true
                 val sendBaseline = turnRows.size
                 val animateOnSend = !state.running
                 // Arm the programmatic guard synchronously, before the
@@ -1188,21 +1194,12 @@ private fun ChatContent(
                                     .first { it > sendBaseline }
                             } ?: return@launch
                             withProgrammaticScroll {
-                                val estimate = remainingScrollEstimatePx(listState)
-                                if (estimate > 0f) {
-                                    // Reverse layout: newest end is a
-                                    // negative scroll delta.
-                                    listState.animateScrollBy(
-                                        -estimate,
-                                        androidx.compose.animation.core.tween(
-                                            durationMillis = 350,
-                                            easing = androidx.compose.animation.core.FastOutSlowInEasing,
-                                        ),
-                                    )
-                                }
-                                if (listState.canScrollBackward) {
-                                    listState.scrollBy(-1_000_000f)
-                                }
+                                // One smooth action to the newest end.
+                                // The former estimate-based animateScrollBy
+                                // plus a clamped scrollBy snap stacked two
+                                // scrolls (the send bounce); animate to item
+                                // 0 directly instead — no estimate, no snap.
+                                listState.animateScrollToItem(0)
                             }
                         } finally {
                             programmaticScrollCount--
@@ -1253,15 +1250,15 @@ private fun StreamingDock(
                 if (tailScroll.value != max) tailScroll.scrollTo(max)
             }
         }
-        // Fixed height (not heightIn growth): the dock sits in the
-        // Column flow, so per-line growth shrank the feed viewport
-        // stepwise and read as blocks creeping under the header.
-        // Short text bottom-aligns via the Box alignment; overflow
-        // scrolls inside the fixed viewport.
+        // Content-sized, capped at 320dp (no reserved gap while short
+        // text streams): the dock grows with the tail and the feed's
+        // reverse layout absorbs the viewport shrink smoothly. Short
+        // text bottom-aligns via the Box alignment; overflow scrolls
+        // inside the capped viewport via the single tail collector.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(320.dp)
+                .heightIn(max = 320.dp)
                 .padding(horizontal = LocalAragentSpacingTokens.current.sm),
             contentAlignment = Alignment.BottomStart,
         ) {
@@ -1823,12 +1820,10 @@ private data class JumpSnapshot(
      *  instead of reading layoutInfo during composition: unseen rows
      *  are indices below it. */
     val bottomVisibleIndex: Int = -1,
-    /** Key/index of the visually topmost visible row (anchor for
-     *  append-shift compensation in the collector) and the average
-     *  visible row size used to price index drift in px. */
-    val anchorKey: Any? = null,
-    val anchorIndex: Int = -1,
-    val avgVisibleSizePx: Float = 0f,
+    /** User-drag flag captured inside the snapshot: drives the
+     *  follow machine (drag clears follow) without reading live
+     *  interaction state at collect time. */
+    val isDragged: Boolean = false,
 )
 
 /**

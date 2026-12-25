@@ -30,7 +30,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.width
-import dev.aragent.core.ui.LocalStatusColors
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.graphics.Color
 import dev.aragent.core.ui.AragentAlpha
@@ -386,26 +385,22 @@ fun AssistantMessageCard(
                 }
 
                 if (message.text.isNotEmpty()) {
-                    if (message.streaming) {
-                        // Plain text while streaming (feature/chat host
-                        // path): markdown lands at finalization. Compact
-                        // agent-app rows carrying thinking stay in-feed
-                        // for the thinking block only — the dock carries
-                        // their text, so suppress it here (no duplicate).
-                        // Gate mirrors ThinkingBlock (message.thinking
-                        // only; merged parts join into it, see
-                        // mergeThinkingMessages). Tradeoff: while the user
-                        // is scrolled up (dock hidden), that text is
-                        // invisible until jump-to-latest/finalization.
-                        val dockCarriesText = compact && message.thinking.isNotEmpty()
-                        if (!dockCarriesText) {
-                            Text(
-                                text = message.text,
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    } else {
+                    // Markdown renders while streaming too: the
+                    // parser treats an unterminated fence as a code
+                    // block to end of text (MarkdownParser) and
+                    // unclosed inline markers stay lossless, so
+                    // formatting lands token by token instead of
+                    // reflowing at finalization. Compact agent-app
+                    // rows carrying thinking stay in-feed for the
+                    // thinking block only — the dock carries their
+                    // text, so suppress it here (no duplicate).
+                    // Gate mirrors ThinkingBlock (message.thinking
+                    // only; merged parts join into it, see
+                    // mergeThinkingMessages). Tradeoff: while the user
+                    // is scrolled up (dock hidden), that text is
+                    // invisible until jump-to-latest/finalization.
+                    val dockCarriesText = compact && message.streaming && message.thinking.isNotEmpty()
+                    if (!dockCarriesText) {
                         MarkdownText(
                             text = message.text,
                             modifier = Modifier.fillMaxWidth(),
@@ -499,10 +494,12 @@ private fun ThinkingBlock(
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
-    // Saturated color only on the streaming work element (the bar);
-    // header/text stay neutral, inactive bar is dim grey.
+    // Neutral stripe in both states (color = state only, and
+    // streaming is not a warning): brighter onSurface while
+    // active, dim grey when complete. Matches the header/title
+    // neutral ramp above (onSurface / onSurfaceVariant).
     val barColor = if (active) {
-        LocalStatusColors.current.warning
+        MaterialTheme.colorScheme.onSurface
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
     }

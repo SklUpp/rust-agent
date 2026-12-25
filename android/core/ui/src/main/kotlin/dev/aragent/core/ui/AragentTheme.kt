@@ -332,10 +332,14 @@ private val AragentShapes = Shapes(
  * Theme modes: `system`, `light`, `dark` keep the upstream agent palette;
  * `dynamic` uses wallpaper colours on Android 12+ and falls back to the brand
  * scheme elsewhere.
+ *
+ * [toolSyntaxColors] optionally overrides the tool-card syntax palette
+ * (see [ToolSyntaxColors]); `null` derives it from the active scheme.
  */
 @Composable
 fun AragentTheme(
     themeMode: String = "system",
+    toolSyntaxColors: ToolSyntaxColors? = null,
     content: @Composable () -> Unit,
 ) {
     val dark = when (themeMode) {
@@ -354,9 +358,11 @@ fun AragentTheme(
     }
     val statusColors = if (dark) DarkStatusColors else LightStatusColors
     val extended = if (dark) DarkExtended else LightExtended
+    val providedToolSyntaxColors = toolSyntaxColors ?: ToolSyntaxColors.from(colors, statusColors)
     CompositionLocalProvider(
         LocalStatusColors provides statusColors,
         LocalAragentColors provides extended,
+        LocalToolSyntaxColors provides providedToolSyntaxColors,
         LocalAragentSpacingTokens provides AragentSpacing.Default,
         LocalAragentDimensTokens provides AragentDimens.Default,
     ) {

@@ -48,7 +48,6 @@
     <string name="message_menu_branch">Branch from here</string>
     <string name="message_menu_share">Share</string>
     <string name="stop_command">Stop command</string>
-    <string name="tool_show_all_lines">Show all %1$d lines</string>
     <string name="jump_to_latest">Jump to latest</string>
     <string name="message_copied_meta">Copied</string>
     <string name="message_streaming">Streaming</string>
@@ -81,7 +80,6 @@
     <string name="tool_code">Code</string>
     <string name="tool_content">Content</string>
     <string name="tool_collapse_details">Collapse tool details</string>
-    <string name="tool_collapse_header">Collapse header</string>
     <string name="tool_copied">Copied</string>
     <string name="tool_copy_changes">Copy changes</string>
     <string name="tool_copy_output">Copy output</string>
@@ -93,15 +91,19 @@
     <string name="tool_error">Error</string>
     <string name="tool_error_output">Error output</string>
     <string name="tool_expand_details">Expand tool details</string>
-    <string name="tool_expand_header">Expand header</string>
     <string name="tool_more_args">+%1$d more</string>
     <string name="tool_more_lines">+%1$d more lines</string>
     <string name="tool_no_output">No output</string>
     <string name="tool_output">Output</string>
+    <string name="tool_close_full_view">Close</string>
+    <string name="tool_full_view_title">%1$s · %2$s</string>
+    <string name="tool_open_full_view">Open full view</string>
+    <string name="tool_truncated_earlier_lines">… %1$d earlier lines, showing %2$d of %3$d</string>
+    <string name="tool_truncated_more_lines">… %1$d more lines, showing %2$d of %3$d</string>
+    <string name="tool_truncated_more_matches">… %1$d more matches, showing %2$d of %3$d</string>
     <string name="tool_proposed">Proposed</string>
     <string name="tool_result_image">Tool result image</string>
     <string name="tool_running">Running…</string>
-    <string name="tool_show_all">Show all</string>
     <string name="tool_show_less">Show less</string>
     <string name="tool_truncated">Truncated</string>
     <string name="chat_status_stopped">Stopped</string>

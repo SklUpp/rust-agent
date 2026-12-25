@@ -282,7 +282,8 @@ class ToolPresentationTest {
     fun targetLineBashIsFullCommandWithDollarPrefix() {
         val p = presentation("bash", """{"command":"echo  hello   world","cwd":"sub"}""")
         assertEquals("$ echo hello world", p.targetLine)
-        assertEquals(listOf("sub"), p.factsLines)
+        assertEquals("sub", p.commandCwd)
+        assertEquals(emptyList<String>(), p.factsLines)
     }
 
     @Test
@@ -306,8 +307,8 @@ class ToolPresentationTest {
             presentation("eval", """{"language":"py","code":"x","title":"true"}""").factsLines,
         )
         assertEquals(
-            listOf("true"),
-            presentation("bash", """{"command":"ls","cwd":"true"}""").factsLines,
+            "true",
+            presentation("bash", """{"command":"ls","cwd":"true"}""").commandCwd,
         )
     }
 
@@ -397,12 +398,12 @@ class ToolPresentationTest {
             """{"pattern":"foo","path":"src","case":true,"multiline":true,"context":2,"skip":0,"limit":50,"gitignore":false}""",
         )
         assertEquals(
-            listOf("2", "multiline", "50", "!gitignore"),
+            listOf("gitignore:false", "context:2", "multiline", "limit:50"),
             p.factsLines,
         )
         // case:true is the engine default (omitted); case:false is a fact.
         assertEquals(
-            listOf("!case"),
+            listOf("case:insensitive"),
             presentation("grep", """{"pattern":"foo","case":false}""").factsLines,
         )
     }
@@ -411,15 +412,15 @@ class ToolPresentationTest {
     fun factsGlobAndAstGrepShowNonDefaultsOnlyPathLivesInTarget() {
         // `hidden` is suppressed entirely (jargon to users), true or false.
         assertEquals(
-            listOf("5"),
+            listOf("limit:5"),
             presentation("glob", """{"pattern":"*.kt","path":"src","hidden":true,"limit":5}""").factsLines,
         )
         assertEquals(
-            listOf("5"),
+            listOf("limit:5"),
             presentation("glob", """{"pattern":"*.kt","hidden":false,"limit":5}""").factsLines,
         )
         assertEquals(
-            listOf("!gitignore"),
+            listOf("gitignore:false"),
             presentation("glob", """{"pattern":"*.kt","gitignore":false}""").factsLines,
         )
         assertEquals(
@@ -427,7 +428,7 @@ class ToolPresentationTest {
             presentation("glob", """{"pattern":"*.kt","path":"src","hidden":true,"limit":5}""").targetLine,
         )
         assertEquals(
-            listOf("3"),
+            listOf("skip:3"),
             presentation("ast_grep", """{"pat":"x","path":"src","skip":3}""").factsLines,
         )
         assertEquals(
@@ -695,7 +696,7 @@ class ToolPresentationTest {
             output = "src/a.kt:1: foo\n[2 file(s) skipped: unreadable]",
         )
         assertEquals(listOf("foo in src", "1 match", "2 skipped"), skipped.headerSegments)
-        assertEquals("Grep: foo in src | 1 match | 2 skipped", skipped.header)
+        assertEquals("Grep: foo in src 1 match 2 skipped", skipped.header)
     }
 
     @Test
@@ -802,16 +803,15 @@ class ToolPresentationTest {
     @Test
     fun visibleVerbatimLinesHeadKeepsFirstAndTailKeepsLast() {
         val lines = (1..50).map { "l$it" }
-        val head = visibleVerbatimLines(lines, showAll = false)
-        assertEquals(40, head.size)
+        val head = visibleVerbatimLines(lines)
+        assertEquals(TOOL_INLINE_LINE_CAP, head.size)
         assertEquals("l1", head.first())
-        assertEquals("l40", head.last())
-        val tail = visibleVerbatimLines(lines, showAll = false, keepTail = true)
-        assertEquals(40, tail.size)
-        assertEquals("l11", tail.first())
+        assertEquals("l${TOOL_INLINE_LINE_CAP}", head.last())
+        val tail = visibleVerbatimLines(lines, keepTail = true)
+        assertEquals(TOOL_INLINE_LINE_CAP, tail.size)
+        assertEquals("l${50 - TOOL_INLINE_LINE_CAP + 1}", tail.first())
         assertEquals("l50", tail.last())
-        assertEquals(lines, visibleVerbatimLines(lines, showAll = true, keepTail = true))
-        assertEquals(listOf("a", "b"), visibleVerbatimLines(listOf("a", "b"), showAll = false, keepTail = true))
+        assertEquals(listOf("a", "b"), visibleVerbatimLines(listOf("a", "b"), keepTail = true))
     }
 
     // ---- diffDisplayRows ----
@@ -1092,7 +1092,7 @@ class ToolPresentationTest {
         val glob = presentation("glob", """{"pattern":"*.kt","path":"src"}""", output = "a.kt\nb.kt\n")
         assertEquals("Glob:", glob.headerName)
         assertEquals(listOf("*.kt", "2", "src"), glob.headerSegments)
-        assertEquals("Glob: *.kt | 2 | src", glob.header)
+        assertEquals("Glob: *.kt 2 src", glob.header)
         val globNoCount = presentation("glob", """{"pattern":"*.kt"}""")
         assertEquals(listOf("*.kt"), globNoCount.headerSegments)
         // bash colon, no pipe

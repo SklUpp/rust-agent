@@ -37,7 +37,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.Canvas
@@ -110,6 +109,8 @@ import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.AragentMenuItem
 import dev.aragent.core.ui.AragentPill
 import dev.aragent.core.ui.MarkdownText
+import dev.aragent.core.ui.LocalToolSyntaxColors
+import dev.aragent.core.ui.ToolSyntaxColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -364,35 +365,6 @@ internal fun rememberTickerNowMsState(): State<Long> {
     }
 }
 
-/** Time pill for one tool. Finished tools render a static label (the
- *  ticker is never read); running tools subscribe to the ticker here,
- *  in the leaf, via [derivedStateOf] so tick recompositions stay
- *  scoped to this pill — and are skipped entirely while the formatted
- *  label is unchanged. The header expander is NOT merged into the
- *  pill: the header stacks [HeaderExpandIconButton] directly below
- *  this pill, glued with no gap (user QA). */
-@Composable
-internal fun ToolTimePill(
-    tool: ToolRun,
-    modifier: Modifier = Modifier,
-) {
-    if (!tool.running) {
-        // The finished branch of toolPillLabel ignores nowMs.
-        val label = toolPillLabel(tool, nowMs = 0L)
-        if (label != null) {
-            TimePill(label = label, modifier = modifier)
-        }
-        return
-    }
-    val nowState = rememberTickerNowMsState()
-    val label by remember(tool, nowState) {
-        derivedStateOf { toolPillLabel(tool, nowState.value) }
-    }
-    val currentLabel = label
-    if (currentLabel != null) {
-        TimePill(label = currentLabel, modifier = modifier)
-    }
-}
 
 /** Label of a grouped child row: its collapsed input when present; a todo
  *  (blank collapsed input by design) falls back to its facts (`op`,
@@ -519,51 +491,112 @@ fun ChevronGlyph(expanded: Boolean, modifier: Modifier = Modifier) {
         drawLine(color, apex, right, stroke, StrokeCap.Round)
     }
 }
-/** Header expand toggle stacked directly under [ToolTimePill] as a
- *  glued cell (user QA): the button overlaps the pill's bottom edge
- *  by 12dp so the chevron glyph nearly touches the pill — the
- *  48dp touch target is retained, only the visual gap closes.
- *  Toggles [headerExpanded] between the collapsed single-line header
- *  and the expanded FlowRow header; tap is consumed here and never
- *  reaches the card tap that toggles the block. */
-@Composable
-internal fun HeaderExpandIconButton(contentShown: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val description = stringResource(
-        if (contentShown) R.string.tool_collapse_header else R.string.tool_expand_header,
-    )
-    IconButton(
-        onClick = onClick,
-        // Offset up into the pill's bottom edge: glyphs nearly touch
-        // (user QA) while the 48dp hit area is preserved.
-        modifier = modifier.size(LocalAragentDimensTokens.current.touchTarget).offset(y = (-12).dp),
-    ) {
-        ChevronGlyph(
-            expanded = contentShown,
-            modifier = Modifier.semantics { contentDescription = description },
-        )
-    }
-}
 
-/** Trailing ` | [+N/−M]` header segment with colored parts; no-op when empty. */
+/** Trailing `[+N/−M]` header segment with colored parts (brackets dim);
+ *  no-op when empty. Caller emits the leading space. */
 private fun AnnotatedString.Builder.appendDiffStats(
     stats: DiffStats,
     addedColor: Color,
     removedColor: Color,
+    dimColor: Color,
 ) {
     if (stats.added <= 0 && stats.removed <= 0) return
-    append(" [")
+    withStyle(SpanStyle(color = dimColor)) { append("[") }
     if (stats.added > 0) {
         withStyle(SpanStyle(color = addedColor)) {
             append("+${stats.added}")
         }
     }
-    if (stats.added > 0 && stats.removed > 0) append("/")
+    if (stats.added > 0 && stats.removed > 0) {
+        withStyle(SpanStyle(color = dimColor)) { append("/") }
+    }
     if (stats.removed > 0) {
         withStyle(SpanStyle(color = removedColor)) {
             append("−${stats.removed}")
         }
     }
-    append("]")
+    withStyle(SpanStyle(color = dimColor)) { append("]") }
+}
+
+/** Header value span: `$ ` prefix and the combined `pattern in path`
+ *  joiner render dim, the value itself plain. */
+private fun AnnotatedString.Builder.appendHeaderValue(text: String, syntax: ToolSyntaxColors, splitIn: Boolean) {
+    var rest = text
+    if (rest.startsWith("$ ")) {
+        withStyle(SpanStyle(color = syntax.dim)) { append("$ ") }
+        rest = rest.drop(2)
+    }
+    if (splitIn) {
+        val idx = rest.lastIndexOf(" in ")
+        if (idx > 0) {
+            append(rest.substring(0, idx))
+            withStyle(SpanStyle(color = syntax.dim)) { append(" in ") }
+            append(rest.substring(idx + 4))
+            return
+        }
+    }
+    append(rest)
+}
+
+internal enum class TruncatedFooterKind { Lines, Matches }
+
+/** Truncation footer: OMP-style hidden-count label plus a button opening
+ *  the full content in an external full-screen view. */
+@Composable
+private fun TruncatedFooter(label: String, onOpen: () -> Unit) {
+    val syntax = LocalToolSyntaxColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = syntax.meta,
+            modifier = Modifier.weight(1f),
+        )
+        IconButton(
+            onClick = onOpen,
+            modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+        ) {
+            Icon(
+                imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
+                contentDescription = stringResource(R.string.tool_open_full_view),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+            )
+        }
+    }
+}
+
+/** External full-screen view of complete untruncated content. */
+@Composable
+private fun FullTextDialog(title: String, text: String, markdown: Boolean, onDismiss: () -> Unit) {
+    FullScreenDialog(
+        title = title,
+        closeDescription = stringResource(R.string.tool_close_full_view),
+        onDismiss = onDismiss,
+    ) {
+        Box(
+            modifier = Modifier.weight(1f).fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(LocalAragentSpacingTokens.current.lg),
+        ) {
+            if (markdown) {
+                MarkdownText(text = text, modifier = Modifier.fillMaxWidth())
+            } else {
+                SelectionContainer {
+                    Text(
+                        text = text.ifEmpty { " " },
+                        style = AragentMono.body,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        softWrap = true,
+                    )
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
@@ -577,8 +610,6 @@ fun ToolExecutionCard(
 ) {
     var expanded by rememberSaveable(tool.id) { mutableStateOf(false) }
     var menuExpanded by rememberSaveable(tool.id) { mutableStateOf(false) }
-    var headerExpanded by rememberSaveable(tool.id) { mutableStateOf(false) }
-    LaunchedEffect(expanded) { if (!expanded) headerExpanded = false }
     val benign = tool.isBenignSkip()
     val failed = tool.isError && !benign
     val resources = LocalContext.current.resources
@@ -602,22 +633,13 @@ fun ToolExecutionCard(
             grepSkippedLabel = { count -> resources.getQuantityString(R.plurals.tool_grep_skipped_count, count, count) },
         )
     }
-    val accent = when {
-        failed -> MaterialTheme.colorScheme.error
-        tool.running -> LocalStatusColors.current.warning
-        toolStatusKind(tool) == ToolStatusKind.Pending ->
-            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    // Ask header is a blank tap row (pill only); its content lives in
-    // the expanded body. Todo keeps a text header. Cancelled ask:
-    // the HEADER row itself turns red (user QA) — no `cancelled: …`
-    // text inside the content container (see ToolRun.isCancelledAsk).
+    val syntax = LocalToolSyntaxColors.current
+    // Ask header is a blank tap row; its content lives in the expanded
+    // body. Cancelled ask: the HEADER row itself turns red (user QA).
     val askCancelled = tool.isCancelledAsk(benign)
     val blankHeader = tool.name.equals("ask", ignoreCase = true) && !askCancelled
-    val titleColor = if (askCancelled) MaterialTheme.colorScheme.error else accent
+    val titleColor = if (askCancelled) MaterialTheme.colorScheme.error else syntax.title
     val copyText = rememberClipboardCopy()
-    val statusColors = LocalStatusColors.current
 
     // No animateContentSize here (user QA): nested inside the digest
     // fold tween it compounded into a slow pull-up of blocks below on
@@ -645,68 +667,26 @@ fun ToolExecutionCard(
             val isEvalTool = tool.name.equals("eval", ignoreCase = true)
             val useFullCommand = (isBashTool || isEvalTool) && presentation.fullCommand.isNotBlank()
             val headerNameText = presentation.headerName.ifBlank { presentation.header }
+            // OMP header grammar, always one wrapping AnnotatedString:
+            // `icon Name: <args> <meta>`, lazy wrap with zero hanging
+            // indent (continuation lines flush at the text column).
+            val workspaceRoot = LocalWorkspaceRoot.current
+            fun stripRoot(text: String): String =
+                if (workspaceRoot.isBlank()) text else text.replace("$workspaceRoot/", "")
+            fun displaySegment(text: String): String =
+                if (text.startsWith("$ ")) "$ " + stripRoot(text.drop(2)) else stripRoot(text)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
-                    // Blank ask header collapsed is a pill-only bar: keep
-                    // it compact instead of a 48dp empty slab (user QA
-                    // screenshot: empty block, content only on expand).
                     .heightIn(min = if (blankHeader && !expanded) 28.dp else LocalAragentDimensTokens.current.touchTarget)
                     .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.sm)
                     .semantics { stateDescription = expandStateDescription },
-                // Collapsed header stays centered in the 48dp band.
-                // An expanded (multi-line) header pins to the top so
-                // the tool icon and name stay on the first line
-                // instead of drifting to the middle of the grown
-                // block (user QA); the Row below top-aligns its
-                // children for the same reason.
-                verticalArrangement = if (expanded) Arrangement.Top else Arrangement.Center,
+                verticalArrangement = Arrangement.Top,
             ) {
-                // Header states (user QA redesign): collapsed = one
-                // line, name + joiner + all segments + stats, ellipsis.
-                // Expanded = FlowRow of segments wrapping under the
-                // header line by line (name pinned first, never
-                // scrolled); a segment that still cannot fit (bash
-                // full command) scrolls horizontally on its own. The
-                // expand button shows only while the block is expanded
-                // AND the collapsed header actually overflows (argument
-                // doesn't fit — e.g. hidden for short Read headers);
-                // header is collapsed by default on block expand.
-                val workspaceRoot = LocalWorkspaceRoot.current
-                fun headerSegmentDisplay(segment: String): String =
-                    if (segment.startsWith("$ ")) {
-                        "$ " + segment.drop(2).withoutWorkspaceRoot(workspaceRoot)
-                    } else {
-                        segment.withoutWorkspaceRoot(workspaceRoot)
-                    }
-                fun nameAnnotated(): androidx.compose.ui.text.AnnotatedString =
-                    buildAnnotatedString {
-                        withStyle(
-                            SpanStyle(
-                                fontWeight = FontWeight.SemiBold,
-                                fontStyle = if (tool.name.equals("think", ignoreCase = true)) FontStyle.Italic else FontStyle.Normal,
-                                color = titleColor,
-                            ),
-                        ) {
-                            append(headerNameText)
-                        }
-                    }
-                val segmentStyle = toolTitleStyle(MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal), tool.name)
-                val restPlain = buildString {
-                    presentation.headerSegments.drop(1).forEach { segment ->
-                        append(" | ")
-                        append(headerSegmentDisplay(segment))
-                    }
-                    presentation.factsLines.forEach { fact ->
-                        append(" | ")
-                        append(fact)
-                    }
-                }
-                var headerOverflow by remember(tool.id) { mutableStateOf(false) }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = if (expanded) Alignment.Top else Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
                 ) {
                     if (!blankHeader) {
@@ -716,163 +696,76 @@ fun ToolExecutionCard(
                             tint = titleColor,
                             modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                         )
-                        val firstSegment = presentation.headerSegments.firstOrNull()
-                        if (expanded && headerExpanded) {
-                            FlowRow(
-                                modifier = Modifier.weight(1f),
-                                // No horizontal spacedBy: segments already carry
-                                // " | " prefixes (avoid double spacing, review nit).
-                                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
-                            ) {
-                                Text(text = nameAnnotated(), style = segmentStyle, color = MaterialTheme.colorScheme.onSurface)
+                        val tokens = presentation.headerTokens.ifEmpty {
+                            presentation.headerSegments.map { HeaderToken(it, HeaderTokenKind.Value) }
+                        }
+                        val splitIn = tool.name.lowercase() in setOf("grep", "glob", "ast_grep")
+                        Text(
+                            text = buildAnnotatedString {
+                                val hasColon = headerNameText.endsWith(":")
+                                withStyle(
+                                    SpanStyle(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontStyle = if (tool.name.equals("think", ignoreCase = true)) FontStyle.Italic else FontStyle.Normal,
+                                        color = titleColor,
+                                    ),
+                                ) {
+                                    append(if (hasColon) headerNameText.dropLast(1) else headerNameText)
+                                }
+                                if (hasColon) {
+                                    withStyle(SpanStyle(color = syntax.dim)) { append(":") }
+                                }
                                 if (useFullCommand) {
-                                    // Eval first segment IS the language
-                                    // when present (segment builder:
-                                    // language ?: collapsedInput, and eval
-                                    // collapsedInput derives only from the
-                                    // language arg — absent language means
-                                    // no segment at all). Render it before
-                                    // the command; separator before the
-                                    // command is " | " after a language
-                                    // segment, else the collapsed joiner.
-                                    val evalLanguage = if (isEvalTool) firstSegment else null
-                                    if (evalLanguage != null) {
-                                        Text(
-                                            text = presentation.headerFirstJoiner + insertHeaderBreaks(headerSegmentDisplay(evalLanguage)),
-                                            style = segmentStyle,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                    }
-                                    Text(
-                                        text = if (evalLanguage != null) " | " else presentation.headerFirstJoiner,
-                                        style = segmentStyle,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                                        // No maxLines cap: fullCommand keeps raw
-                                        // newlines (review P1); softWrap=false +
-                                        // horizontal scroll preserves every line.
-                                        Text(
-                                            text = presentation.fullCommand,
-                                            style = AragentMono.label,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            softWrap = false,
-                                        )
-                                    }
-                                } else {
-                                    if (firstSegment != null) {
-                                        Text(
-                                            text = presentation.headerFirstJoiner + insertHeaderBreaks(headerSegmentDisplay(firstSegment)),
-                                            style = segmentStyle,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                    }
-                                    presentation.headerSegments.drop(1).forEach { segment ->
-                                        val display = headerSegmentDisplay(segment)
-                                        if (display.isNotEmpty() && display.all { it.isDigit() }) {
-                                            // Bare-digit argument (glob count): icon +
-                                            // tnum digit cue the hierarchy without
-                                            // spending state color (user research A).
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
-                                            ) {
-                                                Text(text = " | ", style = segmentStyle, color = MaterialTheme.colorScheme.onSurface)
-                                                Icon(
-                                                    imageVector = AragentIcons.Outlined.BarChart,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60),
-                                                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                                                )
-                                                Text(text = display, style = segmentStyle.tnum, color = MaterialTheme.colorScheme.onSurface)
+                                    append(" ")
+                                    if (isEvalTool) {
+                                        tokens.firstOrNull()?.let { token ->
+                                            appendHeaderValue(insertHeaderBreaks(displaySegment(token.text)), syntax, splitIn = false)
+                                            append(" ")
+                                        }
+                                        withStyle(SpanStyle(color = syntax.dim)) { append(">>> ") }
+                                    } else {
+                                        withStyle(SpanStyle(color = syntax.dim)) { append("$ ") }
+                                        val cwd = presentation.commandCwd.trim().trimEnd('/')
+                                        val root = workspaceRoot.trim().trimEnd('/')
+                                        if (cwd.isNotEmpty() && cwd != "." && cwd != root) {
+                                            withStyle(SpanStyle(color = syntax.dim)) {
+                                                append("cd ${stripRoot(cwd)} && ")
                                             }
-                                        } else {
-                                            Text(
-                                                text = " | " + insertHeaderBreaks(display),
-                                                style = segmentStyle,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                            )
+                                        }
+                                    }
+                                    append(insertHeaderBreaks(stripRoot(presentation.fullCommand)))
+                                } else {
+                                    tokens.forEach { token ->
+                                        append(" ")
+                                        val display = insertHeaderBreaks(displaySegment(token.text))
+                                        when (token.kind) {
+                                            HeaderTokenKind.Value -> appendHeaderValue(display, syntax, splitIn = splitIn)
+                                            HeaderTokenKind.Meta -> withStyle(SpanStyle(color = syntax.meta)) { append(display) }
                                         }
                                     }
                                 }
-                                // Facts + stats shared: the old command-only
-                                // branch dropped cwd/timeout/pty facts and
-                                // diff stats visible in the collapsed header.
                                 presentation.factsLines.forEach { fact ->
-                                    Text(
-                                        text = " | " + insertHeaderBreaks(fact),
-                                        style = segmentStyle,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
+                                    append(" ")
+                                    withStyle(SpanStyle(color = syntax.meta)) { append(insertHeaderBreaks(fact)) }
                                 }
                                 if (showsProposed) {
-                                    Text(
-                                        text = " | $proposedLabel",
-                                        style = segmentStyle,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    append(" ")
+                                    withStyle(SpanStyle(color = syntax.meta)) { append(proposedLabel) }
                                 } else if (diffStats.added > 0 || diffStats.removed > 0) {
-                                    Text(
-                                        text = buildAnnotatedString {
-                                            appendDiffStats(
-                                                stats = diffStats,
-                                                addedColor = statusColors.success,
-                                                removedColor = MaterialTheme.colorScheme.error,
-                                            )
-                                        },
-                                        style = segmentStyle,
-                                        color = MaterialTheme.colorScheme.onSurface,
+                                    append(" ")
+                                    appendDiffStats(
+                                        stats = diffStats,
+                                        addedColor = syntax.success,
+                                        removedColor = syntax.error,
+                                        dimColor = syntax.dim,
                                     )
                                 }
-                            }
-                        } else {
-                            Text(
-                                text = buildAnnotatedString {
-                                    append(nameAnnotated())
-                                    if (firstSegment != null) {
-                                        append(presentation.headerFirstJoiner)
-                                        append(headerSegmentDisplay(firstSegment))
-                                    }
-                                    append(restPlain)
-                                    if (showsProposed) {
-                                        withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
-                                            append(" | ")
-                                            append(proposedLabel)
-                                        }
-                                    } else {
-                                        appendDiffStats(
-                                            stats = diffStats,
-                                            addedColor = statusColors.success,
-                                            removedColor = MaterialTheme.colorScheme.error,
-                                        )
-                                    }
-                                },
-                                style = segmentStyle,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                onTextLayout = { headerOverflow = it.hasVisualOverflow },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        // Time pill at the right edge; the header
-                        // expand button stacks directly below it,
-                        // glued with no gap (user QA), shown only
-                        // while the block is expanded AND the
-                        // collapsed header overflows. Elements never
-                        // overlap each other; the taller trailing
-                        // column may grow the header band over the
-                        // block background.
-                        val headerExpandable = expanded && (headerExpanded || headerOverflow)
-                        Column(horizontalAlignment = Alignment.End) {
-                            ToolTimePill(tool)
-                            if (headerExpandable) {
-                                HeaderExpandIconButton(
-                                    contentShown = headerExpanded,
-                                    onClick = { headerExpanded = !headerExpanded },
-                                )
-                            }
-                        }
+                            },
+                            style = toolTitleStyle(MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal), tool.name),
+                            color = syntax.value,
+                            softWrap = true,
+                            modifier = Modifier.weight(1f),
+                        )
                         if (isBashTool && tool.running && onStopTurn != null) {
                             IconButton(
                                 onClick = onStopTurn,
@@ -887,11 +780,7 @@ fun ToolExecutionCard(
                             }
                         }
                     } else {
-                        // Ask blank header: pill only, NO expand button
-                        // (audit Req4b: the button toggled header state
-                        // which blankHeader bodies ignore — dead control).
                         Spacer(modifier = Modifier.weight(1f))
-                        ToolTimePill(tool)
                     }
                 }
             }
@@ -995,7 +884,7 @@ private fun OutputDivider() {
         Text(
             text = stringResource(R.string.tool_output),
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
         )
         Spacer(modifier = Modifier.width(LocalAragentSpacingTokens.current.sm))
@@ -1013,10 +902,11 @@ private fun OutputDivider() {
  *  think thoughts / eval code / apply_patch input — capped like the
  *  primary body, divider above iff the Target row is present), then the
  *  existing body views (diff / grep groups / primary text). Facts live in
- *  the collapsed header, not here. Shell primary output is tail-kept;
- *  payloads stay head-kept. Payload and diff are capped at
- *  [EXPANDED_LINE_CAP] lines with a ShowAll disclosure; diff context gaps
- *  fold only while the tool is not running.
+ *  the header, not here. Args and command output are tail-kept (last
+ *  [TOOL_INLINE_LINE_CAP] lines); diff rows are head-capped at
+ *  [EXPANDED_LINE_CAP]; overflow sits behind a truncation footer
+ *  opening the full content externally; diff context gaps fold only
+ *  while the tool is not running.
  *  For edit/apply_patch with a diff, any differing text (primaryText, else
  *  the error outputText) renders BEFORE the diff under a divider, so the
  *  diff stays last. Non-edit diff tools keep the failed secondary text
@@ -1032,11 +922,9 @@ private fun ExpandedToolPreview(
     toolRunning: Boolean = false,
     toolName: String = "",
 ) {
-    val outputColor = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+    val syntax = LocalToolSyntaxColors.current
+    val outputColor = if (isError) syntax.error else syntax.output
     val diffLines = presentation.diffLines
-    var showAllLines by rememberSaveable(toolId, presentation.outputText.length) { mutableStateOf(false) }
-    var showAllPayload by rememberSaveable(toolId, presentation.argsText.length) { mutableStateOf(false) }
-    var showAllDiff by rememberSaveable(toolId, diffLines?.size ?: 0) { mutableStateOf(false) }
     var diffGapExpanded by remember(toolId, presentation.diffLines) { mutableStateOf<Map<Int, Int>>(emptyMap()) }
     var showDiffFullView by rememberSaveable(toolId, diffLines?.size ?: 0) { mutableStateOf(false) }
     var diffWrap by rememberSaveable(toolId) { mutableStateOf(true) }
@@ -1046,6 +934,10 @@ private fun ExpandedToolPreview(
     // keeps only eval output (no duplicated code section).
     val showPayload = presentation.argsText.isNotBlank() &&
         !(toolName.equals("eval", ignoreCase = true) && presentation.fullCommand.isNotBlank())
+    val displayName = toolDisplayName(toolName)
+    val argsTitle = stringResource(R.string.tool_full_view_title, displayName, stringResource(R.string.tool_args))
+    val outputTitle = stringResource(R.string.tool_full_view_title, displayName, stringResource(R.string.tool_output))
+    var showGrepFullView by rememberSaveable(toolId) { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = LocalAragentSpacingTokens.current.lg), verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm)) {
         if (showTarget) {
             val root = LocalWorkspaceRoot.current
@@ -1070,12 +962,12 @@ private fun ExpandedToolPreview(
             }
             CappedVerbatimSection(
                 text = presentation.argsText,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                showAll = showAllPayload,
-                onShowAll = { showAllPayload = true },
+                color = syntax.output,
+                keepTail = true,
                 wrap = toolName.equals("write", ignoreCase = true),
                 fontStyle = if (toolName.equals("think", ignoreCase = true)) FontStyle.Italic else FontStyle.Normal,
                 markdown = !toolName.equals("ask", ignoreCase = true),
+                dialogTitle = argsTitle,
             )
         }
         if (!diffLines.isNullOrEmpty()) {
@@ -1102,9 +994,9 @@ private fun ExpandedToolPreview(
                     CappedVerbatimSection(
                         text = preDiffText,
                         color = outputColor,
-                        showAll = showAllLines,
-                        onShowAll = { showAllLines = true },
+                        keepTail = true,
                         wrap = isError,
+                        dialogTitle = outputTitle,
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
                 }
@@ -1122,7 +1014,7 @@ private fun ExpandedToolPreview(
                         stringResource(R.string.tool_changes)
                     },
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(
@@ -1182,7 +1074,7 @@ private fun ExpandedToolPreview(
             }
             Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
                 DiffLinesView(
-                    lines = if (showAllDiff || diffLines.size <= EXPANDED_LINE_CAP) diffLines else diffLines.take(EXPANDED_LINE_CAP),
+                    lines = diffLines.take(EXPANDED_LINE_CAP),
                     foldContext = !toolRunning,
                     gapExpanded = diffGapExpanded,
                     onGapExpanded = { index ->
@@ -1192,8 +1084,11 @@ private fun ExpandedToolPreview(
                     softWrap = false,
                 )
             }
-            if (!showAllDiff && diffLines.size > EXPANDED_LINE_CAP) {
-                ShowAllLinesRow(total = diffLines.size) { showAllDiff = true }
+            if (diffLines.size > EXPANDED_LINE_CAP) {
+                TruncatedFooter(
+                    label = stringResource(R.string.tool_truncated_more_lines, diffLines.size - EXPANDED_LINE_CAP, EXPANDED_LINE_CAP, diffLines.size),
+                    onOpen = { showDiffFullView = true },
+                )
             }
             if (isError && !isEditFamily) {
                 val diffRendering = diffLines.joinToString("\n") { line ->
@@ -1214,9 +1109,9 @@ private fun ExpandedToolPreview(
                     CappedVerbatimSection(
                         text = secondaryText,
                         color = outputColor,
-                        showAll = showAllLines,
-                        onShowAll = { showAllLines = true },
+                        keepTail = true,
                         wrap = isError,
+                        dialogTitle = outputTitle,
                     )
                 }
             }
@@ -1229,11 +1124,25 @@ private fun ExpandedToolPreview(
                 trailer = presentation.grepTrailer,
                 query = presentation.grepQuery,
                 color = outputColor,
-                showAll = showAllLines,
             )
             val totalMatches = presentation.grepGroups.sumOf { it.matches.size }
-            if (!showAllLines && totalMatches > EXPANDED_LINE_CAP) {
-                ShowAllLinesRow(total = totalMatches) { showAllLines = true }
+            if (totalMatches > TOOL_INLINE_MATCH_CAP) {
+                TruncatedFooter(
+                    label = stringResource(R.string.tool_truncated_more_matches, totalMatches - TOOL_INLINE_MATCH_CAP, TOOL_INLINE_MATCH_CAP, totalMatches),
+                    onOpen = { showGrepFullView = true },
+                )
+            }
+            if (showGrepFullView) {
+                val fullGrepText = remember(presentation.grepGroups, presentation.grepTrailer) {
+                    buildString {
+                        presentation.grepGroups.forEach { group ->
+                            append("${group.file} (${group.matches.size})\n")
+                            group.matches.forEach { match -> append("${match.lineNo}${match.marker} ${match.text}\n") }
+                        }
+                        presentation.grepTrailer.forEach { line -> append("$line\n") }
+                    }.trimEnd()
+                }
+                FullTextDialog(title = outputTitle, text = fullGrepText, markdown = false) { showGrepFullView = false }
             }
         } else if (toolName.equals("read", ignoreCase = true) && !isError && presentation.readBodyLine.isNotBlank()) {
             if (showPayload) {
@@ -1248,17 +1157,21 @@ private fun ExpandedToolPreview(
                 TodoBodyView(
                     presentation = presentation,
                     color = outputColor,
-                    showAll = showAllLines,
-                    onShowAll = { showAllLines = true },
+                    dialogTitle = outputTitle,
                 )
             } else {
+                val lowerName = toolName.lowercase()
+                val isListTool = lowerName in setOf("glob", "ast_grep", "find")
+                val isAsk = lowerName == "ask"
                 CappedVerbatimSection(
                     text = presentation.primaryText,
                     color = outputColor,
-                    showAll = showAllLines,
-                    onShowAll = { showAllLines = true },
-                    keepTail = isShell,
+                    keepTail = !isListTool && !isAsk,
                     wrap = isError,
+                    cap = if (isListTool) TOOL_INLINE_MATCH_CAP else TOOL_INLINE_LINE_CAP,
+                    uncapped = isAsk,
+                    footerKind = if (isListTool) TruncatedFooterKind.Matches else TruncatedFooterKind.Lines,
+                    dialogTitle = outputTitle,
                 )
             }
         }
@@ -1343,14 +1256,14 @@ private fun ReadBodyView(
 private fun TodoBodyView(
     presentation: ToolPresentation,
     color: Color,
-    showAll: Boolean,
-    onShowAll: () -> Unit,
+    dialogTitle: String,
 ) {
     val spacing = LocalAragentSpacingTokens.current
     val dimmedColor = MaterialTheme.colorScheme.onSurfaceVariant
     val successColor = LocalStatusColors.current.success
     val allLines = remember(presentation.primaryText) { splitVerbatimLines(withoutTodoRemainingItemsSection(presentation.primaryText)) }
-    val visibleLines = visibleVerbatimLines(allLines, showAll, keepTail = false, cap = EXPANDED_LINE_CAP)
+    val visibleLines = visibleVerbatimLines(allLines, keepTail = true, cap = TOOL_INLINE_LINE_CAP)
+    var showFull by remember(presentation.primaryText) { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxWidth()) {
         presentation.todoCounts?.let { counts ->
             Row(
@@ -1446,21 +1359,25 @@ private fun TodoBodyView(
             }
         }
     }
-    if (!showAll && allLines.size > EXPANDED_LINE_CAP) {
-        ShowAllLinesRow(total = allLines.size) { onShowAll() }
+    if (allLines.size > TOOL_INLINE_LINE_CAP) {
+        TruncatedFooter(
+            label = stringResource(R.string.tool_truncated_earlier_lines, allLines.size - TOOL_INLINE_LINE_CAP, TOOL_INLINE_LINE_CAP, allLines.size),
+            onOpen = { showFull = true },
+        )
+    }
+    if (showFull) {
+        FullTextDialog(title = dialogTitle, text = allLines.joinToString("\n"), markdown = false) { showFull = false }
     }
 }
 
-/** Verbatim text capped at [EXPANDED_LINE_CAP] lines unless [showAll],
- *  with the shared ShowAll disclosure (used for payload, primary body,
- *  and the failed-edit secondary text). [keepTail] shows the last lines
- *  instead of the first (shell output). */
+/** Text capped at [TOOL_INLINE_LINE_CAP] lines (tail window) unless
+ *  [uncapped] (ask args stay verbatim); overflow sits behind a
+ *  [TruncatedFooter] opening the full text externally. Markdown args
+ *  render as markdown except ask (callers opt out). */
 @Composable
 private fun CappedVerbatimSection(
     text: String,
     color: Color,
-    showAll: Boolean,
-    onShowAll: () -> Unit,
     keepTail: Boolean = false,
     wrap: Boolean = false,
     fontStyle: FontStyle = FontStyle.Normal,
@@ -1468,63 +1385,47 @@ private fun CappedVerbatimSection(
     colorForLine: ((String) -> Color)? = null,
     decorationForLine: ((String) -> TextDecoration)? = null,
     markdown: Boolean = false,
+    cap: Int = TOOL_INLINE_LINE_CAP,
+    uncapped: Boolean = false,
+    footerKind: TruncatedFooterKind = TruncatedFooterKind.Lines,
+    dialogTitle: String = "",
 ) {
     val allLines = remember(text) { splitVerbatimLines(text) }
-    val visibleText = visibleVerbatimLines(allLines, showAll, keepTail, EXPANDED_LINE_CAP).joinToString("\n")
+    val visibleText = (if (uncapped) allLines else visibleVerbatimLines(allLines, keepTail, cap)).joinToString("\n")
+    var showFull by remember(text, dialogTitle) { mutableStateOf(false) }
     if (markdown) {
-        // Args render as markdown (user QA; ask tool opts out at call
-        // sites). fontStyle/color params are verbatim-only.
         MarkdownText(text = visibleText, modifier = modifier.fillMaxWidth())
     } else {
         VerbatimSection(text = visibleText, color = color, modifier = modifier.fillMaxWidth(), wrap = wrap, fontStyle = fontStyle, colorForLine = colorForLine, decorationForLine = decorationForLine)
     }
-    if (!showAll && allLines.size > EXPANDED_LINE_CAP) {
-        ShowAllLinesRow(total = allLines.size) { onShowAll() }
+    if (!uncapped && allLines.size > cap) {
+        val shown = minOf(cap, allLines.size)
+        TruncatedFooter(
+            label = when (footerKind) {
+                TruncatedFooterKind.Lines -> stringResource(R.string.tool_truncated_earlier_lines, allLines.size - shown, shown, allLines.size)
+                TruncatedFooterKind.Matches -> stringResource(R.string.tool_truncated_more_matches, allLines.size - shown, shown, allLines.size)
+            },
+            onOpen = { showFull = true },
+        )
+    }
+    if (showFull) {
+        FullTextDialog(title = dialogTitle, text = text, markdown = markdown) { showFull = false }
     }
 }
 
-/** Expanded lines shown before the "Show all N lines" disclosure. */
-private const val EXPANDED_LINE_CAP = 40
-
-/** Disclosure row revealing all lines past [EXPANDED_LINE_CAP]; full
- *  touch-target height, chevron + count label. */
-@Composable
-private fun ShowAllLinesRow(total: Int, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
-            .clickable { onClick() },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
-    ) {
-        Icon(
-            imageVector = AragentIcons.Outlined.ExpandMore,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-        )
-        Text(
-            text = stringResource(R.string.tool_show_all_lines, total),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
 
 /** Grep expanded body: per-file header with match count, matches under
- *  it with the literal query substring highlighted, capped at
- *  [EXPANDED_LINE_CAP] match lines unless [showAll]; trailer lines
- *  (notices) render verbatim after the groups. */
+ *  it with the literal query substring highlighted, head-capped at
+ *  [TOOL_INLINE_MATCH_CAP] matches (per-file headers preserved; groups
+ *  past the cap are hidden whole). Trailer lines render after. */
 @Composable
 private fun GrepGroupsView(
     groups: List<GrepFileGroup>,
     trailer: List<String>,
     query: String?,
     color: Color,
-    showAll: Boolean,
 ) {
-    // Inline span has no left wall: warning text on a neutral shade.
+    val syntax = LocalToolSyntaxColors.current
     val highlightStyle = SpanStyle(
         background = MaterialTheme.colorScheme.surfaceContainerHigh,
         color = LocalStatusColors.current.warning,
@@ -1532,6 +1433,7 @@ private fun GrepGroupsView(
     var renderedMatches = 0
     Column(modifier = Modifier.fillMaxWidth()) {
         groups.forEach { group ->
+            if (renderedMatches >= TOOL_INLINE_MATCH_CAP) return@forEach
             Text(
                 text = "${group.file} (${group.matches.size})",
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
@@ -1541,15 +1443,15 @@ private fun GrepGroupsView(
                 modifier = Modifier.fillMaxWidth(),
             )
             group.matches.forEach { match ->
-                if (!showAll && renderedMatches >= EXPANDED_LINE_CAP) return@forEach
+                if (renderedMatches >= TOOL_INLINE_MATCH_CAP) return@forEach
                 renderedMatches++
-                val lineText = "${match.lineNo}${match.marker} ${match.text}"
-                val annotated = remember(lineText, query) {
+                val gutterText = "${match.lineNo}${match.marker} "
+                val annotated = remember(match, query) {
                     buildAnnotatedString {
-                        append(lineText)
+                        withStyle(SpanStyle(color = syntax.gutter)) { append(gutterText) }
+                        append(match.text)
                         highlightRanges(match.text, query).forEach { range ->
-                            val offset = lineText.length - match.text.length
-                            addStyle(highlightStyle, offset + range.first, offset + range.last + 1)
+                            addStyle(highlightStyle, gutterText.length + range.first, gutterText.length + range.last + 1)
                         }
                     }
                 }
@@ -1566,7 +1468,7 @@ private fun GrepGroupsView(
             Text(
                 text = line,
                 style = AragentMono.label,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = syntax.gutter,
                 softWrap = true,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -1586,7 +1488,7 @@ fun TodoStatusIcon(status: String, modifier: Modifier = Modifier) {
         "completed" -> AragentIcons.Outlined.CheckBoxChecked to LocalStatusColors.current.success
         "in_progress" -> AragentIcons.Outlined.CheckBoxChecked to colors.onSurface
         "blocked" -> AragentIcons.Outlined.CheckBoxOutline to colors.error
-        "abandoned" -> AragentIcons.Outlined.CheckBoxOutline to colors.onSurfaceVariant.copy(alpha = 0.6f)
+        "abandoned" -> AragentIcons.Outlined.CheckBoxOutline to colors.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
         else -> AragentIcons.Outlined.CheckBoxOutline to colors.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75)
     }
     val iconSize = LocalAragentDimensTokens.current.iconSm
@@ -1837,6 +1739,7 @@ private fun DiffLinesView(
 ) {
     if (lines.isEmpty()) return
     val statusColors = LocalStatusColors.current
+    val syntax = LocalToolSyntaxColors.current
     val numbered = lines.any { it.number != null } || lineNumbers?.any { it != null } == true
     // Callers (expanded preview) may hoist gap state; otherwise keep it
     // here keyed by the diff lines (approval preview).
@@ -1879,19 +1782,21 @@ private fun DiffLinesView(
                 is DiffDisplayRow.Line -> {
                     val line = row.line
                     val displayNumber = lineNumbers?.getOrNull(rowIndex) ?: line.number
-                    val gutter = if (isDiffHunkHeader(line)) {
+                    val isHeader = isDiffHunkHeader(line)
+                    val sign = if (isHeader) {
                         ""
                     } else {
                         when (line.kind) {
                             DiffKind.Added -> "+"
                             DiffKind.Removed -> "-"
                             DiffKind.Context -> " "
-                        } + (displayNumber?.let { "$it|" } ?: "")
+                        }
                     }
+                    val numberPart = if (isHeader) "" else displayNumber?.let { "$it|" } ?: ""
                     val semanticColor = when (line.kind) {
                         DiffKind.Added -> statusColors.success
                         DiffKind.Removed -> MaterialTheme.colorScheme.error
-                        DiffKind.Context -> MaterialTheme.colorScheme.onSurface
+                        DiffKind.Context -> syntax.output
                     }
                     // No left stripe bars on diff lines (user QA):
                     // the +/- gutter sign carries the kind.
@@ -1901,16 +1806,25 @@ private fun DiffLinesView(
                             .padding(horizontal = LocalAragentSpacingTokens.current.sm)
                     ) {
                         Text(
-                            text = gutter,
+                            text = sign,
                             style = AragentMono.label,
                             color = semanticColor,
                             softWrap = false,
-                            modifier = Modifier.width(if (numbered) 44.dp else 12.dp),
+                            modifier = Modifier.width(12.dp),
                         )
+                        if (numbered) {
+                            Text(
+                                text = numberPart,
+                                style = AragentMono.label,
+                                color = syntax.gutter,
+                                softWrap = false,
+                                modifier = Modifier.width(32.dp),
+                            )
+                        }
                         Text(
                             text = line.text.ifEmpty { " " },
                             style = AragentMono.label,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = semanticColor,
                             softWrap = softWrap,
                             modifier = if (softWrap) Modifier.weight(1f) else Modifier,
                         )
@@ -1948,7 +1862,7 @@ fun ApprovalArgsPreview(
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
                 if (args.isNotEmpty()) {

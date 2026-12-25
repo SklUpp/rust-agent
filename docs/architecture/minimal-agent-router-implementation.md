@@ -2406,6 +2406,40 @@ UI (chat-ui, этот батч + хвосты прошлого):
   фикс 44f9eed0, все воркфлоу зелёные. APK: 54 992 966 B,
   sha256 `4979211c…21eeb9d`, `~/apk/agent-44f9eed0/`.
 
+### Стриминг-скролл, рендер тулов и обрезка (2026-12-25, QA-батч 2)
+
+- Скролл (reverseLayout): удалена компенсация дрейфа якоря
+  (знак уводил вверх к прошлому ответу); follow-флаг: drag
+  сбрасывает, возврат к новейшему концу (`!canScrollBackward`)
+  включает; при росте числа строк и follow — `scrollToItem(0)`
+  без анимации (рост index-0 строки якорит низ layout'ом).
+  Отправка — один `animateScrollToItem(0)` (был стек
+  animate+snap — двойной отскок); сессионный pin без clamp;
+  `StreamingDock` снова content-sized `heightIn(max=320dp)`.
+- Стриминг-текст рендерится markdown сразу (без сырых `**`/```);
+  незакрытый fence парсер трактует как код до конца, без потерь.
+  Полоса thinking нейтральная (onSurface активный /
+  onSurfaceVariant@60% завершён) — жёлтой вспышки нет.
+- Карточки: шапка всегда полная, ленивый перенос без висячего
+  отступа, грамматика OMP `Icon Name: args meta` (двоеточие+пробел,
+  `$ cd … &&` dim-префикс, OMP-формы фактов `case:insensitive`,
+  `gitignore:false`, `skip:N`); удалены обе кнопки раскрытия
+  (шеврон шапки и inline Show all) и таблетка времени в шапке.
+  Обрезка: аргументы и вывод команды — последние 15 строк,
+  grep/glob/ast_grep/find — первые 20 совпадений, diff — 40;
+  скрытое за строкой `… N earlier lines, showing M of Y` (+ кнопка
+  `OpenInNew` → полноэкранный `FullScreenDialog` с полным текстом);
+  read и ask-аргументы не режутся.
+- Палитра тул-синтаксиса (яркостная шкала OMP) —
+  `ToolSyntaxColors` в core/ui, инъекция через
+  `LocalToolSyntaxColors` (провайдер `AragentTheme`, без
+  захардкоженного дефолта; переопределение
+  `AragentTheme(toolSyntaxColors = …)`, настроек пока нет),
+  задокументирована в design-patterns.md §17.
+- Rust grep: `lines[i].trim()` → `trim_end()` в
+  `file_search.rs` — отступы строк сохранены (регресс-тест
+  `grep_preserves_leading_indentation_...`).
+
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
 слоистая архитектура (архив вне git: `docs/architecture/native-android-agent-architecture.md`),

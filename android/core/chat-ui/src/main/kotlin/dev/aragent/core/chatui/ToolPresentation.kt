@@ -324,9 +324,16 @@ internal data class ToolPresentation(
      *  constructed presentations. */
     val headerName: String = "",
     /** Ordered header segments after [headerName], before [factsLines];
-     *  joined with [headerFirstJoiner] for the first and ` | ` after. */
+     *  joined by single spaces (OMP grammar) and mirrored 1:1 in
+     *  [headerTokens] with their coloring kind. */
     val headerSegments: List<String> = emptyList(),
-    val headerFirstJoiner: String = " | ",
+    val headerFirstJoiner: String = " ",
+    /** Typed header tokens parallel to [headerSegments] for coloring:
+     *  [HeaderTokenKind.Value] args vs [HeaderTokenKind.Meta] facts/counts. */
+    val headerTokens: List<HeaderToken> = emptyList(),
+    /** Raw bash/shell `cwd` arg ("" = none); header renders it as a dim
+     *  `cd <dir> &&` prefix when it differs from the workspace root. */
+    val commandCwd: String = "",
     /** Normalized titles completed before this todo call (see
      *  [todoLineState]); empty for non-todo tools. */
     val todoBeforeDoneTitles: Set<String> = emptySet(),
@@ -538,6 +545,12 @@ internal fun buildToolPresentation(
         headerName = headerParts.name,
         headerSegments = headerParts.segments,
         headerFirstJoiner = headerParts.firstJoiner,
+        headerTokens = headerParts.tokens(),
+        commandCwd = if (toolName == "bash" || toolName == "shell") {
+            verbatimStringArg(args, "cwd")?.trim() ?: ""
+        } else {
+            ""
+        },
         todoCounts = todoCounts,
         todoBeforeDoneTitles = todoBeforeDoneTitles,
         images = if ("\"images\"" in tool.detailsJson) toolImagesFromDetails(tool.detailsJson) else emptyList(),
@@ -565,14 +578,21 @@ internal fun toolDisplayName(toolName: String): String {
     return humanized.ifBlank { toolName }.replaceFirstChar { it.uppercase() }
 }
 
-/** Header parts for the collapsed card: bold [HeaderParts.name] (with a
+/** Coloring class of a header segment: argument values render plain,
+ *  meta segments (counts, flags, facts) render dim. */
+internal enum class HeaderTokenKind { Value, Meta }
+
+internal data class HeaderToken(val text: String, val kind: HeaderTokenKind)
+
+/** Header parts of the tool card: bold [HeaderParts.name] (with a
  *  trailing `:` for colon tools when segments follow), ordered
- *  [HeaderParts.segments], and the joiner before the first segment
- *  (` | ` between later segments, by the renderer). Per-tool schemes:
- *  edit/apply_patch/ast_edit/write `Name: <relpath>`; read
- *  `Read (<n> file/files)` (no path); glob `Glob: <pattern> | <count?> |
- *  <relpath?>`; bash/shell `Bash: | $ <cmd>`; grep `Grep: <pattern> |
- *  <relpath?> | <matches?>`; ast_grep `AstGrep: <pattern> | <relpath?>`;
+ *  [HeaderParts.segments] joined by single spaces, and parallel
+ *  coloring kinds mirrored as [HeaderParts.tokens] (`Value` args vs
+ *  `Meta` counts/flags). Per-tool schemes: edit/apply_patch/ast_edit/
+ *  write `Name: <relpath>`; read `Read (<n> file/files)` (no path);
+ *  glob `Glob: <pattern> <count?> <relpath?>`; bash/shell
+ *  `Bash: $ <cmd>`; grep `Grep: <pattern> in <relpath?> <matches?>
+ *  <skipped?>`; ast_grep `AstGrep: <pattern> <relpath?>`;
  *  eval `Eval: <language>`; todo `Todo: <current item>`; think
  *  name only; web_search/web_fetch `Name: <query|url>`; default
  *  `Name: <target>` when a target exists, else `Name`. Glob's count is
@@ -580,15 +600,21 @@ internal fun toolDisplayName(toolName: String): String {
 internal data class HeaderParts(
     val name: String,
     val segments: List<String> = emptyList(),
-    val firstJoiner: String = " | ",
-)
+    val firstJoiner: String = " ",
+    /** Parallel coloring classes for [segments]; missing = Value. */
+    val kinds: List<HeaderTokenKind> = emptyList(),
+) {
+    fun tokens(): List<HeaderToken> =
+        segments.mapIndexed { index, text -> HeaderToken(text, kinds.getOrElse(index) { HeaderTokenKind.Value }) }
+}
 
-/** Plain rendering of header parts (no diff suffix, no facts). */
+/** Plain rendering of header parts (no diff suffix, no facts): segments
+ *  separated by single spaces (OMP grammar, no pipe joiner). */
 internal fun renderHeaderPlain(name: String, segments: List<String>, firstJoiner: String): String =
     if (segments.isEmpty()) {
         name
     } else {
-        name + firstJoiner + segments.first() + segments.drop(1).joinToString("") { " | $it" }
+        name + firstJoiner + segments.joinToString(" ")
     }
 
 internal fun headerPartsPresentation(
@@ -606,6 +632,9 @@ internal fun headerPartsPresentation(
 ): HeaderParts {
     fun colon(segments: List<String>, firstJoiner: String = " "): HeaderParts =
         if (segments.isEmpty()) HeaderParts(displayName) else HeaderParts("$displayName:", segments, firstJoiner)
+    fun colonTokens(tokens: List<HeaderToken>): HeaderParts =
+        if (tokens.isEmpty()) HeaderParts(displayName)
+        else HeaderParts("$displayName:", tokens.map { it.text }, " ", tokens.map { it.kind })
     fun blank(value: String?): String? = value?.trim()?.takeIf { it.isNotEmpty() }
     fun relPath(value: String?): String? =
         blank(value)?.takeIf { it != "." }
@@ -619,18 +648,18 @@ internal fun headerPartsPresentation(
                 ?: (args?.get("paths") as? JsonValue.Arr)?.items?.size
             val count = files ?: if (collapsedInput.isNotBlank() || targetLine.isNotBlank()) 1 else 0
             if (count > 0) {
-                HeaderParts(displayName, listOf("(${readFilesLabel(count)})"), firstJoiner = " ")
+                HeaderParts(displayName, listOf("(${readFilesLabel(count)})"), firstJoiner = " ", kinds = listOf(HeaderTokenKind.Meta))
             } else {
                 HeaderParts(displayName)
             }
         }
         "glob" -> {
             val count = splitVerbatimLines(outputText).count { it.isNotBlank() && it.trim() != "No files found matching pattern" }
-            colon(
+            colonTokens(
                 listOfNotNull(
-                    blank(verbatimStringArg(args, "pattern")) ?: blank(collapsedInput),
-                    count.takeIf { it > 0 }?.toString(),
-                    relPath(verbatimStringArg(args, "path", "file_path", "file", "filename")),
+                    (blank(verbatimStringArg(args, "pattern")) ?: blank(collapsedInput))?.let { HeaderToken(it, HeaderTokenKind.Value) },
+                    count.takeIf { it > 0 }?.toString()?.let { HeaderToken(it, HeaderTokenKind.Meta) },
+                    relPath(verbatimStringArg(args, "path", "file_path", "file", "filename"))?.let { HeaderToken(it, HeaderTokenKind.Value) },
                 ),
             )
         }
@@ -647,10 +676,10 @@ internal fun headerPartsPresentation(
                     else -> pattern ?: path
                 },
             )
-            colon(
-                head + listOfNotNull(
-                    grepMatchCount.takeIf { it > 0 }?.let { grepMatchesLabel(it) },
-                    grepSkippedCount(outputText).takeIf { it > 0 }?.let { grepSkippedLabel(it) },
+            colonTokens(
+                head.map { HeaderToken(it, HeaderTokenKind.Value) } + listOfNotNull(
+                    grepMatchCount.takeIf { it > 0 }?.let { HeaderToken(grepMatchesLabel(it), HeaderTokenKind.Meta) },
+                    grepSkippedCount(outputText).takeIf { it > 0 }?.let { HeaderToken(grepSkippedLabel(it), HeaderTokenKind.Meta) },
                 ),
             )
         }
@@ -1733,17 +1762,19 @@ private fun targetLinePresentation(
     return if (toolName == "bash" || toolName == "shell") "$ $collapsedInput" else collapsedInput
 }
 
-/** Header facts segments (bare values joined by ` | ` at render in the
- *  collapsed card header), scalar metadata only, present-and-non-default
- *  only (defaults pinned to the engine schema: bash timeout 300,
- *  eval timeout 120, web_search limit 10, grep/glob gitignore true,
- *  grep case true, read offset / grep context+skip / ast_grep skip 0).
- *  Segment forms: string/number = bare value, timeout = value+`s`,
- *  true-flag = bare key, false-fact = `!`key. Whitelist per tool;
- *  edit-family, write and think carry none (diff stats / path / payload
- *  already declare it). Default/custom tools fall back to bare generic
- *  values (header-declared keys dropped). Unparseable args are silently
- *  empty — never raw JSON. */
+/** Header facts segments (bare values joined by single spaces at
+ *  render as dim meta tokens in the card header), scalar metadata
+ *  only, present-and-non-default only (defaults pinned to the engine
+ *  schema: bash timeout 300, eval timeout 120, web_search limit 10,
+ *  grep/glob gitignore true, grep case true, read offset /
+ *  grep context+skip / ast_grep skip 0). Segment forms:
+ *  string/number = bare value, timeout = value+`s`, true-flag = bare
+ *  key; grep-family flags use `key:value` forms (`case:insensitive`,
+ *  `gitignore:false`, `skip:N`, `context:N`, `limit:N`). Whitelist
+ *  per tool; edit-family, write and think carry none (diff stats /
+ *  path / payload already declare it). Default/custom tools fall
+ *  back to bare generic values (header-declared keys dropped).
+ *  Unparseable args are silently empty — never raw JSON. */
 private fun factsPresentation(
     toolName: String,
     args: Map<String, JsonValue>?,
@@ -1789,23 +1820,25 @@ private fun factsPresentation(
         // Read header carries only the bracketed file count; offset/
         // limit range digits belong to the body lines (user QA).
         "read" -> emptyList()
+        // OMP grep meta forms, dim at render: case:insensitive,
+        // gitignore:<bool>, skip:<n> after the `pattern in path` head.
         "grep" -> listOfNotNull(
-            factIf("context") { it.trim() != "0" },
-            factIf("case") { it == "false" },
+            factIf("case") { it == "false" }?.let { "case:insensitive" },
+            factIf("gitignore") { it == "false" }?.let { "gitignore:false" },
+            scalarText("skip")?.trim()?.takeIf { it.isNotEmpty() && it != "0" }?.let { "skip:$it" },
+            scalarText("context")?.trim()?.takeIf { it.isNotEmpty() && it != "0" }?.let { "context:$it" },
             factIf("multiline") { it == "true" },
-            fact("limit"),
-            factIf("skip") { it.trim() != "0" },
-            factIf("gitignore") { it == "false" },
+            scalarText("limit")?.trim()?.takeIf { it.isNotEmpty() }?.let { "limit:$it" },
         )
         "glob" -> listOfNotNull(
-            fact("limit"),
-            factIf("gitignore") { it == "false" },
+            scalarText("limit")?.trim()?.takeIf { it.isNotEmpty() }?.let { "limit:$it" },
+            factIf("gitignore") { it == "false" }?.let { "gitignore:false" },
         )
         "ast_grep" -> listOfNotNull(
-            factIf("skip") { it.trim() != "0" },
+            scalarText("skip")?.trim()?.takeIf { it.isNotEmpty() && it != "0" }?.let { "skip:$it" },
         )
+        // cwd moves to the dim `cd <dir> &&` header prefix (commandCwd).
         "bash", "shell" -> listOfNotNull(
-            fact("cwd"),
             factIf("timeout") { it.trim() != "300" },
             factIf("pty") { it == "true" },
             factIf("async") { it == "true" },
@@ -2162,16 +2195,14 @@ internal fun shouldShowExpandedTarget(
     return target != presentation.collapsedInput || headerTruncated
 }
 
-/** Lines visible in a capped verbatim section: head-kept by default,
- *  tail-kept (shell output) when [keepTail]; all lines when [showAll]
- *  or the text already fits [cap]. */
+/** Lines visible in a capped section: head-kept by default, tail-kept
+ *  (args/command output) when [keepTail]; all lines when already fitting. */
 internal fun visibleVerbatimLines(
     allLines: List<String>,
-    showAll: Boolean,
     keepTail: Boolean = false,
-    cap: Int = 40,
+    cap: Int = TOOL_INLINE_LINE_CAP,
 ): List<String> = when {
-    showAll || allLines.size <= cap -> allLines
+    allLines.size <= cap -> allLines
     keepTail -> allLines.takeLast(cap)
     else -> allLines.take(cap)
 }
