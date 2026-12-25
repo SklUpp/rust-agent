@@ -779,27 +779,39 @@ fn json_string_utf16_units(text: &str) -> usize {
 		.sum()
 }
 
+/// Plain UTF-16 unit count of an already-serialized JSON text. The
+/// serializer has already applied escapes, so counting them again
+/// with [`json_string_utf16_units`] would double-count every
+/// quote/backslash/control sequence in the payload.
+fn json_serialized_utf16_units(text: &str) -> usize {
+	text.encode_utf16().count()
+}
+
 /// Estimated Binder parcel bytes of `snapshot` serialized as JSON:
-/// 2 bytes per escaped UTF-16 unit, plus quotes/comma slack.
+/// 2 bytes per UTF-16 unit of the serialized (already escaped) JSON,
+/// plus quotes/comma slack. Raw-string deltas during elision still
+/// use [`json_string_utf16_units`], which equals the plain UTF-16
+/// length of that string's serialized form — so the incremental
+/// accounting in `elide_to_parcel_budget` stays consistent.
 pub(crate) fn snapshot_parcel_cost(snapshot: &SessionSnapshot) -> Option<usize> {
 	let json = serde_json::to_string(snapshot).ok()?;
-	Some(json_string_utf16_units(&json).saturating_mul(2).saturating_add(4))
+	Some(json_serialized_utf16_units(&json).saturating_mul(2).saturating_add(4))
 }
 
 /// Parcel-cost contribution of one array element serialized
-/// standalone: escaped UTF-16 units x2, plus 2 for the separating
+/// standalone: serialized UTF-16 units x2, plus 2 for the separating
 /// comma its removal also frees (exact while a remainder stays).
 /// Unserializable elements cost 0 and simply never satisfy the
 /// budget on their own — the caller's exact re-check still applies.
 fn timeline_item_parcel_cost(item: &TimelineItem) -> usize {
 	serde_json::to_string(item).map_or(0, |json| {
-		json_string_utf16_units(&json).saturating_mul(2).saturating_add(2)
+		json_serialized_utf16_units(&json).saturating_mul(2).saturating_add(2)
 	})
 }
 
 fn turn_summary_parcel_cost(summary: &TurnSummary) -> usize {
 	serde_json::to_string(summary).map_or(0, |json| {
-		json_string_utf16_units(&json).saturating_mul(2).saturating_add(2)
+		json_serialized_utf16_units(&json).saturating_mul(2).saturating_add(2)
 	})
 }
 
@@ -2206,6 +2218,21 @@ mod tests {
 		let before = serde_json::to_string(&snapshot).expect("encode");
 		snapshot.elide_to_parcel_budget();
 		assert_eq!(serde_json::to_string(&snapshot).expect("encode"), before);
+	}
+
+	#[test]
+	fn snapshot_parcel_cost_counts_serialized_escapes_once() {
+		let snapshot = snapshot_with_timeline(vec![message_item(
+			"quote \" backslash \\ newline\n tab\t emoji \u{1F600}",
+			vec![],
+		)]);
+		let serialized = serde_json::to_string(&snapshot).expect("encode");
+		let expected = serialized.encode_utf16().count() * 2 + 4;
+		assert_eq!(snapshot_parcel_cost(&snapshot), Some(expected));
+		// The raw-string helper still measures exactly one escape pass
+		// (what elision deltas subtract), matching serde's escapes.
+		assert_eq!(json_string_utf16_units("\""), 2);
+		assert_eq!(json_string_utf16_units("\u{1}"), 6);
 	}
 
 	#[test]

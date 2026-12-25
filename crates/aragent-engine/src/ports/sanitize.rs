@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::domain::Message;
 
@@ -32,14 +32,21 @@ pub fn sanitize_history(history: &[Message]) -> Vec<Message> {
 /// inherits its assistant's seq (duplicate seqs are harmless for the
 /// compaction fold, which only cuts at user boundaries past the
 /// assistant). Lets the actor sanitize its stored history in place
-/// without breaking the `history_seqs` parallel invariant. On a
-/// length mismatch the seqs cannot be aligned, so an empty vec is
-/// returned (the compaction guard then declines to compact).
+/// without breaking the `history_seqs` parallel invariant. Length
+/// mismatches cannot be aligned without inventing seqs, and invented
+/// seqs are unsafe downstream (duplicates/zeros corrupt replay cuts
+/// and rewind validation), so: seqs at least as long as the history
+/// align every source exactly (surplus seqs dropped); shorter seqs
+/// yield an empty vec — the lengths then differ and the compaction
+/// guard declines to compact (safe) instead of folding on fabricated
+/// data.
 #[must_use]
 pub fn sanitize_history_with_seqs(history: &[Message], seqs: &[u64]) -> (Vec<Message>, Vec<u64>) {
-	if seqs.len() != history.len() {
+	if seqs.len() < history.len() {
 		return (sanitize_history(history), Vec::new());
 	}
+	// Every source index is `< history.len() <= seqs.len()`, so the
+	// indexing below cannot panic and never invents a seq.
 	let (messages, out_seqs): (Vec<Message>, Vec<u64>) = sanitize_history_indexed(history)
 		.into_iter()
 		.map(|(message, source)| (message, seqs[source]))

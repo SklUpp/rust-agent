@@ -36,7 +36,7 @@ impl Tool for EvalTool {
 				"language": {"type": "string", "enum": ["py"], "description": "cell language (only py is wired)"},
 				"code": {"type": "string", "description": "python code to execute"},
 				"title": {"type": "string", "description": "optional short cell title"},
-				"timeout": {"type": "number", "description": "seconds; 0 disables the timeout, otherwise clamped 1..=3600, default 120"},
+				"timeout": {"type": "number", "description": "seconds; 0 disables the timeout, otherwise clamped 1..=3600, default 30"},
 				"reset": {"type": "boolean", "description": "discard any retained session kernel before this cell (session mode); no-op in stateless mode"}
 			},
 			"required": ["language", "code"],
@@ -151,7 +151,10 @@ impl Tool for EvalTool {
 				.python3_path()
 				.map(|path| shell_single_quote(&path.to_string_lossy()))
 				.unwrap_or_else(|| "command python3".to_string());
-			let command = format!("{interpreter} -u {quoted}; __ec=$?; exit $__ec");
+			// No `exit` wrapper: the shell is persistent (pi-shell),
+			// and the shell port already reports this command's exit
+			// code as the last command status.
+			let command = format!("{interpreter} -u {quoted}");
 			let outcome = ctx
 				.shell
 				.exec(&command, Some(timeout), ctx.cancel.clone())
@@ -252,7 +255,8 @@ fn execution_from_output(
 mod tests {
 	use super::*;
 	use crate::ports::{
-		CancelSignal, EvalKernelOutcome, EvalKernelPort, FileSearch, GrepRequest, Workspace,
+		CancelSignal, EvalKernelOutcome, EvalKernelPort, FileSearch, GrepRequest, Shell,
+		ShellOutput, Workspace,
 	};
 	use async_trait::async_trait;
 	use std::{
@@ -502,5 +506,60 @@ mod tests {
 			execution.content.as_deref(),
 			Some("Command exited with code 127\nbundled python3 unavailable in this build")
 		);
+	}
+
+	struct RecordingShell {
+		commands: Arc<Mutex<Vec<String>>>,
+	}
+
+	#[async_trait]
+	impl Shell for RecordingShell {
+		async fn exec(
+			&self,
+			command: &str,
+			_timeout: Option<Duration>,
+			_cancel: CancelSignal,
+		) -> Result<ShellOutput> {
+			self.commands.lock().expect("commands").push(command.to_string());
+			Ok(ShellOutput {
+				stdout: "boom\n".to_string(),
+				stderr: String::new(),
+				exit_code: Some(3),
+				truncated: false,
+				timed_out: false,
+			})
+		}
+	}
+
+	#[test]
+	fn schema_documents_actual_timeout_default() {
+		let description = EvalTool.schema()["properties"]["timeout"]["description"]
+			.as_str()
+			.expect("timeout description");
+		assert!(description.contains("default 30"), "{description}");
+		assert!(!description.contains("default 120"), "{description}");
+	}
+
+	#[tokio::test]
+	async fn shell_fallback_command_has_no_exit_wrapper_and_maps_exit_code() {
+		let commands = Arc::new(Mutex::new(Vec::new()));
+		let (mut ctx, _cancel_tx) = test_ctx(None);
+		ctx.shell = Arc::new(RecordingShell { commands: Arc::clone(&commands) });
+		let execution = EvalTool
+			.execute(&ctx, json!({"language": "py", "code": "raise SystemExit(3)"}))
+			.await
+			.expect("shell execution");
+		assert!(!execution.ok);
+		let details = execution.details.expect("details");
+		assert_eq!(details["exit_code"], 3);
+		let commands = commands.lock().expect("commands");
+		assert_eq!(commands.len(), 1);
+		assert!(commands[0].starts_with("command python3 -u "), "{}", commands[0]);
+		assert!(
+			!commands[0].contains("exit"),
+			"persistent shell must not be exited: {}",
+			commands[0]
+		);
+		assert!(!commands[0].contains("__ec"), "{}", commands[0]);
 	}
 }

@@ -131,13 +131,23 @@ pub(crate) fn ensure_bash_pty_async_supported(args: &Value) -> Result<()> {
 }
 
 /// Wrap `command` in a subshell that `cd`s first (OMP bash.ts `cwd`):
-/// `(cd -- <quoted> && <command>\n)`. The newline before the closing
-/// paren keeps heredoc terminator lines and trailing `#` comments from
-/// absorbing it. The subshell keeps the persistent
-/// shell's cwd unchanged after the call. Resolution: an absolute `cwd`
-/// is used as-is; a relative one resolves against the workspace root
-/// when the host workspace exposes it, otherwise against the shell's
-/// current directory.
+/// `(cd -- <quoted> && (<command>\n))`. The whole command runs in an
+/// inner subshell grouped behind `&&`, so when `cd` fails nothing in
+/// the command (no `;`/`||`/newline tail) executes in the old cwd —
+/// with the plain `(cd && <command>)` form such tails escaped the
+/// `&&`. The inner subshell's exit status is the command's; a failed
+/// `cd` propagates its own status. The newline before the closing
+/// parens keeps heredoc terminator lines and trailing `#` comments
+/// from absorbing them. The outer subshell keeps the persistent
+/// shell's cwd unchanged after the call. The `(cd -- '<dir>' && `
+/// prefix is unchanged: aragent-android's `parse_wrapped_cwd` gates
+/// on exactly that prefix plus the ` && ` after the quoted dir.
+/// Resolution: an absolute `cwd` is used as-is; a relative one
+/// resolves against the workspace root when the host workspace
+/// exposes it, otherwise against the shell's current directory.
+/// Containment (rejecting absolute/`..` escapes) stays with the host
+/// shell adapter that owns the workspace root (android:
+/// `ContainedRoot::resolve_cwd` in `PiShellAdapter`).
 pub(crate) fn bash_command_with_cwd(
 	command: &str,
 	cwd: &str,
@@ -150,7 +160,7 @@ pub(crate) fn bash_command_with_cwd(
 	} else {
 		cwd.to_string()
 	};
-	format!("(cd -- {} && {command}\n)", shell_single_quote(&resolved))
+	format!("(cd -- {} && ({command}\n))", shell_single_quote(&resolved))
 }
 
 /// Eval timeout (OMP eval.ts:97): absent = default, 0 = no deadline
@@ -200,21 +210,34 @@ pub(crate) fn truncate_head(text: &str, max: usize) -> (String, bool) {
 	const HEAD_MAX_BYTES: usize = 50 * 1024;
 	const HEAD_MAX_LINES: usize = 3000;
 	let budget = max.min(HEAD_MAX_BYTES);
-	let total_lines = text.lines().count();
-	if text.len() <= budget && total_lines <= HEAD_MAX_LINES {
-		return (text.to_string(), false);
-	}
 	let total_bytes = text.len();
+	// Single pass over the lines: build the head only until the
+	// byte/line caps first refuse a line (the head is contiguous —
+	// later lines are only counted for the footer), remembering the
+	// first line for the over-budget-single-line fallback. A 4 MiB
+	// single line is scanned once, not once to count and once to cut.
 	let mut out = String::new();
 	let mut shown_lines = 0usize;
+	let mut total_lines = 0usize;
 	let mut wrote_any = false;
+	let mut head_full = false;
+	let mut first_line: Option<&str> = None;
 	for line in text.lines() {
+		total_lines += 1;
+		if first_line.is_none() {
+			first_line = Some(line);
+		}
+		if head_full {
+			continue;
+		}
 		if shown_lines >= HEAD_MAX_LINES {
-			break;
+			head_full = true;
+			continue;
 		}
 		let extra = line.len() + usize::from(wrote_any);
 		if out.len() + extra > budget {
-			break;
+			head_full = true;
+			continue;
 		}
 		if wrote_any {
 			out.push('\n');
@@ -223,9 +246,12 @@ pub(crate) fn truncate_head(text: &str, max: usize) -> (String, bool) {
 		wrote_any = true;
 		shown_lines += 1;
 	}
+	if total_bytes <= budget && total_lines <= HEAD_MAX_LINES {
+		return (text.to_string(), false);
+	}
 	if !wrote_any {
 		// Single over-budget line: show its char-boundary prefix.
-		let first = text.lines().next().unwrap_or("");
+		let first = first_line.unwrap_or("");
 		let mut cut = budget;
 		while cut > 0 && !first.is_char_boundary(cut) {
 			cut -= 1;
@@ -269,6 +295,57 @@ mod truncate_head_tests {
 		let (text, truncated) = truncate_head(blank_head, 2);
 		assert!(truncated);
 		assert!(text.starts_with("\n\n"), "blank lines preserved: {text:.40}");
+	}
+}
+
+#[cfg(test)]
+mod truncate_head_single_pass_tests {
+	use super::truncate_head;
+
+	#[test]
+	fn under_budget_returns_input_byte_identical_including_crlf() {
+		// The unchanged path must return the input clone, not a
+		// lines()-rebuilt join (which would normalize CRLF and drop
+		// a trailing newline).
+		let input = "a\r\nb\r\n";
+		let (text, truncated) = truncate_head(input, 100);
+		assert_eq!(text, input);
+		assert!(!truncated);
+	}
+
+	#[test]
+	fn huge_single_line_fallback_and_exact_totals() {
+		let long_line = "x".repeat(100_000);
+		let (text, truncated) = truncate_head(&long_line, 10);
+		assert!(truncated);
+		assert!(text.starts_with("xxxxxxxxxx"), "prefix kept: {text:.40}");
+		assert!(text.contains("showing 1 of 1 lines (100000 bytes)"), "counts: {text:.120}");
+	}
+}
+
+#[cfg(test)]
+mod bash_command_with_cwd_tests {
+	use super::bash_command_with_cwd;
+
+	#[test]
+	fn cwd_wraps_command_in_inner_subshell_behind_and() {
+		// Inner subshell grouped behind `&&`: a failed `cd`
+		// short-circuits the whole command (no tail runs in the old
+		// cwd), while the `(cd -- '<dir>' && ` prefix android's
+		// `parse_wrapped_cwd` gates on is preserved verbatim.
+		assert_eq!(
+			bash_command_with_cwd("pwd", "sub", Some(std::path::Path::new("/ws"))),
+			"(cd -- '/ws/sub' && (pwd\n))"
+		);
+		assert_eq!(
+			bash_command_with_cwd("pwd", "/abs/dir", Some(std::path::Path::new("/ws"))),
+			"(cd -- '/abs/dir' && (pwd\n))"
+		);
+		assert_eq!(
+			bash_command_with_cwd("pwd", "sub", None),
+			"(cd -- 'sub' && (pwd\n))",
+			"relative cwd (no workspace root) unchanged"
+		);
 	}
 }
 

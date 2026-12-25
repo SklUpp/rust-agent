@@ -200,15 +200,21 @@ pub(crate) fn parse_ask_questions(args: &Value) -> Result<Vec<AskQuestion>> {
 			options.push(AskOption { label, description, preview });
 		}
 		let multi = optional_bool(entry, "multi")?.unwrap_or(false);
+		// Out-of-range recommendations are dropped (not clamped to a
+		// wrong option): the UI only badges the option whose index
+		// equals `recommended`, so an invalid index is cosmetic.
 		let recommended = match entry.get("recommended") {
 			None | Some(Value::Null) => None,
-			Some(value) => Some(
-				value
+			Some(value) => {
+				let index = value
 					.as_f64()
 					.filter(|n| n.is_finite() && n.fract() == 0.0)
 					.map(|n| n as i64)
-					.ok_or_else(|| ApiError::invalid_request("recommended must be an integer index"))?,
-			),
+					.ok_or_else(|| {
+						ApiError::invalid_request("recommended must be an integer index")
+					})?;
+				(0..(options.len() as i64)).contains(&index).then_some(index)
+			},
 		};
 		questions.push(AskQuestion { id, question, header, options, multi, recommended });
 	}
@@ -261,5 +267,37 @@ pub(crate) fn format_ask_answers(questions: &[AskQuestion], answers: &[AskAnswer
 				.collect::<Vec<_>>()
 				.join("\n")
 		)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn args_with_recommended(recommended: Value) -> Value {
+		json!({
+			"questions": [{
+				"id": "q",
+				"question": "which?",
+				"options": [{"label": "a"}, {"label": "b"}],
+				"recommended": recommended,
+			}]
+		})
+	}
+
+	#[test]
+	fn recommended_within_options_is_kept() {
+		let parsed =
+			parse_ask_questions(&args_with_recommended(json!(1))).expect("valid question");
+		assert_eq!(parsed[0].recommended, Some(1));
+	}
+
+	#[test]
+	fn recommended_outside_options_is_dropped() {
+		for recommended in [json!(2), json!(-1), json!(99)] {
+			let parsed = parse_ask_questions(&args_with_recommended(recommended.clone()))
+				.expect("out-of-range recommendation is dropped, not an error");
+			assert_eq!(parsed[0].recommended, None, "recommended {recommended}");
+		}
 	}
 }

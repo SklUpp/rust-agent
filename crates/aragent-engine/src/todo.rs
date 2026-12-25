@@ -78,8 +78,11 @@ fn resolve_todo_phase(
 	hit
 }
 
-/// Resolved task targets for `done`/`drop`/`block`/`unblock`: one task, every
-/// task in one phase, or every task in the list when neither target is given.
+/// Resolved task targets for `done`/`drop`/`block`/`unblock`: one
+/// task, or every task in one explicitly named phase. With neither
+/// target this is an error and resolves to no tasks — never an
+/// implicit apply-to-everything (`block`/`unblock` guard earlier
+/// with their own op-specific messages).
 fn todo_task_targets(
 	phases: &[TodoPhase],
 	params: &TodoParams,
@@ -98,11 +101,11 @@ fn todo_task_targets(
 			None => Vec::new(),
 		};
 	}
-	phases
-		.iter()
-		.enumerate()
-		.flat_map(|(phase, value)| (0..value.tasks.len()).map(move |task| (phase, task)))
-		.collect()
+	errors.push(format!(
+		"{} requires a task or phase target",
+		params.op.map(|op| op.as_str()).unwrap_or("todo operation")
+	));
+	Vec::new()
 }
 
 fn init_todo_phases(params: &TodoParams, errors: &mut Vec<String>) -> Vec<TodoPhase> {
@@ -200,9 +203,7 @@ fn remove_todo_tasks(phases: &mut Vec<TodoPhase>, params: &TodoParams, errors: &
 		}
 		return;
 	}
-	for phase in phases {
-		phase.tasks.clear();
-	}
+	errors.push("rm requires a task or phase target".to_string());
 }
 
 fn normalize_todo_blocker(reason: &Option<String>) -> Option<String> {
@@ -553,4 +554,100 @@ pub(crate) fn apply_todo_params(previous: &[TodoPhase], params: &TodoParams) -> 
 	apply_todo_entry(&mut phases, params, &mut errors);
 	normalize_todo_in_progress(&mut phases);
 	(phases, errors)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn item(content: &str) -> TodoItem {
+		TodoItem { content: content.to_string(), status: TodoStatus::Pending, blocker: None }
+	}
+
+	fn fixture() -> Vec<TodoPhase> {
+		vec![
+			TodoPhase { name: "P1".to_string(), tasks: vec![item("a"), item("b")] },
+			TodoPhase { name: "P2".to_string(), tasks: vec![item("c")] },
+		]
+	}
+
+	fn op_params(op: TodoOp) -> TodoParams {
+		TodoParams { op: Some(op), ..Default::default() }
+	}
+
+	fn contents(phases: &[TodoPhase]) -> Vec<&str> {
+		phases
+			.iter()
+			.flat_map(|phase| phase.tasks.iter().map(|task| task.content.as_str()))
+			.collect()
+	}
+
+	fn status_of(phases: &[TodoPhase], content: &str) -> TodoStatus {
+		phases
+			.iter()
+			.flat_map(|phase| phase.tasks.iter())
+			.find(|task| task.content == content)
+			.expect("task exists")
+			.status
+	}
+
+	#[test]
+	fn done_drop_rm_without_target_error_and_preserve_list() {
+		for op in [TodoOp::Done, TodoOp::Drop, TodoOp::Rm] {
+			let previous = fixture();
+			let (updated, errors) = apply_todo_params(&previous, &op_params(op));
+			assert_eq!(errors.len(), 1, "{op:?} errors: {errors:?}");
+			assert!(
+				errors[0].contains("requires a task or phase target"),
+				"{op:?} message: {}",
+				errors[0]
+			);
+			// Nothing mutated: no task completed/abandoned/removed.
+			assert_eq!(contents(&updated), contents(&previous), "{op:?} contents preserved");
+			assert!(
+				updated
+					.iter()
+					.flat_map(|phase| phase.tasks.iter())
+					.all(|task| !matches!(task.status, TodoStatus::Completed | TodoStatus::Abandoned)),
+				"{op:?} statuses preserved: {updated:?}"
+			);
+		}
+	}
+
+	#[test]
+	fn block_unblock_without_target_still_error() {
+		for op in [TodoOp::Block, TodoOp::Unblock] {
+			let (updated, errors) = apply_todo_params(&fixture(), &op_params(op));
+			assert_eq!(errors.len(), 1, "{op:?} errors: {errors:?}");
+			assert!(errors[0].contains("requires a task or phase target"), "{op:?}: {}", errors[0]);
+			assert_eq!(contents(&updated), vec!["a", "b", "c"]);
+		}
+	}
+
+	#[test]
+	fn targeted_done_drop_rm_still_apply() {
+		// Single task target.
+		let mut params = op_params(TodoOp::Done);
+		params.task = Some("a".to_string());
+		let (updated, errors) = apply_todo_params(&fixture(), &params);
+		assert!(errors.is_empty(), "{errors:?}");
+		assert_eq!(status_of(&updated, "a"), TodoStatus::Completed);
+		assert_eq!(status_of(&updated, "c"), TodoStatus::Pending);
+
+		// Explicit phase target applies to that phase only.
+		let mut params = op_params(TodoOp::Drop);
+		params.phase = Some("P1".to_string());
+		let (updated, errors) = apply_todo_params(&fixture(), &params);
+		assert!(errors.is_empty(), "{errors:?}");
+		assert_eq!(status_of(&updated, "a"), TodoStatus::Abandoned);
+		assert_eq!(status_of(&updated, "b"), TodoStatus::Abandoned);
+		assert_eq!(status_of(&updated, "c"), TodoStatus::InProgress);
+
+		// Rm by task removes only that task.
+		let mut params = op_params(TodoOp::Rm);
+		params.task = Some("b".to_string());
+		let (updated, errors) = apply_todo_params(&fixture(), &params);
+		assert!(errors.is_empty(), "{errors:?}");
+		assert_eq!(contents(&updated), vec!["a", "c"]);
+	}
 }

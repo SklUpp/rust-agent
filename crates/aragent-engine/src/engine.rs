@@ -4,12 +4,10 @@ use std::{
 	pin::Pin,
 	sync::{
 		Arc, Mutex,
-		atomic::{AtomicBool, Ordering},
 	},
 	time::{Duration, Instant},
 };
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -273,6 +271,64 @@ struct ActiveSession {
 	cancel_slot: CancelSlot,
 }
 
+/// Journal-seq tracking for rewind validation, behind a shared
+/// handle so the mid-turn command loop can validate a rewind
+/// target while the turn future holds `&mut self` (cloned before
+/// the turn is created, like `pending_followups`).
+#[derive(Default)]
+struct RewindTracker {
+	/// Seqs of every user message in the journal (survives
+	/// compaction folds that drop `history` rows).
+	user_seqs: HashSet<u64>,
+	/// Highest journal seq seen (every appended event, incl.
+	/// non-message kinds): distinguishes "not found" from
+	/// "not a user message" rewind targets.
+	last_journal_seq: u64,
+}
+
+impl RewindTracker {
+	fn record(&mut self, event: &JournalEvent) {
+		self.last_journal_seq = self.last_journal_seq.max(event.seq);
+		if matches!(event.kind, EventKind::UserMessage { .. }) {
+			self.user_seqs.insert(event.seq);
+		}
+	}
+
+	fn rebuild(&mut self, events: &[JournalEvent]) {
+		self.user_seqs = events
+			.iter()
+			.filter_map(|event| match &event.kind {
+				EventKind::UserMessage { .. } => Some(event.seq),
+				_ => None,
+			})
+			.collect();
+		self.last_journal_seq = events.last().map_or(0, |event| event.seq);
+	}
+
+	/// Validates a rewind target against the tracked journal seqs:
+	/// a mid-turn rewind must reject an invalid seq before cancelling
+	/// the running turn. Mirrors the `rewind_target` messages;
+	/// `truncate_before` remains the authoritative check at apply time.
+	fn validate(&self, seq: u64) -> Result<()> {
+		if seq != 0 && self.user_seqs.contains(&seq) {
+			return Ok(());
+		}
+		if seq != 0 && seq <= self.last_journal_seq {
+			return Err(ApiError::new(
+				ErrorCode::InvalidRequest,
+				format!("seq {seq} is not a user message; rewind targets a user message"),
+			));
+		}
+		Err(ApiError::new(
+			ErrorCode::InvalidRequest,
+			format!(
+				"seq {seq} not found in session journal (last seq {})",
+				self.last_journal_seq
+			),
+		))
+	}
+}
+
 /// One active session actor. It is the only owner of the writable journal
 /// writer, so switching or deleting a session deterministically releases the
 /// sidecar lock.
@@ -318,6 +374,13 @@ pub(crate) struct SessionActor {
 	/// second compaction over the same crossing. The actor is
 	/// sequential (`&mut self`), so this is belt-and-braces.
 	pub(crate) compaction_in_flight: bool,
+	/// Summarizer-error cooldown deadline: while `Some` and in the
+	/// future, compaction triggers return without hitting the model.
+	/// Set by compaction.rs on summarizer error/empty reply, cleared
+	/// on success and on rewind (the discarded tail must not suppress
+	/// compaction of the rewound history). Actor-owned (not keyed by
+	/// session id) so concurrent actors never share a cooldown.
+	pub(crate) compaction_cooldown_until: Option<Instant>,
 	prompt_records: HashMap<String, PromptRecord>,
 	pub(crate) model: Arc<dyn ModelGateway>,
 	workspace: Arc<dyn Workspace>,
@@ -340,7 +403,10 @@ pub(crate) struct SessionActor {
 	/// (`ports::todo_phases_from_events`), then kept in memory.
 	todo_phases: Arc<Mutex<Vec<TodoPhase>>>,
 	model_windows: Arc<std::sync::RwLock<HashMap<String, u64>>>,
-	running: Arc<AtomicBool>,
+	/// Rewind-target journal tracking (see [`RewindTracker`]): shared
+	/// so the mid-turn loop can validate before cancelling while the
+	/// turn future borrows `self`.
+	rewind_tracker: Arc<Mutex<RewindTracker>>,
 	cancel_slot: CancelSlot,
 	pending_followups: Arc<std::sync::Mutex<std::collections::VecDeque<QueuedPrompt>>>,
 	/// Rename requested mid-turn (last wins); answered immediately,
@@ -369,7 +435,6 @@ impl SessionActor {
 		sink: Arc<dyn EventSink>,
 		config: EngineConfig,
 		model_windows: Arc<std::sync::RwLock<HashMap<String, u64>>>,
-		running: Arc<AtomicBool>,
 		cancel_slot: CancelSlot,
 	) -> Self {
 		// Sanitize-once at open: the journal fold (snapshot /
@@ -378,6 +443,15 @@ impl SessionActor {
 		// later steps only re-sanitize after a dirtying append.
 		let (history, history_seqs) = sanitize_history_with_seqs(&history, &history_seqs);
 		let seen_call_ids = Self::collect_call_ids(&history);
+		let rewind_tracker = Arc::new(Mutex::new(RewindTracker {
+			user_seqs: history
+				.iter()
+				.zip(&history_seqs)
+				.filter(|(message, _seq)| message.role == MessageRole::User)
+				.map(|(_message, seq)| *seq)
+				.collect(),
+			last_journal_seq: history_seqs.iter().copied().max().unwrap_or(0),
+		}));
 		Self {
 			session_id,
 			writer,
@@ -390,6 +464,7 @@ impl SessionActor {
 			prompt_records,
 			last_context,
 			compaction_in_flight: false,
+			compaction_cooldown_until: None,
 			model,
 			workspace,
 			workspace_name,
@@ -405,7 +480,7 @@ impl SessionActor {
 			ast_pending: Arc::new(Mutex::new(Vec::new())),
 			sink,
 			config,
-			running,
+			rewind_tracker,
 			cancel_slot,
 			pending_followups: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
 			pending_rename: Arc::new(std::sync::Mutex::new(None)),
@@ -532,7 +607,6 @@ impl SessionActor {
 						continue;
 					}
 					let turn_id = unique_id("t");
-					self.running.store(true, Ordering::SeqCst);
 					let append = self
 						.append_event(EventKind::UserMessage {
 							turn_id: turn_id.clone(),
@@ -546,7 +620,6 @@ impl SessionActor {
 					let user_seq = match append {
 						Ok(event) => Some(event.seq),
 						Err(error) => {
-							self.running.store(false, Ordering::SeqCst);
 							let _ = reply.send(Err(error));
 							continue;
 						},
@@ -575,17 +648,14 @@ impl SessionActor {
 								self.drop_pending_followups();
 							}
 							*self.lock_cancel_slot() = None;
-							self.running.store(false, Ordering::SeqCst);
 						},
 						TurnInterrupt::Rewind { seq, reply } => {
 							*self.lock_cancel_slot() = None;
-							self.running.store(false, Ordering::SeqCst);
 							let result = self.apply_rewind(seq).await;
 							let _ = reply.send(result);
 						},
 						TurnInterrupt::Shutdown => {
 							*self.lock_cancel_slot() = None;
-							self.running.store(false, Ordering::SeqCst);
 							self.apply_pending_rename().await;
 							break;
 						},
@@ -650,11 +720,16 @@ impl SessionActor {
 		// compares lengths) and drop pre-rewind context/pending state:
 		// the discarded tail must not feed the next compaction cut.
 		self.history_seqs = folded.history_seqs;
+		self.rewind_tracker
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.rebuild(&rewound.events);
 		// Re-sanitize the folded prefix once and reset clean-tracking
 		// (pending batch of the discarded tail must not leak).
 		self.sanitize_in_place();
 		self.last_context = None;
 		self.compaction_in_flight = false;
+		self.compaction_cooldown_until = None;
 		self.ast_pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
 		self.emit(AgentEvent::SessionRewound {
 			session_id: self.session_id.clone(),
@@ -671,8 +746,7 @@ impl SessionActor {
 	) -> TurnInterrupt {
 		let input = &queued.input;
 		let turn_id = queued.turn_id.clone();
-		self.running.store(true, Ordering::SeqCst);
-		if self
+		let append = self
 			.append_event(EventKind::UserMessage {
 				turn_id: turn_id.clone(),
 				data: UserMessageData {
@@ -681,11 +755,13 @@ impl SessionActor {
 					attachments: input.attachments.clone(),
 				},
 			})
-			.await
-			.is_err()
-		{
+			.await;
+		if let Err(error) = append {
 			// Mirror the idle prompt path: nothing was started, the
-			// queued prompt is dropped with the journal error.
+			// queued prompt is dropped with the journal error. The
+			// client already holds Ok(turn_id) for this prompt, so
+			// surface the failure as a failed turn finish (the journal
+			// write itself just failed, hence the log line too).
 			if self
 				.prompt_records
 				.get(&input.prompt_id)
@@ -693,7 +769,10 @@ impl SessionActor {
 			{
 				self.prompt_records.remove(&input.prompt_id);
 			}
-			self.running.store(false, Ordering::SeqCst);
+			eprintln!("[queued] user message journal failed, prompt dropped: {error}");
+			let _ = self
+				.finish_turn(&turn_id, TurnStatus::Failed, Some(error), None)
+				.await;
 			return TurnInterrupt::Finished(Ok(()));
 		}
 		let (cancel_tx, cancel_rx) = watch::channel(false);
@@ -706,7 +785,6 @@ impl SessionActor {
 			.run_turn_interactive(input, &turn_id, cancel_rx, rx)
 			.await;
 		*self.lock_cancel_slot() = None;
-		self.running.store(false, Ordering::SeqCst);
 		self.merge_prompt_records(&shared_records);
 		if was_cancelled {
 			self.drop_pending_followups();
@@ -742,6 +820,7 @@ impl SessionActor {
 		let pending_rename = Arc::clone(&self.pending_rename);
 		let max_text_bytes = self.config.max_text_bytes;
 		let cancel_slot = self.cancel_slot.clone();
+		let rewind_tracker = Arc::clone(&self.rewind_tracker);
 		let records_for_turn = Arc::clone(&records);
 		// Snapshot taken the moment the turn future completes (below):
 		// a `turn.cancel` landing after the turn already finished must
@@ -841,11 +920,23 @@ impl SessionActor {
 							let _ = reply.send(Ok(()));
 						},
 						Some(ActorCommand::Rewind { seq, reply }) => {
-							// Cancel the running turn first (abort-drop: the
-							// caller drops queued prompts when applying the
-							// rewind), wind it down within the shutdown grace,
-							// then hand the truncation to the caller — the
-							// turn future still borrows `self` here.
+							// Validate first: an invalid seq must not
+							// abort the running turn. A valid seq cancels
+							// the turn (abort-drop: the caller drops
+							// queued prompts when applying the rewind),
+							// winds it down within the shutdown grace,
+							// then hands the truncation to the caller —
+							// the turn future still borrows `self` here.
+							let validation = {
+								let tracker = rewind_tracker
+									.lock()
+									.unwrap_or_else(std::sync::PoisonError::into_inner);
+								tracker.validate(seq)
+							};
+							if let Err(error) = validation {
+								let _ = reply.send(Err(error));
+								continue;
+							}
 							signal_cancel(&cancel_slot);
 							let _ = tokio::time::timeout(SHUTDOWN_TURN_GRACE, &mut turn).await;
 							return (TurnInterrupt::Rewind { seq, reply }, records, false);
@@ -1078,6 +1169,10 @@ impl SessionActor {
 	}
 
 	fn apply_history(&mut self, event: &JournalEvent) {
+		self.rewind_tracker
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.record(event);
 		// Live incremental fold: delegates to the single ports.rs match
 		// shared with bulk replay, so history/prompt_records cannot drift.
 		apply_history_event(
@@ -1859,6 +1954,14 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 	if !args.is_object() {
 		return Err(ApiError::invalid_request("tool arguments must be an object"));
 	}
+	// Depth-0 only (the nested xd:// invoker calls `tool.validate`
+	// directly): the internal ast_edit op form must reject here,
+	// before the policy gate can Ask on a call execute would refuse.
+	if name == "ast_edit" && args.get("op").is_some() {
+		return Err(ApiError::invalid_request(
+			"\"op\" is internal: resolve staged edits via write xd://resolve",
+		));
+	}
 	// All tools validate via their `Tool` impl (same messages).
 	let tool = shared_registry()
 		.by_name(name)
@@ -2027,12 +2130,22 @@ impl AppHost {
 				let params: SessionForkParams = parse_params(params)?;
 				validate_session_id(&params.session_id)?;
 				let _lifecycle = self.lifecycle_gate.lock().await;
-				// Snapshot-copy the source journal first (it may be the active session, even mid-turn): fork never mutates the source, and a failed copy leaves the live session untouched (legacy fork flushes, copies, then switches: crates/aragent/src/rpc/session.rs:1828-1830,1900).
+				// Stop the source actor before copying its journal: the
+				// actor owns the writer, so copying over a live (possibly
+				// mid-turn) actor races its appends (legacy fork flushes,
+				// copies, then switches:
+				// crates/aragent/src/rpc/session.rs:1828-1830,1900). A
+				// failed copy reopens the source (mirrors session.delete).
+				let was_active = self.close_active_if(&params.session_id).await;
 				let new_session_id = unique_id("s");
-				self
-					.store
-					.fork(&params.session_id, &new_session_id, params.at_seq)
-					.await?;
+				if let Err(error) =
+					self.store.fork(&params.session_id, &new_session_id, params.at_seq).await
+				{
+					if was_active {
+						let _ = self.open_session(&params.session_id).await;
+					}
+					return Err(error);
+				}
 				self.close_active().await;
 				let snapshot = self.open_session(&new_session_id).await?;
 				Ok(json!({"session": snapshot}))
@@ -2421,7 +2534,6 @@ impl AppHost {
 			return Ok(snapshot);
 		}
 		let (tx, rx) = mpsc::channel(16);
-		let running = Arc::new(AtomicBool::new(false));
 		let cancel_slot: CancelSlot = Arc::new(Mutex::new(None));
 		let mut actor = SessionActor::new(
 			session_id.to_string(),
@@ -2441,12 +2553,16 @@ impl AppHost {
 			self.sink.clone(),
 			self.config.clone(),
 			self.model_windows.clone(),
-			running,
 			cancel_slot.clone(),
 		);
 		actor.ask = self.ask.clone();
 		actor.web_search = self.web_search.clone();
 		actor.eval_kernel = self.eval_kernel_port();
+		actor
+			.rewind_tracker
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.rebuild(&events);
 		let join = tokio::spawn(actor.run(rx));
 		let active = ActiveSession { session_id: session_id.to_string(), tx, join, cancel_slot };
 		*self.active.lock().await = Some(active);
@@ -2552,7 +2668,7 @@ mod tests {
 	use serde_json::json;
 
 	use super::*;
-
+	use std::sync::atomic::{AtomicBool, Ordering};
 
 	#[test]
 	fn followup_queue_cap_drops_newest_beyond_eight() {
@@ -3442,7 +3558,6 @@ mod tests {
 			Arc::new(RecordingSink { events: Arc::new(Mutex::new(Vec::new())) }),
 			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 			Arc::new(std::sync::RwLock::new(HashMap::new())),
-			Arc::new(AtomicBool::new(false)),
 			Arc::new(Mutex::new(None)),
 		)
 	}
@@ -3826,11 +3941,11 @@ mod tests {
 	async fn bash_cwd_wraps_subshell_and_pty_async_rejected() {
 		assert_eq!(
 			bash_command_with_cwd("pwd", "sub", Some(std::path::Path::new("/ws"))),
-			"(cd -- '/ws/sub' && pwd\n)"
+			"(cd -- '/ws/sub' && (pwd\n))"
 		);
 		assert_eq!(
 			bash_command_with_cwd("pwd", "/abs/dir", Some(std::path::Path::new("/ws"))),
-			"(cd -- '/abs/dir' && pwd\n)"
+			"(cd -- '/abs/dir' && (pwd\n))"
 		);
 		let commands = Arc::new(Mutex::new(Vec::new()));
 		let shell: Arc<dyn Shell> = Arc::new(RecordingShell { commands: Arc::clone(&commands) });
@@ -3849,8 +3964,8 @@ mod tests {
 			.await
 			.expect("bash abs cwd");
 		let recorded = commands.lock().expect("commands").clone();
-		assert_eq!(recorded[0].0, "(cd -- 'sub' && pwd\n)", "relative cwd (no workspace root) unchanged");
-		assert_eq!(recorded[1].0, "(cd -- '/abs/dir' && pwd\n)");
+		assert_eq!(recorded[0].0, "(cd -- 'sub' && (pwd\n))", "relative cwd (no workspace root) unchanged");
+		assert_eq!(recorded[1].0, "(cd -- '/abs/dir' && (pwd\n))");
 		for key in ["pty", "async"] {
 			let err = actor
 				.execute_tool_inner("bash", &json!({"command": "pwd", key: true}), &cancel, "")
@@ -6562,7 +6677,6 @@ mod tests {
 			Arc::new(RecordingSink { events: Arc::new(Mutex::new(Vec::new())) }),
 			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 			Arc::new(std::sync::RwLock::new(HashMap::new())),
-			Arc::new(AtomicBool::new(false)),
 			Arc::new(Mutex::new(None)),
 		)
 	}
@@ -6637,7 +6751,6 @@ mod tests {
 			Arc::new(RecordingSink { events: Arc::new(Mutex::new(Vec::new())) }),
 			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 			Arc::new(std::sync::RwLock::new(HashMap::new())),
-			Arc::new(AtomicBool::new(false)),
 			Arc::new(Mutex::new(None)),
 		);
 		let (_cancel_tx, cancel_rx) = watch::channel(false);
@@ -6717,7 +6830,6 @@ mod tests {
 			Arc::new(RecordingSink { events: Arc::new(Mutex::new(Vec::new())) }),
 			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 			Arc::new(std::sync::RwLock::new(HashMap::new())),
-			Arc::new(AtomicBool::new(false)),
 			Arc::new(Mutex::new(None)),
 		);
 		let (_cancel_tx, cancel_rx) = watch::channel(false);

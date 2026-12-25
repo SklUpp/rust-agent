@@ -1,11 +1,10 @@
 use std::sync::Arc;
 
 use crate::{
-	domain::{civil_from_days, Message, MessageRole},
+	domain::{civil_from_days, now_ms, Message, MessageRole},
 	engine::{EngineConfig, SessionActor},
-	ports::Workspace,
+	ports::{Workspace, COMPACTION_SUMMARY_PREFIX, COMPACTION_SUMMARY_UNAVAILABLE},
 };
-
 /// Context-file assembly caps (minimal-adapter decisions, no TS equivalent
 /// bound exists upstream; these only guard prompt size): at most 8 files,
 /// 16 KiB per file, 64 KiB of context-file content per request.
@@ -14,10 +13,10 @@ pub(crate) const MAX_CONTEXT_FILE_BYTES: usize = 16 * 1024;
 const MAX_CONTEXT_TOTAL_BYTES: usize = 64 * 1024;
 
 fn current_date_ymd() -> String {
-	let days = std::time::SystemTime::now()
-		.duration_since(std::time::UNIX_EPOCH)
-		.map(|d| d.as_secs() / 86400)
-		.unwrap_or(0) as i64;
+	// The crate's shared clock helper (`domain::now_ms`, the same one
+	// journal timestamps use) instead of a direct `SystemTime::now()`
+	// here, so date derivation has a single time source.
+	let days = (now_ms() / 86_400_000) as i64;
 	let (year, month, day) = civil_from_days(days);
 	format!("{year:04}-{month:02}-{day:02}")
 }
@@ -26,7 +25,15 @@ fn current_date_ymd() -> String {
 /// message (OMP TS `date-cwd-reminder.ts` behavior): never journaled, keeps
 /// the system blocks byte-stable across steps of a turn.
 pub(crate) fn prepended_first_user(history: &[Message], cwd: &str) -> Option<(usize, Message)> {
-	let index = history.iter().position(|message| message.role == MessageRole::User)?;
+	// First *real* user message: a folded compaction summary (or its
+	// unavailable marker) is also role `User` at the head, but the
+	// date/workspace reminder belongs on the user's own first prompt,
+	// not on the synthetic summary copy.
+	let index = history.iter().position(|message| {
+		message.role == MessageRole::User
+			&& !message.text.starts_with(COMPACTION_SUMMARY_PREFIX)
+			&& message.text != COMPACTION_SUMMARY_UNAVAILABLE
+	})?;
 	let mut message = history[index].clone();
 	message.text =
 		format!("Date (UTC): {}\nWorkspace: {}\n\n{}", current_date_ymd(), cwd, message.text);
@@ -213,7 +220,10 @@ impl SessionActor {
 			append = Self::read_context_file(&workspace, ".omp/APPEND_SYSTEM.md").await;
 		}
 		if !blocks.is_empty() || !files.is_empty() || append.is_some() {
-			let mut block = format!("## Workspace\n- workspace: {}\n\nThe following project context files are part of the workspace instructions and MUST be followed:", workspace_name);
+			let mut block = format!("## Workspace\n- workspace: {}", workspace_name);
+			if !files.is_empty() {
+				block.push_str("\n\nThe following project context files are part of the workspace instructions and MUST be followed:");
+			}
 			if !model.trim().is_empty() {
 				block.push_str(&format!("\n- Model: {}", model.trim()));
 			}

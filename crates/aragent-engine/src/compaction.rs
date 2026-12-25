@@ -1,9 +1,12 @@
-use std::sync::Arc;
+use std::{
+	sync::Arc,
+	time::{Duration, Instant},
+};
 
 use crate::{
 	domain::{EventKind, Message, MessageRole, ModelRequest},
 	engine::SessionActor,
-	ports::{COMPACTION_SUMMARY_PREFIX, CancelSignal, estimate_message_tokens},
+	ports::{COMPACTION_SUMMARY_PREFIX, CancelSignal, ModelGateway, estimate_message_tokens},
 };
 
 /// Default compaction trigger percent (`EngineConfig` override wins).
@@ -21,6 +24,39 @@ const MAX_COMPACTION_INPUT_CHARS: usize = 256 * 1024;
 /// compaction.ts:847-930 `generateSummary`, narrowed to one call with a
 /// structured goals/decisions/files/next-steps shape).
 const COMPACTION_SYSTEM_PROMPT: &str = "You summarize coding-agent conversations so the agent can continue with only your summary plus recent messages. Be faithful: never invent goals, decisions, files, or results that are not in the conversation. Write a compact structured summary with exactly these sections:\n## Goals\n## Decisions\n## Files and commands\n## Current state\n## Next steps\nInclude concrete file paths, identifiers, and error messages where they matter. Omit pleasantries and verbatim tool output unless a specific value must be preserved.";
+/// Fallback model window used only until a real one is known (the
+/// gateway's learned windows or `models.list`): 128k is the legacy
+/// `DEFAULT_CONTEXT_FALLBACK` (`crates/aragent/src/catalog.rs`), so a
+/// turn that streams before any `models.list` RPC populated the cache
+/// can still trigger compaction instead of never compacting.
+const FALLBACK_CONTEXT_WINDOW_TOKENS: u64 = 128_000;
+/// Silence after a failed summarizer call (error or empty reply):
+/// without it every step boundary retries the same failing call
+/// against the same over-threshold history.
+const COMPACTION_ERROR_COOLDOWN: Duration = Duration::from_secs(60);
+
+/// Walks back over per-message estimates to the first boundary at or
+/// past `keep_recent` tokens. A user boundary is a turn boundary
+/// (assistant + tool results never split); with `assistant_too` an
+/// assistant row also qualifies — its tool results follow it inside
+/// the kept tail, so pairing survives, only its prompting user row is
+/// folded into the summary.
+fn find_compaction_cut(
+	history: &[Message],
+	keep_recent: u64,
+	assistant_too: bool,
+) -> Option<(usize, u64)> {
+	let mut acc = 0u64;
+	for idx in (0..history.len()).rev() {
+		acc = acc.saturating_add(estimate_message_tokens(&history[idx]));
+		let boundary = history[idx].role == MessageRole::User
+			|| (assistant_too && history[idx].role == MessageRole::Assistant);
+		if acc >= keep_recent && boundary && idx > 0 {
+			return Some((idx, acc));
+		}
+	}
+	None
+}
 
 impl SessionActor {
 	/// Automatic history compaction, run only at step boundaries (loop
@@ -32,9 +68,11 @@ impl SessionActor {
 	/// reserves 15% of the window, `effectiveReserveTokens`
 	/// compaction.ts:307-308). Retention: walk back over per-message
 	/// estimates until the kept tail reaches the keep-recent budget,
-	/// cutting only at a user boundary so a turn (assistant + its tool
-	/// results) is never split — deliberately narrower than OMP TS
-	/// `findCutPoint` (compaction.ts:504-563). The dropped prefix is
+	/// preferring a user boundary so a turn (assistant + its tool
+	/// results) is never split, and falling back to an assistant
+	/// boundary only when no user cut reaches the budget —
+	/// deliberately narrower than OMP TS `findCutPoint`
+	/// (compaction.ts:504-563). The dropped prefix is
 	/// summarized with one dedicated model call through the existing
 	/// gateway port; success journals one `session.compacted` event
 /// (the fold then replaces the prefix with the framed summary),
@@ -43,8 +81,12 @@ impl SessionActor {
 /// failure, response usage on empty) is still journaled as a
 /// synthetic assistant row for `turn_id`, so session folds count
 /// tokens the provider charged for the summarizer call.
-	/// Single-flight via `compaction_in_flight`; corrupt/read-only
-	/// sessions never reach an actor, so they never compact.
+	/// Single-flight via `compaction_in_flight`, set around the
+	/// awaited summarize+journal call and reset unconditionally after
+	/// it; after a summarizer error/empty reply a cooldown deadline
+	/// on the actor suppresses retries until it expires;
+	/// corrupt/read-only sessions never reach an actor, so they never
+	/// compact.
 	pub(crate) async fn maybe_compact_history(
 		&mut self,
 		model_id: &str,
@@ -55,12 +97,32 @@ impl SessionActor {
 		if self.compaction_in_flight {
 			return;
 		}
+		if self
+			.compaction_cooldown_until
+			.is_some_and(|deadline| deadline > Instant::now())
+		{
+			return;
+		}
 		let Some(ctx) = self.last_context.clone() else {
 			return;
 		};
-		let Some(window) = ctx.window.filter(|w| *w > 0) else {
-			return;
-		};
+		// Window: the last reply's window when known, else whatever
+		// the gateway has already learned (a turn can stream before
+		// any `models.list` RPC populated the engine cache), else the
+		// legacy 128k fallback — without one of these compaction
+		// could never trigger on such a turn at all.
+		let window = ctx
+			.window
+			.filter(|w| *w > 0)
+			.or_else(|| {
+				self
+					.model
+					.known_model_windows()
+					.get(model_id)
+					.copied()
+					.filter(|w| *w > 0)
+			})
+			.unwrap_or(FALLBACK_CONTEXT_WINDOW_TOKENS);
 		// Cross-multiply instead of comparing the integer-floored
 		// display percent: 84.9% of the window must still trigger an
 		// 85% threshold only when it truly reaches it.
@@ -77,20 +139,13 @@ impl SessionActor {
 			.compaction_keep_recent_tokens
 			.max(1)
 			.min((window / 4).max(1));
-		let mut acc = 0u64;
-		let mut cut_idx = None;
-		let mut tail_tokens = 0u64;
-		for idx in (0..self.history.len()).rev() {
-			acc = acc.saturating_add(estimate_message_tokens(&self.history[idx]));
-			if acc >= keep_recent && self.history[idx].role == MessageRole::User && idx > 0 {
-				cut_idx = Some(idx);
-				// `acc` is exactly Σ estimate(history[cut_idx..]): reuse
-				// it as the kept-tail tokens instead of re-estimating.
-				tail_tokens = acc;
-				break;
-			}
-		}
-		let Some(cut_idx) = cut_idx else {
+		// `acc` from the finder is exactly Σ estimate(history[cut..]):
+		// reused as the kept-tail tokens instead of re-estimating.
+		// User boundaries win; assistant boundaries are the fallback
+		// for histories with no user cut at the budget.
+		let Some((cut_idx, tail_tokens)) = find_compaction_cut(&self.history, keep_recent, false)
+			.or_else(|| find_compaction_cut(&self.history, keep_recent, true))
+		else {
 			return;
 		};
 		// Anti re-trigger loop: a prefix holding only the previous
@@ -141,6 +196,25 @@ impl SessionActor {
 				input_truncated = true;
 				break 'build;
 			}
+			// Reasoning and attachment metadata survive into the
+			// summary input (attachment bytes do not: the summarizer
+			// is a text call, so only kind/name/size are named).
+			let mut extra = String::new();
+			if !message.reasoning.is_empty() {
+				extra.push_str(&format!("[reasoning] {}\n", message.reasoning));
+			}
+			for attachment in &message.attachments {
+				extra.push_str(&format!(
+					"[attachment] {} {} ({} base64 chars)\n",
+					attachment.kind,
+					attachment.name.as_deref().unwrap_or("<unnamed>"),
+					attachment.data_base64.len()
+				));
+			}
+			if !extra.is_empty() && !push_capped(&mut conversation, &extra) {
+				input_truncated = true;
+				break 'build;
+			}
 			for call in &message.tool_calls {
 				let chunk = format!("[tool call] {} {}\n", call.name, call.arguments);
 				if !push_capped(&mut conversation, &chunk) {
@@ -152,8 +226,13 @@ impl SessionActor {
 		if input_truncated {
 			conversation.push_str("\n[…truncated for summarization]");
 		}
+		// A literal closing fence inside the summarized text must not
+		// terminate the fenced blocks early (prompt injection via
+		// recovered conversation/tool content).
+		let conversation = conversation.replace("</conversation>", "<\\/conversation>");
 		let mut user_prompt = String::new();
 		if let Some(previous) = &previous_summary {
+			let previous = previous.replace("</previous-summary>", "<\\/previous-summary>");
 			user_prompt.push_str(&format!(
 				"<previous-summary>\n{previous}\n</previous-summary>\n\nUpdate that summary with the new conversation below: merge, do not nest headings.\n\n"
 			));
@@ -162,7 +241,42 @@ impl SessionActor {
 			"<conversation>\n{conversation}\n</conversation>\n\nWrite the structured summary now (Goals / Decisions / Files and commands / Current state / Next steps)."
 		));
 		let tokens_before = ctx.used_tokens;
+		// Single-flight: set around the awaited summarize+journal call
+		// and reset unconditionally after it. No guard value is held
+		// across the await (a raw-pointer guard broke the Send-ness of
+		// the actor future); the extracted method's early returns
+		// cannot skip the reset because control always returns here.
 		self.compaction_in_flight = true;
+		self
+			.summarize_and_journal_compaction(
+				model_id,
+				turn_id,
+				cancel,
+				system_tokens,
+				compacted_until_seq,
+				tokens_before,
+				tail_tokens,
+				user_prompt,
+			)
+			.await;
+		self.compaction_in_flight = false;
+	}
+
+	/// Summarizes the dropped prefix and journals the compaction (or
+	/// the billed-usage fallback on failure/empty). Called with
+	/// `compaction_in_flight` already set by `maybe_compact_history`,
+	/// which resets it after this returns.
+	async fn summarize_and_journal_compaction(
+		&mut self,
+		model_id: &str,
+		turn_id: &str,
+		cancel: &CancelSignal,
+		system_tokens: u64,
+		compacted_until_seq: u64,
+		tokens_before: u64,
+		tail_tokens: u64,
+		user_prompt: String,
+	) {
 		let request = ModelRequest {
 			model: model_id.to_string(),
 			system_messages: Vec::new(),
@@ -189,7 +303,7 @@ impl SessionActor {
 						eprintln!("[compaction] failed-usage journal failed: {journal_error}");
 					}
 				}
-				self.compaction_in_flight = false;
+				self.compaction_cooldown_until = Some(Instant::now() + COMPACTION_ERROR_COOLDOWN);
 				return;
 			},
 		};
@@ -201,9 +315,10 @@ impl SessionActor {
 			{
 				eprintln!("[compaction] empty-usage journal failed: {journal_error}");
 			}
-			self.compaction_in_flight = false;
+			self.compaction_cooldown_until = Some(Instant::now() + COMPACTION_ERROR_COOLDOWN);
 			return;
 		}
+		self.compaction_cooldown_until = None;
 		// `estimate_message_tokens(compaction_summary_message(&summary))`
 		// without building the framed message: that message is text-only,
 		// so its estimate is framed-length/4 + 1.
@@ -226,7 +341,6 @@ impl SessionActor {
 				usage: compaction_usage,
 			})
 			.await;
-		self.compaction_in_flight = false;
 		if let Err(error) = appended {
 			eprintln!("[compaction] journal append failed, history kept: {error}");
 		}

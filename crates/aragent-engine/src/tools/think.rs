@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::{
 	args::{ensure_only_keys, required_str},
 	domain::{ApiError, Result},
-	ports::{Tool, ToolContext, ToolExecution, is_cancelled},
+	ports::{Tool, ToolConcurrency, ToolContext, ToolExecution, is_cancelled},
 };
 /// `think` tool: stateless scratchpad (legacy
 /// `crates/pi-agent/src/tools/think.rs:51-62` — the result is the
@@ -33,6 +33,10 @@ impl Tool for ThinkTool {
 			"required": ["thoughts"],
 			"additionalProperties": false
 		})
+	}
+
+	fn concurrency(&self) -> ToolConcurrency {
+		ToolConcurrency::Shared
 	}
 
 	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {

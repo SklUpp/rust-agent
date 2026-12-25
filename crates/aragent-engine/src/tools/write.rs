@@ -127,7 +127,11 @@ impl Tool for WriteTool {
 /// Fold one nested execution into the outer result: content/error pass
 /// through verbatim, and the inner outcome is recorded under
 /// `details["nested"][0]` (merged into the inner details object when
-/// it is one, mirroring OMP's `details.xdev.inner` shape).
+/// it is one, mirroring OMP's `details.xdev.inner` shape). The nested
+/// entry deliberately omits `details`: the outer result already
+/// carries the inner details merged at top level (the shape UI
+/// consumers read), and embedding a second copy in the entry would
+/// duplicate it at every `xd://` nesting level (2^d growth).
 fn wrap_nested(ctx: &ToolContext<'_>, name: &str, inner: ToolExecution) -> ToolExecution {
 	let content = inner.content.clone().unwrap_or_default();
 	let (nested_content, nested_truncated) = truncate_head(&content, ctx.max_output_bytes);
@@ -136,20 +140,17 @@ fn wrap_nested(ctx: &ToolContext<'_>, name: &str, inner: ToolExecution) -> ToolE
 		"ok": inner.ok,
 		"content": nested_content,
 		"truncated": inner.truncated || nested_truncated,
-		"details": inner.details.clone(),
 	});
 	if let Some(error) = &inner.error {
-		entry["error"] = json!({"code": format!("{:?}", error.code), "message": error.message});
+		entry["error"] = json!({"code": error.code.as_str(), "message": error.message});
 	}
-	let mut details = match inner.details.clone() {
+	let details = Some(match inner.details.clone() {
 		Some(Value::Object(mut map)) => {
 			map.insert("nested".to_string(), json!([entry]));
 			Value::Object(map)
 		},
 		other => json!({"inner": other, "nested": [entry]}),
-	};
-	// Keep the merged details node referenced from the result below.
-	let details = Some(std::mem::take(&mut details));
+	});
 	ToolExecution {
 		ok: inner.ok,
 		content: inner.content,

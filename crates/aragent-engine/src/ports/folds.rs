@@ -121,17 +121,20 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 	let mut seen_user_turns: HashSet<String> = HashSet::new();
 	let mut user_turn_order: Vec<String> = Vec::new();
 	let mut user_seq: HashMap<String, u64> = HashMap::new();
-	let mut result_call_ids: HashSet<String> = HashSet::new();
-	let mut seen_call_ids: HashSet<String> = HashSet::new();
-	let mut call_order: Vec<String> = Vec::new();
-	let mut call_seq: HashMap<String, u64> = HashMap::new();
+	// Tool-call identity is scoped per turn: call ids may repeat
+	// across turns, and a result in one turn must never resolve (or
+	// hide the interruption of) a same-id call in another turn.
+	let mut result_calls: HashSet<(String, String)> = HashSet::new();
+	let mut seen_calls: HashSet<(String, String)> = HashSet::new();
+	let mut call_order: Vec<(String, String)> = Vec::new();
+	let mut call_seq: HashMap<(String, String), u64> = HashMap::new();
 	let mut turns: Vec<TurnSummary> = Vec::new();
 	let mut index_by_id: HashMap<String, usize> = HashMap::new();
 	let mut stats = SessionStats::default();
 	let mut seen_turns: HashSet<String> = HashSet::new();
 	let mut usage_total: Option<ModelUsage> = None;
 	let mut timeline: Vec<TimelineItem> = Vec::new();
-	let mut tool_index: HashMap<String, usize> = HashMap::new();
+	let mut tool_index: HashMap<(String, String), usize> = HashMap::new();
 	let mut todo_phases: Vec<Value> = Vec::new();
 	let mut last_model: Option<String> = None;
 	let mut last_usage: Option<(ModelUsage, Option<String>, u64)> = None;
@@ -181,15 +184,19 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 			},
 			EventKind::AssistantMessage { turn_id, data } => {
 				for call in &data.tool_calls {
-					if !call_seq.contains_key(call.id.as_str()) {
-						call_seq.insert(call.id.clone(), event.seq);
-					}
-					if insert_seen(&mut seen_call_ids, &call.id) {
-						call_order.push(call.id.clone());
+					let key = (turn_id.to_string(), call.id.clone());
+					call_seq.entry(key.clone()).or_insert(event.seq);
+					if seen_calls.insert(key.clone()) {
+						call_order.push(key);
 					}
 				}
 				insert_seen(&mut seen_turns, turn_id);
-				stats.assistant_messages += 1;
+				// Synthetic rows still fold usage below, but they are
+				// not assistant messages (and never `last_model`):
+				// the timeline hides them entirely.
+				if !data.synthetic {
+					stats.assistant_messages += 1;
+				}
 				stats.tool_calls += data.tool_calls.len() as u64;
 				if let Some(usage) = &data.usage {
 					add_usage(&mut usage_total, usage);
@@ -224,7 +231,7 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 						attachments: Vec::new(),
 					});
 					for call in &data.tool_calls {
-						tool_index.insert(call.id.clone(), timeline.len());
+						tool_index.insert((turn_id.to_string(), call.id.clone()), timeline.len());
 						timeline.push(TimelineItem::Tool {
 							seq: event.seq,
 							ts: event.ts,
@@ -252,12 +259,13 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 				}
 				if let Some(model) = &data.model
 					&& !model.is_empty()
+					&& !data.synthetic
 				{
 					last_model = Some(model.clone());
 				}
 			},
 			EventKind::ToolResult { turn_id, data } => {
-				insert_seen(&mut result_call_ids, &data.call_id);
+				result_calls.insert((turn_id.to_string(), data.call_id.clone()));
 				insert_seen(&mut seen_turns, turn_id);
 				stats.tool_results += 1;
 				if !data.ok {
@@ -268,7 +276,7 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 				if !data.ok {
 					turns[index].tool_errors += 1;
 				}
-				match tool_index.get(&data.call_id).copied() {
+				match tool_index.get(&(turn_id.to_string(), data.call_id.clone())).copied() {
 					Some(index) => {
 						if let TimelineItem::Tool {
 							content,
@@ -297,7 +305,7 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 						}
 					},
 					None => {
-						tool_index.insert(data.call_id.clone(), timeline.len());
+						tool_index.insert((turn_id.to_string(), data.call_id.clone()), timeline.len());
 						timeline.push(TimelineItem::Tool {
 							seq: event.seq,
 							ts: event.ts,
@@ -406,11 +414,13 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 		.filter(|turn_id| !finished_turns.contains(turn_id.as_str()))
 		.cloned()
 		.collect();
-	let mut interrupted_calls: Vec<String> = call_order
+	let mut interrupted_pairs: Vec<(String, String)> = call_order
 		.iter()
-		.filter(|call_id| !result_call_ids.contains(call_id.as_str()))
+		.filter(|key| !result_calls.contains(*key))
 		.cloned()
 		.collect();
+	let mut interrupted_calls: Vec<String> =
+		interrupted_pairs.iter().map(|(_, call_id)| call_id.clone()).collect();
 	for summary in &mut turns {
 		if summary.status == "open"
 			&& seen_user_turns.contains(summary.turn_id.as_str())
@@ -423,17 +433,19 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 	// so a reopened session renders them settled (cancelled) without
 	// clients re-deriving it; `finished` stays `false` and
 	// `duration_ms` stays `None` (no durable result was measured).
-	let interrupted: HashSet<String> = interrupted_calls.iter().cloned().collect();
+	let interrupted: HashSet<(String, String)> = interrupted_pairs.iter().cloned().collect();
 	for item in &mut timeline {
-		if let TimelineItem::Tool { call_id, ts, finished_at, .. } = item
-			&& interrupted.contains(call_id.as_str())
+		if let TimelineItem::Tool { turn_id, call_id, ts, finished_at, .. } = item
+			&& interrupted.contains(&(turn_id.clone(), call_id.clone()))
 		{
 			*finished_at = Some(*ts);
 		}
 	}
 	if let Some(boundary) = fork_boundary {
-		interrupted_calls
-			.retain(|id| call_seq.get(id.as_str()).is_none_or(|seq| *seq > boundary));
+		interrupted_pairs
+			.retain(|key| call_seq.get(key).is_none_or(|seq| *seq > boundary));
+		interrupted_calls =
+			interrupted_pairs.iter().map(|(_, call_id)| call_id.clone()).collect();
 		interrupted_turns
 			.retain(|id| user_seq.get(id.as_str()).is_none_or(|seq| *seq > boundary));
 		for summary in &mut turns {
@@ -454,6 +466,10 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 			}
 		}
 	}
+	// The snapshot list carries bare call ids with no turn scope, so
+	// an id interrupted in several turns appears once (first-seen).
+	let mut seen_interrupted_ids: HashSet<String> = HashSet::new();
+	interrupted_calls.retain(|call_id| seen_interrupted_ids.insert(call_id.clone()));
 
 	stats.turns = seen_turns.len() as u64;
 	if let Some(total) = usage_total {
@@ -728,8 +744,9 @@ mod tests {
 			finished(5, "t1"),
 			user(6, "t2"),
 			assistant(7, "t2", "m2", 30, &["c2"], false),
-			// Synthetic tail: billed (stats/turn/last_model) but projects
-			// no history or timeline row and is not a usage candidate.
+			// Synthetic tail: usage still folds into stats/turn, but it
+			// is not counted as an assistant message, never becomes
+			// last_model, and projects no history/timeline row.
 			assistant(8, "t2", "m-synth", 99, &[], true),
 		];
 		let fold = fold_open_session(&events, None);
@@ -767,13 +784,13 @@ mod tests {
 		assert_eq!(row_seq_ts(&fold.timeline[2]), (2, 200));
 		assert_eq!(fold.stats.turns, 2);
 		assert_eq!(fold.stats.user_messages, 2);
-		assert_eq!(fold.stats.assistant_messages, 4);
+		assert_eq!(fold.stats.assistant_messages, 3);
 		assert_eq!(fold.stats.tool_calls, 2);
 		assert_eq!(fold.stats.tool_results, 1);
 		assert_eq!(fold.stats.tokens_in, Some(159));
 		assert_eq!(fold.stats.total_tokens, Some(159));
 		assert_eq!(fold.stats.compactions, 0);
-		assert_eq!(fold.last_model.as_deref(), Some("m-synth"));
+		assert_eq!(fold.last_model.as_deref(), Some("m2"));
 		assert_eq!(
 			fold.last_usage.as_ref().map(|(_, model, seq)| (model.as_deref(), *seq)),
 			Some((Some("m2"), 7))
@@ -1001,5 +1018,36 @@ mod tests {
 		// `finished_at` (= call-site ts) and no measured duration.
 		assert_eq!(row("c2"), Some((false, Some(500), None)));
 		assert_eq!(fold.interrupted_calls, vec!["c2".to_string()]);
+	}
+
+	#[test]
+	fn repeated_call_id_across_turns_scopes_results_and_interruption() {
+		let events = vec![
+			user(1, "t1"),
+			assistant(2, "t1", "m1", 0, &["c1"], false),
+			tool_result(3, "t1", "c1", Some("probe"), None),
+			user(4, "t2"),
+			assistant(5, "t2", "m1", 0, &["c1"], false),
+		];
+		let fold = fold_open_session(&events, None);
+		// The turn-1 result must not hide turn 2's same-id call.
+		assert_eq!(fold.interrupted_calls, vec!["c1".to_string()]);
+		let tools: Vec<(String, bool, Option<u64>)> = fold
+			.timeline
+			.iter()
+			.filter_map(|item| match item {
+				TimelineItem::Tool { call_id, finished, finished_at, .. } => {
+					Some((call_id.clone(), *finished, *finished_at))
+				},
+				_ => None,
+			})
+			.collect();
+		assert_eq!(
+			tools,
+			vec![
+				("c1".to_string(), true, Some(300)),
+				("c1".to_string(), false, Some(500)),
+			]
+		);
 	}
 }

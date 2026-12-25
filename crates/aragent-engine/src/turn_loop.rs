@@ -4,7 +4,7 @@ use std::{
 		Arc, Mutex,
 		atomic::{AtomicBool, AtomicU32, Ordering},
 	},
-	time::Instant,
+	time::{Duration, Instant},
 };
 
 use crate::{
@@ -20,6 +20,19 @@ use crate::{
 		is_cancelled, tool_definitions, wait_cancelled,
 	},
 };
+
+/// Hard cap on one retry sleep: a provider-supplied `Retry-After`
+/// (or any computed backoff) must never park a turn unbounded.
+const MAX_RETRY_SLEEP: Duration = Duration::from_secs(60);
+
+/// Retry sleep for a 1-based `attempt`: exponential backoff
+/// (500ms doubling, exponent capped) plus jitter, floored by the
+/// provider's `Retry-After`, capped at [`MAX_RETRY_SLEEP`].
+fn retry_sleep(attempt: u32, retry_after: Duration, jitter_ms: u64) -> Duration {
+	Duration::from_millis((500u64 << attempt.saturating_sub(1).min(4)) + jitter_ms)
+		.max(retry_after)
+		.min(MAX_RETRY_SLEEP)
+}
 
 /// Mutable per-turn bookkeeping folded across steps/attempts of one
 /// `run_turn`: step and empty-stop counters plus billed usage/reasoning
@@ -112,7 +125,18 @@ impl DeltaCollector {
 		let attempt_emitted = Arc::clone(&self.attempt_emitted);
 		let first_delta_at = Arc::clone(&self.first_delta_at);
 		Arc::new(move |delta: ModelDelta| {
-			{
+			// Only a delta that will actually be emitted counts as
+			// the first delta (TTFT); empty provider chunks must
+			// not stamp `first_delta_at` early.
+			let has_content = match &delta {
+				ModelDelta::Text(text) | ModelDelta::Reasoning(text) => !text.is_empty(),
+				ModelDelta::ToolArguments { id, name, arguments_delta } => {
+					!arguments_delta.is_empty()
+						|| id.as_ref().is_some_and(|value| !value.is_empty())
+						|| name.as_ref().is_some_and(|value| !value.is_empty())
+				},
+			};
+			if has_content {
 				let mut slot = first_delta_at
 					.lock()
 					.unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -405,9 +429,7 @@ impl SessionActor {
 							.unwrap_or(0),
 					)
 					.unwrap_or(0);
-					let backoff =
-						std::time::Duration::from_millis((500u64 << (attempt - 1).min(4)) + jitter_ms)
-							.max(retry_after);
+					let backoff = retry_sleep(attempt, retry_after, jitter_ms);
 					let mut cancel_wait = cancel.clone();
 					tokio::select! {
 						_ = tokio::time::sleep(backoff) => {},
@@ -703,5 +725,45 @@ impl SessionActor {
 			));
 		}
 		Ok(BatchOutcome::Continue)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	struct NullSink;
+
+	impl EventSink for NullSink {
+		fn emit(&self, _event: AgentEvent) {}
+	}
+
+	#[test]
+	fn retry_sleep_caps_at_sixty_seconds_and_honors_smaller_retry_after() {
+		assert_eq!(retry_sleep(1, Duration::from_secs(3600), 0), Duration::from_secs(60));
+		assert_eq!(retry_sleep(1, Duration::from_secs(5), 0), Duration::from_secs(5));
+		assert_eq!(retry_sleep(5, Duration::ZERO, 250), Duration::from_millis(8250));
+	}
+
+	#[test]
+	fn first_delta_at_ignores_empty_deltas() {
+		let collector =
+			DeltaCollector::new(Arc::new(NullSink), Arc::from("s"), Arc::from("t"));
+		let on_delta = collector.callback();
+		on_delta(ModelDelta::Text(String::new()));
+		on_delta(ModelDelta::Reasoning(String::new()));
+		on_delta(ModelDelta::ToolArguments {
+			slot: 0,
+			id: None,
+			name: None,
+			arguments_delta: String::new(),
+		});
+		assert!(collector.first_delta().is_none(), "empty deltas must not stamp TTFT");
+		on_delta(ModelDelta::Text("hi".to_string()));
+		assert!(collector.first_delta().is_some());
+
+		let _ = collector.begin_attempt();
+		on_delta(ModelDelta::Reasoning("thinking".to_string()));
+		assert!(collector.first_delta().is_some());
 	}
 }

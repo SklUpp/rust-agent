@@ -20,25 +20,42 @@ pub struct PromptRecord {
 pub const MAX_PROMPT_RECORDS: usize = 512;
 
 /// Evicts oldest journaled records until at most [`MAX_PROMPT_RECORDS`]
-/// remain. Insertion order for journaled records is journal-seq order, so
-/// the minimum seq is the FIFO head.
+/// remain. Journal seqs are unique per record and insertion order for
+/// journaled records is journal-seq order, so the minimum seq is the
+/// FIFO head. Linear: one `select_nth_unstable` partition puts the
+/// `excess` smallest seqs first (instead of rescanning for the minimum
+/// on every eviction, which was quadratic past the cap); among the
+/// evicted, relative order is unspecified, exactly as the old
+/// repeated-minimum loop left it in a hash map.
 pub fn evict_oldest_prompt_records(records: &mut HashMap<String, PromptRecord>) {
-	loop {
-		if records.values().filter(|record| record.seq.is_some()).count() <= MAX_PROMPT_RECORDS {
-			break;
-		}
-		let oldest = records
-			.iter()
-			.filter_map(|(prompt_id, record)| record.seq.map(|seq| (seq, prompt_id)))
-			.min_by_key(|(seq, _)| *seq)
-			.map(|(_, prompt_id)| prompt_id.clone());
-		match oldest {
-			Some(prompt_id) => {
-				records.remove(&prompt_id);
-			},
-			None => break,
-		}
+	let mut journaled: Vec<(u64, String)> = records
+		.iter()
+		.filter_map(|(prompt_id, record)| record.seq.map(|seq| (seq, prompt_id.clone())))
+		.collect();
+	let excess = journaled.len().saturating_sub(MAX_PROMPT_RECORDS);
+	if excess == 0 {
+		return;
 	}
+	journaled.select_nth_unstable_by_key(excess - 1, |(seq, _)| *seq);
+	for (_, prompt_id) in &journaled[..excess] {
+		records.remove(prompt_id);
+	}
+}
+
+/// Whether a tool result is a todo-state write: the tool `name` says
+/// `todo` (new journals), or a legacy journal recorded no name and the
+/// details carry both `phases` and `op` (the shape `execute_todo`
+/// writes). The history fold here is the single owner of this
+/// recognition; `ports::folds` still carries an identical inline copy
+/// (outside this change's write set) to be deduped onto this helper
+/// by its owner.
+#[must_use]
+pub fn is_todo_tool_result(data: &crate::domain::ToolResultData) -> bool {
+	data.name.as_deref() == Some("todo")
+		|| (data.name.is_none()
+			&& data.details.as_ref().is_some_and(|details| {
+				details.get("phases").is_some() && details.get("op").is_some()
+			}))
 }
 
 /// Pure journal-to-actor-state projection: history plus the prompt
@@ -163,10 +180,23 @@ pub fn apply_history_event(
 		// `compacted_until_seq`, which sweeps the leading summary into
 		// the dropped prefix.
 		EventKind::ContextCompacted { summary, compacted_until_seq, .. } => {
+			// Clamp both drains to the shorter vector so a length
+			// desync (e.g. `sanitize_history_with_seqs` returned an
+			// empty seq vec for unalignable input) degrades to a
+			// conservative partial fold instead of panicking
+			// mid-replay or inventing seqs: both vectors drain and
+			// insert in lockstep from the head, so repeated folds
+			// still replace (never stack) the leading summary. In
+			// practice the paired pushes above keep lengths equal.
+			// `compacted_until_seq` itself is journal-written by the
+			// live compaction path from a length-checked actor, so it
+			// is a real seq here, never a sanitizer-fabricated one.
 			let keep_from = history_seqs
 				.iter()
 				.rposition(|seq| *seq <= *compacted_until_seq)
-				.map_or(0, |index| index + 1);
+				.map_or(0, |index| index + 1)
+				.min(messages.len())
+				.min(history_seqs.len());
 			messages.drain(..keep_from);
 			history_seqs.drain(..keep_from);
 			if summary.trim().is_empty() {
@@ -215,12 +245,7 @@ pub fn todo_phases_from_events(events: &[JournalEvent]) -> Vec<Value> {
 			if !data.ok {
 				continue;
 			}
-			let is_todo = data.name.as_deref() == Some("todo")
-				|| (data.name.is_none()
-					&& data.details.as_ref().is_some_and(|details| {
-						details.get("phases").is_some() && details.get("op").is_some()
-					}));
-			if is_todo {
+			if is_todo_tool_result(data) {
 				if let Some(array) = data
 						.details
 						.as_ref()

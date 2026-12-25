@@ -8,7 +8,7 @@ use crate::{
 		truncate_head,
 	},
 	domain::{ApiError, Result},
-	ports::{Tool, ToolContext, ToolExecution, WebSearchRequest, is_cancelled},
+	ports::{Tool, ToolConcurrency, ToolContext, ToolExecution, WebSearchRequest, is_cancelled},
 };
 
 /// Default/max result counts (legacy web_search.rs:53-55 defaults).
@@ -24,7 +24,7 @@ impl Tool for WebSearchTool {
 	}
 
 	fn description(&self) -> &str {
-		"Web search: current information beyond the knowledge cutoff. Prefer primary sources and link cited sources in the final response. Never use for known URLs (use read directly)."
+		"Web search: current information beyond the knowledge cutoff. Prefer primary sources and link cited sources in the final response. No tool in this host fetches arbitrary URLs (`read` reads workspace files only), so do not use search results as a substitute for opening a known URL."
 	}
 
 	fn schema(&self) -> Value {
@@ -41,6 +41,10 @@ impl Tool for WebSearchTool {
 			"required": ["query"],
 			"additionalProperties": false
 		})
+	}
+
+	fn concurrency(&self) -> ToolConcurrency {
+		ToolConcurrency::Shared
 	}
 
 	fn validate(&self, args: &Value, max_text_bytes: usize) -> Result<()> {

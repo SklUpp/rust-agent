@@ -61,6 +61,10 @@ impl Tool for AstEditTool {
 		// Staged-preview resolution routed through xd:// dispatch
 		// (`write xd://resolve|reject` → ast_edit `op` args): validate
 		// that internal shape; direct calls keep ops/paths rules.
+		// Depth-0 direct calls never reach policy with this shape: the
+		// engine's depth-0 validation (`validate_tool_arguments`)
+		// rejects `op` before the policy gate, while nested invoker
+		// calls dispatch straight to this `validate`.
 		if let Some(op) = args.get("op").and_then(Value::as_str) {
 			ensure_only_keys(args, &["op", "reason"])?;
 			if !matches!(op, "resolve" | "reject") {
@@ -142,7 +146,7 @@ fn stage_ast_edit(
 		details["parseErrors"] = json!(preview.parse_errors);
 	}
 	if preview.files.is_empty() {
-		let content = truncate_head("No replacements made", max).0;
+		let content = "No replacements made".to_string();
 		return ToolExecution::success(content, false).with_details(Some(details));
 	}
 	let label = format!(
