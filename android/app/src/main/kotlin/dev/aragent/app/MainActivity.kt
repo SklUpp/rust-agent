@@ -79,6 +79,13 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         connection.setForegroundActive(true)
+        // Cold bootstrap after process death can exhaust its retries and
+        // latch STOPPED (router unreachable until manual restart — user
+        // QA). Resume is the natural retry point; bootstrap() is a
+        // no-op while a start is already in flight.
+        if (connection.phase.value == ConnectionPhase.STOPPED) {
+            connection.bootstrap()
+        }
     }
 
     override fun onPause() {

@@ -346,7 +346,12 @@ class AgentConnection(private val context: Context) : AgentBackend {
                 }
             } finally {
                 bootstrapStarted.set(false)
-                if (pendingBootstrap.getAndSet(false) && _phase.value != ConnectionPhase.STOPPED) {
+                // Retry a request queued during flight even after STOPPED:
+                // dropping it latched the router unreachable after a cold
+                // start that exhausted retries (user QA). One-shot flag,
+                // so this cannot spin: bootstrap() re-runs only if a new
+                // request arrives during the next flight.
+                if (pendingBootstrap.getAndSet(false)) {
                     bootstrap()
                 }
             }
