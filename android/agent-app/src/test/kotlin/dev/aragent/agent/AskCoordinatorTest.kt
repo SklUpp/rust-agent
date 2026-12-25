@@ -173,4 +173,80 @@ class AskCoordinatorTest {
         assertNull(state.value.ask)
         assertNull(state.value.error)
     }
+
+    @Test
+    fun malformedOutcomeSuppressedWhileValidAskPending() = runTest {
+        val state = MutableStateFlow(AgentChatUiState())
+        val malformedGate = CompletableDeferred<JsonObject>()
+        val answerGate = CompletableDeferred<JsonObject>()
+        val gates = ArrayDeque(listOf(malformedGate, answerGate))
+        val coordinator = AskCoordinator(
+            state = state,
+            scope = backgroundScope,
+            sendRequest = { _, _ -> gates.removeFirst().await() },
+            responseError = { "boom" },
+            responseErrorCode = { null },
+            toolArgs = { "" },
+        )
+        coordinator.onAskRequested(askEvent("b"))
+        // Malformed ask event (no parsable questions) while B is pending:
+        // auto-cancel is sent, but its outcome must never touch state.
+        coordinator.onAskRequested(
+            Json.parseToJsonElement("""{"request_id":"m1","call_id":"c","questions":[]}""").jsonObject,
+        )
+        coordinator.respondAsk(listOf(UiAskAnswer(id = "q1", selectedOptions = listOf("x"))), cancelled = false)
+        malformedGate.complete(errorResponse())
+        answerGate.complete(JsonObject(mapOf("ok" to JsonPrimitive(true))))
+        runCurrent()
+
+        assertNull(state.value.ask)
+        assertNull(state.value.error)
+    }
+
+    @Test
+    fun toolResultForInFlightAskSuppressesLateFailureRestore() = runTest {
+        val state = MutableStateFlow(AgentChatUiState())
+        val gate = CompletableDeferred<JsonObject>()
+        val coordinator = AskCoordinator(
+            state = state,
+            scope = backgroundScope,
+            sendRequest = { _, _ -> gate.await() },
+            responseError = { "boom" },
+            responseErrorCode = { null },
+            toolArgs = { "" },
+        )
+        coordinator.onAskRequested(askEvent("a"))
+        coordinator.respondAsk(listOf(UiAskAnswer(id = "q1", selectedOptions = listOf("x"))), cancelled = false)
+        assertNull(state.value.ask)
+        // Engine finished the ask call while our response is in flight:
+        // the late failure must not resurrect the answered prompt.
+        coordinator.onToolResult("c")
+        gate.complete(errorResponse())
+        runCurrent()
+
+        assertNull(state.value.ask)
+        assertNull(state.value.error)
+    }
+
+    @Test
+    fun toolResultForOtherCallKeepsRestoreOnFailure() = runTest {
+        val state = MutableStateFlow(AgentChatUiState())
+        val gate = CompletableDeferred<JsonObject>()
+        val coordinator = AskCoordinator(
+            state = state,
+            scope = backgroundScope,
+            sendRequest = { _, _ -> gate.await() },
+            responseError = { "boom" },
+            responseErrorCode = { null },
+            toolArgs = { "" },
+        )
+        coordinator.onAskRequested(askEvent("a"))
+        coordinator.respondAsk(listOf(UiAskAnswer(id = "q1", selectedOptions = listOf("x"))), cancelled = false)
+        coordinator.onToolResult("some-other-call")
+        gate.complete(errorResponse())
+        runCurrent()
+
+        assertEquals("a", state.value.ask?.requestId)
+        assertEquals("boom", state.value.error)
+    }
 }

@@ -376,14 +376,15 @@ class ToolPresentationTest {
     }
 
     @Test
-    fun factsReadShowsPresentNonDefaultOffsetAndLimitOnly() {
+    fun factsReadIsEmptyRangeLivesInBodyLines() {
+        // Read header carries only the bracketed file count; offset/
+        // limit never surface as header facts (user QA).
         assertEquals(
-            listOf("5", "10"),
+            emptyList<String>(),
             presentation("read", """{"path":"x.kt","offset":5,"limit":10}""").factsLines,
         )
-        // offset 0 is the engine default and is omitted.
         assertEquals(
-            listOf("10"),
+            emptyList<String>(),
             presentation("read", """{"path":"x.kt","offset":0,"limit":10}""").factsLines,
         )
         assertEquals(emptyList<String>(), presentation("read", """{"path":"x.kt"}""").factsLines)
@@ -589,6 +590,10 @@ class ToolPresentationTest {
     fun readBodyLineOmitsRangeWhenUnknown() {
         val p = presentation("read", """{"path":"src/Foo.kt"}""", output = "one\ntwo")
         assertEquals("src/Foo.kt", p.readBodyLine)
+        // Numbered body lines without offset/limit args: still no
+        // inferred range digits or colon (user QA).
+        val numbered = presentation("read", """{"path":"src/Foo.kt"}""", output = "1|one\n2|two")
+        assertEquals("src/Foo.kt", numbered.readBodyLine)
         assertEquals("", presentation("bash", """{"command":"ls"}""").readBodyLine)
     }
 
@@ -606,10 +611,10 @@ class ToolPresentationTest {
     }
 
     @Test
-    fun payloadReadOffsetMovesToFactsNotPayload() {
+    fun payloadReadOffsetHiddenFromHeaderAndPayload() {
         val p = presentation("read", """{"path":"x.kt","offset":5}""")
         assertEquals("", p.argsText)
-        assertEquals(listOf("5"), p.factsLines)
+        assertEquals(emptyList<String>(), p.factsLines)
     }
     // ---- shouldShowExpandedTarget / visibleVerbatimLines ----
 

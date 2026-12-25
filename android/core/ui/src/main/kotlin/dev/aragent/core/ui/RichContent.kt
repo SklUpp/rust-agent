@@ -346,7 +346,6 @@ private fun AnnotatedString.Builder.appendInlineSegment(
                     withStyle(
                         SpanStyle(
                             fontFamily = AragentMono.label.fontFamily,
-                            fontSize = AragentMono.label.fontSize,
                             background = codeBg,
                             color = codeFg,
                         ),
