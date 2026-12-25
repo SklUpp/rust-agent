@@ -1567,57 +1567,7 @@ class AgentChatViewModel(
                     if (seqValue != null) messageSeqById[id] = seqValue
                 }
                 "tool" -> {
-                    val callId = item.stringOrNull("call_id")?.takeIf { it.isNotBlank() }
-                        ?: return@forEachIndexed
-                    val name = item.stringOrNull("name")?.takeIf { it.isNotBlank() } ?: "tool"
-                    val args = item["arguments"]?.let { if (it is kotlinx.serialization.json.JsonNull) "" else it.toString() }.orEmpty()
-                    val finished = item.boolOrNull("finished") == true
-                    val ok = item.boolOrNull("ok") == true
-                    val error = item.objectOrNull("error")
-                    val tool = if (finished) {
-                        ToolRun(
-                            id = callId,
-                            name = name,
-                            args = args,
-                            argsSummary = toolArgsSummary(args, name),
-                            output = toolResultText(ok, item.stringOrNull("content"), error),
-                            running = false,
-                            isError = !ok,
-                            truncated = item.boolOrNull("truncated") == true,
-                            createdAt = ts ?: nowMs(),
-                            // Snapshot `ts` is the call-site instant;
-                            // `finished_at` (additive engine field) the result.
-                            startedAt = ts,
-                            // Additive engine field; absent on interrupted
-                            // rows — fall back to call ts so duration
-                            // arithmetic still yields a span.
-                            finishedAt = item.longOrNull("finished_at") ?: ts,
-                            editContextBefore = item.stringOrNull("edit_context_before").orEmpty(),
-                            editContextAfter = item.stringOrNull("edit_context_after").orEmpty(),
-                            detailsJson = item.objectOrNull("details")?.toString().orEmpty(),
-                            errorCode = error?.stringOrNull("code").orEmpty(),
-                        )
-                    } else {
-                        ToolRun(
-                            id = callId,
-                            name = name,
-                            args = args,
-                            argsSummary = toolArgsSummary(args, name),
-                            // Unfinished snapshot row: no invented
-                            // "interrupted: <callId>" output text.
-                            // finishedAt = call ts keeps span
-                            // arithmetic defined; the pill guard
-                            // suppresses the resulting 0ms span.
-                            output = "",
-                            running = false,
-                            isError = true,
-                            truncated = false,
-                            createdAt = ts ?: nowMs(),
-                            startedAt = ts,
-                            finishedAt = ts,
-                            errorCode = "Cancelled",
-                        )
-                    }
+                    val tool = snapshotToolRun(item, ts, nowMs()) ?: return@forEachIndexed
                     entries = upsertTool(entries, tool)
                 }
                 "notice" -> {
@@ -1740,12 +1690,6 @@ class AgentChatViewModel(
         }
     }
 
-    private fun toolResultText(ok: Boolean, content: String?, error: JsonObject?): String {
-        if (ok) return content.orEmpty().ifBlank { "ok" }
-        val code = error?.stringOrNull("code")
-        val message = error?.stringOrNull("message")
-        return listOfNotNull(code, message, content).joinToString(": ").ifBlank { "tool failed" }
-    }
 
     fun quoteMessage(message: ChatMessage) {
         val text = message.text.trim()
@@ -2638,40 +2582,18 @@ class AgentChatViewModel(
 
     private fun appendAssistantDelta(delta: String) {
         if (delta.isEmpty()) return
-        val existingId = currentAssistantMessageId
-        if (existingId == null) {
-            val newId = UUID.randomUUID().toString()
-            currentAssistantMessageId = newId
-            _state.update { state ->
-                state.copy(
-                    timeline = state.timeline + ChatTimelineItem.Message(
-                        ChatMessage(
-                            id = newId,
-                            role = "assistant",
-                            text = delta,
-                            streaming = true,
-                            createdAt = nowMs(),
-                        ),
-                    ),
-                )
-            }
-            return
-        }
+        var assignedId = currentAssistantMessageId
         _state.update { state ->
-            val index = state.timeline.indexOfFirst {
-                it is ChatTimelineItem.Message && it.message.id == existingId
-            }
-            if (index < 0) return@update state
-            val updated = state.timeline.toMutableList()
-            val entry = updated[index] as ChatTimelineItem.Message
-            updated[index] = entry.copy(
-                message = entry.message.copy(
-                    text = entry.message.text + delta,
-                    streaming = true,
-                ),
+            val result = appendedAssistantDelta(
+                timeline = state.timeline,
+                existingId = currentAssistantMessageId,
+                delta = delta,
+                fallbackTs = nowMs(),
             )
-            state.copy(timeline = updated)
+            assignedId = result.second
+            state.copy(timeline = result.first)
         }
+        currentAssistantMessageId = assignedId
     }
 
     private fun appendAssistantReasoning(delta: String) {
@@ -3204,24 +3126,19 @@ class AgentChatViewModel(
                             argsPreview = "",
                         )
                     } else {
-                        val name = known?.name?.takeIf { it.isNotBlank() } ?: "tool"
-                        val args = known?.args.orEmpty()
-                        ToolRun(
-                            id = callId,
-                            name = name,
-                            args = args,
-                            argsSummary = toolArgsSummary(args, name),
-                            output = text,
-                            running = false,
-                            isError = !ok,
+                        orphanToolResultRun(
+                            callId = callId,
+                            knownName = known?.name,
+                            knownArgs = known?.args.orEmpty(),
+                            ok = ok,
                             truncated = truncated,
-                            createdAt = ts ?: nowMs(),
-                            startedAt = null,
-                            finishedAt = ts ?: nowMs(),
+                            text = text,
+                            errorCode = errorCode,
+                            detailsJson = detailsJson,
                             editContextBefore = editContextBefore,
                             editContextAfter = editContextAfter,
-                            detailsJson = detailsJson,
-                            errorCode = errorCode,
+                            ts = ts,
+                            fallbackTs = nowMs(),
                         )
                     }
                     val effectiveApprovals = state.pendingApprovals.ifEmpty { listOfNotNull(state.approval) }
@@ -3417,15 +3334,6 @@ class AgentChatViewModel(
         knownToolCalls[callId] = ToolCallInfo(resolvedName, resolvedArgs)
     }
 
-    private fun toolArgsSummary(args: String, fallback: String): String {
-        val compact = args.trim().replace(Regex("\\s+"), " ")
-        if (compact.isEmpty()) return fallback
-        return if (compact.length <= MAX_ARGS_SUMMARY_CHARS) {
-            compact
-        } else {
-            compact.take(MAX_ARGS_SUMMARY_CHARS - 1) + "…"
-        }
-    }
 
     private fun parseToolCalls(element: JsonElement?): Map<String, ToolCallInfo> {
         val array = element as? JsonArray ?: return emptyMap()
@@ -3512,7 +3420,6 @@ class AgentChatViewModel(
         private const val MAX_ROUTER_POLLS = 30
         private const val ROUTER_POLL_INTERVAL_MS = 500L
         private const val NO_MODELS_ERROR = "router returned no models"
-        private const val MAX_ARGS_SUMMARY_CHARS = 80
         private const val MAX_QUOTE_CHARS = 2000
         private const val MAX_PARTIAL_OUTPUT_CHARS = 32_768
         private const val MAX_ARGS_PREVIEW_CHARS = 8_192
@@ -3526,6 +3433,154 @@ class AgentChatViewModel(
                 }
             }
     }
+}
+
+internal const val MAX_ARGS_SUMMARY_CHARS = 80
+
+internal fun toolResultText(ok: Boolean, content: String?, error: JsonObject?): String {
+    if (ok) return content.orEmpty().ifBlank { "ok" }
+    val code = error?.stringOrNull("code")
+    val message = error?.stringOrNull("message")
+    return listOfNotNull(code, message, content).joinToString(": ").ifBlank { "tool failed" }
+}
+
+internal fun toolArgsSummary(args: String, fallback: String): String {
+    val compact = args.trim().replace(Regex("\\s+"), " ")
+    if (compact.isEmpty()) return fallback
+    return if (compact.length <= MAX_ARGS_SUMMARY_CHARS) {
+        compact
+    } else {
+        compact.take(MAX_ARGS_SUMMARY_CHARS - 1) + "…"
+    }
+}
+
+/** Maps one engine snapshot `tool` row; null when `call_id` is blank.
+ *  [fallbackTs] supplies createdAt when the row carries no `ts`. */
+internal fun snapshotToolRun(item: JsonObject, ts: Long?, fallbackTs: Long): ToolRun? {
+    val callId = item.stringOrNull("call_id")?.takeIf { it.isNotBlank() } ?: return null
+    val name = item.stringOrNull("name")?.takeIf { it.isNotBlank() } ?: "tool"
+    val args = item["arguments"]?.let { if (it is kotlinx.serialization.json.JsonNull) "" else it.toString() }.orEmpty()
+    val finished = item.boolOrNull("finished") == true
+    val ok = item.boolOrNull("ok") == true
+    val error = item.objectOrNull("error")
+    return if (finished) {
+        ToolRun(
+            id = callId,
+            name = name,
+            args = args,
+            argsSummary = toolArgsSummary(args, name),
+            output = toolResultText(ok, item.stringOrNull("content"), error),
+            running = false,
+            isError = !ok,
+            truncated = item.boolOrNull("truncated") == true,
+            createdAt = ts ?: fallbackTs,
+            // Snapshot `ts` is the call-site instant;
+            // `finished_at` (additive engine field) the result.
+            startedAt = ts,
+            // Additive engine field; absent on interrupted
+            // rows — fall back to call ts so duration
+            // arithmetic still yields a span.
+            finishedAt = item.longOrNull("finished_at") ?: ts,
+            editContextBefore = item.stringOrNull("edit_context_before").orEmpty(),
+            editContextAfter = item.stringOrNull("edit_context_after").orEmpty(),
+            detailsJson = item.objectOrNull("details")?.toString().orEmpty(),
+            errorCode = error?.stringOrNull("code").orEmpty(),
+        )
+    } else {
+        ToolRun(
+            id = callId,
+            name = name,
+            args = args,
+            argsSummary = toolArgsSummary(args, name),
+            // Unfinished snapshot row: no invented
+            // "interrupted: <callId>" output text.
+            // finishedAt = call ts keeps span
+            // arithmetic defined; the pill guard
+            // suppresses the resulting 0ms span.
+            output = "",
+            running = false,
+            isError = true,
+            truncated = false,
+            createdAt = ts ?: fallbackTs,
+            startedAt = ts,
+            finishedAt = ts,
+            errorCode = "Cancelled",
+        )
+    }
+}
+
+/** Live `tool.result` with no prior row/`tool.started`: no start
+ *  instant exists, so startedAt stays null and createdAt/finishedAt
+ *  both collapse to the result ts (or [fallbackTs]). */
+internal fun orphanToolResultRun(
+    callId: String,
+    knownName: String?,
+    knownArgs: String,
+    ok: Boolean,
+    truncated: Boolean,
+    text: String,
+    errorCode: String,
+    detailsJson: String,
+    editContextBefore: String,
+    editContextAfter: String,
+    ts: Long?,
+    fallbackTs: Long,
+): ToolRun {
+    val name = knownName?.takeIf { it.isNotBlank() } ?: "tool"
+    val finishedAt = ts ?: fallbackTs
+    return ToolRun(
+        id = callId,
+        name = name,
+        args = knownArgs,
+        argsSummary = toolArgsSummary(knownArgs, name),
+        output = text,
+        running = false,
+        isError = !ok,
+        truncated = truncated,
+        createdAt = finishedAt,
+        startedAt = null,
+        finishedAt = finishedAt,
+        editContextBefore = editContextBefore,
+        editContextAfter = editContextAfter,
+        detailsJson = detailsJson,
+        errorCode = errorCode,
+    )
+}
+
+/** Assistant-delta append: creates the streaming bubble (id from
+ *  [newId]) when [existingId] is null, else appends to that message.
+ *  Returns the new timeline and the id in use. */
+internal fun appendedAssistantDelta(
+    timeline: List<ChatTimelineItem>,
+    existingId: String?,
+    delta: String,
+    fallbackTs: Long,
+    newId: () -> String = { UUID.randomUUID().toString() },
+): Pair<List<ChatTimelineItem>, String> {
+    if (existingId == null) {
+        val id = newId()
+        val message = ChatMessage(
+            id = id,
+            role = "assistant",
+            text = delta,
+            streaming = true,
+            createdAt = fallbackTs,
+        )
+        return (timeline + ChatTimelineItem.Message(message)) to id
+    }
+    val index = timeline.indexOfFirst {
+        it is ChatTimelineItem.Message && it.message.id == existingId
+    }
+    if (index < 0) return timeline to existingId
+    val updated = timeline.toMutableList()
+    val entry = updated[index] as ChatTimelineItem.Message
+    updated[index] = entry.copy(
+        message = entry.message.copy(
+            text = entry.message.text + delta,
+            streaming = true,
+        ),
+    )
+    return updated to existingId
 }
 
 
@@ -3578,7 +3633,7 @@ private fun eventTimestamp(event: JsonObject): Long? =
 
 private fun nowMs(): Long = System.currentTimeMillis()
 
-private data class AssistantUsage(
+internal data class AssistantUsage(
     val inputTokens: Long? = null,
     val outputTokens: Long? = null,
     val cacheReadTokens: Long? = null,
@@ -3590,7 +3645,7 @@ private data class AssistantUsage(
     val premiumRequests: Long? = null,
 )
 
-private fun parseAssistantUsage(element: JsonElement?): AssistantUsage? {
+internal fun parseAssistantUsage(element: JsonElement?): AssistantUsage? {
     val usage = element as? JsonObject ?: return null
     return AssistantUsage(
         inputTokens = usage.longOrNull("input_tokens"),
