@@ -28,6 +28,12 @@ domain: core
 - Poison-lock канон: `PoisonError::into_inner`. Исключение по дизайну: journal writer при poisoned lock возвращает `ApiError::internal` (fail-fast ради durable-консистентности) — в recover не «чинить» без отдельного решения.
 - Логирование: `Cargo.lock` обновлён 2026-12-22 (`5d0488f`) — прежний триггер пересмотра сработал, но `log`-фасад осознанно отложен повторно (2026-12-23): `eprintln!` допустим только в `compaction.rs` и `jni.rs#respond_void` с комментарием; `println!` в библиотеках запрещён. Новый триггер — правка, трогающая логирование по иной причине, или явное решение. Dep `thiserror`: 0 использований в `aragent-engine` (удаление решено 2026-12-25 вместе с lock-prune), в `aragent-android` используется (`eval_kernel/types.rs` derive для EvalError) — прежняя формулировка «0 в обоих» была неточна.
 - Async-стили (задокументировано в `ports.rs`): порты — `#[async_trait]`; `Tool` / `ToolInvoker` — boxed futures ради object-safety (`Arc<dyn Tool>`).
+- Router UI-конфиг: `RouterConfigs` в `:core:router-ui` — единственный
+  билдер envelope-JSON обоих приложений; порт — обязательный параметр
+  (агент 8299, легаси 8199), `openCodeKey`/`fallbackDNS` эмитируются
+  условно (null = ключа нет), байт-идентичность по приложениям
+  закреплена тестами. Старых `RouterConfig.kt` в обоих приложениях
+  больше нет.
 
 ## Usage-семантика токенов
 
