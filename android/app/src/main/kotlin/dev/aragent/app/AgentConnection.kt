@@ -8,13 +8,11 @@ import android.os.IBinder
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import dev.aragent.core.data.log.AragentLog
-import dev.aragent.core.data.router.RouterConfigFactory
 import dev.aragent.core.data.router.RouterKeyStore
 import dev.aragent.core.data.router.RuntimeConfig
-import dev.aragent.core.data.router.openAiBaseUrl
-import dev.aragent.core.data.router.routerBaseUrl
 import dev.aragent.core.data.rpc.AgentBackend
 import dev.aragent.core.nativebridge.AgentForegroundService
+import dev.aragent.core.routerui.RouterConfigs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -319,10 +317,11 @@ class AgentConnection(private val context: Context) : AgentBackend {
 
     fun managementSecret(): String = keys.managementSecret
 
-    fun routerConfigJson(): String = RouterConfigFactory.build(
+    fun routerConfigJson(): String = RouterConfigs.build(
         stateDir = File(context.filesDir, "router"),
         apiKey = keys.apiKey,
         managementSecret = keys.managementSecret,
+        port = 8199,
     )
 
     fun dismissBootstrapError() {
@@ -520,7 +519,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
         var baseUrl: String? = null
         for (attempt in 0 until ROUTER_RETRIES) {
             val status = runCatching { agent.routerStatus() }.getOrNull().orEmpty()
-            baseUrl = routerBaseUrl(status)
+            baseUrl = RouterConfigs.baseUrl(status)
             if (baseUrl == null) {
                 val state = routerState(status)
                 if (state != "starting" && state != "stopping") {
@@ -549,7 +548,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
             agentDb = File(configDir, "agent.db").absolutePath,
             sessionsDir = sessionsDir.apply { mkdirs() }.absolutePath,
             logDir = File(context.filesDir, "logs").absolutePath,
-            routerBaseUrl = openAiBaseUrl(resolved),
+            routerBaseUrl = RouterConfigs.openAiBaseUrl(resolved),
             apiKey = keys.apiKey,
             managementSecret = keys.managementSecret,
             routerStateDir = File(context.filesDir, "router").absolutePath,

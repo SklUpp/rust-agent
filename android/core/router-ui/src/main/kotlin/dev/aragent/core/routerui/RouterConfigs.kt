@@ -1,6 +1,7 @@
-package dev.aragent.agent
+package dev.aragent.core.routerui
 
 import java.io.File
+import java.net.URI
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
@@ -12,23 +13,31 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
-/** Router envelope consumed by `RouterJni.nativeStartRouter`. */
-internal object RouterConfig {
-    const val DEFAULT_PORT = 8299
-    const val LOOPBACK_HOST = "127.0.0.1"
+/**
+ * Builds the envelope consumed by `RouterJni.nativeStartRouter`.
+ * The Go router owns `config.yaml`, `static/management.html` and `auth-dir`;
+ * Kotlin only supplies the state directory and the hardened config object.
+ *
+ * The port is always explicit — there is no shared default, so the agent
+ * app (8299) and the legacy app (8199) cannot drift onto each other's port.
+ * Outer key order preserves both apps' historical JSON byte-for-byte:
+ * `stateDir, port, fallbackDNS?, config, openCodeKey?`.
+ */
+object RouterConfigs {
 
     /** Known loopback URL used to initialize the server before the router is ready. */
-    fun defaultBaseUrl(port: Int = DEFAULT_PORT): String {
+    fun defaultBaseUrl(port: Int): String {
         require(port in 1..65535) { "invalid router port" }
-        return "http://$LOOPBACK_HOST:$port"
+        return "http://127.0.0.1:$port"
     }
 
     fun build(
         stateDir: File,
         apiKey: String,
         managementSecret: String,
-        port: Int = DEFAULT_PORT,
-        openCodeKey: String = "",
+        port: Int,
+        openCodeKey: String? = null,
+        fallbackDns: List<String> = emptyList(),
     ): String {
         require(stateDir.isAbsolute) { "stateDir must be absolute" }
         require(port in 1..65535) { "invalid router port" }
@@ -51,8 +60,13 @@ internal object RouterConfig {
         return buildJsonObject {
             put("stateDir", stateDir.absolutePath)
             put("port", port)
+            if (fallbackDns.isNotEmpty()) {
+                put("fallbackDNS", buildJsonArray { fallbackDns.forEach { dns -> add(dns) } })
+            }
             put("config", config)
-            put("openCodeKey", openCodeKey)
+            if (openCodeKey != null) {
+                put("openCodeKey", openCodeKey)
+            }
         }.toString()
     }
 
@@ -62,11 +76,14 @@ internal object RouterConfig {
         if (root["status"]?.jsonPrimitive?.contentOrNull != "running") return@runCatching null
         val baseUrl = root["baseUrl"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             ?: return@runCatching null
-        val uri = java.net.URI(baseUrl)
+        val uri = URI(baseUrl)
         val host = uri.host?.lowercase()
         if (uri.scheme?.lowercase() != "http" || (host != "127.0.0.1" && host != "localhost")) {
             return@runCatching null
         }
         baseUrl.trimEnd('/')
     }.getOrNull()
+
+    /** Appends the OpenAI-compatible path to the router's advertised base URL. */
+    fun openAiBaseUrl(routerBaseUrl: String): String = routerBaseUrl.trimEnd('/') + "/v1"
 }

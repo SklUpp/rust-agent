@@ -203,7 +203,7 @@ data class AgentChatUiState(
     val sessionsOpen: Boolean = false,
     val sessionBusy: Boolean = false,
     val providerOpen: Boolean = false,
-    val router: RouterUiState = RouterUiState(expectedPort = RouterConfig.DEFAULT_PORT),
+    val router: RouterUiState = RouterUiState(expectedPort = AGENT_ROUTER_PORT),
     val error: String? = null,
     val phase: UiPhase = UiPhase.Starting,
     val queuedPrompts: List<UiQueuedPrompt> = emptyList(),
@@ -371,7 +371,7 @@ class AgentChatViewModel(
         _state.update {
             it.copy(
                 providerOpen = true,
-                router = RouterUiState(expectedPort = RouterConfig.DEFAULT_PORT, openCodeKeyPresent = runtime.openCodeKeyPresent()),
+                router = RouterUiState(expectedPort = AGENT_ROUTER_PORT, openCodeKeyPresent = runtime.openCodeKeyPresent()),
             )
         }
         refreshRouterStatus()
@@ -429,7 +429,7 @@ class AgentChatViewModel(
                     } else {
                         state.copy(
                             router = state.router.copy(
-                                expectedPort = RouterConfig.DEFAULT_PORT,
+                                expectedPort = AGENT_ROUTER_PORT,
                                 status = "stopped",
                                 baseUrl = null,
                                 panelUrl = null,
@@ -577,7 +577,7 @@ class AgentChatViewModel(
     private fun parseRouterSnapshot(raw: String): RouterStatusSnapshot? = runCatching {
         RouterStatusParser.parse(
             Json.parseToJsonElement(raw),
-            RouterConfig.DEFAULT_PORT,
+            AGENT_ROUTER_PORT,
         )
     }.getOrNull()
 
@@ -615,7 +615,7 @@ class AgentChatViewModel(
         }
         return current.copy(
             router = router.copy(
-                expectedPort = RouterConfig.DEFAULT_PORT,
+                expectedPort = AGENT_ROUTER_PORT,
                 status = snapshot.status,
                 baseUrl = snapshot.baseUrl,
                 panelUrl = snapshot.panelUrl,

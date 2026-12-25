@@ -8,6 +8,7 @@ import android.os.IBinder
 import android.os.RemoteException
 import dev.aragent.core.nativebridge.NativeLog
 import dev.aragent.core.nativebridge.RouterClient
+import dev.aragent.core.routerui.RouterConfigs
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -37,6 +38,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import kotlinx.serialization.json.JsonPrimitive
+
+/** Agent app's router port, passed explicitly to [RouterConfigs] (no shared default). */
+internal const val AGENT_ROUTER_PORT = 8299
 
 /** Parses one `drainEvents` payload. Current wire format is
  *  `{"events":[...],"hasMore":bool}`; a legacy bare JSON array is also
@@ -137,7 +141,7 @@ internal class AndroidAgentRuntime(
                 client = newClient
                 newClient.bind()
                 val stateDir = File(appContext.filesDir, "router").apply { mkdirs() }
-                val baseUrl = RouterConfig.defaultBaseUrl()
+                val baseUrl = RouterConfigs.defaultBaseUrl(AGENT_ROUTER_PORT)
                 // Fire-and-forget: do not block startup on the router
                 // becoming available/ready. The native start still runs
                 // (and internally waits for readiness), but connect()
@@ -147,14 +151,14 @@ internal class AndroidAgentRuntime(
                 routerStartJob = routerStartScope.launch {
                     val raw = runCatching {
                         newClient.start(
-                            RouterConfig.build(stateDir, apiKey, managementSecret, openCodeKey = credentials.openCodeKey),
+                            RouterConfigs.build(stateDir, apiKey, managementSecret, port = AGENT_ROUTER_PORT, openCodeKey = credentials.openCodeKey),
                         )
                     }.getOrElse { failure ->
                         if (failure is CancellationException) throw failure
                         NativeLog.w("router start failed: ${failure.message}")
                         null
                     }
-                    if (raw != null && RouterConfig.baseUrl(raw) == null) {
+                    if (raw != null && RouterConfigs.baseUrl(raw) == null) {
                         val status = runCatching {
                             Json.parseToJsonElement(raw).jsonObject["status"]?.jsonPrimitive?.contentOrNull
                         }.getOrNull()
@@ -331,10 +335,11 @@ internal class AndroidAgentRuntime(
             if (!isRouterLeaseCurrent(lease)) return@withContext routerUnavailable()
             val credentials = RouterCredentials.from(appContext)
             val stateDir = File(appContext.filesDir, "router").apply { mkdirs() }
-            val config = RouterConfig.build(
+            val config = RouterConfigs.build(
                 stateDir,
                 credentials.apiKey,
                 credentials.managementSecret,
+                port = AGENT_ROUTER_PORT,
                 openCodeKey = credentials.openCodeKey,
             )
             if (!isRouterLeaseCurrent(lease)) return@withContext routerUnavailable()
