@@ -36,6 +36,29 @@ Accepted residuals / still open for Wave A–C:
 
 Items below remain the historical ledger; check code before acting.
 
+## Wave A/B package status (2026-12-25, HEAD after `2ce6b9e7`)
+
+Verified-fixed in the next reviewed batch (A0/A1/B2/B3):
+- A1 prelude split (`be01293d`/`ca641406`): `prelude_core.py` +
+  `prelude_bridge.py`, runtime `PI_TOOL_BRIDGE_URL` gating, merged
+  child env propagated into startup prelude executions, PATH-safe
+  runtime tests; old prelude rows above are historical.
+- A0 bridge/status (`9e496bc4`/`34f931c4`/`04cbf42b`): bounded
+  priority-reserved `EventQueue`, non-blocking `emit`, engine
+  `status_view_with_timeout` 2s bound, VM `overflowProbeEligible`
+  quiet-window restart, acceptance predicates/tests; prior overflow
+  nits closed.
+- B2 router-bridge (`e41fce3b`/`34f931c4`): `:core:router-bridge`
+  module extracted, `RouterClient` HandlerThread +
+  `CompletableDeferred` with interrupt-safe `awaitBind`, CI C launcher
+  paths moved, orphan `build-aragent-lib` removed.
+- B3 decision briefs (`2c1c06c0`/`ba33069b`/`5066e68f`/`2ce6b9e7`):
+  D2/D3 options, temporary baselines and anchors synced; decisions
+  D1 B+ / D4 strict v1 recorded in consolidated audit.
+Review verdicts: A1 APPROVE, B2/B3 APPROVE, A0 APPROVE-WITH-NITS
+(non-blocking KDoc/style notes). Remaining open items below still
+require code verification.
+
 ## crates/aragent-engine
 
 - `args.rs#bash_command_with_cwd` — `(cd -- '<dir>' && <cmd>)` runs the `;`/`||` tail in the old cwd if `cd` fails; does not constrain absolute/`..` cwd.

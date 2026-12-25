@@ -2533,6 +2533,28 @@ UI (chat-ui, этот батч + хвосты прошлого):
   `docs/status/deferred-implementation-plan.md` (self-review
   PlannerGlobalPlan).
 
+- Пакет Wave A1/A0 + D1 B+ / D2-D3 брифы (2026-12-25):
+  `be01293d` + `ca641406` eval-kernel prelude split
+  (`prelude_core.py`/`prelude_bridge.py`, `languages.rs`, `kernel.rs`,
+  `port.rs`: runtime-гейт `PI_TOOL_BRIDGE_URL`, merged child env в
+  startup-вызовах, `bridge_prelude_enabled`, runtime-тесты present/
+  absent/blank + startup env, PATH-safe fake shell); `9e496bc4` +
+  `34f931c4` + `04cbf42b` A0 (`bridge.rs` bounded EventQueue reserve
+  64 control-слотов, non-blocking `emit`, exported `parcel_cost`,
+  `session.status` read-only fingerprint + engine 2s timeout,
+  `AgentChatViewModel` resync/pending fence + `overflowProbeEligible`
+  и acceptance-предикаты с тестами); `e41fce3b` + `34f931c4` B2
+  (`:core:router-bridge` выделен из agent-app/native, `RouterClient`
+  переписан на HandlerThread + CompletableDeferred, C launcher/CI
+  пути перенесены, `build-aragent-lib` удалён); `2c1c06c0` +
+  `ba33069b` + `5066e68f` + `2ce6b9e7` D2/D3 decision briefs и
+  согласование плана A1/D3 anchors. Ревью: `RevWaveA1Prelude` —
+  APPROVE после fix delta; `RevWaveB2B3` — APPROVE после anchor
+  refresh; `RevWaveA0Bridge` — APPROVE-WITH-NITS (KDoc spacing nits,
+  unreachable suppression combo note; non-blocking). Аудит/план:
+  `docs/status/consolidated-audit-and-research.md`,
+  `docs/status/deferred-implementation-plan.md`.
+
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
 слоистая архитектура (архив вне git: `docs/architecture/native-android-agent-architecture.md`),
