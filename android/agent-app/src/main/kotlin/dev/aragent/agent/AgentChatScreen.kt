@@ -571,6 +571,7 @@ private fun ChatContent(
             val contentGrew = total > prevTotal
             val viewportHeight = jumpSnapshot.viewportHeightPx
             val viewportShrank = isViewportShrink(prevViewportHeight, viewportHeight)
+            val viewportGrew = isViewportGrow(prevViewportHeight, viewportHeight)
             prevTotal = total
             // Previous-emission semantics (not running max): a sticky
             // peak would report shrink on every emission while the
@@ -588,6 +589,7 @@ private fun ChatContent(
                 programmaticScroll = jumpSnapshot.isProgrammaticScroll,
                 contentGrew = contentGrew,
                 viewportShrank = viewportShrank,
+                viewportGrew = viewportGrew,
             )
             unseenBelowCount = (total - 1 - jumpSnapshot.lastVisibleIndex).coerceAtLeast(0)
             // Follow regardless of last-item visibility while pinned:
@@ -1814,15 +1816,18 @@ internal fun nextStickToBottom(
     programmaticScroll: Boolean = false,
     contentGrew: Boolean = false,
     viewportShrank: Boolean = false,
+    viewportGrew: Boolean = false,
 ): Boolean {
     if (!hasItems) return false
+    val userScrolling = isScrollInProgress && !programmaticScroll
+    // Viewport growth (streaming dock hides when the user unpins)
+    // drops distance/atContentEnd by layout alone — preserving prev
+    // prevents a dock-induced re-pin yank back to the bottom. An
+    // active user scroll still wins via the checks below.
+    if (viewportGrew && !userScrolling) return prev
     if (atContentEnd) return true
     if (distancePx <= stickEnterPx) return true
-    val userScrolling = isScrollInProgress && !programmaticScroll
     if (userScrolling) return false
-    // Growth / shrink / programmatic flight: never an unpin signal.
-    if (contentGrew || viewportShrank || isScrollInProgress) return prev
-    // Idle: never unpin on distance/visibility. The last row growing
     // in place (streaming tool output, merged thinking) pushes
     // distance past exit without any user intent; only an active
     // user scroll unpins (above).
@@ -1843,6 +1848,11 @@ internal fun scrimPeakAlphaFor(distancePx: Int, fadePx: Int, hasItems: Boolean):
  *  [prevHeightPx] <= 0 (first emission) never counts as shrink. */
 internal fun isViewportShrink(prevHeightPx: Int, heightPx: Int): Boolean =
     prevHeightPx > 0 && heightPx < prevHeightPx
+
+/** True when the viewport grew since the previous emission.
+ *  [prevHeightPx] <= 0 (first emission) never counts as growth. */
+internal fun isViewportGrow(prevHeightPx: Int, heightPx: Int): Boolean =
+    prevHeightPx > 0 && heightPx > prevHeightPx
 
 /** Estimated px still below the viewport: the partially visible last
  *  row's overflow plus unseen rows at the average visible row height.

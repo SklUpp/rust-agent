@@ -124,6 +124,42 @@ class JumpPredicateTest {
     }
 
     @Test
+    fun viewportGrowDoesNotRepinUnpinnedReader() {
+        assertFalse(isViewportGrow(prevHeightPx = 0, heightPx = 500))
+        assertFalse(isViewportGrow(prevHeightPx = 500, heightPx = 500))
+        assertFalse(isViewportGrow(prevHeightPx = 700, heightPx = 500))
+        assertTrue(isViewportGrow(prevHeightPx = 500, heightPx = 700))
+        // Dock hides on unpin -> viewport grows -> distance falls inside
+        // the enter threshold (or at content end) without user intent:
+        // an unpinned reader must stay unpinned.
+        assertFalse(
+            nextStickToBottom(
+                prev = false, distancePx = 100, atContentEnd = false,
+                hasItems = true, isLastItemVisible = true,
+                stickEnterPx = 160, stickExitPx = 320,
+                viewportGrew = true,
+            ),
+        )
+        assertFalse(
+            nextStickToBottom(
+                prev = false, distancePx = -50, atContentEnd = true,
+                hasItems = true, isLastItemVisible = true,
+                stickEnterPx = 160, stickExitPx = 320,
+                viewportGrew = true,
+            ),
+        )
+        // Pinned stays pinned across growth.
+        assertTrue(
+            nextStickToBottom(
+                prev = true, distancePx = 900, atContentEnd = false,
+                hasItems = true, isLastItemVisible = true,
+                stickEnterPx = 160, stickExitPx = 320,
+                viewportGrew = true,
+            ),
+        )
+    }
+
+    @Test
     fun stickPinsNearBottomAndAtContentEnd() {
         assertTrue(
             nextStickToBottom(
