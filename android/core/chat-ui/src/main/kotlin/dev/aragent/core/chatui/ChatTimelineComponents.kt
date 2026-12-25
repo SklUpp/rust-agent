@@ -387,10 +387,10 @@ fun AssistantMessageCard(
 
                 if (message.text.isNotEmpty()) {
                     if (message.streaming) {
-                        // Plain text while streaming (user QA): the row
-                        // lives in the feed and grows in place (stick
-                        // follow tracks it); markdown formatting lands
-                        // at finalization when the streaming flag clears.
+                        // Plain text while streaming: merged thinking
+                        // segments containing the streaming message stay
+                        // in the feed (the unmerged tail lives in the
+                        // bottom dock); markdown lands at finalization.
                         Text(
                             text = message.text,
                             style = MaterialTheme.typography.bodyMedium,

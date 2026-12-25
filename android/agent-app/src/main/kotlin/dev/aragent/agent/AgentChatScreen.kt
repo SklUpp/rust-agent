@@ -450,12 +450,40 @@ private fun ChatContent(
             }
         }
     }
-    // Streaming assistant text stays in the feed as a plain-text row
-    // (user QA): no separate dock — the stick follow tracks the row
-    // growing in place, and finalization swaps in markdown at the
-    // same position instead of jumping rows in from a dock.
-    val turnRows = remember(state.timeline, state.running, state.turnSummaries) {
-        buildTimelineRows(state.timeline, state.running, state.turnSummaries)
+    // In-progress assistant tail renders in the bottom dock pinned
+    // above the composer (user QA round 2: in-feed placement showed
+    // streaming text over thinking/tool blocks). Dock tail-follow is
+    // fixed below; feed heights stay stable while running.
+    val streamingMessage = remember(state.timeline, state.running) {
+        if (state.running) {
+            state.timeline.filterIsInstance<ChatTimelineItem.Message>()
+                .lastOrNull { it.message.streaming }
+        } else {
+            null
+        }
+    }
+    val turnRows = remember(state.timeline, state.running, state.turnSummaries, streamingMessage) {
+        val allRows = buildTimelineRows(state.timeline, state.running, state.turnSummaries)
+        val streamingId = streamingMessage?.message?.id
+        if (streamingId == null) {
+            allRows
+        } else {
+            // Membership filter (audit Req3): drop the row only when it
+            // IS the unmerged streaming message. A merged thinking
+            // segment that merely CONTAINS the streaming message must
+            // stay in the feed — filtering it made thinking blocks
+            // vanish while streaming and pop back at finalization.
+            allRows.filterNot { row ->
+                row is TimelineRow.Entry &&
+                    (row.entry as? ChatTimelineItem.Message)?.message?.let { message ->
+                        // Hide only a streaming row whose thinking is
+                        // ALREADY represented in the dock — blank-
+                        // thinking single-part rows. A thinking-carrying
+                        // merged segment must stay visible in-feed.
+                        message.id == streamingId && (message.text.isNotBlank() || (message.thinking.isBlank() && row.thinkingParts.size <= 1))
+                    } == true
+            }
+        }
     }
     val density = LocalDensity.current
     val stickEnterPx = remember(density) { with(density) { 160.dp.roundToPx() } }
@@ -988,6 +1016,12 @@ private fun ChatContent(
                 }
             }
         }
+        // Bottom streaming dock: list -> dock -> approval/ask -> composer.
+        if (state.running) {
+            StreamingDock(
+                streamingText = streamingMessage?.message?.text.orEmpty(),
+            )
+        }
         val approval = state.approval
         val approvalReceipt = state.approvalReceipt
         val ask = state.ask
@@ -1137,6 +1171,41 @@ private fun ChatContent(
             },
         )
         statusBar()
+    }
+}
+/**
+ * Bottom streaming dock (pinned between feed and approval/composer):
+ * the in-progress assistant tail as plain last-lines text. User QA:
+ * the tail must stay pinned at the very bottom above the composer.
+ * No status words here: work indication lives inside the feed blocks
+ * and the bottom status bar.
+ */
+@Composable
+private fun StreamingDock(
+    streamingText: String,
+) {
+    val tailText = remember(streamingText) { streamingTailLines(streamingText) }
+    if (tailText.isNotBlank()) {
+        val tailScroll = rememberScrollState()
+        LaunchedEffect(tailText) {
+            // Pin to tail as layout settles: maxValue is 0 before first
+            // layout, so a one-shot scrollTo(maxValue) raced the layout
+            // and left the head visible with the tail below the fold
+            // ("text slides under blocks and disappears", user QA).
+            snapshotFlow { tailScroll.maxValue }.collect { tailScroll.scrollTo(it) }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 320.dp)
+                .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+        ) {
+            Text(
+                text = tailText,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.verticalScroll(tailScroll),
+            )
+        }
     }
 }
 
@@ -1802,6 +1871,13 @@ internal fun remainingScrollEstimatePx(
     val partial = (lastVisibleOffset + lastVisibleSize - viewportEndOffset).coerceAtLeast(0)
     val unseen = (totalItemsCount - 1 - lastVisibleIndex).coerceAtLeast(0)
     return partial + unseen * avgVisibleSizePx
+}
+
+/** Last [maxLines] logical lines of [text], joined with `\n` (dock tail). */
+internal fun streamingTailLines(text: String, maxLines: Int = 12): String {
+    if (text.isEmpty() || maxLines <= 0) return ""
+    val lines = text.lines().let { if (it.lastOrNull() == "") it.dropLast(1) else it }
+    return lines.takeLast(maxLines).joinToString("\n")
 }
 
 
