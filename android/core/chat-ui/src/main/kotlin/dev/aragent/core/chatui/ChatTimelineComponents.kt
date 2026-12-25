@@ -183,12 +183,12 @@ fun UserMessageBubble(
             contentAlignment = Alignment.CenterStart,
         ) {
             Column(
-                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
+                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
             ) {
                 if (!compact) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
                     ) {
                         Text(
                             text = message.role.replaceFirstChar { it.uppercase() },
@@ -312,15 +312,15 @@ fun AssistantMessageCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = LocalAragentSpacingTokens.current.xxs, vertical = LocalAragentSpacingTokens.current.xxs),
-                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
+                    .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.sm),
+                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
             ) {
                 if (compact) {
                     if (isAdvisor || hasStatus) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
+                            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
                         ) {
                             if (isAdvisor) {
                                 Text(
@@ -337,12 +337,12 @@ fun AssistantMessageCard(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
                     ) {
                         Row(
                             modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
+                            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
                         ) {
                             Text(
                                 text = if (isAdvisor) {
@@ -509,7 +509,7 @@ private fun ThinkingBlock(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = LocalAragentSpacingTokens.current.dense, vertical = LocalAragentSpacingTokens.current.xxs),
+            .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.sm),
     ) {
         Row(
             modifier = Modifier
@@ -541,13 +541,13 @@ private fun ThinkingBlock(
                 )
             }
         }
-        if (expanded) {
+        FoldVisibility(visible = expanded) {
             val bodyModifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = LocalAragentDimensTokens.current.thinkingMaxHeight)
                 .nestedScroll(rememberThresholdScrollConnection(scrollGate))
                 .verticalScroll(scrollState)
-                .padding(end = LocalAragentSpacingTokens.current.xxs, bottom = LocalAragentSpacingTokens.current.xxs)
+                .padding(end = LocalAragentSpacingTokens.current.sm, bottom = LocalAragentSpacingTokens.current.sm)
             val body: @Composable () -> Unit = {
                 Column {
                     parts.forEachIndexed { index, part ->
@@ -556,9 +556,9 @@ private fun ThinkingBlock(
                             // spacing, a divider, blank-line spacing. No
                             // per-part stripe in the body (header stripe
                             // above keeps its streaming behavior).
-                            Spacer(modifier = Modifier.height(LocalAragentSpacingTokens.current.sm))
+                            Spacer(modifier = Modifier.height(LocalAragentSpacingTokens.current.md))
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
-                            Spacer(modifier = Modifier.height(LocalAragentSpacingTokens.current.sm))
+                            Spacer(modifier = Modifier.height(LocalAragentSpacingTokens.current.md))
                         }
                         ThinkingText(text = part, active = active, modifier = Modifier.fillMaxWidth())
                     }
@@ -689,7 +689,7 @@ private fun LegacyMessageFooter(message: ChatMessage) {
     if (time == null && metrics.isEmpty()) return
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
     ) {
         if (time != null) {
             Text(

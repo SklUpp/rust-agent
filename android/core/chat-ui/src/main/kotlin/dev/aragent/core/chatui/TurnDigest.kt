@@ -268,7 +268,7 @@ fun TurnDigestRow(
                                     size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height),
                                 )
                             }
-                            .padding(horizontal = LocalAragentSpacingTokens.current.xs)
+                            .padding(horizontal = LocalAragentSpacingTokens.current.sm)
                     } else {
                         Modifier
                     },
@@ -295,7 +295,7 @@ fun TurnDigestRow(
     Box(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
-                .then(if (!digest.isRunning) Modifier.animateContentSize(animationSpec = tween(durationMillis = 200)) else Modifier)
+                .then(if (!digest.isRunning) Modifier.animateContentSize(animationSpec = tween(durationMillis = 120)) else Modifier)
                 .fillMaxWidth()
                 .clip(if (cancelled) RoundedCornerShape(0.dp) else MaterialTheme.shapes.small)
                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
@@ -308,7 +308,7 @@ fun TurnDigestRow(
                         )
                     }
                 }
-                .padding(horizontal = LocalAragentSpacingTokens.current.xs),
+                .padding(horizontal = LocalAragentSpacingTokens.current.sm),
     ) {
         val expandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
         ExpandableSection(
@@ -319,8 +319,8 @@ fun TurnDigestRow(
                 .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)),
             chevronVariant = ExpandableChevronVariant.Hidden,
             stateDescription = expandStateDescription,
-            contentPadding = PaddingValues(horizontal = LocalAragentSpacingTokens.current.xs),
-            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+            contentPadding = PaddingValues(horizontal = LocalAragentSpacingTokens.current.sm),
+            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
         ) {
             if (!digest.isRunning) {
                 Icon(
@@ -360,7 +360,7 @@ fun TurnDigestRow(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
                 ) {
                     Text(
                         text = buildAnnotatedString {
@@ -398,12 +398,12 @@ fun TurnDigestRow(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = LocalAragentSpacingTokens.current.xs, bottom = LocalAragentSpacingTokens.current.xs)
-                    .padding(horizontal = LocalAragentSpacingTokens.current.xxs, vertical = LocalAragentSpacingTokens.current.sm),
+                    .padding(top = LocalAragentSpacingTokens.current.sm, bottom = LocalAragentSpacingTokens.current.sm)
+                    .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.md),
             ) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
+                    verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.md),
                 ) {
                     tools.forEach { tool ->
                         toolCardsContent(listOf(tool))

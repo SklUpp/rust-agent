@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
@@ -108,6 +109,7 @@ import dev.aragent.core.ui.FullScreenDialog
 import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.AragentMenuItem
 import dev.aragent.core.ui.AragentPill
+import dev.aragent.core.ui.MarkdownText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -518,10 +520,12 @@ fun ChevronGlyph(expanded: Boolean, modifier: Modifier = Modifier) {
     }
 }
 /** Header expand toggle stacked directly under [ToolTimePill] as a
- *  glued cell with no gap (user QA). Toggles [headerExpanded]
- *  between the collapsed single-line header and the expanded
- *  FlowRow header; tap is consumed here and never reaches the card
- *  tap that toggles the block. */
+ *  glued cell (user QA): the button overlaps the pill's bottom edge
+ *  by 12dp so the chevron glyph nearly touches the pill — the
+ *  48dp touch target is retained, only the visual gap closes.
+ *  Toggles [headerExpanded] between the collapsed single-line header
+ *  and the expanded FlowRow header; tap is consumed here and never
+ *  reaches the card tap that toggles the block. */
 @Composable
 internal fun HeaderExpandIconButton(contentShown: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val description = stringResource(
@@ -529,7 +533,9 @@ internal fun HeaderExpandIconButton(contentShown: Boolean, onClick: () -> Unit, 
     )
     IconButton(
         onClick = onClick,
-        modifier = modifier.size(LocalAragentDimensTokens.current.touchTarget),
+        // Offset up into the pill's bottom edge: glyphs nearly touch
+        // (user QA) while the 48dp hit area is preserved.
+        modifier = modifier.size(LocalAragentDimensTokens.current.touchTarget).offset(y = (-12).dp),
     ) {
         ChevronGlyph(
             expanded = contentShown,
@@ -627,8 +633,8 @@ fun ToolExecutionCard(
                     onLongClick = { menuExpanded = true },
                 )
                 .heightIn(min = 20.dp)
-                .padding(horizontal = LocalAragentSpacingTokens.current.xxs),
-            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
         ) {
             val expandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
             val proposedLabel = stringResource(R.string.tool_proposed)
@@ -647,7 +653,7 @@ fun ToolExecutionCard(
                     // it compact instead of a 48dp empty slab (user QA
                     // screenshot: empty block, content only on expand).
                     .heightIn(min = if (blankHeader && !expanded) 28.dp else LocalAragentDimensTokens.current.touchTarget)
-                    .padding(horizontal = LocalAragentSpacingTokens.current.xs, vertical = LocalAragentSpacingTokens.current.xs)
+                    .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.sm)
                     .semantics { stateDescription = expandStateDescription },
                 // Collapsed header stays centered in the 48dp band.
                 // An expanded (multi-line) header pins to the top so
@@ -655,7 +661,7 @@ fun ToolExecutionCard(
                 // instead of drifting to the middle of the grown
                 // block (user QA); the Row below top-aligns its
                 // children for the same reason.
-                verticalArrangement = if (expanded && headerExpanded) Arrangement.Top else Arrangement.Center,
+                verticalArrangement = if (expanded) Arrangement.Top else Arrangement.Center,
             ) {
                 // Header states (user QA redesign): collapsed = one
                 // line, name + joiner + all segments + stats, ellipsis.
@@ -700,8 +706,8 @@ fun ToolExecutionCard(
                 var headerOverflow by remember(tool.id) { mutableStateOf(false) }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = if (expanded && headerExpanded) Alignment.Top else Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                    verticalAlignment = if (expanded) Alignment.Top else Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
                 ) {
                     if (!blankHeader) {
                         Icon(
@@ -716,7 +722,7 @@ fun ToolExecutionCard(
                                 modifier = Modifier.weight(1f),
                                 // No horizontal spacedBy: segments already carry
                                 // " | " prefixes (avoid double spacing, review nit).
-                                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
+                                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
                             ) {
                                 Text(text = nameAnnotated(), style = segmentStyle, color = MaterialTheme.colorScheme.onSurface)
                                 if (useFullCommand) {
@@ -769,7 +775,7 @@ fun ToolExecutionCard(
                                             // spending state color (user research A).
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
+                                                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
                                             ) {
                                                 Text(text = " | ", style = segmentStyle, color = MaterialTheme.colorScheme.onSurface)
                                                 Icon(
@@ -890,7 +896,7 @@ fun ToolExecutionCard(
                 }
             }
             FoldVisibility(visible = expanded) {
-                Box(modifier = Modifier.padding(bottom = LocalAragentSpacingTokens.current.xs)) {
+                Box(modifier = Modifier.padding(bottom = LocalAragentSpacingTokens.current.sm)) {
                     Column {
                         ExpandedToolPreview(
                             presentation = presentation,
@@ -949,14 +955,14 @@ internal fun FoldVisibility(
 ) {
     val fraction by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = tween(durationMillis = 200),
+        animationSpec = tween(durationMillis = 120),
         label = "fold-fraction",
     )
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
-        enter = expandVertically(animationSpec = tween(durationMillis = 200)),
-        exit = shrinkVertically(animationSpec = tween(durationMillis = 200)),
+        enter = expandVertically(animationSpec = tween(durationMillis = 120)),
+        exit = shrinkVertically(animationSpec = tween(durationMillis = 120)),
     ) {
         // Alpha read deferred to the draw phase (graphicsLayer lambda):
         // reading fraction in composition would recompose the whole
@@ -978,21 +984,21 @@ private fun OutputDivider() {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = LocalAragentSpacingTokens.current.xs),
+            .padding(vertical = LocalAragentSpacingTokens.current.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         HorizontalDivider(
             modifier = Modifier.weight(0.25f),
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50),
         )
-        Spacer(modifier = Modifier.width(LocalAragentSpacingTokens.current.xs))
+        Spacer(modifier = Modifier.width(LocalAragentSpacingTokens.current.sm))
         Text(
             text = stringResource(R.string.tool_output),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )
-        Spacer(modifier = Modifier.width(LocalAragentSpacingTokens.current.xs))
+        Spacer(modifier = Modifier.width(LocalAragentSpacingTokens.current.sm))
         HorizontalDivider(
             modifier = Modifier.weight(1f),
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50),
@@ -1040,7 +1046,7 @@ private fun ExpandedToolPreview(
     // keeps only eval output (no duplicated code section).
     val showPayload = presentation.argsText.isNotBlank() &&
         !(toolName.equals("eval", ignoreCase = true) && presentation.fullCommand.isNotBlank())
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = LocalAragentSpacingTokens.current.md), verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.hairline)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = LocalAragentSpacingTokens.current.lg), verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm)) {
         if (showTarget) {
             val root = LocalWorkspaceRoot.current
             val displayTarget = if (presentation.targetLine.startsWith("$ ")) {
@@ -1069,6 +1075,7 @@ private fun ExpandedToolPreview(
                 onShowAll = { showAllPayload = true },
                 wrap = toolName.equals("write", ignoreCase = true),
                 fontStyle = if (toolName.equals("think", ignoreCase = true)) FontStyle.Italic else FontStyle.Normal,
+                markdown = !toolName.equals("ask", ignoreCase = true),
             )
         }
         if (!diffLines.isNullOrEmpty()) {
@@ -1161,7 +1168,7 @@ private fun ExpandedToolPreview(
                     Box(
                         modifier = Modifier.weight(1f).fillMaxWidth()
                             .verticalScroll(rememberScrollState())
-                            .padding(LocalAragentSpacingTokens.current.md),
+                            .padding(LocalAragentSpacingTokens.current.lg),
                     ) {
                         if (diffWrap) {
                             DiffLinesView(lines = diffLines, foldContext = false, softWrap = true, lineNumbers = lineNumbers)
@@ -1261,7 +1268,7 @@ private fun ExpandedToolPreview(
                 text = stringResource(R.string.tool_output_truncated),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.xxs),
+                modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.xs),
             )
         }
     }
@@ -1460,10 +1467,17 @@ private fun CappedVerbatimSection(
     modifier: Modifier = Modifier,
     colorForLine: ((String) -> Color)? = null,
     decorationForLine: ((String) -> TextDecoration)? = null,
+    markdown: Boolean = false,
 ) {
     val allLines = remember(text) { splitVerbatimLines(text) }
     val visibleText = visibleVerbatimLines(allLines, showAll, keepTail, EXPANDED_LINE_CAP).joinToString("\n")
-    VerbatimSection(text = visibleText, color = color, modifier = modifier.fillMaxWidth(), wrap = wrap, fontStyle = fontStyle, colorForLine = colorForLine, decorationForLine = decorationForLine)
+    if (markdown) {
+        // Args render as markdown (user QA; ask tool opts out at call
+        // sites). fontStyle/color params are verbatim-only.
+        MarkdownText(text = visibleText, modifier = modifier.fillMaxWidth())
+    } else {
+        VerbatimSection(text = visibleText, color = color, modifier = modifier.fillMaxWidth(), wrap = wrap, fontStyle = fontStyle, colorForLine = colorForLine, decorationForLine = decorationForLine)
+    }
     if (!showAll && allLines.size > EXPANDED_LINE_CAP) {
         ShowAllLinesRow(total = allLines.size) { onShowAll() }
     }
@@ -1482,7 +1496,7 @@ private fun ShowAllLinesRow(total: Int, onClick: () -> Unit) {
             .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
             .clickable { onClick() },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
     ) {
         Icon(
             imageVector = AragentIcons.Outlined.ExpandMore,
@@ -1682,8 +1696,8 @@ internal fun decodeToolImage(data: String): ImageBitmap? = runCatching {
 fun ToolResultImages(images: List<ToolImageBlock>) {
     if (images.isEmpty()) return
     Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xxs),
-        verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
+        verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
     ) {
         images.forEach { image -> ToolResultImage(image) }
     }
@@ -1851,6 +1865,7 @@ private fun DiffLinesView(
                         modifier = Modifier
                             .then(if (softWrap) Modifier.fillMaxWidth() else Modifier)
                             .heightIn(min = 48.dp)
+                            .padding(horizontal = LocalAragentSpacingTokens.current.sm)
                             .clickable { expandGap(row.gapIndex) },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1883,6 +1898,7 @@ private fun DiffLinesView(
                     Row(
                         modifier = Modifier
                             .then(if (softWrap) Modifier.fillMaxWidth() else Modifier),
+                            .padding(horizontal = LocalAragentSpacingTokens.current.sm)
                     ) {
                         Text(
                             text = gutter,
@@ -1953,14 +1969,20 @@ fun ApprovalArgsPreview(
                         .fillMaxWidth()
                         .heightIn(max = 96.dp)
                         .verticalScroll(rememberScrollState())
-                        .padding(LocalAragentSpacingTokens.current.md),
+                        .padding(LocalAragentSpacingTokens.current.lg),
                 ) {
-                    Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                        Text(
-                            text = args,
-                            style = AragentMono.body,
-                            softWrap = false,
-                        )
+                    // Args render as markdown (user QA); ask keeps the
+                    // verbatim mono h-scroll preview.
+                    if (toolName.equals("ask", ignoreCase = true)) {
+                        Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                            Text(
+                                text = args,
+                                style = AragentMono.body,
+                                softWrap = false,
+                            )
+                        }
+                    } else {
+                        MarkdownText(text = args, modifier = Modifier.fillMaxWidth())
                     }
                 }
                 }
