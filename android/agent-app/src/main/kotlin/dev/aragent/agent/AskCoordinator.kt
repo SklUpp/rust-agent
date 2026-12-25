@@ -142,16 +142,18 @@ internal class AskCoordinator(
         }
     }
 
-    /** Answer the pending `ask` prompt (mirrors respondApproval). */
+    /** Answer the pending `ask` prompt. Optimistic clear (user QA: the
+     *  card hung full-face until the engine ack roundtrip): hide at tap,
+     *  restore with the error if the request actually fails. */
     fun respondAsk(answers: List<UiAskAnswer>, cancelled: Boolean) {
         val snapshot = state.value
         val ask = snapshot.ask ?: return
         if (snapshot.askSubmitting) return
-        state.update { it.copy(askSubmitting = true) }
-        launchAskResponse(ask.requestId, answers, cancelled)
+        state.update { it.copy(ask = null, askSubmitting = false) }
+        launchAskResponse(ask.requestId, answers, cancelled, restoreOnError = ask)
     }
 
-    fun launchAskResponse(requestId: String, answers: List<UiAskAnswer>, cancelled: Boolean) {
+    fun launchAskResponse(requestId: String, answers: List<UiAskAnswer>, cancelled: Boolean, restoreOnError: UiAsk? = null) {
         scope.launch {
             val response = sendRequest(
                 "ask.respond",
@@ -180,7 +182,11 @@ internal class AskCoordinator(
                 }
             } else {
                 state.update {
-                    it.copy(askSubmitting = false, error = responseError(response))
+                    if (restoreOnError != null && it.ask == null) {
+                        it.copy(ask = restoreOnError, askSubmitting = false, error = responseError(response))
+                    } else {
+                        it.copy(askSubmitting = false, error = responseError(response))
+                    }
                 }
             }
         }

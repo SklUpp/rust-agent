@@ -568,14 +568,30 @@ internal fun AskCard(
                                     }
                                     )
                             },
-                        verticalAlignment = Alignment.CenterVertically,
+                        // Top-aligned to the title's first line (user QA
+                        // screenshot: control centered across title+desc).
+                        verticalAlignment = Alignment.Top,
                     ) {
-                        if (question.multi) {
-                            Checkbox(checked = selected, onCheckedChange = null)
-                        } else {
-                            RadioButton(selected = selected, onClick = null)
+                        // Compact control box: RadioButton's 48dp layout
+                        // pushed option text far right; Row selectable
+                        // keeps the full-row tap target regardless.
+                        Box(
+                            modifier = Modifier
+                                .size(LocalAragentDimensTokens.current.iconMd)
+                                .padding(top = LocalAragentSpacingTokens.current.xxs),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (question.multi) {
+                                Checkbox(checked = selected, onCheckedChange = null)
+                            } else {
+                                RadioButton(selected = selected, onClick = null)
+                            }
                         }
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = LocalAragentSpacingTokens.current.xs),
+                        ) {
                             Text(
                                 text = displayLabel +
                                     if (question.recommended == index) recommendedSuffix else "",
@@ -596,7 +612,6 @@ internal fun AskCard(
                             }
                         }
                     }
-                }
                 OutlinedTextField(
                     value = customs[question.id].orEmpty(),
                     onValueChange = { text -> customs = customs + (question.id to text) },
