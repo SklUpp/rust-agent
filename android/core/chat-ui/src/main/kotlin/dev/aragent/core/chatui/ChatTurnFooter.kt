@@ -3,6 +3,8 @@ package dev.aragent.core.chatui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -142,11 +144,10 @@ fun ChatTurnFooter(
         modifier = modifier
             .fillMaxWidth()
             .clickable { metricsExpanded = !metricsExpanded }
-            // Bottom=md kept (user decision on review nits: gap cut
-            // reverted; the xs variant shrank the tap target to ~24dp).
-            // Was bottom=xxl (32dp) historically — that ballooned the
-            // gap to the next block; md is the settled rhythm.
-            .padding(top = LocalAragentSpacingTokens.current.xs, bottom = LocalAragentSpacingTokens.current.md),
+            // Top=0 (user QA round 2: void above the footer is Lazy
+            // spacedBy alone). Bottom=md kept (user decision on review
+            // nits: the xs bottom variant shrank the tap target).
+            .padding(top = 0.dp, bottom = LocalAragentSpacingTokens.current.md),
         verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
     ) {
         Row(
@@ -171,34 +172,34 @@ fun ChatTurnFooter(
                     )
                 }
                 if (timeLabel.isNotEmpty()) {
-                    // Time ellipsizes under pressure; semantics carry
-                    // the time text itself (duration stays its own
-                    // node, never ellipsized) so TalkBack does not
-                    // announce the duration twice.
-                    Text(
-                        text = time ?: "",
-                        style = MaterialTheme.typography.labelSmall.tnum,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .semantics { contentDescription = time ?: "" },
-                    )
-                    durationMs?.takeIf { it > 0L }?.let { elapsed ->
-                        // Duration as a pill next to the time (user QA):
-                        // intrinsic width, never ellipsized, readable as
-                        // its own TalkBack node.
-                        TimePill(label = formatDuration(elapsed))
+                    if (durationMs != null && durationMs > 0L) {
+                        // One pill carries current time + execution
+                        // duration (user QA: the separate duration pill
+                        // read as disconnected from the time). Intrinsic
+                        // width; text is its own TalkBack node.
+                        TimePill(label = timeLabel)
+                    } else {
+                        // No duration: plain time text ellipsizes under
+                        // pressure; semantics carry the full time text.
+                        Text(
+                            text = time ?: "",
+                            style = MaterialTheme.typography.labelSmall.tnum,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .semantics { contentDescription = time ?: "" },
+                        )
                     }
                 }
             }
             if (showMetrics) {
                 // Weighted share bounds the metrics column (time row
                 // keeps its own share — no starvation either way);
-                // segments inside render at intrinsic width and never
-                // ellipsize per segment (user QA). Only on
-                // pathological widths do later segments clip.
+                // segments inside render at intrinsic width, never
+                // ellipsize per segment, and wrap (FlowRow) instead of
+                // clipping at the right edge under pressure.
                 TurnMetricsRow(summary = summary, showDetails = metricsExpanded, modifier = Modifier.weight(1.2f))
             }
         }
@@ -214,6 +215,7 @@ private data class TurnMetricSegment(
     val key: String = "",
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TurnMetricsRow(
     summary: ChatTurnSummary,
@@ -285,12 +287,11 @@ private fun TurnMetricsRow(
     // Segment Row, NOT one ellipsizing Text (user QA: metrics cut to
     // `...`). Every segment (in/out/cache/rate/cost/premium) renders
     // at intrinsic width, softWrap=false, overflow=Visible — never
-    // truncated individually. The metrics column carries a weighted
-    // share of the footer row, so the time label keeps its own share
-    // and ellipsizes only under real pressure (full text in
-    // semantics); segments squeeze sequentially inside their share
-    // on pathological widths instead of each ellipsizing (accepted
-    // tradeoff, user decision: fix anyway).
+    // truncated individually; under pressure segments wrap to a second
+    // right-aligned line instead of clipping at the edge (user QA
+    // round 2: last elements disappeared pressed to the right edge).
+    // The metrics column carries a weighted share of the footer row,
+    // so the time label keeps its own share.
     // The detail row wraps content (no fillMaxWidth): inside the
     // weighted share it stays bounded, and wrap-content keeps the
     // starvation-proof shape from the unweighted variant (review
@@ -307,12 +308,12 @@ private fun TurnMetricsRow(
     val description = (collapsedSegments + detailSegments).joinToString(", ") { it.description }
     Column(modifier = modifier, horizontalAlignment = Alignment.End) {
         if (collapsedSegments.isNotEmpty()) {
-            Row(
+            FlowRow(
                 modifier = Modifier.semantics(mergeDescendants = true) {
                     contentDescription = description
                 },
                 horizontalArrangement = Arrangement.spacedBy(spacing.dense, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(spacing.xxs),
             ) {
                 collapsedSegments.forEach { segment ->
                     Row(
