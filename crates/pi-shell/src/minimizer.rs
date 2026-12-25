@@ -4,16 +4,123 @@
 //! caller.
 //!
 //! The engine is inert unless a [`MinimizerConfig`] explicitly opts in.
+//!
+//! The heavy filter engine (`detect`/`filters`/`plan`/`pipeline`/`engine`)
+//! is behind the `minimizer` cargo feature (enabled by `default`). Without
+//! the feature those modules are replaced by minimal stubs: `mode_for`
+//! always returns `None`, `apply` passes output through, and the pipeline
+//! registry parses to empty — so `config`, the output types, and
+//! `primitives` (used by `pi-agent` for ANSI stripping) keep compiling and
+//! behaving as a disabled minimizer, while slim builds (Android `.so`)
+//! do not link the filter tree at all.
 
 pub mod config;
-pub mod detect;
-pub mod engine;
-pub mod filters;
+/// Shared text transforms. Compiled in every configuration because
+/// `pi-agent` uses `primitives::strip_ansi` outside the minimizer; unused
+/// helpers are not referenced by feature-off builds.
 pub mod primitives;
 
+#[cfg(feature = "minimizer")]
+pub mod detect;
+#[cfg(feature = "minimizer")]
+pub mod engine;
+#[cfg(feature = "minimizer")]
+pub mod filters;
+#[cfg(feature = "minimizer")]
 pub mod pipeline;
-
+#[cfg(feature = "minimizer")]
 pub mod plan;
+
+/// Stub pipeline registry for feature-off builds: user settings files parse
+/// to no pipelines, exactly like a settings file with no `filters` table.
+#[cfg(not(feature = "minimizer"))]
+pub mod pipeline {
+	/// See the real `pipeline::PipelineRegistry` (feature builds).
+	#[derive(Debug, Default)]
+	pub struct PipelineRegistry {
+		pub pipelines: Vec<()>,
+		pub tests:     Vec<(String, Vec<()>)>,
+	}
+
+	/// `(pipelines, tests)` pair returned by [`parse_file`].
+	pub type ParsedPipelineFile = (Vec<()>, Vec<(String, Vec<()>)>);
+
+	/// Schema version accepted by `config::SettingsFile` merging.
+	pub const SUPPORTED_SCHEMA_VERSION: u32 = 1;
+
+	/// Always parses to no pipelines in feature-off builds.
+	pub fn parse_file(_contents: &str, _source_label: &str) -> Result<ParsedPipelineFile, String> {
+		Ok((Vec::new(), Vec::new()))
+	}
+}
+
+/// Stub command-shape analysis for feature-off builds: every command is
+/// `Unsupported`, so callers fall back to the single-command path.
+#[cfg(not(feature = "minimizer"))]
+pub mod plan {
+	/// One segment of a safe `&&`/`;` chain (see the real `plan` module).
+	#[derive(Debug, Clone, PartialEq, Eq)]
+	pub struct ChainSegment {
+		pub command:                   String,
+		pub program:                   String,
+		pub run_if_previous_succeeded: bool,
+		pub suppress_errexit:          bool,
+	}
+
+	/// Outcome of analyzing a raw command string (see the real `plan`).
+	#[derive(Debug, Clone, PartialEq, Eq)]
+	pub enum CommandPlan {
+		Single { program: String },
+		Piped,
+		Chain { segments: Vec<ChainSegment> },
+		Compound,
+		Unsupported,
+	}
+
+	#[must_use]
+	pub fn analyze(_command: &str) -> CommandPlan {
+		CommandPlan::Unsupported
+	}
+}
+
+/// Stub engine for feature-off builds: minimization is always disabled,
+/// regardless of the supplied [`MinimizerConfig`](super::MinimizerConfig).
+#[cfg(not(feature = "minimizer"))]
+pub mod engine {
+	use super::{MinimizerConfig, MinimizerOutput};
+
+	/// Minimization strategy for a shell command (see the real `engine`).
+	#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+	pub enum MinimizerMode {
+		None,
+		WholeCommand,
+		SegmentedChain,
+	}
+
+	/// Mirrors `engine::MIN_MINIMIZE_CHARS` in feature builds (keep in sync):
+	/// smaller captures are never minimized.
+	pub const MIN_MINIMIZE_CHARS: usize = 1_000;
+
+	#[must_use]
+	pub fn mode_for(_command: &str, _config: &MinimizerConfig) -> MinimizerMode {
+		MinimizerMode::None
+	}
+
+	#[must_use]
+	pub fn should_minimize(_command: &str, _config: &MinimizerConfig) -> bool {
+		false
+	}
+
+	#[must_use]
+	pub fn apply(
+		_command: &str,
+		captured: &str,
+		_exit_code: i32,
+		_config: &MinimizerConfig,
+	) -> MinimizerOutput {
+		MinimizerOutput::passthrough(captured).labeled("disabled")
+	}
+}
 
 use std::borrow::Cow;
 

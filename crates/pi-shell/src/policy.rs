@@ -29,8 +29,9 @@
 //! fork bombs, remote-fetch-to-shell, …). It is always active; user rules can
 //! add restrictions but never weaken a `Forbidden` built-in.
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 
 use brush_parser::ast::{
 	AndOr, Command, CommandPrefixOrSuffixItem, CompoundCommand, CompoundList,
@@ -195,8 +196,40 @@ pub fn validate_interceptor_pattern(pattern: &str) -> Result<(), String> {
 	Regex::new(pattern).map(|_| ()).map_err(|err| err.to_string())
 }
 
+static INTERCEPTOR_REGEX_CACHE: LazyLock<Mutex<HashMap<String, Option<Regex>>>> =
+	LazyLock::new(|| Mutex::new(HashMap::new()));
+
+static GLOB_REGEX_CACHE: LazyLock<Mutex<HashMap<String, Option<Regex>>>> =
+	LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Lazily compile-and-cache `source` under `key`; `Regex` clones are cheap
+/// (shared inner), so callers get an owned regex without recompiling the
+/// pattern on every `evaluate()`. Compile failures are cached as `None` so
+/// an invalid pattern does not pay a recompile attempt (or change its
+/// match-nothing semantics) on every call either.
+fn cached_regex(
+	cache: &Mutex<HashMap<String, Option<Regex>>>,
+	key: &str,
+	source: &str,
+) -> Option<Regex> {
+	{
+		let guard = cache.lock().unwrap_or_else(|err| err.into_inner());
+		if let Some(cached) = guard.get(key) {
+			return cached.clone();
+		}
+	}
+	let compiled = Regex::new(source).ok();
+	let mut guard = cache.lock().unwrap_or_else(|err| err.into_inner());
+	guard.insert(key.to_owned(), compiled.clone());
+	compiled
+}
+
 fn interceptor_rule_matches(rule: &BashInterceptorRule, command: &str) -> bool {
-	let Ok(regex) = Regex::new(&rule.pattern) else {
+	let Some(regex) = cached_regex(
+		&INTERCEPTOR_REGEX_CACHE,
+		&rule.pattern,
+		&rule.pattern,
+	) else {
 		return false;
 	};
 	if !regex.is_match(command) {
@@ -878,7 +911,7 @@ fn rm_decision(args: &[String]) -> Option<(PolicyDecision, &'static str)> {
 	}
 	for target in operands(args) {
 		let normalized = target.trim_end_matches('/');
-		if normalized.is_empty() || normalized == "/*" {
+		if normalized.is_empty() || normalized == "/*" || resolves_to_root(target) {
 			return Some((PolicyDecision::Forbidden, "recursive remove of root"));
 		}
 		if matches!(normalized, "~" | "$HOME" | "${HOME}") {
@@ -886,6 +919,25 @@ fn rm_decision(args: &[String]) -> Option<(PolicyDecision, &'static str)> {
 		}
 	}
 	None
+}
+
+/// True when an absolute path lexically resolves to `/` (`.`/`..` segments
+/// processed without touching the filesystem), so `rm -rf /..` and
+/// `rm -rf /tmp/..` cannot slip past the root check. Relative paths and
+/// plain subdirectories (`/tmp/foo`, `/tmp/../tmp/foo`) return false.
+fn resolves_to_root(path: &str) -> bool {
+	if !path.starts_with('/') {
+		return false;
+	}
+	let mut depth = 0usize;
+	for segment in path.split('/') {
+		match segment {
+			"" | "." => {},
+			".." => depth = depth.saturating_sub(1),
+			_ => depth += 1,
+		}
+	}
+	depth == 0
 }
 
 fn recursive_root_decision(
@@ -896,9 +948,7 @@ fn recursive_root_decision(
 		return None;
 	}
 	let values = operands(args);
-	if values.iter().skip(1).any(|target| {
-		matches!(*target, "/" | "/*" | "/.")
-	}) {
+	if values.iter().skip(1).any(|target| *target == "/*" || resolves_to_root(target)) {
 		return Some((PolicyDecision::Forbidden, reason));
 	}
 	None
@@ -967,10 +1017,10 @@ fn shell_c_body(argv: &[String]) -> Option<&str> {
 		}
 		if arg.starts_with('-') && arg != "-" {
 			if arg == "--command" {
-				return argv.get(index + 1).map(String::as_str);
+				return body_after_c_flag(argv, index);
 			}
 			if !arg.starts_with("--") && arg.len() > 1 && arg[1..].contains('c') {
-				return argv.get(index + 1).map(String::as_str);
+				return body_after_c_flag(argv, index);
 			}
 		}
 		// Bash options with values (`-o pipefail`) still precede `-c`; a
@@ -978,6 +1028,16 @@ fn shell_c_body(argv: &[String]) -> Option<&str> {
 		index += 1;
 	}
 	None
+}
+
+/// The word after a `-c`/`--command` flag is the script body, except that
+/// `bash -c -- '<body>'` still executes `<body>`: a `--` immediately after
+/// the flag is the end-of-options marker, not the body.
+fn body_after_c_flag(argv: &[String], index: usize) -> Option<&str> {
+	match argv.get(index + 1).map(String::as_str) {
+		Some("--") => argv.get(index + 2).map(String::as_str),
+		other => other,
+	}
 }
 
 fn has_flag(args: &[String], short: char, long: &str) -> bool {
@@ -1050,7 +1110,27 @@ fn unwrap_wrappers_collecting<'a>(
 					"--host", "--prompt", "--chdir", "--role", "--type",
 				],
 			),
-			"nohup" | "time" | "command" | "exec" | "builtin" => &argv[1..],
+			"command" => {
+				// `command -p <cmd>` executes <cmd> with the default PATH, so
+				// its flags must be skipped like other wrappers. `-v`/`-V`
+				// (including combined forms like `-pv`) only print the
+				// command's location and execute nothing: report no program
+				// rather than inspecting the printed-and-discarded word.
+				let prints_only = argv[1..]
+					.iter()
+					.take_while(|arg| arg.starts_with('-') && arg.as_str() != "-")
+					.any(|arg| {
+						arg.as_str() == "--help"
+							|| arg.as_str() == "--version"
+							|| (!arg.starts_with("--")
+								&& arg.as_str()[1..].chars().any(|c| c == 'v' || c == 'V'))
+					});
+				if prints_only {
+					return &[];
+				}
+				skip_options(&argv[1..], &[])
+			},
+			"nohup" | "time" | "exec" | "builtin" => &argv[1..],
 			"nice" => skip_options(&argv[1..], &["-n", "--adjustment"]),
 			"ionice" => skip_options(
 				&argv[1..],
@@ -1160,25 +1240,45 @@ fn basename(program: &str) -> &str {
 	program.rsplit('/').next().unwrap_or(program)
 }
 
-/// Strip one layer of shell quoting from a parsed word.
+/// Remove shell quoting from a parsed word, resolving adjacent quoted and
+/// unquoted spans the way the shell concatenates them (`r'm'` -> `rm`,
+/// `/etc/'passwd'` -> `/etc/passwd`, `s"h"` -> `sh`). Used only for matching
+/// (program names, operands, redirect targets), never for re-parsing.
 fn unquote_word(raw: &str) -> String {
 	let trimmed = raw.trim();
-	let bytes = trimmed.as_bytes();
-	if bytes.len() >= 2 {
-		let (first, last) = (bytes[0], bytes[bytes.len() - 1]);
-		if (first == b'\'' && last == b'\'') || (first == b'"' && last == b'"') {
-			return trimmed[1..trimmed.len() - 1].to_string();
-		}
-	}
 	let mut out = String::with_capacity(trimmed.len());
-	let mut chars = trimmed.chars();
+	let mut chars = trimmed.chars().peekable();
 	while let Some(ch) = chars.next() {
-		if ch == '\\' {
-			if let Some(next) = chars.next() {
-				out.push(next);
-			}
-		} else {
-			out.push(ch);
+		match ch {
+			'\'' => {
+				for quoted in chars.by_ref() {
+					if quoted == '\'' {
+						break;
+					}
+					out.push(quoted);
+				}
+			},
+			'"' => {
+				while let Some(quoted) = chars.next() {
+					match quoted {
+						'"' => break,
+						'\\' if matches!(chars.peek(), Some('$' | '`' | '"' | '\\' | '\n')) => {
+							if let Some(escaped) = chars.next()
+								&& escaped != '\n'
+							{
+								out.push(escaped);
+							}
+						},
+						_ => out.push(quoted),
+					}
+				}
+			},
+			'\\' => {
+				if let Some(next) = chars.next() {
+					out.push(next);
+				}
+			},
+			_ => out.push(ch),
 		}
 	}
 	out
@@ -1266,7 +1366,7 @@ fn glob_regex(pattern: &str) -> Option<Regex> {
 		expression.push_str(&regex::escape(part));
 	}
 	expression.push('$');
-	Regex::new(&expression).ok()
+	cached_regex(&GLOB_REGEX_CACHE, &normalized, &expression)
 }
 
 /// Extract `$(...)` and backtick command-substitution bodies. `None` means a
@@ -1614,6 +1714,47 @@ mod tests {
 			policy.evaluate("echo x > '/dev/null'").decision,
 			PolicyDecision::Allow
 		);
+	}
+
+	/// Partial quoting (`r'm'`), `command -p`, `bash -c --` and non-plain
+	/// spellings of `/` must not launder a destructive command past the
+	/// built-in checks, while quoted data and non-root targets stay benign.
+	#[test]
+	fn partial_quoting_wrapper_and_root_bypasses_are_forbidden() {
+		let policy = BashPolicy::default();
+		for command in [
+			"r'm' -rf /",
+			"r\"m\" -rf /",
+			"echo x > /etc/'passwd'",
+			"echo ok | s'h' -c 'rm -rf /'",
+			"command -p rm -rf /",
+			"command rm -rf /",
+			"bash -c -- 'rm -rf /'",
+			"sh -c -- 'rm -rf /'",
+			"rm -rf /..",
+			"rm -rf /../",
+			"rm -rf /tmp/..",
+			"chmod -R 777 /..",
+		] {
+			assert_eq!(
+				policy.evaluate(command).decision,
+				PolicyDecision::Forbidden,
+				"{command}"
+			);
+		}
+		for command in [
+			"rm -rf /tmp/foo",
+			"rm -rf /tmp/../tmp/foo",
+			"echo 'rm -rf /'",
+			"command -v rm",
+			"ls '/tmp/..'",
+		] {
+			assert_eq!(
+				policy.evaluate(command).decision,
+				PolicyDecision::Allow,
+				"{command}"
+			);
+		}
 	}
 
 	#[test]

@@ -43,9 +43,17 @@ winreg.workspace = true
 tempfile = "3"
 
 [features]
+# The minimizer filter engine is opt-in at build time: it is part of
+# `default` for desktop/legacy builds, but slim builds that pass
+# `default-features = false` (Android `.so` via `android-shell`) compile a
+# passthrough stub instead of the whole filter tree. The public types
+# (`MinimizerOptions`/`MinimizerConfig`, `minimizer::apply`,
+# `minimizer::primitives`) exist in both configurations.
+minimizer = []
 # Desktop/legacy builds get the full builtin set (unchanged behavior).
-default = ["pi-builtins/base", "pi-builtins/utils"]
+default = ["minimizer", "pi-builtins/base", "pi-builtins/utils"]
 # Android/Termux slim build: see `pi-builtins/android-shell`. Features are
 # additive, so consumers must also pass `default-features = false` on
-# `pi-shell` (aragent-android does) or `default` re-enables every utility.
+# `pi-shell` (aragent-android does) or `default` re-enables every utility
+# (including `minimizer`).
 android-shell = ["pi-builtins/android-shell"]

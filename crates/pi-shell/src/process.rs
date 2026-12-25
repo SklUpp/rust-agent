@@ -216,10 +216,13 @@ mod platform {
 		pub fn status(&self) -> ProcessStatus {
 			#[cfg(target_os = "android")]
 			{
-				if read_start_time(self.pid) == Some(self.start_time) {
-					ProcessStatus::Running
-				} else {
-					ProcessStatus::Exited
+				match read_state_and_start_time(self.pid) {
+					Some((state, start_time))
+						if start_time == self.start_time && !is_dead_state(state) =>
+					{
+						ProcessStatus::Running
+					}
+					_ => ProcessStatus::Exited,
 				}
 			}
 			#[cfg(not(target_os = "android"))]
@@ -276,7 +279,11 @@ mod platform {
 
 		fn live_identity(&self) -> bool {
 			self.status() == ProcessStatus::Running
-				&& read_start_time(self.pid) == Some(self.start_time)
+				&& matches!(
+					read_state_and_start_time(self.pid),
+					Some((state, start_time))
+						if start_time == self.start_time && !is_dead_state(state)
+				)
 		}
 	}
 
@@ -299,14 +306,33 @@ mod platform {
 	}
 
 	fn read_start_time(pid: i32) -> Option<u64> {
-		// `/proc/[pid]/stat` field 22 is the process start time in clock ticks since
-		// boot. The comm field (between parens) may itself contain spaces and parens,
-		// so locate the *last* `)` and split the trailing whitespace-separated fields.
+		read_state_and_start_time(pid).map(|(_, start_time)| start_time)
+	}
+
+	fn read_state_and_start_time(pid: i32) -> Option<(char, u64)> {
 		let stat_path = format!("/proc/{pid}/stat");
 		let content = fs::read_to_string(stat_path).ok()?;
+		parse_state_and_start_time(&content)
+	}
+
+	/// Fields 3 (state) and 22 (start time in clock ticks since boot) of
+	/// `/proc/[pid]/stat`. The comm field (between parens) may itself contain
+	/// spaces and parens, so locate the *last* `)` and split the trailing
+	/// whitespace-separated fields: field 22 follows the state at index 18.
+	pub(super) fn parse_state_and_start_time(content: &str) -> Option<(char, u64)> {
 		let last_paren = content.rfind(')')?;
 		let rest = &content[last_paren + 1..];
-		rest.split_whitespace().nth(19)?.parse().ok()
+		let mut fields = rest.split_whitespace();
+		let state = fields.next()?.chars().next()?;
+		let start_time = fields.nth(18)?.parse().ok()?;
+		Some((state, start_time))
+	}
+
+	/// `Z` (zombie), `X`/`x` (dead) processes keep a `/proc/{pid}/stat` entry
+	/// with their original start time, so start-time identity alone would
+	/// report them as running.
+	pub(super) fn is_dead_state(state: char) -> bool {
+		matches!(state, 'Z' | 'X' | 'x')
 	}
 
 	#[cfg(not(target_os = "android"))]
@@ -2311,5 +2337,25 @@ mod tests {
 			watermark_after_fill,
 			"watermark must not advance while the vec stays below it — otherwise a sweep ran"
 		);
+	}
+
+	/// The comm field may contain spaces and parens; state (field 3) and
+	/// start time (field 22) must still be extracted from the trailing
+	/// fields, and `Z`/`X` must classify as dead so Android `status()` does
+	/// not report zombies (which keep their original start time) as running.
+	#[cfg(any(target_os = "linux", target_os = "android"))]
+	#[test]
+	fn proc_stat_parse_extracts_state_and_start_time() {
+		let zombie =
+			"4242 (my proc (x)) Z 1 4242 4242 0 -1 4194560 100 0 0 0 10 5 0 0 20 0 3 0 98765 4096";
+		assert_eq!(
+			super::platform::parse_state_and_start_time(zombie),
+			Some(('Z', 98765)),
+		);
+		assert!(super::platform::is_dead_state('Z'), "zombie must be dead");
+		assert!(super::platform::is_dead_state('X'), "dead must be dead");
+		assert!(super::platform::is_dead_state('x'), "dead (lowercase) must be dead");
+		assert!(!super::platform::is_dead_state('R'), "running must not be dead");
+		assert!(!super::platform::is_dead_state('S'), "sleeping must not be dead");
 	}
 }

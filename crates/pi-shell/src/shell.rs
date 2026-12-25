@@ -312,19 +312,7 @@ impl Shell {
 				}
 				// Best-effort: read exported cwd/env even while in_flight so the
 				// parallel oneshot inherits the session's last known state.
-				guard.as_ref().map(|core| {
-					let cwd = core.shell.working_dir().to_string_lossy().into_owned();
-					let env: HashMap<String, String> = core
-						.shell
-						.env()
-						.iter_exported()
-						.filter_map(|(name, variable)| match variable.value() {
-							ShellValue::String(value) => Some((name.clone(), value.clone())),
-							_ => None,
-						})
-						.collect();
-					crate::ShellStateSnapshot { cwd, env }
-				})
+				guard.as_ref().map(ShellStateSnapshot::capture)
 			},
 			Err(_) => self.try_snapshot_state(),
 		};
@@ -1747,6 +1735,10 @@ async fn read_output_bytes(
 	activity: Sender<()>,
 ) {
 	const BUF: usize = 65536;
+	// Allocated once and refilled per read: the previous per-chunk
+	// `vec![0u8; BUF]` zeroed 64 KiB on every iteration and the truncated
+	// Vec handed to `Bytes::from` retained that 64 KiB capacity per chunk.
+	let mut buf = vec![0u8; BUF];
 
 	#[cfg(unix)]
 	let Ok(reader) = register_nonblocking_pipe(reader) else {
@@ -1756,7 +1748,6 @@ async fn read_output_bytes(
 	let mut reader = tokio::fs::File::from_std(reader);
 
 	loop {
-		let mut buf = vec![0u8; BUF];
 		#[cfg(unix)]
 		let n = {
 			let Ok(mut readiness) = (tokio::select! {
@@ -1788,9 +1779,11 @@ async fn read_output_bytes(
 			}
 		};
 		let _ = activity.try_send(());
-		buf.truncate(n);
+		// Copy exactly the bytes read: the reused buffer keeps its 64 KiB
+		// capacity here instead of inside every forwarded `Bytes` chunk,
+		// and a `None` sink skips the copy entirely.
 		if let Some(sink) = sink.as_ref()
-			&& sink.send(Bytes::from(buf)).is_err()
+			&& sink.send(Bytes::copy_from_slice(&buf[..n])).is_err()
 		{
 			// Receiver dropped — stop forwarding and let the pipe close.
 			break;
@@ -1907,26 +1900,36 @@ fn apply_command_env(
 	Ok(true)
 }
 
-/// Define `env` as a shell variable expanding to the literal `$env` so that
-/// brush-core's POSIX parameter expansion preserves PowerShell-style
-/// `$env:NAME` references when commands are dispatched through brush to a
-/// PowerShell (or any) subprocess. The variable is not exported, so it only
-/// influences brush's own expansion; the child process environment is
-/// unaffected.
+/// Windows only: define `env` as a shell variable expanding to the literal
+/// `$env` so that brush-core's POSIX parameter expansion preserves
+/// PowerShell-style `$env:NAME` references when commands are dispatched
+/// through brush to a PowerShell subprocess. The variable is not exported,
+/// so it only influences brush's own expansion; the child process
+/// environment is unaffected.
 ///
-/// User-driven assignments (`env=prod; echo "$env:8080"`) push their own
-/// binding in the command scope and shadow this global default, preserving
-/// the bash POSIX contract for callers that genuinely use a variable named
-/// `env`.
+/// On POSIX hosts this must NOT be installed: `$env` is an ordinary
+/// variable name there, and predefining it breaks checks like
+/// `test -z "$env"`. User-driven assignments (`env=prod; echo "$env:8080"`)
+/// push their own binding in the command scope and shadow the Windows
+/// global default, preserving the bash POSIX contract for callers that
+/// genuinely use a variable named `env`.
 fn apply_env_fallback(shell: &mut BrushShell) -> Result<()> {
-	if shell.env().get("env").is_some() {
-		return Ok(());
+	#[cfg(windows)]
+	{
+		if shell.env().get("env").is_some() {
+			return Ok(());
+		}
+		let var = ShellVariable::new(ShellValue::String("$env".to_string()));
+		shell
+			.env_mut()
+			.set_global("env", var)
+			.map_err(|err| Error::msg(format!("Failed to set env fallback: {err}")))
 	}
-	let var = ShellVariable::new(ShellValue::String("$env".to_string()));
-	shell
-		.env_mut()
-		.set_global("env", var)
-		.map_err(|err| Error::msg(format!("Failed to set env fallback: {err}")))
+	#[cfg(not(windows))]
+	{
+		let _ = shell;
+		Ok(())
+	}
 }
 
 fn is_macos_malloc_stack_logging_var(key: &str) -> bool {
@@ -5878,7 +5881,7 @@ replace = [{ pattern = "^.+$", replacement = "PWD" }]
 	/// `:OMPCODE`. The session-level fallback below defines `env=$env` so the
 	/// expansion is the literal `$env:OMPCODE`, preserving the PowerShell
 	/// token when the command is forwarded to a child shell.
-	#[cfg(unix)]
+	#[cfg(windows)]
 	#[tokio::test(flavor = "multi_thread")]
 	async fn powershell_env_reference_survives_brush_expansion() {
 		let (tx, rx) = flume::unbounded::<Bytes>();
@@ -5921,6 +5924,24 @@ replace = [{ pattern = "^.+$", replacement = "PWD" }]
 			stdout.extend_from_slice(&chunk);
 		}
 		assert_eq!(stdout, b"prod:8080");
+	}
+
+	/// On POSIX hosts the Windows `$env` fallback is not installed, so an
+	/// unset `env` variable stays unset (`test -z "$env"` semantics) instead
+	/// of reading as the literal `$env`.
+	#[cfg(unix)]
+	#[tokio::test(flavor = "multi_thread")]
+	async fn posix_env_variable_stays_unset_without_assignment() {
+		let (result, output) = run_command_capture(
+			"printf '%s' \"x${env:-unset}x\"",
+			None,
+			None,
+			CancelToken::default(),
+		)
+		.await;
+
+		assert_eq!(result.exit_code, Some(0));
+		assert_eq!(output, "xunsetx");
 	}
 
 	/// Quoted heredoc delimiters at EOF must behave like bash. `brush-parser`

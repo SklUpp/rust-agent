@@ -47,17 +47,28 @@ impl Flag {
 		if let Some(reason) = self.cause() {
 			return reason;
 		}
-		let notifier = self.notifier.notified();
+		let notified = tokio::pin!(self.notifier.notified());
+		// Arm the notification *before* re-checking `cause`: `enable` registers
+		// this waiter now, so an `abort()` + `notify_waiters()` landing after
+		// the check below wakes the future instead of being lost. Without
+		// pinning/enabling first, `notify_waiters` could fire while no waiter
+		// is registered and `await` would then hang despite `cause()` being set.
+		let _ = notified.as_mut().enable();
 		if let Some(reason) = self.cause() {
 			return reason;
 		}
-		notifier.await;
+		notified.await;
 		self.cause().unwrap_or(AbortReason::Unknown)
 	}
 
 	fn abort(&self, reason: AbortReason) {
-		let old = self.reason.swap(reason as u8, Ordering::SeqCst);
-		if old == 0 {
+		// First abort wins: only the caller that flips the sentinel 0 to a
+		// reason notifies waiters; later aborts keep the original reason.
+		if self
+			.reason
+			.compare_exchange(0, reason as u8, Ordering::SeqCst, Ordering::SeqCst)
+			.is_ok()
+		{
 			self.notifier.notify_waiters();
 		}
 	}
@@ -170,5 +181,37 @@ impl AbortToken {
 		{
 			flag.abort(reason);
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn first_abort_reason_wins() {
+		let flag = Flag::default();
+		flag.abort(AbortReason::Timeout);
+		flag.abort(AbortReason::User);
+		assert!(
+			matches!(flag.cause(), Some(AbortReason::Timeout)),
+			"the first abort reason must not be overwritten by a later abort",
+		);
+	}
+
+	#[tokio::test]
+	async fn wait_returns_first_abort_reason() {
+		let flag = Arc::new(Flag::default());
+		let waiter = {
+			let flag = Arc::clone(&flag);
+			tokio::spawn(async move { flag.wait().await })
+		};
+		flag.abort(AbortReason::Signal);
+		flag.abort(AbortReason::User);
+		let reason = waiter.await.expect("waiter task");
+		assert!(
+			matches!(reason, AbortReason::Signal),
+			"wait must resolve with the first abort reason, got {reason:?}",
+		);
 	}
 }

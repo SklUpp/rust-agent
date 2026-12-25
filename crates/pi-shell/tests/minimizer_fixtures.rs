@@ -1,3 +1,7 @@
+#![cfg(feature = "minimizer")]
+// The fixture savings gate exercises the real filter engine; feature-off
+// builds stub `engine::apply` to a passthrough, so the harness only
+// compiles/runs when the `minimizer` feature is enabled.
 //! End-to-end fixture harness for the output minimizer with a token-savings
 //! gate.
 //!
