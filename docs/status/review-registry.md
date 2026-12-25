@@ -80,6 +80,16 @@ Verified-fixed in the next reviewed batch (A0/A1/B2/B3):
 - **Exact-SHA `5d5685dc`**: Aragent CI `51818832610` success, Android
   APK `51818832613` success; APK `~/apk/agent-5d5685dc/` verified
   (54 733 542 B, sha256 `a6530a95…ef817412`).
+- **C1a Rust P1 `4e8f6c29` — APPROVE (`RevWaveC1aRust`)**: removed
+  salvage/heal/journal prelude types, strict corrupt open without
+  rewriting, `SessionMeta.corrupt: bool`, bounded non-mutating
+  `corrupt_summary`, tests meta/corrupt/v2/torn/fork; header version
+  untouched (still v1 until C1b-1); no Kotlin/frozen edits.
+- **L9a `85acf16a`/`69fdac0b`/`3fddddd6` — APPROVE-WITH-NITS
+  (`RevWaveCL9a`)**: neutralized fills, `Local*` tokens,
+  `Formatters.kt` consolidation + corrected binary units + locale-safe
+  boundary tests, EN/RU resource parity, docs alignment; no
+  ToolPresentation/VM/TurnDigest edits.
 Review verdicts: A1 APPROVE, B2/B3 APPROVE, A0 APPROVE-WITH-NITS.
 Remaining open items below still require code verification.
 

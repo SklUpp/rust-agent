@@ -2595,6 +2595,21 @@ UI (chat-ui, этот батч + хвосты прошлого):
   `a6530a959f6febab6d6f4fac6b6f481801eb08f619815a8fc0909acaef817412`
   (sidecar совпал; native libs + `python314.zip` проверены).
 
+- Пакет C1a Rust P1 + L9a (2026-12-25, локально, готов к push):
+  `4e8f6c29` (C1a Rust P1: удалены `salvage_journal`/
+  `heal_header_file`/`salvage_header_value`, строгий отказ open на
+  corrupt/unsupported без перезаписи, `SessionMeta.corrupt: bool`,
+  `corrupt_summary` без healing, тесты legacy/v2/torn/meta;
+  `RevWaveC1aRust` APPROVE), `85acf16a`+`69fdac0b`+`3fddddd6` (L9a:
+  нейтральные поверхности/LeftStripe/state-color, `Local*` токены,
+  единые `Formatters.kt` с кэшированным `DateTimeFormatter` и
+  исправленной binary `formatSessionSize` B/KB/MB/GB, ресурсы EN/RU,
+  `formatSessionTime`/`formatSessionSize` тесты, выравнивание
+  design-patterns/patterns; `RevWaveCL9a` APPROVE-WITH-NITS, nit
+  локали теста исправлен `3fddddd6`). CI/APK для нового push станет
+  первым компилятором (C1a/L9a локально не собирались). В работе:
+  C1b-1 (`WaveC1b1DomainHistory`) и L9b (`WaveCL9bUiPolish`).
+
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
 слоистая архитектура (архив вне git: `docs/architecture/native-android-agent-architecture.md`),

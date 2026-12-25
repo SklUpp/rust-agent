@@ -24,37 +24,24 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
 --check`, `py_compile`, DTO/docs checks). Linters (`clippy`, `ktlint`,
 `detekt`, Android lint) run in CI.
 
-## Batch status (2026-12-25, HEAD `5d5685dc` + docs)
+## Batch status (2026-12-25, HEAD `3fddddd6` + docs)
 
-- **Landed and pushed through `fdca5863`**:
-  - Wave A2 `41abe62b` (bounded kernel channel/teardown), A4 `135a974e`
-    (typed Shell cwd), A6 `5b724aec`/`3adfceac`/`78456e91` (token-aware
-    magic scanner + policy deny hint), A3 `26bc6df4` (spawn_blocking) +
-    `b1cd1745` (SSE/timeout CI fixes).
-  - A7/D3 read-offset baseline `e7f2b302` + `348b5742` + `fc2f80f7`.
-  - L8 `84589c6a` + `42803c9a`; L11a `7b881a78`; C1a Kotlin
-    `5d59f7f2` + `fdca5863`; CI lint `cecc7ba6` + `967a04d7` +
-    `86a0dd3e` (Python compile, Rust report-only fmt/clippy, Android
-    report-only lint, transform tests).
-  - Reviewers: A3/A7/L8/CI APPROVE, L11a/C1a Kotlin APPROVE-WITH-NITS.
-- **Approved and pushed batch ends at `5d5685dc`**:
-  - B1/D4 strict v1 `687d4fc3` — `RevWaveB1` APPROVE-WITH-NITS (P3
-    KDoc fixed): envelope/all `*Params` closed, `Attachment`/`AskAnswer`
-    closed, required `Tool::validate`, 8 top-level + 4 nested closed
-    schemas, accepted-key errors/tests.
-  - L10a JSON parser `70fa3d5a` + compile fix `5d5685dc` —
-    `RevWaveCL10a` APPROVE-WITH-NITS/APPROVE (clean cutover, associate
-    over JsonObject.entries, analyzer tests).
-  - SSE test fix `2aa2022f` — APPROVE.
-- **Exact-SHA `5d5685dc` CI/APK green**: Aragent CI `51818832610`
-  success, Android APK `51818832613` success; APK
-  `~/apk/agent-5d5685dc/agent-app-release.apk`, 54 733 542 B, sha256
-  `a6530a959f6febab6d6f4fac6b6f481801eb08f619815a8fc0909acaef817412`
-  verified.
-- **In flight/next**: C1a Rust P1 isolated agent running; C1b-1 (amended
-  per pass-2 scout), C1c/C1d (amended) queued after it. Next gates: push
-  this docs/plan update when clean, then C1a review/commit; then C1b-1 →
-  C1b-2 → C1c/C1d → C2/C3 → C6/C7 → C4b/C8/L11b.
+- **Landed and pushed through `5d5685dc`**: Wave A2–A7, L8/L11a, C1a
+  Kotlin, CI linters, B1/D4 strict v1, L10a JSON parser + compile fix,
+  SSE test fix (exact-SHA `5d5685dc`: `51818832610`/`51818832613`
+  success; APK `~/apk/agent-5d5685dc/` verified).
+- **Approved locally and ready to push now**:
+  - C1a Rust P1 `4e8f6c29` — `RevWaveC1aRust` APPROVE: salvage/heal
+    removal, strict corrupt open without rewriting, `SessionMeta.corrupt:
+    bool`, bounded non-mutating `corrupt_summary`, tests.
+  - L9a `85acf16a`/`69fdac0b`/`3fddddd6` — `RevWaveCL9a`
+    APPROVE-WITH-NITS: neutral fills/tokens/Local*, Formatters
+    consolidation + fixed binary units + locale-safe tests, EN/RU
+    resources, docs alignment.
+- **In flight / next (isolated, disjoint files)**: C1b-1
+  (`WaveC1b1DomainHistory`) and L9b (`WaveCL9bUiPolish`) running; then
+  review/push, C1a+C1b-1 integration, C1c/C1d, C2/C3, L10b C7, C4b,
+  C8/L11b.
 
 ## Goal and non-goals
 

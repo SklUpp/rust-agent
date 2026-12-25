@@ -74,8 +74,12 @@ in Russian.
   `51818832613` success; APK verified at
   `~/apk/agent-5d5685dc/agent-app-release.apk` (54,733,542 B, sha256
   `a6530a959f6febab6d6f4fac6b6f481801eb08f619815a8fc0909acaef817412`).
-  Next C1a Rust P1 running isolated; C1b-1/C1c/C1d two-pass scouts done
-  with plan refinements recorded.
+  Next C1a Rust P1 + L9a now approved locally and ready to push:
+  C1a `4e8f6c29` (`RevWaveC1aRust` APPROVE), L9a
+  `85acf16a`/`69fdac0b`/`3fddddd6` (`RevWaveCL9a` APPROVE-WITH-NITS,
+  formatter binary-unit P1 + locale tests fixed); exact-SHA CI/APK
+  pending push. C1b-1 and L9b isolated agents in flight; C1c/C1d
+  two-pass scouts recorded in plan.
 - **Gate 0 status:** closed at `443716d25db911ce93e9f0d581aea82e102c0a12`
   (Aragent CI `51802684050` success, Android APK `51802683994` success,
   APK verified `~/apk/agent-443716d2/`, 54,756,642 B, sha256
