@@ -1,0 +1,452 @@
+---
+title: "Consolidated audit and research handoff (2026-12-25)"
+kind: status
+status: active
+date: 2026-12-25
+updated: 2026-12-25
+domain: cross-platform
+---
+
+# Consolidated audit and research handoff
+
+User decisions (2026-12-25):
+- **D1 legacy:** chosen **B+** (freeze + extract router bridge/fix RouterClient);
+  later plan to mine useful pieces out of legacy; follow the external
+  architecture proposal as direction.
+- **D2 eval magics:** not decided; user asked for a deeper, separate brief
+  explaining essence/goal and detailed options.
+- **D3 read.offset:** not decided; user asked for a separate brief explaining
+  essence/goal and options.
+- **D4 unknown fields:** chosen **strict v1** (`deny_unknown_fields` on all
+  `*Params`/envelope + close advertised schemas + accepted-key errors).
+
+Single entry point for the planner: current-batch review and security audit,
+double-pass OMP TS research for open decisions, legacy split-brain audit, and
+the deferred global research backlog. English work artifact; chat reports are
+in Russian.
+
+## 1. Inputs and verification status
+
+- **Current batch review (`RevDeferredBatch1`):** APPROVE for the 58-file
+  working-tree batch after PASS 1 (compile/API) and PASS 2 (behavior/edges)
+  fixes. Commits on `main` (local, push pending): `f9626330f5` (engine),
+  `058727dea8` (pi-shell), `7269cef38c` (aragent-android),
+  `583bc56ce6` (Android UI), `f590c2a211` (docs). Earlier fold commits:
+  `4025660b` + compile fix `6366c9ae` (CI green; Aragent `51789151549`,
+  Android APK `51789151452`). These five local commits have **not yet seen CI**
+  and cannot be treated as green until pushed and verified.
+- **Overflow follow-up:** `bridge.overflow` resync + read-only
+  `session.status` probe in working tree; `RevDeferredBatch1` returned
+  APPROVE-WITH-NITS after two fix rounds, then the delta was committed:
+  `6ae3f62619` (engine read-only `session.status` RPC) and `7f33e820b9` (UI
+  resync via status probe + generated DTO). Non-blocking nits to record:
+  bound probe RPC timeout while holding `sessionBusy`; return explicit
+  active/match flag from engine for mismatch vs idle; tighten liveness to
+  post-`applyEvents` accepted events.
+- **Security audit (`SecurityAuditBatch`):** completed 2026-12-25; findings
+  and fix status in §6. Code fixes for findings 1 (parcel-cost escape
+  mismatch) and 3 (test compile regression) are in working tree pending
+  independent verification/commit; finding 2 (control-event drop) documented
+  residual.
+- **OMP TS research (double pass each):** upstream
+  `https://github.com/can1357/oh-my-pi` pinned at
+  `3766207235cff9469925705895436938820722e6` (2026-12-25). Every scout
+  independently re-fetched and re-verified its area in pass 2. Local
+  `~/omp-work` is `8cff3d483ccfa4255595e89eed3664e3761f5422`,
+  branch `feat/rust-agent-termux-bionic` (2026-12-09): **historical only**,
+  older than current upstream; do not use it as current OMP behavior.
+- **Legacy split-brain audit (`LegacyStackAudit`, double pass):** local
+  modules, Gradle gating, CI paths, duplication; see §4.
+- **Self-audit (`audit-code` checklist, parent):** supply-chain: no new
+  packages; secrets: no secrets in diff (`git diff --check` clean, static
+  grep); scope: edits confined to assigned packages; tests added for contract
+  changes (todo target validation, bash cwd wrapper, grep diagnostics, ask
+  bounds, bridge overflow markers, shell dead state, minimizer feature gate,
+  table/scroll helpers, ViewModel overflow helpers); types/safety: typed
+  contracts where practical, remaining stringly-typed debt is tracked in
+  `review-registry.md`; SOLID: OCP/God-ViewModel items remain deferred under
+  L5/L7/L10. No local cargo/gradle/kotlinc; CI is first compiler.
+
+## 2. Decision brief for the user (options, pros/cons, recommendations)
+
+### D1. Legacy Android stack — DECIDED: B+ (plus future useful extraction)
+
+User choice: first option (B+), later extract useful parts from legacy; rely on
+the external architecture proposal as direction. Evidence: legacy (`:app`,
+`:core:native`, `:core:data`, `:feature:*`, 70 main
+`.kt` files) is already gated behind `-PincludeLegacy=true`
+(`android/settings.gradle.kts:27-41`); default build includes only
+`:agent-app`, `:core:ui`, `:core:chat-ui`, `:core:router-ui`, `:core:json`.
+No default-active module depends on a legacy-only module. Two active hazards:
+(1) the five router-bridge files copied into `:agent-app` under
+`dev.aragent.core.nativebridge` — `NativeLog`, `RouterIpc`, `RouterJni` are
+identical, `RouterService` is near-identical, and `RouterClient` **diverged**
+(`:agent-app` copy has `@Volatile closed` + `@Synchronized unbind` fixes that
+legacy lacks); (2) `android/app/src/main/cpp/aragent_py_launcher.c` and
+`android/app/src/main/jniLibs|assets` staging paths are still used by
+`:agent-app` CI, and the `build-aragent-lib` job in `android-apk.yml:160-228`
+is orphaned.
+
+| Option | Pros | Cons / risk | Recommendation |
+|---|---|---|---|
+| **A. Freeze legacy (status quo)** | Zero migration risk; legacy still builds on demand; matches prior user decision | 70 `.kt` files rot silently; duplicate FQCNs drift; shared `core/*` must stay legacy-compatible | Keep as posture |
+| **B+ Freeze + extract router bridge, fix RouterClient, record compatibility rule** | Removes duplicate router bridge/FQCN hazard; rewrites canonical `RouterClient` away from `MainLooper + Thread.sleep + runBlocking` to `HandlerThread + CompletableDeferred`; moves C launcher/CI paths; deletes orphan job; explicitly records that frozen legacy does **not** block L9 cleanup of `core:ui/chat-ui` | Low-medium mechanical risk: preserve package/FQCN, canonical agent-app semantics, `RouterJni` keep-rule, verify legacy compile | **Recommended (B+)** |
+| **C. Extract shared data layer (`:core:data`)** | One RPC/log/credentials layer | High risk: rewires deliberately independent app/protocol stack; days + device E2E | Not recommended |
+| **D. Remove legacy entirely** | ~70 files and 6 modules gone; simpler CI | Drops `feature:projects`/`feature:sessions` (no agent-app replacement yet); parity/fallback loss | Blocked on product parity decision |
+
+### D2. Eval shell magics on Android/Termux — DEFERRED for detailed brief
+
+User asked to work out the best option and provide a separate, more detailed
+options brief (essence/goal + variants). Decision not taken. Draft
+recommendation below stays provisional. Evidence: Android already hard-denies `!cmd`, `%%bash`, `%%writefile`, `%pip`,
+`%run`, `%load` in both host `BashAwarePolicy` (`policy.rs`) and embedded
+runner dispatch (runner raises); YOLO cannot override deny. Desktop/pi-agent
+matches upstream whole-tool `exec` tier (`classify_tool` default Exec;
+`bash.patterns` explicitly not applied to eval), no per-cell vet. Upstream
+OMP has no sandbox; `!`/`%%bash`/`%pip`/`%run`/`%load`/`%%writefile` are live
+under whole-tool `exec` approval, and upstream documents that `bash.patterns`
+does not gate eval (#8838). Termux has `$PREFIX/bin/bash` but no `/bin/bash`;
+pi-agent runner still hardcodes `/bin/bash`. Pass-2 narrowed recommendation:
+host-side extraction of shell text from the lossy tokenizer is risky; keep
+Deny for `%pip`, `%load`, `%run`, `%%writefile` for now; optionally downgrade
+only `!cmd`/`%%bash` Deny→Ask (whole-cell approval) and enable runner
+execution with `shutil.which`/`$PREFIX/bin/bash` bash resolution, plus port
+upstream token-aware `_magic_line_indices` to fix both local raw-line
+scanners (correctness, not bypass). Desktop policy needs no change; runner
+snapshot lag is separate.
+
+| Option | Pros | Cons / risk | Recommendation |
+|---|---|---|---|
+| **A. Keep full Deny on Android + explicit model hint** | Fails closed; every shell action goes through vetted `bash` tool with `ContainedRoot`/`BashPolicy`; minimal risk; clear runner error tells model to use `bash` | Parity/compat: `%pip`/`%load` skill snippets error; inconsistent with Ask-approved `subprocess.*` | **Recommended** |
+| **B. Scoped allow via whole-cell Ask for `!cmd`/`%%bash` only** | Removes worst inconsistency; reuses existing Ask tier; small 2-site change; fails closed in headless/deny | Opens a second shell entry on the fragile tokenizer; needs runner bash path fix and token-aware scanner before it is safe | Not now; revisit only with demand |
+| **C. Full upstream parity** | Zero compat friction | Reopens #8838 class on Android; needs pip bootstrap/tree-kill + per-magic scanner; `/bin/bash`/Termux gap; larger attack surface | Not recommended |
+| **D. Policy-translate all magics (`BashPolicy`)** | Upstream-compatible common cases; shell text vetted wherever it appears | Highest complexity/risk: lost quoting in host tokenizer, recursive `%load` scan + cwd in sync policy, `%pip` installer hardening | Defer until L2b research |
+
+If A is chosen, still port upstream token-aware `_magic_line_indices` to both
+local runners (removes false-positive corruption inside multiline strings;
+correctness, not bypass) and keep explicit "use the bash tool instead" errors.
+
+### D3. `read.offset` base — DEFERRED for detailed brief
+
+User asked to explain the essence/goal and provide options separately. Decision
+not taken. Draft recommendation below stays provisional. Evidence: upstream
+OMP schema is path-only with inline 1-based selectors
+(`packages/coding-agent/src/tools/read.ts:1004-1006`; `line-ranges.ts:17,23,29`
+refuses `:0`); legacy `offset`/`limit` args are translated as **1-based**
+(`read.ts:1098-1128`; `offset:0` refused; negative offset without limit =
+tail; tests in `test/read-range-arguments.test.ts`). Local engine schema
+declares `offset minimum:0` but production `workspace.rs:274-278` skips
+`offset-1` (1-based; 0 = first line), while `MemoryWorkspace`
+(`engine.rs:3092-3100`) skips `offset` (0-based). Local pi-agent schema is
+path-only and **ignores** `offset/limit` silently (widens a ranged request to
+whole-file head). Android UI/prelude assume 1-based.
+
+| Option | Pros | Cons / risk | Recommendation |
+|---|---|---|---|
+| **A. Keep current** | No change | pi-agent silently ignores ranges; schema/impl/test-double contradiction persists; upstream divergence | No |
+| **B. Full upstream path-only schema** | Exact parity; one grammar | Breaking: engine schema consumers, UI `ToolPresentation`, prelude, host models emitting offset/limit must migrate; `offset:0` callers break | No for this release |
+| **C. Compatibility bridge (active contour only)** | Upstream-observable semantics (1-based; refuse 0/non-integer; negative no-limit tail; refusal names selector); sync schema `ReadTool`, `MemoryWorkspace`, `ToolPresentation`; accept inline `path:10-20` selector as compatible alias; non-breaking for well-formed callers | `offset:0`-as-first-line callers now error (upstream-identical); leave frozen pi-agent out of scope | **Recommended (C, active engine/Android contour only)** |
+
+### D4. Unknown-field strictness (`deny_unknown_fields`) — DECIDED: option 1 strict v1
+
+User choice: strict v1. Evidence: upstream OMP ArkType wire schemas are closed
+(`additionalProperties:false` via `closeDeclaredObjects`, `wire.ts:478-494`);
+validation **drops** unknown fields on closed schemas and proceeds
+(`validation.ts:1611-1621`), preserves unknown root fields on open schemas
+(`:1695,1744`), with opt-in `keepUnknownRootKeys`/lenient tools
+(`tool-arguments.ts:32-50`). Local engine tools already **reject** unknown
+args (`ensure_only_keys`, all 13 tools) but only 5/13 advertise
+`additionalProperties:false`; local pi-agent's path-only `read` has no arg
+validation and silently ignores extras. Local `protocol.rs` v1 `*Params` are
+**lenient** (no `deny_unknown_fields`), so `sessionId` typo on
+`turn.cancel`/`queue.*` becomes `None` and targets the active session. The
+engine protocol serves the in-process same-APK JNI bridge; no out-of-tree
+client is evidenced (so v2 negotiation would be disproportionate).
+
+| Option | Pros | Cons / risk | Recommendation |
+|---|---|---|---|
+| **1. Strict v1 breaking** (`deny_unknown_fields` on all `*Params` + envelope; close all 13 tool schemas) | Kills silent typo→wrong-target bugs; advertised schema equals runtime; clean errors; matches tool-arg strictness | Any extra-field sender (none evidenced) breaks; no forward-compat for additive fields | **Recommended for protocol v1 + tool schemas** |
+| **2. Stay lenient v1** | Additive evolution; matches upstream open-schema preserve | Silent misdirection on targeted methods; tool schemas lie for 8/13 tools | No |
+| **3. v2 strict + lenient v1 parser** | Compat if external clients exist; clean end state | Two parsers; new negotiation plumbing in JNI bridge/Kotlin for same-APK lockstep protocol | Fallback only if external client appears |
+| **4. Copy upstream drop-and-proceed tool repair** | Model retry tolerance | Silent data loss class upstream itself had to patch (#16317); dangerous for effectful tools | No |
+
+Also recommended regardless: close the 8 missing tool schemas
+(`additionalProperties:false`), remove/override the permissive default
+`Tool::validate -> Ok(())` in `ports.rs:640-642`, list accepted keys in the
+unknown-argument error (pi-agent `reject_unknown` pattern), and add a registry
+test asserting every tool schema is closed and rejects unknown keys; do not
+touch frozen pi-agent for this decision.
+
+## 3. Current batch: landed locally, pending push/CI/APK
+
+Commits (local `main`, not yet pushed): `f9626330f5` engine, `058727dea8`
+pi-shell, `7269cef38c` aragent-android runtime, `583bc56ce6` Android UI,
+`f590c2a211` docs. Key resolved findings:
+
+- Engine: rewind validation via shared `RewindTracker` (full journal rebuild,
+  session reopen targets, seq 0 rejected); compaction guard no raw pointer,
+  unconditional flag reset, actor-owned cooldown; sanitize no fabricated seqs;
+  todo done/drop/rm require explicit target; bash cwd subshell wrapper;
+  single-pass truncate; folds/diff/domain/context hardening; tool arg fixes
+  (ask bounds, eval timeout/shell fallback, write nested, ast_edit depth-0,
+  think/web_search shared concurrency); L3b test updates.
+- pi-shell: cancel lost-wakeup/compare-exchange; policy quoted/wrapper/`/..`
+  bypass fixes; shell env fallback gating; output buffer reuse; lowercase `x`
+  dead state; minimizer feature-off const + fixture gate.
+- aragent-android: non-blocking `ChannelSink` with counted overflow marker;
+  shared `PendingGate`; approvals/ask emit outside lock; sanitized log sink;
+  store temp/atomic fixes; eval magics hard-denied (host + runner); runner
+  encoding/bash resolution/`_magic_who`; dead eval session/types trimmed;
+  router SSE single parse path + TTL/invalidation for caches; web_search
+  loopback/control-char hardening.
+- Android UI: ModelPicker async prefs + `prefsLoaded` scroll gate; TableBlock
+  expand affordance outside `SelectionContainer`; markdown heading/bullet
+  fixes; footer click gating; Router WebView cleanup; edge-to-edge/service
+  strings; regex hoisting/formatter cache; tool presentation grep/truncation.
+- Fold batch (already pushed): `4025660b` + `6366c9ae`; CI green.
+- **Overflow + read-only status RPC follow-up (review APPROVE-WITH-NITS,
+  committed locally):** `6ae3f62619` adds `session.status` params + actor
+  status command + handler/test; `7f33e820b9` adds Kotlin marker stripping,
+  pending resync, idle/busy handling, `sessionBusy` serialization, in-flight
+  turn RPC fence, stale-running bounded probe via `session.status`, reset
+  paths and tests; `ProtocolDtos.kt` regenerated for `SessionStatusParams`.
+  Non-blocking nits recorded for later: bound probe timeout, explicit
+  active/match flag, post-`applyEvents` liveness predicate.
+- **Security audit fixes (verified by SecurityAuditBatch, committed locally):**
+  `crates/aragent-engine/src/domain.rs` escape-cost mismatch + regression
+  test; `crates/aragent-android/src/eval_kernel/session.rs` test-only
+  `retained_count` restored. Low control-event drop recorded as accepted
+  fail-closed residual in §6 (Wave A priority/reserved-capacity follow-up).
+
+## 4. Legacy stack audit (double pass, condensed)
+
+- Gating and dependency graph confirmed: legacy 70 `.kt` files; no active
+  dependency on legacy-only modules; legacy tests never run in CI.
+- Pass 2 corrections: `RouterClient.kt` copies are **not** verbatim (agent-app
+  has `closed`/`@Synchronized` fixes); `RouterService.kt` differs by a
+  comment; `NativeLog`, `RouterIpc`, `RouterJni` identical.
+- Canonical for extraction is the **agent-app** `RouterClient`, preserving
+  package `dev.aragent.core.nativebridge`. New router library needs
+  `RouterJni` keep-rule; legacy remainder keeps `AragentJni`/`FrameSink`.
+  Delete agent-app copies in the same commit as dependency add.
+- Must move `android/app/src/main/cpp/aragent_py_launcher.c` and update CI
+  staging paths (`agent-ci.yml:321-322,442,461,469`,
+  `android-apk.yml:292-293,413,432,438`); delete orphan
+  `android-apk.yml:160-228` `build-aragent-lib`.
+- `~/omp-work` is unrelated to the Android split-brain (only one comment and
+  repo metadata references).
+
+## 5. Deferred global research backlog
+
+Recorded in `docs/status/large-work-plan.md` §"Global research backlog":
+before L4–L11 start, run a fresh scout pass against pinned upstream OMP TS
+current commit + local code, record ADR/options, never reuse old reports.
+Corrected dependency order from peer review (LLM/domain types before generated
+DTOs; UI parser before design-system unification; L6 independent):
+
+- **Wave A — forgotten system tails (small risk, high value):**
+  trim remaining dead `eval_kernel/runners/prelude.py` code (verify what
+  remains after `7269cef38c`), move `eval_kernel/kernel.rs` frame channel to
+  bounded channel + correct reader/stderr_drain/sweeper teardown, move sync
+  `std::fs` (`store::{create,delete,fork}`, `workspace::write_text`,
+  `resolve_new_file`, `stage_runner`) to `spawn_blocking`, and close **L6**
+  (typed `cwd` in Shell request; independent of L5).
+- **Wave B — implement user decisions D1/D3/D4:**
+  Rust package: D3 read offset/selector bridge + D4 protocol/tool strictness
+  in one pass over `protocol.rs`, `read.rs`, `workspace.rs`, schemas/tests.
+  Android/CI package: D1 **B+** router-bridge extraction with `RouterClient`
+  rewrite (`HandlerThread + CompletableDeferred`), C launcher move, CI cleanup;
+  record that frozen legacy does not block L9.
+- **Wave C — large refactors (corrected graph):**
+  **L5a** (domain.rs enums/newtypes, move todo/ast_edit out of ports.rs,
+  clean ToolContext/PolicyConfig) → **L4** (typed `*Result`/event DTO
+  codegen into `ProtocolDtos.kt`) → **L7** (extract RouterController and
+  ProtocolEventDecoder from `AgentChatViewModel.kt`). UI side: **L8**
+  (`@Immutable`, remove double `buildToolPresentation`, etc.) → **L10a**
+  (replace hand-written `ToolJsonParser` with kotlinx.serialization) →
+  **L9** (design-system unification, no legacy compatibility constraint) +
+  **L10b** (tool presentation registry).
+- **L11b legacy split-brain** depends on D1 and the §4 inventory; do not merge
+  stacks before deciding, and do not delete legacy until projects/sessions
+  parity is decided.
+
+## 6. Independent security audit (`SecurityAuditBatch`)
+
+Static review of the uncommitted batch trust boundaries completed 2026-12-25;
+all audited areas below. Findings:
+
+1. **Medium — availability regression in snapshot parcel-budget accounting
+   (fixed, pending verification/commit).**
+   `crates/aragent-engine/src/domain.rs` mixed exact serialized cost
+   (`json_serialized_utf16_units`) with a raw-string delta helper
+   (`json_string_utf16_units`) that charged generic controls
+   `\u{8}`/`\u{c}` as 6 UTF-16 units although serde writes two-char `\b`/`\f`
+   escapes (2 units). Halving a string could over-subtract 3x, saturate the
+   tracked cost to 0, and skip phase (d) structural elision, leaving a
+   >393,216-byte snapshot that can exceed Binder reply budget and make a
+   session unopenable until journal repair. **Fix applied:** helper now maps
+   `'\u{8}' | '\u{c}'` to 2 (docs updated); added assertions and regression
+   test `snapshot_elision_bounds_control_char_mix` (mixed BS/quotes over
+   budget → elide → `<= SNAPSHOT_PARCEL_BUDGET_BYTES`). Static check only; no
+   local cargo.
+2. **Low — bounded bridge channel drops interactive control events under
+   backlog (accepted residual, deferred).**
+   `crates/aragent-android/src/bridge.rs` `ChannelSink::emit` uses
+   `try_send` and drops any event when the 1024-slot channel is full,
+   including `ApprovalRequested`/`AskRequested`/`TurnFinished`. No bypass to
+   Allow was found (fail-closed); dropped approval/ask leaves `PendingGate`
+   pending until respond/background/cancel, and dropped `TurnFinished` is now
+   covered by the `bridge.overflow` marker + UI resync/status probe.
+   **Future fix:** reserve capacity/priority lane for control events or
+   separate control emission from droppable deltas; record in Wave A.
+3. **Compile regression — removed `SessionRegistry::retained_count` still
+   referenced by tests (fixed, pending verification/commit).**
+   `crates/aragent-android/src/eval_kernel/session.rs` had removed
+   `retained_count` while `port.rs:515,522,561,562` tests still call it.
+   **Fix applied:** restored `#[cfg(test)] pub fn retained_count(&self,
+   owner: Option<&str>) -> usize` counting slots by `slot.key.owner`.
+
+Audited areas with no findings:
+- JNI/panic/log hygiene (`jni.rs`, `log.rs`, `store/blob.rs`).
+- Approval/ask gates (`approval.rs`, `ask.rs`): fail-closed, no deadlock, no
+  approval bypass.
+- Eval kernel runner/prelude/policy and `tools/eval.rs`: shell/process/file
+  magics disabled at dispatch and denied by policy; no path traversal in
+  prelude changes; staging temp+rename.
+- pi-shell policy/shell/process/cancel: wrapper/quoting/root hardening,
+  `/proc` field indexing, cancel race; POSIX `$env` fallback.
+- store journal/blob/meta: temp-name uniqueness/cleanup, synthetic-meta
+  filtering.
+- Router/SSE/web_search: typed streaming deserializers, bounded attachment
+  cache, loopback-only URLs with strict TLS; no framing/SSRF bypass.
+- Android Router/WebView/UI: WebView disposal, URL guard, regex/prefs changes
+  introduce no WebView navigation/injection issue.
+
+Status: findings 1 and 3 **CLOSED** after independent verification
+(`SecurityAuditBatch` confirmed helper/test correctness and restored
+`retained_count`; static only, no build). Finding 2 is an **accepted
+documented residual** (fail-closed; future reserved/priority control-event
+path in Wave A). Minor note: `bridge.rs` `parcel_cost` still counts BS/FF as
+6 units (conservative overestimate; never breaks the Binder cap) — domain
+helper comment now states this explicitly.
+
+## 7. Remaining known items in review registry
+
+`docs/status/review-registry.md` remains the full ledger. Structural/deferred
+items not closed by the current batch are mainly L4–L11 (typed IPC/protocol
+strictness, core boundary/OCP, typed cwd, God-ViewModel/UI logic, Compose
+stability, design-system unification, tool presentation registry/JSON parser,
+legacy split-brain). Explicitly **do not drop** these four earlier-audit tails
+from Wave A / review ledger:
+
+1. **Eval warm-start dead weight:** residual dead `prelude.py` parsed on every
+   per-call eval (verify after `7269cef38c` trimmed 173 lines; remove what
+   remains only if genuinely unused).
+2. **Eval kernel lifecycle:** `mpsc::unbounded_channel` for frames (OOM risk);
+   `reader`/`stderr_drain` not aborted in `shutdown()`; `ensure_sweeper` never
+   stops on `dispose_all()`.
+3. **Tokio worker blocking:** synchronous `std::fs` in `store::{create,delete,
+   fork}`, `workspace::write_text`, `resolve_new_file`, and `stage_runner` on
+   the 2-thread Tokio runtime; move to `spawn_blocking`/blocking executor.
+4. **RouterClient deadlock/freeze:** `Handler(Looper.getMainLooper())` +
+   `Thread.sleep(50)` + `runBlocking`; rewrite during D1 extraction (canonical
+   agent-app copy) to `HandlerThread` + `CompletableDeferred`; legacy copy
+   lacks `@Volatile closed`/`@Synchronized unbind()`.
+
+Other follow-ups: overflow delta review findings above; `formatSessionTime`
+cached `DateTimeFormatter`; table/scroll edge cases; web/SSE hardening
+verification; pi-agent runner snapshot lag and `read` range bridge (if D3
+active contour leaves frozen pi-agent untouched, document the residual
+silent-ignore risk).
+
+## 8. Planner handoff
+
+Planner: consume this file together with
+`docs/status/review-registry.md`, `docs/status/large-work-plan.md`,
+`docs/architecture/minimal-agent-router-implementation.md` §14, and verify
+current `git log`/tree state. Produce a sequenced implementation plan with
+this order and gates:
+
+- **Gate 0 (hard blocker, do not start L4–L11 before it passes):** resolve
+  remaining §6 security audit verification (fixes applied); commit; push the
+  local commits (`f9626330f5`, `058727dea8`, `7269cef38c`, `583bc56ce6`,
+  `f590c2a211`, `6ae3f62619`, `7f33e820b9`, plus security fixes) and wait for
+  green exact-SHA CI, Android APK build/download/verification, and §14
+  recording. Five primary commits + follow-ups have not yet seen a compiler;
+  treat as unverified until CI green.
+- **Decisions already given:** D1 = **B+** (freeze + extract router bridge
+  with fixed RouterClient; later mine useful legacy pieces; follow external
+  architecture proposal direction); D4 = **strict v1** (protocol
+  `deny_unknown_fields` + close advertised schemas + accepted-key errors).
+  D2 (eval magics) and D3 (`read.offset`) are **deferred**: produce separate
+  detailed briefs (essence/goal, options with pros/cons, recommendation)
+  before implementing; draft recommendations are not user decisions.
+- **Wave A:** forgotten system tails (§5/§7), including control-event
+  priority/reserved capacity residual from §6; plus independent L6 typed cwd.
+- **Wave B:** Rust D4 strict-v1 package now (protocol deny_unknown_fields,
+  closed tool schemas, accepted-key errors); D3 read offset only after its
+  separate brief/decision. Android/CI D1 B+ package.
+- **Wave C:** corrected refactor graph **L5a → L4 → L7**; UI **L8 → L10a →
+  L9 + L10b**.
+- Keep each package with explicit file ownership, light-validation rules
+  (no local cargo/gradle/kotlinc), double-pass own diff, independent reviewer
+  gate, exact-range approval, and `review-registry.md`/§14 updates; run a
+  fresh scout pass (two-pass research) before each deferred stream.
+
+## 9. External architecture proposal (unverified input for planner)
+
+A second external agent proposed a broader target architecture; it saw only
+~50-70% of the code (mostly Rust crates and Kotlin UI). **Treat every item as
+a hypothesis to validate against the current tree; do not schedule a rewrite
+blindly and do not add new dependencies/crates without user approval.**
+
+Highlights:
+- Keep the three-process Android topology (`:ui` agent-app, `:server`
+  AgentService + JNI/Rust host, `:router` Go service) and extract only
+  duplication: `:core:router-bridge` (canonical `RouterClient` on
+  `HandlerThread + CompletableDeferred`), `aragent-protocol` crate with
+  typed `*Params`/`*Result`/events/enums, and `:core:protocol` generated
+  Kotlin DTOs.
+- Rust: typed tool adapter (`TypedTool`/`TypedToolAdapter` with
+  `serde(deny_unknown_fields)` + generated JSON Schema), `PolicyConfig`
+  default+overrides, slimmer `ToolContext`, typed `ShellExecRequest { cwd }`,
+  merge `history`/`history_seqs`, route fork/rewind/rename through the actor,
+  `spawn_blocking` for sync FS, single-pass SSE, bounded eval-kernel channel +
+  teardown, minimal Android prelude, `JsonlSessionWriter` direct serialize.
+- UI: thin `AgentChatViewModel` + `RouterSessionController`,
+  `ProtocolEventDecoder`, pure `ChatStateReducer`, `TimelineProjector`,
+  `@Immutable` models, `ToolRendererRegistry`, unified AMOLED design system;
+  finish `SimpleDateFormat`/formatter caching and remove dead legacy tokens
+  from active screens.
+- Proposed OSS swaps to evaluate (new dependency/license/size check required):
+  tree-sitter-python via existing `pi-ast` for eval policy tokenizer;
+  `similar`/`imara-diff` for LCS diff (`similar = "3.1.0"` already appears in
+  workspace `Cargo.toml:314`, verify actual use); `tempfile`; `schemars`;
+  `eventsource-stream`; `tracing`/`tracing-android`; `typeshare`/UniFFI;
+  `kotlinx.collections.immutable`; `datastore-preferences`; `org.jetbrains:markdown`
+  (or Coil 3 for remote images).
+
+Parent spot-checks already contradict parts of the proposal:
+- `PendingGate` and non-blocking `ChannelSink`/`bridge.overflow` are **already
+  implemented** in this batch; don't re-plan them as greenfield.
+- `prelude.py` was trimmed by 173 lines in `7269cef38c` but is still 560 lines
+  (not yet a ~2 KB minimal prelude); exact dead code needs a fresh audit.
+- `RouterClient` still has `Handler(Looper.getMainLooper())` and
+  `Thread.sleep(50)` (confirmed in `agent-app/.../nativebridge/RouterClient.kt`);
+  fix is valid.
+- `pi-ast` is already a dependency of `aragent-android` with
+  `android-grammars` (`crates/aragent-android/Cargo.toml`); `policy.rs` is
+  still 1534 lines with its own Python tokenizer; AST migration needs an
+  explicit capability/grammar-size check.
+- `crates/aragent-protocol` does not exist yet; `protocol.rs` is inside
+  `aragent-engine`; moving it is part of the Wave C L5a/L4 sequencing, not a
+  prerequisite done elsewhere.
+- `crates/pi-agent` is the frozen/desktop parity stack; do not let the
+  proposal pull frozen legacy/desktop code into active refactors without a
+  decision.
+- The proposal's ordering (router bridge, FS off hot threads, prelude/minimizer,
+  protocol/TypedTool/policy/cwd, OSS parser swaps, UI split) aligns with
+  Waves A-C but **must be reconciled with §5 corrected graph**: L5a domain
+  typing before L4 DTO generation, L8 before L9, and the hard Gate 0
+  (security audit + current batch CI/APK) before any Wave A work.
+
