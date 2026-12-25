@@ -3747,8 +3747,14 @@ internal fun stripBridgeOverflowMarkers(events: List<JsonObject>): Pair<List<Jso
 /** Parses the session.status result's `running` flag: null when the
  *  result is missing or `running` is not a JSON boolean — inconclusive,
  *  never treated as stale. */
-internal fun parseSessionStatusRunning(result: JsonObject?): Boolean? {
-    val value = result?.get("running") as? JsonPrimitive ?: return null
+internal fun parseSessionStatusRunning(result: JsonObject?): Boolean? =
+    strictBooleanField(result, "running")
+
+/** Strict JSON boolean field: missing, null, or string-encoded
+ *  `"true"`/`"false"` yields null so a malformed signal cannot
+ *  confirm a stale turn. */
+private fun strictBooleanField(result: JsonObject?, key: String): Boolean? {
+    val value = result?.get(key) as? JsonPrimitive ?: return null
     if (value.isString) return null
     return value.booleanOrNull
 }
@@ -3759,7 +3765,8 @@ internal fun parseSessionStatusRunning(result: JsonObject?): Boolean? {
  *  false, or string-typed fields are inconclusive (an older engine
  *  without the signal never confirms staleness). */
 internal fun sessionStatusActiveMatch(result: JsonObject?): Boolean =
-    result != null && result.boolOrNull("active") == true && result.boolOrNull("matched") == true
+    strictBooleanField(result, "active") == true &&
+        strictBooleanField(result, "matched") == true
 
 /** Stale-running confirmation from a session.status result: an
  *  active, matched actor reporting `running=false`. A plain
