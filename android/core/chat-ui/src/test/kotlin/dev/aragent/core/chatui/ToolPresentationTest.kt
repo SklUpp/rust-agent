@@ -679,11 +679,13 @@ class ToolPresentationTest {
             "[Search limit reached: 2000 files scanned; scan truncated]",
             "[3 file(s) capped at 20 result lines; narrow pattern/path or paginate with skip]",
             "[grep output truncated]",
+            "[grep timeout: returning partial results]",
             "Skipped missing paths: a.kt, b.kt",
         ).joinToString("\n")
         val p = presentation("grep", """{"pattern":"foo","path":"src"}""", output = output)
-        // Header still surfaces the skipped count derived from the raw trailer.
-        assertEquals(listOf("foo in src", "1 match", "2 skipped"), p.headerSegments)
+        // Header still surfaces the skipped count derived from the raw trailer
+        // (2 unreadable + 2 missing paths).
+        assertEquals(listOf("foo in src", "1 match", "4 skipped"), p.headerSegments)
         assertEquals(emptyList<String>(), p.grepTrailer)
         assertEquals("└─ src/a.kt\n   1: foo", p.primaryText)
         // No-match variants: technical notices only -> empty body.
@@ -699,6 +701,13 @@ class ToolPresentationTest {
             output = "No more results (4 files total; skip=99 is past the end)",
         )
         assertEquals("", pastEnd.primaryText)
+        // Inline skip suffix keeps the user-facing no-match message.
+        val inlineSkip = presentation(
+            "grep",
+            """{"pattern":"foo"}""",
+            output = "No matches found (2 file(s) skipped: unreadable)",
+        )
+        assertEquals("No matches found", inlineSkip.primaryText)
     }
 
     @Test

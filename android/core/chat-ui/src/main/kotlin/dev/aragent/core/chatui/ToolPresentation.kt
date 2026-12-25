@@ -556,7 +556,7 @@ internal fun buildToolPresentation(
         images = if ("\"images\"" in tool.detailsJson) toolImagesFromDetails(tool.detailsJson) else emptyList(),
         grepGroups = grepParsed?.groups ?: emptyList(),
         grepQuery = if (toolName == "grep") grepQueryOf(args, tool) else null,
-        grepTrailer = grepParsed?.trailer?.filterNot(::isGrepTechnicalNotice) ?: emptyList(),
+        grepTrailer = grepParsed?.trailer?.mapNotNull(::cleanGrepLine) ?: emptyList(),
     )
 }
 
@@ -1684,6 +1684,9 @@ internal fun highlightRanges(text: String, query: String?): List<IntRange> {
  *  are dropped from the visible body/trailer (user QA). */
 internal fun isGrepTechnicalNotice(line: String): Boolean {
     val text = line.trim()
+    // Inline `No matches found (N file(s) skipped: unreadable)` keeps the
+    // user-facing no-match message; [cleanGrepLine] strips only the suffix.
+    if (text.startsWith("No matches found") && text.contains("file(s) skipped: unreadable")) return false
     return (text.startsWith("[searched first ") && text.endsWith("file(s)]")) ||
         text.startsWith("[Search limit reached") ||
         text.startsWith("Search limit reached (") ||
@@ -1691,11 +1694,24 @@ internal fun isGrepTechnicalNotice(line: String): Boolean {
         text.contains("file(s) skipped: unreadable") ||
         text.startsWith("Skipped missing paths:") ||
         text == "[grep output truncated]" ||
+        text.contains("grep timeout") ||
         (text.startsWith("No more results (") && text.contains("skip="))
 }
 
+/** Visible form of one grep trailer line: null when the line is a pure
+ *  host diagnostic, otherwise the line with inline technical parentheticals
+ *  stripped (`No matches found (N file(s) skipped: unreadable)`). */
+private fun cleanGrepLine(line: String): String? {
+    if (isGrepTechnicalNotice(line)) return null
+    val trimmed = line.trim()
+    if (trimmed.startsWith("No matches found") && trimmed.contains("file(s) skipped: unreadable")) {
+        return trimmed.replace(Regex("""\s*\(\d+ file\(s\) skipped: unreadable\)"""), "").trim()
+    }
+    return line
+}
+
 private fun stripGrepTechnicalNotices(text: String): String =
-    text.lineSequence().filterNot(::isGrepTechnicalNotice).joinToString("\n").trimEnd()
+    text.lineSequence().mapNotNull(::cleanGrepLine).joinToString("\n").trimEnd()
 
 /** Grep output grouped by file as a tree (OMP style): file headers with
  *  `├─`/`└─`, matches indented under their file, host trailer lines
@@ -1712,7 +1728,7 @@ private fun grepTreeText(text: String): String? {
         val prefix = if (lastFile) "   " else "│  "
         group.matches.forEach { lines += "$prefix${it.lineNo}${it.marker} ${it.text}" }
     }
-    lines += parsed.trailer.filterNot(::isGrepTechnicalNotice)
+    lines += parsed.trailer.mapNotNull(::cleanGrepLine)
     return lines.joinToString("\n")
 }
 
