@@ -65,6 +65,7 @@ domain: meta
 | `status/ui-text-scheme-plan.md` | план текстовой схемы чата UI-пакета 2: решение пользователя, референсы OMP TUI, отклонения в §14 (2026-12-22) |
 | `status/patterns.md` | конвенции кода и UI: токены/типографика/форматтеры, ошибки/unwrap/логирование, usage-семантика (2026-12-23) |
 | `status/engine-review-chunk-02bc.md` | внешнее ревью crates/aragent-engine (кусок 02b/c): подтверждённые баги и контракты, перф, архитектура/типизация, сводка P0/P1/P2; реализация отложена (2026-12-25) |
+| `status/engine-review-chunk-03.md` | внешнее ревью crates/aragent-android (кусок 03): критические дефекты (cfg-гейт log_error, обход eval-политики, deadlock bridge/approval), перф, паттерны, сводка P0/P1/P2; реализация отложена (2026-12-25) |
 
 ## Архив вне git
 
