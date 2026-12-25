@@ -1,5 +1,9 @@
 package dev.aragent.core.chatui
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Search
+import dev.aragent.core.ui.AragentIcons
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -55,6 +59,7 @@ class ToolRendererRegistryTest {
             assertTrue(spec(name).isListBody)
         }
         assertEquals(ToolDigestBucket.Grep, spec("grep").digestBucket)
+        assertEquals(ToolIconKind.Search, spec("grep").iconKind)
         assertTrue(spec("grep").splitInJoiner)
         assertFalse(spec("grep").isListBody)
 
@@ -84,6 +89,21 @@ class ToolRendererRegistryTest {
         assertEquals(ToolIconKind.Build, spec("find").iconKind)
         assertTrue(spec("find").isListBody)
         assertEquals(ToolDigestBucket.None, spec("find").digestBucket)
+    }
+
+    @Test
+    fun toolIconForMapsEveryIconKind() {
+        assertEquals(AragentIcons.Outlined.Terminal, toolIconFor("shell"))
+        assertEquals(AragentIcons.Outlined.Description, toolIconFor("read"))
+        assertEquals(AragentIcons.Outlined.EditNote, toolIconFor("write"))
+        assertEquals(AragentIcons.Outlined.TodoChecklist, toolIconFor("todo"))
+        assertEquals(Icons.Outlined.Search, toolIconFor("grep"))
+        assertEquals(Icons.Outlined.Search, toolIconFor("web_search"))
+        assertEquals(AragentIcons.Outlined.Code, toolIconFor("eval"))
+        assertEquals(AragentIcons.AutoMirrored.Outlined.Chat, toolIconFor("ask"))
+        assertEquals(Icons.Outlined.Build, toolIconFor("think"))
+        assertEquals(Icons.Outlined.Build, toolIconFor("find"))
+        assertEquals(Icons.Outlined.Build, toolIconFor("custom_tool"))
     }
 
     @Test
