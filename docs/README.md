@@ -58,6 +58,7 @@ domain: meta
 | `contracts/cross-os-exec-pipeline.md` | кросс-платформенный пайплайн изоляции/запуска команд (`pi-sys::exec`, Linux/Android/macOS/Windows) (2026-11-27) |
 | `architecture/minimal-agent-router.md` | минимальный агент v0 с роутером: `crates/aragent-engine`+`crates/aragent-android`, `android/agent-app`, JSONL на сессию, tools, router adapter, инварианты (проект, 2026-12-21) |
 | `architecture/minimal-agent-router-implementation.md` | минимальная реализация v0: точечные изменения, новые крейты/модуль, протокол/JNI/UI/CI, тесты и открытые решения (проект, 2026-12-21) |
+| `architecture/android-apk-agent-design.md` | Android APK-агент: спецификация пивота 2026-12-08 (решения 1a/2a/3b/4a), спасена из feat/standalone-runtime при консолидации веток, исторический статус (2026-12-25) |
 | `architecture/decomposition-optimization-plan.md` | проект декомпозиции и оптимизации: монолиты, швы по OMP TS/легаси, фазы move-only рефакторинга и perf (проект, 2026-12-23) |
 | `architecture/design-patterns.md` | дизайн-паттерны приложения: AMOLED-нейтрали, правило цвета (жёлтый — только работа), хром карточек без обводки, thinking/полосы, список actions, подвал хода, оболочка чата (2026-12-24) |
 | `architecture/improvement-roadmap-vs-original.md` | дорожная карта улучшений vs OMP TS: батчи I–IV (корректность/инструменты/perf/условные фичи), YAGNI-reject список (проект, 2026-12-23) |
@@ -66,6 +67,7 @@ domain: meta
 | `status/patterns.md` | конвенции кода и UI: токены/типографика/форматтеры, ошибки/unwrap/логирование, usage-семантика (2026-12-23) |
 | `status/engine-review-chunk-02bc.md` | внешнее ревью crates/aragent-engine (кусок 02b/c): подтверждённые баги и контракты, перф, архитектура/типизация, сводка P0/P1/P2; реализация отложена (2026-12-25) |
 | `status/engine-review-chunk-03.md` | внешнее ревью crates/aragent-android (кусок 03): критические дефекты (cfg-гейт log_error, обход eval-политики, deadlock bridge/approval), перф, паттерны, сводка P0/P1/P2; реализация отложена (2026-12-25) |
+| `status/android-apk-agent-plan.md` | план реализации Android APK-агента (e15) пивота 2026-12-08, спасён из feat/standalone-runtime, исторический статус (2026-12-25) |
 
 ## Архив вне git
 

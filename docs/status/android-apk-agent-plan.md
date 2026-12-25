@@ -1,7 +1,16 @@
+---
+title: "Android APK coding agent implementation plan e15 (salvage)"
+kind: status
+status: historical
+date: 2026-12-08
+updated: 2026-12-25
+domain: android
+---
+
 # Android APK Coding Agent Implementation Plan (`e15`)
 
 **Date:** 2026-12-08  
-**Spec:** [`docs/superpowers/specs/2026-12-08-android-apk-agent-design.md`](../specs/2026-12-08-android-apk-agent-design.md) (approved with decisions `1a, 2a, 3b, 4a`)  
+**Spec:** [`docs/architecture/android-apk-agent-design.md`](../architecture/android-apk-agent-design.md) (approved with decisions `1a, 2a, 3b, 4a`)  
 **Target Branch & Layout:** Dedicated branch `feat/android-apk` (branched from `feat/standalone-runtime`), isolated subdirectories `android/` (Gradle multi-module Kotlin/Compose), `router-android/` (Go `1.26+` c-shared wrapper), and `crates/aragent-jni/` (Rust `cdylib`/`rlib` workspace crate).
 
 ---
