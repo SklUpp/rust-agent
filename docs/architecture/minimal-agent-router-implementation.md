@@ -2439,6 +2439,15 @@ UI (chat-ui, этот батч + хвосты прошлого):
 - Rust grep: `lines[i].trim()` → `trim_end()` в
   `file_search.rs` — отступы строк сохранены (регресс-тест
   `grep_preserves_leading_indentation_...`).
+- Пуш QA-батча 2 (2026-12-25): `6e5c63c1` (фича), `f21f98fe` +
+  `8046cb5f` (фикс регресс-теста: `ends_with`), `1b99b998` +
+  `069dd9cd` + `8652e6db` (удалён воркфлоу Standalone runtime —
+  падал на флейке `task_process_kill`; триггеры всех воркфлоу
+  на `main` поправлены). CI на `8652e6db`: Aragent CI success,
+  Android APK success, docs-lint success. APK: 54 995 790 B,
+  sha256 `87f70f2e…95433af31`, `~/apk/agent-8652e6db/`.
+  Ревью: `RevMainDeltaA` APPROVE-WITH-NITS → `RevQaBatch2`
+  (reviewer) REQUEST-CHANGES → APPROVE после правок доков/KDoc.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
