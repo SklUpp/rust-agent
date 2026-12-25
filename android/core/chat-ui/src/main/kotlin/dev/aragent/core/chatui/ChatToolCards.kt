@@ -684,11 +684,11 @@ fun ToolExecutionCard(
                     .heightIn(min = if (blankHeader && !expanded) 28.dp else LocalAragentDimensTokens.current.touchTarget)
                     .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.sm)
                     .semantics { stateDescription = expandStateDescription },
-                verticalArrangement = Arrangement.Top,
+                verticalArrangement = Arrangement.Center,
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top,
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
                 ) {
                     if (!blankHeader) {
