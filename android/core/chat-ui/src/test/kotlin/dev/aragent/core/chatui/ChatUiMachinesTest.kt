@@ -459,7 +459,6 @@ class ChatUiMachinesTest {
         )
         val collapsed = turnFooterCollapsedSegmentKeys(summary)
         val detail = turnFooterDetailSegmentKeys(summary)
-        assertEquals(listOf("rate", "cost", "premium"), detail)
         assertEquals(listOf("cost", "premium"), detail)
         assertFalse("cache" in detail)
         assertEquals(1, collapsed.count { it == "cache" })
