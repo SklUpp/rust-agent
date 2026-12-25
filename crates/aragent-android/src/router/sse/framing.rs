@@ -527,6 +527,28 @@ struct PayloadWire {
 	tool_calls: ToolCallsWire,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ToolCallWire {
+	#[serde(deserialize_with = "de_lenient_usize")]
+	index: Option<usize>,
+	#[serde(deserialize_with = "de_nonempty_string")]
+	id: Option<String>,
+	#[serde(deserialize_with = "de_nonempty_string")]
+	name: Option<String>,
+	#[serde(deserialize_with = "de_function")]
+	function: Option<FunctionWire>,
+	arguments: Option<Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct FunctionWire {
+	#[serde(deserialize_with = "de_nonempty_string")]
+	name: Option<String>,
+	arguments: Option<Value>,
+}
+
 #[derive(Debug, Default)]
 struct ToolCallsWire(Vec<ToolCallWire>);
 
