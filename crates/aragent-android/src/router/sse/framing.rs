@@ -1081,7 +1081,8 @@ mod parser_tests {
 	#[test]
 	fn usage_only_null_choices_and_skipped_frames() {
 		assert!(chunk(r#"{"usage":{"prompt_tokens":3,"completion_tokens":2}}"#).usage.is_some());
-		assert!(chunk(r#"{"choices":null,"usage":{"total_tokens":3}}"#).usage.is_some());
+		assert!(chunk(r#"{"choices":null,"usage":{"prompt_tokens":3,"completion_tokens":2}}"#).usage.is_some());
+		assert!(chunk(r#"{"choices":null,"usage":{"total_tokens":3}}"#).usage.is_none());
 		assert!(parse_sse_data("{}").is_none(), "empty ping is skipped");
 		assert!(parse_sse_data(r#"{"unexpected":true}"#).is_none(), "unknown frame is skipped");
 		let parsed = chunk(r#"{"choices":[]}"#);
