@@ -2378,6 +2378,34 @@ UI (chat-ui, этот батч + хвосты прошлого):
   уже запушенные копии части коммитов остались под старым
   именем автора (force-push rewrite не делался).
 
+### Стриминг, карточки и отступы (2026-12-25, QA-батч)
+
+- Лента реверснута (`reverseLayout=true`, строки `asReversed()`):
+  index 0 (новейшая строка) прибит к низу вьюпорта, рост/append
+  толкают старые блоки вверх в layout-фазе — follow-скролл
+  `scrollToItem(total-1, MAX)` удалён. Док: фиксированная высота
+  320dp (не растёт построчно), один tail-пиннинг коллектор на
+  время жизни, короткий текст снизу. Снапшот и `remainingScrollEstimatePx`
+  зеркалированы (bottom-семантика); jump/send — `animateScrollBy(-estimate)`
+  + clamp `scrollBy(-1e6)`. При смене сессии — pin на index 0;
+  при append, пока пользователь читает, — компенсация дрейфа
+  якоря (best-effort, средняя высота строки).
+- Заголовок карточки: Top-alignment по `expanded` (только блок,
+  не headerExpanded) — иконка/имя не сползают при раскрытии
+  заголовка; кнопка раскрытия сдвинута на 12dp вверх (шеврон
+  почти касается таблетки времени, хит-зона 48dp сохранена).
+- Аргументы инструментов рендерятся markdown (`MarkdownText`) в
+  payload и approval-превью; `ask` — verbatim. Thinking-блок
+  сворачивается через `FoldVisibility` (было мгновенно);
+  fold/digest tween 200→120 мс для быстрой подтяжки блоков.
+- Внутренние отступы секций карточек/дайджеста/сообщений/thinking
+  подняты на ступень (xxs→xs, xs/dense→sm, sm→md, md→lg).
+- Пуш 04a270e5..44f9eed0: CI #13 (`51746008988`) упал на
+  компиляции — не хватало импорта
+  `androidx.compose.foundation.gestures.scrollBy` (extension);
+  фикс 44f9eed0, все воркфлоу зелёные. APK: 54 992 966 B,
+  sha256 `4979211c…21eeb9d`, `~/apk/agent-44f9eed0/`.
+
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
 слоистая архитектура (архив вне git: `docs/architecture/native-android-agent-architecture.md`),
