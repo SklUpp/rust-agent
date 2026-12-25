@@ -80,6 +80,12 @@ internal class AskCoordinator(
      *  an external invalidation. */
     private var optimisticClearGeneration = -1L
 
+    /** In-flight user answer (set by [respondAsk], cleared when its
+     *  response lands): lets [onToolResult] invalidate a response that
+     *  is still in flight even though the ask is already cleared. */
+    private var inFlightAskRequestId: String? = null
+    private var inFlightAskCallId: String? = null
+
     init {
         // External clears (session switch/reset/disconnect/new turn in the
         // VM copies ask=null directly) must invalidate in-flight responses
@@ -113,6 +119,21 @@ internal class AskCoordinator(
     fun invalidateAsk() {
         askGeneration++
         optimisticClearGeneration = -1L
+    }
+
+    /** A tool finished: if the in-flight user answer belongs to this
+     *  call, supersede it — a late failure must not resurrect the
+     *  answered prompt (the ask is already null at this point, so
+     *  the VM cannot see the match from state alone). */
+    fun onToolResult(callId: String) {
+        if (callId.isNotBlank() && inFlightAskCallId == callId) invalidateAsk()
+    }
+
+    private fun clearInFlightAsk(requestId: String) {
+        if (inFlightAskRequestId == requestId) {
+            inFlightAskRequestId = null
+            inFlightAskCallId = null
+        }
     }
 
     fun onAskRequested(event: JsonObject) {
@@ -161,7 +182,7 @@ internal class AskCoordinator(
                 generation = askGeneration,
                 sessionId = state.value.sessionId,
                 captureSession = true,
-                suppressOutcome = state.value.ask != null,
+                suppressOutcome = state.value.ask != null || inFlightAskRequestId != null,
             )
         }
     }
@@ -208,6 +229,8 @@ internal class AskCoordinator(
         val generation = askGeneration
         val sessionId = snapshot.sessionId
         optimisticClearGeneration = generation
+        inFlightAskRequestId = ask.requestId
+        inFlightAskCallId = ask.callId.takeIf { it.isNotBlank() }
         state.update { it.copy(ask = null, askSubmitting = false) }
         launchAskResponse(ask.requestId, answers, cancelled, restoreOnError = ask, generation = generation, sessionId = sessionId, captureSession = true)
     }
@@ -239,6 +262,7 @@ internal class AskCoordinator(
                 (!captureSession || sessionId == state.value.sessionId)
             if (!current) {
                 warn("ask.respond stale generation=$generation session=$sessionId request_id=$requestId; ignoring")
+                clearInFlightAsk(requestId)
                 return@launch
             }
             if (suppressOutcome) {
@@ -246,6 +270,7 @@ internal class AskCoordinator(
                 // pending: its outcome must not touch state at all
                 // (the cancel request itself was already sent).
                 warn("ask.respond malformed outcome suppressed request_id=$requestId")
+                clearInFlightAsk(requestId)
                 return@launch
             }
             if (ok || responseErrorCode(response) == "NotFound") {
@@ -270,6 +295,7 @@ internal class AskCoordinator(
                     }
                 }
             }
+            clearInFlightAsk(requestId)
         }
     }
 

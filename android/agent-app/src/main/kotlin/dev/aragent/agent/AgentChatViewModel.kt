@@ -3122,7 +3122,7 @@ class AgentChatViewModel(
                         )
                     } ?: state
                 }
-                if (_state.value.ask?.callId == callId) askCoordinator.invalidateAsk()
+                askCoordinator.onToolResult(callId)
                 _state.update { state ->
                     val existing = state.timeline
                         .filterIsInstance<ChatTimelineItem.Tool>()

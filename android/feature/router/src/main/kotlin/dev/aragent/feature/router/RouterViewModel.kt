@@ -123,12 +123,18 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
                 val status = repository.routerStatus().getOrElse { error ->
                     AragentLog.w(AragentLog.TAG_UI, "RouterViewModel.poll failed", error)
                     if (!tolerateFailures) {
-                        if (requestId == statusRequestSeq) {
-                            _state.update {
-                                it.copy(
+                        _state.update { current ->
+                            if (requestId == statusRequestSeq) {
+                                current.copy(
                                     busy = false,
                                     error = RouterErrorCodes.UNAVAILABLE,
                                 )
+                            } else {
+                                // Token superseded (e.g. a resume refresh
+                                // issued during the poll delay): the error
+                                // belongs to the newer writer, but busy must
+                                // always clear or start() latches forever.
+                                current.copy(busy = false)
                             }
                         }
                         return@launch

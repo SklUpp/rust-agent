@@ -72,7 +72,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.State
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -109,7 +108,6 @@ import dev.aragent.core.ui.FullScreenDialog
 import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.AragentMenuItem
 import dev.aragent.core.ui.AragentPill
-import dev.aragent.core.ui.LeftStripe
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -125,15 +123,15 @@ internal fun toolElapsedLabel(tool: ToolRun): String? =
     if (tool.running || tool.isError) null else toolPillLabel(tool, nowMs = 0L)
 
 
-/** Container shape for a block carrying a leading [LeftStripe]: while
+/** Container shape for a block carrying a leading stripe: while
  *  the stripe is [active] the start corners square off (0dp) so the
  *  stripe meets a flush wall, and the end corners keep [radius]; when
  *  inactive every corner is [radius]. The start corner animates
  *  between the two so toggling the stripe (e.g. a session row becoming
  *  current) squares/rounds smoothly. Apply at container [Surface]/
  *  clip sites whose content has a real leading stripe; inset stripe
- *  bars inside a row (diff rows, thinking header) have no container
- *  shape and do not use this. */
+ *  bars inside a row (thinking header) have no container shape and
+ *  do not use this. */
 @Composable
 fun stripeAwareShape(active: Boolean, radius: Dp = 14.dp): Shape {
     val start by animateDpAsState(
@@ -322,7 +320,7 @@ internal fun aggregateToolStatusKind(tools: List<ToolRun>): ToolStatusKind = whe
 internal fun groupedChildLabelDimmed(kind: ToolStatusKind): Boolean =
     kind == ToolStatusKind.Running || kind == ToolStatusKind.Pending
 
-/** Alpha for folded content synced to the fold spring's [fraction]:
+/** Alpha for folded content synced to the fold tween's [fraction]:
  *  invisible until the block is 55% open, fully opaque at 100%, so text
  *  never appears ahead of the height animation in either direction. */
 internal fun foldContentAlpha(fraction: Float): Float =
@@ -616,7 +614,7 @@ fun ToolExecutionCard(
     val statusColors = LocalStatusColors.current
 
     // No animateContentSize here (user QA): nested inside the digest
-    // fold spring it compounded into a slow pull-up of blocks below on
+    // fold tween it compounded into a slow pull-up of blocks below on
     // expand/collapse. FoldVisibility owns the body animation alone.
     Box(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -702,7 +700,7 @@ fun ToolExecutionCard(
                 var headerOverflow by remember(tool.id) { mutableStateOf(false) }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top,
+                    verticalAlignment = if (expanded && headerExpanded) Alignment.Top else Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
                 ) {
                     if (!blankHeader) {

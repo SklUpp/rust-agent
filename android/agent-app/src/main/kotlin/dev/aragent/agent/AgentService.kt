@@ -85,10 +85,7 @@ class AgentService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            // Notification Stop action: stop the agent runtime
-            // (onDestroy shuts the native runtime down and removes
-            // the foreground notification).
-            stopSelf()
+            stopAgent()
             return START_NOT_STICKY
         }
         if (intent == null) {
@@ -123,6 +120,23 @@ class AgentService : Service() {
             .build()
         startForegroundCompat(notification)
         return START_NOT_STICKY
+    }
+
+    /** Notification Stop: the service is bound (BIND_AUTO_CREATE), so
+     *  stopSelf() alone would never reach onDestroy while bound —
+     *  shut the native runtime down explicitly (mirrors the binder
+     *  shutdown and the legacy stopAgent), drop the foreground
+     *  notification, then stop; destruction completes on unbind. */
+    private fun stopAgent() {
+        synchronized(runtimeLock) {
+            if (runtimeInitialized) {
+                runtimeInitialized = false
+                runCatching { AgentNative.shutdown() }
+                    .onFailure { Log.e(TAG, "shutdown on stop failed", it) }
+            }
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun startForegroundCompat(notification: Notification) {
