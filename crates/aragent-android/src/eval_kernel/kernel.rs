@@ -118,18 +118,24 @@ impl Kernel {
 		let env = build_child_env(&spawn.runtime.env, &spawn.extra_env);
 		// Runtime (not compile-time) gate: the bridge prelude parses only
 		// when the merged child env actually carries the bridge URL, so
-		// cold starts pay for the core prelude alone.
+		// cold starts pay for the core prelude alone. Startup cells get
+		// the merged env as their payload env: the runner strips managed
+		// keys missing from it, so an empty payload would remove
+		// `PI_TOOL_BRIDGE_URL` from the child before either prelude ran.
 		let bridge_enabled = languages::bridge_prelude_enabled(&env);
-		let kernel = Self::spawn_process(spawn.language, &argv, &spawn.cwd, env)?;
+		let kernel = Self::spawn_process(spawn.language, &argv, &spawn.cwd, env.clone())?;
 
 		let init = languages::init_script(spawn.language, &spawn.cwd);
-		kernel.run_startup("init", &init, timeout, &cancellation).await?;
+		kernel
+			.run_startup("init", &init, &env, timeout, &cancellation)
+			.await?;
 		let assets = languages::assets(spawn.language, &spawn.runtime.program);
 		if !assets.prelude_core.is_empty() {
 			kernel
 				.run_startup(
 					&format!("{} core prelude", spawn.language.display_name()),
 					assets.prelude_core,
+					&env,
 					timeout,
 					&cancellation,
 				)
@@ -140,6 +146,7 @@ impl Kernel {
 				.run_startup(
 					&format!("{} bridge prelude", spawn.language.display_name()),
 					assets.prelude_bridge,
+					&env,
 					timeout,
 					&cancellation,
 				)
@@ -216,10 +223,15 @@ impl Kernel {
 		})
 	}
 
+	/// Run one startup cell with `env` as its payload env. The caller
+	/// passes the merged child env so managed keys (notably
+	/// `PI_TOOL_BRIDGE_URL`) survive in the runner for prelude code;
+	/// an empty env would make the runner strip them before execution.
 	async fn run_startup(
 		&self,
 		label: &str,
 		code: &str,
+		env: &HashMap<String, String>,
 		timeout: Duration,
 		cancellation: &CancellationToken,
 	) -> Result<(), EvalError> {
@@ -239,14 +251,13 @@ impl Kernel {
 				token.cancel();
 			})
 		});
-		let env = HashMap::new();
 		let result = self
 			.execute(
 				code,
 				KernelExecuteOptions {
 					run_id: format!("{}-{label}", self.id),
 					cwd: Path::new("."),
-					env: &env,
+					env,
 					silent: true,
 					store_history: false,
 					cancellation: combined,
@@ -899,7 +910,13 @@ done"#;
 		kernel.interrupt_grace = Duration::from_millis(200);
 		let started = Instant::now();
 		let error = kernel
-			.run_startup("init", "ignored", Duration::from_millis(300), &CancellationToken::new())
+			.run_startup(
+				"init",
+				"ignored",
+				&HashMap::new(),
+				Duration::from_millis(300),
+				&CancellationToken::new(),
+			)
 			.await
 			.expect_err("deadline expiry fails startup");
 		let message = error.to_string();
@@ -923,7 +940,13 @@ done"#;
 		});
 		let started = Instant::now();
 		let error = kernel
-			.run_startup("init", "ignored", Duration::from_secs(60), &cancellation)
+			.run_startup(
+				"init",
+				"ignored",
+				&HashMap::new(),
+				Duration::from_secs(60),
+				&cancellation,
+			)
 			.await
 			.expect_err("caller cancellation fails startup");
 		let message = error.to_string();
@@ -937,7 +960,13 @@ done"#;
 	async fn early_exit_without_deadline_keeps_unexpected_eof_wording() {
 		let kernel = fake_kernel(FAKE_EXIT_AFTER_REQUEST);
 		let error = kernel
-			.run_startup("init", "ignored", Duration::from_secs(60), &CancellationToken::new())
+			.run_startup(
+				"init",
+				"ignored",
+				&HashMap::new(),
+				Duration::from_secs(60),
+				&CancellationToken::new(),
+			)
 			.await
 			.expect_err("early exit fails startup");
 		let message = error.to_string();
@@ -952,7 +981,13 @@ done"#;
 		let mut kernel = fake_kernel(FAKE_STARTED_THEN_SILENT);
 		kernel.interrupt_grace = Duration::from_millis(200);
 		let error = kernel
-			.run_startup("init", "ignored", Duration::from_secs(1), &CancellationToken::new())
+			.run_startup(
+				"init",
+				"ignored",
+				&HashMap::new(),
+				Duration::from_secs(1),
+				&CancellationToken::new(),
+			)
 			.await
 			.expect_err("deadline expiry fails startup");
 		let message = error.to_string();
@@ -1010,11 +1045,14 @@ done"#;
 
 	/// Echoes `$PI_TOOL_BRIDGE_URL` from the child process env back as a
 	/// stdout frame, so the test observes the env the child really got.
+	/// Builtins only (no `sed`): the spawned env carries no `PATH`, so
+	/// external commands would not resolve.
 	const FAKE_ENV_ECHO: &str = r#"trap '' INT
 while IFS= read -r line; do
   case "$line" in
     *'"id":"'*)
-      id=$(printf '%s' "$line" | sed -E 's/.*"id":"([^"]+)".*/\1/')
+      rest=${line#*'"id":"'}
+      id=${rest%%'"'*}
       printf '{"type":"stdout","id":"%s","data":"bridge-url=%s secret=%s"}\n' "$id" "$PI_TOOL_BRIDGE_URL" "${OPENAI_API_KEY:-unset}"
       printf '{"type":"done","id":"%s","status":"ok"}\n' "$id"
       ;;
@@ -1066,6 +1104,131 @@ done"#;
 		// merged map carries them; the map built here does not.
 		assert!(sink.contains("secret=unset"), "unmerged env leaked to child: {sink:?}");
 		kernel.shutdown().await;
+	}
+
+	fn probe_temp_dir() -> PathBuf {
+		let dir =
+			std::env::temp_dir().join(format!("omp-eval-kernel-probe-{}", util::random_token()));
+		std::fs::create_dir_all(&dir).expect("probe temp dir");
+		dir
+	}
+
+	/// Boots a real Python kernel through `Kernel::start` (spawn, init,
+	/// core prelude, gated bridge prelude) with `extra` as the spawn
+	/// `extra_env`, then reports whether the bridge prelude loaded.
+	async fn bridge_loaded_probe(python: &Path, extra: HashMap<String, String>) -> bool {
+		let dir = probe_temp_dir();
+		let spawn = KernelSpawn {
+			language: EvalLanguage::Py,
+			runtime: InterpreterRuntime::new(python.to_path_buf(), HashMap::new()),
+			cwd: dir.clone(),
+			staging_dir: dir.clone(),
+			extra_env: extra,
+		};
+		let kernel = Kernel::start(spawn, CancellationToken::new())
+			.await
+			.expect("kernel start");
+		let mut sink = String::new();
+		let env = HashMap::new();
+		let result = {
+			let on_chunk = |chunk: &str| sink.push_str(chunk);
+			kernel
+				.execute(
+					"print('BRIDGE_LOADED', '__omp_prelude_bridge_loaded__' in globals())",
+					KernelExecuteOptions {
+						run_id: "run-probe".to_string(),
+						cwd: &dir,
+						env: &env,
+						silent: false,
+						store_history: false,
+						cancellation: CancellationToken::new(),
+						on_chunk: Some(Box::new(on_chunk)),
+						on_display: None,
+					},
+				)
+				.await
+				.expect("probe cell")
+		};
+		kernel.shutdown().await;
+		let _ = std::fs::remove_dir_all(&dir);
+		assert_eq!(result.status, KernelStatus::Ok, "probe cell failed: {sink:?}");
+		sink.contains("BRIDGE_LOADED True")
+	}
+
+	#[tokio::test]
+	async fn bridge_prelude_loads_only_when_url_present() {
+		let Some(python) = crate::shell::resolve_python3() else { return };
+		let with_url: HashMap<String, String> = HashMap::from([(
+			languages::BRIDGE_URL_ENV.to_string(),
+			"http://127.0.0.1:9/bridge".to_string(),
+		)]);
+		assert!(
+			bridge_loaded_probe(&python, with_url).await,
+			"bridge prelude must load when the URL is present"
+		);
+		assert!(
+			!bridge_loaded_probe(&python, HashMap::new()).await,
+			"absent URL: cold start parses the core prelude only"
+		);
+		let blank: HashMap<String, String> =
+			HashMap::from([(languages::BRIDGE_URL_ENV.to_string(), "  ".to_string())]);
+		assert!(
+			!bridge_loaded_probe(&python, blank).await,
+			"a blank URL counts as absent and must not load the bridge prelude"
+		);
+	}
+
+	/// The startup payload env is what the runner applies before cell
+	/// code runs: with the merged env the URL is visible in the child
+	/// during startup (prelude time); with an empty payload the runner
+	/// strips the managed key, which the control run observes.
+	#[tokio::test]
+	async fn startup_payload_env_reaches_runner_before_prelude() {
+		let Some(python) = crate::shell::resolve_python3() else { return };
+		let dir = probe_temp_dir();
+		let marker = dir.join("startup-env.txt");
+		let script =
+			languages::stage_runner(EvalLanguage::Py, &python, Some(&dir)).expect("stage runner");
+		let argv = languages::argv(EvalLanguage::Py, &python, &script);
+		let merged = build_child_env(
+			&HashMap::new(),
+			&HashMap::from([(
+				languages::BRIDGE_URL_ENV.to_string(),
+				"http://127.0.0.1:9/bridge".to_string(),
+			)]),
+		);
+		let kernel = Kernel::spawn_process(EvalLanguage::Py, &argv, &dir, merged.clone())
+			.expect("python kernel spawn");
+		let probe = format!(
+			"import os\nopen({:?}, 'w').write(os.environ.get('PI_TOOL_BRIDGE_URL', 'MISSING'))",
+			marker.display().to_string()
+		);
+		kernel
+			.run_startup("probe", &probe, &merged, Duration::from_secs(10), &CancellationToken::new())
+			.await
+			.expect("startup probe with merged env");
+		assert_eq!(
+			std::fs::read_to_string(&marker).expect("startup marker"),
+			"http://127.0.0.1:9/bridge",
+			"bridge URL was not visible during startup execution"
+		);
+		kernel
+			.run_startup(
+				"probe-empty",
+				&probe,
+				&HashMap::new(),
+				Duration::from_secs(10),
+				&CancellationToken::new(),
+			)
+			.await
+			.expect("startup probe with empty env");
+		assert_eq!(
+			std::fs::read_to_string(&marker).expect("startup marker"),
+			"MISSING",
+			"control run: empty startup payload env must strip the managed key"
+		);
+		kernel.shutdown().await;
+		let _ = std::fs::remove_dir_all(&dir);
 	}
 
 	/// Signal-0 existence probe: after the reap the pid is gone.

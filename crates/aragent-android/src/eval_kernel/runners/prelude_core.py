@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 # Aragent core prelude helpers (loaded once into the runner namespace).
-# Bridge-only helpers live in prelude_bridge.py, loaded by the kernel only
-# when PI_TOOL_BRIDGE_URL is present in the child env. The compact
-# unavailable-fallbacks below keep every helper name defined until then,
-# so cold cells never hit NameError for bridge helpers. Helpers that need
-# no bridge endpoint (display, local read/write/output, env, parallel/
-# pipeline fan-out, log/phase status) are defined here once and are not
-# redefined by the bridge file; their bridge-dependent branches resolve
+# Bridge-dependent helpers live in prelude_bridge.py, loaded by the kernel
+# only when PI_TOOL_BRIDGE_URL is present and non-blank in the child env.
+# The compact unavailable-fallbacks below keep every helper name defined
+# until then, so cold cells never hit NameError for bridge helpers.
+# Helpers that need no bridge endpoint (display, local read/write/output,
+# env, parallel/pipeline fan-out, log/phase status) are defined here once
+# and are not redefined by the bridge file; their bridge branches resolve
 # `_bridge_call`/`_concurrency_limit` through globals at call time, so a
 # bridge-prelude load later in startup overrides them in place.
 if "__omp_prelude_loaded__" not in globals():

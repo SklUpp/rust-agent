@@ -1,7 +1,10 @@
 from __future__ import annotations
 
-# Aragent bridge prelude helpers: loaded by the eval kernel only when
-# PI_TOOL_BRIDGE_URL is present in the child env (see languages.rs).
+# Bridge-dependent helpers only (`_bridge_call`, `tool`, `completion`,
+# `agent`, `_concurrency_limit`, `budget`): loaded by the eval kernel only
+# when PI_TOOL_BRIDGE_URL is present and non-blank in the child env (see
+# languages.rs). Endpoint-free helpers stay in prelude_core.py (see its
+# header) so cold cells keep them without this file.
 # Loaded after prelude_core.py into the same runner namespace, so these
 # definitions rebind the core unavailable-fallbacks (`_bridge_call`,
 # `tool`, `completion`, `agent`, `_concurrency_limit`, `budget`); core

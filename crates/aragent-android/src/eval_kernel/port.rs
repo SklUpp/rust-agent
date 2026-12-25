@@ -32,7 +32,7 @@ use tokio_util::sync::CancellationToken;
 use super::{
 	env::{InterpreterRuntime, kernel_env},
 	kernel::{Kernel, KernelSpawn},
-	languages::BRIDGE_URL_ENV,
+	languages::{BRIDGE_URL_ENV, bridge_prelude_enabled},
 	output::{dimension_note, format_display_outputs_for_text},
 	session::{KernelKey, SessionRegistry, normalize_cwd},
 	types::{EvalDisplayOutput, EvalError, EvalLanguage, KernelExecuteOptions, KernelStatus},
@@ -67,8 +67,10 @@ pub fn eval_session_enabled() -> bool {
 /// `_MANAGED_ENV_KEYS` allowlist already admits the same key.
 fn bridge_extra_env(host: &HashMap<String, String>) -> HashMap<String, String> {
 	let mut extra = HashMap::new();
-	if let Some(url) = host.get(BRIDGE_URL_ENV)
-		&& !url.trim().is_empty()
+	// The non-blank rule lives in `bridge_prelude_enabled` (one place);
+	// here we only pick which keys may cross.
+	if bridge_prelude_enabled(host)
+		&& let Some(url) = host.get(BRIDGE_URL_ENV)
 	{
 		extra.insert(BRIDGE_URL_ENV.to_string(), url.clone());
 	}
@@ -77,9 +79,10 @@ fn bridge_extra_env(host: &HashMap<String, String>) -> HashMap<String, String> {
 
 /// [`bridge_extra_env`] over the current process env.
 fn host_bridge_env() -> HashMap<String, String> {
-	let host: HashMap<String, String> = std::env::vars_os()
-		.map(|(key, value)| (key.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()))
-		.collect();
+	let mut host = HashMap::new();
+	if let Some(value) = std::env::var_os(BRIDGE_URL_ENV) {
+		host.insert(BRIDGE_URL_ENV.to_string(), value.to_string_lossy().into_owned());
+	}
 	bridge_extra_env(&host)
 }
 
@@ -503,10 +506,7 @@ mod tests {
 		]);
 		let extra = bridge_extra_env(&host);
 		assert_eq!(extra.len(), 1, "only the bridge URL may cross: {extra:?}");
-		assert_eq!(
-			extra.get(BRIDGE_URL_ENV).map(String::as_str),
-			Some("http://127.0.0.1:9/bridge")
-		);
+		assert_eq!(extra.get(BRIDGE_URL_ENV).map(String::as_str), Some("http://127.0.0.1:9/bridge"));
 		assert!(bridge_extra_env(&HashMap::new()).is_empty());
 		let blank: HashMap<String, String> =
 			HashMap::from([(BRIDGE_URL_ENV.to_string(), "  ".to_string())]);

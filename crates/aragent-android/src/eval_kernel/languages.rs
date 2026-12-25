@@ -31,7 +31,8 @@ pub(crate) const BRIDGE_URL_ENV: &str = "PI_TOOL_BRIDGE_URL";
 /// URL is present and non-blank. Blank values count as absent (a host
 /// that exports an empty URL has no endpoint to call).
 pub(crate) fn bridge_prelude_enabled(env: &HashMap<String, String>) -> bool {
-	env.get(BRIDGE_URL_ENV).is_some_and(|value| !value.trim().is_empty())
+	env.get(BRIDGE_URL_ENV)
+		.is_some_and(|value| !value.trim().is_empty())
 }
 
 pub(crate) const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -140,7 +141,10 @@ mod tests {
 	use super::*;
 
 	fn env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
-		pairs.iter().map(|(key, value)| ((*key).to_string(), (*value).to_string())).collect()
+		pairs
+			.iter()
+			.map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+			.collect()
 	}
 
 	#[test]
@@ -152,25 +156,39 @@ mod tests {
 	}
 
 	#[test]
-	fn core_defines_local_helpers_and_bridge_defines_bridge_helpers() {
+	fn core_and_bridge_define_their_contracted_helpers() {
 		let assets = assets(EvalLanguage::Py, Path::new("python3"));
-		// Local helpers live in core so cold cells keep them without the
-		// bridge env var (see prelude_core.py header).
-		for name in ["def display", "def read", "def write", "def parallel", "def pipeline"] {
+		// Dependency-based split contract: endpoint-free local helpers
+		// live in core so cold cells keep them without the bridge env
+		// var; bridge-dependent names live in the bridge prelude.
+		for name in [
+			"def display",
+			"def env",
+			"def read",
+			"def write",
+			"def output",
+			"def parallel",
+			"def pipeline",
+			"def log",
+			"def phase",
+		] {
 			assert!(assets.prelude_core.contains(name), "core prelude missing `{name}`");
 		}
-		for name in ["def _bridge_call", "def _concurrency_limit", "class _Budget"] {
+		for name in [
+			"def _bridge_call",
+			"def _concurrency_limit",
+			"class _Budget",
+			"def completion",
+			"def agent",
+			"tool = _ToolProxy()",
+			"budget = _Budget()",
+		] {
 			assert!(assets.prelude_bridge.contains(name), "bridge prelude missing `{name}`");
+			// Core carries unavailable-fallbacks under the same names so
+			// cold cells get the stub errors, never NameError. (Which
+			// definitions actually *load* is covered behaviorally by the
+			// kernel bridge-gating tests.)
+			assert!(assets.prelude_core.contains(name), "core fallback missing `{name}`");
 		}
-		// The full bridge `_Budget` (bridge-call-backed) must not be the
-		// one parsed at cold start: core carries only its fallback.
-		assert!(
-			assets.prelude_core.contains("Fallback until `prelude_bridge.py` loads"),
-			"core prelude lost its budget fallback"
-		);
-		assert!(
-			!assets.prelude_core.contains("Live view of the host Goal Mode"),
-			"bridge budget leaked into the cold-start core prelude"
-		);
 	}
 }
