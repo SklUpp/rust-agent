@@ -285,18 +285,15 @@ fun ActionRow(
  * Shared dropdown-menu row over [DropdownMenuItem]: colours, content
  * padding and min height stay at Material 3 defaults (no overrides), so
  * a row renders pixel-identically to a bare DropdownMenuItem. The label
- * is capped at one line; [destructive] paints label and icon in error
- * (label keeps the error colour even while disabled, matching the
- * inline delete row this replaces). [icon], when present, uses the
- * menu-item precedent: onSurfaceVariant tint at iconMd.
+ * is capped at one line; [destructive] paints the label in error
+ * (label keeps the error colour even while disabled, as the inline
+ * delete row did).
  */
 @Composable
 fun AragentMenuItem(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    icon: ImageVector? = null,
-    trailing: (@Composable () -> Unit)? = null,
     enabled: Boolean = true,
     destructive: Boolean = false,
 ) {
@@ -315,21 +312,6 @@ fun AragentMenuItem(
         onClick = onClick,
         modifier = modifier,
         enabled = enabled,
-        leadingIcon = icon?.let { vector ->
-            @Composable {
-                Icon(
-                    imageVector = vector,
-                    contentDescription = null,
-                    tint = if (destructive) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier.size(AragentDimensTokens.iconMd),
-                )
-            }
-        },
-        trailingIcon = trailing,
     )
 }
 

@@ -57,15 +57,11 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.ClipEntry
-import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -87,9 +83,9 @@ import dev.aragent.core.ui.ErrorStateCard
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.StatusDot
 import dev.aragent.core.ui.rememberCopiedState
+import dev.aragent.core.ui.rememberClipboardCopy
 import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -117,8 +113,7 @@ fun RouterScreen(
     var renderEpoch by remember(panelUrl) { mutableIntStateOf(0) }
     val copiedUrl = rememberCopiedState(state.baseUrl)
     var menuOpen by remember { mutableStateOf(false) }
-    val clipboard = LocalClipboard.current
-    val coroutineScope = rememberCoroutineScope()
+    val copyText = rememberClipboardCopy()
 
     LaunchedEffect(panelUrl) { canGoBack = false }
 
@@ -324,8 +319,7 @@ fun RouterScreen(
                                         )
                                     },
                                     onClick = {
-                                        coroutineScope.launch {
-                                            clipboard.setClipEntry(ClipEntry.withText(plainText = url))
+                                        copyText(url) {
                                             copiedUrl.markCopied()
                                             menuOpen = false
                                         }

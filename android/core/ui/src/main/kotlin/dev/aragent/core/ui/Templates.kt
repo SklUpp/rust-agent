@@ -153,6 +153,24 @@ fun rememberCopiedState(
     return state
 }
 
+/** Clipboard writer shared by every copy site: launches
+ *  the suspend clipboard write on the composition scope and runs
+ *  [afterCopy] only after the write completes, preserving each former
+ *  inline site's order (write, then feedback/menu dismissal). */
+@Composable
+fun rememberClipboardCopy(): (text: String, afterCopy: suspend () -> Unit) -> Unit {
+    val clipboard = LocalClipboard.current
+    val coroutineScope = rememberCoroutineScope()
+    return remember(clipboard, coroutineScope) {
+        { text: String, afterCopy: suspend () -> Unit ->
+            coroutineScope.launch {
+                clipboard.setClipEntry(ClipEntry.withText(plainText = text))
+                afterCopy()
+            }
+        }
+    }
+}
+
 enum class AragentCopyButtonVariant { Icon, Text }
 
 /** The one copy button: copies [text] and swaps the copy glyph/label for a
@@ -177,16 +195,10 @@ fun AragentCopyButton(
     resetDelayMs: Long = 2_000L,
 ) {
     val copiedState = rememberCopiedState(text, resetDelayMs)
-    val clipboard = LocalClipboard.current
-    val coroutineScope = rememberCoroutineScope()
+    val copyText = rememberClipboardCopy()
     val copyDescription = contentDescription ?: stringResource(R.string.copy)
     val copiedDesc = copiedDescription ?: stringResource(R.string.copied)
-    val onCopy = {
-        coroutineScope.launch {
-            clipboard.setClipEntry(ClipEntry.withText(plainText = text))
-            copiedState.markCopied()
-        }
-    }
+    val onCopy = { copyText(text) { copiedState.markCopied() } }
     when (variant) {
         AragentCopyButtonVariant.Icon -> IconButton(
             onClick = onCopy,

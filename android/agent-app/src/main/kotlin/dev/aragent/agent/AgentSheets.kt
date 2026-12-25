@@ -76,7 +76,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.isBenignSkip
-import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens

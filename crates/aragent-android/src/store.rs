@@ -544,6 +544,7 @@ pub(crate) fn set_file_mode(path: &Path) {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use aragent_engine::encode_base64;
 
 	fn temp_dir(name: &str) -> PathBuf {
 		let dir = std::env::temp_dir().join(format!("{name}-{}", unique_id("test")));
@@ -1322,7 +1323,6 @@ mod tests {
 
 	#[tokio::test]
 	async fn large_attachment_extracts_to_blob_on_append_and_resolves_on_load() {
-		use aragent_engine::encode_base64;
 		let dir = temp_dir("aragent-store-blob");
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
 		store.create("s-blob", "default").await.expect("create");
@@ -1410,7 +1410,6 @@ mod tests {
 
 	#[tokio::test]
 	async fn rewind_prefix_resolves_blobbed_attachments() {
-		use aragent_engine::encode_base64;
 		let dir = temp_dir("aragent-store-rewind-blob");
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
 		store
@@ -1467,7 +1466,6 @@ mod tests {
 
 	#[tokio::test]
 	async fn tool_call_data_base64_argument_roundtrips_byte_identical() {
-		use aragent_engine::encode_base64;
 		let dir = temp_dir("aragent-store-toolarg");
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
 		store.create("s-toolarg", "default").await.expect("create");
@@ -1580,7 +1578,6 @@ mod tests {
 
 	#[tokio::test]
 	async fn tool_call_nested_attachments_argument_roundtrips_byte_identical() {
-		use aragent_engine::encode_base64;
 		let dir = temp_dir("aragent-store-nested-attachments");
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
 		store
@@ -1758,7 +1755,6 @@ mod tests {
 
 	#[tokio::test]
 	async fn delete_gc_keeps_blob_shared_with_surviving_session_then_removes_after_last() {
-		use aragent_engine::encode_base64;
 		let dir = temp_dir("aragent-store-blob-gc-shared");
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
 		store.create("s-one", "default").await.expect("create one");
@@ -1782,7 +1778,6 @@ mod tests {
 
 	#[tokio::test]
 	async fn delete_gc_removes_blob_only_referenced_by_deleted_session() {
-		use aragent_engine::encode_base64;
 		let dir = temp_dir("aragent-store-blob-gc-solo");
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
 		store.create("s-solo", "default").await.expect("create");

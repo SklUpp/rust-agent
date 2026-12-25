@@ -11,7 +11,6 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,20 +69,20 @@ internal fun AgentSidebar(
                 modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.sm),
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha60),
             )
-            SidebarMenuItem(
+            ActionRow(
                 label = stringResource(R.string.menu_sessions),
                 icon = AragentIcons.Outlined.History,
                 enabled = canMutateSession,
                 onClick = onSessions,
             )
-            SidebarMenuItem(
+            ActionRow(
                 label = stringResource(R.string.providers_title),
                 icon = AragentIcons.Outlined.Router,
                 enabled = canMutateSession,
                 onClick = onProviders,
             )
             if (state.running) {
-                SidebarMenuItem(
+                ActionRow(
                     label = stringResource(R.string.menu_cancel_turn),
                     icon = AragentIcons.Outlined.Stop,
                     enabled = !state.cancelling,
@@ -93,22 +92,4 @@ internal fun AgentSidebar(
             }
         }
     }
-}
-
-/** Drawer row: rendering delegates to the shared [ActionRow] sheet row. */
-@Composable
-private fun SidebarMenuItem(
-    label: String,
-    icon: ImageVector,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    destructive: Boolean = false,
-) {
-    ActionRow(
-        icon = icon,
-        label = label,
-        onClick = onClick,
-        enabled = enabled,
-        destructive = destructive,
-    )
 }

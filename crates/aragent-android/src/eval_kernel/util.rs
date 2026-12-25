@@ -2,6 +2,8 @@
 //! delegate to the engine wrappers (`encode_base64` / `decode_base64` /
 //! `unique_id`) so they stay single-homed.
 
+use std::borrow::Cow;
+
 /// Standard base64 with `=` padding (engine encoder).
 pub fn base64_encode(bytes: &[u8]) -> String {
 	aragent_engine::encode_base64(bytes)
@@ -17,16 +19,19 @@ pub fn base64_encode(bytes: &[u8]) -> String {
 /// bits in the final symbol now reject, and a lone trailing symbol
 /// (data length ≡ 1 mod 4) now rejects instead of yielding a short vec.
 pub fn base64_decode(data: &str) -> Option<Vec<u8>> {
-	if data.len() % 4 == 0 && data.bytes().all(|byte| !byte.is_ascii_whitespace()) {
-		return aragent_engine::decode_base64(data).ok();
-	}
-	let mut normalized: String = data.chars().filter(|c| !c.is_whitespace()).collect();
-	while normalized.ends_with('=') {
-		normalized.pop();
-	}
-	while normalized.len() % 4 != 0 {
-		normalized.push('=');
-	}
+	let normalized: Cow<'_, str> =
+		if data.len() % 4 == 0 && data.bytes().all(|byte| !byte.is_ascii_whitespace()) {
+			Cow::Borrowed(data)
+		} else {
+			let mut buf: String = data.chars().filter(|c| !c.is_whitespace()).collect();
+			while buf.ends_with('=') {
+				buf.pop();
+			}
+			while buf.len() % 4 != 0 {
+				buf.push('=');
+			}
+			Cow::Owned(buf)
+		};
 	aragent_engine::decode_base64(&normalized).ok()
 }
 

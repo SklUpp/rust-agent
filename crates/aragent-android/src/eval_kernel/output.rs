@@ -137,13 +137,9 @@ pub fn format_display_outputs_for_text(outputs: &[EvalDisplayOutput]) -> String 
 	chunks.join("\n\n")
 }
 
-fn decode_base64(data: &str) -> Option<Vec<u8>> {
-	super::util::base64_decode(data)
-}
-
 /// Pixel dimensions for PNG/JPEG payloads (no decode of the whole image).
 pub fn image_dimensions(data_base64: &str) -> Option<(u32, u32)> {
-	let bytes = decode_base64(data_base64)?;
+	let bytes = super::util::base64_decode(data_base64)?;
 	if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) && bytes.len() >= 24 {
 		let width = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
 		let height = u32::from_be_bytes(bytes[20..24].try_into().ok()?);

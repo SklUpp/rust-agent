@@ -60,7 +60,6 @@ import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.geometry.Offset
@@ -80,8 +79,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.ClipEntry
-import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
@@ -105,11 +102,11 @@ import dev.aragent.core.ui.tnum
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.AragentCopyButton
+import dev.aragent.core.ui.rememberClipboardCopy
 import dev.aragent.core.ui.FullScreenDialog
 import dev.aragent.core.ui.formatDuration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.launch
 
 
 /**
@@ -630,8 +627,7 @@ fun ToolExecutionCard(
     val askCancelled = tool.isCancelledAsk(benign)
     val blankHeader = tool.name.equals("ask", ignoreCase = true) && !askCancelled
     val titleColor = if (askCancelled) MaterialTheme.colorScheme.error else accent
-    val clipboard = LocalClipboard.current
-    val coroutineScope = rememberCoroutineScope()
+    val copyText = rememberClipboardCopy()
     val statusColors = LocalStatusColors.current
 
     // While running, animateContentSize is gated off (below) so streaming growth and per-tick pill width changes don't animate; expand/collapse still animates via the inner fold, and settled cards size-animate here.
@@ -844,10 +840,7 @@ fun ToolExecutionCard(
                     )
                 },
                 onClick = {
-                    coroutineScope.launch {
-                        clipboard.setClipEntry(ClipEntry.withText(plainText = presentation.inputText))
-                        menuExpanded = false
-                    }
+                    copyText(presentation.inputText) { menuExpanded = false }
                 },
                 enabled = presentation.inputText.isNotEmpty(),
                 modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
@@ -860,10 +853,7 @@ fun ToolExecutionCard(
                     )
                 },
                 onClick = {
-                    coroutineScope.launch {
-                        clipboard.setClipEntry(ClipEntry.withText(plainText = presentation.outputText))
-                        menuExpanded = false
-                    }
+                    copyText(presentation.outputText) { menuExpanded = false }
                 },
                 enabled = presentation.outputText.isNotEmpty(),
                 modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),

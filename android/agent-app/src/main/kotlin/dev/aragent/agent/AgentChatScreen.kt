@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -73,8 +72,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.ClipEntry
-import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -83,16 +80,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.style.TextDecoration
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.JsonPrimitive
 import java.util.Date
 import java.util.Locale
@@ -104,7 +96,6 @@ import dev.aragent.core.chatui.ChatComposerCore
 import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatModelOption
 import dev.aragent.core.chatui.ChatStatusBar
-import dev.aragent.core.chatui.ChatStatusKind
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ToolRun
 import dev.aragent.core.chatui.ChatTurnFooter
@@ -128,6 +119,7 @@ import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.ErrorStateCard
+import dev.aragent.core.ui.rememberClipboardCopy
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -142,7 +134,7 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
         !state.running &&
         !state.sessionBusy &&
         !state.sessionsLoading
-    val clipboard = LocalClipboard.current
+    val copyText = rememberClipboardCopy()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val copiedMessage = stringResource(R.string.message_copied)
@@ -153,7 +145,7 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
     var rewindTarget by remember { mutableStateOf<ChatMessage?>(null) }
     val menuActions = remember(
         scope,
-        clipboard,
+        copyText,
         copiedMessage,
         quotedMessage,
         forkFailed,
@@ -161,10 +153,7 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
     ) {
         MessageMenuActions(
             onCopy = { message ->
-                scope.launch {
-                    clipboard.setClipEntry(ClipEntry.withText(plainText = message.text))
-                    snackbarHostState.showSnackbar(copiedMessage)
-                }
+                copyText(message.text) { snackbarHostState.showSnackbar(copiedMessage) }
             },
             onFork = { message ->
                 viewModel.forkFromMessage(message, onFailure = {

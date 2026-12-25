@@ -6,7 +6,7 @@ use std::{
 	time::{Duration, SystemTime},
 };
 
-use aragent_engine::{EventKind, JournalEvent, Result, decode_base64};
+use aragent_engine::{EventKind, JournalEvent, Result, decode_base64, encode_base64};
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
