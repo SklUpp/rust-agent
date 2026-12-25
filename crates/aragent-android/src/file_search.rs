@@ -1174,7 +1174,7 @@ mod tests {
 			gitignore: true,
 		};
 		let out = search.grep_text(&request, cancel).await.expect("grep");
-		assert!(out.endsWith("indent.py:3:     return y"), "indent kept: {out:?}");
+		assert!(out.ends_with("indent.py:3:     return y"), "indent kept: {out:?}");
 		assert!(out.contains("indent.py:2-     y = x + 1\n"), "trailing ws stripped: {out:?}");
 		let _ = fs::remove_dir_all(&dir);
 	}
