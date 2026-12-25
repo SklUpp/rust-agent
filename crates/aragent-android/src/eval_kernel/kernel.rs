@@ -115,20 +115,31 @@ impl Kernel {
 			Some(&spawn.staging_dir),
 		)?;
 		let argv = languages::argv(spawn.language, &spawn.runtime.program, &script);
-		let mut env = spawn.runtime.env.clone();
-		env.extend(spawn.extra_env.clone());
-		env.insert("PYTHONUNBUFFERED".to_string(), "1".to_string());
-		env.insert("PYTHONIOENCODING".to_string(), "utf-8".to_string());
+		let env = build_child_env(&spawn.runtime.env, &spawn.extra_env);
+		// Runtime (not compile-time) gate: the bridge prelude parses only
+		// when the merged child env actually carries the bridge URL, so
+		// cold starts pay for the core prelude alone.
+		let bridge_enabled = languages::bridge_prelude_enabled(&env);
 		let kernel = Self::spawn_process(spawn.language, &argv, &spawn.cwd, env)?;
 
 		let init = languages::init_script(spawn.language, &spawn.cwd);
 		kernel.run_startup("init", &init, timeout, &cancellation).await?;
 		let assets = languages::assets(spawn.language, &spawn.runtime.program);
-		if !assets.prelude.is_empty() {
+		if !assets.prelude_core.is_empty() {
 			kernel
 				.run_startup(
-					&format!("{} prelude", spawn.language.display_name()),
-					assets.prelude,
+					&format!("{} core prelude", spawn.language.display_name()),
+					assets.prelude_core,
+					timeout,
+					&cancellation,
+				)
+				.await?;
+		}
+		if bridge_enabled && !assets.prelude_bridge.is_empty() {
+			kernel
+				.run_startup(
+					&format!("{} bridge prelude", spawn.language.display_name()),
+					assets.prelude_bridge,
 					timeout,
 					&cancellation,
 				)
@@ -673,6 +684,22 @@ async fn drain_stderr(stderr: tokio::process::ChildStderr, tail: Arc<Mutex<Strin
 	}
 }
 
+/// Merged env for one child spawn: the filtered runtime env with
+/// `extra_env` (bridge/session vars from the host) applied over it,
+/// then the interpreter pins. The child itself is spawned with
+/// `.env_clear().envs(&env)` (see `spawn_process`), so nothing outside
+/// this map reaches it.
+fn build_child_env(
+	runtime_env: &HashMap<String, String>,
+	extra_env: &HashMap<String, String>,
+) -> HashMap<String, String> {
+	let mut env = runtime_env.clone();
+	env.extend(extra_env.clone());
+	env.insert("PYTHONUNBUFFERED".to_string(), "1".to_string());
+	env.insert("PYTHONIOENCODING".to_string(), "utf-8".to_string());
+	env
+}
+
 /// Staged runner path for diagnostics/tests.
 pub fn staged_runner_path(language: EvalLanguage, program: &Path) -> std::io::Result<PathBuf> {
 	languages::stage_runner(language, program, None)
@@ -956,6 +983,89 @@ done"#;
 		assert!(matches!(&error, EvalError::Io(io) if io.kind() == std::io::ErrorKind::BrokenPipe));
 		let text = error.to_string();
 		assert!(text.contains("init failed: boom") && text.contains("trace"), "{text}");
+	}
+
+	#[test]
+	fn extra_env_merges_over_runtime_env_and_pins_python() {
+		let runtime: HashMap<String, String> = HashMap::from([
+			("PATH".to_string(), "/bin".to_string()),
+			(languages::BRIDGE_URL_ENV.to_string(), "http://runtime".to_string()),
+		]);
+		let extra: HashMap<String, String> =
+			HashMap::from([(languages::BRIDGE_URL_ENV.to_string(), "http://extra".to_string())]);
+		let env = build_child_env(&runtime, &extra);
+		// The host bridge var wins over any runtime copy: extra_env is
+		// the propagation channel the port fills from the host env.
+		assert_eq!(env.get(languages::BRIDGE_URL_ENV).map(String::as_str), Some("http://extra"));
+		assert_eq!(env.get("PATH").map(String::as_str), Some("/bin"));
+		assert_eq!(env.get("PYTHONUNBUFFERED").map(String::as_str), Some("1"));
+		assert!(languages::bridge_prelude_enabled(&env));
+		// Without the URL in either map the gate stays off (cold start
+		// parses the core prelude only).
+		assert!(!languages::bridge_prelude_enabled(&build_child_env(
+			&HashMap::from([("PATH".to_string(), "/bin".to_string())]),
+			&HashMap::new(),
+		)));
+	}
+
+	/// Echoes `$PI_TOOL_BRIDGE_URL` from the child process env back as a
+	/// stdout frame, so the test observes the env the child really got.
+	const FAKE_ENV_ECHO: &str = r#"trap '' INT
+while IFS= read -r line; do
+  case "$line" in
+    *'"id":"'*)
+      id=$(printf '%s' "$line" | sed -E 's/.*"id":"([^"]+)".*/\1/')
+      printf '{"type":"stdout","id":"%s","data":"bridge-url=%s secret=%s"}\n' "$id" "$PI_TOOL_BRIDGE_URL" "${OPENAI_API_KEY:-unset}"
+      printf '{"type":"done","id":"%s","status":"ok"}\n' "$id"
+      ;;
+  esac
+done"#;
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn extra_env_reaches_child_process_env() {
+		let runtime: HashMap<String, String> = HashMap::new();
+		let extra: HashMap<String, String> = HashMap::from([(
+			languages::BRIDGE_URL_ENV.to_string(),
+			"http://127.0.0.1:9/bridge".to_string(),
+		)]);
+		let mut kernel = Kernel::spawn_process(
+			EvalLanguage::Py,
+			&["sh".to_string(), "-c".to_string(), FAKE_ENV_ECHO.to_string()],
+			Path::new("."),
+			build_child_env(&runtime, &extra),
+		)
+		.expect("fake kernel spawn");
+		let mut sink = String::new();
+		let env = HashMap::new();
+		let result = {
+			let on_chunk = |chunk: &str| sink.push_str(chunk);
+			kernel
+				.execute(
+					"ignored",
+					KernelExecuteOptions {
+						run_id: "run-env".to_string(),
+						cwd: Path::new("."),
+						env: &env,
+						silent: false,
+						store_history: false,
+						cancellation: CancellationToken::new(),
+						on_chunk: Some(Box::new(on_chunk)),
+						on_display: None,
+					},
+				)
+				.await
+				.expect("execute")
+		};
+		assert_eq!(result.status, KernelStatus::Ok, "{result:?}");
+		assert!(
+			sink.contains("bridge-url=http://127.0.0.1:9/bridge"),
+			"extra_env did not reach the child: {sink:?}"
+		);
+		// env_clear semantics: host secrets never cross unless the
+		// merged map carries them; the map built here does not.
+		assert!(sink.contains("secret=unset"), "unmerged env leaked to child: {sink:?}");
+		kernel.shutdown().await;
 	}
 
 	/// Signal-0 existence probe: after the reap the pid is gone.

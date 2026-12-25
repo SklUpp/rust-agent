@@ -7,6 +7,7 @@
 //! is rewritten, so a hash collision can never serve a stale runner.
 
 use std::{
+	collections::HashMap,
 	io,
 	path::{Path, PathBuf},
 	time::Duration,
@@ -15,7 +16,23 @@ use std::{
 use super::types::EvalLanguage;
 
 pub(crate) const PY_RUNNER: &str = include_str!("runners/runner.py");
-pub(crate) const PY_PRELUDE: &str = include_str!("runners/prelude.py");
+pub(crate) const PY_PRELUDE_CORE: &str = include_str!("runners/prelude_core.py");
+pub(crate) const PY_PRELUDE_BRIDGE: &str = include_str!("runners/prelude_bridge.py");
+
+/// Child env var whose presence gates the bridge prelude at kernel
+/// startup (runtime decision, evaluated per spawn from the merged
+/// child env; see `kernel.rs`). The host propagates it through
+/// `KernelSpawn::extra_env` (see `port.rs`); the runner's per-cell
+/// env allowlist (`_MANAGED_ENV_KEYS` in `runner.py`) already admits
+/// it, so no runner change is needed.
+pub(crate) const BRIDGE_URL_ENV: &str = "PI_TOOL_BRIDGE_URL";
+
+/// Whether the bridge prelude should load for a child env: the bridge
+/// URL is present and non-blank. Blank values count as absent (a host
+/// that exports an empty URL has no endpoint to call).
+pub(crate) fn bridge_prelude_enabled(env: &HashMap<String, String>) -> bool {
+	env.get(BRIDGE_URL_ENV).is_some_and(|value| !value.trim().is_empty())
+}
 
 pub(crate) const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
@@ -24,12 +41,22 @@ pub(crate) const INTERRUPT_ESCALATION: Duration = Duration::from_secs(5);
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ScriptAssets {
 	pub runner: &'static str,
-	pub prelude: &'static str,
+	/// Always executed at startup (display/local helpers + bridge
+	/// unavailable-fallbacks, so no helper name is ever missing).
+	pub prelude_core: &'static str,
+	/// Executed at startup only when [`bridge_prelude_enabled`] holds
+	/// for the merged child env; rebinds the core fallbacks in place.
+	pub prelude_bridge: &'static str,
 	pub extension: &'static str,
 }
 
 pub(crate) fn assets(_language: EvalLanguage, _program: &Path) -> ScriptAssets {
-	ScriptAssets { runner: PY_RUNNER, prelude: PY_PRELUDE, extension: "py" }
+	ScriptAssets {
+		runner: PY_RUNNER,
+		prelude_core: PY_PRELUDE_CORE,
+		prelude_bridge: PY_PRELUDE_BRIDGE,
+		extension: "py",
+	}
 }
 
 pub(crate) fn startup_timeout(_language: EvalLanguage) -> Duration {
@@ -106,4 +133,44 @@ pub(crate) fn init_script(_language: EvalLanguage, cwd: &Path) -> String {
 
 pub(crate) fn exit_payload(_language: EvalLanguage) -> &'static str {
 	"{\"type\":\"exit\"}"
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+		pairs.iter().map(|(key, value)| ((*key).to_string(), (*value).to_string())).collect()
+	}
+
+	#[test]
+	fn bridge_prelude_gates_on_non_blank_url() {
+		assert!(!bridge_prelude_enabled(&env(&[])));
+		assert!(!bridge_prelude_enabled(&env(&[(BRIDGE_URL_ENV, "")])));
+		assert!(!bridge_prelude_enabled(&env(&[(BRIDGE_URL_ENV, "  ")])));
+		assert!(bridge_prelude_enabled(&env(&[(BRIDGE_URL_ENV, "http://127.0.0.1:9/bridge")])));
+	}
+
+	#[test]
+	fn core_defines_local_helpers_and_bridge_defines_bridge_helpers() {
+		let assets = assets(EvalLanguage::Py, Path::new("python3"));
+		// Local helpers live in core so cold cells keep them without the
+		// bridge env var (see prelude_core.py header).
+		for name in ["def display", "def read", "def write", "def parallel", "def pipeline"] {
+			assert!(assets.prelude_core.contains(name), "core prelude missing `{name}`");
+		}
+		for name in ["def _bridge_call", "def _concurrency_limit", "class _Budget"] {
+			assert!(assets.prelude_bridge.contains(name), "bridge prelude missing `{name}`");
+		}
+		// The full bridge `_Budget` (bridge-call-backed) must not be the
+		// one parsed at cold start: core carries only its fallback.
+		assert!(
+			assets.prelude_core.contains("Fallback until `prelude_bridge.py` loads"),
+			"core prelude lost its budget fallback"
+		);
+		assert!(
+			!assets.prelude_core.contains("Live view of the host Goal Mode"),
+			"bridge budget leaked into the cold-start core prelude"
+		);
+	}
 }

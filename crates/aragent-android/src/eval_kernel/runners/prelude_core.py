@@ -1,8 +1,18 @@
 from __future__ import annotations
 
-# Aragent prelude helpers (loaded once into the runner namespace)
+# Aragent core prelude helpers (loaded once into the runner namespace).
+# Bridge-only helpers live in prelude_bridge.py, loaded by the kernel only
+# when PI_TOOL_BRIDGE_URL is present in the child env. The compact
+# unavailable-fallbacks below keep every helper name defined until then,
+# so cold cells never hit NameError for bridge helpers. Helpers that need
+# no bridge endpoint (display, local read/write/output, env, parallel/
+# pipeline fan-out, log/phase status) are defined here once and are not
+# redefined by the bridge file; their bridge-dependent branches resolve
+# `_bridge_call`/`_concurrency_limit` through globals at call time, so a
+# bridge-prelude load later in startup overrides them in place.
 if "__omp_prelude_loaded__" not in globals():
     __omp_prelude_loaded__ = True
+    __omp_prelude_core_loaded__ = True
     from pathlib import Path
     import os, json, math, re
 
@@ -435,18 +445,13 @@ if "__omp_prelude_loaded__" not in globals():
         raise RuntimeError("tool bridge is unavailable in this kernel")
 
     def _concurrency_limit():
-        """Worker-pool ceiling from the host ``task.maxConcurrency`` setting.
+        """Fallback until `prelude_bridge.py` loads: unbounded (0).
 
-        An eval fan-out runs as wide as a ``task`` batch would. Returns ``0`` for
-        unbounded (run every item at once); falls back to ``0`` if the host
-        bridge is unreachable.
+        Observable-identical to the bridge version while `_bridge_call`
+        only raises: its try/except falls back to 0. The bridge file
+        rebinds this name when PI_TOOL_BRIDGE_URL is present.
         """
-        try:
-            snap = _bridge_call("__concurrency__", {}) or {}
-            n = int(snap.get("limit") or 0)
-        except Exception:
-            return 0
-        return n if n > 0 else 0
+        return 0
 
     class _AwaitableList(list):
         """Completed list result accepted by both sync and ``await`` syntax."""
@@ -527,34 +532,31 @@ if "__omp_prelude_loaded__" not in globals():
         return None
 
     class _Budget:
-        """Live view of the host Goal Mode token budget via the host bridge."""
+        """Fallback until `prelude_bridge.py` loads: every access raises.
+
+        Observable-identical to the bridge version while `_bridge_call`
+        only raises (its `__repr__` already catches that error). The
+        bridge file rebinds `budget` when PI_TOOL_BRIDGE_URL is present.
+        """
+
+        def _unavailable(self):
+            raise RuntimeError("tool bridge is unavailable in this kernel")
 
         @property
         def total(self):
-            snap = _bridge_call("__budget__", {})
-            return (snap or {}).get("total")
+            return self._unavailable()
 
         @property
         def hard(self):
-            snap = _bridge_call("__budget__", {})
-            return bool((snap or {}).get("hard"))
+            return self._unavailable()
 
         def spent(self):
-            snap = _bridge_call("__budget__", {})
-            return int((snap or {}).get("spent") or 0)
+            return self._unavailable()
 
         def remaining(self):
-            snap = _bridge_call("__budget__", {}) or {}
-            total = snap.get("total")
-            if total is None:
-                return math.inf
-            return max(0, total - int(snap.get("spent") or 0))
+            return self._unavailable()
 
-        def __repr__(self):
-            try:
-                snap = _bridge_call("__budget__", {}) or {}
-                return f"<budget total={snap.get('total')} spent={snap.get('spent')}>"
-            except Exception:
-                return "<budget unavailable>"
+        def __repr__(self) -> str:
+            return "<budget unavailable>"
 
     budget = _Budget()

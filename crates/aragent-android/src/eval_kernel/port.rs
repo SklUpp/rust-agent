@@ -32,6 +32,7 @@ use tokio_util::sync::CancellationToken;
 use super::{
 	env::{InterpreterRuntime, kernel_env},
 	kernel::{Kernel, KernelSpawn},
+	languages::BRIDGE_URL_ENV,
 	output::{dimension_note, format_display_outputs_for_text},
 	session::{KernelKey, SessionRegistry, normalize_cwd},
 	types::{EvalDisplayOutput, EvalError, EvalLanguage, KernelExecuteOptions, KernelStatus},
@@ -55,6 +56,31 @@ pub fn eval_session_enabled() -> bool {
 		parse_eval_session_env(std::env::var("ARAGENT_EVAL_SESSION").ok().as_deref())
 	});
 	*ENABLED
+}
+
+/// Host env forwarded to eval children as `KernelSpawn::extra_env`
+/// (and reused as the per-cell runner env): only the bridge URL,
+/// never the bridge token or any other secret-shaped var. The kernel
+/// spawns with `.env_clear()`, so this map — merged over the filtered
+/// runtime env at `kernel.rs` — is the only channel by which
+/// `PI_TOOL_BRIDGE_URL` can reach a child, and the runner's per-cell
+/// `_MANAGED_ENV_KEYS` allowlist already admits the same key.
+fn bridge_extra_env(host: &HashMap<String, String>) -> HashMap<String, String> {
+	let mut extra = HashMap::new();
+	if let Some(url) = host.get(BRIDGE_URL_ENV)
+		&& !url.trim().is_empty()
+	{
+		extra.insert(BRIDGE_URL_ENV.to_string(), url.clone());
+	}
+	extra
+}
+
+/// [`bridge_extra_env`] over the current process env.
+fn host_bridge_env() -> HashMap<String, String> {
+	let host: HashMap<String, String> = std::env::vars_os()
+		.map(|(key, value)| (key.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()))
+		.collect();
+	bridge_extra_env(&host)
 }
 
 /// Bounded tail collector for streamed cell output: keeps the most
@@ -254,10 +280,13 @@ impl EvalKernelPort for AndroidEvalKernel {
 				token.cancel();
 			}));
 		}
+		let bridge_env = host_bridge_env();
 		let outcome = if self.session_mode {
-			self.eval_session(&request, runtime, &cwd, token, &timed_out).await
+			self.eval_session(&request, runtime, &cwd, token, &timed_out, &bridge_env)
+				.await
 		} else {
-			self.eval_per_call(&request, runtime, &cwd, token, &timed_out).await
+			self.eval_per_call(&request, runtime, &cwd, token, &timed_out, &bridge_env)
+				.await
 		};
 		for watcher in &watchers {
 			watcher.abort();
@@ -300,6 +329,7 @@ impl AndroidEvalKernel {
 		cwd: &Path,
 		token: CancellationToken,
 		timed_out: &AtomicBool,
+		bridge_env: &HashMap<String, String>,
 	) -> Result<EvalKernelOutcome> {
 		let kernel = match Kernel::start(
 			KernelSpawn {
@@ -307,7 +337,7 @@ impl AndroidEvalKernel {
 				runtime,
 				cwd: cwd.to_path_buf(),
 				staging_dir: self.tmp_dir.clone(),
-				extra_env: HashMap::new(),
+				extra_env: bridge_env.clone(),
 			},
 			token.clone(),
 		)
@@ -321,7 +351,7 @@ impl AndroidEvalKernel {
 				return Err(map_eval_error(error));
 			},
 		};
-		let outcome = execute_on(&kernel, request, cwd, token, timed_out, false).await;
+		let outcome = execute_on(&kernel, request, cwd, token, timed_out, false, bridge_env).await;
 		kernel.shutdown().await;
 		outcome
 	}
@@ -333,6 +363,7 @@ impl AndroidEvalKernel {
 		cwd: &Path,
 		token: CancellationToken,
 		timed_out: &AtomicBool,
+		bridge_env: &HashMap<String, String>,
 	) -> Result<EvalKernelOutcome> {
 		let key = KernelKey {
 			language: EvalLanguage::Py,
@@ -349,7 +380,7 @@ impl AndroidEvalKernel {
 		// the lease via Drop instead of leaking the counter.
 		let (kernel, _lease) = match self
 			.registry
-			.acquire(&self.tmp_dir, key, runtime, HashMap::new(), request.reset, token.clone())
+			.acquire(&self.tmp_dir, key, runtime, bridge_env.clone(), request.reset, token.clone())
 			.await
 		{
 			Ok(pair) => pair,
@@ -360,7 +391,7 @@ impl AndroidEvalKernel {
 				return Err(map_eval_error(error));
 			},
 		};
-		execute_on(&kernel, request, cwd, token, timed_out, true).await
+		execute_on(&kernel, request, cwd, token, timed_out, true, bridge_env).await
 	}
 }
 
@@ -375,9 +406,9 @@ async fn execute_on(
 	token: CancellationToken,
 	timed_out: &AtomicBool,
 	persistent: bool,
+	cell_env: &HashMap<String, String>,
 ) -> Result<EvalKernelOutcome> {
 	let collector = Arc::new(CellCollector::new(request.max_output_bytes));
-	let env: HashMap<String, String> = HashMap::new();
 	let chunk_collector = Arc::clone(&collector);
 	let display_collector = Arc::clone(&collector);
 	let result = kernel
@@ -386,7 +417,7 @@ async fn execute_on(
 			KernelExecuteOptions {
 				run_id: util::random_token(),
 				cwd,
-				env: &env,
+				env: cell_env,
 				silent: false,
 				store_history: true,
 				cancellation: token,
@@ -460,6 +491,26 @@ mod tests {
 		assert!(!parse_eval_session_env(Some("0")));
 		assert!(!parse_eval_session_env(Some("")));
 		assert!(!parse_eval_session_env(None));
+	}
+
+	#[test]
+	fn bridge_extra_env_forwards_only_the_url() {
+		let host: HashMap<String, String> = HashMap::from([
+			(BRIDGE_URL_ENV.to_string(), "http://127.0.0.1:9/bridge".to_string()),
+			("PI_TOOL_BRIDGE_TOKEN".to_string(), "secret".to_string()),
+			("OPENAI_API_KEY".to_string(), "secret".to_string()),
+			("PI_DEBUG".to_string(), "1".to_string()),
+		]);
+		let extra = bridge_extra_env(&host);
+		assert_eq!(extra.len(), 1, "only the bridge URL may cross: {extra:?}");
+		assert_eq!(
+			extra.get(BRIDGE_URL_ENV).map(String::as_str),
+			Some("http://127.0.0.1:9/bridge")
+		);
+		assert!(bridge_extra_env(&HashMap::new()).is_empty());
+		let blank: HashMap<String, String> =
+			HashMap::from([(BRIDGE_URL_ENV.to_string(), "  ".to_string())]);
+		assert!(bridge_extra_env(&blank).is_empty(), "blank URL must not gate the bridge");
 	}
 
 	#[test]
