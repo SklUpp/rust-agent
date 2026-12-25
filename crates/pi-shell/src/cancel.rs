@@ -47,7 +47,8 @@ impl Flag {
 		if let Some(reason) = self.cause() {
 			return reason;
 		}
-		let notified = tokio::pin!(self.notifier.notified());
+		let notified = self.notifier.notified();
+		tokio::pin!(notified);
 		// Arm the notification *before* re-checking `cause`: `enable` registers
 		// this waiter now, so an `abort()` + `notify_waiters()` landing after
 		// the check below wakes the future instead of being lost. Without
