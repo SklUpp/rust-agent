@@ -1044,11 +1044,10 @@ private fun SessionRow(
         if (isCurrent) currentModel.trim() else ""
     }
     val meta = listOfNotNull(age, size, rawModel.takeIf { it.isNotBlank() })
-        .joinToString(" | ")
     var menuOpen by remember(session.id) { mutableStateOf(false) }
     val statusColors = LocalStatusColors.current
     val openDescription = stringResource(R.string.sessions_open_description, title)
-    Box(modifier = Modifier.fillMaxWidth()) {
+    Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)) {
         ListRowItem(
             title = title,
             subtitle = path,

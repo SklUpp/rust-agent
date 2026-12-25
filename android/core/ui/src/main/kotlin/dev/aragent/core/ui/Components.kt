@@ -45,7 +45,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.LocalTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -369,16 +368,25 @@ fun AragentMenuItem(
 ) {
     DropdownMenuItem(
         text = {
-            Text(
-                text = text,
-                style = textStyle ?: LocalTextStyle.current,
-                color = if (destructive) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    LocalContentColor.current
-                },
-                maxLines = 1,
-            )
+            val labelColor = if (destructive) {
+                MaterialTheme.colorScheme.error
+            } else {
+                LocalContentColor.current
+            }
+            if (textStyle == null) {
+                Text(
+                    text = text,
+                    color = labelColor,
+                    maxLines = 1,
+                )
+            } else {
+                Text(
+                    text = text,
+                    style = textStyle,
+                    color = labelColor,
+                    maxLines = 1,
+                )
+            }
         },
         leadingIcon = leadingIcon,
         onClick = onClick,

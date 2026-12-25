@@ -256,8 +256,7 @@ private fun StatusWaveDotIndicator(
     phase: Float,
     color: androidx.compose.ui.graphics.Color,
     modifier: Modifier = Modifier,
-    color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-)
+) {
     val dotSize = LocalAragentSpacingTokens.current.sm
     val step = LocalAragentDimensTokens.current.iconSm
     val amplitude = 2.5.dp
