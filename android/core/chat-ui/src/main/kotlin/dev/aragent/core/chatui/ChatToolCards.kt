@@ -409,8 +409,9 @@ internal fun ToolTimePill(
     val label by remember(tool, nowState) {
         derivedStateOf { toolPillLabel(tool, nowState.value) }
     }
-    if (label != null) {
-        TimePill(label = label!!, modifier = modifier, onClick = onExpandClick, trailingChevronExpanded = trailingChevron)
+    val currentLabel = label
+    if (currentLabel != null) {
+        TimePill(label = currentLabel, modifier = modifier, onClick = onExpandClick, trailingChevronExpanded = trailingChevron)
     } else if (onExpandClick != null) {
         HeaderExpandIconButton(contentShown = headerShown, onClick = onExpandClick)
     }
