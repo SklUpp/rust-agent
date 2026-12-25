@@ -15,6 +15,7 @@ crate-type = ["cdylib", "rlib"]
 async-trait.workspace = true
 flume.workspace = true
 futures.workspace = true
+httpdate.workspace = true
 libc.workspace = true
 aragent-engine = { path = "../aragent-engine" }
 pi-shell = { path = "../pi-shell", default-features = false, features = ["android-shell"] }

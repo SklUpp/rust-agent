@@ -257,6 +257,7 @@ fastembed = { version = "7.8", default-features = false, features = [
 futures = "0.3"
 globset = "0.4"
 html-to-markdown-rs = { version = "3.19", default-features = false }
+httpdate = "1.0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 lzma-rs = "0.3"
 grep-matcher = "0.1"
@@ -376,6 +377,7 @@ tree-sitter-vue = { version = "0.1.0", package = "tree-sitter-vue-next" }
 tree-sitter-xml = "0.7"
 tree-sitter-yaml = "0.7"
 tree-sitter-zig = "1.1"
+uuid = { version = "1", features = ["v4"] }
 webpki-roots = "1.0.11"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Multimedia", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Storage_ProjectedFileSystem", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Threading"] }
 winreg = "0.56"

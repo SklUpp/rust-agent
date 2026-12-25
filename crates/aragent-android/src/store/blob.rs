@@ -296,33 +296,10 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Standard-alphabet base64 with padding (inverse of
-/// `aragent_engine::decode_base64`); the engine exposes no encoder.
-pub(crate) fn encode_base64(bytes: &[u8]) -> String {
-	const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-	let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-	for chunk in bytes.chunks(3) {
-		let mut acc = u32::from(chunk[0]) << 16;
-		if chunk.len() > 1 {
-			acc |= u32::from(chunk[1]) << 8;
-		}
-		if chunk.len() > 2 {
-			acc |= u32::from(chunk[2]);
-		}
-		out.push(ALPHABET[(acc >> 18) as usize & 63] as char);
-		out.push(ALPHABET[(acc >> 12) as usize & 63] as char);
-		out.push(if chunk.len() > 1 {
-			ALPHABET[(acc >> 6) as usize & 63] as char
-		} else {
-			'='
-		});
-		out.push(if chunk.len() > 2 {
-			ALPHABET[acc as usize & 63] as char
-		} else {
-			'='
-		});
-	}
-	out
-}
+/// `aragent_engine::decode_base64`), encoded by the engine so blob
+/// payloads and the wire decoder share one encoder. Re-exported here
+/// for the store tests that import `super::blob::encode_base64`.
+pub(crate) use aragent_engine::encode_base64;
 
 #[cfg(test)]
 mod tests {

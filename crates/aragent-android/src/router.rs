@@ -1039,51 +1039,17 @@ fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
 	target.checked_sub(now).and_then(|delta| delta.checked_mul(1000))
 }
 
-/// Parse an IMF-fixdate (`Wed, 21 Oct 2015 07:28:00 GMT`) to epoch
-/// seconds. Only the preferred HTTP-date form is accepted; the
-/// obsolete RFC 850/asctime forms fall back to no hint.
+/// Parse an HTTP-date to epoch seconds via the `httpdate` crate.
+/// Unlike the previous hand-rolled parser this also accepts the
+/// obsolete RFC 850/asctime forms (RFC 9110 recipients must parse all
+/// three) and rejects impossible calendar dates the old arithmetic
+/// rolled over; pre-epoch dates yield `None` via `duration_since`.
 fn parse_http_date_epoch_secs(value: &str) -> Option<u64> {
-	let rest = value.split_once(", ")?.1;
-	let mut parts = rest.split_whitespace();
-	let day: i64 = parts.next()?.parse().ok()?;
-	let month_name = parts.next()?;
-	let month: i64 = match month_name {
-		"Jan" => 1,
-		"Feb" => 2,
-		"Mar" => 3,
-		"Apr" => 4,
-		"May" => 5,
-		"Jun" => 6,
-		"Jul" => 7,
-		"Aug" => 8,
-		"Sep" => 9,
-		"Oct" => 10,
-		"Nov" => 11,
-		"Dec" => 12,
-		_ => return None,
-	};
-	let year: i64 = parts.next()?.parse().ok()?;
-	let time = parts.next()?;
-	if parts.next() != Some("GMT") {
-		return None;
-	}
-	let mut hms = time.split(':');
-	let hour: i64 = hms.next()?.parse().ok()?;
-	let minute: i64 = hms.next()?.parse().ok()?;
-	let second: i64 = hms.next()?.parse().ok()?;
-	if hms.next().is_some() || !(1..=31).contains(&day) || year < 1970 || hour > 23 || minute > 59 || second > 60 {
-		return None;
-	}
-	// Days-from-civil (Howard Hinnant's algorithm).
-	let shifted_year = if month <= 2 { year - 1 } else { year };
-	let era = if shifted_year >= 0 { shifted_year } else { shifted_year - 399 } / 400;
-	let year_of_era = shifted_year - era * 400;
-	let shifted_month = (month + 9) % 12;
-	let day_of_year = (153 * shifted_month + 2) / 5 + day - 1;
-	let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-	let days = era * 146_097 + day_of_era - 719_468;
-	let epoch = days * 86_400 + hour * 3600 + minute * 60 + second;
-	u64::try_from(epoch).ok()
+	let parsed = httpdate::parse_http_date(value).ok()?;
+	parsed
+		.duration_since(std::time::UNIX_EPOCH)
+		.ok()
+		.map(|duration| duration.as_secs())
 }
 
 fn status_error_with_detail(

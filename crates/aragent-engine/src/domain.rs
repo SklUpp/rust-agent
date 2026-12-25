@@ -1,11 +1,13 @@
 use std::{
-	fmt, process,
-	sync::{Arc, atomic::{AtomicU64, Ordering}},
+	fmt,
+	sync::Arc,
 	time::{SystemTime, UNIX_EPOCH},
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use uuid::Uuid;
 
 pub type SessionId = String;
 pub type EventId = String;
@@ -237,53 +239,21 @@ impl Attachment {
 /// whitespace) so wire payloads round-trip byte-exact into data URIs.
 /// Output is bounded by the input length check in [`Attachment::validate`]
 /// before this is called on untrusted data.
+///
+/// Drift vs the previous hand-rolled decoder: the `base64` crate's
+/// `STANDARD` engine rejects nonzero trailing bits in the final symbol
+/// (the old decoder silently discarded them). Canonical encoders never
+/// emit those, so only hand-mangled payloads are affected.
 pub fn decode_base64(input: &str) -> Result<Vec<u8>> {
-	fn invalid() -> ApiError {
-		ApiError::invalid_request("attachment data is not valid base64")
-	}
-	let bytes = input.as_bytes();
-	if bytes.len() % 4 != 0 {
-		return Err(invalid());
-	}
-	let mut values = [0u8; 256];
-	let mut table = [false; 256];
-	for (value, symbol) in b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-		.iter()
-		.enumerate()
-	{
-		values[*symbol as usize] = value as u8;
-		table[*symbol as usize] = true;
-	}
-	let padding = bytes.iter().rev().take_while(|byte| **byte == b'=').count();
-	if padding > 2 {
-		return Err(invalid());
-	}
-	for (index, byte) in bytes.iter().enumerate() {
-		if *byte == b'=' {
-			if index < bytes.len() - padding {
-				return Err(invalid());
-			}
-		} else if !table[*byte as usize] {
-			return Err(invalid());
-		}
-	}
-	let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-	for chunk in bytes.chunks(4) {
-		let mut acc: u32 = 0;
-		for byte in chunk {
-			acc <<= 6;
-			if *byte != b'=' {
-				acc |= u32::from(values[*byte as usize]);
-			}
-		}
-		out.push((acc >> 16) as u8);
-		out.push((acc >> 8) as u8);
-		out.push(acc as u8);
-	}
-	for _ in 0..padding {
-		out.pop();
-	}
-	Ok(out)
+	STANDARD
+		.decode(input)
+		.map_err(|_| ApiError::invalid_request("attachment data is not valid base64"))
+}
+
+/// Standard-alphabet base64 with padding; inverse of [`decode_base64`].
+#[must_use]
+pub fn encode_base64(bytes: &[u8]) -> String {
+	STANDARD.encode(bytes)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1655,8 +1625,7 @@ pub fn now_ms() -> u64 {
 
 /// Howard Hinnant's `civil_from_days` (public domain formula): days
 /// since the Unix epoch to `(year, month, day)`. Single home for the
-/// civil-date algorithm (context-build date reminder; the router's
-/// HTTP-date path keeps its own inverse until the httpdate crate wave).
+/// civil-date algorithm (context-build date reminder).
 #[must_use]
 pub fn civil_from_days(z_in: i64) -> (i64, u32, u32) {
 	let z = z_in + 719_468;
@@ -1690,16 +1659,17 @@ pub fn json_serialized_len(value: &Value) -> usize {
 	counter.0
 }
 
-/// Opaque, monotonic-ish ID without `:` or path separators.
+/// Opaque ID without `:` or path separators: `{prefix}-{uuid-v4}`
+/// (lowercase hyphenated hex, so `validate_session_id` accepts it
+/// wherever session-shaped ids are checked).
+///
+/// Random rather than timestamp/pid/counter as before: no caller
+/// sorts by these IDs — journal order is `seq`, session lists order
+/// by activity timestamps with id only as an equal-key tie-break —
+/// so the old monotonic-ish ordering bought nothing.
 #[must_use]
 pub fn unique_id(prefix: &str) -> String {
-	static COUNTER: AtomicU64 = AtomicU64::new(0);
-	let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
-	let ts = SystemTime::now()
-		.duration_since(UNIX_EPOCH)
-		.unwrap_or_default()
-		.as_nanos();
-	format!("{prefix}-{ts:x}-{:x}-{counter:x}", process::id())
+	format!("{prefix}-{}", Uuid::new_v4())
 }
 
 pub fn validate_session_id(id: &str) -> Result<()> {
@@ -1900,6 +1870,8 @@ mod tests {
 		assert_eq!(decode_base64("aGVsbG8=").expect("decode"), b"hello");
 		assert_eq!(decode_base64("aGk=").expect("decode"), b"hi");
 		assert!(decode_base64("aGk").is_err());
+		assert_eq!(encode_base64(b"hello"), "aGVsbG8=");
+		assert!(decode_base64("aGl=").is_err(), "nonzero trailing bits reject");
 		let bad_mime = Attachment { mime: "image/tiff".to_string(), ..image.clone() };
 		assert!(bad_mime.validate().is_err());
 		let bad_kind = Attachment { kind: "audio".to_string(), ..image.clone() };
