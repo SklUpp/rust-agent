@@ -77,7 +77,9 @@ internal fun parseToolJsonObject(source: String): JsonValue.Obj? {
 }
 
 private fun JsonElement.toToolJsonValue(): JsonValue = when (this) {
-    is JsonObject -> JsonValue.Obj(entries.mapValues { (_, value) -> value.toToolJsonValue() })
+    is JsonObject -> JsonValue.Obj(
+        entries.associate { (key, value) -> key to value.toToolJsonValue() },
+    )
     is JsonArray -> JsonValue.Arr(map { it.toToolJsonValue() })
     is JsonPrimitive -> if (isString) JsonValue.Str(content) else JsonValue.Scalar(content)
 }
