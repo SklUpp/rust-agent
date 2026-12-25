@@ -551,16 +551,22 @@ fn read_windowed_tail(target: &Path, count: usize) -> Result<String> {
 	let mut reader = BufReader::new(file);
 	let mut retained: VecDeque<(Vec<u8>, bool)> = VecDeque::new();
 	let mut retained_bytes = 0usize;
-	let mut truncated = false;
+	// Set only when the byte cap (not the tail line count) evicts a
+	// line the count alone would have kept: that line is part of the
+	// requested tail yet omitted, so the marker is due. A line pushed
+	// out by the count bound falls outside the requested tail — no
+	// marker from it, even if it was oversized. Truncation of the
+	// surviving lines is judged from their own overflow flags below.
+	let mut cap_evicted = false;
 	while let Some((bytes, overflow)) = next_line_bounded(&mut reader, cap).map_err(io_error)? {
-		truncated |= overflow;
 		retained_bytes += bytes.len();
 		retained.push_back((bytes, overflow));
 		while retained.len() > count || (retained_bytes > cap && retained.len() > 1) {
+			let cap_caused = retained.len() <= count;
 			let evicted = retained.pop_front().expect("non-empty while over bound");
 			retained_bytes -= evicted.0.len();
-			if retained_bytes > cap {
-				truncated = true;
+			if cap_caused {
+				cap_evicted = true;
 			}
 		}
 	}
@@ -577,6 +583,7 @@ fn read_windowed_tail(target: &Path, count: usize) -> Result<String> {
 		};
 		out.push_str(&line);
 	}
+	let truncated = cap_evicted || retained.iter().any(|(_, overflow)| *overflow);
 	if truncated && !out.is_empty() {
 		if !out.ends_with('\n') {
 			out.push('\n');
@@ -1219,6 +1226,48 @@ mod tests {
 			.await
 			.expect("windowed tail read");
 		assert_eq!(tail, "line\nline\nline\n", "last lines of oversized file");
+		let _ = fs::remove_dir_all(root);
+	}
+
+	#[tokio::test]
+	async fn oversized_tail_request_beyond_cap_is_marked_truncated() {
+		let root = temp_root();
+		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
+		// ~5.5 MiB of short lines; requesting the whole file as a tail
+		// exceeds the 4 MiB cap, so cap evictions must not be silent.
+		fs::write(root.join("big.txt"), "line\n".repeat(1_100_000)).expect("write big");
+		let out = workspace
+			.read_text("big.txt", Some(-1_100_000), None)
+			.await
+			.expect("tail beyond cap");
+		assert!(
+			out.contains("[truncated: 4 MiB read cap reached]"),
+			"marker present: len {}",
+			out.len()
+		);
+		assert!(out.len() <= (MAX_READ_BYTES as usize) + 64, "bounded: {}", out.len());
+		assert!(out.starts_with("line\n"), "retained whole lines only");
+		assert!(
+			out.matches("line\n").count() < 1_100_000,
+			"cap omits requested lines: {}",
+			out.matches("line\n").count()
+		);
+		let _ = fs::remove_dir_all(root);
+	}
+
+	#[tokio::test]
+	async fn oversized_first_line_evicted_by_tail_has_no_marker() {
+		let root = temp_root();
+		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
+		let mut content = "a".repeat(5 * 1024 * 1024);
+		content.push('\n');
+		content.push_str("end\n");
+		fs::write(root.join("big.txt"), &content).expect("write big");
+		let out = workspace
+			.read_text("big.txt", Some(-1), None)
+			.await
+			.expect("tail read");
+		assert_eq!(out, "end\n", "oversized line outside requested tail: no marker");
 		let _ = fs::remove_dir_all(root);
 	}
 

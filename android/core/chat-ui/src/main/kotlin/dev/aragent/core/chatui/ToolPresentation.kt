@@ -2049,16 +2049,13 @@ internal fun readBodyLineOf(
     // Strict 1-based display, mirroring the engine: a negative offset
     // is a tail read (last |offset| lines, never combined with limit),
     // and offset 0 is invalid — neither is clamped into a fabricated
-    // range. An inline `path:N-M` selector needs no suffix here: the
-    // path itself already carries it and offset/limit stay absent.
+    // range. The absolute start of a tail window cannot be derived
+    // from the returned line count, so render the tail selector
+    // verbatim (`path:-3`). An inline `path:N-M` selector needs no
+    // suffix here: the path itself already carries it and
+    // offset/limit stay absent.
     val range = when {
-        offset != null && offset < 0 ->
-            if (limit != null || lineCount <= 0) {
-                null
-            } else {
-                val start = (lineCount + offset + 1).coerceAtLeast(1)
-                "$start-$lineCount"
-            }
+        offset != null && offset < 0 -> if (limit != null) null else "$offset"
         offset == 0 -> null
         offset != null || limit != null -> {
             val start = offset ?: 1

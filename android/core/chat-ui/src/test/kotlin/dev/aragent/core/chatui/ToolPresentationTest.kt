@@ -588,6 +588,17 @@ class ToolPresentationTest {
     }
 
     @Test
+    fun readBodyLineNegativeOffsetUsesTailSelector() {
+        // Returned window has 3 lines, but the file may have many
+        // more: the absolute start is unknowable, so the tail
+        // selector form is rendered verbatim, never start=1.
+        val p = presentation(
+            "read", """{"path":"x.kt","offset":-3}""", output = "a\nb\nc",
+        )
+        assertEquals("x.kt:-3", p.readBodyLine)
+    }
+
+    @Test
     fun readBodyLineOmitsRangeWhenUnknown() {
         val p = presentation("read", """{"path":"src/Foo.kt"}""", output = "one\ntwo")
         assertEquals("src/Foo.kt", p.readBodyLine)

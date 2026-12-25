@@ -2796,7 +2796,7 @@ mod tests {
 		assert!(
 			validate_tool_arguments("read", &json!({"path": "a", "unknown": true}), &config).is_err()
 		);
-		assert!(validate_tool_arguments("read", &json!({"path": "a", "limit": 0}), &config).is_ok());
+		assert!(validate_tool_arguments("read", &json!({"path": "a", "limit": 0}), &config).is_err());
 		assert!(validate_tool_arguments("read", &json!({"path": "a", "limit": 2.0}), &config).is_ok());
 		assert!(validate_tool_arguments("write", &json!({"path": "a"}), &config).is_err());
 		assert!(validate_tool_arguments("bash", &json!({"command": "printf hi"}), &config).is_ok());

@@ -199,24 +199,28 @@ if "__omp_prelude_loaded__" not in globals():
         _check_contained_realpath(root_path, resolved, scheme, path)
         return Path(resolved)
 
-    def read(path: str | Path, offset: int = 1, limit: int | None = None) -> str:
+    def read(path: str | Path, offset: int | None = None, limit: int | None = None) -> str:
         """Read file or read-tool URI contents. offset/limit are strict
         1-indexed lines: offset 1 is the first line, 0 is an error, a
         negative offset without limit reads the tail (last |offset|
         lines). An inline `path:10-20` selector is an accepted alias
         and cannot be combined with explicit offset/limit."""
-        if isinstance(offset, bool) or not isinstance(offset, int):
+        if offset is not None and (isinstance(offset, bool) or not isinstance(offset, int)):
             raise TypeError("read offset must be an integer")
         if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int)):
             raise TypeError("read limit must be an integer")
+        explicit_offset = offset is not None
         if isinstance(path, str):
             split = _split_read_selector(path)
             if split is not None:
-                if offset != 1 or limit is not None:
+                if offset is not None or limit is not None:
                     raise ValueError(
                         "inline line selector in path cannot be combined with offset/limit arguments"
                     )
                 path, offset, limit = split
+                explicit_offset = True
+        if offset is None:
+            offset = 1
         if offset == 0:
             raise ValueError(
                 "read offset is 1-based: 0 is invalid, use offset 1 or selector :1 for the first line"
@@ -230,9 +234,28 @@ if "__omp_prelude_loaded__" not in globals():
             tool_path = path if selector is None else f"{path}:{selector}"
             return _read_tool_text(tool_path)
         p = _resolve_omp_path(path)
-        data = p.read_text(encoding="utf-8")
-        lines = data.splitlines(keepends=True)
-        if offset < 0:
+        # Read bytes and decode explicitly: text mode would translate
+        # '\r'/'\r\n' to '\n' (universal newlines), diverging from the
+        # engine's byte-faithful '\n'-only line segmentation.
+        data = p.read_bytes().decode("utf-8")
+        # Segment on '\n' only, matching the engine's
+        # split_inclusive('\n'): Python splitlines also breaks on
+        # '\r', '\v', '\f' and unicode line boundaries.
+        lines = re.findall(r"[^\n]*\n|[^\n]+", data)
+        if (
+            offset > 0
+            and (explicit_offset or limit is not None)
+            and offset - 1 >= len(lines)
+        ):
+            total = len(lines)
+            if total == 0:
+                data = f"Line {offset} is beyond end of file (0 lines total). The file is empty."
+            else:
+                data = (
+                    f"Line {offset} is beyond end of file ({total} lines total). "
+                    f"Use :1 to read from the start, or :{total} to read the last line."
+                )
+        elif offset < 0:
             lines = lines[offset:]
             data = "".join(lines)
         elif offset > 1 or limit is not None:
