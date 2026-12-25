@@ -121,9 +121,12 @@ No claim is made that the build or tests pass until they are actually run.
 
 ## Observed verification
 
-- CI workflow `.github/workflows/standalone-runtime.yml` runs host checks/tests/smoke
-  (`x86_64-unknown-linux-gnu`), Android Bionic build (`aarch64-linux-android`, NDK `r27c`,
-  API 24), and `cargo-deny` / `cargo-about` license/notice verification (`45956391946`: all 3 jobs passed).
+- CI workflows on `main`: `agent-ci.yml` (agent-engine nextest, Go router tests, Android
+  unit tests, license audit) and `android-apk.yml` (Rust arm64 host tests, Go router tests,
+  16 KB-aligned native libs, `cargo-deny`/`cargo-about` license audit, Aragent APK);
+  `docs-lint.yml` validates docs. The former `standalone-runtime.yml` workflow was removed
+  on 2026-12-25 (it kept failing on the `task_process_kill` flake); the host-side Rust
+  checks run in the workflows above.
 - On Termux (`45956391946/arag`), `arag --version` reports `arag 0.1.0`;
   `scripts/e2e-runtime-smoke.py` (4 suites including `-h`/`-V` and read-only `doctor --json`)
   and `scripts/live-9router-smoke.py --require-mcp-fs` passed against live `9Router`.
