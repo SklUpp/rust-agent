@@ -11,6 +11,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.Image
@@ -95,6 +96,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
@@ -829,29 +831,39 @@ fun ToolExecutionCard(
 }
 
 
-/** Shared expand/collapse fold for card bodies: tween height change
- *  whose fraction also drives content alpha (see [foldContentAlpha]),
- *  so text stays invisible until the block is mostly expanded and is
- *  gone before a collapse finishes. Content stays mounted through
- *  the exit animation. Tween (not spring) so the fold settles
- *  exactly at its target with no residual-pixel snap on removal,
- *  and the follow-block pull-up stays fast (user QA). */
+/** Shared fold duration for card bodies and the turn digest: one spec
+ *  (duration + easing) drives the alpha fraction and the height
+ *  enter/exit together, so both stay in sync. 220ms reads smooth
+ *  without feeling slow (user QA: the former 120ms was jerky). */
+internal const val FOLD_DURATION_MS = 220
+
+/** Shared expand/collapse fold for card bodies: the top edge stays
+ *  fixed and the body grows **downward** (`expandFrom`/`shrinkTowards`
+ *  = [Alignment.Top]; the defaults reveal from the bottom and read as
+ *  expanding upward). The tween fraction also drives content alpha
+ *  (see [foldContentAlpha]), so text stays invisible until the block
+ *  is mostly expanded and is gone before a collapse finishes.
+ *  Content stays mounted through the exit animation. Tween (not
+ *  spring) so the fold settles exactly at its target with no
+ *  residual-pixel snap on removal. */
 @Composable
 internal fun FoldVisibility(
     visible: Boolean,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
+    val fractionSpec = tween<Float>(durationMillis = FOLD_DURATION_MS, easing = FastOutSlowInEasing)
+    val sizeSpec = tween<IntSize>(durationMillis = FOLD_DURATION_MS, easing = FastOutSlowInEasing)
     val fraction by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = tween(durationMillis = 120),
+        animationSpec = fractionSpec,
         label = "fold-fraction",
     )
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
-        enter = expandVertically(animationSpec = tween(durationMillis = 120)),
-        exit = shrinkVertically(animationSpec = tween(durationMillis = 120)),
+        enter = expandVertically(expandFrom = Alignment.Top, animationSpec = sizeSpec),
+        exit = shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = sizeSpec),
     ) {
         // Alpha read deferred to the draw phase (graphicsLayer lambda):
         // reading fraction in composition would recompose the whole

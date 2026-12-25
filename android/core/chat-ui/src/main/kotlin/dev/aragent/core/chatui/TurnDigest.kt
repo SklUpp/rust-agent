@@ -1,7 +1,5 @@
 package dev.aragent.core.chatui
 
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.drawBehind
@@ -291,11 +289,13 @@ fun TurnDigestRow(
     // Cancelled turn: red 3dp left indicator + square corners while
     // the indicator is active; plain rounded card otherwise.
     val cancelled = !digest.isRunning && digestIsCancelled(outcome)
-    // While running, size animation is gated off (below) so ticking pill width and streaming card growth don't animate; expand/collapse animates via the inner fold.
+    // No animateContentSize on this container: the body is already a
+    // FoldVisibility (expand/shrink), and a second size animation on
+    // the same axis compounds into jerky/jumpy motion (user QA).
+    // FoldVisibility is the single animation owner here.
     Box(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
-                .then(if (!digest.isRunning) Modifier.animateContentSize(animationSpec = tween(durationMillis = 120)) else Modifier)
                 .fillMaxWidth()
                 .clip(if (cancelled) RoundedCornerShape(0.dp) else MaterialTheme.shapes.small)
                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
