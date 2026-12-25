@@ -751,7 +751,7 @@ private fun InlineApprovalRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        TextButton(
+        OutlinedButton(
             onClick = { onRespond(false) },
             enabled = !submitting,
             modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),

@@ -2,12 +2,13 @@ package dev.aragent.core.chatui
 
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
@@ -41,6 +42,7 @@ import dev.aragent.core.ui.ExpandableChevronVariant
 import dev.aragent.core.ui.ExpandableSection
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.formatDuration
+import dev.aragent.core.ui.LeftStripe
 
 /**
  * Pure per-turn verb aggregation for the inline digest row. [durationMs]
@@ -252,7 +254,7 @@ fun TurnDigestRow(
     modifier: Modifier = Modifier,
 ) {
     if (tools.isEmpty()) return
-    // Hoisted: @Composable theme getters cannot run inside drawBehind.
+    // Hoisted theme read for the cancelled-state LeftStripe overlays.
     val stripeColor = MaterialTheme.colorScheme.error
     if (tools.size == 1) {
         // Tool #1 renders as its own plain card (stable identity with
@@ -263,28 +265,35 @@ fun TurnDigestRow(
         // same square + 3dp stripe chrome as the multi path (only
         // while cancelled; settled non-cancelled stays plain).
         val singleCancelled = !tools.first().running && digestIsCancelled(outcome)
-        Box(
-            modifier = modifier
-                .fillMaxWidth()
-                .then(
-                    if (singleCancelled) {
-                        Modifier
-                            .clip(RoundedCornerShape(0.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                            .drawBehind {
-                                drawRect(
-                                    color = stripeColor,
-                                    topLeft = androidx.compose.ui.geometry.Offset(0f, 0f),
-                                    size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height),
-                                )
-                            }
-                            .padding(horizontal = LocalAragentSpacingTokens.current.sm)
-                    } else {
-                        Modifier
-                    },
-                ),
-        ) {
-            toolCardsContent(tools)
+        if (singleCancelled) {
+            // Cancelled chrome: square-clipped surface + flush 3dp
+            // stripe overlay; the intrinsic outer Box bounds the
+            // stripe height and content keeps its horizontal inset.
+            Box(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max)
+                    .clip(RoundedCornerShape(0.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+                ) {
+                    toolCardsContent(tools)
+                }
+                LeftStripe(
+                    color = stripeColor,
+                    verticalInset = 0.dp,
+                    rounded = false,
+                    modifier = Modifier.align(Alignment.CenterStart),
+                )
+            }
+        } else {
+            Box(modifier = modifier.fillMaxWidth()) {
+                toolCardsContent(tools)
+            }
         }
         return
     }
@@ -305,21 +314,16 @@ fun TurnDigestRow(
     // FoldVisibility (expand/shrink), and a second size animation on
     // the same axis compounds into jerky/jumpy motion (user QA).
     // FoldVisibility is the single animation owner here.
-    Box(modifier = Modifier.fillMaxWidth()) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (cancelled) Modifier.height(IntrinsicSize.Max) else Modifier),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(if (cancelled) RoundedCornerShape(0.dp) else MaterialTheme.shapes.small)
                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .drawBehind {
-                    if (cancelled) {
-                        drawRect(
-                            color = stripeColor,
-                            topLeft = androidx.compose.ui.geometry.Offset(0f, 0f),
-                            size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height),
-                        )
-                    }
-                }
                 .padding(horizontal = LocalAragentSpacingTokens.current.sm),
     ) {
         val expandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
@@ -423,6 +427,14 @@ fun TurnDigestRow(
                 }
             }
         }
+        }
+        if (cancelled) {
+            LeftStripe(
+                color = stripeColor,
+                verticalInset = 0.dp,
+                rounded = false,
+                modifier = Modifier.align(Alignment.CenterStart),
+            )
         }
     }
 }
