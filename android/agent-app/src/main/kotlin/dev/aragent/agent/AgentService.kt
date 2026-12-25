@@ -115,7 +115,7 @@ class AgentService : Service() {
                     Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
                     "Stop",
                     stopPendingIntent,
-                ),
+                ).build(),
             )
             .build()
         startForegroundCompat(notification)
