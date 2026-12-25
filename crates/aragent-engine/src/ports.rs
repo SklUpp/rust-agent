@@ -720,10 +720,9 @@ impl ToolExecution {
 /// Neutral tool contract (legacy `crates/pi-agent/src/tool.rs` `Tool`
 /// trait; OMP `AgentTool`, `packages/agent/src/types.ts:762-810`):
 /// name/description/schema advertised to the model, a concurrency
-/// class for scheduling, optional argument validation (same messages
-/// the engine's `validate_tool_arguments` produced for migrated
-/// tools), and boxed-future execution so `Arc<dyn Tool>` stays
-/// object-safe without `async_trait`.
+/// class for scheduling, argument validation (same messages the engine's
+/// `validate_tool_arguments` produced for migrated tools), and boxed-future
+/// execution so `Arc<dyn Tool>` stays object-safe without `async_trait`.
 /// Unlike the `async_trait` ports this trait is stored as
 /// `Arc<dyn Tool>`, so execution stays a boxed future.
 pub trait Tool: Send + Sync {
