@@ -130,7 +130,7 @@ impl DeltaCollector {
 			// not stamp `first_delta_at` early.
 			let has_content = match &delta {
 				ModelDelta::Text(text) | ModelDelta::Reasoning(text) => !text.is_empty(),
-				ModelDelta::ToolArguments { id, name, arguments_delta } => {
+				ModelDelta::ToolArguments { id, name, arguments_delta, .. } => {
 					!arguments_delta.is_empty()
 						|| id.as_ref().is_some_and(|value| !value.is_empty())
 						|| name.as_ref().is_some_and(|value| !value.is_empty())

@@ -533,7 +533,8 @@ mod tests {
 
 	#[test]
 	fn schema_documents_actual_timeout_default() {
-		let description = EvalTool.schema()["properties"]["timeout"]["description"]
+		let schema = EvalTool.schema();
+		let description = schema["properties"]["timeout"]["description"]
 			.as_str()
 			.expect("timeout description");
 		assert!(description.contains("default 30"), "{description}");
