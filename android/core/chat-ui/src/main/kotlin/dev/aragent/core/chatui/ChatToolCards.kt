@@ -994,6 +994,34 @@ internal fun FoldVisibility(
  *  diff stays last. Non-edit diff tools keep the failed secondary text
  *  after the diff.
  *  Images and the truncated-output notice close the preview. */
+/** Divider between the body's introductory section (args/code/target
+ *  in the body, never the header) and the execution output (user QA):
+ *  short rule, `Output` label near the left, long rule to the edge —
+ *  `---Output----------`. */
+@Composable
+private fun OutputDivider() {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        HorizontalDivider(
+            modifier = Modifier.weight(0.25f),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50),
+        )
+        Spacer(modifier = Modifier.width(LocalAragentSpacingTokens.current.xs))
+        Text(
+            text = stringResource(R.string.tool_output),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+        Spacer(modifier = Modifier.width(LocalAragentSpacingTokens.current.xs))
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50),
+        )
+    }
+}
 @Composable
 private fun ExpandedToolPreview(
     presentation: ToolPresentation,
@@ -1178,7 +1206,7 @@ private fun ExpandedToolPreview(
                 val secondaryText = listOf(presentation.primaryText, presentation.outputText)
                     .firstOrNull { it.isNotBlank() && it != diffRendering }
                 if (secondaryText != null) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
+                    OutputDivider()
                     CappedVerbatimSection(
                         text = secondaryText,
                         color = outputColor,
@@ -1189,6 +1217,9 @@ private fun ExpandedToolPreview(
                 }
             }
         } else if (presentation.grepGroups.isNotEmpty()) {
+            if (showPayload) {
+                OutputDivider()
+            }
             GrepGroupsView(
                 groups = presentation.grepGroups,
                 trailer = presentation.grepTrailer,
@@ -1201,10 +1232,13 @@ private fun ExpandedToolPreview(
                 ShowAllLinesRow(total = totalMatches) { showAllLines = true }
             }
         } else if (toolName.equals("read", ignoreCase = true) && !isError && presentation.readBodyLine.isNotBlank()) {
+            if (showPayload) {
+                OutputDivider()
+            }
             ReadBodyView(presentation = presentation, toolId = toolId, color = outputColor)
         } else if (presentation.primaryText.isNotEmpty()) {
             if (showPayload) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
+                OutputDivider()
             }
             if (toolName.equals("todo", ignoreCase = true)) {
                 TodoBodyView(
