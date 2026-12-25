@@ -1786,10 +1786,9 @@ private fun factsPresentation(
     fun factIf(key: String, keep: (String) -> Boolean): String? =
         if (scalarText(key)?.trim()?.lowercase()?.let(keep) == true) fact(key) else null
     return when (toolName) {
-        "read" -> listOfNotNull(
-            factIf("offset") { it.trim() != "0" },
-            fact("limit"),
-        )
+        // Read header carries only the bracketed file count; offset/
+        // limit range digits belong to the body lines (user QA).
+        "read" -> emptyList(),
         "grep" -> listOfNotNull(
             factIf("context") { it.trim() != "0" },
             factIf("case") { it == "false" },
@@ -1926,13 +1925,14 @@ private fun scalarIntArg(args: Map<String, JsonValue>?, key: String): Int? = whe
     else -> null
 }
 
-private val READ_LINE_NUMBER_REGEX = Regex("""^\s*(\d+)[\t|:]""")
 
-/** Read body line `<path>:<start>-<end>`: path from args/details, else the
- *  collapsed input, else the `[path#tag]` snapshot header. Range from
- *  args `offset` (1-based, 0 ≡ 1) + `limit`, clamped to the lines actually
- *  present in the stripped [strippedText]; else from sequential leading
- *  line numbers on every non-blank output line; else omitted. */
+/** Read body line `<path>` or `<path>:<start>-<end>`: path from
+ *  args/details, else the collapsed input, else the `[path#tag]`
+ *  snapshot header. The range suffix appears ONLY when the read
+ *  actually carried `offset`/`limit` args (clamped to the lines
+ *  present in [strippedText]) — never inferred from numbered body
+ *  lines (user QA: a range-less read shows neither digits nor the
+ *  colon; range digits live on the body lines themselves). */
 internal fun readBodyLineOf(
     args: Map<String, JsonValue>?,
     pathHint: String?,
@@ -1949,26 +1949,12 @@ internal fun readBodyLineOf(
     val offset = scalarIntArg(args, "offset")
     val limit = scalarIntArg(args, "limit")
     val lineCount = splitVerbatimLines(strippedText).size
-    val range = when {
-        offset != null || limit != null -> {
-            val start = (offset ?: 1).coerceAtLeast(1)
-            val count = if (lineCount <= 0) 0 else minOf(limit ?: lineCount, lineCount)
-            if (count > 0) "$start-${start + count - 1}" else null
-        }
-        else -> {
-            val numbers = splitVerbatimLines(strippedText)
-                .filter { it.isNotBlank() }
-                .map { READ_LINE_NUMBER_REGEX.find(it)?.groupValues?.get(1)?.toIntOrNull() }
-            val first = numbers.firstOrNull()
-            val last = numbers.lastOrNull()
-            if (first != null && last != null && numbers.all { it != null } &&
-                last - first == numbers.size - 1 && numbers.size > 1
-            ) {
-                "$first-$last"
-            } else {
-                null
-            }
-        }
+    val range = if (offset != null || limit != null) {
+        val start = (offset ?: 1).coerceAtLeast(1)
+        val count = if (lineCount <= 0) 0 else minOf(limit ?: lineCount, lineCount)
+        if (count > 0) "$start-${start + count - 1}" else null
+    } else {
+        null
     }
     return if (range != null) "$path:$range" else path
 }

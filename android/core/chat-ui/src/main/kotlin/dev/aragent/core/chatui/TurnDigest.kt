@@ -1,6 +1,7 @@
 package dev.aragent.core.chatui
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.drawBehind
@@ -294,7 +295,7 @@ fun TurnDigestRow(
     Box(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
-                .then(if (!digest.isRunning) Modifier.animateContentSize() else Modifier)
+                .then(if (!digest.isRunning) Modifier.animateContentSize(animationSpec = tween(durationMillis = 200)) else Modifier)
                 .fillMaxWidth()
                 .clip(if (cancelled) RoundedCornerShape(0.dp) else MaterialTheme.shapes.small)
                 .background(MaterialTheme.colorScheme.surfaceContainerLow)

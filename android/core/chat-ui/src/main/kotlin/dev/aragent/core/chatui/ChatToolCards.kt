@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.Image
@@ -273,34 +274,19 @@ internal fun aggregateElapsedTickEnabled(tools: List<ToolRun>): Boolean =
 /** Time pill shown inside a card/digest header row: delegated to
  *  [AragentPill] with its frozen metrics (surfaceContainerHighest fill,
  *  8dp×2dp padding, labelSmall tabular-nums). Rendered at the header
- *  row's far right (before the header-expander, chevron last) so it
- *  never straddles or overflows the card contour. */
+ *  row's far right so it never straddles or overflows the card
+ *  contour. The header expander stacks directly below it (user QA). */
 @Composable
 internal fun TimePill(
     label: String,
     modifier: Modifier = Modifier,
-    onClick: (() -> Unit)? = null,
-    trailingChevronExpanded: Boolean? = null,
 ) {
     AragentPill(
         text = label,
         modifier = modifier,
         container = MaterialTheme.colorScheme.surfaceContainerHighest,
         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        onClick = onClick,
-        trailing = if (trailingChevronExpanded != null) {
-            {
-                val description = stringResource(
-                    if (trailingChevronExpanded) R.string.tool_collapse_header else R.string.tool_expand_header,
-                )
-                ChevronGlyph(
-                    expanded = trailingChevronExpanded,
-                    modifier = Modifier.semantics { contentDescription = description },
-                )
-            }
-        } else {
-            null
-        },
+        trailing = null,
         textStyle = MaterialTheme.typography.labelSmall.tnum,
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
     )
@@ -382,26 +368,19 @@ internal fun rememberTickerNowMsState(): State<Long> {
  *  ticker is never read); running tools subscribe to the ticker here,
  *  in the leaf, via [derivedStateOf] so tick recompositions stay
  *  scoped to this pill — and are skipped entirely while the formatted
- *  label is unchanged. When [onExpandClick] is set, the pill doubles
- *  as the header expand toggle (merged affordance, user QA): chevron
- *  trails the duration inside the pill; AragentPill's clickable branch
- *  keeps the 48dp minimum interactive size. Without a duration label
- *  the standalone [HeaderExpandIconButton] renders instead. */
+ *  label is unchanged. The header expander is NOT merged into the
+ *  pill: the header stacks [HeaderExpandIconButton] directly below
+ *  this pill, glued with no gap (user QA). */
 @Composable
 internal fun ToolTimePill(
     tool: ToolRun,
     modifier: Modifier = Modifier,
-    onExpandClick: (() -> Unit)? = null,
-    headerShown: Boolean = false,
 ) {
-    val trailingChevron = if (onExpandClick != null) headerShown else null
     if (!tool.running) {
         // The finished branch of toolPillLabel ignores nowMs.
         val label = toolPillLabel(tool, nowMs = 0L)
         if (label != null) {
-            TimePill(label = label, modifier = modifier, onClick = onExpandClick, trailingChevronExpanded = trailingChevron)
-        } else if (onExpandClick != null) {
-            HeaderExpandIconButton(contentShown = headerShown, onClick = onExpandClick, modifier = modifier)
+            TimePill(label = label, modifier = modifier)
         }
         return
     }
@@ -411,9 +390,7 @@ internal fun ToolTimePill(
     }
     val currentLabel = label
     if (currentLabel != null) {
-        TimePill(label = currentLabel, modifier = modifier, onClick = onExpandClick, trailingChevronExpanded = trailingChevron)
-    } else if (onExpandClick != null) {
-        HeaderExpandIconButton(contentShown = headerShown, onClick = onExpandClick, modifier = modifier)
+        TimePill(label = currentLabel, modifier = modifier)
     }
 }
 
@@ -542,11 +519,11 @@ fun ChevronGlyph(expanded: Boolean, modifier: Modifier = Modifier) {
         drawLine(color, apex, right, stroke, StrokeCap.Round)
     }
 }
-/** Header expand toggle fallback: standalone icon button used when no
- *  duration pill exists to merge into (see [ToolTimePill]). Toggles
- *  [headerExpanded] between the collapsed single-line header and the
- *  expanded FlowRow header; tap is consumed here and never reaches the
- *  card tap that toggles the block. */
+/** Header expand toggle stacked directly under [ToolTimePill] as a
+ *  glued cell with no gap (user QA). Toggles [headerExpanded]
+ *  between the collapsed single-line header and the expanded
+ *  FlowRow header; tap is consumed here and never reaches the card
+ *  tap that toggles the block. */
 @Composable
 internal fun HeaderExpandIconButton(contentShown: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val description = stringResource(
@@ -674,10 +651,13 @@ fun ToolExecutionCard(
                     .heightIn(min = if (blankHeader && !expanded) 28.dp else LocalAragentDimensTokens.current.touchTarget)
                     .padding(horizontal = LocalAragentSpacingTokens.current.xs, vertical = LocalAragentSpacingTokens.current.xs)
                     .semantics { stateDescription = expandStateDescription },
-                // Center the header band inside the 48dp-minimum block
-                // (user QA: header sat above center everywhere) — the
-                // Row itself already centers its children vertically.
-                verticalArrangement = Arrangement.Center,
+                // Collapsed header stays centered in the 48dp band.
+                // An expanded (multi-line) header pins to the top so
+                // the tool icon and name stay on the first line
+                // instead of drifting to the middle of the grown
+                // block (user QA); the Row below top-aligns its
+                // children for the same reason.
+                verticalArrangement = if (expanded && headerExpanded) Arrangement.Top else Arrangement.Center,
             ) {
                 // Header states (user QA redesign): collapsed = one
                 // line, name + joiner + all segments + stats, ellipsis.
@@ -722,7 +702,7 @@ fun ToolExecutionCard(
                 var headerOverflow by remember(tool.id) { mutableStateOf(false) }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
                 ) {
                     if (!blankHeader) {
@@ -871,16 +851,24 @@ fun ToolExecutionCard(
                                 modifier = Modifier.weight(1f),
                             )
                         }
-                        // Time pill at the right edge doubles as the header
-                        // expand toggle when the collapsed header overflows
-                        // (merged affordance, user QA); standalone button
-                        // only as pill-less fallback inside ToolTimePill.
+                        // Time pill at the right edge; the header
+                        // expand button stacks directly below it,
+                        // glued with no gap (user QA), shown only
+                        // while the block is expanded AND the
+                        // collapsed header overflows. Elements never
+                        // overlap each other; the taller trailing
+                        // column may grow the header band over the
+                        // block background.
                         val headerExpandable = expanded && (headerExpanded || headerOverflow)
-                        ToolTimePill(
-                            tool = tool,
-                            onExpandClick = if (headerExpandable) ({ headerExpanded = !headerExpanded }) else null,
-                            headerShown = headerExpanded,
-                        )
+                        Column(horizontalAlignment = Alignment.End) {
+                            ToolTimePill(tool)
+                            if (headerExpandable) {
+                                HeaderExpandIconButton(
+                                    contentShown = headerExpanded,
+                                    onClick = { headerExpanded = !headerExpanded },
+                                )
+                            }
+                        }
                         if (isBashTool && tool.running && onStopTurn != null) {
                             IconButton(
                                 onClick = onStopTurn,
@@ -948,10 +936,13 @@ fun ToolExecutionCard(
 }
 
 
-/** Shared expand/collapse fold for card bodies: spring height change whose
- *  fraction also drives content alpha (see [foldContentAlpha]), so text
- *  stays invisible until the block is mostly expanded and is gone before
- *  a collapse finishes. Content stays mounted through the exit animation. */
+/** Shared expand/collapse fold for card bodies: tween height change
+ *  whose fraction also drives content alpha (see [foldContentAlpha]),
+ *  so text stays invisible until the block is mostly expanded and is
+ *  gone before a collapse finishes. Content stays mounted through
+ *  the exit animation. Tween (not spring) so the fold settles
+ *  exactly at its target with no residual-pixel snap on removal,
+ *  and the follow-block pull-up stays fast (user QA). */
 @Composable
 internal fun FoldVisibility(
     visible: Boolean,
@@ -960,14 +951,14 @@ internal fun FoldVisibility(
 ) {
     val fraction by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        animationSpec = tween(durationMillis = 200),
         label = "fold-fraction",
     )
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
-        enter = expandVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
-        exit = shrinkVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+        enter = expandVertically(animationSpec = tween(durationMillis = 220)),
+        exit = shrinkVertically(animationSpec = tween(durationMillis = 200)),
     ) {
         Box(modifier = Modifier.alpha(foldContentAlpha(fraction))) {
             content()
@@ -1181,15 +1172,18 @@ private fun ExpandedToolPreview(
                     }
                 }
             }
-            DiffLinesView(
-                lines = if (showAllDiff || diffLines.size <= EXPANDED_LINE_CAP) diffLines else diffLines.take(EXPANDED_LINE_CAP),
-                foldContext = !toolRunning,
-                gapExpanded = diffGapExpanded,
-                onGapExpanded = { index ->
-                    diffGapExpanded = diffGapExpanded +
-                        (index to ((diffGapExpanded[index] ?: 0) + DIFF_GAP_EXPAND_STEP))
-                },
-            )
+            Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                DiffLinesView(
+                    lines = if (showAllDiff || diffLines.size <= EXPANDED_LINE_CAP) diffLines else diffLines.take(EXPANDED_LINE_CAP),
+                    foldContext = !toolRunning,
+                    gapExpanded = diffGapExpanded,
+                    onGapExpanded = { index ->
+                        diffGapExpanded = diffGapExpanded +
+                            (index to ((diffGapExpanded[index] ?: 0) + DIFF_GAP_EXPAND_STEP))
+                    },
+                    softWrap = false,
+                )
+            }
             if (!showAllDiff && diffLines.size > EXPANDED_LINE_CAP) {
                 ShowAllLinesRow(total = diffLines.size) { showAllDiff = true }
             }
@@ -1879,18 +1873,12 @@ private fun DiffLinesView(
                         DiffKind.Removed -> MaterialTheme.colorScheme.error
                         DiffKind.Context -> MaterialTheme.colorScheme.onSurface
                     }
-                    val stripeColor = when (line.kind) {
-                        DiffKind.Added -> statusColors.success
-                        DiffKind.Removed -> MaterialTheme.colorScheme.error
-                        DiffKind.Context -> Color.Transparent
-                    }
+                    // No left stripe bars on diff lines (user QA):
+                    // the +/- gutter sign carries the kind.
                     Row(
                         modifier = Modifier
-                            .then(if (softWrap) Modifier.fillMaxWidth() else Modifier)
-                            .height(IntrinsicSize.Max),
+                            .then(if (softWrap) Modifier.fillMaxWidth() else Modifier),
                     ) {
-                        LeftStripe(color = stripeColor)
-                        Spacer(modifier = Modifier.width(LocalAragentSpacingTokens.current.xs))
                         Text(
                             text = gutter,
                             style = AragentMono.label,
@@ -1955,16 +1943,18 @@ fun ApprovalArgsPreview(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 SelectionContainer {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 96.dp)
-                            .verticalScroll(rememberScrollState())
-                            .padding(LocalAragentSpacingTokens.current.md),
-                    ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 96.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(LocalAragentSpacingTokens.current.md),
+                ) {
+                    Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
                         Text(
                             text = args,
                             style = AragentMono.body,
+                            softWrap = false,
                         )
                     }
                 }

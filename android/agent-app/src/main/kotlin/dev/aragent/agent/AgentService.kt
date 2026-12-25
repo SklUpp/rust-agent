@@ -3,6 +3,8 @@ package dev.aragent.agent
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
+import android.graphics.drawable.Icon
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -82,20 +84,40 @@ class AgentService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            // Notification Stop action: stop the agent runtime
+            // (onDestroy shuts the native runtime down and removes
+            // the foreground notification).
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (intent == null) {
             stopSelf()
             return START_NOT_STICKY
         }
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, AgentService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         val notification = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("Aragent")
             .setContentText("Agent runtime is running")
             .setContentIntent(
-                android.app.PendingIntent.getActivity(
+                PendingIntent.getActivity(
                     this,
                     0,
                     Intent(this, MainActivity::class.java),
-                    android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                ),
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
+                    "Stop",
+                    stopPendingIntent,
                 ),
             )
             .build()
@@ -145,5 +167,6 @@ class AgentService : Service() {
         const val TAG = "AgentSvc"
         const val CHANNEL_ID = "agent_runtime"
         const val NOTIFICATION_ID = 1
+        const val ACTION_STOP = "dev.aragent.agent.action.STOP_AGENT"
     }
 }
