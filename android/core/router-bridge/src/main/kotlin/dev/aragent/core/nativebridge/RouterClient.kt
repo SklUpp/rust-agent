@@ -147,9 +147,14 @@ class RouterClient(private val context: Context) {
                 if (waiter == null) {
                     false
                 } else {
-                    runBlocking {
-                        withTimeoutOrNull(REBIND_WAIT_MS) { waiter.await() }
-                    } ?: false
+                    try {
+                        runBlocking {
+                            withTimeoutOrNull(REBIND_WAIT_MS) { waiter.await() }
+                        } ?: false
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        false
+                    }
                 }
             if (!connected) {
                 if (closed) return null
