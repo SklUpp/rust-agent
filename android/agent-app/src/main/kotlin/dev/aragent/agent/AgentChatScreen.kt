@@ -111,6 +111,7 @@ import dev.aragent.core.ui.LeftStripe
 import dev.aragent.core.chatui.stripeAwareShape
 import dev.aragent.core.chatui.TodoStatusIcon
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.AragentAlertDialog
 import dev.aragent.core.routerui.RouterScreen
