@@ -249,11 +249,22 @@ options table with pros/cons before edits.
 - **L11b legacy stack research:** depends on the legacy-stack decision and the
   `LegacyStackAudit` inventory; do not merge legacy and new code before deciding.
 
-## Open decisions needing user confirmation
+## Decisions (2026-12-25)
 
-1. **Legacy stack:** keep it frozen in `-PincludeLegacy=true`, or extract shared infrastructure into a module?
-   (default plan: freeze, no merge).
-2. **Eval magics:** fully disable on Android or route through `BashPolicy`? (default: disable shell magics in the Android
-   runner; check whether `%pip`/`%run` are actually needed).
-3. **`read.offset`:** standardize on 0-based or 1-based across engine and Android adapter?
-4. **`deny_unknown_fields`:** accept breaking strictness in v1 or introduce v2/lenient handling?
+1. **Legacy stack — DECIDED B+:** keep legacy frozen behind `-PincludeLegacy=true`,
+   extract `:core:router-bridge` (canonical agent-app `RouterClient`, rewrite off
+   `MainLooper + Thread.sleep` to `HandlerThread + CompletableDeferred`), move the
+   C launcher/CI paths, delete orphan `build-aragent-lib`; later mine useful legacy
+   pieces; frozen legacy does not block L9 `core:ui/chat-ui` cleanup.
+2. **Eval magics — DEFERRED for detailed separate brief:** user requested a deeper
+   options brief explaining goal/essence and variants before deciding; current Android
+   Deny stays in place meanwhile.
+3. **`read.offset` — DEFERRED for detailed separate brief:** user requested essence/goal
+   and variants separately; draft compatibility-bridge option is not yet a decision.
+4. **`deny_unknown_fields` — DECIDED strict v1:** add `#[serde(deny_unknown_fields)]`
+   to all `*Params` + `CommandEnvelope`, close remaining 8 tool schemas with
+   `additionalProperties:false`, remove the permissive default `Tool::validate -> Ok(())`,
+   list accepted keys in unknown-key errors, and add registry tests.
+
+Full evidence, pros/cons, double-pass research, security audit and external proposal
+caveats: [consolidated-audit-and-research.md](consolidated-audit-and-research.md).
