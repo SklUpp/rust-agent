@@ -487,7 +487,8 @@ pub struct ToolResultData {
 	pub details: Option<Value>,
 	/// Engine-measured wall-clock duration of `tool.execute` in ms.
 	/// `None` on legacy journals (field absent) and on results that
-	/// never executed (denied, skipped, or cancelled before start).
+	/// never dispatched (denied, skipped). Err paths record dispatch
+	/// elapsed, which is ~0 when cancellation lands before dispatch.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub duration_ms: Option<u64>,
 }
@@ -1191,7 +1192,9 @@ pub enum TimelineItem {
 		edit_context_after: Option<String>,
 		finished: bool,
 		/// `ts` of the merging `ToolResult` event (`ts` above stays the
-		/// call-site ts); absent while unfinished or name-only rows.
+		/// call-site ts); absent only on live in-flight rows with no
+		/// durable result. Interrupted replay rows carry it (= call ts)
+		/// while `finished` stays false.
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		finished_at: Option<u64>,
 		/// Engine-measured `tool.execute` duration carried from the
@@ -1648,6 +1651,43 @@ pub fn now_ms() -> u64 {
 		.duration_since(UNIX_EPOCH)
 		.unwrap_or_default();
 	u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Howard Hinnant's `civil_from_days` (public domain formula): days
+/// since the Unix epoch to `(year, month, day)`. Single home for the
+/// civil-date algorithm (context-build date reminder; the router's
+/// HTTP-date path keeps its own inverse until the httpdate crate wave).
+#[must_use]
+pub fn civil_from_days(z_in: i64) -> (i64, u32, u32) {
+	let z = z_in + 719_468;
+	let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+	let doe = (z - era * 146_097) as u64;
+	let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+	let y = yoe as i64 + era * 400;
+	let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	let mp = (5 * doy + 2) / 153;
+	let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+	let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+	(y + if month <= 2 { 1 } else { 0 }, month, d)
+}
+
+/// Exact length of the `serde_json` serialization of `value`, counted
+/// through a writing sink instead of allocating the serialized String:
+/// `Value`'s `Display` streams its serialization through the
+/// formatter, so the count is definitionally
+/// `value.to_string().len()` with no allocation.
+#[must_use]
+pub fn json_serialized_len(value: &Value) -> usize {
+	struct CountingWriter(usize);
+	impl std::fmt::Write for CountingWriter {
+		fn write_str(&mut self, s: &str) -> std::fmt::Result {
+			self.0 = self.0.saturating_add(s.len());
+			Ok(())
+		}
+	}
+	let mut counter = CountingWriter(0);
+	let _ = std::fmt::Write::write_fmt(&mut counter, format_args!("{value}"));
+	counter.0
 }
 
 /// Opaque, monotonic-ish ID without `:` or path separators.

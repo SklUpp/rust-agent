@@ -572,8 +572,9 @@ pub struct ToolExecution {
 	pub edit_context_after: Option<String>,
 	pub details: Option<Value>,
 	/// Engine-measured `tool.execute` duration in ms, stamped by the
-	/// engine after execution; tools leave it `None` and results that
-	/// never executed keep `None` through to the journal.
+	/// engine after execution; tools leave it `None`. Results that
+	/// never dispatched keep `None`; Err paths record dispatch elapsed
+	/// (~0 when cancellation lands before dispatch).
 	pub duration_ms: Option<u64>,
 }
 

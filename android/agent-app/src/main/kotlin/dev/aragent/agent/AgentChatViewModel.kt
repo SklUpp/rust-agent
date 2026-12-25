@@ -102,6 +102,7 @@ data class UiAsk(
      *  state instead of vanishing silently. Cleared by the next
      *  ask/session reset like any other cleared ask. */
     val cancelled: Boolean = false,
+)
 
 /** One answer submitted for an `ask` prompt (selected labels and/or free text). */
 data class UiAskAnswer(
@@ -1468,6 +1469,10 @@ class AgentChatViewModel(
             if (callId.isNotBlank() && seenToolResults.add(callId)) {
                 val name = toolNames[callId]?.takeIf { it.isNotBlank() } ?: "tool"
                 val args = toolArgs[callId].orEmpty()
+                // Same shape as the snapshot unfinished row: no
+                // invented "interrupted: <callId>" output text.
+                val createdAt = lastEventTs ?: nowMs()
+                val startedAt = toolCallTs[callId] ?: createdAt
                 entries = upsertTool(
                     entries,
                     ToolRun(
@@ -1475,12 +1480,14 @@ class AgentChatViewModel(
                         name = name,
                         args = args,
                         argsSummary = toolArgsSummary(args, name),
-                        output = "interrupted: $callId",
+                        output = "",
                         running = false,
                         isError = true,
                         truncated = false,
+                        createdAt = createdAt,
+                        startedAt = startedAt,
+                        finishedAt = startedAt,
                         errorCode = "Cancelled",
-                        createdAt = lastEventTs ?: nowMs(),
                     ),
                 )
             }
@@ -1661,17 +1668,26 @@ class AgentChatViewModel(
         // an error payload must classify as cancel (role "cancel"),
         // not as a failure (role "status") — otherwise the digest
         // outcome never shows the cancelled indicator.
+        val cancelText = listOfNotNull(
+            reason?.takeIf { it.isNotBlank() },
+            message?.takeIf { it.isNotBlank() },
+        ).firstOrNull()
         return when {
             status == "cancelled" || status == "canceled" -> ChatMessage(
                 id = id,
                 role = "cancel",
-                text = reason ?: message ?: "cancelled",
+                text = cancelText ?: "cancelled",
                 createdAt = timestamp,
             )
             status == "interrupted" -> ChatMessage(
                 id = id,
                 role = "cancel",
-                text = reason ?: message ?: "interrupted",
+                // summarizeTurn derives Interrupted from the notice
+                // text containing "interrupt" — guarantee the marker
+                // regardless of reason wording.
+                text = cancelText?.let {
+                    if (it.contains("interrupt", ignoreCase = true)) it else "interrupted: $it"
+                } ?: "interrupted",
                 createdAt = timestamp,
             )
             !message.isNullOrBlank() -> ChatMessage(
@@ -1683,7 +1699,7 @@ class AgentChatViewModel(
             status == "failed" -> ChatMessage(
                 id = id,
                 role = "status",
-                text = reason ?: "failed",
+                text = reason?.takeIf { it.isNotBlank() } ?: "failed",
                 createdAt = timestamp,
             )
             else -> null
@@ -3078,6 +3094,7 @@ class AgentChatViewModel(
                 val errorCode = error?.stringOrNull("code").orEmpty()
                 val text = toolResultText(ok, content, error)
                 val ts = eventTimestamp(event)
+                val durationMs = event.longOrNull("duration_ms")
                 val known = knownToolCalls[callId]
                 if (!ok) {
                     Log.w(TAG, "tool.result failed tool=${known?.name.orEmpty()} call_id=$callId")
@@ -3118,7 +3135,11 @@ class AgentChatViewModel(
                             // the result ts, destroying elapsed time).
                             createdAt = existing.createdAt ?: existing.startedAt ?: ts ?: nowMs(),
                             startedAt = existing.startedAt ?: existing.createdAt,
-                            finishedAt = ts ?: nowMs(),
+                            finishedAt = ts
+                                ?: durationMs?.let { d ->
+                                    (existing.startedAt ?: existing.createdAt)?.plus(d)
+                                }
+                                ?: nowMs(),
                             editContextBefore = editContextBefore,
                             editContextAfter = editContextAfter,
                             detailsJson = detailsJson.ifBlank { existing.detailsJson },
@@ -3138,6 +3159,7 @@ class AgentChatViewModel(
                             editContextBefore = editContextBefore,
                             editContextAfter = editContextAfter,
                             ts = ts,
+                            durationMs = durationMs,
                             fallbackTs = nowMs(),
                         )
                     }
@@ -3216,6 +3238,7 @@ class AgentChatViewModel(
                         } else {
                             null
                         },
+                        askSubmitting = false,
                         timeline = nextTimeline,
                         rateLimitRetryAfterMs = if (status.equals("failed", ignoreCase = true)) {
                             error?.longOrNull("retry_after_ms")?.takeIf { it > 0L }
@@ -3525,9 +3548,11 @@ internal fun orphanToolResultRun(
     editContextAfter: String,
     ts: Long?,
     fallbackTs: Long,
+    durationMs: Long? = null,
 ): ToolRun {
     val name = knownName?.takeIf { it.isNotBlank() } ?: "tool"
     val finishedAt = ts ?: fallbackTs
+    val startedAt = durationMs?.let { (finishedAt - it).takeIf { d -> d > 0L } }
     return ToolRun(
         id = callId,
         name = name,
@@ -3538,7 +3563,7 @@ internal fun orphanToolResultRun(
         isError = !ok,
         truncated = truncated,
         createdAt = finishedAt,
-        startedAt = null,
+        startedAt = startedAt,
         finishedAt = finishedAt,
         editContextBefore = editContextBefore,
         editContextAfter = editContextAfter,

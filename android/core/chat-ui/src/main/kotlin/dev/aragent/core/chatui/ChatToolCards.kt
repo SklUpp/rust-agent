@@ -112,8 +112,8 @@ import kotlinx.coroutines.withContext
  * Elapsed label for a finished, non-error tool, in the shared OMP
  * `formatDuration` scale (Formatters.kt; OMP packages/utils/src/format.ts:10-27)
  * also used by the turn footer. Null while running/failed, when either
- * instant is missing/non-positive, or when the elapsed time is negative.
- * Sub-second elapsed renders as `Nms` (including `0ms`).
+ * instant is missing/non-positive, or when the elapsed time is zero
+ * or negative. Sub-second positive elapsed renders as `Nms`.
  */
 internal fun toolElapsedLabel(tool: ToolRun): String? =
     if (tool.running || tool.isError) null else toolPillLabel(tool, nowMs = 0L)
@@ -262,14 +262,15 @@ internal fun aggregateDurationMs(tools: List<ToolRun>, nowMs: Long? = null): Lon
         val start = tool.toolStartMs()
         // Settled tools without finished_at (interrupted fold gap on
         // replay): end falls back to createdAt like the per-tool pill
-        // so digest aggregates don't vanish. Zero spans are dropped
-        // by the >0 guards below.
+        // so digest aggregates don't vanish. Zero-length spans
+        // (createdAt == finishedAt orphan rows) must NOT inflate the
+        // wall-clock span: only strictly positive spans move min/max.
         val end = when {
             tool.finishedAt != null -> tool.finishedAt
             tool.running -> nowMs
             else -> tool.createdAt
         }
-        if (start != null && end != null && end >= start) {
+        if (start != null && end != null && end > start) {
             minStart = minStart?.let { minOf(it, start) } ?: start
             maxEnd = maxEnd?.let { maxOf(it, end) } ?: end
             if (!tool.running) {
@@ -673,13 +674,19 @@ fun ToolExecutionCard(
                 // content visible): the remaining header content wraps
                 // onto its own line with a small indent relative to the
                 // header text (after the icon), breaking at natural
-                // points (see headerBreakOpportunities) instead of the
+                // points (see insertHeaderBreaks) instead of the
                 // old common horizontal scroll.
                 val workspaceRoot = LocalWorkspaceRoot.current
+                fun headerSegmentDisplay(segment: String): String =
+                    if (segment.startsWith("$ ")) {
+                        "$ " + segment.drop(2).withoutWorkspaceRoot(workspaceRoot)
+                    } else {
+                        segment.withoutWorkspaceRoot(workspaceRoot)
+                    }
                 val restPlain = buildString {
                     presentation.headerSegments.drop(1).forEach { segment ->
                         append(" | ")
-                        append(segment.withoutWorkspaceRoot(workspaceRoot))
+                        append(headerSegmentDisplay(segment))
                     }
                     presentation.factsLines.forEach { fact ->
                         append(" | ")
@@ -712,9 +719,9 @@ fun ToolExecutionCard(
                                 }
                                 if (firstSegment != null) {
                                     append(presentation.headerFirstJoiner)
-                                    append(if (expanded && contentVisible) insertHeaderBreaks(firstSegment.withoutWorkspaceRoot(workspaceRoot)) else firstSegment.withoutWorkspaceRoot(workspaceRoot))
+                                    append(if (expanded && contentVisible) insertHeaderBreaks(headerSegmentDisplay(firstSegment)) else headerSegmentDisplay(firstSegment))
                                 }
-                                if (!expanded) {
+                                if (!fullShown) {
                                     append(restPlain)
                                     if (showsProposed) {
                                         withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
@@ -770,15 +777,19 @@ fun ToolExecutionCard(
                 }
                 if (fullShown && !blankHeader) {
                     val restText = buildString {
-                        append(restPlain)
+                        // Line 2: restPlain segments without the leading
+                        // separator (line 1 keeps " | name …" joins).
+                        val displayParts = presentation.headerSegments.drop(1)
+                            .map { headerSegmentDisplay(it) } + presentation.factsLines
+                        append(displayParts.joinToString(" | "))
                         if (showsProposed) {
-                            append(" | ")
+                            if (displayParts.isNotEmpty()) append(" | ")
                             append(proposedLabel)
-                        } else {
-                            append(" [+")
-                            append(diffStats.added.toString())
-                            append("/−")
-                            append(diffStats.removed.toString())
+                        } else if (diffStats.added > 0 || diffStats.removed > 0) {
+                            append(" [")
+                            if (diffStats.added > 0) append("+${diffStats.added}")
+                            if (diffStats.added > 0 && diffStats.removed > 0) append("/")
+                            if (diffStats.removed > 0) append("−${diffStats.removed}")
                             append("]")
                         }
                     }
@@ -1285,12 +1296,7 @@ private fun TodoBodyView(
                 else -> color
             }
             val rootPrefix = LocalWorkspaceRoot.current.trimEnd('/')
-            val statusString = when {
-                isTodoErrorLine(line) -> "blocked"
-                state == TodoLineState.DoneBefore || state == TodoLineState.DoneJustNow -> "completed"
-                state == TodoLineState.Current -> "in_progress"
-                else -> "pending"
-            }
+            val statusString = todoIconStatus(line, state)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1298,9 +1304,11 @@ private fun TodoBodyView(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(spacing.sm),
             ) {
-                // Square/check/green-check glyphs, same set as the bar
-                // (pass-2: body rendered bare glyph-prefixed text).
-                TodoStatusIcon(status = statusString)
+                // Square/check/green-check glyphs, same set as the bar;
+                // phase-header rows (null status) render text only.
+                if (statusString != null) {
+                    TodoStatusIcon(status = statusString)
+                }
                 Text(
                     text = todoDisplayLine(line).let { if (rootPrefix.isBlank()) it else it.replace("$rootPrefix/", "") }.ifEmpty { " " },
                     style = AragentMono.label.copy(

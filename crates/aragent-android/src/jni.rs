@@ -51,7 +51,7 @@ fn sanitize_log_message(message: &str) -> String {
 /// `aragent`, `ANDROID_LOG_ERROR`) on Android, stderr elsewhere. Mirrors
 /// the `emit_platform` shim in `aragent-jni`'s logcat module.
 #[cfg(target_os = "android")]
-fn log_error(message: &str) {
+pub(crate) fn log_error(message: &str) {
 	use std::ffi::{CString, c_char, c_int};
 
 	#[link(name = "log")]
@@ -77,7 +77,7 @@ fn log_error(message: &str) {
 }
 
 #[cfg(not(target_os = "android"))]
-fn log_error(message: &str) {
+pub(crate) fn log_error(message: &str) {
 	eprintln!("[aragent-android] {}", sanitize_log_message(message));
 }
 

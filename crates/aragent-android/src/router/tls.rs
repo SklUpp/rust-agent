@@ -53,6 +53,14 @@ pub(crate) fn http_client_builder() -> reqwest::ClientBuilder {
 	reqwest::Client::builder().use_preconfigured_tls(shared_rustls_config())
 }
 
+/// Loopback-only client shape shared by the router gateway and web
+/// search: no proxy, no redirects. Timeouts stay with callers
+/// (connect vs per-request).
+#[must_use]
+pub(crate) fn loopback_client_builder() -> reqwest::ClientBuilder {
+	http_client_builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;

@@ -166,9 +166,10 @@ fun ChatTurnFooter(
                     )
                 }
                 if (timeLabel.isNotEmpty()) {
-                    // Time ellipsizes under pressure but carries the
-                    // full label in semantics; duration is a separate
-                    // unweighted, never-ellipsized text (user QA).
+                    // Time ellipsizes under pressure; semantics carry
+                    // the time text itself (duration stays its own
+                    // node, never ellipsized) so TalkBack does not
+                    // announce the duration twice.
                     Text(
                         text = time ?: "",
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
@@ -177,7 +178,7 @@ fun ChatTurnFooter(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .weight(1f)
-                            .semantics { contentDescription = timeLabel },
+                            .semantics { contentDescription = time ?: "" },
                     )
                     durationMs?.takeIf { it > 0L }?.let { elapsed ->
                         Text(

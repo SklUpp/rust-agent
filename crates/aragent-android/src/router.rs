@@ -15,7 +15,6 @@ mod sse;
 pub(crate) mod tls;
 
 use sse::{ChunkStream, StreamAccumulator, attach_usage_to_error, parse_completion_json, sse_stream};
-use tls::http_client_builder;
 
 #[derive(Clone)]
 pub struct RouterConfig {
@@ -120,9 +119,7 @@ enum ModelsFetch {
 impl RouterModelGateway {
 	pub fn new(config: RouterConfig) -> Result<Self> {
 		validate_loopback_base_url(&config.base_url)?;
-		let client = http_client_builder()
-			.no_proxy()
-			.redirect(reqwest::redirect::Policy::none())
+		let client = tls::loopback_client_builder()
 			.connect_timeout(CONNECT_TIMEOUT)
 			.build()
 			.map_err(|error| ApiError::internal(format!("HTTP client build failed: {error}")))?;
@@ -687,9 +684,7 @@ async fn read_error_body(
 /// structure.
 fn sanitize_error_detail(body: &[u8], secret: &str) -> Option<String> {
 	let mut text = String::from_utf8_lossy(body).into_owned();
-	if !secret.is_empty() {
-		text = text.replace(secret, "[redacted]");
-	}
+	text = redact_text(secret, &text);
 	let mut collapsed = String::new();
 	let mut pending_space = false;
 	for ch in text.chars() {
@@ -709,6 +704,17 @@ fn sanitize_error_detail(body: &[u8], secret: &str) -> Option<String> {
 		return None;
 	}
 	Some(collapsed.chars().take(MAX_ERROR_DETAIL_CHARS).collect())
+}
+
+/// Replace every occurrence of `secret` with `[redacted]`; empty
+/// secret returns the text unchanged. Single redaction rule for the
+/// router and web_search error paths.
+pub(crate) fn redact_text(secret: &str, text: &str) -> String {
+	if secret.is_empty() {
+		text.to_string()
+	} else {
+		text.replace(secret, "[redacted]")
+	}
 }
 
 fn truncate_error_message(message: &str) -> String {
@@ -737,11 +743,7 @@ fn non_stream_error(mut error: ApiError, body: &[u8], secret: &str) -> ApiError 
 
 fn redact_error(error: ApiError, secret: &str) -> ApiError {
 	let ApiError { code, message, details, retry_after_ms } = error;
-	let message = if secret.is_empty() {
-		message
-	} else {
-		message.replace(secret, "[redacted]")
-	};
+	let message = redact_text(secret, &message);
 	let message = truncate_error_message(&message);
 	let details = details.map(|value| {
 		let value = if secret.is_empty() {
@@ -775,7 +777,7 @@ fn sanitize_error_body_detail(value: Value) -> Value {
 
 fn redact_value(value: Value, secret: &str) -> Value {
 	match value {
-		Value::String(text) => Value::String(text.replace(secret, "[redacted]")),
+		Value::String(text) => Value::String(redact_text(secret, &text)),
 		Value::Array(items) => Value::Array(
 			items
 				.into_iter()

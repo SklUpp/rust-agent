@@ -93,20 +93,13 @@ impl Drop for BusyLease {
 
 impl Slot {
 	fn stamp_now(&self) {
-		self.last_used_ms.store(unix_millis_now(), Ordering::SeqCst);
+		self.last_used_ms.store(aragent_engine::now_ms(), Ordering::SeqCst);
 	}
 
 	fn last_used_ms(&self) -> u64 {
 		self.last_used_ms.load(Ordering::SeqCst)
 	}
 }
-
-fn unix_millis_now() -> u64 {
-	use std::time::{SystemTime, UNIX_EPOCH};
-	SystemTime::now()
-		.duration_since(UNIX_EPOCH)
-		.map_or(0, |elapsed| elapsed.as_millis() as u64)
-	}
 
 /// Owned kernel registry.
 #[derive(Default)]
@@ -127,7 +120,7 @@ impl SessionRegistry {
 				key: key.clone(),
 				generation: AtomicU64::new(0),
 				kernel: AsyncMutex::new(None),
-				last_used_ms: AtomicU64::new(unix_millis_now()),
+				last_used_ms: AtomicU64::new(aragent_engine::now_ms()),
 				busy: AtomicU64::new(0),
 			})
 		}))
@@ -148,7 +141,7 @@ impl SessionRegistry {
 				key: key.clone(),
 				generation: AtomicU64::new(0),
 				kernel: AsyncMutex::new(None),
-				last_used_ms: AtomicU64::new(unix_millis_now()),
+				last_used_ms: AtomicU64::new(aragent_engine::now_ms()),
 				busy: AtomicU64::new(0),
 			})
 		}));
@@ -343,7 +336,7 @@ impl SessionRegistry {
 	/// Returns the number of kernels shut down.
 	pub async fn evict_idle(&self, idle: std::time::Duration) -> usize {
 		let idle_ms = idle.as_millis() as u64;
-		let now_ms = unix_millis_now();
+		let now_ms = aragent_engine::now_ms();
 		let removed: Vec<Arc<Slot>> = {
 			let mut slots = self.slots.lock().unwrap_or_else(|poison| poison.into_inner());
 			let stale: Vec<String> = slots

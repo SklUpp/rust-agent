@@ -2138,6 +2138,19 @@ python3 .github/scripts/check-docs.py
   (duration_ms инструментов, ts в live-событиях, finished_at
   прерванных) запускаются отдельными агентами после этого коммита;
   пуш — только после ревью по областям.
+- Решения унификации по скаутам (2026-12-25; временный док
+  ~/tmp/unification-decisions-2026-12-25.md): крейты base64 0.22 и uuid
+  1.26 обёртками в domain.rs (lock-версии; дрейфы trailing-bits и
+  порядка unique_id приняты), httpdate 1.0.4 (надмножество форматов
+  принято), clipboard всех сайтов на официальный LocalClipboard,
+  RouterConfig сливается в :core:router-ui с параметром порта.
+  Исполнение — волнами после ревью диапазона; до исполнения это
+  принятые, не начатые работы.
+- Ограничения на момент записи: Kotlin-consumption duration_ms/ts
+  (Phase 2 планнера, Rust-emit готов, VM/AskCoordinator ещё не читают);
+  Cargo.lock потребует рёбер base64/uuid/httpdate; log-фасад по-прежнему
+  отложен (решение 2026-12-23), унифицируется только sink;
+  thiserror мёртв только в engine (в android используется в EvalError).
 
 ### Правила процесса и UI из рабочих сессий (2026-12-25)
 

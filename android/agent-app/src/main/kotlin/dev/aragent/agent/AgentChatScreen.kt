@@ -119,6 +119,8 @@ import dev.aragent.core.chatui.UserMessageBubble
 import dev.aragent.core.chatui.R as SharedR
 import dev.aragent.core.chatui.LeftStripe
 import dev.aragent.core.chatui.stripeAwareShape
+import dev.aragent.core.chatui.TodoStatusIcon
+import androidx.compose.foundation.gestures.animateScrollBy
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.routerui.RouterScreen
 import dev.aragent.core.ui.LocalAragentDimensTokens
@@ -875,18 +877,24 @@ private fun ChatContent(
                                 } ?: 0
                             val durationMs = (distancePx * 0.45f).toInt().coerceIn(220, 900)
                             withProgrammaticScroll {
-                                // animateScrollBy clamps to the max scroll
-                                // value, so Float.MAX_VALUE animates to
-                                // the content end at our tween duration.
-                                // (animateScrollToItem has no animationSpec
-                                // parameter in provable upstream versions.)
-                                listState.animateScrollBy(
-                                    Float.MAX_VALUE,
-                                    androidx.compose.animation.core.tween(
-                                        durationMillis = durationMs,
-                                        easing = androidx.compose.animation.core.FastOutSlowInEasing,
-                                    ),
-                                )
+                                val estimate = remainingScrollEstimatePx(listState)
+                                if (estimate > 0f) {
+                                    listState.animateScrollBy(
+                                        estimate,
+                                        androidx.compose.animation.core.tween(
+                                            durationMillis = durationMs,
+                                            easing = androidx.compose.animation.core.FastOutSlowInEasing,
+                                        ),
+                                    )
+                                }
+                                // Undershoot (rows taller than the
+                                // visible average) snaps the rest.
+                                if (listState.canScrollForward) {
+                                    listState.scrollToItem(
+                                        listState.layoutInfo.totalItemsCount - 1,
+                                        Int.MAX_VALUE,
+                                    )
+                                }
                             }
                         }
                     },
@@ -1136,18 +1144,27 @@ private fun ChatContent(
                 viewModel.sendMessage()
                 if (animateOnSend) {
                     attachScope.launch {
-                        val total = withTimeoutOrNull(2_000L) {
+                        withTimeoutOrNull(2_000L) {
                             snapshotFlow { listState.layoutInfo.totalItemsCount }
                                 .first { it > sendBaseline }
                         } ?: return@launch
                         withProgrammaticScroll {
-                            listState.animateScrollBy(
-                                Float.MAX_VALUE,
-                                androidx.compose.animation.core.tween(
-                                    durationMillis = 350,
-                                    easing = androidx.compose.animation.core.FastOutSlowInEasing,
-                                ),
-                            )
+                            val estimate = remainingScrollEstimatePx(listState)
+                            if (estimate > 0f) {
+                                listState.animateScrollBy(
+                                    estimate,
+                                    androidx.compose.animation.core.tween(
+                                        durationMillis = 350,
+                                        easing = androidx.compose.animation.core.FastOutSlowInEasing,
+                                    ),
+                                )
+                            }
+                            if (listState.canScrollForward) {
+                                listState.scrollToItem(
+                                    listState.layoutInfo.totalItemsCount - 1,
+                                    Int.MAX_VALUE,
+                                )
+                            }
                         }
                     }
                 }
@@ -1827,6 +1844,22 @@ internal fun scrimPeakAlphaFor(distancePx: Int, fadePx: Int, hasItems: Boolean):
  *  [prevHeightPx] <= 0 (first emission) never counts as shrink. */
 internal fun isViewportShrink(prevHeightPx: Int, heightPx: Int): Boolean =
     prevHeightPx > 0 && heightPx < prevHeightPx
+
+/** Estimated px still below the viewport: the partially visible last
+ *  row's overflow plus unseen rows at the average visible row height.
+ *  Used as the `animateScrollBy` target — the interpolation must run
+ *  0→distance, so a huge sentinel value would spend the whole scroll
+ *  on the first frame. Overshoot clamps at the content end. */
+internal fun remainingScrollEstimatePx(
+    listState: androidx.compose.foundation.lazy.LazyListState,
+): Float {
+    val info = listState.layoutInfo
+    val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return 0f
+    val avgSize = info.visibleItemsInfo.map { it.size }.average().toFloat().coerceAtLeast(1f)
+    val partial = (lastVisible.offset + lastVisible.size - info.viewportEndOffset).coerceAtLeast(0)
+    val unseen = (info.totalItemsCount - 1 - lastVisible.index).coerceAtLeast(0)
+    return partial + unseen * avgSize
+}
 
 /** Last [maxLines] logical lines of [text], joined with `\n` (dock tail). */
 internal fun streamingTailLines(text: String, maxLines: Int = 12): String {

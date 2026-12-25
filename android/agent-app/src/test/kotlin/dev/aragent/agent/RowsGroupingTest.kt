@@ -48,13 +48,18 @@ class RowsGroupingTest {
     }
 
     @Test
-    fun singleToolStaysSingleEntryNoDigest() {
+    fun singleToolStaysSingleDigestEntry() {
+        // Every non-empty tool run is a TurnDigest row (tool #1 renders
+        // its plain card inside that row); no plain tool entries.
         val rows = buildTimelineRows(
             listOf(user("u1"), tool("t1", "read"), assistant("a1")),
             running = true,
         )
-        assertTrue(digestsOf(rows).isEmpty())
-        assertEquals(1, toolEntriesOf(rows).size)
+        val digests = digestsOf(rows)
+        assertEquals(1, digests.size)
+        assertEquals(listOf("t1"), digests[0].tools.map { it.id })
+        assertEquals("turn-digest-t1", digests[0].key)
+        assertTrue(toolEntriesOf(rows).isEmpty())
     }
 
     @Test
@@ -103,13 +108,16 @@ class RowsGroupingTest {
     }
 
     @Test
-    fun assistantTextSplitsSingleToolsIntoPlainCards() {
+    fun assistantTextSplitsSingleToolsIntoSeparateDigests() {
         val rows = buildTimelineRows(
             listOf(user("u1"), tool("t1", "read"), assistant("a1"), tool("t2", "grep")),
             running = true,
         )
-        assertTrue(digestsOf(rows).isEmpty())
-        assertEquals(listOf("t1", "t2"), toolEntriesOf(rows).map { it.entry.key.removePrefix("tool-") })
+        val digests = digestsOf(rows)
+        assertEquals(2, digests.size)
+        assertEquals(listOf("t1"), digests[0].tools.map { it.id })
+        assertEquals(listOf("t2"), digests[1].tools.map { it.id })
+        assertTrue(toolEntriesOf(rows).isEmpty())
     }
 
     @Test

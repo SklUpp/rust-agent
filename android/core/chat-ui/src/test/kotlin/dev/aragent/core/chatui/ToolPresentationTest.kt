@@ -753,9 +753,14 @@ class ToolPresentationTest {
             detailsJson = """{"phases":[{"name":"P","tasks":[{"content":"x","status":"in_progress"},{"content":"y","status":"pending"},{"content":"z","status":"completed"}]}]}""",
         )
         assertEquals(TodoCounts(active = 1, upcoming = 1, done = 1), p.todoCounts)
-        assertEquals("✓ z", todoDisplayLine("└─ ✓ z"))
+        assertEquals("z", todoDisplayLine("└─ ✓ z"))
         assertEquals(1, todoLineDepth("├─ ○ y"))
         assertEquals(0, todoLineDepth("I. P"))
+        assertEquals("blocked", todoIconStatus("├─ ! blocked task", TodoLineState.InProgress))
+        assertEquals("abandoned", todoIconStatus("├─ — dropped task", TodoLineState.Normal))
+        assertEquals(null, todoIconStatus("I. Phase", TodoLineState.Normal))
+        assertEquals("completed", todoIconStatus("├─ ● done task", TodoLineState.DoneJustNow))
+        assertEquals("z2", todoDisplayLine("- [X] z2"))
     }
 
     @Test
@@ -873,7 +878,7 @@ class ToolPresentationTest {
         )
         assertEquals("3ms", toolElapsedLabel(finished))
         assertEquals("999ms", toolElapsedLabel(finished.copy(finishedAt = 1_999L)))
-        assertEquals("0ms", toolElapsedLabel(finished.copy(finishedAt = 1_000L)))
+        assertEquals(null, toolElapsedLabel(finished.copy(finishedAt = 1_000L)))
         assertEquals("1s", toolElapsedLabel(finished.copy(finishedAt = 2_000L)))
         assertEquals("2.5s", toolElapsedLabel(finished.copy(finishedAt = 3_500L)))
         val running = finished.copy(running = true, finishedAt = null)

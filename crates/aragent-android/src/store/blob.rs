@@ -258,9 +258,9 @@ impl BlobStore {
 				match self.get(sha256) {
 					Some(bytes) => attachment.data_base64 = encode_base64(&bytes).into(),
 					None => {
-						eprintln!(
-							"[aragent-android] blob {sha256} missing for session attachment; payload dropped on load"
-						);
+						crate::jni::log_error(&format!(
+							"blob {sha256} missing for session attachment; payload dropped on load"
+						));
 						attachment.data_base64 = "".into();
 					},
 				}

@@ -46,7 +46,7 @@ internal class AskCoordinator(
             summary = summary,
             callId = callId,
             args = args,
-            requestedAtMs = System.currentTimeMillis(),
+            requestedAtMs = event.longOrNull("ts") ?: System.currentTimeMillis(),
         )
         state.update { current ->
             // Engine holds up to MAX_PENDING_APPROVALS concurrently
@@ -95,7 +95,7 @@ internal class AskCoordinator(
         if (questions.isNotEmpty()) {
             state.update {
                 it.copy(
-                    ask = UiAsk(requestId = requestId, callId = callId, questions = questions, requestedAtMs = System.currentTimeMillis()),
+                    ask = UiAsk(requestId = requestId, callId = callId, questions = questions, requestedAtMs = event.longOrNull("ts") ?: System.currentTimeMillis()),
                     askSubmitting = false,
                 )
             }

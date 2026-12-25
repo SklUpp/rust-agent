@@ -90,7 +90,7 @@ pub fn estimate_message_tokens(message: &Message) -> u64 {
 	for call in &message.tool_calls {
 		chars = chars
 			.saturating_add(call.name.len())
-			.saturating_add(json_len(&call.arguments));
+			.saturating_add(crate::domain::json_serialized_len(&call.arguments));
 	}
 	let mut tokens = u64::try_from(chars / 4 + 1).unwrap_or(u64::MAX);
 	for attachment in &message.attachments {
@@ -102,72 +102,6 @@ pub fn estimate_message_tokens(message: &Message) -> u64 {
 		}
 	}
 	tokens
-}
-
-/// Exact length of the `serde_json` serialization of `value`, computed
-/// by walking instead of serializing: strings are quoted with the same
-/// escape widths serde_json emits (`\"`/`\\`/short control escapes = 2,
-/// other control chars = 6 for `\u00xx`, everything else raw UTF-8),
-/// containers add brackets and separators, and numbers are measured
-/// through their `Display` impl with a counting writer (no alloc).
-fn json_len(value: &Value) -> usize {
-	match value {
-		Value::Null => 4,
-		Value::Bool(true) => 4,
-		Value::Bool(false) => 5,
-		Value::Number(number) => {
-			struct CountingWriter(usize);
-			impl std::fmt::Write for CountingWriter {
-				fn write_str(&mut self, s: &str) -> std::fmt::Result {
-					self.0 = self.0.saturating_add(s.len());
-					Ok(())
-				}
-			}
-			let mut counter = CountingWriter(0);
-			let _ = std::fmt::Write::write_fmt(&mut counter, format_args!("{number}"));
-			counter.0
-		},
-		Value::String(s) => json_string_len(s),
-		Value::Array(items) => {
-			let mut len = 2usize;
-			for (index, item) in items.iter().enumerate() {
-				if index > 0 {
-					len = len.saturating_add(1);
-				}
-				len = len.saturating_add(json_len(item));
-			}
-			len
-		},
-		Value::Object(map) => {
-			// serde_json preserves insertion order (preserve_order) or
-			// sorts keys (BTreeMap); either way the total length is the
-			// same sum of key/value lengths plus separators.
-			let mut len = 2usize;
-			for (index, (key, item)) in map.iter().enumerate() {
-				if index > 0 {
-					len = len.saturating_add(1);
-				}
-				len = len
-					.saturating_add(json_string_len(key))
-					.saturating_add(1)
-					.saturating_add(json_len(item));
-			}
-			len
-		},
-	}
-}
-
-/// Length of `value` as a quoted serde_json string (see [`json_len`]).
-fn json_string_len(value: &str) -> usize {
-	let mut len = 2usize;
-	for ch in value.chars() {
-		len = len.saturating_add(match ch {
-			'"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
-			c if (c as u32) < 0x20 => 6,
-			c => c.len_utf8(),
-		});
-	}
-	len
 }
 
 /// The single `EventKind` match behind every journal-to-history projection:

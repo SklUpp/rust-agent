@@ -128,9 +128,15 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 		usage_count_any(usage, &["cache_creation_input_tokens", "cache_write_tokens"]);
 	let deepseek_miss = usage_count(usage, "prompt_cache_miss_tokens");
 	let deepseek_hit = usage_count(usage, "prompt_cache_hit_tokens");
-	// Resolved DeepSeek hit: the top-level hit counter, else the hit
-	// carried only inside prompt_tokens_details (stripped variant).
-	let hit_any = deepseek_hit.or(hit_detail);
+	// Resolved DeepSeek hit: first-positive over the top-level hit
+	// counter and the details-carried hit, falling back to the first
+	// defined value (a present zero must not shadow a positive detail
+	// hit — same rule as cache_read/explicit_write chains).
+	let hit_any = [deepseek_hit, hit_detail]
+		.into_iter()
+		.flatten()
+		.find(|value| *value > 0)
+		.or_else(|| deepseek_hit.or(hit_detail));
 	// First-positive like the generic write chain: a detail zero must
 	// not shadow a positive top-level write (shape F included).
 	let explicit_write = [write_detail, cache_write_top]

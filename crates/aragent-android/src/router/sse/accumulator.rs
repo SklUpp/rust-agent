@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use aragent_engine::{
 	ApiError, DeltaCallback, ErrorCode, ModelDelta, ModelResponse, ModelUsage, Result, ToolCall,
+	json_serialized_len,
 };
 use serde_json::{Value, json};
 
@@ -71,28 +72,6 @@ fn merge_argument_objects(accumulated: &mut Value, fragment: Value) {
 			*target = source;
 		},
 	}
-}
-
-/// Exact length of the `serde_json` serialization of `value`,
-/// counted through a writing sink instead of allocating the
-/// serialized `String` just to measure it. Mirrors the
-/// `CountingWriter` pattern in
-/// `crates/aragent-engine/src/ports/history.rs:113-128`; that
-/// `json_len`/`CountingWriter` is crate-private there, so this
-/// tiny local writer replicates it. `Value`'s `Display` streams
-/// its serialization through the formatter, so the count is
-/// exactly `value.to_string().len()` with no allocation.
-fn json_serialized_len(value: &Value) -> usize {
-	struct CountingWriter(usize);
-	impl std::fmt::Write for CountingWriter {
-		fn write_str(&mut self, s: &str) -> std::fmt::Result {
-			self.0 = self.0.saturating_add(s.len());
-			Ok(())
-		}
-	}
-	let mut counter = CountingWriter(0);
-	let _ = std::fmt::Write::write_fmt(&mut counter, format_args!("{value}"));
-	counter.0
 }
 
 /// Decide whether an incoming id delta belongs to an existing accumulator.

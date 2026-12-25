@@ -376,8 +376,8 @@ fun TurnDigestRow(
         FoldVisibility(visible = expanded) {
             // Hierarchy ladder, one neutral step apart each (user QA:
             // nested elements must read clearly, never bright):
-            // background #000 < digest container Low #05 < tool cards
-            // Container #0B < highlighted/active surfaces #1A. The
+            // background #000 < digest container Low #06 < tool cards
+            // Container #10 < raised surfaces #1A < highest #24. The
             // inner group Box carries NO fill of its own — cards sit
             // directly on the digest tone, one step up.
             Box(

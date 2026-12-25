@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-	domain::{Message, MessageRole},
+	domain::{civil_from_days, Message, MessageRole},
 	engine::{EngineConfig, SessionActor},
 	ports::Workspace,
 };
@@ -12,20 +12,6 @@ use crate::{
 pub(crate) const MAX_CONTEXT_FILES: usize = 8;
 pub(crate) const MAX_CONTEXT_FILE_BYTES: usize = 16 * 1024;
 const MAX_CONTEXT_TOTAL_BYTES: usize = 64 * 1024;
-
-fn civil_from_days(z_in: i64) -> (i64, u32, u32) {
-	// Howard Hinnant's civil_from_days algorithm (public domain formula).
-	let z = z_in + 719_468;
-	let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-	let doe = (z - era * 146_097) as u64;
-	let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-	let y = yoe as i64 + era * 400;
-	let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-	let mp = (5 * doy + 2) / 153;
-	let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-	let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-	(y + if month <= 2 { 1 } else { 0 }, month, d)
-}
 
 fn current_date_ymd() -> String {
 	let days = std::time::SystemTime::now()

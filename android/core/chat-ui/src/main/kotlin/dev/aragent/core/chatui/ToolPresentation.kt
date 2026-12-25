@@ -812,7 +812,12 @@ internal fun askBodyText(args: Map<String, JsonValue>?, tool: ToolRun): String? 
         tool.errorCode.equals("canceled", true) ||
         tool.errorCode.equals("aborted", true) ||
         tool.errorCode.equals("interrupted", true) ||
-        (tool.isError && tool.output.contains("cancelled", ignoreCase = true))
+        (tool.isError && tool.output.contains("cancelled", ignoreCase = true)) ||
+        // Blank-code interruption prose ("operation aborted" etc.):
+        // the header already paints these red via isBenignSkip, so
+        // the body must suppress the same rows or the raw error text
+        // leaks in as fake answers (RevCardsFooterA finding 6).
+        tool.isBenignSkip()
     // Empty string (not null) for cancelled rows with no parsable
     // question: null would fall back to raw outputText at the call
     // site and leak the cancelled prose into the body.
@@ -1285,13 +1290,42 @@ internal fun todoDisplayLine(line: String): String {
     var text = line.trim()
     val hadTreePrefix = text.startsWith("├─") || text.startsWith("└─")
     if (hadTreePrefix) text = text.drop(2).trim()
+    // Markdown fallback lines carry a "- "/"* " bullet before the
+    // checkbox ("- [X] …") — drop it or the raw marker duplicates
+    // the status icon.
+    if (text.startsWith("- ") || text.startsWith("* ")) text = text.drop(2).trimStart()
     text = when {
         text.startsWith("[ ]") -> text.drop(3)
         text.startsWith("[x]") || text.startsWith("[X]") -> text.drop(3)
         else -> text
     }.trimStart()
     val glyphs = if (hadTreePrefix) "●○■□☑☒✓✔!" else "●○■□☑☒✓✔"
-    return if (text.firstOrNull() in glyphs) text.drop(1).trimStart() else text
+    val first = text.firstOrNull()
+    return if (first != null && first in glyphs) text.drop(1).trimStart() else text
+}
+
+/** Icon status for a todo body row, or null for phase-header rows
+ *  (rendered as plain text without a checkbox). Blocked/abandoned
+ *  tree glyphs (`!`/`—`) outrank the generic in-progress mapping —
+ *  [todoLineState] classifies `!` as InProgress, which would
+ *  otherwise render a neutral checked box for a blocked task. */
+internal fun todoIconStatus(line: String, state: TodoLineState): String? {
+    if (isTodoErrorLine(line)) return "blocked"
+    val trimmed = line.trim()
+    val body = if (trimmed.startsWith("├─") || trimmed.startsWith("└─")) {
+        trimmed.drop(2).trim()
+    } else {
+        trimmed
+    }
+    return when {
+        state == TodoLineState.DoneBefore || state == TodoLineState.DoneJustNow -> "completed"
+        body.firstOrNull() == '—' -> "abandoned"
+        body.firstOrNull() == '!' -> "blocked"
+        body.contains("[blocked]") -> "blocked"
+        state == TodoLineState.InProgress -> "in_progress"
+        state == TodoLineState.Pending -> "pending"
+        else -> null
+    }
 }
 
 /** Indent depth of a todo body line: task rows (tree-prefixed or

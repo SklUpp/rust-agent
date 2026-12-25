@@ -1124,6 +1124,21 @@ mod tests {
 		assert_eq!(exclusive_details.cache_read_tokens, Some(800));
 		assert_eq!(exclusive_details.cache_write_tokens, None);
 		assert_eq!(exclusive_details.input_tokens, Some(200));
+		// Zero top-level hit must not shadow a positive details hit:
+		// exclusive detection resolves hit_any first-positive (800),
+		// so input stays the verbatim exclusive prompt (200), never
+		// saturating_sub(800) = 0 (RevRustTokensA nit 1).
+		let zero_shadow = parse_usage(Some(&json!({
+			"prompt_tokens": 200,
+			"completion_tokens": 5,
+			"prompt_tokens_details": {"cached_tokens": 800},
+			"prompt_cache_hit_tokens": 0,
+			"prompt_cache_miss_tokens": 200,
+		})))
+		.expect("zero-shadow-hit usage");
+		assert_eq!(zero_shadow.cache_read_tokens, Some(800));
+		assert_eq!(zero_shadow.cache_write_tokens, None);
+		assert_eq!(zero_shadow.input_tokens, Some(200));
 	}
 
 

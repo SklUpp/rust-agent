@@ -30,14 +30,6 @@ const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ERROR_BODY_CHARS: usize = 500;
 const SNIPPET_MAX_CHARS: usize = 240;
 
-fn redact_text(api_key: &str, text: &str) -> String {
-	if api_key.is_empty() {
-		return text.to_string();
-	}
-	text.replace(api_key, "[redacted]")
-		.replace(&format!("Bearer {api_key}"), "[redacted]")
-}
-
 pub struct GatewayWebSearch {
 	base_url: String,
 	api_key: String,
@@ -72,12 +64,10 @@ impl GatewayWebSearch {
 				ApiError::invalid_request("web search API key contains invalid header characters")
 			})?;
 		}
-		let client = tls::http_client_builder()
-			.no_proxy()
-			.redirect(reqwest::redirect::Policy::none())
+		let client = tls::loopback_client_builder()
 			.build()
 			.map_err(|error| {
-				ApiError::internal(redact_text(
+				ApiError::internal(crate::router::redact_text(
 					&api_key,
 					&format!("HTTP client build failed: {error}"),
 				))
@@ -90,7 +80,7 @@ impl GatewayWebSearch {
 	}
 
 	fn redact(&self, text: &str) -> String {
-		redact_text(&self.api_key, text)
+		crate::router::redact_text(&self.api_key, text)
 	}
 }
 
@@ -247,13 +237,7 @@ fn gateway_answer(value: Option<&Value>) -> Option<String> {
 /// `map_gateway_response`, narrowed: no age computation, titles/snippets
 /// only). Errors are scrubbed of `api_key` before returning.
 pub(crate) fn map_and_format(payload: &Value, limit: usize, api_key: &str) -> Result<String> {
-	let redact = |text: &str| -> String {
-		if api_key.is_empty() {
-			text.to_string()
-		} else {
-			text.replace(api_key, "[redacted]")
-		}
-	};
+	let redact = |text: &str| -> String { crate::router::redact_text(api_key, text) };
 	let results: &[Value] = match payload.get("results") {
 		None | Some(Value::Null) => &[],
 		Some(Value::Array(items)) => items.as_slice(),
