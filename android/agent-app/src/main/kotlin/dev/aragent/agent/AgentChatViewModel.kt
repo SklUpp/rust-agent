@@ -15,6 +15,11 @@ import dev.aragent.core.chatui.ChatModelOption
 import dev.aragent.core.chatui.ChatStatusKind
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ToolRun
+import dev.aragent.core.json.boolOrNull
+import dev.aragent.core.json.doubleOrNull
+import dev.aragent.core.json.longOrNull
+import dev.aragent.core.json.objectOrNull
+import dev.aragent.core.json.stringOrNull
 import dev.aragent.core.routerui.RouterErrorCodes
 import dev.aragent.core.routerui.RouterStatusParser
 import dev.aragent.core.routerui.RouterStatusSnapshot
@@ -41,13 +46,11 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
@@ -3608,10 +3611,6 @@ internal fun appendedAssistantDelta(
     return updated to existingId
 }
 
-
-internal fun JsonObject.stringOrNull(key: String): String? =
-    (this[key] as? JsonPrimitive)?.contentOrNull
-
 /** Sentinel the engine's snapshot parcel-budget elision substitutes
  *  for an attachment payload (`ELIDED_ATTACHMENT_DATA` in
  *  `domain.rs`): the `blob:` prefix is never valid base64, and the
@@ -3633,21 +3632,6 @@ internal fun parseAttachmentEntry(obj: JsonObject): UiAttachment? {
         dataBase64 = data,
     )
 }
-
-internal fun JsonObject.boolOrNull(key: String): Boolean? =
-    (this[key] as? JsonPrimitive)?.booleanOrNull
-
-internal fun JsonObject.longOrNull(key: String): Long? {
-    val primitive = this[key] as? JsonPrimitive ?: return null
-    return primitive.longOrNull ?: primitive.contentOrNull?.toLongOrNull()
-}
-
-internal fun JsonObject.doubleOrNull(key: String): Double? {
-    val primitive = this[key] as? JsonPrimitive ?: return null
-    return primitive.doubleOrNull ?: primitive.contentOrNull?.toDoubleOrNull()
-}
-
-internal fun JsonObject.objectOrNull(key: String): JsonObject? = this[key] as? JsonObject
 
 private fun JsonObject.validTimestampOrNull(key: String = "ts"): Long? =
     longOrNull(key)?.takeIf { it > 0L }

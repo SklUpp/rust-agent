@@ -61,6 +61,7 @@ dependencies {
     implementation(project(":core:ui"))
     implementation(project(":core:chat-ui"))
     implementation(project(":core:router-ui"))
+    implementation(project(":core:json"))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.material.icons.core)

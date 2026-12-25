@@ -29,6 +29,7 @@ include(":agent-app")
 include(":core:ui")
 include(":core:chat-ui")
 include(":core:router-ui")
+include(":core:json")
 if (includeLegacy) {
     include(":app")
     include(":core:native")
