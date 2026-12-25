@@ -43,7 +43,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -84,6 +83,7 @@ import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.StatusDot
 import dev.aragent.core.ui.rememberCopiedState
 import dev.aragent.core.ui.rememberClipboardCopy
+import dev.aragent.core.ui.AragentMenuItem
 import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -197,7 +197,7 @@ fun RouterScreen(
                             Icon(
                                 imageVector = AragentIcons.Outlined.Stop,
                                 contentDescription = null,
-                                modifier = Modifier.size(spacing.lg),
+                                modifier = Modifier.size(dimens.iconSmMd),
                             )
                             Spacer(Modifier.width(spacing.xs))
                             Text(stringResource(R.string.router_action_stop), maxLines = 1)
@@ -215,7 +215,7 @@ fun RouterScreen(
                             Icon(
                                 imageVector = Icons.Outlined.PlayArrow,
                                 contentDescription = null,
-                                modifier = Modifier.size(spacing.lg),
+                                modifier = Modifier.size(dimens.iconSmMd),
                             )
                             Spacer(Modifier.width(spacing.xs))
                             Text(stringResource(R.string.router_action_start), maxLines = 1)
@@ -229,7 +229,7 @@ fun RouterScreen(
                             Icon(
                                 imageVector = Icons.Outlined.MoreVert,
                                 contentDescription = stringResource(R.string.router_action_more),
-                                modifier = Modifier.size(spacing.xl),
+                                modifier = Modifier.size(dimens.iconLg),
                             )
                         }
                         DropdownMenu(
@@ -237,13 +237,8 @@ fun RouterScreen(
                             onDismissRequest = { menuOpen = false },
                         ) {
                             if (panelUrl != null) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = stringResource(R.string.router_action_open_in_browser),
-                                            maxLines = 1,
-                                        )
-                                    },
+                                AragentMenuItem(
+                                    text = stringResource(R.string.router_action_open_in_browser),
                                     onClick = {
                                         menuOpen = false
                                         openInBrowser(context, panelUrl)
@@ -252,13 +247,8 @@ fun RouterScreen(
                                 )
                             }
                             if (panelUrl != null && canGoBack) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = stringResource(R.string.router_action_panel_back),
-                                            maxLines = 1,
-                                        )
-                                    },
+                                AragentMenuItem(
+                                    text = stringResource(R.string.router_action_panel_back),
                                     onClick = {
                                         menuOpen = false
                                         webViewRef?.goBack()
@@ -267,13 +257,8 @@ fun RouterScreen(
                                 )
                             }
                             if (panelUrl != null && panelFailure == null) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = stringResource(R.string.router_action_reload_panel),
-                                            maxLines = 1,
-                                        )
-                                    },
+                                AragentMenuItem(
+                                    text = stringResource(R.string.router_action_reload_panel),
                                     onClick = {
                                         menuOpen = false
                                         webViewRef?.let { view ->
@@ -290,13 +275,8 @@ fun RouterScreen(
                                     modifier = Modifier.heightIn(min = dimens.touchTarget),
                                 )
                             } else if (panelUrl == null) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = stringResource(R.string.router_action_refresh_status),
-                                            maxLines = 1,
-                                        )
-                                    },
+                                AragentMenuItem(
+                                    text = stringResource(R.string.router_action_refresh_status),
                                     onClick = {
                                         menuOpen = false
                                         onRefresh()
@@ -305,19 +285,14 @@ fun RouterScreen(
                                 )
                             }
                             state.baseUrl?.let { url ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = stringResource(
-                                                if (copiedUrl.copied) {
-                                                    R.string.router_action_copied_url
-                                                } else {
-                                                    R.string.router_action_copy_url
-                                                },
-                                            ),
-                                            maxLines = 1,
-                                        )
-                                    },
+                                AragentMenuItem(
+                                    text = stringResource(
+                                        if (copiedUrl.copied) {
+                                            R.string.router_action_copied_url
+                                        } else {
+                                            R.string.router_action_copy_url
+                                        },
+                                    ),
                                     onClick = {
                                         copyText(url) {
                                             copiedUrl.markCopied()

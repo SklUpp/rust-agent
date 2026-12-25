@@ -11,20 +11,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -33,7 +29,6 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -84,6 +79,7 @@ import dev.aragent.core.ui.SheetSectionHeader
 import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.AragentCopyButton
 import dev.aragent.core.ui.AragentMenuItem
+import dev.aragent.core.ui.ListRowItem
 import dev.aragent.core.ui.LoadingRow
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.formatCompactCount
@@ -91,7 +87,8 @@ import dev.aragent.core.ui.formatCost
 import kotlinx.coroutines.delay
 
 import dev.aragent.core.chatui.ApprovalArgsPreview
-import dev.aragent.core.chatui.LeftStripe
+import dev.aragent.core.ui.LeftStripe
+import dev.aragent.core.ui.AragentAlertDialog
 import dev.aragent.core.chatui.stripeAwareShape
 
 /**
@@ -1051,146 +1048,103 @@ private fun SessionRow(
     var menuOpen by remember(session.id) { mutableStateOf(false) }
     val statusColors = LocalStatusColors.current
     val openDescription = stringResource(R.string.sessions_open_description, title)
-    val rowShape = stripeAwareShape(active = isCurrent)
-    Surface(
-        color = if (isCurrent) {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-        } else {
-            MaterialTheme.colorScheme.surfaceContainer
-        },
-        shape = rowShape,
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 72.dp)
-            .clip(rowShape)
-            .combinedClickable(
-                enabled = canOpen,
-                onClickLabel = openDescription,
-                onLongClickLabel = stringResource(R.string.sessions_actions_label),
-                onClick = onOpen,
-                onLongClick = { menuOpen = true },
-            ),
-    ) {
-        Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)) {
-            if (isCurrent) {
-                LeftStripe(
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.align(Alignment.CenterStart),
-                )
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = LocalAragentSpacingTokens.current.md, end = LocalAragentSpacingTokens.current.md + LocalAragentDimensTokens.current.touchTarget, top = LocalAragentSpacingTokens.current.sm, bottom = LocalAragentSpacingTokens.current.sm),
-                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
+    Box(modifier = Modifier.fillMaxWidth()) {
+        ListRowItem(
+            title = title,
+            subtitle = path,
+            meta = meta,
+            selected = isCurrent,
+            enabled = canOpen,
+            onClick = onOpen,
+            onLongClick = { menuOpen = true },
+            onClickLabel = openDescription,
+            onLongClickLabel = stringResource(R.string.sessions_actions_label),
+            leading = {
+                Box(
+                    modifier = Modifier.width(LocalAragentSpacingTokens.current.md),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        modifier = Modifier.width(LocalAragentSpacingTokens.current.md),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (isCurrent) {
-                            Text(
-                                text = "›",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = LocalStatusColors.current.warning,
-                            )
-                        }
-                    }
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (session.corrupt) {
-                        Text(
-                            text = stringResource(R.string.sessions_corrupt),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
-                            maxLines = 1,
-                        )
-                    }
-                    if (needsYou) {
-                        Text(
-                            text = stringResource(R.string.sessions_needs_you),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = statusColors.warning,
-                            maxLines = 1,
-                        )
-                    }
                     if (isCurrent) {
                         Text(
-                            text = stringResource(R.string.sessions_current),
-                            style = MaterialTheme.typography.labelSmall,
+                            text = "›",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
                             color = LocalStatusColors.current.warning,
-                            maxLines = 1,
                         )
                     }
+                }
+            },
+            trailing = {
+                if (session.corrupt) {
                     Text(
-                        text = meta,
+                        text = stringResource(R.string.sessions_corrupt),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.error,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 150.dp).semantics { contentDescription = meta },
                     )
                 }
-                Text(
-                    text = path,
-                    style = AragentMono.body,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Box(modifier = Modifier.align(Alignment.CenterEnd)) {
-                IconButton(onClick = { menuOpen = true }) {
-                    Icon(
-                        imageVector = Icons.Outlined.MoreVert,
-                        contentDescription = stringResource(R.string.sessions_actions_label),
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
+                if (needsYou) {
+                    Text(
+                        text = stringResource(R.string.sessions_needs_you),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = statusColors.warning,
+                        maxLines = 1,
                     )
                 }
-                DropdownMenu(
-                    expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false },
-                ) {
-                    AragentMenuItem(
-                        text = stringResource(R.string.sessions_action_open),
-                        enabled = canOpen,
-                        onClick = {
-                            menuOpen = false
-                            onOpen()
-                        },
-                    )
-                    AragentMenuItem(
-                        text = stringResource(R.string.sessions_rename_title),
-                        enabled = canRename,
-                        onClick = {
-                            menuOpen = false
-                            onRename()
-                        },
-                    )
-                    AragentMenuItem(
-                        text = stringResource(R.string.sessions_delete_confirm),
-                        enabled = canDelete,
-                        destructive = true,
-                        onClick = {
-                            menuOpen = false
-                            onDelete()
-                        },
+                if (isCurrent) {
+                    Text(
+                        text = stringResource(R.string.sessions_current),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LocalStatusColors.current.warning,
+                        maxLines = 1,
                     )
                 }
-            }
+                Box {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.MoreVert,
+                            contentDescription = stringResource(R.string.sessions_actions_label),
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                    ) {
+                        AragentMenuItem(
+                            text = stringResource(R.string.sessions_action_open),
+                            enabled = canOpen,
+                            onClick = {
+                                menuOpen = false
+                                onOpen()
+                            },
+                        )
+                        AragentMenuItem(
+                            text = stringResource(R.string.sessions_rename_title),
+                            enabled = canRename,
+                            onClick = {
+                                menuOpen = false
+                                onRename()
+                            },
+                        )
+                        AragentMenuItem(
+                            text = stringResource(R.string.sessions_delete_confirm),
+                            enabled = canDelete,
+                            destructive = true,
+                            onClick = {
+                                menuOpen = false
+                                onDelete()
+                            },
+                        )
+                    }
+                }
+            },
+        )
+        if (isCurrent) {
+            LeftStripe(
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.CenterStart),
+            )
         }
     }
 }
@@ -1204,10 +1158,15 @@ private fun RenameSessionDialog(
 ) {
     var title by rememberSaveable(session.id) { mutableStateOf(initialTitle) }
     val trimmed = title.trim()
-    AlertDialog(
+    AragentAlertDialog(
+        title = stringResource(R.string.sessions_rename_title),
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.sessions_rename_title)) },
-        text = {
+        confirmLabel = stringResource(R.string.sessions_rename_save),
+        onConfirm = { onConfirm(trimmed) },
+        confirmEnabled = trimmed.isNotEmpty(),
+        dismissLabel = stringResource(R.string.cancel),
+        onDismiss = onDismiss,
+        content = {
             Column(verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm)) {
                 OutlinedTextField(
                     value = title,
@@ -1216,23 +1175,6 @@ private fun RenameSessionDialog(
                     placeholder = { Text(stringResource(R.string.sessions_rename_hint)) },
                     modifier = Modifier.fillMaxWidth(),
                 )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onConfirm(trimmed) },
-                enabled = trimmed.isNotEmpty(),
-                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
-            ) {
-                Text(stringResource(R.string.sessions_rename_save))
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
-            ) {
-                Text(stringResource(R.string.cancel))
             }
         },
     )
@@ -1261,39 +1203,20 @@ private fun DeleteSessionDialog(
     } else {
         stringResource(R.string.sessions_delete_message_no_workspace, session.id)
     }
-    AlertDialog(
+    AragentAlertDialog(
+        title = stringResource(R.string.sessions_delete_title),
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.sessions_delete_title)) },
-        text = {
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodyMedium,
-            )
+        text = message,
+        confirmLabel = stringResource(R.string.sessions_delete_confirm),
+        onConfirm = onConfirm,
+        confirmEnabled = canDelete,
+        confirmColor = if (canDelete) {
+            MaterialTheme.colorScheme.error
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
         },
-        confirmButton = {
-            TextButton(
-                onClick = onConfirm,
-                enabled = canDelete,
-                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
-            ) {
-                Text(
-                    text = stringResource(R.string.sessions_delete_confirm),
-                    color = if (canDelete) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
-            ) {
-                Text(stringResource(R.string.cancel))
-            }
-        },
+        dismissLabel = stringResource(R.string.cancel),
+        onDismiss = onDismiss,
     )
 }
 

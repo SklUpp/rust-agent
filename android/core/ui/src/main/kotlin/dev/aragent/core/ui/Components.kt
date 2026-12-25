@@ -3,6 +3,7 @@ package dev.aragent.core.ui
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -12,12 +13,17 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -25,6 +31,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -38,10 +45,16 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.LocalTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 
-/** Pill used for status, filters and metadata; one definition for all screens. */
+/** Pill used for status, filters and metadata; one definition for all screens.
+ *  [textStyle], [contentPadding] and [contentSpacing] default to the frozen
+ *  pill geometry so existing callers render unchanged; wrappers with their
+ *  own historical metrics (StatusPill, TimePill) pass theirs explicitly. */
 @Composable
 fun AragentPill(
     text: String,
@@ -50,6 +63,12 @@ fun AragentPill(
     container: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onClick: (() -> Unit)? = null,
+    textStyle: TextStyle = MaterialTheme.typography.labelMedium,
+    contentPadding: PaddingValues = PaddingValues(
+        horizontal = AragentSpacingTokens.md,
+        vertical = AragentSpacingTokens.xs,
+    ),
+    contentSpacing: Dp = AragentSpacingTokens.xs,
 ) {
     val clickModifier = if (onClick != null) {
         Modifier
@@ -63,17 +82,52 @@ fun AragentPill(
         modifier = modifier
             .then(clickModifier)
             .background(container, CircleShape)
-            .padding(horizontal = AragentSpacingTokens.md, vertical = AragentSpacingTokens.xs),
+            .padding(contentPadding),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
+        horizontalArrangement = Arrangement.spacedBy(contentSpacing),
     ) {
         leading?.invoke()
         Text(
             text = text,
-            style = MaterialTheme.typography.labelMedium,
+            style = textStyle,
             color = contentColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Leading semantic stripe for a highlighted block: 3dp bar at the block's
+ * left wall. Defaults to the rounded pill bar inset 4dp top/bottom
+ * (diff rows, thinking header, session row); pass [verticalInset] = 0.dp
+ * and [rounded] = false for the flush square bar (blockquote, terminal
+ * user line). Callers must bound the stripe's height by wrapping the
+ * containing [Box]/[Row] in `height(IntrinsicSize.Max)` so
+ * [fillMaxHeight] spans the sibling content height — without it a bounded
+ * Column gives the stripe the full column height and a LazyColumn item
+ * collapses it to the 8dp vertical padding. In an overlay [Box] align it
+ * `CenterStart` over already-padded content inside an intrinsically-sized
+ * outer Box. Pass [Color.Transparent] for neutral rows to keep alignment.
+ */
+@Composable
+fun LeftStripe(
+    color: Color,
+    modifier: Modifier = Modifier,
+    verticalInset: Dp = 4.dp,
+    rounded: Boolean = true,
+) {
+    Box(
+        modifier = modifier
+            .width(3.dp)
+            .fillMaxHeight()
+            .padding(vertical = verticalInset),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (rounded) Modifier.clip(RoundedCornerShape(999.dp)) else Modifier)
+                .background(color),
         )
     }
 }
@@ -154,7 +208,9 @@ fun SectionHeader(
 /**
  * Standard list row: 56 dp minimum, 48 dp touch target, selection semantics and
  * an optional long-press affordance whose action stays discoverable via a
- * trailing menu in callers.
+ * trailing menu in callers. When [selectable] is set the row takes radio
+ * semantics ([Role.RadioButton] + selected) driven by [Modifier.selectable]
+ * instead of a plain button click.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -166,9 +222,12 @@ fun ListRowItem(
     meta: String? = null,
     trailing: (@Composable RowScope.() -> Unit)? = null,
     selected: Boolean = false,
+    selectable: Boolean = false,
     enabled: Boolean = true,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
+    onClickLabel: String? = null,
+    onLongClickLabel: String? = null,
 ) {
     val clickable = onClick != null || onLongClick != null
     val rowSelected = selected
@@ -181,14 +240,21 @@ fun ListRowItem(
                 if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
             )
             .then(
-                if (clickable) {
-                    Modifier.combinedClickable(
+                when {
+                    !clickable -> Modifier
+                    selectable -> Modifier.selectable(
+                        selected = selected,
                         enabled = enabled,
+                        role = Role.RadioButton,
+                        onClick = onClick ?: {},
+                    )
+                    else -> Modifier.combinedClickable(
+                        enabled = enabled,
+                        onClickLabel = onClickLabel,
+                        onLongClickLabel = onLongClickLabel,
                         onClick = onClick ?: {},
                         onLongClick = onLongClick,
                     )
-                } else {
-                    Modifier
                 },
             )
             .padding(
@@ -196,7 +262,7 @@ fun ListRowItem(
                 vertical = AragentSpacingTokens.sm,
             )
             .semantics {
-                if (clickable) role = Role.Button
+                if (clickable) role = if (selectable) Role.RadioButton else Role.Button
                 this.selected = rowSelected
             },
         verticalAlignment = Alignment.CenterVertically,
@@ -287,7 +353,9 @@ fun ActionRow(
  * a row renders pixel-identically to a bare DropdownMenuItem. The label
  * is capped at one line; [destructive] paints the label in error
  * (label keeps the error colour even while disabled, as the inline
- * delete row did).
+ * delete row did). [textStyle] defaults to the inherited wrapper style
+ * (DropdownMenuItem's labelLarge); pass it only to reproduce a call site
+ * that set its label style explicitly.
  */
 @Composable
 fun AragentMenuItem(
@@ -296,11 +364,14 @@ fun AragentMenuItem(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     destructive: Boolean = false,
+    textStyle: TextStyle? = null,
+    leadingIcon: (@Composable () -> Unit)? = null,
 ) {
     DropdownMenuItem(
         text = {
             Text(
                 text = text,
+                style = textStyle ?: LocalTextStyle.current,
                 color = if (destructive) {
                     MaterialTheme.colorScheme.error
                 } else {
@@ -309,9 +380,72 @@ fun AragentMenuItem(
                 maxLines = 1,
             )
         },
+        leadingIcon = leadingIcon,
         onClick = onClick,
         modifier = modifier,
         enabled = enabled,
+    )
+}
+
+/**
+ * Shared confirmation dialog over [AlertDialog]: title, body-medium text
+ * (or a caller [content] slot replacing it, e.g. a rename text field),
+ * and touch-target confirm/dismiss [TextButton]s. Defaults reproduce the
+ * boilerplate this replaced pixel-identically; [confirmColor] null keeps
+ * the default content color (pass error for destructive confirms).
+ */
+@Composable
+fun AragentAlertDialog(
+    title: String,
+    onDismissRequest: () -> Unit,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    modifier: Modifier = Modifier,
+    text: String? = null,
+    content: (@Composable () -> Unit)? = null,
+    confirmEnabled: Boolean = true,
+    confirmColor: Color? = null,
+    dismissLabel: String? = null,
+    onDismiss: () -> Unit = onDismissRequest,
+) {
+    AlertDialog(
+        onDismissRequest = onDismissRequest,
+        modifier = modifier,
+        title = { Text(title) },
+        text = {
+            if (content != null) {
+                content()
+            } else if (text != null) {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                enabled = confirmEnabled,
+                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+            ) {
+                Text(
+                    text = confirmLabel,
+                    color = confirmColor ?: LocalContentColor.current,
+                )
+            }
+        },
+        dismissButton = if (dismissLabel != null) {
+            {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+                ) {
+                    Text(dismissLabel)
+                }
+            }
+        } else {
+            null
+        },
     )
 }
 

@@ -33,6 +33,7 @@ import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.formatRate
 import dev.aragent.core.ui.formatTokens
 import dev.aragent.core.ui.tnum
+import dev.aragent.core.ui.AragentAlpha
 enum class ChatTurnOutcome {
     Completed,
     Cancelled,
@@ -289,7 +290,7 @@ private fun TurnMetricsRow(
     // states. Footer tint sits one step dimmer than block fills
     // (hierarchy ladder: background < footer < ContainerLow < ...).
     val spacing = LocalAragentSpacingTokens.current
-    val tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+    val tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75)
     val metricStyle = MaterialTheme.typography.labelSmall.tnum
     val collapsedKeys = turnFooterCollapsedSegmentKeys(summary)
     val detailKeys = turnFooterDetailSegmentKeys(summary)

@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.Canvas
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
@@ -46,7 +47,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -105,6 +105,9 @@ import dev.aragent.core.ui.AragentCopyButton
 import dev.aragent.core.ui.rememberClipboardCopy
 import dev.aragent.core.ui.FullScreenDialog
 import dev.aragent.core.ui.formatDuration
+import dev.aragent.core.ui.AragentMenuItem
+import dev.aragent.core.ui.AragentPill
+import dev.aragent.core.ui.LeftStripe
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -119,35 +122,6 @@ import kotlinx.coroutines.withContext
 internal fun toolElapsedLabel(tool: ToolRun): String? =
     if (tool.running || tool.isError) null else toolPillLabel(tool, nowMs = 0L)
 
-/**
- * Leading semantic stripe for a highlighted block: 3dp rounded bar at
- * the block's left wall, inset 4dp top/bottom. The block itself uses a
- * neutral (black-shade) fill; this stripe carries the semantic color
- * (success/warning/error). Callers must bound the stripe's height by
- * wrapping the containing [Box]/[Row] in `height(IntrinsicSize.Max)`
- * so [fillMaxHeight] spans the sibling content height — without it a
- * bounded Column gives the stripe the full column height and a
- * LazyColumn item collapses it to the 8dp vertical padding. In an
- * overlay [Box] align it `CenterStart` over already-padded content
- * inside an intrinsically-sized outer Box. Pass [Color.Transparent]
- * for neutral rows to keep alignment.
- */
-@Composable
-fun LeftStripe(color: Color, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .width(3.dp)
-            .fillMaxHeight()
-            .padding(vertical = 4.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clip(RoundedCornerShape(999.dp))
-                .background(color),
-        )
-    }
-}
 
 /** Container shape for a block carrying a leading [LeftStripe]: while
  *  the stripe is [active] the start corners square off (0dp) so the
@@ -295,26 +269,21 @@ internal fun aggregateElapsedTickEnabled(tools: List<ToolRun>): Boolean =
     tools.any { runningElapsedTickEnabled(it) }
 
 
-/** Time pill shown inside a card/digest header row: rounded-full
- *  surfaceContainerHighest fill, no border, onSurfaceVariant
- *  labelSmall text, 8dp×2dp padding. Rendered at the header row's far
- *  right (before the header-expander, chevron last) so it never
- *  straddles or overflows the card contour. */
+/** Time pill shown inside a card/digest header row: delegated to
+ *  [AragentPill] with its frozen metrics (surfaceContainerHighest fill,
+ *  8dp×2dp padding, labelSmall tabular-nums). Rendered at the header
+ *  row's far right (before the header-expander, chevron last) so it
+ *  never straddles or overflows the card contour. */
 @Composable
 internal fun TimePill(label: String, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(percent = 50))
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-            .padding(horizontal = 8.dp, vertical = 2.dp),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.tnum,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-        )
-    }
+    AragentPill(
+        text = label,
+        modifier = modifier,
+        container = MaterialTheme.colorScheme.surfaceContainerHighest,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        textStyle = MaterialTheme.typography.labelSmall.tnum,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+    )
 }
 
 /** Execution state of a tool (accent/pill styling; no icon indicator).
@@ -832,26 +801,18 @@ fun ToolExecutionCard(
             expanded = menuExpanded,
             onDismissRequest = { menuExpanded = false },
         ) {
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        text = stringResource(R.string.tool_copy_input),
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                },
+            AragentMenuItem(
+                text = stringResource(R.string.tool_copy_input),
+                textStyle = MaterialTheme.typography.labelLarge,
                 onClick = {
                     copyText(presentation.inputText) { menuExpanded = false }
                 },
                 enabled = presentation.inputText.isNotEmpty(),
                 modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
             )
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        text = stringResource(R.string.tool_copy_output),
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                },
+            AragentMenuItem(
+                text = stringResource(R.string.tool_copy_output),
+                textStyle = MaterialTheme.typography.labelLarge,
                 onClick = {
                     copyText(presentation.outputText) { menuExpanded = false }
                 },
@@ -1183,7 +1144,7 @@ private fun ReadBodyView(
                 imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
                 contentDescription = stringResource(R.string.view_file),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(14.dp),
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
             )
         }
     }
@@ -1243,7 +1204,7 @@ private fun TodoBodyView(
                         imageVector = AragentIcons.Outlined.Bolt,
                         contentDescription = null,
                         tint = LocalStatusColors.current.warning,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                     )
                     Text(
                         text = stringResource(R.string.tool_todo_active_count, counts.active),
@@ -1259,7 +1220,7 @@ private fun TodoBodyView(
                         imageVector = AragentIcons.Outlined.Clock,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                     )
                     Text(
                         text = stringResource(R.string.tool_todo_upcoming_count, counts.upcoming),
@@ -1275,7 +1236,7 @@ private fun TodoBodyView(
                         imageVector = AragentIcons.Outlined.Check,
                         contentDescription = null,
                         tint = successColor,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                     )
                     Text(
                         text = stringResource(R.string.tool_todo_done_count, counts.done),
@@ -1457,7 +1418,7 @@ fun TodoStatusIcon(status: String, modifier: Modifier = Modifier) {
         "in_progress" -> AragentIcons.Outlined.CheckBoxChecked to colors.onSurface
         "blocked" -> AragentIcons.Outlined.CheckBoxOutline to colors.error
         "abandoned" -> AragentIcons.Outlined.CheckBoxOutline to colors.onSurfaceVariant.copy(alpha = 0.6f)
-        else -> AragentIcons.Outlined.CheckBoxOutline to colors.onSurfaceVariant.copy(alpha = 0.75f)
+        else -> AragentIcons.Outlined.CheckBoxOutline to colors.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75)
     }
     val iconSize = LocalAragentDimensTokens.current.iconSm
     Box(modifier = modifier.size(iconSize)) {

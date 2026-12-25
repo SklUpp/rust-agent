@@ -87,7 +87,7 @@ fun ChatComposerCore(
                     Icon(
                         imageVector = AragentIcons.Outlined.AddPhotoAlternate,
                         contentDescription = stringResource(R.string.attach_image),
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMdLg),
                     )
                 }
             }
@@ -128,7 +128,7 @@ fun ChatComposerCore(
                             Icon(
                                 imageVector = Icons.Outlined.Close,
                                 contentDescription = stringResource(R.string.clear),
-                                modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd),
                             )
                         }
                     }

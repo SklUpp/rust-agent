@@ -155,6 +155,9 @@ fun ChatStatusBar(
             StatusWaveDotIndicator(
                 collapse = waveCollapse,
                 phase = wavePhase,
+                // Working state carries the warning status color; the
+                // settled Ready dot stays neutral.
+                color = if (working) statusTint else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.semantics { contentDescription = statusDescription },
             )
         } else {
@@ -251,12 +254,12 @@ private fun StatusSeparator(color: androidx.compose.ui.graphics.Color) {
 private fun StatusWaveDotIndicator(
     collapse: Float,
     phase: Float,
+    color: androidx.compose.ui.graphics.Color,
     modifier: Modifier = Modifier,
 ) {
     val dotSize = LocalAragentSpacingTokens.current.sm
     val step = LocalAragentDimensTokens.current.iconSm
     val amplitude = 2.5.dp
-    val color = MaterialTheme.colorScheme.onSurfaceVariant
     val clampedCollapse = collapse.coerceIn(0f, 1f)
     val spread = 1f - clampedCollapse
     Box(

@@ -161,6 +161,7 @@ object AragentAlpha {
     const val alpha50 = 0.5f
     const val alpha55 = 0.55f
     const val alpha60 = 0.6f
+    const val alpha75 = 0.75f
 }
 
 /** Monospace styles for terminal surfaces, tool output and code cells. */

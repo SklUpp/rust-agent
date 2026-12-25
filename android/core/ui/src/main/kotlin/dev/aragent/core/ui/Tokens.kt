@@ -36,10 +36,14 @@ data class AragentDimens(
     val touchTarget: Dp = 48.dp,
     /** Small icon glyph (inline placeholders, dense card icons). */
     val iconSm: Dp = 14.dp,
+    /** Icon glyph between [iconSm] and [iconMd] (was spacing-lg-as-size). */
+    val iconSmMd: Dp = 16.dp,
     /** Default icon glyph size. */
     val iconMd: Dp = 18.dp,
     /** Large icon glyph (leading tool/status icons). */
     val iconLg: Dp = 24.dp,
+    /** Icon glyph between [iconMd] and [iconLg]. */
+    val iconMdLg: Dp = 22.dp,
     /** Icon glyph inside a 48dp IconButton (sheet/tool button glyphs). */
     val iconButton: Dp = 20.dp,
     /** Expanded thinking preview cap (was a file-local constant in chat-ui). */
@@ -90,8 +94,10 @@ object AragentSpacingTokens {
 object AragentDimensTokens {
     val touchTarget: Dp get() = AragentDimens.Default.touchTarget
     val iconSm: Dp get() = AragentDimens.Default.iconSm
+    val iconSmMd: Dp get() = AragentDimens.Default.iconSmMd
     val iconMd: Dp get() = AragentDimens.Default.iconMd
     val iconLg: Dp get() = AragentDimens.Default.iconLg
+    val iconMdLg: Dp get() = AragentDimens.Default.iconMdLg
     val iconButton: Dp get() = AragentDimens.Default.iconButton
     val thinkingMaxHeight: Dp get() = AragentDimens.Default.thinkingMaxHeight
     val row: Dp get() = AragentDimens.Default.row

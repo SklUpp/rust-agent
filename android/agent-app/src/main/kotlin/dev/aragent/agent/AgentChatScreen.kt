@@ -39,7 +39,6 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
@@ -108,11 +107,12 @@ import dev.aragent.core.chatui.ModelPickerSheet
 import dev.aragent.core.chatui.ToolExecutionCard
 import dev.aragent.core.chatui.UserMessageBubble
 import dev.aragent.core.chatui.R as SharedR
-import dev.aragent.core.chatui.LeftStripe
+import dev.aragent.core.ui.LeftStripe
 import dev.aragent.core.chatui.stripeAwareShape
 import dev.aragent.core.chatui.TodoStatusIcon
 import androidx.compose.foundation.gestures.animateScrollBy
 import dev.aragent.core.ui.LocalStatusColors
+import dev.aragent.core.ui.AragentAlertDialog
 import dev.aragent.core.routerui.RouterScreen
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.AragentIcons
@@ -174,41 +174,22 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
         )
     }
     rewindTarget?.let { target ->
-        AlertDialog(
+        AragentAlertDialog(
+            title = stringResource(R.string.message_rewind_title),
             onDismissRequest = { rewindTarget = null },
-            title = { Text(stringResource(R.string.message_rewind_title)) },
-            text = {
-                Text(
-                    text = stringResource(R.string.message_rewind_message),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+            text = stringResource(R.string.message_rewind_message),
+            confirmLabel = stringResource(R.string.message_rewind_confirm),
+            confirmColor = MaterialTheme.colorScheme.error,
+            onConfirm = {
+                rewindTarget = null
+                viewModel.rewindFromMessage(target, onFailure = {
+                    scope.launch {
+                        snackbarHostState.showSnackbar(rewindFailed)
+                    }
+                })
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        rewindTarget = null
-                        viewModel.rewindFromMessage(target, onFailure = {
-                            scope.launch {
-                                snackbarHostState.showSnackbar(rewindFailed)
-                            }
-                        })
-                    },
-                    modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
-                ) {
-                    Text(
-                        text = stringResource(R.string.message_rewind_confirm),
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { rewindTarget = null },
-                    modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
-                ) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
+            dismissLabel = stringResource(R.string.cancel),
+            onDismiss = { rewindTarget = null },
         )
     }
     val modelPillText = if (state.model.isBlank()) {
@@ -1494,7 +1475,7 @@ private fun TimelineNotice(message: ChatMessage) {
                 },
                 contentDescription = null,
                 tint = if (neutral) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd),
             )
             Text(
                 text = label,

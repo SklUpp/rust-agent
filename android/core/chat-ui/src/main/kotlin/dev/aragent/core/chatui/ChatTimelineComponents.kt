@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.verticalScroll
@@ -35,11 +34,11 @@ import dev.aragent.core.ui.LocalStatusColors
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.graphics.Color
 import dev.aragent.core.ui.AragentAlpha
+import dev.aragent.core.ui.AragentMenuItem
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -78,6 +77,7 @@ import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.formatRate
 import dev.aragent.core.ui.formatTokens
 import dev.aragent.core.ui.tnum
+import dev.aragent.core.ui.LeftStripe
 
 // Expanded thinking caps at the `thinkingMaxHeight` dimens token; collapsed
 // thinking is not rendered at all.
@@ -204,7 +204,7 @@ fun UserMessageBubble(
                             Icon(
                                 imageVector = Icons.Outlined.MoreVert,
                                 contentDescription = stringResource(R.string.message_actions),
-                                modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -227,7 +227,7 @@ fun UserMessageBubble(
                                 modifier = Modifier
                                     .clickable(role = Role.Button) { textExpanded = !textExpanded }
                                     .padding(LocalAragentSpacingTokens.current.lg)
-                                    .size(LocalAragentSpacingTokens.current.lg),
+                                    .size(LocalAragentDimensTokens.current.iconSmMd),
                             )
                         }
                     } else {
@@ -364,7 +364,7 @@ fun AssistantMessageCard(
                                 imageVector = Icons.Outlined.MoreVert,
                                 contentDescription = stringResource(R.string.message_actions),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd),
                             )
                         }
                     }
@@ -454,28 +454,6 @@ private fun AssistantStatusPill(message: ChatMessage) {
 internal fun thinkingDurationLabel(durationMs: Long?): String? =
     durationMs?.takeIf { it > 0L }?.let { formatDuration(it) }
 
-/**
- * Leading thinking stripe: 3dp rounded bar filling its row's height
- * minus a 4dp inset top and bottom ("part of the contour", no border
- * around the block). [color] is warning yellow while streaming, dim
- * grey otherwise.
- */
-@Composable
-private fun ThinkingStripe(color: Color) {
-    Box(
-        modifier = Modifier
-            .width(3.dp)
-            .fillMaxHeight()
-            .padding(vertical = 4.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clip(RoundedCornerShape(999.dp))
-                .background(color),
-        )
-    }
-}
 
 @Composable
 private fun ThinkingBlock(
@@ -518,7 +496,7 @@ private fun ThinkingBlock(
                 .height(IntrinsicSize.Max),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ThinkingStripe(color = barColor)
+            LeftStripe(color = barColor)
             Spacer(modifier = Modifier.width(8.dp))
             ExpandableSection(
                 expanded = expanded,
@@ -581,12 +559,11 @@ private fun ThinkingText(text: String, active: Boolean, modifier: Modifier = Mod
     Text(
         text = text,
         style = MaterialTheme.typography.labelMedium.copy(fontStyle = FontStyle.Italic),
-        // AragentAlpha tops out at alpha60; ~75% requested, literal here.
         // Active (streaming) text renders bright onSurface instead.
         color = if (active) {
             MaterialTheme.colorScheme.onSurface
         } else {
-            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75)
         },
         modifier = modifier,
     )
@@ -668,8 +645,9 @@ private fun MenuActionItem(
     label: String,
     onClick: () -> Unit,
 ) {
-    DropdownMenuItem(
-        text = { Text(label, style = MaterialTheme.typography.labelLarge) },
+    AragentMenuItem(
+        text = label,
+        textStyle = MaterialTheme.typography.labelLarge,
         leadingIcon = {
             Icon(
                 imageVector = icon,

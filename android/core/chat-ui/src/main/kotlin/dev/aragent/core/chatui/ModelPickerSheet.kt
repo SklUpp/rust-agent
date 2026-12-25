@@ -2,8 +2,6 @@ package dev.aragent.core.chatui
 
 import android.content.Context
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,17 +17,13 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Star
-import androidx.compose.ui.draw.clip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -41,13 +35,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.LoadingRow
+import dev.aragent.core.ui.ListRowItem
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.LocalStatusColors
@@ -327,78 +321,54 @@ private fun ModelPickerRow(
     onSelect: () -> Unit,
     onToggleFavorite: () -> Unit,
 ) {
-    Surface(
-        // M3 tonal hierarchy, stepped against background and sheet:
-        // sheet container is surfaceContainer; every row sits one step
-        // above it (surfaceContainerHigh). Selected differs ONLY by
-        // the 2dp outline frame — same fill as unselected.
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = if (selected) {
-            BorderStroke(2.dp, MaterialTheme.colorScheme.outline)
-        } else {
-            null
-        },
-        shape = MaterialTheme.shapes.small,
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 72.dp)
-            .clip(MaterialTheme.shapes.small)
-            .clickable { onSelect() },
-    ) {
-        // Badges only for metadata the upstream actually sent; absent
-        // metadata keeps the plain provider line.
-        val visionBadge = stringResource(R.string.model_badge_vision)
-        val contextBadge = model.contextWindow?.takeIf { it > 0L }?.let {
-            stringResource(R.string.model_badge_context, formatTokens(it))
-        }
-        val badges = buildList {
-            if (model.reasoning == true) add("◆")
-            if (model.supportsVision) add(visionBadge)
-            contextBadge?.let { add(it) }
-        }
-        val favoriteDescription = stringResource(
-            if (favorite) R.string.model_favorite_remove else R.string.model_favorite_add,
-        )
-        ListItem(
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            headlineContent = { Text(model.headline, maxLines = 1) },
-            supportingContent = {
-                Text(
-                    text = listOf(model.provider)
-                        .filter { it.isNotBlank() }
-                        .plus(badges)
-                        .joinToString(" · "),
-                    maxLines = 1,
-                )
-            },
-            trailingContent = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (selected) {
-                        Icon(
-                            imageVector = Icons.Outlined.CheckCircle,
-                            contentDescription = stringResource(R.string.active),
-                            tint = LocalStatusColors.current.success,
-                        )
-                    }
-                    IconButton(
-                        onClick = onToggleFavorite,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .semantics { contentDescription = favoriteDescription },
-                    ) {
-                        Icon(
-                            imageVector = if (favorite) Icons.Filled.Star else Icons.Outlined.Star,
-                            contentDescription = favoriteDescription,
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
-                            tint = if (favorite) {
-                                LocalStatusColors.current.warning
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
-                    }
-                }
-            },
-        )
+    // Badges only for metadata the upstream actually sent; absent
+    // metadata keeps the plain provider line.
+    val visionBadge = stringResource(R.string.model_badge_vision)
+    val contextBadge = model.contextWindow?.takeIf { it > 0L }?.let {
+        stringResource(R.string.model_badge_context, formatTokens(it))
     }
+    val badges = buildList {
+        if (model.reasoning == true) add("◆")
+        if (model.supportsVision) add(visionBadge)
+        contextBadge?.let { add(it) }
+    }
+    val favoriteDescription = stringResource(
+        if (favorite) R.string.model_favorite_remove else R.string.model_favorite_add,
+    )
+    ListRowItem(
+        title = model.headline,
+        subtitle = listOf(model.provider)
+            .filter { it.isNotBlank() }
+            .plus(badges)
+            .joinToString(" · "),
+        selected = selected,
+        selectable = true,
+        onClick = onSelect,
+        trailing = {
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Outlined.CheckCircle,
+                    contentDescription = stringResource(R.string.active),
+                    tint = LocalStatusColors.current.success,
+                )
+            }
+            IconButton(
+                onClick = onToggleFavorite,
+                modifier = Modifier
+                    .size(48.dp)
+                    .semantics { contentDescription = favoriteDescription },
+            ) {
+                Icon(
+                    imageVector = if (favorite) Icons.Filled.Star else Icons.Outlined.Star,
+                    contentDescription = favoriteDescription,
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
+                    tint = if (favorite) {
+                        LocalStatusColors.current.warning
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+        },
+    )
 }

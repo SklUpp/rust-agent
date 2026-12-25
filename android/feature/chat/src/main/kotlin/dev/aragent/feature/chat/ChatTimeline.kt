@@ -52,6 +52,7 @@ import dev.aragent.core.ui.AragentDimensTokens
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.AragentMono
 import dev.aragent.core.ui.MarkdownText
+import dev.aragent.core.ui.LeftStripe
 import dev.aragent.core.ui.formatTokens
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -75,11 +76,10 @@ internal fun TerminalUserLine(
                 .fillMaxWidth()
                 .height(IntrinsicSize.Min),
         ) {
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .fillMaxHeight()
-                    .background(MaterialTheme.colorScheme.primary),
+            LeftStripe(
+                color = MaterialTheme.colorScheme.primary,
+                verticalInset = 0.dp,
+                rounded = false,
             )
             Row(
                 modifier = Modifier

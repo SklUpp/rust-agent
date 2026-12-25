@@ -11,12 +11,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -80,17 +80,18 @@ fun StatusPill(
             MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
-    Surface(
-        color = container,
-        contentColor = content,
-        shape = RoundedCornerShape(999.dp),
+    AragentPill(
+        text = label,
         modifier = modifier,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = LocalAragentSpacingTokens.current.xxs),
-            verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
-        ) {
+        container = container,
+        contentColor = content,
+        textStyle = MaterialTheme.typography.labelSmall,
+        contentPadding = PaddingValues(
+            horizontal = 10.dp,
+            vertical = LocalAragentSpacingTokens.current.xxs,
+        ),
+        contentSpacing = LocalAragentSpacingTokens.current.dense,
+        leading = {
             if (loading) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(10.dp),
@@ -105,14 +106,8 @@ fun StatusPill(
                         .background(dot),
                 )
             }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
+        },
+    )
 }
 
 data class SummarizedError(
@@ -203,7 +198,7 @@ fun ErrorBannerCard(
                     Icon(
                         imageVector = Icons.Outlined.Close,
                         contentDescription = "Dismiss error",
-                        modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd),
                     )
                 }
             }
@@ -244,7 +239,7 @@ fun ErrorBannerCard(
                         Icon(
                             imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
                             contentDescription = null,
-                            modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd),
                         )
                         Spacer(Modifier.width(LocalAragentSpacingTokens.current.xs))
                         Text(if (expanded) "Hide details" else "Details")
@@ -286,7 +281,7 @@ fun NoticeBanner(
             Icon(
                 imageVector = Icons.Outlined.Info,
                 contentDescription = null,
-                modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd),
             )
             Text(
                 text = text,
