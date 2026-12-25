@@ -19,19 +19,22 @@ pub fn base64_encode(bytes: &[u8]) -> String {
 /// bits in the final symbol now reject, and a lone trailing symbol
 /// (data length ≡ 1 mod 4) now rejects instead of yielding a short vec.
 pub fn base64_decode(data: &str) -> Option<Vec<u8>> {
-	let normalized: Cow<'_, str> =
-		if data.len() % 4 == 0 && data.bytes().all(|byte| !byte.is_ascii_whitespace()) {
-			Cow::Borrowed(data)
-		} else {
-			let mut buf: String = data.chars().filter(|c| !c.is_whitespace()).collect();
-			while buf.ends_with('=') {
-				buf.pop();
-			}
-			while buf.len() % 4 != 0 {
-				buf.push('=');
-			}
-			Cow::Owned(buf)
-		};
+	let normalized: Cow<'_, str> = if data.len() % 4 == 0
+		&& data.is_ascii()
+		&& data.bytes().all(|byte| !byte.is_ascii_whitespace())
+		&& data.bytes().rev().take_while(|byte| byte == b'=').count() <= 2
+	{
+		Cow::Borrowed(data)
+	} else {
+		let mut buf: String = data.chars().filter(|c| !c.is_whitespace()).collect();
+		while buf.ends_with('=') {
+			buf.pop();
+		}
+		while buf.len() % 4 != 0 {
+			buf.push('=');
+		}
+		Cow::Owned(buf)
+	};
 	aragent_engine::decode_base64(&normalized).ok()
 }
 
@@ -65,6 +68,10 @@ mod tests {
 		assert!(base64_decode("aG=k").is_none(), "embedded padding rejects");
 		assert!(base64_decode("a").is_none(), "lone symbol rejects");
 		assert!(base64_decode("aGl=").is_none(), "nonzero trailing bits reject");
+		// Over-padded / non-ASCII-whitespace inputs take the normalize
+		// path (fast path would strict-reject inconsistently).
+		assert_eq!(base64_decode("aGk=====").unwrap(), b"hi");
+		assert_eq!(base64_decode("aGVs\u{00A0}\u{00A0}bG8=").unwrap(), b"hello");
 	}
 
 	#[test]

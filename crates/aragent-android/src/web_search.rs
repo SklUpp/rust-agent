@@ -40,7 +40,11 @@ impl GatewayWebSearch {
 	pub fn new(base_url: impl Into<String>, api_key: impl Into<String>) -> Result<Self> {
 		let raw = base_url.into();
 		let trimmed = raw.trim().trim_end_matches('/');
-		let base = trimmed.strip_suffix("/v1").unwrap_or(trimmed).trim_end_matches('/').to_string();
+		let base = trimmed
+			.strip_suffix("/v1")
+			.unwrap_or(trimmed)
+			.trim_end_matches('/')
+			.to_string();
 		if base.is_empty() {
 			return Err(ApiError::invalid_request("web search gateway base URL must include a host"));
 		}
@@ -49,7 +53,11 @@ impl GatewayWebSearch {
 		if !matches!(url.scheme(), "http" | "https") {
 			return Err(ApiError::invalid_request("web search gateway URL must use http or https"));
 		}
-		if url.query().is_some() || url.fragment().is_some() || url.username() != "" || url.password().is_some() {
+		if url.query().is_some()
+			|| url.fragment().is_some()
+			|| url.username() != ""
+			|| url.password().is_some()
+		{
 			return Err(ApiError::invalid_request(
 				"web search gateway URL must not contain credentials, query or fragment",
 			));
@@ -64,14 +72,12 @@ impl GatewayWebSearch {
 				ApiError::invalid_request("web search API key contains invalid header characters")
 			})?;
 		}
-		let client = tls::loopback_client_builder()
-			.build()
-			.map_err(|error| {
-				ApiError::internal(crate::router::redact_text(
-					&api_key,
-					&format!("HTTP client build failed: {error}"),
-				))
-			})?;
+		let client = tls::loopback_client_builder().build().map_err(|error| {
+			ApiError::internal(crate::router::redact_text(
+				&api_key,
+				&format!("HTTP client build failed: {error}"),
+			))
+		})?;
 		Ok(Self { base_url: base, api_key, client })
 	}
 
@@ -106,7 +112,10 @@ impl WebSearchPort for GatewayWebSearch {
 			}
 		}
 		let send = async {
-			let response = builder.send().await.map_err(|error| self.transport_error(error))?;
+			let response = builder
+				.send()
+				.await
+				.map_err(|error| self.transport_error(error))?;
 			let status = response.status();
 			let body = read_bounded_body(response, &self.api_key).await?;
 			Ok::<_, ApiError>((status, body))
@@ -176,16 +185,12 @@ impl GatewayWebSearch {
 
 async fn read_bounded_body(mut response: reqwest::Response, api_key: &str) -> Result<String> {
 	let mut buf: Vec<u8> = Vec::new();
-	while let Some(chunk) = response
-		.chunk()
-		.await
-		.map_err(|error| {
-			ApiError::new(
-				ErrorCode::Network,
-				redact_text(api_key, &format!("web search response read failed: {error}")),
-			)
-		})?
-	{
+	while let Some(chunk) = response.chunk().await.map_err(|error| {
+		ApiError::new(
+			ErrorCode::Network,
+			crate::router::redact_text(api_key, &format!("web search response read failed: {error}")),
+		)
+	})? {
 		if buf.len() + chunk.len() > MAX_RESPONSE_BYTES {
 			return Err(ApiError::internal(format!(
 				"search gateway response exceeded {MAX_RESPONSE_BYTES} bytes"
@@ -254,7 +259,11 @@ pub(crate) fn map_and_format(payload: &Value, limit: usize, api_key: &str) -> Re
 	}
 	let mut sources: Vec<Source> = Vec::new();
 	for result in results {
-		let Some(url) = result.get("url").and_then(Value::as_str).and_then(non_empty) else {
+		let Some(url) = result
+			.get("url")
+			.and_then(Value::as_str)
+			.and_then(non_empty)
+		else {
 			continue;
 		};
 		let title = result
@@ -266,16 +275,14 @@ pub(crate) fn map_and_format(payload: &Value, limit: usize, api_key: &str) -> Re
 			.get("snippet")
 			.and_then(Value::as_str)
 			.and_then(non_empty)
-			.or_else(|| {
-				match result.get("content") {
-					Some(Value::String(text)) => non_empty(text),
-					Some(Value::Object(_)) => result
-						.get("content")
-						.and_then(|c| c.get("text"))
-						.and_then(Value::as_str)
-						.and_then(non_empty),
-					_ => None,
-				}
+			.or_else(|| match result.get("content") {
+				Some(Value::String(text)) => non_empty(text),
+				Some(Value::Object(_)) => result
+					.get("content")
+					.and_then(|c| c.get("text"))
+					.and_then(Value::as_str)
+					.and_then(non_empty),
+				_ => None,
 			});
 		sources.push(Source {
 			title: title.to_string(),
