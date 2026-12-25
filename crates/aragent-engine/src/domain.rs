@@ -781,7 +781,8 @@ impl SessionSnapshot {
 /// parcel budget stays safe (see the bridge `parcel_cost` note).
 #[must_use]
 pub fn json_string_utf16_units(text: &str) -> usize {
-	text.chars()
+	text
+		.chars()
 		.map(|c| match c {
 			'"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
 			c if (c as u32) < 0x20 => 6,

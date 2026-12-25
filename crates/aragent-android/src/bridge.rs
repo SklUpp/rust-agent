@@ -390,7 +390,7 @@ mod event_batch_tests {
 	}
 
 	#[test]
-	fn empty_channel_is_empty_batch_without_more() {
+	fn empty_queue_is_empty_batch_without_more() {
 		let mut drain = drain_with(Vec::new(), MAX_EVENT_BATCH_PARCEL_BYTES);
 
 		let batch = drain.drain_batch();
@@ -417,10 +417,7 @@ mod event_batch_tests {
 		assert_eq!(super::parcel_cost("\u{c}"), 8);
 		// Parity with the engine helper on a mixed string.
 		let mixed = "a\"\\\n\u{8}\u{c}\u{1}\u{1F600}";
-		assert_eq!(
-			super::parcel_cost(mixed),
-			aragent_engine::json_string_utf16_units(mixed) * 2 + 4
-		);
+		assert_eq!(super::parcel_cost(mixed), aragent_engine::json_string_utf16_units(mixed) * 2 + 4);
 	}
 
 	fn approval_event() -> aragent_engine::AgentEvent {
@@ -637,7 +634,6 @@ mod event_batch_tests {
 		assert!(third.events[0].contains(r#""dropped":2"#), "{}", third.events[0]);
 		assert!(!third.has_more);
 	}
-}
 
 	#[test]
 	fn bounded_event_queue_holds_cap_then_accepts_after_drain() {
@@ -663,6 +659,7 @@ mod event_batch_tests {
 			"space freed by drain"
 		);
 	}
+}
 
 /// Testable host boundary with no Android dependencies.
 pub struct Bridge {

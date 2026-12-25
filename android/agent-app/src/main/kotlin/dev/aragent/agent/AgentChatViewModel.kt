@@ -2715,6 +2715,7 @@ class AgentChatViewModel(
         var acceptedAny = false
 
         val deltaBuffer = StringBuilder()
+
         fun flushDeltas() {
             if (deltaBuffer.isEmpty()) return
             val text = deltaBuffer.toString()

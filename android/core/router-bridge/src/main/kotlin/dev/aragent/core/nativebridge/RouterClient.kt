@@ -30,11 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class RouterClient(private val context: Context) {
 
-    private class Pending {
-        val result = CompletableDeferred<Bundle>()
-    }
-
-    private val pending = ConcurrentHashMap<Int, Pending>()
+    private val pending = ConcurrentHashMap<Int, CompletableDeferred<Bundle>>()
     private val nextId = AtomicInteger(1)
 
     @Volatile
@@ -56,7 +52,7 @@ class RouterClient(private val context: Context) {
 
     private val replyThread = HandlerThread("router-client-reply").apply { start() }
     private val replyHandler = Handler(replyThread.looper) { message ->
-        pending.remove(message.arg1)?.result?.complete(message.data ?: Bundle())
+        pending.remove(message.arg1)?.complete(message.data ?: Bundle())
         true
     }
     private val replyMessenger = Messenger(replyHandler)
@@ -142,21 +138,7 @@ class RouterClient(private val context: Context) {
         if (service == null) {
             bind()
             if (closed) return null
-            val waiter = bindWaiter
-            val connected: Boolean =
-                if (waiter == null) {
-                    false
-                } else {
-                    try {
-                        runBlocking {
-                            withTimeoutOrNull(REBIND_WAIT_MS) { waiter.await() }
-                        } ?: false
-                    } catch (_: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        false
-                    }
-                }
-            if (!connected) {
+            if (!awaitBind()) {
                 if (closed) return null
                 NativeLog.w("RouterClient request what=$what skipped: not connected")
                 return null
@@ -169,8 +151,8 @@ class RouterClient(private val context: Context) {
         }
         if (closed) return null
         val id = nextId.getAndIncrement()
-        val request = Pending()
-        pending[id] = request
+        val deferred = CompletableDeferred<Bundle>()
+        pending[id] = deferred
         if (closed) {
             pending.remove(id)
             return null
@@ -190,7 +172,7 @@ class RouterClient(private val context: Context) {
             return null
         }
         return runBlocking {
-            withTimeoutOrNull(timeoutMs) { request.result.await() }
+            withTimeoutOrNull(timeoutMs) { deferred.await() }
         } ?: run {
             NativeLog.w("RouterClient request what=$what id=$id timed out (${timeoutMs}ms)")
             pending.remove(id)
@@ -198,6 +180,19 @@ class RouterClient(private val context: Context) {
                 putString(RouterIpc.KEY_RESULT, RouterIpc.ERROR_TIMEOUT)
                 putInt(RouterIpc.KEY_RESULT_INT, -1)
             }
+        }
+    }
+
+    /** Waits up to [REBIND_WAIT_MS] for the in-flight bind; `false` on timeout, failure, or interrupt (flag restored). */
+    private fun awaitBind(): Boolean {
+        val waiter = bindWaiter ?: return false
+        return try {
+            runBlocking {
+                withTimeoutOrNull(REBIND_WAIT_MS) { waiter.await() }
+            } ?: false
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
         }
     }
 
@@ -210,7 +205,7 @@ class RouterClient(private val context: Context) {
         while (iterator.hasNext()) {
             val entry = iterator.next()
             iterator.remove()
-            entry.value.result.complete(error)
+            entry.value.complete(error)
         }
     }
 
