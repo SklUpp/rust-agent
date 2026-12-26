@@ -27,8 +27,10 @@ class ProtocolEventDecoderTest {
         val ephemeral = listOf(
             AgentEvent.TurnStarted("s1", "t1"),
             AgentEvent.AssistantDelta("s1", "t1", "hi"),
+            AgentEvent.AssistantReasoningDelta("s1", "t1", "why"),
             AgentEvent.ToolStarted("s1", "c1", "bash"),
             AgentEvent.ToolUpdate("s1", "c1", "chunk"),
+            AgentEvent.ToolArgumentsDelta("s1", "t1", argumentsDelta = """{"a":"""),
             AgentEvent.ApprovalRequested("r1", "s1", "c1", "bash", "run"),
             AgentEvent.AskRequested("r2", "s1", "c2", emptyList()),
             AgentEvent.SessionRenamed("s1", 11, 220, "New"),

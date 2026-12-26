@@ -107,7 +107,7 @@ closeout. Local reference checkout for `fastproot` development is
      manual `JsonObject` handling to generated `AgentEvent`
      (`ProtocolDtos.kt`), preserving safe skipping of unknown event types.
   2. `crates/pi-ast`: add unit tests for tag queries / `RepoMap` for Kotlin
-     and Java; add `cargo test -p pi-ast --no-default-features --features
+     and Java; add `cargo nextest run -p pi-ast --no-default-features --features
      android-grammars` to `.github/workflows/android-apk.yml`.
 
 ### Wave 2 — Core Hardening + Guest-Path Seam
