@@ -240,23 +240,31 @@ pub(crate) fn parse_ask_questions(args: &Value) -> Result<Vec<AskQuestion>> {
 
 /// Format ask answers for the model (legacy format_question_result /
 /// format_single_question_response, crates/pi-agent/src/tools/ask.rs:252-326
-/// narrowed: no note, no timed_out suffix).
+/// narrowed: no note, no timed_out suffix). Selected options and custom
+/// input are both preserved per question; unlike the OMP TS
+/// `formatQuestionResult`, a custom entry never drops the ready selections.
 pub(crate) fn format_ask_answers(questions: &[AskQuestion], answers: &[AskAnswer]) -> String {
 	fn one(question: &AskQuestion, answer: &AskAnswer) -> String {
-		if let Some(custom) = answer.custom_input.as_deref().filter(|text| !text.trim().is_empty()) {
-			return format!("{}: \"{}\"", question.id, custom.trim());
-		}
-		if answer.selected_options.is_empty() {
-			return if question.multi {
-				format!("{}: []", question.id)
-			} else {
-				format!("{}: (cancelled)", question.id)
-			};
-		}
-		if question.multi {
-			format!("{}: [{}]", question.id, answer.selected_options.join(", "))
+		let custom = answer
+			.custom_input
+			.as_deref()
+			.map(str::trim)
+			.filter(|text| !text.is_empty());
+		let selected = if answer.selected_options.is_empty() {
+			None
+		} else if question.multi {
+			Some(format!("[{}]", answer.selected_options.join(", ")))
 		} else {
-			format!("{}: {}", question.id, answer.selected_options[0])
+			Some(answer.selected_options[0].clone())
+		};
+		match (selected, custom) {
+			(Some(selected), Some(custom)) => {
+				format!("{}: {}; custom: \"{}\"", question.id, selected, custom)
+			},
+			(Some(selected), None) => format!("{}: {}", question.id, selected),
+			(None, Some(custom)) => format!("{}: \"{}\"", question.id, custom),
+			(None, None) if question.multi => format!("{}: []", question.id),
+			(None, None) => format!("{}: (cancelled)", question.id),
 		}
 	}
 	if questions.len() == 1 {
@@ -266,7 +274,11 @@ pub(crate) fn format_ask_answers(questions: &[AskQuestion], answers: &[AskAnswer
 		if !answer.selected_options.is_empty() {
 			parts.push(format!("User selected: {}", answer.selected_options.join(", ")));
 		}
-		if let Some(custom) = answer.custom_input.as_deref().filter(|text| !text.trim().is_empty()) {
+		if let Some(custom) = answer
+			.custom_input
+			.as_deref()
+			.filter(|text| !text.trim().is_empty())
+		{
 			parts.push(format!("User provided custom input: {}", custom.trim()));
 		}
 		if parts.is_empty() {
@@ -316,5 +328,97 @@ mod tests {
 				.expect("out-of-range recommendation is dropped, not an error");
 			assert_eq!(parsed[0].recommended, None, "recommended {recommended}");
 		}
+	}
+
+	fn question(id: &str, multi: bool) -> AskQuestion {
+		AskQuestion {
+			id: id.to_string(),
+			question: "which?".to_string(),
+			header: None,
+			options: vec![
+				AskOption { label: "a".to_string(), description: None, preview: None },
+				AskOption { label: "b".to_string(), description: None, preview: None },
+			],
+			multi,
+			recommended: None,
+		}
+	}
+
+	fn answer(id: &str, selected: &[&str], custom: Option<&str>) -> AskAnswer {
+		AskAnswer {
+			id: id.to_string(),
+			selected_options: selected.iter().map(|label| label.to_string()).collect(),
+			custom_input: custom.map(str::to_string),
+		}
+	}
+
+	#[test]
+	fn multi_question_multi_select_keeps_ready_and_custom() {
+		let questions = vec![question("q1", true), question("q2", false)];
+		let answers = vec![answer("q1", &["a", "b"], Some(" mine ")), answer("q2", &["a"], None)];
+		assert_eq!(
+			format_ask_answers(&questions, &answers),
+			"User answers:\nq1: [a, b]; custom: \"mine\"\nq2: a"
+		);
+	}
+
+	#[test]
+	fn multi_question_mixed_answers_all_preserved() {
+		let questions = vec![
+			question("both_multi", true),
+			question("picked", false),
+			question("none_multi", true),
+			question("none_single", false),
+			question("custom_only", false),
+			question("both_single", false),
+		];
+		let answers = vec![
+			answer("both_multi", &["a", "b"], Some("extra")),
+			answer("picked", &["b"], None),
+			answer("none_multi", &[], None),
+			answer("none_single", &[], None),
+			answer("custom_only", &[], Some("free text")),
+			answer("both_single", &["a"], Some("also mine")),
+		];
+		assert_eq!(
+			format_ask_answers(&questions, &answers),
+			"User answers:\nboth_multi: [a, b]; custom: \"extra\"\npicked: b\nnone_multi: []\nnone_single: (cancelled)\ncustom_only: \"free text\"\nboth_single: a; custom: \"also mine\""
+		);
+	}
+
+	#[test]
+	fn single_select_custom_only_stays_clear_in_batch() {
+		let questions = vec![question("q1", false), question("q2", true)];
+		let answers = vec![answer("q1", &[], Some("mine")), answer("q2", &["b"], None)];
+		assert_eq!(format_ask_answers(&questions, &answers), "User answers:\nq1: \"mine\"\nq2: [b]");
+	}
+
+	#[test]
+	fn blank_custom_is_omitted() {
+		let questions = vec![question("q1", true), question("q2", false)];
+		let answers = vec![answer("q1", &["a"], Some("   ")), answer("q2", &[], Some(""))];
+		let formatted = format_ask_answers(&questions, &answers);
+		assert_eq!(formatted, "User answers:\nq1: [a]\nq2: (cancelled)");
+		assert!(!formatted.contains("custom:"));
+	}
+
+	#[test]
+	fn ordering_is_deterministic_input_order() {
+		let questions = vec![question("z_first", true), question("a_second", true)];
+		let answers =
+			vec![answer("z_first", &["b", "a"], Some("x")), answer("a_second", &["a"], None)];
+		let expected = "User answers:\nz_first: [b, a]; custom: \"x\"\na_second: [a]";
+		assert_eq!(format_ask_answers(&questions, &answers), expected);
+		assert_eq!(format_ask_answers(&questions, &answers), expected);
+	}
+
+	#[test]
+	fn single_question_output_unchanged_with_both_parts() {
+		let questions = vec![question("q1", true)];
+		let answers = vec![answer("q1", &["a", "b"], Some("mine"))];
+		assert_eq!(
+			format_ask_answers(&questions, &answers),
+			"User selected: a, b\nUser provided custom input: mine"
+		);
 	}
 }
