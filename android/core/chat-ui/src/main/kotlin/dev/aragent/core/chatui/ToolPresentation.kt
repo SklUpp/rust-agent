@@ -1221,11 +1221,16 @@ internal fun askCardText(
         val id = (answer as? JsonValue.Obj)?.entries?.get("id")?.let { askScalarText(it) }
         if (id != null) byId[id] = answer
     }
-    // Raw engine output renders in its own verbatim container; do not
-    // parse it back into the read-only card (that duplicated answers
-    // and flipped neutral options to marked). Structured details are
-    // the only source for card marks once raw output is present.
-    val rawAnswers = if (!cancelled && structured.isEmpty() && outputText.isBlank()) {
+    // Raw engine output renders in its own verbatim container; only
+    // recognized engine answer prose (`User answers:` / `User selected:`
+    // / custom-input lines) may also feed the read-only card. Arbitrary
+    // raw output stays verbatim there and leaves the card neutral.
+    val trimmedRawOutput = outputText.trimStart()
+    val engineAnswerProse =
+        trimmedRawOutput.startsWith("User answers:", ignoreCase = true) ||
+            trimmedRawOutput.startsWith("User selected:", ignoreCase = true) ||
+            trimmedRawOutput.startsWith("User provided custom input:", ignoreCase = true)
+    val rawAnswers = if (!cancelled && structured.isEmpty() && (outputText.isBlank() || engineAnswerProse)) {
         askAnswersOf(tool, customAnswerLabel, detailsRoot)
     } else {
         emptyList()
