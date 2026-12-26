@@ -352,6 +352,22 @@ mod tests {
 	}
 
 	#[test]
+	fn hint_wire_shape_round_trips_and_legacy_payloads_parse() {
+		let mut with_hint = question("q1", false);
+		with_hint.hint = Some("pick one".to_string());
+		let value = serde_json::to_value(&with_hint).expect("serialize");
+		assert_eq!(value["hint"], "pick one");
+		let parsed: AskQuestion = serde_json::from_value(value).expect("round trip");
+		assert_eq!(parsed, with_hint);
+		// `None` is omitted on the wire, and legacy payloads without
+		// the field still deserialize (serde default).
+		let legacy = serde_json::to_value(question("q2", false)).expect("serialize");
+		assert!(legacy.get("hint").is_none());
+		let parsed: AskQuestion = serde_json::from_value(legacy).expect("legacy parses");
+		assert_eq!(parsed.hint, None);
+	}
+
+	#[test]
 	fn recommended_outside_options_is_dropped() {
 		for recommended in [json!(2), json!(-1), json!(99)] {
 			let parsed = parse_ask_questions(&args_with_recommended(recommended.clone()))

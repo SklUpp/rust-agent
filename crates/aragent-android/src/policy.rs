@@ -22,10 +22,10 @@ impl BashAwarePolicy {
 
 	/// Vet one `eval` cell (py only — the only language this host
 	/// wires). Deny tier (never overridden, YOLO included): `rm -rf`
-	/// of a root-ish target outside literals, rejected shell magics
-	/// (`!cmd`, `%%bash`, `%pip`, `%run`, `%load`, `%%writefile`) at
-	/// statement start or assignment RHS, and `rmtree`/`os.remove`/
-	/// `os.unlink`/`Path.unlink` of a root-ish literal. Prompt tier:
+	/// of a root-ish target outside literals and `rmtree`/`os.remove`/
+	/// `os.unlink`/`Path.unlink` of a root-ish literal. Eval code is
+	/// pure Python (Q4): IPython magics are not translated and are
+	/// not a policy tier. Prompt tier:
 	/// subprocess spawning (`os.system`, `subprocess.*`, …) and
 	/// dynamic `eval`/`exec`/`compile`/`__import__`/deletion
 	/// arguments — raised to `Ask` unless the matrix already denies
@@ -85,14 +85,6 @@ impl Policy for BashAwarePolicy {
 			// Prompt tier defers to the matrix: default config is Allow
 			// (yolo), an explicit Ask config still prompts.
 			PolicyDecision::Prompt | PolicyDecision::Allow => inner,
-		}
-	}
-
-	fn denial_hint(&self, tool: &str, args: &Value) -> Option<&'static str> {
-		if tool == "eval" {
-			args.get("code").and_then(Value::as_str).and_then(eval_magic_hint)
-		} else {
-			None
 		}
 	}
 }
@@ -927,86 +919,6 @@ fn shell_rm_rf_rootish(toks: &[Tok]) -> bool {
 	}
 	false
 }
-/// Denied eval magics (Option A: full Deny, no approval tiers):
-/// name -> form. `%name` is line form, `%%name` is cell form; a name
-/// denied in one form (e.g. `%%bash`) is not denied in the other.
-/// `!cmd` shell escapes are handled separately in
-/// `rejected_eval_magic` (they carry no magic name).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EvalMagicForm {
-	Line,
-	Cell,
-}
-
-const DENIED_EVAL_MAGICS: &[(&str, EvalMagicForm)] = &[
-	("pip", EvalMagicForm::Line),
-	("run", EvalMagicForm::Line),
-	("load", EvalMagicForm::Line),
-	("bash", EvalMagicForm::Cell),
-	("writefile", EvalMagicForm::Cell),
-];
-
-/// `!cmd` shell escapes and the shell/process/file magics in
-/// `DENIED_EVAL_MAGICS` are translated by the eval runner, not visible
-/// as Python calls, so token patterns for subprocess spawning cannot
-/// see them. Deny them at the positions the runner transforms:
-/// logical-line start (or after `;`) and assignment RHS
-/// (`x = !cmd`, `x = %pip ...`). Valid Python cannot start a
-/// statement with `!`/`%` or follow `=` with them (`!=` and modulo
-/// with an identifier operand are excluded by the prev-token checks),
-/// string interiors tokenize as `Str`, so this does not fire on benign
-/// code. The runner rejects the same magics at dispatch as the
-/// authoritative backstop (e.g. inside brackets, where this
-/// logical-line view cannot see a physical-line magic).
-fn rejected_eval_magic(toks: &[Tok], i: usize) -> bool {
-	let at_statement_start =
-		i == 0 || matches!(toks.get(i - 1), Some(Tok::Newline) | Some(Tok::Punct(';')));
-	let after_assignment = i >= 1 && tok_punct(toks, i - 1, '=');
-	if tok_punct(toks, i, '!') {
-		return (at_statement_start || after_assignment) && !tok_punct(toks, i + 1, '=');
-	}
-	if !tok_punct(toks, i, '%') || !(at_statement_start || after_assignment) {
-		return false;
-	}
-	let form = if tok_punct(toks, i + 1, '%') {
-		EvalMagicForm::Cell
-	} else {
-		EvalMagicForm::Line
-	};
-	let name_idx = if form == EvalMagicForm::Cell {
-		i + 2
-	} else {
-		i + 1
-	};
-	let Some(name) = tok_ident(toks, name_idx) else {
-		return false;
-	};
-	DENIED_EVAL_MAGICS
-		.iter()
-		.any(|&(denied_name, denied_form)| denied_name == name && denied_form == form)
-}
-
-/// Model-facing hint paired with the rejected-eval-magic Deny tier.
-/// `Policy::evaluate` returns a bare `PolicyAction`, so this mapping
-/// is the Android-side source the engine deny message should carry;
-/// `Decision` semantics are unchanged (still `Deny`).
-pub const EVAL_MAGIC_BASH_HINT: &str = "shell/file magics (!cmd, %pip, %run, %load, %%bash, %%writefile) are disabled in eval; use the bash tool for shell commands instead";
-
-/// `Some(EVAL_MAGIC_BASH_HINT)` iff `code` contains a rejected eval
-/// magic at a transform position (same token scan as `evaluate_eval`,
-/// so string/comment interiors and modulo never match). Other deny
-/// tiers (root-ish deletion, `rm -rf`) return `None` — the bash hint
-/// is only correct guidance for the magic tier.
-#[must_use]
-pub fn eval_magic_hint(code: &str) -> Option<&'static str> {
-	let toks = normalize_paren_callees(tokenize(code));
-	for i in 0..toks.len() {
-		if rejected_eval_magic(&toks, i) {
-			return Some(EVAL_MAGIC_BASH_HINT);
-		}
-	}
-	None
-}
 
 /// Scan the token stream once: (deny, prompt). Deny = root-ish
 /// literal deletion (`rmtree`/`os.remove`/`os.unlink`/`.unlink` with a
@@ -1018,9 +930,6 @@ fn scan_eval_tokens(toks: &[Tok]) -> (bool, bool) {
 	let mut deny = shell_rm_rf_rootish(toks);
 	let mut prompt = false;
 	for i in 0..toks.len() {
-		if rejected_eval_magic(toks, i) {
-			deny = true;
-		}
 		// Dotted dangerous chains.
 		if tok_ident(toks, i) == Some("os") && tok_punct(toks, i + 1, '.') {
 			if let Some(attr) = tok_ident(toks, i + 2) {
@@ -1246,7 +1155,12 @@ mod tests {
 	}
 
 	#[test]
-	fn eval_shell_magics_denied_even_under_yolo() {
+	fn eval_magics_are_plain_python_not_a_policy_tier() {
+		// Q4: eval is pure Python — the runner no longer translates
+		// IPython magics, and the policy has no magic tier. Magic-shaped
+		// lines (statement start, assignment RHS, after `;`), harmless
+		// magics, modulo, and magic-like literals/comments all follow
+		// the matrix (Allow here) instead of hard-denying.
 		let policy = eval_policy(PolicyAction::Allow);
 		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
 		for code in [
@@ -1259,24 +1173,11 @@ mod tests {
 			"%%bash\nid",
 			"%%writefile out.txt\nhello",
 			"print(1)\n!ls",
-		] {
-			assert_eq!(eval(code), PolicyAction::Deny, "{code}");
-		}
-		// Harmless in-process magics, modulo expressions, and magic-like
-		// text inside literals are not denied.
-		for code in ["%time x + 1", "%who", "print('!ls')", "x = a % pip", "s = '%pip install x'"] {
-			assert_eq!(eval(code), PolicyAction::Allow, "{code}");
-		}
-	}
-
-	#[test]
-	fn eval_shell_magics_parity_multiline_strings_and_comments() {
-		let policy = eval_policy(PolicyAction::Allow);
-		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
-		// Magic-shaped lines inside multiline strings (statement-start
-		// and assignment forms) and comments are interiors, not magics:
-		// the runner token gate must leave them byte-identical too.
-		for code in [
+			"%time x + 1",
+			"%who",
+			"print('!ls')",
+			"x = a % pip",
+			"s = '%pip install x'",
 			"s = \"\"\"\n%pip install x\n\"\"\"",
 			"s = '''\n!ls -la\n'''",
 			"s = \"\"\"\nx = !ls\n\"\"\"",
@@ -1285,83 +1186,18 @@ mod tests {
 			"# !ls\nprint(1)",
 			"x = (a\n% pip)",
 			"print(1); x = a % pip",
-		] {
-			assert_eq!(eval(code), PolicyAction::Allow, "{code}");
-		}
-		// Genuine magics still deny after a multiline string/comment
-		// closes, and after `;` at statement start.
-		for code in [
 			"s = \"\"\"\ntext\n\"\"\"\n%pip install x",
 			"# note\n!ls",
 			"print(1); %pip install x",
 			"s = \"x\"\n%%writefile out.txt\nhello",
 		] {
-			assert_eq!(eval(code), PolicyAction::Deny, "{code}");
+			assert_eq!(eval(code), PolicyAction::Allow, "{code}");
 		}
-	}
-
-	#[test]
-	fn eval_magic_hint_only_for_rejected_magics() {
-		for code in
-			["!ls", "x = !ls", "%pip install x", "x = %run s.py", "%%bash\nid", "%%writefile o\nx"]
-		{
-			assert_eq!(eval_magic_hint(code), Some(EVAL_MAGIC_BASH_HINT), "{code}");
-		}
-		// Harmless magics, interiors, modulo, and other deny/prompt
-		// tiers get no bash hint (Decision semantics unchanged).
-		for code in [
-			"%time x + 1",
-			"x = a % pip",
-			"s = \"\"\"\n%pip install x\n\"\"\"",
-			"# !ls\nprint(1)",
-			"import shutil; shutil.rmtree(\"/\")",
-			"import os; os.system(cmd)",
-			"print(1)",
-		] {
-			assert_eq!(eval_magic_hint(code), None, "{code}");
-		}
-		assert!(EVAL_MAGIC_BASH_HINT.contains("bash tool"));
-	}
-
-	#[test]
-	fn denied_eval_magic_table_pins_names_forms_deny_and_hint() {
-		// The table is the single source of the deny rules; keep it in
-		// lockstep with `_DENIED_MAGICS` in runner.py.
-		const EXPECTED: &[(&str, EvalMagicForm)] = &[
-			("pip", EvalMagicForm::Line),
-			("run", EvalMagicForm::Line),
-			("load", EvalMagicForm::Line),
-			("bash", EvalMagicForm::Cell),
-			("writefile", EvalMagicForm::Cell),
-		];
-		assert_eq!(DENIED_EVAL_MAGICS, EXPECTED);
-		let policy = eval_policy(PolicyAction::Allow);
-		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
-		for &(name, form) in DENIED_EVAL_MAGICS {
-			let codes: Vec<String> = match form {
-				EvalMagicForm::Line => vec![
-					format!("%{name} arg"),
-					format!("x = %{name} arg"),
-					format!("print(1); %{name} arg"),
-				],
-				EvalMagicForm::Cell => vec![format!("%%{name} arg\nbody")],
-			};
-			for code in &codes {
-				assert_eq!(eval(code), PolicyAction::Deny, "{code}");
-				assert_eq!(eval_magic_hint(code), Some(EVAL_MAGIC_BASH_HINT), "{code}");
-			}
-			// The other form of the same name is not denied by the table.
-			let other_form = match form {
-				EvalMagicForm::Line => format!("%%{name} arg\nbody"),
-				EvalMagicForm::Cell => format!("%{name} arg"),
-			};
-			assert_eq!(eval(&other_form), PolicyAction::Allow, "{other_form}");
-			assert_eq!(eval_magic_hint(&other_form), None, "{other_form}");
-		}
-		for code in ["!ls", "x = !ls"] {
-			assert_eq!(eval(code), PolicyAction::Deny, "{code}");
-			assert_eq!(eval_magic_hint(code), Some(EVAL_MAGIC_BASH_HINT), "{code}");
-		}
+		// No magic-specific denial hint remains (trait default).
+		assert_eq!(
+			policy.denial_hint("eval", &json!({ "language": "py", "code": "%pip install x" })),
+			None
+		);
 	}
 
 	#[test]
