@@ -801,6 +801,47 @@ pub trait EvalKernelPort: Send + Sync {
 	async fn dispose_all(&self) {}
 }
 
+/// Everything one workspace needs to run a session actor: the canonical
+/// `workspace_id` written into the session header, plus the host ports
+/// rooted at that workspace. `eval_kernel` is per-workspace so a session
+/// switch also switches the kernel (and its user-context paths), not just
+/// the file/shell ports.
+pub struct WorkspaceBundle {
+	pub workspace_id: String,
+	pub workspace: Arc<dyn Workspace>,
+	pub shell: Arc<dyn Shell>,
+	pub file_search: Arc<dyn FileSearch>,
+	pub eval_kernel: Option<Arc<dyn EvalKernelPort>>,
+}
+
+/// Resolves a workspace bundle for `session.create` / `session.open` and
+/// owns disposal fan-out. The two resolve methods intentionally differ:
+/// `resolve` is the create path, where a missing/empty/`"default"`
+/// request selects the host's default workspace; `resolve_open` is the
+/// stored-header path, where `"default"` is a legacy literal that is
+/// never aliased (unsupported workspace). The default `resolve_open`
+/// enforces that split and delegates everything else to `resolve`, so
+/// hosts (and test fakes) implement only `resolve`.
+#[async_trait]
+pub trait WorkspaceResolver: Send + Sync {
+	async fn resolve(&self, requested: &str) -> Result<WorkspaceBundle>;
+
+	/// Open semantics for a stored header workspace id: reject the
+	/// legacy empty/`"default"` literals, delegate the rest.
+	async fn resolve_open(&self, workspace_id: &str) -> Result<WorkspaceBundle> {
+		if workspace_id.is_empty() || workspace_id == "default" {
+			return Err(ApiError::invalid_request("unsupported workspace"));
+		}
+		self.resolve(workspace_id).await
+	}
+
+	/// Drop state retained for `session_id` (its owning workspace's eval
+	/// kernel). Default: retain nothing.
+	async fn dispose_session(&self, _session_id: &str) {}
+
+	/// Host shutdown: drop every retained workspace bundle/kernel.
+	/// Default: retain nothing.
+	async fn dispose_all(&self) {}
 
 #[async_trait]
 pub trait ModelGateway: Send + Sync {

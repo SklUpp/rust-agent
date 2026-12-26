@@ -16,13 +16,11 @@ use aragent_engine::{
 use crate::{
 	approval::ApprovalQueue,
 	ask::AskQueue,
-	file_search::WalkerFileSearch,
 	policy::BashAwarePolicy,
 	router::{RouterConfig, RouterModelGateway},
-	shell::PiShellAdapter,
 	store::JsonlSessionStore,
 	web_search::GatewayWebSearch,
-	workspace::AppPrivateWorkspace,
+	workspace_manager::WorkspaceManager,
 };
 
 /// Total number of events buffered between engine producers and the
@@ -688,22 +686,21 @@ impl Bridge {
 		// sessions dir's parent (Kotlin passes `configDir/sessions`, see
 		// AgentConnection.kt:195-196), never a hardcoded home path.
 		let user_context_dir = PathBuf::from(&sessions_dir).parent().map(Path::to_path_buf);
-		let workspace: Arc<dyn Workspace> = Arc::new(AppPrivateWorkspace::with_user_context_dir(
+		// The manager is seeded with only the canonical initial
+		// workspace from JNI; it is the strict allowlist for every
+		// later `session.create`/`session.open` resolution. Its
+		// initial bundle supplies the AppHost fallback ports, and the
+		// installed resolver supersedes them (including the former
+		// singleton `set_eval_kernel` wiring) for opened sessions.
+		let manager = Arc::new(WorkspaceManager::new(
 			PathBuf::from(&workspace_dir),
 			user_context_dir,
-		)?);
-		let shell_adapter = Arc::new(PiShellAdapter::new(
-			PathBuf::from(&workspace_dir),
-			300_000,
 			config.max_output_bytes,
 		)?);
-		// The eval kernel reuses the shell adapter's stage-1 resolved
-		// `python3` (host-process env, never shell-probed); `None` keeps
-		// the engine's legacy shell fallback for eval cells.
-		let eval_python = shell_adapter.resolved_python().map(Path::to_path_buf);
-		let shell: Arc<dyn Shell> = shell_adapter;
-		let file_search: Arc<dyn FileSearch> =
-			Arc::new(WalkerFileSearch::new(PathBuf::from(&workspace_dir))?);
+		let initial = manager.initial_bundle()?;
+		let workspace: Arc<dyn Workspace> = initial.workspace.clone();
+		let shell: Arc<dyn Shell> = initial.shell.clone();
+		let file_search: Arc<dyn FileSearch> = initial.file_search.clone();
 		// Web search rides the same loopback gateway as the model router
 		// (POST /v1/search, Bearer key) — one configured endpoint, no new
 		// credentials. Built from clones before the router consumes them.
@@ -731,10 +728,7 @@ impl Bridge {
 			sink.clone(),
 			config,
 		);
-		host.set_eval_kernel(Some(Arc::new(crate::eval_kernel::AndroidEvalKernel::new(
-			eval_python,
-			PathBuf::from(&workspace_dir),
-		))));
+		host.set_workspace_resolver(Some(manager));
 		let runtime = tokio::runtime::Builder::new_multi_thread()
 			.worker_threads(2)
 			.enable_all()

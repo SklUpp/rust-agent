@@ -17,6 +17,7 @@ pub mod shell;
 pub mod store;
 pub mod web_search;
 pub mod workspace;
+pub mod workspace_manager;
 
 #[cfg(target_os = "android")]
 mod jni;

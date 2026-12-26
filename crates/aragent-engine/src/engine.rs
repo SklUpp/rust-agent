@@ -25,6 +25,7 @@ use crate::{
 	ports::{
 		ApprovalDecision, ApprovalPort, ApprovalPrompt, AskOutcome, AskPort, AskPrompt, CancelSignal,
 		DeltaCallback, EventSink, EvalKernelPort, FileSearch, GrepRequest, ModelGateway, OpenedSession, Policy,
+		WorkspaceBundle, WorkspaceResolver,
 		PromptRecord, SessionLog, SessionWriter, Shell, ShellProgressCallback, ToolConcurrency,
 		ToolContext, ToolExecution, ToolInvoker, ToolProgress, UnavailableAskPort,
 		UnavailableWebSearchPort, WebSearchPort, WebSearchRequest, Workspace, MAX_NESTED_DEPTH,
@@ -2023,6 +2024,7 @@ pub struct AppHost {
 	ask: Arc<dyn AskPort>,
 	web_search: Arc<dyn WebSearchPort>,
 	eval_kernel: Mutex<Option<Arc<dyn EvalKernelPort>>>,
+	workspace_resolver: Mutex<Option<Arc<dyn WorkspaceResolver>>>,
 	sink: Arc<dyn EventSink>,
 	config: EngineConfig,
 	active: tokio::sync::Mutex<Option<ActiveSession>>,
@@ -2087,6 +2089,7 @@ impl AppHost {
 			ask,
 			web_search,
 			eval_kernel: Mutex::new(None),
+			workspace_resolver: Mutex::new(None),
 			sink,
 			config,
 			active: tokio::sync::Mutex::new(None),
@@ -2107,6 +2110,19 @@ impl AppHost {
 		self.eval_kernel.lock().unwrap_or_else(|poison| poison.into_inner()).clone()
 	}
 
+	/// Install (or clear) the host workspace resolver. When present it
+	/// supersedes the singleton ports (including `set_eval_kernel`):
+	/// `session.create`/`session.open` build actors from resolved
+	/// bundles, and delete/shutdown dispose through the resolver
+	/// instead of the singleton eval kernel.
+	pub fn set_workspace_resolver(&self, resolver: Option<Arc<dyn WorkspaceResolver>>) {
+		*self.workspace_resolver.lock().unwrap_or_else(|poison| poison.into_inner()) = resolver;
+	}
+
+	fn workspace_resolver(&self) -> Option<Arc<dyn WorkspaceResolver>> {
+		self.workspace_resolver.lock().unwrap_or_else(|poison| poison.into_inner()).clone()
+	}
+
 	pub async fn execute(&self, method: &str, params: Value) -> Result<Value> {
 		match method {
 			"session.list" => {
@@ -2115,17 +2131,34 @@ impl AppHost {
 			},
 			"session.create" => {
 				let params: SessionCreateParams = parse_params(params)?;
-				let workspace = params
-					.workspace
-					.unwrap_or_else(|| self.config.default_workspace.clone());
-				if workspace != self.config.default_workspace {
-					return Err(ApiError::invalid_request("unsupported workspace"));
-				}
+				// Resolve before the lifecycle gate/close: a rejected
+				// workspace must leave the active session untouched.
+				// The header stores the bundle's canonical
+				// `workspace_id`, never the requested string.
+				let bundle = match self.workspace_resolver() {
+					Some(resolver) => {
+						let requested = params.workspace.as_deref().unwrap_or("");
+						Some(resolver.resolve(requested).await?)
+					},
+					None => {
+						let workspace = params
+							.workspace
+							.unwrap_or_else(|| self.config.default_workspace.clone());
+						if workspace != self.config.default_workspace {
+							return Err(ApiError::invalid_request("unsupported workspace"));
+						}
+						None
+					},
+				};
+				let stored_workspace = match &bundle {
+					Some(bundle) => bundle.workspace_id.clone(),
+					None => self.config.default_workspace.clone(),
+				};
 				let _lifecycle = self.lifecycle_gate.lock().await;
 				self.close_active().await;
 				let session_id = unique_id("s");
-				self.store.create(&session_id, &workspace).await?;
-				let snapshot = self.open_session(&session_id).await?;
+				self.store.create(&session_id, &stored_workspace).await?;
+				let snapshot = self.open_session_with_bundle(&session_id, bundle).await?;
 				Ok(json!({"session": snapshot}))
 			},
 			"session.open" => {
@@ -2143,7 +2176,12 @@ impl AppHost {
 				let was_active = self.close_active_if(&params.session_id).await;
 				match self.store.delete(&params.session_id).await {
 					Ok(()) => {
-						if let Some(port) = self.eval_kernel_port() {
+						// Dispose only on success: a failed delete that
+						// restores the active actor must keep its kernel
+						// (and the resolver cache entry) alive.
+						if let Some(resolver) = self.workspace_resolver() {
+							resolver.dispose_session(&params.session_id).await;
+						} else if let Some(port) = self.eval_kernel_port() {
 							port.dispose_session(&params.session_id).await;
 						}
 						Ok(json!({"deleted": true}))
@@ -2312,7 +2350,9 @@ impl AppHost {
 		// Retained eval kernels belong to sessions other than the
 		// active one too; dispose them all or the processes outlive
 		// the host.
-		if let Some(port) = self.eval_kernel_port() {
+		if let Some(resolver) = self.workspace_resolver() {
+			resolver.dispose_all().await;
+		} else if let Some(port) = self.eval_kernel_port() {
 			port.dispose_all().await;
 		}
 	}
@@ -2525,6 +2565,22 @@ impl AppHost {
 	}
 
 	async fn open_session(&self, session_id: &str) -> Result<SessionSnapshot> {
+		self.open_session_with_bundle(session_id, None).await
+	}
+
+	/// Open with an optional pre-resolved bundle (`session.create`
+	/// resolves before the lifecycle gate so the canonical id can be
+	/// stored). Without one, the bundle resolves from the stored header
+	/// after the corrupt branch below — so a corrupt read-only open
+	/// never touches the resolver, and a resolution failure there
+	/// leaves no actor (the caller already closed the previous active
+	/// session; close-then-fail is accepted). With no resolver, the
+	/// singleton ports (and `set_eval_kernel`) are used unchanged.
+	async fn open_session_with_bundle(
+		&self,
+		session_id: &str,
+		preset: Option<WorkspaceBundle>,
+	) -> Result<SessionSnapshot> {
 		let opened = self.store.open_writer(session_id).await?;
 		let OpenedSession { header, events, writer, corrupt } = opened;
 		// Single forward pass over the journal: history, interrupted
@@ -2617,6 +2673,29 @@ impl AppHost {
 			self.close_active().await;
 			return Ok(snapshot);
 		}
+		let bundle = match preset {
+			Some(bundle) => Some(bundle),
+			None => match self.workspace_resolver() {
+				Some(resolver) => Some(resolver.resolve_open(&snapshot.header.workspace).await?),
+				None => None,
+			},
+		};
+		let (workspace, workspace_name, shell, file_search, eval_kernel) = match bundle {
+			Some(bundle) => (
+				bundle.workspace,
+				bundle.workspace_id,
+				bundle.shell,
+				bundle.file_search,
+				bundle.eval_kernel,
+			),
+			None => (
+				self.workspace.clone(),
+				snapshot.header.workspace.clone(),
+				self.shell.clone(),
+				self.file_search.clone(),
+				self.eval_kernel_port(),
+			),
+		};
 		let (tx, rx) = mpsc::channel(16);
 		let cancel_slot: CancelSlot = Arc::new(Mutex::new(None));
 		let mut actor = SessionActor::new(
@@ -2627,10 +2706,10 @@ impl AppHost {
 			actor_context,
 			todo_phases,
 			self.model.clone(),
-			self.workspace.clone(),
-			snapshot.header.workspace.clone(),
-			self.shell.clone(),
-			self.file_search.clone(),
+			workspace,
+			workspace_name,
+			shell,
+			file_search,
 			self.policy.clone(),
 			self.approval.clone(),
 			self.sink.clone(),
@@ -2640,7 +2719,7 @@ impl AppHost {
 		);
 		actor.ask = self.ask.clone();
 		actor.web_search = self.web_search.clone();
-		actor.eval_kernel = self.eval_kernel_port();
+		actor.eval_kernel = eval_kernel;
 		actor
 			.rewind_tracker
 			.lock()
@@ -7906,5 +7985,471 @@ mod tests {
 				.all(|execution| execution.duration_ms.is_some()),
 			"every concurrent execution must carry measured duration: {executions:?}"
 		);
+	}
+
+	// ---- C1c workspace resolver fakes/tests ----
+
+	#[derive(Default)]
+	struct FakeEvalKernel {
+		disposed_sessions: Arc<Mutex<Vec<String>>>,
+		dispose_all_calls: Arc<Mutex<usize>>,
+	}
+
+	#[async_trait::async_trait]
+	impl EvalKernelPort for FakeEvalKernel {
+		async fn eval_python(
+			&self,
+			_request: crate::ports::EvalKernelRequest,
+		) -> Result<crate::ports::EvalKernelOutcome> {
+			Ok(crate::ports::EvalKernelOutcome {
+				output: String::new(),
+				exit_code: Some(0),
+				timed_out: false,
+				truncated: false,
+				persistent: false,
+			})
+		}
+
+		async fn dispose_session(&self, session_id: &str) {
+			self.disposed_sessions.lock().expect("disposed").push(session_id.to_string());
+		}
+
+		async fn dispose_all(&self) {
+			*self.dispose_all_calls.lock().expect("dispose_all") += 1;
+		}
+	}
+
+	fn clone_fake_bundle(bundle: &WorkspaceBundle) -> WorkspaceBundle {
+		WorkspaceBundle {
+			workspace_id: bundle.workspace_id.clone(),
+			workspace: Arc::clone(&bundle.workspace),
+			shell: Arc::clone(&bundle.shell),
+			file_search: Arc::clone(&bundle.file_search),
+			eval_kernel: bundle.eval_kernel.clone(),
+		}
+	}
+
+	/// Bundle whose workspace/file_search both expose `marker.txt`
+	/// containing `marker`, so a `read` tool call proves which bundle
+	/// the actor was built from.
+	fn fake_bundle(id: &str, marker: &str) -> WorkspaceBundle {
+		let mut files: HashMap<String, String> = HashMap::new();
+		files.insert("marker.txt".to_string(), marker.to_string());
+		WorkspaceBundle {
+			workspace_id: id.to_string(),
+			workspace: Arc::new(MemoryWorkspace {
+				files: Mutex::new(files.clone()),
+				external: Vec::new(),
+				write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
+				removed_files: Arc::new(Mutex::new(Vec::new())),
+			}),
+			shell: Arc::new(MemoryShell),
+			file_search: Arc::new(MemoryFileSearch { files: Mutex::new(files) }),
+			eval_kernel: Some(Arc::new(FakeEvalKernel::default())),
+		}
+	}
+
+	struct FakeResolver {
+		bundles: HashMap<String, WorkspaceBundle>,
+		default_id: String,
+		resolve_calls: Arc<Mutex<Vec<String>>>,
+		disposed_sessions: Arc<Mutex<Vec<String>>>,
+		dispose_all_calls: Arc<Mutex<usize>>,
+	}
+
+	#[async_trait::async_trait]
+	impl WorkspaceResolver for FakeResolver {
+		async fn resolve(&self, requested: &str) -> Result<WorkspaceBundle> {
+			self.resolve_calls.lock().expect("resolve calls").push(requested.to_string());
+			let id = if requested.is_empty() || requested == "default" {
+				self.default_id.as_str()
+			} else {
+				requested
+			};
+			self.bundles
+				.get(id)
+				.map(clone_fake_bundle)
+				.ok_or_else(|| ApiError::invalid_request("unsupported workspace"))
+		}
+
+		async fn dispose_session(&self, session_id: &str) {
+			self.disposed_sessions.lock().expect("disposed").push(session_id.to_string());
+		}
+
+		async fn dispose_all(&self) {
+			*self.dispose_all_calls.lock().expect("dispose_all") += 1;
+		}
+	}
+
+	fn fake_resolver() -> Arc<FakeResolver> {
+		let mut bundles: HashMap<String, WorkspaceBundle> = HashMap::new();
+		for id in ["/ws/default", "/ws/a", "/ws/b"] {
+			bundles.insert(id.to_string(), fake_bundle(id, &format!("marker:{id}")));
+		}
+		Arc::new(FakeResolver {
+			bundles,
+			default_id: "/ws/default".to_string(),
+			resolve_calls: Arc::new(Mutex::new(Vec::new())),
+			disposed_sessions: Arc::new(Mutex::new(Vec::new())),
+			dispose_all_calls: Arc::new(Mutex::new(0)),
+		})
+	}
+
+	fn text_responses(texts: &[&str]) -> std::collections::VecDeque<ModelResponse> {
+		texts
+			.iter()
+			.map(|text| ModelResponse {
+				text: (*text).to_string(),
+				tool_calls: Vec::new(),
+				reasoning: String::new(),
+				usage: None,
+				finish_reason: Some("stop".to_string()),
+			})
+			.collect()
+	}
+
+	fn resolver_host(
+		store: Arc<dyn SessionLog>,
+		sink_events: Arc<Mutex<Vec<AgentEvent>>>,
+		responses: std::collections::VecDeque<ModelResponse>,
+		resolver: Arc<FakeResolver>,
+	) -> Arc<AppHost> {
+		let host = AppHost::new(
+			store,
+			Arc::new(ScriptedModel {
+				responses: Mutex::new(responses),
+				requests: Arc::new(Mutex::new(Vec::new())),
+			}),
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: sink_events }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		);
+		host.set_workspace_resolver(Some(resolver));
+		host
+	}
+
+	async fn header_workspace(host: &AppHost, params: Value) -> String {
+		let created = host.execute("session.create", params).await.expect("create");
+		created["session"]["header"]["workspace"].as_str().expect("workspace").to_string()
+	}
+
+	async fn session_status(host: &AppHost, session_id: &str) -> Value {
+		host.execute("session.status", json!({"session_id": session_id}))
+			.await
+			.expect("status")
+	}
+
+	#[tokio::test]
+	async fn resolver_create_writes_canonical_header_and_rejects_before_close() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let resolver = fake_resolver();
+		let host = resolver_host(
+			Arc::new(MemorySessionLog::default()),
+			Arc::clone(&sink_events),
+			text_responses(&[]),
+			Arc::clone(&resolver),
+		);
+		// Missing, empty, and literal "default" all select the default
+		// bundle on the create path; the header stores its canonical id.
+		assert_eq!(header_workspace(&host, json!({})).await, "/ws/default");
+		assert_eq!(header_workspace(&host, json!({"workspace": ""})).await, "/ws/default");
+		assert_eq!(header_workspace(&host, json!({"workspace": "default"})).await, "/ws/default");
+		assert_eq!(header_workspace(&host, json!({"workspace": "/ws/a"})).await, "/ws/a");
+		let active_id = {
+			let created =
+				host.execute("session.create", json!({"workspace": "/ws/b"})).await.expect("create b");
+			created["session"]["header"]["session_id"].as_str().expect("id").to_string()
+		};
+		// A non-allowlisted workspace rejects before lifecycle/close:
+		// the active session must survive untouched.
+		let error = host
+			.execute("session.create", json!({"workspace": "/ws/evil"}))
+			.await
+			.expect_err("non-allowlisted must fail");
+		assert_eq!(error.code, ErrorCode::InvalidRequest);
+		assert_eq!(error.message, "unsupported workspace");
+		let status = session_status(&host, &active_id).await;
+		assert_eq!(status["active"], true, "active session untouched: {status}");
+		assert_eq!(status["matched"], true, "active session untouched: {status}");
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn resolver_open_switches_bundles_and_rejects_legacy_default_header() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let resolver = fake_resolver();
+		let store = Arc::new(MemorySessionLog::default());
+		let host = resolver_host(
+			store.clone(),
+			Arc::clone(&sink_events),
+			text_responses(&[]),
+			Arc::clone(&resolver),
+		);
+		let created_a =
+			host.execute("session.create", json!({"workspace": "/ws/a"})).await.expect("create a");
+		let id_a = created_a["session"]["header"]["session_id"].as_str().expect("id a").to_string();
+		let created_b =
+			host.execute("session.create", json!({"workspace": "/ws/b"})).await.expect("create b");
+		let id_b = created_b["session"]["header"]["session_id"].as_str().expect("id b").to_string();
+
+		// Open resolves from the stored canonical header and switches.
+		let opened = host.execute("session.open", json!({"session_id": id_a})).await.expect("open a");
+		assert_eq!(opened["session"]["header"]["workspace"], "/ws/a");
+		assert_eq!(session_status(&host, &id_a).await["active"], true);
+
+		// Legacy literal "default" headers are never aliased on open,
+		// and the previous active session is closed (close-then-fail).
+		store.create("s-legacy", "default").await.expect("seed legacy");
+		let error = host
+			.execute("session.open", json!({"session_id": "s-legacy"}))
+			.await
+			.expect_err("legacy default header must fail");
+		assert_eq!(error.code, ErrorCode::InvalidRequest);
+		assert_eq!(error.message, "unsupported workspace");
+		assert!(
+			!resolver.resolve_calls.lock().expect("calls").iter().any(|c| c == "default"),
+			"resolve must not be called for a legacy default header"
+		);
+		assert_eq!(session_status(&host, &id_a).await["active"], false);
+		assert_eq!(session_status(&host, &id_b).await["active"], false);
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn resolver_actor_uses_bundle_workspace_after_switch() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let store = Arc::new(MemorySessionLog::default());
+		let read_then_done = |marker_call: &str| {
+			[
+				ModelResponse {
+					text: String::new(),
+					tool_calls: vec![ToolCall {
+						id: marker_call.to_string(),
+						name: "read".to_string(),
+						arguments: json!({"path": "marker.txt"}),
+					}],
+					reasoning: String::new(),
+					usage: None,
+					finish_reason: Some("stop".to_string()),
+				},
+				ModelResponse {
+					text: "done".to_string(),
+					tool_calls: Vec::new(),
+					reasoning: String::new(),
+					usage: None,
+					finish_reason: Some("stop".to_string()),
+				},
+			]
+		};
+		let mut responses: std::collections::VecDeque<ModelResponse> =
+			read_then_done("c-a").into_iter().chain(read_then_done("c-b")).collect();
+		let host = resolver_host(
+			store.clone(),
+			Arc::clone(&sink_events),
+			std::mem::take(&mut responses),
+			fake_resolver(),
+		);
+		for (workspace, marker) in [("/ws/a", "marker:/ws/a"), ("/ws/b", "marker:/ws/b")] {
+			let created = host
+				.execute("session.create", json!({"workspace": workspace}))
+				.await
+				.expect("create");
+			let session_id =
+				created["session"]["header"]["session_id"].as_str().expect("id").to_string();
+			host.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "read marker", "model": "m"}),
+			)
+			.await
+			.expect("prompt");
+			wait_for_completed(&sink_events, if workspace == "/ws/a" { 1 } else { 2 }).await;
+			let events = stored_events(&store, &session_id);
+			let contents: Vec<&str> = events
+				.iter()
+				.filter_map(|event| match &event.kind {
+					EventKind::ToolResult { data, .. } => data.content.as_deref(),
+					_ => None,
+				})
+				.collect();
+			assert!(
+				contents.iter().any(|content| content.contains(marker)),
+				"{workspace} actor must read its bundle workspace ({marker:?}), got {contents:?}"
+			);
+		}
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn absent_resolver_preserves_singleton_fallback_semantics() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let store = Arc::new(MemorySessionLog::default());
+		let host = test_host(store.clone(), Arc::clone(&sink_events), &[]);
+		let kernel = Arc::new(FakeEvalKernel::default());
+		let kernel_port: Arc<dyn EvalKernelPort> = kernel.clone();
+		host.set_eval_kernel(Some(kernel_port));
+
+		// Default create still stores the config default workspace.
+		assert_eq!(header_workspace(&host, json!({})).await, "default");
+		assert_eq!(header_workspace(&host, json!({"workspace": "default"})).await, "default");
+		let error = host
+			.execute("session.create", json!({"workspace": "/ws/a"}))
+			.await
+			.expect_err("absent resolver keeps the singleton restriction");
+		assert_eq!(error.code, ErrorCode::InvalidRequest);
+		assert_eq!(error.message, "unsupported workspace");
+		host.shutdown().await;
+		assert_eq!(*kernel.dispose_all_calls.lock().expect("all"), 1);
+	}
+
+	#[tokio::test]
+	async fn resolver_delete_and_shutdown_fan_out_only_on_success() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let resolver = fake_resolver();
+		let host = resolver_host(
+			Arc::new(MemorySessionLog::default()),
+			Arc::clone(&sink_events),
+			text_responses(&[]),
+			Arc::clone(&resolver),
+		);
+		let created =
+			host.execute("session.create", json!({"workspace": "/ws/a"})).await.expect("create");
+		let session_id = created["session"]["header"]["session_id"].as_str().expect("id").to_string();
+
+		// Failed delete: no disposal fan-out.
+		host.execute("session.delete", json!({"session_id": "s-nope"}))
+			.await
+			.expect_err("missing delete");
+		assert!(resolver.disposed_sessions.lock().expect("disposed").is_empty());
+		assert_eq!(session_status(&host, &session_id).await["active"], true);
+
+		host.execute("session.delete", json!({"session_id": session_id})).await.expect("delete");
+		assert_eq!(
+			resolver.disposed_sessions.lock().expect("disposed").clone(),
+			vec![session_id.clone()]
+		);
+		host.shutdown().await;
+		assert_eq!(*resolver.dispose_all_calls.lock().expect("all"), 1);
+	}
+
+	struct ConflictDeleteStore {
+		inner: Arc<MemorySessionLog>,
+	}
+
+	#[async_trait::async_trait]
+	impl SessionLog for ConflictDeleteStore {
+		async fn list(&self) -> Result<Vec<SessionSummary>> {
+			self.inner.list().await
+		}
+
+		async fn create(&self, session_id: &str, workspace: &str) -> Result<SessionHeader> {
+			self.inner.create(session_id, workspace).await
+		}
+
+		async fn open_writer(&self, session_id: &str) -> Result<OpenedSession> {
+			self.inner.open_writer(session_id).await
+		}
+
+		async fn delete(&self, _session_id: &str) -> Result<()> {
+			Err(ApiError::conflict("injected delete conflict"))
+		}
+
+		async fn fork(
+			&self,
+			source_session_id: &str,
+			new_session_id: &str,
+			at_seq: Option<u64>,
+		) -> Result<SessionHeader> {
+			self.inner.fork(source_session_id, new_session_id, at_seq).await
+		}
+	}
+
+	#[tokio::test]
+	async fn conflict_failed_delete_restores_active_without_resolver_disposal() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let resolver = fake_resolver();
+		let inner = Arc::new(MemorySessionLog::default());
+		inner.create("s-conflict", "/ws/a").await.expect("seed");
+		let host = resolver_host(
+			Arc::new(ConflictDeleteStore { inner }),
+			Arc::clone(&sink_events),
+			text_responses(&[]),
+			Arc::clone(&resolver),
+		);
+		host.execute("session.open", json!({"session_id": "s-conflict"})).await.expect("open");
+		assert_eq!(session_status(&host, "s-conflict").await["active"], true);
+
+		let error = host
+			.execute("session.delete", json!({"session_id": "s-conflict"}))
+			.await
+			.expect_err("injected conflict must surface");
+		assert_eq!(error.code, ErrorCode::Conflict);
+		// The restore reopened the actor through the resolver bundle;
+		// no disposal fan-out may have fired for the failed delete.
+		assert_eq!(session_status(&host, "s-conflict").await["active"], true);
+		assert!(resolver.disposed_sessions.lock().expect("disposed").is_empty());
+		host.shutdown().await;
+	}
+
+	struct CorruptOnOpenStore {
+		inner: Arc<MemorySessionLog>,
+	}
+
+	#[async_trait::async_trait]
+	impl SessionLog for CorruptOnOpenStore {
+		async fn list(&self) -> Result<Vec<SessionSummary>> {
+			self.inner.list().await
+		}
+
+		async fn create(&self, session_id: &str, workspace: &str) -> Result<SessionHeader> {
+			self.inner.create(session_id, workspace).await
+		}
+
+		async fn open_writer(&self, session_id: &str) -> Result<OpenedSession> {
+			let mut opened = self.inner.open_writer(session_id).await?;
+			opened.corrupt = true;
+			Ok(opened)
+		}
+
+		async fn delete(&self, session_id: &str) -> Result<()> {
+			self.inner.delete(session_id).await
+		}
+
+		async fn fork(
+			&self,
+			source_session_id: &str,
+			new_session_id: &str,
+			at_seq: Option<u64>,
+		) -> Result<SessionHeader> {
+			self.inner.fork(source_session_id, new_session_id, at_seq).await
+		}
+	}
+
+	#[tokio::test]
+	async fn corrupt_open_branch_never_calls_the_resolver() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let resolver = fake_resolver();
+		let inner = Arc::new(MemorySessionLog::default());
+		inner.create("s-corrupt", "/ws/a").await.expect("seed corrupt");
+		let host = resolver_host(
+			Arc::new(CorruptOnOpenStore { inner }),
+			Arc::clone(&sink_events),
+			text_responses(&[]),
+			Arc::clone(&resolver),
+		);
+		let opened = host
+			.execute("session.open", json!({"session_id": "s-corrupt"}))
+			.await
+			.expect("corrupt open is read-only success");
+		assert_eq!(opened["session"]["corrupt"], true);
+		assert!(
+			resolver.resolve_calls.lock().expect("calls").is_empty(),
+			"corrupt branch must return before any resolver call"
+		);
+		assert_eq!(session_status(&host, "s-corrupt").await["active"], false);
+		host.shutdown().await;
 	}
 }
