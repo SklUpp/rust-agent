@@ -9,7 +9,10 @@ use crate::{
 		truncate_text,
 	},
 	domain::{ApiError, ErrorCode, Result, unique_id},
-	ports::{EvalKernelRequest, Tool, ToolContext, ToolExecution, is_cancelled},
+	ports::{
+		EvalKernelOutcome, EvalKernelRequest, ShellOutput, Tool, ToolContext, ToolExecution,
+		is_cancelled,
+	},
 };
 
 /// `eval` tool: python3 cell via the host [`EvalKernelPort`] when one is
@@ -95,6 +98,9 @@ impl Tool for EvalTool {
 				};
 				match port.eval_python(request).await {
 					Ok(outcome) => {
+						if outcome.cancelled {
+							return Ok(cancelled_execution_from_outcome(&outcome, max));
+						}
 						return Ok(execution_from_output(
 							outcome.output,
 							outcome.exit_code,
@@ -165,6 +171,9 @@ impl Tool for EvalTool {
 				.await;
 			let _ = ctx.workspace.remove_file(&rel).await;
 			let output = outcome?;
+			if output.cancelled {
+				return Ok(cancelled_execution(&output, max, true));
+			}
 			Ok(execution_from_output(
 				combine_output(&output),
 				output.exit_code,
@@ -175,6 +184,59 @@ impl Tool for EvalTool {
 				true,
 			))
 		})
+	}
+}
+
+/// Cancelled stateless shell cell: preserve partial output and annotate
+/// it with the OMP notice instead of falling into the missing-exit path.
+fn cancelled_execution(output: &ShellOutput, max: usize, stateless: bool) -> ToolExecution {
+	cancelled_execution_from_parts(combine_output(output), output.truncated, max, stateless)
+}
+
+/// Cancelled kernel-port cell: same preservation as the shell path,
+/// taken from the outcome's collected partial output.
+fn cancelled_execution_from_outcome(outcome: &EvalKernelOutcome, max: usize) -> ToolExecution {
+	cancelled_execution_from_parts(
+		outcome.output.clone(),
+		outcome.truncated,
+		max,
+		!outcome.persistent,
+	)
+}
+
+fn cancelled_execution_from_parts(
+	combined: String,
+	truncated_flag: bool,
+	max: usize,
+	stateless: bool,
+) -> ToolExecution {
+	let (mut content, truncated) = truncate_text(&combined, max);
+	let notice = "[Command cancelled]";
+	if content.is_empty() {
+		content.push_str(notice);
+	} else if content.ends_with('\n') {
+		content.push_str(notice);
+	} else {
+		content.push_str("\n\n");
+		content.push_str(notice);
+	}
+	let mut details = json!({
+		"language": "py",
+		"stateless": stateless,
+		"cancelled": true,
+	});
+	if !stateless {
+		details["persistent"] = json!(true);
+	}
+	ToolExecution {
+		ok: false,
+		content: Some(content),
+		error: Some(ApiError::cancelled()),
+		truncated: truncated || truncated_flag,
+		edit_context_before: None,
+		edit_context_after: None,
+		details: Some(details),
+		duration_ms: None,
 	}
 }
 
@@ -378,6 +440,7 @@ mod tests {
 			output: output.to_string(),
 			exit_code,
 			timed_out: false,
+			cancelled: false,
 			truncated: false,
 			persistent,
 		}
@@ -440,6 +503,33 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn port_cancelled_outcome_preserves_partial_output() {
+		let mut cancelled = outcome("partial line\n", None, true);
+		cancelled.cancelled = true;
+		cancelled.truncated = true;
+		let port: Arc<dyn EvalKernelPort> = Arc::new(FakePort {
+			recorded: Arc::new(Mutex::new(Vec::new())),
+			respond: Ok(cancelled),
+		});
+		let (ctx, _cancel_tx) = test_ctx(Some(port));
+		let execution = EvalTool
+			.execute(&ctx, json!({"language": "py", "code": "print('partial line')"}))
+			.await
+			.expect("cancelled execution");
+		assert!(!execution.ok);
+		assert_eq!(execution.error.expect("error").code, ErrorCode::Cancelled);
+		assert_eq!(
+			execution.content.as_deref(),
+			Some("partial line\n[Command cancelled]")
+		);
+		assert!(execution.truncated);
+		let details = execution.details.expect("details");
+		assert_eq!(details["cancelled"], true);
+		assert_eq!(details["stateless"], false);
+		assert_eq!(details["persistent"], true);
+	}
+
+	#[tokio::test]
 	async fn no_port_uses_shell_path() {
 		let (ctx, _cancel_tx) = test_ctx(None);
 		let error = EvalTool
@@ -476,6 +566,39 @@ mod tests {
 			.await
 			.expect_err("port error");
 		assert_eq!(error.code, ErrorCode::Internal);
+	}
+
+	#[test]
+	fn cancelled_shell_preserves_partial_output() {
+		let output = ShellOutput {
+			stdout: "partial line\n".to_string(),
+			stderr: String::new(),
+			exit_code: None,
+			truncated: true,
+			timed_out: false,
+			cancelled: true,
+		};
+		let execution = cancelled_execution(&output, 4096, true);
+		assert!(!execution.ok);
+		assert_eq!(execution.error.expect("error").code, ErrorCode::Cancelled);
+		assert_eq!(
+			execution.content.as_deref(),
+			Some("partial line\n[Command cancelled]")
+		);
+		assert!(execution.truncated);
+		let details = execution.details.expect("details");
+		assert_eq!(details["cancelled"], true);
+
+		let empty = ShellOutput {
+			stdout: String::new(),
+			stderr: String::new(),
+			exit_code: None,
+			truncated: false,
+			timed_out: false,
+			cancelled: true,
+		};
+		let execution = cancelled_execution(&empty, 4096, true);
+		assert_eq!(execution.content.as_deref(), Some("[Command cancelled]"));
 	}
 
 	#[test]

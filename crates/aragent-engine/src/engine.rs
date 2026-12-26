@@ -8198,6 +8198,7 @@ mod tests {
 				output: String::new(),
 				exit_code: Some(0),
 				timed_out: false,
+				cancelled: false,
 				truncated: false,
 				persistent: false,
 			})

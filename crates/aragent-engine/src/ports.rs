@@ -1017,12 +1017,15 @@ pub struct EvalKernelRequest {
 
 /// Settled kernel cell: combined stdout/stderr text plus the exit shape
 /// the shell eval path already reports (`exit_code`/`timed_out`/`truncated`).
-/// `persistent` marks a retained (session-mode) kernel.
+/// `persistent` marks a retained (session-mode) kernel. `cancelled` marks
+/// a user-cancelled cell: `exit_code` is `None` and `output` holds the
+/// partial output collected before cancellation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvalKernelOutcome {
 	pub output: String,
 	pub exit_code: Option<i32>,
 	pub timed_out: bool,
+	pub cancelled: bool,
 	pub truncated: bool,
 	pub persistent: bool,
 }

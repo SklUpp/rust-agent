@@ -659,15 +659,18 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn cancellation_maps_to_cancelled_error() {
+	async fn cancellation_returns_cancelled_output_with_partial() {
 		let workspace = temp_workspace();
 		let shell = PiShellAdapter::new(workspace.clone(), 30_000, 1024).expect("shell");
 		let (tx, rx) = watch::channel(false);
-		let handle = tokio::spawn(async move { shell.exec("sleep 30", None, rx).await });
+		let handle = tokio::spawn(async move { shell.exec("printf partial; sleep 30", None, rx).await });
 		tokio::time::sleep(Duration::from_millis(50)).await;
 		let _ = tx.send(true);
-		let result = handle.await.expect("join");
-		assert_eq!(result.expect_err("cancelled").code, ErrorCode::Cancelled);
+		let output = handle.await.expect("join").expect("cancelled output");
+		assert!(output.cancelled);
+		assert_eq!(output.exit_code, None);
+		assert!(!output.timed_out);
+		assert!(output.stdout.contains("partial"), "partial output preserved: {:?}", output.stdout);
 		let _ = std::fs::remove_dir_all(workspace);
 	}
 

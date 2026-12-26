@@ -330,16 +330,24 @@ impl EvalKernelPort for AndroidEvalKernel {
 		let outcome = match outcome {
 			Ok(outcome) => outcome,
 			Err(error) => {
-				// A cancel that landed during startup/execute surfaces as a
-				// kernel/internal error; report the cancellation itself.
+				// Cancel paths below startup normally settle as a cancelled
+				// outcome carrying partial output; this fallback covers
+				// errors with no collector reachable. Report the
+				// cancellation itself, after timeout.
 				if !timed_out.load(Ordering::SeqCst) && is_cancelled(&request.cancel) {
 					return Err(ApiError::cancelled());
 				}
 				return Err(error);
 			},
 		};
+		if outcome.cancelled {
+			return Ok(outcome);
+		}
 		if !outcome.timed_out && is_cancelled(&request.cancel) {
-			return Err(ApiError::cancelled());
+			let mut outcome = outcome;
+			outcome.cancelled = true;
+			outcome.exit_code = None;
+			return Ok(outcome);
 		}
 		Ok(outcome)
 	}
@@ -388,6 +396,9 @@ impl AndroidEvalKernel {
 				if timed_out.load(Ordering::SeqCst) {
 					return Ok(timeout_outcome(String::new(), false, false));
 				}
+				if token.is_cancelled() {
+					return Ok(cancelled_outcome(String::new(), false, false));
+				}
 				return Err(map_eval_error(error));
 			},
 		};
@@ -428,6 +439,9 @@ impl AndroidEvalKernel {
 				if timed_out.load(Ordering::SeqCst) {
 					return Ok(timeout_outcome(String::new(), true, false));
 				}
+				if token.is_cancelled() {
+					return Ok(cancelled_outcome(String::new(), true, false));
+				}
 				return Err(map_eval_error(error));
 			},
 		};
@@ -436,7 +450,25 @@ impl AndroidEvalKernel {
 }
 
 fn timeout_outcome(output: String, persistent: bool, truncated: bool) -> EvalKernelOutcome {
-	EvalKernelOutcome { output, exit_code: None, timed_out: true, truncated, persistent }
+	EvalKernelOutcome {
+		output,
+		exit_code: None,
+		timed_out: true,
+		cancelled: false,
+		truncated,
+		persistent,
+	}
+}
+
+fn cancelled_outcome(output: String, persistent: bool, truncated: bool) -> EvalKernelOutcome {
+	EvalKernelOutcome {
+		output,
+		exit_code: None,
+		timed_out: false,
+		cancelled: true,
+		truncated,
+		persistent,
+	}
 }
 
 async fn execute_on(
@@ -451,7 +483,7 @@ async fn execute_on(
 	let collector = Arc::new(CellCollector::new(request.max_output_bytes));
 	let chunk_collector = Arc::clone(&collector);
 	let display_collector = Arc::clone(&collector);
-	let result = kernel
+	let result = match kernel
 		.execute(
 			&request.code,
 			KernelExecuteOptions {
@@ -460,7 +492,7 @@ async fn execute_on(
 				env: cell_env,
 				silent: false,
 				store_history: true,
-				cancellation: token,
+				cancellation: token.clone(),
 				on_chunk: Some(Box::new(move |chunk: &str| chunk_collector.push(chunk))),
 				on_display: Some(Box::new(move |output: EvalDisplayOutput| {
 					display_collector.push_display(output);
@@ -468,7 +500,18 @@ async fn execute_on(
 			},
 		)
 		.await
-		.map_err(map_eval_error)?;
+	{
+		Ok(result) => result,
+		Err(error) => {
+			if timed_out.load(Ordering::SeqCst) {
+				return Ok(timeout_outcome(collector.text(), persistent, collector.truncated()));
+			}
+			if token.is_cancelled() {
+				return Ok(cancelled_outcome(collector.text(), persistent, collector.truncated()));
+			}
+			return Err(map_eval_error(error));
+		},
+	};
 	if timed_out.load(Ordering::SeqCst) {
 		return Ok(timeout_outcome(collector.text(), persistent, collector.truncated()));
 	}
@@ -476,6 +519,9 @@ async fn execute_on(
 		&& let Some(error) = &result.error
 	{
 		collector.push(&format!("{}\n", error.value));
+	}
+	if token.is_cancelled() {
+		return Ok(cancelled_outcome(collector.text(), persistent, collector.truncated()));
 	}
 	let exit_code = match result.status {
 		KernelStatus::Ok => Some(0),
@@ -485,6 +531,7 @@ async fn execute_on(
 		output: collector.text(),
 		exit_code,
 		timed_out: false,
+		cancelled: false,
 		truncated: collector.truncated(),
 		persistent,
 	})
