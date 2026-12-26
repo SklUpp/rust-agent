@@ -27,6 +27,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -265,9 +267,9 @@ private fun StatusWaveDotIndicator(
         animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
         label = "status-wave-collapse",
     )
-    val phase: Float = if (working) {
+    val phaseState = if (working) {
         val waveTransition = rememberInfiniteTransition(label = "status-wave-phase")
-        val animatedPhase by waveTransition.animateFloat(
+        waveTransition.animateFloat(
             initialValue = 0f,
             targetValue = (2 * PI).toFloat(),
             animationSpec = infiniteRepeatable(
@@ -276,15 +278,14 @@ private fun StatusWaveDotIndicator(
             ),
             label = "status-wave-phase",
         )
-        animatedPhase
     } else {
-        0f
+        remember { mutableFloatStateOf(0f) }
     }
     Canvas(modifier = modifier.size(width = dotSize + step * 2, height = dotSize + amplitude * 2)) {
         val dotPx = dotSize.toPx()
         val stepPx = step.toPx()
         val amplitudePx = amplitude.toPx()
-        statusWaveDots(collapse = collapse, phase = phase).forEach { dot ->
+        statusWaveDots(collapse = collapse, phase = phaseState.value).forEach { dot ->
             drawCircle(
                 color = color.copy(alpha = dot.alpha),
                 radius = (dotPx / 2f) * dot.scale,

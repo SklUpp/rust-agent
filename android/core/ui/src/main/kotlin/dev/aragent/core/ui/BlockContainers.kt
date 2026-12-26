@@ -427,7 +427,7 @@ fun ScrollableBlockBody(
             // scrolling gestures on the content stay uncontested.
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .matchParentSize()
                     .drawBehind {
                         val (fadeTop, fadeBottom) =
                             scrollFadeEdges(scrollState.value, scrollState.maxValue)

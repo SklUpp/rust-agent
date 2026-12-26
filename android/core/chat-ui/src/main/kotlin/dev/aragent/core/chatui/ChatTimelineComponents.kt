@@ -605,7 +605,7 @@ private fun ThinkingBlock(
                     modifier = Modifier.fillMaxWidth(),
                     expanded = true,
                     maxHeight = LocalBlockMaxHeight.current,
-                    fadeColor = MaterialTheme.colorScheme.surface,
+                    fadeColor = MaterialTheme.colorScheme.background,
                 ) {
                     partsBody()
                 }
