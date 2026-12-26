@@ -1,9 +1,10 @@
 name: Android APK
 
-# Standalone Android APK agent: Rust host tests, Go router tests, 16 KB-aligned
-# native libs (libaragent.so + librouter.so), PEP 738 CPython and QuickJS-ng
-# eval runtimes (libaragent_py.so/libaragent_qjs.so + python314.zip), D83
-# license audit, and the debug APK built by Gradle. Toolchain/NDK/Go pins live
+# Single CI on main: Rust host tests, lint (rustfmt/clippy, ktlint/detekt),
+# Go router tests, 16 KB-aligned native libs (libaragent.so + librouter.so),
+# PEP 738 CPython and QuickJS-ng eval runtimes (libaragent_py.so/
+# libaragent_qjs.so + python314.zip), D83 license audit, and the release APK
+# built by Gradle. (Former agent-ci.yml jobs were merged here.) Toolchain/NDK/Go pins live
 # in .github/versions.env (loaded per job after checkout). Go matches
 # CLIProxyAPI v8.1.17; Android builds pass -checklinkname=0 because
 # wlynxg/anet uses //go:linkname for net.zoneCache.
@@ -65,6 +66,21 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Compile Python runners and scripts
+        run: |
+          set -euo pipefail
+          python3 -m py_compile \
+            scripts/gen-protocol-dto.py \
+            scripts/enumerate-contracts.py \
+            .github/scripts/check-docs.py \
+            crates/aragent-android/src/eval_kernel/runners/runner.py \
+            crates/aragent-android/src/eval_kernel/runners/prelude_core.py \
+            crates/aragent-android/src/eval_kernel/runners/prelude_bridge.py \
+            crates/aragent-android/src/eval_kernel/runners/test_transform_cell.py
+      - name: Run eval magic transform regression tests
+        run: python3 crates/aragent-android/src/eval_kernel/runners/test_transform_cell.py
       - name: Load shared toolchain versions
         run: |
           set -euo pipefail
@@ -86,12 +102,91 @@ jobs:
         run: |
           cargo nextest run --no-fail-fast --locked -p aragent-engine -p aragent-android
 
+  rust-lint:
+    name: Rust format and clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Report-only first rollout: format/clippy findings do not gate APK yet.
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Load shared toolchain versions
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r key value || [ -n "$key" ]; do
+            case "$key" in ''|'#'*) continue ;; esac
+            value="${value%$'\r'}"
+            value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
+            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+          done < .github/versions.env
+      - name: Setup Rust toolchain
+        uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          rustup-cache-suffix: lint
+          cargo-cache-key: agent-ci-lint-v1
+      - name: Install rustfmt and clippy
+        run: rustup component add rustfmt clippy --toolchain "$RUST_TOOLCHAIN"
+      - name: Check Rust formatting
+        continue-on-error: true
+        run: cargo fmt -p aragent-engine -p aragent-android -- --check
+      - name: Run clippy (deny groups only)
+        continue-on-error: true
+        run: cargo clippy --locked -p aragent-engine -p aragent-android --all-targets
+
+  kotlin-lint:
+    name: Kotlin format and lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Report-only first rollout, matching rust-lint: findings do not gate the
+    # APK yet, but every push produces ktlint/detekt feedback.
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Cache Kotlin lint tools
+        id: kotlin-lint-cache
+        uses: actions/cache@v6
+        with:
+          path: .cache/kotlin-lint
+          key: ${{ runner.os }}-kotlin-lint-ktlint-2.0.0-detekt-1.23.8-v2
+      - name: Download ktlint and detekt
+        if: steps.kotlin-lint-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p .cache/kotlin-lint
+          curl -fL --retry 3 --retry-delay 5 \
+            -o .cache/kotlin-lint/ktlint.jar \
+            https://github.com/ktlint/ktlint/releases/download/2.0.0/ktlint
+          echo "863fb449dff3d682a28eef9d00efec86e7da80228a413a11d235eda7472478e5  .cache/kotlin-lint/ktlint.jar" | sha256sum -c -
+          curl -fL --retry 3 --retry-delay 5 \
+            -o .cache/kotlin-lint/detekt-cli.jar \
+            https://github.com/detekt/detekt/releases/download/v1.23.8/detekt-cli-1.23.8-all.jar
+          echo "2ce2ff952e150baf28a29cda70a363b0340b3e81a55f43e51ec5edffc3d066c1  .cache/kotlin-lint/detekt-cli.jar" | sha256sum -c -
+      - name: Run ktlint (report only)
+        continue-on-error: true
+        run: |
+          java -jar .cache/kotlin-lint/ktlint.jar "android/**/*.kt" "!**/build/**"
+      - name: Run detekt (report only)
+        continue-on-error: true
+        run: |
+          java -jar .cache/kotlin-lint/detekt-cli.jar \
+            --build-upon-default-config \
+            --input android \
+            --excludes '**/build/**'
+
   router-android:
     name: Go router tests & 16 KB librouter.so
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Load shared toolchain versions
         run: |
           set -euo pipefail
@@ -102,7 +197,7 @@ jobs:
             printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
           done < .github/versions.env
       - name: Install Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: router-android/go.sum
@@ -151,7 +246,7 @@ jobs:
             router-android/.cpa-src/internal/pluginhost/plugin_shim_android_arm64 \
             router-android/embed/cpa-opencode-go.so
       - name: Upload librouter.so
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: android-router-lib
           path: dist-native/librouter.so
@@ -167,7 +262,7 @@ jobs:
       QUICKJS_NG_VERSION: "v0.18.0"
       QUICKJS_NG_URL: "https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.18.0.tar.gz"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Load shared toolchain versions
         run: |
           set -euo pipefail
@@ -184,7 +279,7 @@ jobs:
           ndk-version: ${{ env.NDK_VERSION }}
       - name: Cache Python Android package
         id: python-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .cache/python-android/python-3.14.11-aarch64-linux-android.tar.gz
           key: ${{ runner.os }}-python-android-${{ env.PYTHON_ANDROID_VERSION }}-v1
@@ -198,7 +293,7 @@ jobs:
             "$PYTHON_ANDROID_URL"
       - name: Cache QuickJS-ng source
         id: quickjs-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .cache/quickjs-ng/v0.18.0.tar.gz
           key: ${{ runner.os }}-quickjs-ng-${{ env.QUICKJS_NG_VERSION }}-src-v1
@@ -356,13 +451,13 @@ jobs:
           du -sh "$JNI" "$ASSETS/python314.zip"
           ls -lh "$JNI"
       - name: Upload eval native libraries
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: android-native-eval
           path: android/agent-app/src/main/jniLibs/arm64-v8a/
           if-no-files-found: error
       - name: Upload Python stdlib zip
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: android-python-stdlib
           path: android/agent-app/src/main/assets/python314.zip
@@ -375,7 +470,7 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: stable
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Load shared toolchain versions
         run: |
           set -euo pipefail
@@ -390,7 +485,7 @@ jobs:
         with:
           tool: cargo-deny@0.20.2,cargo-about@0.8.2
       - name: Cache Cargo registry and advisory DB
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/advisory-db
@@ -400,7 +495,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-audit-
       - name: Install Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: router-android/go.sum
@@ -701,7 +796,7 @@ jobs:
           grep -qi 'Python Software Foundation' THIRD-PARTY-NOTICES.apk.txt
           grep -q 'Bundled QuickJS-NG v0.18.0: MIT' THIRD-PARTY-NOTICES.apk.txt
       - name: Upload APK third-party notices
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: android-apk-notices
           path: THIRD-PARTY-NOTICES.apk.txt
@@ -715,14 +810,18 @@ jobs:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check generated protocol DTOs
+        run: python3 scripts/gen-protocol-dto.py --check
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
       - name: Cache Android SDK 37.1
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ env.ANDROID_HOME }}/platforms/android-37.1
@@ -745,7 +844,7 @@ jobs:
             "$ANDROID_HOME/build-tools/37.0.0" \
             "$ANDROID_HOME/licenses" || true
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           cache-cleanup: on-success
@@ -754,7 +853,24 @@ jobs:
           set -euo pipefail
           chmod +x android/gradlew
           cd android
-          ./gradlew --no-daemon --build-cache --stacktrace testDebugUnitTest
+          ./gradlew --no-daemon --build-cache --stacktrace \
+            :agent-app:testDebugUnitTest \
+            :core:chat-ui:testDebugUnitTest \
+            :core:router-ui:testDebugUnitTest \
+            :core:ui:testDebugUnitTest \
+            :core:json:testDebugUnitTest
+      - name: Run Android lint (report only)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          cd android
+          ./gradlew --no-daemon --build-cache --stacktrace \
+            :agent-app:lintDebug \
+            :core:ui:lintDebug \
+            :core:chat-ui:lintDebug \
+            :core:router-ui:lintDebug \
+            :core:json:lintDebug \
+            :core:router-bridge:lintDebug
       - name: Compile legacy native module
         run: |
           set -euo pipefail
@@ -782,12 +898,12 @@ jobs:
             printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
           done < .github/versions.env
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
       - name: Cache Android SDK 37.1
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ env.ANDROID_HOME }}/platforms/android-37.1
@@ -810,7 +926,7 @@ jobs:
             "$ANDROID_HOME/build-tools/37.0.0" \
             "$ANDROID_HOME/licenses" || true
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           cache-cleanup: on-success
@@ -847,17 +963,17 @@ jobs:
           .github/scripts/check-16kb-elf.sh \
             "$TOOLCHAIN/llvm-readelf" dist-agent/libaragent_android.so
       - name: Download librouter.so
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: android-router-lib
           path: native-libs
       - name: Download eval native libraries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: android-native-eval
           path: native-eval-libs
       - name: Download Python stdlib zip
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: android-python-stdlib
           path: native-eval-libs/python-stdlib
@@ -907,7 +1023,7 @@ jobs:
           done
           ls -lh "$RELEASE_APK"
       - name: Upload Aragent APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: agent-apk
           path: |
