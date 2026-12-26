@@ -11,6 +11,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -248,5 +249,55 @@ class AskCoordinatorTest {
 
         assertEquals("a", state.value.ask?.requestId)
         assertEquals("boom", state.value.error)
+    }
+
+    private fun askQuestion(multi: Boolean, options: List<UiAskOption> = listOf(UiAskOption("x"))) =
+        UiAskQuestion(id = "q1", question = "Q?", options = options, multi = multi)
+
+    @Test
+    fun singleCustomSelectedEmptyBlocksAndTextAnswers() {
+        val q = askQuestion(multi = false)
+        assertFalse(isAskQuestionAnswered(q, listOf("x"), customSelected = true, customText = "  "))
+        assertTrue(isAskQuestionAnswered(q, emptyList(), customSelected = true, customText = "mine"))
+        assertTrue(isAskQuestionAnswered(q, listOf("x"), customSelected = false, customText = ""))
+        assertFalse(isAskQuestionAnswered(q, emptyList(), customSelected = false, customText = ""))
+    }
+
+    @Test
+    fun multiCustomEmptyBlocksEvenWithReadyPick() {
+        val q = askQuestion(multi = true)
+        assertFalse(isAskQuestionAnswered(q, listOf("x"), customSelected = true, customText = ""))
+        assertTrue(isAskQuestionAnswered(q, listOf("x"), customSelected = true, customText = "mine"))
+        assertTrue(isAskQuestionAnswered(q, listOf("x"), customSelected = false, customText = ""))
+    }
+
+    @Test
+    fun freeTextQuestionNeedsNonBlankText() {
+        val q = askQuestion(multi = false, options = emptyList())
+        assertFalse(isAskQuestionAnswered(q, emptyList(), customSelected = false, customText = " "))
+        assertTrue(isAskQuestionAnswered(q, emptyList(), customSelected = false, customText = "free"))
+    }
+
+    @Test
+    fun buildAnswerEncodesCustomIntoCustomInputOnly() {
+        val single = askQuestion(multi = false)
+        assertEquals(
+            UiAskAnswer(id = "q1", selectedOptions = emptyList(), customInput = "mine"),
+            buildUiAskAnswer(single, listOf("x"), customSelected = true, customText = " mine "),
+        )
+        assertEquals(
+            UiAskAnswer(id = "q1", selectedOptions = listOf("x")),
+            buildUiAskAnswer(single, listOf("x"), customSelected = false, customText = "leftover"),
+        )
+        val multi = askQuestion(multi = true)
+        assertEquals(
+            UiAskAnswer(id = "q1", selectedOptions = listOf("x"), customInput = "mine"),
+            buildUiAskAnswer(multi, listOf("x"), customSelected = true, customText = "mine"),
+        )
+        val free = askQuestion(multi = false, options = emptyList())
+        assertEquals(
+            UiAskAnswer(id = "q1", customInput = "free"),
+            buildUiAskAnswer(free, emptyList(), customSelected = false, customText = " free "),
+        )
     }
 }

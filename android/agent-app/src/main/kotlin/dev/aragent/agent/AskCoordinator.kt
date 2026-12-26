@@ -330,3 +330,41 @@ internal fun dequeueApproval(queue: List<UiApproval>, requestId: String): List<U
 /** Drop entries bound to [callId] (e.g. resolved by a tool result); blank callId is a no-op. */
 internal fun removeApprovalsForCall(queue: List<UiApproval>, callId: String): List<UiApproval> =
     if (callId.isBlank()) queue else queue.filterNot { it.callId == callId }
+
+/**
+ * Whether one question counts as answered for submit enablement.
+ * Free-text questions (no options) need non-blank text; option questions
+ * need a ready selection, or non-blank custom text when the custom
+ * option is selected (an empty selected custom blocks submit).
+ */
+internal fun isAskQuestionAnswered(
+    question: UiAskQuestion,
+    selectedOptions: List<String>,
+    customSelected: Boolean,
+    customText: String,
+): Boolean =
+    if (question.options.isEmpty() || customSelected) {
+        customText.isNotBlank()
+    } else {
+        selectedOptions.isNotEmpty()
+    }
+
+/**
+ * Build the submitted answer for one question: ready labels stay in
+ * `selectedOptions`, the custom text rides `customInput` (wire
+ * `custom_input`, see ProtocolDtos.AskAnswer). Single-select with the
+ * custom option selected drops ready labels (radio semantics); an
+ * unselected custom contributes no text; free-text questions always
+ * carry their text.
+ */
+internal fun buildUiAskAnswer(
+    question: UiAskQuestion,
+    selectedOptions: List<String>,
+    customSelected: Boolean,
+    customText: String,
+): UiAskAnswer =
+    UiAskAnswer(
+        id = question.id,
+        selectedOptions = if (customSelected && !question.multi) emptyList() else selectedOptions,
+        customInput = if (question.options.isNotEmpty() && !customSelected) "" else customText.trim(),
+    )

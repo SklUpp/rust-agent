@@ -56,6 +56,8 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
@@ -467,10 +469,18 @@ private fun askCustomsSaver() = listSaver<Map<String, String>, Any>(
     },
 )
 
+private fun askCustomSelectedSaver() = listSaver<Set<String>, Any>(
+    save = { value -> value.toList() },
+    restore = { saved -> saved.filterIsInstance<String>().toSet() },
+)
+
 /**
  * Interactive `ask` prompt card (engine `ask.requested`): one selectable
- * option set per question (radio, or checkbox when `multi`) plus a free-text
- * "Other" field. Answering submits via `ask.respond`; cancel dismisses.
+ * option set per question (radio, or checkbox when `multi`). Questions
+ * with options also get a "Custom answer…" option (same radio/checkbox
+ * plus a text input shown while selected); questions without options
+ * are free-text areas. Answering submits via `ask.respond`; cancel
+ * dismisses.
  */
 @Composable
 internal fun AskCard(
@@ -487,11 +497,19 @@ internal fun AskCard(
         ask.requestId,
         stateSaver = askCustomsSaver(),
     ) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var customSelectedIds by rememberSaveable(
+        ask.requestId,
+        stateSaver = askCustomSelectedSaver(),
+    ) { mutableStateOf<Set<String>>(emptySet()) }
     var expanded by rememberSaveable(ask.requestId) { mutableStateOf(true) }
     val recommendedSuffix = stringResource(R.string.ask_recommended_suffix)
     val allAnswered = ask.questions.all { question ->
-        selections[question.id].orEmpty().isNotEmpty() ||
-            customs[question.id].orEmpty().isNotBlank()
+        isAskQuestionAnswered(
+            question,
+            selections[question.id].orEmpty(),
+            question.id in customSelectedIds,
+            customs[question.id].orEmpty(),
+        )
     }
     val focusManager = LocalFocusManager.current
     val hapticFeedback = LocalHapticFeedback.current
@@ -573,6 +591,9 @@ internal fun AskCard(
                                         listOf(option.label)
                                     }
                                     )
+                                if (!question.multi) {
+                                    customSelectedIds = customSelectedIds - question.id
+                                }
                             },
                         // Top-aligned to the title's first line (user QA
                         // screenshot: control centered across title+desc).
@@ -619,13 +640,38 @@ internal fun AskCard(
                         }
                     }
                 }
-                OutlinedTextField(
-                    value = customs[question.id].orEmpty(),
-                    onValueChange = { text -> customs = customs + (question.id to text) },
-                    label = { Text(stringResource(R.string.ask_other)) },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !submitting && !ask.cancelled,
-                )
+                if (question.options.isEmpty()) {
+                    // Free-text question: textarea answer (prototype q3).
+                    OutlinedTextField(
+                        value = customs[question.id].orEmpty(),
+                        onValueChange = { text -> customs = customs + (question.id to text) },
+                        label = { Text(stringResource(R.string.ask_other)) },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !submitting && !ask.cancelled,
+                        minLines = 3,
+                    )
+                } else {
+                    AskCustomOption(
+                        multi = question.multi,
+                        selected = question.id in customSelectedIds,
+                        enabled = !submitting && !ask.cancelled,
+                        text = customs[question.id].orEmpty(),
+                        onSelect = {
+                            customSelectedIds = if (question.multi) {
+                                if (question.id in customSelectedIds) {
+                                    customSelectedIds - question.id
+                                } else {
+                                    customSelectedIds + question.id
+                                }
+                            } else {
+                                // Radio semantics: custom replaces any ready pick.
+                                selections = selections - question.id
+                                customSelectedIds + question.id
+                            }
+                        },
+                        onTextChange = { text -> customs = customs + (question.id to text) },
+                    )
+                }
             }
             }
         }
@@ -653,10 +699,11 @@ internal fun AskCard(
                     onClick = {
                         onRespond(
                             ask.questions.map { question ->
-                                UiAskAnswer(
-                                    id = question.id,
-                                    selectedOptions = selections[question.id].orEmpty(),
-                                    customInput = customs[question.id].orEmpty().trim(),
+                                buildUiAskAnswer(
+                                    question,
+                                    selections[question.id].orEmpty(),
+                                    question.id in customSelectedIds,
+                                    customs[question.id].orEmpty(),
                                 )
                             },
                             false,
@@ -668,6 +715,91 @@ internal fun AskCard(
                     Text(stringResource(R.string.ask_answer))
                 }
             }
+    }
+}
+
+/**
+ * "Custom answer…" option row for questions with ready options: radio
+ * (single-select) or checkbox (multi) plus, while selected, a text
+ * input (auto-focused on select) with a validation hint when blank.
+ * shortcut: label/placeholder/hints are literals until ask_custom
+ * strings land in res/ (outside this file's slice).
+ */
+@Composable
+private fun AskCustomOption(
+    multi: Boolean,
+    selected: Boolean,
+    enabled: Boolean,
+    text: String,
+    onSelect: () -> Unit,
+    onTextChange: (String) -> Unit,
+) {
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(selected) {
+        // Field may not be laid out yet on the frame it appears.
+        if (selected) runCatching { focusRequester.requestFocus() }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectable(
+                selected = selected,
+                enabled = enabled,
+                role = if (multi) Role.Checkbox else Role.RadioButton,
+            ) { onSelect() },
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(LocalAragentDimensTokens.current.iconMd)
+                .padding(top = LocalAragentSpacingTokens.current.xxs),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (multi) {
+                Checkbox(checked = selected, onCheckedChange = null)
+            } else {
+                RadioButton(selected = selected, onClick = null)
+            }
+        }
+        Text(
+            text = "Custom answer…",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = LocalAragentSpacingTokens.current.xs),
+        )
+    }
+    if (selected) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = LocalAragentDimensTokens.current.iconMd + LocalAragentSpacingTokens.current.xs),
+            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
+        ) {
+            val invalid = text.isBlank()
+            OutlinedTextField(
+                value = text,
+                onValueChange = onTextChange,
+                placeholder = { Text("Type your own answer…") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester),
+                enabled = enabled,
+                isError = invalid,
+                singleLine = true,
+            )
+            if (invalid) {
+                Text(
+                    text = if (multi) {
+                        "Type your answer or uncheck Custom answer…"
+                    } else {
+                        "Type your answer or choose a ready option"
+                    },
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
     }
 }
 
