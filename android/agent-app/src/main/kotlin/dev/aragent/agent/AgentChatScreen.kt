@@ -924,7 +924,6 @@ private fun ChatContent(
                         is TimelineRow.TurnDigest -> TurnDigestRow(
                             turnKey = row.key,
                             tools = row.tools,
-                            outcome = row.outcome,
                             toolCardsContent = { tools ->
                                 ToolExecutionCard(
                                     tool = tools.first(),

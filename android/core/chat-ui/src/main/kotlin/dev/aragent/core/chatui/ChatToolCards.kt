@@ -765,6 +765,7 @@ internal fun TextBlockBody(
         followTail = followTail,
         viewerContentDescription = viewerContentDescription,
         onViewerClick = onViewerClick,
+        fadeColor = MaterialTheme.colorScheme.background,
     ) {
         if (markdown) {
             MarkdownText(text = text, modifier = Modifier.fillMaxWidth())
@@ -803,11 +804,21 @@ internal fun OutputBlockSlot(
 ) {
     val spacing = LocalAragentSpacingTokens.current
     val flatBody = LocalBlockFlatBody.current
+    val slotFill = containerFill ?: if (flatBody) {
+        Color.Transparent
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val fadeColor = if (slotFill == Color.Transparent) {
+        MaterialTheme.colorScheme.background
+    } else {
+        slotFill
+    }
     BlockSlot(
         role = BlockRole.Output,
         modifier = modifier.fillMaxWidth(),
         contentPadding = PaddingValues(horizontal = spacing.sm, vertical = spacing.xs),
-        containerFill = containerFill ?: if (flatBody) Color.Transparent else null,
+        containerFill = slotFill,
         leadingRailColor = leadingRailColor,
     ) {
         ScrollableBlockBody(
@@ -820,6 +831,7 @@ internal fun OutputBlockSlot(
             truncated = truncated,
             viewerContentDescription = viewerContentDescription,
             onViewerClick = onViewerClick,
+            fadeColor = fadeColor,
         ) {
             content()
         }
