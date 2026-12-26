@@ -14,29 +14,14 @@ pub enum PolicyAction {
 	Deny,
 }
 
-/// Tools with a policy entry: the matrix `default` applies to these,
-/// and only these, unless an explicit `overrides` entry names the
-/// tool. Unknown names without an override deny (fail closed), the
-/// behavior the old per-tool matrix pinned — the engine registry
-/// gate rejects unknown tools before policy on the live path, but
-/// direct `evaluate` callers (tests, host wrappers) must never see
-/// an unknown tool silently allowed by a permissive default.
-const KNOWN_TOOLS: [&str; 14] = [
-	"read",
-	"write",
-	"edit",
-	"apply_patch",
-	"bash",
-	"glob",
-	"grep",
-	"ast_grep",
-	"todo",
-	"think",
-	"web_search",
-	"ask",
-	"ast_edit",
-	"eval",
-];
+// "Known" means registered in the shared tool registry
+// (`crate::tools::shared_registry`): the matrix `default` applies
+// to registered tools, and only those, unless an explicit
+// `overrides` entry names the tool. Unknown names without an
+// override deny (fail closed) — the engine registry gate rejects
+// unknown tools before policy on the live path, but direct
+// `evaluate` callers (tests, host wrappers) must never see an
+// unknown tool silently allowed by a permissive default.
 
 /// Approval matrix: one `default` action for every known tool, plus
 /// per-tool `overrides` that win over it. Serialized as
@@ -69,7 +54,7 @@ impl PolicyConfig {
 		if let Some(action) = self.overrides.get(tool) {
 			return *action;
 		}
-		if KNOWN_TOOLS.contains(&tool) {
+		if crate::tools::shared_registry().by_name(tool).is_some() {
 			self.default
 		} else {
 			PolicyAction::Deny
@@ -158,8 +143,13 @@ mod tests {
 	#[test]
 	fn default_allows_known_tools_and_denies_unknown() {
 		let policy = ToolPolicy::new(PolicyConfig::default());
-		for tool in KNOWN_TOOLS {
-			assert_eq!(policy.evaluate(tool, &json!({})), PolicyAction::Allow, "{tool}");
+		for definition in crate::tools::shared_registry().definitions() {
+			assert_eq!(
+				policy.evaluate(&definition.name, &json!({})),
+				PolicyAction::Allow,
+				"{}",
+				definition.name
+			);
 		}
 		assert_eq!(policy.evaluate("unknown", &json!({})), PolicyAction::Deny);
 		assert_eq!(policy.evaluate("", &json!({})), PolicyAction::Deny);

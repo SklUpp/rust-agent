@@ -205,6 +205,7 @@ data class AskQuestion(
     val id: String,
     val question: String,
     val header: String? = null,
+    val hint: String? = null,
     val options: List<AskOption>,
     val multi: Boolean = false,
     val recommended: Long? = null

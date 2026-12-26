@@ -509,6 +509,8 @@ pub struct AskQuestion {
 	pub question: String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub header: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub hint: Option<String>,
 	pub options: Vec<AskOption>,
 	#[serde(default, skip_serializing_if = "is_false")]
 	pub multi: bool,

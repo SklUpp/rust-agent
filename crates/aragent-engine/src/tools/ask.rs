@@ -42,6 +42,7 @@ impl Tool for AskTool {
 							"id": {"type": "string", "description": "question id"},
 							"question": {"type": "string", "description": "question text"},
 							"header": {"type": "string", "description": "optional short display chip"},
+							"hint": {"type": "string", "description": "optional hint text shown with the question"},
 							"options": {
 								"type": "array",
 								"description": "available options",
@@ -173,10 +174,14 @@ pub(crate) fn parse_ask_questions(args: &Value) -> Result<Vec<AskQuestion>> {
 	}
 	let mut questions = Vec::with_capacity(raw.len());
 	for (index, entry) in raw.iter().enumerate() {
-		ensure_only_keys(entry, &["id", "question", "header", "options", "multi", "recommended"])?;
+		ensure_only_keys(entry, &["id", "question", "header", "hint", "options", "multi", "recommended"])?;
 		let id = required_nonempty_str(entry, "id")?.trim().to_string();
 		let question = required_nonempty_str(entry, "question")?.to_string();
 		let header = optional_str(entry, "header")?
+			.map(str::trim)
+			.filter(|text| !text.is_empty())
+			.map(str::to_string);
+		let hint = optional_str(entry, "hint")?
 			.map(str::trim)
 			.filter(|text| !text.is_empty())
 			.map(str::to_string);
@@ -233,7 +238,7 @@ pub(crate) fn parse_ask_questions(args: &Value) -> Result<Vec<AskQuestion>> {
 				(0..(options.len() as i64)).contains(&index).then_some(index)
 			},
 		};
-		questions.push(AskQuestion { id, question, header, options, multi, recommended });
+		questions.push(AskQuestion { id, question, header, hint, options, multi, recommended });
 	}
 	Ok(questions)
 }
@@ -322,6 +327,31 @@ mod tests {
 	}
 
 	#[test]
+	fn hint_is_parsed_trimmed_and_blank_is_dropped() {
+		let args = json!({
+			"questions": [{
+				"id": "q",
+				"question": "which?",
+				"hint": "  pick one  ",
+				"options": [{"label": "a"}],
+			}, {
+				"id": "q2",
+				"question": "which?",
+				"hint": "   ",
+				"options": [{"label": "a"}],
+			}, {
+				"id": "q3",
+				"question": "which?",
+				"options": [{"label": "a"}],
+			}]
+		});
+		let parsed = parse_ask_questions(&args).expect("valid questions");
+		assert_eq!(parsed[0].hint.as_deref(), Some("pick one"));
+		assert_eq!(parsed[1].hint, None);
+		assert_eq!(parsed[2].hint, None);
+	}
+
+	#[test]
 	fn recommended_outside_options_is_dropped() {
 		for recommended in [json!(2), json!(-1), json!(99)] {
 			let parsed = parse_ask_questions(&args_with_recommended(recommended.clone()))
@@ -335,6 +365,7 @@ mod tests {
 			id: id.to_string(),
 			question: "which?".to_string(),
 			header: None,
+			hint: None,
 			options: vec![
 				AskOption { label: "a".to_string(), description: None, preview: None },
 				AskOption { label: "b".to_string(), description: None, preview: None },

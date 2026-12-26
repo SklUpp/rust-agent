@@ -87,6 +87,19 @@ fn check_sizes(entries: &[(String, String)], max_text_bytes: usize) -> Result<()
 	Ok(())
 }
 
+/// `replacen` in LF-normalized space, mirroring the workspace host:
+/// a CRLF file edited with LF `old`/`new` must synthesize the same
+/// post-edit text the host wrote, or the fallback diff is stale.
+fn replacen_normalized_lf(text: &str, old: &str, new: &str) -> String {
+	if !text.contains("\r\n") && !old.contains("\r\n") && !new.contains("\r\n") {
+		return text.replacen(old, new, 1);
+	}
+	let lf_text = text.replace("\r\n", "\n");
+	let lf_old = old.replace("\r\n", "\n");
+	let lf_new = new.replace("\r\n", "\n");
+	lf_text.replacen(&lf_old, &lf_new, 1)
+}
+
 impl Tool for EditTool {
 	fn name(&self) -> &str {
 		"edit"
@@ -152,7 +165,7 @@ impl Tool for EditTool {
 				// exactly one occurrence, so `replacen` reproduces it).
 				let post_edit = match ctx.workspace.read_text(&path, None, None).await {
 					Ok(post_edit) => post_edit,
-					Err(_) => pre_edit.replacen(old, new, 1),
+					Err(_) => replacen_normalized_lf(&pre_edit, old, new),
 				};
 				let details = details_with_diff(&path, &pre_edit, &post_edit);
 				return Ok(ToolExecution::success("ok".to_string(), false)
@@ -203,7 +216,7 @@ async fn execute_batch(
 		match ctx.workspace.edit_text(path, old, new).await {
 			Ok(()) => {
 				applied += 1;
-				in_memory = in_memory.replacen(old, new, 1);
+				in_memory = replacen_normalized_lf(&in_memory, old, new);
 			},
 			Err(error) => {
 				failure = Some((index, error));
@@ -560,6 +573,19 @@ mod tests {
 			tool.validate(&json!({"path": "a.txt", "old": "a", "new": "b", "bogus": 1}), 1_000_000)
 				.is_err()
 		);
+	}
+
+	#[test]
+	fn replacen_normalized_lf_matches_host_lf_space() {
+		// CRLF text, LF old/new: replaces in normalized space.
+		assert_eq!(replacen_normalized_lf("a\r\nb\r\nc\r\n", "b", "B"), "a\nB\nc\n");
+		// CRLF old against LF text.
+		assert_eq!(replacen_normalized_lf("a\nb\n", "a\r\nb", "x"), "x\n");
+		// No CRLF anywhere: unchanged replacen behavior.
+		assert_eq!(replacen_normalized_lf("hello\n", "hello", "bye"), "bye\n");
+		// Batch fallback: the normalized result feeds the next entry.
+		let once = replacen_normalized_lf("a\r\nb\r\n", "a", "A");
+		assert_eq!(replacen_normalized_lf(&once, "b", "B"), "A\nB\n");
 	}
 
 	#[tokio::test]

@@ -270,6 +270,23 @@ pub(crate) fn numbered_diff_from_ops(ops: &[DiffOp<'_>]) -> (String, Option<usiz
 }
 
 pub(crate) fn edit_context(text: &str, old: &str) -> (Option<String>, Option<String>) {
+	// The workspace host matches in LF-normalized space, so a CRLF
+	// file with an LF `old` (or vice versa) must find its context
+	// here too, not silently return `(None, None)`.
+	let lf_text;
+	let text = if text.contains("\r\n") {
+		lf_text = text.replace("\r\n", "\n");
+		&lf_text
+	} else {
+		text
+	};
+	let lf_old;
+	let old = if old.contains("\r\n") {
+		lf_old = old.replace("\r\n", "\n");
+		&lf_old
+	} else {
+		old
+	};
 	let Some(start) = text.find(old) else {
 		return (None, None);
 	};
@@ -326,6 +343,17 @@ mod tests {
 		// Empty sides stay pure insert/delete runs.
 		assert_eq!(numbered_diff("", "a\nb\n"), ("+1|a\n+2|b".to_string(), Some(1)));
 		assert_eq!(numbered_diff("a\nb\n", ""), ("-1|a\n-2|b".to_string(), Some(1)));
+	}
+
+	#[test]
+	fn edit_context_finds_lf_old_in_crlf_text() {
+		let (before, after) =
+			edit_context("l1\r\nl2\r\nl3\r\nTARGET\r\nl5\r\nl6\r\nl7\r\nl8\r\n", "TARGET");
+		assert_eq!(before.as_deref(), Some("l1\nl2\nl3"));
+		assert_eq!(after.as_deref(), Some("l5\nl6\nl7"));
+		// CRLF `old` against LF text normalizes the other way.
+		let (before, _) = edit_context("l1\nl2\nl3\nTARGET\n", "l3\r\nTARGET");
+		assert_eq!(before.as_deref(), Some("l1\nl2"));
 	}
 
 	#[test]

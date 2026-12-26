@@ -711,7 +711,9 @@ impl<'a> ToolContext<'a> {
 			depth: 0,
 			parent_call_id: None,
 			max_output_bytes,
-			max_text_bytes: usize::MAX,
+			// Matches `EngineConfig::default` (1 MiB); the engine
+			// overrides this per call from its config.
+			max_text_bytes: 1_048_576,
 			_marker: PhantomData,
 		}
 	}

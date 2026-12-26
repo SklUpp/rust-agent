@@ -324,6 +324,30 @@ mod shell_cwd_tests {
 	}
 }
 
+#[cfg(test)]
+mod ensure_only_keys_tests {
+	use serde_json::{Value, json};
+
+	use super::ensure_only_keys;
+
+	#[test]
+	fn non_object_arguments_are_rejected() {
+		for args in [json!([]), json!("x"), json!(1), Value::Null] {
+			let error =
+				ensure_only_keys(&args, &["path"]).expect_err("non-object arguments must fail");
+			assert!(error.message.contains("must be an object"), "{}", error.message);
+		}
+	}
+
+	#[test]
+	fn object_keys_are_still_checked() {
+		assert!(ensure_only_keys(&json!({"path": "a"}), &["path"]).is_ok());
+		let error =
+			ensure_only_keys(&json!({"bogus": 1}), &["path"]).expect_err("unknown key must fail");
+		assert!(error.message.contains("bogus"), "{}", error.message);
+	}
+}
+
 pub(crate) fn combine_output(output: &crate::ports::ShellOutput) -> String {
 	let mut combined = String::new();
 	if !output.stdout.is_empty() {
@@ -341,6 +365,12 @@ pub(crate) fn combine_output(output: &crate::ports::ShellOutput) -> String {
 /// Reject any argument key outside `allowed`, naming the first
 /// offender and the accepted keys.
 pub(crate) fn ensure_only_keys(args: &Value, allowed: &[&str]) -> Result<()> {
+	if !args.is_object() {
+		return Err(ApiError::invalid_request(format!(
+			"arguments must be an object (accepted: {})",
+			allowed.join(", ")
+		)));
+	}
 	if let Some(object) = args.as_object() {
 		for key in object.keys() {
 			if !allowed.contains(&key.as_str()) {

@@ -95,6 +95,7 @@ mod tests {
 				id: "q1".to_string(),
 				question: "Pick one".to_string(),
 				header: None,
+				hint: None,
 				options: vec![
 					AskOption { label: "A".to_string(), description: None, preview: None },
 					AskOption { label: "B".to_string(), description: None, preview: None },
