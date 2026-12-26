@@ -1,8 +1,6 @@
-//! `ApprovalPort` adapter: foreground fail-closed approval queue.
-//!
-//! The pending-request mechanics live in [`PendingGate`], shared with
-//! `ask.rs`; this file keeps only the approval-specific mapping.
-
+//! `ApprovalPort` adapter: approval queue over the shared
+//! [`PendingGate`] (prompts emitted outside the pending lock,
+//! background transitions keep entries queued per Q3).
 use std::{
 	collections::HashMap,
 	sync::{
@@ -20,9 +18,9 @@ use tokio::sync::oneshot;
 
 const MAX_PENDING_APPROVALS: usize = 4;
 
-/// How a registered gate wait finished: answered by `respond` (or the
-/// background drain), closed without an answer (sender dropped), or
-/// cancelled by the caller's signal.
+/// How a registered gate wait finished: answered by `respond`, closed
+/// without an answer (sender dropped, e.g. gate shutdown), or
+/// cancelled by the caller's signal (turn cancel / timeout).
 pub(crate) enum GateWait<T> {
 	Answered(T),
 	Closed,
@@ -30,27 +28,36 @@ pub(crate) enum GateWait<T> {
 }
 
 /// Shared pending-request gate behind `ApprovalQueue` and `AskQueue`:
-/// at most `max_pending` entries, fail-closed while backgrounded, prompt
-/// emitted via the sink, background transition answers every entry with
-/// the caller's background value.
+/// at most `max_pending` entries. Requests registered or already
+/// pending while backgrounded (`onStop()`) stay queued with no
+/// automatic decision (Q3) — never auto-approved, never
+/// auto-denied; they reset only when the caller's wait observes its
+/// cancel signal (turn cancel / timeout) or the sender is dropped
+/// (shutdown). The prompt event is emitted on registration when
+/// foreground, or held in the entry and emitted when foreground
+/// returns (`set_foreground(true)`), so the UI can answer then.
+/// Explicit `respond` answers a pending entry in either state.
 ///
-/// Emit ordering: registration inserts the entry under the lock, drops
-/// the lock, re-checks (still pending and foreground) under the lock,
-/// and only then emits — never while holding `pending`. If `respond`
-/// or the background drain removed the entry in between, the prompt is
-/// suppressed and the already-delivered answer stands, so a prompt can
-/// never resurrect a completed request. Residual window: state can
-/// still change between the re-check and the emit call itself;
-/// `emit` is non-blocking (`ChannelSink::try_send`), so the window is
-/// a few instructions, and a prompt racing that instant stays a stale
-/// queued prompt — the same class as a prompt already sitting in the
-/// drain queue when backgrounding denies it. `respond` stays
-/// authoritative for such stale prompts (NotFound/Denied).
+/// Emit ordering: registration decides emit-vs-queue under a single
+/// lock acquisition, drops the lock, and only then emits — never
+/// while holding `pending`, never across an await. If `respond`
+/// removed the entry in between, the already-delivered answer
+/// stands and the emission is a stale queued prompt — the same
+/// class as a prompt already sitting in the drain queue when
+/// backgrounding happens. `respond` stays authoritative for such
+/// stale prompts (NotFound once answered).
+pub(crate) struct PendingEntry<T> {
+	sender: oneshot::Sender<T>,
+	/// Prompt not yet emitted (registered while backgrounded);
+	/// taken and emitted on the next foreground transition.
+	prompt: Option<AgentEvent>,
+}
+
 pub(crate) struct PendingGate<T> {
-	pending: Mutex<HashMap<String, oneshot::Sender<T>>>,
-	foreground: AtomicBool,
+	pending:     Mutex<HashMap<String, PendingEntry<T>>>,
+	foreground:  AtomicBool,
 	max_pending: usize,
-	sink: Arc<dyn EventSink>,
+	sink:        Arc<dyn EventSink>,
 }
 
 impl<T> PendingGate<T> {
@@ -63,12 +70,17 @@ impl<T> PendingGate<T> {
 		})
 	}
 
-	fn lock_pending(&self) -> MutexGuard<'_, HashMap<String, oneshot::Sender<T>>> {
-		self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+	fn lock_pending(&self) -> MutexGuard<'_, HashMap<String, PendingEntry<T>>> {
+		self
+			.pending
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
 	}
 
-	/// Registers a pending entry and emits its prompt outside the lock.
-	/// Returns `None` (fail-closed, no emit) when backgrounded or full.
+	/// Registers a pending entry under a single lock acquisition and
+	/// emits its prompt outside the lock when foreground. While
+	/// backgrounded the entry (and its prompt) stays queued until
+	/// foreground returns. Returns `None` only when full.
 	pub(crate) fn register(
 		&self,
 		id_prefix: &str,
@@ -76,22 +88,26 @@ impl<T> PendingGate<T> {
 	) -> Option<(String, oneshot::Receiver<T>)> {
 		let request_id = unique_id(id_prefix);
 		let (sender, receiver) = oneshot::channel();
-		{
+		let mut event = Some(make_event(request_id.clone()));
+		let emit_now = {
 			let mut pending = self.lock_pending();
-			if !self.foreground.load(Ordering::SeqCst) || pending.len() >= self.max_pending {
+			if pending.len() >= self.max_pending {
 				return None;
 			}
-			pending.insert(request_id.clone(), sender);
-		}
-		let still_pending = {
-			let pending = self.lock_pending();
-			self.foreground.load(Ordering::SeqCst) && pending.contains_key(&request_id)
+			// Foreground read and insert are atomic w.r.t.
+			// `set_foreground`: either the entry lands before a
+			// foreground transition takes queued prompts (prompt
+			// stays in the entry), or after (emitted below).
+			let foreground = self.foreground.load(Ordering::SeqCst);
+			let prompt = if foreground { None } else { event.take() };
+			pending.insert(request_id.clone(), PendingEntry { sender, prompt });
+			foreground
 		};
-		if !still_pending {
-			self.remove_pending(&request_id);
-			return Some((request_id, receiver));
+		if emit_now {
+			if let Some(event) = event {
+				self.sink.emit(event);
+			}
 		}
-		self.sink.emit(make_event(request_id.clone()));
 		Some((request_id, receiver))
 	}
 
@@ -115,47 +131,45 @@ impl<T> PendingGate<T> {
 		outcome
 	}
 
-	/// Answers a pending entry. In background the entry (if any) is
-	/// answered with `background_value` and the call fails Denied;
-	/// a missing entry fails NotFound.
+	/// Answers a pending entry in either foreground state (Q3: an
+	/// explicit UI response is authoritative even while the app is
+	/// backgrounded); a missing entry fails NotFound.
 	pub(crate) fn respond(
 		&self,
 		request_id: &str,
-		foreground_value: impl FnOnce() -> T,
-		background_value: T,
-		background_message: &'static str,
+		value: impl FnOnce() -> T,
 		not_found_message: &'static str,
 	) -> Result<()> {
-		let (sender, foreground) = {
+		let sender = {
 			let mut pending = self.lock_pending();
-			let foreground = self.foreground.load(Ordering::SeqCst);
-			(pending.remove(request_id), foreground)
+			pending.remove(request_id).map(|entry| entry.sender)
 		};
-		if !foreground {
-			if let Some(sender) = sender {
-				let _ = sender.send(background_value);
-			}
-			return Err(ApiError::new(ErrorCode::Denied, background_message));
-		}
 		let Some(sender) = sender else {
 			return Err(ApiError::new(ErrorCode::NotFound, not_found_message));
 		};
-		let _ = sender.send(foreground_value());
+		let _ = sender.send(value());
 		Ok(())
 	}
 
-	pub(crate) fn set_foreground(&self, active: bool, mut background_value: impl FnMut() -> T) {
-		let drained = {
+	/// Records foreground state without deciding queued entries
+	/// (Q3). On foreground return, prompts held for backgrounded
+	/// registrations are taken under the lock and emitted outside
+	/// it so the UI can answer them.
+	pub(crate) fn set_foreground(&self, active: bool) {
+		let prompts: Vec<AgentEvent> = {
 			let mut pending = self.lock_pending();
 			self.foreground.store(active, Ordering::SeqCst);
 			if active {
-				HashMap::new()
+				pending
+					.values_mut()
+					.filter_map(|entry| entry.prompt.take())
+					.collect()
 			} else {
-				std::mem::take(&mut *pending)
+				Vec::new()
 			}
 		};
-		for (_id, sender) in drained {
-			let _ = sender.send(background_value());
+		for prompt in prompts {
+			self.sink.emit(prompt);
 		}
 	}
 
@@ -170,7 +184,9 @@ impl<T> PendingGate<T> {
 
 	#[cfg(test)]
 	pub(crate) fn insert_test_sender(&self, request_id: String, sender: oneshot::Sender<T>) {
-		self.lock_pending().insert(request_id, sender);
+		self
+			.lock_pending()
+			.insert(request_id, PendingEntry { sender, prompt: None });
 	}
 }
 
@@ -188,17 +204,19 @@ impl ApprovalQueue {
 #[async_trait]
 impl ApprovalPort for ApprovalQueue {
 	async fn request(&self, prompt: ApprovalPrompt, cancel: CancelSignal) -> ApprovalDecision {
-		let Some((request_id, receiver)) = self.gate.register("appr", |request_id| {
-			AgentEvent::ApprovalRequested {
-				request_id,
-				session_id: prompt.session_id,
-				call_id: prompt.call_id,
-				tool: prompt.tool,
-				summary: prompt.summary,
-				arguments: prompt.arguments,
-				ts: Some(now_ms()),
-			}
-		}) else {
+		let Some((request_id, receiver)) =
+			self
+				.gate
+				.register("appr", |request_id| AgentEvent::ApprovalRequested {
+					request_id,
+					session_id: prompt.session_id,
+					call_id: prompt.call_id,
+					tool: prompt.tool,
+					summary: prompt.summary,
+					arguments: prompt.arguments,
+					ts: Some(now_ms()),
+				})
+		else {
 			return ApprovalDecision::Deny;
 		};
 		match self.gate.wait(&request_id, receiver, cancel).await {
@@ -209,17 +227,13 @@ impl ApprovalPort for ApprovalQueue {
 	}
 
 	fn respond(&self, request_id: &str, allow: bool) -> Result<()> {
-		self.gate.respond(
-			request_id,
-			|| allow,
-			false,
-			"approval is unavailable in background",
-			"approval request not found",
-		)
+		self
+			.gate
+			.respond(request_id, || allow, "approval request not found")
 	}
 
 	fn set_foreground(&self, active: bool) {
-		self.gate.set_foreground(active, || false);
+		self.gate.set_foreground(active);
 	}
 }
 
@@ -238,33 +252,40 @@ mod tests {
 	fn prompt() -> ApprovalPrompt {
 		ApprovalPrompt {
 			session_id: "s".to_string(),
-			call_id: "c".to_string(),
-			tool: "write".to_string(),
-			summary: "write a".to_string(),
-			arguments: serde_json::json!({"path": "a"}),
+			call_id:    "c".to_string(),
+			tool:       "write".to_string(),
+			summary:    "write a".to_string(),
+			arguments:  serde_json::json!({"path": "a"}),
 		}
 	}
 
 	#[tokio::test]
-	async fn background_is_fail_closed_and_foreground_can_allow() {
-		let queue = ApprovalQueue::new(Arc::new(NoopSink));
+	async fn background_request_queues_until_foreground_then_can_allow() {
+		let sink = Arc::new(RecordingSink::default());
+		let queue = ApprovalQueue::new(sink.clone());
 		queue.set_foreground(false);
-		let (_tx, rx) = tokio::sync::watch::channel(false);
-		assert_eq!(queue.request(prompt(), rx).await, ApprovalDecision::Deny);
-
-		queue.set_foreground(true);
 		let (_tx, rx) = tokio::sync::watch::channel(false);
 		let queue_clone = queue.clone();
 		let handle = tokio::spawn(async move { queue_clone.request(prompt(), rx).await });
 		tokio::time::sleep(Duration::from_millis(20)).await;
-		let pending_id =
-			queue.gate.pending_ids().into_iter().next().expect("pending request");
+		// Q3: queued with no automatic decision and no prompt yet.
+		assert_eq!(queue.gate.pending_ids().len(), 1);
+		assert!(sink.events.lock().expect("events").is_empty());
+		queue.set_foreground(true);
+		tokio::time::sleep(Duration::from_millis(20)).await;
+		assert_eq!(sink.events.lock().expect("events").len(), 1);
+		let pending_id = queue
+			.gate
+			.pending_ids()
+			.into_iter()
+			.next()
+			.expect("pending request");
 		queue.respond(&pending_id, true).expect("respond");
 		assert_eq!(handle.await.expect("join"), ApprovalDecision::Allow);
 	}
 
 	#[tokio::test]
-	async fn background_transition_denies_pending() {
+	async fn background_transition_keeps_pending() {
 		let queue = ApprovalQueue::new(Arc::new(NoopSink));
 		queue.set_foreground(true);
 		let (_tx, rx) = tokio::sync::watch::channel(false);
@@ -272,7 +293,17 @@ mod tests {
 		let handle = tokio::spawn(async move { queue_clone.request(prompt(), rx).await });
 		tokio::time::sleep(Duration::from_millis(20)).await;
 		queue.set_foreground(false);
-		assert_eq!(handle.await.expect("join"), ApprovalDecision::Deny);
+		// Q3: pending survives backgrounding; explicit respond answers.
+		let pending_id = queue
+			.gate
+			.pending_ids()
+			.into_iter()
+			.next()
+			.expect("pending request");
+		queue
+			.respond(&pending_id, true)
+			.expect("respond in background");
+		assert_eq!(handle.await.expect("join"), ApprovalDecision::Allow);
 	}
 
 	#[derive(Default)]
@@ -287,26 +318,15 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn background_denial_emits_no_prompt_event() {
-		let sink = Arc::new(RecordingSink::default());
-		let queue = ApprovalQueue::new(sink.clone());
-		queue.set_foreground(false);
-		let (_tx, rx) = tokio::sync::watch::channel(false);
-		assert_eq!(queue.request(prompt(), rx).await, ApprovalDecision::Deny);
-		assert!(sink.events.lock().expect("events").is_empty());
-	}
-
-	#[tokio::test]
-	async fn respond_in_background_cannot_allow() {
+	async fn respond_in_background_answers_queued_entry() {
 		let queue = ApprovalQueue::new(Arc::new(NoopSink));
 		queue.set_foreground(false);
 		let (tx, rx) = tokio::sync::oneshot::channel();
 		queue.gate.insert_test_sender("pending-id".to_string(), tx);
-		let error = queue
+		queue
 			.respond("pending-id", true)
-			.expect_err("background denied");
-		assert_eq!(error.code, ErrorCode::Denied);
-		assert!(!rx.await.expect("decision"));
+			.expect("background respond");
+		assert!(rx.await.expect("decision"));
 		assert!(queue.gate.pending_ids().is_empty());
 	}
 
@@ -315,21 +335,21 @@ mod tests {
 	/// condvar timeout is only a safety valve so a broken gate fails
 	/// the test instead of hanging CI forever.
 	struct BlockingSink {
-		state: Mutex<BlockingState>,
+		state:    Mutex<BlockingState>,
 		released: std::sync::Condvar,
 	}
 
 	#[derive(Default)]
 	struct BlockingState {
-		entered: bool,
-		released: bool,
+		entered:     bool,
+		released:    bool,
 		request_ids: Vec<String>,
 	}
 
 	impl BlockingSink {
 		fn new() -> Arc<Self> {
 			Arc::new(Self {
-				state: Mutex::new(BlockingState::default()),
+				state:    Mutex::new(BlockingState::default()),
 				released: std::sync::Condvar::new(),
 			})
 		}
@@ -366,8 +386,10 @@ mod tests {
 			}
 			self.released.notify_all();
 			while !state.released {
-				let (guard, timeout) =
-					self.released.wait_timeout(state, Duration::from_secs(5)).expect("condvar");
+				let (guard, timeout) = self
+					.released
+					.wait_timeout(state, Duration::from_secs(5))
+					.expect("condvar");
 				state = guard;
 				if timeout.timed_out() {
 					break;
@@ -400,14 +422,14 @@ mod tests {
 	}
 
 	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-	async fn background_transition_completes_while_emit_is_blocked() {
+	async fn background_transition_keeps_pending_while_emit_is_blocked() {
 		let sink = BlockingSink::new();
 		let queue = ApprovalQueue::new(sink.clone());
 		queue.set_foreground(true);
 		let (_tx, rx) = tokio::sync::watch::channel(false);
 		let queue_clone = queue.clone();
 		let handle = tokio::spawn(async move { queue_clone.request(prompt(), rx).await });
-		let _ = sink.wait_entered();
+		let request_id = sink.wait_entered();
 		let (done_tx, done_rx) = std::sync::mpsc::channel();
 		let backgrounding = queue.clone();
 		std::thread::spawn(move || {
@@ -420,6 +442,10 @@ mod tests {
 			"set_foreground must not wait for the blocked emit"
 		);
 		sink.release();
-		assert_eq!(handle.await.expect("join"), ApprovalDecision::Deny);
+		// Q3: the blocked-emit request survived backgrounding.
+		queue
+			.respond(&request_id, true)
+			.expect("respond after background");
+		assert_eq!(handle.await.expect("join"), ApprovalDecision::Allow);
 	}
 }

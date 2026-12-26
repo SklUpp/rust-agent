@@ -1,5 +1,10 @@
-use std::sync::{Arc, LazyLock};
-use std::{collections::HashMap, fmt, pin::Pin, sync::RwLock, time::{Duration, Instant}};
+use std::{
+	collections::HashMap,
+	fmt,
+	pin::Pin,
+	sync::{Arc, LazyLock, RwLock},
+	time::{Duration, Instant},
+};
 
 use aragent_engine::{
 	ApiError, CancelSignal, DeltaCallback, ErrorCode, Message, MessageRole, ModelCost, ModelGateway,
@@ -14,12 +19,14 @@ use serde_json::{Value, json};
 mod sse;
 pub(crate) mod tls;
 
-use sse::{ChunkStream, StreamAccumulator, attach_usage_to_error, parse_completion_json, sse_stream};
+use sse::{
+	ChunkStream, StreamAccumulator, attach_usage_to_error, parse_completion_json, sse_stream,
+};
 
 #[derive(Clone)]
 pub struct RouterConfig {
 	pub base_url: String,
-	api_key: String,
+	api_key:      String,
 }
 
 impl fmt::Debug for RouterConfig {
@@ -80,7 +87,9 @@ fn validate_loopback_base_url(base_url: &str) -> Result<()> {
 /// modalities. Absent modalities declare nothing.
 fn declares_image_support(model: &ModelInfo) -> bool {
 	model.input.as_ref().is_some_and(|modalities| {
-		modalities.iter().any(|modality| modality.eq_ignore_ascii_case("image"))
+		modalities
+			.iter()
+			.any(|modality| modality.eq_ignore_ascii_case("image"))
 	})
 }
 
@@ -99,8 +108,8 @@ const MODEL_CACHE_MAX_ENTRIES: usize = 1024;
 const DECODED_ATTACHMENT_MAX_ENTRIES: usize = 16;
 
 pub struct RouterModelGateway {
-	config: RouterConfig,
-	client: reqwest::Client,
+	config:              RouterConfig,
+	client:              reqwest::Client,
 	/// Resolved image support per model id (`true` only when the
 	/// declared input modalities include `image`), stamped at
 	/// resolution time. Resolved once per model from a *successful*
@@ -108,13 +117,13 @@ pub struct RouterModelGateway {
 	/// transient outage does not poison the model as text-only.
 	/// Entries expire after [`MODEL_CACHE_TTL`] so a gateway-side
 	/// capability change is picked up without a restart.
-	image_cache: RwLock<HashMap<String, (bool, Instant)>>,
+	image_cache:         RwLock<HashMap<String, (bool, Instant)>>,
 	/// Context windows learned from successful models fetches,
 	/// exposed to the engine via `known_model_windows` so
 	/// auto-compaction works before any explicit `models.list` RPC.
 	/// Entries expire after [`MODEL_CACHE_TTL`]; the next stream
 	/// re-fetches on a miss or expiry.
-	model_windows: RwLock<HashMap<String, (u64, Instant)>>,
+	model_windows:       RwLock<HashMap<String, (u64, Instant)>>,
 	/// Successful non-image attachment base64 decodes, reused across
 	/// request builds (history replay re-decodes every turn).
 	/// Entries expire after [`MODEL_CACHE_TTL`]; bounded by
@@ -312,9 +321,7 @@ impl RouterModelGateway {
 		let now = Instant::now();
 		let mut cache = self.model_windows.write().ok()?;
 		match cache.get(model) {
-			Some(&(window, stamped)) if now.duration_since(stamped) < MODEL_CACHE_TTL => {
-				Some(window)
-			},
+			Some(&(window, stamped)) if now.duration_since(stamped) < MODEL_CACHE_TTL => Some(window),
 			Some(_) => {
 				cache.remove(model);
 				None
@@ -401,7 +408,8 @@ impl RouterModelGateway {
 		request: &ModelRequest<'_>,
 		cancel: &CancelSignal,
 	) -> bool {
-		self.resolve_supports_images_after_warm(request, cancel, &ModelsFetch::Known)
+		self
+			.resolve_supports_images_after_warm(request, cancel, &ModelsFetch::Known)
 			.await
 	}
 
@@ -443,14 +451,12 @@ impl RouterModelGateway {
 				.find(|model| model.id == request.model)
 				.is_some_and(declares_image_support),
 			ModelsFetch::Failed => false,
-			ModelsFetch::Known => {
-				match self.fetch_and_record_models(&request.model, cancel).await {
-					ModelsFetch::Fetched(models) => models
-						.iter()
-						.find(|model| model.id == request.model)
-						.is_some_and(declares_image_support),
-					_ => false,
-				}
+			ModelsFetch::Known => match self.fetch_and_record_models(&request.model, cancel).await {
+				ModelsFetch::Fetched(models) => models
+					.iter()
+					.find(|model| model.id == request.model)
+					.is_some_and(declares_image_support),
+				_ => false,
 			},
 		}
 	}
@@ -558,7 +564,9 @@ async fn consume_stream_chunks_with_grace(
 		));
 	}
 	let usage = accumulator.usage_snapshot();
-	accumulator.finish().map_err(|error| attach_usage_to_error(error, usage.as_ref()))
+	accumulator
+		.finish()
+		.map_err(|error| attach_usage_to_error(error, usage.as_ref()))
 }
 
 async fn collect_body<S, B>(mut stream: S, cancel: &CancelSignal) -> Result<Vec<u8>>
@@ -590,7 +598,8 @@ impl ModelGateway for RouterModelGateway {
 
 	fn known_model_windows(&self) -> HashMap<String, u64> {
 		let now = Instant::now();
-		self.model_windows
+		self
+			.model_windows
 			.read()
 			.map(|cache| {
 				cache
@@ -601,7 +610,6 @@ impl ModelGateway for RouterModelGateway {
 			})
 			.unwrap_or_default()
 	}
-
 
 	async fn stream(
 		&self,
@@ -828,7 +836,8 @@ fn redact_error(error: ApiError, secret: &str) -> ApiError {
 
 /// Normalize the optional raw body snippet attached by SSE JSON fallback
 /// errors: collapse control characters/whitespace and cap its length exactly as
-/// the non-stream path does, keeping secrets already redacted by `redact_value`.
+/// the non-stream path does, keeping secrets already redacted by
+/// `redact_value`.
 fn sanitize_error_body_detail(value: Value) -> Value {
 	let Value::Object(mut map) = value else {
 		return value;
@@ -900,28 +909,32 @@ fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>> {
 	// that is not a `{"data": [...]}` object or a bare array at all is
 	// a protocol error.
 	fn positive(value: Option<&Value>) -> Option<u64> {
-		let count = match value? {
-			Value::Number(number) => {
-				number.as_u64().or_else(|| number.as_i64().and_then(|n| u64::try_from(n).ok())).or_else(|| {
-					number.as_f64().and_then(|float| {
-						(float.is_finite() && float >= 0.0 && float.fract() == 0.0
-							&& float < 18_446_744_073_709_551_616.0)
-							.then(|| float as u64)
+		let count =
+			match value? {
+				Value::Number(number) => number
+					.as_u64()
+					.or_else(|| number.as_i64().and_then(|n| u64::try_from(n).ok()))
+					.or_else(|| {
+						number.as_f64().and_then(|float| {
+							(float.is_finite()
+								&& float >= 0.0 && float.fract() == 0.0
+								&& float < 18_446_744_073_709_551_616.0)
+								.then(|| float as u64)
+						})
+					}),
+				Value::String(text) => {
+					let text = text.trim();
+					text.parse::<u64>().ok().or_else(|| {
+						text.parse::<f64>().ok().and_then(|float| {
+							(float.is_finite()
+								&& float >= 0.0 && float.fract() == 0.0
+								&& float < 18_446_744_073_709_551_616.0)
+								.then(|| float as u64)
+						})
 					})
-				})
-			},
-			Value::String(text) => {
-				let text = text.trim();
-				text.parse::<u64>().ok().or_else(|| {
-					text.parse::<f64>().ok().and_then(|float| {
-						(float.is_finite() && float >= 0.0 && float.fract() == 0.0
-							&& float < 18_446_744_073_709_551_616.0)
-							.then(|| float as u64)
-					})
-				})
-			},
-			_ => None,
-		}?;
+				},
+				_ => None,
+			}?;
 		(count > 0).then_some(count)
 	}
 	fn text(value: Option<&Value>) -> Option<String> {
@@ -975,9 +988,9 @@ fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>> {
 	// negative entries are dropped per-field; all-absent stays absent.
 	fn parse_cost(block: Option<&Value>) -> Option<ModelCost> {
 		let cost = ModelCost {
-			input: rate_of(block, &["input", "prompt"]),
-			output: rate_of(block, &["output", "completion"]),
-			cache_read: rate_of(block, &["cache_read", "cacheRead", "cache_read_tokens"]),
+			input:       rate_of(block, &["input", "prompt"]),
+			output:      rate_of(block, &["output", "completion"]),
+			cache_read:  rate_of(block, &["cache_read", "cacheRead", "cache_read_tokens"]),
 			cache_write: rate_of(block, &["cache_write", "cacheWrite", "cache_write_tokens"]),
 		};
 		if cost.input.is_none()
@@ -1035,8 +1048,7 @@ fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>> {
 			// Optional capability/cost metadata (OMP TS
 			// config/model-registry.ts:2768-2772): absent upstream
 			// stays absent here and renders as no badge downstream.
-			let reasoning =
-				flag(get("reasoning")).or_else(|| flag(nested(capabilities, "reasoning")));
+			let reasoning = flag(get("reasoning")).or_else(|| flag(nested(capabilities, "reasoning")));
 			let mut input = modalities(get("input"))
 				.or_else(|| modalities(get("input_modalities")))
 				.or_else(|| modalities(get("modalities")))
@@ -1089,7 +1101,11 @@ fn status_error(status: reqwest::StatusCode) -> ApiError {
 /// (IMF-fixdate, RFC 850, asctime — via the `httpdate` crate).
 /// Past dates and garbage yield `None`.
 fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
-	let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim();
+	let value = headers
+		.get(reqwest::header::RETRY_AFTER)?
+		.to_str()
+		.ok()?
+		.trim();
 	if value.is_empty() {
 		return None;
 	}
@@ -1107,7 +1123,9 @@ fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
 		.duration_since(std::time::UNIX_EPOCH)
 		.ok()?
 		.as_secs();
-	target.checked_sub(now).and_then(|delta| delta.checked_mul(1000))
+	target
+		.checked_sub(now)
+		.and_then(|delta| delta.checked_mul(1000))
 }
 
 /// Parse an HTTP-date to epoch seconds via the `httpdate` crate.
@@ -1167,21 +1185,52 @@ fn serialize_tools(tools: &[ToolDefinition]) -> String {
 
 /// Successful attachment base64 decodes shared across request builds,
 /// each stamped at decode time for [`MODEL_CACHE_TTL`] expiry.
-type DecodedAttachmentCache = RwLock<HashMap<Arc<str>, (Arc<[u8]>, Instant)>>;
+///
+/// Keys are bounded samples of the payload (length + first/last
+/// bytes), never the full multi-MiB string: hashing the entire
+/// base64 text on every lookup cost more than the decode it saved.
+/// A sample-key hit is served only after full-equality verification
+/// against the retained payload (a memcmp on hits only), preserving
+/// the old exact-key equivalence — a hit can never serve another
+/// attachment's bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct AttachmentCacheKey {
+	len:  usize,
+	head: [u8; ATTACHMENT_KEY_SAMPLE],
+	tail: [u8; ATTACHMENT_KEY_SAMPLE],
+}
 
-/// Decode `data_base64` through the bounded cache (keyed by the exact
-/// payload, so a hit can never serve another attachment's bytes);
-/// failures are not cached. Entries expire after
-/// [`MODEL_CACHE_TTL`]; when the cache is full the oldest entry is
-/// evicted (never a wholesale clear).
+const ATTACHMENT_KEY_SAMPLE: usize = 32;
+
+fn attachment_cache_key(data_base64: &str) -> AttachmentCacheKey {
+	let bytes = data_base64.as_bytes();
+	let len = bytes.len();
+	let mut head = [0u8; ATTACHMENT_KEY_SAMPLE];
+	let head_len = len.min(ATTACHMENT_KEY_SAMPLE);
+	head[..head_len].copy_from_slice(&bytes[..head_len]);
+	let mut tail = [0u8; ATTACHMENT_KEY_SAMPLE];
+	if len > 0 {
+		let tail_len = len.min(ATTACHMENT_KEY_SAMPLE);
+		tail[..tail_len].copy_from_slice(&bytes[len - tail_len..]);
+	}
+	AttachmentCacheKey { len, head, tail }
+}
+
+type DecodedAttachmentCache = RwLock<HashMap<AttachmentCacheKey, (Arc<str>, Arc<[u8]>, Instant)>>;
+
+/// Decode `data_base64` through the bounded cache; failures are not
+/// cached. Entries expire after [`MODEL_CACHE_TTL`]; when the cache
+/// is full the oldest entry is evicted (never a wholesale clear).
 fn decode_attachment_cached(
 	cache: &DecodedAttachmentCache,
 	data_base64: &Arc<str>,
 ) -> Option<Arc<[u8]>> {
 	let now = Instant::now();
+	let key = attachment_cache_key(data_base64);
 	if let Ok(read) = cache.read()
-		&& let Some((bytes, stamped)) = read.get(&**data_base64)
+		&& let Some((payload, bytes, stamped)) = read.get(&key)
 		&& now.duration_since(*stamped) < MODEL_CACHE_TTL
+		&& &**payload == &**data_base64
 	{
 		return Some(Arc::clone(bytes));
 	}
@@ -1189,17 +1238,17 @@ fn decode_attachment_cached(
 	if let Ok(mut write) = cache.write() {
 		// Expired entries go first; then, if still at the bound and
 		// the key is new, evict only the oldest entry.
-		write.retain(|_, (_, stamped)| now.duration_since(*stamped) < MODEL_CACHE_TTL);
-		if write.len() >= DECODED_ATTACHMENT_MAX_ENTRIES && !write.contains_key(&**data_base64) {
+		write.retain(|_, (_, _, stamped)| now.duration_since(*stamped) < MODEL_CACHE_TTL);
+		if write.len() >= DECODED_ATTACHMENT_MAX_ENTRIES && !write.contains_key(&key) {
 			if let Some(oldest) = write
 				.iter()
-				.min_by_key(|(_, (_, stamped))| *stamped)
-				.map(|(key, _)| Arc::clone(key))
+				.min_by_key(|(_, (_, _, stamped))| *stamped)
+				.map(|(key, _)| *key)
 			{
-				write.remove(&*oldest);
+				write.remove(&oldest);
 			}
 		}
-		write.insert(Arc::clone(data_base64), (Arc::clone(&decoded), Instant::now()));
+		write.insert(key, (Arc::clone(data_base64), Arc::clone(&decoded), Instant::now()));
 	}
 	Some(decoded)
 }
@@ -1275,8 +1324,9 @@ fn chat_request_body(
 	if let Some(level) = &request.thinking_level {
 		extra.push_str(",\"reasoning_effort\":");
 		extra.push_str(
-			&serde_json::to_string(level)
-				.map_err(|error| ApiError::internal(format!("request body serialize failed: {error}")))?,
+			&serde_json::to_string(level).map_err(|error| {
+				ApiError::internal(format!("request body serialize failed: {error}"))
+			})?,
 		);
 	}
 	if let Some(max_output_tokens) = request.max_output_tokens {
@@ -1485,7 +1535,10 @@ mod tests {
 		)
 		.expect("models");
 		assert_eq!(models[0].reasoning, Some(true));
-		assert_eq!(models[0].input.as_deref(), Some(["text".to_string(), "image".to_string()].as_slice()));
+		assert_eq!(
+			models[0].input.as_deref(),
+			Some(["text".to_string(), "image".to_string()].as_slice())
+		);
 		let cost_a = models[0].cost.as_ref().expect("cost a");
 		assert_eq!(cost_a.input, Some(1.5));
 		assert_eq!(cost_a.output, Some(6.0));
@@ -1493,7 +1546,10 @@ mod tests {
 		assert_eq!(cost_a.cache_write, Some(2.0));
 
 		assert_eq!(models[1].reasoning, Some(false));
-		assert_eq!(models[1].input.as_deref(), Some(["text".to_string(), "image".to_string()].as_slice()));
+		assert_eq!(
+			models[1].input.as_deref(),
+			Some(["text".to_string(), "image".to_string()].as_slice())
+		);
 		let cost_b = models[1].cost.as_ref().expect("cost b");
 		assert_eq!(cost_b.input, Some(0.000003));
 		assert_eq!(cost_b.output, Some(0.000015));
@@ -1511,15 +1567,16 @@ mod tests {
 	#[test]
 	fn streaming_request_asks_for_usage_trailer() {
 		let request = ModelRequest {
-			model: "m".to_string(),
-			system_messages: Vec::new(),
-			messages: std::borrow::Cow::Owned(vec![Message::user("hi")]),
+			model:               "m".to_string(),
+			system_messages:     Vec::new(),
+			messages:            std::borrow::Cow::Owned(vec![Message::user("hi")]),
 			first_user_override: None,
-			tools: std::borrow::Cow::Borrowed(&[]),
-			thinking_level: None,
-			max_output_tokens: None,
+			tools:               std::borrow::Cow::Borrowed(&[]),
+			thinking_level:      None,
+			max_output_tokens:   None,
 		};
-		let body = chat_request_body(&request, false, &DecodedAttachmentCache::default()).expect("body");
+		let body =
+			chat_request_body(&request, false, &DecodedAttachmentCache::default()).expect("body");
 		let body: Value = serde_json::from_str(&body).expect("body parses");
 		assert_eq!(body["stream"], true);
 		assert_eq!(body["stream_options"]["include_usage"], true);
@@ -1529,16 +1586,18 @@ mod tests {
 	#[test]
 	fn static_tools_segment_is_cached_and_byte_identical() {
 		let request = ModelRequest {
-			model: "m".to_string(),
-			system_messages: Vec::new(),
-			messages: std::borrow::Cow::Owned(vec![Message::user("hi")]),
+			model:               "m".to_string(),
+			system_messages:     Vec::new(),
+			messages:            std::borrow::Cow::Owned(vec![Message::user("hi")]),
 			first_user_override: None,
-			tools: std::borrow::Cow::Borrowed(tool_definitions()),
-			thinking_level: None,
-			max_output_tokens: None,
+			tools:               std::borrow::Cow::Borrowed(tool_definitions()),
+			thinking_level:      None,
+			max_output_tokens:   None,
 		};
-		let first = chat_request_body(&request, false, &DecodedAttachmentCache::default()).expect("body");
-		let second = chat_request_body(&request, false, &DecodedAttachmentCache::default()).expect("body");
+		let first =
+			chat_request_body(&request, false, &DecodedAttachmentCache::default()).expect("body");
+		let second =
+			chat_request_body(&request, false, &DecodedAttachmentCache::default()).expect("body");
 		assert_eq!(first, second);
 		let segment = |body: &str| {
 			let start = body.find("\"tools\":").expect("tools key") + "\"tools\":".len();
@@ -1570,33 +1629,35 @@ mod tests {
 	#[test]
 	fn non_static_tools_serialize_per_request_and_empty_tools_omit_the_key() {
 		let custom = vec![ToolDefinition {
-			name: "custom_tool".to_string(),
+			name:        "custom_tool".to_string(),
 			description: "custom".to_string(),
-			parameters: json!({"type": "object"}),
+			parameters:  json!({"type": "object"}),
 		}];
 		let request = ModelRequest {
-			model: "m".to_string(),
-			system_messages: Vec::new(),
-			messages: std::borrow::Cow::Owned(vec![Message::user("hi")]),
+			model:               "m".to_string(),
+			system_messages:     Vec::new(),
+			messages:            std::borrow::Cow::Owned(vec![Message::user("hi")]),
 			first_user_override: None,
-			tools: std::borrow::Cow::Owned(custom),
-			thinking_level: None,
-			max_output_tokens: None,
+			tools:               std::borrow::Cow::Owned(custom),
+			thinking_level:      None,
+			max_output_tokens:   None,
 		};
-		let body = chat_request_body(&request, false, &DecodedAttachmentCache::default()).expect("body");
+		let body =
+			chat_request_body(&request, false, &DecodedAttachmentCache::default()).expect("body");
 		assert!(body.contains("\"name\":\"custom_tool\""), "{body}");
 		assert!(body.ends_with(",\"tool_choice\":\"auto\"}"), "{body}");
 
 		let request = ModelRequest {
-			model: "m".to_string(),
-			system_messages: Vec::new(),
-			messages: std::borrow::Cow::Owned(vec![Message::user("hi")]),
+			model:               "m".to_string(),
+			system_messages:     Vec::new(),
+			messages:            std::borrow::Cow::Owned(vec![Message::user("hi")]),
 			first_user_override: None,
-			tools: std::borrow::Cow::Borrowed(&[]),
-			thinking_level: None,
-			max_output_tokens: None,
+			tools:               std::borrow::Cow::Borrowed(&[]),
+			thinking_level:      None,
+			max_output_tokens:   None,
 		};
-		let body = chat_request_body(&request, false, &DecodedAttachmentCache::default()).expect("body");
+		let body =
+			chat_request_body(&request, false, &DecodedAttachmentCache::default()).expect("body");
 		assert!(!body.contains("\"tools\""), "{body}");
 	}
 
@@ -1622,13 +1683,17 @@ mod tests {
 			}
 		}
 		// Both `None` (no tools): byte-identical to the pre-field shape.
-		let body = chat_request_body(&request(None, None, false), false, &DecodedAttachmentCache::default()).expect("body");
+		let body =
+			chat_request_body(&request(None, None, false), false, &DecodedAttachmentCache::default())
+				.expect("body");
 		assert_eq!(
 			body,
 			r#"{"model":"m","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"hi"}]}"#
 		);
 		// Both `None` (static tools): no optional keys, cached tools segment intact.
-		let body = chat_request_body(&request(None, None, true), false, &DecodedAttachmentCache::default()).expect("body");
+		let body =
+			chat_request_body(&request(None, None, true), false, &DecodedAttachmentCache::default())
+				.expect("body");
 		assert!(!body.contains("\"reasoning_effort\""), "{body}");
 		assert!(!body.contains("\"max_completion_tokens\""), "{body}");
 		assert!(body.ends_with(",\"tool_choice\":\"auto\"}"), "{body}");
@@ -1672,15 +1737,11 @@ mod tests {
 		let parsed: Value = serde_json::from_str(&body).expect("body parses");
 		assert_eq!(parsed["reasoning_effort"], "high");
 		assert_eq!(parsed["max_completion_tokens"], 42);
-		let positions: Vec<usize> = [
-			"\"tools\"",
-			"\"tool_choice\"",
-			"\"reasoning_effort\"",
-			"\"max_completion_tokens\"",
-		]
-		.iter()
-		.map(|key| body.find(key).expect("key present"))
-		.collect();
+		let positions: Vec<usize> =
+			["\"tools\"", "\"tool_choice\"", "\"reasoning_effort\"", "\"max_completion_tokens\""]
+				.iter()
+				.map(|key| body.find(key).expect("key present"))
+				.collect();
 		assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "key order: {positions:?}");
 		// Both set, no tools: after `messages`.
 		let body = body_of(&request(Some("high"), Some(42), false));
@@ -1722,15 +1783,15 @@ mod tests {
 	fn attachments_become_parts_or_placeholders() {
 		use aragent_engine::Attachment;
 		let image = Attachment {
-			kind: "image".to_string(),
-			mime: "image/png".to_string(),
-			name: Some("cat.png".to_string()),
+			kind:        "image".to_string(),
+			mime:        "image/png".to_string(),
+			name:        Some("cat.png".to_string()),
 			data_base64: "aGVsbG8=".into(),
 		};
 		let file = Attachment {
-			kind: "file".to_string(),
-			mime: "text/plain".to_string(),
-			name: Some("notes.txt".to_string()),
+			kind:        "file".to_string(),
+			mime:        "text/plain".to_string(),
+			name:        Some("notes.txt".to_string()),
 			data_base64: "aGVsbG8=".into(),
 		};
 		let mut message = Message::user_with_attachments("look", vec![image.clone(), file]);
@@ -1739,7 +1800,12 @@ mod tests {
 		let content = capable["content"].as_array().expect("parts");
 		assert_eq!(content[0], json!({"type": "text", "text": "look"}));
 		assert_eq!(content[1]["image_url"]["url"], "data:image/png;base64,aGVsbG8=");
-		assert!(content[2]["text"].as_str().expect("file text").contains("hello"));
+		assert!(
+			content[2]["text"]
+				.as_str()
+				.expect("file text")
+				.contains("hello")
+		);
 
 		let incapable = wire_message(&message, false, &decode_cache);
 		let rendered = incapable["content"].to_string();
@@ -1755,9 +1821,9 @@ mod tests {
 		use aragent_engine::Attachment;
 		let cache = DecodedAttachmentCache::default();
 		let file = Attachment {
-			kind: "file".to_string(),
-			mime: "text/plain".to_string(),
-			name: Some("notes.txt".to_string()),
+			kind:        "file".to_string(),
+			mime:        "text/plain".to_string(),
+			name:        Some("notes.txt".to_string()),
 			data_base64: "aGVsbG8=".into(),
 		};
 		let message = Message::user_with_attachments("look", vec![file]);
@@ -1769,15 +1835,17 @@ mod tests {
 		assert_eq!(cache.read().expect("cache").len(), 1, "second build reuses the cache");
 
 		let bad = Attachment {
-			kind: "file".to_string(),
-			mime: "text/plain".to_string(),
-			name: None,
+			kind:        "file".to_string(),
+			mime:        "text/plain".to_string(),
+			name:        None,
 			data_base64: "!!!not-base64!!!".into(),
 		};
 		let message = Message::user_with_attachments("look", vec![bad]);
 		let rendered = wire_message(&message, false, &cache);
 		assert!(
-			rendered["content"].to_string().contains("could not be decoded"),
+			rendered["content"]
+				.to_string()
+				.contains("could not be decoded"),
 			"{rendered}"
 		);
 		assert_eq!(cache.read().expect("cache").len(), 1, "failed decode is not cached");
@@ -1788,10 +1856,10 @@ mod tests {
 		let cache = DecodedAttachmentCache::default();
 		let payload: Arc<str> = "aGVsbG8=".into();
 		let stale = Instant::now() - MODEL_CACHE_TTL - Duration::from_secs(1);
-		cache
-			.write()
-			.expect("cache")
-			.insert(Arc::clone(&payload), (Arc::from("stale".as_bytes()), stale));
+		cache.write().expect("cache").insert(
+			attachment_cache_key(&payload),
+			(Arc::clone(&payload), Arc::from("stale".as_bytes()), stale),
+		);
 		let decoded = decode_attachment_cached(&cache, &payload).expect("decode");
 		assert_eq!(
 			decoded.to_vec(),
@@ -1800,7 +1868,14 @@ mod tests {
 		);
 		let guard = cache.read().expect("cache");
 		assert_eq!(guard.len(), 1);
-		assert_eq!(guard.get(&*payload).expect("entry").0.to_vec(), b"hello".to_vec());
+		assert_eq!(
+			guard
+				.get(&attachment_cache_key(&payload))
+				.expect("entry")
+				.1
+				.to_vec(),
+			b"hello".to_vec()
+		);
 	}
 
 	#[test]
@@ -1810,18 +1885,58 @@ mod tests {
 		{
 			let mut guard = cache.write().expect("cache");
 			for i in 0..DECODED_ATTACHMENT_MAX_ENTRIES {
-				let key: Arc<str> = format!("seed-{i}").into();
+				let payload: Arc<str> = format!("seed-{i}").into();
 				let age = Duration::from_secs((DECODED_ATTACHMENT_MAX_ENTRIES - i) as u64);
-				guard.insert(key, (Arc::from(vec![i as u8]), now - age));
+				guard.insert(
+					attachment_cache_key(&payload),
+					(payload, Arc::from(vec![i as u8]), now - age),
+				);
 			}
 		}
 		let extra: Arc<str> = "aGVsbG8=".into();
 		decode_attachment_cached(&cache, &extra).expect("decode");
 		let guard = cache.read().expect("cache");
 		assert_eq!(guard.len(), DECODED_ATTACHMENT_MAX_ENTRIES, "bound holds");
-		assert!(guard.get("seed-0").is_none(), "oldest entry evicted");
-		assert!(guard.get("seed-1").is_some(), "eviction is single-entry, not a wholesale clear");
-		assert!(guard.contains_key(&*extra), "new decode cached");
+		assert!(guard.get(&attachment_cache_key("seed-0")).is_none(), "oldest entry evicted");
+		assert!(
+			guard.get(&attachment_cache_key("seed-1")).is_some(),
+			"eviction is single-entry, not a wholesale clear"
+		);
+		assert!(guard.contains_key(&attachment_cache_key(&extra)), "new decode cached");
+	}
+
+	#[test]
+	fn attachment_cache_key_collision_never_serves_wrong_bytes() {
+		// Distinct payloads with identical length and identical
+		// first/last sampled bytes (only the middle differs) share a
+		// bounded key; full-equality verification must reject the hit.
+		let cache = DecodedAttachmentCache::default();
+		let a_bytes = vec![0u8; 96];
+		let mut b_bytes = vec![0u8; 96];
+		b_bytes[48] = 0xff;
+		let a: Arc<str> = aragent_engine::encode_base64(&a_bytes).into();
+		let b: Arc<str> = aragent_engine::encode_base64(&b_bytes).into();
+		assert_eq!(attachment_cache_key(&a), attachment_cache_key(&b), "keys collide by design");
+		assert_ne!(a_bytes, b_bytes);
+		assert_eq!(
+			decode_attachment_cached(&cache, &a)
+				.expect("decode a")
+				.to_vec(),
+			a_bytes
+		);
+		assert_eq!(
+			decode_attachment_cached(&cache, &b)
+				.expect("decode b")
+				.to_vec(),
+			b_bytes,
+			"colliding key must not serve the other payload's bytes"
+		);
+		assert_eq!(
+			decode_attachment_cached(&cache, &b)
+				.expect("decode b again")
+				.to_vec(),
+			b_bytes
+		);
 	}
 
 	#[test]
@@ -1842,9 +1957,9 @@ mod tests {
 	fn redacts_api_key_from_error_messages_and_details() {
 		let secret = "sk-router-secret";
 		let error = ApiError {
-			code: ErrorCode::Protocol,
-			message: format!("provider echoed {secret}"),
-			details: Some(json!({"note": format!("again {secret}")})),
+			code:           ErrorCode::Protocol,
+			message:        format!("provider echoed {secret}"),
+			details:        Some(json!({"note": format!("again {secret}")})),
 			retry_after_ms: None,
 		};
 		let redacted = redact_error(error, secret);
@@ -1895,9 +2010,9 @@ mod tests {
 		let secret = "sk-router-secret-key-0123456789";
 		let body = format!("line1\nsecret {secret}\x00\x1b[31m{}", "x".repeat(600));
 		let error = ApiError {
-			code: ErrorCode::Protocol,
-			message: "invalid JSON".to_string(),
-			details: Some(json!({"body": body})),
+			code:           ErrorCode::Protocol,
+			message:        "invalid JSON".to_string(),
+			details:        Some(json!({"body": body})),
 			retry_after_ms: None,
 		};
 		let redacted = redact_error(error, secret);
@@ -1909,9 +2024,9 @@ mod tests {
 		assert!(!detail.chars().any(|ch| ch.is_control() || ch == '\n'));
 
 		let empty = ApiError {
-			code: ErrorCode::Protocol,
-			message: "invalid JSON".to_string(),
-			details: Some(json!({"body": "\n\t\x00"})),
+			code:           ErrorCode::Protocol,
+			message:        "invalid JSON".to_string(),
+			details:        Some(json!({"body": "\n\t\x00"})),
 			retry_after_ms: None,
 		};
 		assert!(
@@ -1976,12 +2091,16 @@ mod tests {
 		assert_eq!(parse_retry_after_ms(&headers("120")), Some(120_000));
 		assert_eq!(parse_retry_after_ms(&headers("0")), Some(0));
 		assert_eq!(parse_retry_after_ms(&headers("1.5")), Some(1500));
-		assert!(parse_retry_after_ms(&headers("Wed, 21 Oct 2099 07:28:00 GMT")).is_some_and(|ms| ms > 0));
+		assert!(
+			parse_retry_after_ms(&headers("Wed, 21 Oct 2099 07:28:00 GMT")).is_some_and(|ms| ms > 0)
+		);
 		assert_eq!(parse_retry_after_ms(&headers("Wed, 21 Oct 2015 07:28:00 GMT")), None);
 		// RFC 850 and asctime forms parse via httpdate; impossible
 		// calendar dates reject.
 		// RFC 850 two-digit year 29 maps to 2029 (future, Sunday).
-		assert!(parse_retry_after_ms(&headers("Sunday, 21-Oct-29 07:28:00 GMT")).is_some_and(|ms| ms > 0));
+		assert!(
+			parse_retry_after_ms(&headers("Sunday, 21-Oct-29 07:28:00 GMT")).is_some_and(|ms| ms > 0)
+		);
 		assert!(parse_retry_after_ms(&headers("Wed Oct 21 07:28:00 2099")).is_some_and(|ms| ms > 0));
 		assert_eq!(parse_retry_after_ms(&headers("Mon, 30 Feb 2099 00:00:00 GMT")), None);
 		assert_eq!(parse_retry_after_ms(&headers("soon")), None);
@@ -2076,8 +2195,10 @@ mod tests {
 			br#"{"data":["junk",42,null,{"id":"str","context_length":"128000"},{"id":"float","context_length":64000.0},{"id":"capped","context_length":100000,"max_context_length":50000},{"id":"plain","context_length":777000,"max_context_length":999000}]}"#,
 		)
 		.expect("one bad entry must not fail the list");
-		let by_id: std::collections::HashMap<&str, Option<u64>> =
-			models.iter().map(|model| (model.id.as_str(), model.context_window)).collect();
+		let by_id: std::collections::HashMap<&str, Option<u64>> = models
+			.iter()
+			.map(|model| (model.id.as_str(), model.context_window))
+			.collect();
 		assert_eq!(by_id.get("str"), Some(&Some(128000)));
 		assert_eq!(by_id.get("float"), Some(&Some(64000)));
 		assert_eq!(by_id.get("capped"), Some(&Some(50000)));
@@ -2088,9 +2209,11 @@ mod tests {
 	#[test]
 	fn wire_message_emits_reasoning_content_only_when_present() {
 		let mut message = Message::assistant("answer", Vec::new());
-		assert!(wire_message(&message, false, &DecodedAttachmentCache::default())
-			.get("reasoning_content")
-			.is_none());
+		assert!(
+			wire_message(&message, false, &DecodedAttachmentCache::default())
+				.get("reasoning_content")
+				.is_none()
+		);
 		message.reasoning = "thinking".to_string();
 		let wired = wire_message(&message, false, &DecodedAttachmentCache::default());
 		assert_eq!(wired["reasoning_content"], "thinking");
@@ -2100,35 +2223,50 @@ mod tests {
 	fn image_request(model: &str) -> ModelRequest<'_> {
 		use aragent_engine::Attachment;
 		ModelRequest {
-			model: model.to_string(),
-			system_messages: Vec::new(),
-			messages: std::borrow::Cow::Owned(vec![Message::user_with_attachments(
+			model:               model.to_string(),
+			system_messages:     Vec::new(),
+			messages:            std::borrow::Cow::Owned(vec![Message::user_with_attachments(
 				"look",
 				vec![Attachment {
-					kind: "image".to_string(),
-					mime: "image/png".to_string(),
-					name: None,
+					kind:        "image".to_string(),
+					mime:        "image/png".to_string(),
+					name:        None,
 					data_base64: "aGVsbG8=".into(),
 				}],
 			)]),
 			first_user_override: None,
-			tools: std::borrow::Cow::Borrowed(&[]),
-			thinking_level: None,
-			max_output_tokens: None,
+			tools:               std::borrow::Cow::Borrowed(&[]),
+			thinking_level:      None,
+			max_output_tokens:   None,
 		}
 	}
 
 	#[tokio::test]
 	async fn image_gate_uses_cached_resolution_without_fetch() {
-		let gateway = RouterModelGateway::new(
-			RouterConfig::new("http://127.0.0.1:9", "key").expect("config"),
-		)
-		.expect("gateway");
-		gateway.image_cache.write().expect("cache").insert("vision".to_string(), (true, Instant::now()));
-		gateway.image_cache.write().expect("cache").insert("text".to_string(), (false, Instant::now()));
+		let gateway =
+			RouterModelGateway::new(RouterConfig::new("http://127.0.0.1:9", "key").expect("config"))
+				.expect("gateway");
+		gateway
+			.image_cache
+			.write()
+			.expect("cache")
+			.insert("vision".to_string(), (true, Instant::now()));
+		gateway
+			.image_cache
+			.write()
+			.expect("cache")
+			.insert("text".to_string(), (false, Instant::now()));
 		let (_tx, cancel) = tokio::sync::watch::channel(false);
-		assert!(gateway.resolve_supports_images(&image_request("vision"), &cancel).await);
-		assert!(!gateway.resolve_supports_images(&image_request("text"), &cancel).await);
+		assert!(
+			gateway
+				.resolve_supports_images(&image_request("vision"), &cancel)
+				.await
+		);
+		assert!(
+			!gateway
+				.resolve_supports_images(&image_request("text"), &cancel)
+				.await
+		);
 	}
 
 	#[tokio::test]
@@ -2142,10 +2280,16 @@ mod tests {
 		)
 		.expect("gateway");
 		let stale = Instant::now() - MODEL_CACHE_TTL - Duration::from_secs(1);
-		gateway.image_cache.write().expect("cache").insert("vision".to_string(), (false, stale));
+		gateway
+			.image_cache
+			.write()
+			.expect("cache")
+			.insert("vision".to_string(), (false, stale));
 		let (_tx, cancel) = tokio::sync::watch::channel(false);
 		assert!(
-			gateway.resolve_supports_images(&image_request("vision"), &cancel).await,
+			gateway
+				.resolve_supports_images(&image_request("vision"), &cancel)
+				.await,
 			"expired negative resolution must re-fetch and observe image support"
 		);
 		assert_eq!(stub.hits(), 1, "expired negative entry triggered exactly one fetch");
@@ -2163,10 +2307,16 @@ mod tests {
 		)
 		.expect("gateway");
 		let stale = Instant::now() - MODEL_CACHE_TTL - Duration::from_secs(1);
-		gateway.image_cache.write().expect("cache").insert("vision".to_string(), (true, stale));
+		gateway
+			.image_cache
+			.write()
+			.expect("cache")
+			.insert("vision".to_string(), (true, stale));
 		let (_tx, cancel) = tokio::sync::watch::channel(false);
 		assert!(
-			!gateway.resolve_supports_images(&image_request("vision"), &cancel).await,
+			!gateway
+				.resolve_supports_images(&image_request("vision"), &cancel)
+				.await,
 			"expired positive resolution must re-fetch and observe text-only input"
 		);
 		assert_eq!(stub.hits(), 1, "expired positive entry triggered exactly one fetch");
@@ -2175,37 +2325,53 @@ mod tests {
 
 	#[tokio::test]
 	async fn image_gate_failed_fetch_is_not_cached_and_honors_cancel_without_caching() {
-		let gateway = RouterModelGateway::new(
-			RouterConfig::new("http://127.0.0.1:9", "key").expect("config"),
-		)
-		.expect("gateway");
+		let gateway =
+			RouterModelGateway::new(RouterConfig::new("http://127.0.0.1:9", "key").expect("config"))
+				.expect("gateway");
 		// Failed fetch (nothing listens on the discard port) resolves
 		// unsupported for this request but must NOT cache `false`:
 		// a transient outage would otherwise poison the model as
 		// text-only for the process lifetime and never retry.
 		let (_tx, cancel) = tokio::sync::watch::channel(false);
-		assert!(!gateway.resolve_supports_images(&image_request("ghost"), &cancel).await);
 		assert!(
-			gateway.image_cache.read().expect("cache").get("ghost").is_none(),
+			!gateway
+				.resolve_supports_images(&image_request("ghost"), &cancel)
+				.await
+		);
+		assert!(
+			gateway
+				.image_cache
+				.read()
+				.expect("cache")
+				.get("ghost")
+				.is_none(),
 			"failed fetch must not be cached"
 		);
 		assert!(gateway.known_model_windows().is_empty(), "failed fetch records no windows");
 		// A cancelled fetch returns promptly and caches nothing.
 		let (tx, cancelled) = tokio::sync::watch::channel(true);
 		drop(tx);
-		assert!(!gateway.resolve_supports_images(&image_request("other"), &cancelled).await);
 		assert!(
-			gateway.image_cache.read().expect("cache").get("other").is_none(),
+			!gateway
+				.resolve_supports_images(&image_request("other"), &cancelled)
+				.await
+		);
+		assert!(
+			gateway
+				.image_cache
+				.read()
+				.expect("cache")
+				.get("other")
+				.is_none(),
 			"cancelled resolution must not be cached"
 		);
 	}
 
 	#[test]
 	fn successful_models_fetch_records_windows_for_engine_warmup() {
-		let gateway = RouterModelGateway::new(
-			RouterConfig::new("http://127.0.0.1:9", "key").expect("config"),
-		)
-		.expect("gateway");
+		let gateway =
+			RouterModelGateway::new(RouterConfig::new("http://127.0.0.1:9", "key").expect("config"))
+				.expect("gateway");
 		let models = parse_models(
 			br#"{"data":[{"id":"vision","context_window":128000,"input":["text","image"]},{"id":"plain"}]}"#,
 		)
@@ -2215,24 +2381,42 @@ mod tests {
 		gateway.record_models(&models);
 		assert_eq!(gateway.known_model_windows().get("vision"), Some(&128_000));
 		assert!(!gateway.known_model_windows().contains_key("plain"));
-		assert_eq!(gateway.image_cache.read().expect("cache").get("vision").map(|entry| entry.0), Some(true));
-		assert_eq!(gateway.image_cache.read().expect("cache").get("plain").map(|entry| entry.0), Some(false));
+		assert_eq!(
+			gateway
+				.image_cache
+				.read()
+				.expect("cache")
+				.get("vision")
+				.map(|entry| entry.0),
+			Some(true)
+		);
+		assert_eq!(
+			gateway
+				.image_cache
+				.read()
+				.expect("cache")
+				.get("plain")
+				.map(|entry| entry.0),
+			Some(false)
+		);
 	}
 
 	/// Loopback HTTP stub serving one canned `/v1/models` response
 	/// and counting requests, so stream tests can prove warm-up and
 	/// the image gate share a single fetch.
 	struct ModelsStub {
-		addr: String,
-		hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-		stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+		addr:   String,
+		hits:   std::sync::Arc<std::sync::atomic::AtomicUsize>,
+		stop:   std::sync::Arc<std::sync::atomic::AtomicBool>,
 		handle: Option<std::thread::JoinHandle<()>>,
 	}
 
 	impl ModelsStub {
 		fn start(status: &'static str, body: &'static str) -> Self {
-			use std::io::{Read, Write};
-			use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+			use std::{
+				io::{Read, Write},
+				sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+			};
 
 			let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("stub bind");
 			listener.set_nonblocking(true).expect("stub nonblocking");
@@ -2250,7 +2434,8 @@ mod tests {
 							let _ = stream.read(&mut request);
 							thread_hits.fetch_add(1, Ordering::SeqCst);
 							let response = format!(
-								"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+								"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: \
+								 {}\r\nConnection: close\r\n\r\n{body}",
 								body.len()
 							);
 							let _ = stream.write_all(response.as_bytes());
@@ -2292,11 +2477,21 @@ mod tests {
 		let warm = gateway.warm_model_windows("vision", &cancel).await;
 		assert!(matches!(warm, ModelsFetch::Fetched(_)), "warm fetch succeeded");
 		assert!(
-			gateway.resolve_supports_images_after_warm(&image_request("vision"), &cancel, &warm).await,
+			gateway
+				.resolve_supports_images_after_warm(&image_request("vision"), &cancel, &warm)
+				.await,
 			"listed image model resolves supported"
 		);
 		assert_eq!(stub.hits(), 1, "warm-up and image gate share one fetch");
-		assert_eq!(gateway.image_cache.read().expect("cache").get("vision").map(|entry| entry.0), Some(true));
+		assert_eq!(
+			gateway
+				.image_cache
+				.read()
+				.expect("cache")
+				.get("vision")
+				.map(|entry| entry.0),
+			Some(true)
+		);
 		assert_eq!(gateway.known_model_windows().get("vision"), Some(&128_000));
 		stub.stop();
 	}
@@ -2322,7 +2517,12 @@ mod tests {
 		);
 		assert_eq!(stub.hits(), 1, "warm-up and image gate share one fetch");
 		assert_eq!(
-			gateway.image_cache.read().expect("cache").get("ghost").map(|entry| entry.0),
+			gateway
+				.image_cache
+				.read()
+				.expect("cache")
+				.get("ghost")
+				.map(|entry| entry.0),
 			Some(false),
 			"successful list without the model caches unsupported"
 		);
@@ -2340,12 +2540,19 @@ mod tests {
 		let warm = gateway.warm_model_windows("vision", &cancel).await;
 		assert!(matches!(warm, ModelsFetch::Failed), "warm fetch failed: {warm:?}");
 		assert!(
-			!gateway.resolve_supports_images_after_warm(&image_request("vision"), &cancel, &warm).await,
+			!gateway
+				.resolve_supports_images_after_warm(&image_request("vision"), &cancel, &warm)
+				.await,
 			"failed fetch resolves unsupported for this stream"
 		);
 		assert_eq!(stub.hits(), 1, "no second fetch within the same stream");
 		assert!(
-			gateway.image_cache.read().expect("cache").get("vision").is_none(),
+			gateway
+				.image_cache
+				.read()
+				.expect("cache")
+				.get("vision")
+				.is_none(),
 			"failed fetch caches no image resolution"
 		);
 		assert!(gateway.known_model_windows().is_empty(), "failed fetch records no windows");
@@ -2359,44 +2566,35 @@ mod tests {
 	#[tokio::test]
 	async fn post_finish_grace_finalizes_without_done() {
 		use sse::parse_sse_line;
-		let finish = parse_sse_line(
-			r#"data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}"#,
-		)
-		.expect("data line")
-		.expect("finish chunk");
+		let finish =
+			parse_sse_line(r#"data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}"#)
+				.expect("data line")
+				.expect("finish chunk");
 		let chunks = futures::stream::iter(vec![Ok::<_, ApiError>(finish)])
 			.chain(futures::stream::pending())
 			.boxed();
 		let (_tx, cancel) = tokio::sync::watch::channel(false);
 		let delta: DeltaCallback = std::sync::Arc::new(|_: aragent_engine::ModelDelta| {});
-		let response = consume_stream_chunks_with_grace(
-			chunks,
-			&cancel,
-			&delta,
-			Duration::from_millis(50),
-		)
-		.await
-		.expect("grace expiry finalizes the accumulated response");
+		let response =
+			consume_stream_chunks_with_grace(chunks, &cancel, &delta, Duration::from_millis(50))
+				.await
+				.expect("grace expiry finalizes the accumulated response");
 		assert_eq!(response.text, "hi");
 	}
 
 	#[tokio::test]
 	async fn done_only_stream_finalizes_as_benign_empty() {
 		use sse::parse_sse_line;
-		let chunks: Vec<Result<sse::StreamChunk>> = vec![
-			Ok(parse_sse_line("data: [DONE]").expect("data line").expect("done chunk")),
-		];
+		let chunks: Vec<Result<sse::StreamChunk>> = vec![Ok(parse_sse_line("data: [DONE]")
+			.expect("data line")
+			.expect("done chunk"))];
 		let chunks = futures::stream::iter(chunks).boxed();
 		let (_tx, cancel) = tokio::sync::watch::channel(false);
 		let delta: DeltaCallback = std::sync::Arc::new(|_: aragent_engine::ModelDelta| {});
-		let response = consume_stream_chunks_with_grace(
-			chunks,
-			&cancel,
-			&delta,
-			Duration::from_millis(50),
-		)
-		.await
-		.expect("DONE-only empty stream is a benign stop, not Protocol");
+		let response =
+			consume_stream_chunks_with_grace(chunks, &cancel, &delta, Duration::from_millis(50))
+				.await
+				.expect("DONE-only empty stream is a benign stop, not Protocol");
 		assert!(response.text.is_empty());
 		assert!(response.tool_calls.is_empty());
 	}

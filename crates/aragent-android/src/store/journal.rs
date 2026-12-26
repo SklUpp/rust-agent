@@ -11,8 +11,13 @@ use aragent_engine::{
 use async_trait::async_trait;
 use tokio::io::{AsyncWriteExt, BufReader as TokioBufReader};
 
-use super::meta::{SessionMeta, meta_from_events, write_meta};
-use super::{BlobStore, MAX_HEADER_BYTES, MAX_JOURNAL_BYTES, io_error, serialize_error};
+use super::{
+	BlobStore, MAX_HEADER_BYTES, MAX_JOURNAL_BYTES,
+	blob::{BLOB_MARKER_PREFIX, BLOB_THRESHOLD_BYTES},
+	io_error,
+	meta::{SessionMeta, meta_from_events, write_meta},
+	serialize_error,
+};
 /// Outcome of one capped line read: `consumed` counts every byte taken
 /// from the reader (including a discarded over-cap tail), `terminated`
 /// records whether the line ended at `\n` (vs EOF mid-line).
@@ -177,15 +182,15 @@ pub(crate) fn read_header_bounded(path: &Path, session_id: &str) -> Option<Sessi
 	Some(header)
 }
 pub(crate) struct JsonlSessionWriter {
-	pub(crate) file: tokio::fs::File,
-	pub(crate) _lock: File,
-	pub(crate) next_seq: u64,
-	pub(crate) size: u64,
-	pub(crate) poisoned: Option<String>,
+	pub(crate) file:      tokio::fs::File,
+	pub(crate) _lock:     File,
+	pub(crate) next_seq:  u64,
+	pub(crate) size:      u64,
+	pub(crate) poisoned:  Option<String>,
 	pub(crate) meta_path: PathBuf,
-	pub(crate) path: PathBuf,
-	pub(crate) meta: SessionMeta,
-	pub(crate) blobs: BlobStore,
+	pub(crate) path:      PathBuf,
+	pub(crate) meta:      SessionMeta,
+	pub(crate) blobs:     BlobStore,
 }
 
 /// Fsync policy A (OMP TS parity, `session-storage.ts:17-38`): appends are
@@ -205,6 +210,37 @@ pub(crate) struct JsonlSessionWriter {
 /// so a truncated failed append cannot resurrect after power loss.
 fn append_requires_sync(kind: &EventKind) -> bool {
 	matches!(kind, EventKind::TurnFinished { .. } | EventKind::ContextCompacted { .. })
+}
+
+/// Conservative predicate for the blob-extraction slow path: only a
+/// user message can carry extractable attachments, and only a
+/// payload at/above the CAS threshold that is not already a marker
+/// can be extracted (mirrors `BlobStore::extract_value` gating,
+/// without the shape check — false positives just take the slow path).
+fn event_may_need_blob_extraction(kind: &EventKind) -> bool {
+	let EventKind::UserMessage { data, .. } = kind else {
+		return false;
+	};
+	data.attachments.iter().any(|attachment| {
+		attachment.data_base64.len() >= BLOB_THRESHOLD_BYTES
+			&& !attachment.data_base64.starts_with(BLOB_MARKER_PREFIX)
+	})
+}
+
+/// Runs the CAS extraction intercept on the blocking pool so append
+/// never blocks an async executor thread on blob IO.
+async fn extract_value_blocking(
+	blobs: BlobStore,
+	mut value: serde_json::Value,
+) -> Result<serde_json::Value> {
+	let (result, value) = tokio::task::spawn_blocking(move || {
+		let result = blobs.extract_value(&mut value);
+		(result, value)
+	})
+	.await
+	.map_err(super::blocking_error)?;
+	result?;
+	Ok(value)
 }
 
 impl JsonlSessionWriter {
@@ -242,16 +278,27 @@ impl SessionWriter for JsonlSessionWriter {
 		// but the journal line extracts large attachments to the CAS blob
 		// store and is truncate-bounded to MAX_EVENT_LINE_BYTES, so a
 		// session can never append a line its own reader would reject.
-		let mut value = serde_json::to_value(&event).map_err(serialize_error)?;
-		self.blobs.extract_value(&mut value)?;
-		let mut line = serde_json::to_string(&value).map_err(serialize_error)?;
+		// Fast path (Wave 1): events that cannot need extraction skip
+		// the `serde_json::to_value` round-trip and serialize straight
+		// from the typed event — byte-identical under `preserve_order`
+		// (asserted in tests). Extraction/truncation keep the Value
+		// path, with CAS IO moved to `spawn_blocking`.
+		let bound = MAX_EVENT_LINE_BYTES - 1;
+		let mut line = if event_may_need_blob_extraction(&event.kind) {
+			let value = serde_json::to_value(&event).map_err(serialize_error)?;
+			let value = extract_value_blocking(self.blobs.clone(), value).await?;
+			serde_json::to_string(&value).map_err(serialize_error)?
+		} else {
+			serde_json::to_string(&event).map_err(serialize_error)?
+		};
 		// The reader's cap counts content + `\n`, so a line the reader
 		// accepts has content <= MAX_EVENT_LINE_BYTES - 1. Bound to
 		// that, and never write a line still over it: after the
 		// truncate guard, reject rather than self-poison the journal
 		// into a corrupt reopen.
-		let bound = MAX_EVENT_LINE_BYTES - 1;
 		if line.len() > bound {
+			let mut value = serde_json::to_value(&event).map_err(serialize_error)?;
+			value = extract_value_blocking(self.blobs.clone(), value).await?;
 			truncate_value_to_fit(&mut value, bound);
 			line = serde_json::to_string(&value).map_err(serialize_error)?;
 			if line.len() > bound {
@@ -440,14 +487,25 @@ impl SessionWriter for JsonlSessionWriter {
 		self.size = keep_len;
 		self.next_seq = prefix.last().map_or(1, |kept| kept.seq + 1);
 		self.meta = meta_from_events(&prefix, self.size);
-		let _ = write_meta(&self.meta_path, &self.meta);
-		// The kept prefix was parsed straight off the journal lines, so
+		// Meta cache write + blob resolution are sync IO; run them on
+		// the blocking pool instead of an async executor thread. The
+		// kept prefix was parsed straight off the journal lines, so
 		// attachment payloads still carry `blob:<sha256>` markers. The
 		// engine folds this prefix into live history (image data URIs,
 		// decode checks), so resolve exactly like the open path does —
 		// an unresolved marker would reach the provider as invalid
 		// image data.
-		self.blobs.resolve_events(&mut prefix);
+		let meta_path = self.meta_path.clone();
+		let meta = self.meta.clone();
+		let blobs = self.blobs.clone();
+		let mut prefix = prefix;
+		let prefix = tokio::task::spawn_blocking(move || {
+			let _ = write_meta(&meta_path, &meta);
+			blobs.resolve_events(&mut prefix);
+			prefix
+		})
+		.await
+		.map_err(super::blocking_error)?;
 		Ok(RewoundJournal { events: prefix, text, prompt_id })
 	}
 }
@@ -757,10 +815,10 @@ impl SessionWriter for ReadOnlyWriter {
 	}
 }
 pub(crate) struct ParsedJournal {
-	pub(crate) header: SessionHeader,
-	pub(crate) events: Vec<JournalEvent>,
+	pub(crate) header:      SessionHeader,
+	pub(crate) events:      Vec<JournalEvent>,
 	pub(crate) recover_len: Option<u64>,
-	pub(crate) corrupt: bool,
+	pub(crate) corrupt:     bool,
 }
 
 // Event-line cap: covers the worst validation-legal event line
@@ -787,8 +845,8 @@ pub(crate) fn read_journal(path: &Path, session_id: &str) -> Result<ParsedJourna
 /// An unterminated final fragment is torn even when it happens to
 /// parse (its event was never acked): dropped, `recover_len` its start.
 struct BodyParse {
-	events: Vec<JournalEvent>,
-	corrupt: bool,
+	events:      Vec<JournalEvent>,
+	corrupt:     bool,
 	recover_len: Option<u64>,
 }
 
@@ -912,6 +970,22 @@ mod tests {
 		let before = serde_json::to_string(&value).expect("before");
 		truncate_value_to_fit(&mut value, MAX_EVENT_LINE_BYTES);
 		assert_eq!(serde_json::to_string(&value).expect("after"), before);
+	}
+
+	#[test]
+	fn typed_serialization_matches_value_roundtrip_for_flat_events() {
+		// The append fast path skips `to_value` for flat events; this
+		// pins byte-identical output under `preserve_order`.
+		let event = JournalEvent {
+			seq:      7,
+			event_id: "ev-1".to_string(),
+			ts:       42,
+			kind:     EventKind::SessionRenamed { title: "Hi & bye".to_string() },
+		};
+		let typed = serde_json::to_string(&event).expect("typed");
+		let value = serde_json::to_value(&event).expect("value");
+		assert_eq!(typed, serde_json::to_string(&value).expect("roundtrip"));
+		assert!(!event_may_need_blob_extraction(&event.kind));
 	}
 
 	#[test]
@@ -1047,36 +1121,36 @@ mod tests {
 		let non_critical = [
 			EventKind::UserMessage {
 				turn_id: "t-1".to_string(),
-				data: UserMessageData {
-					text: "hi".to_string(),
-					prompt_id: None,
+				data:    UserMessageData {
+					text:        "hi".to_string(),
+					prompt_id:   None,
 					attachments: Vec::new(),
 				},
 			},
 			EventKind::AssistantMessage {
 				turn_id: "t-1".to_string(),
-				data: AssistantMessageData {
-					text: "hello".to_string(),
+				data:    AssistantMessageData {
+					text:       "hello".to_string(),
 					tool_calls: Vec::new(),
-					reasoning: String::new(),
-					usage: None,
-					model: None,
-					synthetic: false,
+					reasoning:  String::new(),
+					usage:      None,
+					model:      None,
+					synthetic:  false,
 				},
 			},
 			EventKind::ToolResult {
 				turn_id: "t-1".to_string(),
-				data: ToolResultData {
-					call_id: "c-1".to_string(),
-					name: None,
-					ok: true,
-					content: None,
-					error: None,
-					truncated: false,
+				data:    ToolResultData {
+					call_id:             "c-1".to_string(),
+					name:                None,
+					ok:                  true,
+					content:             None,
+					error:               None,
+					truncated:           false,
 					edit_context_before: None,
-					edit_context_after: None,
-					details: None,
-					duration_ms: None,
+					edit_context_after:  None,
+					details:             None,
+					duration_ms:         None,
 				},
 			},
 			EventKind::SessionRenamed { title: "t".to_string() },
@@ -1086,22 +1160,23 @@ mod tests {
 		}
 		assert!(append_requires_sync(&EventKind::TurnFinished {
 			turn_id: "t-1".to_string(),
-			data: TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+			data:    TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
 		}));
 		assert!(append_requires_sync(&EventKind::ContextCompacted {
-			summary: "s".to_string(),
+			summary:             "s".to_string(),
 			compacted_until_seq: 1,
-			tokens_before: 0,
-			tokens_after: 0,
-			model: None,
-			usage: None,
+			tokens_before:       0,
+			tokens_after:        0,
+			model:               None,
+			usage:               None,
 		}));
 	}
 
 	#[tokio::test]
 	async fn non_critical_append_visible_on_reopen_without_flush() {
-		use super::super::JsonlSessionStore;
 		use aragent_engine::{SessionLog, UserMessageData};
+
+		use super::super::JsonlSessionStore;
 		let dir = std::env::temp_dir().join(format!("aragent-journal-sync-{}", unique_id("test")));
 		std::fs::create_dir_all(&dir).expect("temp dir");
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
@@ -1115,9 +1190,9 @@ mod tests {
 			.writer
 			.append(EventKind::UserMessage {
 				turn_id: "t-1".to_string(),
-				data: UserMessageData {
-					text: "durable-enough".to_string(),
-					prompt_id: None,
+				data:    UserMessageData {
+					text:        "durable-enough".to_string(),
+					prompt_id:   None,
 					attachments: Vec::new(),
 				},
 			})

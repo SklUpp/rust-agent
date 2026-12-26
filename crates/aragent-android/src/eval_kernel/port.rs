@@ -1,11 +1,11 @@
 //! Android [`EvalKernelPort`] implementation over the extracted kernel.
 //!
-//! Default (per-call) mode boots a fresh Python kernel for every cell and
-//! shuts it down on every path, so no state persists. Session mode
-//! (`ARAGENT_EVAL_SESSION=1`) retains one kernel per
-//! `(interpreter, session, cwd)` in a [`SessionRegistry`] until the
-//! session is deleted ([`EvalKernelPort::dispose_session`]) or the cell
-//! asks for `reset`.
+//! Session mode is the default (Q4): one kernel per
+//! `(interpreter, session, cwd)` is retained in a
+//! [`SessionRegistry`] until the session is deleted
+//! ([`EvalKernelPort::dispose_session`]) or the cell asks for
+//! `reset`. `ARAGENT_EVAL_SESSION=0/false/no/off` selects per-call
+//! mode (fresh kernel per cell, always shut down, no state persists).
 //!
 //! The interpreter is the stage-1 host-pinned `resolved_python3` handed in
 //! by the bridge (never probed through the shared shell). A missing
@@ -19,12 +19,12 @@ use std::{
 		Arc, LazyLock, Mutex,
 		atomic::{AtomicBool, Ordering},
 	},
-	time::Duration,
+	time::{Duration, Instant},
 };
 
 use aragent_engine::{
-	ApiError, ErrorCode, EvalKernelOutcome, EvalKernelPort, EvalKernelRequest, Result,
-	is_cancelled, wait_cancelled,
+	ApiError, ErrorCode, EvalKernelOutcome, EvalKernelPort, EvalKernelRequest, Result, is_cancelled,
+	wait_cancelled,
 };
 use async_trait::async_trait;
 use tokio::task::JoinHandle;
@@ -33,19 +33,21 @@ use tokio_util::sync::CancellationToken;
 use super::{
 	env::{InterpreterRuntime, kernel_env},
 	kernel::{Kernel, KernelSpawn},
-	languages::{BRIDGE_URL_ENV, bridge_prelude_enabled},
 	output::{dimension_note, format_display_outputs_for_text},
 	session::{KernelKey, SessionRegistry, normalize_cwd},
 	types::{EvalDisplayOutput, EvalError, EvalLanguage, KernelExecuteOptions, KernelStatus},
 	util,
 };
-/// Parse an `ARAGENT_EVAL_SESSION` value: `1`/`true`/`yes` (any case,
-/// trimmed) enable session mode; anything else (including unset) is off.
+/// Parse an `ARAGENT_EVAL_SESSION` value: session mode is enabled by
+/// default (Q4) — unset, empty, or any value other than an explicit
+/// disable (`0`/`false`/`no`/`off`, any case, trimmed) enables it.
 #[must_use]
 pub fn parse_eval_session_env(value: Option<&str>) -> bool {
-	matches!(
-		value.map(|value| value.trim().to_ascii_lowercase()).as_deref(),
-		Some("1" | "true" | "yes")
+	!matches!(
+		value
+			.map(|value| value.trim().to_ascii_lowercase())
+			.as_deref(),
+		Some("0" | "false" | "no" | "off")
 	)
 }
 
@@ -59,49 +61,21 @@ pub fn eval_session_enabled() -> bool {
 	*ENABLED
 }
 
-/// Host env forwarded to eval children as `KernelSpawn::extra_env`
-/// (and reused as the per-cell runner env): only the bridge URL,
-/// never the bridge token or any other secret-shaped var. The kernel
-/// spawns with `.env_clear()`, so this map — merged over the filtered
-/// runtime env at `kernel.rs` — is the only channel by which
-/// `PI_TOOL_BRIDGE_URL` can reach a child, and the runner's per-cell
-/// `_MANAGED_ENV_KEYS` allowlist already admits the same key.
-fn bridge_extra_env(host: &HashMap<String, String>) -> HashMap<String, String> {
-	let mut extra = HashMap::new();
-	// The non-blank rule lives in `bridge_prelude_enabled` (one place);
-	// here we only pick which keys may cross.
-	if bridge_prelude_enabled(host)
-		&& let Some(url) = host.get(BRIDGE_URL_ENV)
-	{
-		extra.insert(BRIDGE_URL_ENV.to_string(), url.clone());
-	}
-	extra
-}
-
-/// [`bridge_extra_env`] over the current process env.
-fn host_bridge_env() -> HashMap<String, String> {
-	let mut host = HashMap::new();
-	if let Some(value) = std::env::var_os(BRIDGE_URL_ENV) {
-		host.insert(BRIDGE_URL_ENV.to_string(), value.to_string_lossy().into_owned());
-	}
-	bridge_extra_env(&host)
-}
-
 /// Bounded tail collector for streamed cell output: keeps the most
 /// recent `cap` bytes and remembers that anything was dropped.
 /// Display outputs are collected separately and formatted once at
 /// settle time (upstream numbering: JSON displays count from 1 in
 /// arrival order, images get their own 1-based index).
 struct CellCollector {
-	cap: usize,
+	cap:   usize,
 	inner: Mutex<Collected>,
 }
 
 #[derive(Default)]
 struct Collected {
-	text: String,
+	text:      String,
 	truncated: bool,
-	displays: Vec<EvalDisplayOutput>,
+	displays:  Vec<EvalDisplayOutput>,
 }
 
 impl CellCollector {
@@ -113,13 +87,19 @@ impl CellCollector {
 		if chunk.is_empty() {
 			return;
 		}
-		let mut guard = self.inner.lock().unwrap_or_else(|poison| poison.into_inner());
+		let mut guard = self
+			.inner
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner());
 		guard.text.push_str(chunk);
 		self.trim(&mut guard);
 	}
 
 	fn push_display(&self, output: EvalDisplayOutput) {
-		let mut guard = self.inner.lock().unwrap_or_else(|poison| poison.into_inner());
+		let mut guard = self
+			.inner
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner());
 		guard.displays.push(output);
 	}
 
@@ -142,7 +122,10 @@ impl CellCollector {
 	/// legacy shell eval byte-for-byte (trailing newline included,
 	/// see EvalTool's exit annotation expectations).
 	fn text(&self) -> String {
-		let guard = self.inner.lock().unwrap_or_else(|poison| poison.into_inner());
+		let guard = self
+			.inner
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner());
 		let display_text = format_display_outputs_for_text(&guard.displays);
 		let mut image_notes: Vec<String> = Vec::new();
 		let mut image_index = 0usize;
@@ -174,16 +157,19 @@ impl CellCollector {
 	}
 
 	fn truncated(&self) -> bool {
-		self.inner.lock().unwrap_or_else(|poison| poison.into_inner()).truncated
+		self
+			.inner
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.truncated
 	}
 }
 
 fn map_eval_error(error: EvalError) -> ApiError {
 	match error {
-		EvalError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => ApiError::new(
-			ErrorCode::NotFound,
-			"bundled python3 unavailable in this build",
-		),
+		EvalError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => {
+			ApiError::new(ErrorCode::NotFound, "bundled python3 unavailable in this build")
+		},
 		EvalError::InvalidArguments(message) => {
 			ApiError::new(ErrorCode::InvalidRequest, format!("invalid eval arguments: {message}"))
 		},
@@ -200,12 +186,12 @@ struct Sweeper {
 
 /// [`EvalKernelPort`] backed by the extracted Python kernel.
 pub struct AndroidEvalKernel {
-	python: Option<PathBuf>,
-	workspace: PathBuf,
-	tmp_dir: PathBuf,
+	python:       Option<PathBuf>,
+	workspace:    PathBuf,
+	tmp_dir:      PathBuf,
 	session_mode: bool,
-	registry: Arc<SessionRegistry>,
-	sweeper: Mutex<Option<Sweeper>>,
+	registry:     Arc<SessionRegistry>,
+	sweeper:      Mutex<Option<Sweeper>>,
 }
 
 impl AndroidEvalKernel {
@@ -236,7 +222,10 @@ impl AndroidEvalKernel {
 		if !self.session_mode {
 			return;
 		}
-		let mut slot = self.sweeper.lock().unwrap_or_else(|poison| poison.into_inner());
+		let mut slot = self
+			.sweeper
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner());
 		if slot.is_some() {
 			return;
 		}
@@ -264,10 +253,19 @@ impl AndroidEvalKernel {
 	/// backstop: on timeout the task is aborted and joined again, so
 	/// `dispose_all` cannot hang on the sweeper. Idempotent.
 	async fn stop_sweeper(&self) {
-		let sweeper = self.sweeper.lock().unwrap_or_else(|poison| poison.into_inner()).take();
-		let Some(Sweeper { stop, mut task }) = sweeper else { return };
+		let sweeper = self
+			.sweeper
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.take();
+		let Some(Sweeper { stop, mut task }) = sweeper else {
+			return;
+		};
 		stop.cancel();
-		if tokio::time::timeout(Duration::from_secs(10), &mut task).await.is_err() {
+		if tokio::time::timeout(Duration::from_secs(10), &mut task)
+			.await
+			.is_err()
+		{
 			task.abort();
 			let _ = task.await;
 		}
@@ -284,6 +282,7 @@ impl AndroidEvalKernel {
 #[async_trait]
 impl EvalKernelPort for AndroidEvalKernel {
 	async fn eval_python(&self, request: EvalKernelRequest) -> Result<EvalKernelOutcome> {
+		let started = Instant::now();
 		let runtime = self.runtime()?;
 		let cwd = if request.cwd.as_os_str().is_empty() {
 			self.workspace.clone()
@@ -310,12 +309,22 @@ impl EvalKernelPort for AndroidEvalKernel {
 				token.cancel();
 			}));
 		}
-		let bridge_env = host_bridge_env();
+		// Remaining caller budget for kernel startup stages (Q4): cold
+		// boot must not be cut by the default per-stage cap when the
+		// caller already granted a bounded cell budget; the outer
+		// watcher above stays authoritative.
+		let startup_timeout = (request.timeout_ms > 0).then(|| {
+			Duration::from_millis(request.timeout_ms)
+				.saturating_sub(started.elapsed())
+				.max(Duration::from_millis(1))
+		});
 		let outcome = if self.session_mode {
-			self.eval_session(&request, runtime, &cwd, token, &timed_out, &bridge_env)
+			self
+				.eval_session(&request, runtime, &cwd, token, &timed_out, startup_timeout)
 				.await
 		} else {
-			self.eval_per_call(&request, runtime, &cwd, token, &timed_out, &bridge_env)
+			self
+				.eval_per_call(&request, runtime, &cwd, token, &timed_out, startup_timeout)
 				.await
 		};
 		for watcher in &watchers {
@@ -371,20 +380,20 @@ impl AndroidEvalKernel {
 		cwd: &Path,
 		token: CancellationToken,
 		timed_out: &AtomicBool,
-		bridge_env: &HashMap<String, String>,
+		startup_timeout: Option<Duration>,
 	) -> Result<EvalKernelOutcome> {
-		let kernel = match Kernel::start(
-			KernelSpawn {
-				language: EvalLanguage::Py,
-				runtime,
-				cwd: cwd.to_path_buf(),
-				staging_dir: self.tmp_dir.clone(),
-				extra_env: bridge_env.clone(),
-			},
-			token.clone(),
-		)
-		.await
-		{
+		let spawn = KernelSpawn {
+			language: EvalLanguage::Py,
+			runtime,
+			cwd: cwd.to_path_buf(),
+			staging_dir: self.tmp_dir.clone(),
+			extra_env: HashMap::new(),
+		};
+		let started = match startup_timeout {
+			Some(timeout) => Kernel::start_with_timeout(spawn, token.clone(), timeout),
+			None => Kernel::start(spawn, token.clone()),
+		};
+		let kernel = match started.await {
 			Ok(kernel) => kernel,
 			Err(error) => {
 				if timed_out.load(Ordering::SeqCst) {
@@ -396,7 +405,7 @@ impl AndroidEvalKernel {
 				return Err(map_eval_error(error));
 			},
 		};
-		let outcome = execute_on(&kernel, request, cwd, token, timed_out, false, bridge_env).await;
+		let outcome = execute_on(&kernel, request, cwd, token, timed_out, false).await;
 		kernel.shutdown().await;
 		outcome
 	}
@@ -408,13 +417,13 @@ impl AndroidEvalKernel {
 		cwd: &Path,
 		token: CancellationToken,
 		timed_out: &AtomicBool,
-		bridge_env: &HashMap<String, String>,
+		startup_timeout: Option<Duration>,
 	) -> Result<EvalKernelOutcome> {
 		let key = KernelKey {
-			language: EvalLanguage::Py,
-			owner: Some(request.session_id.clone()),
-			session_id: request.session_id.clone(),
-			cwd: normalize_cwd(cwd),
+			language:    EvalLanguage::Py,
+			owner:       Some(request.session_id.clone()),
+			session_id:  request.session_id.clone(),
+			cwd:         normalize_cwd(cwd),
 			interpreter: Some(runtime.program.display().to_string()),
 		};
 		self.ensure_sweeper();
@@ -425,7 +434,15 @@ impl AndroidEvalKernel {
 		// the lease via Drop instead of leaking the counter.
 		let (kernel, _lease) = match self
 			.registry
-			.acquire(&self.tmp_dir, key, runtime, bridge_env.clone(), request.reset, token.clone())
+			.acquire(
+				&self.tmp_dir,
+				key,
+				runtime,
+				HashMap::new(),
+				request.reset,
+				token.clone(),
+				startup_timeout,
+			)
 			.await
 		{
 			Ok(pair) => pair,
@@ -439,7 +456,7 @@ impl AndroidEvalKernel {
 				return Err(map_eval_error(error));
 			},
 		};
-		execute_on(&kernel, request, cwd, token, timed_out, true, bridge_env).await
+		execute_on(&kernel, request, cwd, token, timed_out, true).await
 	}
 }
 
@@ -472,27 +489,24 @@ async fn execute_on(
 	token: CancellationToken,
 	timed_out: &AtomicBool,
 	persistent: bool,
-	cell_env: &HashMap<String, String>,
 ) -> Result<EvalKernelOutcome> {
+	let cell_env: HashMap<String, String> = HashMap::new();
 	let collector = Arc::new(CellCollector::new(request.max_output_bytes));
 	let chunk_collector = Arc::clone(&collector);
 	let display_collector = Arc::clone(&collector);
 	let result = match kernel
-		.execute(
-			&request.code,
-			KernelExecuteOptions {
-				run_id: util::random_token(),
-				cwd,
-				env: cell_env,
-				silent: false,
-				store_history: true,
-				cancellation: token.clone(),
-				on_chunk: Some(Box::new(move |chunk: &str| chunk_collector.push(chunk))),
-				on_display: Some(Box::new(move |output: EvalDisplayOutput| {
-					display_collector.push_display(output);
-				})),
-			},
-		)
+		.execute(&request.code, KernelExecuteOptions {
+			run_id: util::random_token(),
+			cwd,
+			env: cell_env,
+			silent: false,
+			store_history: true,
+			cancellation: token.clone(),
+			on_chunk: Some(Box::new(move |chunk: &str| chunk_collector.push(chunk))),
+			on_display: Some(Box::new(move |output: EvalDisplayOutput| {
+				display_collector.push_display(output);
+			})),
+		})
 		.await
 	{
 		Ok(result) => result,
@@ -558,37 +572,25 @@ mod tests {
 	}
 
 	fn temp_workspace() -> PathBuf {
-		let dir = std::env::temp_dir()
-			.join(format!("omp-eval-kernel-test-{}", util::random_token()));
+		let dir = std::env::temp_dir().join(format!("omp-eval-kernel-test-{}", util::random_token()));
 		std::fs::create_dir_all(&dir).expect("temp workspace");
 		dir
 	}
 
 	#[test]
 	fn session_env_parsing() {
+		// Q4 default: unset/empty/enable values keep session mode on.
+		assert!(parse_eval_session_env(None));
+		assert!(parse_eval_session_env(Some("")));
 		assert!(parse_eval_session_env(Some("1")));
 		assert!(parse_eval_session_env(Some(" true ")));
 		assert!(parse_eval_session_env(Some("YES")));
+		assert!(parse_eval_session_env(Some("on")));
+		// Explicit disables only.
 		assert!(!parse_eval_session_env(Some("0")));
-		assert!(!parse_eval_session_env(Some("")));
-		assert!(!parse_eval_session_env(None));
-	}
-
-	#[test]
-	fn bridge_extra_env_forwards_only_the_url() {
-		let host: HashMap<String, String> = HashMap::from([
-			(BRIDGE_URL_ENV.to_string(), "http://127.0.0.1:9/bridge".to_string()),
-			("PI_TOOL_BRIDGE_TOKEN".to_string(), "secret".to_string()),
-			("OPENAI_API_KEY".to_string(), "secret".to_string()),
-			("PI_DEBUG".to_string(), "1".to_string()),
-		]);
-		let extra = bridge_extra_env(&host);
-		assert_eq!(extra.len(), 1, "only the bridge URL may cross: {extra:?}");
-		assert_eq!(extra.get(BRIDGE_URL_ENV).map(String::as_str), Some("http://127.0.0.1:9/bridge"));
-		assert!(bridge_extra_env(&HashMap::new()).is_empty());
-		let blank: HashMap<String, String> =
-			HashMap::from([(BRIDGE_URL_ENV.to_string(), "  ".to_string())]);
-		assert!(bridge_extra_env(&blank).is_empty(), "blank URL must not gate the bridge");
+		assert!(!parse_eval_session_env(Some("false")));
+		assert!(!parse_eval_session_env(Some(" No ")));
+		assert!(!parse_eval_session_env(Some("OFF")));
 	}
 
 	#[test]
@@ -603,7 +605,9 @@ mod tests {
 
 	#[tokio::test]
 	async fn per_call_hello_error_and_no_persistence() {
-		let Some(python) = crate::shell::resolve_python3() else { return };
+		let Some(python) = crate::shell::resolve_python3() else {
+			return;
+		};
 		let workspace = temp_workspace();
 		let port = AndroidEvalKernel::new_with_mode(Some(python), workspace.clone(), false);
 		let (request, _cancel_tx) =
@@ -614,8 +618,7 @@ mod tests {
 		assert!(!outcome.persistent);
 
 		// Per-call kernels share nothing: `x` from the previous cell is gone.
-		let (request, _cancel_tx) =
-			test_request("print(x)", "s1", false, 10_000, workspace.clone());
+		let (request, _cancel_tx) = test_request("print(x)", "s1", false, 10_000, workspace.clone());
 		let outcome = port.eval_python(request).await.expect("stateless cell");
 		assert_eq!(outcome.exit_code, Some(1));
 		assert!(outcome.output.contains("NameError"), "{}", outcome.output);
@@ -623,7 +626,9 @@ mod tests {
 
 	#[tokio::test]
 	async fn session_mode_reuse_reset_and_dispose() {
-		let Some(python) = crate::shell::resolve_python3() else { return };
+		let Some(python) = crate::shell::resolve_python3() else {
+			return;
+		};
 		let workspace = temp_workspace();
 		let port = AndroidEvalKernel::new_with_mode(Some(python), workspace.clone(), true);
 		let run = |code: &str, reset: bool| {
@@ -653,7 +658,9 @@ mod tests {
 
 	#[tokio::test]
 	async fn session_owners_are_isolated_under_concurrency() {
-		let Some(python) = crate::shell::resolve_python3() else { return };
+		let Some(python) = crate::shell::resolve_python3() else {
+			return;
+		};
 		let workspace = temp_workspace();
 		let port = Arc::new(AndroidEvalKernel::new_with_mode(Some(python), workspace.clone(), true));
 		let exercise = {
@@ -663,8 +670,7 @@ mod tests {
 				let (request, _tx) =
 					test_request("who = 'alpha'", "owner-a", false, 10_000, workspace.clone());
 				port.eval_python(request).await.expect("set alpha");
-				let (request, _tx) =
-					test_request("print(who)", "owner-a", false, 10_000, workspace);
+				let (request, _tx) = test_request("print(who)", "owner-a", false, 10_000, workspace);
 				port.eval_python(request).await.expect("read alpha")
 			})
 		};
@@ -675,8 +681,7 @@ mod tests {
 				let (request, _tx) =
 					test_request("who = 'beta'", "owner-b", false, 10_000, workspace.clone());
 				port.eval_python(request).await.expect("set beta");
-				let (request, _tx) =
-					test_request("print(who)", "owner-b", false, 10_000, workspace);
+				let (request, _tx) = test_request("print(who)", "owner-b", false, 10_000, workspace);
 				port.eval_python(request).await.expect("read beta")
 			})
 		};
@@ -693,7 +698,9 @@ mod tests {
 
 	#[tokio::test]
 	async fn timeout_reports_timed_out() {
-		let Some(python) = crate::shell::resolve_python3() else { return };
+		let Some(python) = crate::shell::resolve_python3() else {
+			return;
+		};
 		let workspace = temp_workspace();
 		let port = AndroidEvalKernel::new_with_mode(Some(python), workspace.clone(), false);
 		// Marker proves the cell actually started before the deadline;
@@ -713,7 +720,9 @@ mod tests {
 
 	#[tokio::test]
 	async fn cancel_reports_cancelled() {
-		let Some(python) = crate::shell::resolve_python3() else { return };
+		let Some(python) = crate::shell::resolve_python3() else {
+			return;
+		};
 		let workspace = temp_workspace();
 		let port = AndroidEvalKernel::new_with_mode(Some(python), workspace.clone(), false);
 		// The cell proves it started by writing a marker file, then
@@ -725,8 +734,7 @@ mod tests {
 			"import time\nopen({marker:?}, 'w').write('started')\ntime.sleep(30)",
 			marker = marker.display().to_string(),
 		);
-		let (request, cancel_tx) =
-			test_request(&code, "s1", false, 0, workspace.clone());
+		let (request, cancel_tx) = test_request(&code, "s1", false, 0, workspace.clone());
 		let marker_for_flip = marker.clone();
 		let flip = tokio::spawn(async move {
 			let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
@@ -760,7 +768,11 @@ mod tests {
 		let workspace = temp_workspace();
 		let port = AndroidEvalKernel::new_with_mode(None, workspace.clone(), true);
 		let sweeper_live = |port: &AndroidEvalKernel| {
-			port.sweeper.lock().unwrap_or_else(|poison| poison.into_inner()).is_some()
+			port
+				.sweeper
+				.lock()
+				.unwrap_or_else(|poison| poison.into_inner())
+				.is_some()
 		};
 		assert!(!sweeper_live(&port), "sweeper started before first eval");
 		port.ensure_sweeper();
