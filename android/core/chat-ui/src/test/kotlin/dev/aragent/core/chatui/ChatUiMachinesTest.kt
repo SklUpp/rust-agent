@@ -198,11 +198,12 @@ class ChatUiMachinesTest {
     fun messagePromptTokensFoldsCacheWriteIntoInSegment() {
         assertEquals(125L, messagePromptTokens(tokensIn = 100L, cacheWrite = 25L))
         assertEquals(100L, messagePromptTokens(tokensIn = 100L, cacheWrite = null))
-        assertEquals(null, messagePromptTokens(tokensIn = null, cacheWrite = 25L))
+        assertEquals(25L, messagePromptTokens(tokensIn = null, cacheWrite = 25L))
         assertEquals(null, messagePromptTokens(tokensIn = null, cacheWrite = null))
         assertTrue(messagePromptTokens(0L, 0L) == 0L)
         assertEquals(100L, messagePromptTokens(tokensIn = 100L, cacheWrite = -25L))
         assertEquals(10L, messagePromptTokens(tokensIn = -5L, cacheWrite = 10L))
+        assertEquals(0L, messagePromptTokens(tokensIn = null, cacheWrite = -25L))
     }
 
 
@@ -296,8 +297,10 @@ class ChatUiMachinesTest {
         assertEquals(listOf("in", "out"), turnFooterCollapsedSegmentKeys(base))
         assertEquals(listOf("in", "out"), turnFooterCollapsedSegmentKeys(base.copy(cacheRead = 0L)))
         assertEquals(listOf("in", "out", "cache"), turnFooterCollapsedSegmentKeys(base.copy(cacheRead = 2_048L)))
+        // cacheWrite alone still counts as a known prompt (↑ = cacheWrite).
+        assertEquals(listOf("in", "out"), turnFooterCollapsedSegmentKeys(base.copy(tokensIn = null)))
         // No usage known -> no token segments.
-        assertEquals(emptyList<String>(), turnFooterCollapsedSegmentKeys(base.copy(tokensIn = null)))
+        assertEquals(emptyList<String>(), turnFooterCollapsedSegmentKeys(base.copy(tokensIn = null, cacheWrite = null)))
         assertEquals(emptyList<String>(), turnFooterCollapsedSegmentKeys(base.copy(hasAssistant = false)))
     }
 

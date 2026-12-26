@@ -12,12 +12,14 @@ class ChatTurnFooterMetricsTest {
         tokensIn: Long? = 100L,
         tokensOut: Long? = 50L,
         requestDurationMs: Long? = null,
+        cacheWrite: Long? = null,
         hasAssistant: Boolean = true,
     ) = ChatTurnSummary(
         hasAssistant = hasAssistant,
         tokensIn = tokensIn,
         tokensOut = tokensOut,
         cacheRead = cacheRead,
+        cacheWrite = cacheWrite,
         requestDurationMs = requestDurationMs,
     )
 
@@ -61,6 +63,30 @@ class ChatTurnFooterMetricsTest {
         val keys = turnFooterCollapsedSegmentKeys(summary(cacheRead = 512L, tokensIn = null))
         assertTrue("cache" in keys)
         assertEquals(listOf("cache"), keys)
+    }
+
+    @Test
+    fun collapsedKeysShowInOutWhenOnlyCacheWriteKnown() {
+        // cacheWrite alone is a known prompt (OMP folds it into ↑):
+        // in/out show; the cache segment still needs reads > 0.
+        assertEquals(
+            listOf("in", "out"),
+            turnFooterCollapsedSegmentKeys(summary(tokensIn = null, cacheWrite = 25L)),
+        )
+        assertEquals(
+            listOf("in", "out", "cache"),
+            turnFooterCollapsedSegmentKeys(
+                summary(tokensIn = null, cacheWrite = 25L, cacheRead = 512L),
+            ),
+        )
+    }
+
+    @Test
+    fun collapsedKeysOmitInOutWhenPromptUnknown() {
+        assertEquals(
+            emptyList<String>(),
+            turnFooterCollapsedSegmentKeys(summary(tokensIn = null, cacheWrite = null)),
+        )
     }
 
     @Test

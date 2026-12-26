@@ -102,7 +102,17 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 	// only the hit (the miss is already the uncached remainder). A
 	// miss-only report counts the miss as the write. Anthropic-style
 	// `input_tokens` excludes caches and is kept as-is.
-	let prompt_tokens = usage_count(usage, "prompt_tokens");
+	// Gemini-native `promptTokenCount` is inclusive like OpenAI's
+	// `prompt_tokens` (cached subset inside), so it joins the same
+	// first-positive chain and the cache subtraction below keeps the
+	// counters disjoint.
+	let openai_prompt = usage_count(usage, "prompt_tokens");
+	let gemini_prompt = usage_count(usage, "promptTokenCount");
+	let prompt_tokens = [openai_prompt, gemini_prompt]
+		.into_iter()
+		.flatten()
+		.find(|value| *value > 0)
+		.or_else(|| openai_prompt.or(gemini_prompt));
 	let hit_detail = nested_usage_count(usage, "prompt_tokens_details", "cached_tokens");
 	// firstPositiveNumber chain: an explicit zero in an early spelling
 	// must not shadow a positive count in a later spelling. Presence is
@@ -115,6 +125,8 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 		usage_count(usage, "cachedContentTokenCount"),
 		usage_count(usage, "cache_read_input_tokens"),
 		usage_count(usage, "cache_read_tokens"),
+		usage_count(usage, "cache_read"),
+		usage_count(usage, "cacheRead"),
 	];
 	let cache_read_tokens = cache_read_candidates
 		.iter()
@@ -124,8 +136,12 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 		.or_else(|| cache_read_candidates.iter().copied().flatten().next());
 	let write_detail = nested_usage_count(usage, "prompt_tokens_details", "cache_write_tokens")
 		.or_else(|| nested_usage_count(usage, "input_tokens_details", "cache_write_tokens"));
-	let cache_write_top =
-		usage_count_any(usage, &["cache_creation_input_tokens", "cache_write_tokens"]);
+	let cache_write_top = usage_count_any(usage, &[
+		"cache_creation_input_tokens",
+		"cache_write_tokens",
+		"cache_creation",
+		"cacheWrite",
+	]);
 	let deepseek_miss = usage_count(usage, "prompt_cache_miss_tokens");
 	let deepseek_hit = usage_count(usage, "prompt_cache_hit_tokens");
 	// Resolved DeepSeek hit: first-positive over the top-level hit
@@ -231,7 +247,11 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 	};
 	let parsed = ModelUsage {
 		input_tokens,
-		output_tokens: usage_count_any(usage, &["completion_tokens", "output_tokens"]),
+		output_tokens: usage_count_any(usage, &[
+			"completion_tokens",
+			"output_tokens",
+			"candidatesTokenCount",
+		]),
 		cache_read_tokens,
 		cache_write_tokens,
 		reasoning_tokens: nested_usage_count(usage, "completion_tokens_details", "reasoning_tokens")

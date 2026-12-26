@@ -95,7 +95,7 @@ internal fun turnFooterCollapsedSegmentKeys(
 ): List<String> {
     if (!summary.hasAssistant) return emptyList()
     return buildList {
-        if (summary.tokensIn != null) {
+        if (messagePromptTokens(summary.tokensIn, summary.cacheWrite) != null) {
             add("in")
             add("out")
         }
@@ -256,9 +256,10 @@ private fun TurnMetricsRow(
     // duration rate. cacheWrite is folded into the in segment only (OMP
     // usage-row semantics) — no separate segment, so displayed parts never
     // double-count. In/out use text arrows (↑/↓); cache is a labeled text
-    // segment; clock/bolt are vectors. In/out render only when usage is
-    // known (tokensIn != null); cache renders only when reads actually
-    // happened ([turnFooterVisibleCacheRead]) — never a `cache 0` segment.
+    // segment; clock/bolt are vectors. In/out render only when prompt
+    // usage is known (tokensIn or cacheWrite reported); cache renders
+    // only when reads actually happened ([turnFooterVisibleCacheRead]) —
+    // never a `cache 0` segment.
     val promptTokens = messagePromptTokens(summary.tokensIn, summary.cacheWrite)
     promptTokens?.let { prompt ->
         segments += TurnMetricSegment(

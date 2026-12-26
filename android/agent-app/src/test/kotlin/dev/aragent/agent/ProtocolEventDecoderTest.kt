@@ -558,4 +558,32 @@ class ProtocolEventDecoderTest {
         assertNull(noUsage.premiumRequests)
         assertNull(noUsage.durationMs)
     }
+
+    @Test
+    fun accumulateAssistantStatsCacheOnlyUsage() {
+        // Cache counters alone (no input/output reported) still
+        // accumulate and contribute to totalTokens; unreported
+        // fields stay null instead of forcing zero.
+        val first = accumulateAssistantStats(
+            UiSessionStats(),
+            AssistantUsage(cacheReadTokens = 7, cacheWriteTokens = 4),
+            toolCallCount = 0,
+        )
+        assertNull(first.tokensIn)
+        assertNull(first.tokensOut)
+        assertEquals(7L, first.cacheReadTokens)
+        assertEquals(4L, first.cacheWriteTokens)
+        assertEquals(11L, first.totalTokens)
+
+        val second = accumulateAssistantStats(
+            first,
+            AssistantUsage(inputTokens = 10, cacheReadTokens = 3),
+            toolCallCount = 1,
+        )
+        assertEquals(10L, second.tokensIn)
+        assertNull(second.tokensOut)
+        assertEquals(10L, second.cacheReadTokens)
+        assertEquals(4L, second.cacheWriteTokens)
+        assertEquals(24L, second.totalTokens)
+    }
 }

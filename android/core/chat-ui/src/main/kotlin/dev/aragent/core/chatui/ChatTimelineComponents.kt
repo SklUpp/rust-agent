@@ -755,9 +755,14 @@ private fun LegacyMessageFooter(message: ChatMessage) {
 
 /** Prompt segment value shared with the turn footer (OMP usage-row):
  *  cache writes fold into the in segment, never a segment of their own;
- *  cache reads stay a separate segment. */
+ *  cache reads stay a separate segment. Known when either counter is
+ *  reported: a lone cache write still shows as the in value. */
 internal fun messagePromptTokens(tokensIn: Long?, cacheWrite: Long?): Long? =
-    tokensIn?.let { it.coerceAtLeast(0L) + (cacheWrite?.coerceAtLeast(0L) ?: 0L) }
+    if (tokensIn == null && cacheWrite == null) {
+        null
+    } else {
+        (tokensIn ?: 0L).coerceAtLeast(0L) + (cacheWrite ?: 0L).coerceAtLeast(0L)
+    }
 
 @Composable
 private fun legacyMessageFooterMetrics(message: ChatMessage): String {

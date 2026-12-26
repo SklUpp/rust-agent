@@ -980,6 +980,54 @@ mod tests {
 		assert!(parse_usage(Some(&json!("bad"))).is_none());
 	}
 	#[test]
+	fn parse_usage_gemini_and_top_level_cache_aliases() {
+		// Gemini-native usageMetadata shape: promptTokenCount is
+		// inclusive (cached subset inside), candidatesTokenCount is
+		// output — disjoint normalization subtracts the cache read.
+		let gemini = parse_usage(Some(&json!({
+			"promptTokenCount": 20,
+			"candidatesTokenCount": 2,
+			"cachedContentTokenCount": 9,
+		})))
+		.expect("gemini usage");
+		assert_eq!(gemini, ModelUsage {
+			input_tokens: Some(11),
+			output_tokens: Some(2),
+			cache_read_tokens: Some(9),
+			cache_write_tokens: None,
+			reasoning_tokens: None,
+			..Default::default()
+		});
+		// Compat-gateway top-level spellings: exclusive input_tokens
+		// stays verbatim; cache_read/cache_creation map disjoint.
+		let aliases = parse_usage(Some(&json!({
+			"input_tokens": 4,
+			"output_tokens": 5,
+			"cache_read": 8,
+			"cache_creation": 6,
+		})))
+		.expect("top-level cache alias usage");
+		assert_eq!(aliases, ModelUsage {
+			input_tokens: Some(4),
+			output_tokens: Some(5),
+			cache_read_tokens: Some(8),
+			cache_write_tokens: Some(6),
+			reasoning_tokens: None,
+			..Default::default()
+		});
+		// CamelCase pair with an inclusive prompt: both subtracted.
+		let camel = parse_usage(Some(&json!({
+			"prompt_tokens": 20,
+			"completion_tokens": 2,
+			"cacheRead": 5,
+			"cacheWrite": 3,
+		})))
+		.expect("camelCase cache alias usage");
+		assert_eq!(camel.input_tokens, Some(12));
+		assert_eq!(camel.cache_read_tokens, Some(5));
+		assert_eq!(camel.cache_write_tokens, Some(3));
+	}
+	#[test]
 	fn parse_usage_zero_skip_deepseek_and_miss_only_edges() {
 		// firstPositiveNumber: a zero top-level cached count must not
 		// shadow the positive detail count.
