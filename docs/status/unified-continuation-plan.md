@@ -31,9 +31,8 @@ and Waves 1–4 below remain pending until their own steps land them.
 ## 1. Fixed product decisions (do not re-ask)
 
 - **Q1 (Ask in feed):** single read-only card per
-  `docs/Chat Containers Interactive Prototype.html` /
-  `docs/design/Prototype.html` (questions + hints + selected options +
-  `✓ Свой вариант:`), no second duplicate slot.
+  `docs/Chat Containers Interactive Prototype.html` (questions + hints +
+  selected options + `✓ Свой вариант:`), no second duplicate slot.
 - **Q2 (web_search):** external search with free DuckDuckGo as default
   fallback on 404/gateway absence; keep
   `crates/aragent-android/src/router/tls.rs` (rustls + ring + webpki-roots).
@@ -116,18 +115,18 @@ by the Android step against current HEAD, not assumed from this list.
 
 ### Rust critical
 
-- `aragant-android/src/web_search.rs`: implement free DuckDuckGo HTML
+- `aragent-android/src/web_search.rs`: implement free DuckDuckGo HTML
   fallback on 404/unavailability of `/v1/search` loopback gateway (Q2),
   keep `tls.rs`.
-- `aragant-engine/src/diff.rs` + `tools/edit.rs`: add LF normalization in
+- `aragent-engine/src/diff.rs` + `tools/edit.rs`: add LF normalization in
   `edit_context` and `replacen` fallback branch.
-- `aragant-engine/src/args.rs` + `ports.rs`: check `args.is_object()` in
+- `aragent-engine/src/args.rs` + `ports.rs`: check `args.is_object()` in
   `ensure_only_keys`; remove `max_text_bytes: usize::MAX` from
   `ToolContext::new`.
-- `aragant-engine/src/policy.rs` + `Cargo.toml`: replace hardcoded
+- `aragent-engine/src/policy.rs` + `Cargo.toml`: replace hardcoded
   `KNOWN_TOOLS` with `shared_registry().by_name(tool)`; remove unused
-  `thiserror` from `aragant-engine/Cargo.toml`.
-- `aragant-engine/src/domain.rs` + `tools/ask.rs`: add optional
+  `thiserror` from `aragent-engine/Cargo.toml`.
+- `aragent-engine/src/domain.rs` + `tools/ask.rs`: add optional
   `hint: Option<String>` to `AskQuestion`; run
   `python3 scripts/gen-protocol-dto.py` (Q6).
 
@@ -143,7 +142,7 @@ DuckDuckGo fallback, `ACTION_STOP`.
 - `RouterCredentials.kt`: remove Keystore AES-GCM for local loopback
   tokens `api_key`/`management_secret` (keep Keystore only for user
   `openCodeKey`).
-- `aragant-android/src/approval.rs` + `ask.rs` + `MainActivity.kt`: do not
+- `aragent-android/src/approval.rs` + `ask.rs` + `MainActivity.kt`: do not
   reject pending approval/ask on `onStop()` (Q3); remove double
   `lock_pending` in `PendingGate::register`.
 - `RouterClient.kt` + `AndroidAgentRuntime.kt`: convert `start`/`stop`/
@@ -220,7 +219,7 @@ step must reconcile both texts when it lands.
   roots and details for UI (drop `"No matches found"` sentinels).
 - **PR 2.3 (EditEngine + VirtualWorkspace + apply_patch D6):** move
   matching from `workspace.rs#edit_text_sync` into
-  `aragant-engine/src/edit_core/` over `write_atomic_sync` (shared
+  `aragent-engine/src/edit_core/` over `write_atomic_sync` (shared
   `atomic_write` with `workspace.rs` and `store/blob.rs`); `DecodedText`
   (BOM + per-line EOL without converting mixed files to CRLF + reject
   NUL); ladder `Exact -> TrailingSpace -> UniformIndentShift` without
