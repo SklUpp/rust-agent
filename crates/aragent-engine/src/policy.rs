@@ -21,10 +21,11 @@ pub enum PolicyAction {
 /// gate rejects unknown tools before policy on the live path, but
 /// direct `evaluate` callers (tests, host wrappers) must never see
 /// an unknown tool silently allowed by a permissive default.
-const KNOWN_TOOLS: [&str; 13] = [
+const KNOWN_TOOLS: [&str; 14] = [
 	"read",
 	"write",
 	"edit",
+	"apply_patch",
 	"bash",
 	"glob",
 	"grep",

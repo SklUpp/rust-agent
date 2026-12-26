@@ -222,30 +222,64 @@ fn parse_patch(patch: &str) -> Result<Vec<PatchOp>> {
 	Ok(sections)
 }
 
+/// Host whole-file read cap (Android `MAX_READ_BYTES`): past it the
+/// host's `read_text(None, None)` returns a windowed prefix plus the
+/// marker below instead of the full content, so a read-modify-write
+/// round-trip would silently destroy the tail. Refuse, like the
+/// host's bounded `edit_text` does, and let earlier sections stand.
+const MAX_WHOLE_FILE_BYTES: usize = 4 * 1024 * 1024;
+const TRUNCATION_MARKER: &str = "[truncated: 4 MiB read cap reached]";
+
+/// Reject a `read_text` result that is not provably the whole file:
+/// either past the host cap or carrying the host truncation marker
+/// as its last line.
+fn ensure_whole_file(text: &str, path: &str) -> Result<()> {
+	if text.len() > MAX_WHOLE_FILE_BYTES || text.ends_with(TRUNCATION_MARKER) {
+		return Err(ApiError::invalid_request(format!(
+			"{path}: file is too large to patch ({MAX_WHOLE_FILE_BYTES}-byte read cap); refusing to rewrite a truncated read"
+		)));
+	}
+	Ok(())
+}
+
 /// First index at/after `cursor` where `needle` matches `lines`
 /// contiguously. An empty needle (pure-insertion hunk) matches at the
-/// cursor.
+/// cursor. A cursor past the last legal start never matches (later
+/// hunks must not match before the previous hunk's end).
 fn find_sequence(lines: &[String], needle: &[&str], cursor: usize) -> Option<usize> {
 	if needle.is_empty() {
-		return Some(cursor.min(lines.len()));
+		return (cursor <= lines.len()).then_some(cursor);
 	}
 	if needle.len() > lines.len() {
 		return None;
 	}
-	let start = cursor.min(lines.len() - needle.len());
-	(start..=lines.len() - needle.len())
+	let max_start = lines.len() - needle.len();
+	if cursor > max_start {
+		return None;
+	}
+	(cursor..=max_start)
 		.find(|&at| lines[at..at + needle.len()].iter().map(String::as_str).eq(needle.iter().copied()))
 }
 
 /// Apply exact hunks (no fuzzy matching): each hunk's context/remove
 /// sequence must match contiguously at/after the previous hunk's end.
-/// The file's trailing-newline shape is preserved.
+/// The file's trailing-newline shape is preserved. Matching happens
+/// in LF-normalized space (BOM stripped, CRLF → LF, mirroring the
+/// host's `edit_text`); the file's BOM and dominant ending are
+/// restored on output, so inserted lines take the file's EOL and no
+/// mixed endings are produced.
 fn apply_hunks(text: &str, hunks: &[Hunk], path: &str) -> Result<String> {
-	let had_trailing_newline = text.ends_with('\n');
-	let mut lines: Vec<String> = if text.is_empty() {
+	let (bom, body) = match text.strip_prefix('\u{feff}') {
+		Some(rest) => (true, rest),
+		None => (false, text),
+	};
+	let crlf = body.contains("\r\n");
+	let lf_body = body.replace("\r\n", "\n");
+	let had_trailing_newline = lf_body.ends_with('\n');
+	let mut lines: Vec<String> = if lf_body.is_empty() {
 		Vec::new()
 	} else {
-		text.split('\n').map(str::to_string).collect()
+		lf_body.split('\n').map(str::to_string).collect()
 	};
 	if had_trailing_newline {
 		lines.pop();
@@ -291,7 +325,8 @@ fn apply_hunks(text: &str, hunks: &[Hunk], path: &str) -> Result<String> {
 	if had_trailing_newline && !out.is_empty() {
 		out.push('\n');
 	}
-	Ok(out)
+	let restored = if crlf { out.replace('\n', "\r\n") } else { out };
+	Ok(if bom { format!("\u{feff}{restored}") } else { restored })
 }
 
 /// Read for an existence check: `Ok(text)` when present, `Ok(None)`
@@ -328,6 +363,10 @@ async fn apply_op(ctx: &ToolContext<'_>, op: &PatchOp) -> Result<(String, String
 		},
 		PatchOp::Update { path, move_to, hunks } => {
 			let before = ctx.workspace.read_text(path, None, None).await?;
+			// Refuse before any write: a windowed/truncated read is
+			// not the whole file, and rewriting it (in place or at a
+			// move destination) would destroy the unread tail.
+			ensure_whole_file(&before, path)?;
 			let after = apply_hunks(&before, hunks, path)?;
 			match move_to {
 				Some(dest) if dest != path => {
@@ -823,5 +862,114 @@ mod tests {
 		}];
 		let error = apply_hunks(text, &bad, "f.txt").expect_err("eof assertion");
 		assert!(error.message.contains(END_OF_FILE), "{}", error.message);
+	}
+
+	#[test]
+	fn cursor_never_matches_before_cursor() {
+		let lines: Vec<String> = ["a", "b"].iter().map(|s| s.to_string()).collect();
+		// Cursor past the last legal start: no clamped match at "b".
+		assert_eq!(find_sequence(&lines, &["b"], 2), None);
+		assert_eq!(find_sequence(&lines, &["b"], 1), Some(1));
+		assert_eq!(find_sequence(&lines, &["a"], 1), None);
+		// Pure insertion past EOF also refuses.
+		assert_eq!(find_sequence(&lines, &[], 3), None);
+		assert_eq!(find_sequence(&lines, &[], 2), Some(2));
+		// Integration: a second hunk cannot re-match consumed text.
+		let hunks = vec![
+			Hunk {
+				lines: vec![
+					HunkLine::Remove("a".to_string()),
+					HunkLine::Add("A".to_string()),
+				],
+				end_of_file: false,
+			},
+			Hunk {
+				lines: vec![
+					HunkLine::Remove("a".to_string()),
+					HunkLine::Add("again".to_string()),
+				],
+				end_of_file: false,
+			},
+		];
+		let error = apply_hunks("a\nb\n", &hunks, "f.txt").expect_err("no backward match");
+		assert!(error.message.contains("does not match"), "{}", error.message);
+	}
+
+	#[test]
+	fn crlf_and_bom_restored_and_insertions_use_file_eol() {
+		let replace_two = vec![Hunk {
+			lines: vec![
+				HunkLine::Context("one".to_string()),
+				HunkLine::Remove("two".to_string()),
+				HunkLine::Add("TWO".to_string()),
+			],
+			end_of_file: false,
+		}];
+		// CRLF file: output stays CRLF, no bare LF introduced.
+		let crlf_out = apply_hunks("one\r\ntwo\r\n", &replace_two, "f.txt").expect("applies");
+		assert_eq!(crlf_out, "one\r\nTWO\r\n");
+		assert!(!crlf_out.replace("\r\n", "").contains('\n'), "mixed endings: {crlf_out:?}");
+		// BOM + CRLF: BOM survives the round-trip.
+		let bom_out =
+			apply_hunks("\u{feff}one\r\ntwo\r\n", &replace_two, "f.txt").expect("applies");
+		assert_eq!(bom_out, "\u{feff}one\r\nTWO\r\n");
+		// BOM + LF: only the BOM is restored, endings stay LF.
+		let lf_out = apply_hunks("\u{feff}one\ntwo\n", &replace_two, "f.txt").expect("applies");
+		assert_eq!(lf_out, "\u{feff}one\nTWO\n");
+		// Pure-insertion hunk into a CRLF+BOM file takes CRLF endings.
+		let insert = vec![Hunk {
+			lines: vec![HunkLine::Add("inserted".to_string())],
+			end_of_file: false,
+		}];
+		let inserted = apply_hunks("\u{feff}a\r\n", &insert, "f.txt").expect("applies");
+		assert_eq!(inserted, "\u{feff}inserted\r\na\r\n");
+	}
+
+	#[tokio::test]
+	async fn crlf_bom_update_round_trips_through_workspace() {
+		let (ctx, workspace) =
+			test_ctx(&[("f.txt", "\u{feff}one\r\ntwo\r\n")]);
+		let patch = concat!(
+			"*** Begin Patch\n",
+			"*** Update File: f.txt\n",
+			"@@\n",
+			" one\r\n",
+			"-two\r\n",
+			"+TWO\r\n",
+			"*** End Patch",
+		);
+		let result = run(&ctx, patch).await;
+		assert!(result.ok, "error: {:?}", result.error);
+		assert_eq!(
+			file_text(&workspace, "f.txt").as_deref(),
+			Some("\u{feff}one\r\nTWO\r\n")
+		);
+	}
+
+	#[tokio::test]
+	async fn truncated_read_is_refused_before_any_write() {
+		// Host windowed-read shape for a >4 MiB file: prefix lines plus
+		// the marker as the last line, no trailing newline.
+		let truncated = format!("x\n{TRUNCATION_MARKER}");
+		let (ctx, workspace) = test_ctx(&[("big.txt", &truncated)]);
+		let patch = concat!(
+			"*** Begin Patch\n",
+			"*** Update File: big.txt\n",
+			"@@\n",
+			"-x\n",
+			"+y\n",
+			"*** End Patch",
+		);
+		let result = run(&ctx, patch).await;
+		assert!(!result.ok);
+		let message = result.error.expect("error").message;
+		assert!(message.contains("too large to patch"), "{message}");
+		assert!(message.contains("truncated"), "{message}");
+		// Nothing was rewritten.
+		assert_eq!(file_text(&workspace, "big.txt").as_deref(), Some(truncated.as_str()));
+		// Direct guard checks: marker, over-cap, and a normal file.
+		assert!(ensure_whole_file(&truncated, "big.txt").is_err());
+		assert!(ensure_whole_file(&"x".repeat(MAX_WHOLE_FILE_BYTES + 1), "big.txt").is_err());
+		assert!(ensure_whole_file("small\n", "small.txt").is_ok());
 	}
 }

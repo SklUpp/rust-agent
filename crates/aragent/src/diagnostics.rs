@@ -297,7 +297,7 @@ impl TokenRecord {
 
 /// Builtin tool names. Any other name (MCP, extension, host tool) is recorded
 /// as [`SpanKind::ToolCustom`], so arbitrary names never reach the log.
-const BUILTIN_TOOL_NAMES: [&str; 25] = [
+const BUILTIN_TOOL_NAMES: [&str; 26] = [
 	"read",
 	"glob",
 	"grep",
@@ -305,6 +305,7 @@ const BUILTIN_TOOL_NAMES: [&str; 25] = [
 	"ast_edit",
 	"write",
 	"edit",
+	"apply_patch",
 	"bash",
 	"lsp",
 	"debug",
