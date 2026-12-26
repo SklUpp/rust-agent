@@ -2718,8 +2718,11 @@ UI (chat-ui, этот батч + хвосты прошлого):
   approval/staged rail fixes (RevUiFixesApprovalStaged APPROVE),
   `bbe346d8` L10b remainder (RevL10bRemainder APPROVE). Exact-SHA
   `67afa32c` green: Aragent CI `51965494154`, Android APK `51965494132`,
-  docs-lint `51965494139`. Remaining local docs/C8 changes per
-  `deferred-implementation-plan.md` are pending push/CI.
+  docs-lint `51965494139`. Local C4b UI/DataStore seam `7a98f440` +
+  review fixes `7306be09` (RevC4bUiDataStore APPROVE-WITH-NITS: corruption
+  handlers, generation fence, credential ordering, model-picker write
+  scope; P3 migration integration test residual), docs sync + C8 dead
+  helpers `c9c2ba87`; push/CI/APK for this local batch pending.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

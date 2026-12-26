@@ -292,6 +292,20 @@ Verified-fixed in the next reviewed batch (A0/A1/B2/B3):
   static-only (CI first compiler); `glob.rs` tests pin schema but not the
   execution default; one test's null-override assertion is weak; no Compose
   runtime test for gutter width.
+- **C4b UI seam `7a98f440`/`7306be09` — `RevC4bUiDataStore`
+  REQUEST-CHANGES → APPROVE-WITH-NITS** (delta re-review `7306be09`):
+  initial P0 missing `advanceUntilIdle` import in
+  `RouterSessionControllerTest`, P1 model-picker persistence cancelled on
+  sheet dismissal, P2 stale OpenCode-key save generation fence and
+  credential memory/disk ordering, P2 DataStore corruption handlers + IO
+  guards. All P0–P2 fixed in `7306be09` (new stale-save regression test).
+  P3 residual: SharedPreferencesMigration integration test not added (no
+  Robolectric/instrumentation dependency); device upgrade QA required for
+  `agent_last_session`, encrypted `agent_router_keys`, `model_picker`.
+  Non-blocking nits: read IOException currently looks like absent store in
+  `RouterCredentials` (transient read failure can rotate generated keys);
+  save/clear generation also invalidates state update after concurrent
+  start/stop. Static-only review; CI first compiler.
 
 Review verdicts: A1 APPROVE, B2/B3 APPROVE, A0 APPROVE-WITH-NITS.
 Remaining open items below still require code verification.

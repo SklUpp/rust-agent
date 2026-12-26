@@ -260,8 +260,10 @@ domain: core
 | `ScoutOmpBackendSemantics`, `AuditDocsVsCode` | read/bash backend OMP-семантика; аудит расхождений docs vs code (2026-12-26) |
 | `RevDeferredBatch1`, `RevWaveA0Bridge`, `RevWaveA1Prelude`, `RevWaveB2B3`, `RevWaveASecond`, `RevWaveAA3`, `RevWaveAA7`, `RevWaveCL8`, `RevWaveCL10a`, `RevWaveB1`, `RevWaveC1aKotlin`, `RevWaveC1aRust`, `RevWaveC1b1`, `RevWaveC1b2Similar`, `RevWaveC1cWorkspace`, `RevWaveC1dSeams`, `RevWaveDiffEllipsis`, `RevWaveCL9a`, `RevWaveCL9b`, `RevWaveC2`, `RevWaveC3`, `RevWaveC4`, `RevWaveC6`, `RevWaveC8EvalDead`, `RevWaveJournalFlush`, `RevWaveD2Final`, `RevWaveC8L11a`, `RevWaveC1b2a`, `RevWaveC1b2Similar` | ревьюеры волн A/B/C; вердикты в `docs/status/review-registry.md` |
 | `RevUiToolCards`, `RevUiBlockPrimitives`, `RevUiAskCustom`, `RevUiStripeThinkingDigest`, `RevUiToolListChild`, `RevBackendAskFormatter`, `RevUiAskLocalization`, `RevUiStripeUnification`, `RevUiAgentText`, `RevUiToolDetails`, `RevUiApprovalBlock`, `RevUiRegressionTests`, `RevUiFixesApprovalStaged`, `RevCiKotlinLint` | ревью UI-контейнеров, Ask custom/локализации, полос, CI lint; финальный `RevUiFixesApprovalStaged` — APPROVE на `171dadd7` |
-| `UiFixesApprovalStaged`, `UiToolDetailsAndStagedStripe`, `ImplL10bRemainder` | исполнители UI-фиксов и L10b remainder (`bbe346d8`); `ImplC4bUiDataStore` — C4b DataStore (в работе) |
+| `UiFixesApprovalStaged`, `UiToolDetailsAndStagedStripe`, `ImplL10bRemainder` | исполнители UI-фиксов и L10b remainder (`bbe346d8`) |
 | `RevL10bRemainder` | ревью L10b remainder (`bbe346d8`) — APPROVE |
+| `ImplC4bUiDataStore` | исполнитель C4b DataStore (`7a98f440`), review fixes `7306be09` |
+| `RevC4bUiDataStore` | ревью C4b (`7a98f440` REQUEST-CHANGES → delta `7306be09` APPROVE-WITH-NITS) |
 
 Полный список старых агентов Stage 0–2 сохранён в таблицах выше; агенты без
 записи в этой секции не считаются действующими.

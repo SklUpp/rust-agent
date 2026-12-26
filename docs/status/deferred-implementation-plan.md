@@ -16,10 +16,11 @@ Inputs: `docs/status/consolidated-audit-and-research.md` (§10 authoritative),
 Authored by PlannerGlobalPlan, reconciled against HEAD
 `23081d4b3cc32fc2d2ee02a66d6d5aa0da7e06d1` (2026-12-25), updated after two
 self-review passes (first REQUEST-CHANGES findings applied, final APPROVE).
-Current code HEAD is local `7306be09` (C4b review fixes) on top of
-`7a98f440` (C4b) and `bbe346d8` (L10b remainder), on top of last pushed
-green `67afa32c`; includes UI conformance batch, CI lint and docs; C4b
-re-review/CI pending;
+Current code HEAD is local `c9c2ba87` (docs/C8 audit) on top of
+`7306be09` (C4b review fixes) / `7a98f440` (C4b) and `bbe346d8` (L10b
+remainder), on top of last pushed green `67afa32c`; includes UI
+conformance batch, CI lint and docs; C4b reviewed (APPROVE-WITH-NITS),
+push/CI pending;
 Gate 0 was closed at `443716d25db911ce93e9f0d581aea82e102c0a12`. User
 decisions (2026-12-26): C1c 1.1A/1.2-no-alias/1.3A/1.4B/1.5A, C1d
 2.1A/2.2A/2.3A/2.4A, C1b-2 `similar` approved as separate short package,
@@ -29,7 +30,7 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
 --check`, `py_compile`, DTO/docs checks). Linters (`clippy`, `ktlint`,
 `detekt`, Android lint) run in CI.
 
-## Current status (2026-12-26, pushed through `67afa32c`, local through `7306be09`)
+## Current status (2026-12-26, pushed through `67afa32c`, local through `c9c2ba87`)
 
 - **Last pushed green `67afa32c`**: Aragent CI `51965494154` success,
   Android APK `51965494132` success, docs-lint `51965494139` success
@@ -45,22 +46,23 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
   remainder (registry facets, diff sourceIndex/dynamic gutter, regex
   hoists, glob schema, formatTokens dedup). Review verdicts in
   `review-registry.md`; `RevL10bRemainder` APPROVE on `bbe346d8`.
-- **C4b (implemented locally, re-review pending)**: `7a98f440` landed and
+  `7a98f440` C4b DataStore/seam, `c9c2ba87` docs sync + C8 audit.
+- **C4b (implemented locally, APPROVE-WITH-NITS)**: `7a98f440` landed and
   `7306be09` addressed `RevC4bUiDataStore` findings (P0 test import, P1
   model-picker persistence across sheet dismissal, P2 async key generation
   fence + credential memory/disk ordering, P2 DataStore corruption
-  handlers + IO guards; P3 migration integration test remains a residual
-  without Robolectric/instrumentation dependency). User approved `androidx.datastore:datastore-preferences:1.3.0`;
+  handlers + IO guards); delta re-review APPROVE-WITH-NITS. P3 migration
+  integration test remains a residual without Robolectric/instrumentation
+  dependency; device upgrade QA still required. User approved `androidx.datastore:datastore-preferences:1.3.0`;
   process-level `AragentApplication` runtime owner, sealed `AppDestination`,
   DataStore migration for last-session/model-picker/encrypted router keys,
   async `AgentRuntime` secret/session methods. Multi-process constraint:
   DataStore is read/written **only by the UI process**; `:server`/`:router`
   must receive config/credentials via IPC/args and never open DataStore.
-  Review/CI pending.
+  Reviewed (APPROVE-WITH-NITS); CI/push pending.
 - **C8 closed**: code audit at `171dadd7` found no remaining dead eval-kernel
   API beyond two unused helpers (`staged_runner_path` in `kernel.rs`,
-  `session_mode()` accessor in `port.rs`), removed in the local docs
-  commit; retained `KernelFrame.execution_count` (runner wire),
+  `session_mode()` accessor in `port.rs`), removed in `c9c2ba87`; retained `KernelFrame.execution_count` (runner wire),
   `EvalLanguage`/`is_alive`/`pid`/`stderr_tail` (production/tests). L11b
   remains pending.
 - **Resolved L10b choices**: glob `hidden` default **true** kept and schema
@@ -716,8 +718,8 @@ Verified state:
   unless separately approved); async suspend `AgentRuntime` secret/session
   methods; no Keystore/DataStore access on main thread.
 - Order: after C4; coordinate screens with C6/C7. Review/CI pending (local
-  implementation commits `7a98f440` + `7306be09`; same reviewer
-  re-review pending).
+  implementation commits `7a98f440` + `7306be09`; `RevC4bUiDataStore`
+  APPROVE-WITH-NITS on delta `7306be09`).
 
 ### C5. L10a ToolJsonParser -> kotlinx.serialization.json — DONE `70fa3d5a` (APPROVE-WITH-NITS; clean cutover in ToolPresentation/ChatToolCards)
 - Files: `ToolPresentation.kt:62,243,777,875,948,960,1299,1407,1460`,
