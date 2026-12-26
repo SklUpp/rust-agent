@@ -44,7 +44,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import android.util.Log
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import dev.aragent.core.ui.LoadingRow
 import dev.aragent.core.ui.ListRowItem
 import dev.aragent.core.ui.LocalAragentDimensTokens
@@ -182,11 +185,16 @@ fun ModelPickerSheet(
         if (prefsLoaded) {
             val updated = addRecentModel(recents, model.modelId)
             recents = updated
-            scope.launch {
-                try {
-                    preferences.saveRecents(updated)
-                } catch (_: IOException) {
-                    Log.w(TAG, "model picker recents persist failed")
+            // onSelect normally closes this sheet and cancels the composition
+            // scope. Start undispatched and enter NonCancellable immediately so
+            // the preference write still lands when the sheet leaves composition.
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                withContext(NonCancellable) {
+                    try {
+                        preferences.saveRecents(updated)
+                    } catch (_: IOException) {
+                        Log.w(TAG, "model picker recents persist failed")
+                    }
                 }
             }
             onSelect(model)
@@ -196,11 +204,13 @@ fun ModelPickerSheet(
         if (prefsLoaded) {
             val updated = toggleFavoriteModel(favorites, model.modelId)
             favorites = updated
-            scope.launch {
-                try {
-                    preferences.saveFavorites(updated)
-                } catch (_: IOException) {
-                    Log.w(TAG, "model picker favorites persist failed")
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                withContext(NonCancellable) {
+                    try {
+                        preferences.saveFavorites(updated)
+                    } catch (_: IOException) {
+                        Log.w(TAG, "model picker favorites persist failed")
+                    }
                 }
             }
         }

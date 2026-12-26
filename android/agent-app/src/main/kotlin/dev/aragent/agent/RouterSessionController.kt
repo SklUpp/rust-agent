@@ -114,24 +114,30 @@ internal class RouterSessionController(
         runtime.managementSecret().also { cachedManagementSecret = it }
 
     fun saveOpenCodeKey(value: String) {
+        val generation = routerGeneration
         scope.launch {
             runtime.setOpenCodeKey(value)
             val present = runtime.openCodeKeyPresent()
             cachedOpenCodeKeyPresent = present
+            if (generation != routerGeneration) return@launch
             state.update { it.copy(router = it.router.copy(openCodeKeyPresent = present)) }
             // Go side compares the env-key fingerprint with the running
             // instance's (router.go startRouterPayload) and restarts on
             // mismatch, so re-running start here applies the new key now
             // instead of waiting for a manual restart.
-            if (state.value.router.running) startRouter()
+            if (state.value.destination == AppDestination.Providers && state.value.router.running) {
+                startRouter()
+            }
         }
     }
 
     fun clearOpenCodeKey() {
+        val generation = routerGeneration
         scope.launch {
             runtime.setOpenCodeKey("")
             val present = runtime.openCodeKeyPresent()
             cachedOpenCodeKeyPresent = present
+            if (generation != routerGeneration) return@launch
             state.update { it.copy(router = it.router.copy(openCodeKeyPresent = present)) }
         }
     }

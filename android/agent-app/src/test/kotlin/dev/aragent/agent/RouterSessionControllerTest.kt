@@ -1,15 +1,18 @@
 package dev.aragent.agent
 
 import dev.aragent.core.routerui.RouterUiState
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class RouterSessionControllerTest {
 
     private class FakeRuntime : AgentRuntime {
@@ -150,6 +153,25 @@ class RouterSessionControllerTest {
         advanceUntilIdle()
 
         assertFalse(runtime.openCodeKeyPresentValue)
+        assertFalse(state.value.router.openCodeKeyPresent)
+        assertEquals(0, runtime.startCalls)
+    }
+
+    @Test
+    fun staleSaveOpenCodeKeyDoesNotRestartOrUpdateClosedPanel() = runTest {
+        val runtime = FakeRuntime()
+        val state = connectedState(
+            destination = AppDestination.Providers,
+            router = RouterUiState(expectedPort = AGENT_ROUTER_PORT, status = "running"),
+        )
+        val controller = controller(this, runtime, state)
+
+        controller.saveOpenCodeKey("opencode-key")
+        controller.closeProviders()
+        advanceUntilIdle()
+
+        assertTrue(runtime.openCodeKeyPresentValue)
+        assertEquals(AppDestination.Chat, state.value.destination)
         assertFalse(state.value.router.openCodeKeyPresent)
         assertEquals(0, runtime.startCalls)
     }

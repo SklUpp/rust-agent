@@ -15,6 +15,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -43,34 +44,34 @@ internal class RouterCredentials(
         mutex.withLock {
             val trimmed = value.trim()
             if (trimmed.isEmpty()) {
-                memory.remove(KEY_OPENCODE_GO.name)
                 try {
                     store.edit { it.remove(KEY_OPENCODE_GO) }
                 } catch (error: IOException) {
                     Log.w(TAG, "credential clear persist failed")
                 }
+                memory.remove(KEY_OPENCODE_GO.name)
             } else {
-                memory[KEY_OPENCODE_GO.name] = trimmed
                 runCatching { encrypt(trimmed) }.onSuccess { encrypted ->
                     persistLocked(KEY_OPENCODE_GO, encrypted)
                 }
+                memory[KEY_OPENCODE_GO.name] = trimmed
             }
         }
     }
 
     private suspend fun readOrCreateLocked(key: Preferences.Key<String>): String {
         memory[key.name]?.let { return it }
-        store.data.first()[key]?.let { stored ->
+        readStoredPreferences()?.get(key)?.let { stored ->
             decrypt(stored)?.takeIf { it.isNotBlank() }?.let { plain ->
                 memory[key.name] = plain
                 return plain
             }
         }
         val generated = newKey()
-        memory[key.name] = generated
         runCatching { encrypt(generated) }.onSuccess { encrypted ->
             persistLocked(key, encrypted)
         }
+        memory[key.name] = generated
         return generated
     }
 
@@ -82,9 +83,19 @@ internal class RouterCredentials(
         }
     }
 
+    private suspend fun readStoredPreferences(): Preferences? =
+        try {
+            store.data.first()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: IOException) {
+            Log.w(TAG, "credential read failed")
+            null
+        }
+
     private suspend fun readStoredLocked(key: Preferences.Key<String>): String {
         memory[key.name]?.let { return it }
-        val stored = store.data.first()[key] ?: return ""
+        val stored = readStoredPreferences()?.get(key) ?: return ""
         val plain = decrypt(stored)?.takeIf { it.isNotBlank() } ?: return ""
         memory[key.name] = plain
         return plain
