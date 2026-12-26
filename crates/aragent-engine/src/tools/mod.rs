@@ -1,7 +1,8 @@
-//! Migrated tools (Phases 2a/2b): all 13 builtin tools as
+//! Migrated tools (Phases 2a/2b): all 14 builtin tools as
 //! [`crate::ports::Tool`] impls over the port traits. Per-call state
 //! (todo phases, staged ast_edit previews) arrives via the shared
 //! `Arc<Mutex<…>>` handles on `ToolContext`.
+mod apply_patch;
 mod ask;
 mod ast_edit;
 mod ast_grep;
@@ -16,6 +17,7 @@ mod todo;
 mod web_search;
 mod write;
 
+pub use apply_patch::ApplyPatchTool;
 pub use ask::AskTool;
 pub use ast_edit::AstEditTool;
 pub use ast_grep::AstGrepTool;
@@ -44,6 +46,7 @@ pub fn default_registry() -> ToolRegistry {
 		Arc::new(ReadTool),
 		Arc::new(WriteTool),
 		Arc::new(EditTool),
+		Arc::new(ApplyPatchTool),
 		Arc::new(BashTool),
 		Arc::new(GlobTool),
 		Arc::new(GrepTool),
@@ -77,10 +80,10 @@ mod tests {
 	}
 
 	#[test]
-	fn all_thirteen_schemas_closed_and_reject_unknown_args() {
+	fn all_fourteen_schemas_closed_and_reject_unknown_args() {
 		let registry = default_registry();
 		let definitions = registry.definitions();
-		assert_eq!(definitions.len(), 13, "13 builtin definitions");
+		assert_eq!(definitions.len(), 14, "14 builtin definitions");
 		let names: Vec<&str> = definitions.iter().map(|d| d.name.as_str()).collect();
 		assert_eq!(
 			names,
@@ -88,6 +91,7 @@ mod tests {
 				"read",
 				"write",
 				"edit",
+				"apply_patch",
 				"bash",
 				"glob",
 				"grep",
@@ -135,10 +139,14 @@ mod tests {
 
 		// Every tool rejects an unknown top-level key, naming it and
 		// the accepted keys, on top of otherwise-valid minimal args.
-		let minimal: [(&str, Value); 13] = [
+		let minimal: [(&str, Value); 14] = [
 			("read", json!({"path": "a.txt"})),
 			("write", json!({"path": "a.txt", "content": "x"})),
 			("edit", json!({"path": "a.txt", "old": "a", "new": "b"})),
+			(
+				"apply_patch",
+				json!({"patch": "*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch"}),
+			),
 			("bash", json!({"command": "ls"})),
 			("glob", json!({"pattern": "*.rs"})),
 			("grep", json!({"pattern": "x"})),
@@ -177,10 +185,16 @@ mod tests {
 	fn summarize_matches_former_name_switch() {
 		// Byte-identical to the args.rs name-match this replaces,
 		// including missing/non-string fallbacks, per tool.
-		let cases: [(&str, Value, &str); 20] = [
+		let cases: [(&str, Value, &str); 22] = [
 			("read", json!({"path": "a.txt"}), "read a.txt"),
 			("write", json!({"path": "a.txt"}), "write a.txt"),
 			("edit", json!({"path": "a.txt"}), "edit a.txt"),
+			(
+				"apply_patch",
+				json!({"patch": "*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch"}),
+				"apply_patch [1 file(s)]",
+			),
+			("apply_patch", json!({}), "apply_patch"),
 			("bash", json!({"command": "ls -la"}), "bash ls -la"),
 			("glob", json!({"pattern": "*.rs"}), "glob *.rs"),
 			("grep", json!({"pattern": "todo"}), "grep todo"),

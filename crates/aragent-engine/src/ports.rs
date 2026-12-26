@@ -2059,6 +2059,7 @@ mod tests {
 				"read",
 				"write",
 				"edit",
+				"apply_patch",
 				"bash",
 				"glob",
 				"grep",
