@@ -8,7 +8,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,11 +16,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -31,7 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -44,6 +42,8 @@ import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.modelDisplayName
+import dev.aragent.core.ui.normalizedFontWeight
+import dev.aragent.core.ui.systemFontWeightAdjustment
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -130,31 +130,9 @@ fun ChatStatusBar(
     val modelDescription = stringResource(R.string.chat_status_model_description, model)
     val sessionInfoDescription = stringResource(R.string.chat_status_session_info_description, topLabel)
     val separatorColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
+    val fontWeightAdjustment = systemFontWeightAdjustment()
 
     val working = statusKind == ChatStatusKind.Working
-    // The infinite phase loop runs only while Working; settled states
-    // freeze at phase 0f (the collapse animation still eases the dots
-    // into the single idle dot).
-    val wavePhase: Float = if (working) {
-        val waveTransition = rememberInfiniteTransition(label = "status-wave-phase")
-        val phase by waveTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = (2 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1650, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "status-wave-phase",
-        )
-        phase
-    } else {
-        0f
-    }
-    val waveCollapse by animateFloatAsState(
-        targetValue = if (working) 0f else 1f,
-        animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
-        label = "status-wave-collapse",
-    )
 
     Row(
         modifier = modifier
@@ -165,8 +143,7 @@ fun ChatStatusBar(
     ) {
         if (working || statusKind == ChatStatusKind.Ready) {
             StatusWaveDotIndicator(
-                collapse = waveCollapse,
-                phase = wavePhase,
+                working = working,
                 // Working state carries the warning status color; the
                 // settled Ready dot stays neutral.
                 color = if (working) statusTint else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -193,7 +170,7 @@ fun ChatStatusBar(
                 Text(
                     text = modelDisplayName(model),
                     style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -217,7 +194,7 @@ fun ChatStatusBar(
             Text(
                 text = topLabel,
                 style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -254,12 +231,13 @@ private fun StatusSeparator(color: androidx.compose.ui.graphics.Color) {
 /**
  * Monochrome wave-to-dot indicator for the Working/Ready states.
  *
- * [collapse] 0 spreads three dots along a sine wave driven by [phase]
+ * Collapse 0 spreads three dots along a sine wave driven by the phase
  * (radians); 1 merges them into the single centered dot, dimmed to
- * alpha 0.45 via the center dot's `1 - 0.55 * collapse`. Side dots fade
- * out and travel to the center as collapse grows; every dot eases its
- * wave offset and a subtle scale pulse with the same spread factor, so
- * the idle dot sits still at rest.
+ * alpha 0.45. Side dots fade out and travel to the center as collapse
+ * grows; every dot eases its wave offset and a subtle scale pulse with
+ * the same spread factor, so the idle dot sits still at rest. Dots are
+ * drawn on a [Canvas] from [statusWaveDots] so the animation reads in
+ * the draw phase only.
  *
  * Geometry: dotSize and step both come from the spacing `sm` token
  * (8.dp) — a narrow 24.dp-wide cluster; amplitude is a 2.5.dp literal
@@ -272,34 +250,76 @@ private fun StatusSeparator(color: androidx.compose.ui.graphics.Color) {
  */
 @Composable
 private fun StatusWaveDotIndicator(
-    collapse: Float,
-    phase: Float,
+    working: Boolean,
     color: androidx.compose.ui.graphics.Color,
     modifier: Modifier = Modifier,
 ) {
     val dotSize = LocalAragentSpacingTokens.current.sm
     val step = LocalAragentSpacingTokens.current.sm
     val amplitude = 2.5.dp
-    val clampedCollapse = collapse.coerceIn(0f, 1f)
-    val spread = 1f - clampedCollapse
-    // Triangle apex factor: 0 at both ends, 1 mid-collapse.
-    val triangle = sin(PI.toFloat() * clampedCollapse)
-    val quarterTurn = PI.toFloat() / 2f
-    Box(
-        modifier = modifier.size(width = dotSize + step * 2, height = dotSize + amplitude * 2),
-    ) {
-        for (index in -1..1) {
-            val wave = sin(phase + index * quarterTurn)
-            val alpha = if (index == 0) 1f - 0.55f * clampedCollapse else spread
-            val apexLift = if (index == 0) amplitude * 2f * triangle else 0.dp
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .offset(x = step * index * spread, y = amplitude * wave * spread - apexLift)
-                    .scale(1f + 0.18f * wave * spread)
-                    .size(dotSize)
-                    .background(color.copy(alpha = alpha), CircleShape),
+    // Animations live inside the indicator and are read only in the
+    // Canvas draw scope below, so the wave neither recomposes this
+    // composable nor the surrounding status bar while generating.
+    val collapse by animateFloatAsState(
+        targetValue = if (working) 0f else 1f,
+        animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
+        label = "status-wave-collapse",
+    )
+    val phase: Float = if (working) {
+        val waveTransition = rememberInfiniteTransition(label = "status-wave-phase")
+        val animatedPhase by waveTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1650, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "status-wave-phase",
+        )
+        animatedPhase
+    } else {
+        0f
+    }
+    Canvas(modifier = modifier.size(width = dotSize + step * 2, height = dotSize + amplitude * 2)) {
+        val dotPx = dotSize.toPx()
+        val stepPx = step.toPx()
+        val amplitudePx = amplitude.toPx()
+        statusWaveDots(collapse = collapse, phase = phase).forEach { dot ->
+            drawCircle(
+                color = color.copy(alpha = dot.alpha),
+                radius = (dotPx / 2f) * dot.scale,
+                center = center + Offset(x = stepPx * dot.xSteps, y = amplitudePx * dot.yAmplitude),
             )
         }
+    }
+}
+
+/** One wave dot in step/amplitude units: horizontal offset in steps,
+ *  vertical offset in amplitudes, plus alpha and scale pulse. */
+internal data class StatusWaveDot(
+    val xSteps: Float,
+    val yAmplitude: Float,
+    val alpha: Float,
+    val scale: Float,
+)
+
+/** Pure wave geometry for [StatusWaveDotIndicator]: collapse 0 spreads
+ *  three dots along a sine wave driven by [phase] (radians); 1 merges
+ *  them into the single centered dot, dimmed to alpha 0.45 via the
+ *  center dot's `1 - 0.55 * collapse`. Mid-collapse the center dot
+ *  lifts by `2*sin(pi*collapse)` amplitudes (triangle apex). */
+internal fun statusWaveDots(collapse: Float, phase: Float): List<StatusWaveDot> {
+    val clampedCollapse = collapse.coerceIn(0f, 1f)
+    val spread = 1f - clampedCollapse
+    val triangle = sin(PI.toFloat() * clampedCollapse)
+    val quarterTurn = PI.toFloat() / 2f
+    return (-1..1).map { index ->
+        val wave = sin(phase + index * quarterTurn)
+        StatusWaveDot(
+            xSteps = index * spread,
+            yAmplitude = wave * spread - (if (index == 0) 2f * triangle else 0f),
+            alpha = if (index == 0) 1f - 0.55f * clampedCollapse else spread,
+            scale = 1f + 0.18f * wave * spread,
+        )
     }
 }

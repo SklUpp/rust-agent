@@ -222,6 +222,26 @@ object AragentMono {
         lineHeight = 20.sp,
         fontWeight = FontWeight.SemiBold,
     )
+
+    /** [body] with its (Normal) weight compensated for the system
+     *  bold-font adjustment; the raw [body] style declares no weight and
+     *  would otherwise render over-bold on Android 12+. */
+    @Composable
+    fun bodyStyle(): TextStyle = body.copy(
+        fontWeight = normalizedFontWeight(FontWeight.Normal, systemFontWeightAdjustment()),
+    )
+
+    /** [label] with its Medium weight compensated (see [bodyStyle]). */
+    @Composable
+    fun labelStyle(): TextStyle = label.copy(
+        fontWeight = normalizedFontWeight(FontWeight.Medium, systemFontWeightAdjustment()),
+    )
+
+    /** [title] with its SemiBold weight compensated (see [bodyStyle]). */
+    @Composable
+    fun titleStyle(): TextStyle = title.copy(
+        fontWeight = normalizedFontWeight(FontWeight.SemiBold, systemFontWeightAdjustment()),
+    )
 }
 
 /**

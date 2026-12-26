@@ -203,4 +203,21 @@ class BlockContainersTest {
         )
         assertEquals(0f, gate.accumulatedPx)
     }
+
+    @Test
+    fun fadeEdgesTopOnlyAfterScrollingAwayFromStart() {
+        assertEquals(false to true, scrollFadeEdges(scrollValuePx = 0, scrollMaxPx = 100))
+        assertEquals(true to true, scrollFadeEdges(scrollValuePx = 50, scrollMaxPx = 100))
+    }
+
+    @Test
+    fun fadeEdgesBottomOnlyWhileContentRemainsBelow() {
+        assertEquals(true to false, scrollFadeEdges(scrollValuePx = 100, scrollMaxPx = 100))
+    }
+
+    @Test
+    fun fadeEdgesNoneWhenContentDoesNotOverflow() {
+        assertEquals(false to false, scrollFadeEdges(scrollValuePx = 0, scrollMaxPx = 0))
+        assertEquals(false to false, scrollFadeEdges(scrollValuePx = 0, scrollMaxPx = -1))
+    }
 }

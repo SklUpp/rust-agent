@@ -101,6 +101,8 @@ import dev.aragent.core.chatui.ApprovalArgsPreview
 import dev.aragent.core.ui.LeftStripe
 import dev.aragent.core.ui.AragentAlertDialog
 import dev.aragent.core.ui.stripeAwareShape
+import dev.aragent.core.ui.normalizedFontWeight
+import dev.aragent.core.ui.systemFontWeightAdjustment
 
 /**
  * Ticking waiting-age tag for a pending approval/ask: `waiting Ns` below a
@@ -201,6 +203,7 @@ internal fun FoldedApprovalRow(
     onClick: (() -> Unit)? = null,
 ) {
     val statusColors = LocalStatusColors.current
+    val fontWeightAdjustment = systemFontWeightAdjustment()
     PromptCardShell(onClick = onClick) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -217,7 +220,7 @@ internal fun FoldedApprovalRow(
                 Text(
                     text = approval.tool.ifBlank { stringResource(R.string.approval_required) },
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -260,6 +263,7 @@ internal fun FoldedAskRow(
 ) {
     val firstQuestion = ask.questions.firstOrNull()
     val subtitle = firstQuestion?.let { it.header.ifBlank { it.question } }.orEmpty()
+    val fontWeightAdjustment = systemFontWeightAdjustment()
     PromptCardShell(
         stripeColor = if (ask.cancelled) MaterialTheme.colorScheme.error else null,
         onClick = onClick,
@@ -279,7 +283,7 @@ internal fun FoldedAskRow(
                 Text(
                     text = stringResource(R.string.ask_required),
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
                     color = if (ask.cancelled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -316,6 +320,7 @@ internal fun ApprovalCard(
     receiptMode: Boolean = false,
 ) {
     val statusColors = LocalStatusColors.current
+    val fontWeightAdjustment = systemFontWeightAdjustment()
     PromptCardShell(
         stripeColor = if (receiptMode) statusColors.success else statusColors.warning,
     ) {
@@ -341,7 +346,7 @@ internal fun ApprovalCard(
                 Text(
                     text = approval.tool.ifBlank { stringResource(R.string.approval_required) },
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
                     modifier = Modifier.weight(1f),
                 )
                 if (queueTotal > 1) {
@@ -398,7 +403,7 @@ internal fun ApprovalCard(
                 if (detailsExpanded) {
                     Text(
                         text = stringResource(R.string.approval_call_id_label) + ": " + approval.callId,
-                        style = AragentMono.label,
+                        style = AragentMono.labelStyle(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -522,10 +527,17 @@ internal fun AskSheet(
                 error = error,
                 submitting = submitting,
                 onRespond = onRespond,
+                modal = true,
             )
         }
     }
 }
+
+/** Whether the ask body renders: always in modal (sheet) mode, otherwise
+ *  only while the feed card is expanded. Pure so the gating stays
+ *  unit-testable. */
+internal fun askCardBodyVisible(modal: Boolean, expanded: Boolean): Boolean =
+    modal || expanded
 
 /**
  * Interactive `ask` prompt card (engine `ask.requested`): one selectable
@@ -534,6 +546,9 @@ internal fun AskSheet(
  * plus a text input shown while selected); questions without options
  * are free-text areas. Answering submits via `ask.respond`; cancel
  * dismisses.
+ * [modal] (bottom-sheet presentation) drops the collapsible header:
+ * no chevron, no tap-to-fold, body always visible. Feed presentation
+ * keeps the expand/collapse affordance.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -542,6 +557,7 @@ internal fun AskCard(
     error: String?,
     submitting: Boolean,
     onRespond: (List<UiAskAnswer>, Boolean) -> Unit,
+    modal: Boolean = false,
 ) {
     var selections by rememberSaveable(
         ask.requestId,
@@ -556,6 +572,8 @@ internal fun AskCard(
         stateSaver = askCustomSelectedSaver(),
     ) { mutableStateOf<Set<String>>(emptySet()) }
     var expanded by rememberSaveable(ask.requestId) { mutableStateOf(true) }
+    val fontWeightAdjustment = systemFontWeightAdjustment()
+    val bodyVisible = askCardBodyVisible(modal, expanded)
     val recommendedSuffix = stringResource(R.string.ask_recommended_suffix)
     val allAnswered = ask.questions.all { question ->
         isAskQuestionAnswered(
@@ -588,7 +606,11 @@ internal fun AskCard(
             verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = LocalAragentDimensTokens.current.touchTarget).clip(MaterialTheme.shapes.small).clickable { expanded = !expanded },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                    .clip(MaterialTheme.shapes.small)
+                    .then(if (!modal) Modifier.clickable { expanded = !expanded } else Modifier),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
             ) {
@@ -601,21 +623,23 @@ internal fun AskCard(
                 Text(
                     text = stringResource(R.string.ask_required),
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
                     color = if (ask.cancelled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
                 WaitingAgeTag(ask.requestedAtMs)
-                Icon(
-                    imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
-                    contentDescription = null,
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                )
+                if (!modal) {
+                    Icon(
+                        imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                    )
+                }
                 if (submitting) {
                     CircularProgressIndicator(modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm), strokeWidth = 2.dp)
                 }
             }
-            if (expanded) {
+            if (bodyVisible) {
             ask.questions.forEach { question ->
                 if (question.header.isNotBlank()) {
                     Text(
@@ -627,7 +651,7 @@ internal fun AskCard(
                 Text(
                     text = question.question,
                     style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
                 )
                 if (question.hint.isNotBlank()) {
                     Text(
@@ -815,7 +839,7 @@ private fun AskOptionRow(
                 if (preview != null) {
                     Text(
                         text = preview,
-                        style = AragentMono.body,
+                        style = AragentMono.bodyStyle(),
                     )
                 }
             }
@@ -1311,6 +1335,7 @@ private fun SessionRow(
     }
     var menuOpen by remember(session.id) { mutableStateOf(false) }
     val statusColors = LocalStatusColors.current
+    val fontWeightAdjustment = systemFontWeightAdjustment()
     val openDescription = stringResource(R.string.sessions_open_description, title)
     Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)) {
         ListRowItem(
@@ -1332,7 +1357,7 @@ private fun SessionRow(
                         Text(
                             text = "›",
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
                             color = LocalStatusColors.current.warning,
                         )
                     }
@@ -1756,7 +1781,7 @@ private fun CopyableInfoRow(
             SelectionContainer {
                 Text(
                     text = value,
-                    style = if (monospace) AragentMono.body else MaterialTheme.typography.bodySmall,
+                    style = if (monospace) AragentMono.bodyStyle() else MaterialTheme.typography.bodySmall,
                 )
             }
         }

@@ -262,7 +262,7 @@ private fun TableBlock(
                 SelectionContainer {
                     Text(
                         text = plainText,
-                        style = AragentMono.body,
+                        style = AragentMono.bodyStyle(),
                         color = MaterialTheme.colorScheme.onSurface,
                         softWrap = false,
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -508,7 +508,7 @@ fun CodeBlockCard(
                 ) {
                     Text(
                         text = code,
-                        style = AragentMono.body,
+                        style = AragentMono.bodyStyle(),
                         softWrap = wrapped,
                     )
                 }

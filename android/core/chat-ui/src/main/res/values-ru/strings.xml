@@ -1,6 +1,114 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="active">Активно</string>
+    <string name="cancelled">Отменено</string>
+    <string name="cancelling_turn">Отмена хода…</string>
+    <string name="chat_metrics_cache">кэш %1$s</string>
+    <string name="chat_metrics_cache_read">кэш %1$s</string>
+    <string name="chat_metrics_cache_write">кэш зап. %1$s</string>
+    <string name="chat_metrics_cost">$%1$s</string>
+    <string name="chat_metrics_premium">★ %1$s</string>
+    <string name="chat_metrics_in">вх %1$s</string>
+    <string name="chat_metrics_out">исх %1$s</string>
+    <string name="chat_metrics_placeholder">—</string>
+    <string name="chat_metrics_duration">длит %1$s</string>
+    <string name="chat_metrics_rate">темп %1$s/с</string>
+    <string name="chat_status_context">ctx %1$d%%</string>
+    <string name="chat_status_context_under_one_percent">ctx &lt;1%</string>
+    <string name="chat_status_context_unknown">ctx —</string>
+    <string name="chat_status_model_description">Модель: %1$s</string>
+    <string name="chat_status_no_session">Нет сессии</string>
+    <string name="chat_status_paused">Пауза</string>
+    <string name="chat_status_ready">Готово</string>
+    <string name="chat_status_working">Работает</string>
+    <string name="chat_status_unreachable">Не отвечает</string>
+    <string name="model_picker_all">Все модели</string>
+    <string name="model_picker_favorites">Избранное</string>
+    <string name="model_picker_recent">Недавние</string>
+    <string name="model_favorite_add">Добавить в избранное</string>
+    <string name="model_favorite_remove">Убрать из избранного</string>
+    <string name="chat_thinking_collapse">Свернуть размышление</string>
+    <string name="chat_thinking_expand">Развернуть размышление</string>
+    <string name="chat_expand_more">Показать больше</string>
+    <string name="chat_metrics_throughput">%1$s/с</string>
+    <string name="attach_image">Прикрепить изображение</string>
+    <string name="clear">Очистить</string>
+    <string name="clear_search">Очистить поиск</string>
+    <string name="completed">Завершено</string>
+    <string name="copy_options">Опции копирования</string>
+    <string name="failed">Не удалось</string>
+    <string name="interrupted">Прервано</string>
+    <string name="message_actions">Действия с сообщением</string>
+    <string name="message_details">Детали сообщения</string>
+    <string name="message_error">Ошибка</string>
+    <string name="message_menu_copy">Копировать</string>
+    <string name="message_menu_fork">Ветка от сообщения</string>
+    <string name="message_menu_rewind">Перемотать к сообщению</string>
+    <string name="message_menu_quote">Цитировать</string>
+    <string name="message_menu_edit_resend">Редактировать (перемотка)</string>
+    <string name="message_menu_branch">Ветка отсюда</string>
+    <string name="message_menu_share">Поделиться</string>
+    <string name="stop_command">Остановить команду</string>
+    <string name="jump_to_latest">К последнему сообщению</string>
+    <string name="message_copied_meta">Скопировано</string>
+    <string name="message_streaming">Поток</string>
+    <string name="message_truncated">Обрезано</string>
+    <string name="models_loading">Загрузка моделей…</string>
+    <string name="models_refresh">Обновить модели</string>
+    <string name="model_badge_context">%1$s ctx</string>
+    <string name="model_badge_vision">зрение</string>
+    <string name="no_matching_models">Нет подходящих моделей.</string>
+    <string name="no_models_advertised_yet_ensure_the_router_is_ru">Модели пока не объявлены. Убедитесь, что роутер запущен и провайдеры авторизованы.</string>
+    <string name="open_router_panel">Открыть панель роутера</string>
+    <string name="role_advisor">Советник</string>
+    <string name="router">Роутер</string>
+    <string name="search_model_or_provider">Поиск модели или провайдера…</string>
+    <string name="select_model">Выберите модель</string>
+    <string name="send">Отправить</string>
+    <string name="steer_message">Сообщение с корректировкой</string>
+    <string name="chat_status_session_info_description" formatted="false">Информация о сессии: %1$s</string>
+    <string name="stop_turn">Остановить ход</string>
+    <string name="thinking_chars">Размышление (%1$d симв.)</string>
+    <string name="thinking_label">Размышление</string>
+    <string name="thought_for_duration">Размышление длилось %1$s</string>
+    <string name="tool_action_edit">Редактировать %1$s</string>
+    <string name="tool_action_read">Читать %1$s</string>
+    <string name="tool_action_run">Запустить %1$s</string>
+    <string name="tool_action_search">Искать %1$s</string>
+    <string name="tool_action_write">Записать %1$s</string>
+    <string name="tool_args">Аргументы</string>
+    <string name="tool_code">Код</string>
+    <string name="tool_content">Содержимое</string>
+    <string name="tool_collapse_details">Свернуть детали инструмента</string>
+    <string name="tool_copied">Скопировано</string>
+    <string name="tool_copy_changes">Копировать изменения</string>
+    <string name="tool_copy_output">Копировать вывод</string>
+    <string name="tool_copy_input">Копировать вход</string>
+    <string name="tool_output_truncated">Вывод обрезан</string>
+    <string name="tool_copy_value">Копировать значение</string>
+    <string name="tool_details">Детали</string>
+    <string name="tool_earlier_lines">… %1$d строк ранее</string>
+    <string name="tool_error">Ошибка</string>
+    <string name="tool_error_output">Вывод ошибки</string>
+    <string name="tool_expand_details">Развернуть детали инструмента</string>
+    <string name="tool_more_args">+%1$d ещё</string>
+    <string name="tool_more_lines">+%1$d ещё строк</string>
+    <string name="tool_no_output">Нет вывода</string>
+    <string name="tool_output">Вывод</string>
+    <string name="tool_close_full_view">Закрыть</string>
+    <string name="tool_full_view_title">%1$s · %2$s</string>
+    <string name="tool_open_full_view">Открыть полностью</string>
+    <string name="tool_truncated_earlier_lines">… %1$d строк ранее, показано %2$d из %3$d</string>
+    <string name="tool_truncated_more_lines">… ещё %1$d строк, показано %2$d из %3$d</string>
+    <string name="tool_truncated_more_matches">… ещё %1$d совпадений, показано %2$d из %3$d</string>
+    <string name="tool_result_image">Изображение результата инструмента</string>
+    <string name="tool_running">Выполняется…</string>
+    <string name="tool_show_less">Показать меньше</string>
+    <string name="tool_truncated">Обрезано</string>
+    <string name="chat_status_stopped">Остановлено</string>
     <plurals name="turn_digest_files_changed"><item quantity="one">%1$d файл изменён</item><item quantity="few">%1$d файла изменены</item><item quantity="many">%1$d файлов изменены</item><item quantity="other">%1$d файла изменены</item></plurals>
+    <plurals name="turn_digest_files_studied"><item quantity="one">%1$d файл изучен</item><item quantity="few">%1$d файла изучены</item><item quantity="many">%1$d файлов изучены</item><item quantity="other">%1$d файла изучены</item></plurals>
+    <plurals name="turn_digest_completed_count"><item quantity="one">%1$d действие завершено</item><item quantity="few">%1$d действия завершены</item><item quantity="many">%1$d действий завершено</item><item quantity="other">%1$d действия завершены</item></plurals>
     <plurals name="turn_digest_actions_count"><item quantity="one">%1$d действие</item><item quantity="few">%1$d действия</item><item quantity="many">%1$d действий</item><item quantity="other">%1$d действия</item></plurals>
     <plurals name="tool_read_files_count"><item quantity="one">%1$d файл</item><item quantity="few">%1$d файла</item><item quantity="many">%1$d файлов</item><item quantity="other">%1$d файла</item></plurals>
     <plurals name="tool_grep_matches_count"><item quantity="one">%1$d совпадение</item><item quantity="few">%1$d совпадения</item><item quantity="many">%1$d совпадений</item><item quantity="other">%1$d совпадения</item></plurals>
@@ -11,12 +119,12 @@
     <string name="tool_todo_blocked_count" formatted="false">%1$d заблокировано</string>
     <string name="tool_edit_modified_count" formatted="false">%1$d изменено</string>
     <string name="tool_ask_custom_answer">✓ Свой вариант:</string>
-    <string name="chat_status_context">ctx %1$d%%</string>
-    <string name="chat_status_context_under_one_percent">ctx &lt;1%</string>
-    <string name="chat_status_context_unknown">ctx —</string>
+    <string name="diff_open_full_view">Открыть diff</string>
+    <string name="diff_close">Закрыть diff</string>
+    <string name="diff_wrap_toggle">Переключить перенос строк</string>
+    <string name="diff_hidden_lines">скрыто: %1$d</string>
     <string name="view_file">Просмотр файла</string>
     <string name="read_close">Закрыть просмотр файла</string>
-    <string name="diff_hidden_lines">скрыто: %1$d</string>
     <string name="tool_details_exit">выход %1$d</string>
     <string name="tool_details_timed_out">превышено время</string>
     <string name="tool_details_cancelled">отменено</string>
@@ -27,6 +135,7 @@
     <string name="tool_details_failed_at">ошибка @%1$d</string>
     <string name="tool_details_applied_count">применено %1$d</string>
     <string name="tool_details_failed_count">не удалось %1$d</string>
+    <string name="tool_header_limit">лимит %1$d</string>
     <plurals name="tool_details_notes"><item quantity="one">%1$d заметка</item><item quantity="few">%1$d заметки</item><item quantity="many">%1$d заметок</item><item quantity="other">%1$d заметки</item></plurals>
     <plurals name="tool_details_parse_errors"><item quantity="one">%1$d ошибка разбора</item><item quantity="few">%1$d ошибки разбора</item><item quantity="many">%1$d ошибок разбора</item><item quantity="other">%1$d ошибки разбора</item></plurals>
     <plurals name="tool_details_replacements"><item quantity="one">%1$d замена</item><item quantity="few">%1$d замены</item><item quantity="many">%1$d замен</item><item quantity="other">%1$d замены</item></plurals>

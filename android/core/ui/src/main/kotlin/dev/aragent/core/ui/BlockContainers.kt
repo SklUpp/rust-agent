@@ -2,12 +2,11 @@ package dev.aragent.core.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -32,6 +31,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -59,6 +59,15 @@ enum class BlockRole { Input, Output, Error, Meta }
 /** Drag distance a [ScrollableBlockBody] absorbs before the outer timeline
  *  starts scrolling (mirrors the thinking preview gate in chat-ui). */
 private val BlockScrollParentThreshold = 120.dp
+
+/** Height of the soft edge fade drawn over clipped scroll-body lines. */
+private val BlockFadeHeight = 24.dp
+
+/** Which clipped edges of a scroll body need a soft fade: top while
+ *  scrolled away from the start, bottom while content remains below.
+ *  Pure so the clipping decision stays unit-testable. */
+internal fun scrollFadeEdges(scrollValuePx: Int, scrollMaxPx: Int): Pair<Boolean, Boolean> =
+    (scrollValuePx > 0) to (scrollValuePx < scrollMaxPx.coerceAtLeast(0))
 
 private val BlockStackShape = RoundedCornerShape(14.dp)
 
@@ -357,9 +366,12 @@ fun BlockSlot(
  * When [onViewerClick] is non-null the [BlockViewerButton] renders as a
  * top-end overlay only when the content actually overflows (see
  * [blockViewerShouldShow]); the content then gains end padding equal to
- * the touch target so text does not sit under it, and a tap anywhere on
- * the body (child clicks win; long-press selection is unaffected) opens
- * the same full-screen viewer.
+ * the touch target so text does not sit under it. The body itself carries
+ * no tap handler: long-press text selection inside the content stays
+ * uncontested, and the viewer button is the only viewer trigger.
+ * Overflowing edges get a soft fade in [fadeColor] (see
+ * [scrollFadeEdges]) so lines clipped at the cap boundary do not cut
+ * mid-glyph; the fade overlay draws only and never consumes touches.
  */
 @Composable
 fun ScrollableBlockBody(
@@ -372,6 +384,7 @@ fun ScrollableBlockBody(
     truncated: Boolean = false,
     viewerContentDescription: String? = null,
     onViewerClick: (() -> Unit)? = null,
+    fadeColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (!expanded) return
@@ -398,19 +411,7 @@ fun ScrollableBlockBody(
     }
     val viewerClick = onViewerClick
     val showViewer = blockViewerShouldShow(viewerClick != null, scrollState.maxValue, truncated)
-    val bodyInteractionSource = remember { MutableInteractionSource() }
-    Box(
-        modifier = modifier.then(
-            if (showViewer && viewerClick != null) {
-                Modifier.clickable(
-                    interactionSource = bodyInteractionSource,
-                    indication = null,
-                ) { viewerClick() }
-            } else {
-                Modifier
-            },
-        ),
-    ) {
+    Box(modifier = modifier) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -420,6 +421,41 @@ fun ScrollableBlockBody(
                 .padding(end = blockViewerEndPadding(showViewer, touchTarget)),
             content = content,
         )
+        if (scrollState.maxValue > 0) {
+            // Draw-only overlay: softens lines clipped mid-glyph at the
+            // cap boundary without consuming touches, so selection and
+            // scrolling gestures on the content stay uncontested.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawBehind {
+                        val (fadeTop, fadeBottom) =
+                            scrollFadeEdges(scrollState.value, scrollState.maxValue)
+                        val fadePx = BlockFadeHeight.toPx()
+                        if (fadeTop) {
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(fadeColor, Color.Transparent),
+                                    startY = 0f,
+                                    endY = fadePx,
+                                ),
+                                size = Size(size.width, fadePx),
+                            )
+                        }
+                        if (fadeBottom) {
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, fadeColor),
+                                    startY = size.height - fadePx,
+                                    endY = size.height,
+                                ),
+                                topLeft = Offset(0f, size.height - fadePx),
+                                size = Size(size.width, fadePx),
+                            )
+                        }
+                    },
+            )
+        }
         if (showViewer && viewerClick != null) {
             BlockViewerButton(
                 onClick = viewerClick,

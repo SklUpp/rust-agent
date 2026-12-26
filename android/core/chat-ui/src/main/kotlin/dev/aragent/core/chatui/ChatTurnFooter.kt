@@ -41,6 +41,8 @@ import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.formatRate
 import dev.aragent.core.ui.formatTokens
 import dev.aragent.core.ui.tnum
+import dev.aragent.core.ui.normalizedFontWeight
+import dev.aragent.core.ui.systemFontWeightAdjustment
 import dev.aragent.core.ui.AragentAlpha
 enum class ChatTurnOutcome {
     Completed,
@@ -160,6 +162,7 @@ fun ChatTurnFooter(
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val fontWeightAdjustment = systemFontWeightAdjustment()
     var metricsExpanded by rememberSaveable(startedAt ?: 0L, finishedAt ?: 0L) { mutableStateOf(false) }
     // Tapping only toggles the detail row; with no cost/premium detail
     // segments to show the footer must not present as clickable.
@@ -190,7 +193,7 @@ fun ChatTurnFooter(
                     Text(
                         text = outcomeLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
                         color = outcomeColor,
                         maxLines = 1,
                     )

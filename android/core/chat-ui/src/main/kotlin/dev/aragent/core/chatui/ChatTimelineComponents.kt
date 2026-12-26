@@ -249,6 +249,15 @@ fun UserMessageBubble(
     }
 }
 
+/** Whether the compact assistant status row carries anything visible:
+ *  an advisor label or a status pill. Without either, the row would be
+ *  an empty 48 dp overflow strip above the thinking/text body, so it is
+ *  suppressed entirely (the compact dropdown menu then has no trigger
+ *  for plain completed messages; non-compact cards keep their row).
+ *  Pure so the gating stays unit-testable. */
+internal fun assistantCompactHeaderVisible(isAdvisor: Boolean, hasStatus: Boolean): Boolean =
+    isAdvisor || hasStatus
+
 @Composable
 fun AssistantMessageCard(
     message: ChatMessage,
@@ -302,10 +311,12 @@ fun AssistantMessageCard(
                     .padding(vertical = LocalAragentSpacingTokens.current.sm),
                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
             ) {
-                if (compact) {
+                if (compact && assistantCompactHeaderVisible(isAdvisor, hasStatus)) {
                     // Compact overflow button on the status row: the
                     // menu target that replaces whole-card long-press
-                    // (see the note above the card box).
+                    // (see the note above the card box). Suppressed when
+                    // the row has no visible content (see
+                    // assistantCompactHeaderVisible).
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -335,7 +346,7 @@ fun AssistantMessageCard(
                             )
                         }
                     }
-                } else {
+                } else if (!compact) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -564,6 +575,8 @@ private fun ThinkingBlock(
         UnifiedBlockCard(
             modifier = Modifier.fillMaxWidth(),
             borderColor = Color.Transparent,
+            flat = true,
+            bordered = false,
             compactHeader = true,
             expanded = expanded,
         onToggle = { expanded = !expanded },
@@ -592,6 +605,7 @@ private fun ThinkingBlock(
                     modifier = Modifier.fillMaxWidth(),
                     expanded = true,
                     maxHeight = LocalBlockMaxHeight.current,
+                    fadeColor = MaterialTheme.colorScheme.surface,
                 ) {
                     partsBody()
                 }
