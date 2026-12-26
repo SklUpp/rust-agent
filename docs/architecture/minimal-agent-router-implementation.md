@@ -2722,7 +2722,12 @@ UI (chat-ui, этот батч + хвосты прошлого):
   review fixes `7306be09` (RevC4bUiDataStore APPROVE-WITH-NITS: corruption
   handlers, generation fence, credential ordering, model-picker write
   scope; P3 migration integration test residual), docs sync + C8 dead
-  helpers `c9c2ba87`; push/CI/APK for this local batch pending.
+  helpers `c9c2ba87`, DataStore test import fix `51844d52`. Exact-SHA
+  `51844d52` green: Aragent CI `51980549124`, Android APK `51980549151`,
+  docs-lint `51980027641` on `04363151`; APK artifact
+  `~/apk/agent-51844d52/agent-app-release.apk` (54,989,937 B, sha256
+  `a4c52ca30e93161a76ce3339b3580466311e41e8f544b493597d7b94d7fc932d`
+  verified).
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

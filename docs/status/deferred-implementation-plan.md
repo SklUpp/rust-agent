@@ -16,11 +16,11 @@ Inputs: `docs/status/consolidated-audit-and-research.md` (§10 authoritative),
 Authored by PlannerGlobalPlan, reconciled against HEAD
 `23081d4b3cc32fc2d2ee02a66d6d5aa0da7e06d1` (2026-12-25), updated after two
 self-review passes (first REQUEST-CHANGES findings applied, final APPROVE).
-Current code HEAD is local `c9c2ba87` (docs/C8 audit) on top of
-`7306be09` (C4b review fixes) / `7a98f440` (C4b) and `bbe346d8` (L10b
-remainder), on top of last pushed green `67afa32c`; includes UI
-conformance batch, CI lint and docs; C4b reviewed (APPROVE-WITH-NITS),
-push/CI pending;
+Current code HEAD is pushed green `51844d52` (DataStore test import fix)
+on top of `04363151` (docs status), `c9c2ba87` (docs/C8 audit),
+`7306be09` (C4b review fixes), `7a98f440` (C4b) and `bbe346d8` (L10b
+remainder), on top of `67afa32c`; includes UI conformance batch, CI lint,
+C4b DataStore/UI seam and docs.
 Gate 0 was closed at `443716d25db911ce93e9f0d581aea82e102c0a12`. User
 decisions (2026-12-26): C1c 1.1A/1.2-no-alias/1.3A/1.4B/1.5A, C1d
 2.1A/2.2A/2.3A/2.4A, C1b-2 `similar` approved as separate short package,
@@ -30,24 +30,28 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
 --check`, `py_compile`, DTO/docs checks). Linters (`clippy`, `ktlint`,
 `detekt`, Android lint) run in CI.
 
-## Current status (2026-12-26, pushed through `67afa32c`, local through `c9c2ba87`)
+## Current status (2026-12-26, pushed green through `51844d52`)
 
-- **Last pushed green `67afa32c`**: Aragent CI `51965494154` success,
-  Android APK `51965494132` success, docs-lint `51965494139` success
-  (`fix(chat-ui): import LayoutDirection for stripe rail`, includes
-  UI batch through `67afa32c`; see §14 for commit list).
-- **Local commits after `67afa32c` (not pushed yet)**: `bfd0e357` docs
-  UI batch, `e6e46d37` Ask option row, `3f5261c7` stripe primitive
-  unification, `3fe7275f` details facts, `38a75d78` LeftStripe inset,
-  `0a36edd1` Ask spacing, `fdd975a2` agent text bare block, `dabab6af`
-  Kotlin lint CI, `95183004` ktlint jar, `ee869016` approval preview
-  block stack, `ef5e8fc5` Ask label tests, `61e74085` cache bump,
-  `171dadd7` read header/approval/staged rail fixes, `bbe346d8` L10b
-  remainder (registry facets, diff sourceIndex/dynamic gutter, regex
-  hoists, glob schema, formatTokens dedup). Review verdicts in
-  `review-registry.md`; `RevL10bRemainder` APPROVE on `bbe346d8`.
-  `7a98f440` C4b DataStore/seam, `c9c2ba87` docs sync + C8 audit.
-- **C4b (implemented locally, APPROVE-WITH-NITS)**: `7a98f440` landed and
+- **Last pushed green `51844d52`**: Aragent CI `51980549124` success,
+  Android APK `51980549151` success, docs-lint `51980027641` success on
+  `04363151`; APK artifact `~/apk/agent-51844d52/agent-app-release.apk`
+  (54,989,937 B, sha256 `a4c52ca30e93161a76ce3339b3580466311e41e8f544b493597d7b94d7fc932d`
+  verified against `.sha256` sidecar). Prior pushed green `67afa32c`
+  (CI `51965494154`, APK `51965494132`, docs-lint `51965494139`).
+- **Pushed batch `67afa32c..51844d52`**: `bfd0e357` docs UI batch,
+  `e6e46d37` Ask option row, `3f5261c7` stripe primitive unification,
+  `3fe7275f` details facts, `38a75d78` LeftStripe inset, `0a36edd1` Ask
+  spacing, `fdd975a2` agent text bare block, `dabab6af` Kotlin lint CI,
+  `95183004` ktlint jar, `ee869016` approval preview block stack,
+  `ef5e8fc5` Ask label tests, `61e74085` cache bump, `171dadd7` read
+  header/approval/staged rail fixes, `bbe346d8` L10b remainder (registry
+  facets, diff sourceIndex/dynamic gutter, regex hoists, glob schema,
+  formatTokens dedup; `RevL10bRemainder` APPROVE), `7a98f440` C4b
+  DataStore/seam, `7306be09` C4b review fixes, `c9c2ba87` docs sync + C8
+  audit, `04363151` review/status docs, `51844d52` DataStore test import
+  fix. CI for `04363151` failed on obsolete test imports; fixed in
+  `51844d52`. All review verdicts in `review-registry.md`.
+- **C4b (implemented, APPROVE-WITH-NITS, pushed)**: `7a98f440` landed and
   `7306be09` addressed `RevC4bUiDataStore` findings (P0 test import, P1
   model-picker persistence across sheet dismissal, P2 async key generation
   fence + credential memory/disk ordering, P2 DataStore corruption
@@ -59,7 +63,7 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
   async `AgentRuntime` secret/session methods. Multi-process constraint:
   DataStore is read/written **only by the UI process**; `:server`/`:router`
   must receive config/credentials via IPC/args and never open DataStore.
-  Reviewed (APPROVE-WITH-NITS); CI/push pending.
+  Reviewed; CI/APK green on `51844d52`.
 - **C8 closed**: code audit at `171dadd7` found no remaining dead eval-kernel
   API beyond two unused helpers (`staged_runner_path` in `kernel.rs`,
   `session_mode()` accessor in `port.rs`), removed in `c9c2ba87`; retained `KernelFrame.execution_count` (runner wire),
@@ -719,7 +723,7 @@ Verified state:
   methods; no Keystore/DataStore access on main thread.
 - Order: after C4; coordinate screens with C6/C7. Review/CI pending (local
   implementation commits `7a98f440` + `7306be09`; `RevC4bUiDataStore`
-  APPROVE-WITH-NITS on delta `7306be09`).
+  APPROVE-WITH-NITS on delta `7306be09`; pushed green in `51844d52`).
 
 ### C5. L10a ToolJsonParser -> kotlinx.serialization.json — DONE `70fa3d5a` (APPROVE-WITH-NITS; clean cutover in ToolPresentation/ChatToolCards)
 - Files: `ToolPresentation.kt:62,243,777,875,948,960,1299,1407,1460`,
@@ -903,14 +907,18 @@ Verified state:
   `AragentStripeColors`/`LocalAragentStripeColors` (`AragentTheme.kt`/
   `AgentChatScreen.kt`); status docs `4d2a0a9a`; local UI batch
   `9fea897f`..`171dadd7`, CI lint `dabab6af6d`/`95183004bb`/`61e74085`,
-  L10b remainder `bbe346d8`; pushed green `67afa32c` (CI `51965494154`,
-  APK `51965494132`, docs-lint `51965494139`).
+  L10b remainder `bbe346d8`, C4b `7a98f440`/`7306be09`, docs/C8 `c9c2ba87`,
+  DataStore test fix `51844d52`; pushed green `51844d52` (CI `51980549124`,
+  APK `51980549151`, docs-lint `51980027641` on `04363151`; APK sha256
+  `a4c52ca30e93161a76ce3339b3580466311e41e8f544b493597d7b94d7fc932d`).
 - Prior Gate 0 commits: `443716d25d`, `23081d4b`, `7f9fa87e`, `19803166`,
   `7857cde3`, `db57deb6`, `fa643856`, `1cb12b38`, `05493691`, `c914213a`,
   `ad00b524`, `38458edb`, `7f33e820`, `6ae3f626`.
 - CI: Gate 0 `51802684050`/`51802683994` success; Wave A/B/A7/L8/L11a/C1a
   batch `fdca5863` had host failure `51816560080` fixed by `2aa2022f`;
-  exact-SHA CI/APK for the next push pending.
+  final batch `51844d52`: CI `51980549124` success, APK `51980549151`
+  success (artifact sha256 `a4c52ca3…fc932d`), docs-lint `51980027641`
+  success on `04363151`.
 - Code anchors: `prelude.py`, `languages.rs:18-32`, `kernel.rs:119,127-138,
   150-155,185,465-515,620-670`, `port.rs:200-213,224,288-292,310`,
   `runner.py:273-525,887`, `policy.rs:16-84,922-958,1204`,
