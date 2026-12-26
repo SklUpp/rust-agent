@@ -129,9 +129,10 @@ internal fun showsProposedDiffSegment(tool: ToolRun, diffLines: List<DiffLine>?)
     !diffLines.isNullOrEmpty() && isAstEditProposed(tool)
 
 /** Parse one embedded diff line (`-N:text` plain preview, `-N|text`
- *  numbered, or unnumbered `+text`) to its (kind, number, text);
- *  null for non-diff lines. */
+ *  numbered, unnumbered `+text`, or the standalone `…` hunk separator)
+ *  to its (kind, number, text); null for non-diff lines. */
 private fun embeddedDiffLine(line: String): Triple<DiffKind, String?, String>? {
+    if (line == "…") return Triple(DiffKind.Context, null, line)
     val kind = when (line.firstOrNull()) {
         '+' -> DiffKind.Added
         '-' -> DiffKind.Removed
@@ -635,8 +636,9 @@ internal fun grepSkippedCount(outputText: String): Int {
  *  engine model lines from the output first (so
  *  [stripEmbeddedDiffLines] can dedupe them verbatim), else structured
  *  neither source carries a diff line. Only numbered embedded lines
- *  count: a `Parse issues:` section's `- <error>` lines (and any other
- *  unnumbered `-/+` line) are diagnostics, never Removed/Added rows. */
+ *  count, plus the standalone `…` hunk separator; a `Parse issues:`
+ *  section's `- <error>` lines (and any other unnumbered `-/+` line)
+ *  are diagnostics, never Removed/Added rows. */
 internal fun astEditDiffLines(detailsJson: String, outputText: String): List<DiffLine>? {
     val fromOutput = ArrayList<DiffLine>()
     var inParseIssues = false
@@ -646,6 +648,10 @@ internal fun astEditDiffLines(detailsJson: String, outputText: String): List<Dif
             continue
         }
         if (inParseIssues) continue
+        if (line == "…") {
+            fromOutput += DiffLine(text = line, kind = DiffKind.Context, number = null)
+            continue
+        }
         if (line.firstOrNull() != '+' && line.firstOrNull() != '-') continue
         val parsed = embeddedDiffLine(line) ?: continue
         if (parsed.second == null) continue

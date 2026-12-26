@@ -123,7 +123,8 @@ pub(crate) fn diff_ops<'a>(before: &'a str, after: &'a str) -> Vec<DiffOp<'a>> {
 /// Plain line diff for ast_edit previews: `-LINE:text` / `+LINE:text`
 /// (legacy render_file_changes without hashline tags,
 /// crates/pi-agent/src/tools/ast_edit.rs:843-859). Context ops render
-/// nothing; separated change runs get an `…` separator; output capped.
+/// nothing; separated change runs get an `…` separator; the line cap
+/// counts changed lines only and output is capped.
 pub(crate) fn diff_lines_from_ops(ops: &[DiffOp<'_>]) -> Vec<String> {
 	const MAX_DIFF_LINES: usize = 120;
 	const MAX_DIFF_LINE_CHARS: usize = 200;
@@ -132,38 +133,46 @@ pub(crate) fn diff_lines_from_ops(ops: &[DiffOp<'_>]) -> Vec<String> {
 	}
 	// Trailing newline-only differences (same lines) render nothing: they
 	// produce only context ops.
+	let total_changes = ops
+		.iter()
+		.filter(|op| matches!(op, DiffOp::Delete { .. } | DiffOp::Insert { .. }))
+		.count();
 	let mut out: Vec<String> = Vec::new();
-	let mut seen_change = false;
+	let mut pushed_changes: usize = 0;
 	let mut context_since_change = false;
 	for op in ops {
 		match op {
 			DiffOp::Context { .. } => {
-				if seen_change {
+				if pushed_changes > 0 {
 					context_since_change = true;
 				}
 			},
 			DiffOp::Delete { old_line, text, .. } => {
+				if pushed_changes == MAX_DIFF_LINES {
+					break;
+				}
 				if context_since_change {
 					out.push("…".to_string());
 					context_since_change = false;
 				}
-				seen_change = true;
+				pushed_changes += 1;
 				out.push(format!("-{}:{}", old_line, cap(text)));
 			},
 			DiffOp::Insert { new_line, text } => {
+				if pushed_changes == MAX_DIFF_LINES {
+					break;
+				}
 				if context_since_change {
 					out.push("…".to_string());
 					context_since_change = false;
 				}
-				seen_change = true;
+				pushed_changes += 1;
 				out.push(format!("+{}:{}", new_line, cap(text)));
 			},
 		}
 	}
-	if out.len() > MAX_DIFF_LINES {
-		let total = out.len();
-		out.truncate(MAX_DIFF_LINES);
-		out.push(format!("… [diff truncated: showing {MAX_DIFF_LINES} of {total} changed lines]"));
+	if total_changes > MAX_DIFF_LINES {
+		out.push(format!("… [diff truncated: showing {MAX_DIFF_LINES} of {total_changes} changed lines]"));
 	}
 	out
 }
@@ -235,6 +244,9 @@ pub(crate) fn numbered_diff_from_ops(ops: &[DiffOp<'_>]) -> (String, Option<usiz
 	const MAX_DIFF_LINE_CHARS: usize = 500;
 	let truncated = out.len() > MAX_DIFF_LINES;
 	out.truncate(MAX_DIFF_LINES);
+	if truncated && out.last().is_some_and(|line| line == "…") {
+		out.pop();
+	}
 	for line in &mut out {
 		if line.chars().count() > MAX_DIFF_LINE_CHARS {
 			*line = line.chars().take(MAX_DIFF_LINE_CHARS).collect::<String>() + "…";
@@ -469,6 +481,23 @@ mod tests {
 			diff_lines_from_ops(&diff_ops("", &"x".repeat(250))),
 			[format!("+1:{}", "x".repeat(200))]
 		);
+	}
+
+	#[test]
+	fn golden_diff_lines_cap_ignores_separators() {
+		let mut ops: Vec<DiffOp<'_>> = Vec::new();
+		for index in 0..61 {
+			ops.push(DiffOp::Delete { old_line: index + 1, new_line: index + 1, text: "old" });
+			ops.push(DiffOp::Insert { new_line: index + 1, text: "new" });
+			if index < 60 {
+				ops.push(DiffOp::Context { old_line: index + 2, new_line: index + 2, text: "ctx" });
+			}
+		}
+		let out = diff_lines_from_ops(&ops);
+		assert_eq!(out.iter().filter(|line| line.starts_with('-') || line.starts_with('+')).count(), 120);
+		assert_eq!(out.iter().filter(|line| line.as_str() == "…").count(), 59);
+		assert_eq!(out.last().map(String::as_str), Some("… [diff truncated: showing 120 of 122 changed lines]"));
+		assert!(out[out.len() - 2].starts_with('+'));
 	}
 
 	#[test]

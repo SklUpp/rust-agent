@@ -1062,6 +1062,21 @@ class ToolPresentationTest {
         assertEquals("plain text", stripEmbeddedDiffLines("plain text", diff))
     }
 
+    @Test
+    fun hunkEllipsisIsParsedAsContextAndDeduped() {
+        val diff = detailsDiffLines("""{"diff":" 4|old\n…\n 7|new"}""")!!
+        assertEquals(DiffLine("…", DiffKind.Context, null), diff[1])
+        assertEquals("keep me", stripEmbeddedDiffLines(" 4|old\n…\n 7|new\nkeep me", diff))
+        assertEquals(
+            listOf(
+                DiffLine("a", DiffKind.Removed, "1"),
+                DiffLine("…", DiffKind.Context, null),
+                DiffLine("b", DiffKind.Added, "3"),
+            ),
+            astEditDiffLines("", "src/A.kt (1 replacement):\n-1:a\n…\n+3:b"),
+        )
+    }
+
     // ---- todo expanded: progress-only rows hidden ----
 
     @Test
