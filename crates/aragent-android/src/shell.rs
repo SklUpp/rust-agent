@@ -524,7 +524,7 @@ fn floor_char_boundary(text: &str, mut index: usize) -> usize {
 mod tests {
 	use super::*;
 	use std::time::Duration;
-	use tokio::sync::watch;
+	use tokio::sync::{oneshot, watch};
 
 	fn temp_workspace() -> PathBuf {
 		std::env::temp_dir().join(format!("aragent-shell-{}", aragent_engine::unique_id("t")))
@@ -663,8 +663,27 @@ mod tests {
 		let workspace = temp_workspace();
 		let shell = PiShellAdapter::new(workspace.clone(), 30_000, 1024).expect("shell");
 		let (tx, rx) = watch::channel(false);
-		let handle = tokio::spawn(async move { shell.exec("printf partial; sleep 30", None, rx).await });
-		tokio::time::sleep(Duration::from_millis(50)).await;
+		let (ready_tx, ready_rx) = oneshot::channel();
+		let ready_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(ready_tx)));
+		let progress: ShellProgressCallback = {
+			let ready_tx = std::sync::Arc::clone(&ready_tx);
+			std::sync::Arc::new(move |chunk: String| {
+				if chunk.contains("partial")
+					&& let Some(sender) = ready_tx.lock().expect("ready").take()
+				{
+					let _ = sender.send(());
+				}
+			})
+		};
+		let handle = tokio::spawn(async move {
+			shell
+				.exec_with_progress("printf partial; sleep 30", None, None, rx, Some(progress))
+				.await
+		});
+		tokio::time::timeout(Duration::from_secs(5), ready_rx)
+			.await
+			.expect("wait for partial output")
+			.expect("progress channel");
 		let _ = tx.send(true);
 		let output = handle.await.expect("join").expect("cancelled output");
 		assert!(output.cancelled);

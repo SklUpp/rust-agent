@@ -744,8 +744,10 @@ mod tests {
 			}
 			let _ = cancel_tx.send(true);
 		});
-		let error = port.eval_python(request).await.expect_err("cancelled cell");
-		assert_eq!(error.code, ErrorCode::Cancelled);
+		let outcome = port.eval_python(request).await.expect("cancelled outcome");
+		assert!(outcome.cancelled, "{outcome:?}");
+		assert_eq!(outcome.exit_code, None);
+		assert!(!outcome.timed_out);
 		assert!(marker.exists(), "cell started before cancellation");
 		flip.abort();
 	}
