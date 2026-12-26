@@ -164,6 +164,10 @@
     <string name="ask_answer">Answer</string>
     <string name="ask_cancel">Cancel</string>
     <string name="ask_other">Other (type your own)</string>
+    <string name="ask_custom_answer">Custom answer…</string>
+    <string name="ask_custom_placeholder">Type your own answer…</string>
+    <string name="ask_custom_hint_single">Type your answer or choose a ready option</string>
+    <string name="ask_custom_hint_multi">Type your answer or uncheck Custom answer…</string>
     <string name="ask_recommended_suffix">" (Recommended)"</string>
     <string name="open_menu">Open menu</string>
     <string name="sessions_filter_all">All projects</string>

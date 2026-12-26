@@ -58,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
@@ -477,7 +478,7 @@ private fun askCustomSelectedSaver() = listSaver<Set<String>, Any>(
 /**
  * Interactive `ask` prompt card (engine `ask.requested`): one selectable
  * option set per question (radio, or checkbox when `multi`). Questions
- * with options also get a "Custom answer…" option (same radio/checkbox
+ * with options also get a custom-answer option (same radio/checkbox
  * plus a text input shown while selected); questions without options
  * are free-text areas. Answering submits via `ask.respond`; cancel
  * dismisses.
@@ -575,70 +576,28 @@ internal fun AskCard(
                     val selected = option.label in selections[question.id].orEmpty()
                     // Display only: submitted/stored value stays the raw option.label.
                     val displayLabel = stripMarkdownLite(option.label)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .selectable(
-                                selected = selected,
-                                enabled = !ask.cancelled,
-                                role = if (question.multi) Role.Checkbox else Role.RadioButton,
-                            ) {
-                                val current = selections[question.id].orEmpty()
-                                selections = selections + (
-                                    question.id to if (question.multi) {
-                                        if (selected) current - option.label else current + option.label
-                                    } else {
-                                        listOf(option.label)
-                                    }
-                                    )
-                                if (!question.multi) {
-                                    customSelectedIds = customSelectedIds - question.id
+                    AskOptionRow(
+                        multi = question.multi,
+                        selected = selected,
+                        enabled = !submitting && !ask.cancelled,
+                        title = displayLabel +
+                            if (question.recommended == index) recommendedSuffix else "",
+                        description = option.description.takeIf { it.isNotBlank() },
+                        preview = option.preview.takeIf { it.isNotBlank() },
+                        onSelect = {
+                            val current = selections[question.id].orEmpty()
+                            selections = selections + (
+                                question.id to if (question.multi) {
+                                    if (selected) current - option.label else current + option.label
+                                } else {
+                                    listOf(option.label)
                                 }
-                            },
-                        // Top-aligned to the title's first line (user QA
-                        // screenshot: control centered across title+desc).
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        // Compact control box: RadioButton's 48dp layout
-                        // pushed option text far right; Row selectable
-                        // keeps the full-row tap target regardless.
-                        Box(
-                            modifier = Modifier
-                                .size(LocalAragentDimensTokens.current.iconMd)
-                                .padding(top = LocalAragentSpacingTokens.current.xxs),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (question.multi) {
-                                Checkbox(checked = selected, onCheckedChange = null)
-                            } else {
-                                RadioButton(selected = selected, onClick = null)
-                            }
-                        }
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(start = LocalAragentSpacingTokens.current.xs),
-                        ) {
-                            Text(
-                                text = displayLabel +
-                                    if (question.recommended == index) recommendedSuffix else "",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                            if (option.description.isNotBlank()) {
-                                Text(
-                                    text = option.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                            if (!question.multi) {
+                                customSelectedIds = customSelectedIds - question.id
                             }
-                            if (option.preview.isNotBlank()) {
-                                Text(
-                                    text = option.preview,
-                                    style = AragentMono.body,
-                                )
-                            }
-                        }
-                    }
+                        },
+                    )
                 }
                 if (question.options.isEmpty()) {
                     // Free-text question: textarea answer (prototype q3).
@@ -719,11 +678,82 @@ internal fun AskCard(
 }
 
 /**
- * "Custom answer…" option row for questions with ready options: radio
- * (single-select) or checkbox (multi) plus, while selected, a text
- * input (auto-focused on select) with a validation hint when blank.
- * shortcut: label/placeholder/hints are literals until ask_custom
- * strings land in res/ (outside this file's slice).
+ * Shared selectable option row for the Ask sheet: radio/checkbox control
+ * plus a label column, with an optional [detail] slot below the row (the
+ * custom-answer input). Ready options and the custom option render through
+ * this one layout/click path; selection policy stays with the callers.
+ */
+@Composable
+private fun AskOptionRow(
+    multi: Boolean,
+    selected: Boolean,
+    enabled: Boolean,
+    title: String,
+    onSelect: () -> Unit,
+    description: String? = null,
+    preview: String? = null,
+    detail: (@Composable () -> Unit)? = null,
+) {
+    Column {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectable(
+                    selected = selected,
+                    enabled = enabled,
+                    role = if (multi) Role.Checkbox else Role.RadioButton,
+                ) { onSelect() },
+            // Top-aligned to the title's first line (user QA screenshot:
+            // control centered across title+desc looked wrong).
+            verticalAlignment = Alignment.Top,
+        ) {
+            // Compact control box: RadioButton's 48dp layout pushed option
+            // text far right; Row selectable keeps the full-row tap target.
+            Box(
+                modifier = Modifier
+                    .size(LocalAragentDimensTokens.current.iconMd)
+                    .padding(top = LocalAragentSpacingTokens.current.xxs),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (multi) {
+                    Checkbox(checked = selected, onCheckedChange = null)
+                } else {
+                    RadioButton(selected = selected, onClick = null)
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = LocalAragentSpacingTokens.current.xs),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (description != null) {
+                    Text(
+                        text = description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (preview != null) {
+                    Text(
+                        text = preview,
+                        style = AragentMono.body,
+                    )
+                }
+            }
+        }
+        detail?.invoke()
+    }
+}
+
+/**
+ * Custom-answer option row for questions with ready options: the shared
+ * [AskOptionRow] plus, while selected, a text input (auto-focused when the
+ * user selects it, not on a restored selection) with a validation hint
+ * when blank. Label/placeholder/hints come from `ask_custom_*` strings.
  */
 @Composable
 private fun AskCustomOption(
@@ -735,72 +765,65 @@ private fun AskCustomOption(
     onTextChange: (String) -> Unit,
 ) {
     val focusRequester = remember { FocusRequester() }
+    // A restored selection (initial composition) must not steal focus; only
+    // a false->true transition requests it. If the field is not laid out
+    // yet, requestFocus() returns false and pendingFocus retries the
+    // request from onGloballyPositioned once layout lands.
+    var wasSelected by remember { mutableStateOf(selected) }
+    var pendingFocus by remember { mutableStateOf(false) }
     LaunchedEffect(selected) {
-        // Field may not be laid out yet on the frame it appears.
-        if (selected) runCatching { focusRequester.requestFocus() }
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .selectable(
-                selected = selected,
-                enabled = enabled,
-                role = if (multi) Role.Checkbox else Role.RadioButton,
-            ) { onSelect() },
-        verticalAlignment = Alignment.Top,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(LocalAragentDimensTokens.current.iconMd)
-                .padding(top = LocalAragentSpacingTokens.current.xxs),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (multi) {
-                Checkbox(checked = selected, onCheckedChange = null)
-            } else {
-                RadioButton(selected = selected, onClick = null)
-            }
-        }
-        Text(
-            text = "Custom answer…",
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier
-                .weight(1f)
-                .padding(start = LocalAragentSpacingTokens.current.xs),
-        )
-    }
-    if (selected) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = LocalAragentDimensTokens.current.iconMd + LocalAragentSpacingTokens.current.xs),
-            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
-        ) {
-            val invalid = text.isBlank()
-            OutlinedTextField(
-                value = text,
-                onValueChange = onTextChange,
-                placeholder = { Text("Type your own answer…") },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRequester(focusRequester),
-                enabled = enabled,
-                isError = invalid,
-                singleLine = true,
-            )
-            if (invalid) {
-                Text(
-                    text = if (multi) {
-                        "Type your answer or uncheck Custom answer…"
-                    } else {
-                        "Type your answer or choose a ready option"
-                    },
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
+        val becameSelected = selected && !wasSelected
+        wasSelected = selected
+        if (!selected) {
+            pendingFocus = false
+        } else if (becameSelected) {
+            pendingFocus = !focusRequester.requestFocus()
         }
     }
+    AskOptionRow(
+        multi = multi,
+        selected = selected,
+        enabled = enabled,
+        title = stringResource(R.string.ask_custom_answer),
+        onSelect = onSelect,
+        detail = {
+            if (selected) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = LocalAragentDimensTokens.current.iconMd + LocalAragentSpacingTokens.current.xs),
+                    verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
+                ) {
+                    val invalid = text.isBlank()
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = onTextChange,
+                        placeholder = { Text(stringResource(R.string.ask_custom_placeholder)) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester)
+                            .onGloballyPositioned {
+                                if (pendingFocus && focusRequester.requestFocus()) {
+                                    pendingFocus = false
+                                }
+                            },
+                        enabled = enabled,
+                        isError = invalid,
+                        singleLine = true,
+                    )
+                    if (invalid) {
+                        Text(
+                            text = stringResource(
+                                if (multi) R.string.ask_custom_hint_multi else R.string.ask_custom_hint_single,
+                            ),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+        },
+    )
 }
 
 private val markdownLinkRegex = Regex("""\[([^\]]+)\]\([^)]*\)""")

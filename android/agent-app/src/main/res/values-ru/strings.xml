@@ -2,4 +2,8 @@
 <resources>
     <string name="chat_todo_expand">Показать список задач</string>
     <string name="chat_todo_collapse">Скрыть список задач</string>
+    <string name="ask_custom_answer">Свой вариант…</string>
+    <string name="ask_custom_placeholder">Введите свой вариант…</string>
+    <string name="ask_custom_hint_single">Введите ответ или выберите готовый вариант</string>
+    <string name="ask_custom_hint_multi">Введите ответ или снимите отметку «Свой вариант…»</string>
 </resources>
