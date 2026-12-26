@@ -35,7 +35,7 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
 tabs, Markdown trailing spaces preserved). Local ktlint uses
 `ktlint_code_style = intellij_idea` and exits 0 on the Android tree.
 
-## Current status (2026-12-27, pushed through `76021cbe`; CI pending for that SHA)
+## Current status (2026-12-27, pushed through `76021cbe`; CI green)
 
 - **UI alignment batch `e15c346c`**: flat tool bodies/straight rails,
   thinking italic/preview/height and streaming footer/context/todo
@@ -52,8 +52,11 @@ tabs, Markdown trailing spaces preserved). Local ktlint uses
   (`e8089452`, `52cb0c5b`), `.editorconfig` (`71868ec3`), and the
   duplicate `agent-ci.yml` merged into `android-apk.yml` (`6d960ad1`,
   `3610ec69`) so one CI runs on `main`; `76021cbe` fixes README/
-  versions.env references. Single-workspace CI run for `76021cbe` was
-  still in progress at doc time.
+  versions.env references. Single-workspace `android-apk.yml` run for
+  `76021cbe` succeeded (`52000307986`); docs-lint `52000308009` success;
+  APK `~/apk/agent-76021cbe/agent-app-release.apk` (55,008,601 B, sha256
+  `d4891f424c8084902f83763f8907bff158ed03e3b444534db545eb0309752c35`
+  verified against `.sha256` sidecar).
 - **Prior pushed green `51844d52`**: Aragent CI `51980549124` success,
   Android APK `51980549151` success, docs-lint `51980027641` success on
   `04363151`; APK artifact `~/apk/agent-51844d52/agent-app-release.apk`

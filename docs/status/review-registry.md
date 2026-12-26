@@ -362,7 +362,10 @@ old bullets as open):
   with Rust tabs/Markdown trailing-space overrides; nightly rustfmt output
   (`e8089452`, `52cb0c5b`, formatting only); single CI `android-apk.yml`
   after deleting duplicate `agent-ci.yml` (`6d960ad1`, `3610ec69`), docs
-  references synced (`76021cbe`).
+  references synced (`76021cbe`). Single-workspace CI on `76021cbe`
+  green (`52000307986`, docs-lint `52000308009`), APK
+  `~/apk/agent-76021cbe/agent-app-release.apk` sha256
+  `d4891f424c8084902f83763f8907bff158ed03e3b444534db545eb0309752c35`.
 
 Still open from the ledger (verified not covered): compaction manual
 `compaction_in_flight` reset (`compaction.rs:247,260`), `context_build`

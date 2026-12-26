@@ -2745,8 +2745,11 @@ UI (chat-ui, этот батч + хвосты прошлого):
   `.editorconfig` (`71868ec3`, ktlint `intellij_idea`, Rust tabs,
   Markdown trailing spaces). CI-консолидация: `agent-ci.yml` влит в
   `android-apk.yml` (`6d960ad1`, `3610ec69`) — один workflow на `main`;
-  `76021cbe` обновил README/versions.env; single-workflow прогон на
-  `76021cbe` был в процессе на момент записи.
+  `76021cbe` обновил README/versions.env. Single-workflow прогон
+  `android-apk.yml` на `76021cbe` зелёный (`52000307986`, docs-lint
+  `52000308009`); APK `~/apk/agent-76021cbe/agent-app-release.apk`
+  (55,008,601 B, sha256
+  `d4891f424c8084902f83763f8907bff158ed03e3b444534db545eb0309752c35`).
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
