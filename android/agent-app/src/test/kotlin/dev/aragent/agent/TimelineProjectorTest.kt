@@ -42,12 +42,25 @@ class TimelineProjectorTest {
         assertEquals("boom", texts[1].text)
         assertEquals("Context compacted | 100 → 40 tokens", texts[2].text)
         assertEquals("interrupted turn t9 (no turn.finished)", texts[3].text)
-        assertEquals(999L, texts[3].createdAt)
+        // No snapshot scalar: falls back to the last timeline row's ts (15),
+        // not the injected wall clock.
+        assertEquals(15L, texts[3].createdAt)
         assertTrue(result.timeline.any { it is ChatTimelineItem.Tool && it.tool.id == "c1" })
         // Timeline-derived watermark fallback (no snapshot scalars).
         assertEquals(6L, result.maxSeq)
         assertEquals(1L, result.messageSeqById["event-1-0"])
         assertEquals(5L, result.messageSeqById["event-5-4"])
+    }
+
+    @Test
+    fun mapTimelineItemsUsesClockWhenNoTimestampsExist() {
+        val result = projector.mapTimelineItems(
+            items = emptyList(),
+            interruptedTurns = listOf("t9"),
+        )
+        val cancel = result.timeline.filterIsInstance<ChatTimelineItem.Message>()
+            .single { it.message.role == "cancel" }
+        assertEquals(999L, cancel.message.createdAt)
     }
 
     @Test
