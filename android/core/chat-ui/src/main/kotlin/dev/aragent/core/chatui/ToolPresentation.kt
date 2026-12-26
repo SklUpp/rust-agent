@@ -852,12 +852,18 @@ internal fun askBodyText(args: Map<String, JsonValue>?, tool: ToolRun): String? 
     }
 }
 
-/** Numbered ask answers for the expanded second output container:
- *  `details.answers[]` (strings or `answer`/`text`/`value` objects),
- *  else per-question `details.questions[].answer`, else a scalar
- *  `details.answer`, else the raw output with the `User answers:`
- *  label line stripped (blank-line paragraphs, else lines). Cancelled
- *  asks answer nothing. Formatted via [formatAskAnswers]. */
+/** Numbered ask answers for the expanded second output container.
+ *  Primary source is the backend details shape: `details.answers[]`
+ *  objects `{id, selected_options[], custom_input?}` paired with
+ *  `details.questions[]` by `id` (question order; unanswered
+ *  questions drop). Answer text mirrors the engine formatter: a
+ *  non-blank `custom_input` wins, else `selected_options` joined
+ *  with `, `. Id-less answer entries pair by index with questions;
+ *  plain string entries fall back to verbatim lines. Only when no
+ *  structured details answers exist does the raw output fallback
+ *  run (`User answers:` label and any pre-existing `1.` numbering
+ *  stripped, so answers are never duplicated or double-numbered).
+ *  Cancelled asks answer nothing. Formatted via [formatAskAnswers]. */
 internal fun askAnswersOf(tool: ToolRun): List<String> {
     if (tool.errorCode.equals("cancelled", true) || tool.errorCode.equals("canceled", true) ||
         tool.errorCode.equals("aborted", true) || tool.errorCode.equals("interrupted", true) ||
@@ -865,23 +871,73 @@ internal fun askAnswersOf(tool: ToolRun): List<String> {
     ) {
         return emptyList()
     }
-    fun answerText(value: JsonValue?): String? = when (value) {
+    fun scalarText(value: JsonValue?): String? = when (value) {
         is JsonValue.Str -> value.value.trim().takeIf { it.isNotEmpty() }
         is JsonValue.Scalar -> value.value.trim().takeIf { it.isNotEmpty() }
-        is JsonValue.Obj -> listOf("answer", "text", "value")
-            .firstNotNullOfOrNull { key -> answerText(value.entries[key]) }
         else -> null
     }
+    fun structuredAnswerText(answer: JsonValue.Obj): String? {
+        scalarText(answer.entries["custom_input"])?.let { return it }
+        val selected = (answer.entries["selected_options"] as? JsonValue.Arr)?.items
+            ?.mapNotNull { scalarText(it) }.orEmpty()
+        if (selected.isNotEmpty()) return selected.joinToString(", ")
+        // Legacy/generic shapes kept as a last structured resort.
+        return listOf("answer", "text", "value")
+            .firstNotNullOfOrNull { key -> scalarText(answer.entries[key]) }
+    }
     val root = parseToolJsonObject(tool.detailsJson)
-    val fromAnswers = (root?.entries?.get("answers") as? JsonValue.Arr)?.items
-        ?.mapNotNull { answerText(it) }.orEmpty()
-    if (fromAnswers.isNotEmpty()) return formatAskAnswers(fromAnswers)
-    val fromQuestions = (root?.entries?.get("questions") as? JsonValue.Arr)?.items
-        ?.mapNotNull { item ->
-            ((item as? JsonValue.Obj)?.entries?.let { answerText(it["answer"]) })
-        }.orEmpty()
-    if (fromQuestions.isNotEmpty()) return formatAskAnswers(fromQuestions)
-    answerText(root?.entries?.get("answer"))?.let { return formatAskAnswers(listOf(it)) }
+    val answerItems = (root?.entries?.get("answers") as? JsonValue.Arr)?.items.orEmpty()
+    if (answerItems.isNotEmpty()) {
+        val byId = LinkedHashMap<String, JsonValue>()
+        val unkeyed = ArrayList<JsonValue>()
+        for (item in answerItems) {
+            val id = (item as? JsonValue.Obj)?.entries?.get("id")?.let { scalarText(it) }
+            if (id != null) byId[id] = item else unkeyed += item
+        }
+        val structured = ArrayList<String>()
+        if (byId.isNotEmpty()) {
+            val questionItems = (root?.entries?.get("questions") as? JsonValue.Arr)?.items.orEmpty()
+            var unkeyedIndex = 0
+            for (question in questionItems) {
+                val questionId = (question as? JsonValue.Obj)?.entries?.get("id")?.let { scalarText(it) }
+                val answer = (questionId?.let { byId[it] })
+                    ?: unkeyed.getOrNull(unkeyedIndex)?.also { unkeyedIndex++ }
+                    ?: continue
+                val text = when (answer) {
+                    is JsonValue.Obj -> structuredAnswerText(answer)
+                    else -> scalarText(answer)
+                }
+                text?.takeIf { it.isNotBlank() }?.let { structured += it }
+            }
+            // Answers whose id matches no question still render, in
+            // arrival order, after the paired ones.
+            for ((_, answer) in byId) {
+                val paired = questionItems.any { question ->
+                    (question as? JsonValue.Obj)?.entries?.get("id")?.let { scalarText(it) } ==
+                        (answer as? JsonValue.Obj)?.entries?.get("id")?.let { scalarText(it) }
+                }
+                if (paired) continue
+                val text = when (answer) {
+                    is JsonValue.Obj -> structuredAnswerText(answer)
+                    else -> scalarText(answer)
+                }
+                text?.takeIf { it.isNotBlank() }?.let { structured += it }
+            }
+        } else {
+            for (answer in unkeyed) {
+                val text = when (answer) {
+                    is JsonValue.Obj -> structuredAnswerText(answer)
+                    else -> scalarText(answer)
+                }
+                text?.takeIf { it.isNotBlank() }?.let { structured += it }
+            }
+        }
+        if (structured.isNotEmpty()) return formatAskAnswers(structured)
+    }
+    scalarText(root?.entries?.get("answer"))?.let { return formatAskAnswers(listOf(it)) }
+    // Raw freeform fallback: strip the label line and any existing
+    // `1.`/`1)` numbering so formatAskAnswers never double-numbers.
+    val numbering = Regex("""^\s*\d+[.)]\s*""")
     val rawLines = splitVerbatimLines(tool.output.trim())
         .dropWhile { it.isBlank() }
     val bodyLines = if (rawLines.firstOrNull()?.trim()?.startsWith("User answers:", ignoreCase = true) == true) {
@@ -898,11 +954,15 @@ internal fun askAnswersOf(tool: ToolRun): List<String> {
     for (line in bodyLines) {
         if (line.isBlank()) flush() else {
             if (current.isNotEmpty()) current.append('\n')
-            current.append(line.trim())
+            current.append(line.trim().replace(numbering, ""))
         }
     }
     flush()
-    val answers = if (paragraphs.size > 1) paragraphs else bodyLines.map { it.trim() }
+    val answers = if (paragraphs.size > 1) {
+        paragraphs
+    } else {
+        bodyLines.map { it.trim().replace(numbering, "") }
+    }
     return formatAskAnswers(answers)
 }
 
@@ -1350,13 +1410,13 @@ internal fun dedentTodoLines(text: String): String {
     }
 }
 
-/** Todo counts: [done] = completed + abandoned + skipped,
+/** Todo counts: [active] mirrors [inProgress] only (blocked is NOT
+ *  active), [done] = completed + abandoned + skipped,
  *  [inProgress] = current in-progress tasks, [blocked] = blocked
- *  tasks (also counted in [active] for the body counter line, but
- *  exposed separately for the header), [upcoming] = pending (and,
- *  for now, any future `failed` status), [total] = every counted
- *  task. Future split: `skipped` already folds into [done]; a
- *  dedicated `failed` field is future work. */
+ *  tasks (exposed separately for the header and the body counter),
+ *  [upcoming] = pending (and, for now, any future `failed` status),
+ *  [total] = every counted task. Future split: `skipped` already
+ *  folds into [done]; a dedicated `failed` field is future work. */
 @Immutable
 internal data class TodoCounts(
     val active: Int,
@@ -1418,7 +1478,7 @@ internal fun todoCountsOf(
             }
             if (total > 0) {
                 return TodoCounts(
-                    active = inProgress + blocked,
+                    active = inProgress,
                     upcoming = upcoming,
                     done = done,
                     inProgress = inProgress,
@@ -1447,7 +1507,7 @@ internal fun todoCountsOf(
     }
     return if (total > 0) {
         TodoCounts(
-            active = inProgress + blocked,
+            active = inProgress,
             upcoming = upcoming,
             done = done,
             inProgress = inProgress,
@@ -2399,15 +2459,58 @@ internal fun editFilesOf(
         }
         return out
     }
+    // A candidate counts as substantive only when it carries its own
+    // diff lines or non-zero counts. Path-only candidates (e.g. an
+    // ast_edit `details.files` list of bare paths) must NOT return
+    // early with zero stats: the output sections / overall-diff split
+    // below look for their real per-file diffs first, so no file row
+    // ever falls back to repeating the entire overall diff.
+    fun substantive(files: List<EditFileDisplay>): Boolean =
+        files.any { it.diffLines != null || it.stats.added > 0 || it.stats.removed > 0 }
+    fun splitOverallByPath(
+        lines: List<DiffLine>,
+        paths: Set<String>,
+    ): Map<String, List<DiffLine>> {
+        if (paths.isEmpty()) return emptyMap()
+        val segments = LinkedHashMap<String, ArrayList<DiffLine>>()
+        var current: String? = null
+        for (line in lines) {
+            // Blank numbered-less context rows are block separators
+            // (`\n\n` between per-file sections), never file content:
+            // dropping them keeps a trailing separator out of the
+            // non-final file segments.
+            if (line.kind == DiffKind.Context && line.number == null && line.text.isBlank()) continue
+            val trimmed = line.text.trim()
+            val headerPath = if (line.kind == DiffKind.Context && line.number == null) {
+                paths.firstOrNull { path -> trimmed == path || trimmed.startsWith("$path ") || trimmed.startsWith("$path:") }
+            } else {
+                null
+            }
+            if (headerPath != null) {
+                current = headerPath
+                segments.getOrPut(headerPath) { ArrayList() }
+                continue
+            }
+            val bucket = current ?: continue
+            segments.getOrPut(bucket) { ArrayList() } += line
+        }
+        return segments
+    }
     val details = parseToolJsonObject(tool.detailsJson)
     val fromPerFile = filesOf(details?.entries?.get("perFileResults"))
-    if (fromPerFile.isNotEmpty()) return fromPerFile
     val fromFiles = filesOf(details?.entries?.get("files"))
-    if (fromFiles.isNotEmpty()) return fromFiles
+    val fromArgsEarly = filesOf(args?.get("paths")).ifEmpty { filesOf(args?.get("files")) }
+    val candidates = when {
+        substantive(fromPerFile) -> fromPerFile
+        substantive(fromFiles) -> fromFiles
+        fromPerFile.isNotEmpty() -> fromPerFile
+        else -> fromFiles
+    }
+    if (substantive(candidates)) return candidates
+    val knownPaths = (candidates.map { it.path } + fromArgsEarly.map { it.path }).toSet()
     // ast_edit output sections: `<path> (N replacement(s)):` headers
     // (or a bare known-path header) over numbered embedded lines.
     if (toolName == "ast_edit" && tool.output.isNotBlank()) {
-        val knownPaths = filesOf(args?.get("paths")).map { it.path }.toSet()
         val headerRegex = Regex("""^(.+?) \(\d+ replacements?\):$""")
         val sections = ArrayList<EditFileDisplay>()
         var currentPath: String? = null
@@ -2423,11 +2526,6 @@ internal fun editFilesOf(
                 ?.takeIf { it.isNotEmpty() }
                 ?: trimmed.takeIf { it in knownPaths && it.endsWith(":").not() && ':' !in it }
             if (headerPath != null && (headerRegex.matches(trimmed) || !trimmed.startsWith("+") && !trimmed.startsWith("-"))) {
-                // A known-path line only opens a section when a diff
-                // line actually follows; checked lazily at flush by
-                // requiring following numbered lines is overkill — the
-                // header regex is the primary grammar, bare paths are
-                // accepted as-is (args paths are authoritative).
                 flushSection()
                 currentPath = headerPath
                 continue
@@ -2446,10 +2544,34 @@ internal fun editFilesOf(
         if (withDiffs.isNotEmpty()) return sections
         if (sections.isNotEmpty() && overallDiffLines.isNullOrEmpty()) return sections
     }
-    val fromArgs = filesOf(args?.get("paths")).ifEmpty { filesOf(args?.get("files")) }
-    if (fromArgs.size > 1) return fromArgs
+    // Split the overall diff by per-file header lines when the
+    // candidates only named paths: each row then carries exactly its
+    // own segment (stats derived from it), never the whole diff.
+    if (!overallDiffLines.isNullOrEmpty() && knownPaths.isNotEmpty()) {
+        val segments = splitOverallByPath(overallDiffLines, knownPaths)
+        val withChanges = segments.values.any { segment ->
+            segment.any { it.kind == DiffKind.Added || it.kind == DiffKind.Removed }
+        }
+        if (withChanges) {
+            val orderedPaths = candidates.map { it.path }
+                .ifEmpty { fromArgsEarly.map { it.path } }
+                .ifEmpty { segments.keys.toList() }
+            val split = orderedPaths.map { path ->
+                val segmentLines = segments[path]
+                EditFileDisplay(
+                    path = path,
+                    stats = diffStatsOf(segmentLines),
+                    diffLines = segmentLines?.takeIf { it.isNotEmpty() },
+                )
+            }
+            if (split.size > 1 || toolName == "ast_edit") return split
+            if (candidates.isNotEmpty()) return candidates
+        }
+    }
+    if (candidates.isNotEmpty()) return candidates
+    if (fromArgsEarly.size > 1) return fromArgsEarly
     // A lone ast_edit path still renders as a one-row list.
-    if (fromArgs.size == 1 && toolName == "ast_edit") return fromArgs
+    if (fromArgsEarly.size == 1 && toolName == "ast_edit") return fromArgsEarly
     return emptyList()
 }
 

@@ -479,10 +479,10 @@ class ChatUiMachinesTest {
 
     @Test
     fun todoHeaderProgressCountsBlockedInDenominatorOnly() {
-        val counts = TodoCounts(active = 1, upcoming = 0, done = 9, inProgress = 0, blocked = 1, total = 10)
+        val counts = TodoCounts(active = 0, upcoming = 0, done = 9, inProgress = 0, blocked = 1, total = 10)
         assertEquals("9/10", todoHeaderProgress(counts))
         assertEquals("1 blocked", todoBlockedLabel(counts))
-        val withCurrent = TodoCounts(active = 2, upcoming = 3, done = 2, inProgress = 1, blocked = 1, total = 7)
+        val withCurrent = TodoCounts(active = 1, upcoming = 3, done = 2, inProgress = 1, blocked = 1, total = 7)
         assertEquals("3/7", todoHeaderProgress(withCurrent))
         assertEquals("1 blocked", todoBlockedLabel(withCurrent))
         val noBlocked = TodoCounts(active = 0, upcoming = 1, done = 1, inProgress = 0, blocked = 0, total = 2)
@@ -496,7 +496,7 @@ class ChatUiMachinesTest {
             """[{"content":"a","status":"completed"},{"content":"b","status":"blocked"},""" +
             """{"content":"c","status":"in_progress"}]}]}"""
         val counts = todoCountsOf(details, bodyText = "", beforeDoneTitles = emptySet())
-        assertEquals(TodoCounts(active = 2, upcoming = 0, done = 1, inProgress = 1, blocked = 1, total = 3), counts)
+        assertEquals(TodoCounts(active = 1, upcoming = 0, done = 1, inProgress = 1, blocked = 1, total = 3), counts)
         assertEquals("2/3", todoHeaderProgress(counts))
     }
 
@@ -573,6 +573,41 @@ class ChatUiMachinesTest {
         assertEquals(listOf("1. first", "2. second"), askAnswersOf(tool))
         val cancelled = tool.copy(isError = true, errorCode = "cancelled")
         assertEquals(emptyList<String>(), askAnswersOf(cancelled))
+    }
+
+    @Test
+    fun askAnswersParseBackendStructuredShapeById() {
+        // Real engine shape: answers {id, selected_options, custom_input}
+        // paired with questions by id, in question order (not arrival).
+        val tool = ToolRun(
+            id = "a2", name = "ask", args = "{}", running = false,
+            output = "User answers:\nq2: \"free text\"\nq1: [A, B]",
+            detailsJson = """{"questions":[{"id":"q1","question":"Pick?","multi":true},{"id":"q2","question":"Other?"}],""" +
+                """"answers":[{"id":"q2","custom_input":"free text"},{"id":"q1","selected_options":["A","B"]}]}""",
+        )
+        assertEquals(listOf("1. A, B", "2. free text"), askAnswersOf(tool))
+        // Freeform fallback only: pre-numbered lines are not renumbered.
+        val freeform = tool.copy(detailsJson = "")
+        assertEquals(listOf("1. q2: \"free text\"", "2. q1: [A, B]"), askAnswersOf(freeform))
+    }
+
+    @Test
+    fun editFilesSplitOverallDiffForPathOnlyDetails() {
+        // Path-only details.files must split the overall per-file diff
+        // instead of repeating it whole on every row; the `\n\n`
+        // block separator is dropped, never kept as a trailing blank
+        // context row of the non-final segment.
+        val p = buildToolPresentation(
+            ToolRun(
+                id = "e3", name = "ast_edit", args = """{}""", running = false,
+                detailsJson = """{"files":["src/A.kt","src/B.kt"],"diff":"src/A.kt\n-1|old\n+1|new\n\nsrc/B.kt\n-2|gone\n+2|fresh\n+3|extra"}""",
+            ),
+        )
+        assertEquals(listOf("src/A.kt", "src/B.kt"), p.editFiles.map { it.path })
+        assertEquals(DiffStats(1, 1), p.editFiles[0].stats)
+        assertEquals(DiffStats(2, 1), p.editFiles[1].stats)
+        assertEquals(2, p.editFiles[0].diffLines?.size)
+        assertEquals(3, p.editFiles[1].diffLines?.size)
     }
 
     @Test

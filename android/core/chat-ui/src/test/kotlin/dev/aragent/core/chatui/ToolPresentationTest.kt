@@ -815,7 +815,7 @@ class ToolPresentationTest {
         )
         assertEquals("AstEdit:", p.headerName)
         assertEquals(listOf("src/Foo.kt"), p.headerSegments)
-        assertEquals("AstEdit: src/Foo.kt [+1/−1]", p.header)
+        assertEquals("AstEdit: src/Foo.kt +1/-1", p.header)
         assertEquals(
             listOf(
                 DiffLine("old line", DiffKind.Removed, "3"),
@@ -835,7 +835,7 @@ class ToolPresentationTest {
             """{"paths":["src/Foo.kt"]}""",
             output = "preview\n-3:old line\n+3:new line\nParse issues:\n- Unexpected token at 3:5",
         )
-        assertEquals("AstEdit: src/Foo.kt [+1/−1]", p.header)
+        assertEquals("AstEdit: src/Foo.kt +1/-1", p.header)
         assertEquals(
             listOf(
                 DiffLine("old line", DiffKind.Removed, "3"),
@@ -1202,7 +1202,7 @@ class ToolPresentationTest {
         assertEquals("Edit:", edit.headerName)
         assertEquals(listOf("src/Foo.kt"), edit.headerSegments)
         assertEquals(" ", edit.headerFirstJoiner)
-        assertEquals("Edit: src/Foo.kt [+1/−1]", edit.header)
+        assertEquals("Edit: src/Foo.kt +1/-1", edit.header)
         // read count plural, no path
         val read1 = presentation("read", """{"path":"src/Foo.kt"}""", output = "content")
         assertEquals("Read", read1.headerName)
@@ -1244,8 +1244,8 @@ class ToolPresentationTest {
             """{"op":"start","task":"ship it","phase":"P"}""",
             detailsJson = """{"phases":[{"name":"P","tasks":[{"content":"ship it","status":"in_progress"}]}]}""",
         )
-        assertEquals("Todo:", todo.headerName)
-        assertEquals(listOf("ship it"), todo.headerSegments)
+        assertEquals("Todo", todo.headerName)
+        assertEquals(emptyList<String>(), todo.headerSegments)
     }
 
     @Test

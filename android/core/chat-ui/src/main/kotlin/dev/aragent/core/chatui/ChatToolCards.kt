@@ -678,27 +678,54 @@ internal fun UnifiedBlockCard(
                     Spacer(modifier = Modifier.weight(1f))
                 }
                 if (hasExpandable) {
+                    // Chevron carries its own content description; the
+                    // header row itself only carries stateDescription,
+                    // so assistive tech does not hear the action twice.
                     IconButton(
                         onClick = onToggle,
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                        modifier = Modifier
+                            .size(LocalAragentDimensTokens.current.touchTarget)
+                            .semantics { contentDescription = expandDescription },
                     ) {
                         ChevronGlyph(expanded = expanded)
                     }
                 }
             }
         }
-        val inputContent = if (expanded) expandedInput ?: collapsedInput else collapsedInput
-        if (inputContent != null) {
+        // Expanded input folds (with LazyList scroll compensation via
+        // FoldVisibility) when it differs from the collapsed preview;
+        // identical collapsed/expanded rows (edit path row) stay put.
+        val foldInput = expandedInput != null && expandedInput !== collapsedInput
+        val showInputSlot = collapsedInput != null || (expandedInput != null && expanded)
+        if (showInputSlot) {
             BlockSlot(
                 role = BlockRole.Input,
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = spacing.sm, vertical = spacing.xs),
             ) {
-                inputContent()
+                Column {
+                    if (!expanded) {
+                        collapsedInput?.invoke()
+                    }
+                    if (foldInput) {
+                        FoldVisibility(visible = expanded) {
+                            expandedInput?.invoke()
+                        }
+                    } else if (expanded) {
+                        (expandedInput ?: collapsedInput)?.invoke()
+                    }
+                }
             }
         }
-        if (expanded) {
-            expandedOutput?.invoke()
+        // Expanded output folds as one region (header/input stay
+        // stable above it); scroll compensation comes from
+        // FoldVisibility exactly as the pre-unification preview did.
+        if (expandedOutput != null) {
+            FoldVisibility(visible = expanded) {
+                Column {
+                    expandedOutput.invoke()
+                }
+            }
         }
     }
 }
@@ -836,7 +863,10 @@ internal fun StartTruncatingPathText(path: String, modifier: Modifier = Modifier
             if (path.isEmpty() || maxWidthPx <= 0) {
                 path
             } else {
-                val constraints = Constraints(maxWidth = maxWidthPx)
+                // Measure intrinsically (unbounded): a maxWidth-capped
+                // measure would always report <= the cap and hide the
+                // overflow. Binary-search the first start index whose
+                // `…`+tail fits, then format through the pure helper.
                 fun fits(candidate: String): Boolean =
                     measurer.measure(
                         text = AnnotatedString(candidate),
@@ -844,7 +874,7 @@ internal fun StartTruncatingPathText(path: String, modifier: Modifier = Modifier
                         overflow = TextOverflow.Clip,
                         softWrap = false,
                         maxLines = 1,
-                        constraints = constraints,
+                        constraints = Constraints(),
                     ).size.width <= maxWidthPx
                 if (fits(path)) {
                     path
@@ -861,7 +891,7 @@ internal fun StartTruncatingPathText(path: String, modifier: Modifier = Modifier
                             low = mid + 1
                         }
                     }
-                    "…" + path.substring(best)
+                    if (best < path.length) "…" + path.substring(best) else "…"
                 }
             }
         }
@@ -888,6 +918,7 @@ internal fun EditPathRow(
     expanded: Boolean,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
+    showToggle: Boolean = true,
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -896,11 +927,18 @@ internal fun EditPathRow(
     ) {
         StartTruncatingPathText(path = path, modifier = Modifier.weight(1f))
         DiffStatsText(stats = stats)
-        IconButton(
-            onClick = onToggle,
-            modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-        ) {
-            ChevronGlyph(expanded = expanded)
+        if (showToggle) {
+            val toggleDescription = stringResource(
+                if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details,
+            )
+            IconButton(
+                onClick = onToggle,
+                modifier = Modifier
+                    .size(LocalAragentDimensTokens.current.touchTarget)
+                    .semantics { contentDescription = toggleDescription },
+            ) {
+                ChevronGlyph(expanded = expanded)
+            }
         }
     }
 }
@@ -925,7 +963,7 @@ fun ToolExecutionCard(
     var diffWrap by rememberSaveable(tool.id + "-diffwrap") { mutableStateOf(true) }
     var expandedEditFiles by rememberSaveable(
         tool.id + "-files",
-        saver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
+        stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
     ) { mutableStateOf(emptySet()) }
     var diffGapExpanded by remember(tool.id) { mutableStateOf<Map<Int, Int>>(emptyMap()) }
     // Presentation treats every error (benign skips included) as a
@@ -1002,10 +1040,42 @@ fun ToolExecutionCard(
     } else {
         presentation.headerName.removeSuffix(":").ifBlank { displayName }
     }
+    // Compact header meta restored from the pre-unification header:
+    // Meta tokens (glob count, grep matches/skipped labels) plus any
+    // Value token the collapsed container does not already show
+    // (glob/grep path), plus the bash/shell `cd <dir> &&` prefix.
+    // Meta folds INTO the weighted facts text (same single-line
+    // clipped slot): an unweighted meta segment could squeeze the
+    // weighted facts and the 48dp chevron (measured first, always
+    // retains its width), while inside the weighted slot long
+    // cwd/path text simply clips at the slot edge.
+    val headerMetaText = if (isRead || isTodo || isEditFamily) {
+        null
+    } else {
+        val toolLower = tool.name.lowercase()
+        val parts = ArrayList<String>()
+        if ((toolLower == "bash" || toolLower == "shell") && presentation.commandCwd.isNotBlank()) {
+            parts += "cd ${presentation.commandCwd} &&"
+        }
+        for (token in presentation.headerTokens) {
+            when (token.kind) {
+                HeaderTokenKind.Meta -> token.text.takeIf { it.isNotBlank() }?.let { parts += it }
+                HeaderTokenKind.Value -> {
+                    if (toolLower in setOf("glob", "grep", "ast_grep", "web_fetch") &&
+                        token.text.isNotBlank() && token.text !in collapsedText
+                    ) {
+                        parts += token.text
+                    }
+                }
+            }
+        }
+        parts.joinToString(" ").takeIf { it.isNotBlank() }
+    }
     val factsText = if (isRead || isTodo || isEditFamily) {
         null
     } else {
-        presentation.factsLines.joinToString(" ").takeIf { it.isNotBlank() }
+        val facts = presentation.factsLines.joinToString(" ").takeIf { it.isNotBlank() }
+        listOfNotNull(headerMetaText, facts).joinToString(" ").takeIf { it.isNotBlank() }
     }
     // Pre-diff preamble (ast_edit staging prose etc.): the diff
     // rendering itself is deduped out of primaryText by presentation.
@@ -1046,7 +1116,7 @@ fun ToolExecutionCard(
         presentation.grepGroups.isNotEmpty() -> grepFullText
         else -> presentation.primaryText.ifBlank { presentation.outputText }
     }
-    val hasOutput = when {
+    val hasOutput = (when {
         isAsk -> askRawText.isNotBlank() || presentation.askAnswers.isNotEmpty()
         failed -> errorText.isNotBlank()
         useMultiEdit -> presentation.editFiles.isNotEmpty() || preDiffText != null
@@ -1056,7 +1126,7 @@ fun ToolExecutionCard(
         presentation.primaryText.isNotEmpty() -> true
         preDiffText != null -> true
         else -> false
-    }
+    }) || presentation.images.isNotEmpty() || tool.truncated
     val outputTitle = stringResource(R.string.tool_full_view_title, displayName, stringResource(R.string.tool_output))
     val inputTitle = stringResource(R.string.tool_full_view_title, displayName, stringResource(R.string.tool_args))
     val viewerDescription = stringResource(R.string.tool_open_full_view)
@@ -1163,7 +1233,7 @@ fun ToolExecutionCard(
                     }
                     presentation.editFiles.forEach { file ->
                         val fileExpanded = file.path in expandedEditFiles
-                        val fileLines = file.diffLines ?: presentation.diffLines
+                        val fileLines = file.diffLines
                         val fileLineNumbers = diffLineNumbers(fileLines.orEmpty())
                         val fileTint = showsProposedDiffTint(tool, fileLines)
                         BlockStack(
@@ -1189,6 +1259,7 @@ fun ToolExecutionCard(
                                             expandedEditFiles + file.path
                                         }
                                     },
+                                    showToggle = !fileLines.isNullOrEmpty(),
                                 )
                             }
                             if (fileExpanded && !fileLines.isNullOrEmpty()) {
@@ -1337,14 +1408,20 @@ fun ToolExecutionCard(
                     }
                 }
             }
-            ToolResultImages(presentation.images)
-            if (tool.truncated) {
-                Text(
-                    text = stringResource(R.string.tool_output_truncated),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.xs),
-                )
+            if (presentation.images.isNotEmpty() || tool.truncated) {
+                OutputBlockSlot {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        ToolResultImages(presentation.images)
+                        if (tool.truncated) {
+                            Text(
+                                text = stringResource(R.string.tool_output_truncated),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.xs),
+                            )
+                        }
+                    }
+                }
             }
         })
     }
@@ -1823,6 +1900,14 @@ private fun TodoBodyView(
                         text = stringResource(R.string.tool_todo_active_count, counts.active),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                // Blocked is separate from active (in-progress) above.
+                if (counts.blocked > 0) {
+                    Text(
+                        text = stringResource(R.string.tool_todo_blocked_count, counts.blocked),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.error,
                     )
                 }
                 Row(
