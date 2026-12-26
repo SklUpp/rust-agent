@@ -324,6 +324,7 @@ internal fun buildToolPresentation(
     readFilesLabel: (Int) -> String = { count -> if (count == 1) "1 file" else "$count files" },
     grepMatchesLabel: (Int) -> String = { count -> if (count == 1) "1 match" else "$count matches" },
     grepSkippedLabel: (Int) -> String = { count -> "$count skipped" },
+    customAnswerLabel: (String) -> String = { text -> "✓ Custom answer: $text" },
 ): ToolPresentation {
     val toolName = tool.name.lowercase()
     val args = parseToolArgs(tool.args)
@@ -472,7 +473,7 @@ internal fun buildToolPresentation(
         emptyList()
     }
     val editFiles = editFilesOf(tool, args, allDiffLines)
-    val askAnswers = if (toolName == "ask") askAnswersOf(tool) else emptyList()
+    val askAnswers = if (toolName == "ask") askAnswersOf(tool, customAnswerLabel) else emptyList()
     val factsLines = factsPresentation(
         toolName = toolName,
         args = args,
@@ -856,15 +857,21 @@ internal fun askBodyText(args: Map<String, JsonValue>?, tool: ToolRun): String? 
  *  Primary source is the backend details shape: `details.answers[]`
  *  objects `{id, selected_options[], custom_input?}` paired with
  *  `details.questions[]` by `id` (question order; unanswered
- *  questions drop). Answer text mirrors the engine formatter: a
- *  non-blank `custom_input` wins, else `selected_options` joined
- *  with `, `. Id-less answer entries pair by index with questions;
- *  plain string entries fall back to verbatim lines. Only when no
- *  structured details answers exist does the raw output fallback
- *  run (`User answers:` label and any pre-existing `1.` numbering
- *  stripped, so answers are never duplicated or double-numbered).
+ *  questions drop). Answer text mirrors the engine formatter: ready
+ *  options (`selected_options` joined with `, `) first, then a custom
+ *  answer rendered via [customAnswerLabel] (`✓ Custom answer: …`
+ *  by default) on its own following line when both exist, or as the
+ *  whole answer when only the custom input exists (D-UI-10). Id-less
+ *  answer entries pair by index with questions; plain string entries
+ *  fall back to verbatim lines. Only when no structured details
+ *  answers exist does the raw output fallback run (`User answers:`
+ *  label and any pre-existing `1.` numbering stripped, so answers
+ *  are never duplicated or double-numbered).
  *  Cancelled asks answer nothing. Formatted via [formatAskAnswers]. */
-internal fun askAnswersOf(tool: ToolRun): List<String> {
+internal fun askAnswersOf(
+    tool: ToolRun,
+    customAnswerLabel: (String) -> String = { text -> "✓ Custom answer: $text" },
+): List<String> {
     if (tool.errorCode.equals("cancelled", true) || tool.errorCode.equals("canceled", true) ||
         tool.errorCode.equals("aborted", true) || tool.errorCode.equals("interrupted", true) ||
         (tool.isError && tool.isBenignSkip())
@@ -877,10 +884,14 @@ internal fun askAnswersOf(tool: ToolRun): List<String> {
         else -> null
     }
     fun structuredAnswerText(answer: JsonValue.Obj): String? {
-        scalarText(answer.entries["custom_input"])?.let { return it }
+        val custom = scalarText(answer.entries["custom_input"])
         val selected = (answer.entries["selected_options"] as? JsonValue.Arr)?.items
             ?.mapNotNull { scalarText(it) }.orEmpty()
-        if (selected.isNotEmpty()) return selected.joinToString(", ")
+        if (selected.isNotEmpty()) {
+            val ready = selected.joinToString(", ")
+            return if (custom != null) "$ready\n${customAnswerLabel(custom)}" else ready
+        }
+        if (custom != null) return customAnswerLabel(custom)
         // Legacy/generic shapes kept as a last structured resort.
         return listOf("answer", "text", "value")
             .firstNotNullOfOrNull { key -> scalarText(answer.entries[key]) }

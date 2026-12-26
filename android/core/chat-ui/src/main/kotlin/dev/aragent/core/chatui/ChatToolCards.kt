@@ -589,6 +589,8 @@ internal fun UnifiedBlockCard(
     onToggle: () -> Unit,
     title: String,
     modifier: Modifier = Modifier,
+    bordered: Boolean = true,
+    containerFill: Color? = null,
     onLongClick: (() -> Unit)? = null,
     headerIcon: ImageVector? = null,
     headerIconTint: Color = Color.Unspecified,
@@ -609,6 +611,8 @@ internal fun UnifiedBlockCard(
         ?: stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
     BlockStack(
         modifier = modifier.fillMaxWidth(),
+        bordered = bordered,
+        containerFill = containerFill,
         borderColor = borderColor,
     ) {
         BlockSlot(
@@ -952,6 +956,12 @@ fun ToolExecutionCard(
      *  the card never renders a stop button (the turn-level stop lives
      *  in the chrome/status bar). */
     @Suppress("UNUSED_PARAMETER") onStopTurn: (() -> Unit)? = null,
+    /** §1.5 list-child context: inside an actions list the card draws no
+     *  external border (collapsed = transparent; expanded =
+     *  `surfaceContainerLow`). Defaults false so standalone and legacy
+     *  callers keep the bordered card; a digest-provided presentation
+     *  map (see below) also implies list context for existing callers. */
+    inList: Boolean = false,
 ) {
     var expanded by rememberSaveable(tool.id) { mutableStateOf(false) }
     var menuExpanded by rememberSaveable(tool.id) { mutableStateOf(false) }
@@ -975,8 +985,11 @@ fun ToolExecutionCard(
     // digest) is reused verbatim: the digest already parsed this exact
     // tool snapshot with the same labels, so building again would redo
     // the args/details JSON work for an identical result.
-    val providedPresentation = LocalToolPresentations.current[tool.id]
+    val providedPresentations = LocalToolPresentations.current
+    val providedPresentation = providedPresentations[tool.id]
         .takeIf { tool.id.isNotEmpty() }
+    val effectiveInList = inList || providedPresentations.isNotEmpty()
+    val customAnswerPrefix = stringResource(R.string.tool_ask_custom_answer)
     val presentation = remember(
         tool.name,
         tool.args,
@@ -990,12 +1003,14 @@ fun ToolExecutionCard(
         tool.editContextBefore,
         tool.editContextAfter,
         providedPresentation,
+        customAnswerPrefix,
     ) {
         providedPresentation ?: buildToolPresentation(
             tool,
             readFilesLabel = { count -> resources.getQuantityString(R.plurals.tool_read_files_count, count, count) },
             grepMatchesLabel = { count -> resources.getQuantityString(R.plurals.tool_grep_matches_count, count, count) },
             grepSkippedLabel = { count -> resources.getQuantityString(R.plurals.tool_grep_skipped_count, count, count) },
+            customAnswerLabel = { text -> "$customAnswerPrefix $text" },
         )
     }
     val syntax = LocalToolSyntaxColors.current
@@ -1428,6 +1443,12 @@ fun ToolExecutionCard(
     Box(modifier = Modifier.fillMaxWidth()) {
         UnifiedBlockCard(
             borderColor = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant,
+            bordered = !effectiveInList,
+            containerFill = if (effectiveInList && expanded) {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            } else {
+                null
+            },
             expanded = expanded,
             onToggle = { expanded = !expanded },
             title = headerTitle,

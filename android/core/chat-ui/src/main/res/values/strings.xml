@@ -117,6 +117,7 @@
     <string name="tool_todo_done_count" formatted="false">%1$d done</string>
     <string name="tool_todo_blocked_count" formatted="false">%1$d blocked</string>
     <string name="tool_edit_modified_count" formatted="false">%1$d modified</string>
+    <string name="tool_ask_custom_answer">✓ Custom answer:</string>
     <string name="diff_open_full_view">Open diff</string>
     <string name="diff_close">Close diff</string>
     <string name="diff_wrap_toggle">Toggle line wrap</string>

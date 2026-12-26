@@ -112,22 +112,38 @@ internal fun blockChildXPx(
 
 /**
  * Connected block container: clips to a 14 dp rounded shape, draws a 1 dp
- * [borderColor] outline, and stacks children in a column joined by 1 dp
- * `outlineVariant` (alpha) dividers. Slots are [BlockSlot]s; direct
+ * [borderColor] outline unless [bordered] is false, paints [containerFill]
+ * (when non-null) behind the content, and stacks children in a column joined
+ * by 1 dp `outlineVariant` (alpha) dividers. Slots are [BlockSlot]s; direct
  * children may use [ColumnScope.weight] and [ColumnScope.align] exactly
  * as in a [Column].
+ *
+ * Defaults (`bordered = true`, `containerFill = null`) preserve the
+ * standalone-card rendering exactly. List-child cards (§1.5 of the chat
+ * containers unification doc) pass `bordered = false` and, while expanded,
+ * a neutral `surfaceContainerLow` [containerFill]; collapsed list rows
+ * pass no fill (transparent). Output slots keep their own fill either way.
  */
 @Composable
 fun BlockStack(
     modifier: Modifier = Modifier,
+    bordered: Boolean = true,
+    containerFill: Color? = null,
     borderColor: Color = MaterialTheme.colorScheme.outlineVariant,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50)
     SubcomposeLayout(
         modifier = modifier
+            .then(
+                if (containerFill != null) {
+                    Modifier.background(containerFill, BlockStackShape)
+                } else {
+                    Modifier
+                },
+            )
             .clip(BlockStackShape)
-            .border(1.dp, borderColor, BlockStackShape),
+            .then(if (bordered) Modifier.border(1.dp, borderColor, BlockStackShape) else Modifier),
     ) { constraints ->
         val scope = BlockStackScope()
         val children = subcompose("content") { with(scope) { content() } }

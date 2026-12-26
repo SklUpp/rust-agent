@@ -585,7 +585,14 @@ class ChatUiMachinesTest {
             detailsJson = """{"questions":[{"id":"q1","question":"Pick?","multi":true},{"id":"q2","question":"Other?"}],""" +
                 """"answers":[{"id":"q2","custom_input":"free text"},{"id":"q1","selected_options":["A","B"]}]}""",
         )
-        assertEquals(listOf("1. A, B", "2. free text"), askAnswersOf(tool))
+        assertEquals(listOf("1. A, B", "2. ✓ Custom answer: free text"), askAnswersOf(tool))
+        // Both ready options and a custom input: ready first, then the
+        // custom line, inside the one numbered entry.
+        val both = tool.copy(
+            detailsJson = """{"questions":[{"id":"q1","question":"Pick?","multi":true}],""" +
+                """"answers":[{"id":"q1","selected_options":["A","B"],"custom_input":"mine"}]}""",
+        )
+        assertEquals(listOf("1. A, B\n✓ Custom answer: mine"), askAnswersOf(both))
         // Freeform fallback only: pre-numbered lines are not renumbered.
         val freeform = tool.copy(detailsJson = "")
         assertEquals(listOf("1. q2: \"free text\"", "2. q1: [A, B]"), askAnswersOf(freeform))
