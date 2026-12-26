@@ -1,4 +1,5 @@
 use serde_json::{Value, json};
+use similar::{Algorithm, DiffTag, capture_diff_slices};
 
 /// One line of the shared line-diff core: context carries both file
 /// coordinates, delete its new-file position (`new_line` = the new-file
@@ -24,12 +25,24 @@ impl DiffOp<'_> {
 }
 
 /// Shared diff core: trims the common line prefix/suffix first, then
-/// runs LCS on the differing middle when its line product is small,
-/// index-zip fallback otherwise (also for an empty middle side).
-/// Trimming keeps the LCS table proportional to the changed region —
-/// a small edit in a huge file no longer degrades to index-zip — and
-/// the re-attached prefix/suffix are context rows carrying their
-/// original line numbers on both sides.
+/// runs `similar`'s Myers algorithm on the differing middle.
+/// Trimming keeps the search proportional to the changed region —
+/// a small edit in a huge file stays cheap — and the re-attached
+/// prefix/suffix are context rows carrying their original line
+/// numbers on both sides.
+///
+/// Myers (not Patience): it finds a minimal edit script like the old
+/// LCS core, so small-case output is unchanged, and repeated lines
+/// (braces, blanks) stay deterministic — Patience anchors only on
+/// unique lines and can produce larger, less minimal hunks there.
+/// Work is proportional to the edit distance instead of the old
+/// O(n*m) LCS table, which also removes the >1M-product index-zip
+/// fallback that misaligned shifted tails. A `Replace` op maps to
+/// all deletes then all inserts, matching the old LCS
+/// delete-on-tie preference; consecutive deletes share one
+/// `new_line` (the new-file position they occupy), as the LCS path
+/// did — the zip fallback varied it, but no formatter reads a
+/// delete's `new_line` except `firstChangedLine` on the first op.
 pub(crate) fn diff_ops<'a>(before: &'a str, after: &'a str) -> Vec<DiffOp<'a>> {
 	let old: Vec<&'a str> = before.lines().collect();
 	let after_lines: Vec<&'a str> = after.lines().collect();
@@ -50,78 +63,46 @@ pub(crate) fn diff_ops<'a>(before: &'a str, after: &'a str) -> Vec<DiffOp<'a>> {
 	for index in 0..prefix {
 		ops.push(DiffOp::Context { old_line: index + 1, new_line: index + 1, text: old[index] });
 	}
-	let product = old_mid.len().saturating_mul(after_mid.len());
-	if product <= 1_000_000 && !old_mid.is_empty() && !after_mid.is_empty() {
-		// LCS lengths table over the middle slices only.
-		let cols = after_mid.len() + 1;
-		let mut table = vec![0u32; (old_mid.len() + 1) * cols];
-		for i in (0..old_mid.len()).rev() {
-			for j in (0..after_mid.len()).rev() {
-				table[i * cols + j] = if old_mid[i] == after_mid[j] {
-					table[(i + 1) * cols + (j + 1)] + 1
-				} else {
-					table[(i + 1) * cols + j].max(table[i * cols + (j + 1)])
-				};
-			}
-		}
-		let (mut i, mut j) = (0usize, 0usize);
-		while i < old_mid.len() && j < after_mid.len() {
-			if old_mid[i] == after_mid[j] {
-				ops.push(DiffOp::Context {
-					old_line: prefix + i + 1,
-					new_line: prefix + j + 1,
-					text: old_mid[i],
-				});
-				i += 1;
-				j += 1;
-			} else if table[(i + 1) * cols + j] >= table[i * cols + (j + 1)] {
-				ops.push(DiffOp::Delete {
-					old_line: prefix + i + 1,
-					new_line: prefix + j + 1,
-					text: old_mid[i],
-				});
-				i += 1;
-			} else {
-				ops.push(DiffOp::Insert { new_line: prefix + j + 1, text: after_mid[j] });
-				j += 1;
-			}
-		}
-		while i < old_mid.len() {
-			ops.push(DiffOp::Delete {
-				old_line: prefix + i + 1,
-				new_line: prefix + j + 1,
-				text: old_mid[i],
-			});
-			i += 1;
-		}
-		while j < after_mid.len() {
-			ops.push(DiffOp::Insert { new_line: prefix + j + 1, text: after_mid[j] });
-			j += 1;
-		}
-	} else {
-		let max_lines = old_mid.len().max(after_mid.len());
-		for index in 0..max_lines {
-			match (old_mid.get(index), after_mid.get(index)) {
-				(Some(old_line), Some(new_line)) if old_line == new_line => {
+	let similar_ops = capture_diff_slices(Algorithm::Myers, old_mid, after_mid);
+	for op in &similar_ops {
+		let old_range = op.old_range();
+		let new_range = op.new_range();
+		match op.tag() {
+			DiffTag::Equal => {
+				for offset in 0..old_range.end - old_range.start {
+					let old_offset = old_range.start + offset;
 					ops.push(DiffOp::Context {
-						old_line: prefix + index + 1,
-						new_line: prefix + index + 1,
-						text: old_line,
+						old_line: prefix + old_offset + 1,
+						new_line: prefix + new_range.start + offset + 1,
+						text: old_mid[old_offset],
 					});
-				},
-				(old_line, new_line) => {
-					if let Some(line) = old_line {
-						ops.push(DiffOp::Delete {
-							old_line: prefix + index + 1,
-							new_line: prefix + index + 1,
-							text: line,
-						});
-					}
-					if let Some(line) = new_line {
-						ops.push(DiffOp::Insert { new_line: prefix + index + 1, text: line });
-					}
-				},
-			}
+				}
+			},
+			// Delete and Replace share the delete loop; a pure Delete
+			// has an empty new_range, so the insert loop is a no-op.
+			DiffTag::Delete | DiffTag::Replace => {
+				for old_offset in old_range {
+					ops.push(DiffOp::Delete {
+						old_line: prefix + old_offset + 1,
+						new_line: prefix + new_range.start + 1,
+						text: old_mid[old_offset],
+					});
+				}
+				for new_offset in new_range {
+					ops.push(DiffOp::Insert {
+						new_line: prefix + new_offset + 1,
+						text: after_mid[new_offset],
+					});
+				}
+			},
+			DiffTag::Insert => {
+				for new_offset in new_range {
+					ops.push(DiffOp::Insert {
+						new_line: prefix + new_offset + 1,
+						text: after_mid[new_offset],
+					});
+				}
+			},
 		}
 	}
 	for offset in 0..suffix {
@@ -138,8 +119,8 @@ pub(crate) fn diff_ops<'a>(before: &'a str, after: &'a str) -> Vec<DiffOp<'a>> {
 
 /// Plain line diff for ast_edit previews: `-LINE:text` / `+LINE:text`
 /// (legacy render_file_changes without hashline tags,
-/// crates/pi-agent/src/tools/ast_edit.rs:843-859). LCS when the line
-/// product is small, index-zip fallback otherwise; output capped.
+/// crates/pi-agent/src/tools/ast_edit.rs:843-859). Context ops render
+/// nothing; output capped.
 pub(crate) fn diff_lines_from_ops(ops: &[DiffOp<'_>]) -> Vec<String> {
 	const MAX_DIFF_LINES: usize = 120;
 	const MAX_DIFF_LINE_CHARS: usize = 200;
@@ -213,9 +194,8 @@ pub(crate) fn numbered_diff_from_ops(ops: &[DiffOp<'_>]) -> (String, Option<usiz
 			DiffOp::Insert { new_line, text } => out.push(format!("+{new_line}|{text}")),
 		}
 	}
-	// Bound the journal/UI payload: the index-zip fallback in diff_ops
-	// can label a whole shifted tail as changed on large files, and a
-	// minified single-line file would otherwise emit the full line.
+	// Bound the journal/UI payload: a whole-file replace, or a
+	// minified single-line file, would otherwise emit the full line.
 	const MAX_DIFF_LINES: usize = 400;
 	const MAX_DIFF_LINE_CHARS: usize = 500;
 	let truncated = out.len() > MAX_DIFF_LINES;
@@ -292,9 +272,8 @@ mod tests {
 
 	#[test]
 	fn large_file_single_insertion_stays_aligned_after_trim() {
-		// 1500 x 1501 lines exceeds the 1M-cell LCS product on the
-		// whole file; trimming the common prefix/suffix first keeps
-		// the tail aligned instead of degrading to index-zip.
+		// 1500 x 1501 lines: trimming the common prefix/suffix first
+		// keeps the tail aligned as context around the insertion.
 		let before_lines: Vec<String> = (0..1500).map(|index| format!("line{index}")).collect();
 		let mut after_lines = before_lines.clone();
 		after_lines.insert(750, "inserted".to_string());
@@ -304,5 +283,158 @@ mod tests {
 			diff,
 			" 749|line748\n 750|line749\n+751|inserted\n 751|line750\n 752|line751"
 		);
+	}
+
+	fn op_shapes(ops: &[DiffOp<'_>]) -> Vec<String> {
+		ops.iter()
+			.map(|op| match op {
+				DiffOp::Context { old_line, new_line, text } => {
+					format!("={old_line}>{new_line}:{text}")
+				},
+				DiffOp::Delete { old_line, new_line, text } => format!("-{old_line}>{new_line}:{text}"),
+				DiffOp::Insert { new_line, text } => format!("+{new_line}:{text}"),
+			})
+			.collect()
+	}
+
+	#[test]
+	fn golden_identical_and_empty() {
+		assert!(diff_ops("", "").is_empty());
+		assert_eq!(numbered_diff("", ""), (String::new(), None));
+		assert_eq!(op_shapes(&diff_ops("a\nb\n", "a\nb\n")), ["=1>1:a", "=2>2:b"]);
+		assert_eq!(numbered_diff("a\nb\n", "a\nb\n"), (String::new(), None));
+		assert!(diff_lines_from_ops(&diff_ops("a\nb\n", "a\nb\n")).is_empty());
+		// Empty sides: pure insert/delete runs. Consecutive deletes share
+		// new_line=1 (the LCS-path semantics); formatters never read it.
+		assert_eq!(op_shapes(&diff_ops("", "a\nb\n")), ["+1:a", "+2:b"]);
+		assert_eq!(op_shapes(&diff_ops("a\nb\n", "")), ["-1>1:a", "-2>1:b"]);
+	}
+
+	#[test]
+	fn golden_insert_delete_replace() {
+		assert_eq!(
+			op_shapes(&diff_ops("a\nb\nc\n", "a\nB\nc\n")),
+			["=1>1:a", "-2>2:b", "+2:B", "=3>3:c"]
+		);
+		assert_eq!(
+			numbered_diff("a\nb\nc\n", "a\nB\nc\n"),
+			(" 1|a\n-2|b\n+2|B\n 3|c".to_string(), Some(2))
+		);
+		assert_eq!(op_shapes(&diff_ops("a\nc\n", "a\nb\nc\n")), ["=1>1:a", "+2:b", "=2>3:c"]);
+		assert_eq!(op_shapes(&diff_ops("a\nb\nc\n", "a\nc\n")), ["=1>1:a", "-2>2:b", "=3>2:c"]);
+		assert_eq!(
+			diff_lines_from_ops(&diff_ops("a\nb\nc\n", "a\nB\nc\n")),
+			["-2:b".to_string(), "+2:B".to_string()]
+		);
+	}
+
+	#[test]
+	fn golden_multiple_hunks_context_window() {
+		let before = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n";
+		let after = "l1\nX2\nl3\nl4\nl5\nl6\nl7\nl8\nX9\nl10\n";
+		let (diff, first) = numbered_diff(before, after);
+		assert_eq!(first, Some(2));
+		// 2 context lines around each hunk; l5-l7 fall between hunks.
+		assert_eq!(diff, " 1|l1\n-2|l2\n+2|X2\n 3|l3\n 4|l4\n 8|l8\n-9|l9\n+9|X9\n 10|l10");
+	}
+
+	#[test]
+	fn golden_repeated_lines_trim_tie_break() {
+		// Duplicate lines at EOF: the common prefix absorbs the matches,
+		// so the surplus copy is the last line on both sides.
+		assert_eq!(op_shapes(&diff_ops("}\n}\n", "}\n}\n}\n")), ["=1>1:}", "=2>2:}", "+3:}"]);
+		assert_eq!(numbered_diff("}\n}\n", "}\n}\n}\n"), (" 1|}\n 2|}\n+3|}".to_string(), Some(3)));
+		assert_eq!(op_shapes(&diff_ops("}\n}\n}\n", "}\n}\n")), ["=1>1:}", "=2>2:}", "-3>3:}"]);
+		assert_eq!(numbered_diff("}\n}\n}\n", "}\n}\n"), (" 1|}\n 2|}\n-3|}".to_string(), Some(3)));
+		// Repeated 'a' around a unique deleted line stays aligned.
+		assert_eq!(
+			op_shapes(&diff_ops("a\nx\na\nb\n", "a\na\nb\n")),
+			["=1>1:a", "-2>2:x", "=3>2:a", "=4>3:b"]
+		);
+		assert_eq!(
+			numbered_diff("a\nx\na\nb\n", "a\na\nb\n"),
+			(" 1|a\n-2|x\n 3|a\n 4|b".to_string(), Some(2))
+		);
+	}
+
+	#[test]
+	fn golden_crlf_and_trailing_newline() {
+		// `str::lines` drops a trailing `\r` and a final newline, so
+		// CRLF-vs-LF and trailing-newline-only inputs diff as identical.
+		assert_eq!(numbered_diff("a\r\nb\r\n", "a\nb\n"), (String::new(), None));
+		assert_eq!(numbered_diff("a\nb\n", "a\nb"), (String::new(), None));
+		// A blank line is a real line on either side.
+		assert_eq!(op_shapes(&diff_ops("a\n\n", "a\n")), ["=1>1:a", "-2>2:"]);
+		assert_eq!(numbered_diff("a\n\n", "a\n"), (" 1|a\n-2|".to_string(), Some(2)));
+		assert_eq!(op_shapes(&diff_ops("a\nb\n", "a\nb\n\n")), ["=1>1:a", "=2>2:b", "+3:"]);
+		assert_eq!(numbered_diff("a\nb\n", "a\nb\n\n"), (" 1|a\n 2|b\n+3|".to_string(), Some(3)));
+	}
+
+	#[test]
+	fn golden_large_product_shift_uses_similar_not_zip() {
+		// 1100 x 1100 distinct lines (product > the old 1M-cell LCS cap):
+		// delete-first + append-last. The old index-zip fallback marked
+		// every row changed; Myers finds the 2-edit alignment.
+		let before: Vec<String> = (0..1100).map(|index| format!("line{index}")).collect();
+		let mut after = before[1..].to_vec();
+		after.push("inserted-tail".to_string());
+		let ops = diff_ops(&before.join("\n"), &after.join("\n"));
+		assert_eq!(
+			diff_lines_from_ops(&ops),
+			["-1:line0".to_string(), "+1100:inserted-tail".to_string()]
+		);
+		let (diff, first) = numbered_diff_from_ops(&ops);
+		assert_eq!(first, Some(1));
+		assert_eq!(
+			diff,
+			"-1|line0\n 2|line1\n 3|line2\n 1099|line1098\n 1100|line1099\n+1100|inserted-tail"
+		);
+	}
+
+	#[test]
+	fn golden_diff_lines_caps() {
+		let before: Vec<String> = (0..130).map(|index| format!("line{index}")).collect();
+		let out = diff_lines_from_ops(&diff_ops(&before.join("\n"), ""));
+		assert_eq!(out.len(), 121);
+		assert_eq!(out[0], "-1:line0");
+		assert_eq!(out[119], "-120:line119");
+		assert_eq!(out[120], "… [diff truncated: showing 120 of 130 changed lines]");
+		// Per-line text cap applies to the line text, not the prefix.
+		assert_eq!(
+			diff_lines_from_ops(&diff_ops("", &"x".repeat(250))),
+			[format!("+1:{}", "x".repeat(200))]
+		);
+	}
+
+	#[test]
+	fn golden_numbered_caps() {
+		let before: Vec<String> = (0..500).map(|index| format!("line{index}")).collect();
+		let (diff, first) = numbered_diff(&before.join("\n"), "");
+		let lines: Vec<&str> = diff.split('\n').collect();
+		assert_eq!(first, Some(1));
+		assert_eq!(lines.len(), 401);
+		assert_eq!(lines[0], "-1|line0");
+		assert_eq!(lines[399], "-400|line399");
+		assert_eq!(lines[400], "… diff truncated");
+		// Per-line cap: 500 chars of rendered line plus the ellipsis.
+		let (diff, _) = numbered_diff(&"x".repeat(600), &"y".repeat(600));
+		let lines: Vec<&str> = diff.split('\n').collect();
+		assert_eq!(lines.len(), 2);
+		assert_eq!(lines[0].chars().count(), 501);
+		assert!(lines[0].starts_with("-1|xxx"));
+		assert!(lines[0].ends_with('…'));
+		assert!(lines[1].starts_with("+1|yyy"));
+		assert!(lines[1].ends_with('…'));
+	}
+
+	#[test]
+	fn golden_details_with_diff() {
+		let details = details_with_diff("f.rs", "a\n", "b\n");
+		assert_eq!(details["path"], json!("f.rs"));
+		assert_eq!(details["diff"], json!("-1|a\n+1|b"));
+		assert_eq!(details["firstChangedLine"], json!(1));
+		let details = details_with_diff("f.rs", "a\n", "a\n");
+		assert_eq!(details["diff"], json!(""));
+		assert!(details.get("firstChangedLine").is_none());
 	}
 }
