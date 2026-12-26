@@ -466,10 +466,7 @@ fun AssistantMessageCard(
 /** Bare §1.3 container for one assistant text segment: a single
  *  transparent [BlockRole.Meta] slot with zero inset (the card column
  *  above already supplies padding), no border/fill/collapse, wrapping
- *  by width. [dev.aragent.core.ui.BlockStack] is deliberately not used:
- *  its 14dp clip would notch first/last glyphs and code corners at
- *  this zero inset, and its subcompose pass would tax every streamed
- *  token. Code/table blocks inside [MarkdownText] stay native
+ *  by width. Code/table blocks inside [MarkdownText] stay native
  *  horizontally-scrolling containers within the flow. */
 @Composable
 private fun AssistantTextBlock(text: String) {
@@ -572,7 +569,6 @@ private fun ThinkingBlock(
         UnifiedBlockCard(
             modifier = Modifier.fillMaxWidth(),
             borderColor = Color.Transparent,
-            flat = true,
             bordered = false,
             compactHeader = true,
             expanded = expanded,

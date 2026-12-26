@@ -50,8 +50,8 @@ import dev.aragent.core.ui.systemFontWeightAdjustment
 
 /**
  * Pure per-turn verb aggregation for the inline digest row. [durationMs]
- * is the caller-supplied turn duration (backend summary or wall clock)
- * when known; otherwise the sum of finished tool durations.
+ * is the caller-supplied turn duration when known (> 0); otherwise the
+ * sum of settled tools' explicit durations — never a timestamp span.
  */
 @Immutable
 internal data class TurnDigest(
@@ -197,8 +197,6 @@ internal fun summarizeTurnDigestWithPresentations(
     val pendingFailureIds = HashMap<String, MutableList<String>>()
     val fixedErrorIds = LinkedHashSet<String>()
     val presentations = LinkedHashMap<String, ToolPresentation>()
-    var spanStart: Long? = null
-    var spanEnd: Long? = null
     var durationSumMs = 0L
     var hasToolDuration = false
     for (tool in tools) {
@@ -264,12 +262,6 @@ internal fun summarizeTurnDigestWithPresentations(
                 if ((tool.isError || detailsFailed) && !benignSkip) codeFail++ else if (!benignSkip) codeOk++
             }
         }
-        val started = tool.startedAt
-        val finished = tool.finishedAt
-        if (started != null && finished != null && finished > started) {
-            spanStart = spanStart?.let { minOf(it, started) } ?: started
-            spanEnd = spanEnd?.let { maxOf(it, finished) } ?: finished
-        }
         if (!tool.running) {
             tool.durationMs?.takeIf { it > 0L }?.let {
                 hasToolDuration = true
@@ -297,11 +289,10 @@ internal fun summarizeTurnDigestWithPresentations(
             }
         }
     }
-    val spanMs = spanStart?.let { start -> spanEnd?.let { end -> (end - start).takeIf { it > 0L } } }
     return TurnDigestResult(
         digest = TurnDigest(
             toolCount = tools.size,
-            durationMs = durationMs?.takeIf { it > 0L } ?: spanMs
+            durationMs = durationMs?.takeIf { it > 0L }
                 ?: durationSumMs.takeIf { hasToolDuration && it > 0L },
             readCount = reads,
             searchCount = searches,
@@ -383,8 +374,8 @@ fun TurnDigestRow(
         // INSIDE this composable, so no row type/key swap occurs —
         // LazyColumn still sees one TurnDigest row whose content
         // grows a header + siblings. Failed/cancelled single tools
-        // carry their red contour on the card's own BlockStack
-        // border — no stripe/square chrome here.
+        // carry their failure signal on the flat card itself (red
+        // title/icon + error rail) — no stripe/square chrome here.
         CompositionLocalProvider(
             LocalToolExpansionReporter provides reportChildExpansion,
             LocalForcedExpandedToolIds provides openChildIds,
@@ -435,12 +426,13 @@ fun TurnDigestRow(
     // style, immediately after the execution-time pill. While running
     // the exec pill already ticks live, so the turn pill is suppressed.
     // On settled turns it renders unless its label duplicates the
-    // aggregate exec pill (span covering the whole turn).
+    // aggregate exec pill (same settled duration).
     val turnPillLabel = turnPillLabelOf(digest)
     // §1.5: the list itself carries no fill and no border — only the
     // 4dp blue stripe at its left edge (active while any tool in the
     // turn runs, i.e. [TurnDigest.isRunning]; idle once settled).
-    // Per-tool failure contour lives on each card's BlockStack border.
+    // Per-tool failure signal lives on each flat card (red title/icon
+    // + error rail), not on this list.
     val stripeColors = LocalAragentStripeColors.current
     val stripeColor = if (digest.isRunning) stripeColors.listActive else stripeColors.listIdle
     // No animateContentSize on this container: the body is already a
@@ -528,7 +520,7 @@ fun TurnDigestRow(
             DigestTimePill(tools)
             // Turn pill on settled turns, suppressed when identical
             // to the aggregate exec pill above (duplicate pills for
-            // one span read as a rendering bug).
+            // one duration read as a rendering bug).
             if (turnPillLabel != null && turnPillLabel != execPillLabel) {
                 TimePill(label = turnPillLabel)
             }

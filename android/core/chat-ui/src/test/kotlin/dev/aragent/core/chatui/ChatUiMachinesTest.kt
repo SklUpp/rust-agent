@@ -128,33 +128,61 @@ class ChatUiMachinesTest {
 
 
     @Test
-    fun aggregateDurationPillSpanSumAndRunning() {
+    fun aggregateDurationUsesExplicitDurationsAndRunningElapsed() {
         fun tool(id: String, start: Long?, finish: Long?, running: Boolean = false) = ToolRun(
             id = id, name = "read", args = "{}", running = running, startedAt = start, finishedAt = finish,
         )
-        // Span: max finished - min started.
-        assertEquals(5_000L, aggregateDurationMs(listOf(tool("1", 1_000L, 3_000L), tool("2", 2_000L, 6_000L))))
-        assertEquals("5s", aggregatePillLabel(listOf(tool("1", 1_000L, 3_000L), tool("2", 2_000L, 6_000L))))
-        // Running tool ends at nowMs.
-        assertEquals(4_000L, aggregateDurationMs(listOf(tool("1", 1_000L, 3_000L), tool("2", 2_000L, null, running = true)), nowMs = 5_000L))
-        // Zero-length orphan row (createdAt == finishedAt) must not
-        // inflate the wall-clock span.
+        // Settled tools without durationMs never contribute: their
+        // finished-started spans are ignored entirely.
+        assertNull(aggregateDurationMs(listOf(tool("1", 1_000L, 3_000L), tool("2", 2_000L, 6_000L))))
+        assertNull(aggregatePillLabel(listOf(tool("1", 1_000L, 3_000L), tool("2", 2_000L, 6_000L))))
+        // Settled tools sum their positive durationMs; stamps are
+        // ignored even when they disagree (span would be 8s here).
+        val settled = listOf(
+            tool("1", 1_000L, 9_000L).copy(durationMs = 2_000L),
+            tool("2", 2_000L, 6_000L).copy(durationMs = 3_000L),
+        )
+        assertEquals(5_000L, aggregateDurationMs(settled))
+        assertEquals("5s", aggregatePillLabel(settled))
+        // Zero/negative durationMs counts as absent.
+        assertNull(aggregateDurationMs(listOf(tool("1", 1_000L, 9_000L).copy(durationMs = 0L))))
+        assertNull(aggregateDurationMs(listOf(tool("1", 1_000L, 9_000L).copy(durationMs = -1L))))
+        // Running tools contribute live elapsed (nowMs - startedAt)
+        // on top of settled durations; without nowMs they add nothing.
+        assertEquals(
+            4_000L,
+            aggregateDurationMs(
+                listOf(
+                    tool("1", 1_000L, 3_000L).copy(durationMs = 1_000L),
+                    tool("2", 2_000L, null, running = true),
+                ),
+                nowMs = 5_000L,
+            ),
+        )
+        assertEquals(3_000L, aggregateDurationMs(listOf(tool("2", 2_000L, null, running = true)), nowMs = 5_000L))
+        assertNull(aggregateDurationMs(listOf(tool("2", 2_000L, null, running = true))))
+        // Zero-length orphan rows (createdAt == finishedAt, no
+        // durationMs) contribute nothing alongside counted tools.
         val orphan = ToolRun(
             id = "o", name = "bash", args = "{}", running = false,
             createdAt = 5_000L, finishedAt = 5_000L,
         )
-        assertEquals(1_000L, aggregateDurationMs(listOf(tool("1", 1_000L, 2_000L), orphan)))
-        // No countable timestamps.
+        assertEquals(1_000L, aggregateDurationMs(listOf(tool("1", 1_000L, 2_000L).copy(durationMs = 1_000L), orphan)))
+        assertNull(aggregateDurationMs(listOf(orphan)))
+        // No countable durations.
         assertNull(aggregateDurationMs(listOf(tool("1", null, null), tool("2", 1_000L, null))))
         assertNull(aggregateDurationMs(emptyList()))
         assertTrue(aggregateElapsedTickEnabled(listOf(tool("1", 1_000L, null, running = true))))
         assertFalse(aggregateElapsedTickEnabled(listOf(tool("1", 1_000L, 2_000L))))
-        // Single-tool pill includes failed tools.
+        // Single-tool pill: settled without durationMs renders no
+        // pill; with durationMs it uses it over any stamp span.
+        // Failed tools keep the pill (time, not status), but only
+        // from durationMs.
         val failed = tool("f", 1_000L, 2_500L).copy(isError = true)
-        assertEquals("1.5s", toolPillLabel(failed, nowMs = 9_999L))
+        assertNull(toolPillLabel(failed, nowMs = 9_999L))
+        assertEquals("1.5s", toolPillLabel(failed.copy(durationMs = 1_500L), nowMs = 9_999L))
+        assertNull(toolPillLabel(tool("n", 1_000L, 2_500L), nowMs = 1_000L))
         assertNull(toolPillLabel(tool("n", null, null), nowMs = 1_000L))
-        // Backend duration_ms wins over stamp spans, and counts
-        // even without any stamps.
         val withDuration = tool("d", 1_000L, 9_000L).copy(durationMs = 1_500L)
         assertEquals("1.5s", toolPillLabel(withDuration, nowMs = 9_999L))
         val durationOnly = ToolRun(
@@ -197,8 +225,11 @@ class ChatUiMachinesTest {
         val finished = running.copy(running = false, finishedAt = 3_500L)
         assertFalse(runningElapsedTickEnabled(finished))
         assertNull(runningElapsedLabel(finished, nowMs = 9_000L))
-        assertEquals("2.5s", toolElapsedLabel(finished))
-        assertEquals("3ms", toolElapsedLabel(finished.copy(finishedAt = 1_003L)))
+        // Settled elapsed comes only from durationMs: the
+        // finished-started span alone renders no label.
+        assertNull(toolElapsedLabel(finished))
+        assertEquals("2.5s", toolElapsedLabel(finished.copy(durationMs = 2_500L)))
+        assertEquals("3ms", toolElapsedLabel(finished.copy(finishedAt = 1_003L, durationMs = 3L)))
     }
 
     // ---- turn digest live header ----

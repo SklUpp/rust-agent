@@ -1,6 +1,5 @@
 package dev.aragent.core.ui
 
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.unit.LayoutDirection
@@ -58,31 +57,6 @@ class BlockContainersTest {
     }
 
     @Test
-    fun dividerCountJoinsAdjacentSlotsOnly() {
-        assertEquals(0, blockDividerCount(-1))
-        assertEquals(0, blockDividerCount(0))
-        assertEquals(0, blockDividerCount(1))
-        assertEquals(1, blockDividerCount(2))
-        assertEquals(3, blockDividerCount(4))
-    }
-
-    @Test
-    fun zeroHeightChildrenAreSkippedForDividers() {
-        // Hidden middle child: visible siblings still get exactly one divider.
-        assertEquals(listOf(0, 2), blockVisibleChildIndices(listOf(10, 0, 10)))
-        assertEquals(1, blockDividerCountForHeights(listOf(10, 0, 10)))
-        assertEquals(1, blockDividerCountForHeights(listOf(0, 10, 10)))
-        assertEquals(1, blockDividerCountForHeights(listOf(10, 10, 0)))
-        // All hidden or single visible: no divider, no phantom 1dp height.
-        assertEquals(emptyList<Int>(), blockVisibleChildIndices(listOf(0, 0)))
-        assertEquals(0, blockDividerCountForHeights(listOf(0, 0)))
-        assertEquals(0, blockDividerCountForHeights(listOf(10, 0, 0)))
-        assertEquals(0, blockDividerCountForHeights(emptyList()))
-        // Negative heights (defensive) count as hidden too.
-        assertEquals(listOf(1), blockVisibleChildIndices(listOf(-1, 10)))
-    }
-
-    @Test
     fun viewerPaddingReservesTouchTargetOnlyWithViewer() {
         assertEquals(48.dp, blockViewerEndPadding(hasViewer = true, touchTarget = 48.dp))
         assertEquals(0.dp, blockViewerEndPadding(hasViewer = false, touchTarget = 48.dp))
@@ -101,47 +75,6 @@ class BlockContainersTest {
         // Explicit truncation shows even when the viewport fits.
         assertTrue(blockViewerShouldShow(hasViewerAction = true, scrollMaxValue = 0, truncated = true))
         assertFalse(blockViewerShouldShow(hasViewerAction = false, scrollMaxValue = 0, truncated = true))
-    }
-
-    @Test
-    fun weightedHeightsSplitProportionallyWithLeftoverInOrder() {
-        assertEquals(listOf(34, 33, 33), blockWeightedHeights(100, listOf(1f, 1f, 1f)))
-        assertEquals(listOf(75, 25), blockWeightedHeights(100, listOf(3f, 1f)))
-        assertEquals(listOf(0, 0), blockWeightedHeights(0, listOf(1f, 1f)))
-        assertEquals(listOf(0, 0), blockWeightedHeights(100, listOf(0f, 0f)))
-        assertEquals(emptyList<Int>(), blockWeightedHeights(100, emptyList()))
-    }
-
-    @Test
-    fun weightedHeightsLeftoverSkipsZeroWeightEntries() {
-        assertEquals(listOf(0, 50, 50), blockWeightedHeights(100, listOf(0f, 1f, 1f)))
-        assertEquals(listOf(0, 51, 50), blockWeightedHeights(101, listOf(0f, 1f, 1f)))
-        assertEquals(listOf(51, 0, 50), blockWeightedHeights(101, listOf(1f, 0f, 1f)))
-    }
-
-    @Test
-    fun childXOffsetFollowsAlignmentLayoutDirectionAndCustomAlignments() {
-        // LTR: Start flush left, End flush right, Center centered.
-        assertEquals(0, blockChildXPx(Alignment.Start, 100, 40, LayoutDirection.Ltr))
-        assertEquals(60, blockChildXPx(Alignment.End, 100, 40, LayoutDirection.Ltr))
-        assertEquals(30, blockChildXPx(Alignment.CenterHorizontally, 100, 40, LayoutDirection.Ltr))
-        // RTL: Start/End flip, Center unchanged.
-        assertEquals(60, blockChildXPx(Alignment.Start, 100, 40, LayoutDirection.Rtl))
-        assertEquals(0, blockChildXPx(Alignment.End, 100, 40, LayoutDirection.Rtl))
-        assertEquals(30, blockChildXPx(Alignment.CenterHorizontally, 100, 40, LayoutDirection.Rtl))
-        // Over-wide children clamp to 0 instead of placing negatively.
-        assertEquals(0, blockChildXPx(Alignment.End, 40, 100, LayoutDirection.Ltr))
-        assertEquals(0, blockChildXPx(Alignment.CenterHorizontally, 40, 100, LayoutDirection.Ltr))
-        // Custom alignments are honored verbatim (and still clamped).
-        val quarter = object : Alignment.Horizontal {
-            override fun align(size: Int, space: Int, layoutDirection: LayoutDirection): Int =
-                (space - size) / 4
-        }
-        assertEquals(15, blockChildXPx(quarter, 100, 40, LayoutDirection.Ltr))
-        val negative = object : Alignment.Horizontal {
-            override fun align(size: Int, space: Int, layoutDirection: LayoutDirection): Int = -5
-        }
-        assertEquals(0, blockChildXPx(negative, 100, 40, LayoutDirection.Ltr))
     }
 
     @Test

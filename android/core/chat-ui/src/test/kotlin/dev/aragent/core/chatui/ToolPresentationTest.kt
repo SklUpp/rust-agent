@@ -1541,15 +1541,18 @@ class ToolPresentationTest {
 
     @Test
     fun elapsedLabelsShowSubSecond() {
+        // Settled labels come only from durationMs; the
+        // finished-started span alone renders no label.
         val finished = ToolRun(
             id = "e1", name = "read", args = "{}", running = false,
-            startedAt = 1_000L, finishedAt = 1_003L,
+            startedAt = 1_000L, finishedAt = 1_003L, durationMs = 3L,
         )
         assertEquals("3ms", toolElapsedLabel(finished))
-        assertEquals("999ms", toolElapsedLabel(finished.copy(finishedAt = 1_999L)))
-        assertEquals(null, toolElapsedLabel(finished.copy(finishedAt = 1_000L)))
-        assertEquals("1s", toolElapsedLabel(finished.copy(finishedAt = 2_000L)))
-        assertEquals("2.5s", toolElapsedLabel(finished.copy(finishedAt = 3_500L)))
+        assertEquals("999ms", toolElapsedLabel(finished.copy(finishedAt = 1_999L, durationMs = 999L)))
+        assertEquals(null, toolElapsedLabel(finished.copy(durationMs = null)))
+        assertEquals(null, toolElapsedLabel(finished.copy(durationMs = 0L)))
+        assertEquals("1s", toolElapsedLabel(finished.copy(durationMs = 1_000L)))
+        assertEquals("2.5s", toolElapsedLabel(finished.copy(durationMs = 2_500L)))
         val running = finished.copy(running = true, finishedAt = null)
         assertEquals("0ms", runningElapsedLabel(running, nowMs = 1_000L))
         assertEquals("999ms", runningElapsedLabel(running, nowMs = 1_999L))

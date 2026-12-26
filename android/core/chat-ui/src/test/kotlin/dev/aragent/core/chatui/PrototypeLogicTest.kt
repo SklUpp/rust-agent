@@ -17,6 +17,7 @@ class PrototypeLogicTest {
         errorCode: String = "",
         startedAt: Long? = null,
         finishedAt: Long? = null,
+        durationMs: Long? = null,
     ): ToolRun = ToolRun(
         id = id,
         name = name,
@@ -27,6 +28,7 @@ class PrototypeLogicTest {
         errorCode = errorCode,
         startedAt = startedAt,
         finishedAt = finishedAt,
+        durationMs = durationMs,
     )
 
     // ---- turn digest ----
@@ -77,15 +79,43 @@ class PrototypeLogicTest {
     }
 
     @Test
-    fun digestDurationFallsBackToToolSpan() {
-        val digest = summarizeTurnDigest(
+    fun digestDurationUsesExplicitDurationsNotSpan() {
+        // Spans alone never produce a duration.
+        val spanOnly = summarizeTurnDigest(
             listOf(
                 tool("1", "read", startedAt = 1_000L, finishedAt = 2_500L),
                 tool("2", "bash", startedAt = 3_000L, finishedAt = 4_000L),
             ),
         )
-        // Wall-clock span first-start..last-finish, not summed durations.
-        assertEquals(3_000L, digest.durationMs)
+        assertNull(spanOnly.durationMs)
+        assertEquals(null, turnPillLabelOf(spanOnly))
+        // Without a caller duration, settled durationMs values sum
+        // (1_500 + 1_000); the wall-clock span would be 3_000.
+        val summed = summarizeTurnDigest(
+            listOf(
+                tool("1", "read", startedAt = 1_000L, finishedAt = 2_500L, durationMs = 1_500L),
+                tool("2", "bash", startedAt = 3_000L, finishedAt = 4_000L, durationMs = 1_000L),
+            ),
+        )
+        assertEquals(2_500L, summed.durationMs)
+        assertEquals("2.5s", turnPillLabelOf(summed))
+        // A caller-supplied duration wins over the settled sum.
+        val withParam = summarizeTurnDigest(
+            listOf(tool("1", "read", durationMs = 1_500L)),
+            durationMs = 65_000L,
+        )
+        assertEquals(65_000L, withParam.durationMs)
+        // Running tools never contribute their durationMs to the sum,
+        // but keep isRunning semantics.
+        val live = summarizeTurnDigest(
+            listOf(
+                tool("1", "read", durationMs = 1_000L),
+                tool("2", "bash", running = true, durationMs = 9_999L),
+            ),
+        )
+        assertTrue(live.isRunning)
+        assertEquals(1_000L, live.durationMs)
+        assertNull(turnPillLabelOf(live))
     }
 
     @Test

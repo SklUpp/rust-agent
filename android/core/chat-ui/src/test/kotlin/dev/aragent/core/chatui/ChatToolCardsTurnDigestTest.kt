@@ -18,6 +18,9 @@ class ChatToolCardsTurnDigestTest {
         isError: Boolean = false,
         detailsJson: String = "",
         errorCode: String = "",
+        startedAt: Long? = null,
+        finishedAt: Long? = null,
+        durationMs: Long? = null,
     ): ToolRun = ToolRun(
         id = id,
         name = name,
@@ -27,6 +30,9 @@ class ChatToolCardsTurnDigestTest {
         isError = isError,
         detailsJson = detailsJson,
         errorCode = errorCode,
+        startedAt = startedAt,
+        finishedAt = finishedAt,
+        durationMs = durationMs,
     )
 
     // ---- xd://resolve / xd://reject identity + presentation ----
@@ -317,5 +323,40 @@ class ChatToolCardsTurnDigestTest {
         assertTrue(isGrepMetaLine("meta: kind=structural"))
         assertFalse(isGrepMetaLine("  x meta: not leading"))
         assertFalse(isGrepMetaLine("src/Foo.kt:12: hit"))
+    }
+
+    // ---- digest duration: explicit durations only, never spans ----
+
+    @Test
+    fun digestDurationUsesParamThenSettledSumNeverSpan() {
+        val spanOnly = summarizeTurnDigest(
+            listOf(
+                tool(id = "1", name = "read", startedAt = 1_000L, finishedAt = 9_000L),
+                tool(id = "2", name = "bash", startedAt = 2_000L, finishedAt = 3_000L),
+            ),
+        )
+        assertNull(spanOnly.durationMs)
+        assertNull(turnPillLabelOf(spanOnly))
+        val summed = summarizeTurnDigest(
+            listOf(
+                tool(id = "1", name = "read", startedAt = 1_000L, finishedAt = 9_000L, durationMs = 2_000L),
+                tool(id = "2", name = "bash", durationMs = 3_000L),
+                tool(id = "3", name = "bash", running = true, durationMs = 9_999L),
+            ),
+        )
+        assertTrue(summed.isRunning)
+        assertEquals(5_000L, summed.durationMs)
+        // Running turns suppress the turn pill even with a duration.
+        assertNull(turnPillLabelOf(summed))
+        val settled = summarizeTurnDigest(
+            listOf(tool(id = "1", name = "read", durationMs = 2_000L)),
+        )
+        assertEquals("2s", turnPillLabelOf(settled))
+        val withParam = summarizeTurnDigest(
+            listOf(tool(id = "1", name = "read", durationMs = 2_000L)),
+            durationMs = 7_500L,
+        )
+        assertEquals(7_500L, withParam.durationMs)
+        assertEquals("7.5s", turnPillLabelOf(withParam))
     }
 }

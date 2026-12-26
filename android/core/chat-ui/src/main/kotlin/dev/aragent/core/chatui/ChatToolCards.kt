@@ -105,7 +105,6 @@ import androidx.compose.ui.unit.Dp
 import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.BlockRole
 import dev.aragent.core.ui.BlockSlot
-import dev.aragent.core.ui.BlockStack
 import dev.aragent.core.ui.LocalBlockMaxHeight
 import dev.aragent.core.ui.verticalStripeRail
 import dev.aragent.core.ui.ScrollableBlockBody
@@ -139,11 +138,12 @@ import kotlin.math.roundToInt
 
 
 /**
- * Elapsed label for a finished, non-error tool, in the shared OMP
+ * Elapsed label for a settled, non-error tool, in the shared OMP
  * `formatDuration` scale (Formatters.kt; OMP packages/utils/src/format.ts:10-27)
- * also used by the turn footer. Null while running/failed, when either
- * instant is missing/non-positive, or when the elapsed time is zero
- * or negative. Sub-second positive elapsed renders as `Nms`.
+ * also used by the turn footer. Settled tools label only from their
+ * explicit [ToolRun.durationMs] (> 0) — never a finished-started span.
+ * Null while running/failed or when no explicit duration is known.
+ * Sub-second positive durations render as `Nms`.
  */
 internal fun toolElapsedLabel(tool: ToolRun): String? =
     if (tool.running || tool.isError) null else toolPillLabel(tool, nowMs = 0L)
@@ -174,8 +174,8 @@ internal fun payloadUsesMarkdown(
         argsText.isNotBlank() &&
         expandedText == argsText
 
-/** Start instant for elapsed arithmetic: [ToolRun.startedAt] when known,
- *  else the creation stamp every pill path falls back to. */
+/** Start instant for running elapsed arithmetic: [ToolRun.startedAt]
+ *  when known, else the creation stamp. Settled tools never use it. */
 private fun ToolRun.toolStartMs(): Long? = startedAt ?: createdAt
 
 /** Ticking elapsed label for a still-running tool, same [formatDuration]
@@ -195,64 +195,42 @@ internal fun runningElapsedTickEnabled(tool: ToolRun): Boolean =
     tool.running && tool.toolStartMs() != null
 
 /** Pill label for one tool: running elapsed (realtime via [nowMs]) or,
- *  for a finished tool, its backend `duration_ms`
- *  ([ToolRun.durationMs]) when present, else the finished-started
- *  stamp span — including failed tools (the pill reports time, not
- *  status). Null when no elapsed is known or it is zero/negative. */
+ *  for a settled tool, only its explicit backend duration
+ *  ([ToolRun.durationMs] > 0) — never a finished-started/created span.
+ *  Includes failed tools (the pill reports time, not status). Null
+ *  when no elapsed/duration is known or it is not positive. */
 internal fun toolPillLabel(tool: ToolRun, nowMs: Long): String? {
     if (tool.running) return runningElapsedLabel(tool, nowMs)
-    tool.durationMs?.takeIf { it > 0L }?.let { return formatDuration(it) }
-    val start = tool.toolStartMs() ?: return null
-    val finish = tool.finishedAt ?: tool.createdAt ?: return null
-    val elapsedMs = finish - start
-    // Zero/negative elapsed (interrupted fallback start==finish, or
-    // instant tools) renders NO pill — a bogus `0ms` chip per replayed
-    // row is worse than none (pass-2 audit).
-    if (elapsedMs <= 0L) return null
-    return formatDuration(elapsedMs)
+    return tool.durationMs?.takeIf { it > 0L }?.let { formatDuration(it) }
 }
 
 
-/** Aggregate duration for a group/digest pill: wall-clock span
- *  (max end − min start) when any started/finished timestamps exist —
- *  running tools end at [nowMs] when supplied; otherwise the sum of
- *  finished per-tool durations ([ToolRun.durationMs] when present,
- *  else stamp spans). Null when nothing is countable. */
+/** Aggregate duration for a group/digest pill: the sum of positive
+ *  explicit durations of settled tools, plus for each running tool
+ *  its live elapsed ([nowMs] - start) when supplied. Settled tools
+ *  never contribute a finished-started/created span. Null when
+ *  nothing is countable. */
 internal fun aggregateDurationMs(tools: List<ToolRun>, nowMs: Long? = null): Long? {
-    var minStart: Long? = null
-    var maxEnd: Long? = null
     var sumMs = 0L
-    var hasFinishedPair = false
+    var hasCountable = false
     for (tool in tools) {
-        val start = tool.toolStartMs()
-        // Settled tools without finished_at (interrupted fold gap on
-        // replay): end falls back to createdAt like the per-tool pill
-        // so digest aggregates don't vanish. Zero-length spans
-        // (createdAt == finishedAt orphan rows) must NOT inflate the
-        // wall-clock span: only strictly positive spans move min/max.
-        val end = when {
-            tool.finishedAt != null -> tool.finishedAt
-            tool.running -> nowMs
-            else -> tool.createdAt
-        }
-        if (start != null && end != null && end > start) {
-            minStart = minStart?.let { minOf(it, start) } ?: start
-            maxEnd = maxEnd?.let { maxOf(it, end) } ?: end
-        }
-        if (!tool.running) {
-            val durationMs = tool.durationMs?.takeIf { it > 0L }
-            if (durationMs != null) {
-                hasFinishedPair = true
-                sumMs += durationMs
-            } else if (start != null && end != null && end > start) {
-                hasFinishedPair = true
-                sumMs += end - start
+        if (tool.running) {
+            val start = tool.toolStartMs()
+            if (start != null && nowMs != null) {
+                val elapsedMs = nowMs - start
+                if (elapsedMs > 0L) {
+                    sumMs += elapsedMs
+                    hasCountable = true
+                }
+            }
+        } else {
+            tool.durationMs?.takeIf { it > 0L }?.let {
+                sumMs += it
+                hasCountable = true
             }
         }
     }
-    val spanMs = minStart?.let { start -> maxEnd?.let { end -> (end - start).takeIf { it > 0L } } }
-    if (spanMs != null) return spanMs
-    return sumMs.takeIf { hasFinishedPair && it > 0L }
+    return sumMs.takeIf { hasCountable && it > 0L }
 }
 
 /** Aggregate pill label ([aggregateDurationMs] formatted); null when
@@ -492,12 +470,11 @@ internal val LocalBlockFlatBody = staticCompositionLocalOf { false }
  * facts + the collapsed one-line preview in a weighted box + 48dp
  * chevron; header tap toggles) with the expanded input directly below
  * it — same Meta slot, no divider — and [expandedOutput] below that.
- * Standalone mode keeps the connected [BlockStack] card; flat mode
- * ([flat], the in-actions-list and standalone-tool model) drops the
- * outer rounded card entirely: a plain column whose expanded body is
- * wrapped in a straight nested left rail ([bodyRailColor], 2dp) with
- * ~11dp start padding and no clip. Per-tool differences are the slot
- * lambdas and header params only — no per-tool layouts.
+ * Flat model everywhere: a plain column with no outer rounded card;
+ * the expanded body is wrapped in a straight nested left rail
+ * ([bodyRailColor], 2dp) with ~11dp start padding and no clip.
+ * Per-tool differences are the slot lambdas and header params only —
+ * no per-tool layouts.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -509,7 +486,6 @@ internal fun UnifiedBlockCard(
     modifier: Modifier = Modifier,
     bordered: Boolean = true,
     containerFill: Color? = null,
-    flat: Boolean = false,
     bodyRailColor: Color? = null,
     compactHeader: Boolean = false,
     onLongClick: (() -> Unit)? = null,
@@ -612,105 +588,53 @@ internal fun UnifiedBlockCard(
             }
         }
     }
-    // Expanded input directly below the header. Distinct inputs fold;
-    // an identical collapsed/expanded row (edit path) renders in place
-    // of the header preview while expanded.
-    val expandedInputBelowHeader: @Composable () -> Unit = {
-        Column {
-            if (foldInput) {
-                FoldVisibility(visible = expanded) {
-                    Box(modifier = Modifier.padding(top = spacing.xs)) {
-                        expandedInput?.invoke()
-                    }
-                }
-            } else if (expanded) {
-                Box(modifier = Modifier.padding(top = spacing.xs)) {
-                    (expandedInput ?: collapsedInput)?.invoke()
-                }
-            }
-        }
-    }
-    if (flat) {
-        Column(
-            modifier = modifier
-                .fillMaxWidth()
-                .then(if (containerFill != null) Modifier.background(containerFill) else Modifier)
-                .then(if (bordered) Modifier.border(1.dp, borderColor) else Modifier),
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (containerFill != null) Modifier.background(containerFill) else Modifier)
+            .then(if (bordered) Modifier.border(1.dp, borderColor) else Modifier),
+    ) {
+        Box(
+            modifier = Modifier.padding(
+                horizontal = spacing.sm,
+                vertical = if (compactHeader) 0.dp else spacing.xs,
+            ),
         ) {
-            Box(
-                modifier = Modifier.padding(
-                    horizontal = spacing.sm,
-                    vertical = if (compactHeader) 0.dp else spacing.xs,
-                ),
-            ) {
-                headerRow()
-            }
-            if (expandedInput != null || expandedOutput != null) {
-                // The whole flat body is one fold: it stays composed while
-                // collapsing (no snap and no stray padding/rail stub when
-                // settled collapsed) and carries the straight nested rail.
-                FoldVisibility(visible = expanded) {
-                    CompositionLocalProvider(LocalBlockFlatBody provides true) {
-                        Box(
-                            modifier = Modifier
-                                .then(
-                                    if (bodyRailColor != null) {
-                                        Modifier.verticalStripeRail(
-                                            color = bodyRailColor,
-                                            width = 2.dp,
-                                            cornerRadius = 0.dp,
-                                        )
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-                                .padding(
-                                    start = if (bodyRailColor != null) 11.dp else spacing.sm,
-                                    end = spacing.sm,
-                                    bottom = if (bodyRailColor != null) spacing.sm else 0.dp,
-                                ),
-                        ) {
-                            Column {
-                                if (foldInput) {
-                                    expandedInput?.invoke()
+            headerRow()
+        }
+        if (expandedInput != null || expandedOutput != null) {
+            // The whole flat body is one fold: it stays composed while
+            // collapsing (no snap and no stray padding/rail stub when
+            // settled collapsed) and carries the straight nested rail.
+            FoldVisibility(visible = expanded) {
+                CompositionLocalProvider(LocalBlockFlatBody provides true) {
+                    Box(
+                        modifier = Modifier
+                            .then(
+                                if (bodyRailColor != null) {
+                                    Modifier.verticalStripeRail(
+                                        color = bodyRailColor,
+                                        width = 2.dp,
+                                        cornerRadius = 0.dp,
+                                    )
                                 } else {
-                                    (expandedInput ?: collapsedInput)?.invoke()
-                                }
-                                expandedOutput?.invoke()
+                                    Modifier
+                                },
+                            )
+                            .padding(
+                                start = if (bodyRailColor != null) 11.dp else spacing.sm,
+                                end = spacing.sm,
+                                bottom = if (bodyRailColor != null) spacing.sm else 0.dp,
+                            ),
+                    ) {
+                        Column {
+                            if (foldInput) {
+                                expandedInput?.invoke()
+                            } else {
+                                (expandedInput ?: collapsedInput)?.invoke()
                             }
+                            expandedOutput?.invoke()
                         }
-                    }
-                }
-            }
-        }
-    } else {
-        BlockStack(
-            modifier = modifier.fillMaxWidth(),
-            bordered = bordered,
-            containerFill = containerFill,
-            borderColor = borderColor,
-        ) {
-            BlockSlot(
-                role = BlockRole.Meta,
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(
-                    horizontal = spacing.sm,
-                    vertical = if (compactHeader) 0.dp else spacing.xs,
-                ),
-                leadingRailColor = bodyRailColor,
-            ) {
-                headerRow()
-                if (foldInput || (expanded && collapsedInput != null)) {
-                    expandedInputBelowHeader()
-                }
-            }
-            // Expanded output folds as one region (header/input stay
-            // stable above it); scroll compensation comes from
-            // FoldVisibility exactly as the pre-unification preview did.
-            if (expandedOutput != null) {
-                FoldVisibility(visible = expanded) {
-                    Column {
-                        expandedOutput.invoke()
                     }
                 }
             }
@@ -1503,7 +1427,6 @@ fun ToolExecutionCard(
             borderColor = MaterialTheme.colorScheme.outlineVariant,
             bordered = false,
             containerFill = null,
-            flat = true,
             bodyRailColor = if (failed) stripeColors.errorRail else stripeColors.rail,
             expanded = expanded,
             onToggle = { expanded = !expanded },
@@ -2605,8 +2528,7 @@ private fun DiffLinesView(
  *  under an Arguments label with copy action. Both forms sit on a
  *  tonal [Surface]: diffs in an Output slot alone, raw args in an
  *  Input label slot + Output slot, so the body wraps, scrolls within
- *  [LocalBlockMaxHeight], and offers the shared full-view viewer.
- *  ([BlockStack] remains only for the non-flat [UnifiedBlockCard].) */
+ *  [LocalBlockMaxHeight], and offers the shared full-view viewer. */
 @Composable
 fun ApprovalArgsPreview(
     toolName: String,
