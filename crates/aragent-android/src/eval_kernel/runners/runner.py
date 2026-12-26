@@ -19,7 +19,8 @@ Wrapper -> host:
                               "executionCount": int, "cancelled": bool}
 
 The runner is intentionally self-contained: no third-party imports, no IPython.
-Magics are translated by a small line-scanner before AST parsing; rich display
+Cells are pure Python — IPython magics and shell escapes are not translated,
+so `%magic` lines surface as ordinary Python syntax errors. Rich display
 falls back through `_repr_*_` methods so pandas/PIL/plotly etc. still render
 when installed.
 """
@@ -40,7 +41,6 @@ import signal
 import sys
 import threading
 import time
-import tokenize
 import traceback
 from typing import Any, Callable
 
@@ -239,427 +239,6 @@ def _start_capture_drain() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Magic source transformer
-# ---------------------------------------------------------------------------
-
-
-_ASSIGN_LINE_RE = re.compile(
-    r"^(?P<indent>[ \t]*)(?P<lhs>[A-Za-z_][A-Za-z_0-9.\[\], ]*?)\s*=\s*(?P<rhs>.+)$"
-)
-
-
-def _fold_continuations(lines: list[str], start: int) -> tuple[str, int]:
-    """Fold trailing backslash continuations starting at ``start``. Returns
-    ``(folded_text, lines_consumed)``."""
-    parts: list[str] = []
-    i = start
-    while i < len(lines):
-        line = lines[i]
-        if line.endswith("\\"):
-            parts.append(line[:-1])
-            i += 1
-            continue
-        parts.append(line)
-        i += 1
-        break
-    return ("".join(parts), i - start)
-
-
-def _quote_arg(text: str) -> str:
-    """Return a Python string literal that round-trips ``text`` exactly."""
-    return json.dumps(text, ensure_ascii=False)
-
-
-def _magic_line_indices(source: str) -> set[int]:
-    """Physical lines (0-based) where a magic may legitimately start.
-
-    Token-aware gate for ``transform_cell``: a line is eligible when
-    its first significant token is ``%``/``!`` and the previous
-    significant token cannot end an expression (statement boundary,
-    or an operator/open bracket — the bracket-internal physical-line
-    magic the host policy cannot see), or when the token directly
-    follows ``=`` on the same line (assignment form). Lines inside
-    multiline strings have no token starting on them, and a ``%``
-    continuing a bracketed/backslash-continued expression follows an
-    operand, so neither is eligible — magic-shaped text there is
-    never rewritten. On tokenize failure (unterminated
-    string/bracket) fall back to every line: such a cell fails
-    parsing either way, so the raw scan cannot corrupt a runnable cell.
-    """
-    separators = {tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT}
-    insignificant = {tokenize.NL, tokenize.COMMENT, tokenize.ENDMARKER} | separators
-    non_ending_keywords = {
-        "and", "else", "elif", "for", "if", "in", "is",
-        "not", "or", "return", "while", "yield", "await",
-    }
-    expr_ending_types = {
-        tokenize.NUMBER,
-        tokenize.STRING,
-        *(
-            getattr(tokenize, name)
-            for name in ("FSTRING_END", "TSTRING_END")
-            if hasattr(tokenize, name)
-        ),
-    }
-    eligible: set[int] = set()
-    seen_lines: set[int] = set()
-    prev_type: int | None = None
-    prev_string = ""
-    prev_end_line = -1
-    try:
-        toks = tokenize.generate_tokens(io.StringIO(source).readline)
-        for tok in toks:
-            if tok.type in insignificant:
-                if tok.type in separators:
-                    prev_type, prev_string, prev_end_line = tok.type, tok.string, tok.end[0]
-                continue
-            line_no = tok.start[0] - 1
-            if tok.type == tokenize.OP and tok.string in ("%", "!"):
-                prev_ends_expr = prev_type is not None and (
-                    prev_type in expr_ending_types
-                    or (prev_type == tokenize.NAME and prev_string not in non_ending_keywords)
-                    or (prev_type == tokenize.OP and prev_string in (")", "]", "}", "..."))
-                )
-                after_assign = (
-                    prev_type == tokenize.OP
-                    and prev_string == "="
-                    and prev_end_line == tok.start[0]
-                )
-                first_on_line = line_no not in seen_lines
-                if (first_on_line and not prev_ends_expr) or after_assign:
-                    eligible.add(line_no)
-            seen_lines.add(line_no)
-            prev_type, prev_string, prev_end_line = tok.type, tok.string, tok.end[0]
-    except (tokenize.TokenError, IndentationError, SyntaxError):
-        return set(range(len(source.splitlines())))
-    return eligible
-
-
-def transform_cell(source: str) -> str:
-    """Translate IPython-style magics + shell escapes into plain Python.
-
-    Rules
-    -----
-    * ``%name args``              -> ``__omp_magic("name", "args")``
-    * ``var = %name args``        -> ``var = __omp_magic("name", "args")``
-    * ``!cmd``                    -> ``__omp_shell("cmd")``
-    * ``var = !cmd``              -> ``var = __omp_shell("cmd")``
-    * ``%%name args\\n<body>``    -> ``__omp_magic_cell("name", "args", "<body>")``
-      (cell magic must be the first non-whitespace token of a top-level line and
-      consumes the remainder of the cell)
-
-    Lines inside strings or comments are left alone: eligibility is
-    token-aware (`_magic_line_indices`), so a magic-shaped first token
-    of a physical line inside a multiline string or a comment is never
-    rewritten, and neither is a ``%`` continuing a bracketed expression.
-
-    Shell/process/file magics (`!`, `%%bash`, `%pip`, `%run`, `%load`,
-    `%%writefile`) are translated like the rest but rejected at dispatch
-    (`__omp_magic`/`__omp_magic_cell`/`__omp_shell` raise `RuntimeError`):
-    the host policy cannot vet the shell command they would run.
-    """
-
-    if "%" not in source and "!" not in source:
-        return source
-
-    lines = source.splitlines()
-    magic_lines = _magic_line_indices(source)
-    out: list[str] = []
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        stripped = line.lstrip()
-        indent = line[: len(line) - len(stripped)]
-
-        # Cell magic — consumes from here to EOF.
-        if i in magic_lines and stripped.startswith("%%"):
-            head, _ = _split_magic_head(stripped[2:])
-            name, args = head
-            body_lines = lines[i + 1 :]
-            body = "\n".join(body_lines)
-            out.append(
-                f"{indent}__omp_magic_cell({_quote_arg(name)}, {_quote_arg(args)}, {_quote_arg(body)})"
-            )
-            return "\n".join(out)
-
-        # Line magic / shell at start of line.
-        if i in magic_lines and stripped.startswith("%") and not stripped.startswith("%%"):
-            folded, consumed = _fold_continuations(lines, i)
-            stripped_folded = folded.lstrip()
-            indent = folded[: len(folded) - len(stripped_folded)]
-            head, _ = _split_magic_head(stripped_folded[1:])
-            name, args = head
-            out.append(f"{indent}__omp_magic({_quote_arg(name)}, {_quote_arg(args)})")
-            i += consumed
-            continue
-
-        if i in magic_lines and stripped.startswith("!"):
-            folded, consumed = _fold_continuations(lines, i)
-            stripped_folded = folded.lstrip()
-            indent = folded[: len(folded) - len(stripped_folded)]
-            cmd = stripped_folded[1:].strip()
-            out.append(f"{indent}__omp_shell({_quote_arg(cmd)})")
-            i += consumed
-            continue
-
-        # Assignment forms: var = %magic / var = !cmd
-        m = _ASSIGN_LINE_RE.match(line) if i in magic_lines else None
-        if m:
-            rhs = m.group("rhs").strip()
-            if rhs.startswith("!"):
-                cmd = rhs[1:].strip()
-                out.append(
-                    f"{m.group('indent')}{m.group('lhs').rstrip()} = __omp_shell({_quote_arg(cmd)})"
-                )
-                i += 1
-                continue
-            if rhs.startswith("%") and not rhs.startswith("%%"):
-                head, _ = _split_magic_head(rhs[1:])
-                name, args = head
-                out.append(
-                    f"{m.group('indent')}{m.group('lhs').rstrip()} = __omp_magic({_quote_arg(name)}, {_quote_arg(args)})"
-                )
-                i += 1
-                continue
-
-        out.append(line)
-        i += 1
-
-    return "\n".join(out)
-
-
-def _split_magic_head(text: str) -> tuple[tuple[str, str], str]:
-    """Split ``"name rest"`` into ``("name", "rest")``."""
-    text = text.lstrip()
-    if not text:
-        return ("", ""), ""
-    m = re.match(r"([A-Za-z_][A-Za-z_0-9]*)(?:\s+(.*))?$", text)
-    if not m:
-        return ("", text), ""
-    return (m.group(1), (m.group(2) or "").rstrip()), ""
-
-
-# ---------------------------------------------------------------------------
-# Magic registry
-# ---------------------------------------------------------------------------
-
-
-_LINE_MAGICS: dict[str, Callable[[str], Any]] = {}
-_CELL_MAGICS: dict[str, Callable[[str, str], Any]] = {}
-
-
-def line_magic(name: str) -> Callable[[Callable[[str], Any]], Callable[[str], Any]]:
-    def decorator(fn: Callable[[str], Any]) -> Callable[[str], Any]:
-        _LINE_MAGICS[name] = fn
-        return fn
-
-    return decorator
-
-
-def cell_magic(
-    name: str,
-) -> Callable[[Callable[[str, str], Any]], Callable[[str, str], Any]]:
-    def decorator(fn: Callable[[str, str], Any]) -> Callable[[str, str], Any]:
-        _CELL_MAGICS[name] = fn
-        return fn
-
-    return decorator
-
-
-def _emit_status(op: str, **data: Any) -> None:
-    bundle = {"application/x-omp-status": {"op": op, **data}}
-    rid = _CURRENT_RID.get()
-    if rid is None:
-        return
-    _emit({"type": "display", "id": rid, "bundle": bundle})
-
-
-
-
-@line_magic("cd")
-def _magic_cd(args: str) -> str:
-    path = os.path.expanduser(args.strip()) or os.path.expanduser("~")
-    os.chdir(path)
-    cwd = os.getcwd()
-    _emit_status("cd", path=cwd)
-    return cwd
-
-
-@line_magic("pwd")
-def _magic_pwd(_args: str) -> str:
-    cwd = os.getcwd()
-    _emit_status("pwd", path=cwd)
-    return cwd
-
-
-@line_magic("ls")
-def _magic_ls(args: str) -> list[str]:
-    target = os.path.expanduser(args.strip()) or "."
-    entries = sorted(os.listdir(target))
-    _emit_status("ls", path=os.path.abspath(target), count=len(entries))
-    return entries
-
-
-@line_magic("env")
-def _magic_env(args: str) -> Any:
-    args = args.strip()
-    if not args:
-        return dict(sorted(os.environ.items()))
-    if "=" in args:
-        key, value = args.split("=", 1)
-        os.environ[key.strip()] = value.strip()
-        return value.strip()
-    return os.environ.get(args)
-
-
-@line_magic("set_env")
-def _magic_set_env(args: str) -> str:
-    parts = args.split(None, 1)
-    if len(parts) != 2:
-        raise ValueError("Usage: %set_env KEY VALUE")
-    key, value = parts
-    os.environ[key] = value
-    return value
-
-
-@line_magic("time")
-def _magic_time(args: str) -> Any:
-    start = time.perf_counter()
-    result = eval(args, _STATE.user_ns)
-    elapsed = time.perf_counter() - start
-    sys.stdout.write(f"Wall time: {elapsed * 1000:.2f} ms\n")
-    _emit_status("time", elapsed_ms=round(elapsed * 1000, 3))
-    return result
-
-
-@line_magic("timeit")
-def _magic_timeit(args: str) -> None:
-    import timeit as _timeit
-
-    timer = _timeit.Timer(stmt=args, globals=_STATE.user_ns)
-    iters, total = timer.autorange()
-    per = total / iters
-    sys.stdout.write(f"{iters} loops, best of 1: {per * 1e6:.2f} us per loop\n")
-    _emit_status("timeit", loops=iters, total_ms=round(total * 1000, 3))
-
-
-@line_magic("who")
-def _magic_who(_args: str) -> list[str]:
-    # IPython %who: user variables only — exclude private names, callables
-    # (functions/classes) and modules. (The previous `A and B or C` filter
-    # admitted almost everything because `hasattr(value, "__class__")` is
-    # true for nearly every object.)
-    return sorted(
-        name
-        for name, value in _STATE.user_ns.items()
-        if not name.startswith("_")
-        and not callable(value)
-        and not inspect.ismodule(value)
-    )
-
-
-@line_magic("whos")
-def _magic_whos(_args: str) -> list[tuple[str, str]]:
-    rows = []
-    for name in sorted(_STATE.user_ns):
-        if name.startswith("__"):
-            continue
-        value = _STATE.user_ns[name]
-        rows.append((name, type(value).__name__))
-    return rows
-
-
-@line_magic("reset")
-def _magic_reset(_args: str) -> None:
-    _STATE.user_ns.clear()
-    _STATE.user_ns.update(
-        {"__name__": "__main__", "__doc__": None, "__builtins__": builtins}
-    )
-    _install_builtins(_STATE.user_ns)
-    _emit_status("reset")
-
-
-
-
-@cell_magic("capture")
-def _magic_cell_capture(args: str, body: str) -> str:
-    """Capture stdout/stderr of body; bind to ``args`` (a name) if provided."""
-    captured = io.StringIO()
-    saved_stdout, saved_stderr = sys.stdout, sys.stderr
-    sys.stdout = sys.stderr = captured
-    try:
-        _exec_source(body, _STATE.user_ns)
-    finally:
-        sys.stdout, sys.stderr = saved_stdout, saved_stderr
-    text = captured.getvalue()
-    name = args.strip()
-    if name:
-        _STATE.user_ns[name] = text
-    return text
-
-
-@cell_magic("timeit")
-def _magic_cell_timeit(args: str, body: str) -> None:
-    import timeit as _timeit
-
-    timer = _timeit.Timer(stmt=body, globals=_STATE.user_ns)
-    iters, total = timer.autorange()
-    per = total / iters
-    sys.stdout.write(f"{iters} loops, best of 1: {per * 1e6:.2f} us per loop\n")
-    _emit_status("timeit", loops=iters, total_ms=round(total * 1000, 3))
-
-
-# Shell/process/file magics are disabled in this runner by design
-# (Option A: full Deny): the host policy (`BashAwarePolicy`) vets
-# Python AST/token patterns and cannot see the shell command a magic
-# would run, so translating `!cmd`/`%%bash`/`%pip` here would bypass
-# it entirely (including under YOLO). `_DENIED_MAGICS` is the single
-# tabular rule (name -> line/cell form), mirroring
-# `DENIED_EVAL_MAGICS` in policy.rs; dispatch rejects by form.
-# Harmless in-process magics (`%time`, `%who`, ...) remain registered.
-_DENIED_MAGICS: dict[str, str] = {
-    "pip": "line",
-    "run": "line",
-    "load": "line",
-    "bash": "cell",
-    "writefile": "cell",
-}
-
-
-def _unsupported_magic(prefix: str, name: str) -> RuntimeError:
-    return RuntimeError(
-        f"{prefix}{name} is disabled in the Android eval runner: shell, "
-        "process-spawning and file-writing magics are not policy-checked. "
-        "Use the bash tool for shell commands instead."
-    )
-
-
-def __omp_magic(name: str, args: str) -> Any:
-    if _DENIED_MAGICS.get(name) == "line":
-        raise _unsupported_magic("%", name)
-    fn = _LINE_MAGICS.get(name)
-    if fn is None:
-        raise NameError(f"UsageError: Line magic function '%{name}' not found.")
-    return fn(args)
-
-
-def __omp_magic_cell(name: str, args: str, body: str) -> Any:
-    if _DENIED_MAGICS.get(name) == "cell":
-        raise _unsupported_magic("%%", name)
-    fn = _CELL_MAGICS.get(name)
-    if fn is None:
-        raise NameError(f"UsageError: Cell magic function '%%{name}' not found.")
-    return fn(args, body)
-
-
-def __omp_shell(cmd: str) -> Any:
-    raise RuntimeError(
-        "! shell escapes are disabled in the Android eval runner: shell "
-        "commands are not policy-checked here. Use the bash tool instead."
-    )
-
-
-# ---------------------------------------------------------------------------
 # Display dispatch
 # ---------------------------------------------------------------------------
 
@@ -823,9 +402,6 @@ os.environ.setdefault("MPLBACKEND", "Agg")
 def _install_builtins(ns: dict) -> None:
     ns["display"] = __omp_display
     ns["__omp_display"] = __omp_display
-    ns["__omp_magic"] = __omp_magic
-    ns["__omp_magic_cell"] = __omp_magic_cell
-    ns["__omp_shell"] = __omp_shell
     ns["__omp_current_run_id__"] = lambda: _CURRENT_RID.get()
 
 
@@ -839,28 +415,6 @@ _install_builtins(_STATE.user_ns)
 
 _TLA_FLAG = getattr(ast, "PyCF_ALLOW_TOP_LEVEL_AWAIT", 0x2000)
 
-
-def _await_sync(coro) -> Any:
-    try:
-        running_loop = asyncio.get_running_loop()
-    except RuntimeError:
-        running_loop = None
-    if running_loop is not None and running_loop.is_running():
-        raise RuntimeError(
-            "top-level await is not supported from synchronous magic execution"
-        )
-    return asyncio.run(coro)
-
-
-def _run_compiled_sync(code, ns: dict, *, want_value: bool) -> Any:
-    """Synchronous execution path used by nested magic helpers."""
-    if code.co_flags & inspect.CO_COROUTINE:
-        result = _await_sync(eval(code, ns))
-        return result if want_value else None
-    if want_value:
-        return eval(code, ns)
-    exec(code, ns)
-    return None
 
 
 async def _run_compiled_async(code, ns: dict, *, want_value: bool) -> Any:
@@ -895,17 +449,6 @@ def _compile_source(source: str) -> tuple[Any, Any | None, bool]:
 
     return compile(module, "<cell>", "exec", flags=_TLA_FLAG), None, False
 
-
-def _exec_source(source: str, ns: dict) -> None:
-    """Synchronous source execution for legacy magic helpers."""
-    body_code, expr_code, has_expr = _compile_source(source)
-    if body_code is None:
-        return
-    _run_compiled_sync(body_code, ns, want_value=False)
-    if has_expr and expr_code is not None:
-        value = _run_compiled_sync(expr_code, ns, want_value=True)
-        if value is not None:
-            __omp_display(value, kind="result")
 
 
 async def _exec_source_async(source: str, ns: dict) -> None:
@@ -958,10 +501,6 @@ def _end_exec_sigint() -> None:
 _MANAGED_ENV_KEYS = (
     "PI_SESSION_FILE",
     "PI_ARTIFACTS_DIR",
-    "PI_TOOL_BRIDGE_URL",
-    "PI_TOOL_BRIDGE_TOKEN",
-    "PI_TOOL_BRIDGE_SESSION",
-    "PI_EVAL_LOCAL_ROOTS",
 )
 
 
@@ -1037,7 +576,7 @@ async def _handle_request_async(req: dict) -> None:
     try:
         try:
             _apply_request_runtime(req)
-            transformed = transform_cell(req.get("code", ""))
+            source = req.get("code", "")
         except SyntaxError as exc:
             _emit_error(rid, exc)
             _emit(
@@ -1065,7 +604,7 @@ async def _handle_request_async(req: dict) -> None:
 
         _begin_exec_sigint()
         try:
-            await _exec_source_async(transformed, _STATE.user_ns)
+            await _exec_source_async(source, _STATE.user_ns)
         except KeyboardInterrupt:
             cancelled = True
             status = "error"

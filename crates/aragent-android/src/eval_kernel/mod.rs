@@ -6,9 +6,9 @@
 //! [`kernel`] owns the NDJSON subprocess protocol, [`session`] retains
 //! kernels per session/cwd, [`port`] adapts both to the engine's
 //! `EvalKernelPort`. The pi-agent bridge/host/probe/runtime/tool layers
-//! are not copied: cells run without the `tool.*` host bridge (the
-//! runner raises a clear error if a cell tries to use it), and
-//! interpreter resolution reuses the stage-1 `resolved_python3`.
+//! are not copied: cells are pure Python with no `tool.*` host bridge
+//! and no IPython magics, and interpreter resolution reuses the
+//! stage-1 `resolved_python3`.
 
 pub mod env;
 pub mod kernel;

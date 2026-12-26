@@ -11,8 +11,13 @@
 //! Format follows OMP TS `formatForLLM`
 //! (~/omp-work/packages/coding-agent/src/web/search/index.ts:65-123):
 //! answer first, then numbered `[i] title / url / snippet (240 chars)`
-//! source blocks. No SearXNG/DuckDuckGo fallback in this slice: gateway
-//! failures surface as honest errors (404 = endpoint not served here).
+//! source blocks.
+//!
+//! Fallback (Q2): when the loopback gateway does not serve search
+//! (404, a 5xx, or a connection-level failure), the same query is
+//! retried against the free DuckDuckGo HTML endpoint with no API
+//! key attached. Auth rejections, rate limits, timeouts and
+//! cancellation stay honest errors and never fall back.
 
 use std::time::Duration;
 
@@ -29,11 +34,16 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ERROR_BODY_CHARS: usize = 500;
 const SNIPPET_MAX_CHARS: usize = 240;
+const DUCKDUCKGO_HTML_URL: &str = "https://html.duckduckgo.com/html/";
+const DUCKDUCKGO_USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, \
+                                     like Gecko) Chrome/126.0 Mobile Safari/537.36";
 
 pub struct GatewayWebSearch {
-	base_url: String,
-	api_key: String,
-	client: reqwest::Client,
+	base_url:     String,
+	api_key:      String,
+	client:       reqwest::Client,
+	ddg_client:   reqwest::Client,
+	ddg_base_url: String,
 }
 
 impl GatewayWebSearch {
@@ -65,7 +75,9 @@ impl GatewayWebSearch {
 		let host = url.host_str().unwrap_or_default();
 		let host = host.trim_start_matches('[').trim_end_matches(']');
 		let loopback = host.eq_ignore_ascii_case("localhost")
-			|| host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+			|| host
+				.parse::<std::net::IpAddr>()
+				.is_ok_and(|ip| ip.is_loopback());
 		if !loopback {
 			return Err(ApiError::invalid_request(
 				"web search gateway URL is allowed only for loopback hosts",
@@ -90,7 +102,22 @@ impl GatewayWebSearch {
 				&format!("HTTP client build failed: {error}"),
 			))
 		})?;
-		Ok(Self { base_url: base, api_key, client })
+		let ddg_client = tls::http_client_builder()
+			.no_proxy()
+			.build()
+			.map_err(|error| {
+				ApiError::internal(crate::router::redact_text(
+					&api_key,
+					&format!("HTTP client build failed: {error}"),
+				))
+			})?;
+		Ok(Self {
+			base_url: base,
+			api_key,
+			client,
+			ddg_client,
+			ddg_base_url: DUCKDUCKGO_HTML_URL.to_string(),
+		})
 	}
 
 	fn endpoint(&self) -> String {
@@ -129,7 +156,7 @@ impl WebSearchPort for GatewayWebSearch {
 				.await
 				.map_err(|error| self.transport_error(error))?;
 			let status = response.status();
-			let body = read_bounded_body(response, &self.api_key).await?;
+			let body = read_bounded_body(response, &self.api_key, "search gateway").await?;
 			Ok::<_, ApiError>((status, body))
 		};
 		let mut cancel = cancel;
@@ -142,9 +169,22 @@ impl WebSearchPort for GatewayWebSearch {
 					format!("web search timed out after {}s", REQUEST_TIMEOUT.as_secs()),
 				)),
 			},
-		}?;
-		let (status, body) = exchange;
+		};
+		// Q2 fallback: connection-level gateway failure or a status
+		// saying the gateway does not serve search (404 / 5xx) retry
+		// against DuckDuckGo. Auth, rate-limit, timeout and cancel
+		// errors stay honest and never reach this branch.
+		let Some((status, body)) = (match exchange {
+			Ok(pair) => Some(pair),
+			Err(error) if should_fallback_error(&error) => None,
+			Err(error) => return Err(error),
+		}) else {
+			return self.duckduckgo_search(request, cancel).await;
+		};
 		if !status.is_success() {
+			if should_fallback_status(status) {
+				return self.duckduckgo_search(request, cancel).await;
+			}
 			return Err(self.status_error(status, &body));
 		}
 		let payload: Value = serde_json::from_str(&body).map_err(|error| {
@@ -193,24 +233,342 @@ impl GatewayWebSearch {
 		};
 		ApiError::new(code, self.redact(&message))
 	}
+
+	/// Free DuckDuckGo HTML fallback (Q2). The gateway API key is
+	/// never sent here — no Authorization header, keyless request.
+	async fn duckduckgo_search(
+		&self,
+		request: &WebSearchRequest,
+		cancel: CancelSignal,
+	) -> Result<String> {
+		let mut url = reqwest::Url::parse(&self.ddg_base_url)
+			.map_err(|_| ApiError::internal("DuckDuckGo search URL is invalid".to_string()))?;
+		url.query_pairs_mut().append_pair("q", &request.query);
+		if let Some(df) = duckduckgo_time_range(request.recency.as_deref()) {
+			url.query_pairs_mut().append_pair("df", df);
+		}
+		let send = async {
+			let response = self
+				.ddg_client
+				.get(url)
+				.header(header::ACCEPT, "text/html")
+				.header(header::USER_AGENT, DUCKDUCKGO_USER_AGENT)
+				.timeout(REQUEST_TIMEOUT)
+				.send()
+				.await
+				.map_err(|error| self.transport_error(error))?;
+			let status = response.status();
+			let body = read_bounded_body(response, &self.api_key, "DuckDuckGo search").await?;
+			Ok::<_, ApiError>((status, body))
+		};
+		let mut cancel = cancel;
+		let (status, body) = tokio::select! {
+			_ = wait_cancelled(&mut cancel) => return Err(ApiError::cancelled()),
+			result = tokio::time::timeout(REQUEST_TIMEOUT, send) => match result {
+				Ok(result) => result?,
+				Err(_) => {
+					return Err(ApiError::new(
+						ErrorCode::Timeout,
+						format!("web search timed out after {}s", REQUEST_TIMEOUT.as_secs()),
+					));
+				}
+			},
+		};
+		if !status.is_success() {
+			return Err(self.duckduckgo_status_error(status, &body));
+		}
+		parse_duckduckgo_html(&body, request.limit)
+	}
+
+	fn duckduckgo_status_error(&self, status: reqwest::StatusCode, body: &str) -> ApiError {
+		let code = match status.as_u16() {
+			408 => ErrorCode::Timeout,
+			429 => ErrorCode::RateLimited,
+			500..=599 => ErrorCode::Unavailable,
+			_ => ErrorCode::Network,
+		};
+		let snippet = sanitize_error_detail(body, &self.api_key).unwrap_or_default();
+		let message = if snippet.is_empty() {
+			format!("DuckDuckGo search: HTTP {}", status.as_u16())
+		} else {
+			format!("DuckDuckGo search: HTTP {}: {snippet}", status.as_u16())
+		};
+		ApiError::new(code, self.redact(&message))
+	}
 }
 
-async fn read_bounded_body(mut response: reqwest::Response, api_key: &str) -> Result<String> {
-	if response.content_length().is_some_and(|length| length > MAX_RESPONSE_BYTES as u64) {
+/// Gateway statuses meaning "no search endpoint served here":
+/// 404 or any 5xx. Auth (401/403), 408 and 429 stay honest errors.
+fn should_fallback_status(status: reqwest::StatusCode) -> bool {
+	status.as_u16() == 404 || status.is_server_error()
+}
+
+/// Connection-level gateway failures (refused/unreachable) fall
+/// back; timeouts and cancellations do not.
+fn should_fallback_error(error: &ApiError) -> bool {
+	error.code == ErrorCode::Network
+}
+
+/// Map the gateway `time_range` vocabulary onto DuckDuckGo's
+/// `df=` date filter (`d`/`w`/`m`/`y`); unknown values are omitted.
+fn duckduckgo_time_range(recency: Option<&str>) -> Option<&'static str> {
+	let value = recency?.trim().to_ascii_lowercase();
+	if value.contains("day") || value == "d" || value == "24h" {
+		Some("d")
+	} else if value.contains("week") || value == "w" {
+		Some("w")
+	} else if value.contains("month") || value == "m" {
+		Some("m")
+	} else if value.contains("year") || value == "y" {
+		Some("y")
+	} else {
+		None
+	}
+}
+
+struct FormattedSource {
+	title:   String,
+	url:     String,
+	snippet: Option<String>,
+}
+
+/// Numbered `[i] title / url / snippet(240)` blocks — the shared
+/// LLM shape for gateway and DuckDuckGo sources alike.
+fn format_sources(sources: &[FormattedSource]) -> String {
+	sources
+		.iter()
+		.enumerate()
+		.map(|(index, source)| {
+			let mut block = format!("[{}] {}\n    {}", index + 1, source.title, source.url);
+			if let Some(snippet) = &source.snippet {
+				block.push_str(&format!("\n    {}", truncate_chars(snippet, SNIPPET_MAX_CHARS)));
+			}
+			block
+		})
+		.collect::<Vec<String>>()
+		.join("\n")
+}
+
+/// Parse the DuckDuckGo HTML results page (`result__a` anchors with
+/// `result__snippet` bodies) into the shared source-block format.
+/// Redirect `uddg=` hrefs are unwrapped; only http(s) URLs with a
+/// host survive. A page with no renderable result is Unavailable.
+fn parse_duckduckgo_html(html: &str, limit: usize) -> Result<String> {
+	let limit = limit.max(1);
+	let mut sources: Vec<FormattedSource> = Vec::new();
+	let mut rest = html;
+	while let Some(pos) = rest.find("result__a") {
+		let after = &rest[pos..];
+		let Some(tag_end) = after.find('>') else {
+			break;
+		};
+		let tag = &after[..tag_end];
+		let inner_start = tag_end + 1;
+		let Some(close) = after[inner_start..].find("</a>") else {
+			break;
+		};
+		let title_html = &after[inner_start..inner_start + close];
+		let after_title = &after[inner_start + close + 4..];
+		let Some(href) = extract_href(tag) else {
+			rest = after_title;
+			continue;
+		};
+		let Some(url) = decode_duckduckgo_href(&href) else {
+			rest = after_title;
+			continue;
+		};
+		let snippet = match after_title.find("result__snippet") {
+			Some(spos) => {
+				let s_after = &after_title[spos..];
+				match (s_after.find('>'), s_after.find("</a>")) {
+					(Some(open_end), Some(snippet_close)) if open_end < snippet_close => {
+						let raw = &s_after[open_end + 1..snippet_close];
+						let text = clean_html_text(raw);
+						(!text.is_empty()).then_some(text)
+					},
+					_ => None,
+				}
+			},
+			None => None,
+		};
+		let title = clean_html_text(title_html);
+		sources.push(FormattedSource {
+			title: if title.is_empty() { url.clone() } else { title },
+			url,
+			snippet,
+		});
+		if sources.len() >= limit {
+			break;
+		}
+		rest = after_title;
+	}
+	if sources.is_empty() {
+		return Err(ApiError::new(
+			ErrorCode::Unavailable,
+			"DuckDuckGo search returned no renderable results".to_string(),
+		));
+	}
+	Ok(format_sources(&sources))
+}
+
+fn extract_href(tag: &str) -> Option<String> {
+	let eq = tag.find("href")?;
+	let rest = tag[eq + 4..].trim_start();
+	let rest = rest.strip_prefix('=')?.trim_start();
+	let quote = rest.chars().next()?;
+	if quote != '"' && quote != '\'' {
+		return None;
+	}
+	let value_start = quote.len_utf8();
+	let end = rest[value_start..].find(quote)? + value_start;
+	Some(rest[value_start..end].to_string())
+}
+
+/// Unwrap a DuckDuckGo redirect href (`//duckduckgo.com/l/?uddg=…`)
+/// to its target and keep only absolute http(s) URLs with a host.
+fn decode_duckduckgo_href(href: &str) -> Option<String> {
+	let decoded = decode_html_entities(href.trim());
+	let target = match decoded.find("uddg=") {
+		Some(pos) => {
+			let value = &decoded[pos + 5..];
+			let value = value.split('&').next()?;
+			percent_decode(value)
+		},
+		None => decoded,
+	};
+	let target = target.trim();
+	let target = if let Some(stripped) = target.strip_prefix("//") {
+		format!("https://{stripped}")
+	} else {
+		target.to_string()
+	};
+	let url = reqwest::Url::parse(&target).ok()?;
+	if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+		return None;
+	}
+	Some(url.to_string())
+}
+
+fn percent_decode(input: &str) -> String {
+	let bytes = input.as_bytes();
+	let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+	let mut i = 0;
+	while i < bytes.len() {
+		match bytes[i] {
+			b'%' if i + 2 < bytes.len() => {
+				let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+				match u8::from_str_radix(hex, 16) {
+					Ok(byte) => {
+						out.push(byte);
+						i += 3;
+					},
+					Err(_) => {
+						out.push(b'%');
+						i += 1;
+					},
+				}
+			},
+			b'+' => {
+				out.push(b' ');
+				i += 1;
+			},
+			byte => {
+				out.push(byte);
+				i += 1;
+			},
+		}
+	}
+	String::from_utf8_lossy(&out).into_owned()
+}
+
+fn decode_html_entities(text: &str) -> String {
+	let mut out = String::with_capacity(text.len());
+	let mut rest = text;
+	while let Some(pos) = rest.find('&') {
+		out.push_str(&rest[..pos]);
+		let after = &rest[pos + 1..];
+		let Some(semi) = after.find(';') else {
+			out.push('&');
+			break;
+		};
+		let entity = &after[..semi];
+		let decoded = match entity {
+			"amp" => Some('&'),
+			"lt" => Some('<'),
+			"gt" => Some('>'),
+			"quot" => Some('"'),
+			"apos" | "#39" => Some('\''),
+			"nbsp" => Some(' '),
+			_ => {
+				if let Some(hex) = entity
+					.strip_prefix("#x")
+					.or_else(|| entity.strip_prefix("#X"))
+				{
+					u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+				} else if let Some(dec) = entity.strip_prefix('#') {
+					dec.parse::<u32>().ok().and_then(char::from_u32)
+				} else {
+					None
+				}
+			},
+		};
+		match decoded {
+			Some(ch) => {
+				out.push(ch);
+				rest = &after[semi + 1..];
+			},
+			None => {
+				out.push('&');
+				rest = after;
+			},
+		}
+	}
+	out.push_str(rest);
+	out
+}
+
+/// Strip tags, decode entities, collapse whitespace — the plain
+/// text form of an HTML fragment.
+fn clean_html_text(html: &str) -> String {
+	let mut text = String::with_capacity(html.len());
+	let mut in_tag = false;
+	for ch in html.chars() {
+		match ch {
+			'<' => in_tag = true,
+			'>' => in_tag = false,
+			_ if !in_tag => text.push(ch),
+			_ => {},
+		}
+	}
+	decode_html_entities(&text)
+		.split_whitespace()
+		.collect::<Vec<&str>>()
+		.join(" ")
+}
+
+async fn read_bounded_body(
+	mut response: reqwest::Response,
+	api_key: &str,
+	source: &str,
+) -> Result<String> {
+	if response
+		.content_length()
+		.is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
+	{
 		return Err(ApiError::internal(format!(
-			"search gateway response exceeded {MAX_RESPONSE_BYTES} bytes"
+			"{source} response exceeded {MAX_RESPONSE_BYTES} bytes"
 		)));
 	}
 	let mut buf: Vec<u8> = Vec::new();
 	while let Some(chunk) = response.chunk().await.map_err(|error| {
 		ApiError::new(
 			ErrorCode::Network,
-			crate::router::redact_text(api_key, &format!("web search response read failed: {error}")),
+			crate::router::redact_text(api_key, &format!("{source} response read failed: {error}")),
 		)
 	})? {
 		if buf.len() + chunk.len() > MAX_RESPONSE_BYTES {
 			return Err(ApiError::internal(format!(
-				"search gateway response exceeded {MAX_RESPONSE_BYTES} bytes"
+				"{source} response exceeded {MAX_RESPONSE_BYTES} bytes"
 			)));
 		}
 		buf.extend_from_slice(&chunk);
@@ -295,12 +653,7 @@ pub(crate) fn map_and_format(payload: &Value, limit: usize, api_key: &str) -> Re
 			));
 		},
 	};
-	struct Source {
-		title: String,
-		url: String,
-		snippet: Option<String>,
-	}
-	let mut sources: Vec<Source> = Vec::new();
+	let mut sources: Vec<FormattedSource> = Vec::new();
 	for result in results {
 		let Some(url) = result
 			.get("url")
@@ -327,9 +680,9 @@ pub(crate) fn map_and_format(payload: &Value, limit: usize, api_key: &str) -> Re
 					.and_then(non_empty),
 				_ => None,
 			});
-		sources.push(Source {
-			title: title.to_string(),
-			url: url.to_string(),
+		sources.push(FormattedSource {
+			title:   title.to_string(),
+			url:     url.to_string(),
 			snippet: snippet.map(str::to_string),
 		});
 		if sources.len() >= limit {
@@ -375,13 +728,7 @@ pub(crate) fn map_and_format(payload: &Value, limit: usize, api_key: &str) -> Re
 		if !parts.is_empty() {
 			parts.push(format!("\n## Sources\n{} sources", sources.len()));
 		}
-		for (index, source) in sources.iter().enumerate() {
-			let mut block = format!("[{}] {}\n    {}", index + 1, source.title, source.url);
-			if let Some(snippet) = &source.snippet {
-				block.push_str(&format!("\n    {}", truncate_chars(snippet, SNIPPET_MAX_CHARS)));
-			}
-			parts.push(block);
-		}
+		parts.push(format_sources(&sources));
 	}
 	Ok(parts.join("\n"))
 }
@@ -433,13 +780,130 @@ mod tests {
 
 	#[test]
 	fn sanitize_collapses_controls_redacts_and_caps() {
-		let detail = sanitize_error_detail("\n\t  hello\r\n\x00SECRET world\x1b[31m  again \t\n", "SECRET")
-			.expect("detail");
+		let detail =
+			sanitize_error_detail("\n\t  hello\r\n\x00SECRET world\x1b[31m  again \t\n", "SECRET")
+				.expect("detail");
 		assert_eq!(detail, "hello [redacted] world [31m again");
 		assert!(!detail.chars().any(char::is_control));
 		assert!(sanitize_error_detail(" \r\n\t\x00", "").is_none());
-		let capped = sanitize_error_detail(&"a".repeat(MAX_ERROR_BODY_CHARS + 100), "")
-			.expect("detail");
+		let capped =
+			sanitize_error_detail(&"a".repeat(MAX_ERROR_BODY_CHARS + 100), "").expect("detail");
 		assert_eq!(capped.chars().count(), MAX_ERROR_BODY_CHARS);
+	}
+
+	const DDG_FIXTURE: &str = r##"
+<div class="result results_links">
+  <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.rust-lang.org%2Flearn&amp;rut=abc">Rust &amp; <b>borrow</b> checker</a>
+  <a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.rust-lang.org%2Flearn">Learn what the borrow checker &lt;guarantees&gt;.</a>
+  <a class="result__a" href="https://example.com/direct">Direct &quot;result&quot;</a>
+  <a class="result__snippet" href="https://example.com/direct">A direct snippet &#8212; dash.</a>
+  <a class="result__a" href="javascript:alert(1)">Bad scheme dropped</a>
+</div>
+"##;
+
+	#[test]
+	fn fallback_decision_covers_404_5xx_and_connection_only() {
+		for code in [404u16, 500, 502, 503] {
+			assert!(
+				should_fallback_status(reqwest::StatusCode::from_u16(code).expect("status")),
+				"{code}"
+			);
+		}
+		for code in [200u16, 400, 401, 403, 408, 429] {
+			assert!(
+				!should_fallback_status(reqwest::StatusCode::from_u16(code).expect("status")),
+				"{code}"
+			);
+		}
+		assert!(should_fallback_error(&ApiError::new(ErrorCode::Network, "refused")));
+		assert!(!should_fallback_error(&ApiError::new(ErrorCode::Timeout, "slow")));
+		assert!(!should_fallback_error(&ApiError::new(ErrorCode::AuthRejected, "no")));
+		assert!(!should_fallback_error(&ApiError::new(ErrorCode::RateLimited, "no")));
+		assert!(!should_fallback_error(&ApiError::cancelled()));
+		assert!(!should_fallback_error(&ApiError::new(ErrorCode::Unavailable, "empty")));
+	}
+
+	#[test]
+	fn duckduckgo_time_range_maps_gateway_vocabulary() {
+		assert_eq!(duckduckgo_time_range(Some("day")), Some("d"));
+		assert_eq!(duckduckgo_time_range(Some("past week")), Some("w"));
+		assert_eq!(duckduckgo_time_range(Some("MONTH")), Some("m"));
+		assert_eq!(duckduckgo_time_range(Some("year")), Some("y"));
+		assert_eq!(duckduckgo_time_range(Some("anytime")), None);
+		assert_eq!(duckduckgo_time_range(None), None);
+	}
+
+	#[test]
+	fn duckduckgo_parser_unwraps_redirects_decodes_and_caps() {
+		let text = parse_duckduckgo_html(DDG_FIXTURE, 10).expect("parsed");
+		assert!(
+			text.contains("[1] Rust & borrow checker\n    https://www.rust-lang.org/learn"),
+			"{text}"
+		);
+		assert!(text.contains("Learn what the borrow checker <guarantees>."), "{text}");
+		assert!(text.contains("[2] Direct \"result\"\n    https://example.com/direct"), "{text}");
+		assert!(text.contains("A direct snippet — dash."), "{text}");
+		assert!(!text.contains("Bad scheme"), "{text}");
+		assert!(!text.contains("uddg"), "{text}");
+		let capped = parse_duckduckgo_html(DDG_FIXTURE, 1).expect("parsed");
+		assert!(!capped.contains("[2]"), "{capped}");
+		let error = parse_duckduckgo_html("<p>no results</p>", 5).expect_err("no results");
+		assert_eq!(error.code, ErrorCode::Unavailable);
+	}
+
+	#[tokio::test]
+	async fn gateway_connection_refused_falls_back_to_duckduckgo() {
+		use tokio::io::{AsyncReadExt, AsyncWriteExt};
+		// One-shot HTTP server serving the DDG fixture page.
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+			.await
+			.expect("bind");
+		let port = listener.local_addr().expect("addr").port();
+		let fixture = DDG_FIXTURE.to_string();
+		let server = tokio::spawn(async move {
+			let (mut socket, _) = listener.accept().await.expect("accept");
+			let mut buf = vec![0u8; 4096];
+			let mut request = String::new();
+			loop {
+				let n = socket.read(&mut buf).await.expect("read");
+				if n == 0 {
+					break;
+				}
+				request.push_str(&String::from_utf8_lossy(&buf[..n]));
+				if request.contains("\r\n\r\n") {
+					break;
+				}
+			}
+			assert!(request.contains("q=rust"), "ddg query missing: {request}");
+			assert!(
+				!request.to_ascii_lowercase().contains("authorization"),
+				"api key must never reach DuckDuckGo: {request}"
+			);
+			let response = format!(
+				"HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: \
+				 close\r\n\r\n{}",
+				fixture.len(),
+				fixture
+			);
+			socket.write_all(response.as_bytes()).await.expect("write");
+		});
+		// Gateway port with nothing listening: connection refused.
+		let dead = tokio::net::TcpListener::bind("127.0.0.1:0")
+			.await
+			.expect("bind dead");
+		let dead_port = dead.local_addr().expect("addr").port();
+		drop(dead);
+		let mut search =
+			GatewayWebSearch::new(format!("http://127.0.0.1:{dead_port}"), "SECRETKEY").expect("host");
+		search.ddg_base_url = format!("http://127.0.0.1:{port}/html/");
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let request = WebSearchRequest { query: "rust".to_string(), limit: 5, recency: None };
+		let text = search
+			.search(&request, cancel)
+			.await
+			.expect("fallback result");
+		server.await.expect("server task");
+		assert!(text.contains("[1] Rust & borrow checker"), "{text}");
+		assert!(!text.contains("SECRETKEY"), "key leaked: {text}");
 	}
 }

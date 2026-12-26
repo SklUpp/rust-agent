@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::{
 	collections::HashSet,
 	fs,
@@ -8,8 +10,6 @@ use std::{
 
 use aragent_engine::{EventKind, JournalEvent, Result, decode_base64, encode_base64};
 use sha2::{Digest, Sha256};
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
 
 use super::{FILE_MODE, io_error, set_dir_mode, set_file_mode, sync_dir, unique_id};
 
@@ -31,6 +31,8 @@ pub(crate) const BLOB_MARKER_PREFIX: &str = "blob:";
 /// ([`BlobStore::gc_unreferenced`]): a referenced blob is never removed,
 /// and the grace window protects a blob whose put landed before its
 /// journal append (concurrent writers).
+/// CAS root handle; cheap to clone for `spawn_blocking` hand-off.
+#[derive(Clone)]
 pub(crate) struct BlobStore {
 	root: PathBuf,
 }
@@ -178,13 +180,11 @@ impl BlobStore {
 					deleted += 1;
 				}
 			} else {
-				// Touched after our first stat: restore only when
-				// no fresh copy landed at the canonical path.
-				if !entry.path().exists() {
-					let _ = fs::rename(&trash, entry.path());
-				} else {
-					let _ = fs::remove_file(&trash);
-				}
+				// Touched after our first stat: a concurrent put is
+				// using this blob. Rename it back — content is
+				// addressed by name, so restoring over a fresh copy
+				// of the same blob is byte-identical.
+				let _ = fs::rename(&trash, entry.path());
 			}
 		}
 		if deleted > 0 {

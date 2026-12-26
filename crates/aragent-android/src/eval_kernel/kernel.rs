@@ -30,8 +30,8 @@ use super::{
 	languages,
 	output::render_display_bundle,
 	types::{
-		EvalError, EvalLanguage, KernelError, KernelExecuteOptions, KernelExecuteResult,
-		KernelFrame, KernelStatus,
+		EvalError, EvalLanguage, KernelError, KernelExecuteOptions, KernelExecuteResult, KernelFrame,
+		KernelStatus,
 	},
 	util,
 };
@@ -57,39 +57,39 @@ enum KernelEvent {
 
 /// Spawn configuration shared by all languages.
 pub struct KernelSpawn {
-	pub language: EvalLanguage,
-	pub runtime: InterpreterRuntime,
-	pub cwd: PathBuf,
+	pub language:    EvalLanguage,
+	pub runtime:     InterpreterRuntime,
+	pub cwd:         PathBuf,
 	/// App-private directory the runner script is staged into
 	/// (the workspace `.aragent-tmp`). Required on Android, where
 	/// the host temp dir is not writable from the app process.
 	pub staging_dir: PathBuf,
 	/// Bridge/session env merged over the filtered runtime env.
-	pub extra_env: HashMap<String, String>,
+	pub extra_env:   HashMap<String, String>,
 }
 
 pub struct Kernel {
-	pub language: EvalLanguage,
-	pub id: String,
-	stdin: AsyncMutex<ChildStdin>,
-	child: AsyncMutex<Child>,
-	frames: AsyncMutex<mpsc::Receiver<KernelEvent>>,
-	alive: AtomicBool,
+	pub language:       EvalLanguage,
+	pub id:             String,
+	stdin:              AsyncMutex<ChildStdin>,
+	child:              AsyncMutex<Child>,
+	frames:             AsyncMutex<mpsc::Receiver<KernelEvent>>,
+	alive:              AtomicBool,
 	shutdown_confirmed: AtomicBool,
 	/// Serializes `shutdown()`: concurrent callers queue here instead of
 	/// racing the teardown, and repeat callers after completion return
 	/// at once. Held for the whole procedure, so a dropped shutdown
 	/// future frees it and a retry redoes the (idempotent) steps.
-	shutdown_lock: AsyncMutex<()>,
+	shutdown_lock:      AsyncMutex<()>,
 	/// Set once the runner emits its protocol `started` frame. Startup failure
 	/// text uses it to say whether the interpreter reached runner code at all.
-	started_seen: AtomicBool,
-	execution: AsyncMutex<()>,
-	reader: Mutex<Option<JoinHandle<()>>>,
-	stderr_drain: Mutex<Option<JoinHandle<()>>>,
-	stderr_tail: Arc<Mutex<String>>,
-	pid: Option<u32>,
-	interrupt_grace: Duration,
+	started_seen:       AtomicBool,
+	execution:          AsyncMutex<()>,
+	reader:             Mutex<Option<JoinHandle<()>>>,
+	stderr_drain:       Mutex<Option<JoinHandle<()>>>,
+	stderr_tail:        Arc<Mutex<String>>,
+	pid:                Option<u32>,
+	interrupt_grace:    Duration,
 }
 
 impl Kernel {
@@ -102,11 +102,18 @@ impl Kernel {
 	}
 
 	fn stderr_text(&self) -> String {
-		self.stderr_tail.lock().unwrap_or_else(|poison| poison.into_inner()).clone()
+		self
+			.stderr_tail
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.clone()
 	}
 
 	/// Spawn the interpreter, run the language init cell, then its prelude.
-	pub async fn start(spawn: KernelSpawn, cancellation: CancellationToken) -> Result<Self, EvalError> {
+	pub async fn start(
+		spawn: KernelSpawn,
+		cancellation: CancellationToken,
+	) -> Result<Self, EvalError> {
 		let timeout = languages::startup_timeout(spawn.language);
 		Self::start_with_timeout(spawn, cancellation, timeout).await
 	}
@@ -132,13 +139,10 @@ impl Kernel {
 		})??;
 		let argv = languages::argv(spawn.language, &spawn.runtime.program, &script);
 		let env = build_child_env(&spawn.runtime.env, &spawn.extra_env);
-		// Runtime (not compile-time) gate: the bridge prelude parses only
-		// when the merged child env actually carries the bridge URL, so
-		// cold starts pay for the core prelude alone. Startup cells get
-		// the merged env as their payload env: the runner strips managed
-		// keys missing from it, so an empty payload would remove
-		// `PI_TOOL_BRIDGE_URL` from the child before either prelude ran.
-		let bridge_enabled = languages::bridge_prelude_enabled(&env);
+		// Startup cells get the merged env as their payload env: the
+		// runner strips managed keys missing from it, so an empty
+		// payload would remove managed keys from the child before
+		// the prelude ran.
 		let kernel = Self::spawn_process(spawn.language, &argv, &spawn.cwd, env.clone())?;
 
 		let init = languages::init_script(spawn.language, &spawn.cwd);
@@ -151,17 +155,6 @@ impl Kernel {
 				.run_startup(
 					&format!("{} core prelude", spawn.language.display_name()),
 					assets.prelude_core,
-					&env,
-					timeout,
-					&cancellation,
-				)
-				.await?;
-		}
-		if bridge_enabled && !assets.prelude_bridge.is_empty() {
-			kernel
-				.run_startup(
-					&format!("{} bridge prelude", spawn.language.display_name()),
-					assets.prelude_bridge,
 					&env,
 					timeout,
 					&cancellation,
@@ -241,9 +234,9 @@ impl Kernel {
 	}
 
 	/// Run one startup cell with `env` as its payload env. The caller
-	/// passes the merged child env so managed keys (notably
-	/// `PI_TOOL_BRIDGE_URL`) survive in the runner for prelude code;
-	/// an empty env would make the runner strip them before execution.
+	/// passes the merged child env so managed keys survive in the
+	/// runner for prelude code; an empty env would make the runner
+	/// strip them before execution.
 	async fn run_startup(
 		&self,
 		label: &str,
@@ -269,25 +262,22 @@ impl Kernel {
 			})
 		});
 		let result = self
-			.execute(
-				code,
-				KernelExecuteOptions {
-					run_id: format!("{}-{label}", self.id),
-					cwd: Path::new("."),
-					env,
-					silent: true,
-					store_history: false,
-					cancellation: combined,
-					on_chunk: None,
-					on_display: None,
-				},
-			)
+			.execute(code, KernelExecuteOptions {
+				run_id: format!("{}-{label}", self.id),
+				cwd: Path::new("."),
+				env,
+				silent: true,
+				store_history: false,
+				cancellation: combined,
+				on_chunk: None,
+				on_display: None,
+			})
 			.await;
 		// Read once, right after the cell settles: a later timer tick cannot
 		// relabel an already observed failure. Caller cancellation wins so an
 		// external abort never reads as a deadline.
-		let deadline = (deadline_fired.load(Ordering::SeqCst) && !cancellation.is_cancelled())
-			.then_some(timeout);
+		let deadline =
+			(deadline_fired.load(Ordering::SeqCst) && !cancellation.is_cancelled()).then_some(timeout);
 		let runner_started = self.started_seen.load(Ordering::SeqCst);
 		match result {
 			Ok(result) if result.status == KernelStatus::Ok && !result.cancelled => Ok(()),
@@ -297,7 +287,13 @@ impl Kernel {
 					.map_or_else(|| "kernel startup was cancelled".to_string(), |error| error.value);
 				let stderr = self.stderr_text();
 				self.shutdown().await;
-				Err(EvalError::Kernel(startup_failure(label, &reason, &stderr, deadline, runner_started)))
+				Err(EvalError::Kernel(startup_failure(
+					label,
+					&reason,
+					&stderr,
+					deadline,
+					runner_started,
+				)))
 			},
 			Err(error) => {
 				self.shutdown().await;
@@ -366,18 +362,18 @@ impl Kernel {
 					done.store(true, Ordering::SeqCst);
 					self.alive.store(false, Ordering::SeqCst);
 					return Ok(KernelExecuteResult {
-						status: KernelStatus::Error,
-						error: Some(KernelError {
-							name: "KernelExited".to_string(),
-							value: format!(
+						status:        KernelStatus::Error,
+						error:         Some(KernelError {
+							name:      "KernelExited".to_string(),
+							value:     format!(
 								"{} kernel exited unexpectedly{}",
 								self.language.display_name(),
 								self.stderr_suffix()
 							),
 							traceback: Vec::new(),
 						}),
-						cancelled: true,
-						timed_out: false,
+						cancelled:     true,
+						timed_out:     false,
 						kernel_killed: true,
 					});
 				},
@@ -405,7 +401,9 @@ impl Kernel {
 							}
 						},
 						"display" | "result" => {
-							let Some(bundle) = frame.bundle.as_ref() else { continue };
+							let Some(bundle) = frame.bundle.as_ref() else {
+								continue;
+							};
 							let rendered = render_display_bundle(bundle);
 							if !rendered.text.is_empty()
 								&& let Some(on_chunk) = options.on_chunk.as_mut()
@@ -515,7 +513,9 @@ impl Kernel {
 		// runs, so a stalled kernel is still killed and reaped.
 		let graceful = async {
 			let mut stdin = self.stdin.lock().await;
-			let _ = stdin.write_all(languages::exit_payload(self.language).as_bytes()).await;
+			let _ = stdin
+				.write_all(languages::exit_payload(self.language).as_bytes())
+				.await;
 			let _ = stdin.write_all(b"\n").await;
 			let _ = stdin.flush().await;
 			let _ = stdin.shutdown().await;
@@ -551,10 +551,20 @@ impl Kernel {
 
 impl Drop for Kernel {
 	fn drop(&mut self) {
-		if let Some(reader) = self.reader.lock().unwrap_or_else(|poison| poison.into_inner()).take() {
+		if let Some(reader) = self
+			.reader
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.take()
+		{
 			reader.abort();
 		}
-		if let Some(drain) = self.stderr_drain.lock().unwrap_or_else(|poison| poison.into_inner()).take() {
+		if let Some(drain) = self
+			.stderr_drain
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.take()
+		{
 			drain.abort();
 		}
 		// Best-effort group sweep: Drop cannot await a graceful exit.
@@ -585,7 +595,11 @@ fn startup_failure(
 	let mut message = match deadline {
 		Some(timeout) => format!(
 			"{label} timed out after {timeout:?} ({}): {reason}",
-			if runner_started { "runner started" } else { "no runner frame" }
+			if runner_started {
+				"runner started"
+			} else {
+				"no runner frame"
+			}
 		),
 		None => format!("{label} failed: {reason}"),
 	};
@@ -607,13 +621,9 @@ fn startup_error(
 	runner_started: bool,
 ) -> EvalError {
 	match error {
-		EvalError::Kernel(reason) => EvalError::Kernel(startup_failure(
-			label,
-			&reason,
-			stderr,
-			deadline,
-			runner_started,
-		)),
+		EvalError::Kernel(reason) => {
+			EvalError::Kernel(startup_failure(label, &reason, stderr, deadline, runner_started))
+		},
 		EvalError::Io(error) => {
 			let kind = error.kind();
 			let message = startup_failure(label, &error.to_string(), stderr, deadline, runner_started);
@@ -639,13 +649,19 @@ impl Drop for AbortOnDrop {
 /// the task ends at its next cancellation point, but the join is not
 /// waited out (callers are themselves bounded by `bound`).
 async fn abort_and_join(slot: &Mutex<Option<JoinHandle<()>>>, bound: Duration) {
-	let handle = slot.lock().unwrap_or_else(|poison| poison.into_inner()).take();
+	let handle = slot
+		.lock()
+		.unwrap_or_else(|poison| poison.into_inner())
+		.take();
 	let Some(handle) = handle else { return };
 	handle.abort();
 	let _ = tokio::time::timeout(bound, handle).await;
 }
 
-fn combine(external: CancellationToken, idle: CancellationToken) -> (CancellationToken, JoinHandle<()>) {
+fn combine(
+	external: CancellationToken,
+	idle: CancellationToken,
+) -> (CancellationToken, JoinHandle<()>) {
 	let combined = CancellationToken::new();
 	let target = combined.clone();
 	let task = tokio::spawn(async move {
@@ -669,7 +685,10 @@ fn spawn_escalation(pid: Option<u32>, done: Arc<AtomicBool>, after: Duration) {
 }
 
 fn signal_group(pid: Option<u32>, signal: i32) {
-	if let Some(group) = pid.filter(|pid| *pid > 1).and_then(|pid| i32::try_from(pid).ok()) {
+	if let Some(group) = pid
+		.filter(|pid| *pid > 1)
+		.and_then(|pid| i32::try_from(pid).ok())
+	{
 		// 0/1 are rejected because they would signal our own group or
 		// everything; the shared primitive also refuses our own group.
 		let _ = pi_shell::process::kill_process_group(group, signal);
@@ -702,7 +721,11 @@ async fn read_frames(stdout: tokio::process::ChildStdout, sender: mpsc::Sender<K
 				}
 			},
 			Err(_) => {
-				if sender.send(KernelEvent::Raw(text.into_owned())).await.is_err() {
+				if sender
+					.send(KernelEvent::Raw(text.into_owned()))
+					.await
+					.is_err()
+				{
 					break;
 				}
 			},
@@ -736,8 +759,8 @@ async fn drain_stderr(stderr: tokio::process::ChildStderr, tail: Arc<Mutex<Strin
 }
 
 /// Merged env for one child spawn: the filtered runtime env with
-/// `extra_env` (bridge/session vars from the host) applied over it,
-/// then the interpreter pins. The child itself is spawned with
+/// `extra_env` (host-provided vars) applied over it, then the
+/// interpreter pins. The child itself is spawned with
 /// `.env_clear().envs(&env)` (see `spawn_process`), so nothing outside
 /// this map reaches it.
 fn build_child_env(
@@ -753,11 +776,14 @@ fn build_child_env(
 
 #[cfg(test)]
 mod tests {
-	use super::*;
 	use std::time::Instant;
+
+	use super::*;
 	fn test_env() -> HashMap<String, String> {
 		std::env::vars_os()
-			.map(|(key, value)| (key.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()))
+			.map(|(key, value)| {
+				(key.to_string_lossy().into_owned(), value.to_string_lossy().into_owned())
+			})
 			.collect()
 	}
 
@@ -798,19 +824,16 @@ done"#;
 		let result = {
 			let on_chunk = |chunk: &str| sink.push_str(chunk);
 			kernel
-				.execute(
-					"ignored",
-					KernelExecuteOptions {
-						run_id: "run-raw".to_string(),
-						cwd: Path::new("."),
-						env: &env,
-						silent: false,
-						store_history: false,
-						cancellation: CancellationToken::new(),
-						on_chunk: Some(Box::new(on_chunk)),
-						on_display: None,
-					},
-				)
+				.execute("ignored", KernelExecuteOptions {
+					run_id:        "run-raw".to_string(),
+					cwd:           Path::new("."),
+					env:           &env,
+					silent:        false,
+					store_history: false,
+					cancellation:  CancellationToken::new(),
+					on_chunk:      Some(Box::new(on_chunk)),
+					on_display:    None,
+				})
 				.await
 				.expect("execute")
 		};
@@ -844,19 +867,16 @@ done"#;
 		let result = {
 			let on_chunk = |chunk: &str| sink.push_str(chunk);
 			kernel
-				.execute(
-					"ignored",
-					KernelExecuteOptions {
-						run_id: "run-1".to_string(),
-						cwd: Path::new("."),
-						env: &env,
-						silent: false,
-						store_history: false,
-						cancellation: cancellation.clone(),
-						on_chunk: Some(Box::new(on_chunk)),
-						on_display: None,
-					},
-				)
+				.execute("ignored", KernelExecuteOptions {
+					run_id:        "run-1".to_string(),
+					cwd:           Path::new("."),
+					env:           &env,
+					silent:        false,
+					store_history: false,
+					cancellation:  cancellation.clone(),
+					on_chunk:      Some(Box::new(on_chunk)),
+					on_display:    None,
+				})
 				.await
 				.expect("execute")
 		};
@@ -974,10 +994,7 @@ done"#;
 		let pid = kernel.pid().expect("kernel pid");
 		let deadline = std::time::Instant::now() + Duration::from_secs(5);
 		while !kernel.stderr_tail().contains("runner-err") {
-			assert!(
-				std::time::Instant::now() < deadline,
-				"stderr drain never observed runner-err"
-			);
+			assert!(std::time::Instant::now() < deadline, "stderr drain never observed runner-err");
 			tokio::time::sleep(Duration::from_millis(20)).await;
 		}
 		tokio::time::timeout(Duration::from_secs(10), kernel.shutdown())
@@ -986,9 +1003,16 @@ done"#;
 		assert!(!kernel.is_alive(), "kernel was not retired");
 		assert!(!pid_alive(pid), "flood kernel survived teardown");
 		assert!(kernel.stderr_tail().contains("runner-err"), "stderr drain never ran");
-		let reader_taken = kernel.reader.lock().unwrap_or_else(|poison| poison.into_inner()).is_none();
-		let drain_taken =
-			kernel.stderr_drain.lock().unwrap_or_else(|poison| poison.into_inner()).is_none();
+		let reader_taken = kernel
+			.reader
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.is_none();
+		let drain_taken = kernel
+			.stderr_drain
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.is_none();
 		assert!(reader_taken, "reader task was not taken by shutdown");
 		assert!(drain_taken, "stderr drain task was not taken by shutdown");
 		let first = Arc::clone(&kernel);
@@ -1000,19 +1024,16 @@ done"#;
 		.expect("repeat/concurrent shutdown hung");
 		let env = HashMap::new();
 		let error = kernel
-			.execute(
-				"ignored",
-				KernelExecuteOptions {
-					run_id: "after-shutdown".to_string(),
-					cwd: Path::new("."),
-					env: &env,
-					silent: false,
-					store_history: false,
-					cancellation: CancellationToken::new(),
-					on_chunk: None,
-					on_display: None,
-				},
-			)
+			.execute("ignored", KernelExecuteOptions {
+				run_id:        "after-shutdown".to_string(),
+				cwd:           Path::new("."),
+				env:           &env,
+				silent:        false,
+				store_history: false,
+				cancellation:  CancellationToken::new(),
+				on_chunk:      None,
+				on_display:    None,
+			})
 			.await
 			.expect_err("execute after shutdown must fail deterministically");
 		assert!(error.to_string().contains("not running"), "{error}");
@@ -1067,9 +1088,15 @@ done"#;
 			.await
 			.expect_err("deadline expiry fails startup");
 		let message = error.to_string();
-		assert!(message.contains("init timed out after 300ms"), "deadline provenance missing: {message}");
+		assert!(
+			message.contains("init timed out after 300ms"),
+			"deadline provenance missing: {message}"
+		);
 		assert!(message.contains("no runner frame"), "started-frame provenance missing: {message}");
-		assert!(message.contains("exited unexpectedly"), "underlying EOF reason was dropped: {message}");
+		assert!(
+			message.contains("exited unexpectedly"),
+			"underlying EOF reason was dropped: {message}"
+		);
 		assert!(started.elapsed() < Duration::from_secs(3), "deadline path was unbounded");
 		assert!(!kernel.is_alive(), "timed-out kernel survived");
 	}
@@ -1087,17 +1114,14 @@ done"#;
 		});
 		let started = Instant::now();
 		let error = kernel
-			.run_startup(
-				"init",
-				"ignored",
-				&HashMap::new(),
-				Duration::from_secs(60),
-				&cancellation,
-			)
+			.run_startup("init", "ignored", &HashMap::new(), Duration::from_secs(60), &cancellation)
 			.await
 			.expect_err("caller cancellation fails startup");
 		let message = error.to_string();
-		assert!(!message.contains("timed out"), "external cancel was blamed on the deadline: {message}");
+		assert!(
+			!message.contains("timed out"),
+			"external cancel was blamed on the deadline: {message}"
+		);
 		assert!(message.contains("init failed"), "startup label missing: {message}");
 		assert!(started.elapsed() < Duration::from_secs(5), "cancel path was slow");
 	}
@@ -1148,8 +1172,13 @@ done"#;
 		let message =
 			startup_failure("init", "Python kernel exited unexpectedly: boom", "boom\n", None, false);
 		assert_eq!(message.matches("boom").count(), 1, "stderr was duplicated: {message}");
-		let message =
-			startup_failure("init", "write failed", "trace\n", Some(Duration::from_millis(300)), false);
+		let message = startup_failure(
+			"init",
+			"write failed",
+			"trace\n",
+			Some(Duration::from_millis(300)),
+			false,
+		);
 		assert!(
 			message.starts_with("init timed out after 300ms (no runner frame): write failed"),
 			"{message}"
@@ -1171,27 +1200,20 @@ done"#;
 	fn extra_env_merges_over_runtime_env_and_pins_python() {
 		let runtime: HashMap<String, String> = HashMap::from([
 			("PATH".to_string(), "/bin".to_string()),
-			(languages::BRIDGE_URL_ENV.to_string(), "http://runtime".to_string()),
+			("ARAGENT_TEST_EXTRA".to_string(), "runtime".to_string()),
 		]);
 		let extra: HashMap<String, String> =
-			HashMap::from([(languages::BRIDGE_URL_ENV.to_string(), "http://extra".to_string())]);
+			HashMap::from([("ARAGENT_TEST_EXTRA".to_string(), "extra".to_string())]);
 		let env = build_child_env(&runtime, &extra);
-		// The host bridge var wins over any runtime copy: extra_env is
-		// the propagation channel the port fills from the host env.
-		assert_eq!(env.get(languages::BRIDGE_URL_ENV).map(String::as_str), Some("http://extra"));
+		// extra_env wins over any runtime copy: it is the host's
+		// explicit propagation channel.
+		assert_eq!(env.get("ARAGENT_TEST_EXTRA").map(String::as_str), Some("extra"));
 		assert_eq!(env.get("PATH").map(String::as_str), Some("/bin"));
 		assert_eq!(env.get("PYTHONUNBUFFERED").map(String::as_str), Some("1"));
-		assert!(languages::bridge_prelude_enabled(&env));
-		// Without the URL in either map the gate stays off (cold start
-		// parses the core prelude only).
-		assert!(!languages::bridge_prelude_enabled(&build_child_env(
-			&HashMap::from([("PATH".to_string(), "/bin".to_string())]),
-			&HashMap::new(),
-		)));
 	}
 
-	/// Echoes `$PI_TOOL_BRIDGE_URL` from the child process env back as a
-	/// stdout frame, so the test observes the env the child really got.
+	/// Echoes `$ARAGENT_TEST_EXTRA` from the child process env back as
+	/// a stdout frame, so the test observes the env the child really got.
 	/// Builtins only (no `sed`): the spawned env carries no `PATH`, so
 	/// external commands would not resolve.
 	const FAKE_ENV_ECHO: &str = r#"trap '' INT
@@ -1200,7 +1222,7 @@ while IFS= read -r line; do
     *'"id":"'*)
       rest=${line#*'"id":"'}
       id=${rest%%'"'*}
-      printf '{"type":"stdout","id":"%s","data":"bridge-url=%s secret=%s"}\n' "$id" "$PI_TOOL_BRIDGE_URL" "${OPENAI_API_KEY:-unset}"
+      printf '{"type":"stdout","id":"%s","data":"extra=%s secret=%s"}\n' "$id" "$ARAGENT_TEST_EXTRA" "${OPENAI_API_KEY:-unset}"
       printf '{"type":"done","id":"%s","status":"ok"}\n' "$id"
       ;;
   esac
@@ -1210,10 +1232,8 @@ done"#;
 	#[tokio::test]
 	async fn extra_env_reaches_child_process_env() {
 		let runtime: HashMap<String, String> = HashMap::new();
-		let extra: HashMap<String, String> = HashMap::from([(
-			languages::BRIDGE_URL_ENV.to_string(),
-			"http://127.0.0.1:9/bridge".to_string(),
-		)]);
+		let extra: HashMap<String, String> =
+			HashMap::from([("ARAGENT_TEST_EXTRA".to_string(), "extra-value".to_string())]);
 		let mut kernel = Kernel::spawn_process(
 			EvalLanguage::Py,
 			&["sh".to_string(), "-c".to_string(), FAKE_ENV_ECHO.to_string()],
@@ -1226,27 +1246,21 @@ done"#;
 		let result = {
 			let on_chunk = |chunk: &str| sink.push_str(chunk);
 			kernel
-				.execute(
-					"ignored",
-					KernelExecuteOptions {
-						run_id: "run-env".to_string(),
-						cwd: Path::new("."),
-						env: &env,
-						silent: false,
-						store_history: false,
-						cancellation: CancellationToken::new(),
-						on_chunk: Some(Box::new(on_chunk)),
-						on_display: None,
-					},
-				)
+				.execute("ignored", KernelExecuteOptions {
+					run_id:        "run-env".to_string(),
+					cwd:           Path::new("."),
+					env:           &env,
+					silent:        false,
+					store_history: false,
+					cancellation:  CancellationToken::new(),
+					on_chunk:      Some(Box::new(on_chunk)),
+					on_display:    None,
+				})
 				.await
 				.expect("execute")
 		};
 		assert_eq!(result.status, KernelStatus::Ok, "{result:?}");
-		assert!(
-			sink.contains("bridge-url=http://127.0.0.1:9/bridge"),
-			"extra_env did not reach the child: {sink:?}"
-		);
+		assert!(sink.contains("extra=extra-value"), "extra_env did not reach the child: {sink:?}");
 		// env_clear semantics: host secrets never cross unless the
 		// merged map carries them; the map built here does not.
 		assert!(sink.contains("secret=unset"), "unmerged env leaked to child: {sink:?}");
@@ -1260,78 +1274,15 @@ done"#;
 		dir
 	}
 
-	/// Boots a real Python kernel through `Kernel::start` (spawn, init,
-	/// core prelude, gated bridge prelude) with `extra` as the spawn
-	/// `extra_env`, then reports whether the bridge prelude loaded.
-	async fn bridge_loaded_probe(python: &Path, extra: HashMap<String, String>) -> bool {
-		let dir = probe_temp_dir();
-		let spawn = KernelSpawn {
-			language: EvalLanguage::Py,
-			runtime: InterpreterRuntime::new(python.to_path_buf(), HashMap::new()),
-			cwd: dir.clone(),
-			staging_dir: dir.clone(),
-			extra_env: extra,
-		};
-		let kernel = Kernel::start(spawn, CancellationToken::new())
-			.await
-			.expect("kernel start");
-		let mut sink = String::new();
-		let env = HashMap::new();
-		let result = {
-			let on_chunk = |chunk: &str| sink.push_str(chunk);
-			kernel
-				.execute(
-					"print('BRIDGE_LOADED', '__omp_prelude_bridge_loaded__' in globals())",
-					KernelExecuteOptions {
-						run_id: "run-probe".to_string(),
-						cwd: &dir,
-						env: &env,
-						silent: false,
-						store_history: false,
-						cancellation: CancellationToken::new(),
-						on_chunk: Some(Box::new(on_chunk)),
-						on_display: None,
-					},
-				)
-				.await
-				.expect("probe cell")
-		};
-		kernel.shutdown().await;
-		let _ = std::fs::remove_dir_all(&dir);
-		assert_eq!(result.status, KernelStatus::Ok, "probe cell failed: {sink:?}");
-		sink.contains("BRIDGE_LOADED True")
-	}
-
-	#[tokio::test]
-	async fn bridge_prelude_loads_only_when_url_present() {
-		let Some(python) = crate::shell::resolve_python3() else { return };
-		let with_url: HashMap<String, String> = HashMap::from([(
-			languages::BRIDGE_URL_ENV.to_string(),
-			"http://127.0.0.1:9/bridge".to_string(),
-		)]);
-		assert!(
-			bridge_loaded_probe(&python, with_url).await,
-			"bridge prelude must load when the URL is present"
-		);
-		assert!(
-			!bridge_loaded_probe(&python, HashMap::new()).await,
-			"absent URL: cold start parses the core prelude only"
-		);
-		let blank: HashMap<String, String> =
-			HashMap::from([(languages::BRIDGE_URL_ENV.to_string(), "  ".to_string())]);
-		assert!(
-			!bridge_loaded_probe(&python, blank).await,
-			"a blank URL counts as absent and must not load the bridge prelude"
-		);
-	}
-
 	/// The startup payload env is what the runner applies before cell
-	/// code runs: with the merged env the URL is visible in the child
-	/// during startup (prelude time); with an empty payload the runner
-	/// strips the managed key, which the control run observes.
+	/// code runs: with the merged env a managed key is visible in the
+	/// child during startup (prelude time); with an empty payload the
+	/// runner strips the managed key, which the control run observes.
 	#[tokio::test]
 	async fn startup_payload_env_reaches_runner_before_prelude() {
-		let Some(python) = crate::shell::resolve_python3() else { return };
+		let Some(python) = crate::shell::resolve_python3() else {
+			return;
+		};
 		let dir = probe_temp_dir();
 		let marker = dir.join("startup-env.txt");
 		let script =
@@ -1340,14 +1291,14 @@ done"#;
 		let merged = build_child_env(
 			&HashMap::new(),
 			&HashMap::from([(
-				languages::BRIDGE_URL_ENV.to_string(),
-				"http://127.0.0.1:9/bridge".to_string(),
+				"PI_SESSION_FILE".to_string(),
+				"/tmp/aragent-session.jsonl".to_string(),
 			)]),
 		);
 		let kernel = Kernel::spawn_process(EvalLanguage::Py, &argv, &dir, merged.clone())
 			.expect("python kernel spawn");
 		let probe = format!(
-			"import os\nopen({:?}, 'w').write(os.environ.get('PI_TOOL_BRIDGE_URL', 'MISSING'))",
+			"import os\nopen({:?}, 'w').write(os.environ.get('PI_SESSION_FILE', 'MISSING'))",
 			marker.display().to_string()
 		);
 		kernel
@@ -1356,8 +1307,8 @@ done"#;
 			.expect("startup probe with merged env");
 		assert_eq!(
 			std::fs::read_to_string(&marker).expect("startup marker"),
-			"http://127.0.0.1:9/bridge",
-			"bridge URL was not visible during startup execution"
+			"/tmp/aragent-session.jsonl",
+			"managed key was not visible during startup execution"
 		);
 		kernel
 			.run_startup(

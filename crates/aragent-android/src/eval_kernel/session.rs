@@ -1,9 +1,11 @@
-//! Retained kernel registry keyed by language, owner, session, cwd, interpreter.
+//! Retained kernel registry keyed by language, owner, session, cwd,
+//! interpreter.
 //!
 //! The runner mutates process-global cwd/sys.path, so a live kernel is never
 //! shared across directories. Multiple owners may register the same key; the
-//! kernel lives until the last owner slot is disposed. `reset` replaces only the
-//! requested language/session kernel and is destructive to concurrent sharers.
+//! kernel lives until the last owner slot is disposed. `reset` replaces only
+//! the requested language/session kernel and is destructive to concurrent
+//! sharers.
 
 use std::{
 	collections::HashMap,
@@ -25,10 +27,10 @@ use super::{
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct KernelKey {
-	pub language: EvalLanguage,
-	pub owner: Option<String>,
-	pub session_id: String,
-	pub cwd: PathBuf,
+	pub language:    EvalLanguage,
+	pub owner:       Option<String>,
+	pub session_id:  String,
+	pub cwd:         PathBuf,
 	pub interpreter: Option<String>,
 }
 
@@ -46,8 +48,8 @@ impl KernelKey {
 }
 
 struct Slot {
-	key: KernelKey,
-	kernel: AsyncMutex<Option<Arc<Kernel>>>,
+	key:          KernelKey,
+	kernel:       AsyncMutex<Option<Arc<Kernel>>>,
 	/// Last acquire/execute instant as unix-millis (0 = never).
 	/// Sync atomic so lease Drop can stamp without awaiting and
 	/// eviction can read under the registry lock. Stamped at slot
@@ -56,7 +58,7 @@ struct Slot {
 	/// In-flight acquisitions + executions. Held via [`BusyLease`]
 	/// (RAII): dropping the future that owns the lease releases it,
 	/// so a cancelled turn can never leak the counter.
-	busy: AtomicU64,
+	busy:         AtomicU64,
 }
 
 /// RAII busy lease on one slot. Created by the registry's private
@@ -92,7 +94,9 @@ impl Drop for BusyLease {
 
 impl Slot {
 	fn stamp_now(&self) {
-		self.last_used_ms.store(aragent_engine::now_ms(), Ordering::SeqCst);
+		self
+			.last_used_ms
+			.store(aragent_engine::now_ms(), Ordering::SeqCst);
 	}
 
 	fn last_used_ms(&self) -> u64 {
@@ -120,13 +124,16 @@ impl SessionRegistry {
 	/// mid-flight.
 	fn lease(&self, key: &KernelKey) -> BusyLease {
 		let storage = key.storage_key();
-		let mut slots = self.slots.lock().unwrap_or_else(|poison| poison.into_inner());
+		let mut slots = self
+			.slots
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner());
 		let slot = Arc::clone(slots.entry(storage).or_insert_with(|| {
 			Arc::new(Slot {
-				key: key.clone(),
-				kernel: AsyncMutex::new(None),
+				key:          key.clone(),
+				kernel:       AsyncMutex::new(None),
 				last_used_ms: AtomicU64::new(aragent_engine::now_ms()),
-				busy: AtomicU64::new(0),
+				busy:         AtomicU64::new(0),
 			})
 		}));
 		// Increment + stamp while still holding the registry lock:
@@ -151,6 +158,7 @@ impl SessionRegistry {
 		extra_env: HashMap<String, String>,
 		reset: bool,
 		cancellation: CancellationToken,
+		startup_timeout: Option<std::time::Duration>,
 	) -> Result<(Arc<Kernel>, BusyLease), EvalError> {
 		// One lease spans boot AND the caller's execution: the
 		// returned lease is bound to the exact slot the kernel was
@@ -159,7 +167,16 @@ impl SessionRegistry {
 		let lease = self.lease(&key);
 		let slot = Arc::clone(lease.slot());
 		let kernel = self
-			.acquire_inner(&slot, staging_dir, &key, runtime, extra_env, reset, cancellation)
+			.acquire_inner(
+				&slot,
+				staging_dir,
+				&key,
+				runtime,
+				extra_env,
+				reset,
+				cancellation,
+				startup_timeout,
+			)
 			.await?;
 		Ok((kernel, lease))
 	}
@@ -173,6 +190,7 @@ impl SessionRegistry {
 		extra_env: HashMap<String, String>,
 		reset: bool,
 		cancellation: CancellationToken,
+		startup_timeout: Option<std::time::Duration>,
 	) -> Result<Arc<Kernel>, EvalError> {
 		let mut guard = slot.kernel.lock().await;
 		if reset {
@@ -198,7 +216,10 @@ impl SessionRegistry {
 			staging_dir: staging_dir.to_path_buf(),
 			extra_env,
 		};
-		let kernel = Arc::new(Kernel::start(spawn, cancellation).await?);
+		let kernel = Arc::new(match startup_timeout {
+			Some(timeout) => Kernel::start_with_timeout(spawn, cancellation, timeout).await?,
+			None => Kernel::start(spawn, cancellation).await?,
+		});
 		*guard = Some(Arc::clone(&kernel));
 		drop(guard);
 		slot.stamp_now();
@@ -208,13 +229,19 @@ impl SessionRegistry {
 	/// Remove and shut down every kernel owned by `owner`.
 	pub async fn dispose_owner(&self, owner: Option<&str>) {
 		let removed: Vec<Arc<Slot>> = {
-			let mut slots = self.slots.lock().unwrap_or_else(|poison| poison.into_inner());
+			let mut slots = self
+				.slots
+				.lock()
+				.unwrap_or_else(|poison| poison.into_inner());
 			let keys: Vec<String> = slots
 				.iter()
 				.filter(|(_, slot)| slot.key.owner.as_deref() == owner)
 				.map(|(key, _)| key.clone())
 				.collect();
-			keys.into_iter().filter_map(|key| slots.remove(&key)).collect()
+			keys
+				.into_iter()
+				.filter_map(|key| slots.remove(&key))
+				.collect()
 		};
 		for slot in removed {
 			if let Some(kernel) = slot.kernel.lock().await.take() {
@@ -225,7 +252,10 @@ impl SessionRegistry {
 
 	pub async fn dispose_all(&self) {
 		let removed: Vec<Arc<Slot>> = {
-			let mut slots = self.slots.lock().unwrap_or_else(|poison| poison.into_inner());
+			let mut slots = self
+				.slots
+				.lock()
+				.unwrap_or_else(|poison| poison.into_inner());
 			slots.drain().map(|(_, slot)| slot).collect()
 		};
 		for slot in removed {
@@ -238,7 +268,10 @@ impl SessionRegistry {
 	/// Test-only introspection used by `port.rs` owner-isolation tests.
 	#[cfg(test)]
 	pub fn retained_count(&self, owner: Option<&str>) -> usize {
-		let slots = self.slots.lock().unwrap_or_else(|poison| poison.into_inner());
+		let slots = self
+			.slots
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner());
 		slots
 			.values()
 			.filter(|slot| slot.key.owner.as_deref() == owner)
@@ -257,7 +290,10 @@ impl SessionRegistry {
 		let idle_ms = idle.as_millis() as u64;
 		let now_ms = aragent_engine::now_ms();
 		let removed: Vec<Arc<Slot>> = {
-			let mut slots = self.slots.lock().unwrap_or_else(|poison| poison.into_inner());
+			let mut slots = self
+				.slots
+				.lock()
+				.unwrap_or_else(|poison| poison.into_inner());
 			let stale: Vec<String> = slots
 				.iter()
 				.filter(|(_, slot)| {
@@ -273,9 +309,7 @@ impl SessionRegistry {
 					slot.busy.load(Ordering::SeqCst) == 0
 						&& now_ms.saturating_sub(slot.last_used_ms()) >= idle_ms
 				});
-				if still_stale
-					&& let Some(slot) = slots.remove(&storage)
-				{
+				if still_stale && let Some(slot) = slots.remove(&storage) {
 					removed.push(slot);
 				}
 			}
@@ -290,7 +324,6 @@ impl SessionRegistry {
 		}
 		evicted
 	}
-
 }
 
 /// Normalized cwd for keying: canonicalized when possible, never empty.
@@ -311,14 +344,20 @@ mod tests {
 	#[test]
 	fn keys_separate_cwd_interpreter_and_owner() {
 		let key = |cwd: &str, interpreter: Option<&str>, owner: Option<&str>| KernelKey {
-			language: EvalLanguage::Py,
-			owner: owner.map(str::to_string),
-			session_id: "s".to_string(),
-			cwd: PathBuf::from(cwd),
+			language:    EvalLanguage::Py,
+			owner:       owner.map(str::to_string),
+			session_id:  "s".to_string(),
+			cwd:         PathBuf::from(cwd),
 			interpreter: interpreter.map(str::to_string),
 		};
 		assert_ne!(key("/a", None, None).storage_key(), key("/b", None, None).storage_key());
-		assert_ne!(key("/a", Some("py"), None).storage_key(), key("/a", Some("py3"), None).storage_key());
-		assert_ne!(key("/a", None, Some("x")).storage_key(), key("/a", None, Some("y")).storage_key());
+		assert_ne!(
+			key("/a", Some("py"), None).storage_key(),
+			key("/a", Some("py3"), None).storage_key()
+		);
+		assert_ne!(
+			key("/a", None, Some("x")).storage_key(),
+			key("/a", None, Some("y")).storage_key()
+		);
 	}
 }

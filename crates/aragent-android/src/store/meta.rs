@@ -1,5 +1,5 @@
 use std::{
-	fs::{self, File, OpenOptions},
+	fs::{self, File},
 	io::BufReader,
 	path::{Path, PathBuf},
 };
@@ -7,9 +7,10 @@ use std::{
 use aragent_engine::{EventKind, JournalEvent, SessionHeader, SessionSummary};
 use serde::{Deserialize, Serialize};
 
-use super::journal::{MAX_EVENT_LINE_BYTES, read_header_bounded, read_line_capped, read_line_into};
 use super::{
-	MAX_HEADER_BYTES, MAX_JOURNAL_BYTES, file_modified_ms, set_file_mode, sync_dir, unique_id,
+	MAX_HEADER_BYTES, MAX_JOURNAL_BYTES, file_modified_ms,
+	journal::{MAX_EVENT_LINE_BYTES, read_header_bounded, read_line_capped, read_line_into},
+	set_file_mode, unique_id,
 };
 
 fn is_false(value: &bool) -> bool {
@@ -23,14 +24,14 @@ fn is_false(value: &bool) -> bool {
 /// in-memory copy, so a stale sidecar self-heals on the next list.
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct SessionMeta {
-	pub(crate) journal_len: u64,
-	pub(crate) title: Option<String>,
+	pub(crate) journal_len:      u64,
+	pub(crate) title:            Option<String>,
 	pub(crate) first_user_title: Option<String>,
 	pub(crate) last_activity_at: Option<u64>,
-	pub(crate) message_count: u64,
-	pub(crate) model: Option<String>,
+	pub(crate) message_count:    u64,
+	pub(crate) model:            Option<String>,
 	#[serde(default, skip_serializing_if = "is_false")]
-	pub(crate) corrupt: bool,
+	pub(crate) corrupt:          bool,
 }
 
 impl SessionMeta {
@@ -97,19 +98,19 @@ pub(crate) fn read_meta(path: &Path) -> Option<SessionMeta> {
 	let data = fs::read(path).ok()?;
 	serde_json::from_slice(&data).ok()
 }
+/// Cache sidecar write: temp file + atomic rename, deliberately
+/// without `sync_all`/`sync_dir` — the meta cache is advisory
+/// (`journal_len` mismatch triggers recompute on list), so power
+/// loss can at worst lose the cache, never journal data.
 pub(crate) fn write_meta(path: &Path, meta: &SessionMeta) -> std::io::Result<()> {
 	let tmp_path = path.with_extension(format!("{}.tmp", unique_id("meta")));
 	let result = (|tmp_path: &Path| -> std::io::Result<()> {
 		let data = serde_json::to_string(meta)
 			.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
 		fs::write(tmp_path, data.as_bytes())?;
-		OpenOptions::new().write(true).open(tmp_path)?.sync_all()?;
 		set_file_mode(tmp_path);
 		fs::rename(tmp_path, path)?;
 		set_file_mode(path);
-		if let Some(parent) = path.parent() {
-			let _ = sync_dir(parent);
-		}
 		Ok(())
 	})(&tmp_path);
 	if result.is_err() {
@@ -280,7 +281,7 @@ mod tests {
 	fn assistant(model: Option<&str>, synthetic: bool) -> EventKind {
 		EventKind::AssistantMessage {
 			turn_id: "t-1".to_string(),
-			data: aragent_engine::AssistantMessageData {
+			data:    aragent_engine::AssistantMessageData {
 				text: String::new(),
 				tool_calls: Vec::new(),
 				reasoning: String::new(),
