@@ -48,8 +48,9 @@ pub(crate) enum GateWait<T> {
 /// stale prompts (NotFound once answered).
 pub(crate) struct PendingEntry<T> {
 	sender: oneshot::Sender<T>,
-	/// Prompt not yet emitted (registered while backgrounded);
-	/// taken and emitted on the next foreground transition.
+	/// Latest prompt for this pending entry, retained after emission
+	/// so a foreground transition can re-emit it (the UI drops
+	/// approval/ask state while backgrounded).
 	prompt: Option<AgentEvent>,
 }
 
@@ -88,7 +89,7 @@ impl<T> PendingGate<T> {
 	) -> Option<(String, oneshot::Receiver<T>)> {
 		let request_id = unique_id(id_prefix);
 		let (sender, receiver) = oneshot::channel();
-		let mut event = Some(make_event(request_id.clone()));
+		let event = make_event(request_id.clone());
 		let emit_now = {
 			let mut pending = self.lock_pending();
 			if pending.len() >= self.max_pending {
@@ -96,17 +97,15 @@ impl<T> PendingGate<T> {
 			}
 			// Foreground read and insert are atomic w.r.t.
 			// `set_foreground`: either the entry lands before a
-			// foreground transition takes queued prompts (prompt
-			// stays in the entry), or after (emitted below).
+			// foreground transition re-emits queued prompts, or
+			// after (emitted below). The clone stays in the entry
+			// so foreground transitions can re-emit it.
 			let foreground = self.foreground.load(Ordering::SeqCst);
-			let prompt = if foreground { None } else { event.take() };
-			pending.insert(request_id.clone(), PendingEntry { sender, prompt });
+			pending.insert(request_id.clone(), PendingEntry { sender, prompt: Some(event.clone()) });
 			foreground
 		};
 		if emit_now {
-			if let Some(event) = event {
-				self.sink.emit(event);
-			}
+			self.sink.emit(event);
 		}
 		Some((request_id, receiver))
 	}
@@ -152,17 +151,18 @@ impl<T> PendingGate<T> {
 	}
 
 	/// Records foreground state without deciding queued entries
-	/// (Q3). On foreground return, prompts held for backgrounded
-	/// registrations are taken under the lock and emitted outside
-	/// it so the UI can answer them.
+	/// (Q3). On a foreground return transition, retained prompts for
+	/// all still-pending entries are cloned under the lock and
+	/// emitted outside it so the UI can re-display prompts cleared
+	/// while backgrounded.
 	pub(crate) fn set_foreground(&self, active: bool) {
 		let prompts: Vec<AgentEvent> = {
-			let mut pending = self.lock_pending();
-			self.foreground.store(active, Ordering::SeqCst);
-			if active {
+			let pending = self.lock_pending();
+			let was_foreground = self.foreground.swap(active, Ordering::SeqCst);
+			if active && !was_foreground {
 				pending
-					.values_mut()
-					.filter_map(|entry| entry.prompt.take())
+					.values()
+					.filter_map(|entry| entry.prompt.clone())
 					.collect()
 			} else {
 				Vec::new()
@@ -274,6 +274,37 @@ mod tests {
 		queue.set_foreground(true);
 		tokio::time::sleep(Duration::from_millis(20)).await;
 		assert_eq!(sink.events.lock().expect("events").len(), 1);
+		let pending_id = queue
+			.gate
+			.pending_ids()
+			.into_iter()
+			.next()
+			.expect("pending request");
+		queue.respond(&pending_id, true).expect("respond");
+		assert_eq!(handle.await.expect("join"), ApprovalDecision::Allow);
+	}
+
+	#[tokio::test]
+	async fn foreground_return_reemits_still_pending_prompt_once_per_transition() {
+		let sink = Arc::new(RecordingSink::default());
+		let queue = ApprovalQueue::new(sink.clone());
+		queue.set_foreground(true);
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		let queue_clone = queue.clone();
+		let handle = tokio::spawn(async move { queue_clone.request(prompt(), rx).await });
+		for _ in 0..100 {
+			if !sink.events.lock().expect("events").is_empty() && !queue.gate.pending_ids().is_empty()
+			{
+				break;
+			}
+			tokio::time::sleep(Duration::from_millis(1)).await;
+		}
+		assert_eq!(sink.events.lock().expect("events").len(), 1);
+		queue.set_foreground(false);
+		queue.set_foreground(true);
+		assert_eq!(sink.events.lock().expect("events").len(), 2);
+		queue.set_foreground(true);
+		assert_eq!(sink.events.lock().expect("events").len(), 2);
 		let pending_id = queue
 			.gate
 			.pending_ids()

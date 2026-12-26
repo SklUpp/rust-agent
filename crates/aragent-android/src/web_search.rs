@@ -377,9 +377,11 @@ fn parse_duckduckgo_html(html: &str, limit: usize) -> Result<String> {
 			rest = after_title;
 			continue;
 		};
-		let snippet = match after_title.find("result__snippet") {
+		let result_end = after_title.find("result__a").unwrap_or(after_title.len());
+		let result_block = &after_title[..result_end];
+		let snippet = match result_block.find("result__snippet") {
 			Some(spos) => {
-				let s_after = &after_title[spos..];
+				let s_after = &result_block[spos..];
 				match (s_after.find('>'), s_after.find("</a>")) {
 					(Some(open_end), Some(snippet_close)) if open_end < snippet_close => {
 						let raw = &s_after[open_end + 1..snippet_close];
@@ -561,6 +563,9 @@ async fn read_bounded_body(
 	}
 	let mut buf: Vec<u8> = Vec::new();
 	while let Some(chunk) = response.chunk().await.map_err(|error| {
+		if error.is_timeout() {
+			return ApiError::new(ErrorCode::Timeout, format!("{source} response read timed out"));
+		}
 		ApiError::new(
 			ErrorCode::Network,
 			crate::router::redact_text(api_key, &format!("{source} response read failed: {error}")),
@@ -849,6 +854,20 @@ mod tests {
 		assert!(!capped.contains("[2]"), "{capped}");
 		let error = parse_duckduckgo_html("<p>no results</p>", 5).expect_err("no results");
 		assert_eq!(error.code, ErrorCode::Unavailable);
+	}
+
+	#[test]
+	fn duckduckgo_parser_does_not_steal_next_results_snippet() {
+		let html = r##"
+<a class="result__a" href="https://first.example/x">First</a>
+<a class="result__a" href="https://second.example/y">Second</a>
+<a class="result__snippet" href="https://second.example/y">Second snippet</a>
+"##;
+		let text = parse_duckduckgo_html(html, 10).expect("parsed");
+		let first = text.split("[2]").next().expect("first block");
+		assert!(!first.contains("Second snippet"), "{text}");
+		assert!(text.contains("[2] Second\n    https://second.example/y"), "{text}");
+		assert!(text.contains("Second snippet"), "{text}");
 	}
 
 	#[tokio::test]
