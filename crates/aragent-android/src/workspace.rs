@@ -310,33 +310,82 @@ impl AppPrivateWorkspace {
 			return slice_read_ranges(&text, &merged);
 		}
 		// Past the whole-file cap the bounded read would stop at the
-		// cap (plus its marker), so stream each range with the same
-		// windowed reader as `read_text_sync` and count total lines
-		// discarding them — never materializing the whole file.
-		let total_lines = {
-			let file = fs::File::open(&target).map_err(io_error)?;
-			let mut reader = BufReader::new(file);
-			let mut count = 0usize;
-			while next_line_bounded(&mut reader, 0)
-				.map_err(io_error)?
-				.is_some()
-			{
-				count += 1;
-			}
-			count
-		};
+		// cap (plus its marker), so stream all merged ranges in ONE
+		// forward pass over a shared reader (ranges are ascending and
+		// disjoint): skip lines between ranges discarding them,
+		// collect each range bounded by the cap like `read_windowed`
+		// (truncation marker included), then scan to EOF once for
+		// `total_lines` — never O(ranges × file), never whole-file.
+		let cap = MAX_READ_BYTES as usize;
+		let file = fs::File::open(&target).map_err(io_error)?;
+		let mut reader = BufReader::new(file);
+		let mut line_no = 1usize; // next line to pull (1-based)
+		let mut eof = false;
 		let mut slices = Vec::with_capacity(merged.len());
 		for range in merged {
-			if range.start > total_lines {
+			while !eof && line_no < range.start {
+				match next_line_bounded(&mut reader, 0).map_err(io_error)? {
+					Some(_) => line_no += 1,
+					None => eof = true,
+				}
+			}
+			if eof {
 				slices.push(ReadRangeSlice { range, content: String::new() });
 				continue;
 			}
-			let skip = range.start.saturating_sub(1);
-			let limit = range.end.map(|end| end - range.start + 1);
-			let content = read_windowed(&target, skip, limit)?;
+			let take = range.end.map_or(usize::MAX, |end| end - range.start + 1);
+			let mut content = String::new();
+			let mut collected = 0usize;
+			let mut emitted = 0usize;
+			let mut truncated = false;
+			while emitted < take && !eof {
+				let budget = cap.saturating_sub(collected);
+				if budget == 0 {
+					truncated = true;
+					break;
+				}
+				let Some((bytes, overflow)) =
+					next_line_bounded(&mut reader, budget).map_err(io_error)?
+				else {
+					eof = true;
+					break;
+				};
+				let line = match std::str::from_utf8(&bytes) {
+					Ok(text) => text.to_owned(),
+					Err(error) if overflow && error.error_len().is_none() => {
+						std::str::from_utf8(&bytes[..error.valid_up_to()])
+							.expect("valid prefix")
+							.to_owned()
+					},
+					Err(_) => return Err(ApiError::invalid_request("file is not valid UTF-8")),
+				};
+				content.push_str(&line);
+				collected += line.len();
+				emitted += 1;
+				line_no += 1;
+				if overflow {
+					truncated = true;
+					break;
+				}
+			}
+			if truncated && !content.is_empty() {
+				if !content.ends_with('\n') {
+					content.push('\n');
+				}
+				content.push_str(&format!(
+					"[truncated: {} MiB read cap reached]",
+					MAX_READ_BYTES / (1024 * 1024)
+				));
+			}
 			slices.push(ReadRangeSlice { range, content });
 		}
-		Ok(ReadRangesResult { total_lines, slices })
+		while !eof {
+			match next_line_bounded(&mut reader, 0).map_err(io_error)? {
+				Some(_) => line_no += 1,
+				None => eof = true,
+			}
+		}
+		Ok(ReadRangesResult { total_lines: line_no.saturating_sub(1), slices })
 	}
 }
 
@@ -1514,9 +1563,11 @@ mod tests {
 			.read_ranges(
 				"big.txt",
 				&[
+					// Deliberately unsorted: merged ascending, then
+					// streamed in one forward pass.
+					LineRange { start: 1_100_002, end: Some(1_100_002) },
 					LineRange { start: 2, end: Some(3) },
 					LineRange { start: 1_100_000, end: Some(1_100_000) },
-					LineRange { start: 1_100_001, end: Some(1_100_002) },
 				],
 			)
 			.await

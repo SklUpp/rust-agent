@@ -113,6 +113,7 @@ impl ParsedTarget {
 	}
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 struct ReadArgs {
 	path: String,
@@ -188,6 +189,7 @@ fn split_read_target(raw: &str) -> Result<Option<ParsedTarget>> {
 /// Legacy single-range view of [`split_read_target`], kept for the
 /// D3 tests: a multi-range selector is an error here, never a
 /// silently narrowed first range.
+#[cfg(test)]
 fn split_read_selector(raw: &str) -> Result<Option<ReadArgs>> {
 	let Some(target) = split_read_target(raw)? else {
 		return Ok(None);
@@ -271,7 +273,8 @@ fn parse_read_request(args: &Value) -> Result<Vec<ParsedTarget>> {
 		}
 		return Ok(targets);
 	}
-	if let Some(selected) = split_read_target(raw)? {
+	let single = &parts[0];
+	if let Some(selected) = split_read_target(single)? {
 		if offset.is_some() || limit.is_some() {
 			return Err(ApiError::invalid_request(
 				"inline line selector in path cannot be combined with offset/limit arguments",
@@ -281,8 +284,8 @@ fn parse_read_request(args: &Value) -> Result<Vec<ParsedTarget>> {
 	}
 	validate_read_range(offset, limit)?;
 	Ok(vec![ParsedTarget {
-		raw: raw.to_owned(),
-		path: raw.to_owned(),
+		raw: single.clone(),
+		path: single.clone(),
 		kind: TargetKind::Window { offset, limit },
 	}])
 }
@@ -603,7 +606,7 @@ mod tests {
 
 	#[test]
 	fn colon_containing_paths_are_not_selectors() {
-		for path in ["a:b.txt", "dir/a:1x", "dir/a:", "C:/x.txt"] {
+		for path in ["a:b.txt", "dir/a:1x", "dir/a:", "C:/x.txt", "a.txt:10+", "a.txt:10+L"] {
 			assert!(split_read_selector(path).expect("parse").is_none(), "{path}");
 			assert!(valid(json!({"path": path})), "{path}");
 		}
@@ -661,6 +664,13 @@ mod tests {
 		assert_eq!(split_path_list(r"a\;b;c"), vec!["a;b", "c"]);
 		assert_eq!(split_path_list("a.txt; b.txt "), vec!["a.txt", "b.txt"]);
 		assert_eq!(split_path_list("only.txt"), vec!["only.txt"]);
+		// A single escaped path resolves through the splitter result.
+		let semi = parse_read_request(&json!({"path": r"a\;b.txt"})).expect("parse");
+		assert_eq!(semi.len(), 1);
+		assert_eq!(semi[0].path, "a;b.txt");
+		let back = parse_read_request(&json!({"path": r"a\\b.txt"})).expect("parse");
+		assert_eq!(back.len(), 1);
+		assert_eq!(back[0].path, r"a\b.txt");
 		assert!(invalid(json!({"path": "a.txt;;b.txt"})).contains("empty"));
 		assert!(invalid(json!({"path": "a.txt;b.txt", "offset": 1})).contains("offset"));
 		assert!(valid(json!({"path": "a.txt;b.txt:1-2"})));
@@ -719,6 +729,25 @@ mod tests {
 					.expect("note")
 					.contains("Could not read missing.txt"))
 		);
+	}
+
+	#[tokio::test]
+	async fn escaped_single_paths_read_the_unescaped_file() {
+		let ctx = test_ctx(&[("a;b.txt", "semi\n"), (r"a\b.txt", "back\n")]);
+		let semi = ReadTool
+			.execute(&ctx, json!({"path": r"a\;b.txt"}))
+			.await
+			.expect("escaped semicolon");
+		assert!(semi.ok);
+		assert_eq!(semi.content.as_deref(), Some("semi\n"));
+		assert_eq!(semi.details.expect("details")["displayReadTargets"], json!(["a;b.txt"]));
+		let back = ReadTool
+			.execute(&ctx, json!({"path": r"a\\b.txt"}))
+			.await
+			.expect("escaped backslash");
+		assert!(back.ok);
+		assert_eq!(back.content.as_deref(), Some("back\n"));
+		assert_eq!(back.details.expect("details")["displayReadTargets"], json!([r"a\b.txt"]));
 	}
 
 	#[tokio::test]

@@ -322,9 +322,8 @@ fn parse_line_range_chunk(chunk: &str) -> Result<Option<LineRange>> {
 	let start = selector_number(digits)?;
 	if is_count {
 		if rhs.is_empty() {
-			return Err(ApiError::invalid_request(
-				"read path selector range count must be at least 1 (e.g. :10+5)",
-			));
+			// `N+` with no count is not selector-shaped: literal path.
+			return Ok(None);
 		}
 		let count = selector_number(rhs)?;
 		if count == 0 {
@@ -2494,7 +2493,7 @@ mod tests {
 				.message
 				.contains("1-based")
 		);
-		for literal in ["", "abc", "1x", "-3", "1,,2", "10:20"] {
+		for literal in ["", "abc", "1x", "-3", "1,,2", "10:20", "10+", "10+L"] {
 			assert_eq!(parse_line_ranges(literal).expect("parse"), None, "{literal}");
 		}
 		assert!(merge_line_ranges(&[]).is_err());
