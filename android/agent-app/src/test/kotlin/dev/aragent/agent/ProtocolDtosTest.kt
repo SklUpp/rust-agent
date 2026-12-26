@@ -120,13 +120,14 @@ class ProtocolDtosTest {
 
     @Test
     fun sessionStatusResultRejectsMalformedSignal() {
-        // String-typed booleans and missing required fields must fail
-        // decoding (callers map failure to inconclusive, never stale) —
-        // the strictness the old hand-rolled JsonObject helpers enforced.
+        // A non-boolean signal value and missing required fields must fail
+        // decoding (callers map failure to inconclusive, never stale).
+        // Note: kotlinx.serialization accepts quoted boolean literals just
+        // like the old JsonPrimitive.booleanOrNull helper did.
         assertTrue(
             runCatching {
                 Json.decodeFromJsonElement<SessionStatusResult>(
-                    Json.parseToJsonElement("""{"running":"false","active":true,"matched":true}"""),
+                    Json.parseToJsonElement("""{"running":"maybe","active":true,"matched":true}"""),
                 )
             }.isFailure,
         )
