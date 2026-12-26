@@ -15,12 +15,14 @@ domain: android
 `docs/architecture/design-patterns.md` §18; инвентарь facts здесь — полный.
 
 **Цель vs Факт (обязательно читать так).** **Цель** — подтверждённые
-решения пользователя ниже; реализация pending, если не сказано иное.
-**Факт** — что реально в коде сейчас (цитаты `file:line`); код и тесты —
-единственный источник факта. Разрыв «цель — не реализовано» фиксируется
-явно (§3), а не выдаётся за работающее поведение. UI не выдумывает
-отсутствующие данные: details-зависимые facts рендерятся только когда
-бэкенд их отдаёт.
+решения пользователя ниже; основная UI/бэкенд-реализация подтверждена
+кодом/ревью через `171dadd7` и L10b remainder `bbe346d8`, остаточные
+разрывы и открытые вопросы — §2/§3.4 (не считать всё в §1 реализованным
+по умолчанию). **Факт** — что реально в коде сейчас (цитаты `file:line`);
+код и тесты — единственный источник факта. Разрыв «цель — не реализовано»
+фиксируется явно (§2/§3), а не выдаётся за работающее поведение. UI не
+выдумывает отсутствующие данные: details-зависимые facts рендерятся
+только когда бэкенд их отдаёт.
 
 ## 1. Цель: нормы контейнеров (подтверждено 2026-12-26)
 
@@ -63,10 +65,13 @@ Prototype.html` (интерактивный HTML). Полный предыдущ
   но не должны превращаться в отдельные несвязанные layout-реализации.
   Строгое следование эскизу не самоцель: структура должна оставаться
   единой и не разваливаться от особых случаев.
-- **Факт (2026-12-26, рабочее дерево):** `core/ui/BlockContainers.kt` и
-  `Tokens.kt` (`blockMaxHeight = 280.dp`, `LocalBlockMaxHeight`) уже
-  добавлены; интеграция `chat-ui`/`agent-app` идёт отдельным пакетом и
-  пока не считается подтверждённой.
+- **Факт (2026-12-26, `171dadd7`):** `core/ui/BlockContainers.kt` и
+  `Tokens.kt` (`blockMaxHeight = 280.dp`, `LocalBlockMaxHeight`) добавлены
+  и интегрированы: тул-/thinking-карточки в `core/chat-ui` переведены на
+  `BlockStack`/`BlockSlot`/`ScrollableBlockBody`/`UnifiedBlockCard`
+  (`9fea897f`, `dbf52471`), текст агента — bare `BlockSlot` (`fdd975a2`),
+  `AgentChatScreen` прокидывает `blockMaxHeight` и `stripeColors`.
+  Остаточные расхождения прототипа/плана перечислены в §2.
 
 ### 1.1 Связанные контейнеры input/output у тул-блоков
 
@@ -95,8 +100,11 @@ Prototype.html` (интерактивный HTML). Полный предыдущ
 - Текст **Proposed убирается**: staged diff-контейнеры `ast_edit`
   выделяются **warning-полосой** (3px, цвет из `AragentStripeColors.staged`)
   на нейтральном фоне `surfaceContainerLow`, без жёлтой заливки и без
-  подписи «Proposed» (по reference-прототипу). Прежний warning-тинт 12%
-  в коде заменяется на полосу при реализации UI-пакета.
+  подписи «Proposed» (по reference-прототипу). **Факт (`171dadd7`):**
+  fill и полоса перенесены на контейнер `BlockSlot`
+  (`containerFill`/`leadingRailColor`), старый `StagedDiffContainer`
+  удалён; полоса идёт по ведущему краю всего diff-контейнера (RTL-aware)
+  и не скроллится вместе с содержимым.
 
 ### 1.2 Правила по инструментам
 
@@ -175,16 +183,16 @@ design-patterns); пустые/default значения не рендерятс�
 
 | Инструмент | Compact facts (Цель) | Факт сейчас |
 |---|---|---|
-| `bash`/`shell` | Контейнер команды (свёрнуто — первая строка команды, без переноса и ellipsis); `timeout` не-default — `⏱ <N>s`; `pty`/`async` — иконки; при наличии details — компактные exit/timeout-суффиксы | Бэкенд `bash.rs` теперь отдаёт `exitCode`/`timedOut`/timeout-поля/`wallTimeMs` (рабочее дерево); UI-потребление и cancel-чанк ещё pending (§3.2) |
-| `eval` | Контейнер кода (свёрнуто — первая строка); `timeout` не-default — `⏱ <N>s`; `reset` — иконка | Команда/код в шапке; compact-иконки ещё не перенесены полностью |
-| `grep` | `case`/`gitignore`/`multiline` — иконки; числа `skip`, `ctx`, `limit` без слов `pattern limit` | Факт: старые текстовые facts (`case:insensitive`, `gitignore:false`, `skip:N`, `context:N`, `limit:N`); счётчики matches/skipped клиентские |
-| `glob` | `limit <N>` + иконка `gitignore`; count/relpath в шапке | Факт: `limit:N`, `gitignore:false`; compact-вид pending |
-| `web_search` | Короткое значение `recency` + `limit <N>` | Факт: `recency:<value>`, `limit:N`/`num_search_results`; compact-вид pending |
-| `ast_grep` | `<pat>` + `skip <N>` | Факт: `skip:N`; compact-вид pending |
-| `ask` | Без `N`/`multi` facts; свёрнуто — первый вопрос с обрезкой; у вопросов с готовыми вариантами есть «Свой вариант…» (radio/checkbox + input, валидация, `✓ Свой вариант: <текст>` в read-only карточке) | Факт: `N` и `multi` ещё в facts (`ToolPresentation.kt`); custom-вариант пока только в прототипе, в Compose pending |
-| `todo` | `done+current/total` и отдельно `N blocked` (например `9/10 1 blocked`); операция `op` не входит в компактную шапку | Факт: `done/total` + `op`; blocked пока смешан с active; формула §1.2 pending |
-| `read` | В шапке только `Read N files` (или `Read (N files)` по локали); output — `path:ranges` | Факт: счётчик есть, ranges в теле, multi-target/details pending (§3.1) |
-| `edit`/`ast_edit`/`write` (`apply_patch` — режим edit, в UI как `Edit` multi-file) | Путь/файлы; ASCII `+A/-R`; staged `ast_edit` — warning-полоса без жёлтой заливки и без «Proposed»; отдельной карточки `ApplyPatch` нет | Факт: путь + diff-статистика есть; текста «Proposed» уже нет, но пока рендерится warning-тинт 12% вместо полосы; multi-file batch/perFileResults pending (§3.3); `apply_patch` отдельной строкой не рендерится |
+| `bash`/`shell` | Контейнер команды (свёрнуто — первая строка команды, без переноса и ellipsis); `timeout` не-default — `⏱ <N>s`; `pty`/`async` — иконки; при наличии details — компактные exit/timeout-суффиксы | `detailsFactsOf` потребляет `exitCode`/`timedOut`/`cancelled`/`timeoutSeconds`/`requestedTimeoutSeconds`/`timeoutDisabled`/`wallTimeMs` (`3fe7275f`); backend `bash.rs` отдаёт эти поля (`3b777f37`), cancel partial — `7ab83cf1`/`5912efa3`; `pty`/`async` compact-иконки пока текстовые/базовые |
+| `eval` | Контейнер кода (свёрнуто — первая строка); `timeout` не-default — `⏱ <N>s`; `reset` — иконка | Команда/код в шапке + details facts (`exit`, `timed out`, `cancelled`, `persistent`); compact-иконки еще не перенесены полностью |
+| `grep` | `case`/`gitignore`/`multiline` — иконки; числа `skip`, `ctx`, `limit` без слов `pattern limit` | `factsPresentation`: `aa` (case=false), `!gi` (gitignore=false), `≣` (multiline=true), `skip N`/`ctx N`/`lim N`; счётчики matches/skipped клиентские |
+| `glob` | `limit <N>` + иконка `gitignore`; count/relpath в шапке | `factsPresentation`: `lim N`, `!gi` (gitignore=false); count/relpath в шапке; hidden подавляется |
+| `web_search` | Короткое значение `recency` + `limit <N>` | `⏱ h/d/w/m/y` (сокращение recency) + `lim N` (алиас limit/num_search_results, default 10 скрыт) |
+| `ast_grep` | `<pat>` + `skip <N>` | Паттерн/путь в шапке; `skip N` в `factsPresentation` (0 скрыт) |
+| `ask` | Без `N`/`multi` facts; свёрнуто — первый вопрос с обрезкой; у вопросов с готовыми вариантами есть «Свой вариант…» (radio/checkbox + input, валидация, `✓ Свой вариант: <текст>` в read-only карточке) | Реализовано: `factsPresentation` `ask -> emptyList()`; «Свой вариант…» в шторке (`733cfea6`), read-only строка + локализация (`e9eeddbe`, `e6e46d37`, `ef5e8fc5`), бэкенд-формат `selected_options`+`custom_input` (`04c465c8`); остаются reserved label/optionless/id-дубли в engine `ask.rs` |
+| `todo` | `done+current/total` и отдельно `N blocked` (например `9/10 1 blocked`); операция `op` не входит в компактную шапку | Реализовано: `todoHeaderProgress`/`todoBlockedSegment` (`done+skipped/abandoned+just-completed+in-progress` / total, blocked отдельно), `op` не в шапке; тесты `ToolPresentationTest` |
+| `read` | В шапке только `Read N files` (или `Read (N files)` по локали); output — `path:ranges` | Счётчик берётся из resolved `readTargets` (`171dadd7`), output — `path:ranges`; `detailsFactsOf` добавляет `1 note`/`N notes` при наличии notes — **открытый вопрос** к D-UI-5 (только счётчик) |
+| `edit`/`ast_edit`/`write` (`apply_patch` — режим edit, в UI как `Edit` multi-file) | Путь/файлы; ASCII `+A/-R`; staged `ast_edit` — warning-полоса без жёлтой заливки и без «Proposed»; отдельной карточки `ApplyPatch` нет | Реализовано: путь + diff-статистика; staged rail/fill на контейнере (`171dadd7`), «Proposed» удалён; multi-file batch `edit.edits[]`/`apply_patch` `perFileResults` в бэкенде (`58c0cef6`, `147750e2`) и UI-layout потребляет `files`/`perFileResults`; `apply_patch` отдельной строкой не рендерится; naming `apply_patch` `{input}` отложен (`edit-modes-design.md` §10) |
 | прочие (generic) | `Имя: <target>` (path/query/url/pattern/command), иначе голое имя; bare scalar facts по whitelist, без `hidden`, без header-declared ключей, без raw JSON при непарсибельных args | Совпадает |
 
 ### 1.5 Вертикальные полосы и настраиваемые цвета
@@ -237,15 +245,23 @@ design-patterns); пустые/default значения не рендерятс�
   `ToolPresentation.kt`; backend `bash.rs` отдаёт details по exit/timeout
   (§3.2); DTO `SessionStatusResult` снова строго отклоняет строковые
   boolean (strict-сериализатор, см. `ProtocolDtosTest.kt`).
-- **Цель (§1) ещё не подтверждена кодом/тестами целиком:** интеграция
-  `chat-ui`/`agent-app` с примитивами (связанные input/output, clip без
-  ellipsis, viewer 48dp всегда в развёрнутом углу, красный контур
-  failed/interrupted/benign-skip, удаление «Proposed» + warning-полоса,
-  `path:ranges` у read, `+A/-R` multi-layout у edit, ask-ответы без
-  «User answers», todo `done+current/total` + blocked, thinking
-  first-line preview, горизонтальный скролл спецблоков агента) — в
-  в работе отдельным пакетом. Это не закрывает §1, а меняет только объём
-  оставшейся работы.
+- **Факт (`171dadd7`):** основная часть §1 реализована и покрыта
+  ревью/тестами — интеграция `chat-ui`/`agent-app` с примитивами
+  (`9fea897f`, `dbf52471`), bare-контейнер текста (`fdd975a2`),
+  `detailsFacts` для read/edit/bash/eval/ask/todo (`3fe7275f`,
+  `171dadd7`), `path:ranges` read (`0b944317`), multi-file edit/apply_patch
+  layout (`58c0cef6`, `147750e2`), ask-ответы без «User answers» +
+  «Свой вариант…» (`733cfea6`, `e9eeddbe`, `04c465c8`), todo
+  `done+current/total` + blocked, thinking preview/scroll, полосы
+  thinking/digest/list-child/staged (`4d372d46`, `e9eeddbe`, `171dadd7`).
+  **Остаётся/требует подтверждения:** P3-выравнивание полосы thinking
+  внутри padding карточки vs digest у края ленты; reserved-метка
+  «Custom answer…» и optionless-вопрос в engine `ask.rs`, дубликаты
+  question id; `N notes` в шапке read vs D-UI-5 (только счётчик);
+  неиспользованные цвета `diffAdded`/`diffRemoved`/`errorRail`/
+  `rail` (отложенное решение по diff-полосам); полное визуальное
+  соответствие прототипу на устройстве; `apply_patch` `{input}` vs
+  `{patch}` — отложено (`edit-modes-design.md` §10).
 - **Факт (2026-12-26, обновлено):** reference-прототип добавлен в репо —
   `docs/Chat Containers Interactive Prototype.html` (чинимый
   интерактивный HTML; старый вариант `(1).html` рядом как история);
@@ -257,23 +273,27 @@ design-patterns); пустые/default значения не рендерятс�
   проводкой `AragentTheme(stripeColors = …)` и
   `AgentChatScreen(stripeColors = …)`; прототип синхронизирован
   (`--stripe-*`, строка `ApplyPatch:` убрана).
-- **Факт (2026-12-26, после UI-батча):** реализованы полосы
-  thinking/digest (`4d372d46`, фиксы `72ef6c1b`/`67152f5d`/`67afa32c`:
-  drawBehind rail 4dp/2dp, RTL-aware, active/idle цвета из палитры,
-  внешний fill/border списка убран), list-child карточки
+- **Факт (2026-12-26, после UI-батча и `171dadd7`):** реализованы полосы
+  thinking/digest (`4d372d46`, фиксы `72ef6c1b`/`67152f5d`/`67afa32c`,
+  `3f5261c7`/`38a75d78`: drawBehind rail 4dp/2dp, RTL-aware, активные/idle
+  цвета из палитры, внешний fill/border списка убран), list-child карточки
   (`e9eeddbe`/`1ebd5d71`: `LocalInActionsList` только на multi-tool
   тело digest, collapsed child прозрачный/без рамки, expanded
   `surfaceContainerLow`, failed сохраняет красный контур),
   Ask «Свой вариант…» в шторке (`733cfea6`: radio/checkbox + input,
   валидация, `custom_input` без sentinel) и read-only строка
-  `✓ Свой вариант:` после готовых опций (`e9eeddbe`, локализовано),
-  бэкенд-формат Ask сохраняет selected_options вместе с custom_input в
-  multi-question (`04c465c8`). **Ещё не реализовано/остаётся:**
-  поглощение новых details read/edit в UI, полное соответствие
-  карточек прототипу, P3-выравнивание полосы thinking (внутри карточки
-  с padding) и digest (у края ленты), регрессионные тесты list-context/
-  failed contour/русской метки Ask, reserved-метка «Custom answer…» и
-  optionless-вопрос в engine ask.rs, дубликаты question id.
+  `✓ Свой вариант:` после готовых опций (`e9eeddbe`, локализовано
+  `e6e46d37`, тесты `ef5e8fc5`), бэкенд-формат Ask сохраняет
+  selected_options вместе с custom_input в multi-question (`04c465c8`).
+  Approval preview переведён на block stack и получил opt-out
+  nested-scroll gate (`ee869016`, `171dadd7`), stub-card intrinsic crash
+  исправлен (`matchParentSize` overlay). Регрессионные тесты list-context/
+  failed contour/русской метки Ask добавлены. **Остаётся/открыто:**
+  P3-выравнивание полосы thinking (внутри карточки с padding) и digest
+  (у края ленты), reserved-метка «Custom answer…» и optionless-вопрос в
+  engine `ask.rs`, дубликаты question id, `N notes` vs D-UI-5,
+  diff-полосы (`diffAdded`/`diffRemoved`/`errorRail` не используются),
+  device visual QA.
 
 ## 3. Факт: бэкенд-исследование (OMP TS vs текущий код)
 
@@ -287,16 +307,15 @@ design-patterns); пустые/default значения не рендерятс�
   `path-utils.ts:374-400`; delimited-пути — `read.ts:724-770`,
   `path-utils.ts:794-975`; `displayReadTargets` (`read.ts:541-570`)
   разворачивает строку в список целей `path:ranges` для показа.
-- Факт (наш код): `read.rs:61/127/155-172/185` — один диапазон,
-  details не отдаётся. Следствие: UI не может честно показать
-  multi-range/multi-path `path:ranges` — данных нет, только парсинг
-  collapsed-строки.
-- **Выбранный срез (в работе)**: inline multi-range (`N`, `N-M`, `N-`,
-  `N+K`, `N..M`, optional `L`, comma-списки диапазонов), `;`-разделённые
-  пути (безусловный tier), изолированные ошибки по частям и
-  `details.displayReadTargets` = список отображаемых целей
-  `path:ranges` (без диапазона — только путь). UI потребляет
-  `displayReadTargets`, не перепарсивая грамматику.
+- **Факт (наш код, `0b944317`):** `read.rs` принимает inline
+  multi-range (`N`, `N-M`, `N-`, `N+K`, `N..M`, optional `L`,
+  comma-списки), `;`-разделённые пути и отдаёт
+  `details.displayReadTargets` (`read.rs:57-90,294`); многодиапазонные
+  файлы рендерятся `{line}|{text}`-блоками с сообщением past-EOF
+  (`read.rs:316-336`); схема `path` описывает селектор
+  (`read.rs:368-385`). UI читает `displayReadTargets` через
+  `readTargetsOf` (`ToolPresentation.kt:480,2473`), не перепарсивая
+  грамматику; счётчик шапки берётся из resolved targets (`171dadd7`).
 - **Отложено/открыто (не выбрано):**
   - comma-tier (`a.txt,b.txt`) — OMP пробует делить по запятой только
     если часть/все части существуют как файлы (`some`/`all`), иначе
@@ -311,50 +330,57 @@ design-patterns); пустые/default значения не рендерятс�
     требует `Workspace::exists`/glob и может быть дорогим.
   В текущий срез не входят; решение — отдельно.
 
-### 3.2 bash: OMP отдаёт details, у нас — только error-флаги
+### 3.2 bash: OMP отдаёт details, у нас — details и cancel partial
 
 - OMP: details/exit/timedOut/cancel — `bash.ts:347-364,671-768,
   698-705,733-750,1421-1436`.
-- **Факт (наш код, рабочее дерево):** `bash.rs` теперь формирует
-  details: `exitCode` (только ненулевой), `timedOut` (только true),
-  `timeoutSeconds`/`requestedTimeoutSeconds` при clamp,
-  `timeoutDisabled` для `timeout=0`, `wallTimeMs`; missing-exit даёт
+- **Факт (наш код, `3b777f37`/`7ab83cf1`/`5912efa3`):** `bash.rs`
+  формирует details: `exitCode` (только ненулевой), `timedOut` (только
+  true), `cancelled` (true), `timeoutSeconds`/`requestedTimeoutSeconds`
+  при clamp, `timeoutDisabled` для `timeout=0`, `wallTimeMs`
+  (`bash.rs:141-160`); missing-exit даёт
   `Command failed: missing exit status`; timeout остаётся
   `ok=false`/`ErrorCode::Timeout` (error, не warning), модель получает
-  notice как в OMP. Kotlin replay (`TimelineProjector.kt:319,332,347-352`)
-  и `ToolPresentation` пока потребляют только `isError/errorCode` и
-  `isBenignSkip` — UI-потребление details идёт отдельным срезом.
-- **Выбранные решения:** timeout = error и передаётся модели как в OMP;
-  partial output при cancel сохранять (требует `ShellOutput.cancelled` в
-  `ports.rs` + `shell.rs`) — запланировано следующим срезом.
-- **Открыто:** `env` (новый аргумент), `ShellOutput.cancelled` менять
-  ли в ближайшем пакете, concurrency `Shared` вместо `Exclusive`.
+  notice как в OMP. `ShellOutput.cancelled` добавлен в `ports.rs:945-957`,
+  `shell.rs` выставляет его при отмене с частичным выводом; при
+  `output.cancelled` content получает `[Command cancelled]` (или пустой
+  частичный вывод → только notice). UI-потребление details реализовано
+  в `detailsFactsOf` (`ToolPresentation.kt:2168-2228`) и `ToolRun`/
+  `TimelineProjector`; хвосты: compact-иконки `pty`/`async`, device QA.
+- **Подтверждённые решения:** timeout = error и передаётся модели как в
+  OMP; partial output при cancel сохранён (`ShellOutput.cancelled`,
+  `details.cancelled=true`, `[Command cancelled]`).
+- **Открыто:** `env` (новый аргумент); `bash` не переопределяет
+  `ToolConcurrency` (действует дефолт порта); `think`/`web_search` уже
+  `Shared` (`tools/think.rs:38-40`, `tools/web_search.rs:46-48`).
 
-### 3.3 edit: OMP — batch, у нас — single + staged ast_edit
+### 3.3 edit: OMP — batch/apply_patch, у нас — single/batch + apply_patch + staged ast_edit
 
 - OMP: multi-file edit как batch/apply_patch с `perFileResults` —
   `index.ts:261-373,168-259`, рендер — `renderer.ts:83-117,933-941`.
-- Факт (наш код): edit — single (`edit.rs:13-81`, `diff.rs:182-185`);
-  `ast_edit` staged (`ast_edit.rs:40-47,164-237,272-345`) — отсюда
-  текущий UI-костыль с «Proposed» (§1.4). Следствие: multi-layout
-  `+A/-R` по файлам и per-file статусы показать нечем.
-- **Выбранный срез (решение C, в плане):** реализовать оба пути —
-  batch `edit.edits[]` (stop-on-first-error, агрегированный diff) и
-  multi-file `apply_patch` (add/update/delete/move, `perFileResults`,
-  stop-on-first-error как в OMP); если для этого нужны режимы `edit`
-  (replace/patch/apply_patch и т.п.) — реализовать нужные режимы, не
-  копируя OMP-фаззинг/LSP целиком. UI multi-file layout уже готовится и
-  потребляет `perFileResults`/`files` из details.
+- **Факт (наш код):** `edit` поддерживает single `{path,old,new}` и
+  same-file batch `edits:[{old,new}]` (до 100, sequential
+  stop-on-first, `appliedCount`/`failedIndex` details — `edit.rs:19-71,
+  252-278`); `apply_patch` — multi-file add/update/delete/move с
+  `perFileResults` (`apply_patch.rs:531`, тесты `:723,773`); `ast_edit`
+  staged (`ast_edit.rs:40-47,164-237,272-345`). UI multi-file layout
+  потребляет `files`/`perFileResults`, staged-полоса перенесена на
+  контейнер (`171dadd7`), «Proposed» удалён.
+- **Следующий шаг (не выбран):** naming `apply_patch` `{input}` vs
+  `{patch}` — отложенное решение, варианты/якоря —
+  `docs/status/edit-modes-design.md` §10; JSON `patch`-режим и
+  `hashline` — фазы C/B проекта `edit-modes-design.md`.
 
 ### 3.4 Открытые решения бэкенда (не выбраны здесь)
 
 - **read**: comma/whitespace tiers и unique-suffix recovery — отложены
-  до отдельного решения (§3.1); `;`-tier и multi-range в текущем срезе.
-- **bash**: `env`; concurrency; `ShellOutput.cancelled` — частичный
-  output при cancel выбран, но реализуется следующим срезом;
+  до отдельного решения (§3.1); `;`-tier и multi-range реализованы.
+- **bash**: `env`; `bash` не переопределяет `ToolConcurrency` (действует
+  дефолт порта; `think`/`web_search` уже `Shared`);
   `timedOut-warning` отклонён (timeout = error, как в OMP).
 - **edit**: naming `old/new` vs OMP `old_string/new_string`; какой режим
-  default; судьба `apply_patch` как имени/пути.
+  default; `apply_patch` `{input}`/`{patch}` (отложено, §10
+  `edit-modes-design.md`); JSON `patch`/`hashline` в будущих фазах.
 - **ast_edit**: continue-vs-stop при ошибке в batch (сейчас staged-resolve
   продолжает по независимым файлам, OMP multi-file edit останавливается
   на первой ошибке; решение отдельно).
@@ -365,21 +391,22 @@ design-patterns); пустые/default значения не рендерятс�
 Future-работа по out-of-workspace absolute-path — отдельный пункт,
 в срезы §3.1–3.3 не входит и §1 не блокирует.
 
-## 4. Порядок работ (план)
+## 4. Порядок работ (план и статус)
 
-1. UI-срезы на общих примитивах §1.0: связанные контейнеры §1.1,
+1. **UI-срезы — DONE через `171dadd7`:** связанные контейнеры §1.1,
    clip без ellipsis, `LocalBlockMaxHeight`/проводка в `AgentChatScreen`,
-   viewer 48dp, удаление «Proposed» + warning-полоса, thinking preview,
-   read/edit/ask/todo-правила §1.2, спецблоки агента §1.3.
-2. Бэкенд-срезы: (a) read multi-range + `;`-пути + `displayReadTargets`
-   — в работе; (b) bash details — базовый срез в рабочем дереве; cancel
-   partial output (`ShellOutput.cancelled`) — следующий; (c) edit batch
-   `edits[]` + `apply_patch` + нужные режимы — по решению C; затем UI-
-   потребление новых details.
-3. UI-правки, зависящие от п.2, — только после того, как код/тесты
-   подтвердят новые details; до этого соответствующие строки §1.4
-   остаются «Цель», а не «Факт». Отложенные read-эвристики (§3.1) и
-   открытые пункты §3.4 не блокируют п.1–2.
+   viewer 48dp, удаление «Proposed» + warning-полоса на контейнере,
+   thinking preview, read/edit/ask/todo-правила §1.2, спецблоки агента
+   §1.3 (`9fea897f`, `dbf52471`, `fdd975a2`, `171dadd7`).
+2. **Бэкенд-срезы — DONE:** (a) read multi-range + `;`-пути +
+   `displayReadTargets` (`0b944317`); (b) bash details (`3b777f37`) и
+   cancel partial `ShellOutput.cancelled` (`7ab83cf1`, `5912efa3`);
+   (c) edit batch `edits[]` + `apply_patch` `perFileResults` (`58c0cef6`,
+   `147750e2`). UI-потребление details — `3fe7275f`/`171dadd7`.
+3. **Остаётся:** открытые пункты §2/§3.4 (P3 выравнивание полос,
+   engine ask residuals, `N notes` vs D-UI-5, diff-полосы, device visual
+   QA); read-эвристики §3.1 и решения §3.4 не блокируют закрытый UI-батч.
+   `apply_patch` naming — отложено (`edit-modes-design.md` §10).
 
 ## 5. Реестр всех решений по этой задаче
 

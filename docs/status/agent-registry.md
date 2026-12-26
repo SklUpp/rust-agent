@@ -3,7 +3,7 @@ title: "Реестр агентов проекта"
 kind: status
 status: active
 date: 2026-12-22
-updated: 2026-12-23
+updated: 2026-12-26
 domain: core
 ---
 
@@ -250,3 +250,18 @@ domain: core
 | SecurityOverallA | Overall abdf665..eaccdc9 REQUEST-CHANGES (snapshot Binder P1) → parcel-budget elision rounds → APPROVE (residuals: adversarial huge keys/identity strings) |
 | ReviewerDecisionsA | Decided wave (CI/env/codegen/bounded) APPROVE-WITH-NITS (shutdown hang P3 → f3700598) |
 | ReviewerWave1RustA | Wave-1 Rust: PiSlim/RawValue/OpenFold PASS; EvalStage1 FAIL (6 vet bypasses → FixEvalPolicyA tokenizer) |
+
+## Батчи 2026-12-25/26 (Wave A–C, UI-контейнеры, docs)
+
+| Агент | Роль / задача |
+|---|---|
+| `LegacyStackAudit`, `SecurityAuditBatch` | double-pass legacy split-brain audit и security audit (2026-12-25) |
+| `PlanChatContainers`, `PlanC4bUiSeam`, `PlanL10bRemainder` | planner-планы UI-контейнеров, C4b UI seam, остатка L10b |
+| `ScoutOmpBackendSemantics`, `AuditDocsVsCode` | read/bash backend OMP-семантика; аудит расхождений docs vs code (2026-12-26) |
+| `RevDeferredBatch1`, `RevWaveA0Bridge`, `RevWaveA1Prelude`, `RevWaveB2B3`, `RevWaveASecond`, `RevWaveAA3`, `RevWaveAA7`, `RevWaveCL8`, `RevWaveCL10a`, `RevWaveB1`, `RevWaveC1aKotlin`, `RevWaveC1aRust`, `RevWaveC1b1`, `RevWaveC1b2Similar`, `RevWaveC1cWorkspace`, `RevWaveC1dSeams`, `RevWaveDiffEllipsis`, `RevWaveCL9a`, `RevWaveCL9b`, `RevWaveC2`, `RevWaveC3`, `RevWaveC4`, `RevWaveC6`, `RevWaveC8EvalDead`, `RevWaveJournalFlush`, `RevWaveD2Final`, `RevWaveC8L11a`, `RevWaveC1b2a`, `RevWaveC1b2Similar` | ревьюеры волн A/B/C; вердикты в `docs/status/review-registry.md` |
+| `RevUiToolCards`, `RevUiBlockPrimitives`, `RevUiAskCustom`, `RevUiStripeThinkingDigest`, `RevUiToolListChild`, `RevBackendAskFormatter`, `RevUiAskLocalization`, `RevUiStripeUnification`, `RevUiAgentText`, `RevUiToolDetails`, `RevUiApprovalBlock`, `RevUiRegressionTests`, `RevUiFixesApprovalStaged`, `RevCiKotlinLint` | ревью UI-контейнеров, Ask custom/локализации, полос, CI lint; финальный `RevUiFixesApprovalStaged` — APPROVE на `171dadd7` |
+| `UiFixesApprovalStaged`, `UiToolDetailsAndStagedStripe`, `ImplL10bRemainder` | исполнители UI-фиксов и L10b remainder (`bbe346d8`); `ImplC4bUiDataStore` — C4b DataStore (в работе) |
+| `RevL10bRemainder` | ревью L10b remainder (`bbe346d8`) — APPROVE |
+
+Полный список старых агентов Stage 0–2 сохранён в таблицах выше; агенты без
+записи в этой секции не считаются действующими.

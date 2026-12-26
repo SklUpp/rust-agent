@@ -20,6 +20,13 @@ Companion:
 `docs/status/deferred-implementation-plan.md` §A6 (temporary baseline) and
 §B3 (this brief).
 
+> **Исторический снимок (2026-12-25).** Разделы 2–4 ниже фиксируют
+> состояние кода и обсуждение **до** утверждения; формулировки «decision
+> not taken / provisional» в них относятся к тому срезу. Актуальное
+> решение — в шапке и §6; реализация: таблица `DENIED_EVAL_MAGICS` в
+> `crates/aragent-android/src/policy.rs:941`, `_DENIED_MAGICS`/hint в
+> `runner.py:273,620,658`, parity-тест `policy.rs:1327`, коммит `8a2125ec`.
+
 ## 1. Essence and goal
 
 The Python `eval` tool accepts IPython-style cells. Some magics escape

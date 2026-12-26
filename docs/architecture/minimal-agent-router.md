@@ -9,6 +9,15 @@ domain: core
 
 # Минимальный агент с роутером (`aragent-engine`)
 
+> **Актуальность (2026-12-26).** Документ — проект v0 (2026-12-21/23);
+> текущее состояние — код и `docs/architecture/minimal-agent-router-implementation.md` §14.
+> В частности: registry из **14 tools** (добавлен `apply_patch`, `58c0cef6`),
+> все схемы closed; `android-apk.yml` содержит `agent-apk` (не legacy-only);
+> UI-контейнеры — `design-patterns.md` §18; header журнала — v2
+> (`SESSION_HEADER_VERSION = 2`). Упоминания «13 tools»/старых UI-правил
+> ниже — исторический снимок v0 (пример header ниже обновлён на `"v":2`,
+> остальное тело — как в v0).
+
 Статус: **draft / проект первого вертикального среза**. Это не замена
 слоистой архитектуры (архив вне git: `docs/architecture/native-android-agent-architecture.md`) и не нормативное решение до
 утверждения пользователем. Цель — минимальный, но корректный агент, который можно собрать,
@@ -185,7 +194,7 @@ router-android/                    существующий внешний ро�
 `android/feature/chat/**`, `android/feature/router/**` и
 `android/app/src/main/kotlin/dev/aragent/app/AppNavHost.kt` (переход на общие UI-типы
 `:core:chat-ui`/`:core:router-ui`), `.github/workflows/agent-ci.yml` (сборка aragent-engine
-и `:agent-app`; `android-apk.yml` — legacy-only), документация. Старые `crates/*` (включая `aragent`, `pi-agent`, `pi-shell`)
+и `:agent-app`; `android-apk.yml` также содержит `agent-apk`), документация. Старые `crates/*` (включая `aragent`, `pi-agent`, `pi-shell`)
 не удаляются и не перемещаются; старые Android-модули, не участвующие в extraction UI, не
 меняются; старый APK `dev.aragent.app` и его данные не затрагиваются. Минимальный CI-набор
 собирает `aragent-engine`/`aragent-android` и `android/agent-app`, а также проверяет сборку legacy
@@ -213,7 +222,7 @@ router-android/                    существующий внешний ро�
 события с `seq`, начиная с 1. Durable-виды событий (актуально на 2026-12-23): заголовок + шесть —
 
 ```jsonl
-{"type":"session.header","v":1,"session_id":"01J8Z...","created_at":1766300000000,"workspace":"default"}
+{"type":"session.header","v":2,"session_id":"01J8Z...","created_at":1766300000000,"workspace":"default"}
 {"seq":1,"event_id":"01J8Z...A","ts":1766300000001,"type":"user.message","turn_id":"01J8Z...T","data":{"text":"Прочитай Cargo.toml"}}
 {"seq":2,"event_id":"01J8Z...B","ts":1766300000100,"type":"assistant.message","turn_id":"01J8Z...T","data":{"text":"","tool_calls":[{"id":"call_1","name":"read","arguments":{"path":"Cargo.toml"}}]}}
 {"seq":3,"event_id":"01J8Z...C","ts":1766300000120,"type":"tool.result","turn_id":"01J8Z...T","data":{"call_id":"call_1","ok":true,"content":"..."}}
@@ -258,7 +267,8 @@ router-android/                    существующий внешний ро�
 
 1. Проверить активную сессию, idle-состояние, `prompt_id` и лимиты. Записать `user.message`.
 2. Отправить `turn.started` и собрать `ModelRequest`: system prompt v0 + сообщения из журнала +
-   определения 13 tools; отправить `stream=true` в роутер.
+   определения 14 tools (read/write/edit/apply_patch/bash/glob/grep/ast_grep/todo/think/
+   web_search/ask/ast_edit/eval); отправить `stream=true` в роутер.
 3. Потоковые дельты отдавать как transient `assistant.delta`. По завершении записать
    `assistant.message` (текст и/или `tool_calls`).
 4. Если `tool_calls` пусты — записать `turn.finished {status:"completed"}`.
@@ -455,7 +465,7 @@ brush-shell выполняется с cwd в workspace; при отмене/time
   write/edit не показывается), входная/выходная секции динамические до capped-высоты (при
   превышении обеими — 50/50) без нормализации команд/вывода, тап разворачивает, long-press
   копирует input/output раздельно; `eval` в свёрнутом виде показывает только язык. Backend
-  отдаёт 13 tools registry; в завершённом turn карточки живут внутри раскрывающегося
+  отдаёт 14 tools registry (включая `apply_patch`); в завершённом turn карточки живут внутри раскрывающегося
   `TurnDigest` над финальным ответом (категории studied/changed/ran/code/other/
   errors-fixed), running-turn показывает живые карточки; пути — относительно workspace.
   Request/turn/tool failures при этом пишутся warning/error в logcat (`AragentAgent`) без
@@ -538,8 +548,8 @@ brush-shell выполняется с cwd в workspace; при отмене/time
 - [x] Добавлены `crates/aragent-engine` + `crates/aragent-android` в существующий Cargo workspace,
       `:agent-app` и общий `:core:chat-ui` в существующий Android-проект; `applicationId`
       `dev.aragent.agent`; старые модули не удаляются, не подключаются целиком к `agent-app`.
-- [x] v0-набор tools: `read`/`write`/`edit`/`bash`; реестр расширен до 13 tools
-      последующими пакетами; политика изначально `read=Allow`, `write/edit/bash=Ask`,
+- [x] v0-набор tools: `read`/`write`/`edit`/`bash`; реестр расширен до 14 tools
+      (включая `apply_patch`) последующими пакетами; политика изначально `read=Allow`, `write/edit/bash=Ask`,
       superseded 2026-12-22 — YOLO (все tools `Allow`); фоновый отказ `DeniedUnattended`
       для явного `Ask`; destructive bash дополнительно ограничен `pi-shell` `BashPolicy`.
 - [x] Engine в отдельном процессе `:server` через AIDL (`IAgentService`); `:router` — отдельный

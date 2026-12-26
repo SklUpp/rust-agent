@@ -20,6 +20,13 @@ by the user; this brief becomes policy record. Companion:
 `docs/status/deferred-implementation-plan.md` §A7 (temporary baseline) and
 §B3 (this brief).
 
+> **Исторический снимок (2026-12-25).** Разделы 2–4 ниже фиксируют
+> состояние кода и обсуждение **до** утверждения; формулировки «provisional»
+> в них относятся к тому срезу. Актуальное поведение — §6 и код:
+> `crates/aragent-engine/src/tools/read.rs:368-385` (1-based schema,
+> selector description, `minimum:1`), `crates/aragent-android/src/workspace.rs:296`
+> (`saturating_sub(1)`), `ToolPresentation.kt` (`(offset ?: 1).coerceAtLeast(1)`).
+
 ## 1. Essence and goal
 
 The `read` tool can return a line window instead of a whole file. Three

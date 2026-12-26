@@ -3,7 +3,7 @@ title: "План: текстовая схема чата (UI-пакет 2)"
 kind: status
 status: active
 date: 2026-12-22
-updated: 2026-12-23
+updated: 2026-12-26
 domain: core
 ---
 
@@ -62,12 +62,15 @@ domain: core
   diff gap-folding; tail-keep для shell; shimmer по глаголу; fold-анимация;
   model picker favorites/recents; группировка сессий Right-now/Recent/Earlier;
   статус Unreachable «Not answering».
-- [ ] Мокапы на основе текущего интерфейса по рекомендациям Compose/Kotlin
-  (2026-12-23; обновл. 2026-12-24): exploration вне репозитория, актуальна
+- [x] Мокапы на основе текущего интерфейса по рекомендациям Compose/Kotlin
+  (2026-12-23; обновл. 2026-12-26): exploration вне репозитория, актуальна
   v26 (`~/tmp/mockups-web-v26/index.html`) — реализованное состояние;
   `~/tmp/mockups-web-v28/` — before/after пары унификации по аудиту
-  `~/tmp/ui-patterns-audit/report.md` (предложение, на ревью); v27
-  superseded (переделан в v28), v1–v25 — история/superseded.
+  `~/tmp/ui-patterns-audit/report.md`; v27 superseded (переделан в v28),
+  v1–v25 — история/superseded. **Закрыто направлением (R16):** актуальные
+  reference-артефакты в репозитории — `docs/Chat Containers Interactive
+  Prototype.html` (рабочий) и `docs/status/container-visual-mockups.html`
+  (визуальные мокапы); см. `chat-containers-unification.md` §1.
 - [x] Requirements closure (2026-12-24): digest — плоский список конкретных инструментов
   с inline-раскрытием сразу под строкой (без корзин actions/other и diff-тоталов);
   свёрнутый edit — только заголовок; eval `title` в заголовке; read/bash без дубля

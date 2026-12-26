@@ -751,11 +751,6 @@ fn build_child_env(
 	env
 }
 
-/// Staged runner path for diagnostics/tests.
-pub fn staged_runner_path(language: EvalLanguage, program: &Path) -> std::io::Result<PathBuf> {
-	languages::stage_runner(language, program, None)
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;

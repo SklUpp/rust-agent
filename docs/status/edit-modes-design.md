@@ -85,11 +85,15 @@ details.
   исправляет конфликт имени `edits` и снижает риск, что Claude-модели
   начнут изобретать ключи во вложенных массивах.
 
-### 3.2 `apply_patch` — Codex/V4A
+### 3.2 `apply_patch` — Codex/V4A (решение отложено; см. §10)
 
+- **Статус (2026-12-26):** обсуждение вариантов состоялось, выбор
+  отложен пользователем. Текущий код принимает только `{patch: string}`
+  (`tools/apply_patch.rs:422-463`), `input` отклоняется как неизвестный
+  ключ; схема ниже — проект, не факт.
 - Схему исправить на OMP/Codex-совместимую: `{ "input": "<envelope>" }`
-  как каноническое имя; `patch` оставить входным алиасом на переходный
-  период (оба одновременно — ошибка).
+  как каноническое имя; `patch` оставить входным алиасом (решение о
+  бессрочности/удалении — D6 в §8/§10; оба одновременно — ошибка).
 - Envelope: `*** Begin Patch` / `*** End Patch`, секции
   `*** Add File:`, `*** Delete File:`, `*** Update File:` (+ `*** Move to:`),
   hunks `@@` со строками ` `/`-`/`+`, `*** End of File`.
@@ -159,7 +163,7 @@ enum и error «mode not available» при выборе в настройках
 |---|---|---|---|
 | `replace` | `{path, old_string, new_string, replace_all?}` (+ алиасы `old/new`) | есть прототип `edit`; нужны имена/алиасы | A |
 | `replace_batch` | `{path, edits:[{old,new}]}` | есть как legacy; не рекламировать в replace prompt | A (совместимость) |
-| `apply_patch` | `{input}` (envelope V4A) | есть отдельный tool `{patch}`; нужен алиас/общий движок | A |
+| `apply_patch` | `{input}` (envelope V4A) | есть отдельный tool `{patch}`; решение об алиасе `input` отложено (§10) | A (deferred) |
 | `patch` (JSON hunks) | `{path, edits:[{op?, rename?, diff?}]}` | нет | C |
 | `hashline` | `{input}` (`[PATH#TAG]`, PUT/CUT/gap/REM/MV) | нет | B |
 | `sloppy` | `{input}` | нет | D |
@@ -316,8 +320,11 @@ first-call success/token cost; их не хардкодить в routing.
   (рекомендуется) или `Hashline` как в OMP.
 - **D5 `patch` JSON:** делать в фазе C или отложить (сейчас `edits[]`
   занят legacy-batch).
-- **D6 `apply_patch` alias:** принимать `patch` как алиас `input`
-  бессрочно или удалить после миграции.
+- **D6 `apply_patch` alias — ОТЛОЖЕНО (2026-12-26):** варианты и якоря
+  зафиксированы в §10; код пока `{patch}`, `input` не принимается.
+  Предварительная рекомендация обсуждения (не решение): `{input}`
+  канонический + `patch` постоянный алиас, с проверкой общего диспетчера
+  `validate_tool_arguments` и компактным описанием envelope.
 - **D7 `ast_edit` continue-vs-stop:** оставить текущее продолжение
   независимых файлов или OMP stop-on-first.
 
@@ -334,3 +341,74 @@ first-call success/token cost; их не хардкодить в routing.
   ошибка «mode unavailable» для нереализованных режимов.
 - Потребители `edit`/`apply_patch`/`ast_edit`/UI обновлены на единый
   details shape; закрытые schemas и accepted-key ошибки сохранены.
+
+## 10. Отложенное решение по `apply_patch`: `{input}` vs `{patch}` (2026-12-26)
+
+Статус: **решение не принято, отложено пользователем**. Ниже только
+варианты, факты-якоря и результаты обсуждения; ничего не выдаётся за
+выбранное или реализованное.
+
+### Факты текущего кода и OMP
+
+- Наш tool: `crates/aragent-engine/src/tools/apply_patch.rs:422-431` —
+  closed schema с единственным `properties.patch.string` и
+  `required:["patch"]`; `description()` (`:418-420`) не описывает
+  envelope; `validate()` (`:455-463`) вызывает `ensure_only_keys(&["patch"])`
+  и `required_str(args, "patch")`; `execute()` читает `patch` (`:474`);
+  `summarize()` читает `patch` (`:433-453`). Тесты и старые журналы
+  используют ключ `patch` (`:671-676`, `tools/mod.rs` golden).
+- Общий путь диспетчера: `engine.rs:2029-2047` `validate_tool_arguments`
+  вызывает `Tool::validate` из `shared_registry()` (`tools/mod.rs:44-61`,
+  всего 14 tools). Любой новый алиас обязан проходить этот путь, а не
+  только прямой вызов `ApplyPatchTool::validate`.
+- UI уже tolerantly читает `input` → `patch` → `diff`
+  (`android/core/chat-ui/.../ToolPresentation.kt:1984 (и 1079)`), поэтому переименование
+  ключа не ломает отображение старых записей.
+- OMP TS: `apply_patch` — режим внутреннего `EditTool` с wire-именем
+  `apply_patch` (`~/omp-work/packages/coding-agent/src/edit/index.ts:491-498`);
+  JSON-схема режима — `{input: string}` (`edit/modes/apply-patch.ts:16-18`);
+  для custom-tools есть Lark-грамматика (`edit/modes/apply-patch.lark`) и
+  длинный prompt (`prompts/tools/apply-patch.md`). Наша архитектура по
+  D-EDIT-3 держит отдельные tool-имена `edit` и `apply_patch`.
+
+### Варианты
+
+| Вариант | Что делаем | Плюсы | Минусы |
+|---|---|---|---|
+| **A** | Оставить `{patch}` каноническим, ничего не менять | Нулевой риск; strict accepted-keys без исключений; старые журналы/тесты без правок | Расхождение с OMP/Codex-обученными моделями; в схеме нет синтаксиса envelope; D6 остаётся открытым |
+| **B** | `{input}` канонический по схеме модели; `patch` — постоянный или переходный алиас в `validate`/`execute`/`summarize`; ровно один ключ, оба — ошибка; компактное описание envelope (8–12 строк) в `input.description`; тесты через общий `validate_tool_arguments` | Совпадает с OMP/Codex wire-форматом; качество первого вызова растёт за счёт описания envelope; старые журналы работают; правки локальны (1–2 Rust-файла + тесты) | Меняется model-facing schema/prompt; нужны тесты canonical/alias/оба/ни одного/unknown/oversize и проход через диспетчер; остаётся отличие от OMP (отдельное имя tool, принятое D-EDIT-3) |
+| **C** | Полный OMP-путь: слить `apply_patch` в `edit` как режим с `EditMode`/customWireName/Lark | Максимальная совместимость с OMP prompt/грамматикой | Большой рефакторинг, конфликтует с D-EDIT-3 (оба имени) и текущим реестром; сейчас не рекомендуется |
+
+### Оговорки к варианту B (из обсуждения, обязательны при выборе B)
+
+- Проверить, где именно срабатывает strict-валидация: если общий
+  `validate_tool_arguments` валидирует JSON по `Tool::schema()` с
+  `additionalProperties:false` до `ApplyPatchTool::validate`, legacy
+  `{patch}` может отвалиться на входе. Тест должен проходить через общий
+  путь `validate_tool_arguments`/`shared_registry`, а не только через
+  метод тула.
+- Не копировать длинный `prompts/tools/apply-patch.md` OMP в схему:
+  описание envelope должно быть компактным шаблоном (маркеры `*** Begin
+  Patch`, `Add/Update/Delete/Move`, `@@`, `*** End Patch`), чтобы не
+  раздувать tool catalog в системном контексте.
+- Решение по D6 зафиксировать сразу при выборе: если нет версионирования
+  формата старых журналов, `patch`-алиас поддерживать постоянно, а не
+  «удалить после миграции»; поддержка в validate/execute/summarize дёшева
+  и сохраняет совместимость логов.
+- Синтаксис envelope (Add/Update/Delete/Move, хунки, `*** End of File`)
+  уже описан в §3.2 как цель; при B он переносится в короткое
+  `input.description` и тесты.
+
+### Якоря для реализации (когда решат)
+
+- `crates/aragent-engine/src/tools/apply_patch.rs:418-478` — schema,
+  validate, execute, summarize; вынести общий helper разрешения
+  `input|patch`.
+- `crates/aragent-engine/src/engine.rs:2029-2047` — общий путь
+  валидации; тест на оба ключа через диспетчер.
+- `crates/aragent-engine/src/tools/mod.rs:80-200` — closed-schema и
+  summarize goldens (минимальные аргументы, unknown-key сообщение).
+- `android/core/chat-ui/.../ToolPresentation.kt:1984 (и 1079)` — UI уже читает
+  `input` → `patch` → `diff`.
+- Тесты `apply_patch.rs:671-836` и `tools/mod.rs:180-200` — обновить
+  canonical/alias случаи без удаления legacy-покрытия.

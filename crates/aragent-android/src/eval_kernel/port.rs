@@ -273,12 +273,6 @@ impl AndroidEvalKernel {
 		}
 	}
 
-	/// Whether this port retains kernels across calls (session mode).
-	#[must_use]
-	pub fn session_mode(&self) -> bool {
-		self.session_mode
-	}
-
 	fn runtime(&self) -> Result<InterpreterRuntime> {
 		let python = self.python.clone().ok_or_else(|| {
 			ApiError::new(ErrorCode::NotFound, "bundled python3 unavailable in this build")

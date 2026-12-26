@@ -17,8 +17,9 @@ User decisions (2026-12-25, final correction):
   keep `RouterJni` keep-rules. Frozen legacy does **not** block
   `:core:ui`/`:core:chat-ui` cleanup. Later mine useful legacy pieces.
 - **D4 unknown fields:** **strict v1** — `#[serde(deny_unknown_fields)]` on
-  all `*Params` + envelope, close remaining 8/13 tool schemas
-  (`additionalProperties:false`), remove default `Tool::validate -> Ok(())`,
+  all `*Params` + envelope, close remaining tool schemas (`additionalProperties:false`;
+  at decision time 8/13 were open; current registry has 14 tools, all closed
+  and covered by `tools/mod.rs` tests), remove default `Tool::validate -> Ok(())`,
   list accepted keys in errors, add registry test; never copy OMP
   drop-and-proceed.
 - **D2 eval magics (2026-12-26):** **A final** — full Deny on Android at
@@ -156,9 +157,11 @@ in Russian.
   RouterSessionController/ProtocolEventDecoder/ChatStateReducer/
   TimelineProjector/ChatScrollPolicy extracted with public API parity;
   import + test-timestamp fixes; nits unused applyModels, log tag,
-  device QA). Pushed batch 2026-12-26 (`822561b1`..`242c61b7`) CI/APK
-  running. Container planner `PlanChatContainers` ready; header
-  confirmation pending.
+  device QA). Pushed batch 2026-12-26 (`822561b1`..`242c61b7`); later
+  pushed green through `67afa32c` (CI `51965494154`, APK `51965494132`).
+  Container planner `PlanChatContainers` implemented through `171dadd7`
+  (see `chat-containers-unification.md` §2); remaining gaps/open
+  questions are tracked there and in `deferred-implementation-plan.md`.
 - **Gate 0 status:** closed at `443716d25db911ce93e9f0d581aea82e102c0a12`
   (Aragent CI `51802684050` success, Android APK `51802683994` success,
   APK verified `~/apk/agent-443716d2/`, 54,756,642 B, sha256
@@ -194,8 +197,10 @@ in Russian.
   bounds, bridge overflow markers, shell dead state, minimizer feature gate,
   table/scroll helpers, ViewModel overflow helpers); types/safety: typed
   contracts where practical, remaining stringly-typed debt is tracked in
-  `review-registry.md`; SOLID: OCP/God-ViewModel items remain deferred under
-  L5/L7/L10. No local cargo/gradle/kotlinc; CI is first compiler.
+  `review-registry.md`; SOLID: OCP/God-ViewModel items were addressed by
+  C1b-1/C1b-2a/C3/C5/C6/C7 (see `deferred-implementation-plan.md`); residual
+  stringly-typed/Compaction items remain open. No local cargo/gradle/kotlinc;
+  CI is first compiler.
 
 ## 2. Decision brief for the user (options, pros/cons, recommendations)
 
@@ -227,8 +232,10 @@ is orphaned.
 ### D2. Eval shell magics on Android/Termux — APPROVED Option A (final, 2026-12-26)
 
 User asked to work out the best option and provide a separate, more detailed
-options brief (essence/goal + variants). Decision not taken. Draft
-recommendation below stays provisional. Evidence: Android already hard-denies `!cmd`, `%%bash`, `%%writefile`, `%pip`,
+options brief (essence/goal + variants). **Decision record (2026-12-26):**
+Option A approved; the deliberation and table below are a pre-decision
+snapshot — see `docs/status/eval-magics-decision-brief.md` §6 for the final
+record. Evidence: Android already hard-denies `!cmd`, `%%bash`, `%%writefile`, `%pip`,
 `%run`, `%load` in both host `BashAwarePolicy` (`policy.rs`) and embedded
 runner dispatch (runner raises); YOLO cannot override deny. Desktop/pi-agent
 matches upstream whole-tool `exec` tier (`classify_tool` default Exec;
@@ -258,8 +265,10 @@ correctness, not bypass) and keep explicit "use the bash tool instead" errors.
 
 ### D3. `read.offset` base — APPROVED Option C (final, 2026-12-26)
 
-User asked to explain the essence/goal and provide options separately. Decision
-not taken. Draft recommendation below stays provisional. Evidence: upstream
+User asked to explain the essence/goal and provide options separately.
+**Decision record (2026-12-26):** Option C approved; the deliberation and
+table below are a pre-decision snapshot — see
+`docs/status/read-offset-decision-brief.md` §6 for the final record. Evidence: upstream
 OMP schema is path-only with inline 1-based selectors
 (`packages/coding-agent/src/tools/read.ts:1004-1006`; `line-ranges.ts:17,23,29`
 refuses `:0`); legacy `offset`/`limit` args are translated as **1-based**
@@ -285,8 +294,9 @@ validation **drops** unknown fields on closed schemas and proceeds
 (`validation.ts:1611-1621`), preserves unknown root fields on open schemas
 (`:1695,1744`), with opt-in `keepUnknownRootKeys`/lenient tools
 (`tool-arguments.ts:32-50`). Local engine tools already **reject** unknown
-args (`ensure_only_keys`, all 13 tools) but only 5/13 advertise
-`additionalProperties:false`; local pi-agent's path-only `read` has no arg
+args (`ensure_only_keys`, all 13 tools at that time) but only 5/13 advertise
+`additionalProperties:false` (historical snapshot; strict v1 landed in B1
+for all 14 current tools, see `tools/mod.rs` tests); local pi-agent's path-only `read` has no arg
 validation and silently ignores extras. Local `protocol.rs` v1 `*Params` are
 **lenient** (no `deny_unknown_fields`), so `sessionId` typo on
 `turn.cancel`/`queue.*` becomes `None` and targets the active session. The
@@ -305,9 +315,11 @@ Also recommended regardless: close the 8 missing tool schemas
 `Tool::validate -> Ok(())` in `ports.rs:640-642`, list accepted keys in the
 unknown-argument error (pi-agent `reject_unknown` pattern), and add a registry
 test asserting every tool schema is closed and rejects unknown keys; do not
-touch frozen pi-agent for this decision.
+touch frozen pi-agent for this decision. **Implemented (B1 `687d4fc3`,
+`RevWaveB1` APPROVE-WITH-NITS):** all 14 registry tools advertise closed
+schemas and reject unknown keys; `apply_patch` added later (`58c0cef6`).
 
-## 3. Current batch: landed locally, pending push/CI/APK
+## 3. Current batch (historical snapshot 2026-12-25; later pushed through `67afa32c`)
 
 Commits (local `main`, not yet pushed): `f9626330f5` engine, `058727dea8`
 pi-shell, `7269cef38c` aragent-android runtime, `583bc56ce6` Android UI,
@@ -510,9 +522,9 @@ implementation plan with this order and gates:
   with fixed RouterClient; later mine useful legacy pieces; follow external
   architecture proposal direction); D4 = **strict v1** (protocol
   `deny_unknown_fields` + close advertised schemas + accepted-key errors).
-  D2 (eval magics) and D3 (`read.offset`) are **deferred**: produce separate
-  detailed briefs (essence/goal, options with pros/cons, recommendation)
-  before implementing; draft recommendations are not user decisions.
+  D2 (eval magics) and D3 (`read.offset`) were deferred at the time; both
+  briefs were produced and **resolved 2026-12-26: D2=A final, D3=C final**
+  (`eval-magics-decision-brief.md` §6, `read-offset-decision-brief.md` §6).
 - **Wave A:** forgotten system tails (§5/§7), including control-event
   priority/reserved capacity residual from §6; plus independent L6 typed cwd.
 - **Wave B:** Rust D4 strict-v1 package now (protocol deny_unknown_fields,

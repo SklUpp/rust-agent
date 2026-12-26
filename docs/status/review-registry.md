@@ -3,7 +3,7 @@ title: "Сводный реестр находок аудита (сквозно�
 kind: status
 status: active
 date: 2026-12-25
-updated: 2026-12-25
+updated: 2026-12-26
 domain: android
 ---
 
@@ -11,6 +11,8 @@ domain: android
 
 Cross-crate review ledger transcribed from reviewer reports (chunks 02a–04 + pi-shell + chat-ui + legacy).
 Status legend: findings are **open** unless a later fix batch resolves them; check code before acting.
+`## Verified-closed since Gate 0` maps resolved ledger bullets to commits/code anchors; ledger text below is
+kept as the historical audit snapshot unless a fix is listed there.
 
 ## Gate 0 batch status (2026-12-25, HEAD `443716d2`)
 
@@ -262,9 +264,82 @@ Verified-fixed in the next reviewed batch (A0/A1/B2/B3):
   fencing, event decode/coalescing, state reducer, timeline projector,
   scroll policy/guard; nits: unused `applyModels`, log tag literal,
   device QA pending.
+- **UI conformance batch (local through `171dadd7`)**:
+  `9fea897f` tool/thinking cards on block containers (`RevUiToolCards`
+  APPROVE); `733cfea6` Ask custom option
+  (`RevUiAskCustom` APPROVE-WITH-NITS); `e9eeddbe`/`1ebd5d71` list-child +
+  Ask read-only label (`RevUiToolListChild` APPROVE); `04c465c8` backend Ask
+  formatter (`RevBackendAskFormatter` APPROVE-WITH-NITS); `e6e46d37` Ask
+  localization (`RevUiAskLocalization` APPROVE); `3f5261c7`/`38a75d78`
+  stripe primitive unification (`RevUiStripeUnification` correct);
+  `fdd975a2` agent text bare block (`RevUiAgentText` PASS);
+  `dabab6af6d`/`95183004bb`/`61e74085` report-only Kotlin lint + jar/cache
+  fixes (`RevCiKotlinLint` correct).
+- **Tool details/approval/staged batch `3fe7275f`/`171dadd7`**:
+  `RevUiToolDetails` found P2 staged fill/rail painted on inner scroll content
+  and P3 askAnswersOf predicate mismatch; `RevUiApprovalBlock` found P0
+  intrinsic crash (`BlockStack` SubcomposeLayout inside `IntrinsicSize.Max`)
+  and P2 nested-scroll gate blocking approval sheet; `RevUiRegressionTests`
+  correct with P3 test-name/isolation nit. Fixes landed in `171dadd7`
+  (`PromptCardShell` matchParentSize stripe, `BlockSlot` containerFill/
+  leadingRailColor, `nestedScrollGate=false` for approval preview,
+  shared `isAskBodyCancelled`, readTargets header count); final
+  `RevUiFixesApprovalStaged` **APPROVE** (no P0–P3 findings, static only).
+- **L10b remainder `bbe346d8` — `RevL10bRemainder` APPROVE** (no P0–P3):
+  registry Ask/web_fetch facets, diff sourceIndex + dynamic gutter (measured
+  digit width, min 32dp), two regex hoists, `todoDisplayText` boundary strip,
+  glob `hidden` default true + schema/KDoc, `formatTokens` dedup. Residuals:
+  static-only (CI first compiler); `glob.rs` tests pin schema but not the
+  execution default; one test's null-override assertion is weak; no Compose
+  runtime test for gutter width.
 
 Review verdicts: A1 APPROVE, B2/B3 APPROVE, A0 APPROVE-WITH-NITS.
 Remaining open items below still require code verification.
+
+## Verified-closed since Gate 0 (2026-12-26)
+
+Ledger bullets below still describe the original 2026-12-25 audit; these
+items were verified fixed in code/commits (do not treat the corresponding
+old bullets as open):
+
+- `policy.rs` `PolicyConfig` 13 hardcoded fields → `{default, overrides}`
+  under `RwLock` (C1b-1 `4f31493b`; `policy.rs:47-93`).
+- `args.rs#summarize_tool_capped` 13-tool match → defaulted `Tool::summarize`
+  seam with registry delegation (C1b-2a `bf6c99f4`; `ports.rs:861`,
+  `args.rs:357-373`).
+- `lib.rs` internal modules `pub mod` → `pub(crate)` with public re-exports
+  (C1b-1; `lib.rs:12-23`).
+- `protocol.rs` `deny_unknown_fields` on `*Params` + typed `*Result` DTOs
+  (B1 `687d4fc3`, C2 `46661fb1`/`3b69663a`; `protocol.rs`, generator).
+- Journal header v1 → `SESSION_HEADER_VERSION = 2` single bump (C1b-1;
+  `domain.rs:386-433`).
+- `Retry-After` cap, `first_delta_at` empty-delta guard, `ContextOverflow`
+  retry (Gate 0 engine batch; `turn_loop.rs:24-30,130`).
+- Bridge blocking send under `pending.lock()` + `#[cfg(android)]` log gate
+  (A0 `9e496bc4`/`34f931c4`; non-blocking `EventQueue::try_push`, log module
+  unconditional `store/blob.rs:280`).
+- Eval magic policy bypass (A6 + D2=A `8a2125ec`; tabular `DENIED_EVAL_MAGICS`
+  `policy.rs:941`, runner `_DENIED_MAGICS`/hint `runner.py:273,620,658`).
+- `read.offset` 0-based schema vs 1-based impl (A7 D3=C `e7f2b302`/`348b5742`/
+  `fc2f80f7`; schema `read.rs:368-385`, workspace `workspace.rs:296`).
+- Journal per-event `sync_data` (journal flush fix `54a24a4f`/`8e36be0b`;
+  `store/journal.rs:197-217`); durable cap is 256 MiB (`store.rs:39`).
+- Tool schemas closed for all current 14 tools (B1 + `apply_patch` addition
+  `58c0cef6`; `tools/mod.rs` closed-schema test).
+- `think`/`web_search` concurrency `Shared` (`tools/think.rs:38-40`,
+  `tools/web_search.rs:46-48`).
+- C8 eval-kernel dead items: `stdin_requested`, write-only `execution_count`,
+  `UnknownLanguage` removed (`06e25083`); follow-up audit removed unused
+  `staged_runner_path`/`session_mode()` (see deferred plan C8).
+- UI batch and container unification: `4d372d46`/`e9eeddbe`/`3fe7275f`/
+  `171dadd7`/`bbe346d8` (verdicts in batch status above); legacy
+  `feature/chat` remains frozen and untouched.
+
+Still open from the ledger (verified not covered): compaction manual
+`compaction_in_flight` reset (`compaction.rs:247,260`), `context_build`
+Clock/date attachment, double arg parsing in `tools/*`, remaining
+`web_search` description check, legacy `feature/*` items, and items tracked
+in `deferred-implementation-plan.md` §Risks/open decisions.
 
 ## crates/aragent-engine
 

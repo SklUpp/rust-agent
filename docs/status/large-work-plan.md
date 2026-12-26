@@ -3,7 +3,7 @@ title: "Large deferred-work plan (agent handoff)"
 kind: status
 status: active
 date: 2026-12-25
-updated: 2026-12-25
+updated: 2026-12-26
 domain: cross-platform
 ---
 
@@ -13,6 +13,16 @@ Finding sources: [review-registry.md](review-registry.md),
 [improvement-roadmap-vs-original.md](../architecture/improvement-roadmap-vs-original.md),
 [decomposition-optimization-plan.md](../architecture/decomposition-optimization-plan.md).
 Small/medium fixes run as stream 0 and must not overlap files with the packages below.
+
+**Статус исполнения (2026-12-26, HEAD `171dadd7` + docs):** Gate 0, Wave A
+(A0–A7), B1/B2/B3, C1a–C1d, C2/C3/C4/C5/C6/C7 Slice A и C8/L11a (включая
+аудит `eval_kernel` dead helpers) закрыты и записаны в
+`deferred-implementation-plan.md`/`review-registry.md`/§14. 13→14 tools:
+`apply_patch` добавлен `58c0cef6`/`147750e2`; `android-apk.yml` содержит
+`agent-apk` (legacy-only формулировки ниже устарели). `C4b` (DataStore
+UI seam) и остаток `L10b` выполняются отдельными пакетами; `L11b`/C1b-2c
+остаются отложенными. Потоки ниже — исходный план; перед работой сверять
+с `deferred-implementation-plan.md` и кодом.
 
 ## Package rules
 
@@ -47,7 +57,7 @@ L11b legacy feature closure ── after D1; only UI/local domain helpers migrat
   no :core:data RPC / AgentConnection / pi-agent
 ```
 
-## L1 — Runtime/bridge P0 (Rust `crates/aragent-android`)
+## L1 — Runtime/bridge P0 (Rust `crates/aragent-android`) — DONE (A0/A2/A3; Gate 0; см. deferred plan)
 
 - **Goal:** remove deadlock and starvation on the 2-thread Tokio runtime; make temp/FS/channel handling race-safe.
 - **Files:** `bridge.rs`, `approval.rs`, `ask.rs`, `store/{meta.rs,journal.rs,blob.rs}`, `eval_kernel/{kernel.rs,port.rs,languages.rs}`.
@@ -68,7 +78,7 @@ L11b legacy feature closure ── after D1; only UI/local domain helpers migrat
 - **Risks:** `try_send` overflow semantics (must emit explicit resync/error, not silent event loss); align with Kotlin
   Binder batch cap.
 
-## L2 — Eval policy P0 (Rust `aragent-android` policy + runner.py)
+## L2 — Eval policy P0 (Rust `aragent-android` policy + runner.py) — DONE (A6 baseline + D2=A final)
 
 - **Goal:** close the `BashAwarePolicy` bypass through IPython magics (`!cmd`, `%%bash`, `%pip`, `%run`, `%writefile`, `%load`).
 - **Files:** `crates/aragent-android/src/policy.rs`, `eval_kernel/runners/runner.py`, `eval_kernel/runners/prelude.py`.
@@ -83,7 +93,7 @@ L11b legacy feature closure ── after D1; only UI/local domain helpers migrat
   parses removed code.
 - **Risks:** `prelude.py` semantics — verify eval results, exceptions and output handling.
 
-## L3 — Engine core P0/P1 (Rust `crates/aragent-engine`)
+## L3 — Engine core P0/P1 (Rust `crates/aragent-engine`) — mostly DONE (B1, C1b-1/C1b-2a, D3, C2; см. статус выше)
 
 - **Goal:** close remaining correctness/contract gaps after the current batch.
 - **Files:** `protocol.rs`, `args.rs`, `engine.rs`, `turn_loop.rs`, `compaction.rs`, `context_build.rs`,
@@ -109,7 +119,7 @@ L11b legacy feature closure ── after D1; only UI/local domain helpers migrat
 - **Acceptance:** engine tests green in CI; new test per contract (cwd, todo default, unknown fields, offset, policy overrides).
 - **Risks:** offset migration, unknown-fields compatibility, compaction regressions on long sessions.
 
-## L4 — Typed IPC (Rust protocol → Kotlin DTO) — large
+## L4 — Typed IPC (Rust protocol → Kotlin DTO) — DONE (C2; live-event JsonObject — остаточный C3-хвост)
 
 - **Goal:** remove manual `JsonObject` parsing of responses/events and the one-way schema.
 - **Files:** `crates/aragent-engine/src/{protocol.rs,engine.rs,domain.rs}`, `scripts/gen-protocol-dto.py`,
@@ -126,7 +136,7 @@ L11b legacy feature closure ── after D1; only UI/local domain helpers migrat
   by the VM; wire snapshots unchanged.
 - **Risks:** large volume; incremental per-command commits with review. Depends on L3 (`protocol.rs`).
 
-## L5 — Core boundary and OCP (Rust `aragent-engine`) — single agent
+## L5 — Core boundary and OCP (Rust `aragent-engine`) — DONE (C1b-1/C1b-2a; generic TypedTool C1b-2c DEFERRED)
 
 - **Goal:** clean `ports.rs`/tool context, remove circular dependencies and hardcoded switches.
 - **Steps:**
@@ -141,7 +151,7 @@ L11b legacy feature closure ── after D1; only UI/local domain helpers migrat
 - **Acceptance:** engine/UI contract tests green; no private types in `ports.rs`; no `dead_code` warnings.
 - **Risks:** touches many tests/instruments; land in reviewed sub-steps. Depends on L3/L4.
 
-## L6 — Typed cwd for Shell (Rust) — medium/large
+## L6 — Typed cwd for Shell (Rust) — DONE (A4 `135a974e`)
 
 - **Goal:** remove "pack cwd into string + reverse parse" (`args.rs#bash_command_with_cwd` ↔ `shell.rs#parse_wrapped_cwd`).
 - **Steps:** add `cwd: Option<&str>` to the typed `Shell::exec_with_progress` request (or `ShellExecRequest`); `BashTool`
@@ -149,7 +159,7 @@ L11b legacy feature closure ── after D1; only UI/local domain helpers migrat
 - **Depends on:** L3.2/L5 (can be merged into L3.2 owner). **Acceptance:** relative/absolute/`..` cwd handling tested;
   shell/args tests updated.
 
-## L7 — God-ViewModel and UI business logic extraction (Kotlin `agent-app`) — large
+## L7 — God-ViewModel and UI business logic extraction (Kotlin `agent-app`) — DONE (C3 `369de2b1` + fixes)
 
 - **Goal:** split `AgentChatViewModel` (~3.7k lines, 4 roles); move timeline projection/todo parsing/autoscroll policy out of
   composables.
@@ -164,7 +174,7 @@ L11b legacy feature closure ── after D1; only UI/local domain helpers migrat
 - **Acceptance:** `AgentChatScreen.kt` has no `summarizeTurn`/JSON/todo parsing; VM below ~2k lines; CI tests green.
 - **Risks:** scroll/streaming regressions — device QA via axui/video. Depends on L4.
 
-## L8 — Compose stability, state and sync I/O (Kotlin UI)
+## L8 — Compose stability, state and sync I/O (Kotlin UI) — DONE (C4 `a7ab840b`; C4b DataStore/pending в работе)
 
 - **Goal:** remove recomposition issues and main-thread blocking.
 - **Steps:**
@@ -182,7 +192,7 @@ L11b legacy feature closure ── after D1; only UI/local domain helpers migrat
 - **Acceptance:** compile/tests in CI; per-component review; device visual check. **Risks:** `@Immutable` may hide real
   mutations — audit all mutation sites.
 
-## L9 — Design-system unification (Kotlin `core/ui` + screens)
+## L9 — Design-system unification (Kotlin `core/ui` + screens) — DONE (C6 `8fbea7c5`; L8/L9a/L9b batches)
 
 - **Goal:** one active design system for `agent-app` without legacy singletons or colored fills; keep legacy build
   (`-PincludeLegacy=true`) compiling.
@@ -199,7 +209,7 @@ L11b legacy feature closure ── after D1; only UI/local domain helpers migrat
 - **Acceptance:** all `agent-app` screens use unified tokens/components; legacy opt-in build unaffected; device visual check.
 - **Risks:** touches nearly every screen — land per-screen reviewed commits. After L8.
 
-## L10 — Tool presentation registry and JSON parser (Kotlin `chat-ui`)
+## L10 — Tool presentation registry and JSON parser (Kotlin `chat-ui`) — DONE (L10a `70fa3d5a`, C7 Slice A, L10b remainder)
 
 - **Goal:** remove duplicated `when (toolName)` switches across files, hand-written `ToolJsonParser`, engine default drift.
 - **Steps:**
@@ -213,7 +223,7 @@ L11b legacy feature closure ── after D1; only UI/local domain helpers migrat
 - **Acceptance:** `ToolPresentationTest` + new tests; no `ToolJsonParser`; no `Regex(...)` in hot paths.
 - **Depends on:** L7/L8; not parallel with L9 in `chat-ui`.
 
-## L11 — Dead weight and split-brain cleanup (Rust/Kotlin, parallel)
+## L11 — Dead weight and split-brain cleanup (Rust/Kotlin, parallel) — L11a DONE (partial + C8 audit); L11b pending
 
 - **Goal:** remove unused code from the mobile artifact and freeze the split-brain decision.
 - **Steps:**
@@ -266,13 +276,17 @@ options table with pros/cons before edits.
    (`WorkspaceSafRepository`, `ProjectsPaneLayout`, `WorkspaceFileIndex`,
    `SessionTreeSheet`, ZIP/HTML export, `LogsViewerPane`, `/slash`/`/btw`/`!bash`),
    never `:core:data` RPC, `AgentConnection`, or pi-agent.
-2. **Eval magics — DEFERRED for detailed separate brief:** temporary base = full Deny
-   on Android + explicit hint to use `bash`, port `_magic_line_indices`, do not open
-   `%pip`/`%load`/`%run`/`%%writefile`; keep rules tabular for future approval modes.
-3. **`read.offset` — DEFERRED for detailed separate brief:** temporary base = active
-   contour only (pi-agent untouched): strictly 1-based, `0` error, negative without
-   limit → tail, synchronize schema/`MemoryWorkspace`/`ToolPresentation`, accept
-   `path:10-20` selector compatible with `prelude.py`.
+2. **Eval magics — DECIDED 2026-12-26: `D2=A`** — full Deny on Android +
+   explicit hint to use `bash`, tabular Rust/Python rules, port
+   `_magic_line_indices`, do not open `%pip`/`%load`/`%run`/`%%writefile`
+   (`8a2125ec`, `docs/status/eval-magics-decision-brief.md` §6; previously
+   deferred, temporary baseline superseded).
+3. **`read.offset` — DECIDED 2026-12-26: `D3=C`** — compatibility bridge
+   (strictly 1-based args, `0` error, negative without limit → tail, inline
+   selector alias compatible with `prelude.py`, conflict errors;
+   `docs/status/read-offset-decision-brief.md` §6; code
+   `tools/read.rs:368-385`; previously deferred, temporary baseline
+   superseded).
 4. **`deny_unknown_fields` — DECIDED strict v1:** add `#[serde(deny_unknown_fields)]`
    to all `*Params` + envelope, close remaining 8 tool schemas with
    `additionalProperties:false`, remove permissive default `Tool::validate -> Ok(())`,

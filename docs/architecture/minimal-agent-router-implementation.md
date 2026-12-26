@@ -9,6 +9,15 @@ domain: core
 
 # Реализация `aragent-engine` с точечным переиспользованием
 
+> **Актуальность (2026-12-26).** §§1–13 — проект v0 (2026-12-21/23), ниже
+> §14 — живой журнал. Текущий код: registry из **14 tools** (добавлен
+> `apply_patch`, `58c0cef6`/`147750e2`), все 14 схем closed
+> (`additionalProperties:false`), header v2, CI-джобы агента есть и в
+> `agent-ci.yml`, и в `android-apk.yml` (`agent-apk`, `:agent-app:assembleRelease`);
+> UI-контейнеры — `design-patterns.md` §18 и `chat-containers-unification.md`
+> (описание UI в §9 ниже — исторический v0). См. §14 и
+> `deferred-implementation-plan.md`.
+
 Документ описывает, как реализован v0 из
 [минимального агента](minimal-agent-router.md), не удаляя, не перемещая и не ломая
 существующий runtime. Новое добавляется отдельными единицами, а проверенные части
@@ -31,7 +40,7 @@ atomic-write helpers — локально адаптированные копи�
 | Новый Android-код | Новый модуль `android/agent-app` (`dev.aragent.agent`) + `android/core/chat-ui` + `android/core/router-ui` в существующем Gradle-проекте | Переиспользовать Gradle wrapper, version catalog, `compileSdk`, `:core:ui` |
 | Роутер | Использовать существующий `router-android`/`librouter.so` без изменений | Отдельный процесс; Go-код не связывать с Rust |
 | Небольшие router-классы Kotlin (`RouterJni`, `RouterService`, `RouterClient`, `RouterIpc`, `NativeLog`) | Скопировать в `agent-app` (с сохранением JNI-пакета `dev.aragent.core.nativebridge`), оригиналы не перемещать | JNI-символы `librouter.so` привязаны к имени пакета/класса; копия изолирует новый APK от `:core:native` |
-| Существующие файлы, которые всё же меняются | `Cargo.toml`/`Cargo.lock`, `crates/aragent-android/Cargo.toml` (workspace `pi-shell`/`flume`), `android/settings.gradle.kts` (`:agent-app`, `:core:chat-ui`, `:core:router-ui`), `android/feature/chat/**`, `android/feature/router/**` и `AppNavHost.kt` (переход на общие UI-типы), `.github/workflows/agent-ci.yml` (agent-джобы; `android-apk.yml` остаётся legacy-only) | Минимальный diff в общих точках; legacy-поведение сохраняется |
+| Существующие файлы, которые всё же меняются | `Cargo.toml`/`Cargo.lock`, `crates/aragent-android/Cargo.toml` (workspace `pi-shell`/`flume`), `android/settings.gradle.kts` (`:agent-app`, `:core:chat-ui`, `:core:router-ui`), `android/feature/chat/**`, `android/feature/router/**` и `AppNavHost.kt` (переход на общие UI-типы), `.github/workflows/agent-ci.yml` и `.github/workflows/android-apk.yml` (agent-джобы; legacy gated `-PincludeLegacy=true`) | Минимальный diff в общих точках; legacy-поведение сохраняется |
 
 Новых внешних зависимостей в v0 не добавляется: используются уже объявленные workspace-крейты
 (`serde`, `serde_json`, `tokio`, `reqwest`, `futures`, `thiserror`, `libc`, `jni`, `pi-shell`,
@@ -56,7 +65,8 @@ ID генерируются из времени/pid/атомарного счё�
    типы входят в публичный API feature).
 6. `.github/workflows/agent-ci.yml`: сборка `aragent-android`, upload
    `libaragent_android.so` и отдельная джоба `agent-apk` (см. §10). Legacy-воркфлоу
-   `android-apk.yml` агентные джобы не содержит и не меняется.
+   `android-apk.yml` с 2026-12-26 также содержит `agent-apk` (сборка
+   `:agent-app:assembleRelease`); legacy-модули в нём gated `-PincludeLegacy=true`.
 7. Документация: эта страница, архитектурный документ, C4-карта и запись в worklog; код старых
    агентных крейтов/модулей не редактируется, кроме перехода UI-импортов.
 
@@ -74,7 +84,7 @@ src/domain.rs                       SessionId/EventId/TurnId, Message, ToolCall,
                                     TurnStatus, ErrorCode, TurnError
 src/ports.rs                        async traits: SessionLog, SessionWriter, Workspace,
                                     Shell, ModelGateway, Approval, Policy, EventSink
-src/policy.rs                       default policy: YOLO — все 13 tools Allow; Ask/Deny
+src/policy.rs                       default policy: YOLO — все 14 tools Allow; Ask/Deny
                                     только через явный PolicyConfig; deny>ask>allow; approval request типизирован
 src/protocol.rs                     WireCommand/WireResponse/WireEvent + JSON-схема v=1
 src/engine.rs                       SessionActor + AppHost: один активный actor, команды,
@@ -274,8 +284,8 @@ src/jni.rs                          #[cfg(target_os = "android")] JNI methods fo
   не используется, HTTP/1.1 rustls-клиент собран через helper, адаптированный из
   `pi-agent/src/tls.rs` (ring provider + webpki-roots).
 - Запрос: `model` из конфига, `messages` (system prompt + durable history), `tools` (OpenAI
-  function schema для 13 tools: read, write, edit, bash, glob, grep, ast_grep, todo, think,
-  web_search, ask, ast_edit, eval), `tool_choice: "auto"`, `stream: true`,
+  function schema для 14 tools: read, write, edit, apply_patch, bash, glob, grep, ast_grep,
+  todo, think, web_search, ask, ast_edit, eval), `tool_choice: "auto"`, `stream: true`,
   `stream_options: {"include_usage": true}`; заголовок `Authorization: Bearer <key>`.
   Транслятор `stream_options` просит роутер прислать финальный usage chunk; ответ без него
   остаётся валидным (метрики показываются как `—`).
@@ -456,8 +466,8 @@ fork/rewind`, `turn.prompt/cancel`, `approval.respond`, `ask.respond`, `queue.li
   Copy output. Отображение: `bash` — точная команда, `write` — точный `content`, `edit` — одна
   diff-секция (context-before, `-old`, `+new`, context-after; failed edit дополнительно
   показывает output-секцию с ошибкой), остальные инструменты — сырые args JSON и сырой
-  `eval` — только язык в свёрнутом виде. Backend отдаёт 13 tools (read/write/edit/bash/
-  glob/grep/ast_grep/todo/think/web_search/ask/ast_edit/eval); рендереры покрывают все
+  `eval` — только язык в свёрнутом виде. Backend отдаёт 14 tools (read/write/edit/
+  apply_patch/bash/glob/grep/ast_grep/todo/think/web_search/ask/ast_edit/eval); рендереры покрывают все
   имена registry, generic-форма — только fallback для неизвестных имён. В завершённом
   turn карточки живут внутри раскрывающегося `TurnDigest` над финальным ответом
   (категории studied/changed/ran/executed-code/other/errors-fixed; running-turn
@@ -964,7 +974,7 @@ python3 .github/scripts/check-docs.py
       `:core:native`.
 - [x] `:agent-app` applicationId `dev.aragent.agent`, `allowBackup=false`.
 - [x] Политика v0: изначально `read=Allow`, `write/edit/bash=Ask` (2026-12-21); superseded
-      2026-12-22 выбором пользователя — YOLO (все 13 tools `Allow`, Ask/Deny только явным
+      2026-12-22 выбором пользователя — YOLO (все 14 tools `Allow`, Ask/Deny только явным
       `PolicyConfig`); при фоне/отсутствии явного `Ask` — немедленный `DeniedUnattended`;
       лимиты `max_steps=50`, `stream_retries=2`, `bash_timeout_ms=300000`,
       `max_output_bytes=262144`.
@@ -1565,7 +1575,7 @@ python3 .github/scripts/check-docs.py
   EventReducer не вынесены: сцепление с `_state`/каналами
   дороже выигрыша — осознанный остаток); фаза 2b — tool-реестр:
   `trait Tool` в ports (по образцу легаси `pi-agent/src/tool.rs`
-  и OMP `AgentTool`), все 13 инструментов мигрированы,
+  и OMP `AgentTool`), все 14 инструментов мигрированы,
   `concurrency` из трейта вместо name-match'ей, generic
   `xd://<tool>` через `ToolInvoker` (глубина ≤8, вложенное в
   `details.nested`/`details.xdev.inner`, policy только на
@@ -2681,20 +2691,35 @@ UI (chat-ui, этот батч + хвосты прошлого):
   tolerance, silent skip). C3 thin ViewModel `369de2b1` + fixes
   `a471a60c`/`242c61b7` (`RevWaveC3` REQUEST-CHANGES→APPROVE-WITH-NITS:
   thin units extracted with API parity, decode import and projector test
-  fixed). Pushed `822561b1..242c61b7` CI/APK running. Container planner
-  `PlanChatContainers` ready; header confirmation pending. Previously
+  fixed). Push `822561b1..242c61b7` initially failed CI on C2 compile/tests
+  (`51918761626`, `51921250840`) and was fixed in `d5c8c05a`; exact-SHA
+  `d5c8c05a` green: Aragent CI `51963238198`, APK `51963238279`. Container
+  planner `PlanChatContainers` implemented through `9fea897f`..`171dadd7`
+  (see `docs/status/chat-containers-unification.md` §2). Previously
   pushed batch 2026-12-26 (`8fbea7c5`, `06e25083`, `46661fb1`, `3b69663a`
-  + docs) failed CI on C2 compile issues, fixed in `a471a60c`.
+  + docs) failed CI on C2 compile issues, partly fixed in `a471a60c`;
+  final compile fix `d5c8c05a` (above).
   Interactive container prototype + stripe palette landed (`d8a9f365`,
-  `8c0f144d`, `d76979f4`, `aa3ac465`; docs-lint `51962935461` success;
-  CI/APK on `d5c8c05a` green: `51963238198`/`51963238279`). UI conformance
-  batch `733cfea6` (Ask custom option), `4d372d46` (stripes) with fixes
-  `72ef6c1b`/`1ebd5d71`/`67152f5d`/`67afa32c`, `e9eeddbe` (list-child
-  cards + Ask read-only custom label), backend `04c465c8` (Ask formatter
-  preserves selected+custom). Reviews: RevUiAskCustom APPROVE-WITH-NITS,
-  RevUiStripeThinkingDigest APPROVE-WITH-NITS, RevUiToolListChild
-  APPROVE (after P1/P2 fixes), RevBackendAskFormatter APPROVE-WITH-NITS.
-  Push `67afa32c`; CI/APK verification pending at docs update.
+  `8c0f144d`, `d76979f4`, `aa3ac465`; docs-lint `51962935461` success).
+  UI conformance batch `733cfea6` (Ask custom option), `4d372d46` (stripes)
+  with fixes `72ef6c1b`/`1ebd5d71`/`67152f5d`/`67afa32c`, `e9eeddbe`
+  (list-child cards + Ask read-only custom label), backend `04c465c8`
+  (Ask formatter preserves selected+custom). Reviews: RevUiAskCustom
+  APPROVE-WITH-NITS, RevUiStripeThinkingDigest APPROVE-WITH-NITS,
+  RevUiToolListChild APPROVE (after P1/P2 fixes), RevBackendAskFormatter
+  APPROVE-WITH-NITS. Local UI/docs/lint batch after `d8a9f365`:
+  `e6e46d37` AskOptionRow, `0a36edd1` Ask spacing, `3f5261c7`/`38a75d78`
+  stripe primitive + token inset (RevUiStripeUnification correct),
+  `3fe7275f` details facts in read/edit headers, `fdd975a2` agent text
+  bare block (RevUiAgentText PASS), `dabab6af`/`95183004`/`61e74085`
+  report-only Kotlin ktlint JAR + detekt CI (RevCiKotlinLint correct),
+  `ee869016` approval preview block stack, `ef5e8fc5` Ask label regression
+  tests, `171dadd7` read header count from resolved `readTargets` +
+  approval/staged rail fixes (RevUiFixesApprovalStaged APPROVE),
+  `bbe346d8` L10b remainder (RevL10bRemainder APPROVE). Exact-SHA
+  `67afa32c` green: Aragent CI `51965494154`, Android APK `51965494132`,
+  docs-lint `51965494139`. Remaining local docs/C8 changes per
+  `deferred-implementation-plan.md` are pending push/CI.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

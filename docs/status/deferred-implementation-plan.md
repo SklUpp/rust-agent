@@ -3,7 +3,7 @@ title: "Deferred implementation plan (Waves A-C, post-Gate 0)"
 kind: status
 status: active
 date: 2026-12-25
-updated: 2026-12-25
+updated: 2026-12-26
 domain: cross-platform
 ---
 
@@ -16,9 +16,10 @@ Inputs: `docs/status/consolidated-audit-and-research.md` (§10 authoritative),
 Authored by PlannerGlobalPlan, reconciled against HEAD
 `23081d4b3cc32fc2d2ee02a66d6d5aa0da7e06d1` (2026-12-25), updated after two
 self-review passes (first REQUEST-CHANGES findings applied, final APPROVE).
-Current code HEAD is `9e8d257b2106b7eb8a0f50338574e76bd1759380` (local reviewed
-batch on top of pushed `29b3c7b3`; includes C1c, D2 final tables, similar
-diff; last pushed code `7cf35f6b`);
+Current code HEAD is local `7306be09` (C4b review fixes) on top of
+`7a98f440` (C4b) and `bbe346d8` (L10b remainder), on top of last pushed
+green `67afa32c`; includes UI conformance batch, CI lint and docs; C4b
+re-review/CI pending;
 Gate 0 was closed at `443716d25db911ce93e9f0d581aea82e102c0a12`. User
 decisions (2026-12-26): C1c 1.1A/1.2-no-alias/1.3A/1.4B/1.5A, C1d
 2.1A/2.2A/2.3A/2.4A, C1b-2 `similar` approved as separate short package,
@@ -28,7 +29,51 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
 --check`, `py_compile`, DTO/docs checks). Linters (`clippy`, `ktlint`,
 `detekt`, Android lint) run in CI.
 
-## Batch status (2026-12-26, HEAD `242c61b7` + docs)
+## Current status (2026-12-26, pushed through `67afa32c`, local through `7306be09`)
+
+- **Last pushed green `67afa32c`**: Aragent CI `51965494154` success,
+  Android APK `51965494132` success, docs-lint `51965494139` success
+  (`fix(chat-ui): import LayoutDirection for stripe rail`, includes
+  UI batch through `67afa32c`; see §14 for commit list).
+- **Local commits after `67afa32c` (not pushed yet)**: `bfd0e357` docs
+  UI batch, `e6e46d37` Ask option row, `3f5261c7` stripe primitive
+  unification, `3fe7275f` details facts, `38a75d78` LeftStripe inset,
+  `0a36edd1` Ask spacing, `fdd975a2` agent text bare block, `dabab6af`
+  Kotlin lint CI, `95183004` ktlint jar, `ee869016` approval preview
+  block stack, `ef5e8fc5` Ask label tests, `61e74085` cache bump,
+  `171dadd7` read header/approval/staged rail fixes, `bbe346d8` L10b
+  remainder (registry facets, diff sourceIndex/dynamic gutter, regex
+  hoists, glob schema, formatTokens dedup). Review verdicts in
+  `review-registry.md`; `RevL10bRemainder` APPROVE on `bbe346d8`.
+- **C4b (implemented locally, re-review pending)**: `7a98f440` landed and
+  `7306be09` addressed `RevC4bUiDataStore` findings (P0 test import, P1
+  model-picker persistence across sheet dismissal, P2 async key generation
+  fence + credential memory/disk ordering, P2 DataStore corruption
+  handlers + IO guards; P3 migration integration test remains a residual
+  without Robolectric/instrumentation dependency). User approved `androidx.datastore:datastore-preferences:1.3.0`;
+  process-level `AragentApplication` runtime owner, sealed `AppDestination`,
+  DataStore migration for last-session/model-picker/encrypted router keys,
+  async `AgentRuntime` secret/session methods. Multi-process constraint:
+  DataStore is read/written **only by the UI process**; `:server`/`:router`
+  must receive config/credentials via IPC/args and never open DataStore.
+  Review/CI pending.
+- **C8 closed**: code audit at `171dadd7` found no remaining dead eval-kernel
+  API beyond two unused helpers (`staged_runner_path` in `kernel.rs`,
+  `session_mode()` accessor in `port.rs`), removed in the local docs
+  commit; retained `KernelFrame.execution_count` (runner wire),
+  `EvalLanguage`/`is_alive`/`pid`/`stderr_tail` (production/tests). L11b
+  remains pending.
+- **Resolved L10b choices**: glob `hidden` default **true** kept and schema
+  clarified (`glob.rs`), eval timeout already 30, minimal content-facet
+  migration approved, `formatTokens` dedup done, `formatSizeKb` left as-is.
+- **Open/deferred decisions**: diff stripe tokens (`diffAdded`/`diffRemoved`/
+  `errorRail`/`rail` unused; add stripes vs delete tokens — deferred);
+  legacy `feature/chat` tool-row migration (deferred); `apply_patch`
+  `{input}` vs `{patch}` variants/anchors in `edit-modes-design.md` §10
+  (deferred); `N notes` read header vs D-UI-5; C4b multi-process boundary
+  and RouterCredentials migration validation; L11b/C1b-2c.
+
+## Batch status (historical 2026-12-26, HEAD `242c61b7` + docs)
 
 - **Landed and pushed through `fb7d0838`**:
   - C1a Rust P1 `4e8f6c29` (`RevWaveC1aRust` APPROVE); L9a
@@ -135,7 +180,7 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
     `f44fa5fd8c300b6807917ca897947642de21d46733d5267de77398ec7754d916`,
     sidecar matched). Contains reviewed C1b-2a `bf6c99f4`/`80787d16`,
     C8/L11a `c6559ec5`, C4 `a7ab840b` (verdicts below) plus docs.
-- **Reviewed and pushed in next batch (CI/APK pending)**:
+- **Reviewed and pushed later (CI/APK verified through `492f340d`/`67afa32c`; historical batch list)**:
   - C6 L9 design-system `8fbea7c5` — `RevWaveC6` APPROVE:
     `stripeAwareShape` moved verbatim to core.ui `Components.kt` with
     all callers/imports updated and orphan imports removed; unused tinted
@@ -195,15 +240,15 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
     `EmptyResult {}` literal, and TimelineProjectorTest timestamp (15L) +
     clock-fallback case. Nits: unused `RouterSessionController.applyModels`,
     hardcoded responseError log tag, device visual QA pending.
-- **Planner output ready, awaiting header confirmation**:
+- **Planner output (historical; implemented through `171dadd7`)**:
   - `PlanChatContainers` delivered a phased typed-container plan (policy
     `ToolBlockPolicy`/`BlockContentPolicy`, shared `BlockContainers`/
     `ScrollableBlockBody`/`BlockViewerButton`, nested `ThresholdScrollGate`
     move, in-place wrap/scroll, bash one-line clipped header + expanded
     Input sub-block, viewer threshold). User answered: **scope all chat
     blocks**, viewer only near comfortable-reading threshold (~200 rows
-    for vertical, always for horizontal); header variants still pending
-    confirmation before implementation.
+    for vertical, always for horizontal). Implementation and remaining
+    gaps — `chat-containers-unification.md` §2.
 
 ## Goal and non-goals
 
@@ -388,7 +433,7 @@ Verified state:
 
 ## Wave B — decided packages and briefs
 
-### B1. D4 strict v1 — IMPLEMENTED `687d4fc3`, review pending (`RevWaveB1`)
+### B1. D4 strict v1 — DONE `687d4fc3`, `RevWaveB1` APPROVE-WITH-NITS (all 14 current tools closed)
 - Files: `protocol.rs` (`#[serde(deny_unknown_fields)]` on `CommandEnvelope`
   and all `*Params`), `crates/aragent-engine/src/domain.rs` (nested wire
   structs `Attachment` at `:159`, `AskAnswer` at `:495`),
@@ -400,8 +445,9 @@ Verified state:
   objects), engine tests, `tools/mod.rs` registry tests.
 - Exact tests: unknown field on envelope and every `*Params`; typo
   `sessionId` on `turn.cancel`/`queue.list`/`queue.drop`; registry asserts all
-  13 schemas closed and every tool rejects unknown keys listing accepted
-  keys; compile catches missing `validate`; `gen-protocol-dto.py --check`.
+  current schemas closed (14 tools after `apply_patch`) and every tool rejects
+  unknown keys listing accepted keys; compile catches missing `validate`;
+  `gen-protocol-dto.py --check`.
 - Non-goals: no OMP drop-and-proceed; no frozen pi-agent changes.
 - Order: after A0, A4, A7. Shared-file order: `domain.rs`
   A0 → B1 → C1a → C1b → C2. Risk: intentional breaking v1 (no out-of-tree
@@ -646,22 +692,32 @@ Verified state:
 - Order: no parallel chat-ui edits; before C5. Risk: `@Immutable` masking
   mutations — audit sites.
 
-### C4b. UI seam (process runtime owner, AppDestination, DataStore)
+### C4b. UI seam (process runtime owner, AppDestination, DataStore) — IN PROGRESS
 - Files: `AgentRuntime.kt`, `AndroidAgentRuntime.kt`, `AgentChatViewModel.kt`,
-  `AgentChatScreen.kt`, `AndroidManifest.xml` (`:28-31`),
-  `MainActivity.kt`/factory (`:11-13`), new navigation/destination files,
-  prefs classes. The existing `:server` process (`AgentService.kt`,
-  `IAgentService.aidl`) is out of scope unless the client runtime ownership
-  change requires a protocol/IPC change; moving client ownership to
-  Application does not touch them.
-- Changes: process-level `AgentRuntime` owner must integrate with the existing
-  separate `:server` process (`AgentService`, `IAgentService.aidl`,
-  manifest, and `MainActivity` factory call sites), not create another
-  in-process singleton; sealed `AppDestination` replacing
-  `sessionsOpen`/`providerOpen` (avoid new Navigation Compose dependency
-  unless approved); consolidate SharedPreferences to async DataStore only
-  after explicit approval (secrets remain in Keystore).
-- Order: after C4; coordinate screens with C6/C7.
+  `AgentChatScreen.kt`, `AndroidManifest.xml`, `MainActivity.kt`/factory,
+  new `AragentApplication`/navigation/destination files, prefs classes,
+  `ModelPickerSheet.kt` in `core/chat-ui`. The existing `:server` process
+  (`AgentService.kt`, `IAgentService.aidl`) is out of scope unless the client
+  runtime ownership change requires a protocol/IPC change; moving client
+  ownership to Application does not touch them.
+- **Approved dependency (2026-12-26):** `androidx.datastore:datastore-preferences:1.3.0`
+  in `agent-app` and `core/chat-ui`. DataStore migration replaces
+  SharedPreferences for `agent_last_session`, `model_picker` (favorites/
+  recents) and `agent_router_keys` (encrypted blobs only; Keystore alias/
+  format preserved); `SharedPreferencesMigration` runs once per store.
+- **Multi-process invariant:** only the UI process reads/writes DataStore;
+  `:server` and `:router` must not open the same DataStore files and get
+  config/credentials via existing IPC/arguments. Application runtime is lazy
+  so secondary-process `Application` instances do not start runtime/native/
+  prefs.
+- Changes: process-level `AgentRuntime` owner integrated with the existing
+  `:server` process, not another in-process singleton; sealed `AppDestination`
+  replacing `sessionsOpen`/`providerOpen` (avoid Navigation Compose dependency
+  unless separately approved); async suspend `AgentRuntime` secret/session
+  methods; no Keystore/DataStore access on main thread.
+- Order: after C4; coordinate screens with C6/C7. Review/CI pending (local
+  implementation commits `7a98f440` + `7306be09`; same reviewer
+  re-review pending).
 
 ### C5. L10a ToolJsonParser -> kotlinx.serialization.json — DONE `70fa3d5a` (APPROVE-WITH-NITS; clean cutover in ToolPresentation/ChatToolCards)
 - Files: `ToolPresentation.kt:62,243,777,875,948,960,1299,1407,1460`,
@@ -688,21 +744,27 @@ Verified state:
   tokens only as `:app` compatibility; 48dp targets/localized strings.
 - Order: serial with C7 on shared chat-ui files; device visual QA.
 
-### C7. L10b ToolRendererRegistry — Slice A DONE (`a509e167`, `7dbb6484`)
+### C7. L10b ToolRendererRegistry — DONE (Slice A `a509e167`/`7dbb6484`; remainder `bbe346d8`)
 - Files: `ToolPresentation.kt`, `ChatToolCards.kt`, `TurnDigest.kt`, new
-  `ToolRendererRegistry.kt`, tests.
+  `ToolRendererRegistry.kt`, `SessionsScreen.kt`, `glob.rs`/`ports.rs` KDoc,
+  tests.
 - Slice A landed: pure classification registry (`iconKind`, `bodyKind`,
   `commandMode`, digest bucket, failure target, header/body flags) drives
   card/digest/context dispatch with exact lowercase full-name lookup and
   generic fallback; `ToolPresentationTest` + new `ToolRendererRegistryTest`
-  goldens; legacy `feature/chat` grouping untouched; content synthesis
-  `when`s untouched. Remaining slice (if approved later): content-facet
-  migration, defaults alignment (`eval.timeout` 30, glob hidden,
-  `withoutWorkspaceRoot`), `DiffLinesView` indexing, Regex hoisting,
-  formatter unification — separately reviewed.
+  goldens; legacy `feature/chat` grouping untouched.
+- Remainder landed (`bbe346d8`, `RevL10bRemainder` APPROVE): registry
+  `ToolBodyKind.Ask` + explicit `web_fetch` spec + `showHeaderValueTokens`;
+  commandMode check replaces name set; hoisted hot regexes; `todoDisplayText`
+  leading-boundary root stripping; `DiffDisplayRow.Line.sourceIndex` (folded
+  gaps keep source lines) + `diffRowDisplayNumber`/`diffGutterDigits`;
+  dynamic measured gutter width (min 32dp, stable across gap expansion);
+  glob `hidden` default true kept and schema/KDoc clarified; duplicate
+  `formatTokens` removed from `SessionsScreen`; content synthesis `when`s
+  kept (minimal facet migration per decision).
 - Order: after C5, serial with C6 on shared chat-ui files.
 
-### C8. L11a dead weight + L11b legacy boundary — L11a partial DONE (`c6559ec5`); L11b pending
+### C8. L11a dead weight + L11b legacy boundary — L11a DONE (partial `c6559ec5` + audit closed); L11b pending
 - L11a (after A2/A3): `eval_kernel/{session.rs,types.rs}` dead methods/types
   — active kernel is Python-only (`EvalLanguage` at `types.rs:4,12`; do NOT
   claim qjs belongs to it; QuickJS (`qjs`) lives in frozen
@@ -716,6 +778,17 @@ Verified state:
   (`:108-114`) and decoded cache clears wholesale when full. Keep
   `EvalLanguage`, `ChatTimelineItem.BashResult`, shared `:core:ui`
   primitives, and `pi-shell::minimizer` behind its Cargo feature.
+- **C8 eval-kernel dead-code audit closed (2026-12-26):** checked
+  `eval_kernel/{kernel.rs,port.rs,session.rs,types.rs,mod.rs}` and all call
+  sites. `stdin_requested`, write-only `execution_count`, unreachable
+  `UnknownLanguage` were removed in `06e25083`; follow-up audit found two
+  remaining unused helpers (`staged_runner_path` in `kernel.rs`,
+  `session_mode()` accessor in `port.rs`) and removed them (pending docs
+  commit). Retained as used: `KernelFrame.execution_count` (runner wire),
+  `EvalLanguage` (`Py`/token/display_name), `Kernel::is_alive`/`pid`/
+  `stderr_tail` (production/tests), `parse_eval_session_env`/
+  `eval_session_enabled`, `SessionRegistry` API (port/tests). `rg` confirms
+  zero references to removed symbols; static only, CI first compiler.
 - L11b (after B2): transfer only `WorkspaceSafRepository`,
   `ProjectsPaneLayout`, `WorkspaceFileIndex`, `SessionTreeSheet`, ZIP/HTML
   export, `LogsViewerPane`, `/slash`/`/btw`/`!bash`; never `:core:data` RPC,
@@ -789,14 +862,20 @@ Verified state:
   control chars, per-prompt fields copied to steer/queue, 400 non-retry
   verified, legacy `btw` excluded); `similar` dependency edge approved as
   separate C1b-2b package.
-- **Remaining product decisions:** L10b remaining slice (content facets,
-  defaults alignment `eval.timeout` 30/glob hidden/`withoutWorkspaceRoot`,
-  `DiffLinesView` indexing, formatter unification) and C4b/C6 scope; no
-  blockers for C1c/C1d/C1b-2 packages beyond their review gates.
-- **Dependency approvals:** DataStore, Navigation Compose, any new crates
-  require explicit approval; `similar` edge approved for C1b-2b; `pi-ast`
-  tokenizer migration not required under D2=A; `PolicyConfig`/ToolPolicy
-  API settled in C1b-1.
+- **Resolved 2026-12-26:** L10b remainder implemented (`bbe346d8`):
+  glob `hidden` default true kept, eval timeout already 30, minimal
+  content-facet migration, `formatTokens` dedup, dynamic diff gutter;
+  C4b approved DataStore 1.3.0; diff stripe tokens deferred (unused
+  `diffAdded`/`diffRemoved`/`errorRail`/`rail`; `DiffLinesView` has no left
+  bars per QA comment) — decide add stripes vs delete tokens later.
+- **Open/deferred decisions:** `apply_patch` `{input}` vs `{patch}`
+  (variants/anchors in `edit-modes-design.md` §10, deferred); legacy
+  `feature/chat` tool-row migration (deferred); `N notes` read header vs
+  D-UI-5; C4b multi-process/credentials migration QA; L11b and C1b-2c.
+- **Dependency approvals:** DataStore `1.3.0` approved for C4b; Navigation
+  Compose and any new crates still require explicit approval; `similar` edge
+  approved for C1b-2b; `pi-ast` tokenizer migration not required under D2=A;
+  `PolicyConfig`/ToolPolicy API settled in C1b-1.
 - **Old journals** become unreadable by design after C1b-1 bump; UI must
   surface unsupported version cleanly; restore/legacy migrations not planned.
 - **C4b/C7 ownership**: keep `AgentService.kt`/`IAgentService.aidl` out of
@@ -819,8 +898,11 @@ Verified state:
   `a509e167`/`7dbb6484`; chat-container refactor `9fea897f`/`dbf52471`;
   reference prototype `docs/Chat Containers Interactive Prototype.html`
   (старый `(1).html` — история); stripe palette tokens
-  `AragentStripeColors`/`LocalAragentStripeColors` (working tree,
-  `AragentTheme.kt`/`AgentChatScreen.kt`); status docs `4d2a0a9a`.
+  `AragentStripeColors`/`LocalAragentStripeColors` (`AragentTheme.kt`/
+  `AgentChatScreen.kt`); status docs `4d2a0a9a`; local UI batch
+  `9fea897f`..`171dadd7`, CI lint `dabab6af6d`/`95183004bb`/`61e74085`,
+  L10b remainder `bbe346d8`; pushed green `67afa32c` (CI `51965494154`,
+  APK `51965494132`, docs-lint `51965494139`).
 - Prior Gate 0 commits: `443716d25d`, `23081d4b`, `7f9fa87e`, `19803166`,
   `7857cde3`, `db57deb6`, `fa643856`, `1cb12b38`, `05493691`, `c914213a`,
   `ad00b524`, `38458edb`, `7f33e820`, `6ae3f626`.
