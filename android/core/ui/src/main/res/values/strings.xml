@@ -5,6 +5,7 @@
     <string name="copy">Copy</string>
     <string name="copied">Copied</string>
     <string name="copy_code">Copy code</string>
+    <string name="code_wrap">Wrap</string>
     <string name="loading">Loading…</string>
     <string name="dismiss">Dismiss</string>
     <string name="dismiss_error">Dismiss error</string>

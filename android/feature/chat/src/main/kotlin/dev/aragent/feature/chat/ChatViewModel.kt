@@ -2197,6 +2197,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
             args = argsRaw,
             argsSummary = summarizeToolArgs(name, frame.args),
             startedAt = System.currentTimeMillis(),
+        )
         _state.update { current ->
             val timeline = current.timeline.toMutableList()
             val existing = timeline.indexOfFirst { it is ChatTimelineItem.Tool && it.tool.id == id }

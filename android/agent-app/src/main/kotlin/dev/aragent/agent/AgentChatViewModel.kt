@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -78,6 +79,8 @@ data class UiAskQuestion(
     val id: String,
     val question: String,
     val header: String = "",
+    /** Optional muted hint under the question (wire `hint` when present; "" = none). */
+    val hint: String = "",
     val options: List<UiAskOption> = emptyList(),
     val multi: Boolean = false,
     val recommended: Int? = null,
@@ -103,6 +106,20 @@ data class UiAskAnswer(
     val selectedOptions: List<String> = emptyList(),
     val customInput: String = "",
 )
+
+/** Persisted key for [AppDestination] (rememberSaveable sync in the screen). */
+internal fun appDestinationKey(destination: AppDestination): String = when (destination) {
+    AppDestination.Chat -> "chat"
+    AppDestination.Sessions -> "sessions"
+    AppDestination.Providers -> "providers"
+}
+
+/** Inverse of [appDestinationKey]; null/unknown keys fall back to Chat. */
+internal fun appDestinationForKey(key: String?): AppDestination = when (key) {
+    "sessions" -> AppDestination.Sessions
+    "providers" -> AppDestination.Providers
+    else -> AppDestination.Chat
+}
 
 /** Typed chat phase replacing the former free-form status string. */
 enum class UiPhase {
@@ -168,6 +185,10 @@ data class AgentChatUiState(
     val sessionId: String? = null,
     val models: List<String> = emptyList(),
     val contextPercent: Int? = null,
+    /** Prompt tokens behind [contextPercent] (0 when unknown);
+     *  lets the status bar render `<1%` instead of a stuck `0%`
+     *  early in a session (the engine percent is truncated). */
+    val contextUsedTokens: Long = 0L,
     val sessionStats: UiSessionStats? = null,
     val turnSummaries: List<UiTurnSummary> = emptyList(),
     val modelProviders: Map<String, String> = emptyMap(),
@@ -365,6 +386,37 @@ class AgentChatViewModel(
     fun openProviders() = routerSession.openProviders()
 
     fun closeProviders() = routerSession.closeProviders()
+
+    /**
+     * Restores a persisted destination (process death) from the screen's
+     * rememberSaveable sync. No-op for Chat, and whenever the VM already
+     * holds a non-default destination (rotation keeps the VM, so this
+     * must not clobber the live destination). Sessions refetches once
+     * connected; while still connecting the fetch defers until then.
+     */
+    fun restoreDestination(destination: AppDestination) {
+        if (destination == AppDestination.Chat) return
+        if (_state.value.destination != AppDestination.Chat) return
+        if (_state.value.connecting) {
+            // Startup connect auto-opens the last session and dismisses
+            // the Sessions destination; restore after it settles instead
+            // so the persisted destination survives process death.
+            viewModelScope.launch {
+                _state.first { !it.connecting }
+                if (_state.value.destination == AppDestination.Chat) {
+                    restoreDestination(destination)
+                }
+            }
+            return
+        }
+        val shouldFetchSessions = destination == AppDestination.Sessions
+        _state.update {
+            it.copy(destination = destination, sessionsLoading = shouldFetchSessions)
+        }
+        if (shouldFetchSessions) {
+            refreshSessions()
+        }
+    }
 
     suspend fun providerManagementSecret(): String = routerSession.providerManagementSecret()
 
@@ -680,6 +732,7 @@ class AgentChatViewModel(
                 rateLimitRetryAfterMs = null,
                 rateLimitDeadlineMs = null,
                 contextPercent = snapshot.context?.percent?.toInt(),
+                contextUsedTokens = snapshot.context?.usedTokens ?: 0L,
                 sessionStats = snapshot.stats?.let { stats ->
                     UiSessionStats(
                         turns = stats.turns,
@@ -952,6 +1005,7 @@ class AgentChatViewModel(
                 rateLimitDeadlineMs = null,
                 phase = UiPhase.Ready,
                 contextPercent = null,
+                contextUsedTokens = 0L,
                 sessionStats = null,
                 turnSummaries = emptyList(),
                 input = "",
@@ -1450,6 +1504,7 @@ class AgentChatViewModel(
                 phase = UiPhase.Connecting,
                 error = null,
                 contextPercent = null,
+                contextUsedTokens = 0L,
                 sessionStats = null,
                 turnSummaries = emptyList(),
             ).dismissSessionsDestination()
@@ -1609,6 +1664,7 @@ class AgentChatViewModel(
                 sessionStats = null,
                 turnSummaries = emptyList(),
                 contextPercent = null,
+                contextUsedTokens = 0L,
                 input = "",
                 pendingAttachments = emptyList(),
             ).dismissSessionsDestination()
@@ -1912,6 +1968,17 @@ class AgentChatViewModel(
             running = state.running,
             activeTurnStarted = activeTurnStarted,
         )
+    }
+
+    /** Applies an event's `context` object (when present) to the
+     *  status-bar percent + used tokens. A present object with a
+     *  null percent (the engine had no window for the model)
+     *  clears the percent, as the former inline handler did. */
+    private fun applyEventContext(event: JsonObject) {
+        val (percent, usedTokens) = eventContextUpdate(event) ?: return
+        _state.update {
+            it.copy(contextPercent = percent, contextUsedTokens = usedTokens ?: 0L)
+        }
     }
 
 
@@ -2248,11 +2315,7 @@ class AgentChatViewModel(
                         state.copy(sessionStats = next)
                     } ?: state
                 }
-                val contextObj = event.objectOrNull("context")
-                if (contextObj != null) {
-                    val percent = contextObj.longOrNull("percent")?.toInt()
-                    _state.update { it.copy(contextPercent = percent) }
-                }
+                applyEventContext(event)
                 currentAssistantMessageId = null
             }
             "tool.started" -> {
@@ -2590,6 +2653,10 @@ class AgentChatViewModel(
                         },
                     )
                 }
+                // Defensive: turn.finished carries no context today
+                // (the percent rides assistant.message), but apply
+                // one if a producer ever adds it.
+                applyEventContext(event)
                 // Cancel clears the engine queue server-side (abort-drop):
                 // reconcile chips against queue.list (source of truth) and
                 // restore dropped texts to the draft.
@@ -2657,10 +2724,18 @@ class AgentChatViewModel(
                 _state.update { state ->
                     state.copy(timeline = state.timeline + ChatTimelineItem.Message(note))
                 }
-                // Compacted percent drops now, not on the next reply.
-                val percent = event.objectOrNull("context")?.longOrNull("percent")?.toInt()
-                if (percent != null) {
-                    _state.update { it.copy(contextPercent = percent) }
+                // Compacted percent drops now, not on the next reply;
+                // a window-less compacted context keeps the prior
+                // percent instead of clearing it mid-session.
+                eventContextUpdate(event)?.let { (percent, usedTokens) ->
+                    if (percent != null) {
+                        _state.update {
+                            it.copy(
+                                contextPercent = percent,
+                                contextUsedTokens = usedTokens ?: it.contextUsedTokens,
+                            )
+                        }
+                    }
                 }
             }
             else -> {

@@ -451,6 +451,33 @@ internal fun ChatTimelineItem.isThinkingOnlyEntry(): Boolean {
 }
 
 /**
+ * True only for the streaming row that now carries plain text:
+ * while it streams, the bottom dock carries the text tail, so the
+ * feed row (and its thinking block) must not linger at the top of
+ * the turn. Thinking-only streaming rows (blank text) stay visible
+ * while reasoning streams — including merged thinking-only
+ * entries, whose text is blank and whose stable first-id key
+ * differs from the streaming tail id — and finalized rows
+ * (`streaming=false`) are never hidden, so the full card
+ * (thinking plus text) reappears normally at turn end.
+ */
+internal fun TimelineRow.isHiddenStreamingTextRow(streamingMessageId: String?): Boolean {
+    if (streamingMessageId == null) return false
+    val entry = (this as? TimelineRow.Entry)?.entry ?: return false
+    val message = (entry as? ChatTimelineItem.Message)?.message ?: return false
+    return message.streaming && message.id == streamingMessageId && message.text.isNotBlank()
+}
+
+/** [rows] minus the hidden streaming-text row (see
+ *  [isHiddenStreamingTextRow]); returns the input list itself when
+ *  there is nothing to drop, so unchanged feeds keep identity. */
+internal fun List<TimelineRow>.withoutStreamingTextRow(streamingMessageId: String?): List<TimelineRow> {
+    if (streamingMessageId == null) return this
+    if (none { it.isHiddenStreamingTextRow(streamingMessageId) }) return this
+    return filterNot { it.isHiddenStreamingTextRow(streamingMessageId) }
+}
+
+/**
  * Tool-run grouping: maximal runs of consecutive tool entries. Thinking-only
  * entries are skipped (non-breaking, not part of a run); any other entry
  * (assistant text included) breaks the run. Returns entry indices per run.
@@ -492,18 +519,26 @@ internal fun mergeConsecutiveThinking(entries: List<ChatTimelineItem>): List<Thi
     // phase with its own block).
     val pendingMessages = ArrayList<ChatMessage>()
     var pendingIndex = -1
-    fun addThinking(message: ChatMessage) {
-        pendingMessages += message
-        val segment = ThinkingSegment(
+    // The merged segment is materialized ONCE per phase (at the
+    // phase break or the end): rebuilding the joined
+    // thinking/parts/totals on every append was O(phase^2) per
+    // projection and the intermediate segments were discarded
+    // anyway. The placeholder only reserves the phase position in
+    // [out]; it never escapes unflushed (phase breaks and the
+    // final return flush first).
+    fun flushThinkingSegment() {
+        if (pendingIndex < 0) return
+        out[pendingIndex] = ThinkingSegment(
             ChatTimelineItem.Message(mergeThinkingMessages(pendingMessages)),
             pendingMessages.map { it.thinking },
         )
-        if (pendingIndex >= 0) {
-            out[pendingIndex] = segment
-        } else {
+    }
+    fun addThinking(message: ChatMessage) {
+        if (pendingIndex < 0) {
             pendingIndex = out.size
-            out += segment
+            out += ThinkingSegment(ChatTimelineItem.Message(message), listOf(message.thinking))
         }
+        pendingMessages += message
     }
     for (entry in entries) {
         when {
@@ -512,6 +547,7 @@ internal fun mergeConsecutiveThinking(entries: List<ChatTimelineItem>): List<Thi
                 out += ThinkingSegment(entry, emptyList())
             }
             else -> {
+                flushThinkingSegment()
                 pendingMessages.clear()
                 pendingIndex = -1
                 val thinking = (entry as? ChatTimelineItem.Message)?.message?.thinking
@@ -519,6 +555,7 @@ internal fun mergeConsecutiveThinking(entries: List<ChatTimelineItem>): List<Thi
             }
         }
     }
+    flushThinkingSegment()
     return out
 }
 
@@ -579,6 +616,13 @@ internal fun buildTimelineRows(
     summaries: List<UiTurnSummary> = emptyList(),
 ): List<TimelineRow> {
     if (timeline.isEmpty()) return emptyList()
+    // First summary per turn id wins (mirrors the former
+    // firstOrNull lookup); the map keeps per-turn lookup O(1)
+    // instead of rescanning summaries for every turn.
+    val summaryByTurnId = HashMap<String, UiTurnSummary>(summaries.size)
+    for (summary in summaries) {
+        if (summary.turnId !in summaryByTurnId) summaryByTurnId[summary.turnId] = summary
+    }
     val turns = ArrayList<MutableList<ChatTimelineItem>>()
     var current = ArrayList<ChatTimelineItem>()
     for (entry in timeline) {
@@ -623,7 +667,7 @@ internal fun buildTimelineRows(
             it is ChatTimelineItem.Message && it.message.role == "user"
         }?.let { (it as ChatTimelineItem.Message).message.turnId }
             ?.takeIf { it.isNotBlank() }
-            ?.let { tid -> summaries.firstOrNull { it.turnId == tid } }
+            ?.let { tid -> summaryByTurnId[tid] }
         val segmentSummary = if (active) null else summarizeTurn(turn, backend)
         val segmentTools = turn.filterIsInstance<ChatTimelineItem.Tool>().map { it.tool }
         // Actions runs: consecutive tools (thinking-only entries do not
@@ -756,7 +800,7 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
 private fun ChatMessage.isAssistantTurnMessage(): Boolean =
     role != "user" && role != "status" && role != "cancel" && role != "compaction"
 
-/** Floating-todo-bar row parsed from the latest finished `todo` tool. */
+/** Floating-todo-bar row parsed from the latest `todo` tool with state. */
 internal data class TodoUiItem(
     val content: String,
     val status: String,
@@ -765,13 +809,15 @@ internal data class TodoUiItem(
     val blocker: String = "",
 )
 
-/** Parses the latest finished `todo` tool's phases/tasks (details JSON
+/** Parses the latest `todo` tool call carrying phases/tasks (details JSON
  *  preferred, output-embedded JSON as fallback) into bar rows. */
 internal fun latestTodoItems(timeline: List<ChatTimelineItem>): List<TodoUiItem> {
+    // Prefer the newest todo call that already carries structured state
+    // (details or output); a running call without state falls back to
+    // the previous finished snapshot instead of blanking the banner.
     val tool = timeline.lastOrNull {
         it is ChatTimelineItem.Tool &&
             it.tool.name.equals("todo", ignoreCase = true) &&
-            !it.tool.running &&
             (it.tool.output.isNotBlank() || it.tool.detailsJson.isNotBlank())
     } as? ChatTimelineItem.Tool ?: return emptyList()
     val fromDetails = tool.tool.detailsJson.takeIf { it.isNotBlank() }?.let { text ->

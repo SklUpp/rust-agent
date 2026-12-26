@@ -106,7 +106,7 @@ class ToolRendererRegistryTest {
         assertEquals(Icons.Outlined.Search, toolIconFor("web_search"))
         assertEquals(AragentIcons.Outlined.Code, toolIconFor("eval"))
         assertEquals(AragentIcons.AutoMirrored.Outlined.Chat, toolIconFor("ask"))
-        assertEquals(Icons.Outlined.Build, toolIconFor("think"))
+        assertEquals(AragentIcons.Outlined.Psychology, toolIconFor("think"))
         assertEquals(Icons.Outlined.Build, toolIconFor("find"))
         assertEquals(Icons.Outlined.Build, toolIconFor("custom_tool"))
     }
@@ -158,12 +158,14 @@ class ToolRendererRegistryTest {
         assertEquals(fallback, spec(""))
         assertEquals("Ast edit", toolDisplayName("xd://x/ast_edit"))
         assertEquals("AstEdit", toolDisplayName("ast_edit"))
+        assertEquals("WebSearch", toolDisplayName("web_search"))
+        assertEquals("WebFetch", toolDisplayName("web_fetch"))
     }
 
     @Test
     fun xdAstEditPresentationStaysGenericWithDetailsDiff() {
         val plain = presentation("xd://x/ast_edit", """{"path":"src/Foo.kt"}""")
-        assertEquals("Ast edit: src/Foo.kt", plain.header)
+        assertEquals("Ast edit src/Foo.kt", plain.header)
         assertNull(plain.diffLines)
 
         // details.diff is not name-gated, so a generic diff still lands.
@@ -173,6 +175,29 @@ class ToolRendererRegistryTest {
         )
         assertNotNull(withDiff.diffLines)
         assertEquals(2, withDiff.diffLines?.size)
+    }
+
+    @Test
+    fun xdResolutionDevicesResolveToWriteOrApplyPatchSpecs() {
+        // Name-form devices: resolve/reject dispatch as write.
+        assertEquals(spec("write"), spec("xd://resolve"))
+        assertEquals(spec("write"), spec("xd://reject"))
+        assertEquals(AragentIcons.Outlined.EditNote, toolIconFor("xd://resolve"))
+        // Write-path form (the real Rust shape): path arg targets
+        // the device, content is only the reason sentence.
+        val writeResolve = parseToolArgs("""{"path":"xd://resolve","content":"go"}""")
+        assertEquals(spec("write"), ToolRendererRegistry.specFor("write", writeResolve))
+        val writeReject = parseToolArgs("""{"path":"xd://reject","content":"no"}""")
+        assertEquals(spec("write"), ToolRendererRegistry.specFor("write", writeReject))
+        // Resolve carrying patch/input args gets apply_patch specs.
+        val patchArgs = parseToolArgs("""{"path":"xd://resolve","patch":"*** Update File: a.kt"}""")
+        assertEquals(spec("apply_patch"), ToolRendererRegistry.specFor("write", patchArgs))
+        assertEquals(spec("apply_patch"), ToolRendererRegistry.specFor("xd://resolve", patchArgs))
+        val inputArgs = parseToolArgs("""{"input":"*** Update File: a.kt"}""")
+        assertEquals(spec("apply_patch"), ToolRendererRegistry.specFor("xd://resolve", inputArgs))
+        // Non-device xd names stay generic (existing behavior).
+        assertEquals(ToolRendererRegistry.fallback, spec("xd://x/ast_edit"))
+        assertEquals(ToolRendererRegistry.fallback, spec("xd://propose"))
     }
 
     @Test
@@ -227,26 +252,26 @@ class ToolRendererRegistryTest {
     @Test
     fun characterizationHeadersForShellFindWebFetchAndUppercase() {
         val shell = presentation("shell", """{"command":"ls -la"}""", output = "x")
-        assertEquals("Shell:", shell.headerName)
+        assertEquals("Shell", shell.headerName)
         assertEquals(listOf("$ ls -la"), shell.headerSegments)
-        assertEquals("Shell: $ ls -la", shell.header)
+        assertEquals("Shell $ ls -la", shell.header)
         assertEquals("$ ls -la", shell.targetLine)
         assertEquals("ls -la", shell.fullCommand)
 
         // Presentation lowercases the name before synthesis, as before.
-        assertEquals("Bash: $ ls -la", presentation("BASH", """{"command":"ls -la"}""").header)
+        assertEquals("Bash $ ls -la", presentation("BASH", """{"command":"ls -la"}""").header)
 
         val find = presentation("find", """{"pattern":"*.kt"}""")
-        assertEquals("Find:", find.headerName)
+        assertEquals("Find", find.headerName)
         assertEquals(listOf("*.kt"), find.headerSegments)
-        assertEquals("Find: *.kt", find.header)
+        assertEquals("Find *.kt", find.header)
 
         val webFetch = presentation("web_fetch", """{"url":"https://example.com/a"}""")
-        assertEquals("Web_fetch:", webFetch.headerName)
+        assertEquals("WebFetch", webFetch.headerName)
         assertEquals(listOf("https://example.com/a"), webFetch.headerSegments)
 
         val write = presentation("write", """{"path":"src/Foo.kt","content":"hi"}""")
-        assertEquals("Write:", write.headerName)
+        assertEquals("Write", write.headerName)
         assertEquals(listOf("src/Foo.kt"), write.headerSegments)
         assertEquals("hi", write.argsText)
     }

@@ -194,8 +194,11 @@ pub(crate) fn details_with_diff(path: &str, before: &str, after: &str) -> Value 
 /// (`formatNumberedDiffLine`: `-<line>|<text>` / `+<line>|<text>` /
 /// ` <line>|<text>`) and `:235,244-343` (`generateDiffString` with
 /// `contextLines = 2`): changes plus 2 context lines on each side,
-/// context rows numbered in old-file coordinates, `…` separating
-/// non-adjacent hunks, `firstChangedLine` in new-file coordinates
+/// context and inserted rows numbered in new-file coordinates and
+/// deleted rows in old-file coordinates, so context following an
+/// insertion or deletion continues the new-file numbering with no
+/// number repeated, `…` separating non-adjacent hunks, and
+/// `firstChangedLine` in new-file coordinates
 /// (OMP's addMatchingBracketContextRows block rows are dropped).
 /// Returns an empty diff and no first line when the inputs have
 /// identical lines.
@@ -232,7 +235,7 @@ pub(crate) fn numbered_diff_from_ops(ops: &[DiffOp<'_>]) -> (String, Option<usiz
 			out.push("…".to_string());
 		}
 		match op {
-			DiffOp::Context { old_line, text, .. } => out.push(format!(" {old_line}|{text}")),
+			DiffOp::Context { new_line, text, .. } => out.push(format!(" {new_line}|{text}")),
 			DiffOp::Delete { old_line, text, .. } => out.push(format!("-{old_line}|{text}")),
 			DiffOp::Insert { new_line, text } => out.push(format!("+{new_line}|{text}")),
 		}
@@ -309,7 +312,7 @@ mod tests {
 		assert_eq!(first, Some(3));
 		// Deletion-only: firstChangedLine is the new-file position.
 		let (diff, first) = numbered_diff("a\nb\nc\n", "a\nc\n");
-		assert_eq!(diff, " 1|a\n-2|b\n 3|c");
+		assert_eq!(diff, " 1|a\n-2|b\n 2|c");
 		assert_eq!(first, Some(2));
 		assert_eq!(numbered_diff("a\n", "a\n"), (String::new(), None));
 		// Empty sides stay pure insert/delete runs.
@@ -328,8 +331,31 @@ mod tests {
 		assert_eq!(first, Some(751));
 		assert_eq!(
 			diff,
-			" 749|line748\n 750|line749\n+751|inserted\n 751|line750\n 752|line751"
+			" 749|line748\n 750|line749\n+751|inserted\n 752|line750\n 753|line751"
 		);
+	}
+
+	#[test]
+	fn numbered_diff_context_uses_new_file_coordinates() {
+		// Insertion before context: the context row after `+6|X` is
+		// numbered 7 in new-file coordinates, not a duplicate 6.
+		let before = "a\nb\nc\nd\ne\nf\ng\nh\n";
+		let (diff, first) = numbered_diff(before, "a\nb\nc\nd\ne\nX\nf\ng\nh\n");
+		assert_eq!(diff, " 4|d\n 5|e\n+6|X\n 7|f\n 8|g");
+		assert_eq!(first, Some(6));
+		let numbers: Vec<usize> = diff
+			.lines()
+			.map(|row| row[1..].split('|').next().expect("number").parse().expect("number"))
+			.collect();
+		assert!(
+			numbers.windows(2).all(|pair| pair[0] != pair[1]),
+			"duplicate consecutive number in {diff}"
+		);
+		// Deletion: following context progresses in new-file
+		// coordinates (f is 5, g is 6), not old-file coordinates.
+		let (diff, first) = numbered_diff(before, "a\nb\nc\nd\nf\ng\nh\n");
+		assert_eq!(diff, " 3|c\n 4|d\n-5|e\n 5|f\n 6|g");
+		assert_eq!(first, Some(5));
 	}
 
 	fn op_shapes(ops: &[DiffOp<'_>]) -> Vec<String> {
@@ -381,7 +407,7 @@ mod tests {
 		);
 		assert_eq!(
 			numbered_diff("a\nb\nc\n", "a\nB\nC\nc\n"),
-			(" 1|a\n-2|b\n+2|B\n+3|C\n 3|c".to_string(), Some(2))
+			(" 1|a\n-2|b\n+2|B\n+3|C\n 4|c".to_string(), Some(2))
 		);
 	}
 
@@ -428,7 +454,7 @@ mod tests {
 		);
 		assert_eq!(
 			numbered_diff("a\nx\na\nb\n", "a\na\nb\n"),
-			(" 1|a\n-2|x\n 3|a\n 4|b".to_string(), Some(2))
+			(" 1|a\n-2|x\n 2|a\n 3|b".to_string(), Some(2))
 		);
 	}
 
@@ -464,7 +490,7 @@ mod tests {
 		assert_eq!(first, Some(1));
 		assert_eq!(
 			diff,
-			"-1|line0\n 2|line1\n 3|line2\n…\n 1099|line1098\n 1100|line1099\n+1100|inserted-tail"
+			"-1|line0\n 1|line1\n 2|line2\n…\n 1098|line1098\n 1099|line1099\n+1100|inserted-tail"
 		);
 	}
 

@@ -4,7 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-/**
+/*
  * Scroll policy for the reverse-layout chat feed, extracted from
  * composition so the stick/follow/jump decisions are pure, testable
  * functions. The screen only collects layout snapshots, feeds them

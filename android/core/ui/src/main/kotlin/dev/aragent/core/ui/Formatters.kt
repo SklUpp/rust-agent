@@ -33,9 +33,9 @@ fun formatCost(cost: Double, withSymbol: Boolean = true): String {
     val prefix = if (withSymbol) "$" else ""
     return when {
         !cost.isFinite() || cost <= 0.0 -> "${prefix}0.00"
-        cost < 0.01 -> String.format(Locale.US, "${prefix}%.4f", cost)
-        cost < 1.0 -> String.format(Locale.US, "${prefix}%.3f", cost)
-        else -> String.format(Locale.US, "${prefix}%.2f", cost)
+        cost < 0.01 -> String.format(Locale.US, "$prefix%.4f", cost)
+        cost < 1.0 -> String.format(Locale.US, "$prefix%.3f", cost)
+        else -> String.format(Locale.US, "$prefix%.2f", cost)
     }
 }
 

@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalConfiguration
 
 @Immutable
 data class StatusColors(
@@ -233,6 +234,65 @@ val TextStyle.tnum: TextStyle
     get() = copy(fontFeatureSettings = "tnum")
 
 /**
+ * Compensates a declared [base] weight for the system bold-font adjustment
+ * (Android 12+ slider): the platform adds the adjustment to every requested
+ * weight before face selection, so declaring `base - adjustment` renders the
+ * intended face while keeping relative contrast between styles (e.g. at
+ * adjustment 300, Normal(400) declares 100 and SemiBold(600) declares 300;
+ * rendered, they are 400 vs 600 again instead of collapsing towards the
+ * boldest available faces). Clamped to the 100..900 face range so extreme
+ * adjustments stay inside the valid [FontWeight] range (1..1000) and never
+ * invert the hierarchy. Adjustment 0 returns [base] unchanged.
+ */
+fun normalizedFontWeight(base: FontWeight, adjustment: Int): FontWeight {
+    if (adjustment == 0) return base
+    return FontWeight((base.weight - adjustment).coerceIn(100, 900))
+}
+
+/**
+ * The user's system font-weight adjustment (0..300 typically), or 0 below
+ * Android 12 / when the preference is undefined. `Density` exposes no public
+ * `fontWeightAdjustment` property in Compose UI (verified against
+ * androidx-main and the project's BOM 2026.12.00); the public source is
+ * [android.content.res.Configuration.fontWeightAdjustment] (API 31+).
+ */
+@Composable
+fun systemFontWeightAdjustment(): Int {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return 0
+    val adjustment = LocalConfiguration.current.fontWeightAdjustment
+    return if (adjustment == android.content.res.Configuration.FONT_WEIGHT_ADJUSTMENT_UNDEFINED) {
+        0
+    } else {
+        adjustment
+    }
+}
+
+/** [Typography] with every style's weight passed through [normalizedFontWeight]. */
+private fun Typography.withNormalizedFontWeights(adjustment: Int): Typography {
+    if (adjustment == 0) return this
+    fun TextStyle.normalized() = copy(
+        fontWeight = normalizedFontWeight(fontWeight ?: FontWeight.Normal, adjustment),
+    )
+    return Typography(
+        displayLarge = displayLarge.normalized(),
+        displayMedium = displayMedium.normalized(),
+        displaySmall = displaySmall.normalized(),
+        headlineLarge = headlineLarge.normalized(),
+        headlineMedium = headlineMedium.normalized(),
+        headlineSmall = headlineSmall.normalized(),
+        titleLarge = titleLarge.normalized(),
+        titleMedium = titleMedium.normalized(),
+        titleSmall = titleSmall.normalized(),
+        bodyLarge = bodyLarge.normalized(),
+        bodyMedium = bodyMedium.normalized(),
+        bodySmall = bodySmall.normalized(),
+        labelLarge = labelLarge.normalized(),
+        labelMedium = labelMedium.normalized(),
+        labelSmall = labelSmall.normalized(),
+    )
+}
+
+/**
  * Static brand schemes reproduce the upstream agent palette; "dynamic" opts into
  * wallpaper colours on Android 12+ instead of replacing the brand by default.
  */
@@ -408,6 +468,10 @@ fun AragentTheme(
     val extended = if (dark) DarkExtended else LightExtended
     val providedStripeColors = stripeColors ?: if (dark) DarkStripeColors else LightStripeColors
     val providedToolSyntaxColors = toolSyntaxColors ?: ToolSyntaxColors.from(colors, statusColors)
+    // System bold-font (Android 12+) must not flatten the type scale: theme
+    // styles declare adjustment-compensated weights so the platform-added
+    // adjustment lands them back on their intended faces (0 = unchanged).
+    val typography = AragentTypography.withNormalizedFontWeights(systemFontWeightAdjustment())
     CompositionLocalProvider(
         LocalStatusColors provides statusColors,
         LocalAragentColors provides extended,
@@ -418,7 +482,7 @@ fun AragentTheme(
     ) {
         MaterialTheme(
             colorScheme = colors,
-            typography = AragentTypography,
+            typography = typography,
             shapes = AragentShapes,
             content = content,
         )

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.res.stringResource
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -25,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,40 +57,51 @@ fun MarkdownText(
     // Inline-code tokens: neutral container tone + onSurface text (no tinted fill).
     val inlineCodeBg = MaterialTheme.colorScheme.surfaceContainerHigh
     val inlineCodeFg = MaterialTheme.colorScheme.onSurface
+    // Direct fontWeight overrides below bypass MaterialTheme.typography, so
+    // compensate them here for the system bold-font adjustment (theme styles
+    // are already normalized by AragentTheme; do not normalize those twice).
+    val fontWeightAdjustment = systemFontWeightAdjustment()
 
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
     ) {
-        visibleBlocks.forEach { block ->
+        visibleBlocks.forEachIndexed { index, block ->
             when (block) {
                 is MarkdownBlock.Heading -> {
+                    // Hierarchy: headings step up in size + semibold over the
+                    // Normal bodyMedium paragraphs (previously H2 matched the
+                    // body size and H3+ dropped to Medium, reading flat).
                     val style = when (block.level) {
-                        1 -> MaterialTheme.typography.titleMedium
-                        2 -> MaterialTheme.typography.titleSmall
-                        else -> MaterialTheme.typography.labelLarge
+                        1 -> MaterialTheme.typography.titleLarge
+                        2 -> MaterialTheme.typography.titleMedium
+                        else -> MaterialTheme.typography.titleSmall
                     }
-                    SelectionContainer {
+                    SelectionContainer(
+                        modifier = Modifier.padding(
+                            top = if (index > 0) LocalAragentSpacingTokens.current.sm else 0.dp,
+                        ),
+                    ) {
                         Text(
-                            text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
+                            text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, fontWeightAdjustment),
                             style = style,
                         )
                     }
                 }
                 is MarkdownBlock.Bullet -> {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(start = LocalAragentSpacingTokens.current.xs),
+                        modifier = Modifier.fillMaxWidth().padding(start = LocalAragentSpacingTokens.current.sm),
                         horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
                     ) {
                         Text(
                             text = block.prefix,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
                         )
                         SelectionContainer(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
+                                text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, fontWeightAdjustment),
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                         }
@@ -97,7 +110,7 @@ fun MarkdownText(
                 is MarkdownBlock.Paragraph -> {
                     SelectionContainer {
                         Text(
-                            text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
+                            text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, fontWeightAdjustment),
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
@@ -124,7 +137,7 @@ fun MarkdownText(
                             )
                             SelectionContainer {
                                 Text(
-                                    text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
+                                    text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, fontWeightAdjustment),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs),
@@ -279,6 +292,7 @@ private fun MarkdownTableRow(
     inlineCodeFg: androidx.compose.ui.graphics.Color,
 ) {
     val dividerColor = borderColor.copy(alpha = AragentAlpha.alpha60)
+    val fontWeightAdjustment = systemFontWeightAdjustment()
     Row(
         modifier = Modifier
             .then(if (isHeader) Modifier.background(headerColor) else Modifier)
@@ -304,13 +318,18 @@ private fun MarkdownTableRow(
                     .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs),
             ) {
                 Text(
-                    text = rememberInlineMarkdown(cell.ifBlank { " " }, inlineCodeBg, inlineCodeFg),
+                    text = rememberInlineMarkdown(
+                        cell.ifBlank { " " },
+                        inlineCodeBg,
+                        inlineCodeFg,
+                        fontWeightAdjustment,
+                    ),
                     style = if (isHeader) {
                         MaterialTheme.typography.labelMedium
                     } else {
                         MaterialTheme.typography.bodySmall
                     },
-                    fontWeight = if (isHeader) FontWeight.SemiBold else null,
+                    fontWeight = if (isHeader) normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment) else null,
                 )
             }
         }
@@ -322,16 +341,18 @@ private fun rememberInlineMarkdown(
     text: String,
     codeBg: androidx.compose.ui.graphics.Color,
     codeFg: androidx.compose.ui.graphics.Color,
-): AnnotatedString = remember(text, codeBg, codeFg) {
-    renderInlineMarkdownCached(text, codeBg, codeFg)
+    fontWeightAdjustment: Int = 0,
+): AnnotatedString = remember(text, codeBg, codeFg, fontWeightAdjustment) {
+    renderInlineMarkdownCached(text, codeBg, codeFg, fontWeightAdjustment)
 }
 
 internal fun renderInlineMarkdown(
     text: String,
     codeBg: androidx.compose.ui.graphics.Color,
     codeFg: androidx.compose.ui.graphics.Color,
+    fontWeightAdjustment: Int = 0,
 ): AnnotatedString = buildAnnotatedString {
-    appendInlineSegment(text, codeBg, codeFg, bold = false, italic = false)
+    appendInlineSegment(text, codeBg, codeFg, bold = false, italic = false, fontWeightAdjustment = fontWeightAdjustment)
 }
 
 /** Recursive inline pass: bold/italic segments re-parse nested inline
@@ -343,6 +364,7 @@ private fun AnnotatedString.Builder.appendInlineSegment(
     codeFg: androidx.compose.ui.graphics.Color,
     bold: Boolean,
     italic: Boolean,
+    fontWeightAdjustment: Int = 0,
 ) {
     var i = 0
     while (i < text.length) {
@@ -352,11 +374,18 @@ private fun AnnotatedString.Builder.appendInlineSegment(
                 if (end > i + 2) {
                     withStyle(
                         SpanStyle(
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
                             fontStyle = if (italic) FontStyle.Italic else null,
                         ),
                     ) {
-                        appendInlineSegment(text.substring(i + 2, end), codeBg, codeFg, bold = true, italic = italic)
+                        appendInlineSegment(
+                            text.substring(i + 2, end),
+                            codeBg,
+                            codeFg,
+                            bold = true,
+                            italic = italic,
+                            fontWeightAdjustment = fontWeightAdjustment,
+                        )
                     }
                     i = end + 2
                 } else {
@@ -388,10 +417,21 @@ private fun AnnotatedString.Builder.appendInlineSegment(
                     withStyle(
                         SpanStyle(
                             fontStyle = FontStyle.Italic,
-                            fontWeight = if (bold) FontWeight.SemiBold else null,
+                            fontWeight = if (bold) {
+                                normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment)
+                            } else {
+                                null
+                            },
                         ),
                     ) {
-                        appendInlineSegment(text.substring(i + 1, end), codeBg, codeFg, bold = bold, italic = true)
+                        appendInlineSegment(
+                            text.substring(i + 1, end),
+                            codeBg,
+                            codeFg,
+                            bold = bold,
+                            italic = true,
+                            fontWeightAdjustment = fontWeightAdjustment,
+                        )
                     }
                     i = end + 1
                 } else {
@@ -413,6 +453,10 @@ fun CodeBlockCard(
     language: String = "",
     modifier: Modifier = Modifier,
 ) {
+    // Language label is intentionally not rendered (prototype reserves the
+    // left side for future language icons); header keeps Wrap + Copy at end.
+    val spacing = LocalAragentSpacingTokens.current
+    var wrapped by rememberSaveable { mutableStateOf(false) }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
         shape = MaterialTheme.shapes.small,
@@ -422,15 +466,25 @@ fun CodeBlockCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = LocalAragentSpacingTokens.current.md, end = LocalAragentSpacingTokens.current.xs, top = LocalAragentSpacingTokens.current.xxs, bottom = LocalAragentSpacingTokens.current.xxs),
+                    .padding(start = spacing.xs, end = spacing.xs, top = spacing.xxs),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.End,
             ) {
-                Text(
-                    text = language.ifBlank { "code" },
-                    style = AragentMono.label,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                TextButton(
+                    onClick = { wrapped = !wrapped },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = if (wrapped) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    ),
+                ) {
+                    Text(
+                        text = stringResource(R.string.code_wrap),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
                 AragentCopyButton(
                     text = code,
                     variant = AragentCopyButtonVariant.Text,
@@ -440,15 +494,24 @@ fun CodeBlockCard(
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
             SelectionContainer {
-                Text(
-                    text = code,
-                    style = AragentMono.body,
-                    softWrap = false,
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(LocalAragentSpacingTokens.current.sm),
-                )
+                        .then(
+                            if (wrapped) {
+                                Modifier
+                            } else {
+                                Modifier.horizontalScroll(rememberScrollState())
+                            },
+                        )
+                        .padding(spacing.sm),
+                ) {
+                    Text(
+                        text = code,
+                        style = AragentMono.body,
+                        softWrap = wrapped,
+                    )
+                }
             }
         }
     }

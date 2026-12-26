@@ -113,6 +113,58 @@ class ProtocolEventDecoderTest {
     }
 
     @Test
+    fun batchDecoderCoalescesReasoningRunsAndFlushesInOrder() {
+        val order = mutableListOf<String>()
+        val decoder = ProtocolEventDecoder(
+            canAcceptDelta = { true },
+            appendDelta = { order += "delta:$it" },
+            appendReasoning = { order += "reasoning:$it" },
+            isStaleBatch = { _, _ -> false },
+            applyEvent = { event -> order += "applied:${event["type"]}"; true },
+        )
+        val accepted = decoder.applyEvents(
+            listOf(
+                obj("""{"type":"assistant.reasoning_delta","text":"a"}"""),
+                obj("""{"type":"assistant.reasoning_delta","text":"b"}"""),
+                obj("""{"type":"assistant.delta","text":"x"}"""),
+                obj("""{"type":"assistant.reasoning_delta","text":"c"}"""),
+                obj("""{"type":"assistant.reasoning_delta","text":"d"}"""),
+                obj("""{"type":"turn.started"}"""),
+            ),
+            batchEpoch = 1,
+        )
+        assertTrue(accepted)
+        assertEquals(
+            listOf("reasoning:ab", "delta:x", "reasoning:cd", "applied:\"turn.started\""),
+            order,
+        )
+    }
+
+    @Test
+    fun batchDecoderRejectedReasoningStillFlushesPendingText() {
+        val deltas = mutableListOf<String>()
+        val reasoning = mutableListOf<String>()
+        val decoder = ProtocolEventDecoder(
+            canAcceptDelta = { event -> event["type"].toString() != "\"assistant.reasoning_delta\"" },
+            appendDelta = { deltas += it },
+            appendReasoning = { reasoning += it },
+            isStaleBatch = { _, _ -> false },
+            applyEvent = { true },
+        )
+        val accepted = decoder.applyEvents(
+            listOf(
+                obj("""{"type":"assistant.delta","text":"hi"}"""),
+                obj("""{"type":"assistant.reasoning_delta","text":"no"}"""),
+                obj("""{"type":"assistant.delta","text":"yo"}"""),
+            ),
+            batchEpoch = 1,
+        )
+        assertTrue(accepted)
+        assertEquals(listOf("hi", "yo"), deltas)
+        assertTrue(reasoning.isEmpty())
+    }
+
+    @Test
     fun batchDecoderDropsStaleBatchNonDeltaEvents() {
         val applied = mutableListOf<String>()
         val decoder = ProtocolEventDecoder(
@@ -128,6 +180,38 @@ class ProtocolEventDecoderTest {
         )
         assertFalse(accepted)
         assertTrue(applied.isEmpty())
+    }
+
+    @Test
+    fun eventContextUpdateReadsTopLevelAndNestedContext() {
+        assertEquals(
+            0 to 500L,
+            eventContextUpdate(obj("""{"type":"assistant.message","context":{"percent":0,"used_tokens":500,"window":128000}}""")),
+        )
+        assertEquals(
+            3 to 999L,
+            eventContextUpdate(obj("""{"type":"assistant.message","data":{"context":{"percent":3,"used_tokens":999}}}""")),
+        )
+        assertEquals(
+            5 to null,
+            eventContextUpdate(obj("""{"type":"assistant.message","context":{"percent":5}}""")),
+        )
+    }
+
+    @Test
+    fun eventContextUpdateRecomputesPercentFromWindowAndIgnoresAbsentContext() {
+        // Engine percent absent but window present: integer math
+        // (500*100/128000 truncates to 0, tokens still reported).
+        assertEquals(
+            0 to 500L,
+            eventContextUpdate(obj("""{"context":{"used_tokens":500,"window":128000}}""")),
+        )
+        // Window-less context: percent stays null (unknown).
+        assertEquals(
+            null to 500L,
+            eventContextUpdate(obj("""{"context":{"used_tokens":500}}""")),
+        )
+        assertNull(eventContextUpdate(obj("""{"type":"turn.finished"}""")))
     }
 
     @Test

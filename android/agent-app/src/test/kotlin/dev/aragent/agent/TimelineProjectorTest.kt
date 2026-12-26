@@ -145,19 +145,52 @@ class TimelineProjectorTest {
     }
 
     @Test
-    fun latestTodoItemsIgnoresRunningTodoTools() {
-        val timeline = listOf(
-            ChatTimelineItem.Tool(
-                ToolRun(
-                    id = "todo1",
-                    name = "todo",
-                    args = "",
-                    running = true,
-                    detailsJson = """{"phases":[{"name":"Build","tasks":[{"content":"x"}]}]}""",
-                ),
+    fun latestTodoItemsIgnoresStateLessRunningToolAndFallsBack() {
+        val finished = ChatTimelineItem.Tool(
+            ToolRun(
+                id = "todo0",
+                name = "todo",
+                args = "",
+                running = false,
+                detailsJson = """{"phases":[{"name":"Build","tasks":[{"content":"old"}]}]}""",
             ),
         )
-        assertTrue(latestTodoItems(timeline).isEmpty())
+        val runningBlank = ChatTimelineItem.Tool(
+            ToolRun(id = "todo1", name = "todo", args = "", running = true),
+        )
+        val fallback = latestTodoItems(listOf(finished, runningBlank))
+        assertEquals(listOf("old"), fallback.map { it.content })
+        // A running call that already carries structured state wins.
+        val runningWithState = runningBlank.copy(
+            tool = runningBlank.tool.copy(
+                detailsJson = """{"phases":[{"name":"Build","tasks":[{"content":"x"}]}]}""",
+            ),
+        )
+        val withState = latestTodoItems(listOf(finished, runningWithState))
+        assertEquals(listOf("x"), withState.map { it.content })
         assertTrue(latestTodoItems(listOf(message("u1", "user", "hi"))).isEmpty())
+    }
+
+    @Test
+    fun latestTodoItemsUsesNewestFinishedTodoCall() {
+        fun todoTool(id: String, tasks: String) = ChatTimelineItem.Tool(
+            ToolRun(
+                id = id,
+                name = "todo",
+                args = "",
+                running = false,
+                detailsJson = """{"phases":[{"name":"Build","tasks":[$tasks]}]}""",
+            ),
+        )
+        val timeline = listOf(
+            todoTool("todo1", """{"content":"a","status":"completed"},{"content":"b","status":"pending"}"""),
+            todoTool(
+                "todo2",
+                """{"content":"a","status":"completed"},{"content":"b","status":"skipped"},{"content":"c","status":"in_progress"}""",
+            ),
+        )
+        val items = latestTodoItems(timeline)
+        assertEquals(listOf("a", "b", "c"), items.map { it.content })
+        assertEquals(listOf("completed", "skipped", "in_progress"), items.map { it.status })
     }
 }

@@ -57,6 +57,17 @@ enum class ChatStatusKind {
 }
 
 /**
+ * True when the rounded context percent is 0 but usage is actually above
+ * zero (backend rounds the percent, so a small live context would read
+ * `ctx 0%`): the chip then shows `<1%` instead of a misleading zero.
+ * Unknown usage ([contextUsedTokens] null) keeps the plain percent.
+ */
+internal fun contextUsageUnderOnePercent(
+    contextPercent: Int?,
+    contextUsedTokens: Long?,
+): Boolean = contextPercent == 0 && (contextUsedTokens ?: 0L) > 0L
+
+/**
  * One-line under-composer status bar.
  *
  * One compact line: status wave-dot indicator (a wave while Working that
@@ -86,6 +97,7 @@ fun ChatStatusBar(
     statusKind: ChatStatusKind = if (active) ChatStatusKind.Working else ChatStatusKind.Ready,
     workspace: String = "",
     contextPercent: Int? = null,
+    contextUsedTokens: Long? = null,
 ) {
     val statusColors = LocalStatusColors.current
     val statusIcon = when (statusKind) {
@@ -214,10 +226,15 @@ fun ChatStatusBar(
         if (contextPercent != null) {
             StatusSeparator(color = separatorColor)
             Text(
-                text = stringResource(R.string.chat_status_context, contextPercent.coerceAtLeast(0)),
+                text = if (contextUsageUnderOnePercent(contextPercent, contextUsedTokens)) {
+                    stringResource(R.string.chat_status_context_under_one_percent)
+                } else {
+                    stringResource(R.string.chat_status_context, contextPercent.coerceAtLeast(0))
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         trailing()

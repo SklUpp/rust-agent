@@ -520,10 +520,10 @@ impl Tool for ApplyPatchTool {
 					continue;
 				};
 				if !diff.is_empty() {
-					aggregate_parts.push(format!("--- {path}\n{diff}"));
+					aggregate_parts.push(format!("{path}\n{diff}"));
 				}
 			}
-			let aggregate_diff = aggregate_parts.join("\n");
+			let aggregate_diff = aggregate_parts.join("\n\n");
 			let details = json!({
 				"path": sections.first().map_or("", PatchOp::dest),
 				"diff": aggregate_diff,
@@ -740,9 +740,50 @@ mod tests {
 			]
 		);
 		assert_eq!(details["failed"].as_array().expect("failed").len(), 0);
-		assert!(details["diff"].as_str().expect("diff").contains("--- src/edit.rs"));
+		assert!(details["diff"].as_str().expect("diff").contains("src/edit.rs\n 1|let a = 1;"));
 		assert!(details["diff"].as_str().expect("diff").contains("+2|let b = 3;"));
 		assert_eq!(details["files"].as_array().expect("files").len(), 4);
+	}
+
+	#[tokio::test]
+	async fn add_file_aggregate_diff_uses_bare_path_header() {
+		let (ctx, workspace) = test_ctx(&[]);
+		let patch = concat!(
+			"*** Begin Patch\n",
+			"*** Add File: _tool_demo/extra.py\n",
+			"+x = 1\n",
+			"+y = 2\n",
+			"+z = 3\n",
+			"+a = 4\n",
+			"+b = 5\n",
+			"+c = 6\n",
+			"*** End Patch",
+		);
+		let result = run(&ctx, patch).await;
+		assert!(result.ok, "error: {:?}", result.error);
+		assert_eq!(
+			file_text(&workspace, "_tool_demo/extra.py").as_deref(),
+			Some("x = 1\ny = 2\nz = 3\na = 4\nb = 5\nc = 6\n")
+		);
+		let content = result.content.expect("content");
+		assert!(content.contains("add _tool_demo/extra.py: ok"), "content: {content}");
+		let details = result.details.expect("details");
+		let diff = details["diff"].as_str().expect("aggregate diff");
+		assert!(diff.starts_with("_tool_demo/extra.py\n"), "diff: {diff}");
+		assert!(!diff.lines().any(|line| line.starts_with("--- ")), "diff: {diff}");
+		assert!(!diff.lines().any(|line| line.starts_with('-')), "diff: {diff}");
+		let per_file = details["perFileResults"].as_array().expect("perFileResults");
+		let file_diff = per_file[0]["diff"].as_str().expect("per-file diff");
+		assert_eq!(
+			file_diff.lines().filter(|line| line.starts_with('+')).count(),
+			6,
+			"{file_diff}"
+		);
+		assert_eq!(
+			file_diff.lines().filter(|line| line.starts_with('-')).count(),
+			0,
+			"{file_diff}"
+		);
 	}
 
 	#[tokio::test]

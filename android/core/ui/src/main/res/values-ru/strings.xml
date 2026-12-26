@@ -5,6 +5,7 @@
     <string name="copy">Копировать</string>
     <string name="copied">Скопировано</string>
     <string name="copy_code">Копировать код</string>
+    <string name="code_wrap">Перенос</string>
     <string name="loading">Загрузка…</string>
     <string name="dismiss">Скрыть</string>
     <string name="dismiss_error">Скрыть ошибку</string>

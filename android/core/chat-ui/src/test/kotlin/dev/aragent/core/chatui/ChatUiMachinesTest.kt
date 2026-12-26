@@ -51,7 +51,7 @@ class ChatUiMachinesTest {
             running = false,
             detailsJson = """{"diff":"@@ -1,2 +1,3 @@\n-1|old\n+1|new\n+2|newer\n 1|ctx"}""",
         )
-        assertEquals("Edit: src/Foo.kt +2/-1", buildToolPresentation(tool).header)
+        assertEquals("Edit src/Foo.kt +2/-1", buildToolPresentation(tool).header)
     }
 
     @Test
@@ -438,15 +438,15 @@ class ChatUiMachinesTest {
         assertNull(turnPillLabelOf(digest(running = false, durationMs = null)))
     }
 
-    // ---- turn footer collapsed segments: cache always inline ----
+    // ---- turn footer collapsed segments: cache shown only when positive ----
 
     @Test
-    fun footerCollapsedKeysAlwaysIncludeCacheWhenUsageKnown() {
+    fun footerCollapsedKeysIncludeCacheOnlyWhenPositive() {
         val base = ChatTurnSummary(
             hasAssistant = true, tokensIn = 100L, tokensOut = 50L, cacheRead = null, cacheWrite = 25L,
         )
-        assertEquals(listOf("in", "out", "cache"), turnFooterCollapsedSegmentKeys(base))
-        assertEquals(listOf("in", "out", "cache"), turnFooterCollapsedSegmentKeys(base.copy(cacheRead = 0L)))
+        assertEquals(listOf("in", "out"), turnFooterCollapsedSegmentKeys(base))
+        assertEquals(listOf("in", "out"), turnFooterCollapsedSegmentKeys(base.copy(cacheRead = 0L)))
         assertEquals(listOf("in", "out", "cache"), turnFooterCollapsedSegmentKeys(base.copy(cacheRead = 2_048L)))
         // No usage known -> no token segments.
         assertEquals(emptyList<String>(), turnFooterCollapsedSegmentKeys(base.copy(tokensIn = null)))
@@ -483,7 +483,7 @@ class ChatUiMachinesTest {
         assertEquals("9/10", todoHeaderProgress(counts))
         assertEquals("1 blocked", todoBlockedLabel(counts))
         val withCurrent = TodoCounts(active = 1, upcoming = 3, done = 2, inProgress = 1, blocked = 1, total = 7)
-        assertEquals("3/7", todoHeaderProgress(withCurrent))
+        assertEquals("2/7", todoHeaderProgress(withCurrent))
         assertEquals("1 blocked", todoBlockedLabel(withCurrent))
         val noBlocked = TodoCounts(active = 0, upcoming = 1, done = 1, inProgress = 0, blocked = 0, total = 2)
         assertNull(todoBlockedLabel(noBlocked))
@@ -497,7 +497,7 @@ class ChatUiMachinesTest {
             """{"content":"c","status":"in_progress"}]}]}"""
         val counts = todoCountsOf(details, bodyText = "", beforeDoneTitles = emptySet())
         assertEquals(TodoCounts(active = 1, upcoming = 0, done = 1, inProgress = 1, blocked = 1, total = 3), counts)
-        assertEquals("2/3", todoHeaderProgress(counts))
+        assertEquals("1/3", todoHeaderProgress(counts))
     }
 
     @Test

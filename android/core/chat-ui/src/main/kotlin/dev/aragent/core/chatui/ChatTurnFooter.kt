@@ -9,6 +9,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -67,11 +71,22 @@ data class ChatTurnSummary(
 )
 
 /**
- * Pure collapsed-footer segment keys: in/out + cache (always, once usage
- * is known) plus the throughput rate when computable. Duration is NOT
- * a metric segment anymore — it lives in the left time label next to
- * the turn start time (user QA: turn time must sit next to the time,
- * and the rate must never be ellipsized behind `...`).
+ * Visible cache-read value for the footer, or null when the cache segment
+ * must be hidden: null or 0 cache reads render no segment at all (a
+ * `cache 0` placeholder only crowded the collapsed row and pushed the
+ * rate onto a second line). Single source for the segment condition,
+ * shared by the key list and the metrics row.
+ */
+internal fun turnFooterVisibleCacheRead(summary: ChatTurnSummary): Long? =
+    summary.cacheRead?.takeIf { it > 0L }
+
+/**
+ * Pure collapsed-footer segment keys: in/out once usage is known, cache
+ * only when [turnFooterVisibleCacheRead] is non-null, plus the throughput
+ * rate when computable. Duration is NOT a metric segment anymore — it
+ * lives in the left time label next to the turn start time (user QA: turn
+ * time must sit next to the time, and the rate must never be ellipsized
+ * behind `...`).
  */
 internal fun turnFooterCollapsedSegmentKeys(
     summary: ChatTurnSummary,
@@ -81,6 +96,8 @@ internal fun turnFooterCollapsedSegmentKeys(
         if (summary.tokensIn != null) {
             add("in")
             add("out")
+        }
+        if (turnFooterVisibleCacheRead(summary) != null) {
             add("cache")
         }
         val requestDurationMs = summary.requestDurationMs
@@ -99,9 +116,10 @@ internal fun turnFooterDetailSegmentKeys(summary: ChatTurnSummary): List<String>
 
 /**
  * Compact turn-level footer: local start time and wall-clock duration on the
- * left; collapsed metrics show token usage (in/out/cache/rate), with
- * the remaining aggregated metrics behind the footer tap. Message cards
- * carry no per-message time/token footer.
+ * left; collapsed metrics show token usage (in/out[/cache when reads > 0]/rate)
+ * on one horizontally scrollable line, with the remaining aggregated
+ * metrics behind the footer tap. Message cards carry no per-message
+ * time/token footer.
  */
 @Composable
 fun ChatTurnFooter(
@@ -204,8 +222,8 @@ fun ChatTurnFooter(
                 // Weighted share bounds the metrics column (time row
                 // keeps its own share — no starvation either way);
                 // segments inside render at intrinsic width, never
-                // ellipsize per segment, and wrap (FlowRow) instead of
-                // clipping at the right edge under pressure.
+                // ellipsize per segment, and stay on one scrollable line
+                // instead of clipping at the right edge under pressure.
                 TurnMetricsRow(summary = summary, showDetails = metricsExpanded, modifier = Modifier.weight(1.2f))
             }
         }
@@ -235,8 +253,9 @@ private fun TurnMetricsRow(
     // duration rate. cacheWrite is folded into the in segment only (OMP
     // usage-row semantics) — no separate segment, so displayed parts never
     // double-count. In/out use text arrows (↑/↓); cache is a labeled text
-    // segment; clock/bolt are vectors. Token segments (in/out/cache)
-    // render only when usage is known (tokensIn != null).
+    // segment; clock/bolt are vectors. In/out render only when usage is
+    // known (tokensIn != null); cache renders only when reads actually
+    // happened ([turnFooterVisibleCacheRead]) — never a `cache 0` segment.
     val promptTokens = messagePromptTokens(summary.tokensIn, summary.cacheWrite)
     promptTokens?.let { prompt ->
         segments += TurnMetricSegment(
@@ -251,9 +270,11 @@ private fun TurnMetricsRow(
             stringResource(R.string.chat_metrics_out, summary.tokensOut?.let { formatTokens(it) } ?: placeholder),
             key = "out",
         )
+    }
+    turnFooterVisibleCacheRead(summary)?.let { cacheRead ->
         segments += TurnMetricSegment(
             null,
-            stringResource(R.string.chat_metrics_cache_read, summary.cacheRead?.let { formatTokens(it.coerceAtLeast(0L)) } ?: placeholder),
+            stringResource(R.string.chat_metrics_cache_read, formatTokens(cacheRead)),
             key = "cache",
         )
     }
@@ -291,17 +312,16 @@ private fun TurnMetricsRow(
         )
     }
     // Segment Row, NOT one ellipsizing Text (user QA: metrics cut to
-    // `...`). Every segment (in/out/cache/rate/cost/premium) renders
-    // at intrinsic width, softWrap=false, overflow=Visible — never
-    // truncated individually; under pressure segments wrap to a second
-    // right-aligned line instead of clipping at the edge (user QA
-    // round 2: last elements disappeared pressed to the right edge).
-    // The metrics column carries a weighted share of the footer row,
-    // so the time label keeps its own share.
-    // The detail row wraps content (no fillMaxWidth): inside the
-    // weighted share it stays bounded, and wrap-content keeps the
-    // starvation-proof shape from the unweighted variant (review
-    // blocker history).
+    // `...`). Every collapsed segment renders at intrinsic width,
+    // softWrap=false, overflow=Visible on ONE line: under pressure the
+    // row scrolls horizontally (starting scrolled to the end so the
+    // rate stays visible) instead of wrapping the rate to a second
+    // line or clipping it at the edge. The metrics column carries a
+    // weighted share of the footer row, so the time label keeps its
+    // own share. The detail row keeps wrapping content (no
+    // fillMaxWidth): inside the weighted share it stays bounded, and
+    // wrap-content keeps the starvation-proof shape from the
+    // unweighted variant (review blocker history).
     // Footer tint sits one step dimmer than block fills (hierarchy
     // ladder: background < footer < ContainerLow < ...).
     val spacing = LocalAragentSpacingTokens.current
@@ -312,36 +332,50 @@ private fun TurnMetricsRow(
     val collapsedSegments = segments.filter { it.key in collapsedKeys }
     val detailSegments = segments.filter { it.key in detailKeys }
     val description = (collapsedSegments + detailSegments).joinToString(", ") { it.description }
+    val metricsScrollState = rememberScrollState()
+    LaunchedEffect(metricsScrollState.maxValue) {
+        // Start scrolled to the end: under overflow the rate (last
+        // segment) stays visible instead of clipped off the right edge;
+        // earlier segments remain reachable by horizontal scroll.
+        metricsScrollState.scrollTo(metricsScrollState.maxValue)
+    }
     Column(modifier = modifier, horizontalAlignment = Alignment.End) {
         if (collapsedSegments.isNotEmpty()) {
-            FlowRow(
-                modifier = Modifier.semantics(mergeDescendants = true) {
-                    contentDescription = description
-                },
-                horizontalArrangement = Arrangement.spacedBy(spacing.dense, Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(spacing.xxs),
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = description
+                    },
+                contentAlignment = Alignment.CenterEnd,
             ) {
-                collapsedSegments.forEach { segment ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
-                    ) {
-                        if (segment.icon != null) {
-                            Icon(
-                                imageVector = segment.icon,
-                                contentDescription = null,
-                                tint = tint,
-                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                Row(
+                    modifier = Modifier.horizontalScroll(metricsScrollState),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(spacing.dense),
+                ) {
+                    collapsedSegments.forEach { segment ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
+                        ) {
+                            if (segment.icon != null) {
+                                Icon(
+                                    imageVector = segment.icon,
+                                    contentDescription = null,
+                                    tint = tint,
+                                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                                )
+                            }
+                            Text(
+                                text = segment.text,
+                                style = metricStyle,
+                                color = tint,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Visible,
                             )
                         }
-                        Text(
-                            text = segment.text,
-                            style = metricStyle,
-                            color = tint,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Visible,
-                        )
                     }
                 }
             }

@@ -172,6 +172,55 @@ class ToolPresentationTest {
     }
 
     @Test
+    fun detailsDiffLinesKeepsContentLineBeforeNextFileHeaderPair() {
+        val json = detailsWithDiff(
+            """@@ -1,1 +1,1 @@\n--- removed text\n--- a/two.txt\n+++ b/two.txt\n@@ -1,1 +1,1 @@\n+new""",
+        )
+        assertEquals(
+            listOf(
+                DiffLine(text = "@@ -1,1 +1,1 @@", kind = DiffKind.Context),
+                DiffLine(text = "-- removed text", kind = DiffKind.Removed),
+                DiffLine(text = "@@ -1,1 +1,1 @@", kind = DiffKind.Context),
+                DiffLine(text = "new", kind = DiffKind.Added),
+            ),
+            detailsDiffLines(json),
+        )
+    }
+
+    @Test
+    fun detailsDiffLinesStripsOldAggregateHeadersBeforeNumberedRows() {
+        // Old aggregate shape: ---/+++ pair with no @@ hunk header,
+        // numbered rows follow directly.
+        val json = detailsWithDiff(
+            """--- a/one.txt\n+++ b/one.txt\n-1|old\n+1|new\n 1|ctx""",
+        )
+        assertEquals(
+            listOf(
+                DiffLine(text = "old", kind = DiffKind.Removed, number = "1"),
+                DiffLine(text = "new", kind = DiffKind.Added, number = "1"),
+                DiffLine(text = "ctx", kind = DiffKind.Context, number = "1"),
+            ),
+            detailsDiffLines(json),
+        )
+    }
+
+    @Test
+    fun detailsDiffLinesStripsBarePathHeadersBeforeNumberedRows() {
+        // Bare-path shape: ---/+++ headers carry the plain path (no
+        // a/ b/ prefixes), still with no @@ line before the rows.
+        val json = detailsWithDiff(
+            """--- one.txt\n+++ one.txt\n-1|old\n+1|new""",
+        )
+        assertEquals(
+            listOf(
+                DiffLine(text = "old", kind = DiffKind.Removed, number = "1"),
+                DiffLine(text = "new", kind = DiffKind.Added, number = "1"),
+            ),
+            detailsDiffLines(json),
+        )
+    }
+
+    @Test
     fun detailsDiffLinesAbsentOrBlankDiffIsNull() {
         assertNull(detailsDiffLines(""))
         assertNull(detailsDiffLines("""{"path":"src/Foo.kt"}"""))
@@ -288,11 +337,18 @@ class ToolPresentationTest {
 
     @Test
     fun xdToolDisplayNameHumanizesLastSegment() {
-        assertEquals("Resolve", toolDisplayName("xd://resolve"))
+        // Resolution devices normalize to the write status card
+        // (see toolIdentity): no literal xd:// in the title.
+        assertEquals("Write", toolDisplayName("xd://resolve"))
+        assertEquals("Write", toolDisplayName("xd://reject"))
         assertEquals("Do thing", toolDisplayName("xd://demo_tools/do_thing"))
         assertEquals("Read", toolDisplayName("read"))
+        assertEquals("WebSearch", toolDisplayName("web_search"))
+        assertEquals("WebFetch", toolDisplayName("web_fetch"))
         val p = presentation("xd://resolve", """{"path":"demo_tools.py"}""")
-        assertEquals("Resolve: demo_tools.py", p.header)
+        assertEquals("Write applied", p.header)
+        assertFalse(p.header.contains("xd://"))
+        assertFalse(p.collapsedInput.contains("xd://"))
     }
 
     @Test
@@ -699,6 +755,75 @@ class ToolPresentationTest {
     }
 
     @Test
+    fun detailsFactsUseCustomLabelsNotHardcodedEnglish() {
+        val labels = DetailsFactsLabels(
+            exit = { code -> "выход $code" },
+            timedOut = "время вышло",
+            cancelled = "отменено!",
+            timeoutOff = "⏱ выкл!",
+            timeoutSeconds = { seconds -> "⏱ $seconds с!" },
+            requestedSeconds = { seconds -> "запрош $seconds с" },
+            persistent = "постоянный!",
+            notes = { count -> "заметок: $count" },
+            failedAt = { index -> "ошибка @$index" },
+            appliedCount = { count -> "применено $count" },
+            failedCount = { count -> "провалено $count" },
+            parseErrors = { count -> "ошибок разбора: $count" },
+            replacements = { count -> "замен: $count" },
+        )
+        assertEquals(
+            listOf("выход 2", "время вышло", "отменено!", "⏱ 60 с!", "запрош 90 с"),
+            detailsFactsOf(
+                "bash",
+                """{"exitCode":2,"timedOut":true,"cancelled":true,"timeoutSeconds":60,"requestedTimeoutSeconds":90}""",
+                labels,
+            ),
+        )
+        assertEquals(
+            listOf("⏱ выкл!"),
+            detailsFactsOf("bash", """{"timeoutDisabled":true}""", labels),
+        )
+        assertEquals(
+            listOf("выход 1", "время вышло", "отменено!", "постоянный!"),
+            detailsFactsOf(
+                "eval",
+                """{"exitCode":1,"timedOut":true,"cancelled":true,"persistent":true}""",
+                labels,
+            ),
+        )
+        assertEquals(
+            listOf("заметок: 2"),
+            detailsFactsOf("read", """{"notes":["a","b"]}""", labels),
+        )
+        assertEquals(
+            listOf("ошибка @1", "применено 3"),
+            detailsFactsOf("edit", """{"failedIndex":0,"appliedCount":3}""", labels),
+        )
+        assertEquals(
+            listOf("провалено 2", "применено 1"),
+            detailsFactsOf("apply_patch", """{"failed":["a","b"],"applied":["x"]}""", labels),
+        )
+        assertEquals(
+            listOf("ошибок разбора: 2", "замен: 3"),
+            detailsFactsOf("ast_edit", """{"parseErrors":["e1","e2"],"totalReplacements":3}""", labels),
+        )
+        // Plumbing: buildToolPresentation facts come from the labels too.
+        val p = buildToolPresentation(
+            ToolRun(
+                id = "c2", name = "bash", args = """{"command":"ls","timeout":9999}""",
+                output = "", running = false,
+                detailsJson = """{"exitCode":2,"timedOut":true,"cancelled":true,"timeoutSeconds":60,"requestedTimeoutSeconds":90}""",
+            ),
+            factsLabels = labels,
+        )
+        assertEquals(
+            listOf("выход 2", "время вышло", "отменено!", "⏱ 60 с!", "запрош 90 с"),
+            p.detailsFacts,
+        )
+        assertTrue(p.factsLines.none { it.startsWith("exit ") || it == "timed out" || it == "cancelled" })
+    }
+
+    @Test
     fun factsCustomToolFallsBackToGenericSecondaryLines() {
         // Header declares the first entry (path); the rest are facts.
         val p = presentation("custom_tool", """{"path":"src/Foo.kt","mode":"fast","count":3}""")
@@ -807,6 +932,31 @@ class ToolPresentationTest {
         )
         assertEquals("", withDiff.argsText)
         assertEquals(1, withDiff.diffLines?.size)
+    }
+
+    @Test
+    fun applyPatchSuccessStripsOkLinesButKeepsPerFileDiffAndRawOutput() {
+        val p = presentation(
+            "apply_patch",
+            """{"input":"*** Begin Patch\n*** Add File: src/A.kt\n+new line\n*** End Patch"}""",
+            output = "add src/A.kt: ok",
+            detailsJson = """{"diff":"src/A.kt\n+1|new line","perFileResults":[{"path":"src/A.kt","diff":"+1|new line"}],"applied":["src/A.kt"],"failed":[]}""",
+        )
+        assertFalse(p.primaryText.contains("add src/A.kt: ok"))
+        assertEquals("add src/A.kt: ok", p.outputText)
+        assertEquals(listOf("new line"), p.editFiles.single().diffLines?.map { it.text })
+        assertTrue(p.diffLines.orEmpty().any { it.text == "new line" && it.kind == DiffKind.Added })
+        // A failed patch keeps every output line verbatim.
+        val failed = buildToolPresentation(
+            ToolRun(
+                id = "ap2", name = "apply_patch", args = """{"input":"x"}""",
+                output = "add src/A.kt: ok\ndelete src/B.kt: permission denied",
+                running = false, isError = true,
+                detailsJson = """{"failed":["src/B.kt"]}""",
+            ),
+        )
+        assertTrue(failed.primaryText.contains("add src/A.kt: ok"))
+        assertTrue(failed.primaryText.contains("delete src/B.kt: permission denied"))
     }
 
     @Test
@@ -921,6 +1071,63 @@ class ToolPresentationTest {
         // "." is treated as no explicit path.
         val defaultPath = presentation("grep", """{"pattern":"foo","path":"."}""", output = "src/a.kt:1: foo")
         assertEquals(null, defaultPath.grepPath)
+        // Single-file ast_grep groups under "" and hides the blank header.
+        assertTrue(shouldHideGrepGroupHeader(1, "", "src/a.kt"))
+    }
+
+    @Test
+    fun astGrepGroupsGroupedOutputWithMetaAndParseTrailer() {
+        val output = "src/A.kt:\n*10|first\n 11|second line\n  meta: X=1\n\n" +
+            "src/B.kt:\n*3|other\n\nResult limit reached; narrow path or increase limit.\n\n" +
+            "Parse issues:\n- src/C.kt: parse error (syntax tree contains error nodes)"
+        val parsed = astGrepGroupsOf(output)
+        assertEquals(
+            listOf(
+                GrepFileGroup(
+                    "src/A.kt",
+                    listOf(GrepMatch("10", "*", "first"), GrepMatch("11", " ", "second line")),
+                ),
+                GrepFileGroup("src/B.kt", listOf(GrepMatch("3", "*", "other"))),
+            ),
+            parsed.groups,
+        )
+        assertEquals(
+            listOf(
+                "  meta: X=1",
+                "Result limit reached; narrow path or increase limit.",
+                "Parse issues:",
+                "- src/C.kt: parse error (syntax tree contains error nodes)",
+            ),
+            parsed.trailer,
+        )
+        // Single-file output has no header: matches group under "".
+        val single = astGrepGroupsOf("*1|only\n 2|cont")
+        assertEquals(
+            listOf(GrepFileGroup("", listOf(GrepMatch("1", "*", "only"), GrepMatch("2", " ", "cont")))),
+            single.groups,
+        )
+        assertEquals(emptyList<String>(), single.trailer)
+        // Presentation populates the shared grep slots; query stays null.
+        val p = presentation("ast_grep", """{"pat":"foo","path":"src"}""", output = output)
+        assertEquals(parsed.groups, p.grepGroups)
+        assertEquals(parsed.trailer, p.grepTrailer)
+        assertEquals(null, p.grepQuery)
+        assertEquals("src", p.grepPath)
+        // A parse-issues block for one root must not swallow later roots.
+        val multiRoot = "src/Bad.kt:\n*1|bad\nParse issues:\n- src/Bad.kt: parse error\n" +
+            "src/Good.kt:\n*7|good"
+        val multiParsed = astGrepGroupsOf(multiRoot)
+        assertEquals(
+            listOf(
+                GrepFileGroup("src/Bad.kt", listOf(GrepMatch("1", "*", "bad"))),
+                GrepFileGroup("src/Good.kt", listOf(GrepMatch("7", "*", "good"))),
+            ),
+            multiParsed.groups,
+        )
+        assertEquals(
+            listOf("Parse issues:", "- src/Bad.kt: parse error"),
+            multiParsed.trailer,
+        )
     }
 
     @Test
@@ -948,19 +1155,19 @@ class ToolPresentationTest {
             output = "src/a.kt:1: foo\n[2 file(s) skipped: unreadable]",
         )
         assertEquals(listOf("foo in src", "1 match", "2 skipped"), skipped.headerSegments)
-        assertEquals("Grep: foo in src 1 match 2 skipped", skipped.header)
+        assertEquals("Grep foo in src 1 match 2 skipped", skipped.header)
     }
 
     @Test
-    fun astEditHeaderIsColonPathAndBodyDiffersVisually() {
+    fun astEditHeaderIsPathAndBodyDiffersVisually() {
         val p = presentation(
             "ast_edit",
             """{"paths":["src/Foo.kt"]}""",
             output = "preview\n-3:old line\n+3:new line",
         )
-        assertEquals("AstEdit:", p.headerName)
+        assertEquals("AstEdit", p.headerName)
         assertEquals(listOf("src/Foo.kt"), p.headerSegments)
-        assertEquals("AstEdit: src/Foo.kt +1/-1", p.header)
+        assertEquals("AstEdit src/Foo.kt +1/-1", p.header)
         assertEquals(
             listOf(
                 DiffLine("old line", DiffKind.Removed, "3"),
@@ -980,7 +1187,7 @@ class ToolPresentationTest {
             """{"paths":["src/Foo.kt"]}""",
             output = "preview\n-3:old line\n+3:new line\nParse issues:\n- Unexpected token at 3:5",
         )
-        assertEquals("AstEdit: src/Foo.kt +1/-1", p.header)
+        assertEquals("AstEdit src/Foo.kt +1/-1", p.header)
         assertEquals(
             listOf(
                 DiffLine("old line", DiffKind.Removed, "3"),
@@ -1303,8 +1510,35 @@ class ToolPresentationTest {
         assertEquals(3, p.diffLines?.size)
         assertFalse(p.primaryText.contains("-10:old line"))
         assertFalse(p.primaryText.contains("+11:new line"))
-        assertTrue(p.primaryText.contains("Staged as a proposal"))
+        assertFalse(p.primaryText.contains("Staged as a proposal"))
+        assertFalse(p.primaryText.contains("AST Edit: 1 replacement in 1 file"))
         assertTrue(p.primaryText.contains("src/A.kt (1 replacement):"))
+    }
+
+    @Test
+    fun astEditStagedStripsInstructionAndLabelButKeepsParseIssues() {
+        val output = "Staged as a proposal — files NOT modified yet. To apply: write a one-sentence reason to xd://resolve. To discard: write to xd://reject.\n\n" +
+            "AST Edit: 1 replacement in 1 file\n\n" +
+            "src/A.kt (1 replacement):\n-10:old line\n+11:new line\n\nParse issues:\n- Unexpected token at 3:5"
+        val p = presentation(
+            "ast_edit",
+            """{"paths":["src/A.kt"]}""",
+            output = output,
+            detailsJson = """{"applied":false}""",
+        )
+        assertFalse(p.primaryText.contains("Staged as a proposal"))
+        assertFalse(p.primaryText.contains("xd://resolve"))
+        assertFalse(p.primaryText.contains("AST Edit: 1 replacement in 1 file"))
+        assertTrue(p.primaryText.contains("src/A.kt (1 replacement):"))
+        assertTrue(p.primaryText.contains("Parse issues:"))
+        assertTrue(p.primaryText.contains("- Unexpected token at 3:5"))
+        assertEquals(
+            listOf(
+                DiffLine("old line", DiffKind.Removed, "10"),
+                DiffLine("new line", DiffKind.Added, "11"),
+            ),
+            p.diffLines,
+        )
     }
 
     @Test
@@ -1452,12 +1686,12 @@ class ToolPresentationTest {
 
     @Test
     fun headerFormatsPerTool() {
-        // edit colon path
+        // edit path
         val edit = presentation("edit", """{"path":"src/Foo.kt","oldText":"a","newText":"b"}""")
-        assertEquals("Edit:", edit.headerName)
+        assertEquals("Edit", edit.headerName)
         assertEquals(listOf("src/Foo.kt"), edit.headerSegments)
         assertEquals(" ", edit.headerFirstJoiner)
-        assertEquals("Edit: src/Foo.kt +1/-1", edit.header)
+        assertEquals("Edit src/Foo.kt +1/-1", edit.header)
         // read count plural, no path
         val read1 = presentation("read", """{"path":"src/Foo.kt"}""", output = "content")
         assertEquals("Read", read1.headerName)
@@ -1467,23 +1701,23 @@ class ToolPresentationTest {
         assertEquals(listOf("(2 files)"), read2.headerSegments)
         // glob segments with and without matched count
         val glob = presentation("glob", """{"pattern":"*.kt","path":"src"}""", output = "a.kt\nb.kt\n")
-        assertEquals("Glob:", glob.headerName)
+        assertEquals("Glob", glob.headerName)
         assertEquals(listOf("*.kt", "2", "src"), glob.headerSegments)
-        assertEquals("Glob: *.kt 2 src", glob.header)
+        assertEquals("Glob *.kt 2 src", glob.header)
         val globNoCount = presentation("glob", """{"pattern":"*.kt"}""")
         assertEquals(listOf("*.kt"), globNoCount.headerSegments)
-        // bash colon, no pipe
+        // bash, no pipe
         val bash = presentation("bash", """{"command":"ls -la"}""", output = "x")
-        assertEquals("Bash:", bash.headerName)
+        assertEquals("Bash", bash.headerName)
         assertEquals(listOf("$ ls -la"), bash.headerSegments)
         assertEquals(" ", bash.headerFirstJoiner)
-        assertEquals("Bash: $ ls -la", bash.header)
+        assertEquals("Bash $ ls -la", bash.header)
         // grep / ast_grep
         val grep = presentation("grep", """{"pattern":"foo","path":"src"}""")
-        assertEquals("Grep:", grep.headerName)
+        assertEquals("Grep", grep.headerName)
         assertEquals(listOf("foo in src"), grep.headerSegments)
         val astGrep = presentation("ast_grep", """{"pat":"x","path":"src"}""")
-        assertEquals("AstGrep:", astGrep.headerName)
+        assertEquals("AstGrep", astGrep.headerName)
         assertEquals(listOf("x", "src"), astGrep.headerSegments)
         // eval language only (generated title never reaches the header)
         assertEquals(listOf("py"), presentation("eval", """{"language":"py","title":"Run checks","code":"x"}""").headerSegments)

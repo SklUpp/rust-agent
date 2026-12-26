@@ -51,8 +51,12 @@ internal data class ToolSpec(
             (!running && failureTarget == ToolFailureTarget.Collapsed)
 }
 
-/** Pure exact-name (lowercased, full name) classification table.
- *  No scheme stripping: `xd://x/ast_edit` misses every row and takes
+/** Pure exact-name (lowercased, full name) classification table,
+ *  with the shared [toolIdentity] normalization applied first:
+ *  xd:// resolution devices (`xd://resolve`/`xd://reject` as name
+ *  or as a `write` path arg) dispatch as `write` — or
+ *  `apply_patch` when args carry patch/input — while every other
+ *  xd:// name keeps its full name and misses every row, taking
  *  [fallback] exactly like any unknown tool. */
 internal object ToolRendererRegistry {
     val fallback = ToolSpec(iconKind = ToolIconKind.Build)
@@ -151,7 +155,13 @@ internal object ToolRendererRegistry {
         "find" to findSpec,
     )
 
-    fun specFor(name: String): ToolSpec = specs[name.lowercase()] ?: fallback
+    fun specFor(name: String): ToolSpec = specFor(name, args = null)
+
+    /** Identity-aware lookup: [args] lets a `write` call targeting
+     *  an xd:// device (or a device-named call carrying patch
+     *  args) resolve to its canonical write/apply_patch spec. */
+    fun specFor(name: String, args: Map<String, JsonValue>?): ToolSpec =
+        specs[toolIdentity(name, args).canonicalName] ?: fallback
 
     /** Context-tool names (read/glob/grep family), derived from the
      *  table so the public [CONTEXT_TOOL_NAMES] set cannot drift. */

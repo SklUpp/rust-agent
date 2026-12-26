@@ -142,6 +142,35 @@ internal fun eventTimestamp(event: JsonObject): Long? =
     event.validTimestampOrNull("ts")
         ?: event.objectOrNull("data")?.validTimestampOrNull("ts")
 
+/**
+ * `(percent, usedTokens)` carried by an event's `context` object,
+ * or null when the event has no context object at all. The live
+ * wire shape is top-level (`assistant.message`); the nested
+ * `data.context` shape is accepted too, mirroring the other
+ * `data.*` fallbacks on that event. `percent` is the engine's
+ * integer percent (absent when the engine had no window for the
+ * model); when it is missing but used/window are present, the
+ * percent is recomputed with the engine's integer math
+ * (`used * 100 / window`, clamped 0..100) so a windowed event
+ * never loses its percent on the floor(-ish) path. Either field
+ * may individually be null; callers distinguish "no context
+ * object" (null result, leave state untouched) from a present
+ * object with a null percent (window unknown). */
+internal fun eventContextUpdate(event: JsonObject): Pair<Int?, Long?>? {
+    val context = event.objectOrNull("context")
+        ?: event.objectOrNull("data")?.objectOrNull("context")
+        ?: return null
+    val usedTokens = context.longOrNull("used_tokens")
+    var percent = context.longOrNull("percent")?.toInt()
+    if (percent == null && usedTokens != null) {
+        val window = context.longOrNull("window")
+        if (window != null && window > 0L) {
+            percent = ((usedTokens * 100L) / window).coerceIn(0L, 100L).toInt()
+        }
+    }
+    return percent to usedTokens
+}
+
 internal data class AssistantUsage(
     val inputTokens: Long? = null,
     val outputTokens: Long? = null,
@@ -264,14 +293,16 @@ internal fun invalidRuntimeResponse(): JsonObject = buildJsonObject {
 
 /**
  * Batch dispatch boundary for live events. Owns the ordering rules
- * the poll loop relies on — assistant deltas coalesce into one
- * append, reasoning deltas flush pending text first, and stale
- * (pre-rewind-epoch) batches are dropped wholesale — and delegates
- * each accepted event to the host's state handler. Returns true when
- * at least one event was accepted for the active session
- * (fence-passing delta, or a handler apply that was not ignored);
- * the poll loop uses this — never raw batch observation — as
- * liveness for the stale-running quiet window.
+ * the poll loop relies on — consecutive assistant deltas and
+ * consecutive reasoning deltas each coalesce into one append per
+ * run (reasoning flushes pending text first, text flushes pending
+ * reasoning first), and stale (pre-rewind-epoch) batches are
+ * dropped wholesale — and delegates each accepted event to the
+ * host's state handler. Returns true when at least one event was
+ * accepted for the active session (fence-passing delta, or a
+ * handler apply that was not ignored); the poll loop uses this —
+ * never raw batch observation — as liveness for the stale-running
+ * quiet window.
  */
 internal class ProtocolEventDecoder(
     private val canAcceptDelta: (JsonObject) -> Boolean,
@@ -284,7 +315,13 @@ internal class ProtocolEventDecoder(
         if (events.isEmpty()) return false
         var acceptedAny = false
 
+        // Consecutive deltas of one kind coalesce into a single
+        // append per run (one state update + string concat per
+        // poll batch instead of per token); switching kinds
+        // flushes the pending run first, preserving append order.
+        // At most one buffer is non-empty at a time.
         val deltaBuffer = StringBuilder()
+        val reasoningBuffer = StringBuilder()
 
         fun flushDeltas() {
             if (deltaBuffer.isEmpty()) return
@@ -292,14 +329,22 @@ internal class ProtocolEventDecoder(
             deltaBuffer.setLength(0)
             appendDelta(text)
         }
+        fun flushReasoning() {
+            if (reasoningBuffer.isEmpty()) return
+            val text = reasoningBuffer.toString()
+            reasoningBuffer.setLength(0)
+            appendReasoning(text)
+        }
         for (event in events) {
             val type = event.stringOrNull("type")
             if (type == "assistant.delta") {
                 if (!canAcceptDelta(event)) {
                     flushDeltas()
+                    flushReasoning()
                     continue
                 }
                 acceptedAny = true
+                flushReasoning()
                 val delta = event.stringOrNull("text").orEmpty()
                 if (delta.isNotEmpty()) deltaBuffer.append(delta)
                 continue
@@ -309,11 +354,12 @@ internal class ProtocolEventDecoder(
                 if (canAcceptDelta(event)) {
                     acceptedAny = true
                     val delta = event.stringOrNull("text").orEmpty()
-                    if (delta.isNotEmpty()) appendReasoning(delta)
+                    if (delta.isNotEmpty()) reasoningBuffer.append(delta)
                 }
                 continue
             }
             flushDeltas()
+            flushReasoning()
             val eventSession = event.stringOrNull("session_id")
             if (isStaleBatch(batchEpoch, eventSession)) {
                 // Batch was drained before suppression began (parsed
@@ -334,6 +380,7 @@ internal class ProtocolEventDecoder(
             if (applyEvent(event)) acceptedAny = true
         }
         flushDeltas()
+        flushReasoning()
         return acceptedAny
     }
 }

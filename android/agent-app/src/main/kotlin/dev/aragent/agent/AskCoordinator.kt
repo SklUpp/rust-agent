@@ -158,6 +158,7 @@ internal class AskCoordinator(
                 id = qid,
                 question = qtext,
                 header = obj.stringOrNull("header").orEmpty(),
+                hint = obj.stringOrNull("hint").orEmpty(),
                 options = options,
                 multi = obj.boolOrNull("multi") ?: false,
                 recommended = obj.doubleOrNull("recommended")?.toInt(),

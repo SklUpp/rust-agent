@@ -22,6 +22,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
@@ -116,18 +118,55 @@ internal val LocalToolPresentations =
  *  list-child fill. Single-tool fast paths stay standalone (false). */
 internal val LocalInActionsList = compositionLocalOf { false }
 
+/** Per-tool expansion reporter for cards inside a [TurnDigestRow]:
+ *  the card reports `(toolId, expanded)` whenever its own expanded
+ *  flag flips (see ToolExecutionCard), so the digest can remember
+ *  which children were open before the run grew a second tool.
+ *  Null outside a digest row. */
+internal val LocalToolExpansionReporter =
+    compositionLocalOf<((String, Boolean) -> Unit)?> { null }
+
+/** Tool ids a digest knows were open before it (re)composed its
+ *  children; a freshly composed card seeds its expanded state
+ *  from this set, so the 1 -> 2+ transition reopens the first
+ *  tool's body, not just the digest list. Empty outside a digest. */
+internal val LocalForcedExpandedToolIds =
+    compositionLocalOf<Set<String>> { emptySet() }
+
+/** Initial digest expanded state: expanded iff any child tool was
+ *  already open (pure; unit-tested). */
+internal fun digestInitialExpanded(openChildIds: Set<String>): Boolean =
+    openChildIds.isNotEmpty()
+
+/** [openChildIds] after one child reports [open]; pure. */
+internal fun openChildIdsAfter(
+    current: Set<String>,
+    toolId: String,
+    open: Boolean,
+): Set<String> = if (open) current + toolId else current - toolId
+
+/** Expanded state after a child reports: opening a child always
+ *  expands the digest; closing one never collapses it (manual
+ *  digest toggles stay authoritative once the child set settles). */
+internal fun digestExpandedAfterChildChange(
+    currentExpanded: Boolean,
+    openChildIds: Set<String>,
+): Boolean = currentExpanded || openChildIds.isNotEmpty()
+
 internal fun summarizeTurnDigest(
     tools: List<ToolRun>,
     durationMs: Long? = null,
     readFilesLabel: (Int) -> String = { count -> if (count == 1) "1 file" else "$count files" },
     grepMatchesLabel: (Int) -> String = { count -> if (count == 1) "1 match" else "$count matches" },
     grepSkippedLabel: (Int) -> String = { count -> "$count skipped" },
+    factsLabels: DetailsFactsLabels = DetailsFactsLabels.Default,
 ): TurnDigest = summarizeTurnDigestWithPresentations(
     tools = tools,
     durationMs = durationMs,
     readFilesLabel = readFilesLabel,
     grepMatchesLabel = grepMatchesLabel,
     grepSkippedLabel = grepSkippedLabel,
+    factsLabels = factsLabels,
 ).digest
 
 internal fun summarizeTurnDigestWithPresentations(
@@ -137,6 +176,7 @@ internal fun summarizeTurnDigestWithPresentations(
     grepMatchesLabel: (Int) -> String = { count -> if (count == 1) "1 match" else "$count matches" },
     grepSkippedLabel: (Int) -> String = { count -> "$count skipped" },
     customAnswerLabel: (String) -> String = { text -> "✓ Custom answer: $text" },
+    factsLabels: DetailsFactsLabels = DetailsFactsLabels.Default,
 ): TurnDigestResult {
     var reads = 0
     var searches = 0
@@ -155,9 +195,14 @@ internal fun summarizeTurnDigestWithPresentations(
     var spanStart: Long? = null
     var spanEnd: Long? = null
     for (tool in tools) {
-        val name = tool.name.lowercase()
-        val spec = ToolRendererRegistry.specFor(name)
+        val identity = toolIdentity(tool.name, parseToolArgs(tool.args))
+        val name = identity.canonicalName
+        val spec = ToolRendererRegistry.specFor(identity.canonicalName)
         val benignSkip = tool.isBenignSkip()
+        // Details-derived failure counts exactly like shell/eval
+        // facts do (see [detailsFailureOf]); benign skips stay
+        // excluded from both buckets as before.
+        val detailsFailed = toolDetailsFailed(tool)
         // Presentation is only consumed by changed/read/grep tools and
         // finished-tool failure matching; building it for every tool
         // (then again in ToolExecutionCard) doubles the parse cost.
@@ -170,6 +215,7 @@ internal fun summarizeTurnDigestWithPresentations(
                 grepMatchesLabel = grepMatchesLabel,
                 grepSkippedLabel = grepSkippedLabel,
                 customAnswerLabel = customAnswerLabel,
+                factsLabels = factsLabels,
             )
         } else {
             null
@@ -202,12 +248,12 @@ internal fun summarizeTurnDigestWithPresentations(
         }
         if (spec.digestBucket == ToolDigestBucket.Shell) {
             if (!tool.running) {
-                if (tool.isError && !benignSkip) bashFail++ else if (!benignSkip) bashOk++
+                if ((tool.isError || detailsFailed) && !benignSkip) bashFail++ else if (!benignSkip) bashOk++
             }
         }
         if (spec.digestBucket == ToolDigestBucket.Eval) {
             if (!tool.running) {
-                if (tool.isError && !benignSkip) codeFail++ else if (!benignSkip) codeOk++
+                if ((tool.isError || detailsFailed) && !benignSkip) codeFail++ else if (!benignSkip) codeOk++
             }
         }
         val started = tool.startedAt
@@ -226,7 +272,7 @@ internal fun summarizeTurnDigestWithPresentations(
                 ToolFailureTarget.Collapsed -> presentation?.collapsedInput.orEmpty()
             }
             val failureKey = name + "|" + failureTarget
-            if (tool.isError && !benignSkip) {
+            if ((tool.isError || detailsFailed) && !benignSkip) {
                 pendingFailureIds.getOrPut(failureKey) { ArrayList() } += tool.id
             } else {
                 val pending = pendingFailureIds[failureKey]
@@ -311,6 +357,19 @@ fun TurnDigestRow(
     modifier: Modifier = Modifier,
 ) {
     if (tools.isEmpty()) return
+    // Child-expansion state is hoisted above the 1-vs-multi branch
+    // so it survives the 1 -> 2+ transition: a first tool the user
+    // opened while single must still be open (and the digest must
+    // start expanded) once the second call arrives. Cards report
+    // through [LocalToolExpansionReporter]; no animateContentSize
+    // anywhere on this path (FoldVisibility owns the motion).
+    var openChildIds by rememberSaveable(
+        turnKey,
+        stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
+    ) { mutableStateOf(emptySet()) }
+    val reportChildExpansion: (String, Boolean) -> Unit = { toolId, open ->
+        openChildIds = openChildIdsAfter(openChildIds, toolId, open)
+    }
     if (tools.size == 1) {
         // Tool #1 renders as its own plain card (stable identity with
         // the pre-digest era); the wrapper only appears at >=2 tools
@@ -319,8 +378,13 @@ fun TurnDigestRow(
         // grows a header + siblings. Failed/cancelled single tools
         // carry their red contour on the card's own BlockStack
         // border — no stripe/square chrome here.
-        Box(modifier = modifier.fillMaxWidth()) {
-            toolCardsContent(tools)
+        CompositionLocalProvider(
+            LocalToolExpansionReporter provides reportChildExpansion,
+            LocalForcedExpandedToolIds provides openChildIds,
+        ) {
+            Box(modifier = modifier.fillMaxWidth()) {
+                toolCardsContent(tools)
+            }
         }
         return
     }
@@ -329,13 +393,15 @@ fun TurnDigestRow(
     // keys so a locale change rebuilds instead of serving stale plurals.
     val resources = LocalContext.current.resources
     val customAnswerPrefix = stringResource(R.string.tool_ask_custom_answer)
-    val digestResult = remember(tools, resources, customAnswerPrefix) {
+    val factsLabels = rememberDetailsFactsLabels()
+    val digestResult = remember(tools, resources, customAnswerPrefix, factsLabels) {
         summarizeTurnDigestWithPresentations(
             tools = tools,
             readFilesLabel = { count -> resources.getQuantityString(R.plurals.tool_read_files_count, count, count) },
             grepMatchesLabel = { count -> resources.getQuantityString(R.plurals.tool_grep_matches_count, count, count) },
             grepSkippedLabel = { count -> resources.getQuantityString(R.plurals.tool_grep_skipped_count, count, count) },
             customAnswerLabel = { text -> "$customAnswerPrefix $text" },
+            factsLabels = factsLabels,
         )
     }
     val digest = digestResult.digest
@@ -343,7 +409,14 @@ fun TurnDigestRow(
     val execPillLabel = remember(tools) {
         if (digest.isRunning) null else aggregatePillLabel(tools)
     }
-    var expanded by rememberSaveable(turnKey) { mutableStateOf(false) }
+    var expanded by rememberSaveable(turnKey) { mutableStateOf(digestInitialExpanded(openChildIds)) }
+    // A child opening inside the digest keeps/puts the list in the
+    // expanded state; manual header collapse afterwards is not
+    // overridden (the effect only reruns when the child set
+    // changes, and only ever expands).
+    LaunchedEffect(openChildIds) {
+        if (digestExpandedAfterChildChange(expanded, openChildIds)) expanded = true
+    }
     // Turn duration pill (footer turn-time stays textual): same pill
     // style, immediately after the execution-time pill. While running
     // the exec pill already ticks live, so the turn pill is suppressed.
@@ -454,6 +527,8 @@ fun TurnDigestRow(
             CompositionLocalProvider(
                 LocalToolPresentations provides digestResult.presentations,
                 LocalInActionsList provides true,
+                LocalToolExpansionReporter provides reportChildExpansion,
+                LocalForcedExpandedToolIds provides openChildIds,
             ) {
                 Box(
                     modifier = Modifier

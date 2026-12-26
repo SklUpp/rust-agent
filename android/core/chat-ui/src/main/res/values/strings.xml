@@ -14,6 +14,7 @@
     <string name="chat_metrics_duration">dur %1$s</string>
     <string name="chat_metrics_rate">rate %1$s/s</string>
     <string name="chat_status_context">ctx %1$d%%</string>
+    <string name="chat_status_context_under_one_percent">ctx &lt;1%</string>
     <string name="chat_status_context_unknown">ctx —</string>
     <string name="chat_status_model_description">Model: %1$s</string>
     <string name="chat_status_no_session">No session</string>
@@ -124,4 +125,17 @@
     <string name="diff_hidden_lines">hidden: %1$d</string>
     <string name="view_file">View file</string>
     <string name="read_close">Close file view</string>
+    <string name="tool_details_exit">exit %1$d</string>
+    <string name="tool_details_timed_out">timed out</string>
+    <string name="tool_details_cancelled">cancelled</string>
+    <string name="tool_details_timeout_off">⏱ off</string>
+    <string name="tool_details_timeout_seconds">⏱ %1$ds</string>
+    <string name="tool_details_requested_seconds">req %1$ds</string>
+    <string name="tool_details_persistent">persistent</string>
+    <string name="tool_details_failed_at">failed @%1$d</string>
+    <string name="tool_details_applied_count">applied %1$d</string>
+    <string name="tool_details_failed_count">failed %1$d</string>
+    <plurals name="tool_details_notes"><item quantity="one">%1$d note</item><item quantity="other">%1$d notes</item></plurals>
+    <plurals name="tool_details_parse_errors"><item quantity="one">%1$d parse error</item><item quantity="other">%1$d parse errors</item></plurals>
+    <plurals name="tool_details_replacements"><item quantity="one">%1$d replacement</item><item quantity="other">%1$d replacements</item></plurals>
 </resources>

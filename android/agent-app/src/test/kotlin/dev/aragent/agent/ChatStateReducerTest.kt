@@ -37,6 +37,22 @@ class ChatStateReducerTest {
     }
 
     @Test
+    fun appendedDeltaUpdatesOnlyTheExistingStreamingRow() {
+        val timeline = listOf(
+            msg("a", text = "A"),
+            msg("s", text = ""),
+            ChatTimelineItem.Tool(ToolRun(id = "t1", name = "read", args = "{}")),
+        )
+        val (updated, id) = appendedAssistantDelta(
+            timeline = timeline, existingId = "s", delta = "hi", fallbackTs = 9L,
+        )
+        assertEquals("s", id)
+        assertEquals("A", (updated[0] as ChatTimelineItem.Message).message.text)
+        assertEquals("hi", (updated[1] as ChatTimelineItem.Message).message.text)
+        assertEquals("t1", (updated[2] as ChatTimelineItem.Tool).tool.id)
+    }
+
+    @Test
     fun appendedReasoningWithMissingRowKeepsTimelineAndId() {
         val timeline = listOf(msg("a", text = "x"))
         val (result, id) = appendedAssistantReasoning(

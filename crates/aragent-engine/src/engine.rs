@@ -7915,7 +7915,7 @@ mod tests {
 		assert_eq!(first, Some(3));
 		// Deletion-only: firstChangedLine is the new-file position.
 		let (diff, first) = numbered_diff("a\nb\nc\n", "a\nc\n");
-		assert_eq!(diff, " 1|a\n-2|b\n 3|c");
+		assert_eq!(diff, " 1|a\n-2|b\n 2|c");
 		assert_eq!(first, Some(2));
 		assert_eq!(numbered_diff("a\n", "a\n"), (String::new(), None));
 	}

@@ -115,6 +115,7 @@ private data class InlineMarkdownKey(
     val text: String,
     val codeBg: androidx.compose.ui.graphics.Color,
     val codeFg: androidx.compose.ui.graphics.Color,
+    val fontWeightAdjustment: Int = 0,
 )
 
 /**
@@ -203,10 +204,11 @@ internal fun renderInlineMarkdownCached(
     text: String,
     codeBg: androidx.compose.ui.graphics.Color,
     codeFg: androidx.compose.ui.graphics.Color,
+    fontWeightAdjustment: Int = 0,
 ): AnnotatedString {
-    val key = InlineMarkdownKey(text, codeBg, codeFg)
+    val key = InlineMarkdownKey(text, codeBg, codeFg, fontWeightAdjustment)
     inlineMarkdownCache.get(key)?.let { return it }
-    val rendered = renderInlineMarkdown(text, codeBg, codeFg)
+    val rendered = renderInlineMarkdown(text, codeBg, codeFg, fontWeightAdjustment)
     inlineMarkdownCache.put(key, text.length, rendered)
     return rendered
 }

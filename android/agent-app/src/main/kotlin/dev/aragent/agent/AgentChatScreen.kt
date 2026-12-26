@@ -70,6 +70,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -140,6 +141,21 @@ fun AgentChatScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     var modelPickerOpen by rememberSaveable { mutableStateOf(false) }
     var sessionInfoOpen by rememberSaveable { mutableStateOf(false) }
+    // Persist the VM destination across process death (the VM has no
+    // SavedStateHandle; rotation already survives via the VM). The
+    // restored guard is plain remember, not saveable, so a fresh
+    // process always re-applies the saved key once; the VM no-ops
+    // when it already holds a non-default destination.
+    var savedDestinationKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var destinationRestored by remember { mutableStateOf(false) }
+    LaunchedEffect(state.destination) {
+        if (!destinationRestored) {
+            destinationRestored = true
+            viewModel.restoreDestination(appDestinationForKey(savedDestinationKey))
+        } else {
+            savedDestinationKey = appDestinationKey(state.destination)
+        }
+    }
     val canMutateSession = state.connected &&
         !state.connecting &&
         !state.running &&
@@ -361,6 +377,7 @@ fun AgentChatScreen(
                         },
                         onOpenModelPicker = { modelPickerOpen = true },
                         onOpenSessionInfo = { sessionInfoOpen = true },
+                        otherSheetOpen = modelPickerOpen || sessionInfoOpen,
                         statusBar = {
                             val contextPercent = state.contextPercent
                             ChatStatusBar(
@@ -375,6 +392,7 @@ fun AgentChatScreen(
                                 statusKind = statusKind,
                                 workspace = workspaceLabel,
                                 contextPercent = contextPercent,
+                                contextUsedTokens = state.contextUsedTokens,
                                 onModelClick = if (state.connected && !state.connecting) {
                                     { modelPickerOpen = true }
                                 } else {
@@ -473,6 +491,7 @@ private fun ChatContent(
     statusBar: @Composable () -> Unit,
     onOpenModelPicker: () -> Unit = {},
     onOpenSessionInfo: () -> Unit = {},
+    otherSheetOpen: Boolean = false,
 ) {
     val listState = rememberLazyListState()
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -498,35 +517,26 @@ private fun ChatContent(
     // fixed below; feed heights stay stable while running.
     val streamingMessage = remember(state.timeline, state.running) {
         if (state.running) {
-            state.timeline.filterIsInstance<ChatTimelineItem.Message>()
-                .lastOrNull { it.message.streaming }
+            // Single backward pass (the streaming bubble is the
+            // last streaming row): no filtered copy of every
+            // message on each delta.
+            state.timeline.lastOrNull { entry ->
+                entry is ChatTimelineItem.Message && entry.message.streaming
+            } as? ChatTimelineItem.Message
         } else {
             null
         }
     }
-    val turnRows = remember(state.timeline, state.running, state.turnSummaries, streamingMessage) {
-        val allRows = buildTimelineRows(state.timeline, state.running, state.turnSummaries)
-        val streamingId = streamingMessage?.message?.id
-        if (streamingId == null) {
-            allRows
-        } else {
-            // Membership filter (audit Req3): drop the row only when it
-            // IS the unmerged streaming message. A merged thinking
-            // segment that merely CONTAINS the streaming message must
-            // stay in the feed — filtering it made thinking blocks
-            // vanish while streaming and pop back at finalization.
-            allRows.filterNot { row ->
-                row is TimelineRow.Entry &&
-                    (row.entry as? ChatTimelineItem.Message)?.message?.let { message ->
-                        // Hide single-part streaming rows whose thinking is
-                        // blank (dock carries their text). A row carrying
-                        // thinking stays visible in-feed (thinking block
-                        // must not vanish until finalization — user QA);
-                        // the card suppresses its text in that case.
-                        message.id == streamingId && message.thinking.isBlank() && (message.text.isNotBlank() || row.thinkingParts.size <= 1)
-                    } == true
-            }
-        }
+    // streamingMessage is derived from timeline+running (its own
+    // remember keys above), so it needs no separate key here.
+    val turnRows = remember(state.timeline, state.running, state.turnSummaries) {
+        // The streaming row drops out only once it carries plain
+        // text (the dock carries the text tail, so the row and its
+        // thinking block must not linger at the turn top);
+        // thinking-only streaming and merged thinking-only rows
+        // stay visible, finalized rows reappear at turn end.
+        buildTimelineRows(state.timeline, state.running, state.turnSummaries)
+            .withoutStreamingTextRow(streamingMessage?.message?.id)
     }
     val density = LocalDensity.current
     val stickEnterPx = remember(density) { with(density) { 160.dp.roundToPx() } }
@@ -997,8 +1007,8 @@ private fun ChatContent(
                         }
                     },
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = LocalAragentSpacingTokens.current.sm),
+                        .align(Alignment.BottomEnd)
+                        .padding(end = LocalAragentSpacingTokens.current.sm, bottom = LocalAragentSpacingTokens.current.sm),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                 ) {
@@ -1156,6 +1166,15 @@ private fun ChatContent(
         // While a sent receipt shows (~1.2s) it takes the head's place
         // alone — the next head/ask waits underneath, no folded rows.
         var approvalFocused by rememberSaveable(approval?.requestId, ask?.requestId) { mutableStateOf(true) }
+        // Sheet dismissed (swipe/scrim/back) collapses the ask to its
+        // folded row instead of cancelling; keyed by requestId so a new
+        // ask always presents expanded. Drafts survive in AskCard's
+        // rememberSaveable state.
+        var askSheetCollapsed by rememberSaveable(ask?.requestId) { mutableStateOf(false) }
+        // AskCard keeps its draft answers in rememberSaveable; retaining
+        // its saveable subtree here lets drafts/selection survive sheet
+        // collapse, approval focus swaps, and other-sheet suppression.
+        val askSaveableStateHolder = rememberSaveableStateHolder()
         val pendingApprovals = state.pendingApprovals.ifEmpty { listOfNotNull(approval) }
         if (approvalReceipt != null) {
             ApprovalCard(
@@ -1194,15 +1213,32 @@ private fun ChatContent(
             }
         }
         if (ask != null && approvalReceipt == null) {
-            if (approval == null || !approvalFocused) {
-                AskCard(
-                    ask = ask,
-                    error = state.error,
-                    submitting = state.askSubmitting,
-                    onRespond = viewModel::respondAsk,
-                )
+            // Active ask presents as a modal sheet; the folded row is its
+            // only inline face (approval-focused, sheet-dismissed, or while
+            // the sessions sheet is up — never two modal sheets, never both
+            // faces at once).
+            val askSheetVisible = (approval == null || !approvalFocused) &&
+                !askSheetCollapsed &&
+                !otherSheetOpen &&
+                state.destination != AppDestination.Sessions
+            if (askSheetVisible) {
+                askSaveableStateHolder.SaveableStateProvider(ask.requestId) {
+                    AskSheet(
+                        ask = ask,
+                        error = state.error,
+                        submitting = state.askSubmitting,
+                        onRespond = viewModel::respondAsk,
+                        onDismiss = { askSheetCollapsed = true },
+                    )
+                }
             } else {
-                FoldedAskRow(ask = ask, onClick = { approvalFocused = false })
+                FoldedAskRow(
+                    ask = ask,
+                    onClick = {
+                        approvalFocused = false
+                        askSheetCollapsed = false
+                    },
+                )
             }
         }
         if (state.queuedPrompts.isNotEmpty()) {
@@ -1698,7 +1734,7 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, sessionKey: String = "", mo
     val current = items.firstOrNull { it.status == "in_progress" }
         ?: items.firstOrNull { it.status == "blocked" }
         ?: items.firstOrNull { it.status == "pending" }
-    val doneCount = items.count { it.status == "completed" || it.status == "abandoned" }
+    val doneCount = items.count { it.status == "completed" || it.status == "abandoned" || it.status == "skipped" }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = MaterialTheme.shapes.small,
@@ -1758,7 +1794,7 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, sessionKey: String = "", mo
                         // the timeline todo card owns that treatment).
                         val itemColor = when (item.status) {
                             "in_progress", "blocked" -> MaterialTheme.colorScheme.onSurface
-                            "completed", "abandoned" -> MaterialTheme.colorScheme.onSurfaceVariant
+                            "completed", "abandoned", "skipped" -> MaterialTheme.colorScheme.onSurfaceVariant
                             else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
                         }
                         Row(
@@ -1786,11 +1822,70 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, sessionKey: String = "", mo
 }
 
 
-/** Last [maxLines] logical lines of [text], joined with `\n` (dock tail). */
+/** Last [maxLines] logical lines of [text], joined with `\n` (dock tail).
+ *  Scans backward from the end and stops after [maxLines] line
+ *  breaks, so a delta on a long reply touches only the tail
+ *  instead of splitting the whole growing text every time. Line
+ *  semantics mirror `String.lines()` + join: `\n`, `\r\n`, and
+ *  lone `\r` all break lines, and one trailing terminator is
+ *  dropped (it produced the trailing empty line `lines()` drops). */
 internal fun streamingTailLines(text: String, maxLines: Int = 12): String {
     if (text.isEmpty() || maxLines <= 0) return ""
-    val lines = text.lines().let { if (it.lastOrNull() == "") it.dropLast(1) else it }
-    return lines.takeLast(maxLines).joinToString("\n")
+    var end = text.length
+    when (text[end - 1]) {
+        '\n' -> {
+            end--
+            if (end > 0 && text[end - 1] == '\r') end--
+        }
+        '\r' -> end--
+    }
+    var start = 0
+    var breaks = 0
+    var sawCr = false
+    var foundStart = false
+    var index = end - 1
+    while (index >= 0 && !foundStart) {
+        when (text[index]) {
+            '\n' -> {
+                breaks++
+                if (breaks == maxLines) {
+                    start = index + 1
+                    foundStart = true
+                } else if (index > 0 && text[index - 1] == '\r') {
+                    // CR of a CRLF inside the tail: normalize below,
+                    // and skip it so it is not counted as a lone break.
+                    sawCr = true
+                    index--
+                }
+            }
+            '\r' -> {
+                breaks++
+                if (breaks == maxLines) {
+                    start = index + 1
+                    foundStart = true
+                } else {
+                    sawCr = true
+                }
+            }
+            else -> Unit
+        }
+        index--
+    }
+    if (!sawCr) return text.substring(start, end)
+    // Normalize CRLF/lone CR to '\n' within the tail only.
+    val builder = StringBuilder(end - start)
+    var i = start
+    while (i < end) {
+        when (val c = text[i]) {
+            '\r' -> {
+                builder.append('\n')
+                if (i + 1 < end && text[i + 1] == '\n') i++
+            }
+            else -> builder.append(c)
+        }
+        i++
+    }
+    return builder.toString()
 }
 
 

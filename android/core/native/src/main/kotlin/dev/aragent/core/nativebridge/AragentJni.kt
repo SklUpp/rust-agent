@@ -102,7 +102,7 @@ object AragentJni {
     fun startRuntime(configJson: String): String {
         check(isLoaded) { "AragentJni.initialize() must be called before startRuntime()" }
         NativeLog.i("AragentJni.startRuntime: invoking native initRuntime")
-        val result = initRuntime(configJson, FRAME_SINK)
+        val result = initRuntime(configJson, FrameSinkBridge)
         NativeLog.i("AragentJni.startRuntime: result=$result")
         return result
     }
@@ -220,7 +220,7 @@ object AragentJni {
         }
     }
 
-    private object FRAME_SINK : FrameSink {
+    private object FrameSinkBridge : FrameSink {
         override fun onFrame(frameJson: String) {
             _frames.tryEmit(frameJson)
         }

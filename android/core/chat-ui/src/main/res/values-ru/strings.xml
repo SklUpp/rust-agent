@@ -11,7 +11,23 @@
     <string name="tool_todo_blocked_count" formatted="false">%1$d заблокировано</string>
     <string name="tool_edit_modified_count" formatted="false">%1$d изменено</string>
     <string name="tool_ask_custom_answer">✓ Свой вариант:</string>
+    <string name="chat_status_context">ctx %1$d%%</string>
+    <string name="chat_status_context_under_one_percent">ctx &lt;1%</string>
+    <string name="chat_status_context_unknown">ctx —</string>
     <string name="view_file">Просмотр файла</string>
     <string name="read_close">Закрыть просмотр файла</string>
     <string name="diff_hidden_lines">скрыто: %1$d</string>
+    <string name="tool_details_exit">выход %1$d</string>
+    <string name="tool_details_timed_out">превышено время</string>
+    <string name="tool_details_cancelled">отменено</string>
+    <string name="tool_details_timeout_off">⏱ выкл</string>
+    <string name="tool_details_timeout_seconds">⏱ %1$d с</string>
+    <string name="tool_details_requested_seconds">запрош. %1$d с</string>
+    <string name="tool_details_persistent">постоянный</string>
+    <string name="tool_details_failed_at">ошибка @%1$d</string>
+    <string name="tool_details_applied_count">применено %1$d</string>
+    <string name="tool_details_failed_count">не удалось %1$d</string>
+    <plurals name="tool_details_notes"><item quantity="one">%1$d заметка</item><item quantity="few">%1$d заметки</item><item quantity="many">%1$d заметок</item><item quantity="other">%1$d заметки</item></plurals>
+    <plurals name="tool_details_parse_errors"><item quantity="one">%1$d ошибка разбора</item><item quantity="few">%1$d ошибки разбора</item><item quantity="many">%1$d ошибок разбора</item><item quantity="other">%1$d ошибки разбора</item></plurals>
+    <plurals name="tool_details_replacements"><item quantity="one">%1$d замена</item><item quantity="few">%1$d замены</item><item quantity="many">%1$d замен</item><item quantity="other">%1$d замены</item></plurals>
 </resources>

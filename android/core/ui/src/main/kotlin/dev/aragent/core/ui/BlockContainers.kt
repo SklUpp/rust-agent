@@ -2,6 +2,8 @@ package dev.aragent.core.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -81,6 +83,16 @@ internal fun blockDividerCountForHeights(heights: List<Int>): Int =
  *  sits under the overlay button; zero when there is no viewer. */
 internal fun blockViewerEndPadding(hasViewer: Boolean, touchTarget: Dp): Dp =
     if (hasViewer) touchTarget else 0.dp
+
+/** Whether the full-screen viewer affordance shows for a scrollable body:
+ *  only when the content actually overflows ([scrollMaxValue] > 0) or the
+ *  caller knows it was truncated. Short/single-line bodies hide the button
+ *  and reserve no end padding. Pure so the gate stays unit-testable. */
+internal fun blockViewerShouldShow(
+    hasViewerAction: Boolean,
+    scrollMaxValue: Int,
+    truncated: Boolean = false,
+): Boolean = hasViewerAction && (scrollMaxValue > 0 || truncated)
 
 /** Splits [remainingPx] across weighted children proportionally (floor per
  *  child, leftover pixels handed out in order). Zero-sum or empty weights
@@ -320,11 +332,12 @@ fun BlockSlot(
         .fillMaxWidth()
         .background(background)
     if (leadingRailColor != null) {
-        // 3dp staged rail spans the whole container, outside content padding.
+        // 3dp straight staged rail spans the whole slot height, outside
+        // content padding; square ends (cornerRadius 0), never a pill.
         slotModifier = slotModifier.verticalStripeRail(
             color = leadingRailColor,
             width = 3.dp,
-            cornerRadius = 1.5.dp,
+            cornerRadius = 0.dp,
         )
     }
     Column(
@@ -341,9 +354,12 @@ fun BlockSlot(
  *
  * When [expanded] is false nothing is emitted (callers normally gate with
  * their own fold visibility; staying safe when the flag reaches here).
- * When [onViewerClick] is non-null the [BlockViewerButton] is always
- * rendered as a top-end overlay and the content gains end padding equal to
- * the touch target so text does not sit under it.
+ * When [onViewerClick] is non-null the [BlockViewerButton] renders as a
+ * top-end overlay only when the content actually overflows (see
+ * [blockViewerShouldShow]); the content then gains end padding equal to
+ * the touch target so text does not sit under it, and a tap anywhere on
+ * the body (child clicks win; long-press selection is unaffected) opens
+ * the same full-screen viewer.
  */
 @Composable
 fun ScrollableBlockBody(
@@ -353,6 +369,7 @@ fun ScrollableBlockBody(
     initialScrollToBottom: Boolean = false,
     followTail: Boolean = false,
     nestedScrollGate: Boolean = true,
+    truncated: Boolean = false,
     viewerContentDescription: String? = null,
     onViewerClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
@@ -379,19 +396,33 @@ fun ScrollableBlockBody(
     } else {
         Modifier
     }
-    Box(modifier = modifier) {
+    val viewerClick = onViewerClick
+    val showViewer = blockViewerShouldShow(viewerClick != null, scrollState.maxValue, truncated)
+    val bodyInteractionSource = remember { MutableInteractionSource() }
+    Box(
+        modifier = modifier.then(
+            if (showViewer && viewerClick != null) {
+                Modifier.clickable(
+                    interactionSource = bodyInteractionSource,
+                    indication = null,
+                ) { viewerClick() }
+            } else {
+                Modifier
+            },
+        ),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = maxHeight)
                 .then(scrollModifier)
                 .verticalScroll(scrollState)
-                .padding(end = blockViewerEndPadding(onViewerClick != null, touchTarget)),
+                .padding(end = blockViewerEndPadding(showViewer, touchTarget)),
             content = content,
         )
-        if (onViewerClick != null) {
+        if (showViewer && viewerClick != null) {
             BlockViewerButton(
-                onClick = onViewerClick,
+                onClick = viewerClick,
                 modifier = Modifier.align(Alignment.TopEnd),
                 contentDescription = viewerContentDescription,
             )

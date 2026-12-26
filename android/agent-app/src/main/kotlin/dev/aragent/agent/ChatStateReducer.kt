@@ -6,7 +6,7 @@ import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ToolRun
 import java.util.UUID
 
-/**
+/*
  * Pure chat-state transitions extracted from the ViewModel: every
  * function here takes the current state/timeline and returns the next
  * one, with no RPC, clock (beyond an injected fallback ts), or
@@ -71,7 +71,10 @@ internal fun appendedAssistantDelta(
         )
         return (timeline + ChatTimelineItem.Message(message)) to id
     }
-    val index = timeline.indexOfFirst {
+    // The streaming bubble sits at/near the tail, so scan from
+    // the end; message ids are unique, so this finds the same row
+    // without walking the whole history per delta.
+    val index = timeline.indexOfLast {
         it is ChatTimelineItem.Message && it.message.id == existingId
     }
     if (index < 0) return timeline to existingId
@@ -109,7 +112,10 @@ internal fun appendedAssistantReasoning(
         )
         return (timeline + ChatTimelineItem.Message(message)) to id
     }
-    val index = timeline.indexOfFirst {
+    // The streaming bubble sits at/near the tail, so scan from
+    // the end; message ids are unique, so this finds the same row
+    // without walking the whole history per delta.
+    val index = timeline.indexOfLast {
         it is ChatTimelineItem.Message && it.message.id == existingId
     }
     if (index < 0) return timeline to existingId

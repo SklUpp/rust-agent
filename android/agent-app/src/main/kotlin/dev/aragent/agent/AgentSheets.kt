@@ -22,6 +22,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
@@ -52,12 +55,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
@@ -90,6 +95,7 @@ import dev.aragent.core.ui.formatRelativeAge
 import dev.aragent.core.ui.formatSessionSize
 import dev.aragent.core.ui.formatSessionTime
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 import dev.aragent.core.chatui.ApprovalArgsPreview
 import dev.aragent.core.ui.LeftStripe
@@ -254,7 +260,10 @@ internal fun FoldedAskRow(
 ) {
     val firstQuestion = ask.questions.firstOrNull()
     val subtitle = firstQuestion?.let { it.header.ifBlank { it.question } }.orEmpty()
-    PromptCardShell(onClick = onClick) {
+    PromptCardShell(
+        stripeColor = if (ask.cancelled) MaterialTheme.colorScheme.error else null,
+        onClick = onClick,
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -263,6 +272,7 @@ internal fun FoldedAskRow(
             Icon(
                 imageVector = AragentIcons.AutoMirrored.Outlined.Chat,
                 contentDescription = null,
+                tint = if (ask.cancelled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
             )
             Column(modifier = Modifier.weight(1f)) {
@@ -270,6 +280,7 @@ internal fun FoldedAskRow(
                     text = stringResource(R.string.ask_required),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
+                    color = if (ask.cancelled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -480,6 +491,43 @@ private fun askCustomSelectedSaver() = listSaver<Set<String>, Any>(
 )
 
 /**
+ * Modal bottom sheet wrapping the interactive [AskCard] (prototype
+ * `modal-backdrop bottom-sheet` + `ask-sheet-body`): the active ask
+ * presents here instead of inline; dismissing collapses to the folded
+ * timeline row without cancelling (the engine keeps waiting, drafts
+ * survive via AskCard's rememberSaveable state). imePadding keeps the
+ * focused custom/free-text field and the Cancel/Answer row visible
+ * above the keyboard.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun AskSheet(
+    ask: UiAsk,
+    error: String?,
+    submitting: Boolean,
+    onRespond: (List<UiAskAnswer>, Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding(),
+        ) {
+            AskCard(
+                ask = ask,
+                error = error,
+                submitting = submitting,
+                onRespond = onRespond,
+            )
+        }
+    }
+}
+
+/**
  * Interactive `ask` prompt card (engine `ask.requested`): one selectable
  * option set per question (radio, or checkbox when `multi`). Questions
  * with options also get a custom-answer option (same radio/checkbox
@@ -487,6 +535,7 @@ private fun askCustomSelectedSaver() = listSaver<Set<String>, Any>(
  * are free-text areas. Answering submits via `ask.respond`; cancel
  * dismisses.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun AskCard(
     ask: UiAsk,
@@ -518,6 +567,10 @@ internal fun AskCard(
     }
     val focusManager = LocalFocusManager.current
     val hapticFeedback = LocalHapticFeedback.current
+    // Focused answer fields inside the capped scroll column must scroll
+    // into view when the IME opens (root column imePadding only shrinks
+    // the viewport; it does not scroll the field above the keyboard).
+    val answerScope = rememberCoroutineScope()
     LaunchedEffect(ask.requestId) {
         focusManager.clearFocus()
         hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -576,6 +629,13 @@ internal fun AskCard(
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
+                if (question.hint.isNotBlank()) {
+                    Text(
+                        text = question.hint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 question.options.forEachIndexed { index, option ->
                     val selected = option.label in selections[question.id].orEmpty()
                     // Display only: submitted/stored value stays the raw option.label.
@@ -605,13 +665,24 @@ internal fun AskCard(
                 }
                 if (question.options.isEmpty()) {
                     // Free-text question: textarea answer (prototype q3).
+                    val questionBringIntoViewRequester = remember(question.id) { BringIntoViewRequester() }
                     OutlinedTextField(
                         value = customs[question.id].orEmpty(),
                         onValueChange = { text -> customs = customs + (question.id to text) },
                         label = { Text(stringResource(R.string.ask_other)) },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bringIntoViewRequester(questionBringIntoViewRequester)
+                            .onFocusChanged { state ->
+                                if (state.isFocused) {
+                                    answerScope.launch { questionBringIntoViewRequester.bringIntoView() }
+                                }
+                            },
                         enabled = !submitting && !ask.cancelled,
                         minLines = 3,
+                        // Long free text wraps (capped) instead of scrolling.
+                        singleLine = false,
+                        maxLines = 4,
                     )
                 } else {
                     AskCustomOption(
@@ -759,6 +830,7 @@ private fun AskOptionRow(
  * user selects it, not on a restored selection) with a validation hint
  * when blank. Label/placeholder/hints come from `ask_custom_*` strings.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AskCustomOption(
     multi: Boolean,
@@ -769,6 +841,8 @@ private fun AskCustomOption(
     onTextChange: (String) -> Unit,
 ) {
     val focusRequester = remember { FocusRequester() }
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
     // A restored selection (initial composition) must not steal focus; only
     // a false->true transition requests it. If the field is not laid out
     // yet, requestFocus() returns false and pendingFocus retries the
@@ -806,6 +880,12 @@ private fun AskCustomOption(
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(focusRequester)
+                            .bringIntoViewRequester(bringIntoViewRequester)
+                            .onFocusChanged { state ->
+                                if (state.isFocused) {
+                                    scope.launch { bringIntoViewRequester.bringIntoView() }
+                                }
+                            }
                             .onGloballyPositioned {
                                 if (pendingFocus && focusRequester.requestFocus()) {
                                     pendingFocus = false
@@ -813,7 +893,12 @@ private fun AskCustomOption(
                             },
                         enabled = enabled,
                         isError = invalid,
-                        singleLine = true,
+                        // Multiline: long custom text wraps inside the field
+                        // (indented detail slot below the check/radio row, so
+                        // wrapped lines never underlap the control icon)
+                        // instead of scrolling horizontally.
+                        singleLine = false,
+                        maxLines = 4,
                     )
                     if (invalid) {
                         Text(

@@ -22,11 +22,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.graphics.Color
@@ -74,15 +72,15 @@ import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.formatRate
 import dev.aragent.core.ui.formatTokens
 import dev.aragent.core.ui.tnum
-import dev.aragent.core.ui.FullScreenDialog
 import dev.aragent.core.ui.LocalBlockMaxHeight
 import dev.aragent.core.ui.ScrollableBlockBody
 import dev.aragent.core.ui.LocalAragentStripeColors
 import dev.aragent.core.ui.verticalStripeRail
 
 // Thinking renders on the shared block template (see ThinkingBlock):
-// collapsed = header + one-line clipped preview container; expanded =
-// full-width scrollable container bounded by LocalBlockMaxHeight.
+// collapsed = header row with the one-line ellipsized preview in the
+// same row; expanded = body directly under the header, full-width
+// scrollable bounded by LocalBlockMaxHeight.
 
 
 /** Bounded thumbnail decode for a base64 image attachment: bounds-first
@@ -251,7 +249,6 @@ fun UserMessageBubble(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AssistantMessageCard(
     message: ChatMessage,
@@ -292,48 +289,57 @@ fun AssistantMessageCard(
         return
     }
 
+    // No whole-message clickable: it intercepted long-press text
+    // selection (visible lag while dragging handles). The message menu
+    // stays reachable via the header/status-row overflow buttons
+    // below, which never compete with the text's selection gestures;
+    // assistant text selection is scoped inside MarkdownText.
     Box(modifier = Modifier.fillMaxWidth()) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .combinedClickable(
-                    onClick = {},
-                    onLongClick = {
-                        if (menuActions != null) {
-                            menuExpanded = true
-                        } else {
-                            onContextRequest(message)
-                        }
-                    },
-                ),
-        ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.sm),
+                    .padding(vertical = LocalAragentSpacingTokens.current.sm),
                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
             ) {
                 if (compact) {
-                    if (isAdvisor || hasStatus) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
+                    // Compact overflow button on the status row: the
+                    // menu target that replaces whole-card long-press
+                    // (see the note above the card box).
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
+                    ) {
+                        if (isAdvisor) {
+                            Text(
+                                text = stringResource(R.string.role_advisor),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = accent,
+                                maxLines = 1,
+                            )
+                        }
+                        AssistantStatusPill(message = message)
+                        Spacer(modifier = Modifier.weight(1f))
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
                         ) {
-                            if (isAdvisor) {
-                                Text(
-                                    text = stringResource(R.string.role_advisor),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = accent,
-                                    maxLines = 1,
-                                )
-                            }
-                            AssistantStatusPill(message = message)
+                            Icon(
+                                imageVector = Icons.Outlined.MoreVert,
+                                contentDescription = stringResource(R.string.message_actions),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd),
+                            )
                         }
                     }
                 } else {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = LocalAragentSpacingTokens.current.sm),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
                     ) {
@@ -400,7 +406,9 @@ fun AssistantMessageCard(
                     // invisible until jump-to-latest/finalization.
                     val dockCarriesText = compact && message.streaming && message.thinking.isNotEmpty()
                     if (!dockCarriesText) {
-                        AssistantTextBlock(text = message.text)
+                        Box(modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm)) {
+                            AssistantTextBlock(text = message.text)
+                        }
                     }
                 }
 
@@ -412,7 +420,9 @@ fun AssistantMessageCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = LocalAragentSpacingTokens.current.sm),
                     )
                 }
                 if (message.errorMessage != null && !message.streaming) {
@@ -420,12 +430,16 @@ fun AssistantMessageCard(
                         text = message.errorMessage,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = LocalAragentSpacingTokens.current.sm),
                     )
                 }
 
                 if (!compact) {
-                    LegacyMessageFooter(message = message)
+                    Box(modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm)) {
+                        LegacyMessageFooter(message = message)
+                    }
                 }
             }
         MessageDropdownMenu(
@@ -492,19 +506,20 @@ internal fun thinkingDurationLabel(durationMs: Long?): String? =
  * the header row matches tool headers exactly (same geometry and
  * typography — `Icon + Name`) with the fixed label `Thinking`; no
  * title is ever generated from the thinking text. The collapsed
- * one-line container previews the first logical line of the agent's
- * thinking content (`parts.first()`), clipped with no ellipsis; a
- * future explicit-title slot would sit beside the fixed label, the
- * preview stays agent-generated content. Expanded, the container
- * moves under the header at full width, wraps by width, and shows
- * all merged parts (blank line + divider between parts) in a
- * vertical scroll bounded by [LocalBlockMaxHeight]; the viewer
- * button in its corner opens the full text. Header tap and the
- * 48dp chevron both toggle. Streaming-active renders bright,
- * settled renders dim; a 4dp gray stripe (active while streaming,
- * idle once settled) runs the full height at the left, with an 8dp
- * gap after it (12dp total inset, as in the prototype). The card
- * border is transparent and its slots carry no fill (§1.5).
+ * one-line preview shares the header row (ellipsized, italic) and
+ * previews the first logical line of the agent's thinking content
+ * (`parts.first()`). Expanded, the body sits directly under the
+ * header (no divider) at full width, wraps by width, and shows all
+ * merged parts (blank line + divider between parts) in a vertical
+ * scroll bounded by [LocalBlockMaxHeight] — no full-screen viewer
+ * for thinking. Everything renders italic (title, preview, body).
+ * Header tap and the chevron both toggle, in a compact header that
+ * keeps the block's vertical footprint small. Streaming-active
+ * renders bright, settled renders dim; a 4dp gray stripe (active
+ * while streaming, idle once settled) runs the full height at the
+ * left, with an 8dp gap after it (12dp total inset, as in the
+ * prototype). The card border is transparent and its slots carry no
+ * fill (§1.5).
  */
 @Composable
 private fun ThinkingBlock(
@@ -514,7 +529,7 @@ private fun ThinkingBlock(
     active: Boolean = message.streaming,
 ) {
     var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
-    var showFull by rememberSaveable(message.id + "-full") { mutableStateOf(false) }
+
     val preview = thinkingPreviewLine(parts)
     val headerColor = if (active) {
         MaterialTheme.colorScheme.onSurface
@@ -549,6 +564,7 @@ private fun ThinkingBlock(
         UnifiedBlockCard(
             modifier = Modifier.fillMaxWidth(),
             borderColor = Color.Transparent,
+            compactHeader = true,
             expanded = expanded,
         onToggle = { expanded = !expanded },
         title = stringResource(R.string.thinking_label),
@@ -561,7 +577,7 @@ private fun ThinkingBlock(
         ),
         collapsedInput = if (preview.isNotBlank()) {
             ({
-                OneLineClippedText(
+                OneLinePreviewText(
                     text = preview,
                     color = bodyColor,
                     style = MaterialTheme.typography.labelMedium.copy(fontStyle = FontStyle.Italic),
@@ -576,8 +592,6 @@ private fun ThinkingBlock(
                     modifier = Modifier.fillMaxWidth(),
                     expanded = true,
                     maxHeight = LocalBlockMaxHeight.current,
-                    viewerContentDescription = stringResource(R.string.tool_open_full_view),
-                    onViewerClick = { showFull = true },
                 ) {
                     partsBody()
                 }
@@ -591,21 +605,7 @@ private fun ThinkingBlock(
         expandedOutput = null,
     )
     }
-    if (showFull) {
-        FullScreenDialog(
-            title = stringResource(R.string.thinking_label),
-            closeDescription = stringResource(R.string.tool_close_full_view),
-            onDismiss = { showFull = false },
-        ) {
-            Box(
-                modifier = Modifier.weight(1f).fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(LocalAragentSpacingTokens.current.lg),
-            ) {
-                SelectionContainer { partsBody() }
-            }
-        }
-    }
+
 }
 
 @Composable

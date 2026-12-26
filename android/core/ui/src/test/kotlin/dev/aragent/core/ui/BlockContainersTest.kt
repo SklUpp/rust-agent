@@ -89,6 +89,21 @@ class BlockContainersTest {
     }
 
     @Test
+    fun viewerShowsOnlyWhenContentOverflowsOrTruncated() {
+        // Short/single-line bodies: no viewer, no reserved end padding.
+        assertFalse(blockViewerShouldShow(hasViewerAction = true, scrollMaxValue = 0))
+        assertFalse(blockViewerShouldShow(hasViewerAction = false, scrollMaxValue = 0))
+        // Overflowing body with an action: viewer shows.
+        assertTrue(blockViewerShouldShow(hasViewerAction = true, scrollMaxValue = 1))
+        assertTrue(blockViewerShouldShow(hasViewerAction = true, scrollMaxValue = 400))
+        // Overflow alone never invents a viewer without an action.
+        assertFalse(blockViewerShouldShow(hasViewerAction = false, scrollMaxValue = 400))
+        // Explicit truncation shows even when the viewport fits.
+        assertTrue(blockViewerShouldShow(hasViewerAction = true, scrollMaxValue = 0, truncated = true))
+        assertFalse(blockViewerShouldShow(hasViewerAction = false, scrollMaxValue = 0, truncated = true))
+    }
+
+    @Test
     fun weightedHeightsSplitProportionallyWithLeftoverInOrder() {
         assertEquals(listOf(34, 33, 33), blockWeightedHeights(100, listOf(1f, 1f, 1f)))
         assertEquals(listOf(75, 25), blockWeightedHeights(100, listOf(3f, 1f)))
