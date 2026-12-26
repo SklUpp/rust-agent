@@ -1,4 +1,4 @@
-use std::{future::Future, pin::Pin};
+use std::{future::Future, pin::Pin, time::Instant};
 
 use serde_json::{Value, json};
 
@@ -81,7 +81,8 @@ impl Tool for BashTool {
 			}
 			// OMP parity: model-settable timeout in seconds, clamped
 			// 1..=3600; 0 disables; absent = host default.
-			let timeout = optional_usize(&args, "timeout")?.map(|seconds| {
+			let requested_timeout = optional_usize(&args, "timeout")?;
+			let timeout = requested_timeout.map(|seconds| {
 				if seconds == 0 {
 					std::time::Duration::ZERO
 				} else {
@@ -89,11 +90,13 @@ impl Tool for BashTool {
 				}
 			});
 			let progress = ctx.progress.callback();
+			let started = Instant::now();
 			let output = ctx
 				.shell
 				.exec_with_progress(command, cwd, timeout, ctx.cancel.clone(), progress)
 				.await;
 			let output = output?;
+			let wall_time_ms = started.elapsed().as_millis();
 			// Completed output keeps its real result even if cancel
 			// landed while the command ran (entry check above stays).
 			let combined = combine_output(&output);
@@ -103,7 +106,9 @@ impl Tool for BashTool {
 			}
 			// OMP bash.ts append rules: the body always gains
 			// `\n\nCommand exited with code {n}` on nonzero exit;
-			// timeouts gain the bracketed seconds line.
+			// timeouts gain the bracketed seconds line. A missing
+			// exit status appends nothing here; it is surfaced via
+			// the error message below instead.
 			if output.timed_out {
 				content.push_str("\n\n");
 				content.push_str(&command_timeout_notice(timeout));
@@ -111,8 +116,36 @@ impl Tool for BashTool {
 				if code != 0 {
 					content.push_str(&format!("\n\nCommand exited with code {code}"));
 				}
-			} else {
-				content.push_str("\n[Exit code: unknown]");
+			}
+			// OMP parity (bash.ts `details`): `exitCode` only on
+			// nonzero exit, `timedOut` only when timed out, and the
+			// timeout fields mirror the clamp above (`0` disables;
+			// a clamped request also records what was asked for).
+			// Nonzero exit and timeout stay non-benign failures
+			// (`ok = false` below) — never a benign skip — so hosts
+			// must surface them. Absent `timeout` leaves the host
+			// default in charge, so no `timeoutSeconds` is claimed.
+			let mut details = json!({
+				"wallTimeMs": u64::try_from(wall_time_ms).unwrap_or(u64::MAX),
+			});
+			if let Some(code) = output.exit_code.filter(|code| *code != 0) {
+				details["exitCode"] = json!(code);
+			}
+			if output.timed_out {
+				details["timedOut"] = json!(true);
+			}
+			match requested_timeout {
+				Some(0) => {
+					details["timeoutDisabled"] = json!(true);
+				},
+				Some(requested) => {
+					let effective = requested.min(3600);
+					details["timeoutSeconds"] = json!(effective);
+					if requested != effective {
+						details["requestedTimeoutSeconds"] = json!(requested);
+					}
+				},
+				None => {},
 			}
 			let mut execution = ToolExecution {
 				ok: true,
@@ -121,13 +154,17 @@ impl Tool for BashTool {
 				truncated,
 				edit_context_before: None,
 				edit_context_after: None,
-				details: None,
+				details: Some(details),
 				duration_ms: None,
 			};
 			execution.truncated = execution.truncated || output.truncated;
 			if output.timed_out {
 				execution.ok = false;
 				execution.error = Some(ApiError::new(ErrorCode::Timeout, "command timed out"));
+			} else if output.exit_code.is_none() {
+				execution.ok = false;
+				execution.error =
+					Some(ApiError::new(ErrorCode::CommandFailed, "Command failed: missing exit status"));
 			} else if output.exit_code != Some(0) {
 				execution.ok = false;
 				execution.error = Some(ApiError::new(
@@ -137,5 +174,195 @@ impl Tool for BashTool {
 			}
 			Ok(execution)
 		})
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::ports::{CancelSignal, FileSearch, GrepRequest, Shell, ShellOutput, Workspace};
+	use async_trait::async_trait;
+	use std::{
+		path::{Path, PathBuf},
+		sync::Arc,
+	};
+
+	struct FakeWorkspace {
+		root: Option<PathBuf>,
+	}
+
+	#[async_trait]
+	impl Workspace for FakeWorkspace {
+		async fn read_text(
+			&self,
+			_path: &str,
+			_offset: Option<i64>,
+			_limit: Option<usize>,
+		) -> Result<String> {
+			Err(ApiError::new(ErrorCode::NotFound, "file not found"))
+		}
+
+		async fn write_text(&self, _path: &str, _content: &str) -> Result<()> {
+			Ok(())
+		}
+
+		async fn edit_text(&self, _path: &str, _old: &str, _new: &str) -> Result<()> {
+			Err(ApiError::internal("unused"))
+		}
+
+		fn root(&self) -> Option<&Path> {
+			self.root.as_deref()
+		}
+	}
+
+	struct FakeFileSearch;
+
+	#[async_trait]
+	impl FileSearch for FakeFileSearch {
+		async fn list_files(
+			&self,
+			_pattern: Option<&str>,
+			_sub_path: Option<&str>,
+			_hidden: bool,
+			_gitignore: bool,
+			_limit: usize,
+			_cancel: CancelSignal,
+		) -> Result<Vec<String>> {
+			Ok(Vec::new())
+		}
+
+		async fn grep_text(&self, _request: &GrepRequest, _cancel: CancelSignal) -> Result<String> {
+			Ok(String::new())
+		}
+
+		async fn ast_grep_text(
+			&self,
+			_pat: &str,
+			_sub_path: Option<&str>,
+			_skip: usize,
+			_cancel: CancelSignal,
+		) -> Result<String> {
+			Ok(String::new())
+		}
+	}
+
+	struct CannedShell {
+		output: ShellOutput,
+	}
+
+	#[async_trait]
+	impl Shell for CannedShell {
+		async fn exec(
+			&self,
+			_command: &str,
+			_timeout: Option<std::time::Duration>,
+			_cancel: CancelSignal,
+		) -> Result<ShellOutput> {
+			Ok(self.output.clone())
+		}
+	}
+
+	fn shell_output(stdout: &str, exit_code: Option<i32>, timed_out: bool) -> ShellOutput {
+		ShellOutput {
+			stdout: stdout.to_string(),
+			stderr: String::new(),
+			exit_code,
+			truncated: false,
+			timed_out,
+		}
+	}
+
+	async fn run(output: ShellOutput, args: Value) -> ToolExecution {
+		let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+		let mut ctx = ToolContext::new(
+			Arc::new(FakeWorkspace { root: Some(PathBuf::from("/ws")) }),
+			Arc::new(FakeFileSearch),
+			cancel_rx,
+			4096,
+		);
+		ctx.shell = Arc::new(CannedShell { output });
+		BashTool.execute(&ctx, args).await.expect("bash execution")
+	}
+
+	#[tokio::test]
+	async fn exit_zero_has_details_without_exit_code() {
+		let execution = run(shell_output("ok\n", Some(0), false), json!({"command": "true"})).await;
+		assert!(execution.ok);
+		let details = execution.details.expect("details");
+		assert!(details.get("exitCode").is_none());
+		assert!(details.get("timedOut").is_none());
+		assert!(details.get("timeoutSeconds").is_none());
+		assert!(details["wallTimeMs"].as_u64().is_some());
+	}
+
+	#[tokio::test]
+	async fn nonzero_exit_records_exit_code_detail() {
+		let execution =
+			run(shell_output("boom\n", Some(3), false), json!({"command": "false"})).await;
+		assert!(!execution.ok);
+		assert_eq!(execution.error.expect("error").code, ErrorCode::CommandFailed);
+		assert!(
+			execution
+				.content
+				.as_deref()
+				.expect("content")
+				.contains("Command exited with code 3")
+		);
+		let details = execution.details.expect("details");
+		assert_eq!(details["exitCode"], 3);
+	}
+
+	#[tokio::test]
+	async fn timeout_records_timed_out_detail_and_notice() {
+		let execution =
+			run(shell_output("partial\n", None, true), json!({"command": "sleep 9", "timeout": 5}))
+				.await;
+		assert!(!execution.ok);
+		assert_eq!(execution.error.expect("error").code, ErrorCode::Timeout);
+		assert!(
+			execution
+				.content
+				.as_deref()
+				.expect("content")
+				.contains("[Command timed out after 5 seconds]")
+		);
+		let details = execution.details.expect("details");
+		assert_eq!(details["timedOut"], true);
+		assert_eq!(details["timeoutSeconds"], 5);
+	}
+
+	#[tokio::test]
+	async fn timeout_clamp_records_requested_and_effective() {
+		let execution =
+			run(shell_output("ok\n", Some(0), false), json!({"command": "true", "timeout": 9999}))
+				.await;
+		assert!(execution.ok);
+		let details = execution.details.expect("details");
+		assert_eq!(details["requestedTimeoutSeconds"], 9999);
+		assert_eq!(details["timeoutSeconds"], 3600);
+	}
+
+	#[tokio::test]
+	async fn timeout_zero_reports_disabled() {
+		let execution =
+			run(shell_output("ok\n", Some(0), false), json!({"command": "true", "timeout": 0})).await;
+		assert!(execution.ok);
+		let details = execution.details.expect("details");
+		assert_eq!(details["timeoutDisabled"], true);
+		assert!(details.get("timeoutSeconds").is_none());
+		assert!(details.get("requestedTimeoutSeconds").is_none());
+	}
+
+	#[tokio::test]
+	async fn missing_exit_status_uses_omp_message_without_unknown_append() {
+		let execution = run(shell_output("hi\n", None, false), json!({"command": "true"})).await;
+		assert!(!execution.ok);
+		let error = execution.error.expect("error");
+		assert_eq!(error.code, ErrorCode::CommandFailed);
+		assert_eq!(error.message, "Command failed: missing exit status");
+		assert_eq!(execution.content.as_deref(), Some("hi\n"));
+		let details = execution.details.expect("details");
+		assert!(details.get("exitCode").is_none());
+		assert!(details["wallTimeMs"].as_u64().is_some());
 	}
 }
