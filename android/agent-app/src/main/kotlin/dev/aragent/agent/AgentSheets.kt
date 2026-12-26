@@ -694,7 +694,7 @@ private fun AskOptionRow(
     preview: String? = null,
     detail: (@Composable () -> Unit)? = null,
 ) {
-    Column {
+    Column(verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
