@@ -3,7 +3,7 @@ title: "Документация aragent"
 kind: index
 status: active
 date: 2026-12-09
-updated: 2026-12-25
+updated: 2026-12-26
 domain: meta
 ---
 
@@ -65,6 +65,7 @@ domain: meta
 | `status/agent-registry.md` | реестр всех субагентов и ревьюеров проекта с коммитами и вердиктами (2026-12-22, обновляется по пакетам) |
 | `status/ui-text-scheme-plan.md` | план текстовой схемы чата UI-пакета 2: решение пользователя, референсы OMP TUI, отклонения в §14 (2026-12-22) |
 | `status/patterns.md` | конвенции кода и UI: токены/типографика/форматтеры, ошибки/unwrap/логирование, usage-семантика (2026-12-23) |
+| `status/chat-containers-unification.md` | унификация контейнеров чата: связанные input/output-контейнеры тул-блоков, clip без ellipsis, `LocalBlockMaxHeight`, статусные контуры, правила read/edit/ask/todo/thinking и ответов агента; инвентарь compact facts; бэкенд-разрывы read/bash/edit по OMP TS (Цель 2026-12-26, реализация pending) |
 | `status/engine-review-chunk-02bc.md` | внешнее ревью crates/aragent-engine (кусок 02b/c): подтверждённые баги и контракты, перф, архитектура/типизация, сводка P0/P1/P2; реализация отложена (2026-12-25) |
 | `status/engine-review-chunk-03.md` | внешнее ревью crates/aragent-android (кусок 03): критические дефекты (cfg-гейт log_error, обход eval-политики, deadlock bridge/approval), перф, паттерны, сводка P0/P1/P2; реализация отложена (2026-12-25) |
 | `status/ui-review-chunk-04.md` | внешнее ревью android/agent-app + android/core/ui (кусок 04): баги/гонки/перф (Regex на рендере, Keystore I/O на UI-потоке, AskCoordinator-гонка, утечка routerStartScope), расхождения с design-patterns/patterns, god-VM, дублирование, типизация; реализация отложена (2026-12-25) |

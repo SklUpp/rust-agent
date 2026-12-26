@@ -3,7 +3,7 @@ title: Паттерны дизайна приложения (AMOLED-тема, ц
 kind: architecture
 status: active
 date: 2026-12-24
-updated: 2026-12-25
+updated: 2026-12-26
 domain: android
 ---
 
@@ -301,4 +301,35 @@ override возможен параметром `AragentTheme(toolSyntaxColors = 
 пользовательских настроек для палитры пока нет. Капы инлайна
 (15 строк аргументов/вывода, 20 совпадений grep-списков) живут
 в `android/core/chat-ui/.../ToolSyntax.kt`.
+
+## 18. Унификация контейнеров чата (2026-12-26)
+
+Нормативный источник инвентаря facts и бэкенд-разрывов —
+`docs/status/chat-containers-unification.md` (Цель vs Факт; реализация
+pending, пока не подтверждена кодом/тестами). §§3–5 и §8 действуют
+только где не противоречат этому разделу.
+
+- Тул-блок — связанные input/output-контейнеры: input прозрачный,
+  output — `surfaceContainerHigh`, общая граница 1dp. Свёрнутый
+  контейнер команды/facts — одна строка с clip по краю **без ellipsis**
+  (глиф может срезаться); развёрнутый уходит под шапку на всю ширину,
+  wrap + вертикальный скролл с капом `LocalBlockMaxHeight`
+  (default 280dp; проводка — `AgentChatScreen(blockMaxHeight)`).
+  Горизонтального скролла внутри тул-контейнеров нет.
+- Viewer-иконка — всегда в углу развёрнутого блока, тач-цель 48dp,
+  открывает `FullScreenDialog`. Stop/status-текста в карточке нет:
+  stop — только в композере.
+- Статусы: pending — dim; running/success — обычные; failed /
+  interrupted / benign-skip — красный контур (исключение из §3
+  «без обводки» только для этих статусов; цветной заливки нет).
+  Подписи «Proposed» нет: staged diff-контейнеры `ast_edit` —
+  warning-тинт alpha 12%.
+- По инструментам: read — счётчик + `path:ranges`; edit — single/multi
+  diff-контейнеры со статистикой ASCII `+A/-R`; ask — raw output +
+  нумерованные ответы без «User answers»; todo — `done+current/total`,
+  blocked отдельным сегментом, abandoned считается как done.
+- Thinking: свёрнуто — заголовок + preview первой строки; развёрнуто —
+  тело целиком (§5 о полосе/курсиве действует).
+- Ответы агента: специальные блоки — горизонтальный скролл, абзацы —
+  wrap (правило ответов, не тул-контейнеров).
 
