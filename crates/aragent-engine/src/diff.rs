@@ -19,7 +19,9 @@ impl DiffOp<'_> {
 
 	fn new_line_pos(&self) -> usize {
 		match self {
-			DiffOp::Context { new_line, .. } | DiffOp::Delete { new_line, .. } | DiffOp::Insert { new_line, .. } => *new_line,
+			DiffOp::Context { new_line, .. }
+			| DiffOp::Delete { new_line, .. }
+			| DiffOp::Insert { new_line, .. } => *new_line,
 		}
 	}
 }
@@ -77,7 +79,7 @@ pub(crate) fn diff_ops<'a>(before: &'a str, after: &'a str) -> Vec<DiffOp<'a>> {
 					ops.push(DiffOp::Context {
 						old_line: prefix + old_offset + 1,
 						new_line: prefix + new_range.start + offset + 1,
-						text: old_mid[old_offset],
+						text:     old_mid[old_offset],
 					});
 				}
 			},
@@ -88,13 +90,13 @@ pub(crate) fn diff_ops<'a>(before: &'a str, after: &'a str) -> Vec<DiffOp<'a>> {
 					ops.push(DiffOp::Delete {
 						old_line: prefix + old_offset + 1,
 						new_line: prefix + new_range.start + 1,
-						text: old_mid[old_offset],
+						text:     old_mid[old_offset],
 					});
 				}
 				for new_offset in new_range {
 					ops.push(DiffOp::Insert {
 						new_line: prefix + new_offset + 1,
-						text: after_mid[new_offset],
+						text:     after_mid[new_offset],
 					});
 				}
 			},
@@ -102,7 +104,7 @@ pub(crate) fn diff_ops<'a>(before: &'a str, after: &'a str) -> Vec<DiffOp<'a>> {
 				for new_offset in new_range {
 					ops.push(DiffOp::Insert {
 						new_line: prefix + new_offset + 1,
-						text: after_mid[new_offset],
+						text:     after_mid[new_offset],
 					});
 				}
 			},
@@ -114,7 +116,7 @@ pub(crate) fn diff_ops<'a>(before: &'a str, after: &'a str) -> Vec<DiffOp<'a>> {
 		ops.push(DiffOp::Context {
 			old_line: old_index + 1,
 			new_line: new_index + 1,
-			text: old[old_index],
+			text:     old[old_index],
 		});
 	}
 	ops
@@ -172,7 +174,9 @@ pub(crate) fn diff_lines_from_ops(ops: &[DiffOp<'_>]) -> Vec<String> {
 		}
 	}
 	if total_changes > MAX_DIFF_LINES {
-		out.push(format!("… [diff truncated: showing {MAX_DIFF_LINES} of {total_changes} changed lines]"));
+		out.push(format!(
+			"… [diff truncated: showing {MAX_DIFF_LINES} of {total_changes} changed lines]"
+		));
 	}
 	out
 }
@@ -208,8 +212,12 @@ pub(crate) fn numbered_diff(before: &str, after: &str) -> (String, Option<usize>
 
 pub(crate) fn numbered_diff_from_ops(ops: &[DiffOp<'_>]) -> (String, Option<usize>) {
 	const CONTEXT_LINES: usize = 2;
-	let change_indices: Vec<usize> =
-		ops.iter().enumerate().filter(|(_, op)| op.is_change()).map(|(index, _)| index).collect();
+	let change_indices: Vec<usize> = ops
+		.iter()
+		.enumerate()
+		.filter(|(_, op)| op.is_change())
+		.map(|(index, _)| index)
+		.collect();
 	let Some(&first_index) = change_indices.first() else {
 		return (String::new(), None);
 	};
@@ -222,8 +230,8 @@ pub(crate) fn numbered_diff_from_ops(ops: &[DiffOp<'_>]) -> (String, Option<usiz
 				let next_change = change_indices.partition_point(|&change| change < index);
 				let near_prev =
 					next_change > 0 && index - change_indices[next_change - 1] <= CONTEXT_LINES;
-				let near_next = next_change < change_indices.len() &&
-					change_indices[next_change] - index <= CONTEXT_LINES;
+				let near_next = next_change < change_indices.len()
+					&& change_indices[next_change] - index <= CONTEXT_LINES;
 				near_prev || near_next
 			},
 			DiffOp::Delete { .. } | DiffOp::Insert { .. } => true,
@@ -329,10 +337,7 @@ mod tests {
 		after_lines.insert(750, "inserted".to_string());
 		let (diff, first) = numbered_diff(&before_lines.join("\n"), &after_lines.join("\n"));
 		assert_eq!(first, Some(751));
-		assert_eq!(
-			diff,
-			" 749|line748\n 750|line749\n+751|inserted\n 752|line750\n 753|line751"
-		);
+		assert_eq!(diff, " 749|line748\n 750|line749\n+751|inserted\n 752|line750\n 753|line751");
 	}
 
 	#[test]
@@ -345,7 +350,14 @@ mod tests {
 		assert_eq!(first, Some(6));
 		let numbers: Vec<usize> = diff
 			.lines()
-			.map(|row| row[1..].split('|').next().expect("number").parse().expect("number"))
+			.map(|row| {
+				row[1..]
+					.split('|')
+					.next()
+					.expect("number")
+					.parse()
+					.expect("number")
+			})
 			.collect();
 		assert!(
 			numbers.windows(2).all(|pair| pair[0] != pair[1]),
@@ -385,26 +397,24 @@ mod tests {
 
 	#[test]
 	fn golden_insert_delete_replace() {
-		assert_eq!(
-			op_shapes(&diff_ops("a\nb\nc\n", "a\nB\nc\n")),
-			["=1>1:a", "-2>2:b", "+2:B", "=3>3:c"]
-		);
+		assert_eq!(op_shapes(&diff_ops("a\nb\nc\n", "a\nB\nc\n")), [
+			"=1>1:a", "-2>2:b", "+2:B", "=3>3:c"
+		]);
 		assert_eq!(
 			numbered_diff("a\nb\nc\n", "a\nB\nc\n"),
 			(" 1|a\n-2|b\n+2|B\n 3|c".to_string(), Some(2))
 		);
 		assert_eq!(op_shapes(&diff_ops("a\nc\n", "a\nb\nc\n")), ["=1>1:a", "+2:b", "=2>3:c"]);
 		assert_eq!(op_shapes(&diff_ops("a\nb\nc\n", "a\nc\n")), ["=1>1:a", "-2>2:b", "=3>2:c"]);
-		assert_eq!(
-			diff_lines_from_ops(&diff_ops("a\nb\nc\n", "a\nB\nc\n")),
-			["-2:b".to_string(), "+2:B".to_string()]
-		);
+		assert_eq!(diff_lines_from_ops(&diff_ops("a\nb\nc\n", "a\nB\nc\n")), [
+			"-2:b".to_string(),
+			"+2:B".to_string()
+		]);
 		// Unequal-replace middle (1 old line → 2 new lines): Replace maps
 		// to deletes then both inserts, then the re-attached suffix.
-		assert_eq!(
-			op_shapes(&diff_ops("a\nb\nc\n", "a\nB\nC\nc\n")),
-			["=1>1:a", "-2>2:b", "+2:B", "+3:C", "=3>4:c"]
-		);
+		assert_eq!(op_shapes(&diff_ops("a\nb\nc\n", "a\nB\nC\nc\n")), [
+			"=1>1:a", "-2>2:b", "+2:B", "+3:C", "=3>4:c"
+		]);
 		assert_eq!(
 			numbered_diff("a\nb\nc\n", "a\nB\nC\nc\n"),
 			(" 1|a\n-2|b\n+2|B\n+3|C\n 4|c".to_string(), Some(2))
@@ -415,10 +425,9 @@ mod tests {
 	fn golden_repeated_lines_inside_middle() {
 		// Repeated `a` lines survive prefix/suffix trimming and are
 		// matched inside the Myers middle between two replacements.
-		assert_eq!(
-			op_shapes(&diff_ops("H\nx\na\na\ny\nT\n", "H\np\na\na\nq\nT\n")),
-			["=1>1:H", "-2>2:x", "+2:p", "=3>3:a", "=4>4:a", "-5>5:y", "+5:q", "=6>6:T"]
-		);
+		assert_eq!(op_shapes(&diff_ops("H\nx\na\na\ny\nT\n", "H\np\na\na\nq\nT\n")), [
+			"=1>1:H", "-2>2:x", "+2:p", "=3>3:a", "=4>4:a", "-5>5:y", "+5:q", "=6>6:T"
+		]);
 		assert_eq!(
 			numbered_diff("H\nx\na\na\ny\nT\n", "H\np\na\na\nq\nT\n"),
 			(" 1|H\n-2|x\n+2|p\n 3|a\n 4|a\n-5|y\n+5|q\n 6|T".to_string(), Some(2))
@@ -433,10 +442,7 @@ mod tests {
 		assert_eq!(first, Some(2));
 		// 2 context lines around each hunk; l5-l6 fall between hunks and
 		// collapse to a single `…` separator row.
-		assert_eq!(
-			diff,
-			" 1|l1\n-2|l2\n+2|X2\n 3|l3\n 4|l4\n…\n 7|l7\n 8|l8\n-9|l9\n+9|X9\n 10|l10"
-		);
+		assert_eq!(diff, " 1|l1\n-2|l2\n+2|X2\n 3|l3\n 4|l4\n…\n 7|l7\n 8|l8\n-9|l9\n+9|X9\n 10|l10");
 	}
 
 	#[test]
@@ -448,10 +454,9 @@ mod tests {
 		assert_eq!(op_shapes(&diff_ops("}\n}\n}\n", "}\n}\n")), ["=1>1:}", "=2>2:}", "-3>3:}"]);
 		assert_eq!(numbered_diff("}\n}\n}\n", "}\n}\n"), (" 1|}\n 2|}\n-3|}".to_string(), Some(3)));
 		// Repeated 'a' around a unique deleted line stays aligned.
-		assert_eq!(
-			op_shapes(&diff_ops("a\nx\na\nb\n", "a\na\nb\n")),
-			["=1>1:a", "-2>2:x", "=3>2:a", "=4>3:b"]
-		);
+		assert_eq!(op_shapes(&diff_ops("a\nx\na\nb\n", "a\na\nb\n")), [
+			"=1>1:a", "-2>2:x", "=3>2:a", "=4>3:b"
+		]);
 		assert_eq!(
 			numbered_diff("a\nx\na\nb\n", "a\na\nb\n"),
 			(" 1|a\n-2|x\n 2|a\n 3|b".to_string(), Some(2))
@@ -482,10 +487,11 @@ mod tests {
 		let before_text = before.join("\n");
 		let after_text = after.join("\n");
 		let ops = diff_ops(&before_text, &after_text);
-		assert_eq!(
-			diff_lines_from_ops(&ops),
-			["-1:line0".to_string(), "…".to_string(), "+1100:inserted-tail".to_string()]
-		);
+		assert_eq!(diff_lines_from_ops(&ops), [
+			"-1:line0".to_string(),
+			"…".to_string(),
+			"+1100:inserted-tail".to_string()
+		]);
 		let (diff, first) = numbered_diff_from_ops(&ops);
 		assert_eq!(first, Some(1));
 		assert_eq!(
@@ -503,10 +509,10 @@ mod tests {
 		assert_eq!(out[119], "-120:line119");
 		assert_eq!(out[120], "… [diff truncated: showing 120 of 130 changed lines]");
 		// Per-line text cap applies to the line text, not the prefix.
-		assert_eq!(
-			diff_lines_from_ops(&diff_ops("", &"x".repeat(250))),
-			[format!("+1:{}", "x".repeat(200))]
-		);
+		assert_eq!(diff_lines_from_ops(&diff_ops("", &"x".repeat(250))), [format!(
+			"+1:{}",
+			"x".repeat(200)
+		)]);
 	}
 
 	#[test]
@@ -520,9 +526,17 @@ mod tests {
 			}
 		}
 		let out = diff_lines_from_ops(&ops);
-		assert_eq!(out.iter().filter(|line| line.starts_with('-') || line.starts_with('+')).count(), 120);
+		assert_eq!(
+			out.iter()
+				.filter(|line| line.starts_with('-') || line.starts_with('+'))
+				.count(),
+			120
+		);
 		assert_eq!(out.iter().filter(|line| line.as_str() == "…").count(), 59);
-		assert_eq!(out.last().map(String::as_str), Some("… [diff truncated: showing 120 of 122 changed lines]"));
+		assert_eq!(
+			out.last().map(String::as_str),
+			Some("… [diff truncated: showing 120 of 122 changed lines]")
+		);
 		assert!(out[out.len() - 2].starts_with('+'));
 	}
 

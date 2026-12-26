@@ -2,15 +2,14 @@ use std::{
 	collections::{HashMap, HashSet},
 	future::Future,
 	pin::Pin,
-	sync::{
-		Arc, Mutex,
-	},
+	sync::{Arc, Mutex},
 	time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
+pub use crate::compaction::{COMPACTION_KEEP_RECENT_TOKENS, COMPACTION_THRESHOLD_PERCENT};
 use crate::{
 	args::*,
 	context_build::*,
@@ -24,48 +23,45 @@ use crate::{
 	policy::PolicyAction,
 	ports::{
 		ApprovalDecision, ApprovalPort, ApprovalPrompt, AskOutcome, AskPort, AskPrompt, CancelSignal,
-		DeltaCallback, EventSink, EvalKernelPort, FileSearch, GrepRequest, ModelGateway, OpenedSession, Policy,
-		WorkspaceBundle, WorkspaceResolver,
-		PromptRecord, SessionLog, SessionWriter, Shell, ShellProgressCallback, ToolConcurrency,
-		ToolContext, ToolExecution, ToolInvoker, ToolProgress, UnavailableAskPort,
-		UnavailableWebSearchPort, WebSearchPort, WebSearchRequest, Workspace, MAX_NESTED_DEPTH,
-		apply_history_event, ensure_known_tool, evict_oldest_prompt_records,
-		history_snapshot_from_events, is_cancelled, sanitize_history_entries, stable_text_hash,
-		todo_phases_from_events, wait_cancelled,
+		DeltaCallback, EvalKernelPort, EventSink, FileSearch, GrepRequest, MAX_NESTED_DEPTH,
+		ModelGateway, OpenedSession, Policy, PromptRecord, SessionLog, SessionWriter, Shell,
+		ShellProgressCallback, ToolConcurrency, ToolContext, ToolExecution, ToolInvoker,
+		ToolProgress, UnavailableAskPort, UnavailableWebSearchPort, WebSearchPort, WebSearchRequest,
+		Workspace, WorkspaceBundle, WorkspaceResolver, apply_history_event, ensure_known_tool,
+		evict_oldest_prompt_records, history_snapshot_from_events, is_cancelled,
+		sanitize_history_entries, stable_text_hash, todo_phases_from_events, wait_cancelled,
 	},
 	protocol::{
 		ApprovalRespondParams, AskRespondParams, EmptyResult, ModelsListResult, QueueDropParams,
-		QueueDropResult, QueueEntryResult, QueueListParams, QueueListResult,
-		SessionCreateParams, SessionDeleteParams, SessionDeleteResult, SessionForkParams,
-		SessionListResult, SessionOpenParams, SessionRenameParams, SessionRenameResult,
-		SessionResult, SessionRewindParams, SessionRewindResult, SessionStatusParams,
-		SessionStatusResult, TurnCancelParams, TurnPromptParams, TurnPromptResult,
-		invalid_method, parse_params, result_value,
+		QueueDropResult, QueueEntryResult, QueueListParams, QueueListResult, SessionCreateParams,
+		SessionDeleteParams, SessionDeleteResult, SessionForkParams, SessionListResult,
+		SessionOpenParams, SessionRenameParams, SessionRenameResult, SessionResult,
+		SessionRewindParams, SessionRewindResult, SessionStatusParams, SessionStatusResult,
+		TurnCancelParams, TurnPromptParams, TurnPromptResult, invalid_method, parse_params,
+		result_value,
 	},
 	todo::*,
 	tools::{StagedAstEdit, execute_todo_with_state, parse_ask_questions, shared_registry},
 	turn_loop::{AssistantOutcome, AttemptOutcome, BatchOutcome, TurnState},
 };
-
-pub use crate::compaction::{COMPACTION_KEEP_RECENT_TOKENS, COMPACTION_THRESHOLD_PERCENT};
 /// Tunables shared by the engine and host adapters.
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
-	pub max_steps: usize,
-	pub stream_retries: u32,
-	pub max_output_bytes: usize,
-	pub max_text_bytes: usize,
-	pub default_workspace: String,
-	pub system_prompt: String,
-	pub append_system_prompt: Option<String>,
-	pub context_files: bool,
+	pub max_steps:                     usize,
+	pub stream_retries:                u32,
+	pub max_output_bytes:              usize,
+	pub max_text_bytes:                usize,
+	pub default_workspace:             String,
+	pub system_prompt:                 String,
+	pub append_system_prompt:          Option<String>,
+	pub context_files:                 bool,
 	/// Context percent (last assistant usage vs model window) at or above
 	/// which history is compacted. 85% mirrors OMP TS
 	/// `effectiveReserveTokens` = max(15%·window, 16384)
 	/// (~/omp-work/packages/agent/src/compaction/compaction.ts:307-308;
 	/// prompt-token accounting `calculatePromptTokens` at :256-260):
 	/// compact when the prompt would leave less than the 15% reserve.
-	pub compaction_threshold_percent: u32,
+	pub compaction_threshold_percent:  u32,
 	/// Estimated tokens of recent history kept verbatim across a
 	/// compaction (OMP TS default `keepRecentTokens: 20000`,
 	/// compaction.ts:214). Clamped to a quarter of the model window at
@@ -76,15 +72,18 @@ pub struct EngineConfig {
 impl Default for EngineConfig {
 	fn default() -> Self {
 		Self {
-			max_steps:         50,
-			stream_retries:   2,
-			max_output_bytes:  262_144,
-			max_text_bytes:    1_048_576,
-			default_workspace: "default".to_string(),
-			system_prompt:     "You are a coding agent. Use the provided tools to inspect and modify files inside the workspace; never invent tool results.".to_string(),
-			append_system_prompt: None,
-			context_files:      true,
-			compaction_threshold_percent: COMPACTION_THRESHOLD_PERCENT,
+			max_steps:                     50,
+			stream_retries:                2,
+			max_output_bytes:              262_144,
+			max_text_bytes:                1_048_576,
+			default_workspace:             "default".to_string(),
+			system_prompt:                 "You are a coding agent. Use the provided tools to \
+			                                inspect and modify files inside the workspace; never \
+			                                invent tool results."
+				.to_string(),
+			append_system_prompt:          None,
+			context_files:                 true,
+			compaction_threshold_percent:  COMPACTION_THRESHOLD_PERCENT,
 			compaction_keep_recent_tokens: COMPACTION_KEEP_RECENT_TOKENS,
 		}
 	}
@@ -113,7 +112,6 @@ const TOOL_UPDATE_MIN_INTERVAL: Duration = Duration::from_millis(100);
 /// the coalesced buffer without bound between timed emits.
 const TOOL_UPDATE_CAP: usize = 64 * 1024;
 
-
 /// Max not-yet-journaled steers/follow-ups queued behind the running
 /// (or just-finished) turn in `pending_followups`. Beyond the cap the
 /// newest submission is rejected (queued ones are kept, FIFO intact).
@@ -126,8 +124,6 @@ const MAX_CONCURRENT_READ_ONLY_TOOLS: usize = 4;
 /// Eval timeout bounds (OMP eval.ts:97), shared with `args`.
 pub(crate) const DEFAULT_EVAL_TIMEOUT_SECS: usize = 30;
 pub(crate) const MAX_EVAL_TIMEOUT_SECS: usize = 3600;
-
-
 
 fn signal_cancel(cancel_slot: &CancelSlot) {
 	if let Some(cancel) = cancel_slot
@@ -159,7 +155,9 @@ async fn status_view_with_timeout(
 ) -> Option<SessionStatusView> {
 	let (reply_tx, reply_rx) = oneshot::channel();
 	let probe = async {
-		tx.send(ActorCommand::Status { reply: reply_tx }).await.ok()?;
+		tx.send(ActorCommand::Status { reply: reply_tx })
+			.await
+			.ok()?;
 		reply_rx.await.ok()
 	};
 	tokio::time::timeout(timeout, probe).await.ok().flatten()
@@ -180,9 +178,9 @@ enum ActorCommand {
 /// running turn instead, so `turn_id` here is delivery-pending, not final.
 #[derive(Debug, Clone)]
 struct QueuedPromptView {
-	prompt_id: String,
-	text: String,
-	turn_id: String,
+	prompt_id:   String,
+	text:        String,
+	turn_id:     String,
 	attachments: Vec<crate::domain::Attachment>,
 }
 
@@ -194,9 +192,9 @@ fn snapshot_queue(
 		.unwrap_or_else(std::sync::PoisonError::into_inner)
 		.iter()
 		.map(|queued| QueuedPromptView {
-			prompt_id: queued.input.prompt_id.clone(),
-			text: queued.input.text.clone(),
-			turn_id: queued.turn_id.clone(),
+			prompt_id:   queued.input.prompt_id.clone(),
+			text:        queued.input.text.clone(),
+			turn_id:     queued.turn_id.clone(),
 			attachments: queued.input.attachments.clone(),
 		})
 		.collect()
@@ -232,7 +230,9 @@ fn try_enqueue_followup(
 	queue: &Mutex<std::collections::VecDeque<QueuedPrompt>>,
 	queued: QueuedPrompt,
 ) -> bool {
-	let mut locked = queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+	let mut locked = queue
+		.lock()
+		.unwrap_or_else(std::sync::PoisonError::into_inner);
 	if locked.len() >= MAX_PENDING_FOLLOWUPS {
 		return false;
 	}
@@ -242,7 +242,8 @@ fn try_enqueue_followup(
 
 fn followup_queue_full_error() -> ApiError {
 	ApiError::invalid_request(format!(
-		"pending follow-up queue is full (max {MAX_PENDING_FOLLOWUPS}); prompt not queued, retry later"
+		"pending follow-up queue is full (max {MAX_PENDING_FOLLOWUPS}); prompt not queued, retry \
+		 later"
 	))
 }
 
@@ -265,17 +266,17 @@ enum TurnInterrupt {
 	/// applying the truncation is the caller's job (it owns `&mut self`
 	/// after the turn future is dropped).
 	Rewind {
-		seq: u64,
+		seq:   u64,
 		reply: oneshot::Sender<Result<String>>,
 	},
 }
 
 struct TurnPromptInput {
-	prompt_id: String,
-	text: String,
-	model: String,
-	attachments: Vec<crate::domain::Attachment>,
-	thinking_level: Option<String>,
+	prompt_id:         String,
+	text:              String,
+	model:             String,
+	attachments:       Vec<crate::domain::Attachment>,
+	thinking_level:    Option<String>,
 	max_output_tokens: Option<u64>,
 }
 
@@ -291,16 +292,16 @@ struct TurnPromptInput {
 /// turn id, used only on that fallback path; a steer absorbed mid-turn is
 /// journaled under the running turn's id instead.
 struct QueuedPrompt {
-	input: TurnPromptInput,
+	input:   TurnPromptInput,
 	turn_id: String,
 }
 
 // PromptRecord is defined in ports.rs next to the fold that rebuilds it.
 
 struct ActiveSession {
-	session_id: String,
-	tx: mpsc::Sender<ActorCommand>,
-	join: tokio::task::JoinHandle<()>,
+	session_id:  String,
+	tx:          mpsc::Sender<ActorCommand>,
+	join:        tokio::task::JoinHandle<()>,
 	cancel_slot: CancelSlot,
 }
 
@@ -312,7 +313,7 @@ struct ActiveSession {
 struct RewindTracker {
 	/// Seqs of every user message in the journal (survives
 	/// compaction folds that drop `history` rows).
-	user_seqs: HashSet<u64>,
+	user_seqs:        HashSet<u64>,
 	/// Highest journal seq seen (every appended event, incl.
 	/// non-message kinds): distinguishes "not found" from
 	/// "not a user message" rewind targets.
@@ -354,10 +355,7 @@ impl RewindTracker {
 		}
 		Err(ApiError::new(
 			ErrorCode::InvalidRequest,
-			format!(
-				"seq {seq} not found in session journal (last seq {})",
-				self.last_journal_seq
-			),
+			format!("seq {seq} not found in session journal (last seq {})", self.last_journal_seq),
 		))
 	}
 }
@@ -454,7 +452,7 @@ pub(crate) struct SessionActor {
 /// `make_tool_context` returns it alongside the context for the
 /// caller's post-exec flush.
 pub(crate) struct ToolProgressBuffer {
-	pub pending: String,
+	pub pending:   String,
 	pub last_emit: Option<Instant>,
 }
 
@@ -485,7 +483,7 @@ impl SessionActor {
 		let history = sanitize_history_entries(&history);
 		let seen_call_ids = Self::collect_call_ids(&history);
 		let rewind_tracker = Arc::new(Mutex::new(RewindTracker {
-			user_seqs: history
+			user_seqs:        history
 				.iter()
 				.filter(|entry| entry.message.role == MessageRole::User)
 				.map(|entry| entry.seq)
@@ -587,7 +585,9 @@ impl SessionActor {
 					let _ = reply.send(dropped);
 				},
 				ActorCommand::Rename { title, reply } => {
-					// Adapted from legacy title_change append (crates/aragent/src/rpc/session.rs:4015-4038, kept in place): the durable entry replays in order, so the latest rename wins in listings.
+					// Adapted from legacy title_change append
+					// (crates/aragent/src/rpc/session.rs:4015-4038, kept in place): the durable
+					// entry replays in order, so the latest rename wins in listings.
 					let result = self
 						.append_event(EventKind::SessionRenamed { title })
 						.await
@@ -627,22 +627,19 @@ impl SessionActor {
 						let prompt_id = input.prompt_id.clone();
 						let text = input.text.clone();
 						let attachments = input.attachments.clone();
-						if !try_enqueue_followup(
-							&self.pending_followups,
-							QueuedPrompt { input, turn_id: queued_turn_id.clone() },
-						) {
+						if !try_enqueue_followup(&self.pending_followups, QueuedPrompt {
+							input,
+							turn_id: queued_turn_id.clone(),
+						}) {
 							let _ = reply.send(Err(followup_queue_full_error()));
 							continue;
 						}
-						self.prompt_records.insert(
-							prompt_id,
-							PromptRecord {
-								text,
-								turn_id: queued_turn_id.clone(),
-								attachments,
-								seq: None,
-							},
-						);
+						self.prompt_records.insert(prompt_id, PromptRecord {
+							text,
+							turn_id: queued_turn_id.clone(),
+							attachments,
+							seq: None,
+						});
 						let _ = reply.send(Ok((queued_turn_id, None)));
 						continue;
 					}
@@ -650,9 +647,9 @@ impl SessionActor {
 					let append = self
 						.append_event(EventKind::UserMessage {
 							turn_id: turn_id.clone(),
-							data: UserMessageData {
-								text: input.text.clone(),
-								prompt_id: Some(input.prompt_id.clone()),
+							data:    UserMessageData {
+								text:        input.text.clone(),
+								prompt_id:   Some(input.prompt_id.clone()),
 								attachments: input.attachments.clone(),
 							},
 						})
@@ -671,7 +668,7 @@ impl SessionActor {
 					let _ = reply.send(Ok((turn_id.clone(), user_seq)));
 					self.emit(AgentEvent::TurnStarted {
 						session_id: self.session_id.clone(),
-						turn_id: turn_id.clone(),
+						turn_id:    turn_id.clone(),
 					});
 					let (outcome, shared_records, was_cancelled) = self
 						.run_turn_interactive(&input, &turn_id, cancel_rx, &mut rx)
@@ -706,17 +703,18 @@ impl SessionActor {
 	}
 
 	fn pop_followup(&self) -> Option<QueuedPrompt> {
-		self.pending_followups
+		self
+			.pending_followups
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.pop_front()
 	}
 
-	/// User abort (OMP `clearQueue({forInterrupt})`, agent-session.ts:6834-6848):
-	/// queued prompts are dropped, not executed as follow-ups, and their
-	/// prompt_ids become retryable. Clients reconcile from `queue.list`
-	/// after the cancelled finish (prompt_ids absent from the list were
-	/// dropped) and restore those texts to the draft.
+	/// User abort (OMP `clearQueue({forInterrupt})`,
+	/// agent-session.ts:6834-6848): queued prompts are dropped, not executed as
+	/// follow-ups, and their prompt_ids become retryable. Clients reconcile
+	/// from `queue.list` after the cancelled finish (prompt_ids absent from the
+	/// list were dropped) and restore those texts to the draft.
 	fn drop_pending_followups(&mut self) {
 		let dropped: Vec<QueuedPrompt> = self
 			.pending_followups
@@ -747,20 +745,26 @@ impl SessionActor {
 	async fn apply_rewind(&mut self, seq: u64) -> Result<String> {
 		let rewound = self.writer.truncate_before(seq).await?;
 		self.drop_pending_followups();
-		*self.pending_rename.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+		*self
+			.pending_rename
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 		let folded = history_snapshot_from_events(&rewound.events);
 		self.history = folded.entries;
 		self.prompt_records = folded.prompt_records;
-		*self.todo_phases.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-			todo_phases_from_events(&rewound.events)
-				.into_iter()
-				.filter_map(|value| serde_json::from_value(value).ok())
-				.collect();
+		*self
+			.todo_phases
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = todo_phases_from_events(&rewound.events)
+			.into_iter()
+			.filter_map(|value| serde_json::from_value(value).ok())
+			.collect();
 		// Drop pre-rewind context/pending state: the discarded tail
 		// must not feed the next compaction cut. Surviving entries
 		// keep their folded `parent_seq` chain (the fold stops at the
 		// rewind target, so every parent points at a kept seq).
-		self.rewind_tracker
+		self
+			.rewind_tracker
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.rebuild(&rewound.events);
@@ -770,11 +774,15 @@ impl SessionActor {
 		self.last_context = None;
 		self.compaction_in_flight = false;
 		self.compaction_cooldown_until = None;
-		self.ast_pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+		self
+			.ast_pending
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clear();
 		self.emit(AgentEvent::SessionRewound {
 			session_id: self.session_id.clone(),
 			target_seq: seq,
-			text: rewound.text.clone(),
+			text:       rewound.text.clone(),
 		});
 		Ok(rewound.text)
 	}
@@ -789,9 +797,9 @@ impl SessionActor {
 		let append = self
 			.append_event(EventKind::UserMessage {
 				turn_id: turn_id.clone(),
-				data: UserMessageData {
-					text: input.text.clone(),
-					prompt_id: Some(input.prompt_id.clone()),
+				data:    UserMessageData {
+					text:        input.text.clone(),
+					prompt_id:   Some(input.prompt_id.clone()),
 					attachments: input.attachments.clone(),
 				},
 			})
@@ -819,7 +827,7 @@ impl SessionActor {
 		*self.lock_cancel_slot() = Some(cancel_tx);
 		self.emit(AgentEvent::TurnStarted {
 			session_id: self.session_id.clone(),
-			turn_id: turn_id.clone(),
+			turn_id:    turn_id.clone(),
 		});
 		let (outcome, shared_records, was_cancelled) = self
 			.run_turn_interactive(input, &turn_id, cancel_rx, rx)
@@ -1005,14 +1013,16 @@ impl SessionActor {
 	}
 
 	fn take_pending_rename(&self) -> Option<String> {
-		self.pending_rename
+		self
+			.pending_rename
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.take()
 	}
 
 	fn stash_pending_rename(&self, title: String) {
-		*self.pending_rename
+		*self
+			.pending_rename
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner) = Some(title);
 	}
@@ -1026,7 +1036,11 @@ impl SessionActor {
 	/// (journaled synchronously in the Rename arm) and need no apply.
 	async fn apply_pending_rename(&mut self) {
 		if let Some(title) = self.take_pending_rename() {
-			if self.append_event(EventKind::SessionRenamed { title: title.clone() }).await.is_err() {
+			if self
+				.append_event(EventKind::SessionRenamed { title: title.clone() })
+				.await
+				.is_err()
+			{
 				self.stash_pending_rename(title);
 			}
 		}
@@ -1042,7 +1056,9 @@ impl SessionActor {
 		// entries dropped mid-turn (queue.drop / absorb journal-error) are
 		// already absent from shared, so they stay absent here and their
 		// prompt_ids remain retryable.
-		let mut locked = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		let mut locked = shared
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
 		for (prompt_id, record) in locked.drain() {
 			self.prompt_records.entry(prompt_id).or_insert(record);
 		}
@@ -1160,7 +1176,10 @@ impl SessionActor {
 		if data.synthetic {
 			return None;
 		}
-		let usage = data.usage.as_ref().filter(|usage| usage.has_token_counts())?;
+		let usage = data
+			.usage
+			.as_ref()
+			.filter(|usage| usage.has_token_counts())?;
 		self.context_for_usage(usage, data.model.as_deref())
 	}
 
@@ -1215,7 +1234,8 @@ impl SessionActor {
 	}
 
 	fn apply_history(&mut self, event: &JournalEvent) {
-		self.rewind_tracker
+		self
+			.rewind_tracker
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.record(event);
@@ -1225,26 +1245,23 @@ impl SessionActor {
 		// Clean-tracking for the sanitize-once request build. Every
 		// live append funnels through here (`append_event_with_context`
 		// is the sole journal writer); the kinds and their effect:
-		// - UserMessage (idle prompt, queued follow-up, absorbed
-		//   steer): a user row needs no pairing, so a clean history
-		//   stays clean; mid-batch it breaks result contiguity, so a
-		//   pending batch can then no longer complete cleanly.
-		// - AssistantMessage, non-synthetic, no calls: stays clean
-		//   unless blank (sanitize drops blank assistants).
-		// - AssistantMessage with calls: transiently unpaired, so
-		//   dirty until its results drain `pending_tool_calls`;
-		//   cleanliness is restored only for a batch that started
-		//   clean with no pending batch and no repeated call id
+		// - UserMessage (idle prompt, queued follow-up, absorbed steer): a user row
+		//   needs no pairing, so a clean history stays clean; mid-batch it breaks
+		//   result contiguity, so a pending batch can then no longer complete cleanly.
+		// - AssistantMessage, non-synthetic, no calls: stays clean unless blank
+		//   (sanitize drops blank assistants).
+		// - AssistantMessage with calls: transiently unpaired, so dirty until its
+		//   results drain `pending_tool_calls`; cleanliness is restored only for a
+		//   batch that started clean with no pending batch and no repeated call id
 		//   (`seen_call_ids` covers history and within-batch repeats).
-		// - ToolResult: drains the pending batch; with none pending
-		//   it is an orphan sanitize would drop, so dirty. A batch
-		//   left pending by an error/cancel `?` path never drains,
-		//   so the next request build sanitizes.
-		// - ContextCompacted: drains a prefix and heads the tail
-		//   with a user summary row; a clean, batch-free history
-		//   stays clean, a pending batch is invalidated by the cut.
-		// - synthetic AssistantMessage / TurnFinished / SessionRenamed:
-		//   the fold pushes nothing, tracking unchanged.
+		// - ToolResult: drains the pending batch; with none pending it is an orphan
+		//   sanitize would drop, so dirty. A batch left pending by an error/cancel `?`
+		//   path never drains, so the next request build sanitizes.
+		// - ContextCompacted: drains a prefix and heads the tail with a user summary
+		//   row; a clean, batch-free history stays clean, a pending batch is
+		//   invalidated by the cut.
+		// - synthetic AssistantMessage / TurnFinished / SessionRenamed: the fold pushes
+		//   nothing, tracking unchanged.
 		match &event.kind {
 			EventKind::UserMessage { .. } => {
 				if self.pending_tool_calls > 0 {
@@ -1306,7 +1323,7 @@ impl SessionActor {
 		self
 			.append_event(EventKind::TurnFinished {
 				turn_id: turn_id.to_string(),
-				data: TurnFinishedData { status, error, reason },
+				data:    TurnFinishedData { status, error, reason },
 			})
 			.await
 			.map(|_| ())
@@ -1352,9 +1369,9 @@ impl SessionActor {
 			let append = self
 				.append_event(EventKind::UserMessage {
 					turn_id: turn_id.to_string(),
-					data: UserMessageData {
-						text: steer.input.text.clone(),
-						prompt_id: Some(steer.input.prompt_id.clone()),
+					data:    UserMessageData {
+						text:        steer.input.text.clone(),
+						prompt_id:   Some(steer.input.prompt_id.clone()),
 						attachments: steer.input.attachments.clone(),
 					},
 				})
@@ -1364,15 +1381,12 @@ impl SessionActor {
 					let mut shared = shared_records
 						.lock()
 						.unwrap_or_else(std::sync::PoisonError::into_inner);
-					shared.insert(
-						steer.input.prompt_id.clone(),
-						PromptRecord {
-							text: steer.input.text.clone(),
-							turn_id: turn_id.to_string(),
-							attachments: steer.input.attachments.clone(),
-							seq: Some(event.seq),
-						},
-					);
+					shared.insert(steer.input.prompt_id.clone(), PromptRecord {
+						text:        steer.input.text.clone(),
+						turn_id:     turn_id.to_string(),
+						attachments: steer.input.attachments.clone(),
+						seq:         Some(event.seq),
+					});
 					evict_oldest_prompt_records(&mut shared);
 					absorbed = true;
 				},
@@ -1422,7 +1436,8 @@ impl SessionActor {
 	/// typed `{"usage": {...}}` JSON (router stream errors): billed
 	/// tokens the provider already reported before the failure.
 	pub(crate) fn usage_from_error_details(error: &ApiError) -> Option<ModelUsage> {
-		let usage: ModelUsage = serde_json::from_value(error.details.as_ref()?.get("usage")?.clone()).ok()?;
+		let usage: ModelUsage =
+			serde_json::from_value(error.details.as_ref()?.get("usage")?.clone()).ok()?;
 		(usage.has_token_counts() || usage.cost.is_some() || usage.premium_requests.is_some())
 			.then_some(usage)
 	}
@@ -1448,13 +1463,13 @@ impl SessionActor {
 		self
 			.append_event(EventKind::AssistantMessage {
 				turn_id: turn_id.to_string(),
-				data: AssistantMessageData {
-					text: String::new(),
+				data:    AssistantMessageData {
+					text:       String::new(),
 					tool_calls: Vec::new(),
-					reasoning: reasoning.to_string(),
-					usage: usage.clone(),
-					model: Some(model.to_string()),
-					synthetic: true,
+					reasoning:  reasoning.to_string(),
+					usage:      usage.clone(),
+					model:      Some(model.to_string()),
+					synthetic:  true,
 				},
 			})
 			.await
@@ -1544,14 +1559,7 @@ impl SessionActor {
 				AssistantOutcome::Finished(result) => return result,
 				AssistantOutcome::Tools { tool_calls, truncated } => {
 					match self
-						.run_tool_batch(
-							turn_id,
-							&input.model,
-							&cancel,
-							&tool_calls,
-							truncated,
-							&state,
-						)
+						.run_tool_batch(turn_id, &input.model, &cancel, &tool_calls, truncated, &state)
 						.await?
 					{
 						BatchOutcome::Continue => continue,
@@ -1571,17 +1579,17 @@ impl SessionActor {
 		self
 			.append_event(EventKind::ToolResult {
 				turn_id: turn_id.to_string(),
-				data: ToolResultData {
-					call_id: call.id.clone(),
-					name: Some(call.name.clone()),
-					ok: execution.ok,
-					content: execution.content.clone(),
-					error: execution.error.clone(),
-					truncated: execution.truncated,
+				data:    ToolResultData {
+					call_id:             call.id.clone(),
+					name:                Some(call.name.clone()),
+					ok:                  execution.ok,
+					content:             execution.content.clone(),
+					error:               execution.error.clone(),
+					truncated:           execution.truncated,
 					edit_context_before: execution.edit_context_before.clone(),
-					edit_context_after: execution.edit_context_after.clone(),
-					details: execution.details.clone(),
-					duration_ms: execution.duration_ms,
+					edit_context_after:  execution.edit_context_after.clone(),
+					details:             execution.details.clone(),
+					duration_ms:         execution.duration_ms,
 				},
 			})
 			.await
@@ -1599,12 +1607,12 @@ impl SessionActor {
 		// (journal unchanged; the concurrent read-only path emits its
 		// own starts and never reaches here).
 		self.emit(AgentEvent::ToolStarted {
-			session_id: self.session_id.clone(),
-			call_id: call.id.clone(),
-			name: call.name.clone(),
-			arguments: call.arguments.clone(),
+			session_id:   self.session_id.clone(),
+			call_id:      call.id.clone(),
+			name:         call.name.clone(),
+			arguments:    call.arguments.clone(),
 			args_summary: summarize_tool(&call.name, &call.arguments),
-			ts: Some(now_ms()),
+			ts:           Some(now_ms()),
 		});
 		if call.id.trim().is_empty() {
 			return Ok(ToolExecution::failed(ApiError::invalid_request("missing tool call id")));
@@ -1624,10 +1632,10 @@ impl SessionActor {
 			PolicyAction::Ask => {
 				let prompt = ApprovalPrompt {
 					session_id: self.session_id.clone(),
-					call_id: call.id.clone(),
-					tool: call.name.clone(),
-					summary: approval_prompt_text(&call.name, &call.arguments),
-					arguments: call.arguments.clone(),
+					call_id:    call.id.clone(),
+					tool:       call.name.clone(),
+					summary:    approval_prompt_text(&call.name, &call.arguments),
+					arguments:  call.arguments.clone(),
 				};
 				match self.approval.request(prompt, cancel.clone()).await {
 					ApprovalDecision::Allow => {},
@@ -1800,7 +1808,7 @@ impl SessionActor {
 		ctx.cancel_slot = Some(Arc::clone(&self.cancel_slot));
 		ctx.max_text_bytes = self.config.max_text_bytes;
 		ctx.invoker = Arc::new(ActorToolInvoker {
-			policy: Arc::clone(&self.policy),
+			policy:   Arc::clone(&self.policy),
 			approval: Arc::clone(&self.approval),
 		});
 		let buffer = match &ctx.call_id {
@@ -1851,7 +1859,6 @@ impl SessionActor {
 	fn execute_todo(&self, args: &Value) -> ToolExecution {
 		execute_todo_with_state(&self.todo_phases, args)
 	}
-
 }
 
 /// Engine-side `ToolInvoker` for `xd://` dispatch: the passed context
@@ -1867,7 +1874,7 @@ impl SessionActor {
 /// an already-staged preview is the outer `write` call's own work,
 /// and the staged preview itself ran the gate when first created.
 struct ActorToolInvoker {
-	policy: Arc<dyn Policy>,
+	policy:   Arc<dyn Policy>,
 	approval: Arc<dyn ApprovalPort>,
 }
 
@@ -1876,10 +1883,7 @@ struct ActorToolInvoker {
 /// exempt from the nested policy/approval gate.
 fn is_staged_preview_resolution(name: &str, args: &Value) -> bool {
 	name == "ast_edit"
-		&& matches!(
-			args.get("op").and_then(Value::as_str),
-			Some("resolve" | "reject")
-		)
+		&& matches!(args.get("op").and_then(Value::as_str), Some("resolve" | "reject"))
 }
 
 impl ToolInvoker for ActorToolInvoker {
@@ -1898,9 +1902,9 @@ impl ToolInvoker for ActorToolInvoker {
 			if is_cancelled(&ctx.cancel) {
 				return Err(ApiError::cancelled());
 			}
-			let tool = shared_registry().by_name(name).ok_or_else(|| {
-				ApiError::invalid_request(format!("unknown tool: {name}"))
-			})?;
+			let tool = shared_registry()
+				.by_name(name)
+				.ok_or_else(|| ApiError::invalid_request(format!("unknown tool: {name}")))?;
 			tool.validate(&args, ctx.max_text_bytes)?;
 			if !is_staged_preview_resolution(name, &args) {
 				match self.policy.evaluate(name, &args) {
@@ -1914,14 +1918,14 @@ impl ToolInvoker for ActorToolInvoker {
 					PolicyAction::Ask => {
 						let prompt = ApprovalPrompt {
 							session_id: ctx.session_id.clone(),
-							call_id: ctx
+							call_id:    ctx
 								.call_id
 								.clone()
 								.or_else(|| ctx.parent_call_id.clone())
 								.unwrap_or_default(),
-							tool: name.to_string(),
-							summary: approval_prompt_text(name, &args),
-							arguments: args.clone(),
+							tool:       name.to_string(),
+							summary:    approval_prompt_text(name, &args),
+							arguments:  args.clone(),
 						};
 						match self.approval.request(prompt, ctx.cancel.clone()).await {
 							ApprovalDecision::Allow => {},
@@ -1951,7 +1955,8 @@ fn elapsed_ms(started_at: Instant) -> u64 {
 	u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-// Borrowed/adapted from crates/aragent/src/rpc/session.rs:4008-4013 (legacy aragent, kept in place).
+// Borrowed/adapted from crates/aragent/src/rpc/session.rs:4008-4013 (legacy
+// aragent, kept in place).
 fn clean_title(name: &str) -> String {
 	let cleaned = name.trim().replace(['\r', '\n'], " ");
 	let truncated: String = cleaned.chars().take(200).collect();
@@ -2046,26 +2051,26 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 	tool.validate(args, config.max_text_bytes)
 }
 
-
-/// Application service: owns session lifecycle and dispatches protocol commands.
+/// Application service: owns session lifecycle and dispatches protocol
+/// commands.
 pub struct AppHost {
-	store: Arc<dyn SessionLog>,
-	model: Arc<dyn ModelGateway>,
-	workspace: Arc<dyn Workspace>,
-	shell: Arc<dyn Shell>,
-	file_search: Arc<dyn FileSearch>,
-	policy: Arc<dyn Policy>,
-	approval: Arc<dyn ApprovalPort>,
-	ask: Arc<dyn AskPort>,
-	web_search: Arc<dyn WebSearchPort>,
-	eval_kernel: Mutex<Option<Arc<dyn EvalKernelPort>>>,
+	store:              Arc<dyn SessionLog>,
+	model:              Arc<dyn ModelGateway>,
+	workspace:          Arc<dyn Workspace>,
+	shell:              Arc<dyn Shell>,
+	file_search:        Arc<dyn FileSearch>,
+	policy:             Arc<dyn Policy>,
+	approval:           Arc<dyn ApprovalPort>,
+	ask:                Arc<dyn AskPort>,
+	web_search:         Arc<dyn WebSearchPort>,
+	eval_kernel:        Mutex<Option<Arc<dyn EvalKernelPort>>>,
 	workspace_resolver: Mutex<Option<Arc<dyn WorkspaceResolver>>>,
-	sink: Arc<dyn EventSink>,
-	config: EngineConfig,
-	active: tokio::sync::Mutex<Option<ActiveSession>>,
-	prompt_gate: tokio::sync::Mutex<()>,
-	lifecycle_gate: tokio::sync::Mutex<()>,
-	model_windows: Arc<std::sync::RwLock<HashMap<String, u64>>>,
+	sink:               Arc<dyn EventSink>,
+	config:             EngineConfig,
+	active:             tokio::sync::Mutex<Option<ActiveSession>>,
+	prompt_gate:        tokio::sync::Mutex<()>,
+	lifecycle_gate:     tokio::sync::Mutex<()>,
+	model_windows:      Arc<std::sync::RwLock<HashMap<String, u64>>>,
 }
 
 impl AppHost {
@@ -2138,11 +2143,18 @@ impl AppHost {
 	/// tool. Hosts call this once after construction; actors opened
 	/// afterwards snapshot the port into their tool contexts.
 	pub fn set_eval_kernel(&self, port: Option<Arc<dyn EvalKernelPort>>) {
-		*self.eval_kernel.lock().unwrap_or_else(|poison| poison.into_inner()) = port;
+		*self
+			.eval_kernel
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner()) = port;
 	}
 
 	fn eval_kernel_port(&self) -> Option<Arc<dyn EvalKernelPort>> {
-		self.eval_kernel.lock().unwrap_or_else(|poison| poison.into_inner()).clone()
+		self
+			.eval_kernel
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.clone()
 	}
 
 	/// Install (or clear) the host workspace resolver. When present it
@@ -2151,11 +2163,18 @@ impl AppHost {
 	/// bundles, and delete/shutdown dispose through the resolver
 	/// instead of the singleton eval kernel.
 	pub fn set_workspace_resolver(&self, resolver: Option<Arc<dyn WorkspaceResolver>>) {
-		*self.workspace_resolver.lock().unwrap_or_else(|poison| poison.into_inner()) = resolver;
+		*self
+			.workspace_resolver
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner()) = resolver;
 	}
 
 	fn workspace_resolver(&self) -> Option<Arc<dyn WorkspaceResolver>> {
-		self.workspace_resolver.lock().unwrap_or_else(|poison| poison.into_inner()).clone()
+		self
+			.workspace_resolver
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.clone()
 	}
 
 	pub async fn execute(&self, method: &str, params: Value) -> Result<Value> {
@@ -2232,7 +2251,9 @@ impl AppHost {
 			"session.rename" => {
 				let params: SessionRenameParams = parse_params(params)?;
 				validate_session_id(&params.session_id)?;
-				// Adapted from legacy set_session_name (crates/aragent/src/rpc/session.rs:1910-1922, kept in place): an empty cleaned title is rejected.
+				// Adapted from legacy set_session_name
+				// (crates/aragent/src/rpc/session.rs:1910-1922, kept in place): an empty
+				// cleaned title is rejected.
 				let title = clean_title(&params.title);
 				if title.is_empty() {
 					return Err(ApiError::invalid_request("title must not be empty"));
@@ -2252,8 +2273,10 @@ impl AppHost {
 				// failed copy reopens the source (mirrors session.delete).
 				let was_active = self.close_active_if(&params.session_id).await;
 				let new_session_id = unique_id("s");
-				if let Err(error) =
-					self.store.fork(&params.session_id, &new_session_id, params.at_seq).await
+				if let Err(error) = self
+					.store
+					.fork(&params.session_id, &new_session_id, params.at_seq)
+					.await
 				{
 					if was_active {
 						let _ = self.open_session(&params.session_id).await;
@@ -2301,7 +2324,7 @@ impl AppHost {
 					return result_value(SessionStatusResult {
 						running: false,
 						turn_id: None,
-						active: false,
+						active:  false,
 						matched: false,
 					});
 				};
@@ -2309,13 +2332,13 @@ impl AppHost {
 					Some(status) => result_value(SessionStatusResult {
 						running: status.running,
 						turn_id: Some(status.turn_id),
-						active: true,
+						active:  true,
 						matched: true,
 					}),
 					None => result_value(SessionStatusResult {
 						running: false,
 						turn_id: None,
-						active: false,
+						active:  false,
 						matched: true,
 					}),
 				}
@@ -2338,9 +2361,9 @@ impl AppHost {
 					queue: queue
 						.into_iter()
 						.map(|entry| QueueEntryResult {
-							prompt_id: entry.prompt_id,
-							text: entry.text,
-							turn_id: entry.turn_id,
+							prompt_id:   entry.prompt_id,
+							text:        entry.text,
+							turn_id:     entry.turn_id,
 							attachments: entry.attachments,
 						})
 						.collect(),
@@ -2360,7 +2383,9 @@ impl AppHost {
 			},
 			"ask.respond" => {
 				let params: AskRespondParams = parse_params(params)?;
-				self.ask.respond(&params.request_id, params.answers, params.cancelled)?;
+				self
+					.ask
+					.respond(&params.request_id, params.answers, params.cancelled)?;
 				result_value(EmptyResult {})
 			},
 			"models.list" => {
@@ -2425,11 +2450,11 @@ impl AppHost {
 		if tx
 			.send(ActorCommand::Prompt {
 				input: TurnPromptInput {
-					prompt_id: params.prompt_id,
-					text: params.text,
-					model: params.model,
-					attachments: params.attachments,
-					thinking_level: params.thinking_level,
+					prompt_id:         params.prompt_id,
+					text:              params.text,
+					model:             params.model,
+					attachments:       params.attachments,
+					thinking_level:    params.thinking_level,
 					max_output_tokens: params.max_output_tokens,
 				},
 				reply: reply_tx,
@@ -2455,7 +2480,8 @@ impl AppHost {
 				.map(|active| active.tx.clone())
 		};
 		if let Some(tx) = tx {
-			// The actor owns the writer of the active session; a mid-turn rename is queued by the actor and answered immediately (applied after the turn).
+			// The actor owns the writer of the active session; a mid-turn rename is queued
+			// by the actor and answered immediately (applied after the turn).
 			let (reply_tx, reply_rx) = oneshot::channel();
 			if tx
 				.send(ActorCommand::Rename { title: title.clone(), reply: reply_tx })
@@ -2495,7 +2521,11 @@ impl AppHost {
 		};
 		if let Some(tx) = tx {
 			let (reply_tx, reply_rx) = oneshot::channel();
-			if tx.send(ActorCommand::Rewind { seq, reply: reply_tx }).await.is_err() {
+			if tx
+				.send(ActorCommand::Rewind { seq, reply: reply_tx })
+				.await
+				.is_err()
+			{
 				return Err(ApiError::conflict("session actor is not running"));
 			}
 			match reply_rx.await {
@@ -2552,7 +2582,11 @@ impl AppHost {
 			return Ok(Vec::new());
 		};
 		let (reply_tx, reply_rx) = oneshot::channel();
-		if tx.send(ActorCommand::QueueList { reply: reply_tx }).await.is_err() {
+		if tx
+			.send(ActorCommand::QueueList { reply: reply_tx })
+			.await
+			.is_err()
+		{
 			return Ok(Vec::new());
 		}
 		Ok(reply_rx.await.unwrap_or_default())
@@ -2775,12 +2809,12 @@ fn project_journal_event(
 ) -> Option<AgentEvent> {
 	match &event.kind {
 		EventKind::UserMessage { turn_id, data } => Some(AgentEvent::UserMessage {
-			session_id: session_id.to_string(),
-			seq: event.seq,
-			ts: event.ts,
-			turn_id: turn_id.clone(),
-			text: data.text.clone(),
-			prompt_id: data.prompt_id.clone(),
+			session_id:  session_id.to_string(),
+			seq:         event.seq,
+			ts:          event.ts,
+			turn_id:     turn_id.clone(),
+			text:        data.text.clone(),
+			prompt_id:   data.prompt_id.clone(),
 			attachments: data.attachments.clone(),
 		}),
 		EventKind::AssistantMessage { data, .. } if data.synthetic => None,
@@ -2797,33 +2831,33 @@ fn project_journal_event(
 			context,
 		}),
 		EventKind::ToolResult { data, .. } => Some(AgentEvent::ToolResult {
-			session_id: session_id.to_string(),
-			seq: event.seq,
-			ts: event.ts,
-			call_id: data.call_id.clone(),
-			ok: data.ok,
-			content: data.content.clone(),
-			error: data.error.clone(),
-			truncated: data.truncated,
+			session_id:          session_id.to_string(),
+			seq:                 event.seq,
+			ts:                  event.ts,
+			call_id:             data.call_id.clone(),
+			ok:                  data.ok,
+			content:             data.content.clone(),
+			error:               data.error.clone(),
+			truncated:           data.truncated,
 			edit_context_before: data.edit_context_before.clone(),
-			edit_context_after: data.edit_context_after.clone(),
-			details: data.details.clone(),
-			duration_ms: data.duration_ms,
+			edit_context_after:  data.edit_context_after.clone(),
+			details:             data.details.clone(),
+			duration_ms:         data.duration_ms,
 		}),
 		EventKind::TurnFinished { turn_id, data } => Some(AgentEvent::TurnFinished {
 			session_id: session_id.to_string(),
-			seq: event.seq,
-			ts: event.ts,
-			turn_id: turn_id.clone(),
-			status: data.status,
-			error: data.error.clone(),
-			reason: data.reason.clone(),
+			seq:        event.seq,
+			ts:         event.ts,
+			turn_id:    turn_id.clone(),
+			status:     data.status,
+			error:      data.error.clone(),
+			reason:     data.reason.clone(),
 		}),
 		EventKind::SessionRenamed { title } => Some(AgentEvent::SessionRenamed {
 			session_id: session_id.to_string(),
-			seq: event.seq,
-			ts: event.ts,
-			title: title.clone(),
+			seq:        event.seq,
+			ts:         event.ts,
+			title:      title.clone(),
 		}),
 		EventKind::ContextCompacted {
 			summary,
@@ -2863,10 +2897,11 @@ async fn close_active_session(active: ActiveSession) {
 
 #[cfg(test)]
 mod tests {
+	use std::sync::atomic::{AtomicBool, Ordering};
+
 	use serde_json::json;
 
 	use super::*;
-	use std::sync::atomic::{AtomicBool, Ordering};
 
 	#[test]
 	fn followup_queue_cap_drops_newest_beyond_eight() {
@@ -2874,25 +2909,25 @@ mod tests {
 		let queue = Mutex::new(std::collections::VecDeque::new());
 		let accepted: Vec<bool> = (0..10)
 			.map(|index| {
-				try_enqueue_followup(
-					&queue,
-					QueuedPrompt {
-						input: TurnPromptInput {
-							prompt_id: format!("p{index}"),
-							text: format!("text {index}"),
-							model: "m".to_string(),
-							attachments: Vec::new(),
-							thinking_level: None,
-							max_output_tokens: None,
-						},
-						turn_id: format!("t{index}"),
+				try_enqueue_followup(&queue, QueuedPrompt {
+					input:   TurnPromptInput {
+						prompt_id:         format!("p{index}"),
+						text:              format!("text {index}"),
+						model:             "m".to_string(),
+						attachments:       Vec::new(),
+						thinking_level:    None,
+						max_output_tokens: None,
 					},
-				)
+					turn_id: format!("t{index}"),
+				})
 			})
 			.collect();
 		assert_eq!(accepted, vec![true, true, true, true, true, true, true, true, false, false]);
 		let locked = queue.lock().expect("queue lock");
-		let ids: Vec<&str> = locked.iter().map(|queued| queued.input.prompt_id.as_str()).collect();
+		let ids: Vec<&str> = locked
+			.iter()
+			.map(|queued| queued.input.prompt_id.as_str())
+			.collect();
 		assert_eq!(ids, vec!["p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7"]);
 	}
 	#[test]
@@ -2946,20 +2981,17 @@ mod tests {
 	#[test]
 	fn queued_prompt_preserves_per_prompt_model_fields() {
 		let queue = Mutex::new(std::collections::VecDeque::new());
-		let accepted = try_enqueue_followup(
-			&queue,
-			QueuedPrompt {
-				input: TurnPromptInput {
-					prompt_id: "p-steer".to_string(),
-					text: "second".to_string(),
-					model: "m2".to_string(),
-					attachments: Vec::new(),
-					thinking_level: Some("high".to_string()),
-					max_output_tokens: Some(99),
-				},
-				turn_id: "t-steer".to_string(),
+		let accepted = try_enqueue_followup(&queue, QueuedPrompt {
+			input:   TurnPromptInput {
+				prompt_id:         "p-steer".to_string(),
+				text:              "second".to_string(),
+				model:             "m2".to_string(),
+				attachments:       Vec::new(),
+				thinking_level:    Some("high".to_string()),
+				max_output_tokens: Some(99),
 			},
-		);
+			turn_id: "t-steer".to_string(),
+		});
 		assert!(accepted);
 		let mut locked = queue.lock().expect("queue lock");
 		let queued = locked.pop_front().expect("queued prompt");
@@ -2976,7 +3008,9 @@ mod tests {
 			validate_tool_arguments("read", &json!({"path": "a", "unknown": true}), &config).is_err()
 		);
 		assert!(validate_tool_arguments("read", &json!({"path": "a", "limit": 0}), &config).is_err());
-		assert!(validate_tool_arguments("read", &json!({"path": "a", "limit": 2.0}), &config).is_ok());
+		assert!(
+			validate_tool_arguments("read", &json!({"path": "a", "limit": 2.0}), &config).is_ok()
+		);
 		assert!(validate_tool_arguments("write", &json!({"path": "a"}), &config).is_err());
 		assert!(validate_tool_arguments("bash", &json!({"command": "printf hi"}), &config).is_ok());
 		assert!(validate_tool_arguments("unknown", &json!({}), &config).is_err());
@@ -3039,10 +3073,12 @@ mod tests {
 		assert!(validate_tool_arguments("web_search", &json!({"query": "rust"}), &config).is_ok());
 		assert!(validate_tool_arguments("web_search", &json!({"query": "  "}), &config).is_err());
 		assert!(
-			validate_tool_arguments("web_search", &json!({"query": "x", "recency": "hour"}), &config).is_err()
+			validate_tool_arguments("web_search", &json!({"query": "x", "recency": "hour"}), &config)
+				.is_err()
 		);
 		assert!(
-			validate_tool_arguments("web_search", &json!({"query": "x", "bogus": 1}), &config).is_err()
+			validate_tool_arguments("web_search", &json!({"query": "x", "bogus": 1}), &config)
+				.is_err()
 		);
 		let ask_args = json!({"questions": [{"id": "q1", "question": "Pick?", "options": [{"label": "A"}, {"label": "B"}]}]});
 		assert!(validate_tool_arguments("ask", &ask_args, &config).is_ok());
@@ -3064,7 +3100,12 @@ mod tests {
 			.is_err()
 		);
 		assert!(
-			validate_tool_arguments("ast_edit", &json!({"ops": [{"pat": "a", "out": "b"}], "paths": ["src"]}), &config).is_ok()
+			validate_tool_arguments(
+				"ast_edit",
+				&json!({"ops": [{"pat": "a", "out": "b"}], "paths": ["src"]}),
+				&config
+			)
+			.is_ok()
 		);
 		assert!(
 			validate_tool_arguments(
@@ -3127,9 +3168,20 @@ mod tests {
 			.is_ok()
 		);
 		// Batch A parity: stray empty items on todo view tolerated (todo.ts:83-86).
-		assert!(validate_tool_arguments("todo", &json!({"op": "view", "items": []}), &config).is_ok());
-		assert!(validate_tool_arguments("todo", &json!({"op": "append", "items": []}), &config).is_err());
-		assert!(validate_tool_arguments("eval", &json!({"language": "py", "code": "x", "timeout": 0}), &config).is_ok());
+		assert!(
+			validate_tool_arguments("todo", &json!({"op": "view", "items": []}), &config).is_ok()
+		);
+		assert!(
+			validate_tool_arguments("todo", &json!({"op": "append", "items": []}), &config).is_err()
+		);
+		assert!(
+			validate_tool_arguments(
+				"eval",
+				&json!({"language": "py", "code": "x", "timeout": 0}),
+				&config
+			)
+			.is_ok()
+		);
 	}
 
 	#[test]
@@ -3169,12 +3221,14 @@ mod tests {
 		assert!(after.is_none());
 	}
 
-	use crate::domain::{MessageRole, ModelInfo, ModelResponse, SessionHeader, SessionSummary};
-	use crate::ports::ShellOutput;
+	use crate::{
+		domain::{MessageRole, ModelInfo, ModelResponse, SessionHeader, SessionSummary},
+		ports::ShellOutput,
+	};
 
 	struct MemoryWriter {
 		events: Arc<Mutex<Vec<JournalEvent>>>,
-		seq: u64,
+		seq:    u64,
 	}
 
 	#[async_trait::async_trait]
@@ -3194,6 +3248,7 @@ mod tests {
 		async fn flush(&mut self) -> Result<()> {
 			Ok(())
 		}
+
 		async fn truncate_before(&mut self, seq: u64) -> Result<crate::ports::RewoundJournal> {
 			let mut events = self.events.lock().expect("events");
 			let (keep, text, prompt_id) = crate::ports::rewind_target(&events, seq)?;
@@ -3218,15 +3273,15 @@ mod tests {
 				.expect("sessions")
 				.values()
 				.map(|(header, _)| SessionSummary {
-					id: header.session_id.clone(),
-					created_at: header.created_at,
-					workspace: header.workspace.clone(),
-					title: None,
+					id:               header.session_id.clone(),
+					created_at:       header.created_at,
+					workspace:        header.workspace.clone(),
+					title:            None,
 					last_activity_at: None,
-					file_size_bytes: None,
-					message_count: None,
-					model: None,
-					corrupt: false,
+					file_size_bytes:  None,
+					message_count:    None,
+					model:            None,
+					corrupt:          false,
 				})
 				.collect())
 		}
@@ -3307,7 +3362,7 @@ mod tests {
 
 	struct ScriptedModel {
 		responses: Mutex<std::collections::VecDeque<ModelResponse>>,
-		requests: Arc<Mutex<Vec<Vec<Message>>>>,
+		requests:  Arc<Mutex<Vec<Vec<Message>>>>,
 	}
 
 	#[async_trait::async_trait]
@@ -3318,17 +3373,21 @@ mod tests {
 			_cancel: CancelSignal,
 			_on_delta: DeltaCallback,
 		) -> Result<ModelResponse> {
-			self.requests.lock().expect("requests").push(request.materialized_messages());
+			self
+				.requests
+				.lock()
+				.expect("requests")
+				.push(request.materialized_messages());
 			Ok(self
 				.responses
 				.lock()
 				.expect("responses")
 				.pop_front()
 				.unwrap_or(ModelResponse {
-					text: String::new(),
-					tool_calls: Vec::new(),
-					reasoning: String::new(),
-					usage: None,
+					text:          String::new(),
+					tool_calls:    Vec::new(),
+					reasoning:     String::new(),
+					usage:         None,
 					finish_reason: None,
 				}))
 		}
@@ -3340,10 +3399,10 @@ mod tests {
 
 	#[derive(Default)]
 	struct MemoryWorkspace {
-		files: Mutex<HashMap<String, String>>,
-		external: Vec<(String, String)>,
+		files:          Mutex<HashMap<String, String>>,
+		external:       Vec<(String, String)>,
 		write_failures: Arc<Mutex<std::collections::HashSet<String>>>,
-		removed_files: Arc<Mutex<Vec<String>>>,
+		removed_files:  Arc<Mutex<Vec<String>>>,
 	}
 
 	#[async_trait::async_trait]
@@ -3425,10 +3484,10 @@ mod tests {
 		let mut files = HashMap::new();
 		files.insert("lines.txt".to_string(), "a\r\n\r\nb\nc\n".to_string());
 		let workspace = MemoryWorkspace {
-			files: Mutex::new(files),
-			external: Vec::new(),
+			files:          Mutex::new(files),
+			external:       Vec::new(),
 			write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
-			removed_files: Arc::new(Mutex::new(Vec::new())),
+			removed_files:  Arc::new(Mutex::new(Vec::new())),
 		};
 		// 1-based, byte-faithful (CRLF + trailing newline survive).
 		assert_eq!(
@@ -3476,7 +3535,8 @@ mod tests {
 				.read_text("lines.txt", Some(5), None)
 				.await
 				.expect("beyond EOF"),
-			"Line 5 is beyond end of file (4 lines total). Use :1 to read from the start, or :4 to read the last line."
+			"Line 5 is beyond end of file (4 lines total). Use :1 to read from the start, or :4 to \
+			 read the last line."
 		);
 	}
 
@@ -3491,8 +3551,8 @@ mod tests {
 			_cancel: CancelSignal,
 		) -> Result<ShellOutput> {
 			Ok(ShellOutput {
-				stdout: String::new(),
-				stderr: String::new(),
+				stdout:    String::new(),
+				stderr:    String::new(),
 				exit_code: Some(0),
 				truncated: false,
 				timed_out: false,
@@ -3514,8 +3574,8 @@ mod tests {
 			_cancel: CancelSignal,
 		) -> Result<ShellOutput> {
 			Ok(ShellOutput {
-				stdout: "hello".to_string(),
-				stderr: String::new(),
+				stdout:    "hello".to_string(),
+				stderr:    String::new(),
 				exit_code: Some(0),
 				truncated: false,
 				timed_out: false,
@@ -3536,8 +3596,8 @@ mod tests {
 				on_progress("lo".to_string());
 			}
 			Ok(ShellOutput {
-				stdout: "hello".to_string(),
-				stderr: String::new(),
+				stdout:    "hello".to_string(),
+				stderr:    String::new(),
 				exit_code: Some(0),
 				truncated: false,
 				timed_out: false,
@@ -3730,7 +3790,10 @@ mod tests {
 			let files = self.files.lock().expect("files");
 			let mut preview = crate::ports::AstEditPreview { files_searched: 0, ..Default::default() };
 			for path in files.keys().cloned().collect::<Vec<_>>() {
-				if !paths.iter().any(|p| path == *p || path.starts_with(&format!("{p}/"))) {
+				if !paths
+					.iter()
+					.any(|p| path == *p || path.starts_with(&format!("{p}/")))
+				{
 					continue;
 				}
 				preview.files_searched += 1;
@@ -3830,8 +3893,8 @@ mod tests {
 
 		fn ok_output() -> ShellOutput {
 			ShellOutput {
-				stdout: "ok".to_string(),
-				stderr: String::new(),
+				stdout:    "ok".to_string(),
+				stderr:    String::new(),
 				exit_code: Some(0),
 				truncated: false,
 				timed_out: false,
@@ -3842,17 +3905,22 @@ mod tests {
 
 	/// Shell double returning one canned outcome (bash/eval notice tests).
 	struct CannedShell {
-		stdout: &'static str,
+		stdout:    &'static str,
 		exit_code: Option<i32>,
 		timed_out: bool,
 	}
 
 	#[async_trait::async_trait]
 	impl Shell for CannedShell {
-		async fn exec(&self, _command: &str, _timeout: Option<Duration>, _cancel: CancelSignal) -> Result<ShellOutput> {
+		async fn exec(
+			&self,
+			_command: &str,
+			_timeout: Option<Duration>,
+			_cancel: CancelSignal,
+		) -> Result<ShellOutput> {
 			Ok(ShellOutput {
-				stdout: self.stdout.to_string(),
-				stderr: String::new(),
+				stdout:    self.stdout.to_string(),
+				stderr:    String::new(),
 				exit_code: self.exit_code,
 				truncated: false,
 				timed_out: self.timed_out,
@@ -3869,7 +3937,12 @@ mod tests {
 
 	#[async_trait::async_trait]
 	impl Shell for CancelFlipShell {
-		async fn exec(&self, _command: &str, _timeout: Option<Duration>, _cancel: CancelSignal) -> Result<ShellOutput> {
+		async fn exec(
+			&self,
+			_command: &str,
+			_timeout: Option<Duration>,
+			_cancel: CancelSignal,
+		) -> Result<ShellOutput> {
 			let _ = self.flip.send(true);
 			Err(ApiError::cancelled())
 		}
@@ -3901,7 +3974,7 @@ mod tests {
 			Vec::new(),
 			Arc::new(ScriptedModel {
 				responses: Mutex::new(std::collections::VecDeque::new()),
-				requests: Arc::new(Mutex::new(Vec::new())),
+				requests:  Arc::new(Mutex::new(Vec::new())),
 			}),
 			workspace,
 			"test".to_string(),
@@ -3921,14 +3994,18 @@ mod tests {
 
 	impl Policy for NamedPolicy {
 		fn evaluate(&self, tool: &str, _args: &Value) -> PolicyAction {
-			if tool == self.0 { self.1 } else { PolicyAction::Allow }
+			if tool == self.0 {
+				self.1
+			} else {
+				PolicyAction::Allow
+			}
 		}
 	}
 
 	/// Approval port that records every prompt and answers from a
 	/// shared, test-switchable decision.
 	struct RecordingApproval {
-		prompts: Arc<Mutex<Vec<ApprovalPrompt>>>,
+		prompts:  Arc<Mutex<Vec<ApprovalPrompt>>>,
 		decision: Arc<Mutex<ApprovalDecision>>,
 	}
 
@@ -3948,14 +4025,15 @@ mod tests {
 	}
 
 	fn xd_actor(policy: Arc<dyn Policy>, approval: Arc<dyn ApprovalPort>) -> SessionActor {
-		let initial: HashMap<String, String> =
-			[("a.txt".to_string(), "foo".to_string())].into_iter().collect();
+		let initial: HashMap<String, String> = [("a.txt".to_string(), "foo".to_string())]
+			.into_iter()
+			.collect();
 		let mut actor = batch_a_actor(
 			Arc::new(MemoryWorkspace {
-				files: Mutex::new(initial.clone()),
-				external: Vec::new(),
+				files:          Mutex::new(initial.clone()),
+				external:       Vec::new(),
 				write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
-				removed_files: Arc::new(Mutex::new(Vec::new())),
+				removed_files:  Arc::new(Mutex::new(Vec::new())),
 			}),
 			Arc::new(MemoryShell),
 			Arc::new(MemoryFileSearch { files: Mutex::new(initial) }),
@@ -3967,10 +4045,8 @@ mod tests {
 
 	#[tokio::test]
 	async fn xd_dispatch_denied_bash_is_blocked_before_execution() {
-		let mut actor = xd_actor(
-			Arc::new(NamedPolicy("bash", PolicyAction::Deny)),
-			Arc::new(AllowApproval),
-		);
+		let mut actor =
+			xd_actor(Arc::new(NamedPolicy("bash", PolicyAction::Deny)), Arc::new(AllowApproval));
 		let (_tx, cancel) = watch::channel(false);
 		let error = actor
 			.execute_tool_inner(
@@ -3991,7 +4067,7 @@ mod tests {
 		let mut actor = xd_actor(
 			Arc::new(NamedPolicy("bash", PolicyAction::Ask)),
 			Arc::new(RecordingApproval {
-				prompts: Arc::clone(&prompts),
+				prompts:  Arc::clone(&prompts),
 				decision: Arc::clone(&decision),
 			}),
 		);
@@ -4102,7 +4178,7 @@ mod tests {
 		let mut actor = xd_actor(
 			Arc::new(DenyAll),
 			Arc::new(RecordingApproval {
-				prompts: Arc::clone(&prompts),
+				prompts:  Arc::clone(&prompts),
 				decision: Arc::new(Mutex::new(ApprovalDecision::Allow)),
 			}),
 		);
@@ -4155,10 +4231,10 @@ mod tests {
 				_on_delta: DeltaCallback,
 			) -> Result<ModelResponse> {
 				Ok(ModelResponse {
-					text: String::new(),
-					tool_calls: Vec::new(),
-					reasoning: String::new(),
-					usage: None,
+					text:          String::new(),
+					tool_calls:    Vec::new(),
+					reasoning:     String::new(),
+					usage:         None,
 					finish_reason: None,
 				})
 			}
@@ -4188,13 +4264,13 @@ mod tests {
 	async fn ast_edit_queue_newest_first_reject_empty_and_retain_failed() {
 		let initial: HashMap<String, String> =
 			[("a.txt".to_string(), "foo".to_string()), ("b.txt".to_string(), "baz".to_string())]
-		.into_iter()
-		.collect();
+				.into_iter()
+				.collect();
 		let workspace = Arc::new(MemoryWorkspace {
-			files: Mutex::new(initial.clone()),
-			external: Vec::new(),
+			files:          Mutex::new(initial.clone()),
+			external:       Vec::new(),
 			write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
-			removed_files: Arc::new(Mutex::new(Vec::new())),
+			removed_files:  Arc::new(Mutex::new(Vec::new())),
 		});
 		let file_search = Arc::new(MemoryFileSearch { files: Mutex::new(initial) });
 		let mut actor = batch_a_actor(workspace.clone(), Arc::new(MemoryShell), file_search.clone());
@@ -4239,7 +4315,12 @@ mod tests {
 			.await
 			.expect("reject empty");
 		assert!(rejected_empty.ok, "reject-empty succeeds: {rejected_empty:?}");
-		assert!(rejected_empty.content.expect("content").contains("Nothing to reject"));
+		assert!(
+			rejected_empty
+				.content
+				.expect("content")
+				.contains("Nothing to reject")
+		);
 		// A failed file stays pending (only the failed remainder).
 		{
 			let mut ws_files = workspace.files.lock().expect("files");
@@ -4251,7 +4332,11 @@ mod tests {
 			fs_files.insert("a.txt".to_string(), "foo".to_string());
 			fs_files.insert("b.txt".to_string(), "foo".to_string());
 		}
-		workspace.write_failures.lock().expect("failures").insert("b.txt".to_string());
+		workspace
+			.write_failures
+			.lock()
+			.expect("failures")
+			.insert("b.txt".to_string());
 		actor
 			.execute_tool_inner(
 				"ast_edit",
@@ -4333,7 +4418,10 @@ mod tests {
 	#[test]
 	fn eval_timeout_zero_disables_deadline() {
 		assert_eq!(eval_timeout_duration(&json!({"timeout": 0})).expect("zero"), Duration::ZERO);
-		assert_eq!(eval_timeout_duration(&json!({"timeout": 3})).expect("3s"), Duration::from_secs(3));
+		assert_eq!(
+			eval_timeout_duration(&json!({"timeout": 3})).expect("3s"),
+			Duration::from_secs(3)
+		);
 		assert_eq!(eval_timeout_duration(&json!({})).expect("default"), Duration::from_secs(30));
 		assert_eq!(
 			eval_timeout_duration(&json!({"timeout": 99999})).expect("clamped"),
@@ -4394,8 +4482,12 @@ mod tests {
 	fn validate_allows_whitespace_only_edit_old_and_grep_pattern() {
 		let config = EngineConfig::default();
 		assert!(
-			validate_tool_arguments("edit", &json!({"path": "a.txt", "old": " ", "new": "x"}), &config)
-				.is_ok(),
+			validate_tool_arguments(
+				"edit",
+				&json!({"path": "a.txt", "old": " ", "new": "x"}),
+				&config
+			)
+			.is_ok(),
 			"whitespace-only old allowed"
 		);
 		assert!(
@@ -4458,7 +4550,8 @@ mod tests {
 			Arc::new(MemoryShell),
 			Arc::new(MemoryFileSearch::default()),
 		);
-		let result = actor.execute_todo(&json!({"op": "init", "list": [{"phase": "", "items": ["task one"]}]}));
+		let result =
+			actor.execute_todo(&json!({"op": "init", "list": [{"phase": "", "items": ["task one"]}]}));
 		assert!(result.ok, "init with empty phase executes: {result:?}");
 		let details = result.details.expect("details");
 		assert_eq!(details["phases"][0]["name"], json!(""), "empty phase name kept: {details}");
@@ -4475,7 +4568,8 @@ mod tests {
 			)
 		};
 		// Bash nonzero exit with output: blank line + OMP notice.
-		let mut actor = actor_with(CannedShell { stdout: "oops", exit_code: Some(3), timed_out: false });
+		let mut actor =
+			actor_with(CannedShell { stdout: "oops", exit_code: Some(3), timed_out: false });
 		let execution = actor
 			.execute_tool_inner("bash", &json!({"command": "false"}), &cancel, "")
 			.await
@@ -4483,30 +4577,42 @@ mod tests {
 		assert!(!execution.ok, "nonzero bash fails: {execution:?}");
 		assert_eq!(execution.content.expect("content"), "oops\n\nCommand exited with code 3");
 		// Bash nonzero exit without output keeps the "(no output)" body.
-		let mut actor = actor_with(CannedShell { stdout: "", exit_code: Some(3), timed_out: false });
+		let mut actor =
+			actor_with(CannedShell { stdout: "", exit_code: Some(3), timed_out: false });
 		let execution = actor
 			.execute_tool_inner("bash", &json!({"command": "false"}), &cancel, "")
 			.await
 			.expect("bash nonzero empty");
 		assert_eq!(execution.content.expect("content"), "(no output)\n\nCommand exited with code 3");
 		// Bash timeout: bracketed seconds line from the requested timeout.
-		let mut actor = actor_with(CannedShell { stdout: "partial", exit_code: None, timed_out: true });
+		let mut actor =
+			actor_with(CannedShell { stdout: "partial", exit_code: None, timed_out: true });
 		let execution = actor
 			.execute_tool_inner("bash", &json!({"command": "sleep 99", "timeout": 5}), &cancel, "")
 			.await
 			.expect("bash timeout");
 		assert!(!execution.ok, "timed-out bash fails: {execution:?}");
-		assert_eq!(execution.content.expect("content"), "partial\n\n[Command timed out after 5 seconds]");
+		assert_eq!(
+			execution.content.expect("content"),
+			"partial\n\n[Command timed out after 5 seconds]"
+		);
 		// Eval nonzero exit without output: the notice stands alone.
-		let mut actor = actor_with(CannedShell { stdout: "", exit_code: Some(2), timed_out: false });
+		let mut actor =
+			actor_with(CannedShell { stdout: "", exit_code: Some(2), timed_out: false });
 		let execution = actor
-			.execute_tool_inner("eval", &json!({"language": "py", "code": "raise SystemExit(2)"}), &cancel, "")
+			.execute_tool_inner(
+				"eval",
+				&json!({"language": "py", "code": "raise SystemExit(2)"}),
+				&cancel,
+				"",
+			)
 			.await
 			.expect("eval nonzero");
 		assert!(!execution.ok, "nonzero eval fails: {execution:?}");
 		assert_eq!(execution.content.expect("content"), "Command exited with code 2");
 		// Eval timeout: bracketed line with the eval timeout (default-parsed 7s).
-		let mut actor = actor_with(CannedShell { stdout: "partial", exit_code: None, timed_out: true });
+		let mut actor =
+			actor_with(CannedShell { stdout: "partial", exit_code: None, timed_out: true });
 		let execution = actor
 			.execute_tool_inner(
 				"eval",
@@ -4516,7 +4622,10 @@ mod tests {
 			)
 			.await
 			.expect("eval timeout");
-		assert_eq!(execution.content.expect("content"), "partial\n\n[Command timed out after 7 seconds]");
+		assert_eq!(
+			execution.content.expect("content"),
+			"partial\n\n[Command timed out after 7 seconds]"
+		);
 	}
 
 	#[tokio::test]
@@ -4525,10 +4634,10 @@ mod tests {
 		// host-removed and no longer in the workspace.
 		let removed = Arc::new(Mutex::new(Vec::new()));
 		let workspace = Arc::new(MemoryWorkspace {
-			files: Mutex::new(HashMap::new()),
-			external: Vec::new(),
+			files:          Mutex::new(HashMap::new()),
+			external:       Vec::new(),
 			write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
-			removed_files: Arc::clone(&removed),
+			removed_files:  Arc::clone(&removed),
 		});
 		let (_tx, cancel) = watch::channel(false);
 		let mut actor = batch_a_actor(
@@ -4547,7 +4656,11 @@ mod tests {
 			assert!(removed[0].starts_with(".aragent-tmp/eval-"), "temp cell path: {}", removed[0]);
 			assert!(removed[0].ends_with(".py"), "temp cell suffix: {}", removed[0]);
 			assert!(
-				!workspace.files.lock().expect("files").contains_key(&removed[0]),
+				!workspace
+					.files
+					.lock()
+					.expect("files")
+					.contains_key(&removed[0]),
 				"temp cell gone after success"
 			);
 		}
@@ -4556,10 +4669,10 @@ mod tests {
 		// shell rm) and the error must surface as cancelled.
 		let removed = Arc::new(Mutex::new(Vec::new()));
 		let workspace = Arc::new(MemoryWorkspace {
-			files: Mutex::new(HashMap::new()),
-			external: Vec::new(),
+			files:          Mutex::new(HashMap::new()),
+			external:       Vec::new(),
 			write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
-			removed_files: Arc::clone(&removed),
+			removed_files:  Arc::clone(&removed),
 		});
 		let (tx, cancel) = watch::channel(false);
 		let mut actor = batch_a_actor(
@@ -4576,24 +4689,26 @@ mod tests {
 		assert_eq!(removed.len(), 1, "cleanup after cancel: {removed:?}");
 		assert!(removed[0].starts_with(".aragent-tmp/eval-"), "temp cell path: {}", removed[0]);
 		assert!(
-			!workspace.files.lock().expect("files").contains_key(&removed[0]),
+			!workspace
+				.files
+				.lock()
+				.expect("files")
+				.contains_key(&removed[0]),
 			"temp cell gone after cancel"
 		);
 	}
 
 	#[tokio::test]
 	async fn ast_edit_resolve_rechecks_hash_per_file_and_applies_the_rest() {
-		let initial: HashMap<String, String> = [
-			("a.txt".to_string(), "foo".to_string()),
-			("b.txt".to_string(), "foo".to_string()),
-		]
-		.into_iter()
-		.collect();
+		let initial: HashMap<String, String> =
+			[("a.txt".to_string(), "foo".to_string()), ("b.txt".to_string(), "foo".to_string())]
+				.into_iter()
+				.collect();
 		let workspace = Arc::new(MemoryWorkspace {
-			files: Mutex::new(initial.clone()),
-			external: Vec::new(),
+			files:          Mutex::new(initial.clone()),
+			external:       Vec::new(),
 			write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
-			removed_files: Arc::new(Mutex::new(Vec::new())),
+			removed_files:  Arc::new(Mutex::new(Vec::new())),
 		});
 		let file_search = Arc::new(MemoryFileSearch { files: Mutex::new(initial) });
 		let mut actor = batch_a_actor(workspace.clone(), Arc::new(MemoryShell), file_search);
@@ -4609,16 +4724,33 @@ mod tests {
 			.expect("stage both");
 		// b.txt changes between preview and resolve (TOCTOU): only b is
 		// retained as failed; a still applies.
-		workspace.files.lock().expect("files").insert("b.txt".to_string(), "changed".to_string());
+		workspace
+			.files
+			.lock()
+			.expect("files")
+			.insert("b.txt".to_string(), "changed".to_string());
 		let resolved = actor
-			.execute_tool_inner("write", &json!({"path": "xd://resolve", "content": "why"}), &cancel, "")
+			.execute_tool_inner(
+				"write",
+				&json!({"path": "xd://resolve", "content": "why"}),
+				&cancel,
+				"",
+			)
 			.await
 			.expect("resolve");
 		assert!(!resolved.ok, "stale file makes apply partial: {resolved:?}");
 		assert_eq!(workspace.files.lock().expect("files")["a.txt"], "bar", "fresh file applied");
-		assert_eq!(workspace.files.lock().expect("files")["b.txt"], "changed", "stale file untouched");
+		assert_eq!(
+			workspace.files.lock().expect("files")["b.txt"],
+			"changed",
+			"stale file untouched"
+		);
 		assert_eq!(actor.ast_pending.lock().unwrap().len(), 1, "preview retained");
-		assert_eq!(actor.ast_pending.lock().unwrap()[0].files.len(), 1, "only the stale file retained");
+		assert_eq!(
+			actor.ast_pending.lock().unwrap()[0].files.len(),
+			1,
+			"only the stale file retained"
+		);
 		assert_eq!(actor.ast_pending.lock().unwrap()[0].files[0].path, "b.txt");
 		let content = resolved.content.expect("content");
 		assert!(content.contains("changed since preview"), "stale reason named: {content}");
@@ -4664,10 +4796,10 @@ mod tests {
 		let sink_events = Arc::new(Mutex::new(Vec::new()));
 		let requests = Arc::new(Mutex::new(Vec::new()));
 		let empty = || ModelResponse {
-			text: String::new(),
-			tool_calls: Vec::new(),
-			reasoning: String::new(),
-			usage: None,
+			text:          String::new(),
+			tool_calls:    Vec::new(),
+			reasoning:     String::new(),
+			usage:         None,
 			finish_reason: None,
 		};
 		let mut responses = std::collections::VecDeque::new();
@@ -4675,10 +4807,10 @@ mod tests {
 		responses.push_back(empty());
 		responses.push_back(empty());
 		responses.push_back(ModelResponse {
-			text: "ok".to_string(),
-			tool_calls: Vec::new(),
-			reasoning: String::new(),
-			usage: None,
+			text:          "ok".to_string(),
+			tool_calls:    Vec::new(),
+			reasoning:     String::new(),
+			usage:         None,
 			finish_reason: None,
 		});
 		// Turn 2: three empty stops hit the cap; the turn fails
@@ -4691,7 +4823,7 @@ mod tests {
 			store.clone(),
 			Arc::new(ScriptedModel {
 				responses: Mutex::new(responses),
-				requests: Arc::clone(&requests),
+				requests:  Arc::clone(&requests),
 			}),
 			Arc::new(MemoryWorkspace::default()),
 			Arc::new(MemoryShell),
@@ -4855,10 +4987,10 @@ mod tests {
 					return Err(ApiError::conflict("409 from provider"));
 				}
 				Ok(ModelResponse {
-					text: "ok".to_string(),
-					tool_calls: Vec::new(),
-					reasoning: String::new(),
-					usage: None,
+					text:          "ok".to_string(),
+					tool_calls:    Vec::new(),
+					reasoning:     String::new(),
+					usage:         None,
 					finish_reason: Some("stop".to_string()),
 				})
 			}
@@ -4909,10 +5041,10 @@ mod tests {
 		let mut responses = std::collections::VecDeque::new();
 		for reasoning in ["t1", "t2", "t3"] {
 			responses.push_back(ModelResponse {
-				text: String::new(),
-				tool_calls: Vec::new(),
-				reasoning: reasoning.to_string(),
-				usage: Some(usage()),
+				text:          String::new(),
+				tool_calls:    Vec::new(),
+				reasoning:     reasoning.to_string(),
+				usage:         Some(usage()),
 				finish_reason: Some("stop".to_string()),
 			});
 		}
@@ -4921,7 +5053,7 @@ mod tests {
 			store.clone(),
 			Arc::new(ScriptedModel {
 				responses: Mutex::new(responses),
-				requests: Arc::clone(&requests),
+				requests:  Arc::clone(&requests),
 			}),
 			Arc::new(MemoryWorkspace::default()),
 			Arc::new(MemoryShell),
@@ -5009,28 +5141,28 @@ mod tests {
 		let requests = Arc::new(Mutex::new(Vec::new()));
 		let mut responses = std::collections::VecDeque::new();
 		responses.push_back(ModelResponse {
-			text: String::new(),
-			tool_calls: vec![
+			text:          String::new(),
+			tool_calls:    vec![
 				ToolCall {
-					id: "c1".to_string(),
-					name: "think".to_string(),
+					id:        "c1".to_string(),
+					name:      "think".to_string(),
 					arguments: json!({"thoughts": "first"}),
 				},
 				ToolCall {
-					id: "c2".to_string(),
-					name: "think".to_string(),
+					id:        "c2".to_string(),
+					name:      "think".to_string(),
 					arguments: json!({"thoughts": "second"}),
 				},
 			],
-			reasoning: String::new(),
-			usage: None,
+			reasoning:     String::new(),
+			usage:         None,
 			finish_reason: Some("stop".to_string()),
 		});
 		responses.push_back(ModelResponse {
-			text: "after steer".to_string(),
-			tool_calls: Vec::new(),
-			reasoning: String::new(),
-			usage: None,
+			text:          "after steer".to_string(),
+			tool_calls:    Vec::new(),
+			reasoning:     String::new(),
+			usage:         None,
 			finish_reason: Some("stop".to_string()),
 		});
 		let entered = Arc::new(AtomicBool::new(false));
@@ -5040,7 +5172,7 @@ mod tests {
 			store.clone(),
 			Arc::new(ScriptedModel {
 				responses: Mutex::new(responses),
-				requests: Arc::clone(&requests),
+				requests:  Arc::clone(&requests),
 			}),
 			Arc::new(MemoryWorkspace::default()),
 			Arc::new(MemoryShell),
@@ -5121,8 +5253,8 @@ mod tests {
 				self.entered.store(true, Ordering::SeqCst);
 				self.release.notified().await;
 				Ok(ShellOutput {
-					stdout: "done-output".to_string(),
-					stderr: String::new(),
+					stdout:    "done-output".to_string(),
+					stderr:    String::new(),
 					exit_code: Some(0),
 					truncated: false,
 					timed_out: false,
@@ -5134,14 +5266,14 @@ mod tests {
 		let requests = Arc::new(Mutex::new(Vec::new()));
 		let mut responses = std::collections::VecDeque::new();
 		responses.push_back(ModelResponse {
-			text: String::new(),
-			tool_calls: vec![ToolCall {
-				id: "c1".to_string(),
-				name: "bash".to_string(),
+			text:          String::new(),
+			tool_calls:    vec![ToolCall {
+				id:        "c1".to_string(),
+				name:      "bash".to_string(),
 				arguments: json!({"command": "echo hi"}),
 			}],
-			reasoning: String::new(),
-			usage: None,
+			reasoning:     String::new(),
+			usage:         None,
 			finish_reason: Some("stop".to_string()),
 		});
 		let entered = Arc::new(AtomicBool::new(false));
@@ -5151,7 +5283,7 @@ mod tests {
 			store.clone(),
 			Arc::new(ScriptedModel {
 				responses: Mutex::new(responses),
-				requests: Arc::clone(&requests),
+				requests:  Arc::clone(&requests),
 			}),
 			Arc::new(MemoryWorkspace::default()),
 			Arc::new(GatedShell { entered: Arc::clone(&entered), release: Arc::clone(&release) }),
@@ -5240,7 +5372,7 @@ mod tests {
 			store.clone(),
 			Arc::new(ScriptedModel {
 				responses: Mutex::new(responses),
-				requests: Arc::clone(&requests),
+				requests:  Arc::clone(&requests),
 			}),
 			Arc::new(MemoryWorkspace::default()),
 			Arc::new(MemoryShell),
@@ -5269,7 +5401,7 @@ mod tests {
 		assert_eq!(requests.lock().expect("requests").len(), 1, "ask abort ends the turn");
 		let events = stored_events(&store, &session_id);
 		let results: Vec<&ToolResultData> = events
-				.iter()
+			.iter()
 			.filter_map(|event| match &event.kind {
 				EventKind::ToolResult { data, .. } => Some(data),
 				_ => None,
@@ -5294,8 +5426,8 @@ mod tests {
 	#[tokio::test]
 	async fn prompt_during_turn_steers_into_same_turn() {
 		struct GatedFirstModel {
-			release: Arc<tokio::sync::Notify>,
-			calls: Arc<Mutex<usize>>,
+			release:  Arc<tokio::sync::Notify>,
+			calls:    Arc<Mutex<usize>>,
 			requests: Arc<Mutex<Vec<Vec<Message>>>>,
 		}
 		#[async_trait::async_trait]
@@ -5312,15 +5444,23 @@ mod tests {
 					*calls += 1;
 					call
 				};
-				self.requests.lock().expect("requests").push(request.materialized_messages());
+				self
+					.requests
+					.lock()
+					.expect("requests")
+					.push(request.materialized_messages());
 				if call == 0 {
 					self.release.notified().await;
 				}
 				Ok(ModelResponse {
-					text: if call == 0 { "one".to_string() } else { "ok".to_string() },
-					tool_calls: Vec::new(),
-					reasoning: String::new(),
-					usage: None,
+					text:          if call == 0 {
+						"one".to_string()
+					} else {
+						"ok".to_string()
+					},
+					tool_calls:    Vec::new(),
+					reasoning:     String::new(),
+					usage:         None,
 					finish_reason: Some("stop".to_string()),
 				})
 			}
@@ -5337,8 +5477,8 @@ mod tests {
 		let host = AppHost::new(
 			store_dyn,
 			Arc::new(GatedFirstModel {
-				release: Arc::clone(&release),
-				calls: Arc::new(Mutex::new(0)),
+				release:  Arc::clone(&release),
+				calls:    Arc::new(Mutex::new(0)),
 				requests: Arc::clone(&requests),
 			}),
 			Arc::new(MemoryWorkspace::default()),
@@ -5349,7 +5489,10 @@ mod tests {
 			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
 			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 		);
-		let created = host.execute("session.create", json!({})).await.expect("create session");
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create session");
 		let session_id = created["session"]["header"]["session_id"]
 			.as_str()
 			.expect("session id")
@@ -5361,8 +5504,10 @@ mod tests {
 			)
 			.await
 			.expect("first prompt");
-		let running_turn_id =
-			first["turn_id"].as_str().expect("first turn_id").to_string();
+		let running_turn_id = first["turn_id"]
+			.as_str()
+			.expect("first turn_id")
+			.to_string();
 		// Deterministic gate: wait until model call 0 has been recorded
 		// (it then blocks on the release notify, storing the permit).
 		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -5385,12 +5530,13 @@ mod tests {
 			"steer replies with the running turn id: {steer}"
 		);
 		// Duplicate of the queued steer resolves idempotently.
-		host.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
-		)
-		.await
-		.expect("duplicate steer prompt accepted");
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
+			)
+			.await
+			.expect("duplicate steer prompt accepted");
 		assert_eq!(
 			requests.lock().expect("requests").len(),
 			1,
@@ -5414,12 +5560,13 @@ mod tests {
 		// One turn total: both user messages journaled under the running
 		// turn id, exactly one turn.finished. Duplicate after absorption
 		// resolves to the same journaled steer (no re-journal).
-		host.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
-		)
-		.await
-		.expect("post-absorption duplicate accepted");
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
+			)
+			.await
+			.expect("post-absorption duplicate accepted");
 		let events = stored_events(&store, &session_id);
 		let user_turns: Vec<&str> = events
 			.iter()
@@ -5445,8 +5592,8 @@ mod tests {
 	#[tokio::test]
 	async fn cancel_during_steer_drops_queued_message_and_prompt_id_retryable() {
 		struct GateFirstModel {
-			release: Arc<tokio::sync::Notify>,
-			calls: Arc<Mutex<usize>>,
+			release:  Arc<tokio::sync::Notify>,
+			calls:    Arc<Mutex<usize>>,
 			requests: Arc<Mutex<Vec<Vec<Message>>>>,
 		}
 		#[async_trait::async_trait]
@@ -5463,15 +5610,23 @@ mod tests {
 					*calls += 1;
 					call
 				};
-				self.requests.lock().expect("requests").push(request.materialized_messages());
+				self
+					.requests
+					.lock()
+					.expect("requests")
+					.push(request.materialized_messages());
 				if call == 0 {
 					self.release.notified().await;
 				}
 				Ok(ModelResponse {
-					text: if call == 0 { "one".to_string() } else { "ok".to_string() },
-					tool_calls: Vec::new(),
-					reasoning: String::new(),
-					usage: None,
+					text:          if call == 0 {
+						"one".to_string()
+					} else {
+						"ok".to_string()
+					},
+					tool_calls:    Vec::new(),
+					reasoning:     String::new(),
+					usage:         None,
 					finish_reason: Some("stop".to_string()),
 				})
 			}
@@ -5488,8 +5643,8 @@ mod tests {
 		let host = AppHost::new(
 			store_dyn,
 			Arc::new(GateFirstModel {
-				release: Arc::clone(&release),
-				calls: Arc::new(Mutex::new(0)),
+				release:  Arc::clone(&release),
+				calls:    Arc::new(Mutex::new(0)),
 				requests: Arc::clone(&requests),
 			}),
 			Arc::new(MemoryWorkspace::default()),
@@ -5500,9 +5655,14 @@ mod tests {
 			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
 			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 		);
-		let created = host.execute("session.create", json!({})).await.expect("create session");
-		let session_id =
-			created["session"]["header"]["session_id"].as_str().expect("session id").to_string();
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create session");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
 		let first = host
 			.execute(
 				"turn.prompt",
@@ -5510,7 +5670,10 @@ mod tests {
 			)
 			.await
 			.expect("first prompt");
-		let running_turn_id = first["turn_id"].as_str().expect("first turn_id").to_string();
+		let running_turn_id = first["turn_id"]
+			.as_str()
+			.expect("first turn_id")
+			.to_string();
 		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
 		while requests.lock().expect("requests").is_empty() {
 			assert!(std::time::Instant::now() < deadline, "first model call did not start");
@@ -5520,13 +5683,15 @@ mod tests {
 		// gated model call returns: per OMP abort semantics
 		// (clearQueue({forInterrupt})) the queued steer is dropped, not
 		// executed as a follow-up, and its prompt_id becomes retryable.
-		host.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
-		)
-		.await
-		.expect("steer prompt accepted");
-		host.execute("turn.cancel", json!({"session_id": session_id}))
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
+			)
+			.await
+			.expect("steer prompt accepted");
+		host
+			.execute("turn.cancel", json!({"session_id": session_id}))
 			.await
 			.expect("cancel accepted");
 		release.notify_one();
@@ -5536,12 +5701,13 @@ mod tests {
 			assert_eq!(recorded.len(), 1, "cancelled turn only; queued steer dropped");
 		}
 		// prompt_id p2 is retryable after the abort-drop: resend runs a fresh turn.
-		host.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
-		)
-		.await
-		.expect("resend after abort-drop accepted");
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
+			)
+			.await
+			.expect("resend after abort-drop accepted");
 		wait_for_terminal(&sink_events, 2).await;
 		let recorded = requests.lock().expect("requests");
 		assert_eq!(recorded.len(), 2, "cancelled turn plus retried prompt call");
@@ -5562,11 +5728,7 @@ mod tests {
 			})
 			.collect();
 		assert_eq!(user_turns.len(), 1, "steer journaled exactly once: {user_turns:?}");
-		assert_ne!(
-			user_turns[0],
-			running_turn_id.as_str(),
-			"retried prompt runs as its own turn"
-		);
+		assert_ne!(user_turns[0], running_turn_id.as_str(), "retried prompt runs as its own turn");
 		let statuses: Vec<TurnStatus> = events
 			.iter()
 			.filter_map(|event| match &event.kind {
@@ -5581,8 +5743,8 @@ mod tests {
 	#[tokio::test]
 	async fn queue_list_and_drop_remove_queued_steer_and_keep_fifo() {
 		struct GateFirstModel {
-			release: Arc<tokio::sync::Notify>,
-			calls: Arc<Mutex<usize>>,
+			release:  Arc<tokio::sync::Notify>,
+			calls:    Arc<Mutex<usize>>,
 			requests: Arc<Mutex<Vec<Vec<Message>>>>,
 		}
 		#[async_trait::async_trait]
@@ -5599,15 +5761,23 @@ mod tests {
 					*calls += 1;
 					call
 				};
-				self.requests.lock().expect("requests").push(request.materialized_messages());
+				self
+					.requests
+					.lock()
+					.expect("requests")
+					.push(request.materialized_messages());
 				if call == 0 {
 					self.release.notified().await;
 				}
 				Ok(ModelResponse {
-					text: if call == 0 { "one".to_string() } else { "ok".to_string() },
-					tool_calls: Vec::new(),
-					reasoning: String::new(),
-					usage: None,
+					text:          if call == 0 {
+						"one".to_string()
+					} else {
+						"ok".to_string()
+					},
+					tool_calls:    Vec::new(),
+					reasoning:     String::new(),
+					usage:         None,
 					finish_reason: Some("stop".to_string()),
 				})
 			}
@@ -5624,8 +5794,8 @@ mod tests {
 		let host = AppHost::new(
 			store_dyn,
 			Arc::new(GateFirstModel {
-				release: Arc::clone(&release),
-				calls: Arc::new(Mutex::new(0)),
+				release:  Arc::clone(&release),
+				calls:    Arc::new(Mutex::new(0)),
 				requests: Arc::clone(&requests),
 			}),
 			Arc::new(MemoryWorkspace::default()),
@@ -5636,27 +5806,34 @@ mod tests {
 			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
 			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 		);
-		let created = host.execute("session.create", json!({})).await.expect("create session");
-		let session_id =
-			created["session"]["header"]["session_id"].as_str().expect("session id").to_string();
-		host.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "first", "model": "m"}),
-		)
-		.await
-		.expect("first prompt");
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create session");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "first", "model": "m"}),
+			)
+			.await
+			.expect("first prompt");
 		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
 		while requests.lock().expect("requests").is_empty() {
 			assert!(std::time::Instant::now() < deadline, "first model call did not start");
 			tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 		}
 		for (prompt_id, text) in [("p2", "drop-me"), ("p3", "keep-me")] {
-			host.execute(
-				"turn.prompt",
-				json!({"session_id": session_id, "prompt_id": prompt_id, "text": text, "model": "m"}),
-			)
-			.await
-			.expect("steer prompt accepted");
+			host
+				.execute(
+					"turn.prompt",
+					json!({"session_id": session_id, "prompt_id": prompt_id, "text": text, "model": "m"}),
+				)
+				.await
+				.expect("steer prompt accepted");
 		}
 		let listed = host
 			.execute("queue.list", json!({"session_id": session_id}))
@@ -5670,7 +5847,11 @@ mod tests {
 			.collect();
 		assert_eq!(ids, vec!["p2", "p3"], "queue.list is FIFO: {listed}");
 		assert_eq!(listed["queue"][0]["text"], "drop-me");
-		assert!(listed["queue"][0]["turn_id"].as_str().is_some_and(|id| !id.is_empty()));
+		assert!(
+			listed["queue"][0]["turn_id"]
+				.as_str()
+				.is_some_and(|id| !id.is_empty())
+		);
 
 		let dropped = host
 			.execute("queue.drop", json!({"session_id": session_id, "prompt_id": "p2"}))
@@ -5684,12 +5865,13 @@ mod tests {
 		assert_eq!(dropped_again["dropped"], false, "second drop is a no-op: {dropped_again}");
 		// prompt_id p2 is retryable after the drop (seq-None record gone):
 		// it re-queues behind p3.
-		host.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p2", "text": "drop-me", "model": "m"}),
-		)
-		.await
-		.expect("resend after drop accepted");
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p2", "text": "drop-me", "model": "m"}),
+			)
+			.await
+			.expect("resend after drop accepted");
 		let listed = host
 			.execute("queue.list", json!({"session_id": session_id}))
 			.await
@@ -5743,10 +5925,10 @@ mod tests {
 			) -> Result<ModelResponse> {
 				self.release.notified().await;
 				Ok(ModelResponse {
-					text: "ok".to_string(),
-					tool_calls: Vec::new(),
-					reasoning: String::new(),
-					usage: None,
+					text:          "ok".to_string(),
+					tool_calls:    Vec::new(),
+					reasoning:     String::new(),
+					usage:         None,
 					finish_reason: Some("stop".to_string()),
 				})
 			}
@@ -5770,13 +5952,22 @@ mod tests {
 			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
 			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 		);
-		let created = host.execute("session.create", json!({})).await.expect("create session");
-		let session_id =
-			created["session"]["header"]["session_id"].as_str().expect("session id").to_string();
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create session");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
 		let status = |id: &str| {
 			let host = Arc::clone(&host);
 			let id = id.to_string();
-			async move { host.execute("session.status", json!({"session_id": id})).await }
+			async move {
+				host
+					.execute("session.status", json!({"session_id": id}))
+					.await
+			}
 		};
 		let idle = status(&session_id).await.expect("status idle");
 		// Idle matched actor: running=false WITH the active/match
@@ -5848,8 +6039,7 @@ mod tests {
 			std::future::pending::<()>().await;
 		});
 		let started = std::time::Instant::now();
-		let view =
-			status_view_with_timeout(&tx, std::time::Duration::from_millis(30)).await;
+		let view = status_view_with_timeout(&tx, std::time::Duration::from_millis(30)).await;
 		assert!(view.is_none(), "wedged actor probe must time out, not hang");
 		assert!(
 			started.elapsed() < std::time::Duration::from_secs(1),
@@ -5862,10 +6052,8 @@ mod tests {
 		let (tx, mut rx) = mpsc::channel::<ActorCommand>(1);
 		tokio::spawn(async move {
 			if let Some(ActorCommand::Status { reply }) = rx.recv().await {
-				let _ = reply.send(SessionStatusView {
-					running: true,
-					turn_id: Some("t1".to_string()),
-				});
+				let _ =
+					reply.send(SessionStatusView { running: true, turn_id: Some("t1".to_string()) });
 			}
 		});
 		let view = status_view_with_timeout(&tx, std::time::Duration::from_secs(2))
@@ -5878,7 +6066,9 @@ mod tests {
 		let (tx, rx) = mpsc::channel::<ActorCommand>(1);
 		drop(rx);
 		assert!(
-			status_view_with_timeout(&tx, std::time::Duration::from_secs(2)).await.is_none()
+			status_view_with_timeout(&tx, std::time::Duration::from_secs(2))
+				.await
+				.is_none()
 		);
 	}
 
@@ -5897,10 +6087,10 @@ mod tests {
 			) -> Result<ModelResponse> {
 				self.release.notified().await;
 				Ok(ModelResponse {
-					text: "ok".to_string(),
-					tool_calls: Vec::new(),
-					reasoning: String::new(),
-					usage: None,
+					text:          "ok".to_string(),
+					tool_calls:    Vec::new(),
+					reasoning:     String::new(),
+					usage:         None,
 					finish_reason: Some("stop".to_string()),
 				})
 			}
@@ -5924,15 +6114,21 @@ mod tests {
 			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
 			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 		);
-		let created = host.execute("session.create", json!({})).await.expect("create session");
-		let session_id =
-			created["session"]["header"]["session_id"].as_str().expect("session id").to_string();
-		host.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
-		)
-		.await
-		.expect("prompt");
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create session");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
+			)
+			.await
+			.expect("prompt");
 		// Rename twice while the turn is gated: both answered immediately
 		// (before release), last wins.
 		for title in ["First", "Second"] {
@@ -5991,10 +6187,10 @@ mod tests {
 			) -> Result<ModelResponse> {
 				self.release.notified().await;
 				Ok(ModelResponse {
-					text: "ok".to_string(),
-					tool_calls: Vec::new(),
-					reasoning: String::new(),
-					usage: None,
+					text:          "ok".to_string(),
+					tool_calls:    Vec::new(),
+					reasoning:     String::new(),
+					usage:         None,
 					finish_reason: Some("stop".to_string()),
 				})
 			}
@@ -6018,22 +6214,25 @@ mod tests {
 			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
 			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 		);
-		let created = host.execute("session.create", json!({})).await.expect("create session");
-		let session_id =
-			created["session"]["header"]["session_id"].as_str().expect("session id").to_string();
-		host.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
-		)
-		.await
-		.expect("prompt");
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create session");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
+			)
+			.await
+			.expect("prompt");
 		// Rename is acked immediately while the turn is gated (stashed);
 		// shutdown must journal it before the actor exits, not drop it.
 		let reply = host
-			.execute(
-				"session.rename",
-				json!({"session_id": session_id, "title": "Shutdown Title"}),
-			)
+			.execute("session.rename", json!({"session_id": session_id, "title": "Shutdown Title"}))
 			.await
 			.expect("rename queued");
 		assert_eq!(reply["title"], "Shutdown Title");
@@ -6071,10 +6270,10 @@ mod tests {
 					return Err(ApiError::new(ErrorCode::Network, "down"));
 				}
 				Ok(ModelResponse {
-					text: "ok".to_string(),
-					tool_calls: Vec::new(),
-					reasoning: String::new(),
-					usage: None,
+					text:          "ok".to_string(),
+					tool_calls:    Vec::new(),
+					reasoning:     String::new(),
+					usage:         None,
 					finish_reason: Some("stop".to_string()),
 				})
 			}
@@ -6097,17 +6296,21 @@ mod tests {
 			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
 			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 		);
-		let created = host.execute("session.create", json!({})).await.expect("create session");
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create session");
 		let session_id = created["session"]["header"]["session_id"]
 			.as_str()
 			.expect("session id")
 			.to_string();
-		host.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
-		)
-		.await
-		.expect("prompt");
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
+			)
+			.await
+			.expect("prompt");
 		wait_for_completed(&sink_events, 1).await;
 		assert_eq!(*calls.lock().expect("calls"), 2);
 		host.shutdown().await;
@@ -6121,7 +6324,7 @@ mod tests {
 		// `reasoning_effort` must end the turn after one call.
 		struct RejectingModel {
 			calls: Arc<Mutex<usize>>,
-			seen: Arc<Mutex<Vec<(Option<String>, Option<u64>)>>>,
+			seen:  Arc<Mutex<Vec<(Option<String>, Option<u64>)>>>,
 		}
 		#[async_trait::async_trait]
 		impl ModelGateway for RejectingModel {
@@ -6132,7 +6335,8 @@ mod tests {
 				_on_delta: DeltaCallback,
 			) -> Result<ModelResponse> {
 				*self.calls.lock().expect("calls") += 1;
-				self.seen
+				self
+					.seen
 					.lock()
 					.expect("seen")
 					.push((request.thinking_level.clone(), request.max_output_tokens));
@@ -6157,24 +6361,28 @@ mod tests {
 			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
 			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 		);
-		let created = host.execute("session.create", json!({})).await.expect("create session");
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create session");
 		let session_id = created["session"]["header"]["session_id"]
 			.as_str()
 			.expect("session id")
 			.to_string();
-		host.execute(
-			"turn.prompt",
-			json!({
-				"session_id": session_id,
-				"prompt_id": "p1",
-				"text": "hi",
-				"model": "m",
-				"thinking_level": "  high  ",
-				"max_output_tokens": 42
-			}),
-		)
-		.await
-		.expect("prompt");
+		host
+			.execute(
+				"turn.prompt",
+				json!({
+					"session_id": session_id,
+					"prompt_id": "p1",
+					"text": "hi",
+					"model": "m",
+					"thinking_level": "  high  ",
+					"max_output_tokens": 42
+				}),
+			)
+			.await
+			.expect("prompt");
 		wait_for_terminal(&sink_events, 1).await;
 		assert_eq!(*calls.lock().expect("calls"), 1, "invalid request must not be retried");
 		assert_eq!(
@@ -6182,10 +6390,14 @@ mod tests {
 			vec![(Some("high".to_string()), Some(42))],
 			"trimmed per-prompt fields reach the gateway"
 		);
-		let finished = sink_events.lock().expect("events").iter().find_map(|event| match event {
-			AgentEvent::TurnFinished { status, .. } => Some(*status),
-			_ => None,
-		});
+		let finished = sink_events
+			.lock()
+			.expect("events")
+			.iter()
+			.find_map(|event| match event {
+				AgentEvent::TurnFinished { status, .. } => Some(*status),
+				_ => None,
+			});
 		assert_eq!(finished, Some(TurnStatus::Failed));
 		host.shutdown().await;
 	}
@@ -6196,21 +6408,21 @@ mod tests {
 		let requests = Arc::new(Mutex::new(Vec::new()));
 		let mut responses = std::collections::VecDeque::new();
 		responses.push_back(ModelResponse {
-			text: String::new(),
-			tool_calls: vec![ToolCall {
-				id: "c1".to_string(),
-				name: "write".to_string(),
+			text:          String::new(),
+			tool_calls:    vec![ToolCall {
+				id:        "c1".to_string(),
+				name:      "write".to_string(),
 				arguments: json!({"path": "a.txt", "content": "x"}),
 			}],
-			reasoning: String::new(),
-			usage: None,
+			reasoning:     String::new(),
+			usage:         None,
 			finish_reason: Some("length".to_string()),
 		});
 		responses.push_back(ModelResponse {
-			text: "ok".to_string(),
-			tool_calls: Vec::new(),
-			reasoning: String::new(),
-			usage: None,
+			text:          "ok".to_string(),
+			tool_calls:    Vec::new(),
+			reasoning:     String::new(),
+			usage:         None,
 			finish_reason: Some("stop".to_string()),
 		});
 		let workspace: Arc<dyn Workspace> = Arc::new(MemoryWorkspace::default());
@@ -6218,7 +6430,7 @@ mod tests {
 			Arc::new(MemorySessionLog::default()),
 			Arc::new(ScriptedModel {
 				responses: Mutex::new(responses),
-				requests: Arc::clone(&requests),
+				requests:  Arc::clone(&requests),
 			}),
 			Arc::clone(&workspace),
 			Arc::new(MemoryShell),
@@ -6228,17 +6440,21 @@ mod tests {
 			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
 			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 		);
-		let created = host.execute("session.create", json!({})).await.expect("create session");
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create session");
 		let session_id = created["session"]["header"]["session_id"]
 			.as_str()
 			.expect("session id")
 			.to_string();
-		host.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
-		)
-		.await
-		.expect("prompt");
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
+			)
+			.await
+			.expect("prompt");
 		wait_for_completed(&sink_events, 1).await;
 		let events = sink_events.lock().expect("events");
 		assert!(
@@ -6263,28 +6479,28 @@ mod tests {
 		let requests = Arc::new(Mutex::new(Vec::new()));
 		let mut responses = std::collections::VecDeque::new();
 		responses.push_back(ModelResponse {
-			text: String::new(),
-			tool_calls: vec![ToolCall {
-				id: "c1".to_string(),
-				name: "bash".to_string(),
+			text:          String::new(),
+			tool_calls:    vec![ToolCall {
+				id:        "c1".to_string(),
+				name:      "bash".to_string(),
 				arguments: json!({"command": "printf hello"}),
 			}],
-			reasoning: String::new(),
-			usage: None,
+			reasoning:     String::new(),
+			usage:         None,
 			finish_reason: Some("tool_calls".to_string()),
 		});
 		responses.push_back(ModelResponse {
-			text: "done".to_string(),
-			tool_calls: Vec::new(),
-			reasoning: String::new(),
-			usage: None,
+			text:          "done".to_string(),
+			tool_calls:    Vec::new(),
+			reasoning:     String::new(),
+			usage:         None,
 			finish_reason: Some("stop".to_string()),
 		});
 		let host = AppHost::new(
 			Arc::new(MemorySessionLog::default()),
 			Arc::new(ScriptedModel {
 				responses: Mutex::new(responses),
-				requests: Arc::clone(&requests),
+				requests:  Arc::clone(&requests),
 			}),
 			Arc::new(MemoryWorkspace::default()),
 			Arc::new(ProgressShell),
@@ -6294,17 +6510,21 @@ mod tests {
 			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
 			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 		);
-		let created = host.execute("session.create", json!({})).await.expect("create session");
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create session");
 		let session_id = created["session"]["header"]["session_id"]
 			.as_str()
 			.expect("session id")
 			.to_string();
-		host.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
-		)
-		.await
-		.expect("prompt");
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
+			)
+			.await
+			.expect("prompt");
 		wait_for_completed(&sink_events, 1).await;
 		let events = sink_events.lock().expect("events");
 		let started = events
@@ -6332,7 +6552,9 @@ mod tests {
 		assert!(!updates.is_empty(), "tool.update emitted: {events:?}");
 		assert_eq!(updates.iter().map(|(_, text)| *text).collect::<String>(), "hello");
 		assert!(
-			updates.iter().all(|(index, _)| *index > started && *index < result),
+			updates
+				.iter()
+				.all(|(index, _)| *index > started && *index < result),
 			"updates ordered between start and result: {events:?}"
 		);
 		assert!(
@@ -6352,9 +6574,9 @@ mod tests {
 	/// are concurrently inside, so a sequential executor times out and
 	/// fails the read instead of hanging the test.
 	struct BarrierWorkspace {
-		files: Mutex<HashMap<String, String>>,
-		barrier: Arc<tokio::sync::Barrier>,
-		in_flight: std::sync::atomic::AtomicUsize,
+		files:         Mutex<HashMap<String, String>>,
+		barrier:       Arc<tokio::sync::Barrier>,
+		in_flight:     std::sync::atomic::AtomicUsize,
 		max_in_flight: std::sync::atomic::AtomicUsize,
 	}
 
@@ -6372,9 +6594,10 @@ mod tests {
 				return Err(ApiError::new(ErrorCode::NotFound, "file not found"));
 			};
 			let now_in_flight = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-			self.max_in_flight.fetch_max(now_in_flight, Ordering::SeqCst);
-			let rendezvous =
-				tokio::time::timeout(Duration::from_secs(2), self.barrier.wait()).await;
+			self
+				.max_in_flight
+				.fetch_max(now_in_flight, Ordering::SeqCst);
+			let rendezvous = tokio::time::timeout(Duration::from_secs(2), self.barrier.wait()).await;
 			self.in_flight.fetch_sub(1, Ordering::SeqCst);
 			if rendezvous.is_err() {
 				return Err(ApiError::internal("reads did not overlap"));
@@ -6383,7 +6606,11 @@ mod tests {
 		}
 
 		async fn write_text(&self, path: &str, content: &str) -> Result<()> {
-			self.files.lock().expect("files").insert(path.to_string(), content.to_string());
+			self
+				.files
+				.lock()
+				.expect("files")
+				.insert(path.to_string(), content.to_string());
 			Ok(())
 		}
 
@@ -6401,48 +6628,48 @@ mod tests {
 		files.insert("b.txt".to_string(), "B".to_string());
 		files.insert("c.txt".to_string(), "C".to_string());
 		let barrier_workspace = Arc::new(BarrierWorkspace {
-			files: Mutex::new(files),
-			barrier: Arc::new(tokio::sync::Barrier::new(3)),
-			in_flight: std::sync::atomic::AtomicUsize::new(0),
+			files:         Mutex::new(files),
+			barrier:       Arc::new(tokio::sync::Barrier::new(3)),
+			in_flight:     std::sync::atomic::AtomicUsize::new(0),
 			max_in_flight: std::sync::atomic::AtomicUsize::new(0),
 		});
 		let workspace: Arc<dyn Workspace> = barrier_workspace.clone();
 		let mut responses = std::collections::VecDeque::new();
 		responses.push_back(ModelResponse {
-			text: String::new(),
-			tool_calls: vec![
+			text:          String::new(),
+			tool_calls:    vec![
 				ToolCall {
-					id: "c1".to_string(),
-					name: "read".to_string(),
+					id:        "c1".to_string(),
+					name:      "read".to_string(),
 					arguments: json!({"path": "a.txt"}),
 				},
 				ToolCall {
-					id: "c2".to_string(),
-					name: "read".to_string(),
+					id:        "c2".to_string(),
+					name:      "read".to_string(),
 					arguments: json!({"path": "b.txt"}),
 				},
 				ToolCall {
-					id: "c3".to_string(),
-					name: "read".to_string(),
+					id:        "c3".to_string(),
+					name:      "read".to_string(),
 					arguments: json!({"path": "c.txt"}),
 				},
 			],
-			reasoning: String::new(),
-			usage: None,
+			reasoning:     String::new(),
+			usage:         None,
 			finish_reason: Some("tool_calls".to_string()),
 		});
 		responses.push_back(ModelResponse {
-			text: "ok".to_string(),
-			tool_calls: Vec::new(),
-			reasoning: String::new(),
-			usage: None,
+			text:          "ok".to_string(),
+			tool_calls:    Vec::new(),
+			reasoning:     String::new(),
+			usage:         None,
 			finish_reason: Some("stop".to_string()),
 		});
 		let host = AppHost::new(
 			Arc::new(MemorySessionLog::default()),
 			Arc::new(ScriptedModel {
 				responses: Mutex::new(responses),
-				requests: Arc::clone(&requests),
+				requests:  Arc::clone(&requests),
 			}),
 			workspace,
 			Arc::new(MemoryShell),
@@ -6452,17 +6679,21 @@ mod tests {
 			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
 			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 		);
-		let created = host.execute("session.create", json!({})).await.expect("create session");
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create session");
 		let session_id = created["session"]["header"]["session_id"]
 			.as_str()
 			.expect("session id")
 			.to_string();
-		host.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
-		)
-		.await
-		.expect("prompt");
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
+			)
+			.await
+			.expect("prompt");
 		wait_for_completed(&sink_events, 1).await;
 		assert!(
 			barrier_workspace.max_in_flight.load(Ordering::SeqCst) >= 2,
@@ -6487,14 +6718,11 @@ mod tests {
 			})
 			.collect();
 		assert_eq!(started, ["c1", "c2", "c3"]);
-		assert_eq!(
-			results,
-			vec![
-				("c1".to_string(), true, Some("A".to_string())),
-				("c2".to_string(), true, Some("B".to_string())),
-				("c3".to_string(), true, Some("C".to_string())),
-			]
-		);
+		assert_eq!(results, vec![
+			("c1".to_string(), true, Some("A".to_string())),
+			("c2".to_string(), true, Some("B".to_string())),
+			("c3".to_string(), true, Some("C".to_string())),
+		]);
 		let last_started_at = events
 			.iter()
 			.rposition(|event| matches!(event, AgentEvent::ToolStarted { .. }))
@@ -6516,43 +6744,46 @@ mod tests {
 		let sink_events = Arc::new(Mutex::new(Vec::new()));
 		let requests = Arc::new(Mutex::new(Vec::new()));
 		let workspace: Arc<dyn Workspace> = Arc::new(MemoryWorkspace::default());
-		workspace.write_text("a.txt", "old").await.expect("seed file");
+		workspace
+			.write_text("a.txt", "old")
+			.await
+			.expect("seed file");
 		let mut responses = std::collections::VecDeque::new();
 		responses.push_back(ModelResponse {
-			text: String::new(),
-			tool_calls: vec![
+			text:          String::new(),
+			tool_calls:    vec![
 				ToolCall {
-					id: "c1".to_string(),
-					name: "read".to_string(),
+					id:        "c1".to_string(),
+					name:      "read".to_string(),
 					arguments: json!({"path": "a.txt"}),
 				},
 				ToolCall {
-					id: "c2".to_string(),
-					name: "write".to_string(),
+					id:        "c2".to_string(),
+					name:      "write".to_string(),
 					arguments: json!({"path": "a.txt", "content": "new"}),
 				},
 				ToolCall {
-					id: "c3".to_string(),
-					name: "read".to_string(),
+					id:        "c3".to_string(),
+					name:      "read".to_string(),
 					arguments: json!({"path": "a.txt"}),
 				},
 			],
-			reasoning: String::new(),
-			usage: None,
+			reasoning:     String::new(),
+			usage:         None,
 			finish_reason: Some("tool_calls".to_string()),
 		});
 		responses.push_back(ModelResponse {
-			text: "ok".to_string(),
-			tool_calls: Vec::new(),
-			reasoning: String::new(),
-			usage: None,
+			text:          "ok".to_string(),
+			tool_calls:    Vec::new(),
+			reasoning:     String::new(),
+			usage:         None,
 			finish_reason: Some("stop".to_string()),
 		});
 		let host = AppHost::new(
 			Arc::new(MemorySessionLog::default()),
 			Arc::new(ScriptedModel {
 				responses: Mutex::new(responses),
-				requests: Arc::clone(&requests),
+				requests:  Arc::clone(&requests),
 			}),
 			Arc::clone(&workspace),
 			Arc::new(MemoryShell),
@@ -6562,17 +6793,21 @@ mod tests {
 			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
 			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 		);
-		let created = host.execute("session.create", json!({})).await.expect("create session");
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create session");
 		let session_id = created["session"]["header"]["session_id"]
 			.as_str()
 			.expect("session id")
 			.to_string();
-		host.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
-		)
-		.await
-		.expect("prompt");
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
+			)
+			.await
+			.expect("prompt");
 		wait_for_completed(&sink_events, 1).await;
 		let events = sink_events.lock().expect("events");
 		let started: Vec<String> = events
@@ -6594,14 +6829,11 @@ mod tests {
 		assert_eq!(started, ["c1", "c2", "c3"]);
 		// The write in the middle is sequential: the first read sees the
 		// old content, the trailing read sees the new content.
-		assert_eq!(
-			results,
-			vec![
-				("c1".to_string(), true, Some("old".to_string())),
-				("c2".to_string(), true, Some("ok".to_string())),
-				("c3".to_string(), true, Some("new".to_string())),
-			]
-		);
+		assert_eq!(results, vec![
+			("c1".to_string(), true, Some("old".to_string())),
+			("c2".to_string(), true, Some("ok".to_string())),
+			("c3".to_string(), true, Some("new".to_string())),
+		]);
 		drop(events);
 		host.shutdown().await;
 	}
@@ -6619,18 +6851,18 @@ mod tests {
 			..Default::default()
 		};
 		let event = JournalEvent {
-			seq: 2,
+			seq:      2,
 			event_id: "ev-2".to_string(),
-			ts: 1234,
-			kind: EventKind::AssistantMessage {
+			ts:       1234,
+			kind:     EventKind::AssistantMessage {
 				turn_id: "t-1".to_string(),
-				data: AssistantMessageData {
-					text: "answer".to_string(),
+				data:    AssistantMessageData {
+					text:       "answer".to_string(),
 					tool_calls: Vec::new(),
-					reasoning: "thinking".to_string(),
-					usage: Some(usage.clone()),
-					model: Some("m-1".to_string()),
-					synthetic: false,
+					reasoning:  "thinking".to_string(),
+					usage:      Some(usage.clone()),
+					model:      Some("m-1".to_string()),
+					synthetic:  false,
 				},
 			},
 		};
@@ -6659,22 +6891,22 @@ mod tests {
 		}
 
 		let tool_event = JournalEvent {
-			seq: 3,
+			seq:      3,
 			event_id: "ev-3".to_string(),
-			ts: 1235,
-			kind: EventKind::ToolResult {
+			ts:       1235,
+			kind:     EventKind::ToolResult {
 				turn_id: "t-1".to_string(),
-				data: ToolResultData {
-					call_id: "call-1".to_string(),
-					name: None,
-					ok: true,
-					content: Some("ok".to_string()),
-					error: None,
-					truncated: false,
+				data:    ToolResultData {
+					call_id:             "call-1".to_string(),
+					name:                None,
+					ok:                  true,
+					content:             Some("ok".to_string()),
+					error:               None,
+					truncated:           false,
 					edit_context_before: Some("before".to_string()),
-					edit_context_after: Some("after".to_string()),
-					details: Some(json!({"phases": [{"name": "P", "tasks": []}]})),
-					duration_ms: Some(42),
+					edit_context_after:  Some("after".to_string()),
+					details:             Some(json!({"phases": [{"name": "P", "tasks": []}]})),
+					duration_ms:         Some(42),
 				},
 			},
 		};
@@ -6699,12 +6931,12 @@ mod tests {
 		}
 
 		let finished_event = JournalEvent {
-			seq: 4,
+			seq:      4,
 			event_id: "ev-4".to_string(),
-			ts: 1236,
-			kind: EventKind::TurnFinished {
+			ts:       1236,
+			kind:     EventKind::TurnFinished {
 				turn_id: "t-1".to_string(),
-				data: TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+				data:    TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
 			},
 		};
 		match project_journal_event("s-1", &finished_event, None) {
@@ -6724,10 +6956,10 @@ mod tests {
 		let mut responses = std::collections::VecDeque::new();
 		for text in texts {
 			responses.push_back(ModelResponse {
-				text: (*text).to_string(),
-				tool_calls: Vec::new(),
-				reasoning: String::new(),
-				usage: None,
+				text:          (*text).to_string(),
+				tool_calls:    Vec::new(),
+				reasoning:     String::new(),
+				usage:         None,
 				finish_reason: None,
 			});
 		}
@@ -6735,7 +6967,7 @@ mod tests {
 			store,
 			Arc::new(ScriptedModel {
 				responses: Mutex::new(responses),
-				requests: Arc::new(Mutex::new(Vec::new())),
+				requests:  Arc::new(Mutex::new(Vec::new())),
 			}),
 			Arc::new(MemoryWorkspace::default()),
 			Arc::new(MemoryShell),
@@ -6920,9 +7152,14 @@ mod tests {
 		let sink_events = Arc::new(Mutex::new(Vec::new()));
 		let store = Arc::new(MemorySessionLog::default());
 		let host = test_host(Arc::clone(&store), Arc::clone(&sink_events), &["ok"]);
-		let created = host.execute("session.create", json!({})).await.expect("create");
-		let session_id =
-			created["session"]["header"]["session_id"].as_str().expect("session id").to_string();
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
 
 		// Seed a journaled user message carrying a 2 MiB inline payload
 		// (post blob-resolve shape) directly in the memory store.
@@ -6930,18 +7167,18 @@ mod tests {
 			let sessions = store.sessions.lock().expect("sessions");
 			let (_, events) = sessions.get(&session_id).expect("stored session");
 			events.lock().expect("events").push(JournalEvent {
-				seq: 1,
+				seq:      1,
 				event_id: "ev-big-attachment".to_string(),
-				ts: 0,
-				kind: EventKind::UserMessage {
+				ts:       0,
+				kind:     EventKind::UserMessage {
 					turn_id: "t-big".to_string(),
-					data: UserMessageData {
-						text: "see attached".to_string(),
-						prompt_id: Some("p-big".to_string()),
+					data:    UserMessageData {
+						text:        "see attached".to_string(),
+						prompt_id:   Some("p-big".to_string()),
 						attachments: vec![Attachment {
-							kind: "image".to_string(),
-							mime: "image/png".to_string(),
-							name: Some("big.png".to_string()),
+							kind:        "image".to_string(),
+							mime:        "image/png".to_string(),
+							name:        Some("big.png".to_string()),
 							data_base64: "A".repeat(2 * 1024 * 1024).into(),
 						}],
 					},
@@ -6971,10 +7208,8 @@ mod tests {
 		}
 		// The journal itself is untouched: elision is snapshot-only.
 		let events = stored_events(&store, &session_id);
-		assert!(
-			matches!(&events[0].kind, EventKind::UserMessage { data, .. }
-				if data.attachments[0].data_base64.len() == 2 * 1024 * 1024)
-		);
+		assert!(matches!(&events[0].kind, EventKind::UserMessage { data, .. }
+				if data.attachments[0].data_base64.len() == 2 * 1024 * 1024));
 		host.shutdown().await;
 	}
 
@@ -6984,15 +7219,21 @@ mod tests {
 		let store = Arc::new(MemorySessionLog::default());
 		let host =
 			test_host(Arc::clone(&store), Arc::clone(&sink_events), &["ok-one", "ok-two", "ok-three"]);
-		let created = host.execute("session.create", json!({})).await.expect("create");
-		let session_id =
-			created["session"]["header"]["session_id"].as_str().expect("session id").to_string();
-		host.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "first", "model": "m"}),
-		)
-		.await
-		.expect("first prompt");
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "first", "model": "m"}),
+			)
+			.await
+			.expect("first prompt");
 		wait_for_completed(&sink_events, 1).await;
 		let second = host
 			.execute(
@@ -7012,10 +7253,11 @@ mod tests {
 		assert_eq!(rewound["text"], "second");
 		assert_eq!(rewound["session_id"], session_id.as_str());
 		assert!(
-			sink_events.lock().expect("sink").iter().any(|event| matches!(
-				event,
-				AgentEvent::SessionRewound { target_seq: 4, .. }
-			)),
+			sink_events
+				.lock()
+				.expect("sink")
+				.iter()
+				.any(|event| matches!(event, AgentEvent::SessionRewound { target_seq: 4, .. })),
 			"session.rewound live event emitted"
 		);
 		let kept = stored_events(&store, &session_id);
@@ -7024,12 +7266,13 @@ mod tests {
 
 		// The rewound prompt_id is retryable (records rebuilt from prefix)
 		// and the session continues normally on the truncated history.
-		host.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
-		)
-		.await
-		.expect("resend after rewind");
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
+			)
+			.await
+			.expect("resend after rewind");
 		wait_for_completed(&sink_events, 3).await;
 		let after = stored_events(&store, &session_id);
 		assert_eq!(after.len(), 6);
@@ -7043,16 +7286,23 @@ mod tests {
 		let store = Arc::new(MemorySessionLog::default());
 		let host =
 			test_host(Arc::clone(&store), Arc::clone(&sink_events), &["ok-one", "ok-two", "ok-three"]);
-		let created = host.execute("session.create", json!({})).await.expect("create");
-		let session_id =
-			created["session"]["header"]["session_id"].as_str().expect("session id").to_string();
-		for (index, (prompt_id, text)) in [("p1", "first"), ("p2", "second")].into_iter().enumerate() {
-			host.execute(
-				"turn.prompt",
-				json!({"session_id": session_id, "prompt_id": prompt_id, "text": text, "model": "m"}),
-			)
+		let created = host
+			.execute("session.create", json!({}))
 			.await
-			.expect("prompt");
+			.expect("create");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		for (index, (prompt_id, text)) in [("p1", "first"), ("p2", "second")].into_iter().enumerate()
+		{
+			host
+				.execute(
+					"turn.prompt",
+					json!({"session_id": session_id, "prompt_id": prompt_id, "text": text, "model": "m"}),
+				)
+				.await
+				.expect("prompt");
 			// Wait for this turn to finish before the next prompt, so the
 			// next prompt is its own turn (not a steer into this one).
 			wait_for_completed(&sink_events, index + 1).await;
@@ -7068,15 +7318,25 @@ mod tests {
 			.execute("session.open", json!({"session_id": session_id}))
 			.await
 			.expect("reopen after rewind");
-		assert!(opened["session"].get("events").is_none(), "snapshot must not duplicate the journal events");
-		assert_eq!(opened["session"]["timeline"].as_array().expect("timeline").len(), 0);
+		assert!(
+			opened["session"].get("events").is_none(),
+			"snapshot must not duplicate the journal events"
+		);
+		assert_eq!(
+			opened["session"]["timeline"]
+				.as_array()
+				.expect("timeline")
+				.len(),
+			0
+		);
 
-		host.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p3", "text": "again", "model": "m"}),
-		)
-		.await
-		.expect("prompt after root rewind");
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p3", "text": "again", "model": "m"}),
+			)
+			.await
+			.expect("prompt after root rewind");
 		wait_for_completed(&sink_events, 3).await;
 		assert_eq!(stored_events(&store, &session_id).len(), 3);
 		host.shutdown().await;
@@ -7092,8 +7352,9 @@ mod tests {
 		assert_eq!(stored_events(&store, &session_id).len(), 3);
 
 		for seq in [99u64, 2, 0] {
-			let result =
-				host.execute("session.rewind", json!({"session_id": session_id, "seq": seq})).await;
+			let result = host
+				.execute("session.rewind", json!({"session_id": session_id, "seq": seq}))
+				.await;
 			assert!(result.is_err(), "seq {seq} must be rejected: {result:?}");
 			assert_eq!(stored_events(&store, &session_id).len(), 3, "seq {seq} left journal intact");
 		}
@@ -7103,8 +7364,8 @@ mod tests {
 	#[tokio::test]
 	async fn rewind_running_turn_cancels_first_and_drops_queue() {
 		struct GateFirstModel {
-			release: Arc<tokio::sync::Notify>,
-			calls: Arc<Mutex<usize>>,
+			release:  Arc<tokio::sync::Notify>,
+			calls:    Arc<Mutex<usize>>,
 			requests: Arc<Mutex<Vec<Vec<Message>>>>,
 		}
 		#[async_trait::async_trait]
@@ -7121,15 +7382,23 @@ mod tests {
 					*calls += 1;
 					call
 				};
-				self.requests.lock().expect("requests").push(request.materialized_messages());
+				self
+					.requests
+					.lock()
+					.expect("requests")
+					.push(request.materialized_messages());
 				if call == 0 {
 					self.release.notified().await;
 				}
 				Ok(ModelResponse {
-					text: if call == 0 { "one".to_string() } else { "ok".to_string() },
-					tool_calls: Vec::new(),
-					reasoning: String::new(),
-					usage: None,
+					text:          if call == 0 {
+						"one".to_string()
+					} else {
+						"ok".to_string()
+					},
+					tool_calls:    Vec::new(),
+					reasoning:     String::new(),
+					usage:         None,
 					finish_reason: Some("stop".to_string()),
 				})
 			}
@@ -7146,8 +7415,8 @@ mod tests {
 		let host = AppHost::new(
 			store_dyn,
 			Arc::new(GateFirstModel {
-				release: Arc::clone(&release),
-				calls: Arc::new(Mutex::new(0)),
+				release:  Arc::clone(&release),
+				calls:    Arc::new(Mutex::new(0)),
 				requests: Arc::clone(&requests),
 			}),
 			Arc::new(MemoryWorkspace::default()),
@@ -7158,27 +7427,34 @@ mod tests {
 			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
 			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 		);
-		let created = host.execute("session.create", json!({})).await.expect("create session");
-		let session_id =
-			created["session"]["header"]["session_id"].as_str().expect("session id").to_string();
-		host.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "first", "model": "m"}),
-		)
-		.await
-		.expect("first prompt");
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create session");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "first", "model": "m"}),
+			)
+			.await
+			.expect("first prompt");
 		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
 		while requests.lock().expect("requests").is_empty() {
 			assert!(std::time::Instant::now() < deadline, "first model call did not start");
 			tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 		}
 		// Steer queued behind the running (gated) turn.
-		host.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
-		)
-		.await
-		.expect("steer prompt accepted");
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
+			)
+			.await
+			.expect("steer prompt accepted");
 
 		// Rewind the running turn's own user message: the turn is cancelled
 		// first (abort-drop), then the journal truncates before seq 1.
@@ -7190,7 +7466,10 @@ mod tests {
 				.await
 		});
 		release.notify_one();
-		let rewound = rewind_task.await.expect("rewind task").expect("rewind running turn");
+		let rewound = rewind_task
+			.await
+			.expect("rewind task")
+			.expect("rewind running turn");
 		assert_eq!(rewound["text"], "first");
 		assert!(stored_events(&store, &session_id).is_empty(), "running turn dropped from journal");
 		let queue = host
@@ -7200,12 +7479,13 @@ mod tests {
 		assert_eq!(queue["queue"].as_array().expect("queue").len(), 0, "queued steer dropped");
 
 		// Session continues: the dropped steer prompt_id is retryable.
-		host.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
-		)
-		.await
-		.expect("resend after rewind");
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
+			)
+			.await
+			.expect("resend after rewind");
 		// Poll the journal (not completed-turn count): the cancelled turn
 		// may or may not have raced to a Completed finish before the
 		// cancel landed, and that finish is truncated away either way.
@@ -7262,7 +7542,7 @@ mod tests {
 			Vec::new(),
 			Arc::new(ScriptedModel {
 				responses: Mutex::new(std::collections::VecDeque::new()),
-				requests: Arc::new(Mutex::new(Vec::new())),
+				requests:  Arc::new(Mutex::new(Vec::new())),
 			}),
 			Arc::new(MemoryWorkspace {
 				files: Mutex::new(HashMap::new()),
@@ -7293,8 +7573,12 @@ mod tests {
 			}
 		}
 		let mut actor = test_actor(&[]);
-		actor.prompt_records.insert("base".to_string(), record("base ask", Some(1)));
-		actor.prompt_records.insert("dropped".to_string(), record("queued ask", None));
+		actor
+			.prompt_records
+			.insert("base".to_string(), record("base ask", Some(1)));
+		actor
+			.prompt_records
+			.insert("dropped".to_string(), record("queued ask", None));
 		// Turn start: map is taken into the shared slot, not cloned.
 		let shared = Arc::new(std::sync::Mutex::new(std::mem::take(&mut actor.prompt_records)));
 		assert!(actor.prompt_records.is_empty());
@@ -7304,7 +7588,9 @@ mod tests {
 			locked.insert("steer".to_string(), record("steer ask", Some(3)));
 		}
 		// Fold-inserted during the turn (absorbed steer duplicate).
-		actor.prompt_records.insert("steer".to_string(), record("steer ask", Some(3)));
+		actor
+			.prompt_records
+			.insert("steer".to_string(), record("steer ask", Some(3)));
 		actor.merge_prompt_records(&shared);
 		assert!(shared.lock().expect("shared").is_empty(), "drained by move");
 		assert_eq!(actor.prompt_records["base"].text, "base ask");
@@ -7334,13 +7620,13 @@ mod tests {
 			Vec::new(),
 			Arc::new(ScriptedModel {
 				responses: Mutex::new(std::collections::VecDeque::from([ModelResponse {
-					text: "## Goals\nship the thing".to_string(),
-					tool_calls: Vec::new(),
-					reasoning: String::new(),
-					usage: None,
+					text:          "## Goals\nship the thing".to_string(),
+					tool_calls:    Vec::new(),
+					reasoning:     String::new(),
+					usage:         None,
 					finish_reason: None,
 				}])),
-				requests: Arc::new(Mutex::new(Vec::new())),
+				requests:  Arc::new(Mutex::new(Vec::new())),
 			}),
 			Arc::new(MemoryWorkspace::default()),
 			"test".to_string(),
@@ -7354,7 +7640,9 @@ mod tests {
 			Arc::new(Mutex::new(None)),
 		);
 		let (_cancel_tx, cancel_rx) = watch::channel(false);
-		actor.maybe_compact_history("m1", "test-turn", &cancel_rx, 400).await;
+		actor
+			.maybe_compact_history("m1", "test-turn", &cancel_rx, 400)
+			.await;
 		let journaled = writer_events.lock().expect("writer");
 		assert_eq!(journaled.len(), 1);
 		match &journaled[0].kind {
@@ -7388,7 +7676,9 @@ mod tests {
 		// only the framed summary precedes the next user boundary).
 		actor.last_context =
 			Some(ContextUsage { used_tokens: 900, window: Some(1000), percent: Some(90) });
-		actor.maybe_compact_history("m1", "test-turn", &cancel_rx, 0).await;
+		actor
+			.maybe_compact_history("m1", "test-turn", &cancel_rx, 0)
+			.await;
 		assert_eq!(writer_events.lock().expect("writer").len(), 1);
 	}
 
@@ -7413,17 +7703,17 @@ mod tests {
 			Vec::new(),
 			Arc::new(ScriptedModel {
 				responses: Mutex::new(std::collections::VecDeque::from([ModelResponse {
-					text: "   ".to_string(),
-					tool_calls: Vec::new(),
-					reasoning: String::new(),
-					usage: Some(ModelUsage {
+					text:          "   ".to_string(),
+					tool_calls:    Vec::new(),
+					reasoning:     String::new(),
+					usage:         Some(ModelUsage {
 						input_tokens: Some(120),
 						output_tokens: Some(30),
 						..ModelUsage::default()
 					}),
 					finish_reason: None,
 				}])),
-				requests: Arc::new(Mutex::new(Vec::new())),
+				requests:  Arc::new(Mutex::new(Vec::new())),
 			}),
 			Arc::new(MemoryWorkspace::default()),
 			"test".to_string(),
@@ -7437,7 +7727,9 @@ mod tests {
 			Arc::new(Mutex::new(None)),
 		);
 		let (_cancel_tx, cancel_rx) = watch::channel(false);
-		actor.maybe_compact_history("m1", "test-turn", &cancel_rx, 0).await;
+		actor
+			.maybe_compact_history("m1", "test-turn", &cancel_rx, 0)
+			.await;
 		let journaled = writer_events.lock().expect("writer");
 		assert_eq!(journaled.len(), 1);
 		match &journaled[0].kind {
@@ -7521,15 +7813,12 @@ mod tests {
 
 	#[tokio::test]
 	async fn context_blocks_include_external_user_and_ancestor_files_in_depth_order() {
-		let actor = test_actor_with_external(
-			&[],
-			vec![
-				("/user/RULES.md".to_string(), "user-rules".to_string()),
-				("/blank".to_string(), "  ".to_string()),
-				("/ancestor/AGENTS.md".to_string(), "shared-para".to_string()),
-				("/near/AGENTS.md".to_string(), "near-para".to_string()),
-			],
-		);
+		let actor = test_actor_with_external(&[], vec![
+			("/user/RULES.md".to_string(), "user-rules".to_string()),
+			("/blank".to_string(), "  ".to_string()),
+			("/ancestor/AGENTS.md".to_string(), "shared-para".to_string()),
+			("/near/AGENTS.md".to_string(), "near-para".to_string()),
+		]);
 		actor
 			.workspace
 			.write_text("AGENTS.md", "shared-para\n\nroot-more")
@@ -7734,7 +8023,7 @@ mod tests {
 
 	struct ScriptedAsk {
 		answers: Vec<AskAnswer>,
-		seen: Arc<Mutex<Option<Vec<AskQuestion>>>>,
+		seen:    Arc<Mutex<Option<Vec<AskQuestion>>>>,
 	}
 
 	#[async_trait::async_trait]
@@ -7771,11 +8060,11 @@ mod tests {
 		let mut actor = test_actor(&[("src/main.rs", "fn main() { foo(1); }\n")]);
 		actor.ask = Arc::new(ScriptedAsk {
 			answers: vec![AskAnswer {
-				id: "q1".to_string(),
+				id:               "q1".to_string(),
 				selected_options: vec!["Rust".to_string()],
-				custom_input: None,
+				custom_input:     None,
 			}],
-			seen: Arc::clone(&seen),
+			seen:    Arc::clone(&seen),
 		});
 		actor.web_search = Arc::new(ScriptedWebSearch);
 		let (_tx, cancel) = watch::channel(false);
@@ -7785,7 +8074,12 @@ mod tests {
 			.await
 			.expect("web_search executes");
 		assert!(search.ok, "search must succeed: {:?}", search.error);
-		assert!(search.content.expect("search content").contains("https://example.com"));
+		assert!(
+			search
+				.content
+				.expect("search content")
+				.contains("https://example.com")
+		);
 
 		let asked = actor
 			.execute_tool(
@@ -7798,7 +8092,12 @@ mod tests {
 		assert!(asked.ok);
 		assert_eq!(asked.content.as_deref(), Some("User selected: Rust"));
 		assert_eq!(
-			seen.lock().expect("seen").as_ref().expect("ask saw questions")[0].id,
+			seen
+				.lock()
+				.expect("seen")
+				.as_ref()
+				.expect("ask saw questions")[0]
+				.id,
 			"q1"
 		);
 
@@ -7830,7 +8129,11 @@ mod tests {
 		assert!(preview_text.contains("NOT modified yet"), "preview notice: {preview_text}");
 		assert!(preview_text.contains("-1:"), "preview diff: {preview_text}");
 		assert_eq!(
-			actor.workspace.read_text("src/main.rs", None, None).await.expect("read back"),
+			actor
+				.workspace
+				.read_text("src/main.rs", None, None)
+				.await
+				.expect("read back"),
 			"fn main() { foo(1); }\n",
 			"preview must not write"
 		);
@@ -7840,7 +8143,11 @@ mod tests {
 			.expect("resolve executes");
 		assert!(applied.ok, "resolve must succeed: {:?}", applied.error);
 		assert_eq!(
-			actor.workspace.read_text("src/main.rs", None, None).await.expect("read back"),
+			actor
+				.workspace
+				.read_text("src/main.rs", None, None)
+				.await
+				.expect("read back"),
 			"fn main() { bar(1); }\n"
 		);
 
@@ -7862,7 +8169,11 @@ mod tests {
 			.expect("reject executes");
 		assert!(rejected.ok);
 		assert_eq!(
-			actor.workspace.read_text("src/main.rs", None, None).await.expect("read back"),
+			actor
+				.workspace
+				.read_text("src/main.rs", None, None)
+				.await
+				.expect("read back"),
 			"fn main() { bar(1); }\n"
 		);
 	}
@@ -7898,7 +8209,11 @@ mod tests {
 			.expect("resolve");
 		assert!(!resolved.ok, "stale resolve must fail");
 		assert_eq!(
-			actor.workspace.read_text("src/main.rs", None, None).await.expect("read back"),
+			actor
+				.workspace
+				.read_text("src/main.rs", None, None)
+				.await
+				.expect("read back"),
 			"changed()\n"
 		);
 		let rejected = actor
@@ -7965,10 +8280,7 @@ mod tests {
 		assert!(written.ok, "write must succeed: {:?}", written.error);
 		let details = written.details.expect("overwrite details");
 		assert_eq!(details["path"], json!("src/a.txt"));
-		assert_eq!(
-			details["diff"],
-			json!(" 1|one\n 2|two\n-3|three\n+3|THREE\n 4|four\n 5|five")
-		);
+		assert_eq!(details["diff"], json!(" 1|one\n 2|two\n-3|three\n+3|THREE\n 4|four\n 5|five"));
 		assert_eq!(details["firstChangedLine"], json!(3));
 	}
 
@@ -7977,11 +8289,7 @@ mod tests {
 		let mut actor = test_actor(&[]);
 		let (_tx, cancel) = watch::channel(false);
 		let written = actor
-			.execute_tool(
-				"write",
-				&json!({"path": "src/new.txt", "content": "hello\n"}),
-				&cancel,
-			)
+			.execute_tool("write", &json!({"path": "src/new.txt", "content": "hello\n"}), &cancel)
 			.await
 			.expect("write executes");
 		assert!(written.ok, "write must succeed: {:?}", written.error);
@@ -7991,7 +8299,11 @@ mod tests {
 			written.details
 		);
 		assert_eq!(
-			actor.workspace.read_text("src/new.txt", None, None).await.expect("read back"),
+			actor
+				.workspace
+				.read_text("src/new.txt", None, None)
+				.await
+				.expect("read back"),
 			"hello\n"
 		);
 	}
@@ -8037,16 +8349,13 @@ mod tests {
 		let mut actor = test_actor(&[]);
 		let (_tx, cancel) = watch::channel(false);
 		let mut files = HashMap::new();
-		files.insert(
-			"src/a.txt".to_string(),
-			"one\ntwo\nthree\nfour\nfive\nsix\n".to_string(),
-		);
+		files.insert("src/a.txt".to_string(), "one\ntwo\nthree\nfour\nfive\nsix\n".to_string());
 		actor.workspace = Arc::new(FailSecondReadWorkspace {
 			inner: MemoryWorkspace {
-				files: Mutex::new(files),
-				external: Vec::new(),
+				files:          Mutex::new(files),
+				external:       Vec::new(),
 				write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
-				removed_files: Arc::new(Mutex::new(Vec::new())),
+				removed_files:  Arc::new(Mutex::new(Vec::new())),
 			},
 			reads: Mutex::new(HashMap::new()),
 		});
@@ -8060,10 +8369,7 @@ mod tests {
 			.expect("edit executes");
 		assert!(edited.ok, "edit must succeed: {:?}", edited.error);
 		let details = edited.details.expect("edit details despite failed re-read");
-		assert_eq!(
-			details["diff"],
-			json!(" 1|one\n 2|two\n-3|three\n+3|THREE\n 4|four\n 5|five")
-		);
+		assert_eq!(details["diff"], json!(" 1|one\n 2|two\n-3|three\n+3|THREE\n 4|four\n 5|five"));
 		assert_eq!(details["firstChangedLine"], json!(3));
 	}
 
@@ -8071,7 +8377,11 @@ mod tests {
 	async fn execute_edit_failure_has_no_diff_details() {
 		let mut actor = test_actor(&[]);
 		let (_tx, cancel) = watch::channel(false);
-		actor.workspace.write_text("src/a.txt", "one\n").await.expect("seed");
+		actor
+			.workspace
+			.write_text("src/a.txt", "one\n")
+			.await
+			.expect("seed");
 		// Not-found `old`: the tool errors before any details are built, so
 		// no ToolExecution (and no details.diff) is produced; the live
 		// execute_call path converts this to a failed result with details None.
@@ -8140,8 +8450,8 @@ mod tests {
 		// Error path: `tool.execute` returns `Err`, `execute_call` converts
 		// it to a failed execution and stamps the dispatch elapsed.
 		let call = ToolCall {
-			id: "c-err".to_string(),
-			name: "edit".to_string(),
+			id:        "c-err".to_string(),
+			name:      "edit".to_string(),
 			arguments: json!({"path": "a.txt", "old": "absent", "new": "y"}),
 		};
 		let mut cancelled = false;
@@ -8159,13 +8469,13 @@ mod tests {
 		let (_tx, cancel) = watch::channel(false);
 		let calls = vec![
 			ToolCall {
-				id: "g1".to_string(),
-				name: "glob".to_string(),
+				id:        "g1".to_string(),
+				name:      "glob".to_string(),
 				arguments: json!({"pattern": "**/*.rs"}),
 			},
 			ToolCall {
-				id: "g2".to_string(),
-				name: "glob".to_string(),
+				id:        "g2".to_string(),
+				name:      "glob".to_string(),
 				arguments: json!({"pattern": "**/*.toml"}),
 			},
 		];
@@ -8195,17 +8505,21 @@ mod tests {
 			_request: crate::ports::EvalKernelRequest,
 		) -> Result<crate::ports::EvalKernelOutcome> {
 			Ok(crate::ports::EvalKernelOutcome {
-				output: String::new(),
-				exit_code: Some(0),
-				timed_out: false,
-				cancelled: false,
-				truncated: false,
+				output:     String::new(),
+				exit_code:  Some(0),
+				timed_out:  false,
+				cancelled:  false,
+				truncated:  false,
 				persistent: false,
 			})
 		}
 
 		async fn dispose_session(&self, session_id: &str) {
-			self.disposed_sessions.lock().expect("disposed").push(session_id.to_string());
+			self
+				.disposed_sessions
+				.lock()
+				.expect("disposed")
+				.push(session_id.to_string());
 		}
 
 		async fn dispose_all(&self) {
@@ -8216,10 +8530,10 @@ mod tests {
 	fn clone_fake_bundle(bundle: &WorkspaceBundle) -> WorkspaceBundle {
 		WorkspaceBundle {
 			workspace_id: bundle.workspace_id.clone(),
-			workspace: Arc::clone(&bundle.workspace),
-			shell: Arc::clone(&bundle.shell),
-			file_search: Arc::clone(&bundle.file_search),
-			eval_kernel: bundle.eval_kernel.clone(),
+			workspace:    Arc::clone(&bundle.workspace),
+			shell:        Arc::clone(&bundle.shell),
+			file_search:  Arc::clone(&bundle.file_search),
+			eval_kernel:  bundle.eval_kernel.clone(),
 		}
 	}
 
@@ -8231,22 +8545,22 @@ mod tests {
 		files.insert("marker.txt".to_string(), marker.to_string());
 		WorkspaceBundle {
 			workspace_id: id.to_string(),
-			workspace: Arc::new(MemoryWorkspace {
-				files: Mutex::new(files.clone()),
-				external: Vec::new(),
+			workspace:    Arc::new(MemoryWorkspace {
+				files:          Mutex::new(files.clone()),
+				external:       Vec::new(),
 				write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
-				removed_files: Arc::new(Mutex::new(Vec::new())),
+				removed_files:  Arc::new(Mutex::new(Vec::new())),
 			}),
-			shell: Arc::new(MemoryShell),
-			file_search: Arc::new(MemoryFileSearch { files: Mutex::new(files) }),
-			eval_kernel: Some(Arc::new(FakeEvalKernel::default())),
+			shell:        Arc::new(MemoryShell),
+			file_search:  Arc::new(MemoryFileSearch { files: Mutex::new(files) }),
+			eval_kernel:  Some(Arc::new(FakeEvalKernel::default())),
 		}
 	}
 
 	struct FakeResolver {
-		bundles: HashMap<String, WorkspaceBundle>,
-		default_id: String,
-		resolve_calls: Arc<Mutex<Vec<String>>>,
+		bundles:           HashMap<String, WorkspaceBundle>,
+		default_id:        String,
+		resolve_calls:     Arc<Mutex<Vec<String>>>,
 		disposed_sessions: Arc<Mutex<Vec<String>>>,
 		dispose_all_calls: Arc<Mutex<usize>>,
 	}
@@ -8254,20 +8568,29 @@ mod tests {
 	#[async_trait::async_trait]
 	impl WorkspaceResolver for FakeResolver {
 		async fn resolve(&self, requested: &str) -> Result<WorkspaceBundle> {
-			self.resolve_calls.lock().expect("resolve calls").push(requested.to_string());
+			self
+				.resolve_calls
+				.lock()
+				.expect("resolve calls")
+				.push(requested.to_string());
 			let id = if requested.is_empty() || requested == "default" {
 				self.default_id.as_str()
 			} else {
 				requested
 			};
-			self.bundles
+			self
+				.bundles
 				.get(id)
 				.map(clone_fake_bundle)
 				.ok_or_else(|| ApiError::invalid_request("unsupported workspace"))
 		}
 
 		async fn dispose_session(&self, session_id: &str) {
-			self.disposed_sessions.lock().expect("disposed").push(session_id.to_string());
+			self
+				.disposed_sessions
+				.lock()
+				.expect("disposed")
+				.push(session_id.to_string());
 		}
 
 		async fn dispose_all(&self) {
@@ -8293,10 +8616,10 @@ mod tests {
 		texts
 			.iter()
 			.map(|text| ModelResponse {
-				text: (*text).to_string(),
-				tool_calls: Vec::new(),
-				reasoning: String::new(),
-				usage: None,
+				text:          (*text).to_string(),
+				tool_calls:    Vec::new(),
+				reasoning:     String::new(),
+				usage:         None,
 				finish_reason: Some("stop".to_string()),
 			})
 			.collect()
@@ -8312,7 +8635,7 @@ mod tests {
 			store,
 			Arc::new(ScriptedModel {
 				responses: Mutex::new(responses),
-				requests: Arc::new(Mutex::new(Vec::new())),
+				requests:  Arc::new(Mutex::new(Vec::new())),
 			}),
 			Arc::new(MemoryWorkspace::default()),
 			Arc::new(MemoryShell),
@@ -8327,12 +8650,19 @@ mod tests {
 	}
 
 	async fn header_workspace(host: &AppHost, params: Value) -> String {
-		let created = host.execute("session.create", params).await.expect("create");
-		created["session"]["header"]["workspace"].as_str().expect("workspace").to_string()
+		let created = host
+			.execute("session.create", params)
+			.await
+			.expect("create");
+		created["session"]["header"]["workspace"]
+			.as_str()
+			.expect("workspace")
+			.to_string()
 	}
 
 	async fn session_status(host: &AppHost, session_id: &str) -> Value {
-		host.execute("session.status", json!({"session_id": session_id}))
+		host
+			.execute("session.status", json!({"session_id": session_id}))
 			.await
 			.expect("status")
 	}
@@ -8354,9 +8684,14 @@ mod tests {
 		assert_eq!(header_workspace(&host, json!({"workspace": "default"})).await, "/ws/default");
 		assert_eq!(header_workspace(&host, json!({"workspace": "/ws/a"})).await, "/ws/a");
 		let active_id = {
-			let created =
-				host.execute("session.create", json!({"workspace": "/ws/b"})).await.expect("create b");
-			created["session"]["header"]["session_id"].as_str().expect("id").to_string()
+			let created = host
+				.execute("session.create", json!({"workspace": "/ws/b"}))
+				.await
+				.expect("create b");
+			created["session"]["header"]["session_id"]
+				.as_str()
+				.expect("id")
+				.to_string()
 		};
 		// A non-allowlisted workspace rejects before lifecycle/close:
 		// the active session must survive untouched.
@@ -8383,21 +8718,37 @@ mod tests {
 			text_responses(&[]),
 			Arc::clone(&resolver),
 		);
-		let created_a =
-			host.execute("session.create", json!({"workspace": "/ws/a"})).await.expect("create a");
-		let id_a = created_a["session"]["header"]["session_id"].as_str().expect("id a").to_string();
-		let created_b =
-			host.execute("session.create", json!({"workspace": "/ws/b"})).await.expect("create b");
-		let id_b = created_b["session"]["header"]["session_id"].as_str().expect("id b").to_string();
+		let created_a = host
+			.execute("session.create", json!({"workspace": "/ws/a"}))
+			.await
+			.expect("create a");
+		let id_a = created_a["session"]["header"]["session_id"]
+			.as_str()
+			.expect("id a")
+			.to_string();
+		let created_b = host
+			.execute("session.create", json!({"workspace": "/ws/b"}))
+			.await
+			.expect("create b");
+		let id_b = created_b["session"]["header"]["session_id"]
+			.as_str()
+			.expect("id b")
+			.to_string();
 
 		// Open resolves from the stored canonical header and switches.
-		let opened = host.execute("session.open", json!({"session_id": id_a})).await.expect("open a");
+		let opened = host
+			.execute("session.open", json!({"session_id": id_a}))
+			.await
+			.expect("open a");
 		assert_eq!(opened["session"]["header"]["workspace"], "/ws/a");
 		assert_eq!(session_status(&host, &id_a).await["active"], true);
 
 		// Legacy literal "default" headers are never aliased on open,
 		// and the previous active session is closed (close-then-fail).
-		store.create("s-legacy", "default").await.expect("seed legacy");
+		store
+			.create("s-legacy", "default")
+			.await
+			.expect("seed legacy");
 		let error = host
 			.execute("session.open", json!({"session_id": "s-legacy"}))
 			.await
@@ -8405,7 +8756,12 @@ mod tests {
 		assert_eq!(error.code, ErrorCode::InvalidRequest);
 		assert_eq!(error.message, "unsupported workspace");
 		assert!(
-			!resolver.resolve_calls.lock().expect("calls").iter().any(|c| c == "default"),
+			!resolver
+				.resolve_calls
+				.lock()
+				.expect("calls")
+				.iter()
+				.any(|c| c == "default"),
 			"resolve must not be called for a legacy default header"
 		);
 		assert_eq!(session_status(&host, &id_a).await["active"], false);
@@ -8420,27 +8776,29 @@ mod tests {
 		let read_then_done = |marker_call: &str| {
 			[
 				ModelResponse {
-					text: String::new(),
-					tool_calls: vec![ToolCall {
-						id: marker_call.to_string(),
-						name: "read".to_string(),
+					text:          String::new(),
+					tool_calls:    vec![ToolCall {
+						id:        marker_call.to_string(),
+						name:      "read".to_string(),
 						arguments: json!({"path": "marker.txt"}),
 					}],
-					reasoning: String::new(),
-					usage: None,
+					reasoning:     String::new(),
+					usage:         None,
 					finish_reason: Some("stop".to_string()),
 				},
 				ModelResponse {
-					text: "done".to_string(),
-					tool_calls: Vec::new(),
-					reasoning: String::new(),
-					usage: None,
+					text:          "done".to_string(),
+					tool_calls:    Vec::new(),
+					reasoning:     String::new(),
+					usage:         None,
 					finish_reason: Some("stop".to_string()),
 				},
 			]
 		};
-		let mut responses: std::collections::VecDeque<ModelResponse> =
-			read_then_done("c-a").into_iter().chain(read_then_done("c-b")).collect();
+		let mut responses: std::collections::VecDeque<ModelResponse> = read_then_done("c-a")
+			.into_iter()
+			.chain(read_then_done("c-b"))
+			.collect();
 		let host = resolver_host(
 			store.clone(),
 			Arc::clone(&sink_events),
@@ -8452,14 +8810,17 @@ mod tests {
 				.execute("session.create", json!({"workspace": workspace}))
 				.await
 				.expect("create");
-			let session_id =
-				created["session"]["header"]["session_id"].as_str().expect("id").to_string();
-			host.execute(
-				"turn.prompt",
-				json!({"session_id": session_id, "prompt_id": "p1", "text": "read marker", "model": "m"}),
-			)
-			.await
-			.expect("prompt");
+			let session_id = created["session"]["header"]["session_id"]
+				.as_str()
+				.expect("id")
+				.to_string();
+			host
+				.execute(
+					"turn.prompt",
+					json!({"session_id": session_id, "prompt_id": "p1", "text": "read marker", "model": "m"}),
+				)
+				.await
+				.expect("prompt");
 			wait_for_completed(&sink_events, if workspace == "/ws/a" { 1 } else { 2 }).await;
 			let events = stored_events(&store, &session_id);
 			let contents: Vec<&str> = events
@@ -8509,22 +8870,36 @@ mod tests {
 			text_responses(&[]),
 			Arc::clone(&resolver),
 		);
-		let created =
-			host.execute("session.create", json!({"workspace": "/ws/a"})).await.expect("create");
-		let session_id = created["session"]["header"]["session_id"].as_str().expect("id").to_string();
+		let created = host
+			.execute("session.create", json!({"workspace": "/ws/a"}))
+			.await
+			.expect("create");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("id")
+			.to_string();
 
 		// Failed delete: no disposal fan-out.
-		host.execute("session.delete", json!({"session_id": "s-nope"}))
+		host
+			.execute("session.delete", json!({"session_id": "s-nope"}))
 			.await
 			.expect_err("missing delete");
-		assert!(resolver.disposed_sessions.lock().expect("disposed").is_empty());
+		assert!(
+			resolver
+				.disposed_sessions
+				.lock()
+				.expect("disposed")
+				.is_empty()
+		);
 		assert_eq!(session_status(&host, &session_id).await["active"], true);
 
-		host.execute("session.delete", json!({"session_id": session_id})).await.expect("delete");
-		assert_eq!(
-			resolver.disposed_sessions.lock().expect("disposed").clone(),
-			vec![session_id.clone()]
-		);
+		host
+			.execute("session.delete", json!({"session_id": session_id}))
+			.await
+			.expect("delete");
+		assert_eq!(resolver.disposed_sessions.lock().expect("disposed").clone(), vec![
+			session_id.clone()
+		]);
 		host.shutdown().await;
 		assert_eq!(*resolver.dispose_all_calls.lock().expect("all"), 1);
 	}
@@ -8557,7 +8932,10 @@ mod tests {
 			new_session_id: &str,
 			at_seq: Option<u64>,
 		) -> Result<SessionHeader> {
-			self.inner.fork(source_session_id, new_session_id, at_seq).await
+			self
+				.inner
+				.fork(source_session_id, new_session_id, at_seq)
+				.await
 		}
 	}
 
@@ -8573,7 +8951,10 @@ mod tests {
 			text_responses(&[]),
 			Arc::clone(&resolver),
 		);
-		host.execute("session.open", json!({"session_id": "s-conflict"})).await.expect("open");
+		host
+			.execute("session.open", json!({"session_id": "s-conflict"}))
+			.await
+			.expect("open");
 		assert_eq!(session_status(&host, "s-conflict").await["active"], true);
 
 		let error = host
@@ -8584,7 +8965,13 @@ mod tests {
 		// The restore reopened the actor through the resolver bundle;
 		// no disposal fan-out may have fired for the failed delete.
 		assert_eq!(session_status(&host, "s-conflict").await["active"], true);
-		assert!(resolver.disposed_sessions.lock().expect("disposed").is_empty());
+		assert!(
+			resolver
+				.disposed_sessions
+				.lock()
+				.expect("disposed")
+				.is_empty()
+		);
 		host.shutdown().await;
 	}
 
@@ -8618,7 +9005,10 @@ mod tests {
 			new_session_id: &str,
 			at_seq: Option<u64>,
 		) -> Result<SessionHeader> {
-			self.inner.fork(source_session_id, new_session_id, at_seq).await
+			self
+				.inner
+				.fork(source_session_id, new_session_id, at_seq)
+				.await
 		}
 	}
 
@@ -8627,7 +9017,10 @@ mod tests {
 		let sink_events = Arc::new(Mutex::new(Vec::new()));
 		let resolver = fake_resolver();
 		let inner = Arc::new(MemorySessionLog::default());
-		inner.create("s-corrupt", "/ws/a").await.expect("seed corrupt");
+		inner
+			.create("s-corrupt", "/ws/a")
+			.await
+			.expect("seed corrupt");
 		let host = resolver_host(
 			Arc::new(CorruptOnOpenStore { inner }),
 			Arc::clone(&sink_events),

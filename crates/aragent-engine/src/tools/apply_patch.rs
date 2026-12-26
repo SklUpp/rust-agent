@@ -34,7 +34,7 @@ enum HunkLine {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Hunk {
-	lines: Vec<HunkLine>,
+	lines:       Vec<HunkLine>,
 	end_of_file: bool,
 }
 
@@ -185,7 +185,8 @@ fn parse_patch(patch: &str) -> Result<Vec<PatchOp>> {
 						None => HunkLine::Context(String::new()),
 						Some(other) => {
 							return Err(invalid(format!(
-								"update file {path}: hunk line must start with ' ', '-' or '+', got '{other}': {}",
+								"update file {path}: hunk line must start with ' ', '-' or '+', got \
+								 '{other}': {}",
 								snippet(hunk_line)
 							)));
 						},
@@ -211,9 +212,7 @@ fn parse_patch(patch: &str) -> Result<Vec<PatchOp>> {
 			)));
 		}
 		if sections.len() > MAX_PATCH_FILES {
-			return Err(invalid(format!(
-				"patch has more than {MAX_PATCH_FILES} file sections"
-			)));
+			return Err(invalid(format!("patch has more than {MAX_PATCH_FILES} file sections")));
 		}
 	}
 	if sections.is_empty() {
@@ -236,7 +235,8 @@ const TRUNCATION_MARKER: &str = "[truncated: 4 MiB read cap reached]";
 fn ensure_whole_file(text: &str, path: &str) -> Result<()> {
 	if text.len() > MAX_WHOLE_FILE_BYTES || text.ends_with(TRUNCATION_MARKER) {
 		return Err(ApiError::invalid_request(format!(
-			"{path}: file is too large to patch ({MAX_WHOLE_FILE_BYTES}-byte read cap); refusing to rewrite a truncated read"
+			"{path}: file is too large to patch ({MAX_WHOLE_FILE_BYTES}-byte read cap); refusing to \
+			 rewrite a truncated read"
 		)));
 	}
 	Ok(())
@@ -257,8 +257,12 @@ fn find_sequence(lines: &[String], needle: &[&str], cursor: usize) -> Option<usi
 	if cursor > max_start {
 		return None;
 	}
-	(cursor..=max_start)
-		.find(|&at| lines[at..at + needle.len()].iter().map(String::as_str).eq(needle.iter().copied()))
+	(cursor..=max_start).find(|&at| {
+		lines[at..at + needle.len()]
+			.iter()
+			.map(String::as_str)
+			.eq(needle.iter().copied())
+	})
 }
 
 /// Apply exact hunks (no fuzzy matching): each hunk's context/remove
@@ -326,7 +330,11 @@ fn apply_hunks(text: &str, hunks: &[Hunk], path: &str) -> Result<String> {
 		out.push('\n');
 	}
 	let restored = if crlf { out.replace('\n', "\r\n") } else { out };
-	Ok(if bom { format!("\u{feff}{restored}") } else { restored })
+	Ok(if bom {
+		format!("\u{feff}{restored}")
+	} else {
+		restored
+	})
 }
 
 /// Read for an existence check: `Ok(text)` when present, `Ok(None)`
@@ -486,7 +494,13 @@ impl Tool for ApplyPatchTool {
 				let dest = op.dest().to_string();
 				if index > 0 && is_cancelled(&ctx.cancel) {
 					let error = ApiError::cancelled();
-					per_file.push(per_file_result(&dest, op.kind(), "", "", Some(error.message.clone())));
+					per_file.push(per_file_result(
+						&dest,
+						op.kind(),
+						"",
+						"",
+						Some(error.message.clone()),
+					));
 					failed.push(dest);
 					failure = Some((index, error));
 					break;
@@ -516,7 +530,8 @@ impl Tool for ApplyPatchTool {
 				if result["isError"] != json!(false) {
 					continue;
 				}
-				let (Some(diff), Some(path)) = (result["diff"].as_str(), result["path"].as_str()) else {
+				let (Some(diff), Some(path)) = (result["diff"].as_str(), result["path"].as_str())
+				else {
 					continue;
 				};
 				if !diff.is_empty() {
@@ -548,7 +563,8 @@ impl Tool for ApplyPatchTool {
 						format!("Files 1-{} already applied.", applied.len())
 					};
 					content_sections.push(format!(
-						"{message}\n{applied_line} Files {}-{total} NOT applied; re-read the affected files before retrying.",
+						"{message}\n{applied_line} Files {}-{total} NOT applied; re-read the affected \
+						 files before retrying.",
 						index + 1
 					));
 					let mut execution =
@@ -594,7 +610,8 @@ mod tests {
 		}
 
 		async fn write_text(&self, path: &str, content: &str) -> Result<()> {
-			self.files
+			self
+				.files
 				.lock()
 				.expect("files lock")
 				.insert(path.to_string(), content.to_string());
@@ -606,7 +623,8 @@ mod tests {
 		}
 
 		async fn remove_file(&self, rel: &str) -> Result<()> {
-			self.files
+			self
+				.files
 				.lock()
 				.expect("files lock")
 				.remove(rel)
@@ -655,17 +673,24 @@ mod tests {
 		std::mem::forget(_tx);
 		let workspace = Arc::new(MemoryWorkspace {
 			files: std::sync::Mutex::new(
-				files.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
+				files
+					.iter()
+					.map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+					.collect(),
 			),
 		});
-		let mut ctx =
-			ToolContext::new(workspace.clone(), Arc::new(FakeFileSearch), rx, 64 * 1024);
+		let mut ctx = ToolContext::new(workspace.clone(), Arc::new(FakeFileSearch), rx, 64 * 1024);
 		ctx.max_text_bytes = 1_000_000;
 		(ctx, workspace)
 	}
 
 	fn file_text(workspace: &MemoryWorkspace, path: &str) -> Option<String> {
-		workspace.files.lock().expect("files lock").get(path).cloned()
+		workspace
+			.files
+			.lock()
+			.expect("files lock")
+			.get(path)
+			.cloned()
 	}
 
 	async fn run(ctx: &ToolContext<'_>, patch: &str) -> ToolExecution {
@@ -720,9 +745,14 @@ mod tests {
 			assert!(content.contains(expected), "content: {content}");
 		}
 		let details = result.details.expect("details");
-		let per_file = details["perFileResults"].as_array().expect("perFileResults");
+		let per_file = details["perFileResults"]
+			.as_array()
+			.expect("perFileResults");
 		assert_eq!(per_file.len(), 4);
-		let ops: Vec<&str> = per_file.iter().map(|entry| entry["op"].as_str().expect("op")).collect();
+		let ops: Vec<&str> = per_file
+			.iter()
+			.map(|entry| entry["op"].as_str().expect("op"))
+			.collect();
 		assert_eq!(ops, ["add", "update", "delete", "move"]);
 		for entry in per_file {
 			assert_eq!(entry["isError"], json!(false), "{entry}");
@@ -730,18 +760,25 @@ mod tests {
 			assert!(entry["path"].is_string(), "{entry}");
 			assert!(entry["diff"].is_string(), "{entry}");
 		}
-		assert_eq!(
-			details["applied"].as_array().expect("applied"),
-			&vec![
-				json!("src/new.txt"),
-				json!("src/edit.rs"),
-				json!("src/gone.txt"),
-				json!("src/main.rs")
-			]
-		);
+		assert_eq!(details["applied"].as_array().expect("applied"), &vec![
+			json!("src/new.txt"),
+			json!("src/edit.rs"),
+			json!("src/gone.txt"),
+			json!("src/main.rs")
+		]);
 		assert_eq!(details["failed"].as_array().expect("failed").len(), 0);
-		assert!(details["diff"].as_str().expect("diff").contains("src/edit.rs\n 1|let a = 1;"));
-		assert!(details["diff"].as_str().expect("diff").contains("+2|let b = 3;"));
+		assert!(
+			details["diff"]
+				.as_str()
+				.expect("diff")
+				.contains("src/edit.rs\n 1|let a = 1;")
+		);
+		assert!(
+			details["diff"]
+				.as_str()
+				.expect("diff")
+				.contains("+2|let b = 3;")
+		);
 		assert_eq!(details["files"].as_array().expect("files").len(), 4);
 	}
 
@@ -772,15 +809,23 @@ mod tests {
 		assert!(diff.starts_with("_tool_demo/extra.py\n"), "diff: {diff}");
 		assert!(!diff.lines().any(|line| line.starts_with("--- ")), "diff: {diff}");
 		assert!(!diff.lines().any(|line| line.starts_with('-')), "diff: {diff}");
-		let per_file = details["perFileResults"].as_array().expect("perFileResults");
+		let per_file = details["perFileResults"]
+			.as_array()
+			.expect("perFileResults");
 		let file_diff = per_file[0]["diff"].as_str().expect("per-file diff");
 		assert_eq!(
-			file_diff.lines().filter(|line| line.starts_with('+')).count(),
+			file_diff
+				.lines()
+				.filter(|line| line.starts_with('+'))
+				.count(),
 			6,
 			"{file_diff}"
 		);
 		assert_eq!(
-			file_diff.lines().filter(|line| line.starts_with('-')).count(),
+			file_diff
+				.lines()
+				.filter(|line| line.starts_with('-'))
+				.count(),
 			0,
 			"{file_diff}"
 		);
@@ -802,7 +847,10 @@ mod tests {
 		let result = run(&ctx, patch).await;
 		assert!(!result.ok);
 		let failed_message = result.error.expect("error").message;
-		assert!(failed_message.contains("Error applying patch to keep.txt (file 2 of 3)"), "{failed_message}");
+		assert!(
+			failed_message.contains("Error applying patch to keep.txt (file 2 of 3)"),
+			"{failed_message}"
+		);
 		let content = result.content.expect("content");
 		assert!(content.contains("add first.txt: ok"), "content: {content}");
 		assert!(content.contains("Files 1-1 already applied."), "content: {content}");
@@ -811,10 +859,17 @@ mod tests {
 		assert_eq!(file_text(&workspace, "first.txt").as_deref(), Some("first\n"));
 		assert_eq!(file_text(&workspace, "keep.txt").as_deref(), Some("original\n"));
 		let details = result.details.expect("details");
-		let per_file = details["perFileResults"].as_array().expect("perFileResults");
+		let per_file = details["perFileResults"]
+			.as_array()
+			.expect("perFileResults");
 		assert_eq!(per_file.len(), 2);
 		assert_eq!(per_file[1]["isError"], json!(true));
-		assert!(per_file[1]["errorText"].as_str().expect("errorText").contains("does not match"));
+		assert!(
+			per_file[1]["errorText"]
+				.as_str()
+				.expect("errorText")
+				.contains("does not match")
+		);
 		assert_eq!(per_file[1]["op"], "update");
 		assert_eq!(details["failed"].as_array().expect("failed"), &vec![json!("keep.txt")]);
 		assert_eq!(details["applied"].as_array().expect("applied"), &vec![json!("first.txt")]);
@@ -826,7 +881,13 @@ mod tests {
 		let add_patch = "*** Begin Patch\n*** Add File: here.txt\n+y\n*** End Patch";
 		let result = run(&ctx, add_patch).await;
 		assert!(!result.ok);
-		assert!(result.error.expect("error").message.contains("already exists"));
+		assert!(
+			result
+				.error
+				.expect("error")
+				.message
+				.contains("already exists")
+		);
 		assert_eq!(file_text(&workspace, "here.txt").as_deref(), Some("x\n"));
 
 		let delete_patch = "*** Begin Patch\n*** Delete File: missing.txt\n*** End Patch";
@@ -850,8 +911,9 @@ mod tests {
 			"*** Begin Patch\n*** Delete File: a.txt\nstray\n*** End Patch",
 			"*** Begin Patch\n*** Add File: a.txt\n+x\n",
 		] {
-			let error =
-				tool.validate(&json!({"patch": patch}), 1_000_000).expect_err("must reject");
+			let error = tool
+				.validate(&json!({"patch": patch}), 1_000_000)
+				.expect_err("must reject");
 			assert!(!error.message.is_empty(), "patch: {patch:?}");
 		}
 	}
@@ -883,7 +945,7 @@ mod tests {
 		let text = "a\nb\nc\n";
 		let hunks = vec![
 			Hunk {
-				lines: vec![
+				lines:       vec![
 					HunkLine::Context("a".to_string()),
 					HunkLine::Remove("b".to_string()),
 					HunkLine::Add("B".to_string()),
@@ -891,14 +953,14 @@ mod tests {
 				end_of_file: false,
 			},
 			Hunk {
-				lines: vec![HunkLine::Remove("c".to_string()), HunkLine::Add("C".to_string())],
+				lines:       vec![HunkLine::Remove("c".to_string()), HunkLine::Add("C".to_string())],
 				end_of_file: true,
 			},
 		];
 		assert_eq!(apply_hunks(text, &hunks, "f.txt").expect("applies"), "a\nB\nC\n");
 		// Same hunks but the EOF-marked hunk targets the middle line.
 		let bad = vec![Hunk {
-			lines: vec![HunkLine::Remove("b".to_string()), HunkLine::Add("B".to_string())],
+			lines:       vec![HunkLine::Remove("b".to_string()), HunkLine::Add("B".to_string())],
 			end_of_file: true,
 		}];
 		let error = apply_hunks(text, &bad, "f.txt").expect_err("eof assertion");
@@ -918,14 +980,11 @@ mod tests {
 		// Integration: a second hunk cannot re-match consumed text.
 		let hunks = vec![
 			Hunk {
-				lines: vec![
-					HunkLine::Remove("a".to_string()),
-					HunkLine::Add("A".to_string()),
-				],
+				lines:       vec![HunkLine::Remove("a".to_string()), HunkLine::Add("A".to_string())],
 				end_of_file: false,
 			},
 			Hunk {
-				lines: vec![
+				lines:       vec![
 					HunkLine::Remove("a".to_string()),
 					HunkLine::Add("again".to_string()),
 				],
@@ -939,7 +998,7 @@ mod tests {
 	#[test]
 	fn crlf_and_bom_restored_and_insertions_use_file_eol() {
 		let replace_two = vec![Hunk {
-			lines: vec![
+			lines:       vec![
 				HunkLine::Context("one".to_string()),
 				HunkLine::Remove("two".to_string()),
 				HunkLine::Add("TWO".to_string()),
@@ -951,15 +1010,14 @@ mod tests {
 		assert_eq!(crlf_out, "one\r\nTWO\r\n");
 		assert!(!crlf_out.replace("\r\n", "").contains('\n'), "mixed endings: {crlf_out:?}");
 		// BOM + CRLF: BOM survives the round-trip.
-		let bom_out =
-			apply_hunks("\u{feff}one\r\ntwo\r\n", &replace_two, "f.txt").expect("applies");
+		let bom_out = apply_hunks("\u{feff}one\r\ntwo\r\n", &replace_two, "f.txt").expect("applies");
 		assert_eq!(bom_out, "\u{feff}one\r\nTWO\r\n");
 		// BOM + LF: only the BOM is restored, endings stay LF.
 		let lf_out = apply_hunks("\u{feff}one\ntwo\n", &replace_two, "f.txt").expect("applies");
 		assert_eq!(lf_out, "\u{feff}one\nTWO\n");
 		// Pure-insertion hunk into a CRLF+BOM file takes CRLF endings.
 		let insert = vec![Hunk {
-			lines: vec![HunkLine::Add("inserted".to_string())],
+			lines:       vec![HunkLine::Add("inserted".to_string())],
 			end_of_file: false,
 		}];
 		let inserted = apply_hunks("\u{feff}a\r\n", &insert, "f.txt").expect("applies");
@@ -968,8 +1026,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn crlf_bom_update_round_trips_through_workspace() {
-		let (ctx, workspace) =
-			test_ctx(&[("f.txt", "\u{feff}one\r\ntwo\r\n")]);
+		let (ctx, workspace) = test_ctx(&[("f.txt", "\u{feff}one\r\ntwo\r\n")]);
 		let patch = concat!(
 			"*** Begin Patch\n",
 			"*** Update File: f.txt\n",
@@ -981,10 +1038,7 @@ mod tests {
 		);
 		let result = run(&ctx, patch).await;
 		assert!(result.ok, "error: {:?}", result.error);
-		assert_eq!(
-			file_text(&workspace, "f.txt").as_deref(),
-			Some("\u{feff}one\r\nTWO\r\n")
-		);
+		assert_eq!(file_text(&workspace, "f.txt").as_deref(), Some("\u{feff}one\r\nTWO\r\n"));
 	}
 
 	#[tokio::test]
