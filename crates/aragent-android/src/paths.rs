@@ -74,45 +74,103 @@ fn invalid(message: &str) -> ContainError {
 	ContainError::Api(ApiError::invalid_request(message.to_string()))
 }
 
+fn validate_guest_mount(mount: &str) -> io::Result<String> {
+	fn invalid_mount(message: &'static str) -> io::Error {
+		io::Error::new(io::ErrorKind::InvalidInput, message)
+	}
+	if mount.is_empty() || mount.contains('\0') || !mount.starts_with('/') {
+		return Err(invalid_mount("guest mount must be a non-empty absolute POSIX path"));
+	}
+	let normalized = mount.trim_end_matches('/');
+	if normalized.is_empty() {
+		return Err(invalid_mount("guest mount must not be the filesystem root"));
+	}
+	if normalized
+		.split('/')
+		.any(|part| part == "." || part == "..")
+	{
+		return Err(invalid_mount("guest mount must not contain `.` or `..` components"));
+	}
+	Ok(normalized.to_string())
+}
+
 /// A workspace root canonicalized once at construction; every resolution
 /// rechecks containment against this canonical root.
 #[derive(Clone, Debug)]
 pub struct ContainedRoot {
-	root: PathBuf,
+	root:        PathBuf,
+	guest_mount: Option<String>,
 }
 
 impl ContainedRoot {
 	pub fn new(root: &Path) -> io::Result<Self> {
-		Ok(Self { root: fs::canonicalize(root)? })
+		Ok(Self { root: fs::canonicalize(root)?, guest_mount: None })
+	}
+
+	/// Construct with an optional POSIX guest mount (e.g. `/workspace`)
+	/// that absolute guest paths are translated from. `None` preserves
+	/// the legacy absolute-path handling exactly.
+	pub fn with_guest_mount(root: &Path, guest_mount: Option<&str>) -> io::Result<Self> {
+		let root = fs::canonicalize(root)?;
+		let guest_mount = guest_mount.map(validate_guest_mount).transpose()?;
+		Ok(Self { root, guest_mount })
+	}
+
+	pub fn guest_mount(&self) -> Option<&str> {
+		self.guest_mount.as_deref()
 	}
 
 	pub fn root(&self) -> &Path {
 		&self.root
 	}
 
+	/// Root-relative remainder of an absolute guest path under the
+	/// configured mount, if it matches. Exact mount and trailing-slash
+	/// forms map to the empty remainder (the root itself).
+	fn guest_relative<'a>(&self, path: &'a str) -> Option<&'a str> {
+		let mount = self.guest_mount.as_deref()?;
+		if !Path::new(path).is_absolute() {
+			return None;
+		}
+		let rest = path.strip_prefix(mount)?;
+		if rest.is_empty() {
+			Some("")
+		} else if rest.starts_with('/') {
+			Some(rest.trim_start_matches('/'))
+		} else {
+			None
+		}
+	}
+
 	/// Pure lexical normalization to a root-relative path: `CurDir`
 	/// components drop out, `Normal` components accumulate, parents and
-	/// roots are rejected. The result may be empty (input `.`/`./`), which
-	/// callers interpret (workspace file APIs reject it, search resolves
-	/// it to the root).
+	/// roots are rejected. When an absolute path matches the configured
+	/// guest mount, its remainder under the mount is the relative path.
+	/// The result may be empty (input `.`/`./`, or the guest mount
+	/// itself), which callers interpret (workspace file APIs reject it,
+	/// search resolves it to the root).
 	pub fn lexical_relative(&self, path: &str, abs: AbsPath) -> Result<PathBuf, ContainError> {
 		if path.is_empty() || path.contains('\0') {
 			return Err(invalid("invalid workspace path"));
 		}
-		let candidate = match abs {
-			AbsPath::Reject => {
-				if Path::new(path).is_absolute() {
-					return Err(invalid("absolute paths are not allowed"));
-				}
-				path
-			},
-			AbsPath::StripLeadingSlash => {
-				let stripped = path.trim_start_matches('/');
-				if stripped.is_empty() {
-					return Err(invalid("absolute paths are not allowed"));
-				}
-				stripped
-			},
+		let candidate = if let Some(rest) = self.guest_relative(path) {
+			rest
+		} else {
+			match abs {
+				AbsPath::Reject => {
+					if Path::new(path).is_absolute() {
+						return Err(invalid("absolute paths are not allowed"));
+					}
+					path
+				},
+				AbsPath::StripLeadingSlash => {
+					let stripped = path.trim_start_matches('/');
+					if stripped.is_empty() {
+						return Err(invalid("absolute paths are not allowed"));
+					}
+					stripped
+				},
+			}
 		};
 		let mut relative = PathBuf::new();
 		for component in Path::new(candidate).components() {
@@ -201,21 +259,28 @@ impl ContainedRoot {
 
 	/// Resolve a `bash` `cwd` argument to a canonical directory inside
 	/// the root. An absolute cwd must already be inside the root (it is
-	/// canonicalized and rechecked, never used as-is); a relative cwd
-	/// resolves against the root with [`AbsPath::Reject`] lexical rules.
-	/// Escapes are rejected, never clamped to the root.
+	/// canonicalized and rechecked, never used as-is); a guest-mount
+	/// absolute cwd resolves through its contained relative path
+	/// instead. A relative cwd resolves against the root with
+	/// [`AbsPath::Reject`] lexical rules. Escapes are rejected, never
+	/// clamped to the root.
 	pub fn resolve_cwd(&self, cwd: &str) -> Result<PathBuf, ContainError> {
 		if cwd.is_empty() || cwd.contains('\0') {
 			return Err(invalid("invalid workspace path"));
 		}
 		let canonical = if Path::new(cwd).is_absolute() {
-			fs::canonicalize(cwd).map_err(|error| {
-				if error.kind() == io::ErrorKind::NotFound {
-					ContainError::NotFound
-				} else {
-					ContainError::Io(error)
-				}
-			})?
+			if self.guest_relative(cwd).is_some() {
+				let relative = self.lexical_relative(cwd, AbsPath::Reject)?;
+				self.resolve_relative(&relative, Missing::Fail)?
+			} else {
+				fs::canonicalize(cwd).map_err(|error| {
+					if error.kind() == io::ErrorKind::NotFound {
+						ContainError::NotFound
+					} else {
+						ContainError::Io(error)
+					}
+				})?
+			}
 		} else {
 			self.resolve_existing(cwd, AbsPath::Reject)?
 		};
@@ -300,6 +365,11 @@ mod tests {
 	fn contained(root: &Path) -> ContainedRoot {
 		fs::create_dir_all(root).expect("mkdir");
 		ContainedRoot::new(root).expect("contained")
+	}
+
+	fn contained_with_guest_mount(root: &Path, guest_mount: Option<&str>) -> ContainedRoot {
+		fs::create_dir_all(root).expect("mkdir");
+		ContainedRoot::with_guest_mount(root, guest_mount).expect("contained")
 	}
 
 	fn api_message(error: ContainError) -> (ErrorCode, String) {
@@ -669,5 +739,174 @@ mod tests {
 			root.canonicalize().expect("canonical root").join("plain.txt/x")
 		);
 		let _ = fs::remove_dir_all(&root);
+	}
+
+	#[test]
+	fn guest_mount_default_none_and_validation() {
+		let root = temp_root();
+		let contained = contained(&root);
+		assert_eq!(contained.guest_mount(), None);
+		assert_eq!(contained_with_guest_mount(&root, None).guest_mount(), None);
+		// Trailing slashes normalize away.
+		assert_eq!(
+			contained_with_guest_mount(&root, Some("/workspace/")).guest_mount(),
+			Some("/workspace")
+		);
+		// Legacy default: absolute guest paths still rejected.
+		assert_eq!(
+			api_message(
+				contained
+					.lexical_relative("/workspace/a", AbsPath::Reject)
+					.unwrap_err()
+			),
+			(ErrorCode::InvalidRequest, "absolute paths are not allowed".to_string())
+		);
+		for mount in ["workspace", "/", "/a/../b"] {
+			let error = ContainedRoot::with_guest_mount(&root, Some(mount)).unwrap_err();
+			assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "mount={mount:?}");
+		}
+		let _ = fs::remove_dir_all(&root);
+	}
+
+	#[test]
+	fn guest_mount_lexical_translation() {
+		let root = temp_root();
+		let contained = contained_with_guest_mount(&root, Some("/workspace"));
+		assert_eq!(contained.guest_mount(), Some("/workspace"));
+		for abs in [AbsPath::Reject, AbsPath::StripLeadingSlash] {
+			assert!(
+				contained
+					.lexical_relative("/workspace", abs)
+					.expect("mount root")
+					.as_os_str()
+					.is_empty(),
+				"abs={abs:?}"
+			);
+			assert!(
+				contained
+					.lexical_relative("/workspace/", abs)
+					.expect("mount slash")
+					.as_os_str()
+					.is_empty(),
+				"abs={abs:?}"
+			);
+			assert_eq!(
+				contained
+					.lexical_relative("/workspace/a/b.txt", abs)
+					.expect("nested"),
+				PathBuf::from("a/b.txt")
+			);
+		}
+		assert_eq!(
+			api_message(
+				contained
+					.lexical_relative("/workspace/../x", AbsPath::Reject)
+					.unwrap_err()
+			),
+			(ErrorCode::InvalidRequest, "path must stay inside the workspace".to_string())
+		);
+		// Non-matching absolutes keep legacy wording in Reject mode...
+		for path in ["/other", "/workspace2/x"] {
+			assert_eq!(
+				api_message(
+					contained
+						.lexical_relative(path, AbsPath::Reject)
+						.unwrap_err()
+				),
+				(ErrorCode::InvalidRequest, "absolute paths are not allowed".to_string()),
+				"path={path:?}"
+			);
+		}
+		// ...and legacy stripping in StripLeadingSlash mode.
+		assert_eq!(
+			contained
+				.lexical_relative("/other/x", AbsPath::StripLeadingSlash)
+				.expect("strip non-match"),
+			PathBuf::from("other/x")
+		);
+		assert_eq!(
+			contained
+				.lexical_relative("/workspace2/x", AbsPath::StripLeadingSlash)
+				.expect("strip prefix"),
+			PathBuf::from("workspace2/x")
+		);
+		// Relative paths unchanged.
+		assert_eq!(
+			contained
+				.lexical_relative("a/b.txt", AbsPath::Reject)
+				.expect("relative"),
+			PathBuf::from("a/b.txt")
+		);
+		let _ = fs::remove_dir_all(&root);
+	}
+
+	#[test]
+	fn guest_mount_resolve_existing_and_parent_create() {
+		let root = temp_root();
+		let contained = contained_with_guest_mount(&root, Some("/workspace"));
+		fs::write(root.join("file.txt"), "x").expect("file");
+		let canonical_root = fs::canonicalize(&root).expect("canonical root");
+		assert_eq!(
+			contained
+				.resolve_existing("/workspace/file.txt", AbsPath::Reject)
+				.expect("exists"),
+			canonical_root.join("file.txt")
+		);
+		let (parent, name) = contained
+			.resolve_parent_create("/workspace/dir/new.txt")
+			.expect("create parents");
+		assert_eq!(parent, canonical_root.join("dir"));
+		assert_eq!(name, "new.txt");
+		assert!(parent.is_dir(), "parents created");
+		let _ = fs::remove_dir_all(&root);
+	}
+
+	#[test]
+	fn guest_mount_resolve_cwd() {
+		let root = temp_root();
+		let contained = contained_with_guest_mount(&root, Some("/workspace"));
+		fs::create_dir_all(root.join("sub")).expect("sub");
+		let canonical_root = fs::canonicalize(&root).expect("canonical root");
+		assert_eq!(
+			contained.resolve_cwd("/workspace/sub").expect("guest sub"),
+			canonical_root.join("sub")
+		);
+		assert_eq!(contained.resolve_cwd("/workspace").expect("guest root"), canonical_root);
+		assert_eq!(
+			contained
+				.resolve_cwd("/workspace/")
+				.expect("guest root slash"),
+			canonical_root
+		);
+		assert_eq!(
+			api_message(contained.resolve_cwd("/workspace/../x").unwrap_err()),
+			(ErrorCode::InvalidRequest, "path must stay inside the workspace".to_string())
+		);
+		assert!(matches!(contained.resolve_cwd("/workspace/missing"), Err(ContainError::NotFound)));
+		// Non-matching absolute host path inside root still works.
+		assert_eq!(
+			contained
+				.resolve_cwd(&canonical_root.join("sub").to_string_lossy())
+				.expect("host abs"),
+			canonical_root.join("sub")
+		);
+		assert_eq!(contained.resolve_cwd("sub").expect("relative"), canonical_root.join("sub"));
+		let _ = fs::remove_dir_all(&root);
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn guest_mount_resolve_cwd_rejects_symlink_escape() {
+		let root = temp_root();
+		let outside = temp_root();
+		let contained = contained_with_guest_mount(&root, Some("/workspace"));
+		fs::create_dir_all(&outside).expect("outside");
+		std::os::unix::fs::symlink(&outside, root.join("link")).expect("symlink");
+		assert_eq!(
+			api_message(contained.resolve_cwd("/workspace/link").unwrap_err()),
+			(ErrorCode::InvalidRequest, "path escapes the workspace".to_string())
+		);
+		let _ = fs::remove_dir_all(&root);
+		let _ = fs::remove_dir_all(&outside);
 	}
 }
