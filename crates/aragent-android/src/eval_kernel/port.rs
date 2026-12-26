@@ -187,9 +187,6 @@ fn map_eval_error(error: EvalError) -> ApiError {
 		EvalError::InvalidArguments(message) => {
 			ApiError::new(ErrorCode::InvalidRequest, format!("invalid eval arguments: {message}"))
 		},
-		EvalError::UnknownLanguage(message) => {
-			ApiError::new(ErrorCode::InvalidRequest, format!("unknown eval language: {message}"))
-		},
 		other => ApiError::internal(format!("eval kernel failed: {other}")),
 	}
 }

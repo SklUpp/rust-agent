@@ -341,7 +341,6 @@ impl Kernel {
 		let mut interrupt_sent = false;
 		let mut status = KernelStatus::Ok;
 		let mut error = None;
-		let mut execution_count = None;
 		let mut cancelled = false;
 
 		let mut frames = self.frames.lock().await;
@@ -368,7 +367,6 @@ impl Kernel {
 					self.alive.store(false, Ordering::SeqCst);
 					return Ok(KernelExecuteResult {
 						status: KernelStatus::Error,
-						execution_count,
 						error: Some(KernelError {
 							name: "KernelExited".to_string(),
 							value: format!(
@@ -380,7 +378,6 @@ impl Kernel {
 						}),
 						cancelled: true,
 						timed_out: false,
-						stdin_requested: false,
 						kernel_killed: true,
 					});
 				},
@@ -444,14 +441,11 @@ impl Kernel {
 							if frame.cancelled.unwrap_or(false) {
 								cancelled = true;
 							}
-							execution_count = frame.execution_count;
 							return Ok(KernelExecuteResult {
 								status,
-								execution_count,
 								error,
 								cancelled,
 								timed_out: false,
-								stdin_requested: false,
 								kernel_killed: false,
 							});
 						},
@@ -571,11 +565,9 @@ impl Drop for Kernel {
 fn cancelled_result(timed_out: bool) -> KernelExecuteResult {
 	KernelExecuteResult {
 		status: KernelStatus::Error,
-		execution_count: None,
 		error: None,
 		cancelled: true,
 		timed_out,
-		stdin_requested: false,
 		kernel_killed: false,
 	}
 }

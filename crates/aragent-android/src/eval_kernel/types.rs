@@ -98,11 +98,9 @@ pub struct KernelError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KernelExecuteResult {
 	pub status: KernelStatus,
-	pub execution_count: Option<i64>,
 	pub error: Option<KernelError>,
 	pub cancelled: bool,
 	pub timed_out: bool,
-	pub stdin_requested: bool,
 	pub kernel_killed: bool,
 }
 
@@ -126,8 +124,6 @@ pub struct KernelExecuteOptions<'a> {
 /// Why an eval call failed before or instead of producing a cell.
 #[derive(Debug, thiserror::Error)]
 pub enum EvalError {
-	#[error("Unknown eval language `{0}`")]
-	UnknownLanguage(String),
 	#[error("Eval kernel failed: {0}")]
 	Kernel(String),
 	#[error("Invalid eval arguments: {0}")]
