@@ -2664,8 +2664,24 @@ UI (chat-ui, этот батч + хвосты прошлого):
   eviction; image_cache уже bounded; eval dead items blocked
   kernel.rs/port.rs); C4 `a7ab840b` (`RevWaveC4` APPROVE-WITH-NITS:
   LocalToolPresentations reuse, remembered derivations, @Immutable audit).
-  В работе (параллельно, disjoint): C2 Typed IPC (`WaveC2TypedIpc`) и C6
-  L9 design-system (`WaveC6DesignSystem`).
+  Pushed and verified through `492f340d` (C1b-2a/C8/L11a/C4): Aragent CI
+  `51916108447` success, Android APK `51916108458` success, docs-lint
+  `51916108495` success; APK `~/apk/agent-492f340d/agent-app-release.apk`,
+  54 802 462 B, sha256
+  `f44fa5fd8c300b6807917ca897947642de21d46733d5267de77398ec7754d916`
+  (sidecar matched). Reviewed locally, next push: C6 `8fbea7c5`
+  (`RevWaveC6` APPROVE: stripeAwareShape moved to core.ui, unused tinted
+  tokens removed, Router busy warning, exact token reads, legacy compat
+  intact); C8 eval-kernel dead `06e25083` (`RevWaveC8EvalDead` APPROVE:
+  dead stdin_requested/execution_count/UnknownLanguage removed,
+  KernelFrame kept, frozen pi-agent untouched); C2 Typed IPC `46661fb1`
+  + fix `3b69663a` (`RevWaveC2` REQUEST-CHANGES→APPROVE after P0 zero-field
+  object, P1 test type args, P2 tolerant `TimelineItemListSerializer`
+  with unknown-kind regression; residuals live-event→C3, legacy alias
+  tolerance, silent skip). Pushed batch 2026-12-26 (`8fbea7c5`,
+  `06e25083`, `46661fb1`, `3b69663a` + docs) CI/APK pending. Container
+  refactor planner launched read-only; implementation awaits user
+  confirmation of recommended defaults.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

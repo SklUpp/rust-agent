@@ -183,6 +183,24 @@ Verified-fixed in the next reviewed batch (A0/A1/B2/B3):
   non-blocking residuals (Resources identity, GrepGroups trailer list,
   sealed TimelineRow annotation).
 
+- **C6 L9 design-system `8fbea7c5` — APPROVE (`RevWaveC6`)**:
+  stripeAwareShape moved verbatim to core.ui, caller/import migration
+  clean, removed tinted tokens unused, Router busy dot warning semantic,
+  exact token reads, lone-provider KDoc accurate, legacy compat intact;
+  device visual QA remains pending.
+- **C8 eval-kernel dead items `06e25083` — APPROVE (`RevWaveC8EvalDead`)**:
+  dead stdin_requested/write-only execution_count/unreachable
+  UnknownLanguage removed with evidence, KernelFrame retained for runner
+  wire, exhaustive arms and frozen pi-agent untouched.
+- **C2 Typed IPC `46661fb1` + fix `3b69663a` — REQUEST-CHANGES → APPROVE
+  (`RevWaveC2`)**: fixed P0 generator zero-field `data class` → `object`
+  (`EmptyResult` regenerated), P1 explicit `<SessionStatusResult>` type
+  args in `ProtocolDtosTest`, P2 per-row tolerant
+  `TimelineItemListSerializer` on `SessionSnapshot.timeline` with
+  unknown-kind regression test; `gen-protocol-dto.py --check` OK. Nits:
+  skipped rows are silent (old path logged), serializer map is
+  same-package resolution.
+
 Review verdicts: A1 APPROVE, B2/B3 APPROVE, A0 APPROVE-WITH-NITS.
 Remaining open items below still require code verification.
 

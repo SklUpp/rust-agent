@@ -137,12 +137,22 @@ in Russian.
   `task_process_kill::sigkill_after_admission...`); APK verified
   54,801,098 B sha256
   `650c39931adf7300b50d7b68f538bd0eba43414bf57e1e02343dbdaae686d889`.
-  Reviewed locally, next push: C1b-2a `bf6c99f4`/`80787d16` (summarize
-  seam, TypedTool split to tracked C1b-2c deferred), C8/L11a `c6559ec5`
-  (decoded attachment TTL + oldest eviction; eval dead items blocked on
-  kernel.rs/port.rs), C4 `a7ab840b` (digest presentation reuse via local,
-  remembered derivations, @Immutable audit). In flight parallel: C2 typed
-  IPC and C6 design-system unification.
+  Pushed and verified through `492f340d` (C1b-2a/C8/L11a/C4 + docs):
+  Aragent CI `51916108447` success, Android APK `51916108458` success,
+  docs-lint `51916108495` success; APK `~/apk/agent-492f340d/` verified
+  (54,802,462 B, sha256
+  `f44fa5fd8c300b6807917ca897947642de21d46733d5267de77398ec7754d916`,
+  sidecar matched). Reviewed locally, next push: C6 `8fbea7c5`
+  (`RevWaveC6` APPROVE: stripe shape moved to core.ui, unused tinted
+  tokens removed, Router busy warning, exact token reads, legacy compat
+  intact); C8 eval-kernel dead items `06e25083` (`RevWaveC8EvalDead`
+  APPROVE: dead result fields/UnknownLanguage removed, KernelFrame kept,
+  frozen pi-agent untouched); C2 Typed IPC `46661fb1` + fix `3b69663a`
+  (`RevWaveC2` REQUEST-CHANGES→APPROVE after P0 zero-field object, P1
+  test type args, P2 tolerant `TimelineItemListSerializer` skipping
+  unknown snapshot rows + regression; residuals live-event→C3, legacy
+  alias tolerance, silent skip). Pushed batch 2026-12-26
+  (`8fbea7c5`, `06e25083`, `46661fb1`, `3b69663a` + docs) CI/APK pending.
 - **Gate 0 status:** closed at `443716d25db911ce93e9f0d581aea82e102c0a12`
   (Aragent CI `51802684050` success, Android APK `51802683994` success,
   APK verified `~/apk/agent-443716d2/`, 54,756,642 B, sha256

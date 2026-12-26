@@ -28,7 +28,7 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
 --check`, `py_compile`, DTO/docs checks). Linters (`clippy`, `ktlint`,
 `detekt`, Android lint) run in CI.
 
-## Batch status (2026-12-26, HEAD `80787d16` + docs)
+## Batch status (2026-12-26, HEAD `3b69663a` + docs)
 
 - **Landed and pushed through `fb7d0838`**:
   - C1a Rust P1 `4e8f6c29` (`RevWaveC1aRust` APPROVE); L9a
@@ -127,7 +127,42 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
     verified (54,801,098 B, sha256
     `650c39931adf7300b50d7b68f538bd0eba43414bf57e1e02343dbdaae686d889`,
     sidecar matched; native libs + `python314.zip` present).
-- **Reviewed locally, ready for next push**:
+- **Pushed and verified through `492f340d` (CI/APK green)**:
+  - Exact-SHA `492f340d`: Aragent CI `51916108447` success (all jobs
+    incl. Rust fmt/clippy, host tests, Android JVM); Android APK
+    `51916108458` success; docs-lint `51916108495` success; APK
+    `~/apk/agent-492f340d/` verified (54,802,462 B, sha256
+    `f44fa5fd8c300b6807917ca897947642de21d46733d5267de77398ec7754d916`,
+    sidecar matched). Contains reviewed C1b-2a `bf6c99f4`/`80787d16`,
+    C8/L11a `c6559ec5`, C4 `a7ab840b` (verdicts below) plus docs.
+- **Reviewed and pushed in next batch (CI/APK pending)**:
+  - C6 L9 design-system `8fbea7c5` — `RevWaveC6` APPROVE:
+    `stripeAwareShape` moved verbatim to core.ui `Components.kt` with
+    all callers/imports updated and orphan imports removed; unused tinted
+    `toolPendingBg`/`toolSuccessBg`/`toolErrorBg` removed (zero refs);
+    Router busy dot uses `statusColors.warning` (working/warning
+    semantics); exact-value token reads (xs=4dp, sm=8dp, iconSmMd=16dp);
+    provider KDoc documents sole Local*Tokens inventory; legacy compat
+    fields/globals untouched; local-only validation, device visual QA
+    still pending.
+  - C8 eval-kernel dead items `06e25083` — `RevWaveC8EvalDead` APPROVE:
+    removed `KernelExecuteResult.stdin_requested` (always false/unread),
+    write-only `execution_count`, unreachable `EvalError::UnknownLanguage`
+    and match arm; `KernelFrame.execution_count` retained for runner wire;
+    exhaustive wildcard arms preserved; frozen pi-agent untouched.
+  - C2 Typed IPC `46661fb1` + fix `3b69663a` — `RevWaveC2`
+    APPROVE after P0–P2 fixes: typed `*Result` structs + `result_value()`,
+    engine dispatch fully migrated, generator emits results/sealed DTOs/
+    enums and zero-field `object`s, Kotlin typed decode for session/
+    snapshot/turn/queue/models with old parse helpers removed; generator
+    marks `SessionSnapshot.timeline` with tolerant
+    `TimelineItemListSerializer` (unknown/future kinds skip per row; one
+    regression test covers known+unknown mix); explicit decode type args
+    fixed in `ProtocolDtosTest`. Residuals: live-event path still
+    JsonObject (C3 follow-up), legacy models.list alias tolerance dropped,
+    unknown timeline rows skip silently (old path logged).
+
+- **Previously reviewed locally, now pushed in `492f340d`**:
   - C1b-2a summarize/OCP seam `bf6c99f4` + `80787d16` —
     `RevWaveC1b2a` APPROVE-WITH-NITS after P3 test fix: defaulted
     object-safe `Tool::summarize` (no private ports types), `args.rs`
@@ -151,16 +186,15 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
     remembered; missing `@Immutable` annotations added with audited
     immutable producers, `GrepFileGroup.matches` copies builder list;
     test for gated reuse; no UI grammar/string/wire change.
-- **In flight (parallel, disjoint)**:
-  - C2 Typed IPC (`WaveC2TypedIpc`): typed `*Result`/event DTOs,
-    byte-identical wire snapshots, generator + Kotlin decoder migration;
-    no `aragent-protocol` crate.
-  - C6 L9 design-system unification (`WaveC6DesignSystem`): single
-    Local*Tokens/AragentMenuItem/LeftStripe primitives, neutral AMOLED,
-    no external mockup application; serial UI lane.
-- Next: C3 thin ViewModel, C4b UI seam, L10b remaining slice, C8/L11b
-  legacy transfer, C1b-2c deferred design; C8 blocked eval items await
-  kernel.rs/port.rs authorization.
+- **In flight**:
+  - Chat UI container refactor planning (`PlanChatContainers`, read-only
+    planner): in-place bounded scrollable typed containers, wrap/alignment,
+    bash one-line clipped header + expanded input sub-block, uniform
+    viewer button; **awaiting user confirmation** of recommended defaults
+    before any implementation.
+- Next: push reviewed C6/C8/C2 batch and verify exact-SHA CI/APK; C3 thin
+  ViewModel, C4b UI seam, L10b remaining slice, C8/L11b legacy transfer,
+  C1b-2c deferred design; container refactor after confirmation.
 
 ## Goal and non-goals
 
@@ -684,11 +718,13 @@ Verified state:
   C1a Kotlin + Rust; C1b-1; C1b-2a summarize/OCP seam; C1b-2b `similar`;
   C1c; C1d; C4; C5/L10a; C7 Slice A; L9a/L9b; D2=A/D3=C finals;
   journal durability fix `54a24a4f`/`8e36be0b`; diff hunk ellipsis
-  `ced693d5`/`3c861e24`. In flight: C2 Typed IPC and C6 L9 design system
-  (parallel, disjoint files). Pending: C3 thin ViewModel, C4b UI seam,
-  L10b remaining slice (content/defaults), C8/L11b legacy transfer,
-  C1b-2c TypedTool deferred design; C8 blocked eval dead items
-  (`kernel.rs`/`port.rs`) need authorization.
+  `ced693d5`/`3c861e24`; C6 `8fbea7c5`; C8 eval dead items `06e25083`;
+  C2 Typed IPC `46661fb1`/`3b69663a`. In flight: read-only chat-container
+  planner; container implementation awaits user confirmation. Pending:
+  C3 thin ViewModel, C4b UI seam, L10b remaining slice
+  (content/defaults), C8/L11b legacy transfer, C1b-2c TypedTool deferred
+  design; C8 blocked eval dead items (`kernel.rs`/`port.rs`) need
+  authorization.
 - Critical path: C2 → C3 → C4b → C6 → L10b remainder → C8/L11b. C6 runs
   parallel with C2 on disjoint UI files; C7 Slice A done; C1b-2c is
   deferred and not on the active path.
