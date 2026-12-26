@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+	sync::Arc,
+	time::{Duration, Instant},
+};
 
 use crate::{
 	domain::{EventKind, HistoryEntry, Message, MessageRole, ModelRequest},
@@ -276,16 +279,16 @@ impl SessionActor {
 		user_prompt: String,
 	) {
 		let request = ModelRequest {
-			model: model_id.to_string(),
-			system_messages: Vec::new(),
-			messages: std::borrow::Cow::Owned(vec![
+			model:               model_id.to_string(),
+			system_messages:     Vec::new(),
+			messages:            Arc::new(vec![
 				Message::system(COMPACTION_SYSTEM_PROMPT),
 				Message::user(user_prompt),
 			]),
 			first_user_override: None,
-			tools: std::borrow::Cow::Borrowed(&[]),
-			thinking_level: None,
-			max_output_tokens: None,
+			tools:               std::borrow::Cow::Borrowed(&[]),
+			thinking_level:      None,
+			max_output_tokens:   None,
 		};
 		let result = self.model.complete_oneshot(request, cancel.clone()).await;
 		let (summary, compaction_usage) = match result {

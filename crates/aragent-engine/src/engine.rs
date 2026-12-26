@@ -379,6 +379,15 @@ pub(crate) struct SessionActor {
 	/// cleanly or by an in-place sanitize at the next request build.
 	/// Clean histories skip the per-step full sanitize in `run_turn`.
 	pub(crate) history_clean: bool,
+	/// Shared mirror of `history` messages (order/content only, no
+	/// seqs) handed to model requests as an `Arc` snapshot, so a
+	/// normal step clones a refcount, never the messages. Synced
+	/// lazily by `sync_history_messages` from
+	/// `history_messages_stale_from`: the first index whose mirror
+	/// entry may differ from `history` (prefix before it is exact);
+	/// equal to `history.len()` when fully synced.
+	pub(crate) history_messages: Arc<Vec<Message>>,
+	pub(crate) history_messages_stale_from: usize,
 	/// Calls of the latest assistant append whose tool results have not
 	/// all been journaled yet. While nonzero the history tail is
 	/// unpaired (results append one by one in `run_turn`); reaching
@@ -495,6 +504,8 @@ impl SessionActor {
 			writer,
 			history,
 			history_clean: true,
+			history_messages: Arc::new(Vec::new()),
+			history_messages_stale_from: 0,
 			pending_tool_calls: 0,
 			pending_batch_clean: false,
 			seen_call_ids,
@@ -536,10 +547,37 @@ impl SessionActor {
 	/// appends dirtied the history, and after a rewind fold.
 	pub(crate) fn sanitize_in_place(&mut self) {
 		self.history = sanitize_history_entries(&self.history);
+		self.history_messages_stale_from = 0;
 		self.history_clean = true;
 		self.pending_tool_calls = 0;
 		self.pending_batch_clean = false;
 		self.seen_call_ids = Self::collect_call_ids(&self.history);
+	}
+
+	fn invalidate_history_messages(&mut self, from: usize) {
+		self.history_messages_stale_from = self.history_messages_stale_from.min(from);
+	}
+
+	/// Brings the shared message mirror up to date with `history`,
+	/// cloning only entries at or after the stale index (the new
+	/// appends since the last build; everything after a sanitize,
+	/// rewind, or compaction fold, which reset the index to 0).
+	/// `Arc::make_mut` copies the vec only while an earlier request
+	/// still shares the snapshot, keeping in-flight requests frozen.
+	pub(crate) fn sync_history_messages(&mut self) {
+		let from = self.history_messages_stale_from.min(self.history.len());
+		if from == self.history.len() && self.history_messages.len() == self.history.len() {
+			self.history_messages_stale_from = self.history.len();
+			return;
+		}
+		let fresh: Vec<Message> = self.history[from..]
+			.iter()
+			.map(|entry| entry.message.clone())
+			.collect();
+		let messages = Arc::make_mut(&mut self.history_messages);
+		messages.truncate(from);
+		messages.extend(fresh);
+		self.history_messages_stale_from = self.history.len();
 	}
 
 	async fn run(mut self, mut rx: mpsc::Receiver<ActorCommand>) {
@@ -751,6 +789,7 @@ impl SessionActor {
 			.unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 		let folded = history_snapshot_from_events(&rewound.events);
 		self.history = folded.entries;
+		self.history_messages_stale_from = 0;
 		self.prompt_records = folded.prompt_records;
 		*self
 			.todo_phases
@@ -1241,7 +1280,31 @@ impl SessionActor {
 			.record(event);
 		// Live incremental fold: delegates to the single ports.rs match
 		// shared with bulk replay, so history/prompt_records cannot drift.
+		let len_before = self.history.len();
 		apply_history_event(&mut self.history, &mut self.prompt_records, event);
+		// Mirror invalidation for the fold above: push kinds append
+		// exactly one entry (prefix stays exact from `len_before`),
+		// compaction rewrites the head (full resync), no-op kinds
+		// leave both untouched, and any unexpected length change
+		// falls back to a full resync.
+		match &event.kind {
+			EventKind::ContextCompacted { .. } => self.history_messages_stale_from = 0,
+			EventKind::UserMessage { .. } | EventKind::ToolResult { .. }
+				if self.history.len() == len_before + 1 =>
+			{
+				self.invalidate_history_messages(len_before)
+			},
+			EventKind::AssistantMessage { data, .. }
+				if !data.synthetic && self.history.len() == len_before + 1 =>
+			{
+				self.invalidate_history_messages(len_before)
+			},
+			_ => {
+				if self.history.len() != len_before {
+					self.history_messages_stale_from = 0;
+				}
+			},
+		}
 		// Clean-tracking for the sanitize-once request build. Every
 		// live append funnels through here (`append_event_with_context`
 		// is the sole journal writer); the kinds and their effect:
@@ -1510,8 +1573,8 @@ impl SessionActor {
 				return result;
 			}
 			// Sanitize-once gate (see `build_model_request`): re-sanitize
-			// in place only after a dirtying append, before the request
-			// borrows the stored history for this step.
+			// in place only after a dirtying append, before this step's
+			// request syncs its shared history snapshot.
 			if !self.history_clean {
 				self.sanitize_in_place();
 			}
@@ -1521,7 +1584,7 @@ impl SessionActor {
 				input.thinking_level.as_deref(),
 				input.max_output_tokens,
 			);
-			let receipt = match Self::consume_attempt(
+			let outcome = Self::consume_attempt(
 				Arc::clone(&self.model),
 				Arc::clone(&self.sink),
 				&self.session_id,
@@ -1531,8 +1594,12 @@ impl SessionActor {
 				&request,
 				&mut state,
 			)
-			.await
-			{
+			.await;
+			// Release the shared snapshot before journalling mutates
+			// the mirror, so the next sync stays copy-free (`make_mut`
+			// clones only while a snapshot is still shared).
+			drop(request);
+			let receipt = match outcome {
 				AttemptOutcome::Response(receipt) => receipt,
 				AttemptOutcome::Cancelled => {
 					return self.finish_cancelled(turn_id, &input.model, &state).await;
@@ -7597,6 +7664,150 @@ mod tests {
 		assert_eq!(actor.prompt_records["steer"].seq, Some(3));
 		assert!(!actor.prompt_records.contains_key("dropped"), "mid-turn drop stays retryable");
 		assert_eq!(actor.prompt_records.len(), 2);
+	}
+
+	#[test]
+	fn build_model_request_mirror_tracks_history_mutations() {
+		fn event(seq: u64, kind: EventKind) -> JournalEvent {
+			JournalEvent { seq, event_id: format!("ev-{seq}"), ts: seq, kind }
+		}
+		fn assert_mirrored(actor: &SessionActor, request: &ModelRequest<'_>) {
+			let expected: Vec<(MessageRole, String, Option<String>)> = actor
+				.history
+				.iter()
+				.map(|entry| {
+					(entry.message.role, entry.message.text.clone(), entry.message.tool_call_id.clone())
+				})
+				.collect();
+			let actual: Vec<(MessageRole, String, Option<String>)> = request
+				.messages
+				.iter()
+				.map(|message| (message.role, message.text.clone(), message.tool_call_id.clone()))
+				.collect();
+			assert_eq!(actual, expected);
+		}
+		let mut actor = test_actor(&[]);
+		actor.apply_history(&event(1, EventKind::UserMessage {
+			turn_id: "t-1".to_string(),
+			data:    UserMessageData {
+				text:        "hello".to_string(),
+				prompt_id:   None,
+				attachments: Vec::new(),
+			},
+		}));
+		actor.apply_history(&event(2, EventKind::AssistantMessage {
+			turn_id: "t-1".to_string(),
+			data:    AssistantMessageData {
+				text:       "calling".to_string(),
+				tool_calls: vec![ToolCall {
+					id:        "call-1".to_string(),
+					name:      "bash".to_string(),
+					arguments: json!({}),
+				}],
+				reasoning:  String::new(),
+				usage:      None,
+				model:      None,
+				synthetic:  false,
+			},
+		}));
+		actor.apply_history(&event(3, EventKind::ToolResult {
+			turn_id: "t-1".to_string(),
+			data:    ToolResultData {
+				call_id:             "call-1".to_string(),
+				name:                Some("bash".to_string()),
+				ok:                  true,
+				content:             Some("ok".to_string()),
+				error:               None,
+				truncated:           false,
+				edit_context_before: None,
+				edit_context_after:  None,
+				details:             None,
+				duration_ms:         None,
+			},
+		}));
+		let first = actor.build_model_request("m", &[], None, None);
+		assert_mirrored(&actor, &first);
+		assert_eq!(first.messages.len(), 3);
+		let (override_index, override_message) = first
+			.first_user_override
+			.as_ref()
+			.expect("first-user override");
+		assert_eq!(*override_index, 0);
+		assert!(
+			override_message.text.contains("Workspace: test\n\nhello"),
+			"{}",
+			override_message.text
+		);
+		assert_eq!(first.materialized_messages()[0].text, override_message.text);
+		// Unchanged history: the next step reuses the same snapshot.
+		let second = actor.build_model_request("m", &[], None, None);
+		assert!(Arc::ptr_eq(&first.messages, &second.messages), "mirror must be shared");
+		drop(second);
+		// Live append: mirror picks up only the new entry, and the
+		// earlier in-flight snapshot stays frozen.
+		actor.apply_history(&event(4, EventKind::UserMessage {
+			turn_id: "t-1".to_string(),
+			data:    UserMessageData {
+				text:        "again".to_string(),
+				prompt_id:   None,
+				attachments: Vec::new(),
+			},
+		}));
+		let third = actor.build_model_request("m", &[], None, None);
+		assert_eq!(first.messages.len(), 3, "in-flight snapshot must stay frozen");
+		assert_mirrored(&actor, &third);
+		assert_eq!(third.messages[3].text, "again");
+		// Unpaired append + sanitize: synthesized pairing row syncs.
+		actor.apply_history(&event(5, EventKind::AssistantMessage {
+			turn_id: "t-1".to_string(),
+			data:    AssistantMessageData {
+				text:       "more".to_string(),
+				tool_calls: vec![ToolCall {
+					id:        "call-2".to_string(),
+					name:      "bash".to_string(),
+					arguments: json!({}),
+				}],
+				reasoning:  String::new(),
+				usage:      None,
+				model:      None,
+				synthetic:  false,
+			},
+		}));
+		actor.sanitize_in_place();
+		let fourth = actor.build_model_request("m", &[], None, None);
+		assert_mirrored(&actor, &fourth);
+		let synthesized = fourth.messages.last().expect("synthesized tool result");
+		assert_eq!(synthesized.role, MessageRole::Tool);
+		assert_eq!(synthesized.text, "interrupted before execution; not retried");
+		assert_eq!(synthesized.tool_call_id.as_deref(), Some("call-2"));
+		// Compaction fold: summary heads the kept tail, and the
+		// first-user override moves to the first real user message.
+		actor.apply_history(&event(6, EventKind::ContextCompacted {
+			summary:             "sum".to_string(),
+			compacted_until_seq: 2,
+			tokens_before:       0,
+			tokens_after:        0,
+			model:               None,
+			usage:               None,
+		}));
+		let fifth = actor.build_model_request("m", &[], None, None);
+		assert_mirrored(&actor, &fifth);
+		assert!(
+			fifth.messages[0]
+				.text
+				.starts_with(crate::ports::COMPACTION_SUMMARY_PREFIX)
+		);
+		assert!(
+			fifth.messages[0]
+				.text
+				.contains("<summary>\nsum\n</summary>")
+		);
+		let (override_index, override_message) = fifth
+			.first_user_override
+			.as_ref()
+			.expect("first-user override after compaction");
+		assert_eq!(*override_index, 2);
+		assert!(override_message.text.ends_with("again"), "{}", override_message.text);
 	}
 
 	#[tokio::test]

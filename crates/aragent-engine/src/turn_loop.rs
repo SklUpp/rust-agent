@@ -318,14 +318,13 @@ impl SessionActor {
 	/// Builds one step's model request: owned system context blocks
 	/// plus the stored (sanitized-by-caller) history entries'
 	/// messages, with the date/cwd reminder carried as a
-	/// first-user override. `ModelRequest.messages` stays
-	/// `Cow<[Message]>` (the gateway-facing shape android/router
-	/// consumes via `iter_messages()`), so entries materialize into
-	/// one owned message vec per step; converting the request to
-	/// `Cow<[HistoryEntry]>` is deferred until that consumer's
-	/// construction sites move with it.
+	/// first-user override. The history messages come from the
+	/// actor's shared mirror (`history_messages`): syncing clones
+	/// only entries appended since the last build, and the request
+	/// itself clones just the `Arc`, never the messages — so it
+	/// stays `Send` outright across the gateway await.
 	pub(crate) fn build_model_request(
-		&self,
+		&mut self,
 		model: &str,
 		context_blocks: &[String],
 		thinking_level: Option<&str>,
@@ -337,16 +336,15 @@ impl SessionActor {
 			.collect();
 		// Sanitize-once gate is the caller's (`run_turn`): the stored
 		// entries are sanitized at open and re-sanitized in place only
-		// after a dirtying live append, so this build materializes
-		// them as-is. The date/cwd reminder is unconditional (OMP
+		// after a dirtying live append, so this build syncs the mirror
+		// from them as-is. The date/cwd reminder is unconditional (OMP
 		// `date-cwd-reminder.ts` behavior via `prepended_first_user`).
-		let messages: Vec<Message> =
-			self.history.iter().map(|entry| entry.message.clone()).collect();
-		let first_user_override = prepended_first_user(&messages, &self.workspace_name);
+		self.sync_history_messages();
+		let first_user_override = prepended_first_user(&self.history_messages, &self.workspace_name);
 		ModelRequest {
 			model: model.to_string(),
 			system_messages,
-			messages: std::borrow::Cow::Owned(messages),
+			messages: Arc::clone(&self.history_messages),
 			first_user_override,
 			tools: std::borrow::Cow::Borrowed(tool_definitions()),
 			thinking_level: thinking_level.map(str::to_string),
@@ -372,8 +370,8 @@ impl SessionActor {
 		// No `&self`: the actor future must stay `Send`, and
 		// SessionActor is not Sync (writer is Send-only), so nothing
 		// actor-borrowed may live across the stream await. The
-		// request now owns its materialized history messages, so it
-		// is `Send` outright.
+		// request shares the actor's `Arc` history snapshot
+		// instead, so it is `Send` outright.
 		let collector = DeltaCollector::new(sink, Arc::from(session_id), Arc::from(turn_id));
 		let on_delta = collector.callback();
 		let mut attempt = 0u32;

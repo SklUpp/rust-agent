@@ -1316,12 +1316,13 @@ pub struct ModelCost {
 
 #[derive(Debug, Clone)]
 pub struct ModelRequest<'a> {
-	pub model: String,
+	pub model:               String,
 	/// Owned system-context prefix, sent before `messages`.
-	pub system_messages: Vec<Message>,
-	/// History messages: materialized from the actor's typed history
-	/// entries per step (owned snapshot; one-off requests also owned).
-	pub messages: std::borrow::Cow<'a, [Message]>,
+	pub system_messages:     Vec<Message>,
+	/// History messages: shared snapshot of the actor's message
+	/// mirror (one-off requests own their vec via `Arc::new`), so a
+	/// per-step clone is a refcount bump, never an element clone.
+	pub messages:            Arc<Vec<Message>>,
 	/// Date/cwd-prepended replacement for `messages[index]` (the first
 	/// user message): one additional cloned message, and the stored
 	/// history is never mutated for the wire.
@@ -1329,14 +1330,14 @@ pub struct ModelRequest<'a> {
 	/// Tool definitions advertised to the model: borrowed from the
 	/// process-wide static slice (`ports::tool_definitions`) on the
 	/// per-step path, so no per-step clone is built.
-	pub tools: std::borrow::Cow<'a, [ToolDefinition]>,
+	pub tools:               std::borrow::Cow<'a, [ToolDefinition]>,
 	/// Per-prompt reasoning effort level, passed through verbatim
 	/// (already trimmed/validated by the engine prompt path); `None`
 	/// keeps the provider default and emits no wire field.
-	pub thinking_level: Option<String>,
+	pub thinking_level:      Option<String>,
 	/// Per-prompt output-token cap; `None` keeps the provider default
 	/// and emits no wire field.
-	pub max_output_tokens: Option<u64>,
+	pub max_output_tokens:   Option<u64>,
 }
 
 impl<'a> ModelRequest<'a> {

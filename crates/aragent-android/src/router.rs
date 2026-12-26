@@ -1569,7 +1569,7 @@ mod tests {
 		let request = ModelRequest {
 			model:               "m".to_string(),
 			system_messages:     Vec::new(),
-			messages:            std::borrow::Cow::Owned(vec![Message::user("hi")]),
+			messages:            Arc::new(vec![Message::user("hi")]),
 			first_user_override: None,
 			tools:               std::borrow::Cow::Borrowed(&[]),
 			thinking_level:      None,
@@ -1588,7 +1588,7 @@ mod tests {
 		let request = ModelRequest {
 			model:               "m".to_string(),
 			system_messages:     Vec::new(),
-			messages:            std::borrow::Cow::Owned(vec![Message::user("hi")]),
+			messages:            Arc::new(vec![Message::user("hi")]),
 			first_user_override: None,
 			tools:               std::borrow::Cow::Borrowed(tool_definitions()),
 			thinking_level:      None,
@@ -1636,7 +1636,7 @@ mod tests {
 		let request = ModelRequest {
 			model:               "m".to_string(),
 			system_messages:     Vec::new(),
-			messages:            std::borrow::Cow::Owned(vec![Message::user("hi")]),
+			messages:            Arc::new(vec![Message::user("hi")]),
 			first_user_override: None,
 			tools:               std::borrow::Cow::Owned(custom),
 			thinking_level:      None,
@@ -1650,7 +1650,7 @@ mod tests {
 		let request = ModelRequest {
 			model:               "m".to_string(),
 			system_messages:     Vec::new(),
-			messages:            std::borrow::Cow::Owned(vec![Message::user("hi")]),
+			messages:            Arc::new(vec![Message::user("hi")]),
 			first_user_override: None,
 			tools:               std::borrow::Cow::Borrowed(&[]),
 			thinking_level:      None,
@@ -1671,7 +1671,7 @@ mod tests {
 			ModelRequest {
 				model: "m".to_string(),
 				system_messages: Vec::new(),
-				messages: std::borrow::Cow::Owned(vec![Message::user("hi")]),
+				messages: Arc::new(vec![Message::user("hi")]),
 				first_user_override: None,
 				tools: if with_tools {
 					std::borrow::Cow::Borrowed(tool_definitions())
@@ -1712,7 +1712,7 @@ mod tests {
 			ModelRequest {
 				model: "m".to_string(),
 				system_messages: Vec::new(),
-				messages: std::borrow::Cow::Owned(vec![Message::user("hi")]),
+				messages: Arc::new(vec![Message::user("hi")]),
 				first_user_override: None,
 				tools: if with_tools {
 					std::borrow::Cow::Borrowed(tool_definitions())
@@ -2225,15 +2225,14 @@ mod tests {
 		ModelRequest {
 			model:               model.to_string(),
 			system_messages:     Vec::new(),
-			messages:            std::borrow::Cow::Owned(vec![Message::user_with_attachments(
-				"look",
-				vec![Attachment {
+			messages:            Arc::new(vec![Message::user_with_attachments("look", vec![
+				Attachment {
 					kind:        "image".to_string(),
 					mime:        "image/png".to_string(),
 					name:        None,
 					data_base64: "aGVsbG8=".into(),
-				}],
-			)]),
+				},
+			])]),
 			first_user_override: None,
 			tools:               std::borrow::Cow::Borrowed(&[]),
 			thinking_level:      None,
