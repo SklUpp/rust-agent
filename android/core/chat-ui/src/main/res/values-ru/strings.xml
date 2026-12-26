@@ -13,4 +13,5 @@
     <string name="tool_ask_custom_answer">✓ Свой вариант:</string>
     <string name="view_file">Просмотр файла</string>
     <string name="read_close">Закрыть просмотр файла</string>
+    <string name="diff_hidden_lines">скрыто: %1$d</string>
 </resources>

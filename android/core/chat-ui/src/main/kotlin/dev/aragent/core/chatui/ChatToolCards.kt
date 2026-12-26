@@ -41,7 +41,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -2347,13 +2346,13 @@ private fun DiffLinesView(
                         // against infinite width.
                         modifier = Modifier
                             .then(if (softWrap) Modifier.fillMaxWidth() else Modifier)
-                            .heightIn(min = 48.dp)
+                            .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
                             .padding(horizontal = LocalAragentSpacingTokens.current.sm)
                             .clickable { expandGap(row.gapIndex) },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "hidden: ${row.hidden}",
+                            text = stringResource(R.string.diff_hidden_lines, row.hidden),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -2418,7 +2417,10 @@ private fun DiffLinesView(
 
 /** Diff-first preview body for a pending tool call (approval card):
  *  synthesized diff when the args describe an edit, else the raw args
- *  in a bounded scroll box under an Arguments label with copy action. */
+ *  under an Arguments label with copy action. Both forms sit in the
+ *  shared [BlockStack]: diffs in an Output slot alone, raw args in an
+ *  Input label slot + Output slot, so the body wraps, scrolls within
+ *  [LocalBlockMaxHeight], and offers the shared full-view viewer. */
 @Composable
 fun ApprovalArgsPreview(
     toolName: String,
@@ -2432,56 +2434,84 @@ fun ApprovalArgsPreview(
             ToolRun(id = "", name = toolName, args = args, running = false),
         ).diffLines
     }
-    if (!lines.isNullOrEmpty()) {
-        DiffLinesView(lines = lines, modifier = modifier)
-    } else {
-        Column(modifier = modifier) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+    var showFull by remember { mutableStateOf(false) }
+    val viewerDescription = stringResource(R.string.tool_open_full_view)
+    val fullTitle = stringResource(R.string.tool_full_view_title, toolName, label)
+    val markdown = ToolRendererRegistry.specFor(toolName).payloadMarkdown
+    BlockStack(modifier = modifier.fillMaxWidth()) {
+        if (!lines.isNullOrEmpty()) {
+            OutputBlockSlot(
+                viewerContentDescription = viewerDescription,
+                onViewerClick = { showFull = true },
             ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
-                if (args.isNotEmpty()) {
-                    AragentCopyButton(
-                        text = args,
-                        contentDescription = copyDescription,
+                DiffLinesView(lines = lines.orEmpty())
+            }
+        } else {
+            BlockSlot(role = BlockRole.Input) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
                     )
+                    if (args.isNotEmpty()) {
+                        AragentCopyButton(
+                            text = args,
+                            contentDescription = copyDescription,
+                        )
+                    }
                 }
             }
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                shape = MaterialTheme.shapes.small,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                SelectionContainer {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 96.dp)
-                        .verticalScroll(rememberScrollState())
-                        .padding(LocalAragentSpacingTokens.current.lg),
+            if (args.isNotEmpty()) {
+                OutputBlockSlot(
+                    viewerContentDescription = viewerDescription,
+                    onViewerClick = { showFull = true },
                 ) {
                     // Args render as markdown (user QA); ask keeps the
-                    // verbatim mono h-scroll preview.
-                    if (!ToolRendererRegistry.specFor(toolName).payloadMarkdown) {
-                        Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    // verbatim mono preview. Both wrap by width and
+                    // scroll vertically in the shared bounded body —
+                    // no horizontal scroll in tool containers (§1.1).
+                    if (!markdown) {
+                        SelectionContainer {
                             Text(
                                 text = args,
                                 style = AragentMono.body,
-                                softWrap = false,
+                                softWrap = true,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     } else {
                         MarkdownText(text = args, modifier = Modifier.fillMaxWidth())
                     }
                 }
+            }
+        }
+    }
+    if (showFull && (!lines.isNullOrEmpty() || args.isNotEmpty())) {
+        if (!lines.isNullOrEmpty()) {
+            FullScreenDialog(
+                title = fullTitle,
+                closeDescription = stringResource(R.string.diff_close),
+                onDismiss = { showFull = false },
+            ) {
+                Box(
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(LocalAragentSpacingTokens.current.lg),
+                ) {
+                    DiffLinesView(lines = lines.orEmpty(), foldContext = false)
                 }
             }
+        } else {
+            FullTextDialog(
+                title = fullTitle,
+                text = args,
+                markdown = markdown,
+            ) { showFull = false }
         }
     }
 }
