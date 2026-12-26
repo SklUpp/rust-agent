@@ -6,10 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.Image
 import android.graphics.BitmapFactory
 import android.util.Base64
@@ -61,7 +57,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentColors
@@ -80,6 +75,7 @@ import dev.aragent.core.ui.FullScreenDialog
 import dev.aragent.core.ui.LocalBlockMaxHeight
 import dev.aragent.core.ui.ScrollableBlockBody
 import dev.aragent.core.ui.LocalAragentStripeColors
+import dev.aragent.core.ui.verticalStripeRail
 
 // Thinking renders on the shared block template (see ThinkingBlock):
 // collapsed = header + one-line clipped preview container; expanded =
@@ -470,23 +466,6 @@ private fun AssistantStatusPill(message: ChatMessage) {
 internal fun thinkingDurationLabel(durationMs: Long?): String? =
     durationMs?.takeIf { it > 0L }?.let { formatDuration(it) }
 
-
-/** Prototype vertical stripe (§1.5): 4dp wide, full height of the
- *  content, 2dp rounding drawn behind the block. Uses drawBehind rather
- *  than a sibling Row + IntrinsicSize.Max: the card is a SubcomposeLayout
- *  (BlockStack), which throws on intrinsic measurements. Colour comes
- *  from the caller via the stripe palette — never hardcoded here. */
-internal fun Modifier.verticalStripeRail(color: Color): Modifier = drawBehind {
-    val stripeWidth = 4.dp.toPx()
-    val x = if (layoutDirection == LayoutDirection.Rtl) size.width - stripeWidth else 0f
-    drawRoundRect(
-        color = color,
-        topLeft = Offset(x, 0f),
-        size = Size(width = stripeWidth, height = size.height),
-        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
-    )
-}
-
 /**
  * Thinking on the shared tool-block template ([UnifiedBlockCard]):
  * the header row matches tool headers exactly (same geometry and
@@ -544,7 +523,7 @@ private fun ThinkingBlock(
         modifier = Modifier
             .fillMaxWidth()
             .verticalStripeRail(stripeColor)
-            .padding(start = 12.dp),
+            .padding(start = LocalAragentSpacingTokens.current.md),
     ) {
         UnifiedBlockCard(
             modifier = Modifier.fillMaxWidth(),

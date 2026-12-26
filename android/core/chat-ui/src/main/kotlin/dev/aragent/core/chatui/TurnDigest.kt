@@ -42,6 +42,7 @@ import dev.aragent.core.ui.ExpandableChevronVariant
 import dev.aragent.core.ui.ExpandableSection
 import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.LocalAragentStripeColors
+import dev.aragent.core.ui.verticalStripeRail
 
 /**
  * Pure per-turn verb aggregation for the inline digest row. [durationMs]
@@ -363,7 +364,7 @@ fun TurnDigestRow(
         modifier = Modifier
             .fillMaxWidth()
             .verticalStripeRail(stripeColor)
-            .padding(start = 12.dp, end = LocalAragentSpacingTokens.current.sm),
+            .padding(start = LocalAragentSpacingTokens.current.md, end = LocalAragentSpacingTokens.current.sm),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),

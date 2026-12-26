@@ -20,6 +20,36 @@ class BlockContainersTest {
     }
 
     @Test
+    fun stripeDimensExposeTranscriptAndPillPresets() {
+        assertEquals(4.dp, AragentDimens.Default.stripeRailWidth)
+        assertEquals(2.dp, AragentDimens.Default.stripeRailCornerRadius)
+        assertEquals(3.dp, AragentDimens.Default.stripePillWidth)
+        assertEquals(4.dp, AragentDimensTokens.stripeRailWidth)
+        assertEquals(2.dp, AragentDimensTokens.stripeRailCornerRadius)
+        assertEquals(3.dp, AragentDimensTokens.stripePillWidth)
+    }
+
+    @Test
+    fun stripeRailXUsesStartEdgeInLtrAndEndEdgeInRtl() {
+        // Transcript preset width.
+        assertEquals(0f, stripeRailXPx(100f, 8f, LayoutDirection.Ltr), 0f)
+        assertEquals(92f, stripeRailXPx(100f, 8f, LayoutDirection.Rtl), 0f)
+        // Pill preset width takes the same start-edge math.
+        assertEquals(0f, stripeRailXPx(100f, 3f, LayoutDirection.Ltr), 0f)
+        assertEquals(97f, stripeRailXPx(100f, 3f, LayoutDirection.Rtl), 0f)
+    }
+
+    @Test
+    fun stripeRailWidthClampsToContainerAndNeverNegative() {
+        assertEquals(8f, stripeRailWidthPx(100f, 8f), 0f)
+        assertEquals(4f, stripeRailWidthPx(4f, 8f), 0f)
+        assertEquals(0f, stripeRailXPx(4f, 8f, LayoutDirection.Rtl), 0f)
+        assertEquals(0f, stripeRailWidthPx(100f, -8f), 0f)
+        assertEquals(0f, stripeRailWidthPx(-100f, 8f), 0f)
+        assertEquals(0f, stripeRailXPx(-100f, 8f, LayoutDirection.Rtl), 0f)
+    }
+
+    @Test
     fun onlyOutputRoleUsesContainerFill() {
         assertFalse(blockRoleUsesContainerFill(BlockRole.Input))
         assertTrue(blockRoleUsesContainerFill(BlockRole.Output))

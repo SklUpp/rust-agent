@@ -26,7 +26,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -109,6 +112,57 @@ internal fun blockChildXPx(
     layoutDirection: LayoutDirection,
 ): Int = alignment.align(childWidthPx, containerWidthPx, layoutDirection)
     .coerceAtLeast(0)
+
+/** Effective px width of a vertical stripe rail inside [containerWidthPx]:
+ *  the requested width clamped to the container (and never negative), so a
+ *  narrow container draws a fit-to-container rail instead of overflowing. */
+internal fun stripeRailWidthPx(containerWidthPx: Float, stripeWidthPx: Float): Float =
+    stripeWidthPx.coerceIn(0f, containerWidthPx.coerceAtLeast(0f))
+
+/** X of the stripe's start edge inside [containerWidthPx]: flush at the
+ *  start wall in LTR, flush at the end wall in RTL (the start edge in RTL
+ *  is the right edge). Width is clamped via [stripeRailWidthPx] first. */
+internal fun stripeRailXPx(
+    containerWidthPx: Float,
+    stripeWidthPx: Float,
+    layoutDirection: LayoutDirection,
+): Float {
+    val container = containerWidthPx.coerceAtLeast(0f)
+    val width = stripeRailWidthPx(container, stripeWidthPx)
+    return if (layoutDirection == LayoutDirection.Rtl) container - width else 0f
+}
+
+/** Shared vertical stripe rail (§1.5 of the chat-containers unification doc):
+ *  draws a rounded bar behind the content at its start edge, spanning the
+ *  full height of the laid-out element — no sibling/IntrinsicSize
+ *  measurement, so it is safe on SubcomposeLayout content ([BlockStack]
+ *  throws on intrinsics). RTL-aware: start edge in LTR, end edge in RTL.
+ *
+ *  Two presets share this one drawing path:
+ *  - transcript rail (default): [AragentDimens.stripeRailWidth] wide with
+ *    [AragentDimens.stripeRailCornerRadius] rounding (thinking/list;
+ *    callers pass colors only from `LocalAragentStripeColors`);
+ *  - non-transcript pill: [LeftStripe] passes its 3dp token width with
+ *    half-width (pill) or zero corner radius, preserving its legacy
+ *    geometry for Row/overlay siblings.
+ *
+ *  Apply before `padding(start = …)` so the rail spans the padded box. */
+@Composable
+fun Modifier.verticalStripeRail(
+    color: Color,
+    width: Dp = LocalAragentDimensTokens.current.stripeRailWidth,
+    cornerRadius: Dp = LocalAragentDimensTokens.current.stripeRailCornerRadius,
+): Modifier = drawBehind {
+    val stripeWidthPx = stripeRailWidthPx(size.width, width.toPx())
+    if (stripeWidthPx <= 0f || size.height <= 0f) return@drawBehind
+    val radiusPx = cornerRadius.toPx().coerceIn(0f, stripeWidthPx / 2f)
+    drawRoundRect(
+        color = color,
+        topLeft = Offset(stripeRailXPx(size.width, stripeWidthPx, layoutDirection), 0f),
+        size = Size(width = stripeWidthPx, height = size.height),
+        cornerRadius = CornerRadius(radiusPx, radiusPx),
+    )
+}
 
 /**
  * Connected block container: clips to a 14 dp rounded shape, draws a 1 dp

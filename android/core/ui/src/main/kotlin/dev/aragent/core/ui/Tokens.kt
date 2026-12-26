@@ -61,6 +61,12 @@ data class AragentDimens(
     val expandedBreakpoint: Dp = 840.dp,
     /** Cap for scrollable expanded block bodies (code/output/thinking previews). */
     val blockMaxHeight: Dp = 280.dp,
+    /** Width of transcript vertical stripe rails (thinking/list, §1.5). */
+    val stripeRailWidth: Dp = 4.dp,
+    /** Corner radius of the transcript stripe rails ([stripeRailWidth]). */
+    val stripeRailCornerRadius: Dp = 2.dp,
+    /** Width of the non-transcript pill stripe bar (see `LeftStripe`). */
+    val stripePillWidth: Dp = 3.dp,
 ) {
     companion object {
         val Default = AragentDimens()
@@ -112,4 +118,7 @@ object AragentDimensTokens {
     val mediumBreakpoint: Dp get() = AragentDimens.Default.mediumBreakpoint
     val expandedBreakpoint: Dp get() = AragentDimens.Default.expandedBreakpoint
     val blockMaxHeight: Dp get() = AragentDimens.Default.blockMaxHeight
+    val stripeRailWidth: Dp get() = AragentDimens.Default.stripeRailWidth
+    val stripeRailCornerRadius: Dp get() = AragentDimens.Default.stripeRailCornerRadius
+    val stripePillWidth: Dp get() = AragentDimens.Default.stripePillWidth
 }

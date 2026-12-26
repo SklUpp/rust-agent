@@ -107,31 +107,39 @@ fun AragentPill(
 
 /**
  * Leading semantic stripe for a highlighted block: 3dp bar at the block's
- * left wall. Defaults to the rounded pill bar inset 4dp top/bottom
+ * start wall. Defaults to the rounded pill bar inset 4dp top/bottom
  * (diff rows, thinking header, session row); pass [verticalInset] = 0.dp
  * and [rounded] = false for the flush square bar (blockquote, terminal
- * user line). Callers must bound the stripe's height by wrapping the
- * containing [Box]/[Row] in `height(IntrinsicSize.Max)` so
- * [fillMaxHeight] spans the sibling content height — without it a bounded
- * Column gives the stripe the full column height and a LazyColumn item
- * collapses it to the 8dp vertical padding. In an overlay [Box] align it
- * `CenterStart` over already-padded content inside an intrinsically-sized
- * outer Box. Pass [Color.Transparent] for neutral rows to keep alignment.
+ * user line). Drawn through the shared [verticalStripeRail] with the
+ * non-transcript pill preset ([AragentDimens.stripePillWidth] wide,
+ * half-width or zero corner radius); transcript rails (thinking/list) use
+ * the same helper's 4dp/2dp defaults instead — see [verticalStripeRail].
+ * Callers must bound the stripe's height by wrapping the containing
+ * [Box]/[Row] in `height(IntrinsicSize.Max)` so [fillMaxHeight] spans the
+ * sibling content height — without it a bounded Column gives the stripe
+ * the full column height and a LazyColumn item collapses it to the 8dp
+ * vertical padding. In an overlay [Box] align it `CenterStart` over
+ * already-padded content inside an intrinsically-sized outer Box. Pass
+ * [Color.Transparent] for neutral rows to keep alignment.
  */
 @Composable
 fun LeftStripe(
     color: Color,
     modifier: Modifier = Modifier,
-    verticalInset: Dp = LocalAragentSpacingTokens.current.xs,
+    verticalInset: Dp = LocalAragentDimensTokens.current.xs,
     rounded: Boolean = true,
 ) {
+    val pillWidth = LocalAragentDimensTokens.current.stripePillWidth
     Box(
         modifier = modifier
-            .width(3.dp)
+            .width(pillWidth)
             .fillMaxHeight()
             .padding(vertical = verticalInset)
-            .then(if (rounded) Modifier.clip(RoundedCornerShape(999.dp)) else Modifier)
-            .background(color),
+            .verticalStripeRail(
+                color = color,
+                width = pillWidth,
+                cornerRadius = if (rounded) pillWidth * 0.5f else 0.dp,
+            ),
     )
 }
 
