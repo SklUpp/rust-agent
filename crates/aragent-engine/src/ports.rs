@@ -230,6 +230,225 @@ pub fn slice_read_text(text: &str, offset: Option<i64>, limit: Option<usize>) ->
 	Ok(selected)
 }
 
+/// One inclusive, 1-based line range from an inline read selector
+/// (OMP TS `LineRange`, `path-utils.ts:214-243`): `end: None` is
+/// open-ended (to EOF). A bare `N` is the single line `N` here,
+/// preserving the D3 baseline (`path:N` == `offset=N, limit=1`)
+/// rather than OMP's open-ended bare chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineRange {
+	pub start: usize,
+	pub end: Option<usize>,
+}
+
+impl LineRange {
+	pub fn new(start: usize, end: Option<usize>) -> Result<Self> {
+		if start == 0 || end == Some(0) {
+			return Err(ApiError::invalid_request(
+				"read path selector is 1-based: 0 is invalid, use :1 for the first line",
+			));
+		}
+		if matches!(end, Some(end) if end < start) {
+			return Err(ApiError::invalid_request(
+				"read path selector range end is before its start (1-based, e.g. :10-20)",
+			));
+		}
+		Ok(Self { start, end })
+	}
+
+	pub fn single(start: usize) -> Result<Self> {
+		Self::new(start, Some(start))
+	}
+
+	/// Canonical selector spelling: `N`, `N-M`, or `N-` (open-ended).
+	pub fn selector(&self) -> String {
+		match self.end {
+			None => format!("{}-", self.start),
+			Some(end) if end == self.start => self.start.to_string(),
+			Some(end) => format!("{}-{}", self.start, end),
+		}
+	}
+}
+
+impl std::fmt::Display for LineRange {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.write_str(&self.selector())
+	}
+}
+
+fn selector_number(digits: &str) -> Result<usize> {
+	digits
+		.parse::<usize>()
+		.map_err(|_| ApiError::invalid_request("read path selector number is out of range"))
+}
+
+/// Parse one selector chunk: `N`, `N-M`, `N-`, `N+K` (K lines from
+/// N), `N..M`/`N..`, each with an optional leading `L` on either
+/// number. `Ok(None)` means the chunk is not selector-shaped at all
+/// (callers treat the whole string as a literal path); a chunk that
+/// is selector-shaped but invalid (0, end before start, `+0`,
+/// overflow) is an error.
+fn parse_line_range_chunk(chunk: &str) -> Result<Option<LineRange>> {
+	let body = chunk
+		.strip_prefix('L')
+		.or_else(|| chunk.strip_prefix('l'))
+		.unwrap_or(chunk);
+	let digits_end = body
+		.find(|byte: char| !byte.is_ascii_digit())
+		.unwrap_or(body.len());
+	if digits_end == 0 {
+		return Ok(None);
+	}
+	let (digits, tail) = body.split_at(digits_end);
+	if tail.is_empty() {
+		return Ok(Some(LineRange::single(selector_number(digits)?)?));
+	}
+	let (is_count, rhs) = if let Some(rest) = tail.strip_prefix("..") {
+		(false, rest)
+	} else if let Some(rest) = tail.strip_prefix('-') {
+		(false, rest)
+	} else if let Some(rest) = tail.strip_prefix('+') {
+		(true, rest)
+	} else {
+		return Ok(None);
+	};
+	let rhs = rhs
+		.strip_prefix('L')
+		.or_else(|| rhs.strip_prefix('l'))
+		.unwrap_or(rhs);
+	if !rhs.bytes().all(|byte| byte.is_ascii_digit()) {
+		return Ok(None);
+	}
+	let start = selector_number(digits)?;
+	if is_count {
+		if rhs.is_empty() {
+			return Err(ApiError::invalid_request(
+				"read path selector range count must be at least 1 (e.g. :10+5)",
+			));
+		}
+		let count = selector_number(rhs)?;
+		if count == 0 {
+			return Err(ApiError::invalid_request(
+				"read path selector range count must be at least 1 (e.g. :10+5)",
+			));
+		}
+		let end = start
+			.checked_add(count - 1)
+			.ok_or_else(|| ApiError::invalid_request("read path selector number is out of range"))?;
+		return Ok(Some(LineRange::new(start, Some(end))?));
+	}
+	if rhs.is_empty() {
+		return Ok(Some(LineRange::new(start, None)?));
+	}
+	Ok(Some(LineRange::new(start, Some(selector_number(rhs)?))?))
+}
+
+/// Validate, sort ascending, and merge overlapping or adjacent
+/// ranges; an open-ended range absorbs everything after it.
+pub fn merge_line_ranges(ranges: &[LineRange]) -> Result<Vec<LineRange>> {
+	if ranges.is_empty() {
+		return Err(ApiError::invalid_request("read ranges must not be empty"));
+	}
+	let mut sorted: Vec<LineRange> = ranges
+		.iter()
+		.map(|range| LineRange::new(range.start, range.end))
+		.collect::<Result<_>>()?;
+	sorted.sort_by(|a, b| {
+		a.start.cmp(&b.start).then_with(|| {
+			a.end
+				.unwrap_or(usize::MAX)
+				.cmp(&b.end.unwrap_or(usize::MAX))
+		})
+	});
+	let mut merged: Vec<LineRange> = Vec::with_capacity(sorted.len());
+	for range in sorted {
+		match merged.last_mut() {
+			Some(last) if last.end.is_none() => {},
+			Some(last) if range.start <= last.end.unwrap_or(0).saturating_add(1) => {
+				if range.end.is_none() || range.end.unwrap() > last.end.unwrap_or(0) {
+					last.end = range.end;
+				}
+			},
+			_ => merged.push(range),
+		}
+	}
+	Ok(merged)
+}
+
+/// Parse a comma-separated selector (`5-16,960-973`), returning the
+/// merged ranges, or `None` when any chunk is not selector-shaped
+/// (the whole string is then a literal path). Selector-shaped but
+/// invalid chunks are errors, matching the D3 single-range messages.
+pub fn parse_line_ranges(selector: &str) -> Result<Option<Vec<LineRange>>> {
+	if selector.is_empty() {
+		return Ok(None);
+	}
+	let mut ranges = Vec::new();
+	for chunk in selector.split(',') {
+		let Some(range) = parse_line_range_chunk(chunk)? else {
+			return Ok(None);
+		};
+		ranges.push(range);
+	}
+	Ok(Some(merge_line_ranges(&ranges)?))
+}
+
+/// The raw text sliced out for one (merged) range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadRangeSlice {
+	pub range: LineRange,
+	pub content: String,
+}
+
+/// Result of a multi-range read: total line count (segments by
+/// `split_inclusive('\n')`, like [`slice_read_text`]) plus one slice
+/// per merged range, in ascending order. A range starting past EOF
+/// yields an empty slice so callers can render a past-EOF notice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadRangesResult {
+	pub total_lines: usize,
+	pub slices: Vec<ReadRangeSlice>,
+}
+
+impl ReadRangesResult {
+	pub fn ranges(&self) -> Vec<LineRange> {
+		self.slices.iter().map(|slice| slice.range).collect()
+	}
+
+	/// All slices joined in order, with a newline inserted after a
+	/// slice that does not end in one (except the last).
+	pub fn content(&self) -> String {
+		let mut out = String::new();
+		for (index, slice) in self.slices.iter().enumerate() {
+			if index > 0 && !out.is_empty() && !out.ends_with('\n') {
+				out.push('\n');
+			}
+			out.push_str(&slice.content);
+		}
+		out
+	}
+}
+
+/// Slice `ranges` out of in-memory `text` in one pass over its
+/// `split_inclusive('\n')` segments. Ranges are validated, sorted,
+/// and merged first, so callers may pass them in any order.
+pub fn slice_read_ranges(text: &str, ranges: &[LineRange]) -> Result<ReadRangesResult> {
+	let merged = merge_line_ranges(ranges)?;
+	let segments: Vec<&str> = text.split_inclusive('\n').collect();
+	let total_lines = segments.len();
+	let mut slices = Vec::with_capacity(merged.len());
+	for range in merged {
+		let skip = range.start.saturating_sub(1);
+		let take = match range.end {
+			Some(end) => end.saturating_sub(range.start).saturating_add(1),
+			None => usize::MAX,
+		};
+		let content: String = segments.iter().skip(skip).take(take).collect();
+		slices.push(ReadRangeSlice { range, content });
+	}
+	Ok(ReadRangesResult { total_lines, slices })
+}
+
 #[async_trait]
 pub trait Workspace: Send + Sync {
 	/// Read `path` with an optional 1-based line window:
@@ -245,6 +464,15 @@ pub trait Workspace: Send + Sync {
 		offset: Option<i64>,
 		limit: Option<usize>,
 	) -> Result<String>;
+	/// Read `path` once and slice `ranges` (validated, sorted, and
+	/// merged) out of it; see [`slice_read_ranges`]. The default keeps
+	/// every test double compiling; filesystem hosts with a streaming
+	/// ranged path may override for files past their whole-file cap.
+	async fn read_ranges(&self, path: &str, ranges: &[LineRange]) -> Result<ReadRangesResult> {
+		let merged = merge_line_ranges(ranges)?;
+		let text = self.read_text(path, None, None).await?;
+		slice_read_ranges(&text, &merged)
+	}
 	async fn write_text(&self, path: &str, content: &str) -> Result<()>;
 	async fn edit_text(&self, path: &str, old: &str, new: &str) -> Result<()>;
 	/// Absolute filesystem root when the host workspace has one: the
@@ -2207,5 +2435,81 @@ mod tests {
 		assert_eq!(phases.len(), 1);
 		assert_eq!(phases[0]["name"], "P1");
 		assert_eq!(phases[0]["status"], "done");
+	}
+
+	#[test]
+	fn line_range_forms_parse() {
+		let one = |sel: &str| parse_line_ranges(sel).expect("parse").expect("selector");
+		assert_eq!(one("10"), vec![LineRange { start: 10, end: Some(10) }]);
+		assert_eq!(one("10-20"), vec![LineRange { start: 10, end: Some(20) }]);
+		assert_eq!(one("10-"), vec![LineRange { start: 10, end: None }]);
+		assert_eq!(one("10+5"), vec![LineRange { start: 10, end: Some(14) }]);
+		assert_eq!(one("10..20"), vec![LineRange { start: 10, end: Some(20) }]);
+		assert_eq!(one("10.."), vec![LineRange { start: 10, end: None }]);
+		assert_eq!(one("L10-L20"), vec![LineRange { start: 10, end: Some(20) }]);
+		assert_eq!(one("l10+3"), vec![LineRange { start: 10, end: Some(12) }]);
+		assert_eq!(LineRange { start: 10, end: Some(10) }.selector(), "10");
+		assert_eq!(LineRange { start: 10, end: None }.selector(), "10-");
+	}
+
+	#[test]
+	fn line_ranges_sort_merge_and_reject() {
+		let parsed = parse_line_ranges("20-30,1-5,4-10,11-12")
+			.expect("parse")
+			.expect("selector");
+		assert_eq!(
+			parsed,
+			vec![
+				LineRange { start: 1, end: Some(12) },
+				LineRange { start: 20, end: Some(30) },
+			]
+		);
+		// An open-ended range absorbs everything after it.
+		let open = parse_line_ranges("9-10,3-,5-6")
+			.expect("parse")
+			.expect("selector");
+		assert_eq!(open, vec![LineRange { start: 3, end: None }]);
+		for bad in ["0", "0-5", "5-3", "5+0", "5-0", "99999999999999999999999"] {
+			assert!(parse_line_ranges(bad).is_err(), "{bad}");
+		}
+		assert!(
+			parse_line_ranges("5-3")
+				.expect_err("end before start")
+				.message
+				.contains("before its start")
+		);
+		assert!(
+			parse_line_ranges("0-5")
+				.expect_err("zero")
+				.message
+				.contains("1-based")
+		);
+		for literal in ["", "abc", "1x", "-3", "1,,2", "10:20"] {
+			assert_eq!(parse_line_ranges(literal).expect("parse"), None, "{literal}");
+		}
+		assert!(merge_line_ranges(&[]).is_err());
+	}
+
+	#[test]
+	fn slice_read_ranges_slices_in_order_and_marks_past_eof_empty() {
+		let text = "a\nb\nc\nd\n";
+		let ranges = parse_line_ranges("3-4,1,99-100")
+			.expect("parse")
+			.expect("selector");
+		let result = slice_read_ranges(text, &ranges).expect("slice");
+		assert_eq!(result.total_lines, 4);
+		assert_eq!(result.slices.len(), 3);
+		assert_eq!(result.slices[0].content, "a\n");
+		assert_eq!(result.slices[1].content, "c\nd\n");
+		assert_eq!(result.slices[2].content, "");
+		assert_eq!(result.content(), "a\nc\nd\n");
+		assert_eq!(
+			result.ranges(),
+			vec![
+				LineRange { start: 1, end: Some(1) },
+				LineRange { start: 3, end: Some(4) },
+				LineRange { start: 99, end: Some(100) },
+			]
+		);
 	}
 }

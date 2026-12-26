@@ -14,7 +14,8 @@ use crate::{
 	paths::{AbsPath, ContainError, ContainedRoot, set_dir_mode},
 };
 use aragent_engine::{
-	ApiError, ErrorCode, Result, Workspace, slice_read_text, validate_read_range,
+	ApiError, ErrorCode, LineRange, ReadRangeSlice, ReadRangesResult, Result, Workspace,
+	merge_line_ranges, slice_read_ranges, slice_read_text, validate_read_range,
 };
 use async_trait::async_trait;
 
@@ -301,6 +302,42 @@ impl AppPrivateWorkspace {
 		let text = read_bounded(&target, "file is too large to read")?;
 		slice_read_text(&text, offset, limit)
 	}
+	fn read_ranges_sync(&self, path: &str, ranges: &[LineRange]) -> Result<ReadRangesResult> {
+		let merged = merge_line_ranges(ranges)?;
+		let target = self.resolve_existing(path)?;
+		if fs::metadata(&target).map_or(0, |meta| meta.len()) <= MAX_READ_BYTES {
+			let text = read_bounded(&target, "file is too large to read")?;
+			return slice_read_ranges(&text, &merged);
+		}
+		// Past the whole-file cap the bounded read would stop at the
+		// cap (plus its marker), so stream each range with the same
+		// windowed reader as `read_text_sync` and count total lines
+		// discarding them — never materializing the whole file.
+		let total_lines = {
+			let file = fs::File::open(&target).map_err(io_error)?;
+			let mut reader = BufReader::new(file);
+			let mut count = 0usize;
+			while next_line_bounded(&mut reader, 0)
+				.map_err(io_error)?
+				.is_some()
+			{
+				count += 1;
+			}
+			count
+		};
+		let mut slices = Vec::with_capacity(merged.len());
+		for range in merged {
+			if range.start > total_lines {
+				slices.push(ReadRangeSlice { range, content: String::new() });
+				continue;
+			}
+			let skip = range.start.saturating_sub(1);
+			let limit = range.end.map(|end| end - range.start + 1);
+			let content = read_windowed(&target, skip, limit)?;
+			slices.push(ReadRangeSlice { range, content });
+		}
+		Ok(ReadRangesResult { total_lines, slices })
+	}
 }
 
 #[async_trait]
@@ -338,6 +375,19 @@ impl Workspace for AppPrivateWorkspace {
 		};
 		let path = path.to_owned();
 		tokio::task::spawn_blocking(move || workspace.read_text_sync(&path, offset, limit))
+			.await
+			.map_err(blocking_error)?
+	}
+
+	async fn read_ranges(&self, path: &str, ranges: &[LineRange]) -> Result<ReadRangesResult> {
+		let workspace = AppPrivateWorkspace {
+			contained: self.contained.clone(),
+			user_context_dir: self.user_context_dir.clone(),
+			tmp_dir_path: self.tmp_dir_path.clone(),
+		};
+		let path = path.to_owned();
+		let ranges = ranges.to_vec();
+		tokio::task::spawn_blocking(move || workspace.read_ranges_sync(&path, &ranges))
 			.await
 			.map_err(blocking_error)?
 	}
@@ -1416,5 +1466,65 @@ mod tests {
 			& 0o7777;
 		assert_eq!(full_mode, 0o4644, "setuid bit preserved across overwrite");
 		let _ = fs::remove_dir_all(root);
+	}
+
+	#[tokio::test]
+	async fn read_ranges_slices_small_file_and_rejects_empty() {
+		let root = temp_root();
+		fs::create_dir_all(&root).expect("root");
+		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
+		fs::write(root.join("a.txt"), "one\ntwo\nthree\nfour\n").expect("write");
+		let result = workspace
+			.read_ranges(
+				"a.txt",
+				&[
+					LineRange { start: 3, end: Some(4) },
+					LineRange { start: 1, end: Some(1) },
+					LineRange { start: 99, end: Some(100) },
+				],
+			)
+			.await
+			.expect("ranges");
+		assert_eq!(result.total_lines, 4);
+		assert_eq!(result.slices[0].content, "one\n");
+		assert_eq!(result.slices[1].content, "three\nfour\n");
+		assert_eq!(result.slices[2].content, "");
+		assert!(workspace.read_ranges("a.txt", &[]).await.is_err());
+		assert!(
+			workspace
+				.read_ranges("../secret.txt", &[LineRange { start: 1, end: None }])
+				.await
+				.is_err()
+		);
+		let _ = fs::remove_dir_all(&root);
+	}
+
+	#[tokio::test]
+	async fn read_ranges_streams_past_the_whole_file_cap() {
+		let root = temp_root();
+		fs::create_dir_all(&root).expect("root");
+		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
+		let mut text = String::new();
+		for _ in 0..1_100_000 {
+			text.push_str("line\n");
+		}
+		assert!(text.len() as u64 > MAX_READ_BYTES);
+		fs::write(root.join("big.txt"), text).expect("write");
+		let result = workspace
+			.read_ranges(
+				"big.txt",
+				&[
+					LineRange { start: 2, end: Some(3) },
+					LineRange { start: 1_100_000, end: Some(1_100_000) },
+					LineRange { start: 1_100_001, end: Some(1_100_002) },
+				],
+			)
+			.await
+			.expect("ranges");
+		assert_eq!(result.total_lines, 1_100_000);
+		assert_eq!(result.slices[0].content, "line\nline\n");
+		assert_eq!(result.slices[1].content, "line\n");
+		assert_eq!(result.slices[2].content, "");
+		let _ = fs::remove_dir_all(&root);
 	}
 }
