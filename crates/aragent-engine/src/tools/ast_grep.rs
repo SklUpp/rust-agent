@@ -63,7 +63,7 @@ impl Tool for AstGrepTool {
 			if is_cancelled(&ctx.cancel) {
 				return Err(ApiError::cancelled());
 			}
-			let max = ctx.max_output_bytes;
+			let max = ctx.limits.max_output_bytes;
 			let pat = required_str(&args, "pat")?.trim().to_string();
 			let skip = optional_usize(&args, "skip")?.unwrap_or(0);
 			let mut sections: Vec<String> = Vec::new();

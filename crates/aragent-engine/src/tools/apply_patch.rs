@@ -6,7 +6,7 @@ use crate::{
 	args::{ensure_only_keys, required_str},
 	diff::numbered_diff,
 	domain::{ApiError, ErrorCode, Result},
-	ports::{Tool, ToolContext, ToolExecution, is_cancelled},
+	ports::{BoundedFile, Tool, ToolContext, ToolExecution, is_cancelled},
 };
 
 /// Cap on file sections in one patch: sections execute sequentially
@@ -221,27 +221,6 @@ fn parse_patch(patch: &str) -> Result<Vec<PatchOp>> {
 	Ok(sections)
 }
 
-/// Host whole-file read cap (Android `MAX_READ_BYTES`): past it the
-/// host's `read_text(None, None)` returns a windowed prefix plus the
-/// marker below instead of the full content, so a read-modify-write
-/// round-trip would silently destroy the tail. Refuse, like the
-/// host's bounded `edit_text` does, and let earlier sections stand.
-const MAX_WHOLE_FILE_BYTES: usize = 4 * 1024 * 1024;
-const TRUNCATION_MARKER: &str = "[truncated: 4 MiB read cap reached]";
-
-/// Reject a `read_text` result that is not provably the whole file:
-/// either past the host cap or carrying the host truncation marker
-/// as its last line.
-fn ensure_whole_file(text: &str, path: &str) -> Result<()> {
-	if text.len() > MAX_WHOLE_FILE_BYTES || text.ends_with(TRUNCATION_MARKER) {
-		return Err(ApiError::invalid_request(format!(
-			"{path}: file is too large to patch ({MAX_WHOLE_FILE_BYTES}-byte read cap); refusing to \
-			 rewrite a truncated read"
-		)));
-	}
-	Ok(())
-}
-
 /// First index at/after `cursor` where `needle` matches `lines`
 /// contiguously. An empty needle (pure-insertion hunk) matches at the
 /// cursor. A cursor past the last legal start never matches (later
@@ -337,12 +316,17 @@ fn apply_hunks(text: &str, hunks: &[Hunk], path: &str) -> Result<String> {
 	})
 }
 
-/// Read for an existence check: `Ok(text)` when present, `Ok(None)`
-/// when the workspace reports not-found, other errors propagate.
-async fn existing_text(ctx: &ToolContext<'_>, path: &str) -> Result<Option<String>> {
-	match ctx.workspace.read_text(path, None, None).await {
-		Ok(text) => Ok(Some(text)),
-		Err(error) if error.code == ErrorCode::NotFound => Ok(None),
+/// Existence check via a bounded whole read: present (whole or
+/// too-large) is `true`, workspace not-found is `false`, other
+/// errors propagate.
+async fn file_exists(ctx: &ToolContext<'_>, path: &str) -> Result<bool> {
+	match ctx
+		.workspace
+		.read_whole_cancelled(path, ctx.cancel.clone())
+		.await
+	{
+		Ok(BoundedFile::Whole(_)) | Ok(BoundedFile::TooLarge { .. }) => Ok(true),
+		Err(error) if error.code == ErrorCode::NotFound => Ok(false),
 		Err(error) => Err(error),
 	}
 }
@@ -353,7 +337,7 @@ async fn existing_text(ctx: &ToolContext<'_>, path: &str) -> Result<Option<Strin
 async fn apply_op(ctx: &ToolContext<'_>, op: &PatchOp) -> Result<(String, String)> {
 	match op {
 		PatchOp::Add { path, lines } => {
-			if existing_text(ctx, path).await?.is_some() {
+			if file_exists(ctx, path).await? {
 				return Err(ApiError::conflict(format!("add file {path}: file already exists")));
 			}
 			let mut content = String::new();
@@ -361,34 +345,66 @@ async fn apply_op(ctx: &ToolContext<'_>, op: &PatchOp) -> Result<(String, String
 				content.push_str(line);
 				content.push('\n');
 			}
-			ctx.workspace.write_text(path, &content).await?;
+			ctx.workspace
+				.write_text_cancelled(path, &content, ctx.cancel.clone())
+				.await?;
 			Ok((String::new(), content))
 		},
 		PatchOp::Delete { path } => {
-			let before = ctx.workspace.read_text(path, None, None).await?;
-			ctx.workspace.remove_file(path).await?;
+			// Deleting needs no whole content: a too-large file
+			// diffs against empty `before` and is still removed.
+			let before = match ctx
+				.workspace
+				.read_whole_cancelled(path, ctx.cancel.clone())
+				.await
+			{
+				Ok(BoundedFile::Whole(text)) => text,
+				Ok(BoundedFile::TooLarge { .. }) => String::new(),
+				Err(error) => return Err(error),
+			};
+			ctx.workspace
+				.remove_file_cancelled(path, ctx.cancel.clone())
+				.await?;
 			Ok((before, String::new()))
 		},
 		PatchOp::Update { path, move_to, hunks } => {
-			let before = ctx.workspace.read_text(path, None, None).await?;
-			// Refuse before any write: a windowed/truncated read is
-			// not the whole file, and rewriting it (in place or at a
-			// move destination) would destroy the unread tail.
-			ensure_whole_file(&before, path)?;
+			let before = match ctx
+				.workspace
+				.read_whole_cancelled(path, ctx.cancel.clone())
+				.await
+			{
+				Ok(BoundedFile::Whole(text)) => text,
+				// Refuse before any write: a truncated read is not
+				// the whole file, and rewriting it (in place or at a
+				// move destination) would destroy the unread tail.
+				Ok(BoundedFile::TooLarge { limit }) => {
+					return Err(ApiError::invalid_request(format!(
+						"{path}: file is too large to patch ({limit}-byte read cap); refusing to \
+						 rewrite a truncated read"
+					)));
+				},
+				Err(error) => return Err(error),
+			};
 			let after = apply_hunks(&before, hunks, path)?;
 			match move_to {
 				Some(dest) if dest != path => {
-					if existing_text(ctx, dest).await?.is_some() {
+					if file_exists(ctx, dest).await? {
 						return Err(ApiError::conflict(format!(
 							"move destination already exists: {dest}"
 						)));
 					}
-					ctx.workspace.write_text(dest, &after).await?;
-					ctx.workspace.remove_file(path).await?;
+					ctx.workspace
+						.write_text_cancelled(dest, &after, ctx.cancel.clone())
+						.await?;
+					ctx.workspace
+						.remove_file_cancelled(path, ctx.cancel.clone())
+						.await?;
 				},
 				_ => {
 					if after != before || move_to.is_some() {
-						ctx.workspace.write_text(path, &after).await?;
+						ctx.workspace
+							.write_text_cancelled(path, &after, ctx.cancel.clone())
+							.await?;
 					}
 				},
 			}
@@ -480,7 +496,7 @@ impl Tool for ApplyPatchTool {
 				return Err(ApiError::cancelled());
 			}
 			let patch = required_str(&args, "patch")?.to_string();
-			if patch.len() > ctx.max_text_bytes {
+			if patch.len() > ctx.limits.max_text_bytes {
 				return Err(invalid("patch exceeds maximum size"));
 			}
 			let sections = parse_patch(&patch)?;
@@ -585,10 +601,16 @@ mod tests {
 	use serde_json::json;
 
 	use super::*;
-	use crate::ports::{FileSearch, GrepRequest, Workspace, slice_read_text};
+	use crate::ports::{
+		BoundedFile, FileSearch, GrepRequest, ToolLimits, WHOLE_FILE_READ_LIMIT, Workspace,
+		slice_read_text,
+	};
 
 	struct MemoryWorkspace {
-		files: std::sync::Mutex<HashMap<String, String>>,
+		files:           std::sync::Mutex<HashMap<String, String>>,
+		// When set, `read_whole` reports `TooLarge` for every path
+		// (the >cap host shape) without any marker string in the data.
+		whole_too_large: bool,
 	}
 
 	#[async_trait::async_trait]
@@ -607,6 +629,13 @@ mod tests {
 				.cloned()
 				.ok_or_else(|| ApiError::new(ErrorCode::NotFound, "file not found"))?;
 			slice_read_text(&text, offset, limit)
+		}
+
+		async fn read_whole(&self, path: &str) -> Result<BoundedFile> {
+			if self.whole_too_large {
+				return Ok(BoundedFile::TooLarge { limit: WHOLE_FILE_READ_LIMIT });
+			}
+			Ok(BoundedFile::Whole(self.read_text(path, None, None).await?))
 		}
 
 		async fn write_text(&self, path: &str, content: &str) -> Result<()> {
@@ -669,6 +698,19 @@ mod tests {
 	}
 
 	fn test_ctx(files: &[(&str, &str)]) -> (ToolContext<'static>, Arc<MemoryWorkspace>) {
+		test_ctx_whole(files, false)
+	}
+
+	fn test_ctx_too_large_whole(
+		files: &[(&str, &str)],
+	) -> (ToolContext<'static>, Arc<MemoryWorkspace>) {
+		test_ctx_whole(files, true)
+	}
+
+	fn test_ctx_whole(
+		files: &[(&str, &str)],
+		whole_too_large: bool,
+	) -> (ToolContext<'static>, Arc<MemoryWorkspace>) {
 		let (_tx, rx) = tokio::sync::watch::channel(false);
 		std::mem::forget(_tx);
 		let workspace = Arc::new(MemoryWorkspace {
@@ -678,9 +720,14 @@ mod tests {
 					.map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
 					.collect(),
 			),
+			whole_too_large,
 		});
-		let mut ctx = ToolContext::new(workspace.clone(), Arc::new(FakeFileSearch), rx, 64 * 1024);
-		ctx.max_text_bytes = 1_000_000;
+		let ctx = ToolContext::new(
+			workspace.clone(),
+			Arc::new(FakeFileSearch),
+			rx,
+			ToolLimits::new(64 * 1024, 1_000_000),
+		);
 		(ctx, workspace)
 	}
 
@@ -1043,10 +1090,9 @@ mod tests {
 
 	#[tokio::test]
 	async fn truncated_read_is_refused_before_any_write() {
-		// Host windowed-read shape for a >4 MiB file: prefix lines plus
-		// the marker as the last line, no trailing newline.
-		let truncated = format!("x\n{TRUNCATION_MARKER}");
-		let (ctx, workspace) = test_ctx(&[("big.txt", &truncated)]);
+		// The test workspace's `read_whole` reports `TooLarge` (no
+		// marker string): an update must refuse before any write.
+		let (ctx, workspace) = test_ctx_too_large_whole(&[("big.txt", "x\n")]);
 		let patch = concat!(
 			"*** Begin Patch\n",
 			"*** Update File: big.txt\n",
@@ -1060,11 +1106,12 @@ mod tests {
 		let message = result.error.expect("error").message;
 		assert!(message.contains("too large to patch"), "{message}");
 		assert!(message.contains("truncated"), "{message}");
+		assert!(message.contains(&format!("{WHOLE_FILE_READ_LIMIT}-byte")), "{message}");
 		// Nothing was rewritten.
-		assert_eq!(file_text(&workspace, "big.txt").as_deref(), Some(truncated.as_str()));
-		// Direct guard checks: marker, over-cap, and a normal file.
-		assert!(ensure_whole_file(&truncated, "big.txt").is_err());
-		assert!(ensure_whole_file(&"x".repeat(MAX_WHOLE_FILE_BYTES + 1), "big.txt").is_err());
-		assert!(ensure_whole_file("small\n", "small.txt").is_ok());
+		assert_eq!(file_text(&workspace, "big.txt").as_deref(), Some("x\n"));
+		// A delete needs no whole content: it still removes the file.
+		let deleted = run(&ctx, "*** Begin Patch\n*** Delete File: big.txt\n*** End Patch").await;
+		assert!(deleted.ok, "error: {:?}", deleted.error);
+		assert_eq!(file_text(&workspace, "big.txt"), None);
 	}
 }

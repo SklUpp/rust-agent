@@ -6,7 +6,9 @@ use crate::{
 	args::{ensure_only_keys, required_nonempty_str, truncate_head},
 	diff::{diff_lines_from_ops, diff_ops, numbered_diff, numbered_diff_from_ops},
 	domain::{ApiError, Result},
-	ports::{AstEditPreview, Tool, ToolContext, ToolExecution, is_cancelled, stable_text_hash},
+	ports::{
+		AstEditPreview, BoundedFile, Tool, ToolContext, ToolExecution, is_cancelled, stable_text_hash,
+	},
 };
 
 /// One staged ast_edit file awaiting `write xd://resolve` (legacy
@@ -151,7 +153,7 @@ impl Tool for AstEditTool {
 			let ops = parse_ast_edit_ops(&args)?;
 			let paths = parse_ast_edit_paths(&args)?;
 			let preview = ctx.file_search.ast_edit_preview(&ops, &paths, ctx.cancel.clone()).await?;
-			Ok(stage_ast_edit(&ctx.ast_state, preview, ctx.max_output_bytes))
+			Ok(stage_ast_edit(&ctx.ast_state, preview, ctx.limits.max_output_bytes))
 		})
 	}
 }
@@ -295,15 +297,19 @@ async fn execute_ast_edit_resolve(ctx: &ToolContext<'_>, reason: &str) -> Result
 		// a change since the preview (or an unreadable file) makes
 		// only this file failed/retained; the rest still proceed.
 		let fresh = matches!(
-			ctx.workspace.read_text(&file.path, None, None).await,
-			Ok(current) if stable_text_hash(&current) == file.before_hash
+			ctx.workspace.read_whole_cancelled(&file.path, ctx.cancel.clone()).await,
+			Ok(BoundedFile::Whole(current)) if stable_text_hash(&current) == file.before_hash
 		);
 		if !fresh {
 			failed.push(format!("{}: changed since preview (stale)", file.path));
 			failed_files.push(file.clone());
 			continue;
 		}
-		match ctx.workspace.write_text(&file.path, &file.after).await {
+		match ctx
+			.workspace
+			.write_text_cancelled(&file.path, &file.after, ctx.cancel.clone())
+			.await
+		{
 			Ok(()) => {
 				applied.push(file.path.clone());
 				let (file_diff, _) = numbered_diff(&file.before, &file.after);

@@ -82,7 +82,7 @@ impl Tool for BashTool {
 			if is_cancelled(&ctx.cancel) {
 				return Err(ApiError::cancelled());
 			}
-			let max = ctx.max_output_bytes;
+			let max = ctx.limits.max_output_bytes;
 			let command = required_nonempty_str(&args, "command")?;
 			// OMP parity: `cwd` scopes this command to that directory
 			// without touching the persistent shell's cwd; it travels
@@ -207,7 +207,7 @@ impl Tool for BashTool {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::ports::{CancelSignal, FileSearch, GrepRequest, Shell, ShellOutput, Workspace};
+	use crate::ports::{CancelSignal, FileSearch, GrepRequest, Shell, ShellOutput, ToolLimits, Workspace};
 	use async_trait::async_trait;
 	use std::{
 		path::{Path, PathBuf},
@@ -314,7 +314,7 @@ mod tests {
 			Arc::new(FakeWorkspace { root: Some(PathBuf::from("/ws")) }),
 			Arc::new(FakeFileSearch),
 			cancel_rx,
-			4096,
+			ToolLimits::new(4096, 1_048_576),
 		);
 		ctx.shell = Arc::new(CannedShell { output });
 		BashTool.execute(&ctx, args).await.expect("bash execution")

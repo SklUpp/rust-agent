@@ -81,7 +81,7 @@ impl Tool for WebSearchTool {
 			if is_cancelled(&ctx.cancel) {
 				return Err(ApiError::cancelled());
 			}
-			let max = ctx.max_output_bytes;
+			let max = ctx.limits.max_output_bytes;
 			let query = required_nonempty_str(&args, "query")?.trim().to_string();
 			let recency = optional_str(&args, "recency")?.map(str::to_string);
 			// OMP schema aliases: `num_search_results` aliases `limit`

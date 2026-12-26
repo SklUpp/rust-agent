@@ -6,14 +6,8 @@ use crate::{
 	args::{ensure_only_keys, required_nonempty_str, required_str, truncate_head},
 	diff::details_with_diff,
 	domain::{ApiError, Result},
-	ports::{Tool, ToolContext, ToolExecution, is_cancelled},
+	ports::{BoundedFile, Tool, ToolContext, ToolExecution, is_cancelled},
 };
-
-/// Size gate for write-overwrite diffs (moved from `engine.rs`):
-/// mirrors the host workspace read cap (4 MiB). Past it the host
-/// returns a windowed (partial) read, so a diff would be wrong;
-/// oversized sides skip the diff instead.
-const MAX_DIFF_SOURCE_BYTES: usize = 4 * 1024 * 1024;
 
 /// `write` tool: atomic UTF-8 file write, plus generic `xd://` device
 /// dispatch (OMP `tools/write.ts`/`xdev.ts`): `path` `xd://<tool>`
@@ -109,17 +103,19 @@ impl Tool for WriteTool {
 			}
 			// Overwrite diff (mirror of the edit tool): pre-read the
 			// current content so the result can carry a numbered
-			// diff. Bounded by MAX_DIFF_SOURCE_BYTES on both sides.
-			let pre_write = if content.len() <= MAX_DIFF_SOURCE_BYTES {
-				ctx.workspace
-					.read_text(path, None, None)
-					.await
-					.ok()
-					.filter(|pre| pre.len() <= MAX_DIFF_SOURCE_BYTES)
-			} else {
-				None
+			// diff. A too-large or unreadable existing file skips
+			// the diff instead of diffing a truncated read.
+			let pre_write = match ctx
+				.workspace
+				.read_whole_cancelled(path, ctx.cancel.clone())
+				.await
+			{
+				Ok(BoundedFile::Whole(text)) => Some(text),
+				Ok(BoundedFile::TooLarge { .. }) | Err(_) => None,
 			};
-			ctx.workspace.write_text(path, content).await?;
+			ctx.workspace
+				.write_text_cancelled(path, content, ctx.cancel.clone())
+				.await?;
 			Ok(match pre_write {
 				Some(pre_write) => ToolExecution::success("ok".to_string(), false)
 					.with_details(Some(details_with_diff(path, &pre_write, content))),
@@ -139,7 +135,7 @@ impl Tool for WriteTool {
 /// duplicate it at every `xd://` nesting level (2^d growth).
 fn wrap_nested(ctx: &ToolContext<'_>, name: &str, inner: ToolExecution) -> ToolExecution {
 	let content = inner.content.clone().unwrap_or_default();
-	let (nested_content, nested_truncated) = truncate_head(&content, ctx.max_output_bytes);
+	let (nested_content, nested_truncated) = truncate_head(&content, ctx.limits.max_output_bytes);
 	let mut entry = json!({
 		"name": name,
 		"ok": inner.ok,

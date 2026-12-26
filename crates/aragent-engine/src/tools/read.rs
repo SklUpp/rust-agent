@@ -309,12 +309,15 @@ async fn read_one(ctx: &ToolContext<'_>, target: &ParsedTarget) -> Result<OneRea
 		TargetKind::Window { offset, limit } => {
 			let text = ctx
 				.workspace
-				.read_text(&target.path, *offset, *limit)
+				.read_text_cancelled(&target.path, *offset, *limit, ctx.cancel.clone())
 				.await?;
 			Ok(OneRead { content: text, display: target.display_spec(), note: None })
 		},
 		TargetKind::Ranges(ranges) => {
-			let result = ctx.workspace.read_ranges(&target.path, ranges).await?;
+			let result = ctx
+				.workspace
+				.read_ranges_cancelled(&target.path, ranges, ctx.cancel.clone())
+				.await?;
 			let mut blocks: Vec<String> = Vec::new();
 			let mut notices: Vec<String> = Vec::new();
 			for slice in &result.slices {
@@ -409,7 +412,7 @@ impl Tool for ReadTool {
 			let targets = parse_read_request(&args)?;
 			if targets.len() == 1 {
 				let one = read_one(ctx, &targets[0]).await?;
-				let (content, truncated) = truncate_head(&one.content, ctx.max_output_bytes);
+				let (content, truncated) = truncate_head(&one.content, ctx.limits.max_output_bytes);
 				let notes: Vec<String> = one.note.into_iter().collect();
 				let details = read_details(std::slice::from_ref(&one.display), &notes);
 				return Ok(ToolExecution::success(content, truncated).with_details(Some(details)));
@@ -450,7 +453,8 @@ impl Tool for ReadTool {
 					},
 				}
 			}
-			let (content, truncated) = truncate_head(&contents.join("\n\n"), ctx.max_output_bytes);
+			let (content, truncated) =
+				truncate_head(&contents.join("\n\n"), ctx.limits.max_output_bytes);
 			let details = read_details(&displays, &notes);
 			let mut execution = ToolExecution::success(content, truncated).with_details(Some(details));
 			if let Some(error) = first_error {
@@ -466,7 +470,7 @@ impl Tool for ReadTool {
 mod tests {
 	use super::*;
 	use crate::domain::ErrorCode;
-	use crate::ports::{FileSearch, GrepRequest, Workspace, slice_read_text};
+	use crate::ports::{FileSearch, GrepRequest, ToolLimits, Workspace, slice_read_text};
 	use async_trait::async_trait;
 	use std::collections::HashMap;
 	use std::sync::Arc;
@@ -561,7 +565,7 @@ mod tests {
 			}),
 			Arc::new(FakeFileSearch),
 			rx,
-			64 * 1024,
+			ToolLimits::new(64 * 1024, 1_048_576),
 		)
 	}
 

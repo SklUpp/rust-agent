@@ -37,8 +37,12 @@ pub(crate) use ast_edit::{StagedAstEdit, parse_ast_edit_ops, parse_ast_edit_path
 pub(crate) use todo::execute_todo_with_state;
 
 use std::sync::{Arc, LazyLock};
+use serde_json::Value;
 
-use crate::ports::ToolRegistry;
+use crate::{
+	domain::{ApiError, Result},
+	ports::{ToolLimits, ToolRegistry, ValidatedCall},
+};
 
 /// The migrated-tool registry, in definition order.
 pub fn default_registry() -> ToolRegistry {
@@ -67,13 +71,129 @@ pub fn shared_registry() -> &'static ToolRegistry {
 	&REGISTRY
 }
 
+/// Resolve and validate one tool call exactly once: object-shape
+/// check, registry lookup, then the tool's own `validate` under
+/// `limits`. The internal `ast_edit` `op` form validates here too
+/// (its depth-0 rejection stays in the engine's
+/// `validate_tool_arguments`); nested `xd://` invocations dispatch
+/// through this same seam.
+pub(crate) fn prepare_call(
+	name: &str,
+	arguments: &Value,
+	limits: ToolLimits,
+) -> Result<ValidatedCall> {
+	if !arguments.is_object() {
+		return Err(ApiError::invalid_request("tool arguments must be an object"));
+	}
+	let tool = shared_registry()
+		.by_name(name)
+		.ok_or_else(|| ApiError::invalid_request(format!("unknown tool: {name}")))?;
+	tool.validate(arguments, limits.max_text_bytes)?;
+	Ok(ValidatedCall::new(tool, arguments.clone(), limits))
+}
+
 #[cfg(test)]
 mod tests {
 	use serde_json::{Value, json};
 
-	use super::default_registry;
+	use super::{default_registry, prepare_call};
 	use crate::args::{approval_prompt_text, summarize_tool};
-	use crate::ports::Tool;
+	use crate::domain::{ApiError, Result};
+	use crate::ports::{
+		CancelSignal, FileSearch, GrepRequest, Tool, ToolConcurrency, ToolContext, ToolLimits,
+		Workspace,
+	};
+	use std::sync::Arc;
+
+	struct StubWorkspace;
+
+	#[async_trait::async_trait]
+	impl Workspace for StubWorkspace {
+		async fn read_text(
+			&self,
+			_path: &str,
+			_offset: Option<i64>,
+			_limit: Option<usize>,
+		) -> Result<String> {
+			Err(ApiError::internal("unused"))
+		}
+
+		async fn write_text(&self, _path: &str, _content: &str) -> Result<()> {
+			Err(ApiError::internal("unused"))
+		}
+
+		async fn edit_text(&self, _path: &str, _old: &str, _new: &str) -> Result<()> {
+			Err(ApiError::internal("unused"))
+		}
+	}
+
+	struct StubFileSearch;
+
+	#[async_trait::async_trait]
+	impl FileSearch for StubFileSearch {
+		async fn list_files(
+			&self,
+			_pattern: Option<&str>,
+			_sub_path: Option<&str>,
+			_hidden: bool,
+			_gitignore: bool,
+			_limit: usize,
+			_cancel: CancelSignal,
+		) -> Result<Vec<String>> {
+			Ok(Vec::new())
+		}
+
+		async fn grep_text(&self, _request: &GrepRequest, _cancel: CancelSignal) -> Result<String> {
+			Ok(String::new())
+		}
+
+		async fn ast_grep_text(
+			&self,
+			_pat: &str,
+			_sub_path: Option<&str>,
+			_skip: usize,
+			_cancel: CancelSignal,
+		) -> Result<String> {
+			Ok(String::new())
+		}
+	}
+
+	#[test]
+	fn prepare_call_rejects_non_object_unknown_and_invalid_args() {
+		let limits = ToolLimits::new(1024, 4096);
+		assert_eq!(
+			prepare_call("read", &json!("not-an-object"), limits)
+				.expect_err("non-object")
+				.message,
+			"tool arguments must be an object"
+		);
+		assert!(
+			prepare_call("no_such_tool", &json!({}), limits)
+				.expect_err("unknown")
+				.message
+				.contains("unknown tool: no_such_tool")
+		);
+		assert!(prepare_call("read", &json!({}), limits).is_err(), "tool validate runs");
+		// The internal ast_edit op form validates here; depth-0
+		// rejection stays in the engine.
+		assert!(prepare_call("ast_edit", &json!({"op": "resolve", "reason": "r"}), limits).is_ok());
+	}
+
+	#[tokio::test]
+	async fn validated_call_executes_with_prepared_arguments() {
+		let limits = ToolLimits::new(1024, 4096);
+		let call = prepare_call("think", &json!({"thoughts": "hi"}), limits).expect("prepare think");
+		assert_eq!(call.name(), "think");
+		assert_eq!(call.arguments(), &json!({"thoughts": "hi"}));
+		assert_eq!(call.limits(), limits);
+		assert_eq!(call.concurrency(), ToolConcurrency::Shared);
+		let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+		let ctx =
+			ToolContext::new(Arc::new(StubWorkspace), Arc::new(StubFileSearch), cancel_rx, limits);
+		let execution = call.execute(&ctx).await.expect("think executes");
+		assert!(execution.ok);
+		assert_eq!(execution.content.as_deref(), Some("------"));
+	}
 
 	fn closed(schema: &Value) -> bool {
 		schema.get("additionalProperties") == Some(&Value::Bool(false))

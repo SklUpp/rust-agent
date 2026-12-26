@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::{
 	domain::{civil_from_days, now_ms, Message, MessageRole},
 	engine::{EngineConfig, SessionActor},
-	ports::{Workspace, COMPACTION_SUMMARY_PREFIX, COMPACTION_SUMMARY_UNAVAILABLE},
+	ports::{CancelSignal, Workspace, COMPACTION_SUMMARY_PREFIX, COMPACTION_SUMMARY_UNAVAILABLE},
 };
 /// Context-file assembly caps (minimal-adapter decisions, no TS equivalent
 /// bound exists upstream; these only guard prompt size): at most 8 files,
@@ -87,8 +87,15 @@ fn context_paragraphs(text: &str) -> Vec<String> {
 }
 
 impl SessionActor {
-	async fn read_context_file(workspace: &Arc<dyn Workspace>, path: &str) -> Option<String> {
-		match workspace.read_text(path, None, None).await {
+	async fn read_context_file(
+		workspace: &Arc<dyn Workspace>,
+		path: &str,
+		cancel: &CancelSignal,
+	) -> Option<String> {
+		match workspace
+			.read_text_cancelled(path, None, None, cancel.clone())
+			.await
+		{
 			Ok(content) if !content.trim().is_empty() => Some(content),
 			_ => None,
 		}
@@ -118,6 +125,7 @@ impl SessionActor {
 		config: &EngineConfig,
 		workspace_name: &str,
 		model: &str,
+		cancel: &CancelSignal,
 	) -> Vec<String> {
 		let system_prompt = config.system_prompt.clone();
 		let context_files = config.context_files;
@@ -128,7 +136,7 @@ impl SessionActor {
 		let base = if !config_blank {
 			Some(system_prompt)
 		} else {
-			Self::read_context_file(&workspace, ".omp/SYSTEM.md").await
+			Self::read_context_file(&workspace, ".omp/SYSTEM.md", cancel).await
 		};
 		if let Some(base) = base {
 			blocks.push(base);
@@ -138,7 +146,7 @@ impl SessionActor {
 		// the config prompt is in use (blank-config fallback keeps the
 		// existing host/test semantics above).
 		if !config_blank {
-			if let Some(custom) = Self::read_context_file(&workspace, ".omp/SYSTEM.md").await {
+			if let Some(custom) = Self::read_context_file(&workspace, ".omp/SYSTEM.md", cancel).await {
 				if !custom.trim().is_empty() {
 					blocks.push(custom);
 				}
@@ -156,17 +164,18 @@ impl SessionActor {
 			let pairs =
 				[(".aragent/RULES.md", ".omp/RULES.md"), (".aragent/AGENTS.md", ".omp/AGENTS.md")];
 			for (first, second) in pairs {
-				if let Some(content) = Self::read_context_file(&workspace, first).await {
+				if let Some(content) = Self::read_context_file(&workspace, first, cancel).await {
 					files.push((first.to_string(), content));
-				} else if let Some(content) = Self::read_context_file(&workspace, second).await {
+				} else if let Some(content) = Self::read_context_file(&workspace, second, cancel).await
+				{
 					files.push((second.to_string(), content));
 				}
 			}
-			if let Some(content) = Self::read_context_file(&workspace, "AGENTS.md").await {
+			if let Some(content) = Self::read_context_file(&workspace, "AGENTS.md", cancel).await {
 				files.push(("AGENTS.md".to_string(), content));
 			}
 			for extra in ["CLAUDE.md", "GEMINI.md"] {
-				if let Some(content) = Self::read_context_file(&workspace, extra).await {
+				if let Some(content) = Self::read_context_file(&workspace, extra, cancel).await {
 					files.push((extra.to_string(), content));
 				}
 			}
@@ -214,10 +223,10 @@ impl SessionActor {
 			_ => None,
 		};
 		if append.is_none() {
-			append = Self::read_context_file(&workspace, ".aragent/APPEND_SYSTEM.md").await;
+			append = Self::read_context_file(&workspace, ".aragent/APPEND_SYSTEM.md", cancel).await;
 		}
 		if append.is_none() {
-			append = Self::read_context_file(&workspace, ".omp/APPEND_SYSTEM.md").await;
+			append = Self::read_context_file(&workspace, ".omp/APPEND_SYSTEM.md", cancel).await;
 		}
 		if !blocks.is_empty() || !files.is_empty() || append.is_some() {
 			let mut block = format!("## Workspace\n- workspace: {}", workspace_name);

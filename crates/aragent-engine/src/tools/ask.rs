@@ -103,7 +103,7 @@ impl Tool for AskTool {
 			if is_cancelled(&ctx.cancel) {
 				return Err(ApiError::cancelled());
 			}
-			let max = ctx.max_output_bytes;
+			let max = ctx.limits.max_output_bytes;
 			let questions = parse_ask_questions(&args)?;
 			let prompt = AskPrompt {
 				session_id: ctx.session_id.clone(),

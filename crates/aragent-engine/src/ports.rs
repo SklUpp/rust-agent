@@ -453,6 +453,19 @@ pub fn slice_read_ranges(text: &str, ranges: &[LineRange]) -> Result<ReadRangesR
 	Ok(ReadRangesResult { total_lines, slices })
 }
 
+/// Whole-file read cap shared by workspace hosts: a whole-file read
+/// past it reports [`BoundedFile::TooLarge`] instead of returning a
+/// truncated prefix that callers could mistake for the full content.
+pub const WHOLE_FILE_READ_LIMIT: usize = 4 * 1024 * 1024;
+
+/// Outcome of a whole-file read: the complete contents, or the cap
+/// the file exceeded (its contents were not materialized).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BoundedFile {
+	Whole(String),
+	TooLarge { limit: usize },
+}
+
 #[async_trait]
 pub trait Workspace: Send + Sync {
 	/// Read `path` with an optional 1-based line window:
@@ -476,6 +489,15 @@ pub trait Workspace: Send + Sync {
 		let merged = merge_line_ranges(ranges)?;
 		let text = self.read_text(path, None, None).await?;
 		slice_read_ranges(&text, &merged)
+	}
+	/// Read the whole of `path` when it fits under
+	/// [`WHOLE_FILE_READ_LIMIT`]. The default goes through
+	/// [`read_text`](Workspace::read_text); filesystem hosts override
+	/// it so oversized files report `TooLarge` instead of a windowed
+	/// prefix (the windowed `read_text`/`read_ranges` behavior for
+	/// oversized files is unchanged).
+	async fn read_whole(&self, path: &str) -> Result<BoundedFile> {
+		Ok(BoundedFile::Whole(self.read_text(path, None, None).await?))
 	}
 	async fn write_text(&self, path: &str, content: &str) -> Result<()>;
 	async fn edit_text(&self, path: &str, old: &str, new: &str) -> Result<()>;
@@ -501,6 +523,91 @@ pub trait Workspace: Send + Sync {
 			ErrorCode::Unavailable,
 			"workspace remove_file is not available in this host",
 		))
+	}
+	/// `read_text` raced against `cancel`: an already-set signal (or
+	/// one landing mid-read) returns `Cancelled` promptly instead of
+	/// waiting for the host read to finish. Hosts may override with a
+	/// natively cancellable read; the default keeps every existing
+	/// implementation working unchanged.
+	async fn read_text_cancelled(
+		&self,
+		path: &str,
+		offset: Option<i64>,
+		limit: Option<usize>,
+		cancel: CancelSignal,
+	) -> Result<String> {
+		let mut cancel = cancel;
+		tokio::select! {
+			biased;
+			_ = wait_cancelled(&mut cancel) => Err(ApiError::cancelled()),
+			result = self.read_text(path, offset, limit) => result,
+		}
+	}
+	/// `read_ranges` raced against `cancel`; see
+	/// [`read_text_cancelled`](Workspace::read_text_cancelled).
+	async fn read_ranges_cancelled(
+		&self,
+		path: &str,
+		ranges: &[LineRange],
+		cancel: CancelSignal,
+	) -> Result<ReadRangesResult> {
+		let mut cancel = cancel;
+		tokio::select! {
+			biased;
+			_ = wait_cancelled(&mut cancel) => Err(ApiError::cancelled()),
+			result = self.read_ranges(path, ranges) => result,
+		}
+	}
+	/// `read_whole` raced against `cancel`; see
+	/// [`read_text_cancelled`](Workspace::read_text_cancelled).
+	async fn read_whole_cancelled(&self, path: &str, cancel: CancelSignal) -> Result<BoundedFile> {
+		let mut cancel = cancel;
+		tokio::select! {
+			biased;
+			_ = wait_cancelled(&mut cancel) => Err(ApiError::cancelled()),
+			result = self.read_whole(path) => result,
+		}
+	}
+	/// `write_text` raced against `cancel`; see
+	/// [`read_text_cancelled`](Workspace::read_text_cancelled).
+	async fn write_text_cancelled(
+		&self,
+		path: &str,
+		content: &str,
+		cancel: CancelSignal,
+	) -> Result<()> {
+		let mut cancel = cancel;
+		tokio::select! {
+			biased;
+			_ = wait_cancelled(&mut cancel) => Err(ApiError::cancelled()),
+			result = self.write_text(path, content) => result,
+		}
+	}
+	/// `edit_text` raced against `cancel`; see
+	/// [`read_text_cancelled`](Workspace::read_text_cancelled).
+	async fn edit_text_cancelled(
+		&self,
+		path: &str,
+		old: &str,
+		new: &str,
+		cancel: CancelSignal,
+	) -> Result<()> {
+		let mut cancel = cancel;
+		tokio::select! {
+			biased;
+			_ = wait_cancelled(&mut cancel) => Err(ApiError::cancelled()),
+			result = self.edit_text(path, old, new) => result,
+		}
+	}
+	/// `remove_file` raced against `cancel`; see
+	/// [`read_text_cancelled`](Workspace::read_text_cancelled).
+	async fn remove_file_cancelled(&self, rel: &str, cancel: CancelSignal) -> Result<()> {
+		let mut cancel = cancel;
+		tokio::select! {
+			biased;
+			_ = wait_cancelled(&mut cancel) => Err(ApiError::cancelled()),
+			result = self.remove_file(rel) => result,
+		}
 	}
 	/// Out-of-workspace context files for system-prompt assembly, ordered
 	/// least to most authoritative: user-level files first (no depth), then
@@ -653,6 +760,23 @@ impl std::fmt::Debug for ToolProgress {
 	}
 }
 
+/// Per-call size caps for one tool invocation: `max_output_bytes`
+/// bounds the result text a tool may return, `max_text_bytes`
+/// bounds its textual arguments. Carried as one value so a prepared
+/// call and its execution context cannot disagree on the caps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolLimits {
+	pub max_output_bytes: usize,
+	pub max_text_bytes:   usize,
+}
+
+impl ToolLimits {
+	#[must_use]
+	pub const fn new(max_output_bytes: usize, max_text_bytes: usize) -> Self {
+		Self { max_output_bytes, max_text_bytes }
+	}
+}
+
 /// Invocation context for one tool call: the ports a tool may use, its
 /// cancellation signal, and nesting state. Phase 2b adds the mutating
 /// tools' ports (`shell`, `ask`, `web_search`), the shared session
@@ -681,8 +805,7 @@ pub struct ToolContext<'a> {
 	pub invoker: Arc<dyn ToolInvoker>,
 	pub depth: u32,
 	pub parent_call_id: Option<String>,
-	pub max_output_bytes: usize,
-	pub max_text_bytes: usize,
+	pub limits: ToolLimits,
 	_marker: PhantomData<&'a ()>,
 }
 
@@ -691,7 +814,7 @@ impl<'a> ToolContext<'a> {
 		workspace: Arc<dyn Workspace>,
 		file_search: Arc<dyn FileSearch>,
 		cancel: CancelSignal,
-		max_output_bytes: usize,
+		limits: ToolLimits,
 	) -> Self {
 		Self {
 			workspace,
@@ -710,10 +833,7 @@ impl<'a> ToolContext<'a> {
 			invoker: Arc::new(NoopToolInvoker),
 			depth: 0,
 			parent_call_id: None,
-			max_output_bytes,
-			// Matches `EngineConfig::default` (1 MiB); the engine
-			// overrides this per call from its config.
-			max_text_bytes: 1_048_576,
+			limits,
 			_marker: PhantomData,
 		}
 	}
@@ -878,6 +998,55 @@ pub trait Tool: Send + Sync {
 			description: self.description().to_string(),
 			parameters: self.schema(),
 		}
+	}
+}
+
+/// One tool call that has passed validation exactly once (object
+/// shape, registry lookup, and the tool's own `validate` — see
+/// `crate::tools::prepare_call`): the resolved tool, its
+/// concurrency class, the caps it was validated under, and its
+/// arguments travel together so dispatch never re-validates or
+/// re-resolves by name.
+pub struct ValidatedCall {
+	tool:        Arc<dyn Tool>,
+	name:        String,
+	arguments:   Value,
+	limits:      ToolLimits,
+	concurrency: ToolConcurrency,
+}
+
+impl ValidatedCall {
+	pub(crate) fn new(tool: Arc<dyn Tool>, arguments: Value, limits: ToolLimits) -> Self {
+		let name = tool.name().to_string();
+		let concurrency = tool.concurrency();
+		Self { tool, name, arguments, limits, concurrency }
+	}
+
+	#[must_use]
+	pub fn name(&self) -> &str {
+		&self.name
+	}
+
+	#[must_use]
+	pub fn arguments(&self) -> &Value {
+		&self.arguments
+	}
+
+	#[must_use]
+	pub fn limits(&self) -> ToolLimits {
+		self.limits
+	}
+
+	#[must_use]
+	pub fn concurrency(&self) -> ToolConcurrency {
+		self.concurrency
+	}
+
+	pub fn execute<'a>(
+		&'a self,
+		ctx: &'a ToolContext<'a>,
+	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
+		self.tool.execute(ctx, self.arguments.clone())
 	}
 }
 
@@ -2528,6 +2697,94 @@ mod tests {
 				LineRange { start: 3, end: Some(4) },
 				LineRange { start: 99, end: Some(100) },
 			]
+		);
+	}
+
+	struct CancelProbeWorkspace;
+
+	#[async_trait::async_trait]
+	impl Workspace for CancelProbeWorkspace {
+		async fn read_text(
+			&self,
+			_path: &str,
+			_offset: Option<i64>,
+			_limit: Option<usize>,
+		) -> Result<String> {
+			Ok("body\n".to_string())
+		}
+
+		async fn write_text(&self, _path: &str, _content: &str) -> Result<()> {
+			Ok(())
+		}
+
+		async fn edit_text(&self, _path: &str, _old: &str, _new: &str) -> Result<()> {
+			Ok(())
+		}
+	}
+
+	#[tokio::test]
+	async fn workspace_cancelled_defaults_return_cancelled_when_signal_set() {
+		let workspace = CancelProbeWorkspace;
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		assert_eq!(
+			workspace
+				.read_whole_cancelled("a.txt", rx.clone())
+				.await
+				.expect("whole"),
+			BoundedFile::Whole("body\n".to_string())
+		);
+		let (_cancel_tx, cancelled) = tokio::sync::watch::channel(true);
+		assert_eq!(
+			workspace
+				.read_text_cancelled("a.txt", None, None, cancelled.clone())
+				.await
+				.expect_err("cancelled")
+				.code,
+			ErrorCode::Cancelled
+		);
+		assert_eq!(
+			workspace
+				.read_ranges_cancelled(
+					"a.txt",
+					&[LineRange { start: 1, end: Some(1) }],
+					cancelled.clone(),
+				)
+				.await
+				.expect_err("cancelled")
+				.code,
+			ErrorCode::Cancelled
+		);
+		assert_eq!(
+			workspace
+				.read_whole_cancelled("a.txt", cancelled.clone())
+				.await
+				.expect_err("cancelled")
+				.code,
+			ErrorCode::Cancelled
+		);
+		assert_eq!(
+			workspace
+				.write_text_cancelled("a.txt", "x", cancelled.clone())
+				.await
+				.expect_err("cancelled")
+				.code,
+			ErrorCode::Cancelled
+		);
+		assert_eq!(
+			workspace
+				.edit_text_cancelled("a.txt", "x", "y", cancelled.clone())
+				.await
+				.expect_err("cancelled")
+				.code,
+			ErrorCode::Cancelled
+		);
+		assert_eq!(
+			workspace
+				.remove_file_cancelled("a.txt", cancelled.clone())
+				.await
+				.expect_err("cancelled")
+				.code,
+			ErrorCode::Cancelled
 		);
 	}
 }

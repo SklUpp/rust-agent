@@ -78,7 +78,7 @@ impl Tool for EvalTool {
 			if is_cancelled(&ctx.cancel) {
 				return Err(ApiError::cancelled());
 			}
-			let max = ctx.max_output_bytes;
+			let max = ctx.limits.max_output_bytes;
 			let code = required_str(&args, "code")?;
 			// OMP parity (eval.ts:97): timeout 0 disables the cell
 			// deadline (Duration::ZERO = no deadline in the shell port).
@@ -322,7 +322,7 @@ mod tests {
 	use super::*;
 	use crate::ports::{
 		CancelSignal, EvalKernelOutcome, EvalKernelPort, FileSearch, GrepRequest, Shell,
-		ShellOutput, Workspace,
+		ShellOutput, ToolLimits, Workspace,
 	};
 	use async_trait::async_trait;
 	use std::{
@@ -428,7 +428,7 @@ mod tests {
 			Arc::new(FakeWorkspace { root: Some(PathBuf::from("/ws")) }),
 			Arc::new(FakeFileSearch),
 			cancel_rx,
-			4096,
+			ToolLimits::new(4096, 1_048_576),
 		);
 		ctx.session_id = "sess-1".to_string();
 		ctx.eval_kernel = port;

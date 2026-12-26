@@ -25,10 +25,10 @@ use crate::{
 		ApprovalDecision, ApprovalPort, ApprovalPrompt, AskOutcome, AskPort, AskPrompt, CancelSignal,
 		DeltaCallback, EvalKernelPort, EventSink, FileSearch, GrepRequest, MAX_NESTED_DEPTH,
 		ModelGateway, OpenedSession, Policy, PromptRecord, SessionLog, SessionWriter, Shell,
-		ShellProgressCallback, ToolConcurrency, ToolContext, ToolExecution, ToolInvoker,
-		ToolProgress, UnavailableAskPort, UnavailableWebSearchPort, WebSearchPort, WebSearchRequest,
-		Workspace, WorkspaceBundle, WorkspaceResolver, apply_history_event, ensure_known_tool,
-		evict_oldest_prompt_records, history_snapshot_from_events, is_cancelled,
+		ShellProgressCallback, ToolConcurrency, ToolContext, ToolExecution, ToolInvoker, ToolLimits,
+		ToolProgress, UnavailableAskPort, UnavailableWebSearchPort, ValidatedCall, WebSearchPort,
+		WebSearchRequest, Workspace, WorkspaceBundle, WorkspaceResolver, apply_history_event,
+		ensure_known_tool, evict_oldest_prompt_records, history_snapshot_from_events, is_cancelled,
 		sanitize_history_entries, stable_text_hash, todo_phases_from_events, wait_cancelled,
 	},
 	protocol::{
@@ -41,7 +41,9 @@ use crate::{
 		result_value,
 	},
 	todo::*,
-	tools::{StagedAstEdit, execute_todo_with_state, parse_ask_questions, shared_registry},
+	tools::{
+		StagedAstEdit, execute_todo_with_state, parse_ask_questions, prepare_call, shared_registry,
+	},
 	turn_loop::{AssistantOutcome, AttemptOutcome, BatchOutcome, TurnState},
 };
 /// Tunables shared by the engine and host adapters.
@@ -86,6 +88,13 @@ impl Default for EngineConfig {
 			compaction_threshold_percent:  COMPACTION_THRESHOLD_PERCENT,
 			compaction_keep_recent_tokens: COMPACTION_KEEP_RECENT_TOKENS,
 		}
+	}
+}
+
+impl EngineConfig {
+	#[must_use]
+	pub fn tool_limits(&self) -> ToolLimits {
+		ToolLimits::new(self.max_output_bytes, self.max_text_bytes)
 	}
 }
 
@@ -1552,6 +1561,7 @@ impl SessionActor {
 			&self.config,
 			&self.workspace_name,
 			&input.model,
+			&cancel,
 		)
 		.await;
 		let system_tokens: u64 = context_blocks
@@ -1684,13 +1694,17 @@ impl SessionActor {
 		if call.id.trim().is_empty() {
 			return Ok(ToolExecution::failed(ApiError::invalid_request("missing tool call id")));
 		}
-		if let Err(error) = validate_tool_arguments(&call.name, &call.arguments, &self.config) {
-			return Ok(ToolExecution::failed(error));
-		}
-		let action = self.policy.evaluate(&call.name, &call.arguments);
+		let prepared = match prepare_depth0_call(&call.name, &call.arguments, &self.config) {
+			Ok(prepared) => prepared,
+			Err(error) => return Ok(ToolExecution::failed(error)),
+		};
+		let action = self.policy.evaluate(prepared.name(), prepared.arguments());
 		match action {
 			PolicyAction::Deny => {
-				let message = match self.policy.denial_hint(&call.name, &call.arguments) {
+				let message = match self
+					.policy
+					.denial_hint(prepared.name(), prepared.arguments())
+				{
 					Some(hint) => format!("tool denied by policy: {hint}"),
 					None => "tool denied by policy".to_string(),
 				};
@@ -1700,9 +1714,9 @@ impl SessionActor {
 				let prompt = ApprovalPrompt {
 					session_id: self.session_id.clone(),
 					call_id:    call.id.clone(),
-					tool:       call.name.clone(),
-					summary:    approval_prompt_text(&call.name, &call.arguments),
-					arguments:  call.arguments.clone(),
+					tool:       prepared.name().to_string(),
+					summary:    approval_prompt_text(prepared.name(), prepared.arguments()),
+					arguments:  prepared.arguments().clone(),
 				};
 				match self.approval.request(prompt, cancel.clone()).await {
 					ApprovalDecision::Allow => {},
@@ -1723,10 +1737,7 @@ impl SessionActor {
 
 		// Started already emitted at entry (above).
 		let started_at = Instant::now();
-		let mut execution = match self
-			.execute_tool_inner(&call.name, &call.arguments, cancel, &call.id)
-			.await
-		{
+		let mut execution = match self.execute_validated(prepared, cancel, &call.id).await {
 			Ok(execution) => execution,
 			Err(error) => {
 				if is_cancelled(cancel) || error.code == ErrorCode::Cancelled {
@@ -1756,7 +1767,7 @@ impl SessionActor {
 	/// legacy result/event behavior.
 	pub(crate) fn read_only_call_is_concurrent_eligible(&self, call: &ToolCall) -> bool {
 		!call.id.trim().is_empty()
-			&& validate_tool_arguments(&call.name, &call.arguments, &self.config).is_ok()
+			&& prepare_depth0_call(&call.name, &call.arguments, &self.config).is_ok()
 			&& self.policy.evaluate(&call.name, &call.arguments) == PolicyAction::Allow
 	}
 
@@ -1861,7 +1872,7 @@ impl SessionActor {
 			Arc::clone(&self.workspace),
 			Arc::clone(&self.file_search),
 			cancel.clone(),
-			self.config.max_output_bytes,
+			self.config.tool_limits(),
 		);
 		ctx.shell = Arc::clone(&self.shell);
 		ctx.ask = Arc::clone(&self.ask);
@@ -1873,7 +1884,6 @@ impl SessionActor {
 		ctx.call_id = call_id.clone().filter(|id| !id.is_empty());
 		ctx.parent_call_id = ctx.call_id.clone();
 		ctx.cancel_slot = Some(Arc::clone(&self.cancel_slot));
-		ctx.max_text_bytes = self.config.max_text_bytes;
 		ctx.invoker = Arc::new(ActorToolInvoker {
 			policy:   Arc::clone(&self.policy),
 			approval: Arc::clone(&self.approval),
@@ -1904,13 +1914,27 @@ impl SessionActor {
 		if is_cancelled(cancel) {
 			return Err(ApiError::cancelled());
 		}
-		let Some(tool) = shared_registry().by_name(name) else {
-			return Err(ApiError::invalid_request(format!("unknown tool: {name}")));
-		};
+		let prepared = prepare_call(name, args, self.config.tool_limits())?;
+		self.execute_validated(prepared, cancel, call_id).await
+	}
+
+	/// Dispatch an already-validated call: builds the per-call
+	/// context (wiring live progress for a non-empty `call_id`),
+	/// runs the prepared tool exactly once, flushes buffered
+	/// progress, and stamps the dispatch duration.
+	async fn execute_validated(
+		&mut self,
+		prepared: ValidatedCall,
+		cancel: &CancelSignal,
+		call_id: &str,
+	) -> Result<ToolExecution> {
+		if is_cancelled(cancel) {
+			return Err(ApiError::cancelled());
+		}
 		let (ctx, buffer) =
 			self.make_tool_context(cancel, Some(call_id.to_string()).filter(|id| !id.is_empty()));
 		let started_at = Instant::now();
-		let result = tool.execute(&ctx, args.clone()).await;
+		let result = prepared.execute(&ctx).await;
 		if let Some(buffer) = &buffer {
 			self.flush_tool_progress(buffer, call_id);
 		}
@@ -1969,10 +1993,7 @@ impl ToolInvoker for ActorToolInvoker {
 			if is_cancelled(&ctx.cancel) {
 				return Err(ApiError::cancelled());
 			}
-			let tool = shared_registry()
-				.by_name(name)
-				.ok_or_else(|| ApiError::invalid_request(format!("unknown tool: {name}")))?;
-			tool.validate(&args, ctx.max_text_bytes)?;
+			let prepared = prepare_call(name, &args, ctx.limits)?;
 			if !is_staged_preview_resolution(name, &args) {
 				match self.policy.evaluate(name, &args) {
 					PolicyAction::Deny => {
@@ -2011,7 +2032,7 @@ impl ToolInvoker for ActorToolInvoker {
 			child.depth = ctx.depth + 1;
 			child.parent_call_id = ctx.call_id.clone().or_else(|| ctx.parent_call_id.clone());
 			child.progress = ToolProgress::noop();
-			tool.execute(&child, args).await
+			prepared.execute(&child).await
 		})
 	}
 }
@@ -2098,24 +2119,27 @@ pub(crate) fn is_shared_tool(name: &str) -> bool {
 	)
 }
 
-fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> Result<()> {
+/// Depth-0 preparation preserving the historical error ordering
+/// exactly: unknown tool, then non-object arguments, then the
+/// internal `ast_edit` `op` rejection (depth-0 only; the nested
+/// `xd://` invoker prepares through `prepare_call` directly, which
+/// allows the op form), then the tool's own validation inside
+/// `prepare_call`.
+fn prepare_depth0_call(name: &str, args: &Value, config: &EngineConfig) -> Result<ValidatedCall> {
 	ensure_known_tool(name)?;
 	if !args.is_object() {
 		return Err(ApiError::invalid_request("tool arguments must be an object"));
 	}
-	// Depth-0 only (the nested xd:// invoker calls `tool.validate`
-	// directly): the internal ast_edit op form must reject here,
-	// before the policy gate can Ask on a call execute would refuse.
 	if name == "ast_edit" && args.get("op").is_some() {
 		return Err(ApiError::invalid_request(
 			"\"op\" is internal: resolve staged edits via write xd://resolve",
 		));
 	}
-	// All tools validate via their `Tool` impl (same messages).
-	let tool = shared_registry()
-		.by_name(name)
-		.ok_or_else(|| ApiError::invalid_request(format!("unknown tool: {name}")))?;
-	tool.validate(args, config.max_text_bytes)
+	prepare_call(name, args, config.tool_limits())
+}
+
+fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> Result<()> {
+	prepare_depth0_call(name, args, config).map(|_| ())
 }
 
 /// Application service: owns session lifecycle and dispatches protocol
@@ -7984,11 +8008,13 @@ mod tests {
 			.write_text(".omp/APPEND_SYSTEM.md", "append-body")
 			.await
 			.expect("write append");
+		let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
 		let blocks = SessionActor::build_context_blocks(
 			Arc::clone(&actor.workspace),
 			&actor.config,
 			&actor.workspace_name,
 			"m1",
+			&cancel_rx,
 		)
 		.await;
 		assert_eq!(blocks.len(), 1, "blank base prompt yields workspace block only: {blocks:?}");
@@ -8011,11 +8037,13 @@ mod tests {
 			.write_text("AGENTS.md", &big)
 			.await
 			.expect("write big agents");
+		let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
 		let blocks = SessionActor::build_context_blocks(
 			Arc::clone(&actor.workspace),
 			&actor.config,
 			&actor.workspace_name,
 			"m",
+			&cancel_rx,
 		)
 		.await;
 		let block = blocks.last().expect("workspace block");
@@ -8035,11 +8063,13 @@ mod tests {
 			.write_text("AGENTS.md", "shared-para\n\nroot-more")
 			.await
 			.expect("write root agents");
+		let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
 		let blocks = SessionActor::build_context_blocks(
 			Arc::clone(&actor.workspace),
 			&actor.config,
 			&actor.workspace_name,
 			"m",
+			&cancel_rx,
 		)
 		.await;
 		let block = blocks.last().expect("workspace block");
@@ -8065,11 +8095,13 @@ mod tests {
 			.write_text("AGENTS.md", "root-body")
 			.await
 			.expect("write root agents");
+		let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
 		let blocks = SessionActor::build_context_blocks(
 			Arc::clone(&actor.workspace),
 			&actor.config,
 			&actor.workspace_name,
 			"m",
+			&cancel_rx,
 		)
 		.await;
 		let block = blocks.last().expect("workspace block");

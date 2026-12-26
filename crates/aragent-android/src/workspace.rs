@@ -14,8 +14,9 @@ use crate::{
 	paths::{AbsPath, ContainError, ContainedRoot, set_dir_mode},
 };
 use aragent_engine::{
-	ApiError, ErrorCode, LineRange, ReadRangeSlice, ReadRangesResult, Result, Workspace,
-	merge_line_ranges, slice_read_ranges, slice_read_text, validate_read_range,
+	ApiError, BoundedFile, ErrorCode, LineRange, ReadRangeSlice, ReadRangesResult, Result,
+	WHOLE_FILE_READ_LIMIT, Workspace, merge_line_ranges, slice_read_ranges, slice_read_text,
+	validate_read_range,
 };
 use async_trait::async_trait;
 
@@ -302,6 +303,21 @@ impl AppPrivateWorkspace {
 		let text = read_bounded(&target, "file is too large to read")?;
 		slice_read_text(&text, offset, limit)
 	}
+
+	fn read_whole_sync(&self, path: &str) -> Result<BoundedFile> {
+		let target = self.resolve_existing(path)?;
+		let file = fs::File::open(&target).map_err(io_error)?;
+		let mut reader = file.take(MAX_READ_BYTES + 1);
+		let mut bytes = Vec::new();
+		reader.read_to_end(&mut bytes).map_err(io_error)?;
+		if bytes.len() as u64 > MAX_READ_BYTES {
+			return Ok(BoundedFile::TooLarge { limit: WHOLE_FILE_READ_LIMIT });
+		}
+		String::from_utf8(bytes)
+			.map_err(|_| ApiError::invalid_request("file is not valid UTF-8"))
+			.map(BoundedFile::Whole)
+	}
+
 	fn read_ranges_sync(&self, path: &str, ranges: &[LineRange]) -> Result<ReadRangesResult> {
 		let merged = merge_line_ranges(ranges)?;
 		let target = self.resolve_existing(path)?;
@@ -437,6 +453,18 @@ impl Workspace for AppPrivateWorkspace {
 		let path = path.to_owned();
 		let ranges = ranges.to_vec();
 		tokio::task::spawn_blocking(move || workspace.read_ranges_sync(&path, &ranges))
+			.await
+			.map_err(blocking_error)?
+	}
+
+	async fn read_whole(&self, path: &str) -> Result<BoundedFile> {
+		let workspace = AppPrivateWorkspace {
+			contained: self.contained.clone(),
+			user_context_dir: self.user_context_dir.clone(),
+			tmp_dir_path: self.tmp_dir_path.clone(),
+		};
+		let path = path.to_owned();
+		tokio::task::spawn_blocking(move || workspace.read_whole_sync(&path))
 			.await
 			.map_err(blocking_error)?
 	}
@@ -1289,6 +1317,35 @@ mod tests {
 			),
 			"invalid utf8 rejected"
 		);
+		let _ = fs::remove_dir_all(root);
+	}
+
+	#[tokio::test]
+	async fn read_whole_returns_whole_too_large_and_rejects_invalid_utf8() {
+		let root = temp_root();
+		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
+		fs::write(root.join("small.txt"), "hello\n").expect("write small");
+		assert_eq!(
+			workspace
+				.read_whole("small.txt")
+				.await
+				.expect("whole small"),
+			BoundedFile::Whole("hello\n".to_string())
+		);
+		let big = root.join("big.txt");
+		let file = fs::File::create(&big).expect("create");
+		file.set_len(MAX_READ_BYTES + 1).expect("len");
+		assert_eq!(
+			workspace.read_whole("big.txt").await.expect("too large"),
+			BoundedFile::TooLarge { limit: WHOLE_FILE_READ_LIMIT }
+		);
+		fs::write(root.join("bad.bin"), [0xff, 0xfe]).expect("invalid utf8 file");
+		let error = workspace
+			.read_whole("bad.bin")
+			.await
+			.expect_err("invalid utf8");
+		assert_eq!(error.code, ErrorCode::InvalidRequest);
+		assert_eq!(error.message, "file is not valid UTF-8");
 		let _ = fs::remove_dir_all(root);
 	}
 

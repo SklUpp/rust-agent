@@ -6,7 +6,7 @@ use crate::{
 	args::{ensure_only_keys, required_nonempty_str, required_present_str, required_str},
 	diff::{details_with_diff, edit_context},
 	domain::{ApiError, Result},
-	ports::{Tool, ToolContext, ToolExecution, is_cancelled},
+	ports::{BoundedFile, Tool, ToolContext, ToolExecution, is_cancelled},
 };
 
 /// Cap on same-file batch entries (`edits`): each entry costs one
@@ -155,19 +155,40 @@ impl Tool for EditTool {
 				return Err(ApiError::cancelled());
 			}
 			let path = required_nonempty_str(&args, "path")?.to_string();
-			let (entries, is_batch) = parse_entries(&args, ctx.max_text_bytes)?;
+			let (entries, is_batch) = parse_entries(&args, ctx.limits.max_text_bytes)?;
 			if !is_batch {
 				let (old, new) = &entries[0];
-				let pre_edit = ctx.workspace.read_text(&path, None, None).await?;
-				ctx.workspace.edit_text(&path, old, new).await?;
+				let pre_edit = match ctx
+					.workspace
+					.read_whole_cancelled(&path, ctx.cancel.clone())
+					.await
+				{
+					Ok(BoundedFile::Whole(text)) => text,
+					Ok(BoundedFile::TooLarge { limit }) => {
+						return Err(ApiError::invalid_request(format!(
+							"{path}: file is too large to edit ({limit}-byte read cap)"
+						)));
+					},
+					Err(error) => return Err(error),
+				};
+				ctx.workspace
+					.edit_text_cancelled(&path, old, new, ctx.cancel.clone())
+					.await?;
 				let (edit_context_before, edit_context_after) = edit_context(&pre_edit, old);
 				// Numbered diff: prefer the post-edit bytes over an
-				// args-synthesized diff; a failed re-read synthesizes the
-				// post-edit bytes in memory instead (`edit_text` guarantees
-				// exactly one occurrence, so `replacen` reproduces it).
-				let post_edit = match ctx.workspace.read_text(&path, None, None).await {
-					Ok(post_edit) => post_edit,
-					Err(_) => replacen_normalized_lf(&pre_edit, old, new),
+				// args-synthesized diff; a failed or too-large re-read
+				// synthesizes the post-edit bytes in memory instead
+				// (`edit_text` guarantees exactly one occurrence, so
+				// `replacen` reproduces it).
+				let post_edit = match ctx
+					.workspace
+					.read_whole_cancelled(&path, ctx.cancel.clone())
+					.await
+				{
+					Ok(BoundedFile::Whole(post_edit)) => post_edit,
+					Ok(BoundedFile::TooLarge { .. }) | Err(_) => {
+						replacen_normalized_lf(&pre_edit, old, new)
+					},
 				};
 				let details = details_with_diff(&path, &pre_edit, &post_edit);
 				return Ok(ToolExecution::success("ok".to_string(), false)
@@ -191,16 +212,28 @@ async fn execute_batch(
 	entries: &[(String, String)],
 ) -> ToolExecution {
 	let total = entries.len();
-	let first_before = match ctx.workspace.read_text(path, None, None).await {
+	let first_result = match ctx
+		.workspace
+		.read_whole_cancelled(path, ctx.cancel.clone())
+		.await
+	{
+		Ok(BoundedFile::Whole(text)) => Ok(text),
+		Ok(BoundedFile::TooLarge { limit }) => Err(ApiError::invalid_request(format!(
+			"{path}: file is too large to edit ({limit}-byte read cap)"
+		))),
+		Err(error) => Err(error),
+	};
+	let first_before = match first_result {
 		Ok(text) => text,
 		Err(error) => {
 			let message = format!("Error editing {path} (entry 1 of {total}): {}", error.message);
-			let mut execution = ToolExecution::failed(ApiError::new(error.code.clone(), message.clone()));
+			let mut execution =
+				ToolExecution::failed(ApiError::new(error.code.clone(), message.clone()));
 			execution.content = Some(format!(
-				"{message}\nNo entries applied. Entries 1-{total} NOT applied; re-read the file before retrying."
+				"{message}\nNo entries applied. Entries 1-{total} NOT applied; re-read the file \
+				 before retrying."
 			));
-			execution.details =
-				Some(batch_details(path, "", "", entries, 0, Some(0), &error.message));
+			execution.details = Some(batch_details(path, "", "", entries, 0, Some(0), &error.message));
 			return execution;
 		},
 	};
@@ -215,7 +248,11 @@ async fn execute_batch(
 			failure = Some((index, ApiError::cancelled()));
 			break;
 		}
-		match ctx.workspace.edit_text(path, old, new).await {
+		match ctx
+			.workspace
+			.edit_text_cancelled(path, old, new, ctx.cancel.clone())
+			.await
+		{
 			Ok(()) => {
 				applied += 1;
 				in_memory = replacen_normalized_lf(&in_memory, old, new);
@@ -226,9 +263,13 @@ async fn execute_batch(
 			},
 		}
 	}
-	let last_after = match ctx.workspace.read_text(path, None, None).await {
-		Ok(post_edit) => post_edit,
-		Err(_) => in_memory,
+	let last_after = match ctx
+		.workspace
+		.read_whole_cancelled(path, ctx.cancel.clone())
+		.await
+	{
+		Ok(BoundedFile::Whole(post_edit)) => post_edit,
+		Ok(BoundedFile::TooLarge { .. }) | Err(_) => in_memory,
 	};
 	let mut content_sections: Vec<String> = (0..applied).map(|_| "ok".to_string()).collect();
 	match failure {
@@ -304,7 +345,7 @@ mod tests {
 	use super::*;
 	use crate::{
 		domain::ErrorCode,
-		ports::{FileSearch, GrepRequest, Workspace, slice_read_text},
+		ports::{FileSearch, GrepRequest, ToolLimits, Workspace, slice_read_text},
 	};
 
 	struct MemoryWorkspace {
@@ -430,13 +471,13 @@ mod tests {
 			cancel_after_first_edit: flip_cancel_after_first_edit.then(|| slot.clone()),
 			edits_done: std::sync::Mutex::new(0),
 		});
-		let ctx = ToolContext::new(workspace.clone(), Arc::new(FakeFileSearch), rx, 64 * 1024);
-		(apply_max_text(ctx), workspace, slot)
-	}
-
-	fn apply_max_text(mut ctx: ToolContext<'static>) -> ToolContext<'static> {
-		ctx.max_text_bytes = 1_000_000;
-		ctx
+		let ctx = ToolContext::new(
+			workspace.clone(),
+			Arc::new(FakeFileSearch),
+			rx,
+			ToolLimits::new(64 * 1024, 1_000_000),
+		);
+		(ctx, workspace, slot)
 	}
 
 	fn file_text(workspace: &MemoryWorkspace, path: &str) -> String {

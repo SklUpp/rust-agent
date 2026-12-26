@@ -71,7 +71,7 @@ impl Tool for GlobTool {
 			if is_cancelled(&ctx.cancel) {
 				return Err(ApiError::cancelled());
 			}
-			let max = ctx.max_output_bytes;
+			let max = ctx.limits.max_output_bytes;
 			let pattern = required_nonempty_str(&args, "pattern")?;
 			let include_hidden = optional_bool(&args, "hidden")?.unwrap_or(true);
 			let gitignore = optional_bool(&args, "gitignore")?.unwrap_or(true);

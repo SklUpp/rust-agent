@@ -80,7 +80,7 @@ impl Tool for GrepTool {
 			if is_cancelled(&ctx.cancel) {
 				return Err(ApiError::cancelled());
 			}
-			let max = ctx.max_output_bytes;
+			let max = ctx.limits.max_output_bytes;
 			let pattern = required_present_str(&args, "pattern")?;
 			let case_sensitive = optional_bool(&args, "case")?.unwrap_or(true);
 			let multiline = optional_bool(&args, "multiline")?.unwrap_or(false);
