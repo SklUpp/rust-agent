@@ -6,6 +6,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.Image
 import android.graphics.BitmapFactory
 import android.util.Base64
@@ -470,17 +474,17 @@ internal fun thinkingDurationLabel(durationMs: Long?): String? =
 
 
 /** Prototype vertical stripe (§1.5): 4dp wide, full height of the
- *  sibling content (parent Row must use [IntrinsicSize.Max]), 2dp
- *  rounding. Colour comes from the caller via the stripe palette —
- *  never hardcoded here. */
-@Composable
-internal fun VerticalStripeRail(color: Color, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .width(4.dp)
-            .fillMaxHeight()
-            .clip(RoundedCornerShape(2.dp))
-            .background(color),
+ *  content, 2dp rounding drawn behind the block. Uses drawBehind rather
+ *  than a sibling Row + IntrinsicSize.Max: the card is a SubcomposeLayout
+ *  (BlockStack), which throws on intrinsic measurements. Colour comes
+ *  from the caller via the stripe palette — never hardcoded here. */
+internal fun Modifier.verticalStripeRail(color: Color): Modifier = drawBehind {
+    val stripeWidth = 4.dp.toPx()
+    drawRoundRect(
+        color = color,
+        topLeft = Offset.Zero,
+        size = Size(width = stripeWidth, height = size.height),
+        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
     )
 }
 
@@ -537,17 +541,16 @@ private fun ThinkingBlock(
             }
         }
     }
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Max),
+            .verticalStripeRail(stripeColor)
+            .padding(start = 12.dp),
     ) {
-        VerticalStripeRail(color = stripeColor)
-        Spacer(modifier = Modifier.width(8.dp))
-    UnifiedBlockCard(
-        modifier = Modifier.weight(1f),
-        borderColor = Color.Transparent,
-        expanded = expanded,
+        UnifiedBlockCard(
+            modifier = Modifier.fillMaxWidth(),
+            borderColor = Color.Transparent,
+            expanded = expanded,
         onToggle = { expanded = !expanded },
         title = stringResource(R.string.thinking_label),
         headerIcon = AragentIcons.Outlined.Psychology,

@@ -6,10 +6,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
@@ -354,18 +350,14 @@ fun TurnDigestRow(
     // FoldVisibility (expand/shrink), and a second size animation on
     // the same axis compounds into jerky/jumpy motion (user QA).
     // FoldVisibility is the single animation owner here.
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Max),
+            .verticalStripeRail(stripeColor)
+            .padding(start = 12.dp, end = LocalAragentSpacingTokens.current.sm),
     ) {
-        VerticalStripeRail(color = stripeColor)
-        Spacer(modifier = Modifier.width(8.dp))
         Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+            modifier = Modifier.fillMaxWidth(),
     ) {
         val expandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
         ExpandableSection(

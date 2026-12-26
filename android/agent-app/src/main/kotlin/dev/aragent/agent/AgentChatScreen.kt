@@ -925,6 +925,7 @@ private fun ChatContent(
                                 ToolExecutionCard(
                                     tool = tools.first(),
                                     showTimestamp = false,
+                                    inList = true,
                                 )
                             },
                         )
