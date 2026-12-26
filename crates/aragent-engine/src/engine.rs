@@ -34,10 +34,13 @@ use crate::{
 		todo_phases_from_events, wait_cancelled,
 	},
 	protocol::{
-		ApprovalRespondParams, AskRespondParams, QueueDropParams, QueueListParams,
-		SessionCreateParams, SessionDeleteParams, SessionForkParams, SessionOpenParams, SessionStatusParams,
-		SessionRenameParams, SessionRewindParams, TurnCancelParams, TurnPromptParams, invalid_method,
-		parse_params,
+		ApprovalRespondParams, AskRespondParams, EmptyResult, ModelsListResult, QueueDropParams,
+		QueueDropResult, QueueEntryResult, QueueListParams, QueueListResult,
+		SessionCreateParams, SessionDeleteParams, SessionDeleteResult, SessionForkParams,
+		SessionListResult, SessionOpenParams, SessionRenameParams, SessionRenameResult,
+		SessionResult, SessionRewindParams, SessionRewindResult, SessionStatusParams,
+		SessionStatusResult, TurnCancelParams, TurnPromptParams, TurnPromptResult,
+		invalid_method, parse_params, result_value,
 	},
 	todo::*,
 	tools::{StagedAstEdit, execute_todo_with_state, parse_ask_questions, shared_registry},
@@ -2159,7 +2162,7 @@ impl AppHost {
 		match method {
 			"session.list" => {
 				let sessions = self.store.list().await?;
-				Ok(json!({"sessions": sessions}))
+				result_value(SessionListResult { sessions })
 			},
 			"session.create" => {
 				let params: SessionCreateParams = parse_params(params)?;
@@ -2191,7 +2194,7 @@ impl AppHost {
 				let session_id = unique_id("s");
 				self.store.create(&session_id, &stored_workspace).await?;
 				let snapshot = self.open_session_with_bundle(&session_id, bundle).await?;
-				Ok(json!({"session": snapshot}))
+				result_value(SessionResult { session: snapshot })
 			},
 			"session.open" => {
 				let params: SessionOpenParams = parse_params(params)?;
@@ -2199,7 +2202,7 @@ impl AppHost {
 				let _lifecycle = self.lifecycle_gate.lock().await;
 				self.close_active().await;
 				let snapshot = self.open_session(&params.session_id).await?;
-				Ok(json!({"session": snapshot}))
+				result_value(SessionResult { session: snapshot })
 			},
 			"session.delete" => {
 				let params: SessionDeleteParams = parse_params(params)?;
@@ -2216,7 +2219,7 @@ impl AppHost {
 						} else if let Some(port) = self.eval_kernel_port() {
 							port.dispose_session(&params.session_id).await;
 						}
-						Ok(json!({"deleted": true}))
+						result_value(SessionDeleteResult { deleted: true })
 					},
 					Err(error) => {
 						if was_active && error.code == ErrorCode::Conflict {
@@ -2235,7 +2238,7 @@ impl AppHost {
 					return Err(ApiError::invalid_request("title must not be empty"));
 				}
 				let title = self.rename_session(&params.session_id, title).await?;
-				Ok(json!({"session_id": params.session_id, "title": title}))
+				result_value(SessionRenameResult { session_id: params.session_id, title })
 			},
 			"session.fork" => {
 				let params: SessionForkParams = parse_params(params)?;
@@ -2259,13 +2262,17 @@ impl AppHost {
 				}
 				self.close_active().await;
 				let snapshot = self.open_session(&new_session_id).await?;
-				Ok(json!({"session": snapshot}))
+				result_value(SessionResult { session: snapshot })
 			},
 			"session.rewind" => {
 				let params: SessionRewindParams = parse_params(params)?;
 				validate_session_id(&params.session_id)?;
 				let text = self.rewind_session(&params.session_id, params.seq).await?;
-				Ok(json!({"session_id": params.session_id, "seq": params.seq, "text": text}))
+				result_value(SessionRewindResult {
+					session_id: params.session_id,
+					seq: params.seq,
+					text,
+				})
 			},
 			"session.status" => {
 				let params: SessionStatusParams = parse_params(params)?;
@@ -2291,75 +2298,70 @@ impl AppHost {
 						.map(|active| active.tx.clone())
 				};
 				let Some(tx) = tx else {
-					return Ok(json!({
-						"running": false,
-						"active": false,
-						"matched": false,
-					}));
+					return result_value(SessionStatusResult {
+						running: false,
+						turn_id: None,
+						active: false,
+						matched: false,
+					});
 				};
 				match status_view_with_timeout(&tx, SESSION_STATUS_TIMEOUT).await {
-					Some(status) => Ok(json!({
-						"running": status.running,
-						"turn_id": status.turn_id,
-						"active": true,
-						"matched": true,
-					})),
-					None => Ok(json!({
-						"running": false,
-						"active": false,
-						"matched": true,
-					})),
+					Some(status) => result_value(SessionStatusResult {
+						running: status.running,
+						turn_id: Some(status.turn_id),
+						active: true,
+						matched: true,
+					}),
+					None => result_value(SessionStatusResult {
+						running: false,
+						turn_id: None,
+						active: false,
+						matched: true,
+					}),
 				}
 			},
 			"turn.prompt" => {
 				let params: TurnPromptParams = parse_params(params)?;
 				validate_session_id(&params.session_id)?;
 				let (turn_id, user_seq) = self.prompt(params).await?;
-				Ok(match user_seq {
-					Some(seq) => json!({"turn_id": turn_id, "seq": seq}),
-					None => json!({"turn_id": turn_id}),
-				})
+				result_value(TurnPromptResult { turn_id, seq: user_seq })
 			},
 			"turn.cancel" => {
 				let params: TurnCancelParams = parse_params(params)?;
 				self.cancel_active(params.session_id.as_deref()).await?;
-				Ok(json!({}))
+				result_value(EmptyResult {})
 			},
 			"queue.list" => {
 				let params: QueueListParams = parse_params(params)?;
 				let queue = self.queue_list(params.session_id.as_deref()).await?;
-				Ok(json!({"queue": queue
-					.iter()
-					.map(|entry| {
-						let mut view = json!({
-							"prompt_id": entry.prompt_id,
-							"text": entry.text,
-							"turn_id": entry.turn_id,
-						});
-						if !entry.attachments.is_empty() {
-							view["attachments"] = serde_json::to_value(&entry.attachments)
-								.unwrap_or(Value::Null);
-						}
-						view
-					})
-					.collect::<Vec<_>>()}))
+				result_value(QueueListResult {
+					queue: queue
+						.into_iter()
+						.map(|entry| QueueEntryResult {
+							prompt_id: entry.prompt_id,
+							text: entry.text,
+							turn_id: entry.turn_id,
+							attachments: entry.attachments,
+						})
+						.collect(),
+				})
 			},
 			"queue.drop" => {
 				let params: QueueDropParams = parse_params(params)?;
 				let dropped = self
 					.queue_drop(params.session_id.as_deref(), &params.prompt_id)
 					.await?;
-				Ok(json!({"prompt_id": params.prompt_id, "dropped": dropped}))
+				result_value(QueueDropResult { prompt_id: params.prompt_id, dropped })
 			},
 			"approval.respond" => {
 				let params: ApprovalRespondParams = parse_params(params)?;
 				self.approval.respond(&params.request_id, params.allow)?;
-				Ok(json!({}))
+				result_value(EmptyResult {})
 			},
 			"ask.respond" => {
 				let params: AskRespondParams = parse_params(params)?;
 				self.ask.respond(&params.request_id, params.answers, params.cancelled)?;
-				Ok(json!({}))
+				result_value(EmptyResult {})
 			},
 			"models.list" => {
 				let models = self.model.list_models().await?;
@@ -2370,7 +2372,7 @@ impl AppHost {
 						}
 					}
 				}
-				Ok(json!({"models": models}))
+				result_value(ModelsListResult { models })
 			},
 			other => Err(invalid_method(other)),
 		}

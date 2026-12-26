@@ -1,9 +1,11 @@
 package dev.aragent.agent
 
+import kotlinx.serialization.decodeFromJsonElement
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -84,5 +86,87 @@ class ProtocolDtosTest {
             ).jsonObject,
             Json.encodeToJsonElement(params).jsonObject,
         )
+    }
+
+    // C2: typed result/event DTOs decode the exact wire shapes the
+    // engine emits (byte-identical counterparts pinned Rust-side).
+    @Test
+    fun sessionStatusResultDecodesAllWireShapes() {
+        // Answered idle actor: explicit null turn_id.
+        assertEquals(
+            SessionStatusResult(running = false, turnId = null, active = true, matched = true),
+            Json.decodeFromJsonElement(
+                Json.parseToJsonElement(
+                    """{"running":false,"turn_id":null,"active":true,"matched":true}""",
+                ),
+            ),
+        )
+        // No active session: turn_id key absent entirely.
+        assertEquals(
+            SessionStatusResult(running = false, turnId = null, active = false, matched = false),
+            Json.decodeFromJsonElement(
+                Json.parseToJsonElement("""{"running":false,"active":false,"matched":false}"""),
+            ),
+        )
+        assertEquals(
+            SessionStatusResult(running = true, turnId = "t1", active = true, matched = true),
+            Json.decodeFromJsonElement(
+                Json.parseToJsonElement(
+                    """{"running":true,"turn_id":"t1","active":true,"matched":true}""",
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun sessionStatusResultRejectsMalformedSignal() {
+        // String-typed booleans and missing required fields must fail
+        // decoding (callers map failure to inconclusive, never stale) —
+        // the strictness the old hand-rolled JsonObject helpers enforced.
+        assertTrue(
+            runCatching {
+                Json.decodeFromJsonElement<SessionStatusResult>(
+                    Json.parseToJsonElement("""{"running":"false","active":true,"matched":true}"""),
+                )
+            }.isFailure,
+        )
+        assertTrue(
+            runCatching {
+                Json.decodeFromJsonElement<SessionStatusResult>(
+                    Json.parseToJsonElement("""{"running":false,"matched":true}"""),
+                )
+            }.isFailure,
+        )
+    }
+
+    @Test
+    fun sessionResultDecodesSnapshotTimeline() {
+        val raw = """{"session":{"header":{"type":"session.header","v":2,""" +
+            """"session_id":"s1","created_at":1,"workspace":"w"},"interrupted_calls":[],""" +
+            """"timeline":[{"kind":"message","seq":1,"ts":10,"turn_id":"t","role":"user","text":"hi"},""" +
+            """{"kind":"tool","seq":2,"ts":11,"turn_id":"t","call_id":"c","name":"bash",""" +
+            """"ok":true,"finished":true,"content":"done"}]}}"""
+        val decoded = Json.decodeFromJsonElement<SessionResult>(Json.parseToJsonElement(raw))
+        assertEquals("s1", decoded.session.header.sessionId)
+        assertEquals(2, decoded.session.timeline.size)
+        assertTrue(decoded.session.timeline[0] is TimelineItem.Message)
+        assertTrue(decoded.session.timeline[1] is TimelineItem.Tool)
+        assertEquals("c", (decoded.session.timeline[1] as TimelineItem.Tool).callId)
+    }
+
+    @Test
+    fun queueAndPromptResultsDecode() {
+        val queue = Json.decodeFromJsonElement<QueueListResult>(
+            Json.parseToJsonElement(
+                """{"queue":[{"prompt_id":"p1","text":"hi","turn_id":"t1"}]}""",
+            ),
+        )
+        assertEquals("p1", queue.queue.single().promptId)
+        assertTrue(queue.queue.single().attachments.isEmpty())
+        val prompt = Json.decodeFromJsonElement<TurnPromptResult>(
+            Json.parseToJsonElement("""{"turn_id":"t1"}"""),
+        )
+        assertEquals("t1", prompt.turnId)
+        assertEquals(null, prompt.seq)
     }
 }

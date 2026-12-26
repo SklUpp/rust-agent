@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-use crate::domain::{AgentEvent, ApiError, Attachment, ErrorCode, Result};
+use crate::domain::{
+	AgentEvent, ApiError, Attachment, ErrorCode, ModelInfo, Result, SessionSnapshot, SessionSummary,
+};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -65,6 +67,15 @@ pub fn encode_response(id: &str, result: std::result::Result<Value, ApiError>) -
 #[must_use]
 pub fn encode_error(id: &str, error: ApiError) -> String {
 	encode_response(id, Err(error))
+}
+
+/// Serialize a typed `*Result` into the `Value` the dispatch transport
+/// carries. Field declaration order is the wire order (the workspace
+/// `serde_json` keeps insertion order), so results stay byte-identical
+/// to the former hand-built `json!` literals they replace.
+pub fn result_value<T: Serialize>(result: T) -> Result<Value> {
+	serde_json::to_value(result)
+		.map_err(|error| ApiError::internal(format!("serialize result: {error}")))
 }
 
 #[derive(Debug, Serialize)]
@@ -210,6 +221,90 @@ pub struct AskRespondParams {
 	#[serde(default)]
 	pub cancelled: bool,
 }
+
+/// Typed RPC results (C2). One struct per method response; field order
+/// and `skip_serializing_if` attributes reproduce the exact wire JSON
+/// of the hand-built literals these replaced (pinned by snapshot tests
+/// below). `session.create`/`session.open`/`session.fork` share
+/// [`SessionResult`]; `turn.cancel`, `approval.respond`, and
+/// `ask.respond` share [`EmptyResult`].
+#[derive(Debug, Serialize)]
+pub struct SessionListResult {
+	pub sessions: Vec<SessionSummary>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SessionResult {
+	pub session: SessionSnapshot,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SessionDeleteResult {
+	pub deleted: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SessionRenameResult {
+	pub session_id: String,
+	pub title: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SessionRewindResult {
+	pub session_id: String,
+	pub seq: u64,
+	pub text: String,
+}
+
+/// `session.status` result. `turn_id` is double-optional to keep the
+/// wire byte-identical: outer `None` omits the key (no active session /
+/// unanswered actor shapes), `Some(None)` serializes explicit `null`
+/// (answered idle actor), `Some(Some(id))` while running.
+#[derive(Debug, Serialize)]
+pub struct SessionStatusResult {
+	pub running: bool,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub turn_id: Option<Option<String>>,
+	pub active: bool,
+	pub matched: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TurnPromptResult {
+	pub turn_id: String,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub seq: Option<u64>,
+}
+
+/// One `queue.list` entry. `attachments` is omitted when empty, like
+/// the hand-built view it replaces.
+#[derive(Debug, Serialize)]
+pub struct QueueEntryResult {
+	pub prompt_id: String,
+	pub text: String,
+	pub turn_id: String,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub attachments: Vec<Attachment>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct QueueListResult {
+	pub queue: Vec<QueueEntryResult>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct QueueDropResult {
+	pub prompt_id: String,
+	pub dropped: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ModelsListResult {
+	pub models: Vec<ModelInfo>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct EmptyResult {}
 
 pub fn invalid_method(method: &str) -> ApiError {
 	ApiError::new(ErrorCode::InvalidRequest, format!("unknown method: {method}"))
@@ -546,5 +641,153 @@ mod tests {
 		// Absent optionals serialize as absent (never fabricated keys).
 		let encoded = serde_json::to_string(&legacy).expect("encode legacy");
 		assert!(!encoded.contains("duration_ms"), "encoded: {encoded}");
+	}
+
+	/// Wire snapshots: typed `*Result` structs must serialize
+	/// byte-identically to the hand-built `json!` literals they replaced
+	/// in `engine.rs` dispatch (field order = declaration order).
+	#[test]
+	fn typed_results_serialize_byte_identically() {
+		let encode = |value: Value| serde_json::to_string(&value).expect("encode result");
+		assert_eq!(encode(result_value(EmptyResult).expect("empty")), "{}");
+		assert_eq!(
+			encode(result_value(SessionDeleteResult { deleted: true }).expect("delete")),
+			r#"{"deleted":true}"#
+		);
+		assert_eq!(
+			encode(
+				result_value(SessionRenameResult {
+					session_id: "s1".to_string(),
+					title: "T".to_string(),
+				})
+				.expect("rename")
+			),
+			r#"{"session_id":"s1","title":"T"}"#
+		);
+		assert_eq!(
+			encode(
+				result_value(SessionRewindResult {
+					session_id: "s1".to_string(),
+					seq: 7,
+					text: "draft".to_string(),
+				})
+				.expect("rewind")
+			),
+			r#"{"session_id":"s1","seq":7,"text":"draft"}"#
+		);
+		// session.status: answered shapes carry `turn_id` (null when
+		// idle); no-active and unanswered shapes omit it entirely.
+		assert_eq!(
+			encode(
+				result_value(SessionStatusResult {
+					running: false,
+					turn_id: None,
+					active: false,
+					matched: false,
+				})
+				.expect("status no-active")
+			),
+			r#"{"running":false,"active":false,"matched":false}"#
+		);
+		assert_eq!(
+			encode(
+				result_value(SessionStatusResult {
+					running: false,
+					turn_id: Some(None),
+					active: true,
+					matched: true,
+				})
+				.expect("status idle")
+			),
+			r#"{"running":false,"turn_id":null,"active":true,"matched":true}"#
+		);
+		assert_eq!(
+			encode(
+				result_value(SessionStatusResult {
+					running: true,
+					turn_id: Some(Some("t1".to_string())),
+					active: true,
+					matched: true,
+				})
+				.expect("status running")
+			),
+			r#"{"running":true,"turn_id":"t1","active":true,"matched":true}"#
+		);
+		assert_eq!(
+			encode(
+				result_value(SessionStatusResult {
+					running: false,
+					turn_id: None,
+					active: false,
+					matched: true,
+				})
+				.expect("status unanswered")
+			),
+			r#"{"running":false,"active":false,"matched":true}"#
+		);
+		assert_eq!(
+			encode(
+				result_value(TurnPromptResult { turn_id: "t1".to_string(), seq: Some(3) })
+					.expect("prompt journaled")
+			),
+			r#"{"turn_id":"t1","seq":3}"#
+		);
+		assert_eq!(
+			encode(
+				result_value(TurnPromptResult { turn_id: "t1".to_string(), seq: None })
+					.expect("prompt queued")
+			),
+			r#"{"turn_id":"t1"}"#
+		);
+		assert_eq!(
+			encode(
+				result_value(QueueListResult {
+					queue: vec![QueueEntryResult {
+						prompt_id: "p1".to_string(),
+						text: "hi".to_string(),
+						turn_id: "t1".to_string(),
+						attachments: Vec::new(),
+					}],
+				})
+				.expect("queue")
+			),
+			r#"{"queue":[{"prompt_id":"p1","text":"hi","turn_id":"t1"}]}"#
+		);
+		assert_eq!(
+			encode(
+				result_value(QueueDropResult { prompt_id: "p1".to_string(), dropped: true })
+					.expect("drop")
+			),
+			r#"{"prompt_id":"p1","dropped":true}"#
+		);
+		assert_eq!(
+			encode(
+				result_value(ModelsListResult {
+					models: vec![ModelInfo { id: "m1".to_string(), ..Default::default() }],
+				})
+				.expect("models")
+			),
+			r#"{"models":[{"id":"m1"}]}"#
+		);
+	}
+
+	#[test]
+	fn session_result_wraps_snapshot_without_extra_keys() {
+		let snapshot: SessionSnapshot = serde_json::from_str(
+			r#"{"header":{"type":"session.header","v":2,"session_id":"s1","created_at":1,"workspace":"w"},"interrupted_calls":[]}"#,
+		)
+		.expect("minimal snapshot");
+		let expected =
+			format!("{{\"session\":{}}}", serde_json::to_string(&snapshot).expect("encode snapshot"));
+		let encoded = serde_json::to_string(
+			&result_value(SessionResult { session: snapshot }).expect("session result"),
+		)
+		.expect("encode result");
+		assert_eq!(encoded, expected);
+		let list = SessionListResult { sessions: Vec::new() };
+		assert_eq!(
+			serde_json::to_string(&result_value(list).expect("list")).expect("encode list"),
+			r#"{"sessions":[]}"#
+		);
 	}
 }

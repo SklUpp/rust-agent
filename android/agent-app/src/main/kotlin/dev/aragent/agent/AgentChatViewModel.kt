@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.decodeFromJsonElement
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -937,43 +938,36 @@ class AgentChatViewModel(
             }
             return
         }
-        val session = response.objectOrNull("result")?.objectOrNull("session")
-        val header = parseSessionHeader(session)
-        if (session == null || header == null) {
+        val snapshot = response.resultOrNull<SessionResult>()?.session
+        val header = snapshot?.header?.takeIf { it.sessionId.isNotBlank() }
+        if (snapshot == null || header == null) {
             _state.update { it.copy(error = "session.open returned no session") }
             return
         }
-        val interrupted = (session["interrupted_calls"] as? JsonArray)?.mapNotNull {
-            (it as? JsonPrimitive)?.contentOrNull
-        }.orEmpty()
-        val interruptedTurns = (session["interrupted_turns"] as? JsonArray)?.mapNotNull {
-            (it as? JsonPrimitive)?.contentOrNull
-        }.orEmpty()
-        val timelineItems = (session["timeline"] as? JsonArray)
-            ?.mapNotNull { it as? JsonObject }
-            .orEmpty()
+        val interrupted = snapshot.interruptedCalls
+        val interruptedTurns = snapshot.interruptedTurns
         val replay = mapTimelineItems(
-            timelineItems,
+            snapshot.timeline,
             interruptedTurns,
-            session.longOrNull("last_seq"),
-            session.longOrNull("last_event_ts"),
+            snapshot.lastSeq,
+            snapshot.lastEventTs,
         )
         saveCurrentDraft()
         pendingPartialArgs.clear()
-        runtime.setLastOpenedSessionId(header.id)
-        val restoredModel = session.stringOrNull("last_model")?.takeIf { it.isNotBlank() }
-        val draftForOpen = savedDraft(header.id)
+        runtime.setLastOpenedSessionId(header.sessionId)
+        val restoredModel = snapshot.lastModel?.takeIf { it.isNotBlank() }
+        val draftForOpen = savedDraft(header.sessionId)
         activeTurnStarted = false
         currentAssistantMessageId = null
         knownToolCalls.clear()
-        resetReplayWatermark(header.id, replay.maxSeq)
+        resetReplayWatermark(header.sessionId, replay.maxSeq)
         // A fresh open (manual switch or overflow resync) reloads the
         // timeline, superseding any pending overflow mark.
         pendingOverflowResyncSessionId = null
         askCoordinator.invalidateAsk()
         _state.update {
             it.copy(
-                sessionId = header.id,
+                sessionId = header.sessionId,
                 model = restoredModel ?: it.model,
                 input = draftForOpen.first,
                 pendingAttachments = draftForOpen.second,
@@ -994,48 +988,47 @@ class AgentChatViewModel(
                     lastSeq = replay.maxSeq,
                     interruptedCalls = interrupted.size,
                     interruptedTurns = interruptedTurns.size,
-                    corrupt = session.boolOrNull("corrupt") == true,
+                    corrupt = snapshot.corrupt,
                 ),
                 error = null,
                 rateLimitRetryAfterMs = null,
                 rateLimitDeadlineMs = null,
-                contextPercent = session.objectOrNull("context")?.longOrNull("percent")?.toInt(),
-                sessionStats = session.objectOrNull("stats")?.let { stats ->
+                contextPercent = snapshot.context?.percent?.toInt(),
+                sessionStats = snapshot.stats?.let { stats ->
                     UiSessionStats(
-                        turns = stats.longOrNull("turns") ?: 0L,
-                        userMessages = stats.longOrNull("user_messages") ?: 0L,
-                        assistantMessages = stats.longOrNull("assistant_messages") ?: 0L,
-                        toolResults = stats.longOrNull("tool_results") ?: 0L,
-                        toolErrors = stats.longOrNull("tool_errors") ?: 0L,
-                        toolCalls = stats.longOrNull("tool_calls") ?: 0L,
-                        tokensIn = stats.longOrNull("tokens_in"),
-                        tokensOut = stats.longOrNull("tokens_out"),
-                        cacheReadTokens = stats.longOrNull("cache_read_tokens"),
-                        cacheWriteTokens = stats.longOrNull("cache_write_tokens"),
-                        reasoningTokens = stats.longOrNull("reasoning_tokens"),
-                        totalTokens = stats.longOrNull("total_tokens"),
-                        cost = stats.doubleOrNull("cost"),
-                        premiumRequests = stats.longOrNull("premium_requests"),
-                        durationMs = stats.longOrNull("duration_ms"),
+                        turns = stats.turns,
+                        userMessages = stats.userMessages,
+                        assistantMessages = stats.assistantMessages,
+                        toolResults = stats.toolResults,
+                        toolErrors = stats.toolErrors,
+                        toolCalls = stats.toolCalls,
+                        tokensIn = stats.tokensIn,
+                        tokensOut = stats.tokensOut,
+                        cacheReadTokens = stats.cacheReadTokens,
+                        cacheWriteTokens = stats.cacheWriteTokens,
+                        reasoningTokens = stats.reasoningTokens,
+                        totalTokens = stats.totalTokens,
+                        cost = stats.cost,
+                        premiumRequests = stats.premiumRequests,
+                        durationMs = stats.durationMs,
                     )
                 },
-                turnSummaries = (session["turns"] as? JsonArray)?.mapNotNull { elem ->
-                    val s = elem as? JsonObject ?: return@mapNotNull null
-                    val usage = s.objectOrNull("usage")
+                turnSummaries = snapshot.turns.map { s ->
+                    val usage = s.usage
                     UiTurnSummary(
-                        turnId = s.stringOrNull("turn_id").orEmpty(),
-                        status = s.stringOrNull("status").orEmpty(),
-                        startedAt = s.longOrNull("started_at"),
-                        finishedAt = s.longOrNull("finished_at"),
-                        tokensIn = usage?.longOrNull("input_tokens"),
-                        tokensOut = usage?.longOrNull("output_tokens"),
-                        cacheReadTokens = usage?.longOrNull("cache_read_tokens"),
-                        cacheWriteTokens = usage?.longOrNull("cache_write_tokens"),
-                        durationMs = usage?.longOrNull("duration_ms"),
-                        cost = usage?.doubleOrNull("cost"),
-                        premiumRequests = usage?.longOrNull("premium_requests"),
+                        turnId = s.turnId,
+                        status = s.status,
+                        startedAt = s.startedAt,
+                        finishedAt = s.finishedAt,
+                        tokensIn = usage?.inputTokens,
+                        tokensOut = usage?.outputTokens,
+                        cacheReadTokens = usage?.cacheReadTokens,
+                        cacheWriteTokens = usage?.cacheWriteTokens,
+                        durationMs = usage?.durationMs,
+                        cost = usage?.cost,
+                        premiumRequests = usage?.premiumRequests,
                     )
-                }.orEmpty(),
+                },
                 phase = UiPhase.Ready,
             )
         }
@@ -1111,10 +1104,8 @@ class AgentChatViewModel(
                     onFailure()
                     return@launch
                 }
-                val header = parseSessionHeader(
-                    response.objectOrNull("result")?.objectOrNull("session"),
-                )
-                val newSessionId = header?.id?.takeIf { it.isNotBlank() }
+                val newSessionId = response.resultOrNull<SessionResult>()
+                    ?.session?.header?.sessionId?.takeIf { it.isNotBlank() }
                 if (newSessionId == null) {
                     onFailure()
                     return@launch
@@ -1193,7 +1184,7 @@ class AgentChatViewModel(
                     return@launch
                 }
                 rewound = true
-                val text = response.objectOrNull("result")?.stringOrNull("text")
+                val text = response.resultOrNull<SessionRewindResult>()?.text
                     ?.takeIf { it.isNotEmpty() }
                     ?: fallbackText
                 openSessionInternal(sessionId)
@@ -1293,28 +1284,24 @@ class AgentChatViewModel(
                 _state.update { it.copy(error = responseError(response)) }
                 return
             }
-            val sessions = runCatching {
-                (response.objectOrNull("result")?.get("sessions") as? JsonArray)
-                    ?.mapNotNull { element ->
-                        val obj = element as? JsonObject ?: return@mapNotNull null
-                        val id = obj.stringOrNull("id")
-                        if (id.isNullOrBlank()) {
-                            null
-                        } else {
-                            UiSession(
-                                id = id,
-                                createdAt = obj.longOrNull("created_at") ?: 0L,
-                                workspace = obj.stringOrNull("workspace").orEmpty(),
-                                title = obj.stringOrNull("title").orEmpty(),
-                                lastActivityAt = obj.longOrNull("last_activity_at"),
-                                fileSizeBytes = obj.longOrNull("file_size_bytes"),
-                                messageCount = obj.longOrNull("message_count"),
-                                model = obj.stringOrNull("model").orEmpty(),
-                                corrupt = obj.boolOrNull("corrupt") == true,
-                            )
-                        }
-                    }
-            }.getOrNull()
+            val sessions = response.resultOrNull<SessionListResult>()?.sessions?.mapNotNull { s ->
+                val id = s.id
+                if (id.isBlank()) {
+                    null
+                } else {
+                    UiSession(
+                        id = id,
+                        createdAt = s.createdAt,
+                        workspace = s.workspace,
+                        title = s.title.orEmpty(),
+                        lastActivityAt = s.lastActivityAt,
+                        fileSizeBytes = s.fileSizeBytes,
+                        messageCount = s.messageCount,
+                        model = s.model.orEmpty(),
+                        corrupt = s.corrupt,
+                    )
+                }
+            }
             if (sessions == null) {
                 _state.update { it.copy(error = "session.list returned invalid data") }
                 return
@@ -1342,7 +1329,7 @@ class AgentChatViewModel(
      * old-session event-replay fallback.
      */
     private fun mapTimelineItems(
-        items: List<JsonObject>,
+        items: List<TimelineItem>,
         interruptedTurns: List<String>,
         snapshotLastSeq: Long? = null,
         snapshotLastEventTs: Long? = null,
@@ -1360,21 +1347,42 @@ class AgentChatViewModel(
         messageSeqById.clear()
         var entries: List<ChatTimelineItem> = emptyList()
         items.forEachIndexed { index, item ->
-            val seqValue = item.longOrNull("seq")
-            val seq = seqValue?.toString() ?: index.toString()
-            val ts = item.longOrNull("ts")
-            if (seqValue != null && seqValue > maxSeq) maxSeq = seqValue
-            ts?.let { lastEventTs = it }
-            when (item.stringOrNull("kind")) {
-                "message" -> {
-                    val role = item.stringOrNull("role").orEmpty()
-                    val text = item.stringOrNull("text").orEmpty()
-                    val thinking = item.stringOrNull("thinking").orEmpty()
+            val seqValue = when (item) {
+                is TimelineItem.Message -> item.seq
+                is TimelineItem.Tool -> item.seq
+                is TimelineItem.Notice -> item.seq
+                is TimelineItem.Compaction -> item.seq
+            }
+            val seq = seqValue.toString()
+            val ts = when (item) {
+                is TimelineItem.Message -> item.ts
+                is TimelineItem.Tool -> item.ts
+                is TimelineItem.Notice -> item.ts
+                is TimelineItem.Compaction -> item.ts
+            }
+            if (seqValue > maxSeq) maxSeq = seqValue
+            lastEventTs = ts
+            when (item) {
+                is TimelineItem.Message -> {
+                    val role = item.role
+                    val text = item.text
+                    val thinking = item.thinking
                     if (role == "assistant" && text.isEmpty() && thinking.isEmpty()) {
                         return@forEachIndexed
                     }
                     val id = "event-$seq-$index"
-                    val usage = parseAssistantUsage(item["usage"])
+                    val usage = item.usage?.let { u ->
+                        AssistantUsage(
+                            inputTokens = u.inputTokens,
+                            outputTokens = u.outputTokens,
+                            cacheReadTokens = u.cacheReadTokens,
+                            cacheWriteTokens = u.cacheWriteTokens,
+                            ttftMs = u.ttftMs,
+                            durationMs = u.durationMs,
+                            cost = u.cost,
+                            premiumRequests = u.premiumRequests,
+                        )
+                    }
                     entries = entries + ChatTimelineItem.Message(
                         ChatMessage(
                             id = id,
@@ -1387,49 +1395,47 @@ class AgentChatViewModel(
                             cacheWrite = usage?.cacheWriteTokens,
                             ttftMs = usage?.ttftMs,
                             durationMs = usage?.durationMs,
-                            model = item.stringOrNull("model")?.takeIf { it.isNotBlank() },
+                            model = item.model?.takeIf { it.isNotBlank() },
                             cost = usage?.cost,
                             premiumRequests = usage?.premiumRequests,
-                            createdAt = ts ?: nowMs(),
+                            createdAt = ts,
                             seq = seqValue,
-                            turnId = item.stringOrNull("turn_id").orEmpty(),
-                            attachments = parseAttachments(item["attachments"])
+                            turnId = item.turnId,
+                            attachments = item.attachments.toUiAttachments()
                                 .map { it.toChatAttachment() },
                         ),
                     )
-                    if (seqValue != null) messageSeqById[id] = seqValue
+                    messageSeqById[id] = seqValue
                 }
-                "tool" -> {
-                    val tool = snapshotToolRun(item, ts, nowMs()) ?: return@forEachIndexed
+                is TimelineItem.Tool -> {
+                    val tool = snapshotToolRun(item) ?: return@forEachIndexed
                     entries = upsertTool(entries, tool)
                 }
-                "notice" -> {
+                is TimelineItem.Notice -> {
                     val id = "event-$seq-$index"
                     val notice = turnNotice(
-                        status = item.stringOrNull("status") ?: "completed",
-                        error = item.objectOrNull("error"),
-                        reason = item.stringOrNull("reason"),
+                        status = item.status,
+                        errorCode = item.error?.code?.name,
+                        errorMessage = item.error?.message,
+                        reason = item.reason,
                         id = id,
-                        createdAt = ts ?: nowMs(),
+                        createdAt = ts,
                     )
                     if (notice != null) {
                         entries = entries + ChatTimelineItem.Message(notice)
-                        if (seqValue != null) messageSeqById[id] = seqValue
+                        messageSeqById[id] = seqValue
                     }
                 }
-                "compaction" -> {
+                is TimelineItem.Compaction -> {
                     val id = "event-$seq-$index"
                     val note = compactionNote(
-                        tokensBefore = item.longOrNull("tokens_before"),
-                        tokensAfter = item.longOrNull("tokens_after"),
+                        tokensBefore = item.tokensBefore,
+                        tokensAfter = item.tokensAfter,
                         id = id,
-                        createdAt = ts ?: nowMs(),
+                        createdAt = ts,
                     )
                     entries = entries + ChatTimelineItem.Message(note)
-                    if (seqValue != null) messageSeqById[id] = seqValue
-                }
-                else -> {
-                    Log.w(TAG, "mapTimelineItems: unknown kind=${item.stringOrNull("kind")} seq=$seq")
+                    messageSeqById[id] = seqValue
                 }
             }
         }
@@ -1477,15 +1483,14 @@ class AgentChatViewModel(
 
     private fun turnNotice(
         status: String,
-        error: JsonObject?,
+        errorCode: String?,
+        errorMessage: String?,
         reason: String?,
         id: String,
         createdAt: Long? = null,
     ): ChatMessage? {
-        val message = if (error != null) {
-            val code = error.stringOrNull("code")
-            val text = error.stringOrNull("message")
-            listOfNotNull(code, text).joinToString(": ")
+        val message = if (errorCode != null || errorMessage != null) {
+            listOfNotNull(errorCode, errorMessage).joinToString(": ")
         } else {
             null
         }
@@ -1672,7 +1677,8 @@ class AgentChatViewModel(
             if (response.boolOrNull("ok") == true) {
                 // Fork-from-message needs this message's journal seq; the
                 // engine returns it on turn.prompt (additive `seq` field).
-                response.objectOrNull("result")?.longOrNull("seq")?.let { seq ->
+                val promptResult = response.resultOrNull<TurnPromptResult>()
+                promptResult?.seq?.let { seq ->
                     messageSeqById["user-$promptId"] = seq
                 }
                 // Send-while-running ack without a seq: the engine queued
@@ -1681,11 +1687,8 @@ class AgentChatViewModel(
                 // user.message journals it (or queue.list reconciliation
                 // after a cancelled finish drops it). A seq-bearing ack
                 // means the prompt already journaled — no chip.
-                if (queuedWhileRunning &&
-                    response.objectOrNull("result")?.longOrNull("seq") == null
-                ) {
-                    val queuedTurnId = response.objectOrNull("result")
-                        ?.stringOrNull("turn_id").orEmpty()
+                if (queuedWhileRunning && promptResult?.seq == null) {
+                    val queuedTurnId = promptResult?.turnId.orEmpty()
                     _state.update { state ->
                         if (state.sessionId != sessionId ||
                             state.queuedPrompts.any { it.promptId == promptId } ||
@@ -1817,6 +1820,22 @@ class AgentChatViewModel(
         }.take(MAX_PENDING_ATTACHMENTS)
     }
 
+    /** Typed-attachment mapping mirroring [parseAttachmentEntry]
+     *  (blank kind/mime/data skipped, elided sentinel kept shell-only),
+     *  capped like [parseAttachments]. */
+    private fun List<Attachment>.toUiAttachments(): List<UiAttachment> =
+        mapNotNull { it.toUiAttachmentOrNull() }.take(MAX_PENDING_ATTACHMENTS)
+
+    private fun Attachment.toUiAttachmentOrNull(): UiAttachment? {
+        if (kind.isBlank() || mime.isBlank() || dataBase64.isEmpty()) return null
+        return UiAttachment(
+            kind = kind,
+            mime = mime,
+            name = name.orEmpty(),
+            dataBase64 = if (dataBase64 == ELIDED_ATTACHMENT_DATA) "" else dataBase64,
+        )
+    }
+
 
     /** Remove one queued prompt (chip X): asks the engine to drop it via
      * `queue.drop`. Only a `dropped: true` ack removes the chip and
@@ -1845,9 +1864,8 @@ class AgentChatViewModel(
                     }
                 }
             }
-            val result = response.objectOrNull("result")
             if (response.boolOrNull("ok") == true) {
-                if (result?.boolOrNull("dropped") == true) {
+                if (response.resultOrNull<QueueDropResult>()?.dropped == true) {
                     _state.update { state ->
                         if (state.sessionId != sessionId ||
                             state.queuedPrompts.none { it.promptId == promptId }
@@ -1927,16 +1945,15 @@ class AgentChatViewModel(
                     null
                 }
                 if (response?.boolOrNull("ok") != true) return@repeat
-                val serverQueue = (response.objectOrNull("result")?.get("queue") as? JsonArray)
-                    ?.mapNotNull { it as? JsonObject }
+                val serverQueue = response.resultOrNull<QueueListResult>()?.queue
                     ?.mapNotNull { entry ->
-                        val pid = entry.stringOrNull("prompt_id")?.takeIf { it.isNotBlank() }
+                        val pid = entry.promptId.takeIf { it.isNotBlank() }
                             ?: return@mapNotNull null
                         UiQueuedPrompt(
                             promptId = pid,
-                            text = entry.stringOrNull("text").orEmpty(),
-                            turnId = entry.stringOrNull("turn_id").orEmpty(),
-                            attachments = parseAttachments(entry["attachments"]),
+                            text = entry.text,
+                            turnId = entry.turnId,
+                            attachments = entry.attachments.toUiAttachments(),
                         )
                     }
                     .orEmpty()
@@ -2090,38 +2107,40 @@ class AgentChatViewModel(
         if (response.boolOrNull("ok") != true) {
             return Result.failure(IllegalStateException(responseError(response)))
         }
-        val array = response.objectOrNull("result")?.get("models") as? JsonArray
+        val models = response.resultOrNull<ModelsListResult>()?.models
             ?: return Result.success(emptyList())
         val providers = mutableMapOf<String, String>()
         val displayNames = mutableMapOf<String, String>()
-        val options = array.mapNotNull { element ->
-            val obj = element as? JsonObject ?: return@mapNotNull null
-            val id = obj.stringOrNull("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val provider = obj.stringOrNull("owned_by")?.takeIf { it.isNotBlank() }.orEmpty()
-            val displayName = obj.stringOrNull("display_name")?.takeIf { it.isNotBlank() }.orEmpty()
+        val options = models.mapNotNull { model ->
+            val id = model.id.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val provider = model.ownedBy?.takeIf { it.isNotBlank() }.orEmpty()
+            val displayName = model.displayName?.takeIf { it.isNotBlank() }.orEmpty()
             if (provider.isNotEmpty()) providers[id] = provider
             if (displayName.isNotEmpty()) displayNames[id] = displayName
             ChatModelOption(
                 provider = provider,
                 modelId = id,
                 displayName = displayName,
-                reasoning = obj.boolOrNull("reasoning")
-                    ?: obj.objectOrNull("capabilities")?.boolOrNull("reasoning"),
-                inputModalities = parseModelModalities(obj),
-                contextWindow = firstLongOrNull(
-                    obj,
-                    "context_window",
-                    "context_length",
-                    "contextWindow",
-                    "max_context_length",
-                ),
-                maxOutputTokens = firstLongOrNull(
-                    obj,
-                    "max_output_tokens",
-                    "max_tokens",
-                    "max_completion_tokens",
-                ),
-                cost = parseModelCost(obj),
+                reasoning = model.reasoning,
+                inputModalities = model.input.orEmpty()
+                    .map { it.trim() }.filter { it.isNotEmpty() },
+                contextWindow = model.contextWindow,
+                maxOutputTokens = model.maxOutputTokens,
+                cost = model.cost?.let { c ->
+                    val cost = ChatModelCost(
+                        input = c.input,
+                        output = c.output,
+                        cacheRead = c.cacheRead,
+                        cacheWrite = c.cacheWrite,
+                    )
+                    if (cost.input == null && cost.output == null &&
+                        cost.cacheRead == null && cost.cacheWrite == null
+                    ) {
+                        null
+                    } else {
+                        cost
+                    }
+                },
             )
         }
         _state.update {
@@ -2133,62 +2152,19 @@ class AgentChatViewModel(
         return Result.success(options)
     }
 
-    private fun parseModelModalities(obj: JsonObject): List<String> {
-        val element = obj["input"] ?: obj["input_modalities"] ?: obj["modalities"]
-            ?: obj.objectOrNull("capabilities")?.get("input")
-        val items = when (element) {
-            is JsonArray -> element.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-            is JsonPrimitive -> element.contentOrNull?.split(',').orEmpty()
-            else -> emptyList()
-        }
-        val modalities = items.map { it.trim() }.filter { it.isNotEmpty() }
-        if (modalities.isNotEmpty()) return modalities
-        return if (obj.objectOrNull("capabilities")?.boolOrNull("vision") == true) {
-            listOf("image")
-        } else {
-            emptyList()
-        }
-    }
-
-    private fun parseModelCost(obj: JsonObject): ChatModelCost? {
-        val block = obj.objectOrNull("cost") ?: obj.objectOrNull("pricing") ?: return null
-        fun rate(vararg keys: String): Double? = keys.firstNotNullOfOrNull { key ->
-            val primitive = block[key] as? JsonPrimitive
-                ?: return@firstNotNullOfOrNull null
-            val value = primitive.doubleOrNull
-                ?: primitive.contentOrNull?.trim()?.toDoubleOrNull()
-            value?.takeIf { it.isFinite() && it >= 0.0 }
-        }
-        val cost = ChatModelCost(
-            input = rate("input", "prompt"),
-            output = rate("output", "completion"),
-            cacheRead = rate("cache_read", "cacheRead", "cache_read_tokens"),
-            cacheWrite = rate("cache_write", "cacheWrite", "cache_write_tokens"),
-        )
-        return if (cost.input == null && cost.output == null &&
-            cost.cacheRead == null && cost.cacheWrite == null
-        ) {
-            null
-        } else {
-            cost
-        }
-    }
-
-    private fun firstLongOrNull(obj: JsonObject, vararg keys: String): Long? =
-        keys.firstNotNullOfOrNull { obj.longOrNull(it) }
-
     private suspend fun createSession() {
         val response = sendRequest("session.create", Json.encodeToJsonElement(SessionCreateParams()).jsonObject)
         if (response.boolOrNull("ok") != true) {
             _state.update { it.copy(error = responseError(response)) }
             return
         }
-        val header = parseSessionHeader(response.objectOrNull("result")?.objectOrNull("session"))
+        val header = response.resultOrNull<SessionResult>()?.session?.header
+            ?.takeIf { it.sessionId.isNotBlank() }
         if (header == null) {
             _state.update { it.copy(error = "session.create returned no session id") }
             return
         }
-        val sessionId = header.id
+        val sessionId = header.sessionId
         saveCurrentDraft()
         pendingPartialArgs.clear()
         pendingOverflowResyncSessionId = null
@@ -2282,7 +2258,7 @@ class AgentChatViewModel(
                 )
             } ?: return false
         if (response.boolOrNull("ok") != true) return false
-        return sessionStatusConfirmsStale(response.objectOrNull("result"))
+        return sessionStatusConfirmsStale(response.resultOrNull<SessionStatusResult>())
     }
 
     private fun startPolling() {
@@ -3243,7 +3219,8 @@ class AgentChatViewModel(
                 _state.update { state ->
                     val notice = turnNotice(
                         status = status,
-                        error = error,
+                        errorCode = error?.stringOrNull("code"),
+                        errorMessage = error?.stringOrNull("message"),
                         reason = reason,
                         id = UUID.randomUUID().toString(),
                         createdAt = noticeCreatedAt,
@@ -3468,6 +3445,16 @@ class AgentChatViewModel(
         }
     }
 
+
+    /** Typed `result` decode: null when absent or malformed, so callers
+     *  keep their old missing-result fallback behavior. A malformed or
+     *  partially-signalled result (string-typed booleans, missing
+     *  required fields) fails decoding instead of being half-trusted. */
+    private inline fun <reified T> JsonObject.resultOrNull(): T? =
+        objectOrNull("result")?.let {
+            runCatching { Json.decodeFromJsonElement<T>(it) }.getOrNull()
+        }
+
     private fun responseError(response: JsonObject): String {
         val error = response.objectOrNull("error") ?: return "request failed".also {
             Log.e(TAG, "request failed: $it")
@@ -3520,6 +3507,14 @@ internal fun toolResultText(ok: Boolean, content: String?, error: JsonObject?): 
     return listOfNotNull(code, message, content).joinToString(": ").ifBlank { "tool failed" }
 }
 
+/** Typed-error overload for snapshot rows; mirrors the JsonObject
+ *  version above (live `tool.result` events still carry JsonObject). */
+internal fun toolResultText(ok: Boolean, content: String?, error: ApiError?): String {
+    if (ok) return content.orEmpty().ifBlank { "ok" }
+    return listOfNotNull(error?.code?.name, error?.message, content)
+        .joinToString(": ").ifBlank { "tool failed" }
+}
+
 private val whitespaceRunRegex = Regex("\\s+")
 
 internal fun toolArgsSummary(args: String, fallback: String): String {
@@ -3544,37 +3539,22 @@ internal fun stripBridgeOverflowMarkers(events: List<JsonObject>): Pair<List<Jso
     return events.filterNot(::isBridgeOverflowEvent) to true
 }
 
-/** Parses the session.status result's `running` flag: null when the
- *  result is missing or `running` is not a JSON boolean — inconclusive,
- *  never treated as stale. */
-internal fun parseSessionStatusRunning(result: JsonObject?): Boolean? =
-    strictBooleanField(result, "running")
-
-/** Strict JSON boolean field: missing, null, or string-encoded
- *  `"true"`/`"false"` yields null so a malformed signal cannot
- *  confirm a stale turn. */
-private fun strictBooleanField(result: JsonObject?, key: String): Boolean? {
-    val value = result?.get(key) as? JsonPrimitive ?: return null
-    if (value.isString) return null
-    return value.booleanOrNull
-}
-
 /** True only when the session.status result explicitly reports both
- *  `active` and `matched` as JSON booleans true: the probed session is
- *  the engine's active session and its actor answered. Missing,
- *  false, or string-typed fields are inconclusive (an older engine
- *  without the signal never confirms staleness). */
-internal fun sessionStatusActiveMatch(result: JsonObject?): Boolean =
-    strictBooleanField(result, "active") == true &&
-        strictBooleanField(result, "matched") == true
+ *  `active` and `matched` true: the probed session is the engine's
+ *  active session and its actor answered. A missing/undecodable
+ *  result (older engine without the signal, string-typed booleans)
+ *  is inconclusive and never confirms staleness — decoding enforces
+ *  the strictness the former JsonObject helpers checked by hand. */
+internal fun sessionStatusActiveMatch(result: SessionStatusResult?): Boolean =
+    result?.active == true && result?.matched == true
 
 /** Stale-running confirmation from a session.status result: an
  *  active, matched actor reporting `running=false`. A plain
  *  `running=false` without the active/match signal (mismatched or
  *  no active session, unanswered actor, older engine) is
  *  inconclusive, never stale. */
-internal fun sessionStatusConfirmsStale(result: JsonObject?): Boolean =
-    sessionStatusActiveMatch(result) && parseSessionStatusRunning(result) == false
+internal fun sessionStatusConfirmsStale(result: SessionStatusResult?): Boolean =
+    sessionStatusActiveMatch(result) && result?.running == false
 
 /** Pure assistant-delta fence: a delta is accepted only for the
  *  active session while its turn is running and started. Extracted
@@ -3627,37 +3607,38 @@ internal fun overflowProbeEligible(
 ): Boolean =
     nowMs - lastLiveEventMs >= quietMs && nowMs - lastProbeMs >= quietMs
 
-/** Maps one engine snapshot `tool` row; null when `call_id` is blank.
- *  [fallbackTs] supplies createdAt when the row carries no `ts`. */
-internal fun snapshotToolRun(item: JsonObject, ts: Long?, fallbackTs: Long): ToolRun? {
-    val callId = item.stringOrNull("call_id")?.takeIf { it.isNotBlank() } ?: return null
-    val name = item.stringOrNull("name")?.takeIf { it.isNotBlank() } ?: "tool"
-    val args = item["arguments"]?.let { if (it is kotlinx.serialization.json.JsonNull) "" else it.toString() }.orEmpty()
-    val finished = item.boolOrNull("finished") == true
-    val ok = item.boolOrNull("ok") == true
-    val error = item.objectOrNull("error")
-    return if (finished) {
+/** Maps one engine snapshot `tool` row; null when `call_id` is blank. */
+internal fun snapshotToolRun(item: TimelineItem.Tool): ToolRun? {
+    val callId = item.callId.takeIf { it.isNotBlank() } ?: return null
+    val name = item.name.takeIf { it.isNotBlank() } ?: "tool"
+    val args = if (item.arguments is kotlinx.serialization.json.JsonNull) {
+        ""
+    } else {
+        item.arguments.toString()
+    }
+    val ts = item.ts
+    return if (item.finished) {
         ToolRun(
             id = callId,
             name = name,
             args = args,
             argsSummary = toolArgsSummary(args, name),
-            output = toolResultText(ok, item.stringOrNull("content"), error),
+            output = toolResultText(item.ok, item.content, item.error),
             running = false,
-            isError = !ok,
-            truncated = item.boolOrNull("truncated") == true,
-            createdAt = ts ?: fallbackTs,
+            isError = !item.ok,
+            truncated = item.truncated,
+            createdAt = ts,
             // Snapshot `ts` is the call-site instant;
             // `finished_at` (additive engine field) the result.
             startedAt = ts,
             // Additive engine field; absent on interrupted
             // rows — fall back to call ts so duration
             // arithmetic still yields a span.
-            finishedAt = item.longOrNull("finished_at") ?: ts,
-            editContextBefore = item.stringOrNull("edit_context_before").orEmpty(),
-            editContextAfter = item.stringOrNull("edit_context_after").orEmpty(),
-            detailsJson = item.objectOrNull("details")?.toString().orEmpty(),
-            errorCode = error?.stringOrNull("code").orEmpty(),
+            finishedAt = item.finishedAt ?: ts,
+            editContextBefore = item.editContextBefore.orEmpty(),
+            editContextAfter = item.editContextAfter.orEmpty(),
+            detailsJson = (item.details as? JsonObject)?.toString().orEmpty(),
+            errorCode = item.error?.code?.name.orEmpty(),
         )
     } else {
         ToolRun(
@@ -3674,7 +3655,7 @@ internal fun snapshotToolRun(item: JsonObject, ts: Long?, fallbackTs: Long): Too
             running = false,
             isError = true,
             truncated = false,
-            createdAt = ts ?: fallbackTs,
+            createdAt = ts,
             startedAt = ts,
             finishedAt = ts,
             errorCode = "Cancelled",
@@ -3819,21 +3800,6 @@ internal fun parseAssistantUsage(element: JsonElement?): AssistantUsage? {
 private fun addOptionalTokens(current: Long?, delta: Long?): Long? =
     if (delta == null) current else (current ?: 0L) + delta
 
-private data class SessionHeaderFields(
-    val id: String,
-    val workspace: String,
-    val createdAt: Long?,
-)
-
-private fun parseSessionHeader(session: JsonObject?): SessionHeaderFields? {
-    val header = session?.objectOrNull("header") ?: return null
-    val id = header.stringOrNull("session_id")?.takeIf { it.isNotBlank() } ?: return null
-    return SessionHeaderFields(
-        id = id,
-        workspace = header.stringOrNull("workspace").orEmpty(),
-        createdAt = header.longOrNull("created_at"),
-    )
-}
 
 /**
  * Natural (numeric-aware) model-id ordering for the picker: digit runs

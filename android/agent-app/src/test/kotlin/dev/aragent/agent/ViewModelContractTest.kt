@@ -26,9 +26,10 @@ class ViewModelContractTest {
     @Test
     fun interruptedSnapshotToolRowBecomesCancelledPlaceholder() {
         val tool = snapshotToolRun(
-            item = obj("""{"call_id":"c1","name":"bash","finished":false,"ok":false,"ts":111}"""),
-            ts = 111L,
-            fallbackTs = 999L,
+            TimelineItem.Tool(
+                seq = 1, ts = 111, turnId = "t", callId = "c1", name = "bash",
+                ok = false, finished = false,
+            ),
         )
 
         assertNotNull(tool)
@@ -45,17 +46,18 @@ class ViewModelContractTest {
     }
 
     @Test
-    fun interruptedSnapshotToolRowWithoutTsUsesFallbackOnlyForCreatedAt() {
+    fun interruptedSnapshotToolRowUsesCallTsForAllInstants() {
         val tool = snapshotToolRun(
-            item = obj("""{"call_id":"c1","name":"bash","finished":false}"""),
-            ts = null,
-            fallbackTs = 999L,
+            TimelineItem.Tool(
+                seq = 1, ts = 111, turnId = "t", callId = "c1", name = "bash",
+                ok = false, finished = false,
+            ),
         )
 
         assertNotNull(tool)
-        assertEquals(999L, tool!!.createdAt)
-        assertNull(tool.startedAt)
-        assertNull(tool.finishedAt)
+        assertEquals(111L, tool!!.createdAt)
+        assertEquals(111L, tool.startedAt)
+        assertEquals(111L, tool.finishedAt)
     }
 
     // Fixture 3 — result-only snapshot tool row carries no name.
@@ -63,9 +65,10 @@ class ViewModelContractTest {
     @Test
     fun resultOnlySnapshotToolRowDefaultsNameToTool() {
         val tool = snapshotToolRun(
-            item = obj("""{"call_id":"c2","finished":true,"ok":true,"content":"done"}"""),
-            ts = 222L,
-            fallbackTs = 999L,
+            TimelineItem.Tool(
+                seq = 1, ts = 222, turnId = "t", callId = "c2", name = "",
+                content = "done", ok = true, finished = true,
+            ),
         )
 
         assertNotNull(tool)
@@ -81,16 +84,18 @@ class ViewModelContractTest {
     @Test
     fun blankSnapshotToolNameAlsoDefaultsToToolAndBlankCallIdIsDropped() {
         val blankName = snapshotToolRun(
-            item = obj("""{"call_id":"c3","name":"  ","finished":true,"ok":true}"""),
-            ts = 1L,
-            fallbackTs = 9L,
+            TimelineItem.Tool(
+                seq = 1, ts = 1, turnId = "t", callId = "c3", name = "  ",
+                ok = true, finished = true,
+            ),
         )
         assertEquals("tool", blankName!!.name)
 
         val dropped = snapshotToolRun(
-            item = obj("""{"call_id":"  ","finished":false}"""),
-            ts = 1L,
-            fallbackTs = 9L,
+            TimelineItem.Tool(
+                seq = 1, ts = 1, turnId = "t", callId = "  ", name = "bash",
+                ok = false, finished = false,
+            ),
         )
         assertNull(dropped)
     }
@@ -327,33 +332,25 @@ class ViewModelContractTest {
         assertEquals(events, live)
     }
 
-    // Pins the stale-running probe gate: parseSessionStatusRunning
-    // alone distinguishes running / not-running / unknown, but a
-    // plain running=false is NOT stale confirmation — only an
-    // active+matched running=false is (sessionStatusConfirmsStale).
-    // Mismatch/no-active, an unanswered actor, missing signal (older
-    // engine), and string-typed booleans all stay inconclusive.
-    @Test
-    fun parseSessionStatusRunningDistinguishesRunningStaleAndUnknown() {
-        assertEquals(false, parseSessionStatusRunning(obj("""{"running":false,"turn_id":null}""")))
-        assertEquals(true, parseSessionStatusRunning(obj("""{"running":true,"turn_id":"t1"}""")))
-        assertNull(parseSessionStatusRunning(obj("""{"turn_id":null}""")))
-        assertNull(parseSessionStatusRunning(obj("""{"running":"false"}""")))
-        assertNull(parseSessionStatusRunning(null))
-    }
-
+    // Pins the stale-running probe gate on the typed
+    // SessionStatusResult: a plain running=false is NOT stale
+    // confirmation — only an active+matched running=false is
+    // (sessionStatusConfirmsStale). Mismatch/no-active and an
+    // unanswered actor stay inconclusive; malformed wire shapes
+    // (string-typed booleans, missing fields) fail DTO decoding
+    // upstream and are pinned in ProtocolDtosTest.
     @Test
     fun sessionStatusConfirmsStaleOnlyForActiveMatchedIdle() {
         // Idle active actor for the probed session: stale confirmed.
         assertTrue(
             sessionStatusConfirmsStale(
-                obj("""{"running":false,"turn_id":null,"active":true,"matched":true}"""),
+                SessionStatusResult(running = false, turnId = null, active = true, matched = true),
             ),
         )
         // Running matched actor: live, never stale.
         assertFalse(
             sessionStatusConfirmsStale(
-                obj("""{"running":true,"turn_id":"t1","active":true,"matched":true}"""),
+                SessionStatusResult(running = true, turnId = "t1", active = true, matched = true),
             ),
         )
     }
@@ -365,33 +362,36 @@ class ViewModelContractTest {
         // WITHOUT the active/match signal must not confirm stale.
         assertFalse(
             sessionStatusConfirmsStale(
-                obj("""{"running":false,"active":false,"matched":false}"""),
+                SessionStatusResult(running = false, turnId = null, active = false, matched = false),
             ),
         )
         // Matched id but actor never answered: still inconclusive.
         assertFalse(
             sessionStatusConfirmsStale(
-                obj("""{"running":false,"active":false,"matched":true}"""),
+                SessionStatusResult(running = false, turnId = null, active = false, matched = true),
             ),
         )
-        assertFalse(sessionStatusActiveMatch(obj("""{"active":false,"matched":true}""")))
-        assertFalse(sessionStatusActiveMatch(obj("""{"active":true,"matched":false}""")))
+        assertFalse(
+            sessionStatusActiveMatch(
+                SessionStatusResult(running = false, active = false, matched = true),
+            ),
+        )
+        assertFalse(
+            sessionStatusActiveMatch(
+                SessionStatusResult(running = false, active = true, matched = false),
+            ),
+        )
     }
 
     @Test
-    fun sessionStatusMissingOrMalformedSignalIsInconclusive() {
-        // Older engine: plain running=false carries no signal.
-        assertFalse(sessionStatusConfirmsStale(obj("""{"running":false,"turn_id":null}""")))
-        // Partial signal, string-typed booleans, and absent result.
-        assertFalse(sessionStatusConfirmsStale(obj("""{"running":false,"active":true}""")))
-        assertFalse(sessionStatusConfirmsStale(obj("""{"running":false,"matched":true}""")))
-        assertFalse(
-            sessionStatusConfirmsStale(
-                obj("""{"running":false,"active":"true","matched":true}"""),
-            ),
-        )
+    fun sessionStatusAbsentResultIsInconclusive() {
         assertFalse(sessionStatusConfirmsStale(null))
         assertFalse(sessionStatusActiveMatch(null))
+        assertFalse(
+            sessionStatusConfirmsStale(
+                SessionStatusResult(running = false, turnId = null, active = false, matched = false),
+            ),
+        )
     }
 
     // (a) Accepted-vs-ignored live-event classification: the poll

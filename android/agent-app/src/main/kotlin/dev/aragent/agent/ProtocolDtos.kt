@@ -7,6 +7,9 @@ package dev.aragent.agent
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonClassDiscriminator
 
 @Serializable
 data class Attachment(
@@ -22,6 +25,456 @@ data class AskAnswer(
     @SerialName("selected_options") val selectedOptions: List<String> = emptyList(),
     @SerialName("custom_input") val customInput: String? = null
 )
+
+@Serializable
+data class SessionSummary(
+    val id: String,
+    @SerialName("created_at") val createdAt: Long,
+    val workspace: String,
+    val title: String? = null,
+    @SerialName("last_activity_at") val lastActivityAt: Long? = null,
+    @SerialName("file_size_bytes") val fileSizeBytes: Long? = null,
+    @SerialName("message_count") val messageCount: Long? = null,
+    val model: String? = null,
+    // Header-corrupt journal: listed from filename/file metadata so the session stays visible and deletable (OMP session-manager.ts:2948: a missing/empty/invalid file has no usable session, but is still enumerated by directory scan).
+    val corrupt: Boolean = false
+)
+
+@Serializable
+data class SessionSnapshot(
+    val header: SessionHeader,
+    @SerialName("interrupted_calls") val interruptedCalls: List<String>,
+    @SerialName("interrupted_turns") val interruptedTurns: List<String> = emptyList(),
+    val context: ContextUsage? = null,
+    val turns: List<TurnSummary> = emptyList(),
+    val stats: SessionStats? = null,
+    val timeline: List<TimelineItem> = emptyList(),
+    @SerialName("last_model") val lastModel: String? = null,
+    // Replay watermark folded from the raw journal events
+    // (pre-projection max `seq`/`ts`): timeline rows alone undercount
+    // both — a merged tool row keeps its call-site `seq`/`ts`
+    // (`finished_at` aside) and synthetic assistant rows project no
+    // row at all — so clients seeding replay dedup from the timeline
+    // could double-apply the tail. `None` on an empty journal.
+    @SerialName("last_seq") val lastSeq: Long? = null,
+    @SerialName("last_event_ts") val lastEventTs: Long? = null,
+    val corrupt: Boolean = false
+)
+
+@Serializable
+data class SessionHeader(
+    val type: String,
+    val v: Int,
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("created_at") val createdAt: Long,
+    val workspace: String,
+    @SerialName("parent_session_id") val parentSessionId: String? = null,
+    @SerialName("forked_from_seq") val forkedFromSeq: Long? = null
+)
+
+@Serializable
+data class ContextUsage(
+    @SerialName("used_tokens") val usedTokens: Long,
+    val window: Long? = null,
+    val percent: Int? = null
+)
+
+@Serializable
+data class TurnSummary(
+    @SerialName("turn_id") val turnId: String,
+    @SerialName("started_at") val startedAt: Long,
+    @SerialName("finished_at") val finishedAt: Long? = null,
+    // `completed` | `failed` | `cancelled` | `interrupted` | `open`.
+    val status: String,
+    val usage: ModelUsage? = null,
+    @SerialName("seq_start") val seqStart: Long,
+    @SerialName("seq_end") val seqEnd: Long? = null,
+    @SerialName("tool_calls") val toolCalls: Long,
+    @SerialName("tool_errors") val toolErrors: Long,
+    val model: String? = null
+)
+
+@Serializable
+data class ModelUsage(
+    @SerialName("input_tokens") val inputTokens: Long? = null,
+    @SerialName("output_tokens") val outputTokens: Long? = null,
+    @SerialName("cache_read_tokens") val cacheReadTokens: Long? = null,
+    @SerialName("cache_write_tokens") val cacheWriteTokens: Long? = null,
+    @SerialName("reasoning_tokens") val reasoningTokens: Long? = null,
+    // Engine-measured time from stream start to the first delta of this
+    // request (milliseconds); `None` when no delta arrived (e.g. a
+    // non-streaming response) or timing was not measured.
+    @SerialName("ttft_ms") val ttftMs: Long? = null,
+    // Engine-measured duration of this request's successful stream
+    // attempt, in milliseconds. Turn/session folds sum these so footer
+    // throughput divides by model time, not tool/idle wall-clock.
+    @SerialName("duration_ms") val durationMs: Long? = null,
+    // Provider-reported total cost for this request, when the provider
+    // itself reports one in its usage payload. The router model listing
+    // carries no pricing, so this stays `None` unless reported — it is
+    // never derived from a local price table.
+    val cost: Double? = null,
+    // Provider-reported premium-request count for this request, when
+    // reported; `None` otherwise (no local source exists to derive it).
+    @SerialName("premium_requests") val premiumRequests: Long? = null
+)
+
+@Serializable
+data class SessionStats(
+    val turns: Long,
+    @SerialName("user_messages") val userMessages: Long,
+    @SerialName("assistant_messages") val assistantMessages: Long,
+    @SerialName("tool_results") val toolResults: Long,
+    @SerialName("tool_errors") val toolErrors: Long,
+    @SerialName("tool_calls") val toolCalls: Long = 0L,
+    @SerialName("tokens_in") val tokensIn: Long? = null,
+    @SerialName("tokens_out") val tokensOut: Long? = null,
+    @SerialName("cache_read_tokens") val cacheReadTokens: Long? = null,
+    @SerialName("cache_write_tokens") val cacheWriteTokens: Long? = null,
+    @SerialName("reasoning_tokens") val reasoningTokens: Long? = null,
+    // Input + output + cache-read + cache-write across the session
+    // (OMP TS session-stats `totalTokens` = Σ `usage.totalTokens`,
+    // omp-work/packages/coding-agent/src/session/session-stats.ts:96-119).
+    // Reasoning is a subset of output and never added separately.
+    // The status-line surface keeps its own formula (in+out+W).
+    @SerialName("total_tokens") val totalTokens: Long? = null,
+    // Provider-reported cost summed over requests that reported one;
+    // `None` when no provider reported cost (never priced locally).
+    val cost: Double? = null,
+    @SerialName("premium_requests") val premiumRequests: Long? = null,
+    // First measured time-to-first-token of the session's first request.
+    @SerialName("ttft_ms") val ttftMs: Long? = null,
+    // Sum of per-request stream durations (successful attempts only).
+    @SerialName("duration_ms") val durationMs: Long? = null,
+    // Number of durable `session.compacted` events folded so far.
+    val compactions: Long = 0L
+)
+
+@Serializable
+data class ModelInfo(
+    val id: String,
+    @SerialName("context_window") val contextWindow: Long? = null,
+    @SerialName("max_output_tokens") val maxOutputTokens: Long? = null,
+    @SerialName("display_name") val displayName: String? = null,
+    @SerialName("owned_by") val ownedBy: String? = null,
+    // Reasoning capability when upstream declares it (legacy catalog
+    // `reasoning`, crates/aragent/src/catalog.rs:51; OMP TS
+    // config/model-registry.ts:2768). Tri-state: `None` = undeclared,
+    // so absence renders as absence instead of a fabricated `false`.
+    val reasoning: Boolean? = null,
+    // Input modalities when declared (`input` on the wire; legacy
+    // catalog `input`, crates/aragent/src/catalog.rs:39; OMP TS
+    // config/model-registry.ts:2770). `input_modalities`/`modalities`
+    // accepted as aliases for upstream dialects.
+    val input: List<String>? = null,
+    // Normalized per-token cost rates when declared (legacy catalog
+    // `cost`, crates/aragent/src/catalog.rs:58; OMP TS
+    // config/model-registry.ts:2772). `None` = undeclared.
+    val cost: ModelCost? = null
+)
+
+@Serializable
+data class ModelCost(
+    val input: Double? = null,
+    val output: Double? = null,
+    @SerialName("cache_read") val cacheRead: Double? = null,
+    @SerialName("cache_write") val cacheWrite: Double? = null
+)
+
+@Serializable
+data class ToolCall(
+    val id: String,
+    val name: String,
+    val arguments: JsonElement
+)
+
+@Serializable
+data class ApiError(
+    val code: ErrorCode,
+    val message: String,
+    val details: JsonElement? = null,
+    // Server-asked retry delay (`Retry-After`, OMP
+    // `turn-recovery.ts:2086-2091` + `openai-completions.ts` error
+    // mapping): the loop raises its exponential backoff to this when
+    // larger instead of burning the retry budget while rate-limited.
+    @SerialName("retry_after_ms") val retryAfterMs: Long? = null
+)
+
+@Serializable
+data class AskQuestion(
+    val id: String,
+    val question: String,
+    val header: String? = null,
+    val options: List<AskOption>,
+    val multi: Boolean = false,
+    val recommended: Long? = null
+)
+
+@Serializable
+data class AskOption(
+    val label: String,
+    val description: String? = null,
+    val preview: String? = null
+)
+
+@Serializable
+@JsonClassDiscriminator("kind")
+sealed class TimelineItem {
+    @Serializable
+    @SerialName("message")
+    data class Message(
+        val seq: Long,
+        val ts: Long,
+        @SerialName("turn_id") val turnId: String,
+        val role: String,
+        val text: String,
+        val thinking: String = "",
+        @SerialName("tool_calls") val toolCalls: List<ToolCall> = emptyList(),
+        val usage: ModelUsage? = null,
+        val model: String? = null,
+        val attachments: List<Attachment> = emptyList()
+    ) : TimelineItem()
+
+    @Serializable
+    @SerialName("tool")
+    data class Tool(
+        val seq: Long,
+        val ts: Long,
+        @SerialName("turn_id") val turnId: String,
+        @SerialName("call_id") val callId: String,
+        val name: String,
+        val arguments: JsonElement = JsonNull,
+        val content: String? = null,
+        val error: ApiError? = null,
+        val ok: Boolean,
+        val truncated: Boolean = false,
+        val details: JsonElement? = null,
+        @SerialName("edit_context_before") val editContextBefore: String? = null,
+        @SerialName("edit_context_after") val editContextAfter: String? = null,
+        val finished: Boolean,
+        @SerialName("finished_at") val finishedAt: Long? = null,
+        @SerialName("duration_ms") val durationMs: Long? = null
+    ) : TimelineItem()
+
+    @Serializable
+    @SerialName("notice")
+    data class Notice(
+        val seq: Long,
+        val ts: Long,
+        @SerialName("turn_id") val turnId: String,
+        val status: String,
+        val error: ApiError? = null,
+        val reason: String? = null
+    ) : TimelineItem()
+
+    @Serializable
+    @SerialName("compaction")
+    data class Compaction(
+        val seq: Long,
+        val ts: Long,
+        val summary: String = "",
+        @SerialName("tokens_before") val tokensBefore: Long = 0L,
+        @SerialName("tokens_after") val tokensAfter: Long = 0L
+    ) : TimelineItem()
+}
+
+@Serializable
+@JsonClassDiscriminator("type")
+sealed class AgentEvent {
+    @Serializable
+    @SerialName("turn.started")
+    data class TurnStarted(
+        @SerialName("session_id") val sessionId: String,
+        @SerialName("turn_id") val turnId: String
+    ) : AgentEvent()
+
+    @Serializable
+    @SerialName("assistant.delta")
+    data class AssistantDelta(
+        @SerialName("session_id") val sessionId: String,
+        @SerialName("turn_id") val turnId: String,
+        val text: String
+    ) : AgentEvent()
+
+    @Serializable
+    @SerialName("assistant.reasoning_delta")
+    data class AssistantReasoningDelta(
+        @SerialName("session_id") val sessionId: String,
+        @SerialName("turn_id") val turnId: String,
+        val text: String
+    ) : AgentEvent()
+
+    @Serializable
+    @SerialName("assistant.message")
+    data class AssistantMessage(
+        @SerialName("session_id") val sessionId: String,
+        val seq: Long,
+        val ts: Long,
+        @SerialName("turn_id") val turnId: String,
+        val text: String,
+        @SerialName("tool_calls") val toolCalls: List<ToolCall> = emptyList(),
+        val reasoning: String = "",
+        val usage: ModelUsage? = null,
+        val model: String? = null,
+        val context: ContextUsage? = null
+    ) : AgentEvent()
+
+    @Serializable
+    @SerialName("user.message")
+    data class UserMessage(
+        @SerialName("session_id") val sessionId: String,
+        val seq: Long,
+        val ts: Long,
+        @SerialName("turn_id") val turnId: String,
+        val text: String,
+        @SerialName("prompt_id") val promptId: String? = null,
+        val attachments: List<Attachment> = emptyList()
+    ) : AgentEvent()
+
+    @Serializable
+    @SerialName("tool.started")
+    data class ToolStarted(
+        @SerialName("session_id") val sessionId: String,
+        @SerialName("call_id") val callId: String,
+        val name: String,
+        val arguments: JsonElement = JsonNull,
+        @SerialName("args_summary") val argsSummary: String = "",
+        val ts: Long? = null
+    ) : AgentEvent()
+
+    @Serializable
+    @SerialName("tool.update")
+    data class ToolUpdate(
+        @SerialName("session_id") val sessionId: String,
+        @SerialName("call_id") val callId: String,
+        val text: String
+    ) : AgentEvent()
+
+    @Serializable
+    @SerialName("tool.arguments_delta")
+    data class ToolArgumentsDelta(
+        @SerialName("session_id") val sessionId: String,
+        @SerialName("turn_id") val turnId: String,
+        val slot: Long = 0L,
+        val attempt: Int = 0,
+        @SerialName("call_id") val callId: String = "",
+        val name: String = "",
+        @SerialName("arguments_delta") val argumentsDelta: String
+    ) : AgentEvent()
+
+    @Serializable
+    @SerialName("tool.result")
+    data class ToolResult(
+        @SerialName("session_id") val sessionId: String,
+        val seq: Long,
+        val ts: Long,
+        @SerialName("call_id") val callId: String,
+        val ok: Boolean,
+        val content: String? = null,
+        val error: ApiError? = null,
+        val truncated: Boolean = false,
+        @SerialName("edit_context_before") val editContextBefore: String? = null,
+        @SerialName("edit_context_after") val editContextAfter: String? = null,
+        val details: JsonElement? = null,
+        @SerialName("duration_ms") val durationMs: Long? = null
+    ) : AgentEvent()
+
+    @Serializable
+    @SerialName("approval.requested")
+    data class ApprovalRequested(
+        @SerialName("request_id") val requestId: String,
+        @SerialName("session_id") val sessionId: String,
+        @SerialName("call_id") val callId: String,
+        val tool: String,
+        val summary: String,
+        val arguments: JsonElement = JsonNull,
+        val ts: Long? = null
+    ) : AgentEvent()
+
+    @Serializable
+    @SerialName("ask.requested")
+    data class AskRequested(
+        @SerialName("request_id") val requestId: String,
+        @SerialName("session_id") val sessionId: String,
+        @SerialName("call_id") val callId: String,
+        val questions: List<AskQuestion>,
+        val ts: Long? = null
+    ) : AgentEvent()
+
+    @Serializable
+    @SerialName("turn.finished")
+    data class TurnFinished(
+        @SerialName("session_id") val sessionId: String,
+        val seq: Long,
+        val ts: Long,
+        @SerialName("turn_id") val turnId: String,
+        val status: TurnStatus,
+        val error: ApiError? = null,
+        val reason: String? = null
+    ) : AgentEvent()
+
+    @Serializable
+    @SerialName("session.renamed")
+    data class SessionRenamed(
+        @SerialName("session_id") val sessionId: String,
+        val seq: Long,
+        val ts: Long,
+        val title: String
+    ) : AgentEvent()
+
+    @Serializable
+    @SerialName("session.rewound")
+    data class SessionRewound(
+        @SerialName("session_id") val sessionId: String,
+        @SerialName("target_seq") val targetSeq: Long,
+        val text: String = ""
+    ) : AgentEvent()
+
+    @Serializable
+    @SerialName("session.compacted")
+    data class ContextCompacted(
+        @SerialName("session_id") val sessionId: String,
+        val seq: Long,
+        val ts: Long,
+        val summary: String = "",
+        @SerialName("compacted_until_seq") val compactedUntilSeq: Long,
+        @SerialName("tokens_before") val tokensBefore: Long = 0L,
+        @SerialName("tokens_after") val tokensAfter: Long = 0L,
+        val model: String? = null,
+        val usage: ModelUsage? = null,
+        val context: ContextUsage? = null
+    ) : AgentEvent()
+}
+
+@Serializable
+enum class ErrorCode {
+    InvalidRequest,
+    NotFound,
+    Conflict,
+    Cancelled,
+    Timeout,
+    Network,
+    AuthRejected,
+    RateLimited,
+    Unavailable,
+    Denied,
+    Protocol,
+    Internal,
+    CommandFailed,
+    Corrupt,
+    UnsupportedCapability,
+    MaxSteps
+}
+
+@Serializable
+enum class TurnStatus {
+    @SerialName("completed")
+    Completed,
+    @SerialName("cancelled")
+    Cancelled,
+    @SerialName("failed")
+    Failed
+}
 
 @Serializable
 data class SessionCreateParams(
@@ -102,4 +555,74 @@ data class AskRespondParams(
     @SerialName("request_id") val requestId: String,
     val answers: List<AskAnswer> = emptyList(),
     val cancelled: Boolean = false
+)
+
+@Serializable
+data class SessionListResult(
+    val sessions: List<SessionSummary>
+)
+
+@Serializable
+data class SessionResult(
+    val session: SessionSnapshot
+)
+
+@Serializable
+data class SessionDeleteResult(
+    val deleted: Boolean
+)
+
+@Serializable
+data class SessionRenameResult(
+    @SerialName("session_id") val sessionId: String,
+    val title: String
+)
+
+@Serializable
+data class SessionRewindResult(
+    @SerialName("session_id") val sessionId: String,
+    val seq: Long,
+    val text: String
+)
+
+@Serializable
+data class SessionStatusResult(
+    val running: Boolean,
+    @SerialName("turn_id") val turnId: String? = null,
+    val active: Boolean,
+    val matched: Boolean
+)
+
+@Serializable
+data class TurnPromptResult(
+    @SerialName("turn_id") val turnId: String,
+    val seq: Long? = null
+)
+
+@Serializable
+data class QueueEntryResult(
+    @SerialName("prompt_id") val promptId: String,
+    val text: String,
+    @SerialName("turn_id") val turnId: String,
+    val attachments: List<Attachment> = emptyList()
+)
+
+@Serializable
+data class QueueListResult(
+    val queue: List<QueueEntryResult>
+)
+
+@Serializable
+data class QueueDropResult(
+    @SerialName("prompt_id") val promptId: String,
+    val dropped: Boolean
+)
+
+@Serializable
+data class ModelsListResult(
+    val models: List<ModelInfo>
+)
+
+@Serializable
+data class EmptyResult(
 )

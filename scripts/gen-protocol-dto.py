@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Generate Kotlin DTOs for the agent-engine wire protocol.
 
-Parses the ``*Params`` structs in ``crates/aragent-engine/src/protocol.rs``
-(declaration order = output order) plus any plain nested structs they
-reference by name from ``crates/aragent-engine/src/domain.rs``
-(currently ``Attachment`` and ``AskAnswer``), and emits
+Parses the ``*Params`` and ``*Result`` structs in
+``crates/aragent-engine/src/protocol.rs`` (declaration order = output
+order), plus nested structs and the tagged/unit enums they reference
+from ``crates/aragent-engine/src/domain.rs`` (snapshots, timeline
+items, live ``AgentEvent``s), and emits
 ``android/agent-app/src/main/kotlin/dev/aragent/agent/ProtocolDtos.kt``
-as ``@Serializable`` data classes.
+as ``@Serializable`` data classes and sealed classes.
 
 Methods with no params struct are intentionally absent (they are not
 invented here): ``session.list`` and ``models.list`` ignore their params
@@ -14,8 +15,9 @@ in ``engine.rs`` dispatch, so there is nothing typed to generate for them.
 
 Mapping: snake_case wire names become camelCase Kotlin properties
 carrying ``@SerialName("<snake_case>")``; serde ``rename`` /
-``rename_all`` are honoured. Unknown/custom types that are not plain
-structs in ``domain.rs`` fall back to ``JsonElement``.
+``rename_all`` are honoured. Domain type aliases (``TurnId`` etc.)
+map to ``String``. Unknown/custom types that are not plain structs or
+enumerated enums in ``domain.rs`` fall back to ``JsonElement``.
 
 Usage:
     python3 scripts/gen-protocol-dto.py           # (re)write the DTO file
@@ -78,6 +80,18 @@ DEFAULTS = {
     "JsonElement": "JsonNull",
 }
 
+# Domain string aliases (`pub type TurnId = String` in domain.rs).
+ALIASES = {
+    "SessionId": "String",
+    "EventId": "String",
+    "TurnId": "String",
+}
+
+# Domain enums emitted as Kotlin enums/sealed classes when referenced
+# (plus TimelineItem/AgentEvent, always emitted as event DTO roots).
+ENUM_NAMES = {"ErrorCode", "TurnStatus", "MessageRole", "TimelineItem", "AgentEvent"}
+ENUM_ROOTS = ("TimelineItem", "AgentEvent")
+
 KOTLIN_KEYWORDS = {
     "as", "break", "class", "continue", "do", "else", "false", "for",
     "fun", "if", "in", "interface", "is", "null", "object", "package",
@@ -107,6 +121,135 @@ class Struct:
     struct_attrs: str = ""
 
 
+@dataclass
+class Variant:
+    name: str
+    wire: str
+    fields: list[Field] = field(default_factory=list)
+
+
+@dataclass
+class EnumDef:
+    name: str
+    rename_all: str | None = None
+    tag: str | None = None
+    variants: list[Variant] = field(default_factory=list)
+
+
+def _split_top_level_commas(body: str) -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    cur = ""
+    for ch in body:
+        if ch in "<([":
+            depth += 1
+        elif ch in ">)]":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        parts.append(cur.strip())
+    return parts
+
+
+def _parse_inline_fields(body: str) -> list[Field]:
+    fields: list[Field] = []
+    for piece in _split_top_level_commas(body):
+        fm = re.match(r"(?:pub\s+)?(\w+)\s*:\s*(.+)$", piece)
+        if fm:
+            fields.append(Field(rust_name=fm.group(1), rust_type=fm.group(2).strip()))
+    return fields
+
+
+def parse_enums(text: str, names: set[str]) -> dict[str, EnumDef]:
+    """Parse the whitelisted domain enums (unit and internally tagged)."""
+    enums: dict[str, EnumDef] = {}
+    lines = text.splitlines()
+    pending_attrs: list[str] = []
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        em = re.match(r"pub enum (\w+)\s*\{\s*$", stripped)
+        if em and em.group(1) in names:
+            attrs = " ".join(pending_attrs)
+            rename_all_m = re.search(r'rename_all\s*=\s*"([^"]+)"', attrs)
+            tag_m = re.search(r'tag\s*=\s*"([^"]+)"', attrs)
+            ed = EnumDef(
+                name=em.group(1),
+                rename_all=rename_all_m.group(1) if rename_all_m else None,
+                tag=tag_m.group(1) if tag_m else None,
+            )
+            pending_attrs = []
+            variant_attrs: list[str] = []
+            current: Variant | None = None
+            field_attrs: list[str] = []
+            i += 1
+            while i < len(lines):
+                s = lines[i].strip()
+                if current is not None:
+                    if s in ("},", "}"):
+                        current = None
+                        variant_attrs = []
+                    elif s.startswith("#[serde"):
+                        field_attrs.append(s)
+                    else:
+                        fm = re.match(r"(?:pub\s+)?(\w+)\s*:\s*(.+?),?$", s)
+                        if fm:
+                            current.fields.append(
+                                Field(
+                                    rust_name=fm.group(1),
+                                    rust_type=fm.group(2).rstrip(","),
+                                    serde_attrs=" ".join(field_attrs),
+                                )
+                            )
+                            field_attrs = []
+                    i += 1
+                    continue
+                if s == "}":
+                    break
+                if s.startswith("#[serde"):
+                    variant_attrs.append(s)
+                elif s.startswith("///") or s.startswith("//"):
+                    pass
+                else:
+                    vm = re.match(r"(\w+)\s*\{", s)
+                    um = re.match(r"(\w+),$", s)
+                    if vm:
+                        rename_m = re.search(r'rename\s*=\s*"([^"]+)"', " ".join(variant_attrs))
+                        wire = rename_m.group(1) if rename_m else vm.group(1)
+                        variant = Variant(name=vm.group(1), wire=wire)
+                        if s.rstrip().endswith("},") or s.rstrip().endswith("}"):
+                            inner = s[s.index("{") + 1 : s.rindex("}")]
+                            variant.fields = _parse_inline_fields(inner)
+                        else:
+                            current = variant
+                        ed.variants.append(variant)
+                        variant_attrs = []
+                    elif um:
+                        rename_m = re.search(r'rename\s*=\s*"([^"]+)"', " ".join(variant_attrs))
+                        wire = (
+                            rename_m.group(1)
+                            if rename_m
+                            else rename_all_transform(ed.rename_all, um.group(1))
+                        )
+                        ed.variants.append(Variant(name=um.group(1), wire=wire))
+                        variant_attrs = []
+                i += 1
+            enums[ed.name] = ed
+            pending_attrs = []
+        elif stripped.startswith("#["):
+            pending_attrs.append(stripped)
+        elif stripped.startswith("///") or stripped.startswith("//"):
+            pass
+        elif stripped:
+            pending_attrs = []
+        i += 1
+    return enums
+
+
 def parse_structs(text: str) -> dict[str, Struct]:
     """Parse every top-level `pub struct Name { ... }` (insertion-ordered)."""
     structs: dict[str, Struct] = {}
@@ -116,6 +259,14 @@ def parse_structs(text: str) -> dict[str, Struct]:
     while i < len(lines):
         line = lines[i]
         stripped = line.strip()
+        em = re.match(r"pub struct (\w+)(?:<[^>]*>)?\s*\{\s*\}\s*$", stripped)
+        if em:
+            structs[em.group(1)] = Struct(
+                name=em.group(1), fields=[], struct_attrs=" ".join(pending_attrs)
+            )
+            pending_attrs = []
+            i += 1
+            continue
         m = re.match(r"pub struct (\w+)(?:<[^>]*>)?\s*\{\s*$", stripped)
         if m:
             name = m.group(1)
@@ -158,16 +309,20 @@ def parse_structs(text: str) -> dict[str, Struct]:
 
 def rename_all_transform(case: str | None, snake_name: str) -> str:
     parts = snake_name.split("_")
-    if case is None or case == "snake_case":
+    if case is None:
         return snake_name
+    if case == "snake_case":
+        # Enum variants arrive PascalCase (`Completed` -> `completed`);
+        # struct fields arrive snake already (identity).
+        return re.sub(r"(?<!^)(?=[A-Z])", "_", snake_name).lower()
     if case == "camelCase":
-        return parts[0] + "".join(p.capitalize() for p in parts[1:])
+        return parts[0] + "".join(p[:1].upper() + p[1:] for p in parts[1:])
     if case == "PascalCase":
-        return "".join(p.capitalize() for p in parts)
+        return "".join(p[:1].upper() + p[1:] for p in parts)
     if case == "kebab-case":
         return "-".join(parts)
     if case == "SCREAMING_SNAKE_CASE":
-        return snake_name.upper()
+        return re.sub(r"(?<!^)(?=[A-Z])", "_", snake_name).upper()
     return snake_name
 
 
@@ -211,6 +366,7 @@ def split_generic(rust_type: str) -> tuple[str, list[str]]:
 class Mapped:
     kotlin_type: str
     nested: list[str] = field(default_factory=list)
+    enums: list[str] = field(default_factory=list)
     fallback: bool = False
 
 
@@ -218,34 +374,46 @@ def map_type(
     rust_type: str,
     known_structs: dict[str, Struct],
     seen: set[str],
+    enum_names: frozenset[str] = frozenset(),
 ) -> Mapped:
     head, args = split_generic(rust_type)
     if head == "Option" and len(args) == 1:
-        inner = map_type(args[0], known_structs, seen)
-        return Mapped(f"{inner.kotlin_type}?", inner.nested, inner.fallback)
+        inner = map_type(args[0], known_structs, seen, enum_names)
+        # `Option<Option<T>>` (session.status `turn_id`) collapses: the
+        # wire distinguishes absent from null, Kotlin decoding does not.
+        kt = inner.kotlin_type if inner.kotlin_type.endswith("?") else f"{inner.kotlin_type}?"
+        return Mapped(kt, inner.nested, inner.enums, inner.fallback)
     if head in ("Vec", "HashSet") and len(args) == 1:
-        inner = map_type(args[0], known_structs, seen)
-        return Mapped(f"List<{inner.kotlin_type}>", inner.nested, inner.fallback)
+        inner = map_type(args[0], known_structs, seen, enum_names)
+        return Mapped(f"List<{inner.kotlin_type}>", inner.nested, inner.enums, inner.fallback)
     if head in ("HashMap", "BTreeMap") and len(args) == 2:
-        k = map_type(args[0], known_structs, seen)
-        v = map_type(args[1], known_structs, seen)
+        k = map_type(args[0], known_structs, seen, enum_names)
+        v = map_type(args[1], known_structs, seen, enum_names)
         return Mapped(
             f"Map<{k.kotlin_type}, {v.kotlin_type}>",
             k.nested + v.nested,
+            k.enums + v.enums,
             k.fallback or v.fallback,
         )
     if head in ("Box", "Arc", "Rc") and len(args) == 1:
-        return map_type(args[0], known_structs, seen)
+        return map_type(args[0], known_structs, seen, enum_names)
+    if head in ALIASES and not args:
+        return Mapped(ALIASES[head])
+    if head in enum_names and not args:
+        return Mapped(head, enums=[head])
     if head in PRIMITIVES and not args:
         kt = PRIMITIVES[head]
         return Mapped(kt, fallback=(head == "Value"))
     if head in known_structs and not args:
         nested: list[str] = []
+        enums: list[str] = []
         if head not in seen:
             seen.add(head)
             for f in known_structs[head].fields:
-                nested += map_type(f.rust_type, known_structs, seen).nested
-        return Mapped(head, [head] + nested)
+                sub = map_type(f.rust_type, known_structs, seen, enum_names)
+                nested += sub.nested
+                enums += sub.enums
+        return Mapped(head, [head] + nested, enums)
     return Mapped("JsonElement", fallback=True)
 
 
@@ -261,66 +429,172 @@ def default_for(mapped: Mapped, has_serde_default: bool) -> str | None:
     return DEFAULTS.get(mapped.kotlin_type)
 
 
-def render_struct(
-    st: Struct,
+def render_fields(
+    fields: list[Field],
     known_structs: dict[str, Struct],
-) -> tuple[str, bool]:
-    rename_all_m = re.search(r'rename_all\s*=\s*"([^"]+)"', st.struct_attrs)
-    rename_all = rename_all_m.group(1) if rename_all_m else None
+    enum_names: frozenset[str],
+    owner: str,
+    indent: str = "    ",
+) -> tuple[list[str], bool]:
     uses_fallback = False
-    lines = ["@Serializable", f"data class {st.name}("]
-    rendered_fields: list[str] = []
-    seen: set[str] = {st.name}
-    for f in st.fields:
-        mapped = map_type(f.rust_type, known_structs, seen)
+    rendered: list[str] = []
+    seen: set[str] = {owner}
+    for f in fields:
+        mapped = map_type(f.rust_type, known_structs, seen, enum_names)
         uses_fallback = uses_fallback or mapped.fallback
         rename_m = re.search(r'rename\s*=\s*"([^"]+)"', f.serde_attrs)
-        wire = rename_m.group(1) if rename_m else rename_all_transform(rename_all, f.rust_name)
+        wire = rename_m.group(1) if rename_m else f.rust_name
         prop = camel_case(wire)
         has_default = "default" in f.serde_attrs
         default = default_for(mapped, has_default)
         for doc in f.docs:
-            rendered_fields.append(f"    // {doc}")
+            rendered.append(f"{indent}// {doc}")
         ann = f'@SerialName("{wire}") ' if prop != wire else ""
         suffix = f" = {default}" if default is not None else ""
-        rendered_fields.append(
-            f"    {ann}val {kotlin_ident(prop)}: {mapped.kotlin_type}{suffix},"
+        rendered.append(
+            f"{indent}{ann}val {kotlin_ident(prop)}: {mapped.kotlin_type}{suffix},"
         )
-    if rendered_fields:
-        lines += rendered_fields[:-1] + [rendered_fields[-1].rstrip(",")]
+    if rendered:
+        rendered[-1] = rendered[-1].rstrip(",")
+    return rendered, uses_fallback
+
+
+def render_struct(
+    st: Struct,
+    known_structs: dict[str, Struct],
+    enum_names: frozenset[str],
+) -> tuple[str, bool]:
+    rename_all_m = re.search(r'rename_all\s*=\s*"([^"]+)"', st.struct_attrs)
+    rename_all = rename_all_m.group(1) if rename_all_m else None
+    # Field wire names honour a struct-level rename_all; normalize the
+    # parsed names to the transformed spelling before rendering.
+    fields = [
+        Field(
+            rust_name=f.rust_name,
+            rust_type=f.rust_type,
+            serde_attrs=(
+                f.serde_attrs
+                if re.search(r'rename\s*=\s*"', f.serde_attrs)
+                else f'{f.serde_attrs} rename = "{rename_all_transform(rename_all, f.rust_name)}"'
+                if rename_all
+                else f.serde_attrs
+            ),
+            docs=f.docs,
+        )
+        for f in st.fields
+    ]
+    lines = ["@Serializable", f"data class {st.name}("]
+    rendered, uses_fallback = render_fields(fields, known_structs, enum_names, st.name)
+    lines += rendered
     lines.append(")")
+    return "\n".join(lines), uses_fallback
+
+
+def render_unit_enum(ed: EnumDef) -> str:
+    lines = ["@Serializable", f"enum class {ed.name} {{"]
+    entries: list[str] = []
+    for v in ed.variants:
+        if v.wire != v.name:
+            entries.append(f'    @SerialName("{v.wire}")')
+        entries.append(f"    {v.name},")
+    if entries:
+        entries[-1] = entries[-1].rstrip(",")
+    lines += entries
+    lines.append("}")
+    return "\n".join(lines)
+
+
+def render_tagged_enum(
+    ed: EnumDef,
+    known_structs: dict[str, Struct],
+    enum_names: frozenset[str],
+) -> tuple[str, bool]:
+    uses_fallback = False
+    variant_blocks: list[str] = []
+    for v in ed.variants:
+        lines = [
+            "    @Serializable",
+            f'    @SerialName("{v.wire}")',
+            f"    data class {v.name}(",
+        ]
+        rendered, fb = render_fields(
+            v.fields, known_structs, enum_names, f"{ed.name}.{v.name}", indent="        "
+        )
+        uses_fallback = uses_fallback or fb
+        lines += rendered
+        lines.append(f"    ) : {ed.name}()")
+        variant_blocks.append("\n".join(lines))
+    lines = [
+        "@Serializable",
+        f'@JsonClassDiscriminator("{ed.tag}")',
+        f"sealed class {ed.name} {{",
+        "\n\n".join(variant_blocks),
+        "}",
+    ]
     return "\n".join(lines), uses_fallback
 
 
 def generate() -> str:
     protocol = parse_structs(PROTOCOL_RS.read_text(encoding="utf-8"))
-    domain = parse_structs(DOMAIN_RS.read_text(encoding="utf-8"))
+    domain_text = DOMAIN_RS.read_text(encoding="utf-8")
+    domain = parse_structs(domain_text)
     params = [s for n, s in protocol.items() if n.endswith("Params")]
+    results = [s for n, s in protocol.items() if n.endswith("Result")]
     if not params:
         raise SystemExit(f"error: no *Params structs found in {PROTOCOL_RS}")
+    enum_defs = parse_enums(domain_text, ENUM_NAMES)
+    enum_names: frozenset[str] = frozenset(enum_defs)
 
-    # Discover nested domain structs transitively, in first-use order.
-    known: dict[str, Struct] = {s.name: s for s in params}
+    # Discover nested domain structs and enums transitively, in
+    # first-use order. Roots: params/results fields plus the
+    # TimelineItem/AgentEvent event DTOs (always emitted).
+    known: dict[str, Struct] = {s.name: s for s in params + results}
     known.update(domain)
     nested_order: list[str] = []
-    seen: set[str] = set()
-    fallback_used = False
-    for st in params:
-        for f in st.fields:
-            m = map_type(f.rust_type, known, set(seen) | {st.name})
-            fallback_used = fallback_used or m.fallback
+    enum_order: list[str] = []
+    seen_structs: set[str] = set()
+    seen_enums: set[str] = set()
+    worklist: list[list[Field]] = [st.fields for st in params + results]
+    for root in ENUM_ROOTS:
+        if root in enum_defs and root not in seen_enums:
+            seen_enums.add(root)
+            enum_order.append(root)
+            worklist.extend(v.fields for v in enum_defs[root].variants)
+    idx = 0
+    while idx < len(worklist):
+        for f in worklist[idx]:
+            m = map_type(f.rust_type, known, set(), enum_names)
             for n in m.nested:
-                if n not in seen and n in domain:
-                    seen.add(n)
+                if n in domain and n not in seen_structs:
+                    seen_structs.add(n)
                     nested_order.append(n)
+                    worklist.append(domain[n].fields)
+            for e in m.enums:
+                if e not in seen_enums and e in enum_defs:
+                    seen_enums.add(e)
+                    enum_order.append(e)
+                    if enum_defs[e].tag:
+                        worklist.extend(v.fields for v in enum_defs[e].variants)
+        idx += 1
 
     blocks: list[str] = []
+    fallback_used = False
+    tagged_used = False
     for name in nested_order:
-        block, fb = render_struct(domain[name], known)
+        block, fb = render_struct(domain[name], known, enum_names)
         fallback_used = fallback_used or fb
         blocks.append(block)
-    for st in params:
-        block, fb = render_struct(st, known)
+    for name in enum_order:
+        ed = enum_defs[name]
+        if ed.tag:
+            tagged_used = True
+            block, fb = render_tagged_enum(ed, known, enum_names)
+            fallback_used = fallback_used or fb
+        else:
+            block = render_unit_enum(ed)
+        blocks.append(block)
+    for st in params + results:
+        block, fb = render_struct(st, known, enum_names)
         fallback_used = fallback_used or fb
         blocks.append(block)
 
@@ -333,6 +607,8 @@ def generate() -> str:
             "import kotlinx.serialization.json.JsonElement",
             "import kotlinx.serialization.json.JsonNull",
         ]
+    if tagged_used:
+        imports.append("import kotlinx.serialization.json.JsonClassDiscriminator")
     header = "\n".join(
         [
             "// GENERATED by scripts/gen-protocol-dto.py — do not edit by hand.",
