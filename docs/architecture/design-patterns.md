@@ -360,6 +360,8 @@ override возможен параметром `AragentTheme(toolSyntaxColors = 
 - Статусы: pending — dim; running/success — обычные; failed /
   interrupted / benign-skip — красный контур (исключение из §3
   «без обводки» только для этих статусов; цветной заливки нет).
+  *(Superseded `e15c346c`: в плоской модели — прямой красный левый рельс
+  + красный title/icon, полного контура/карточки нет.)*
   Подписи «Proposed» нет: staged diff-контейнеры `ast_edit` —
   warning-полоса 3px на нейтральном фоне, без жёлтой заливки.
   **Факт (`171dadd7`):** полоса и `surfaceContainerLow` повешены на
@@ -388,9 +390,9 @@ override возможен параметром `AragentTheme(toolSyntaxColors = 
   output + нумерованные ответы без «User answers»; у вопросов с готовыми
   вариантами — «Свой вариант…» (radio/checkbox + input, валидация,
   `✓ Свой вариант: <текст>` в read-only карточке); todo —
-  `done+current/total` и отдельно `N blocked` (например `9/10 1 blocked`);
-  в числитель входят completed, skipped/abandoned, just-completed,
-  in-progress; знаменатель включает blocked.
+  `done/total` и отдельно `N blocked` (например `9/10 1 blocked`);
+  в числитель входят completed, skipped/abandoned, just-completed;
+  in-progress и blocked учитываются только в total.
 - Thinking: заголовок — фиксированный `Thinking` в стиле заголовка
   инструмента; однострочный контейнер — первая строка агентского
   thinking-текста с обрезкой; при раскрытии контейнер уходит под шапку
@@ -406,13 +408,14 @@ override возможен параметром `AragentTheme(toolSyntaxColors = 
   прямой красный рельс вместо полной рамки; output-слоты прозрачны
   (`LocalBlockFlatBody`), `BlockStack` остаётся примитивом. Viewer `[↗]`
   показывается только при реальном переполнении/обрезке
-  (`blockViewerShouldShow`), короткие однострочные блоки hide; полный текст
+  (`hasViewerAction && (scrollMaxValue > 0 || truncated)`), короткие однострочные блоки hide; полный текст
   открывается и тапом по телу. Thinking: заголовок/preview/тело курсивом,
   collapsed preview первой строки на той же строке шапки, высота тела
   ограничена `LocalBlockMaxHeight`, внешней карточки нет; `Think` —
   отдельная карточка с иконкой psychology. Todo: шапка `done/total` считает
-  completed+skipped/abandoned+just-completed+in-progress (`todoHeaderProgress`),
-  blocked отдельным сегментом; тело-статус одной строкой. Diff: прямые 3dp
+  completed+skipped/abandoned+just-completed (`todoHeaderProgress`),
+  in-progress и blocked только в total, blocked отдельным сегментом;
+  тело-статус одной строкой. Diff: прямые 3dp
   полосы `diffAdded`/`diffRemoved` + лёгкий тинт 0.10f, гаттер без лишнего
   разрыва, `...` по гаттеру, wrap/горизонт для длинных строк; `apply_patch`
   Add не даёт ложного `-1` и не льёт `add ...: ok`; staged `ast_edit` —

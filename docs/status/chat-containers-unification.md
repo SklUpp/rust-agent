@@ -89,14 +89,15 @@ Prototype.html` (интерактивный HTML). Полный предыдущ
 - **Горизонтального скролла внутри тул-контейнеров нет** (отменяет
   прежнее «тела bash/eval — горизонтальный скролл без переноса»).
 - Viewer `[↗]` показывается **только при реальном переполнении/обрезке**
-  (`blockViewerShouldShow`: `scrollMaxValue > 0 || truncated`), тач-цель
-  48dp; короткие однострочные блоки его не резервируют и не раздувают
+  (`blockViewerShouldShow`: `hasViewerAction && (scrollMaxValue > 0 || truncated)`),
+  тач-цель 48dp; короткие однострочные блоки его не резервируют и не раздувают
   высоту. Полный текст открывается также тапом по телу; `FullScreenDialog`.
 - В карточке **нет stop/status-текста** (ни «остановлено», ни статусная
   строка хода): stop живёт только в композере.
-- Статусы тоном/контуром: **pending — приглушён** (dim),
+- Статусы тоном/рельсом: **pending — приглушён** (dim),
   **running/success — обычный**, **failed / interrupted / benign-skip —
-  красный контур** (contour, не цветная заливка).
+  прямой красный левый рельс + красный title/icon** в плоской модели
+  (`e15c346c`; прежний красный контур/card superseded, цветной заливки нет).
 - Текст **Proposed убирается**: staged diff-контейнеры `ast_edit`
   выделяются **warning-полосой** (3px, цвет из `AragentStripeColors.staged`)
   на нейтральном фоне `surfaceContainerLow`, без жёлтой заливки и без
@@ -135,11 +136,11 @@ Prototype.html` (интерактивный HTML). Полный предыдущ
   текстом. В прототипе по умолчанию показаны оба случая (свой ответ
   для q1 и свой вариант в мультивыборе q2). Идея отдельного контейнера
   на каждый вопрос/варианты — на будущее, не текущий срез.
-- **todo**: прогресс `done+current/total` и отдельно `N blocked` (только
-  если >0), например `9/10 1 blocked`. В числитель входят completed,
-  skipped/abandoned, just-completed и in-progress; знаменатель — общий
-  total, включая blocked. Blocked не входит в числитель и не смешивается
-  с done/current; failed-статус пока не моделируется отдельно.
+- **todo**: прогресс `done/total` и отдельно `N blocked` (только если
+  >0), например `9/10 1 blocked`. В числитель входят completed,
+  skipped/abandoned и just-completed; in-progress и blocked учитываются
+  только в знаменателе (общий total). Blocked не входит в числитель и не
+  смешивается с done/current; failed-статус пока не моделируется отдельно.
 - **thinking**: заголовок — фиксированный `Thinking` в стиле заголовка
   инструмента (`Icon + Name`, как `Read`/`Edit`/`Bash`); однострочный
   контейнер содержит первую строку агентского thinking-текста с
@@ -191,7 +192,7 @@ design-patterns); пустые/default значения не рендерятс�
 | `web_search` | Короткое значение `recency` + `limit <N>` | `⏱ h/d/w/m/y` (сокращение recency) + `lim N` (алиас limit/num_search_results, default 10 скрыт) |
 | `ast_grep` | `<pat>` + `skip <N>` | Паттерн/путь в шапке; `skip N` в `factsPresentation` (0 скрыт) |
 | `ask` | Без `N`/`multi` facts; свёрнуто — первый вопрос с обрезкой; у вопросов с готовыми вариантами есть «Свой вариант…» (radio/checkbox + input, валидация, `✓ Свой вариант: <текст>` в read-only карточке); в шторке — опциональный `hint`, черновики сохраняются, пустой custom-текст блокирует отправку | Реализовано: `factsPresentation` `ask -> emptyList()`; «Свой вариант…» в шторке (`733cfea6`), read-only строка + локализация (`e9eeddbe`, `e6e46d37`, `ef5e8fc5`), бэкенд-формат `selected_options`+`custom_input` (`04c465c8`); `hint` парсится в `AskCoordinator.kt:161`, отображается в `AgentSheets.AskCard`, шторка с `skipPartiallyExpanded`+`imePadding`+saveable drafts (`e15c346c`); остаются reserved label/optionless/id-дубли в engine `ask.rs` |
-| `todo` | `done/total` (done = completed+skipped/abandoned+just-completed+in-progress) и отдельно `N blocked` (например `9/10 1 blocked`); операция `op` не входит в компактную шапку | Реализовано: `todoHeaderProgress`/`todoBlockedSegment`, `op` не в шапке; тело-статус (`N in progress \| N pending \| N done`) одной строкой; тесты `ToolPresentationTest` (`e15c346c`) |
+| `todo` | `done/total` (done = completed+skipped/abandoned+just-completed; in-progress и blocked только в total) и отдельно `N blocked` (например `9/10 1 blocked`); операция `op` не входит в компактную шапку | Реализовано: `todoHeaderProgress`/`todoBlockedSegment`, `op` не в шапке; тело-статус (`N in progress \| N pending \| N done`) одной строкой; тесты `ToolPresentationTest` (`e15c346c`) |
 | `read` | В шапке только `Read N files` (или `Read (N files)` по локали); output — `path:ranges` | Счётчик берётся из resolved `readTargets` (`171dadd7`), output — `path:ranges`; `detailsFactsOf` добавляет `1 note`/`N notes` при наличии notes — **открытый вопрос** к D-UI-5 (только счётчик) |
 | `edit`/`ast_edit`/`write` (`apply_patch` — режим edit, в UI как `Edit` multi-file) | Путь/файлы; ASCII `+A/-R`; staged `ast_edit` — warning-полоса без жёлтой заливки и без «Proposed»; отдельной карточки `ApplyPatch` нет; multi-file секции файлов по умолчанию развёрнуты | Реализовано: путь + diff-статистика; staged rail/fill на контейнере (`171dadd7`), «Proposed» удалён, прямой warning-рельс без сырого `xd://resolve` текста (`e15c346c`); multi-file batch `edit.edits[]`/`apply_patch` `perFileResults` в бэкенде (`58c0cef6`, `147750e2`) и UI-layout потребляет `files`/`perFileResults`; `editFileExpanded` по умолчанию true; `apply_patch` Add-парсинг исправлен (`e15c346c`); `apply_patch` отдельной строкой не рендерится; naming `apply_patch` `{input}` отложен (`edit-modes-design.md` §10) |
 | прочие (generic) | `<Имя> <target>` (path/query/url/pattern/command; без двоеточия и `snake_case`, с `e15c346c`), иначе голое имя; bare scalar facts по whitelist, без `hidden`, без header-declared ключей, без raw JSON при непарсибельных args | Совпадает; заголовки нормализованы (`toolIdentity`, `Web search`), счётчики не обрезаются |
@@ -438,13 +439,15 @@ Future-работа по out-of-workspace absolute-path — отдельный �
   failed/interrupted/benign-skip красный контур; «Proposed» убран,
   staged `ast_edit` diff-контейнеры — warning-полоса (3px, цвет
   `AragentStripeColors.staged`) на нейтральном фоне, без жёлтой заливки.
+  **Уточнение (`e15c346c`):** в плоской модели failed — прямой красный
+  левый рельс + красный title/icon вместо полного контура/карточки.
 - **D-UI-5:** read — в шапке только счётчик файлов, output —
   `path:ranges`; edit — single/multi layout §1.2, ASCII `+A/-R`;
   ask — без N/multi facts, raw output + нумерованные ответы без
   «User answers»; todo — `9/10 1 blocked` (completed+skipped/abandoned+
-  just-completed+in-progress / total, blocked отдельно). **Уточнение
-  (`e15c346c`):** todo-шапка `todoHeaderProgress` считает
-  completed+skipped/abandoned+just-completed+in-progress; Ask показывает
+  just-completed / total; in-progress и blocked только в total, blocked
+  отдельно). **Уточнение (`e15c346c`):** todo-шапка `todoHeaderProgress`
+  считает completed+skipped/abandoned+just-completed; Ask показывает
   `hint` в шторке; multi-file diff секции развёрнуты по умолчанию.
 - **D-UI-6:** thinking — фиксированный заголовок `Thinking` как у
   инструментов, preview первой строки, раскрытие переносит контейнер

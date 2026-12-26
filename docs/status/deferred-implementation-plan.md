@@ -49,7 +49,7 @@ tabs, Markdown trailing spaces preserved). Local ktlint uses
   `21fa5f18fe031fa70eaafea42ff6171bad65688c2ae0b868dab1b56e7e74f979`).
 - **Formatter/style and CI consolidation**: nightly rustfmt on
   `crates/aragent-engine/{diff.rs,engine.rs,tools/apply_patch.rs}`
-  (`e8089452`, `52cb0c5b`), `.editorconfig` (`71868ec3`), and the
+  (`52cb0c5b`), `.editorconfig` (`e8089452`, refined `71868ec3`), and the
   duplicate `agent-ci.yml` merged into `android-apk.yml` (`6d960ad1`,
   `3610ec69`) so one CI runs on `main`; `76021cbe` fixes README/
   versions.env references. Single-workspace `android-apk.yml` run for
@@ -782,8 +782,8 @@ Verified state:
 - Slice A landed: pure classification registry (`iconKind`, `bodyKind`,
   `commandMode`, digest bucket, failure target, header/body flags) drives
   card/digest/context dispatch with normalized full-name lookup
-  (`toolIdentity`: trim/lowercase, `xd://resolve|reject` mapped to
-  `write`) and generic fallback; `ToolPresentationTest` + new `ToolRendererRegistryTest`
+  (`toolIdentity`: trim/lowercase, `xd://resolve|reject` mapped by args
+  to `write` or `apply_patch`) and generic fallback; `ToolPresentationTest` + new `ToolRendererRegistryTest`
   goldens; legacy `feature/chat` grouping untouched.
 - Remainder landed (`bbe346d8`, `RevL10bRemainder` APPROVE): registry
   `ToolBodyKind.Ask` + explicit `web_fetch` spec + `showHeaderValueTokens`;

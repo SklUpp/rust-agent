@@ -2741,8 +2741,8 @@ UI (chat-ui, этот батч + хвосты прошлого):
   `~/apk/agent-e15c346c/agent-app-release.apk` sha256
   `21fa5f18fe031fa70eaafea42ff6171bad65688c2ae0b868dab1b56e7e74f979`.
   Формат/стиль: nightly rustfmt по `crates/aragent-engine/{diff.rs,
-  engine.rs,tools/apply_patch.rs}` (`e8089452`, `52cb0c5b`),
-  `.editorconfig` (`71868ec3`, ktlint `intellij_idea`, Rust tabs,
+  engine.rs,tools/apply_patch.rs}` (`52cb0c5b`), `.editorconfig`
+  (`e8089452`, refined `71868ec3`; ktlint `intellij_idea`, Rust tabs,
   Markdown trailing spaces). CI-консолидация: `agent-ci.yml` влит в
   `android-apk.yml` (`6d960ad1`, `3610ec69`) — один workflow на `main`;
   `76021cbe` обновил README/versions.env. Single-workflow прогон

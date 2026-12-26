@@ -358,9 +358,9 @@ old bullets as open):
   RevFollowupA2 APPROVE, RevFollowupB APPROVE, RevContainersUi READY,
   RevFormatterStyle APPROVE, RevCiMerge APPROVE-WITH-NITS (nits resolved in
   `76021cbe`); tests cover diff parsing/todo counters/headers/Ask/streaming.
-- Formatter/CI: `.editorconfig` (`71868ec3`) keeps ktlint `intellij_idea`
-  with Rust tabs/Markdown trailing-space overrides; nightly rustfmt output
-  (`e8089452`, `52cb0c5b`, formatting only); single CI `android-apk.yml`
+- Formatter/CI: `.editorconfig` (`e8089452`, refined `71868ec3`) keeps
+  ktlint `intellij_idea` with Rust tabs/Markdown trailing-space overrides;
+  nightly rustfmt output (`52cb0c5b`, formatting only); single CI `android-apk.yml`
   after deleting duplicate `agent-ci.yml` (`6d960ad1`, `3610ec69`), docs
   references synced (`76021cbe`). Single-workspace CI on `76021cbe`
   green (`52000307986`, docs-lint `52000308009`), APK
