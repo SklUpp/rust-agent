@@ -42,8 +42,127 @@ class ProtocolEventDecoderTest {
     }
 
     @Test
-    fun decodeAssistantMessageMapsUsageAndToolCallsFromDto() {
-        val decoded = decodeAssistantMessage(
+    fun decodeAgentEventCoversEveryGeneratedVariant() {
+        val variants = listOf(
+            """{"type":"turn.started","session_id":"s1","turn_id":"t1"}""" to AgentEvent.TurnStarted::class,
+            """{"type":"assistant.delta","session_id":"s1","turn_id":"t1","text":"hi"}""" to AgentEvent.AssistantDelta::class,
+            """{"type":"assistant.reasoning_delta","session_id":"s1","turn_id":"t1","text":"why"}""" to AgentEvent.AssistantReasoningDelta::class,
+            """{"type":"assistant.message","session_id":"s1","seq":7,"ts":100,"turn_id":"t1","text":"hi"}""" to AgentEvent.AssistantMessage::class,
+            """{"type":"user.message","session_id":"s1","seq":6,"ts":90,"turn_id":"t1","text":"ask"}""" to AgentEvent.UserMessage::class,
+            """{"type":"tool.started","session_id":"s1","call_id":"c1","name":"bash"}""" to AgentEvent.ToolStarted::class,
+            """{"type":"tool.update","session_id":"s1","call_id":"c1","text":"chunk"}""" to AgentEvent.ToolUpdate::class,
+            """{"type":"tool.arguments_delta","session_id":"s1","turn_id":"t1","arguments_delta":"{\"cmd\":"}""" to AgentEvent.ToolArgumentsDelta::class,
+            """{"type":"tool.result","session_id":"s1","seq":9,"ts":200,"call_id":"c1","ok":true}""" to AgentEvent.ToolResult::class,
+            """{"type":"approval.requested","request_id":"r1","session_id":"s1","call_id":"c1","tool":"bash","summary":"run"}""" to AgentEvent.ApprovalRequested::class,
+            """{"type":"ask.requested","request_id":"r2","session_id":"s1","call_id":"c2","questions":[]}""" to AgentEvent.AskRequested::class,
+            """{"type":"turn.finished","session_id":"s1","seq":10,"ts":210,"turn_id":"t1","status":"completed"}""" to AgentEvent.TurnFinished::class,
+            """{"type":"session.renamed","session_id":"s1","seq":11,"ts":220,"title":"New"}""" to AgentEvent.SessionRenamed::class,
+            """{"type":"session.rewound","session_id":"s1","target_seq":5}""" to AgentEvent.SessionRewound::class,
+            """{"type":"session.compacted","session_id":"s1","seq":12,"ts":230,"compacted_until_seq":8}""" to AgentEvent.ContextCompacted::class,
+        )
+        for ((raw, expected) in variants) {
+            val decoded = decodeAgentEvent(obj(raw))
+            assertNotNull(raw, decoded)
+            assertEquals(raw, expected, decoded!!::class)
+        }
+        // Unknown discriminator and the non-AgentEvent overflow marker are dropped.
+        assertNull(decodeAgentEvent(obj("""{"type":"future.kind"}""")))
+        assertNull(decodeAgentEvent(obj("""{"type":"bridge.overflow"}""")))
+    }
+
+    @Test
+    fun decodeAgentEventDecodesTypedFieldsAndToleratesExtras() {
+        val user = decodeAgentEvent(
+            obj(
+                """{"type":"user.message","session_id":"s1","seq":6,"ts":90,"turn_id":"t1",""" +
+                    """"text":"look","prompt_id":"p1","attachments":[{"kind":"image","mime":"image/png",""" +
+                    """"name":"a.png","data_base64":"aGVsbG8="}],"future":true}""",
+            ),
+        ) as AgentEvent.UserMessage
+        assertEquals("p1", user.promptId)
+        assertEquals(1, user.attachments.size)
+        assertEquals("a.png", user.attachments.single().name)
+
+        val started = decodeAgentEvent(
+            obj(
+                """{"type":"tool.started","session_id":"s1","call_id":"c1","name":"bash",""" +
+                    """"arguments":{"cmd":"ls"},"args_summary":"ls","ts":123,"extra":1}""",
+            ),
+        ) as AgentEvent.ToolStarted
+        assertEquals("c1", started.callId)
+        assertEquals("ls", started.argsSummary)
+        assertEquals(123L, started.ts)
+
+        val finished = decodeAgentEvent(
+            obj(
+                """{"type":"turn.finished","session_id":"s1","seq":10,"ts":210,"turn_id":"t1",""" +
+                    """"status":"failed","error":{"code":"RateLimited","message":"slow","retry_after_ms":500}}""",
+            ),
+        ) as AgentEvent.TurnFinished
+        assertEquals(TurnStatus.Failed, finished.status)
+        assertEquals(ErrorCode.RateLimited, finished.error?.code)
+        assertEquals(500L, finished.error?.retryAfterMs)
+
+        val ask = decodeAgentEvent(
+            obj(
+                """{"type":"ask.requested","request_id":"r1","session_id":"s1","call_id":"c1",""" +
+                    """"questions":[{"id":"q1","question":"Q?","hint":"Pick","options":[{"label":"x"}],""" +
+                    """"recommended":0,"multi":true}],"ts":55}""",
+            ),
+        ) as AgentEvent.AskRequested
+        assertEquals("Pick", ask.questions.single().hint)
+        assertEquals(0L, ask.questions.single().recommended)
+        assertTrue(ask.questions.single().multi)
+        assertEquals(55L, ask.ts)
+    }
+
+    @Test
+    fun decodeAgentEventRejectsMalformedAndLegacyFrames() {
+        // Missing required DTO fields: flat text/usage/model must not
+        // reconstruct the event (callers drop it).
+        assertNull(decodeAgentEvent(obj("""{"type":"assistant.message","text":"hi","model":"m"}""")))
+        // Wrong-typed required field.
+        assertNull(
+            decodeAgentEvent(
+                obj("""{"type":"assistant.message","session_id":"s1","seq":"not-a-number","ts":100,"turn_id":"t1","text":"hi"}"""),
+            ),
+        )
+        // Wrong-typed nested usage field.
+        assertNull(
+            decodeAgentEvent(
+                obj(
+                    """{"type":"assistant.message","session_id":"s1","seq":7,"ts":100,"turn_id":"t1",""" +
+                        """"text":"hi","usage":{"cost":"free"}}""",
+                ),
+            ),
+        )
+        // Legacy nested data.* shape is gone.
+        assertNull(
+            decodeAgentEvent(
+                obj("""{"type":"assistant.message","data":{"session_id":"s1","seq":7,"ts":100,"turn_id":"t1","text":"hi"}}"""),
+            ),
+        )
+        // Tool call missing its required arguments fails the frame.
+        assertNull(
+            decodeAgentEvent(
+                obj(
+                    """{"type":"assistant.message","session_id":"s1","seq":7,"ts":100,"turn_id":"t1",""" +
+                        """"text":"hi","tool_calls":[{"id":"c1","name":"bash"}]}""",
+                ),
+            ),
+        )
+        assertNull(
+            decodeAgentEvent(
+                obj("""{"type":"tool.result","session_id":"s1","seq":9,"ts":200,"call_id":"c1","ok":"not-a-bool"}"""),
+            ),
+        )
+        // Unknown event type is rejected, not partially applied.
+        assertNull(decodeAgentEvent(obj("""{"type":"unknown.future","session_id":"s1","seq":1}""")))
+    }
+
+    @Test
+    fun decodeAgentEventDecodesAssistantMessageUsageAndToolCalls() {
+        val decoded = decodeAgentEvent(
             obj(
                 """{"type":"assistant.message","session_id":"s1","seq":7,"ts":100,"turn_id":"t1",""" +
                     """"text":"hi","reasoning":"think","model":"gpt-x",""" +
@@ -52,9 +171,8 @@ class ProtocolEventDecoderTest {
                     """"cache_write_tokens":4,"reasoning_tokens":2,"ttft_ms":5,"duration_ms":50,""" +
                     """"cost":0.25,"premium_requests":2}}""",
             ),
-        )
-        assertNotNull(decoded)
-        val usage = decoded!!.usage
+        ) as AgentEvent.AssistantMessage
+        val usage = decoded.usage
         assertNotNull(usage)
         assertEquals(10L, usage!!.inputTokens)
         assertEquals(3L, usage.outputTokens)
@@ -80,72 +198,50 @@ class ProtocolEventDecoderTest {
         // CamelCase spellings are not accepted (legacy fallbacks
         // removed): the generated wire shape is snake_case, and
         // unknown camelCase keys are ignored by the DTO decoder.
-        val decoded = decodeAssistantMessage(
+        val decoded = decodeAgentEvent(
             obj(
                 """{"type":"assistant.message","session_id":"s1","seq":7,"ts":100,"turn_id":"t1",""" +
                     """"text":"hi","usage":{"inputTokens":10,"cacheReadTokens":7,"ttftMs":5,""" +
                     """"durationMs":9,"premiumRequests":2}}""",
             ),
-        )
-        assertNotNull(decoded)
-        assertNull(decoded!!.usage?.inputTokens)
+        ) as AgentEvent.AssistantMessage
+        assertNull(decoded.usage?.inputTokens)
         assertNull(decoded.usage?.cacheReadTokens)
         assertNull(decoded.usage?.ttftMs)
         assertNull(decoded.usage?.durationMs)
         assertNull(decoded.usage?.premiumRequests)
         // Snake_case wins where both spellings are present.
-        val both = decodeAssistantMessage(
+        val both = decodeAgentEvent(
             obj(
                 """{"type":"assistant.message","session_id":"s1","seq":7,"ts":100,"turn_id":"t1",""" +
                     """"text":"hi","usage":{"ttft_ms":1,"ttftMs":2}}""",
             ),
-        )
-        assertEquals(1L, both!!.usage?.ttftMs)
+        ) as AgentEvent.AssistantMessage
+        assertEquals(1L, both.usage?.ttftMs)
     }
 
     @Test
-    fun decodeAssistantMessageRejectsMalformedFramesWithoutFlatFallback() {
-        // Missing required DTO fields: the flat text/usage/model
-        // spellings must not reconstruct the event (callers drop it).
-        assertNull(decodeAssistantMessage(obj("""{"type":"assistant.message","text":"hi","model":"m"}""")))
-        // Wrong-typed required field.
-        assertNull(
-            decodeAssistantMessage(
-                obj("""{"type":"assistant.message","session_id":"s1","seq":"not-a-number","ts":100,"turn_id":"t1","text":"hi"}"""),
+    fun decodeToolResultReadsDurationErrorAndToleratesExtras() {
+        val decoded = decodeAgentEvent(
+            obj(
+                """{"type":"tool.result","session_id":"s1","seq":9,"ts":200,"call_id":"c1",""" +
+                    """"ok":true,"content":"done","duration_ms":1234,"future_field":1}""",
             ),
-        )
-        // Wrong-typed nested usage field.
-        assertNull(
-            decodeAssistantMessage(
-                obj(
-                    """{"type":"assistant.message","session_id":"s1","seq":7,"ts":100,"turn_id":"t1",""" +
-                        """"text":"hi","usage":{"cost":"free"}}""",
-                ),
-            ),
-        )
-        // Legacy nested data.* shape is gone.
-        assertNull(
-            decodeAssistantMessage(
-                obj("""{"type":"assistant.message","data":{"session_id":"s1","seq":7,"ts":100,"turn_id":"t1","text":"hi"}}"""),
-            ),
-        )
-        // Tool call missing its required arguments fails the frame.
-        assertNull(
-            decodeAssistantMessage(
-                obj(
-                    """{"type":"assistant.message","session_id":"s1","seq":7,"ts":100,"turn_id":"t1",""" +
-                        """"text":"hi","tool_calls":[{"id":"c1","name":"bash"}]}""",
-                ),
-            ),
-        )
-    }
+        ) as AgentEvent.ToolResult
+        assertEquals(1234L, decoded.durationMs)
+        assertTrue(decoded.ok)
+        assertEquals("done", decoded.content)
 
-    @Test
-    fun eventTimestampReadsTopLevelOnlyAndIgnoresNonPositive() {
-        assertEquals(123L, eventTimestamp(obj("""{"ts":123}""")))
-        // Legacy nested data.ts shape is gone.
-        assertNull(eventTimestamp(obj("""{"ts":0,"data":{"ts":77}}""")))
-        assertNull(eventTimestamp(obj("""{"ts":-5}""")))
+        val failed = decodeAgentEvent(
+            obj(
+                """{"type":"tool.result","session_id":"s1","seq":9,"ts":200,"call_id":"c1",""" +
+                    """"ok":false,"error":{"code":"Internal","message":"boom"},"truncated":true}""",
+            ),
+        ) as AgentEvent.ToolResult
+        assertFalse(failed.ok)
+        assertTrue(failed.truncated)
+        assertEquals(ErrorCode.Internal, failed.error?.code)
+        assertEquals("boom", failed.error?.message)
     }
 
     @Test
@@ -172,21 +268,24 @@ class ProtocolEventDecoderTest {
             appendDelta = { deltas += it },
             appendReasoning = { reasoning += it },
             isStaleBatch = { _, _ -> false },
-            applyEvent = { event -> applied += event["type"].toString(); true },
+            applyEvent = { event ->
+                applied += event::class.simpleName.orEmpty()
+                true
+            },
         )
         val accepted = decoder.applyEvents(
             listOf(
-                obj("""{"type":"assistant.delta","text":"hel"}"""),
-                obj("""{"type":"assistant.delta","text":"lo"}"""),
-                obj("""{"type":"assistant.reasoning_delta","text":"why"}"""),
-                obj("""{"type":"turn.started"}"""),
+                obj("""{"type":"assistant.delta","session_id":"s1","turn_id":"t1","text":"hel"}"""),
+                obj("""{"type":"assistant.delta","session_id":"s1","turn_id":"t1","text":"lo"}"""),
+                obj("""{"type":"assistant.reasoning_delta","session_id":"s1","turn_id":"t1","text":"why"}"""),
+                obj("""{"type":"turn.started","session_id":"s1","turn_id":"t1"}"""),
             ),
             batchEpoch = 1,
         )
         assertTrue(accepted)
         assertEquals(listOf("hello"), deltas)
         assertEquals(listOf("why"), reasoning)
-        assertEquals(listOf("\"turn.started\""), applied)
+        assertEquals(listOf("TurnStarted"), applied)
     }
 
     @Test
@@ -197,22 +296,25 @@ class ProtocolEventDecoderTest {
             appendDelta = { order += "delta:$it" },
             appendReasoning = { order += "reasoning:$it" },
             isStaleBatch = { _, _ -> false },
-            applyEvent = { event -> order += "applied:${event["type"]}"; true },
+            applyEvent = { event ->
+                order += "applied:${event::class.simpleName}"
+                true
+            },
         )
         val accepted = decoder.applyEvents(
             listOf(
-                obj("""{"type":"assistant.reasoning_delta","text":"a"}"""),
-                obj("""{"type":"assistant.reasoning_delta","text":"b"}"""),
-                obj("""{"type":"assistant.delta","text":"x"}"""),
-                obj("""{"type":"assistant.reasoning_delta","text":"c"}"""),
-                obj("""{"type":"assistant.reasoning_delta","text":"d"}"""),
-                obj("""{"type":"turn.started"}"""),
+                obj("""{"type":"assistant.reasoning_delta","session_id":"s1","turn_id":"t1","text":"a"}"""),
+                obj("""{"type":"assistant.reasoning_delta","session_id":"s1","turn_id":"t1","text":"b"}"""),
+                obj("""{"type":"assistant.delta","session_id":"s1","turn_id":"t1","text":"x"}"""),
+                obj("""{"type":"assistant.reasoning_delta","session_id":"s1","turn_id":"t1","text":"c"}"""),
+                obj("""{"type":"assistant.reasoning_delta","session_id":"s1","turn_id":"t1","text":"d"}"""),
+                obj("""{"type":"turn.started","session_id":"s1","turn_id":"t1"}"""),
             ),
             batchEpoch = 1,
         )
         assertTrue(accepted)
         assertEquals(
-            listOf("reasoning:ab", "delta:x", "reasoning:cd", "applied:\"turn.started\""),
+            listOf("reasoning:ab", "delta:x", "reasoning:cd", "applied:TurnStarted"),
             order,
         )
     }
@@ -222,7 +324,7 @@ class ProtocolEventDecoderTest {
         val deltas = mutableListOf<String>()
         val reasoning = mutableListOf<String>()
         val decoder = ProtocolEventDecoder(
-            canAcceptDelta = { event -> event["type"].toString() != "\"assistant.reasoning_delta\"" },
+            canAcceptDelta = { sessionId -> sessionId == "s1" },
             appendDelta = { deltas += it },
             appendReasoning = { reasoning += it },
             isStaleBatch = { _, _ -> false },
@@ -230,9 +332,9 @@ class ProtocolEventDecoderTest {
         )
         val accepted = decoder.applyEvents(
             listOf(
-                obj("""{"type":"assistant.delta","text":"hi"}"""),
-                obj("""{"type":"assistant.reasoning_delta","text":"no"}"""),
-                obj("""{"type":"assistant.delta","text":"yo"}"""),
+                obj("""{"type":"assistant.delta","session_id":"s1","turn_id":"t1","text":"hi"}"""),
+                obj("""{"type":"assistant.reasoning_delta","session_id":"s2","turn_id":"t1","text":"no"}"""),
+                obj("""{"type":"assistant.delta","session_id":"s1","turn_id":"t1","text":"yo"}"""),
             ),
             batchEpoch = 1,
         )
@@ -242,53 +344,80 @@ class ProtocolEventDecoderTest {
     }
 
     @Test
-    fun batchDecoderDropsStaleBatchNonDeltaEvents() {
+    fun batchDecoderDropsMalformedAndUnknownEventsWithoutLiveness() {
         val applied = mutableListOf<String>()
         val decoder = ProtocolEventDecoder(
             canAcceptDelta = { true },
             appendDelta = {},
             appendReasoning = {},
-            isStaleBatch = { _, _ -> true },
-            applyEvent = { event -> applied += event["type"].toString(); true },
+            isStaleBatch = { _, _ -> false },
+            applyEvent = { event ->
+                applied += event::class.simpleName.orEmpty()
+                true
+            },
         )
         val accepted = decoder.applyEvents(
-            listOf(obj("""{"type":"approval.requested","session_id":"s1"}""")),
-            batchEpoch = 0,
+            listOf(
+                obj("""{"type":"assistant.delta","session_id":"s1"}"""),
+                obj("""{"type":"unknown.future","session_id":"s1"}"""),
+                obj("""{"type":"bridge.overflow"}"""),
+            ),
+            batchEpoch = 1,
         )
         assertFalse(accepted)
         assertTrue(applied.isEmpty())
     }
 
     @Test
-    fun eventContextUpdateReadsTopLevelContext() {
-        assertEquals(
-            0 to 500L,
-            eventContextUpdate(obj("""{"type":"assistant.message","context":{"percent":0,"used_tokens":500,"window":128000}}""")),
+    fun batchDecoderDropsStaleBatchNonDeltaEvents() {
+        val applied = mutableListOf<String>()
+        var seenStaleSession: String? = null
+        val decoder = ProtocolEventDecoder(
+            canAcceptDelta = { true },
+            appendDelta = {},
+            appendReasoning = {},
+            isStaleBatch = { _, sessionId ->
+                seenStaleSession = sessionId
+                true
+            },
+            applyEvent = { event ->
+                applied += event::class.simpleName.orEmpty()
+                true
+            },
         )
-        // Legacy nested data.context shape is gone.
-        assertNull(
-            eventContextUpdate(obj("""{"type":"assistant.message","data":{"context":{"percent":3,"used_tokens":999}}}""")),
+        val accepted = decoder.applyEvents(
+            listOf(
+                obj(
+                    """{"type":"approval.requested","request_id":"r1","session_id":"s1","call_id":"c1",""" +
+                        """"tool":"bash","summary":"run"}""",
+                ),
+            ),
+            batchEpoch = 0,
         )
-        assertEquals(
-            5 to null,
-            eventContextUpdate(obj("""{"type":"assistant.message","context":{"percent":5}}""")),
-        )
+        assertFalse(accepted)
+        assertTrue(applied.isEmpty())
+        assertEquals("s1", seenStaleSession)
     }
 
     @Test
-    fun eventContextUpdateRecomputesPercentFromWindowAndIgnoresAbsentContext() {
-        // Engine percent absent but window present: integer math
-        // (500*100/128000 truncates to 0, tokens still reported).
+    fun eventContextReadsDtoContextAndRecomputesPercent() {
         assertEquals(
             0 to 500L,
-            eventContextUpdate(obj("""{"context":{"used_tokens":500,"window":128000}}""")),
+            contextUpdate(ContextUsage(usedTokens = 500L, window = 128_000L, percent = null)),
         )
-        // Window-less context: percent stays null (unknown).
+        assertEquals(
+            0 to 500L,
+            contextUpdate(ContextUsage(usedTokens = 500L, window = 128_000L, percent = 0)),
+        )
+        assertEquals(
+            5 to 500L,
+            contextUpdate(ContextUsage(usedTokens = 500L, window = 128_000L, percent = 5)),
+        )
         assertEquals(
             null to 500L,
-            eventContextUpdate(obj("""{"context":{"used_tokens":500}}""")),
+            contextUpdate(ContextUsage(usedTokens = 500L, window = null, percent = null)),
         )
-        assertNull(eventContextUpdate(obj("""{"type":"turn.finished"}""")))
+        assertNull(contextUpdate(null))
     }
 
     @Test
@@ -298,70 +427,6 @@ class ProtocolEventDecoderTest {
         assertFalse(sessionStatusConfirmsStale(stale.copy(running = true)))
         assertFalse(sessionStatusConfirmsStale(stale.copy(matched = false)))
         assertFalse(sessionStatusConfirmsStale(null))
-    }
-    @Test
-    fun decodeAssistantMessageReadsGeneratedFieldsAndToleratesExtras() {
-        val decoded = decodeAssistantMessage(
-            obj(
-                """{"type":"assistant.message","session_id":"s1","seq":7,"ts":100,"turn_id":"t1",""" +
-                    """"text":"hi","reasoning":"think","model":"gpt-x",""" +
-                    """"tool_calls":[{"id":"c1","name":"bash","arguments":{"cmd":"ls"}}],""" +
-                    """"usage":{"input_tokens":10,"output_tokens":3,"cache_read_tokens":7,""" +
-                    """"cache_write_tokens":4,"duration_ms":50,"cost":0.25,"premium_requests":2},""" +
-                    """"unknown_future_field":true}""",
-            ),
-        )
-        assertNotNull(decoded)
-        assertEquals("gpt-x", decoded!!.model)
-        assertEquals("hi", decoded.text)
-        assertEquals(7L, decoded.seq)
-        assertEquals(50L, decoded.usage?.durationMs)
-        assertEquals("c1", decoded.toolCalls.single().id)
-        assertEquals("bash", decoded.toolCalls.single().name)
-        // Malformed frames fail DTO decoding (callers drop them).
-        assertNull(decodeAssistantMessage(obj("""{"type":"assistant.message","text":"hi"}""")))
-    }
-
-    @Test
-    fun decodeToolResultReadsDurationAndToleratesExtras() {
-        val decoded = decodeToolResult(
-            obj(
-                """{"type":"tool.result","session_id":"s1","seq":9,"ts":200,"call_id":"c1",""" +
-                    """"ok":true,"content":"done","duration_ms":1234,"future_field":1}""",
-            ),
-        )
-        assertNotNull(decoded)
-        assertEquals(1234L, decoded!!.durationMs)
-        assertTrue(decoded.ok)
-        assertEquals("done", decoded.content)
-        assertNull(decodeToolResult(obj("""{"type":"tool.result","ok":true}""")))
-    }
-
-    @Test
-    fun decodeToolResultMapsErrorAndRejectsMalformedFrames() {
-        val failed = decodeToolResult(
-            obj(
-                """{"type":"tool.result","session_id":"s1","seq":9,"ts":200,"call_id":"c1",""" +
-                    """"ok":false,"error":{"code":"Internal","message":"boom"},"truncated":true}""",
-            ),
-        )
-        assertNotNull(failed)
-        assertFalse(failed!!.ok)
-        assertTrue(failed.truncated)
-        assertEquals(ErrorCode.Internal, failed.error?.code)
-        assertEquals("boom", failed.error?.message)
-        // Missing/wrong-typed required fields fail decoding; the
-        // caller drops the event instead of reading flat fields.
-        assertNull(
-            decodeToolResult(
-                obj("""{"type":"tool.result","session_id":"s1","seq":9,"ts":200,"call_id":"c1"}"""),
-            ),
-        )
-        assertNull(
-            decodeToolResult(
-                obj("""{"type":"tool.result","session_id":"s1","seq":9,"ts":200,"call_id":"c1","ok":"not-a-bool"}"""),
-            ),
-        )
     }
 
     @Test
@@ -450,19 +515,4 @@ class ProtocolEventDecoderTest {
         assertNull(noUsage.premiumRequests)
         assertNull(noUsage.durationMs)
     }
-
-    @Test
-    fun contextUpdateReadsDtoContext() {
-        // Engine percent absent: recomputed from used/window.
-        assertEquals(
-            0 to 500L,
-            contextUpdate(ContextUsage(usedTokens = 500L, window = 128_000L, percent = null)),
-        )
-        assertEquals(
-            5 to 500L,
-            contextUpdate(ContextUsage(usedTokens = 500L, window = 128_000L, percent = 5)),
-        )
-        assertNull(contextUpdate(null))
-    }
-
 }

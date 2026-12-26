@@ -19,14 +19,11 @@ Baseline: HEAD `392f62d9` at the time of recording, which already includes
 Android items below must be re-verified against that commit before any
 reimplementation; work already present there is not duplicated.
 
-Status of this record: plan, not a completion claim. The only items landed
-together with this record are the Wave 0 CI gates in
-`.github/workflows/android-apk.yml` (`android-unit-tests` added to
-`agent-apk.needs`; `-p pi-ast` added to the host nextest run) and the
-duplicate `updated:` frontmatter fix in
-`docs/status/eval-magics-decision-brief.md` and
-`docs/status/read-offset-decision-brief.md`. All Android/Rust critical items
-and Waves 1–4 below remain pending until their own steps land them.
+Status of this record (updated 2026-12-27 after Wave 0/1 closeout):
+**Wave 0 and Wave 1 are closed** at HEAD `55ae12ff`/`bd8e259e` (see
+"Wave 0–1 closeout" below). Waves 2–4 remain pending until their own
+steps land them; the Wave 4 `targetSdk > 28` raise remains deferred by
+explicit user decision.
 
 ## 1. Fixed product decisions (do not re-ask)
 
@@ -205,7 +202,38 @@ step must reconcile both texts when it lands.
   `read-offset-decision-brief.md`. **Done with this record.**
 - Update `design-patterns.md`, `deferred-implementation-plan.md`,
   `patterns.md`, `review-registry.md`, `chat-containers-unification.md`.
-  Pending; owned by the Wave 1 docs step, described from HEAD facts only.
+  **Done (2026-12-27, HEAD `bd8e259e`)**; facts described from code at
+  that HEAD, historical notes retained.
+
+### Wave 0–1 closeout (2026-12-27)
+
+- CI gates landed: `android-unit-tests` in `agent-apk.needs`, `-p pi-ast`
+  in host nextest, `gen-protocol-dto.py --check` +
+  `enumerate-contracts.py --check` gated; `check-docs.py` green.
+- Android critical + UI/perf/cleanup landed: single-card Ask, Write
+  filename/mono, MESSAGE/Glob/Todo/RU localization parity, `sessionStats`/
+  `model`/`duration_ms` propagation, `ACTION_STOP` routing + disconnect,
+  `ModelPickerPreferences` corruption handler, `RouterScreen` lifecycle +
+  `openCodeKey`, `BlockStack` removal, `normalizedFontWeight` on remaining
+  direct weights, `detailsJson` parse-once, dead-code cleanup.
+- Live-event path now decodes every generated `AgentEvent` at
+  `ProtocolEventDecoder.decodeAgentEvent` and dispatches typed events in
+  `AgentChatViewModel.applyEvent`/`AskCoordinator` (manual raw event
+  field parsing removed; malformed/legacy `data.*`/camelCase frames are
+  dropped, not reconstructed). `bridge.overflow` stays a raw marker
+  stripped before DTO decode.
+- Rust core Wave 0/1 landed: DuckDuckGo search fallback, LF normalization,
+  `ensure_only_keys` object check + limits, `KNOWN_TOOLS` via registry,
+  `AskQuestion.hint`, approval/ask background retention, eval_kernel
+  session-mode default + pure-Python Q4 surface, store fast paths
+  (`BlobStore::gc_unreferenced` keeps its 60 s grace/trash safety by
+  design), `turn_loop` `Arc<Vec<Message>>` mirror (no per-step message
+  clones), router cache keys without full base64 hashing.
+- Documented residuals (not blockers for Wave 2): `Tap-to-viewer` final
+  pass in `BlockContainers.kt` has no automated Compose UI test (manual/
+  instrumented check only); `TurnDigest`/`ChatTimelineComponents` unit
+  tests cover logic but not device rendering; a few legacy terminology in
+  older historical docs remains marked as history.
 
 ## 5. Wave 2 — Phase 2 Core Hardening (PR 2.1–PR 2.5)
 

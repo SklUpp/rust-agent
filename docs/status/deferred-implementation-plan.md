@@ -234,9 +234,10 @@ tabs, Markdown trailing spaces preserved). Local ktlint uses
     marks `SessionSnapshot.timeline` with tolerant
     `TimelineItemListSerializer` (unknown/future kinds skip per row; one
     regression test covers known+unknown mix); explicit decode type args
-    fixed in `ProtocolDtosTest`. Residuals: live-event path still
-    JsonObject (C3 follow-up), legacy models.list alias tolerance dropped,
-    unknown timeline rows skip silently (old path logged).
+    fixed in `ProtocolDtosTest`. Residuals: legacy models.list alias
+    tolerance dropped, unknown timeline rows skip silently (old path
+    logged); live-event path migrated to generated `AgentEvent` in
+    Wave 1 closeout (2026-12-27, see `unified-continuation-plan.md`).
 
 - **Previously reviewed locally, now pushed in `492f340d`**:
   - C1b-2a summarize/OCP seam `bf6c99f4` + `80787d16` —

@@ -119,7 +119,7 @@ L11b legacy feature closure ── after D1; only UI/local domain helpers migrat
 - **Acceptance:** engine tests green in CI; new test per contract (cwd, todo default, unknown fields, offset, policy overrides).
 - **Risks:** offset migration, unknown-fields compatibility, compaction regressions on long sessions.
 
-## L4 — Typed IPC (Rust protocol → Kotlin DTO) — DONE (C2; live-event JsonObject — остаточный C3-хвост)
+## L4 — Typed IPC (Rust protocol → Kotlin DTO) — DONE (C2; live events migrated in Wave 1 closeout 2026-12-27)
 
 - **Goal:** remove manual `JsonObject` parsing of responses/events and the one-way schema.
 - **Files:** `crates/aragent-engine/src/{protocol.rs,engine.rs,domain.rs}`, `scripts/gen-protocol-dto.py`,

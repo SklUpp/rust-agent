@@ -533,11 +533,20 @@ class ViewModelContractTest {
     }
 
     @Test
-    fun eventCallIdBlankPayloadIsIgnored() {
-        assertEquals("c1", eventCallId(obj("""{"call_id":"c1"}""")))
-        assertNull(eventCallId(obj("""{"call_id":"  "}""")))
-        assertNull(eventCallId(obj("""{"call_id":""}""")))
-        assertNull(eventCallId(obj("""{"type":"tool.result"}""")))
+    fun typedEventMetadataMapsSessionAndDurableWatermark() {
+        val assistant = AgentEvent.AssistantMessage(
+            sessionId = "s1", seq = 7, ts = 100, turnId = "t1", text = "hi",
+        )
+        assertEquals("s1", assistant.sessionIdOrNull())
+        assertEquals(7L, assistant.durableSeqOrNull())
+        val delta = AgentEvent.AssistantDelta(sessionId = "s1", turnId = "t1", text = "hi")
+        assertEquals("s1", delta.sessionIdOrNull())
+        assertNull(delta.durableSeqOrNull())
+        val renamed = AgentEvent.SessionRenamed(sessionId = "s1", seq = 11, ts = 220, title = "New")
+        assertNull(renamed.durableSeqOrNull())
+        val rewound = AgentEvent.SessionRewound(sessionId = "s1", targetSeq = 5)
+        assertEquals("s1", rewound.sessionIdOrNull())
+        assertNull(rewound.durableSeqOrNull())
     }
 
     @Test

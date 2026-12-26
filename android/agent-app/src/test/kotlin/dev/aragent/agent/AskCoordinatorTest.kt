@@ -6,10 +6,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -74,10 +72,19 @@ class AskCoordinatorTest {
         assertSame(queue, removeApprovalsForCall(queue, "   "))
     }
 
-    private fun askEvent(requestId: String): JsonObject =
-        Json.parseToJsonElement(
-            """{"request_id":"$requestId","call_id":"c","questions":[{"id":"q1","question":"Q?","options":[{"label":"x"}]}]}""",
-        ).jsonObject
+    private fun askEvent(requestId: String): AgentEvent.AskRequested =
+        AgentEvent.AskRequested(
+            requestId = requestId,
+            sessionId = "s1",
+            callId = "c",
+            questions = listOf(
+                AskQuestion(
+                    id = "q1",
+                    question = "Q?",
+                    options = listOf(AskOption(label = "x")),
+                ),
+            ),
+        )
 
     private fun errorResponse() = JsonObject(mapOf("ok" to JsonPrimitive(false), "error" to JsonPrimitive("boom")))
 
@@ -193,7 +200,12 @@ class AskCoordinatorTest {
         // Malformed ask event (no parsable questions) while B is pending:
         // auto-cancel is sent, but its outcome must never touch state.
         coordinator.onAskRequested(
-            Json.parseToJsonElement("""{"request_id":"m1","call_id":"c","questions":[]}""").jsonObject,
+            AgentEvent.AskRequested(
+                requestId = "m1",
+                sessionId = "s1",
+                callId = "c",
+                questions = emptyList(),
+            ),
         )
         coordinator.respondAsk(listOf(UiAskAnswer(id = "q1", selectedOptions = listOf("x"))), cancelled = false)
         malformedGate.complete(errorResponse())

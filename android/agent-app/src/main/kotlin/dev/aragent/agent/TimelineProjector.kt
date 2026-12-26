@@ -253,9 +253,8 @@ internal data class ReplayTimelineResult(
     val messageSeqById: Map<String, Long> = emptyMap(),
 )
 
-/** Typed-attachment mapping mirroring [parseAttachmentEntry]
- *  (blank kind/mime/data skipped, elided sentinel kept shell-only),
- *  capped like [parseAttachments]. */
+/** Typed-attachment mapping (blank kind/mime/data skipped, elided
+ *  sentinel kept shell-only), capped at MAX_PENDING_ATTACHMENTS. */
 internal fun List<Attachment>.toUiAttachments(): List<UiAttachment> =
     mapNotNull { it.toUiAttachmentOrNull() }.take(MAX_PENDING_ATTACHMENTS)
 
@@ -271,15 +270,6 @@ internal fun Attachment.toUiAttachmentOrNull(): UiAttachment? {
 
 internal const val MAX_ARGS_SUMMARY_CHARS = 80
 
-internal fun toolResultText(ok: Boolean, content: String?, error: JsonObject?): String {
-    if (ok) return content.orEmpty().ifBlank { "ok" }
-    val code = error?.stringOrNull("code")
-    val message = error?.stringOrNull("message")
-    return listOfNotNull(code, message, content).joinToString(": ").ifBlank { "tool failed" }
-}
-
-/** Typed-error overload for snapshot rows; mirrors the JsonObject
- *  version above (live `tool.result` events still carry JsonObject). */
 internal fun toolResultText(ok: Boolean, content: String?, error: ApiError?): String {
     if (ok) return content.orEmpty().ifBlank { "ok" }
     return listOfNotNull(error?.code?.name, error?.message, content)

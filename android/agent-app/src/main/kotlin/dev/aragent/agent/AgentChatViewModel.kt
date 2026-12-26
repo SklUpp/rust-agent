@@ -1994,22 +1994,14 @@ class AgentChatViewModel(
     private fun applyEvents(events: List<JsonObject>, batchEpoch: Long): Boolean =
         eventDecoder.applyEvents(events, batchEpoch)
 
-    private fun canAcceptAssistantDelta(event: JsonObject): Boolean {
+    private fun canAcceptAssistantDelta(sessionId: String): Boolean {
         val state = _state.value
         return deltaFenceAccepts(
-            eventSessionId = event.stringOrNull("session_id"),
+            eventSessionId = sessionId,
             activeSessionId = state.sessionId,
             running = state.running,
             activeTurnStarted = activeTurnStarted,
         )
-    }
-
-    /** Applies an event's `context` object (when present) to the
-     *  status-bar percent + used tokens. A present object with a
-     *  null percent (the engine had no window for the model)
-     *  clears the percent, as the former inline handler did. */
-    private fun applyEventContext(event: JsonObject) {
-        applyContextUpdate(eventContextUpdate(event))
     }
 
     /** Applies a decoded `context` update (when present) to the
@@ -2023,11 +2015,10 @@ class AgentChatViewModel(
         }
     }
 
-
-    private fun acceptDurableEvent(event: JsonObject): Boolean {
+    private fun acceptDurableEvent(event: AgentEvent): Boolean {
         val state = _state.value
         val sessionId = state.sessionId
-        val seq = event.longOrNull("seq")
+        val seq = event.durableSeqOrNull()
         if (sessionId != null && state.connected && lastReplayedSessionId == sessionId) {
             if (durableSeqIgnored(seq, lastReplayedSeq)) return false
             if (seq != null) {
@@ -2082,8 +2073,8 @@ class AgentChatViewModel(
      *  ignored (other session, suppressed, duplicate durable seq,
      *  unknown type, or a blank-payload early exit) so the poll loop's
      *  liveness only counts accepted events. */
-    private fun applyEvent(event: JsonObject): Boolean {
-        val eventSession = event.stringOrNull("session_id")
+    private fun applyEvent(event: AgentEvent): Boolean {
+        val eventSession = event.sessionIdOrNull()
         if (
             eventSessionIgnored(
                 eventSession,
@@ -2093,10 +2084,9 @@ class AgentChatViewModel(
         ) {
             return false
         }
-        val type = event.stringOrNull("type") ?: return false
-        if (isDurableEventType(type) && !acceptDurableEvent(event)) return false
-        when (type) {
-            "turn.started" -> {
+        if (event.durableSeqOrNull() != null && !acceptDurableEvent(event)) return false
+        when (event) {
+            is AgentEvent.TurnStarted -> {
                 activeTurnStarted = true
                 // A cancel can be requested after sendMessage but before this event
                 // is polled; keep `cancelling` until turn.finished or cancel failure.
@@ -2109,30 +2099,29 @@ class AgentChatViewModel(
                     )
                 }
             }
-            "assistant.delta" -> {
-                if (canAcceptAssistantDelta(event)) {
-                    val delta = event.stringOrNull("text").orEmpty()
-                    if (delta.isNotEmpty()) appendAssistantDelta(delta)
+            is AgentEvent.AssistantDelta -> {
+                if (canAcceptAssistantDelta(event.sessionId)) {
+                    if (event.text.isNotEmpty()) appendAssistantDelta(event.text)
                 }
             }
-            "assistant.reasoning_delta" -> {
-                if (canAcceptAssistantDelta(event)) {
-                    val delta = event.stringOrNull("text").orEmpty()
-                    if (delta.isNotEmpty()) appendAssistantReasoning(delta)
+            is AgentEvent.AssistantReasoningDelta -> {
+                if (canAcceptAssistantDelta(event.sessionId)) {
+                    if (event.text.isNotEmpty()) appendAssistantReasoning(event.text)
                 }
             }
-            "user.message" -> {
-                val promptId = event.stringOrNull("prompt_id")
+            is AgentEvent.UserMessage -> {
+                val promptId = event.promptId
                 val optimisticId = promptId?.let { "user-$it" }
-                val seq = event.longOrNull("seq")
-                val turnId = event.stringOrNull("turn_id").orEmpty()
-                val liveAttachments = parseAttachments(event["attachments"])
+                val seq = event.seq
+                val turnId = event.turnId
+                val liveAttachments = event.attachments
+                    .toUiAttachments()
                     .map { it.toChatAttachment() }
-                if (seq != null && optimisticId != null) {
+                if (optimisticId != null) {
                     messageSeqById[optimisticId] = seq
                 }
                 val fallbackId = "user-seq-$seq"
-                if (seq != null && optimisticId == null) {
+                if (optimisticId == null) {
                     messageSeqById[fallbackId] = seq
                 }
                 _state.update { state ->
@@ -2156,7 +2145,7 @@ class AgentChatViewModel(
                             timeline = state.timeline.toMutableList().apply {
                                 this[existingIndex] = entry.copy(
                                     message = entry.message.copy(
-                                        seq = seq ?: entry.message.seq,
+                                        seq = seq,
                                         turnId = turnId.ifBlank { entry.message.turnId },
                                         attachments = if (entry.message.attachments.isEmpty()) {
                                             liveAttachments
@@ -2182,8 +2171,8 @@ class AgentChatViewModel(
                                 ChatMessage(
                                     id = messageId,
                                     role = "user",
-                                    text = event.stringOrNull("text").orEmpty(),
-                                    createdAt = eventTimestamp(event),
+                                    text = event.text,
+                                    createdAt = event.ts.takeIf { it > 0L },
                                     seq = seq,
                                     turnId = turnId,
                                     attachments = liveAttachments,
@@ -2193,12 +2182,8 @@ class AgentChatViewModel(
                     }
                 }
             }
-            "assistant.message" -> {
-                // Generated DTO is authoritative: a frame that
-                // fails AgentEvent.AssistantMessage decoding is
-                // dropped, never reconstructed from flat fields.
-                // The legacy nested `data.*` shape is gone.
-                val decoded = decodeAssistantMessage(event) ?: return false
+            is AgentEvent.AssistantMessage -> {
+                val decoded = event
                 val text = decoded.text
                 val reasoning = decoded.reasoning.takeIf { it.isNotEmpty() }
                 val usage = decoded.usage?.toAssistantUsage()
@@ -2297,14 +2282,18 @@ class AgentChatViewModel(
                 applyContextUpdate(contextUpdate(decoded.context))
                 currentAssistantMessageId = null
             }
-            "tool.started" -> {
-                val callId = eventCallId(event) ?: return false
-                val name = event.stringOrNull("name")?.takeIf { it.isNotBlank() } ?: "tool"
-                val eventArgs = event["arguments"]?.let { if (it is kotlinx.serialization.json.JsonNull) "" else it.toString() }.orEmpty()
+            is AgentEvent.ToolStarted -> {
+                val callId = event.callId.takeIf { it.isNotBlank() } ?: return false
+                val name = event.name.takeIf { it.isNotBlank() } ?: "tool"
+                val eventArgs = if (event.arguments is kotlinx.serialization.json.JsonNull) {
+                    ""
+                } else {
+                    event.arguments.toString()
+                }
                 rememberToolCall(callId, name, eventArgs.takeIf { it.isNotBlank() })
                 val args = eventArgs.ifBlank { knownToolCalls[callId]?.args.orEmpty() }
-                val eventSummary = event.stringOrNull("args_summary").orEmpty()
-                val startedAt = eventTimestamp(event) ?: nowMs()
+                val eventSummary = event.argsSummary
+                val startedAt = event.ts?.takeIf { it > 0L } ?: nowMs()
                 _state.update { state ->
                     val tool = ToolRun(
                         id = callId,
@@ -2321,7 +2310,7 @@ class AgentChatViewModel(
                     state.copy(timeline = upsertTool(state.timeline, tool))
                 }
             }
-            "tool.update" -> {
+            is AgentEvent.ToolUpdate -> {
                 // Live delta chunk from a still-running tool (engine
                 // `tool.update`, emitted between tool.started and the
                 // durable tool.result): append keyed by call_id onto
@@ -2330,8 +2319,8 @@ class AgentChatViewModel(
                 // and clears partialOutput. The row lookup (not arrival
                 // order) is what makes this safe if updates for
                 // concurrent calls interleave.
-                val callId = eventCallId(event) ?: return false
-                val text = event.stringOrNull("text").orEmpty()
+                val callId = event.callId.takeIf { it.isNotBlank() } ?: return false
+                val text = event.text
                 if (text.isEmpty()) return false
                 _state.update { state ->
                     val index = state.timeline.indexOfFirst {
@@ -2364,7 +2353,7 @@ class AgentChatViewModel(
                     }
                 }
             }
-            "tool.arguments_delta" -> {
+            is AgentEvent.ToolArgumentsDelta -> {
                 // Ephemeral streamed-arguments preview (engine
                 // `tool.arguments_delta`, emitted while the model is
                 // still streaming the call, before assistant.message /
@@ -2380,12 +2369,12 @@ class AgentChatViewModel(
                 // stripping in the card layer). The durable
                 // assistant.message args / tool.started / tool.result
                 // stay authoritative and clear the preview.
-                val turnId = event.stringOrNull("turn_id").orEmpty()
-                val slot = event.longOrNull("slot") ?: 0L
-                val attempt = event.longOrNull("attempt") ?: 0L
-                val fragment = event.stringOrNull("arguments_delta").orEmpty()
-                val callId = event.stringOrNull("call_id")?.takeIf { it.isNotBlank() }
-                val name = event.stringOrNull("name")?.takeIf { it.isNotBlank() }
+                val turnId = event.turnId
+                val slot = event.slot
+                val attempt = event.attempt.toLong()
+                val fragment = event.argumentsDelta
+                val callId = event.callId.takeIf { it.isNotBlank() }
+                val name = event.name.takeIf { it.isNotBlank() }
                 if (fragment.isEmpty() && callId == null) return false
                 val key = "$turnId|$attempt|$slot"
                 if (callId == null) {
@@ -2454,12 +2443,8 @@ class AgentChatViewModel(
                     }
                 }
             }
-            "tool.result" -> {
-                // Generated DTO is authoritative (as for
-                // assistant.message): a frame that fails ToolResult
-                // decoding is dropped, never reconstructed from
-                // flat fields.
-                val decodedResult = decodeToolResult(event) ?: return false
+            is AgentEvent.ToolResult -> {
+                val decodedResult = event
                 val callId = decodedResult.callId.takeIf { it.isNotBlank() } ?: return false
                 val ok = decodedResult.ok
                 val truncated = decodedResult.truncated
@@ -2556,30 +2541,35 @@ class AgentChatViewModel(
                     )
                 }
             }
-            "approval.requested" -> askCoordinator.onApprovalRequested(event)
-            "ask.requested" -> askCoordinator.onAskRequested(event)
-            "turn.finished" -> {
+            is AgentEvent.ApprovalRequested -> askCoordinator.onApprovalRequested(event)
+            is AgentEvent.AskRequested -> askCoordinator.onAskRequested(event)
+            is AgentEvent.TurnFinished -> {
                 // Turn finished supersedes any in-flight ask response:
                 // a late failure must not resurrect the ask here.
                 askCoordinator.invalidateAsk()
-                val status = event.stringOrNull("status") ?: "completed"
-                val error = event.objectOrNull("error")
-                val reason = event.stringOrNull("reason")
+                val status = when (event.status) {
+                    TurnStatus.Completed -> "completed"
+                    TurnStatus.Cancelled -> "cancelled"
+                    TurnStatus.Failed -> "failed"
+                }
+                val error = event.error
+                val reason = event.reason
+                val errorCode = error?.code?.name
+                val errorMessage = error?.message ?: errorCode
                 if (status == "failed") {
-                    val errorMessage = error?.stringOrNull("message") ?: error?.stringOrNull("code")
                     Log.e(TAG, "turn.finished failed status=$status error=${errorMessage.orEmpty()} reason=${reason.orEmpty()}")
-                } else if (status == "cancelled" || status == "interrupted") {
+                } else if (status == "cancelled") {
                     Log.w(TAG, "turn.finished $status status=$status reason=${reason.orEmpty()}")
                 }
                 activeTurnStarted = false
                 currentAssistantMessageId = null
                 pendingPartialArgs.clear()
-                val noticeCreatedAt = eventTimestamp(event) ?: nowMs()
+                val noticeCreatedAt = event.ts.takeIf { it > 0L } ?: nowMs()
                 _state.update { state ->
                     val notice = timelineProjector.turnNotice(
                         status = status,
-                        errorCode = error?.stringOrNull("code"),
-                        errorMessage = error?.stringOrNull("message"),
+                        errorCode = errorCode,
+                        errorMessage = errorMessage,
                         reason = reason,
                         id = UUID.randomUUID().toString(),
                         createdAt = noticeCreatedAt,
@@ -2605,32 +2595,29 @@ class AgentChatViewModel(
                     state.copy(
                         running = false,
                         cancelling = false,
-                        phase = when (status.lowercase()) {
-                            "completed" -> UiPhase.Completed
-                            "cancelled", "canceled", "interrupted" -> UiPhase.Cancelled
-                            "failed" -> UiPhase.Error
-                            else -> UiPhase.Ready
+                        phase = when (event.status) {
+                            TurnStatus.Completed -> UiPhase.Completed
+                            TurnStatus.Cancelled -> UiPhase.Cancelled
+                            TurnStatus.Failed -> UiPhase.Error
                         },
                         approval = null,
                         pendingApprovals = emptyList(),
                         approvalReceipt = null,
                         approvalSubmitting = false,
-                        ask = if (status.equals("cancelled", true) || status.equals("canceled", true) ||
-                            status.equals("interrupted", true)
-                        ) {
+                        ask = if (event.status == TurnStatus.Cancelled) {
                             state.ask?.copy(cancelled = true)
                         } else {
                             null
                         },
                         askSubmitting = false,
                         timeline = nextTimeline,
-                        rateLimitRetryAfterMs = if (status.equals("failed", ignoreCase = true)) {
-                            error?.longOrNull("retry_after_ms")?.takeIf { it > 0L }
+                        rateLimitRetryAfterMs = if (event.status == TurnStatus.Failed) {
+                            error?.retryAfterMs?.takeIf { it > 0L }
                         } else {
                             null
                         },
-                        rateLimitDeadlineMs = if (status.equals("failed", ignoreCase = true)) {
-                            error?.longOrNull("retry_after_ms")?.takeIf { it > 0L }
+                        rateLimitDeadlineMs = if (event.status == TurnStatus.Failed) {
+                            error?.retryAfterMs?.takeIf { it > 0L }
                                 // Anchor to local receipt time: server ts vs
                                 // device clock skew must not expire/inflate it.
                                 ?.let { nowMs() + it }
@@ -2639,41 +2626,32 @@ class AgentChatViewModel(
                         },
                     )
                 }
-                // Defensive: turn.finished carries no context today
-                // (the percent rides assistant.message), but apply
-                // one if a producer ever adds it.
-                applyEventContext(event)
                 // Cancel clears the engine queue server-side (abort-drop):
                 // reconcile chips against queue.list (source of truth) and
                 // restore dropped texts to the draft.
-                if (status.equals("cancelled", ignoreCase = true) ||
-                    status.equals("canceled", ignoreCase = true) ||
-                    status.equals("interrupted", ignoreCase = true)
-                ) {
+                if (event.status == TurnStatus.Cancelled) {
                     reconcileQueuedPromptsAfterCancel()
                 }
             }
-            "session.renamed" -> {
+            is AgentEvent.SessionRenamed -> {
                 // Durable rename: refresh the sessions-list title from the
                 // event (queued mid-turn renames land here after the turn;
                 // idle renames already set it optimistically — same value).
-                val renamedSessionId = eventSession
-                val newTitle = event.stringOrNull("title")
-                if (renamedSessionId != null && newTitle != null) {
-                    _state.update { state ->
-                        state.copy(
-                            sessions = state.sessions.map { session ->
-                                if (session.id == renamedSessionId) {
-                                    session.copy(title = newTitle)
-                                } else {
-                                    session
-                                }
-                            },
-                        )
-                    }
+                val renamedSessionId = event.sessionId
+                val newTitle = event.title
+                _state.update { state ->
+                    state.copy(
+                        sessions = state.sessions.map { session ->
+                            if (session.id == renamedSessionId) {
+                                session.copy(title = newTitle)
+                            } else {
+                                session
+                            }
+                        },
+                    )
                 }
             }
-            "session.rewound" -> {
+            is AgentEvent.SessionRewound -> {
                 // Journal truncated before target_seq (running turn was
                 // cancelled first). The authoritative timeline + watermark
                 // reset arrive via the session.open reload in
@@ -2700,12 +2678,15 @@ class AgentChatViewModel(
                     )
                 }
             }
-            "session.compacted" -> {
+            is AgentEvent.ContextCompacted -> {
                 val note = timelineProjector.compactionNote(
-                    tokensBefore = event.longOrNull("tokens_before"),
-                    tokensAfter = event.longOrNull("tokens_after"),
+                    // Rust skips zero token fields on the wire; mapping
+                    // non-positive to null preserves the old omitted-field
+                    // "Context compacted" label.
+                    tokensBefore = event.tokensBefore.takeIf { it > 0L },
+                    tokensAfter = event.tokensAfter.takeIf { it > 0L },
                     id = UUID.randomUUID().toString(),
-                    createdAt = eventTimestamp(event) ?: nowMs(),
+                    createdAt = event.ts.takeIf { it > 0L } ?: nowMs(),
                 )
                 _state.update { state ->
                     state.copy(timeline = state.timeline + ChatTimelineItem.Message(note))
@@ -2713,7 +2694,7 @@ class AgentChatViewModel(
                 // Compacted percent drops now, not on the next reply;
                 // a window-less compacted context keeps the prior
                 // percent instead of clearing it mid-session.
-                eventContextUpdate(event)?.let { (percent, usedTokens) ->
+                contextUpdate(event.context)?.let { (percent, usedTokens) ->
                     if (percent != null) {
                         _state.update {
                             it.copy(
@@ -2723,16 +2704,6 @@ class AgentChatViewModel(
                         }
                     }
                 }
-            }
-            else -> {
-                // Unknown/future event type: ignore rendering. A durable
-                // kind (carries seq) unknown to this build is NOT marked
-                // seen above (acceptDurableEvent is gated by
-                // isDurableEventType), but it still needs a branch here
-                // and an entry in isDurableEventType before the new kind
-                // ships - otherwise it stays invisible.
-                Log.w(TAG, "applyEvent: unknown event type=$type seq=${event.longOrNull("seq")} ignored")
-                return false
             }
         }
         return true

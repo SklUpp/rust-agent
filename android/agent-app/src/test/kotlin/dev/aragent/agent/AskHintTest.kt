@@ -3,9 +3,7 @@ package dev.aragent.agent
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -24,9 +22,19 @@ class AskHintTest {
             toolArgs = { "" },
         )
         coordinator.onAskRequested(
-            Json.parseToJsonElement(
-                """{"request_id":"r1","call_id":"c","questions":[{"id":"q1","question":"Q?","hint":"Pick one","options":[{"label":"x"}]}]}""",
-            ).jsonObject,
+            AgentEvent.AskRequested(
+                requestId = "r1",
+                sessionId = "s1",
+                callId = "c",
+                questions = listOf(
+                    AskQuestion(
+                        id = "q1",
+                        question = "Q?",
+                        hint = "Pick one",
+                        options = listOf(AskOption(label = "x")),
+                    ),
+                ),
+            ),
         )
         assertEquals("Pick one", state.value.ask?.questions?.single()?.hint)
     }
@@ -43,9 +51,18 @@ class AskHintTest {
             toolArgs = { "" },
         )
         coordinator.onAskRequested(
-            Json.parseToJsonElement(
-                """{"request_id":"r1","call_id":"c","questions":[{"id":"q1","question":"Q?","options":[{"label":"x"}]}]}""",
-            ).jsonObject,
+            AgentEvent.AskRequested(
+                requestId = "r1",
+                sessionId = "s1",
+                callId = "c",
+                questions = listOf(
+                    AskQuestion(
+                        id = "q1",
+                        question = "Q?",
+                        options = listOf(AskOption(label = "x")),
+                    ),
+                ),
+            ),
         )
         assertEquals("", state.value.ask?.questions?.single()?.hint)
     }

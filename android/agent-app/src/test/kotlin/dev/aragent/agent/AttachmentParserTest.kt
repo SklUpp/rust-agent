@@ -1,7 +1,5 @@
 package dev.aragent.agent
 
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -9,16 +7,14 @@ import org.junit.Test
 
 class AttachmentParserTest {
 
-    private fun entry(json: String): JsonObject =
-        Json.parseToJsonElement(json) as JsonObject
-
     @Test
     fun elidedSentinelKeepsShellWithEmptyDataForPlaceholder() {
-        val parsed = parseAttachmentEntry(
-            entry(
-                """{"kind":"image","mime":"image/png","name":"big.png","data_base64":"blob:elided"}""",
-            ),
-        )
+        val parsed = Attachment(
+            kind = "image",
+            mime = "image/png",
+            name = "big.png",
+            dataBase64 = "blob:elided",
+        ).toUiAttachmentOrNull()
 
         assertEquals("image", parsed?.kind)
         assertEquals("image/png", parsed?.mime)
@@ -31,26 +27,39 @@ class AttachmentParserTest {
 
     @Test
     fun normalPayloadPassesThroughUnchanged() {
-        val parsed = parseAttachmentEntry(
-            entry(
-                """{"kind":"file","mime":"text/plain","name":"notes.txt","data_base64":"aGVsbG8="}""",
-            ),
-        )
+        val parsed = Attachment(
+            kind = "file",
+            mime = "text/plain",
+            name = "notes.txt",
+            dataBase64 = "aGVsbG8=",
+        ).toUiAttachmentOrNull()
 
         assertEquals("aGVsbG8=", parsed?.dataBase64)
     }
 
     @Test
-    fun missingOrEmptyDataIsSkipped() {
+    fun missingOrEmptyDataAndIdentityAreSkipped() {
+        assertNull(Attachment(kind = "image", mime = "image/png", name = "x.png").toUiAttachmentOrNull())
         assertNull(
-            parseAttachmentEntry(
-                entry("""{"kind":"image","mime":"image/png","name":"x.png"}"""),
-            ),
+            Attachment(
+                kind = "image",
+                mime = "image/png",
+                dataBase64 = "",
+            ).toUiAttachmentOrNull(),
         )
         assertNull(
-            parseAttachmentEntry(
-                entry("""{"kind":"image","mime":"image/png","data_base64":""}"""),
-            ),
+            Attachment(
+                kind = " ",
+                mime = "image/png",
+                dataBase64 = "aGVsbG8=",
+            ).toUiAttachmentOrNull(),
+        )
+        assertNull(
+            Attachment(
+                kind = "file",
+                mime = " ",
+                dataBase64 = "aGVsbG8=",
+            ).toUiAttachmentOrNull(),
         )
     }
 }

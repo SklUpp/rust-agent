@@ -2,10 +2,6 @@ package dev.aragent.agent
 
 import android.util.Log
 import dev.aragent.core.json.boolOrNull
-import dev.aragent.core.json.doubleOrNull
-import dev.aragent.core.json.longOrNull
-import dev.aragent.core.json.objectOrNull
-import dev.aragent.core.json.stringOrNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -38,20 +34,21 @@ internal class AskCoordinator(
     private val onApprovalResolved: (UiApproval) -> Unit = {},
 ) {
 
-    fun onApprovalRequested(event: JsonObject) {
-        val requestId = event.stringOrNull("request_id") ?: return
-        val callId = event.stringOrNull("call_id").orEmpty()
-        val tool = event.stringOrNull("tool") ?: "tool"
-        val summary = event.stringOrNull("summary") ?: ""
-        val eventArgs = event.objectOrNull("arguments")?.toString().orEmpty()
+    fun onApprovalRequested(event: AgentEvent.ApprovalRequested) {
+        val callId = event.callId
+        val eventArgs = if (event.arguments is kotlinx.serialization.json.JsonObject) {
+            event.arguments.toString()
+        } else {
+            ""
+        }
         val args = eventArgs.ifBlank { toolArgs(callId) }
         val approval = UiApproval(
-            requestId = requestId,
-            tool = tool,
-            summary = summary,
+            requestId = event.requestId,
+            tool = event.tool,
+            summary = event.summary,
             callId = callId,
             args = args,
-            requestedAtMs = event.longOrNull("ts") ?: System.currentTimeMillis(),
+            requestedAtMs = event.ts ?: System.currentTimeMillis(),
         )
         state.update { current ->
             // Engine holds up to MAX_PENDING_APPROVALS concurrently
@@ -136,39 +133,36 @@ internal class AskCoordinator(
         }
     }
 
-    fun onAskRequested(event: JsonObject) {
-        val requestId = event.stringOrNull("request_id") ?: return
-        val callId = event.stringOrNull("call_id").orEmpty()
-        val rawQuestions = event["questions"] as? kotlinx.serialization.json.JsonArray
-        val questions = rawQuestions?.mapNotNull { element ->
-            val obj = element as? JsonObject ?: return@mapNotNull null
-            val qid = obj.stringOrNull("id") ?: return@mapNotNull null
-            val qtext = obj.stringOrNull("question") ?: return@mapNotNull null
-            val rawOptions = obj["options"] as? kotlinx.serialization.json.JsonArray
-            val options = rawOptions?.mapNotNull { opt ->
-                val o = opt as? JsonObject ?: return@mapNotNull null
-                val label = o.stringOrNull("label") ?: return@mapNotNull null
-                UiAskOption(
-                    label = label,
-                    description = o.stringOrNull("description").orEmpty(),
-                    preview = o.stringOrNull("preview").orEmpty(),
-                )
-            }.orEmpty()
+    fun onAskRequested(event: AgentEvent.AskRequested) {
+        val requestId = event.requestId
+        val callId = event.callId
+        val questions = event.questions.map { question ->
             UiAskQuestion(
-                id = qid,
-                question = qtext,
-                header = obj.stringOrNull("header").orEmpty(),
-                hint = obj.stringOrNull("hint").orEmpty(),
-                options = options,
-                multi = obj.boolOrNull("multi") ?: false,
-                recommended = obj.doubleOrNull("recommended")?.toInt(),
+                id = question.id,
+                question = question.question,
+                header = question.header.orEmpty(),
+                hint = question.hint.orEmpty(),
+                options = question.options.map { option ->
+                    UiAskOption(
+                        label = option.label,
+                        description = option.description.orEmpty(),
+                        preview = option.preview.orEmpty(),
+                    )
+                },
+                multi = question.multi,
+                recommended = question.recommended?.toInt(),
             )
-        }.orEmpty()
+        }
         if (questions.isNotEmpty()) {
             askGeneration++
             state.update {
                 it.copy(
-                    ask = UiAsk(requestId = requestId, callId = callId, questions = questions, requestedAtMs = event.longOrNull("ts") ?: System.currentTimeMillis()),
+                    ask = UiAsk(
+                        requestId = requestId,
+                        callId = callId,
+                        questions = questions,
+                        requestedAtMs = event.ts ?: System.currentTimeMillis(),
+                    ),
                     askSubmitting = false,
                 )
             }

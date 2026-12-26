@@ -1,32 +1,26 @@
 package dev.aragent.agent
 
 import android.util.Log
-import dev.aragent.core.json.longOrNull
 import dev.aragent.core.json.objectOrNull
 import dev.aragent.core.json.stringOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
 /**
- * Live-event decoding boundary extracted from the ViewModel. The
- * typed RPC results decode via `ProtocolDtos`; durable live kinds
- * with generated DTOs (`assistant.message`, `tool.result`) decode
- * DTO-only — a frame that fails DTO decoding is ignored by the
- * caller, never reconstructed from flat fields — while the remaining
- * live kinds stay JsonObject-backed (events arrive untyped from
- * the bridge drain), so this unit owns: event-type classification
- * (durable vs ephemeral), the delta/session/durable-seq fences,
- * per-event scalar extraction (timestamps, call ids, context,
- * attachments), assistant-message session-stats folding, RPC
- * response error decoding, and the batch dispatch loop that
- * coalesces assistant deltas and guards stale rewind batches
- * before handing each event to the state's handler.
+ * Live-event decoding boundary extracted from the ViewModel. Every
+ * non-overflow live event decodes through the generated `AgentEvent`
+ * DTOs from `ProtocolDtos`; a frame that fails DTO decoding is
+ * dropped, never reconstructed from flat fields. This unit owns:
+ * generated-event decoding, event-type classification (durable vs
+ * ephemeral), the delta/session/durable-seq fences, assistant-message
+ * session-stats folding, RPC response error decoding, and the batch
+ * dispatch loop that coalesces assistant deltas and guards stale
+ * rewind batches before handing each typed event to the state's
+ * handler.
  */
 internal val DURABLE_EVENT_TYPE_MARKERS = listOf(
     "\"assistant.message\"",
@@ -87,10 +81,36 @@ internal fun eventSessionIgnored(
 internal fun durableSeqIgnored(seq: Long?, lastReplayedSeq: Long): Boolean =
     seq != null && seq <= lastReplayedSeq
 
-/** Non-blank `call_id` of a tool event, or null (event ignored by
- *  its branch) when missing/blank. */
-internal fun eventCallId(event: JsonObject): String? =
-    event.stringOrNull("call_id")?.takeIf { it.isNotBlank() }
+/** Session that owns [this] event; all generated live variants carry it. */
+internal fun AgentEvent.sessionIdOrNull(): String = when (this) {
+    is AgentEvent.TurnStarted -> sessionId
+    is AgentEvent.AssistantDelta -> sessionId
+    is AgentEvent.AssistantReasoningDelta -> sessionId
+    is AgentEvent.AssistantMessage -> sessionId
+    is AgentEvent.UserMessage -> sessionId
+    is AgentEvent.ToolStarted -> sessionId
+    is AgentEvent.ToolUpdate -> sessionId
+    is AgentEvent.ToolArgumentsDelta -> sessionId
+    is AgentEvent.ToolResult -> sessionId
+    is AgentEvent.ApprovalRequested -> sessionId
+    is AgentEvent.AskRequested -> sessionId
+    is AgentEvent.TurnFinished -> sessionId
+    is AgentEvent.SessionRenamed -> sessionId
+    is AgentEvent.SessionRewound -> sessionId
+    is AgentEvent.ContextCompacted -> sessionId
+}
+
+/** Durable journal seq carried by the five watermarked live kinds;
+ *  null for ephemeral events (including session.renamed, whose seq
+ *  is not a replay watermark source). */
+internal fun AgentEvent.durableSeqOrNull(): Long? = when (this) {
+    is AgentEvent.AssistantMessage -> seq
+    is AgentEvent.UserMessage -> seq
+    is AgentEvent.ToolResult -> seq
+    is AgentEvent.TurnFinished -> seq
+    is AgentEvent.ContextCompacted -> seq
+    else -> null
+}
 
 /** True for the bridge's ephemeral overflow marker (no seq/session): its
  *  dropped events are unrecoverable from the channel, so the caller resyncs
@@ -135,15 +155,6 @@ internal fun overflowProbeEligible(
 ): Boolean =
     nowMs - lastLiveEventMs >= quietMs && nowMs - lastProbeMs >= quietMs
 
-private fun JsonObject.validTimestampOrNull(key: String = "ts"): Long? =
-    longOrNull(key)?.takeIf { it > 0L }
-
-/** Event instant: top-level `ts` (the flat generated-`AgentEvent`
- *  wire shape); non-positive ignored. The legacy nested `data.ts`
- *  shape is gone. */
-internal fun eventTimestamp(event: JsonObject): Long? =
-    event.validTimestampOrNull("ts")
-
 /** Engine percent when present, else recomputed from used/window
  *  with the engine's integer math; null when no window is known. */
 private fun resolvedContextPercent(percent: Int?, usedTokens: Long?, window: Long?): Int? =
@@ -153,32 +164,8 @@ private fun resolvedContextPercent(percent: Int?, usedTokens: Long?, window: Lon
         ((usedTokens * 100L) / window).coerceIn(0L, 100L).toInt()
     }
 
-/**
- * `(percent, usedTokens)` carried by an event's `context` object,
- * or null when the event has no context object at all. The live
- * wire shape is the flat generated-`AgentEvent` top-level `context`
- * object. `percent` is the engine's integer percent (absent when
- * the engine had no window for the model); when it is missing but
- * used/window are present, the percent is recomputed (see
- * [resolvedContextPercent]) so a windowed event never loses its
- * percent on the floor(-ish) path. Either field may individually
- * be null; callers distinguish "no context object" (null result,
- * leave state untouched) from a present object with a null
- * percent (window unknown). */
-
-internal fun eventContextUpdate(event: JsonObject): Pair<Int?, Long?>? {
-    val context = event.objectOrNull("context") ?: return null
-    val usedTokens = context.longOrNull("used_tokens")
-    val percent = resolvedContextPercent(
-        percent = context.longOrNull("percent")?.toInt(),
-        usedTokens = usedTokens,
-        window = context.longOrNull("window"),
-    )
-    return percent to usedTokens
-}
-
-/** DTO form of [eventContextUpdate] for `assistant.message`: null
- *  when the event carries no `context` object at all. */
+/** DTO form of the live `context` object: null when the event carries
+ *  no context object at all. */
 internal fun contextUpdate(context: ContextUsage?): Pair<Int?, Long?>? {
     context ?: return null
     val percent = resolvedContextPercent(context.percent, context.usedTokens, context.window)
@@ -200,17 +187,13 @@ internal data class AssistantUsage(
 
 /** Lenient live-event decode: live frames carry fields beyond the
  *  generated DTOs, so unknown keys must not fail the decode. Returns
- *  null on mismatch; callers ignore the event — flat fields are
- *  never used to reconstruct a DTO-authoritative kind
- *  (`assistant.message`, `tool.result`). Unknown/ephemeral kinds
- *  that never reach these decoders stay raw. */
+ *  null on mismatch; callers drop the event — flat fields are never
+ *  used to reconstruct a generated variant. `bridge.overflow` is
+ *  stripped before this decoder because it is not an AgentEvent. */
 private val liveEventJson = Json { ignoreUnknownKeys = true }
 
-internal fun decodeAssistantMessage(event: JsonObject): AgentEvent.AssistantMessage? =
-    runCatching { liveEventJson.decodeFromJsonElement<AgentEvent.AssistantMessage>(event) }.getOrNull()
-
-internal fun decodeToolResult(event: JsonObject): AgentEvent.ToolResult? =
-    runCatching { liveEventJson.decodeFromJsonElement<AgentEvent.ToolResult>(event) }.getOrNull()
+internal fun decodeAgentEvent(event: JsonObject): AgentEvent? =
+    runCatching { liveEventJson.decodeFromJsonElement<AgentEvent>(event) }.getOrNull()
 
 internal fun ModelUsage.toAssistantUsage(): AssistantUsage = AssistantUsage(
     inputTokens = inputTokens,
@@ -286,31 +269,6 @@ internal data class ToolCallInfo(
  *  bogus decode. Empty/missing data still skips the entry entirely. */
 internal const val ELIDED_ATTACHMENT_DATA = "blob:elided"
 
-internal fun parseAttachmentEntry(obj: JsonObject): UiAttachment? {
-    val kind = obj.stringOrNull("kind")?.takeIf { it.isNotBlank() } ?: return null
-    val mime = obj.stringOrNull("mime")?.takeIf { it.isNotBlank() } ?: return null
-    val rawData = obj.stringOrNull("data_base64").orEmpty()
-    if (rawData.isEmpty()) return null
-    val data = if (rawData == ELIDED_ATTACHMENT_DATA) "" else rawData
-    return UiAttachment(
-        kind = kind,
-        mime = mime,
-        name = obj.stringOrNull("name").orEmpty(),
-        dataBase64 = data,
-    )
-}
-
-/** Attachments from a timeline item, journal event, live
- *  `user.message`, or `queue.list` entry (`attachments` additive
- *  engine field; absent decodes to empty). Entries without a
- *  usable kind/mime/data are skipped rather than rendered blank. */
-internal fun parseAttachments(element: JsonElement?): List<UiAttachment> {
-    val array = element as? JsonArray ?: return emptyList()
-    return array.mapNotNull { entry ->
-        (entry as? JsonObject)?.let { parseAttachmentEntry(it) }
-    }.take(MAX_PENDING_ATTACHMENTS)
-}
-
 /** Typed `result` decode: null when absent or malformed, so callers
  *  keep their old missing-result fallback behavior. A malformed or
  *  partially-signalled result (string-typed booleans, missing
@@ -359,11 +317,11 @@ internal fun invalidRuntimeResponse(): JsonObject = buildJsonObject {
  * quiet window.
  */
 internal class ProtocolEventDecoder(
-    private val canAcceptDelta: (JsonObject) -> Boolean,
+    private val canAcceptDelta: (String) -> Boolean,
     private val appendDelta: (String) -> Unit,
     private val appendReasoning: (String) -> Unit,
     private val isStaleBatch: (batchEpoch: Long, eventSessionId: String?) -> Boolean,
-    private val applyEvent: (JsonObject) -> Boolean,
+    private val applyEvent: (AgentEvent) -> Boolean,
 ) {
     fun applyEvents(events: List<JsonObject>, batchEpoch: Long): Boolean {
         if (events.isEmpty()) return false
@@ -389,49 +347,60 @@ internal class ProtocolEventDecoder(
             reasoningBuffer.setLength(0)
             appendReasoning(text)
         }
-        for (event in events) {
-            val type = event.stringOrNull("type")
-            if (type == "assistant.delta") {
-                if (!canAcceptDelta(event)) {
+        for (raw in events) {
+            val event = decodeAgentEvent(raw)
+            if (event == null) {
+                // A malformed/unknown frame never applies; if it claimed to
+                // be a delta, flush pending runs like any other non-delta
+                // boundary so ordering stays conservative.
+                val rawType = raw.stringOrNull("type")
+                if (rawType == "assistant.delta" || rawType == "assistant.reasoning_delta") {
                     flushDeltas()
                     flushReasoning()
-                    continue
                 }
-                acceptedAny = true
-                flushReasoning()
-                val delta = event.stringOrNull("text").orEmpty()
-                if (delta.isNotEmpty()) deltaBuffer.append(delta)
                 continue
             }
-            if (type == "assistant.reasoning_delta") {
-                flushDeltas()
-                if (canAcceptDelta(event)) {
+            when (event) {
+                is AgentEvent.AssistantDelta -> {
+                    if (!canAcceptDelta(event.sessionId)) {
+                        flushDeltas()
+                        flushReasoning()
+                        continue
+                    }
                     acceptedAny = true
-                    val delta = event.stringOrNull("text").orEmpty()
-                    if (delta.isNotEmpty()) reasoningBuffer.append(delta)
+                    flushReasoning()
+                    if (event.text.isNotEmpty()) deltaBuffer.append(event.text)
                 }
-                continue
+                is AgentEvent.AssistantReasoningDelta -> {
+                    flushDeltas()
+                    if (canAcceptDelta(event.sessionId)) {
+                        acceptedAny = true
+                        if (event.text.isNotEmpty()) reasoningBuffer.append(event.text)
+                    }
+                }
+                else -> {
+                    flushDeltas()
+                    flushReasoning()
+                    if (isStaleBatch(batchEpoch, event.sessionIdOrNull())) {
+                        // Batch was drained before suppression began (parsed
+                        // during suspension): its events — durable
+                        // (assistant.message, tool.result, …) and ephemeral
+                        // (approval.requested, ask.requested, turn.started, …)
+                        // alike — predate the rewind reload and must not be
+                        // applied on top of it. Pre-rewind approval/ask would
+                        // otherwise surface after unsuppress. Every event
+                        // reaching this guard from a mismatched-epoch batch is
+                        // pre-bump for the target session: assistant.delta /
+                        // reasoning_delta are consumed above (fenced by
+                        // canAcceptDelta), and the only other delta is
+                        // tool.arguments_delta, whose handler has no seq fence
+                        // — exempting it would let a stale pre-rewind fragment
+                        // create a phantom preview row.
+                        continue
+                    }
+                    if (applyEvent(event)) acceptedAny = true
+                }
             }
-            flushDeltas()
-            flushReasoning()
-            val eventSession = event.stringOrNull("session_id")
-            if (isStaleBatch(batchEpoch, eventSession)) {
-                // Batch was drained before suppression began (parsed
-                // during suspension): its events — durable
-                // (assistant.message, tool.result, …) and ephemeral
-                // (approval.requested, ask.requested, turn.started, …)
-                // alike — predate the rewind reload and must not be
-                // applied on top of it. Pre-rewind approval/ask would
-                // otherwise surface after unsuppress. Every event
-                // reaching this guard from a mismatched-epoch batch is
-                // pre-bump for the target session: assistant.delta /
-                // reasoning_delta are consumed with `continue` above
-                // (fenced by canAcceptDelta), and the only other delta is tool.arguments_delta, whose handler
-                // has no seq fence — exempting it would let a stale
-                // pre-rewind fragment create a phantom preview row.
-                continue
-            }
-            if (applyEvent(event)) acceptedAny = true
         }
         flushDeltas()
         flushReasoning()
