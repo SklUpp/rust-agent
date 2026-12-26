@@ -376,6 +376,7 @@ class AgentChatViewModel(
         appendReasoning = { appendAssistantReasoning(it) },
         isStaleBatch = { epoch, sessionId -> rewindController.isStaleBatch(epoch, sessionId) },
         applyEvent = { applyEvent(it) },
+        onMalformedAsk = { requestId, sessionId -> handleMalformedAsk(requestId, sessionId) },
     )
 
     private fun saveCurrentDraft() = draftStore.saveCurrent(_state.value)
@@ -2067,6 +2068,22 @@ class AgentChatViewModel(
             state.copy(timeline = result.first)
         }
         currentAssistantMessageId = assignedId
+    }
+
+    /** A malformed `ask.requested` frame has no DTO card; cancel the
+     *  engine ask (respecting the same active-session/suppression guard
+     *  as a valid ask) so the gate never waits forever. */
+    private fun handleMalformedAsk(requestId: String, sessionId: String?) {
+        if (
+            eventSessionIgnored(
+                sessionId,
+                _state.value.sessionId,
+                rewindController.isSuppressed(sessionId),
+            )
+        ) {
+            return
+        }
+        askCoordinator.onMalformedAskRequested(requestId)
     }
 
     /** Applies one non-delta event; returns false when the event was

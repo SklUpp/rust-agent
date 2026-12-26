@@ -15,13 +15,54 @@ class ProtocolEventDecoderTest {
     private fun obj(raw: String): JsonObject = Json.parseToJsonElement(raw).jsonObject
 
     @Test
-    fun durableClassificationCoversExactlyFiveKinds() {
-        listOf("assistant.message", "tool.result", "turn.finished", "user.message", "session.compacted")
-            .forEach { assertTrue(it, isDurableEventType(it)) }
-        listOf("turn.started", "session.renamed", "session.rewound", "tool.started", "", "future.kind")
-            .forEach { assertFalse(it, isDurableEventType(it)) }
+    fun durableSeqOnlyForFiveWatermarkedKinds() {
+        val durable = listOf(
+            AgentEvent.AssistantMessage("s1", 7, 100, "t1", "hi") to 7L,
+            AgentEvent.UserMessage("s1", 6, 90, "t1", "ask") to 6L,
+            AgentEvent.ToolResult("s1", 9, 200, "c1", ok = true) to 9L,
+            AgentEvent.TurnFinished("s1", 10, 210, "t1", TurnStatus.Completed) to 10L,
+            AgentEvent.ContextCompacted("s1", 12, 230, compactedUntilSeq = 8) to 12L,
+        )
+        durable.forEach { (event, seq) -> assertEquals(seq, event.durableSeqOrNull()) }
+        val ephemeral = listOf(
+            AgentEvent.TurnStarted("s1", "t1"),
+            AgentEvent.AssistantDelta("s1", "t1", "hi"),
+            AgentEvent.ToolStarted("s1", "c1", "bash"),
+            AgentEvent.ToolUpdate("s1", "c1", "chunk"),
+            AgentEvent.ApprovalRequested("r1", "s1", "c1", "bash", "run"),
+            AgentEvent.AskRequested("r2", "s1", "c2", emptyList()),
+            AgentEvent.SessionRenamed("s1", 11, 220, "New"),
+            AgentEvent.SessionRewound("s1", targetSeq = 5),
+        )
+        ephemeral.forEach { assertNull(it.durableSeqOrNull()) }
         assertTrue(looksDurablePayload("""{"type":"tool.result"}"""))
         assertFalse(looksDurablePayload("""{"type":"turn.started"}"""))
+    }
+
+    @Test
+    fun malformedAskRequestsCancellationThroughCallback() {
+        val cancelled = mutableListOf<Pair<String, String?>>()
+        var stale = false
+        val decoder = ProtocolEventDecoder(
+            canAcceptDelta = { true },
+            appendDelta = {},
+            appendReasoning = {},
+            isStaleBatch = { _, _ -> stale },
+            applyEvent = { true },
+            onMalformedAsk = { requestId, sessionId -> cancelled += requestId to sessionId },
+        )
+        val malformedWithId = obj(
+            """{"type":"ask.requested","request_id":"r1","session_id":"s1","call_id":"c",""" +
+                """"questions":[{"id":5,"question":"Q?"}]}""",
+        )
+        val malformedWithoutId = obj("""{"type":"ask.requested","session_id":"s1","questions":[]}""")
+        assertFalse(decoder.applyEvents(listOf(malformedWithId, malformedWithoutId), batchEpoch = 1))
+        assertEquals(listOf("r1" to "s1"), cancelled)
+
+        stale = true
+        cancelled.clear()
+        decoder.applyEvents(listOf(malformedWithId), batchEpoch = 1)
+        assertTrue(cancelled.isEmpty())
     }
 
     @Test

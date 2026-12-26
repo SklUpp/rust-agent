@@ -217,6 +217,37 @@ class AskCoordinatorTest {
     }
 
     @Test
+    fun malformedAskRequestSendsCancelledResponseWithoutCard() = runTest {
+        val state = MutableStateFlow(AgentChatUiState())
+        val sent = mutableListOf<String>()
+        val params = mutableListOf<JsonObject>()
+        val coordinator = AskCoordinator(
+            state = state,
+            scope = backgroundScope,
+            sendRequest = { method, body ->
+                sent += method
+                params += body
+                JsonObject(mapOf("ok" to JsonPrimitive(true)))
+            },
+            responseError = { "boom" },
+            responseErrorCode = { null },
+            toolArgs = { "" },
+        )
+        coordinator.onMalformedAskRequested("m1")
+        runCurrent()
+
+        assertEquals(listOf("ask.respond"), sent)
+        assertEquals("m1", params.single()["request_id"].toString().trim('"'))
+        assertEquals("true", params.single()["cancelled"].toString())
+        assertNull(state.value.ask)
+        assertNull(state.value.error)
+
+        coordinator.onMalformedAskRequested(" ")
+        runCurrent()
+        assertEquals(listOf("ask.respond"), sent)
+    }
+
+    @Test
     fun toolResultForInFlightAskSuppressesLateFailureRestore() = runTest {
         val state = MutableStateFlow(AgentChatUiState())
         val gate = CompletableDeferred<JsonObject>()

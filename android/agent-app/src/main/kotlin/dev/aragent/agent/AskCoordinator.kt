@@ -170,16 +170,29 @@ internal class AskCoordinator(
             // No parsable questions: no card can be shown, so cancel
             // immediately instead of leaving the engine waiting.
             warn("ask.requested with no parsable questions; cancelling request_id=$requestId")
-            launchAskResponse(
-                requestId,
-                emptyList(),
-                cancelled = true,
-                generation = askGeneration,
-                sessionId = state.value.sessionId,
-                captureSession = true,
-                suppressOutcome = state.value.ask != null || inFlightAskRequestId != null,
-            )
+            cancelAskWithoutCard(requestId)
         }
+    }
+
+    /** A malformed `ask.requested` frame failed DTO decoding. Unlike a
+     *  well-formed ask with zero questions, there is no card to show;
+     *  still cancel the engine gate so it never waits forever. */
+    fun onMalformedAskRequested(requestId: String) {
+        if (requestId.isBlank()) return
+        warn("malformed ask.requested; cancelling request_id=$requestId")
+        cancelAskWithoutCard(requestId)
+    }
+
+    private fun cancelAskWithoutCard(requestId: String) {
+        launchAskResponse(
+            requestId,
+            emptyList(),
+            cancelled = true,
+            generation = askGeneration,
+            sessionId = state.value.sessionId,
+            captureSession = true,
+            suppressOutcome = state.value.ask != null || inFlightAskRequestId != null,
+        )
     }
 
     fun respondApproval(allow: Boolean) {

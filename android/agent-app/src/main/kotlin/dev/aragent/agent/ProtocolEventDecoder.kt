@@ -15,8 +15,8 @@ import kotlinx.serialization.json.putJsonObject
  * non-overflow live event decodes through the generated `AgentEvent`
  * DTOs from `ProtocolDtos`; a frame that fails DTO decoding is
  * dropped, never reconstructed from flat fields. This unit owns:
- * generated-event decoding, event-type classification (durable vs
- * ephemeral), the delta/session/durable-seq fences, assistant-message
+ * generated-event decoding, durable-seq classification, the
+ * delta/session/durable-seq fences, assistant-message
  * session-stats folding, RPC response error decoding, and the batch
  * dispatch loop that coalesces assistant deltas and guards stale
  * rewind batches before handing each typed event to the state's
@@ -29,21 +29,6 @@ internal val DURABLE_EVENT_TYPE_MARKERS = listOf(
     "\"user.message\"",
     "\"session.compacted\"",
 )
-
-/** True for the five durable (journaled, watermarked) live kinds. */
-internal fun isDurableEventType(type: String): Boolean = when (type) {
-    "assistant.message", "tool.result", "turn.finished", "user.message", "session.compacted" -> true
-    // Everything else - including future durable kinds - is not
-    // watermarked on the live path, so an unhandled durable event is
-    // not silently marked seen. Add a new durable kind here together
-    // with its applyEvent branch and snapshot projection.
-    // session.renamed is deliberately excluded: its title arrives via
-    // session.list, not the timeline. session.rewound is excluded too:
-    // it is ephemeral and its target_seq is a dropped journal seq,
-    // not its own — watermarking it would poison the replay cursor.
-    // The session.rewind response path reloads the snapshot instead.
-    else -> false
-}
 
 /** Cheap raw-payload sniff: does this drained frame mention a durable kind? */
 internal fun looksDurablePayload(raw: String): Boolean =
@@ -322,6 +307,11 @@ internal class ProtocolEventDecoder(
     private val appendReasoning: (String) -> Unit,
     private val isStaleBatch: (batchEpoch: Long, eventSessionId: String?) -> Boolean,
     private val applyEvent: (AgentEvent) -> Boolean,
+    /** Called for an `ask.requested` frame that fails strict DTO decode
+     *  with an extractable request id, after the stale-batch check. The
+     *  host applies its session/suppression guard and cancels the engine
+     *  ask so it does not wait forever without a renderable card. */
+    private val onMalformedAsk: (requestId: String, sessionId: String?) -> Unit = { _, _ -> },
 ) {
     fun applyEvents(events: List<JsonObject>, batchEpoch: Long): Boolean {
         if (events.isEmpty()) return false
@@ -354,6 +344,13 @@ internal class ProtocolEventDecoder(
                 // be a delta, flush pending runs like any other non-delta
                 // boundary so ordering stays conservative.
                 val rawType = raw.stringOrNull("type")
+                if (rawType == "ask.requested") {
+                    val sessionId = raw.stringOrNull("session_id")
+                    val requestId = raw.stringOrNull("request_id")?.takeIf { it.isNotBlank() }
+                    if (requestId != null && !isStaleBatch(batchEpoch, sessionId)) {
+                        onMalformedAsk(requestId, sessionId)
+                    }
+                }
                 if (rawType == "assistant.delta" || rawType == "assistant.reasoning_delta") {
                     flushDeltas()
                     flushReasoning()
