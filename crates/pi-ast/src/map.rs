@@ -1269,6 +1269,75 @@ mod tests {
 		assert!(!found.iter().any(|(kind, _)| *kind == "class"), "{found:?}");
 	}
 
+	#[cfg(any(feature = "full-grammars", feature = "android-grammars"))]
+	#[test]
+	fn kotlin_tag_query_powers_repo_map_definitions_and_references() {
+		let mut builder = RepoMapBuilder::new(RepoMapOptions::default());
+		builder.add(
+			"Greeter.kt",
+			"package demo\n\nclass Greeter(val name: String) {\n    fun greet(): String = helper(name)\n}\n\nobject Registry {\n    const val VERSION = 1\n}\n\nfun helper(input: String): String = input\n\nval defaultGreeter = Greeter(\"world\")\n",
+			SupportLang::Kotlin,
+		);
+		let ranking = builder.finish();
+		let file = &ranking.files[0];
+		assert!(file.used_tags, "Kotlin must use tag facts");
+		assert!(file.parsed, "valid Kotlin must parse without errors");
+		let found: Vec<(&str, &str)> = file
+			.symbols
+			.iter()
+			.map(|symbol| (symbol.kind.as_str(), symbol.name.as_str()))
+			.collect();
+		for expected in [
+			("class", "Greeter"),
+			("function", "greet"),
+			("class", "Registry"),
+			("function", "helper"),
+			("constant", "defaultGreeter"),
+		] {
+			assert!(found.contains(&expected), "missing {expected:?}: {found:?}");
+		}
+		let helper = file
+			.symbols
+			.iter()
+			.find(|symbol| symbol.name == "helper")
+			.expect("helper definition");
+		assert!(helper.refs >= 1, "Kotlin call reference not counted: {helper:?}");
+	}
+
+	#[cfg(any(feature = "full-grammars", feature = "android-grammars"))]
+	#[test]
+	fn java_tag_query_powers_repo_map_definitions_and_references() {
+		let mut builder = RepoMapBuilder::new(RepoMapOptions::default());
+		builder.add(
+			"App.java",
+			"package demo;\n\ninterface Greeter {\n    String greet(String name);\n}\n\nclass App implements Greeter {\n    public String greet(String name) {\n        return helper(name);\n    }\n\n    private String helper(String input) {\n        return input;\n    }\n}\n",
+			SupportLang::Java,
+		);
+		let ranking = builder.finish();
+		let file = &ranking.files[0];
+		assert!(file.used_tags, "Java must use tag facts");
+		assert!(file.parsed, "valid Java must parse without errors");
+		let found: Vec<(&str, &str)> = file
+			.symbols
+			.iter()
+			.map(|symbol| (symbol.kind.as_str(), symbol.name.as_str()))
+			.collect();
+		for expected in [
+			("interface", "Greeter"),
+			("class", "App"),
+			("method", "greet"),
+			("method", "helper"),
+		] {
+			assert!(found.contains(&expected), "missing {expected:?}: {found:?}");
+		}
+		let helper = file
+			.symbols
+			.iter()
+			.find(|symbol| symbol.name == "helper")
+			.expect("helper definition");
+		assert!(helper.refs >= 1, "Java call reference not counted: {helper:?}");
+	}
+
 	#[test]
 	fn per_file_symbol_ceiling_marks_truncation() {
 		let result = map_code(MapOptions {

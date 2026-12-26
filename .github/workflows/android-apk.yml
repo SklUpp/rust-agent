@@ -59,6 +59,10 @@ jobs:
         run: |
           cargo nextest run --no-fail-fast --locked \
             -p pi-builtins -p pi-agent -p pi-ast -p aragent -p aragent-jni -p pi-vcs -p pi-iso
+      - name: Test pi-ast android-grammars feature
+        run: |
+          cargo nextest run --no-fail-fast --locked \
+            -p pi-ast --no-default-features --features android-grammars
 
   agent-engine-tests:
     name: Agent engine host tests
