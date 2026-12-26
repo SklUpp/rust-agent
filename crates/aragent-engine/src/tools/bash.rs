@@ -41,6 +41,10 @@ impl Tool for BashTool {
 		})
 	}
 
+	fn summarize(&self, args: &Value) -> String {
+		format!("bash {}", args.get("command").and_then(Value::as_str).unwrap_or("?"))
+	}
+
 	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {
 		ensure_only_keys(args, &["command", "timeout", "cwd", "pty", "async"])?;
 		let _ = required_nonempty_str(args, "command")?;

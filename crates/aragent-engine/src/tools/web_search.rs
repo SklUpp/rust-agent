@@ -47,6 +47,10 @@ impl Tool for WebSearchTool {
 		ToolConcurrency::Shared
 	}
 
+	fn summarize(&self, args: &Value) -> String {
+		format!("web_search {}", args.get("query").and_then(Value::as_str).unwrap_or("?"))
+	}
+
 	fn validate(&self, args: &Value, max_text_bytes: usize) -> Result<()> {
 		ensure_only_keys(args, &["query", "recency", "limit", "max_tokens", "num_search_results", "temperature"])?;
 		let query = required_nonempty_str(args, "query")?;

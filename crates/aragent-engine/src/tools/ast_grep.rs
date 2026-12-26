@@ -42,6 +42,10 @@ impl Tool for AstGrepTool {
 		ToolConcurrency::Shared
 	}
 
+	fn summarize(&self, args: &Value) -> String {
+		format!("ast_grep {}", args.get("pat").and_then(Value::as_str).unwrap_or("?"))
+	}
+
 	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {
 		ensure_only_keys(args, &["pat", "path", "skip"])?;
 		let _ = required_nonempty_str(args, "pat")?;

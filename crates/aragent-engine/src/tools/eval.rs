@@ -44,6 +44,10 @@ impl Tool for EvalTool {
 		})
 	}
 
+	fn summarize(&self, args: &Value) -> String {
+		format!("eval {}", args.get("language").and_then(Value::as_str).unwrap_or("?"))
+	}
+
 	fn validate(&self, args: &Value, max_text_bytes: usize) -> Result<()> {
 		ensure_only_keys(args, &["language", "code", "title", "timeout", "reset"])?;
 		let language = required_nonempty_str(args, "language")?;

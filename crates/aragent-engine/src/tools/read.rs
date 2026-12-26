@@ -173,6 +173,10 @@ impl Tool for ReadTool {
 		ToolConcurrency::Shared
 	}
 
+	fn summarize(&self, args: &Value) -> String {
+		format!("read {}", args.get("path").and_then(Value::as_str).unwrap_or("?"))
+	}
+
 	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {
 		let _ = parse_read_args(args)?;
 		Ok(())

@@ -69,6 +69,21 @@ impl Tool for AskTool {
 		})
 	}
 
+	fn summarize(&self, args: &Value) -> String {
+		let count = args
+			.get("questions")
+			.and_then(Value::as_array)
+			.map_or(0, Vec::len);
+		let first = args
+			.get("questions")
+			.and_then(Value::as_array)
+			.and_then(|items| items.first())
+			.and_then(|item| item.get("question"))
+			.and_then(Value::as_str)
+			.unwrap_or("?");
+		format!("ask [{count} question(s)] {first}")
+	}
+
 	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {
 		ensure_only_keys(args, &["questions"])?;
 		// Full shape/reserved-label validation lives in

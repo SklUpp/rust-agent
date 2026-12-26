@@ -48,6 +48,10 @@ impl Tool for GlobTool {
 		ToolConcurrency::Shared
 	}
 
+	fn summarize(&self, args: &Value) -> String {
+		format!("glob {}", args.get("pattern").and_then(Value::as_str).unwrap_or("?"))
+	}
+
 	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {
 		ensure_only_keys(args, &["pattern", "path", "hidden", "gitignore", "limit"])?;
 		let _ = required_nonempty_str(args, "pattern")?;

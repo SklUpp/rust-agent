@@ -51,6 +51,10 @@ impl Tool for GrepTool {
 		ToolConcurrency::Shared
 	}
 
+	fn summarize(&self, args: &Value) -> String {
+		format!("grep {}", args.get("pattern").and_then(Value::as_str).unwrap_or("?"))
+	}
+
 	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {
 		ensure_only_keys(
 			args,

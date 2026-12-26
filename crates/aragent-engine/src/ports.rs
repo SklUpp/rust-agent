@@ -620,6 +620,14 @@ pub trait Tool: Send + Sync {
 	fn concurrency(&self) -> ToolConcurrency {
 		ToolConcurrency::Exclusive
 	}
+	/// One-line, uncapped summary of one call's arguments for journal /
+	/// approval display (`args::summarize_tool` applies the cap).
+	/// Default is the bare tool name; each tool overrides with its own
+	/// argument shape so callers never switch on tool names.
+	fn summarize(&self, _args: &Value) -> String {
+		self.name().to_string()
+	}
+
 	fn validate(&self, args: &Value, max_text_bytes: usize) -> Result<()>;
 	fn execute<'a>(
 		&'a self,

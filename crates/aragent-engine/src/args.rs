@@ -364,42 +364,13 @@ pub(crate) fn approval_prompt_text(name: &str, args: &Value) -> String {
 	summarize_tool_capped(name, args, 2000)
 }
 
+/// Delegate to the named tool's own `Tool::summarize`; unknown names
+/// fall back to the bare name (the former match's `_` arm). The cap
+/// truncation is unchanged from the former name-switch implementation.
 fn summarize_tool_capped(name: &str, args: &Value, cap: usize) -> String {
-	let raw = match name {
-		"read" => format!("read {}", args.get("path").and_then(Value::as_str).unwrap_or("?")),
-		"write" => format!("write {}", args.get("path").and_then(Value::as_str).unwrap_or("?")),
-		"edit" => format!("edit {}", args.get("path").and_then(Value::as_str).unwrap_or("?")),
-		"bash" => format!("bash {}", args.get("command").and_then(Value::as_str).unwrap_or("?")),
-		"glob" => format!("glob {}", args.get("pattern").and_then(Value::as_str).unwrap_or("?")),
-		"grep" => format!("grep {}", args.get("pattern").and_then(Value::as_str).unwrap_or("?")),
-		"ast_grep" => format!("ast_grep {}", args.get("pat").and_then(Value::as_str).unwrap_or("?")),
-		"todo" => format!("todo {}", args.get("op").and_then(Value::as_str).unwrap_or("view")),
-		"think" => "think".to_string(),
-		"web_search" => {
-			format!("web_search {}", args.get("query").and_then(Value::as_str).unwrap_or("?"))
-		},
-		"ask" => {
-			let count = args
-				.get("questions")
-				.and_then(Value::as_array)
-				.map_or(0, Vec::len);
-			let first = args
-				.get("questions")
-				.and_then(Value::as_array)
-				.and_then(|items| items.first())
-				.and_then(|item| item.get("question"))
-				.and_then(Value::as_str)
-				.unwrap_or("?");
-			format!("ask [{count} question(s)] {first}")
-		},
-		"ast_edit" => {
-			let ops = args.get("ops").and_then(Value::as_array).map_or(0, Vec::len);
-			let paths = args.get("paths").and_then(Value::as_array).map_or(0, Vec::len);
-			format!("ast_edit [{ops} op(s) x {paths} path(s)]")
-		},
-		"eval" => format!("eval {}", args.get("language").and_then(Value::as_str).unwrap_or("?")),
-		_ => name.to_string(),
-	};
+	let raw = crate::tools::shared_registry()
+		.by_name(name)
+		.map_or_else(|| name.to_string(), |tool| tool.summarize(args));
 	let (text, _) = truncate_text(&raw, cap);
 	text
 }

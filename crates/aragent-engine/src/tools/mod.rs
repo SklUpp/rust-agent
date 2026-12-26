@@ -69,6 +69,7 @@ mod tests {
 	use serde_json::{Value, json};
 
 	use super::default_registry;
+	use crate::args::{approval_prompt_text, summarize_tool};
 	use crate::ports::Tool;
 
 	fn closed(schema: &Value) -> bool {
@@ -170,5 +171,56 @@ mod tests {
 				);
 			}
 		}
+	}
+
+	#[test]
+	fn summarize_matches_former_name_switch() {
+		// Byte-identical to the args.rs name-match this replaces,
+		// including missing/non-string fallbacks, per tool.
+		let cases: [(&str, Value, &str); 20] = [
+			("read", json!({"path": "a.txt"}), "read a.txt"),
+			("write", json!({"path": "a.txt"}), "write a.txt"),
+			("edit", json!({"path": "a.txt"}), "edit a.txt"),
+			("bash", json!({"command": "ls -la"}), "bash ls -la"),
+			("glob", json!({"pattern": "*.rs"}), "glob *.rs"),
+			("grep", json!({"pattern": "todo"}), "grep todo"),
+			("ast_grep", json!({"pat": "$A"}), "ast_grep $A"),
+			("todo", json!({"op": "init"}), "todo init"),
+			("todo", json!({}), "todo view"),
+			("todo", json!({"op": 1}), "todo view"),
+			("think", json!({"thoughts": "hmm"}), "think"),
+			("web_search", json!({"query": "rust"}), "web_search rust"),
+			(
+				"ask",
+				json!({"questions": [{"question": "Which?"}, {"question": "When?"}]}),
+				"ask [2 question(s)] Which?",
+			),
+			("ask", json!({}), "ask [0 question(s)] ?"),
+			("ask", json!({"questions": "nope"}), "ask [0 question(s)] ?"),
+			(
+				"ast_edit",
+				json!({"ops": [{}, {}], "paths": ["a", "b", "c"]}),
+				"ast_edit [2 op(s) x 3 path(s)]",
+			),
+			("ast_edit", json!({}), "ast_edit [0 op(s) x 0 path(s)]"),
+			("eval", json!({"language": "py"}), "eval py"),
+			("read", json!({"path": 1}), "read ?"),
+			("nope_tool", json!({"path": "a.txt"}), "nope_tool"),
+		];
+		for (name, args, expected) in cases {
+			assert_eq!(summarize_tool(name, &args), expected, "{name} {args}");
+		}
+
+		// Caps unchanged: 160 for journal summaries, 2000 for the
+		// approval prompt body.
+		let long = json!({"command": "x".repeat(200)});
+		let capped = summarize_tool("bash", &long);
+		assert!(capped.ends_with("\n… [truncated]"), "{capped}");
+		assert_eq!(capped.len(), 160 + "\n… [truncated]".len());
+		assert_eq!(approval_prompt_text("bash", &long), format!("bash {}", "x".repeat(200)));
+
+		// `think` relies on the trait-default summary (bare name).
+		let think = default_registry().by_name("think").expect("think tool");
+		assert_eq!(think.summarize(&json!({"thoughts": "hmm"})), "think");
 	}
 }

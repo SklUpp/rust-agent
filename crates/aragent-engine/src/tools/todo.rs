@@ -69,6 +69,10 @@ impl Tool for TodoTool {
 		})
 	}
 
+	fn summarize(&self, args: &Value) -> String {
+		format!("todo {}", args.get("op").and_then(Value::as_str).unwrap_or("view"))
+	}
+
 	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {
 		validate_todo_args(args)
 	}

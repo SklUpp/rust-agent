@@ -45,6 +45,10 @@ impl Tool for WriteTool {
 		})
 	}
 
+	fn summarize(&self, args: &Value) -> String {
+		format!("write {}", args.get("path").and_then(Value::as_str).unwrap_or("?"))
+	}
+
 	fn validate(&self, args: &Value, max_text_bytes: usize) -> Result<()> {
 		ensure_only_keys(args, &["path", "content"])?;
 		let _ = required_nonempty_str(args, "path")?;

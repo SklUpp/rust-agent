@@ -76,6 +76,18 @@ impl Tool for AstEditTool {
 		})
 	}
 
+	fn summarize(&self, args: &Value) -> String {
+		let ops = args
+			.get("ops")
+			.and_then(Value::as_array)
+			.map_or(0, Vec::len);
+		let paths = args
+			.get("paths")
+			.and_then(Value::as_array)
+			.map_or(0, Vec::len);
+		format!("ast_edit [{ops} op(s) x {paths} path(s)]")
+	}
+
 	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {
 		// Staged-preview resolution routed through xd:// dispatch
 		// (`write xd://resolve|reject` → ast_edit `op` args): validate
