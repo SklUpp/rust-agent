@@ -1,7 +1,9 @@
 package dev.aragent.core.ui
 
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -47,6 +49,38 @@ class BlockContainersTest {
         assertEquals(listOf(0, 0), blockWeightedHeights(0, listOf(1f, 1f)))
         assertEquals(listOf(0, 0), blockWeightedHeights(100, listOf(0f, 0f)))
         assertEquals(emptyList<Int>(), blockWeightedHeights(100, emptyList()))
+    }
+
+    @Test
+    fun weightedHeightsLeftoverSkipsZeroWeightEntries() {
+        assertEquals(listOf(0, 50, 50), blockWeightedHeights(100, listOf(0f, 1f, 1f)))
+        assertEquals(listOf(0, 51, 50), blockWeightedHeights(101, listOf(0f, 1f, 1f)))
+        assertEquals(listOf(51, 0, 50), blockWeightedHeights(101, listOf(1f, 0f, 1f)))
+    }
+
+    @Test
+    fun childXOffsetFollowsAlignmentLayoutDirectionAndCustomAlignments() {
+        // LTR: Start flush left, End flush right, Center centered.
+        assertEquals(0, blockChildXPx(Alignment.Start, 100, 40, LayoutDirection.Ltr))
+        assertEquals(60, blockChildXPx(Alignment.End, 100, 40, LayoutDirection.Ltr))
+        assertEquals(30, blockChildXPx(Alignment.CenterHorizontally, 100, 40, LayoutDirection.Ltr))
+        // RTL: Start/End flip, Center unchanged.
+        assertEquals(60, blockChildXPx(Alignment.Start, 100, 40, LayoutDirection.Rtl))
+        assertEquals(0, blockChildXPx(Alignment.End, 100, 40, LayoutDirection.Rtl))
+        assertEquals(30, blockChildXPx(Alignment.CenterHorizontally, 100, 40, LayoutDirection.Rtl))
+        // Over-wide children clamp to 0 instead of placing negatively.
+        assertEquals(0, blockChildXPx(Alignment.End, 40, 100, LayoutDirection.Ltr))
+        assertEquals(0, blockChildXPx(Alignment.CenterHorizontally, 40, 100, LayoutDirection.Ltr))
+        // Custom alignments are honored verbatim (and still clamped).
+        val quarter = object : Alignment.Horizontal {
+            override fun align(size: Int, space: Int, layoutDirection: LayoutDirection): Int =
+                (space - size) / 4
+        }
+        assertEquals(15, blockChildXPx(quarter, 100, 40, LayoutDirection.Ltr))
+        val negative = object : Alignment.Horizontal {
+            override fun align(size: Int, space: Int, layoutDirection: LayoutDirection): Int = -5
+        }
+        assertEquals(0, blockChildXPx(negative, 100, 40, LayoutDirection.Ltr))
     }
 
     @Test

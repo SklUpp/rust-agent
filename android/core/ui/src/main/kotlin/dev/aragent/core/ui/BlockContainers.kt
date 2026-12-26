@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
@@ -75,20 +76,34 @@ internal fun blockWeightedHeights(remainingPx: Int, weights: List<Float>): List<
     if (total <= 0f) return List(weights.size) { 0 }
     val heights = weights.map { (remainingPx * it / total).toInt() }.toMutableList()
     var leftover = remainingPx - heights.sum()
-    var index = 0
-    while (leftover > 0 && index < heights.size) {
-        heights[index] += 1
-        leftover -= 1
-        index += 1
+    for (index in heights.indices) {
+        if (leftover <= 0) break
+        if (weights[index] > 0f) {
+            heights[index] += 1
+            leftover -= 1
+        }
     }
     return heights
 }
+
+/** X offset of a stacked child under [alignment] inside [containerWidthPx],
+ *  resolved through [Alignment.Horizontal.align] so layout direction
+ *  (Start/End flip in RTL) and custom alignments are honored exactly like
+ *  a [Column]; clamped so over-wide children never place negatively. */
+internal fun blockChildXPx(
+    alignment: Alignment.Horizontal,
+    containerWidthPx: Int,
+    childWidthPx: Int,
+    layoutDirection: LayoutDirection,
+): Int = alignment.align(childWidthPx, containerWidthPx, layoutDirection)
+    .coerceAtLeast(0)
 
 /**
  * Connected block container: clips to a 14 dp rounded shape, draws a 1 dp
  * [borderColor] outline, and stacks children in a column joined by 1 dp
  * `outlineVariant` (alpha) dividers. Slots are [BlockSlot]s; direct
- * children may use [ColumnScope.weight] exactly as in a [Column].
+ * children may use [ColumnScope.weight] and [ColumnScope.align] exactly
+ * as in a [Column].
  */
 @Composable
 fun BlockStack(
@@ -117,23 +132,34 @@ fun BlockStack(
             Constraints.Infinity
         }
         val loose = constraints.copy(minWidth = 0, minHeight = 0, maxHeight = childMaxHeight)
-        val weights = children.map { (it.parentData as? BlockParentWeight) }
+        val parentData = children.map { (it.parentData as? BlockParentData) }
+        val weights = parentData.map { it?.weight }
         val placeables = arrayOfNulls<Placeable>(children.size)
         var unweightedHeight = 0
+        var remainingForUnweighted = childMaxHeight
         children.forEachIndexed { index, measurable ->
-            if (weights[index] == null) {
-                placeables[index] = measurable.measure(loose)
+            if (weights[index] == null || weights[index]!! <= 0f) {
+                val measureConstraints = if (constraints.hasBoundedHeight) {
+                    loose.copy(maxHeight = remainingForUnweighted)
+                } else {
+                    loose
+                }
+                placeables[index] = measurable.measure(measureConstraints)
                 unweightedHeight += placeables[index]!!.height
+                if (constraints.hasBoundedHeight) {
+                    remainingForUnweighted =
+                        (remainingForUnweighted - placeables[index]!!.height).coerceAtLeast(0)
+                }
             }
         }
-        val weightedWeights = weights.map { it?.weight ?: 0f }
+        val weightedWeights = weights.map { it ?: 0f }
         if (constraints.hasBoundedHeight && weightedWeights.any { it > 0f }) {
             val remaining = (constraints.maxHeight - unweightedHeight - dividerCount * dividerPx)
                 .coerceAtLeast(0)
             val heights = blockWeightedHeights(remaining, weightedWeights)
             children.forEachIndexed { index, measurable ->
-                val weight = weights[index] ?: return@forEachIndexed
-                val heightConstraints = if (weight.fill) {
+                if (weights[index] == null || weights[index]!! <= 0f) return@forEachIndexed
+                val heightConstraints = if (parentData[index]?.fill == true) {
                     loose.copy(minHeight = heights[index], maxHeight = heights[index])
                 } else {
                     loose.copy(minHeight = 0, maxHeight = heights[index])
@@ -160,7 +186,13 @@ fun BlockStack(
         layout(width, height) {
             var y = 0
             placeables.forEachIndexed { index, placeable ->
-                placeable!!.placeRelative(0, y)
+                val x = blockChildXPx(
+                    parentData[index]?.alignment ?: Alignment.Start,
+                    width,
+                    placeable!!.width,
+                    layoutDirection,
+                )
+                placeable.placeRelative(x, y)
                 y += placeable.height
                 if (index < dividerPlaceables.size) {
                     dividerPlaceables[index].placeRelative(0, y)
@@ -331,18 +363,32 @@ internal fun thresholdScrollConnectionFor(gate: ThresholdScrollGate) =
 internal fun rememberThresholdScrollConnection(gate: ThresholdScrollGate) =
     remember(gate) { thresholdScrollConnectionFor(gate) }
 
-private data class BlockParentWeight(val weight: Float, val fill: Boolean)
+private data class BlockParentData(
+    val weight: Float? = null,
+    val fill: Boolean = true,
+    val alignment: Alignment.Horizontal? = null,
+)
 
-private class BlockWeightParentData(
-    private val parentWeight: BlockParentWeight,
+private class BlockParentDataModifier(
+    private val data: BlockParentData,
 ) : ParentDataModifier {
-    override fun Density.modifyParentData(parentData: Any?): Any? = parentWeight
+    override fun Density.modifyParentData(parentData: Any?): Any? {
+        val existing = parentData as? BlockParentData ?: return data
+        return existing.copy(
+            weight = data.weight ?: existing.weight,
+            fill = if (data.weight != null) data.fill else existing.fill,
+            alignment = data.alignment ?: existing.alignment,
+        )
+    }
 }
 
-/** [ColumnScope] for [BlockStack]: `weight` is carried as parent data so
- *  the subcompose measure pass can distribute leftover height exactly like
- *  a [Column]. All other scope behavior is layout-side. */
+/** [ColumnScope] for [BlockStack]: `weight` and `align` are carried as
+ *  parent data so the subcompose measure pass can distribute leftover
+ *  height and place children horizontally exactly like a [Column]. */
 private class BlockStackScope : ColumnScope {
     override fun Modifier.weight(weight: Float, fill: Boolean): Modifier =
-        then(BlockWeightParentData(BlockParentWeight(weight, fill)))
+        then(BlockParentDataModifier(BlockParentData(weight = weight, fill = fill)))
+
+    override fun Modifier.align(alignment: Alignment.Horizontal): Modifier =
+        then(BlockParentDataModifier(BlockParentData(alignment = alignment)))
 }

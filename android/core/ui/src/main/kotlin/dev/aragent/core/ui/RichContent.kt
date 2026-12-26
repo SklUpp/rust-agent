@@ -127,8 +127,7 @@ fun MarkdownText(
                                     text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    softWrap = false,
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs),
+                                    modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs),
                                 )
                             }
                         }
