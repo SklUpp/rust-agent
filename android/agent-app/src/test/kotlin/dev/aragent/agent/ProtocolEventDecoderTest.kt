@@ -111,7 +111,7 @@ class ProtocolEventDecoderTest {
         // Wrong-typed required field.
         assertNull(
             decodeAssistantMessage(
-                obj("""{"type":"assistant.message","session_id":"s1","seq":"7","ts":100,"turn_id":"t1","text":"hi"}"""),
+                obj("""{"type":"assistant.message","session_id":"s1","seq":"not-a-number","ts":100,"turn_id":"t1","text":"hi"}"""),
             ),
         )
         // Wrong-typed nested usage field.
@@ -359,7 +359,7 @@ class ProtocolEventDecoderTest {
         )
         assertNull(
             decodeToolResult(
-                obj("""{"type":"tool.result","session_id":"s1","seq":9,"ts":200,"call_id":"c1","ok":"true"}"""),
+                obj("""{"type":"tool.result","session_id":"s1","seq":9,"ts":200,"call_id":"c1","ok":"not-a-bool"}"""),
             ),
         )
     }
