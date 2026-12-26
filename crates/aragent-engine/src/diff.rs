@@ -405,7 +405,9 @@ mod tests {
 		let before: Vec<String> = (0..1100).map(|index| format!("line{index}")).collect();
 		let mut after = before[1..].to_vec();
 		after.push("inserted-tail".to_string());
-		let ops = diff_ops(&before.join("\n"), &after.join("\n"));
+		let before_text = before.join("\n");
+		let after_text = after.join("\n");
+		let ops = diff_ops(&before_text, &after_text);
 		assert_eq!(
 			diff_lines_from_ops(&ops),
 			["-1:line0".to_string(), "+1100:inserted-tail".to_string()]
