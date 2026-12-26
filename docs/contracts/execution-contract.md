@@ -105,6 +105,7 @@ Edit, formatter и merge используют один контракт верс
 | `read` | Чтение UTF-8 файла внутри workspace |
 | `write` | Атомарная запись UTF-8 файла внутри workspace |
 | `edit` | Замена ровно одного вхождения старого текста в файле |
+| `apply_patch` | Multi-file патч (режим edit); в UI отображается как `Edit` multi-file |
 | `bash` | Shell-команда в workspace с лимитами вывода |
 | `glob` | Поиск файлов по glob-паттерну |
 | `grep` | Поиск по regex в обычных файлах |
