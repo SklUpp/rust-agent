@@ -87,9 +87,12 @@ fn validate_guest_mount(mount: &str) -> io::Result<String> {
 	}
 	if normalized
 		.split('/')
-		.any(|part| part == "." || part == "..")
+		.skip(1)
+		.any(|part| part.is_empty() || part == "." || part == "..")
 	{
-		return Err(invalid_mount("guest mount must not contain `.` or `..` components"));
+		return Err(invalid_mount(
+			"guest mount must not contain empty, `.` or `..` components",
+		));
 	}
 	Ok(normalized.to_string())
 }
@@ -761,7 +764,7 @@ mod tests {
 			),
 			(ErrorCode::InvalidRequest, "absolute paths are not allowed".to_string())
 		);
-		for mount in ["workspace", "/", "/a/../b"] {
+		for mount in ["workspace", "/", "/a/../b", "//workspace", "/a//b"] {
 			let error = ContainedRoot::with_guest_mount(&root, Some(mount)).unwrap_err();
 			assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "mount={mount:?}");
 		}

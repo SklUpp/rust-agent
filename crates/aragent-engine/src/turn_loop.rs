@@ -724,7 +724,7 @@ impl SessionActor {
 				}
 			}
 
-			let execution = self.execute_call(call, cancel, &mut cancelled).await?;
+			let execution = self.execute_call(turn_id, call, cancel, &mut cancelled).await?;
 			self.append_tool_result(turn_id, call, &execution).await?;
 			call_index += 1;
 		}

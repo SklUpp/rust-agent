@@ -902,7 +902,7 @@ fn api_error_unavailable_nested(name: &str) -> ApiError {
 /// Result of one tool execution, journaled as the call's tool result.
 /// Moved from `engine.rs` (ports-side, like the legacy registry) so tool
 /// implementations and the engine share one shape.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ToolExecution {
 	pub ok: bool,
 	pub content: Option<String>,

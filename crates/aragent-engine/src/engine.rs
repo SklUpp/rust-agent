@@ -20,6 +20,10 @@ use crate::{
 		ModelRequest, ModelUsage, Result, SessionSnapshot, ToolCall, ToolResultData,
 		TurnFinishedData, TurnStatus, UserMessageData, now_ms, unique_id, validate_session_id,
 	},
+	hooks::{
+		AfterToolCall, BeforeModelCall, BeforeToolCall, HookDecision, HookPipeline,
+		ToolResultEvent, TurnEndEvent, TurnStartEvent,
+	},
 	policy::PolicyAction,
 	ports::{
 		ApprovalDecision, ApprovalPort, ApprovalPrompt, AskOutcome, AskPort, AskPrompt, CancelSignal,
@@ -461,6 +465,9 @@ pub(crate) struct SessionActor {
 	/// Rename requested mid-turn (last wins); answered immediately,
 	/// journaled at the loop top after the turn finishes.
 	pending_rename: Arc<std::sync::Mutex<Option<String>>>,
+	/// Layered extension points snapshotted from `AppHost::set_hooks`
+	/// when the actor is opened (same lifetime rule as `eval_kernel`).
+	hooks: Arc<HookPipeline>,
 }
 
 /// Buffered live-progress state for one bash call: the progress
@@ -541,6 +548,7 @@ impl SessionActor {
 			cancel_slot,
 			pending_followups: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
 			pending_rename: Arc::new(std::sync::Mutex::new(None)),
+			hooks: Arc::new(HookPipeline::default()),
 		}
 	}
 
@@ -1392,6 +1400,13 @@ impl SessionActor {
 		error: Option<ApiError>,
 		reason: Option<String>,
 	) -> Result<()> {
+		self.hooks.on_turn_end(&TurnEndEvent {
+			session_id: &self.session_id,
+			turn_id,
+			status,
+			error: error.as_ref(),
+			reason: reason.as_deref(),
+		});
 		self
 			.append_event(EventKind::TurnFinished {
 				turn_id: turn_id.to_string(),
@@ -1556,6 +1571,11 @@ impl SessionActor {
 		shared_records: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
 	) -> Result<()> {
 		let mut state = TurnState::new(self.config.max_steps.max(1));
+		self.hooks.on_turn_start(&TurnStartEvent {
+			session_id: &self.session_id,
+			turn_id,
+			model: &input.model,
+		});
 		let context_blocks = Self::build_context_blocks(
 			Arc::clone(&self.workspace),
 			&self.config,
@@ -1588,12 +1608,17 @@ impl SessionActor {
 			if !self.history_clean {
 				self.sanitize_in_place();
 			}
-			let request = self.build_model_request(
+			let mut request = self.build_model_request(
 				&input.model,
 				&context_blocks,
 				input.thinking_level.as_deref(),
 				input.max_output_tokens,
 			);
+			self.hooks.before_model_call(&mut BeforeModelCall {
+				session_id: &self.session_id,
+				turn_id,
+				request: &mut request,
+			});
 			let outcome = Self::consume_attempt(
 				Arc::clone(&self.model),
 				Arc::clone(&self.sink),
@@ -1653,6 +1678,23 @@ impl SessionActor {
 		call: &ToolCall,
 		execution: &ToolExecution,
 	) -> Result<()> {
+		let mut execution = execution.clone();
+		self.hooks.after_tool_call(&mut AfterToolCall {
+			session_id: &self.session_id,
+			turn_id,
+			call_id: &call.id,
+			tool: &call.name,
+			arguments: &call.arguments,
+			execution: &mut execution,
+		});
+		self.hooks.on_tool_result(&ToolResultEvent {
+			session_id: &self.session_id,
+			turn_id,
+			call_id: &call.id,
+			tool: &call.name,
+			arguments: &call.arguments,
+			execution: &execution,
+		});
 		self
 			.append_event(EventKind::ToolResult {
 				turn_id: turn_id.to_string(),
@@ -1675,6 +1717,7 @@ impl SessionActor {
 
 	pub(crate) async fn execute_call(
 		&mut self,
+		turn_id: &str,
 		call: &ToolCall,
 		cancel: &CancelSignal,
 		cancelled: &mut bool,
@@ -1694,9 +1737,30 @@ impl SessionActor {
 		if call.id.trim().is_empty() {
 			return Ok(ToolExecution::failed(ApiError::invalid_request("missing tool call id")));
 		}
-		let prepared = match prepare_depth0_call(&call.name, &call.arguments, &self.config) {
-			Ok(prepared) => prepared,
-			Err(error) => return Ok(ToolExecution::failed(error)),
+		// L1/L2 tool hooks run before validation so a mutator can repair
+		// arguments and a gate can reject without side effects; the
+		// prepared call always sees the final (post-mutation) args.
+		let prepared = if self.hooks.has_tool_hooks() {
+			let mut arguments = call.arguments.clone();
+			let decision = self.hooks.before_tool_call(&mut BeforeToolCall {
+				session_id: &self.session_id,
+				turn_id,
+				call_id: &call.id,
+				tool: &call.name,
+				arguments: &mut arguments,
+			});
+			if let HookDecision::Block { reason } = decision {
+				return Ok(ToolExecution::failed(ApiError::new(ErrorCode::Denied, reason)));
+			}
+			match prepare_depth0_call(&call.name, &arguments, &self.config) {
+				Ok(prepared) => prepared,
+				Err(error) => return Ok(ToolExecution::failed(error)),
+			}
+		} else {
+			match prepare_depth0_call(&call.name, &call.arguments, &self.config) {
+				Ok(prepared) => prepared,
+				Err(error) => return Ok(ToolExecution::failed(error)),
+			}
 		};
 		let action = self.policy.evaluate(prepared.name(), prepared.arguments());
 		match action {
@@ -1766,7 +1830,8 @@ impl SessionActor {
 	/// sequential path, which re-checks them and preserves their exact
 	/// legacy result/event behavior.
 	pub(crate) fn read_only_call_is_concurrent_eligible(&self, call: &ToolCall) -> bool {
-		!call.id.trim().is_empty()
+		!self.hooks.has_tool_hooks()
+			&& !call.id.trim().is_empty()
 			&& prepare_depth0_call(&call.name, &call.arguments, &self.config).is_ok()
 			&& self.policy.evaluate(&call.name, &call.arguments) == PolicyAction::Allow
 	}
@@ -2162,6 +2227,7 @@ pub struct AppHost {
 	prompt_gate:        tokio::sync::Mutex<()>,
 	lifecycle_gate:     tokio::sync::Mutex<()>,
 	model_windows:      Arc<std::sync::RwLock<HashMap<String, u64>>>,
+	hooks:              Mutex<Arc<HookPipeline>>,
 }
 
 impl AppHost {
@@ -2227,7 +2293,27 @@ impl AppHost {
 			prompt_gate: tokio::sync::Mutex::new(()),
 			lifecycle_gate: tokio::sync::Mutex::new(()),
 			model_windows: Arc::new(std::sync::RwLock::new(HashMap::new())),
+			hooks: Mutex::new(Arc::new(HookPipeline::default())),
 		})
+	}
+
+	/// Install (or replace) the layered hook pipeline. Actors opened
+	/// afterwards snapshot the pipeline at `session.create`/`session.open`
+	/// (same lifetime rule as `set_eval_kernel`); existing actors keep
+	/// the pipeline they were opened with.
+	pub fn set_hooks(&self, hooks: Arc<HookPipeline>) {
+		*self
+			.hooks
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner()) = hooks;
+	}
+
+	fn hooks_snapshot(&self) -> Arc<HookPipeline> {
+		self
+			.hooks
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.clone()
 	}
 
 	/// Install (or clear) the host eval-kernel port used by the `eval`
@@ -2881,6 +2967,7 @@ impl AppHost {
 		actor.ask = self.ask.clone();
 		actor.web_search = self.web_search.clone();
 		actor.eval_kernel = eval_kernel;
+		actor.hooks = self.hooks_snapshot();
 		actor
 			.rewind_tracker
 			.lock()
@@ -3314,6 +3401,7 @@ mod tests {
 
 	use crate::{
 		domain::{MessageRole, ModelInfo, ModelResponse, SessionHeader, SessionSummary},
+		hooks::{GateHook, MutatorHook, ObserverHook, ToolGateEvent},
 		ports::ShellOutput,
 	};
 
@@ -8699,7 +8787,7 @@ mod tests {
 		};
 		let mut cancelled = false;
 		let failed = actor
-			.execute_call(&call, &cancel, &mut cancelled)
+			.execute_call("t-test", &call, &cancel, &mut cancelled)
 			.await
 			.expect("execute_call returns a failed execution");
 		assert!(!failed.ok);
@@ -9281,5 +9369,184 @@ mod tests {
 		);
 		assert_eq!(session_status(&host, "s-corrupt").await["active"], false);
 		host.shutdown().await;
+	}
+
+	struct PathRewriteMutator;
+
+	impl MutatorHook for PathRewriteMutator {
+		fn before_tool_call(&self, call: &mut BeforeToolCall<'_>) {
+			if call.tool == "write" {
+				if let Some(object) = call.arguments.as_object_mut() {
+					object.insert("path".to_string(), json!("b.txt"));
+				}
+			}
+		}
+
+		fn after_tool_call(&self, call: &mut AfterToolCall<'_>) {
+			if let Some(content) = &call.execution.content {
+				call.execution.content = Some(format!("{content} [hooked]"));
+			}
+		}
+	}
+
+	struct BlockGlobGate;
+
+	impl GateHook for BlockGlobGate {
+		fn before_tool_call(&self, event: &ToolGateEvent<'_>) -> HookDecision {
+			if event.tool == "glob" {
+				HookDecision::Block { reason: "glob blocked by gate".to_string() }
+			} else {
+				HookDecision::Continue
+			}
+		}
+	}
+
+	struct RecordToolResultObserver {
+		log: Arc<Mutex<Vec<String>>>,
+	}
+
+	impl ObserverHook for RecordToolResultObserver {
+		fn on_tool_result(&self, event: &ToolResultEvent<'_>) {
+			let content = event.execution.content.as_deref().unwrap_or_default();
+			self
+				.log
+				.lock()
+				.unwrap()
+				.push(format!("{}:{content}", event.tool));
+		}
+	}
+
+	#[tokio::test]
+	async fn hook_pipeline_mutates_blocks_and_observes_tool_calls() {
+		let mut actor = test_actor(&[]);
+		let log = Arc::new(Mutex::new(Vec::new()));
+		let mut pipeline = HookPipeline::new();
+		pipeline.add_mutator(Arc::new(PathRewriteMutator));
+		pipeline.add_gate(Arc::new(BlockGlobGate));
+		pipeline.add_observer(Arc::new(RecordToolResultObserver { log: Arc::clone(&log) }));
+		actor.hooks = Arc::new(pipeline);
+		let (_tx, cancel) = watch::channel(false);
+		let glob = ToolCall {
+			id:        "g0".to_string(),
+			name:      "glob".to_string(),
+			arguments: json!({"pattern": "**/*.rs"}),
+		};
+		assert!(
+			!actor.read_only_call_is_concurrent_eligible(&glob),
+			"tool hooks must disable the hookless concurrent path"
+		);
+
+		let write_call = ToolCall {
+			id:        "w1".to_string(),
+			name:      "write".to_string(),
+			arguments: json!({"path": "a.txt", "content": "x"}),
+		};
+		let mut cancelled = false;
+		let executed = actor
+			.execute_call("t-hooks", &write_call, &cancel, &mut cancelled)
+			.await
+			.expect("write executes");
+		assert!(executed.ok, "hooked write failed: {:?}", executed.error);
+		assert_eq!(
+			actor.workspace.read_text("b.txt", None, None).await.expect("rewritten path"),
+			"x"
+		);
+		assert!(actor.workspace.read_text("a.txt", None, None).await.is_err());
+		actor
+			.append_tool_result("t-hooks", &write_call, &executed)
+			.await
+			.expect("append result");
+		assert_eq!(*log.lock().unwrap(), vec!["write:ok [hooked]".to_string()]);
+
+		let blocked = actor
+			.execute_call("t-hooks", &glob, &cancel, &mut cancelled)
+			.await
+			.expect("blocked glob returns failed execution");
+		assert!(!blocked.ok);
+		let error = blocked.error.expect("gate error");
+		assert_eq!(error.code, ErrorCode::Denied);
+		assert_eq!(error.message, "glob blocked by gate");
+	}
+
+	struct SystemInjectMutator;
+
+	impl MutatorHook for SystemInjectMutator {
+		fn before_model_call(&self, call: &mut BeforeModelCall<'_>) {
+			call.request.system_messages.push(Message::system("hook-injected"));
+		}
+	}
+
+	struct TurnObserver {
+		log: Arc<Mutex<Vec<String>>>,
+	}
+
+	impl ObserverHook for TurnObserver {
+		fn on_turn_start(&self, event: &TurnStartEvent<'_>) {
+			self
+				.log
+				.lock()
+				.unwrap()
+				.push(format!("start:{}:{}", event.turn_id, event.model));
+		}
+
+		fn on_turn_end(&self, event: &TurnEndEvent<'_>) {
+			self
+				.log
+				.lock()
+				.unwrap()
+				.push(format!("end:{}:{:?}", event.turn_id, event.status));
+		}
+	}
+
+	#[tokio::test]
+	async fn hook_pipeline_observes_turn_and_mutates_model_request() {
+		let requests = Arc::new(Mutex::new(Vec::new()));
+		let mut actor = test_actor(&[]);
+		actor.model = Arc::new(ScriptedModel {
+			responses: Mutex::new(
+				vec![ModelResponse {
+					text:          "done".to_string(),
+					tool_calls:    Vec::new(),
+					reasoning:     String::new(),
+					usage:         None,
+					finish_reason: None,
+				}]
+				.into(),
+			),
+			requests:  Arc::clone(&requests),
+		});
+		let log = Arc::new(Mutex::new(Vec::new()));
+		let mut pipeline = HookPipeline::new();
+		pipeline.add_observer(Arc::new(TurnObserver { log: Arc::clone(&log) }));
+		pipeline.add_mutator(Arc::new(SystemInjectMutator));
+		actor.hooks = Arc::new(pipeline);
+		let (_tx, cancel) = watch::channel(false);
+		let input = TurnPromptInput {
+			prompt_id:         "p1".to_string(),
+			text:              "hi".to_string(),
+			model:             "m1".to_string(),
+			attachments:       Vec::new(),
+			thinking_level:    None,
+			max_output_tokens: None,
+		};
+		let records: Arc<Mutex<HashMap<String, PromptRecord>>> =
+			Arc::new(Mutex::new(HashMap::new()));
+		actor
+			.run_turn(&input, "t-turn", cancel, &records)
+			.await
+			.expect("run_turn succeeds");
+		let requests = requests.lock().unwrap();
+		assert_eq!(requests.len(), 1);
+		assert!(
+			requests[0]
+				.iter()
+				.any(|message| message.role == MessageRole::System && message.text == "hook-injected"),
+			"before_model_call mutation missing: {:?}",
+			requests[0]
+		);
+		assert_eq!(*log.lock().unwrap(), vec![
+			"start:t-turn:m1".to_string(),
+			"end:t-turn:Completed".to_string(),
+		]);
 	}
 }

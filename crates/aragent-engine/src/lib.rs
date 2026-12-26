@@ -15,6 +15,7 @@ pub(crate) mod context_build;
 pub(crate) mod diff;
 pub(crate) mod domain;
 pub(crate) mod engine;
+pub(crate) mod hooks;
 pub(crate) mod policy;
 pub(crate) mod ports;
 pub mod protocol;
@@ -24,5 +25,10 @@ pub(crate) mod turn_loop;
 
 pub use domain::*;
 pub use engine::{AppHost, EngineConfig};
+pub use hooks::{
+	AfterToolCall, BeforeModelCall, BeforeToolCall, GateHook, HookDecision, HookPipeline,
+	MutatorHook, ObserverHook, StreamRule, StreamRuleMatch, ToolGateEvent, ToolResultEvent,
+	TurnEndEvent, TurnStartEvent,
+};
 pub use policy::{PolicyAction, PolicyConfig, ToolPolicy};
 pub use ports::*;

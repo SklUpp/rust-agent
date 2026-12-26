@@ -141,7 +141,9 @@ impl Tool for EvalTool {
 				})
 				.map(|path| path.to_string_lossy().into_owned())
 				.unwrap_or_else(|| file_name.clone());
-			ctx.workspace.write_text(&rel, code).await?;
+			ctx.workspace
+				.write_text_cancelled(&rel, code, ctx.cancel.clone())
+				.await?;
 			// The shared shell's cwd drifts after `cd`, so run the
 			// cell by absolute path when the workspace exposes its
 			// root. Cleanup is host-side via `remove_file` below (not

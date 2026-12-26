@@ -20,7 +20,7 @@ use aragent_engine::{
 };
 use async_trait::async_trait;
 
-const MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_READ_BYTES: u64 = WHOLE_FILE_READ_LIMIT as u64;
 const FILE_MODE: u32 = 0o600;
 
 /// Workspace temp subdir for short-lived host/tool files (the `eval`
