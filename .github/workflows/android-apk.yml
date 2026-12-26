@@ -77,9 +77,8 @@ jobs:
             .github/scripts/check-docs.py \
             crates/aragent-android/src/eval_kernel/runners/runner.py \
             crates/aragent-android/src/eval_kernel/runners/prelude_core.py \
-            crates/aragent-android/src/eval_kernel/runners/prelude_bridge.py \
             crates/aragent-android/src/eval_kernel/runners/test_transform_cell.py
-      - name: Run eval magic transform regression tests
+      - name: Run pure-Python eval cell regression tests
         run: python3 crates/aragent-android/src/eval_kernel/runners/test_transform_cell.py
       - name: Load shared toolchain versions
         run: |
