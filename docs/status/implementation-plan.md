@@ -3,7 +3,7 @@ title: "Preliminary implementation plan — Rust runtime (предложение
 kind: status
 status: active
 date: 2026-11-06
-updated: 2026-12-23
+updated: 2026-12-27
 domain: core
 ---
 
@@ -48,7 +48,7 @@ domain: core
 | R10 | **Исторический UI/низкоуровневый факт, не целевой статус:** `/retry` и `Alt+R`: ручной повтор по решению пользователя, предупреждение о прерванном ходе/команде и о неопределённом низкоуровневом исходе инструмента | **Исторический критерий:** автоповтора нет; для неизвестного исхода требуется подтверждение пользователем; предупреждение остаётся в контексте следующего хода. Это факт проверенного поведения, не текущая цель | **Код + CI E2E зелёные (`8b120d3`, `dcf8e27`, CI `45956391946`)**: `tui.rs`, `repl.rs`, `session.rs`, PTY E2E (`/retry`, `Alt+R`, `UnknownOutcome [y/N]`); ожидает живой прогон. Журнал 2026-11-29 не вводит целевой пользовательский статус «исход неизвестен»; UI-текст — факт кода |
 | R11 | `arag doctor` и `--fix` для безопасных действий (функционал ниже) | отчёт `--json` и человекочитаемый; exit codes 0/1/2; `--fix` не удаляет данные | **Закрыт (`0b482f0`, `ee6a738`, CI `45956391946`)**: `doctor.rs`, `tests/doctor.rs`, `e2e-runtime-smoke.py` |
 | R12 | Релиз `0.2.0`: pre-release цепочка `-dev/–alpha/–beta`, артефакты со SHA и `arag.sha256` | тег соответствует `README.md` §Versioning; `MAJOR` остаётся 0 до закрытия R7; артефакт воспроизводим из CI | **Отложен решением 2026-12-08 (`0.2.0-dev.1`)**: ожидает завершения APK-этапа, затем зелёный CI + живой smoke до тега `v0.2.0` |
-| R13 | Минимальный Android-агент (`aragent-engine`/`aragent-android`, `:agent-app`, `:core:chat-ui`, `:core:router-ui`): протокол/JNI/UI/CI, tools registry 14 (включая `apply_patch`), sessions/fork/rewind/compaction | single release APK (`agent-apk`) зелёный в `agent-ci.yml`; unit-тесты chat-ui в CI | **Закрыт по срезам (implementation §14)**: Context/Models/Tools/Attachments/Rewind/Compaction; on-device smoke ожидает |
+| R13 | Минимальный Android-агент (`aragent-engine`/`aragent-android`, `:agent-app`, `:core:chat-ui`, `:core:router-ui`): протокол/JNI/UI/CI, tools registry 14 (включая `apply_patch`), sessions/fork/rewind/compaction | single release APK (`agent-apk`) зелёный в `android-apk.yml` (после консолидации CI 2026-12-27; `agent-ci.yml` удалён); unit-тесты chat-ui в CI | **Закрыт по срезам (implementation §14)**: Context/Models/Tools/Attachments/Rewind/Compaction; on-device smoke ожидает |
 | R14 | CI-слимминг и поставка: только release APK, `*_python` crypto, stripped `librouter.so`, debug APK убран | APK ~53 MB, один артефакт + sha256 | **Закрыт (`64a6dfb`)** |
 | R15 | Device-feedback UI-проход: digest-контейнер карточек, однострачный статус-бар, top bar, live-строка, Send+Stop | ревью APPROVE, CI green, APK sha256 | **Закрыт (`3875d12`+`4d50e60`, CI `51293042848`)**; визуальный smoke на устройстве ожидает |
 | R16 | Мокапы чата на основе текущего интерфейса по рекомендациям Compose/Kotlin (v26: spec U + adoption + closure + QA/UI-волны + гибрид + streaming dock + polish/indicators + AMOLED + headers/pills/states; supersedes v25/v24/v23/v22/v21/v20/v19/v18/v17/v16/v15/v14/v13/v12/v11/v10/v9/v8/v6/v4 и набор «с нуля» v1), exploration вне репозитория | приёмка пользователем | **Закрыт по направлению**: v8 принят пользователем как текущее направление (2026-12-23), гибрид v17 выбран пользователем (2026-12-24); веб `~/tmp/mockups-web-v26/index.html` — референс реализованного; `~/tmp/mockups-web-v28/` — before/after унификации (предложение, на ревью); v1–v25 и v27 — superseded |

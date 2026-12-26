@@ -3,16 +3,18 @@ title: "Минимальный агент с роутером (`aragent-engine`)
 kind: architecture
 status: draft
 date: 2026-12-21
-updated: 2026-12-23
+updated: 2026-12-27
 domain: core
 ---
 
 # Минимальный агент с роутером (`aragent-engine`)
 
-> **Актуальность (2026-12-26).** Документ — проект v0 (2026-12-21/23);
+> **Актуальность (2026-12-27).** Документ — проект v0 (2026-12-21/23);
 > текущее состояние — код и `docs/architecture/minimal-agent-router-implementation.md` §14.
 > В частности: registry из **14 tools** (добавлен `apply_patch`, `58c0cef6`),
-> все схемы closed; `android-apk.yml` содержит `agent-apk` (не legacy-only);
+> все схемы closed; после консолидации CI (`6d960ad1`/`3610ec69`)
+> единственный workflow `android-apk.yml` содержит `agent-apk` (не legacy-only),
+> `agent-ci.yml` удалён; `docs-lint.yml` остаётся отдельным;
 > UI-контейнеры — `design-patterns.md` §18; header журнала — v2
 > (`SESSION_HEADER_VERSION = 2`). Упоминания «13 tools»/старых UI-правил
 > ниже — исторический снимок v0 (пример header ниже обновлён на `"v":2`,

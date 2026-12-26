@@ -3,7 +3,7 @@ title: "Сводный реестр находок аудита (сквозно�
 kind: status
 status: active
 date: 2026-12-25
-updated: 2026-12-26
+updated: 2026-12-27
 domain: android
 ---
 
@@ -348,6 +348,21 @@ old bullets as open):
 - UI batch and container unification: `4d372d46`/`e9eeddbe`/`3fe7275f`/
   `171dadd7`/`bbe346d8` (verdicts in batch status above); legacy
   `feature/chat` remains frozen and untouched.
+- UI alignment batch `e15c346c` (mockup convergence): flat tool bodies/
+  straight rails, thinking italic/preview/height, streaming footer/context/
+  todo fixes, Ask hint/drafts/IME, ModelPicker insets, diff line numbering/
+  apply_patch Add parsing, staged ast_edit accent, header normalization/
+  localization/viewer gating, digest auto-expand and multi-file default
+  expansion. Reviews: RevPresentationUi APPROVE (2 findings fixed),
+  RevStreamingUi APPROVE (todo-status test fixed), RevDiffNumbersUi APPROVE,
+  RevFollowupA2 APPROVE, RevFollowupB APPROVE, RevContainersUi READY,
+  RevFormatterStyle APPROVE, RevCiMerge APPROVE-WITH-NITS (nits resolved in
+  `76021cbe`); tests cover diff parsing/todo counters/headers/Ask/streaming.
+- Formatter/CI: `.editorconfig` (`71868ec3`) keeps ktlint `intellij_idea`
+  with Rust tabs/Markdown trailing-space overrides; nightly rustfmt output
+  (`e8089452`, `52cb0c5b`, formatting only); single CI `android-apk.yml`
+  after deleting duplicate `agent-ci.yml` (`6d960ad1`, `3610ec69`), docs
+  references synced (`76021cbe`).
 
 Still open from the ledger (verified not covered): compaction manual
 `compaction_in_flight` reset (`compaction.rs:247,260`), `context_build`

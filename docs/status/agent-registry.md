@@ -3,7 +3,7 @@ title: "Реестр агентов проекта"
 kind: status
 status: active
 date: 2026-12-22
-updated: 2026-12-26
+updated: 2026-12-27
 domain: core
 ---
 
@@ -264,6 +264,9 @@ domain: core
 | `RevL10bRemainder` | ревью L10b remainder (`bbe346d8`) — APPROVE |
 | `ImplC4bUiDataStore` | исполнитель C4b DataStore (`7a98f440`), review fixes `7306be09` |
 | `RevC4bUiDataStore` | ревью C4b (`7a98f440` REQUEST-CHANGES → delta `7306be09` APPROVE-WITH-NITS) |
+| `ImplUiPresentation`, `ImplUiFollowup*`, `ImplContainers*`, `ImplStreaming*`, `ImplAsk*` | исполнители UI-батча `e15c346c` (плоские карточки/thinking/streaming/Ask/diff/заголовки) |
+| `RevPresentationUi`, `RevStreamingUi`, `RevDiffNumbersUi`, `RevContainersUi`, `RevFollowupA2`, `RevFollowupB`, `RevFormatterStyle`, `RevCiMerge` | ревью UI-батча `e15c346c` (APPROVE/READY), форматтера (`e8089452`/`52cb0c5b`/`71868ec3`) и консолидации CI (`6d960ad1`/`3610ec69`/`76021cbe`) |
+| `ScoutDocsCurrentSync` | двойной read-only аудит docs vs code после `e15c346c`/CI-консолидации (2026-12-27) |
 
 Полный список старых агентов Stage 0–2 сохранён в таблицах выше; агенты без
 записи в этой секции не считаются действующими.

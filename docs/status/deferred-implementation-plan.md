@@ -3,7 +3,7 @@ title: "Deferred implementation plan (Waves A-C, post-Gate 0)"
 kind: status
 status: active
 date: 2026-12-25
-updated: 2026-12-26
+updated: 2026-12-27
 domain: cross-platform
 ---
 
@@ -16,11 +16,13 @@ Inputs: `docs/status/consolidated-audit-and-research.md` (§10 authoritative),
 Authored by PlannerGlobalPlan, reconciled against HEAD
 `23081d4b3cc32fc2d2ee02a66d6d5aa0da7e06d1` (2026-12-25), updated after two
 self-review passes (first REQUEST-CHANGES findings applied, final APPROVE).
-Current code HEAD is pushed green `51844d52` (DataStore test import fix)
-on top of `04363151` (docs status), `c9c2ba87` (docs/C8 audit),
-`7306be09` (C4b review fixes), `7a98f440` (C4b) and `bbe346d8` (L10b
-remainder), on top of `67afa32c`; includes UI conformance batch, CI lint,
-C4b DataStore/UI seam and docs.
+Current pushed HEAD is `76021cbe` (docs/CI references after single-workflow
+consolidation); the UI alignment batch `e15c346c` and formatter/CI style
+commits are below it (see §Current status). The prior pushed green
+`51844d52` (DataStore test import fix) sat on top of `04363151` (docs
+status), `c9c2ba87` (docs/C8 audit), `7306be09` (C4b review fixes),
+`7a98f440` (C4b) and `bbe346d8` (L10b remainder), on top of `67afa32c`;
+includes UI conformance batch, CI lint, C4b DataStore/UI seam and docs.
 Gate 0 was closed at `443716d25db911ce93e9f0d581aea82e102c0a12`. User
 decisions (2026-12-26): C1c 1.1A/1.2-no-alias/1.3A/1.4B/1.5A, C1d
 2.1A/2.2A/2.3A/2.4A, C1b-2 `similar` approved as separate short package,
@@ -28,11 +30,31 @@ D2=A final, D3=C final. No local
 `cargo`/`gradle`/`kotlinc` builds on Termux; local formatter checks only
 for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
 --check`, `py_compile`, DTO/docs checks). Linters (`clippy`, `ktlint`,
-`detekt`, Android lint) run in CI.
+`detekt`, Android lint) run report-only (`continue-on-error`) in
+`android-apk.yml`; `.editorconfig` pins ktlint to `intellij_idea` (Rust
+tabs, Markdown trailing spaces preserved). Local ktlint uses
+`ktlint_code_style = intellij_idea` and exits 0 on the Android tree.
 
-## Current status (2026-12-26, pushed green through `51844d52`)
+## Current status (2026-12-27, pushed through `76021cbe`; CI pending for that SHA)
 
-- **Last pushed green `51844d52`**: Aragent CI `51980549124` success,
+- **UI alignment batch `e15c346c`**: flat tool bodies/straight rails,
+  thinking italic/preview/height and streaming footer/context/todo
+  status fixes, Ask hint/drafts/IME and ModelPicker insets, diff
+  line-numbering/apply_patch Add parsing, staged ast_edit accent,
+  header normalization/localization/viewer gating, digest auto-expand
+  and multi-file diffs default expanded; tests and review verdicts in
+  `review-registry.md`. Exact-SHA `e15c346c` green on the pre-merge
+  Android APK workflow `51998238756` (APK artifact
+  `~/apk/agent-e15c346c/agent-app-release.apk`, sha256
+  `21fa5f18fe031fa70eaafea42ff6171bad65688c2ae0b868dab1b56e7e74f979`).
+- **Formatter/style and CI consolidation**: nightly rustfmt on
+  `crates/aragent-engine/{diff.rs,engine.rs,tools/apply_patch.rs}`
+  (`e8089452`, `52cb0c5b`), `.editorconfig` (`71868ec3`), and the
+  duplicate `agent-ci.yml` merged into `android-apk.yml` (`6d960ad1`,
+  `3610ec69`) so one CI runs on `main`; `76021cbe` fixes README/
+  versions.env references. Single-workspace CI run for `76021cbe` was
+  still in progress at doc time.
+- **Prior pushed green `51844d52`**: Aragent CI `51980549124` success,
   Android APK `51980549151` success, docs-lint `51980027641` success on
   `04363151`; APK artifact `~/apk/agent-51844d52/agent-app-release.apk`
   (54,989,937 B, sha256 `a4c52ca30e93161a76ce3339b3580466311e41e8f544b493597d7b94d7fc932d`
@@ -698,7 +720,7 @@ Verified state:
 - Order: no parallel chat-ui edits; before C5. Risk: `@Immutable` masking
   mutations — audit sites.
 
-### C4b. UI seam (process runtime owner, AppDestination, DataStore) — IN PROGRESS
+### C4b. UI seam (process runtime owner, AppDestination, DataStore) — DONE (`7a98f440` + `7306be09`)
 - Files: `AgentRuntime.kt`, `AndroidAgentRuntime.kt`, `AgentChatViewModel.kt`,
   `AgentChatScreen.kt`, `AndroidManifest.xml`, `MainActivity.kt`/factory,
   new `AragentApplication`/navigation/destination files, prefs classes,
@@ -756,8 +778,9 @@ Verified state:
   tests.
 - Slice A landed: pure classification registry (`iconKind`, `bodyKind`,
   `commandMode`, digest bucket, failure target, header/body flags) drives
-  card/digest/context dispatch with exact lowercase full-name lookup and
-  generic fallback; `ToolPresentationTest` + new `ToolRendererRegistryTest`
+  card/digest/context dispatch with normalized full-name lookup
+  (`toolIdentity`: trim/lowercase, `xd://resolve|reject` mapped to
+  `write`) and generic fallback; `ToolPresentationTest` + new `ToolRendererRegistryTest`
   goldens; legacy `feature/chat` grouping untouched.
 - Remainder landed (`bbe346d8`, `RevL10bRemainder` APPROVE): registry
   `ToolBodyKind.Ask` + explicit `web_fetch` spec + `showHeaderValueTokens`;
@@ -789,8 +812,8 @@ Verified state:
   sites. `stdin_requested`, write-only `execution_count`, unreachable
   `UnknownLanguage` were removed in `06e25083`; follow-up audit found two
   remaining unused helpers (`staged_runner_path` in `kernel.rs`,
-  `session_mode()` accessor in `port.rs`) and removed them (pending docs
-  commit). Retained as used: `KernelFrame.execution_count` (runner wire),
+  `session_mode()` accessor in `port.rs`) and removed them in `c9c2ba87`.
+  Retained as used: `KernelFrame.execution_count` (runner wire),
   `EvalLanguage` (`Py`/token/display_name), `Kernel::is_alive`/`pid`/
   `stderr_tail` (production/tests), `parse_eval_session_env`/
   `eval_session_enabled`, `SessionRegistry` API (port/tests). `rg` confirms

@@ -3,7 +3,7 @@ title: "Исполнение: контракт реализации на сог�
 kind: contract
 status: draft
 date: 2026-11-06
-updated: 2026-12-25
+updated: 2026-12-27
 domain: runtime
 ---
 
@@ -104,14 +104,14 @@ Edit, formatter и merge используют один контракт верс
 |---|---|
 | `read` | Чтение UTF-8 файла внутри workspace |
 | `write` | Атомарная запись UTF-8 файла внутри workspace |
-| `edit` | Замена ровно одного вхождения старого текста в файле |
+| `edit` | Замена ровно одного вхождения старого текста в файле; batch-форма `edits[]` применяет последовательный список замен в одном файле (строго один из `{old,new}`/`edits`) |
 | `apply_patch` | Вариация `edit` для multi-file патча (не отдельная система); в UI отображается как `Edit` multi-file |
 | `bash` | Shell-команда в workspace с лимитами вывода |
 | `glob` | Поиск файлов по glob-паттерну |
 | `grep` | Поиск по regex в обычных файлах |
 | `ast_grep` | Структурный поиск по AST-паттернам |
 | `todo` | Phased todo-список многошаговой работы |
-| `think` | Приватный scratchpad модели, пользователю не показывается |
+| `think` | Приватный scratchpad модели; в чате показывается компактной карточкой `Think` (иконка psychology), не смешивается с thinking-блоком агента |
 | `web_search` | Веб-поиск актуальной информации |
 | `ask` | Запрос уточнения или ввода у пользователя в ходе задачи |
 | `ast_edit` | AST-переписывание; возвращает staged preview, применение — отдельной записью |
@@ -119,4 +119,4 @@ Edit, formatter и merge используют один контракт верс
 
 ## Proof до принятия реализации
 
-Нужен runnable smoke с fake backend для orchestration boundaries и настоящими subprocess для lifecycle, не source-text assertions: queued cancel; deny после ожидания; persistence failure до запуска; crash после эффекта до outcome; отдельные cwd/env; долгий процесс после ответа; stop ветви без stop соседа; stale edit и partial multi-file outcome; cross-runtime writer exclusion; dirty/non-Git snapshot integration. Проверки engines на Bionic и тяжёлые builds — CI, не телефон. Часть проверок выполнена CI legacy/Android-контуров (`agent-ci.yml`); живой Termux smoke набора целиком остаётся открытым.
+Нужен runnable smoke с fake backend для orchestration boundaries и настоящими subprocess для lifecycle, не source-text assertions: queued cancel; deny после ожидания; persistence failure до запуска; crash после эффекта до outcome; отдельные cwd/env; долгий процесс после ответа; stop ветви без stop соседа; stale edit и partial multi-file outcome; cross-runtime writer exclusion; dirty/non-Git snapshot integration. Проверки engines на Bionic и тяжёлые builds — CI, не телефон. Часть проверок выполнена CI legacy/Android-контуров (`android-apk.yml`, после консолидации 2026-12-27 единственный CI-workflow; `agent-ci.yml` удалён); живой Termux smoke набора целиком остаётся открытым.

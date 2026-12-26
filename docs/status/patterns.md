@@ -3,7 +3,7 @@ title: "Паттерны кода и UI (конвенции)"
 kind: status
 status: active
 date: 2026-12-23
-updated: 2026-12-26
+updated: 2026-12-27
 domain: core
 ---
 
@@ -48,7 +48,7 @@ domain: core
 - Завершённый turn: карточки тулов живут внутри раскрывающегося `TurnDigest` над финальным ответом; running-turn — живые карточки. Категории: studied/changed/ran/code(eval)/other/errors-fixed. Строки категорий (кроме errors-fixed) гейтятся по НЕпустоте списка тулов категории, не по счётчикам успеха (benign-skipped остаются достижимыми); errors-fixed — по `digest.errorsFixed > 0`; detail-хелперы при нулевых счётчиках возвращают пустую строку. Eval failure matching — по полным `args`, не по свёрнутому языку, иначе разные скрипты одного языка ложно матчатся как «fixed».
 - Оверлейные панели — `Popup`/`DropdownMenu`, не layout-дети: панель не должна растягивать контейнер (статистика сессии не растит top bar). Кнопка меню прячет IME перед открытием drawer.
 - Пути в карточках — относительно workspace через `LocalWorkspaceRoot` (`ToolPresentation.kt`): провайдер вокруг ленты, `withoutWorkspaceRoot` — единственная точка стриппинга.
-- Статус-бар однострачный: иконка · модель (клик = пикер) · workspace/id сессии · активность · ctx% только если известен (без `ctx —`). Live-строка хода — последняя запись ленты при running. Send при streaming доступен (steer-очередь VM) рядом с отдельной Stop.
+- Статус-бар однострочный: иконка · модель (клик = пикер) · workspace/id сессии · активность · ctx% только если известен (без `ctx —`); при округлённом `0%` и ненулевом usage показывается `ctx <1%` (`contextUsageUnderOnePercent`, `e15c346c`). Live-строка хода — последняя запись ленты при running. Send при streaming доступен (steer-очередь VM) рядом с отдельной Stop. Футер хода: `cache` только при `cacheRead > 0`, длительность рядом со временем (`22:34 | 1.7s`).
 - Акценты карточек по смыслу: running = primary, правки = success, чтение/поиск = нейтральный, failed = error, benign = onSurfaceVariant. Тела bash/eval — горизонтальный скролл без переноса; хедеры карточек и thinking — min 48dp. *(Фрагмент про акценты и горизонтальный скролл тел bash/eval superseded блоком «Унификация контейнеров чата (2026-12-26)» ниже.)*
 - Markdown inline — рекурсивно (`appendInlineSegment`): код внутри bold/italic обязан парситься; инлайн-код и маркеры списков — спокойные токены (`onSurfaceVariant`), не акцент.
 - Review-before-push: любой push — только после APPROVE ревьюера на точном SHA (last-reviewed SHA отслеживается явно); CI-green ревью не заменяет. Поставка: единственный release APK (`agent-apk`), crypto только в `*_python`-суффиксе, `librouter.so` стрипится Go `-s -w`.

@@ -3,17 +3,19 @@ title: "Реализация минимального агента с роуте
 kind: architecture
 status: draft
 date: 2026-12-21
-updated: 2026-12-23
+updated: 2026-12-27
 domain: core
 ---
 
 # Реализация `aragent-engine` с точечным переиспользованием
 
-> **Актуальность (2026-12-26).** §§1–13 — проект v0 (2026-12-21/23), ниже
+> **Актуальность (2026-12-27).** §§1–13 — проект v0 (2026-12-21/23), ниже
 > §14 — живой журнал. Текущий код: registry из **14 tools** (добавлен
 > `apply_patch`, `58c0cef6`/`147750e2`), все 14 схем closed
-> (`additionalProperties:false`), header v2, CI-джобы агента есть и в
-> `agent-ci.yml`, и в `android-apk.yml` (`agent-apk`, `:agent-app:assembleRelease`);
+> (`additionalProperties:false`), header v2; после консолидации CI
+> (`6d960ad1`/`3610ec69`) все джобы агента живут в одном
+> `android-apk.yml` (`agent-apk`, `:agent-app:assembleRelease`), а
+> `agent-ci.yml` удалён; `docs-lint.yml` остаётся отдельным;
 > UI-контейнеры — `design-patterns.md` §18 и `chat-containers-unification.md`
 > (описание UI в §9 ниже — исторический v0). См. §14 и
 > `deferred-implementation-plan.md`.
@@ -2728,6 +2730,23 @@ UI (chat-ui, этот батч + хвосты прошлого):
   `~/apk/agent-51844d52/agent-app-release.apk` (54,989,937 B, sha256
   `a4c52ca30e93161a76ce3339b3580466311e41e8f544b493597d7b94d7fc932d`
   verified).
+- **2026-12-27.** UI-батч `e15c346c` (плоские тела тул-карточек с
+  прямыми рельсами, thinking italic/preview/height, streaming-фиксы
+  footer/context/todo, Ask hint/drafts/IME, ModelPicker insets, diff
+  line numbering/apply_patch Add parsing, staged ast_edit accent,
+  нормализация/локализация шапок, viewer gating, digest auto-expand,
+  multi-file diff default expanded; ревью-вердикты —
+  `review-registry.md`). Exact-SHA `e15c346c` зелёный на прежнем
+  Android APK workflow `51998238756`; APK
+  `~/apk/agent-e15c346c/agent-app-release.apk` sha256
+  `21fa5f18fe031fa70eaafea42ff6171bad65688c2ae0b868dab1b56e7e74f979`.
+  Формат/стиль: nightly rustfmt по `crates/aragent-engine/{diff.rs,
+  engine.rs,tools/apply_patch.rs}` (`e8089452`, `52cb0c5b`),
+  `.editorconfig` (`71868ec3`, ktlint `intellij_idea`, Rust tabs,
+  Markdown trailing spaces). CI-консолидация: `agent-ci.yml` влит в
+  `android-apk.yml` (`6d960ad1`, `3610ec69`) — один workflow на `main`;
+  `76021cbe` обновил README/versions.env; single-workflow прогон на
+  `76021cbe` был в процессе на момент записи.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

@@ -3,7 +3,7 @@ title: "Унификация контейнеров чата: нормы UI и �
 kind: status
 status: active
 date: 2026-12-26
-updated: 2026-12-26
+updated: 2026-12-27
 domain: android
 ---
 
@@ -73,25 +73,25 @@ Prototype.html` (интерактивный HTML). Полный предыдущ
   `AgentChatScreen` прокидывает `blockMaxHeight` и `stripeColors`.
   Остаточные расхождения прототипа/плана перечислены в §2.
 
-### 1.1 Связанные контейнеры input/output у тул-блоков
+### 1.1 Плоская модель тул-блока (supersedes связанные контейнеры)
 
-- Тул-блок — **два связанных контейнера**: вход (команда/аргументы/facts)
-  и выход (результат). Input — прозрачный (transparent), output —
-  `surfaceContainerHigh`; между ними — **общая граница 1dp** (не две
-  обводки, не зазор).
-- **Свёрнуто**: контейнер команды/facts — одна строка, обрезанная по
-  краю (**без ellipsis** — глиф может быть срезан на границе). Никакого
-  `…`/`...` вместо обрезанного хвоста.
-- **Развёрнуто**: input-контейнер уходит **под шапку на всю ширину**,
-  текст переносится (wrap) и скроллится **вертикально**, высота
-  ограничена `LocalBlockMaxHeight` (default **280dp**). Настройка уже
-  заведена проводкой `LocalBlockMaxHeight` / `AgentChatScreen(blockMaxHeight)`
-  — пользовательская настройка появится позже поверх этой проводки.
-- **Горизонтального скролла внутри тул-контейнеров нет** — ни у входа,
-  ни у выхода (это отменяет прежнее «тела bash/eval — горизонтальный
-  скролл без переноса»).
-- Иконка viewer **всегда в углу развёрнутого блока**, тач-цель **48dp**,
-  открывает `FullScreenDialog` с полным содержимым.
+- **Факт (`e15c346c`):** тул-блок — плоская модель `UnifiedBlockCard(flat =
+  true)`: без внешней скруглённой карточки/рамки; развёрнутое тело —
+  прямой вложенный левый рельс 2dp (~11dp inset) на поверхности чата,
+  output-слоты прозрачны (`LocalBlockFlatBody`); failed — прямой красный
+  рельс + красный title/icon вместо полной рамки. `BlockStack`/`BlockSlot`
+  остаются примитивами (approval preview использует их).
+- **Свёрнуто**: одна строка шапки; вторичная подсказка/превью обрезается
+  с ellipsis (`OneLinePreviewText`), длинные аргументы шапки — clip.
+- **Развёрнуто**: input уходит под шапку на всю ширину, текст
+  переносится (wrap) и скроллится вертикально, высота ограничена
+  `LocalBlockMaxHeight` (default 280dp; проводка `AgentChatScreen(blockMaxHeight)`).
+- **Горизонтального скролла внутри тул-контейнеров нет** (отменяет
+  прежнее «тела bash/eval — горизонтальный скролл без переноса»).
+- Viewer `[↗]` показывается **только при реальном переполнении/обрезке**
+  (`blockViewerShouldShow`: `scrollMaxValue > 0 || truncated`), тач-цель
+  48dp; короткие однострочные блоки его не резервируют и не раздувают
+  высоту. Полный текст открывается также тапом по телу; `FullScreenDialog`.
 - В карточке **нет stop/status-текста** (ни «остановлено», ни статусная
   строка хода): stop живёт только в композере.
 - Статусы тоном/контуром: **pending — приглушён** (dim),
@@ -143,11 +143,12 @@ Prototype.html` (интерактивный HTML). Полный предыдущ
 - **thinking**: заголовок — фиксированный `Thinking` в стиле заголовка
   инструмента (`Icon + Name`, как `Read`/`Edit`/`Bash`); однострочный
   контейнер содержит первую строку агентского thinking-текста с
-  обрезкой без ellipsis. При раскрытии этот контейнер уходит под шапку
-  на всю ширину, показывает весь thinking с переносом/выравниванием по
-  ширине, ограничением высоты `LocalBlockMaxHeight` и вертикальным
-  скроллом. Заголовок из текста thinking не генерируется; раскрытие и
-  сворачивание — тапом и кнопкой-шевроном.
+  обрезкой с ellipsis (`OneLinePreviewText`, `e15c346c`) в той же строке
+  шапки. При раскрытии этот контейнер уходит под шапку на всю ширину,
+  показывает весь thinking (курсив) с переносом/выравниванием по ширине,
+  ограничением высоты `LocalBlockMaxHeight` и вертикальным скроллом.
+  Заголовок из текста thinking не генерируется; раскрытие и сворачивание —
+  тапом и кнопкой-шевроном; viewer для thinking не показывается.
 
 ### 1.3 Ответы агента
 
@@ -183,17 +184,17 @@ design-patterns); пустые/default значения не рендерятс�
 
 | Инструмент | Compact facts (Цель) | Факт сейчас |
 |---|---|---|
-| `bash`/`shell` | Контейнер команды (свёрнуто — первая строка команды, без переноса и ellipsis); `timeout` не-default — `⏱ <N>s`; `pty`/`async` — иконки; при наличии details — компактные exit/timeout-суффиксы | `detailsFactsOf` потребляет `exitCode`/`timedOut`/`cancelled`/`timeoutSeconds`/`requestedTimeoutSeconds`/`timeoutDisabled`/`wallTimeMs` (`3fe7275f`); backend `bash.rs` отдаёт эти поля (`3b777f37`), cancel partial — `7ab83cf1`/`5912efa3`; `pty`/`async` compact-иконки пока текстовые/базовые |
-| `eval` | Контейнер кода (свёрнуто — первая строка); `timeout` не-default — `⏱ <N>s`; `reset` — иконка | Команда/код в шапке + details facts (`exit`, `timed out`, `cancelled`, `persistent`); compact-иконки еще не перенесены полностью |
+| `bash`/`shell` | Контейнер команды (свёрнуто — первая строка команды, clip); `timeout` не-default — `⏱ <N>s`; `pty`/`async` — иконки; при наличии details — компактные exit/timeout-суффиксы; details-ошибка (exit!=0/timeout/cancel) переводит карточку в failed даже при `isError=false` | `detailsFactsOf` потребляет `exitCode`/`timedOut`/`cancelled`/`timeoutSeconds`/`requestedTimeoutSeconds`/`timeoutDisabled`/`wallTimeMs` (`3fe7275f`); backend `bash.rs` отдаёт эти поля (`3b777f37`), cancel partial — `7ab83cf1`/`5912efa3`; failed-стиль по details — `ToolPresentation.kt:365-370,2539-2564`; `pty`/`async` compact-иконки пока текстовые/базовые |
+| `eval` | Контейнер кода (свёрнуто — первая строка); входной код — моноширинный как у `Bash`/`Output`; `timeout` не-default — `⏱ <N>s`; `reset` — иконка | Команда/код в шапке + details facts (`exit`, `timed out`, `cancelled`, `persistent`); входной код переведён на mono (`e15c346c`); compact-иконки еще не перенесены полностью |
 | `grep` | `case`/`gitignore`/`multiline` — иконки; числа `skip`, `ctx`, `limit` без слов `pattern limit` | `factsPresentation`: `aa` (case=false), `!gi` (gitignore=false), `≣` (multiline=true), `skip N`/`ctx N`/`lim N`; счётчики matches/skipped клиентские |
 | `glob` | `limit <N>` + иконка `gitignore`; count/relpath в шапке | `factsPresentation`: `lim N`, `!gi` (gitignore=false); count/relpath в шапке; hidden подавляется |
 | `web_search` | Короткое значение `recency` + `limit <N>` | `⏱ h/d/w/m/y` (сокращение recency) + `lim N` (алиас limit/num_search_results, default 10 скрыт) |
 | `ast_grep` | `<pat>` + `skip <N>` | Паттерн/путь в шапке; `skip N` в `factsPresentation` (0 скрыт) |
-| `ask` | Без `N`/`multi` facts; свёрнуто — первый вопрос с обрезкой; у вопросов с готовыми вариантами есть «Свой вариант…» (radio/checkbox + input, валидация, `✓ Свой вариант: <текст>` в read-only карточке) | Реализовано: `factsPresentation` `ask -> emptyList()`; «Свой вариант…» в шторке (`733cfea6`), read-only строка + локализация (`e9eeddbe`, `e6e46d37`, `ef5e8fc5`), бэкенд-формат `selected_options`+`custom_input` (`04c465c8`); остаются reserved label/optionless/id-дубли в engine `ask.rs` |
-| `todo` | `done+current/total` и отдельно `N blocked` (например `9/10 1 blocked`); операция `op` не входит в компактную шапку | Реализовано: `todoHeaderProgress`/`todoBlockedSegment` (`done+skipped/abandoned+just-completed+in-progress` / total, blocked отдельно), `op` не в шапке; тесты `ToolPresentationTest` |
+| `ask` | Без `N`/`multi` facts; свёрнуто — первый вопрос с обрезкой; у вопросов с готовыми вариантами есть «Свой вариант…» (radio/checkbox + input, валидация, `✓ Свой вариант: <текст>` в read-only карточке); в шторке — опциональный `hint`, черновики сохраняются, пустой custom-текст блокирует отправку | Реализовано: `factsPresentation` `ask -> emptyList()`; «Свой вариант…» в шторке (`733cfea6`), read-only строка + локализация (`e9eeddbe`, `e6e46d37`, `ef5e8fc5`), бэкенд-формат `selected_options`+`custom_input` (`04c465c8`); `hint` парсится в `AskCoordinator.kt:161`, отображается в `AgentSheets.AskCard`, шторка с `skipPartiallyExpanded`+`imePadding`+saveable drafts (`e15c346c`); остаются reserved label/optionless/id-дубли в engine `ask.rs` |
+| `todo` | `done/total` (done = completed+skipped/abandoned+just-completed+in-progress) и отдельно `N blocked` (например `9/10 1 blocked`); операция `op` не входит в компактную шапку | Реализовано: `todoHeaderProgress`/`todoBlockedSegment`, `op` не в шапке; тело-статус (`N in progress \| N pending \| N done`) одной строкой; тесты `ToolPresentationTest` (`e15c346c`) |
 | `read` | В шапке только `Read N files` (или `Read (N files)` по локали); output — `path:ranges` | Счётчик берётся из resolved `readTargets` (`171dadd7`), output — `path:ranges`; `detailsFactsOf` добавляет `1 note`/`N notes` при наличии notes — **открытый вопрос** к D-UI-5 (только счётчик) |
-| `edit`/`ast_edit`/`write` (`apply_patch` — режим edit, в UI как `Edit` multi-file) | Путь/файлы; ASCII `+A/-R`; staged `ast_edit` — warning-полоса без жёлтой заливки и без «Proposed»; отдельной карточки `ApplyPatch` нет | Реализовано: путь + diff-статистика; staged rail/fill на контейнере (`171dadd7`), «Proposed» удалён; multi-file batch `edit.edits[]`/`apply_patch` `perFileResults` в бэкенде (`58c0cef6`, `147750e2`) и UI-layout потребляет `files`/`perFileResults`; `apply_patch` отдельной строкой не рендерится; naming `apply_patch` `{input}` отложен (`edit-modes-design.md` §10) |
-| прочие (generic) | `Имя: <target>` (path/query/url/pattern/command), иначе голое имя; bare scalar facts по whitelist, без `hidden`, без header-declared ключей, без raw JSON при непарсибельных args | Совпадает |
+| `edit`/`ast_edit`/`write` (`apply_patch` — режим edit, в UI как `Edit` multi-file) | Путь/файлы; ASCII `+A/-R`; staged `ast_edit` — warning-полоса без жёлтой заливки и без «Proposed»; отдельной карточки `ApplyPatch` нет; multi-file секции файлов по умолчанию развёрнуты | Реализовано: путь + diff-статистика; staged rail/fill на контейнере (`171dadd7`), «Proposed» удалён, прямой warning-рельс без сырого `xd://resolve` текста (`e15c346c`); multi-file batch `edit.edits[]`/`apply_patch` `perFileResults` в бэкенде (`58c0cef6`, `147750e2`) и UI-layout потребляет `files`/`perFileResults`; `editFileExpanded` по умолчанию true; `apply_patch` Add-парсинг исправлен (`e15c346c`); `apply_patch` отдельной строкой не рендерится; naming `apply_patch` `{input}` отложен (`edit-modes-design.md` §10) |
+| прочие (generic) | `<Имя> <target>` (path/query/url/pattern/command; без двоеточия и `snake_case`, с `e15c346c`), иначе голое имя; bare scalar facts по whitelist, без `hidden`, без header-declared ключей, без raw JSON при непарсибельных args | Совпадает; заголовки нормализованы (`toolIdentity`, `Web search`), счётчики не обрезаются |
 
 ### 1.5 Вертикальные полосы и настраиваемые цвета
 
@@ -254,14 +255,16 @@ design-patterns); пустые/default значения не рендерятс�
   «Свой вариант…» (`733cfea6`, `e9eeddbe`, `04c465c8`), todo
   `done+current/total` + blocked, thinking preview/scroll, полосы
   thinking/digest/list-child/staged (`4d372d46`, `e9eeddbe`, `171dadd7`).
-  **Остаётся/требует подтверждения:** P3-выравнивание полосы thinking
-  внутри padding карточки vs digest у края ленты; reserved-метка
-  «Custom answer…» и optionless-вопрос в engine `ask.rs`, дубликаты
-  question id; `N notes` в шапке read vs D-UI-5 (только счётчик);
-  неиспользованные цвета `diffAdded`/`diffRemoved`/`errorRail`/
-  `rail` (отложенное решение по diff-полосам); полное визуальное
-  соответствие прототипу на устройстве; `apply_patch` `{input}` vs
-  `{patch}` — отложено (`edit-modes-design.md` §10).
+  **Факт (`e15c346c`):** цвета `diffAdded`/`diffRemoved` используются в
+  3dp-рельсах diff-строк + тинте 0.10f, `errorRail` — прямой красный рельс
+  failed; viewer скрыт для коротких блоков; multi-file diff секции
+  развёрнуты по умолчанию; `apply_patch` Add-парсинг исправлен; thinking
+  italic/preview/height и Ask hint/drafts/IME исправлены. **Остаётся/требует
+  подтверждения:** P3-выравнивание полосы thinking внутри padding карточки
+  vs digest у края ленты; reserved-метка «Custom answer…» и optionless-вопрос
+  в engine `ask.rs`, дубликаты question id; `N notes` в шапке read vs D-UI-5
+  (только счётчик); полное визуальное соответствие прототипу на устройстве;
+  `apply_patch` `{input}` vs `{patch}` — отложено (`edit-modes-design.md` §10).
 - **Факт (2026-12-26, обновлено):** reference-прототип добавлен в репо —
   `docs/Chat Containers Interactive Prototype.html` (чинимый
   интерактивный HTML; старый вариант `(1).html` рядом как история);
@@ -292,8 +295,9 @@ design-patterns); пустые/default значения не рендерятс�
   P3-выравнивание полосы thinking (внутри карточки с padding) и digest
   (у края ленты), reserved-метка «Custom answer…» и optionless-вопрос в
   engine `ask.rs`, дубликаты question id, `N notes` vs D-UI-5,
-  diff-полосы (`diffAdded`/`diffRemoved`/`errorRail` не используются),
-  device visual QA.
+  device visual QA. Diff-полосы больше не открытый вопрос: `diffAdded`/
+  `diffRemoved` рисуют 3dp-рельсы + тинт 0.10f, `errorRail` — прямой
+  красный рельс failed (`e15c346c`).
 
 ## 3. Факт: бэкенд-исследование (OMP TS vs текущий код)
 
@@ -393,20 +397,22 @@ Future-работа по out-of-workspace absolute-path — отдельный �
 
 ## 4. Порядок работ (план и статус)
 
-1. **UI-срезы — DONE через `171dadd7`:** связанные контейнеры §1.1,
-   clip без ellipsis, `LocalBlockMaxHeight`/проводка в `AgentChatScreen`,
-   viewer 48dp, удаление «Proposed» + warning-полоса на контейнере,
-   thinking preview, read/edit/ask/todo-правила §1.2, спецблоки агента
-   §1.3 (`9fea897f`, `dbf52471`, `fdd975a2`, `171dadd7`).
+1. **UI-срезы — DONE через `e15c346c`:** плоская модель §1.1,
+   `LocalBlockMaxHeight`/проводка в `AgentChatScreen`, viewer 48dp с
+   гейтом переполнения, удаление «Proposed» + warning-полоса на
+   контейнере, thinking preview с ellipsis, read/edit/ask/todo-правила §1.2,
+   спецблоки агента §1.3 (`9fea897f`, `dbf52471`, `fdd975a2`, `171dadd7`,
+   `e15c346c`).
 2. **Бэкенд-срезы — DONE:** (a) read multi-range + `;`-пути +
    `displayReadTargets` (`0b944317`); (b) bash details (`3b777f37`) и
    cancel partial `ShellOutput.cancelled` (`7ab83cf1`, `5912efa3`);
    (c) edit batch `edits[]` + `apply_patch` `perFileResults` (`58c0cef6`,
    `147750e2`). UI-потребление details — `3fe7275f`/`171dadd7`.
 3. **Остаётся:** открытые пункты §2/§3.4 (P3 выравнивание полос,
-   engine ask residuals, `N notes` vs D-UI-5, diff-полосы, device visual
-   QA); read-эвристики §3.1 и решения §3.4 не блокируют закрытый UI-батч.
-   `apply_patch` naming — отложено (`edit-modes-design.md` §10).
+   engine ask residuals, `N notes` vs D-UI-5, device visual QA);
+   read-эвристики §3.1 и решения §3.4 не блокируют закрытый UI-батч.
+   Diff-полосы реализованы (`e15c346c`), `apply_patch` naming — отложено
+   (`edit-modes-design.md` §10).
 
 ## 5. Реестр всех решений по этой задаче
 
@@ -419,10 +425,15 @@ Future-работа по out-of-workspace absolute-path — отдельный �
   clip без ellipsis; развёрнуто — под шапкой на всю ширину, wrap +
   вертикальный скролл до `LocalBlockMaxHeight` (default 280dp, проводка
   в `AgentChatScreen`, позже из настроек); в тул-контейнерах
-  горизонтального скролла нет.
+  горизонтального скролла нет. **Уточнение (`e15c346c`):** тул-карточки
+  переведены на плоскую модель (`UnifiedBlockCard(flat=true)`, прямой
+  левый рельс 2dp, прозрачные output-слоты); свёрнутое превью —
+  ellipsis (`OneLinePreviewText`); `BlockStack` остаётся примитивом.
 - **D-UI-3:** viewer — всегда в углу развёрнутого блока, 48dp,
   `FullScreenDialog`; stop-кнопка — только в композере, в карточке её и
-  статусных подписей нет.
+  статусных подписей нет. **Уточнение (`e15c346c`):** viewer показывается
+  только при переполнении/обрезке (`blockViewerShouldShow`), короткие
+  однострочные блоки его не показывают.
 - **D-UI-4:** статусы — pending dim, running/success обычные,
   failed/interrupted/benign-skip красный контур; «Proposed» убран,
   staged `ast_edit` diff-контейнеры — warning-полоса (3px, цвет
@@ -431,10 +442,16 @@ Future-работа по out-of-workspace absolute-path — отдельный �
   `path:ranges`; edit — single/multi layout §1.2, ASCII `+A/-R`;
   ask — без N/multi facts, raw output + нумерованные ответы без
   «User answers»; todo — `9/10 1 blocked` (completed+skipped/abandoned+
-  just-completed+in-progress / total, blocked отдельно).
+  just-completed+in-progress / total, blocked отдельно). **Уточнение
+  (`e15c346c`):** todo-шапка `todoHeaderProgress` считает
+  completed+skipped/abandoned+just-completed+in-progress; Ask показывает
+  `hint` в шторке; multi-file diff секции развёрнуты по умолчанию.
 - **D-UI-6:** thinking — фиксированный заголовок `Thinking` как у
   инструментов, preview первой строки, раскрытие переносит контейнер
-  под шапку, wrap + вертикальный скролл; тап и кнопка.
+  под шапку, wrap + вертикальный скролл; тап и кнопка. **Уточнение
+  (`e15c346c`):** заголовок/preview/тело курсивом, collapsed preview — в
+  той же строке шапки (ellipsis), тело ограничено `LocalBlockMaxHeight`,
+  viewer для thinking не показывается.
 - **D-UI-7:** ответы агента — специальные блоки горизонтальный скролл,
   абзацы wrap; обычный текст без лишнего контейнера.
 - **D-UI-8:** reference-прототип — `docs/Chat Containers Interactive
