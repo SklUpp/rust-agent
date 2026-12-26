@@ -272,6 +272,16 @@ impl SessionWriter for JsonlSessionWriter {
 		if let Err(error) = self.file.write_all(line.as_bytes()).await {
 			return Err(self.rollback_failed_append(error).await);
 		}
+		// `tokio::fs::File` queues each write on the blocking pool and
+		// `write_all` can return Ready before the kernel write completes
+		// (Tokio documents that a dropped File may lose queued writes).
+		// `flush` here is AsyncWrite::flush — it waits for the in-flight
+		// write to finish and surfaces its error, without fsync. Acknowledged
+		// appends are therefore in the page cache before `append` returns;
+		// only critical kinds below add sync_data (fsync policy A).
+		if let Err(error) = self.file.flush().await {
+			return Err(self.rollback_failed_append(error).await);
+		}
 		// Fsync policy A: only critical kinds sync here (see
 		// `append_requires_sync`); other appends are durable against a
 		// software crash via the synchronous page-cache write above and

@@ -528,6 +528,28 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn append_is_in_page_cache_before_returning() {
+		let dir = temp_dir("aragent-store-append-visible");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store.create("s-visible", "default").await.expect("create");
+		let mut opened = store.open_writer("s-visible").await.expect("open");
+		opened
+			.writer
+			.append(user("visible immediately"))
+			.await
+			.expect("append");
+		// Tokio's fs::File can queue the write on its blocking pool; append
+		// must await completion so a reader sees the event without drop/flush.
+		let raw = fs::read_to_string(dir.join("s-visible.jsonl")).expect("journal bytes");
+		assert!(
+			raw.contains("visible immediately"),
+			"acknowledged append must be visible immediately: {raw}"
+		);
+		drop(opened);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
 	async fn writer_replays_and_recovers_partial_tail() {
 		let dir = temp_dir("aragent-store");
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
