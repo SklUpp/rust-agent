@@ -307,18 +307,28 @@ fun BlockSlot(
         horizontal = LocalAragentSpacingTokens.current.md,
         vertical = LocalAragentSpacingTokens.current.sm,
     ),
+    containerFill: Color? = null,
+    leadingRailColor: Color? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val background = if (blockRoleUsesContainerFill(role)) {
+    val background = containerFill ?: if (blockRoleUsesContainerFill(role)) {
         MaterialTheme.colorScheme.surfaceContainerHigh
     } else {
         Color.Transparent
     }
+    var slotModifier = modifier
+        .fillMaxWidth()
+        .background(background)
+    if (leadingRailColor != null) {
+        // 3dp staged rail spans the whole container, outside content padding.
+        slotModifier = slotModifier.verticalStripeRail(
+            color = leadingRailColor,
+            width = 3.dp,
+            cornerRadius = 1.5.dp,
+        )
+    }
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(background)
-            .padding(contentPadding),
+        modifier = slotModifier.padding(contentPadding),
         content = content,
     )
 }
@@ -342,6 +352,7 @@ fun ScrollableBlockBody(
     maxHeight: Dp = LocalBlockMaxHeight.current,
     initialScrollToBottom: Boolean = false,
     followTail: Boolean = false,
+    nestedScrollGate: Boolean = true,
     viewerContentDescription: String? = null,
     onViewerClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
@@ -363,12 +374,17 @@ fun ScrollableBlockBody(
         }
     }
     val touchTarget = LocalAragentDimensTokens.current.touchTarget
+    val scrollModifier = if (nestedScrollGate) {
+        Modifier.nestedScroll(rememberThresholdScrollConnection(scrollGate))
+    } else {
+        Modifier
+    }
     Box(modifier = modifier) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = maxHeight)
-                .nestedScroll(rememberThresholdScrollConnection(scrollGate))
+                .then(scrollModifier)
                 .verticalScroll(scrollState)
                 .padding(end = blockViewerEndPadding(onViewerClick != null, touchTarget)),
             content = content,

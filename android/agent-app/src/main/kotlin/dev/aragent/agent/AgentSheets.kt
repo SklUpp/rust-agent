@@ -159,13 +159,7 @@ private fun PromptCardShell(
                 },
             ),
     ) {
-        Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)) {
-            if (showStripe) {
-                LeftStripe(
-                    color = stripeColor ?: statusColors.warning,
-                    modifier = Modifier.align(Alignment.CenterStart),
-                )
-            }
+        Box(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -178,6 +172,16 @@ private fun PromptCardShell(
                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
                 content = content,
             )
+            if (showStripe) {
+                // Overlay with matchParentSize: no intrinsic measurement of
+                // the child tree (BlockStack is a SubcomposeLayout).
+                Box(modifier = Modifier.matchParentSize()) {
+                    LeftStripe(
+                        color = stripeColor ?: statusColors.warning,
+                        modifier = Modifier.align(Alignment.CenterStart),
+                    )
+                }
+            }
         }
     }
 }

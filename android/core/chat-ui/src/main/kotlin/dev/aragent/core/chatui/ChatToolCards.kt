@@ -7,7 +7,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -119,10 +118,6 @@ import dev.aragent.core.ui.MarkdownText
 import dev.aragent.core.ui.LocalToolSyntaxColors
 import dev.aragent.core.ui.ToolSyntaxColors
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.unit.LayoutDirection
 import dev.aragent.core.ui.LocalAragentStripeColors
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.Role
@@ -810,6 +805,9 @@ internal fun OutputBlockSlot(
     modifier: Modifier = Modifier,
     followTail: Boolean = false,
     initialScrollToBottom: Boolean = false,
+    nestedScrollGate: Boolean = true,
+    containerFill: Color? = null,
+    leadingRailColor: Color? = null,
     viewerContentDescription: String? = null,
     onViewerClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
@@ -819,6 +817,8 @@ internal fun OutputBlockSlot(
         role = BlockRole.Output,
         modifier = modifier.fillMaxWidth(),
         contentPadding = PaddingValues(horizontal = spacing.sm, vertical = spacing.xs),
+        containerFill = containerFill,
+        leadingRailColor = leadingRailColor,
     ) {
         ScrollableBlockBody(
             modifier = Modifier.fillMaxWidth(),
@@ -826,6 +826,7 @@ internal fun OutputBlockSlot(
             maxHeight = LocalBlockMaxHeight.current,
             initialScrollToBottom = initialScrollToBottom,
             followTail = followTail,
+            nestedScrollGate = nestedScrollGate,
             viewerContentDescription = viewerContentDescription,
             onViewerClick = onViewerClick,
         ) {
@@ -1293,15 +1294,23 @@ fun ToolExecutionCard(
                                 OutputBlockSlot(
                                     viewerContentDescription = viewerDescription,
                                     onViewerClick = { diffDialogPath = file.path },
+                                    containerFill = if (fileStaged) {
+                                        MaterialTheme.colorScheme.surfaceContainerLow
+                                    } else {
+                                        null
+                                    },
+                                    leadingRailColor = if (fileStaged) {
+                                        LocalAragentStripeColors.current.staged
+                                    } else {
+                                        null
+                                    },
                                 ) {
-                                    StagedDiffContainer(staged = fileStaged) {
-                                        DiffLinesView(
-                                            lines = fileLines,
-                                            foldContext = !tool.running,
-                                            softWrap = true,
-                                            lineNumbers = fileLineNumbers,
-                                        )
-                                    }
+                                    DiffLinesView(
+                                        lines = fileLines,
+                                        foldContext = !tool.running,
+                                        softWrap = true,
+                                        lineNumbers = fileLineNumbers,
+                                    )
                                 }
                             }
                         }
@@ -1324,20 +1333,28 @@ fun ToolExecutionCard(
                     OutputBlockSlot(
                         viewerContentDescription = viewerDescription,
                         onViewerClick = { diffDialogPath = singleEditPath },
+                        containerFill = if (staged) {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        } else {
+                            null
+                        },
+                        leadingRailColor = if (staged) {
+                            LocalAragentStripeColors.current.staged
+                        } else {
+                            null
+                        },
                     ) {
-                        StagedDiffContainer(staged = staged) {
-                            DiffLinesView(
-                                lines = diffLines,
-                                foldContext = !tool.running,
-                                gapExpanded = diffGapExpanded,
-                                onGapExpanded = { index ->
-                                    diffGapExpanded = diffGapExpanded +
-                                        (index to ((diffGapExpanded[index] ?: 0) + DIFF_GAP_EXPAND_STEP))
-                                },
-                                softWrap = true,
-                                lineNumbers = overallLineNumbers,
-                            )
-                        }
+                        DiffLinesView(
+                            lines = diffLines,
+                            foldContext = !tool.running,
+                            gapExpanded = diffGapExpanded,
+                            onGapExpanded = { index ->
+                                diffGapExpanded = diffGapExpanded +
+                                    (index to ((diffGapExpanded[index] ?: 0) + DIFF_GAP_EXPAND_STEP))
+                            },
+                            softWrap = true,
+                            lineNumbers = overallLineNumbers,
+                        )
                     }
                 }
                 presentation.grepGroups.isNotEmpty() -> {
@@ -2273,38 +2290,6 @@ internal fun diffLineNumbers(lines: List<DiffLine>): List<String?> {
     return out
 }
 
-/** Staged-ast_edit diff container (§1.1/D-UI-4): neutral
- *  `surfaceContainerLow` fill behind the diff block plus a 3dp
- *  warning rail from [LocalAragentStripeColors] at the leading edge
- *  — no warning tint, no `Proposed` text. Non-staged diffs render
- *  the plain box the slot already provides. */
-@Composable
-private fun StagedDiffContainer(staged: Boolean, content: @Composable () -> Unit) {
-    val modifier = if (staged) {
-        Modifier
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .stagedDiffRail(LocalAragentStripeColors.current.staged)
-    } else {
-        Modifier
-    }
-    Box(modifier = modifier) { content() }
-}
-
-/** 3dp staged rail drawn behind the block, full height (RTL-aware:
- *  drawn at the trailing edge). The shared `verticalStripeRail` is
- *  4dp for thinking/list rails, so the staged rail keeps its own
- *  width here rather than changing the shared helper. */
-private fun Modifier.stagedDiffRail(color: Color): Modifier = drawBehind {
-    val railWidth = 3.dp.toPx()
-    val x = if (layoutDirection == LayoutDirection.Rtl) size.width - railWidth else 0f
-    drawRoundRect(
-        color = color,
-        topLeft = Offset(x, 0f),
-        size = Size(width = railWidth, height = size.height),
-        cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
-    )
-}
-
 @Composable
 private fun DiffLinesView(
     lines: List<DiffLine>,
@@ -2443,6 +2428,7 @@ fun ApprovalArgsPreview(
             OutputBlockSlot(
                 viewerContentDescription = viewerDescription,
                 onViewerClick = { showFull = true },
+                nestedScrollGate = false,
             ) {
                 DiffLinesView(lines = lines.orEmpty())
             }
@@ -2470,6 +2456,7 @@ fun ApprovalArgsPreview(
                 OutputBlockSlot(
                     viewerContentDescription = viewerDescription,
                     onViewerClick = { showFull = true },
+                    nestedScrollGate = false,
                 ) {
                     // Args render as markdown (user QA); ask keeps the
                     // verbatim mono preview. Both wrap by width and

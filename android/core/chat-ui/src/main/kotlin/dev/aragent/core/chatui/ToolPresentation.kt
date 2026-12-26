@@ -516,6 +516,7 @@ internal fun buildToolPresentation(
         readFilesLabel = readFilesLabel,
         grepMatchesLabel = grepMatchesLabel,
         grepSkippedLabel = grepSkippedLabel,
+        readTargets = readTargets,
     )
     val diffSuffix = formatDiffStatsSuffix(allDiffLines)
     val header = renderHeaderPlain(headerParts.name, headerParts.segments, headerParts.firstJoiner) +
@@ -640,6 +641,7 @@ internal fun headerPartsPresentation(
     readFilesLabel: (Int) -> String = { count -> if (count == 1) "1 file" else "$count files" },
     grepMatchesLabel: (Int) -> String = { count -> if (count == 1) "1 match" else "$count matches" },
     grepSkippedLabel: (Int) -> String = { count -> "$count skipped" },
+    readTargets: List<String> = emptyList(),
 ): HeaderParts {
     fun colon(segments: List<String>, firstJoiner: String = " "): HeaderParts =
         if (segments.isEmpty()) HeaderParts(displayName) else HeaderParts("$displayName:", segments, firstJoiner)
@@ -655,7 +657,8 @@ internal fun headerPartsPresentation(
             colon(listOfNotNull(blank(target)))
         }
         "read" -> {
-            val files = (args?.get("files") as? JsonValue.Arr)?.items?.size
+            val files = readTargets.size.takeIf { it > 0 }
+                ?: (args?.get("files") as? JsonValue.Arr)?.items?.size
                 ?: (args?.get("paths") as? JsonValue.Arr)?.items?.size
             val count = files ?: if (collapsedInput.isNotBlank() || targetLine.isNotBlank()) 1 else 0
             if (count > 0) {
@@ -802,26 +805,11 @@ internal fun astEditDiffLines(detailsJson: String, outputText: String): List<Dif
     return lines.takeIf { it.isNotEmpty() }
 }
 
-/** Settled cancelled-ask signal for the card header (red row): an ask
- *  that finished as a benign skip — cancelled/canceled/aborted/
- *  interrupted error code, or a blank code with interruption text
- *  (see [ToolRun.isBenignSkip], which itself requires an error row).
- *  Equivalent to the former inline header predicate in ChatToolCards;
- *  the looser body-side check in [askBodyText] is deliberately
- *  separate (see there). */
-internal fun ToolRun.isCancelledAsk(benignSkip: Boolean = isBenignSkip()): Boolean =
-    name.equals("ask", ignoreCase = true) && !running && benignSkip
-
-/** Body-side cancelled-ask signal: suppresses raw-answer rendering
- *  on the error code alone, or on an error output mentioning
- *  "cancelled", without requiring a settled error row — deliberately
- *  looser than [ToolRun.isCancelledAsk] (header): unifying either way
- *  would paint successful asks red or leak the raw cancelled text
- *  into the body. The code set matches the header's cancel codes so
- *  an `aborted` ask cannot paint red while still printing its raw
- *  output below. Blank-code interruption prose ("operation aborted")
- *  counts via [ToolRun.isBenignSkip] (the header already paints
- *  these red, so the body must suppress the same rows). */
+/** Cancelled-ask signal shared by both body containers (raw output and
+ *  numbered answers): suppresses rendering on cancel error codes, an
+ *  error output mentioning "cancelled", or a benign skip. Keeping one
+ *  predicate prevents the raw container from hiding an error while the
+ *  answers container parses the same error prose into fake answers. */
 internal fun isAskBodyCancelled(tool: ToolRun): Boolean =
     tool.errorCode.equals("cancelled", true) ||
         tool.errorCode.equals("canceled", true) ||
@@ -889,12 +877,7 @@ internal fun askAnswersOf(
     tool: ToolRun,
     customAnswerLabel: (String) -> String = { text -> "✓ Custom answer: $text" },
 ): List<String> {
-    if (tool.errorCode.equals("cancelled", true) || tool.errorCode.equals("canceled", true) ||
-        tool.errorCode.equals("aborted", true) || tool.errorCode.equals("interrupted", true) ||
-        (tool.isError && tool.isBenignSkip())
-    ) {
-        return emptyList()
-    }
+    if (isAskBodyCancelled(tool)) return emptyList()
     fun scalarText(value: JsonValue?): String? = when (value) {
         is JsonValue.Str -> value.value.trim().takeIf { it.isNotEmpty() }
         is JsonValue.Scalar -> value.value.trim().takeIf { it.isNotEmpty() }

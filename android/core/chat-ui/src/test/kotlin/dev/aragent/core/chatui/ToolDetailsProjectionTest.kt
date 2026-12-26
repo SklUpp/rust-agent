@@ -40,11 +40,14 @@ class ToolDetailsProjectionTest {
 
     @Test
     fun readTargetsBackendStringShapeDrivesHeaderCountAndExpandedList() {
+        // Details contain the resolved multi-target list while args carry
+        // only the collapsed source spec: both the expanded list and the
+        // header count must use the resolved targets.
         val p = buildToolPresentation(
             ToolRun(
                 id = "r2",
                 name = "read",
-                args = """{"files":["tmp.txt:130-150","missing.txt"]}""",
+                args = """{"files":["src/*.kt"]}""",
                 output = "x",
                 running = false,
                 detailsJson = """{"displayReadTargets":["tmp.txt:130-150","missing.txt"]}""",
