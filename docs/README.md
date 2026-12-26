@@ -76,6 +76,7 @@ domain: meta
 | `status/deferred-implementation-plan.md` | план PlannerGlobalPlan по волнам A–C (Gate 0, D2/D3 финальные, D4/legacy B+, старые сессии, шесть швов, критический путь и открытые решения) (обновлён 2026-12-27) | обновляется по мере закрытия пакетов/CI |
 | `status/eval-magics-decision-brief.md` | бриф решения D2 по shell-магикам eval на Android/Termux: варианты, временный baseline полного Deny; **решение принято: D2=A (2026-12-26), §6; тело §2–4 — исторический снимок** | обновляется при новом решении |
 | `status/read-offset-decision-brief.md` | бриф решения D3 по базе `read.offset` и селекторам строк: варианты, временный baseline строгой 1-based семантики; **решение принято: D3=C (2026-12-26), §6; тело §2–4 — исторический снимок** | обновляется при новом решении |
+| `status/unified-continuation-plan.md` | объединённый план продолжения Q1–Q6, волны 0–4 (2026-12-27; Wave 0 CI: `android-unit-tests` гейтит APK, `pi-ast` в host nextest — с этой записью; остальное — план, не факт реализации; targetSdk>28 отложен) | обновляется при закрытии волны |
 | `status/android-apk-agent-plan.md` | план реализации Android APK-агента (e15) пивота 2026-12-08, спасён из feat/standalone-runtime, исторический статус (2026-12-25) |
 
 ## Архив вне git

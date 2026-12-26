@@ -58,7 +58,7 @@ jobs:
       - name: Test workspace crates
         run: |
           cargo nextest run --no-fail-fast --locked \
-            -p pi-builtins -p pi-agent -p aragent -p aragent-jni -p pi-vcs -p pi-iso
+            -p pi-builtins -p pi-agent -p pi-ast -p aragent -p aragent-jni -p pi-vcs -p pi-iso
 
   agent-engine-tests:
     name: Agent engine host tests
@@ -880,7 +880,7 @@ jobs:
 
   agent-apk:
     name: Build Aragent APK
-    needs: [agent-engine-tests, router-android, build-native-eval]
+    needs: [agent-engine-tests, router-android, build-native-eval, android-unit-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:

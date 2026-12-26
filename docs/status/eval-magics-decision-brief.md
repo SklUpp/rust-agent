@@ -3,8 +3,7 @@ title: "Decision brief D2: eval shell magics on Android/Termux"
 kind: status
 status: active
 date: 2026-12-25
-updated: 2026-12-25
-updated: 2026-12-26
+updated: 2026-12-27
 domain: android
 ---
 
