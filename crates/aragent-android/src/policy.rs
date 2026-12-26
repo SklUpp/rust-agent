@@ -927,16 +927,36 @@ fn shell_rm_rf_rootish(toks: &[Tok]) -> bool {
 	}
 	false
 }
-/// `!cmd` shell escapes and the shell/process/file magics below are
-/// translated by the eval runner, not visible as Python calls, so token
-/// patterns for subprocess spawning cannot see them. Deny them at the
-/// positions the runner transforms: logical-line start (or after `;`)
-/// and assignment RHS (`x = !cmd`, `x = %pip ...`). Valid Python cannot
-/// start a statement with `!`/`%` or follow `=` with them (`!=` and
-/// modulo with an identifier operand are excluded by the prev-token
-/// checks), string interiors tokenize as `Str`, so this does not fire
-/// on benign code. The runner rejects the same magics at dispatch as
-/// the authoritative backstop (e.g. inside brackets, where this
+/// Denied eval magics (Option A: full Deny, no approval tiers):
+/// name -> form. `%name` is line form, `%%name` is cell form; a name
+/// denied in one form (e.g. `%%bash`) is not denied in the other.
+/// `!cmd` shell escapes are handled separately in
+/// `rejected_eval_magic` (they carry no magic name).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EvalMagicForm {
+	Line,
+	Cell,
+}
+
+const DENIED_EVAL_MAGICS: &[(&str, EvalMagicForm)] = &[
+	("pip", EvalMagicForm::Line),
+	("run", EvalMagicForm::Line),
+	("load", EvalMagicForm::Line),
+	("bash", EvalMagicForm::Cell),
+	("writefile", EvalMagicForm::Cell),
+];
+
+/// `!cmd` shell escapes and the shell/process/file magics in
+/// `DENIED_EVAL_MAGICS` are translated by the eval runner, not visible
+/// as Python calls, so token patterns for subprocess spawning cannot
+/// see them. Deny them at the positions the runner transforms:
+/// logical-line start (or after `;`) and assignment RHS
+/// (`x = !cmd`, `x = %pip ...`). Valid Python cannot start a
+/// statement with `!`/`%` or follow `=` with them (`!=` and modulo
+/// with an identifier operand are excluded by the prev-token checks),
+/// string interiors tokenize as `Str`, so this does not fire on benign
+/// code. The runner rejects the same magics at dispatch as the
+/// authoritative backstop (e.g. inside brackets, where this
 /// logical-line view cannot see a physical-line magic).
 fn rejected_eval_magic(toks: &[Tok], i: usize) -> bool {
 	let at_statement_start =
@@ -948,15 +968,22 @@ fn rejected_eval_magic(toks: &[Tok], i: usize) -> bool {
 	if !tok_punct(toks, i, '%') || !(at_statement_start || after_assignment) {
 		return false;
 	}
-	let cell_magic = tok_punct(toks, i + 1, '%');
-	let Some(name) = tok_ident(toks, if cell_magic { i + 2 } else { i + 1 }) else {
+	let form = if tok_punct(toks, i + 1, '%') {
+		EvalMagicForm::Cell
+	} else {
+		EvalMagicForm::Line
+	};
+	let name_idx = if form == EvalMagicForm::Cell {
+		i + 2
+	} else {
+		i + 1
+	};
+	let Some(name) = tok_ident(toks, name_idx) else {
 		return false;
 	};
-	if cell_magic {
-		matches!(name, "bash" | "writefile")
-	} else {
-		matches!(name, "pip" | "run" | "load")
-	}
+	DENIED_EVAL_MAGICS
+		.iter()
+		.any(|&(denied_name, denied_form)| denied_name == name && denied_form == form)
 }
 
 /// Model-facing hint paired with the rejected-eval-magic Deny tier.
@@ -1294,6 +1321,47 @@ mod tests {
 			assert_eq!(eval_magic_hint(code), None, "{code}");
 		}
 		assert!(EVAL_MAGIC_BASH_HINT.contains("bash tool"));
+	}
+
+	#[test]
+	fn denied_eval_magic_table_pins_names_forms_deny_and_hint() {
+		// The table is the single source of the deny rules; keep it in
+		// lockstep with `_DENIED_MAGICS` in runner.py.
+		const EXPECTED: &[(&str, EvalMagicForm)] = &[
+			("pip", EvalMagicForm::Line),
+			("run", EvalMagicForm::Line),
+			("load", EvalMagicForm::Line),
+			("bash", EvalMagicForm::Cell),
+			("writefile", EvalMagicForm::Cell),
+		];
+		assert_eq!(DENIED_EVAL_MAGICS, EXPECTED);
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		for &(name, form) in DENIED_EVAL_MAGICS {
+			let codes: Vec<String> = match form {
+				EvalMagicForm::Line => vec![
+					format!("%{name} arg"),
+					format!("x = %{name} arg"),
+					format!("print(1); %{name} arg"),
+				],
+				EvalMagicForm::Cell => vec![format!("%%{name} arg\nbody")],
+			};
+			for code in &codes {
+				assert_eq!(eval(code), PolicyAction::Deny, "{code}");
+				assert_eq!(eval_magic_hint(code), Some(EVAL_MAGIC_BASH_HINT), "{code}");
+			}
+			// The other form of the same name is not denied by the table.
+			let other_form = match form {
+				EvalMagicForm::Line => format!("%%{name} arg\nbody"),
+				EvalMagicForm::Cell => format!("%{name} arg"),
+			};
+			assert_eq!(eval(&other_form), PolicyAction::Allow, "{other_form}");
+			assert_eq!(eval_magic_hint(&other_form), None, "{other_form}");
+		}
+		for code in ["!ls", "x = !ls"] {
+			assert_eq!(eval(code), PolicyAction::Deny, "{code}");
+			assert_eq!(eval_magic_hint(code), Some(EVAL_MAGIC_BASH_HINT), "{code}");
+		}
 	}
 
 	#[test]

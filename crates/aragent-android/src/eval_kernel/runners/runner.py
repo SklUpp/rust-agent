@@ -609,14 +609,21 @@ def _magic_cell_timeit(args: str, body: str) -> None:
     _emit_status("timeit", loops=iters, total_ms=round(total * 1000, 3))
 
 
-# Shell/process/file magics are disabled in this runner by design: the host
-# policy (`BashAwarePolicy`) vets Python AST/token patterns and cannot see
-# the shell command a magic would run, so translating `!cmd`/`%%bash`/`%pip`
-# here would bypass it entirely (including under YOLO). Reject them with a
-# clear error instead; harmless in-process magics (`%time`, `%who`, ...)
-# remain registered below/above. Decision recorded for L2 (eval policy P0).
-_REJECTED_LINE_MAGICS = frozenset({"pip", "run", "load"})
-_REJECTED_CELL_MAGICS = frozenset({"bash", "writefile"})
+# Shell/process/file magics are disabled in this runner by design
+# (Option A: full Deny): the host policy (`BashAwarePolicy`) vets
+# Python AST/token patterns and cannot see the shell command a magic
+# would run, so translating `!cmd`/`%%bash`/`%pip` here would bypass
+# it entirely (including under YOLO). `_DENIED_MAGICS` is the single
+# tabular rule (name -> line/cell form), mirroring
+# `DENIED_EVAL_MAGICS` in policy.rs; dispatch rejects by form.
+# Harmless in-process magics (`%time`, `%who`, ...) remain registered.
+_DENIED_MAGICS: dict[str, str] = {
+    "pip": "line",
+    "run": "line",
+    "load": "line",
+    "bash": "cell",
+    "writefile": "cell",
+}
 
 
 def _unsupported_magic(prefix: str, name: str) -> RuntimeError:
@@ -628,7 +635,7 @@ def _unsupported_magic(prefix: str, name: str) -> RuntimeError:
 
 
 def __omp_magic(name: str, args: str) -> Any:
-    if name in _REJECTED_LINE_MAGICS:
+    if _DENIED_MAGICS.get(name) == "line":
         raise _unsupported_magic("%", name)
     fn = _LINE_MAGICS.get(name)
     if fn is None:
@@ -637,7 +644,7 @@ def __omp_magic(name: str, args: str) -> Any:
 
 
 def __omp_magic_cell(name: str, args: str, body: str) -> Any:
-    if name in _REJECTED_CELL_MAGICS:
+    if _DENIED_MAGICS.get(name) == "cell":
         raise _unsupported_magic("%%", name)
     fn = _CELL_MAGICS.get(name)
     if fn is None:

@@ -102,6 +102,33 @@ def test_harmless_magic_dispatch_still_works():
     assert isinstance(runner.__omp_magic("who", ""), list)
 
 
+def test_denied_magics_table_pins_names_and_forms():
+    # Single tabular rule (name -> form); keep in lockstep with
+    # DENIED_EVAL_MAGICS in policy.rs.
+    assert runner._DENIED_MAGICS == {
+        "pip": "line",
+        "run": "line",
+        "load": "line",
+        "bash": "cell",
+        "writefile": "cell",
+    }
+    # The other form of a denied name is not in the deny tier: it
+    # falls through to the not-found NameError, as before.
+    for fn, args in [
+        (runner.__omp_magic, ("bash", "")),
+        (runner.__omp_magic, ("writefile", "")),
+        (runner.__omp_magic_cell, ("pip", "", "body")),
+        (runner.__omp_magic_cell, ("run", "", "body")),
+        (runner.__omp_magic_cell, ("load", "", "body")),
+    ]:
+        try:
+            fn(*args)
+        except NameError as exc:
+            assert "not found" in str(exc), str(exc)
+        else:
+            raise AssertionError(f"{fn.__name__}{args} did not raise NameError")
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for test in tests:
