@@ -151,8 +151,14 @@ in Russian.
   (`RevWaveC2` REQUEST-CHANGES→APPROVE after P0 zero-field object, P1
   test type args, P2 tolerant `TimelineItemListSerializer` skipping
   unknown snapshot rows + regression; residuals live-event→C3, legacy
-  alias tolerance, silent skip). Pushed batch 2026-12-26
-  (`8fbea7c5`, `06e25083`, `46661fb1`, `3b69663a` + docs) CI/APK pending.
+  alias tolerance, silent skip). C3 thin ViewModel `369de2b1` + fixes
+  `a471a60c`/`242c61b7` (`RevWaveC3` REQUEST-CHANGES→APPROVE-WITH-NITS:
+  RouterSessionController/ProtocolEventDecoder/ChatStateReducer/
+  TimelineProjector/ChatScrollPolicy extracted with public API parity;
+  import + test-timestamp fixes; nits unused applyModels, log tag,
+  device QA). Pushed batch 2026-12-26 (`822561b1`..`242c61b7`) CI/APK
+  running. Container planner `PlanChatContainers` ready; header
+  confirmation pending.
 - **Gate 0 status:** closed at `443716d25db911ce93e9f0d581aea82e102c0a12`
   (Aragent CI `51802684050` success, Android APK `51802683994` success,
   APK verified `~/apk/agent-443716d2/`, 54,756,642 B, sha256

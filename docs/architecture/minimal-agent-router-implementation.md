@@ -2678,10 +2678,13 @@ UI (chat-ui, этот батч + хвосты прошлого):
   + fix `3b69663a` (`RevWaveC2` REQUEST-CHANGES→APPROVE after P0 zero-field
   object, P1 test type args, P2 tolerant `TimelineItemListSerializer`
   with unknown-kind regression; residuals live-event→C3, legacy alias
-  tolerance, silent skip). Pushed batch 2026-12-26 (`8fbea7c5`,
-  `06e25083`, `46661fb1`, `3b69663a` + docs) CI/APK pending. Container
-  refactor planner launched read-only; implementation awaits user
-  confirmation of recommended defaults.
+  tolerance, silent skip). C3 thin ViewModel `369de2b1` + fixes
+  `a471a60c`/`242c61b7` (`RevWaveC3` REQUEST-CHANGES→APPROVE-WITH-NITS:
+  thin units extracted with API parity, decode import and projector test
+  fixed). Pushed `822561b1..242c61b7` CI/APK running. Container planner
+  `PlanChatContainers` ready; header confirmation pending. Previously
+  pushed batch 2026-12-26 (`8fbea7c5`, `06e25083`, `46661fb1`, `3b69663a`
+  + docs) failed CI on C2 compile issues, fixed in `a471a60c`.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

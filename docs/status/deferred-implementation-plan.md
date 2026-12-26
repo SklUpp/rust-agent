@@ -28,7 +28,7 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
 --check`, `py_compile`, DTO/docs checks). Linters (`clippy`, `ktlint`,
 `detekt`, Android lint) run in CI.
 
-## Batch status (2026-12-26, HEAD `3b69663a` + docs)
+## Batch status (2026-12-26, HEAD `242c61b7` + docs)
 
 - **Landed and pushed through `fb7d0838`**:
   - C1a Rust P1 `4e8f6c29` (`RevWaveC1aRust` APPROVE); L9a
@@ -186,15 +186,24 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
     remembered; missing `@Immutable` annotations added with audited
     immutable producers, `GrepFileGroup.matches` copies builder list;
     test for gated reuse; no UI grammar/string/wire change.
-- **In flight**:
-  - Chat UI container refactor planning (`PlanChatContainers`, read-only
-    planner): in-place bounded scrollable typed containers, wrap/alignment,
-    bash one-line clipped header + expanded input sub-block, uniform
-    viewer button; **awaiting user confirmation** of recommended defaults
-    before any implementation.
-- Next: push reviewed C6/C8/C2 batch and verify exact-SHA CI/APK; C3 thin
-  ViewModel, C4b UI seam, L10b remaining slice, C8/L11b legacy transfer,
-  C1b-2c deferred design; container refactor after confirmation.
+  - C3 thin ViewModel `369de2b1` + fixes `a471a60c`/`242c61b7` —
+    `RevWaveC3` REQUEST-CHANGES→APPROVE-WITH-NITS: extracted
+    `RouterSessionController`, `ProtocolEventDecoder`, `ChatStateReducer`,
+    `TimelineProjector` (incl. rows grouping), `ChatScrollPolicy` +
+    `ProgrammaticScrollGuard`; public VM API preserved; fixes corrected
+    `kotlinx.serialization.json.decodeFromJsonElement` import, Rust
+    `EmptyResult {}` literal, and TimelineProjectorTest timestamp (15L) +
+    clock-fallback case. Nits: unused `RouterSessionController.applyModels`,
+    hardcoded responseError log tag, device visual QA pending.
+- **Planner output ready, awaiting header confirmation**:
+  - `PlanChatContainers` delivered a phased typed-container plan (policy
+    `ToolBlockPolicy`/`BlockContentPolicy`, shared `BlockContainers`/
+    `ScrollableBlockBody`/`BlockViewerButton`, nested `ThresholdScrollGate`
+    move, in-place wrap/scroll, bash one-line clipped header + expanded
+    Input sub-block, viewer threshold). User answered: **scope all chat
+    blocks**, viewer only near comfortable-reading threshold (~200 rows
+    for vertical, always for horizontal); header variants still pending
+    confirmation before implementation.
 
 ## Goal and non-goals
 
@@ -719,14 +728,14 @@ Verified state:
   C1c; C1d; C4; C5/L10a; C7 Slice A; L9a/L9b; D2=A/D3=C finals;
   journal durability fix `54a24a4f`/`8e36be0b`; diff hunk ellipsis
   `ced693d5`/`3c861e24`; C6 `8fbea7c5`; C8 eval dead items `06e25083`;
-  C2 Typed IPC `46661fb1`/`3b69663a`. In flight: read-only chat-container
-  planner; container implementation awaits user confirmation. Pending:
-  C3 thin ViewModel, C4b UI seam, L10b remaining slice
-  (content/defaults), C8/L11b legacy transfer, C1b-2c TypedTool deferred
-  design; C8 blocked eval dead items (`kernel.rs`/`port.rs`) need
-  authorization.
-- Critical path: C2 → C3 → C4b → C6 → L10b remainder → C8/L11b. C6 runs
-  parallel with C2 on disjoint UI files; C7 Slice A done; C1b-2c is
+  C2 Typed IPC `46661fb1`/`3b69663a`; C3 thin ViewModel
+  `369de2b1`/`a471a60c`/`242c61b7`. Planner ready: chat-container
+  refactor (`PlanChatContainers`), awaiting header confirmation. Pending:
+  C4b UI seam, L10b remaining slice (content/defaults), C8/L11b legacy
+  transfer, C1b-2c TypedTool deferred design; C8 blocked eval dead items
+  (`kernel.rs`/`port.rs`) need authorization.
+- Critical path: C3 → C4b → C6 → L10b remainder → C8/L11b; container
+  refactor after header confirmation. C7 Slice A done; C1b-2c is
   deferred and not on the active path.
 - Parallelizable lanes when files are disjoint: C2 (engine/protocol/
   generator/decoder) with C6 (UI tokens/primitives, no VM/ProtocolDtos);

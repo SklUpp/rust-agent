@@ -201,6 +201,17 @@ Verified-fixed in the next reviewed batch (A0/A1/B2/B3):
   skipped rows are silent (old path logged), serializer map is
   same-package resolution.
 
+- **C3 thin ViewModel `369de2b1` + fixes `a471a60c`/`242c61b7` —
+  REQUEST-CHANGES → APPROVE-WITH-NITS (`RevWaveC3`)**: P0 wrong
+  `kotlinx.serialization.decodeFromJsonElement` import fixed in
+  `ProtocolEventDecoder.kt`/`ProtocolDtosTest.kt`; P1
+  `TimelineProjectorTest` interrupted-row expects timeline ts (15L) and
+  new empty-timeline case covers injected clock (999L); Rust
+  `EmptyResult {}` literal fixed. Extraction parity verified for router
+  fencing, event decode/coalescing, state reducer, timeline projector,
+  scroll policy/guard; nits: unused `applyModels`, log tag literal,
+  device QA pending.
+
 Review verdicts: A1 APPROVE, B2/B3 APPROVE, A0 APPROVE-WITH-NITS.
 Remaining open items below still require code verification.
 
