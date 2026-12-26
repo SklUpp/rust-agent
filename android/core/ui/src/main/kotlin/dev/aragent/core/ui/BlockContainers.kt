@@ -1,0 +1,348 @@
+package dev.aragent.core.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ParentDataModifier
+import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.unit.dp
+import kotlin.math.abs
+
+/** Semantic role of one slot inside a [BlockStack]: input is the prompt/tool
+ *  arguments, output the result body, error the failure text, meta the
+ *  footer facts. Only [Output] carries a container fill; the rest render
+ *  transparent over the stack surface (no role-tinted fills). */
+enum class BlockRole { Input, Output, Error, Meta }
+
+/** Drag distance a [ScrollableBlockBody] absorbs before the outer timeline
+ *  starts scrolling (mirrors the thinking preview gate in chat-ui). */
+private val BlockScrollParentThreshold = 120.dp
+
+private val BlockStackShape = RoundedCornerShape(14.dp)
+
+/** Whether [role] paints the container fill (`surfaceContainerHigh`).
+ *  Pure so the role mapping stays unit-testable without a composition. */
+internal fun blockRoleUsesContainerFill(role: BlockRole): Boolean = role == BlockRole.Output
+
+/** Dividers joining [childCount] stacked slots: one between each pair. */
+internal fun blockDividerCount(childCount: Int): Int = (childCount - 1).coerceAtLeast(0)
+
+/** End inset reserving the viewer button's touch target so body text never
+ *  sits under the overlay button; zero when there is no viewer. */
+internal fun blockViewerEndPadding(hasViewer: Boolean, touchTarget: Dp): Dp =
+    if (hasViewer) touchTarget else 0.dp
+
+/** Splits [remainingPx] across weighted children proportionally (floor per
+ *  child, leftover pixels handed out in order). Zero-sum or empty weights
+ *  yield zero-height slots, mirroring a [Column] without remaining room. */
+internal fun blockWeightedHeights(remainingPx: Int, weights: List<Float>): List<Int> {
+    if (weights.isEmpty() || remainingPx <= 0) return List(weights.size) { 0 }
+    val total = weights.sum()
+    if (total <= 0f) return List(weights.size) { 0 }
+    val heights = weights.map { (remainingPx * it / total).toInt() }.toMutableList()
+    var leftover = remainingPx - heights.sum()
+    var index = 0
+    while (leftover > 0 && index < heights.size) {
+        heights[index] += 1
+        leftover -= 1
+        index += 1
+    }
+    return heights
+}
+
+/**
+ * Connected block container: clips to a 14 dp rounded shape, draws a 1 dp
+ * [borderColor] outline, and stacks children in a column joined by 1 dp
+ * `outlineVariant` (alpha) dividers. Slots are [BlockSlot]s; direct
+ * children may use [ColumnScope.weight] exactly as in a [Column].
+ */
+@Composable
+fun BlockStack(
+    modifier: Modifier = Modifier,
+    borderColor: Color = MaterialTheme.colorScheme.outlineVariant,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50)
+    SubcomposeLayout(
+        modifier = modifier
+            .clip(BlockStackShape)
+            .border(1.dp, borderColor, BlockStackShape),
+    ) { constraints ->
+        val scope = BlockStackScope()
+        val children = subcompose("content") { with(scope) { content() } }
+        val dividerCount = blockDividerCount(children.size)
+        val dividers = (0 until dividerCount).map { index ->
+            subcompose("divider-$index") {
+                HorizontalDivider(color = dividerColor, thickness = 1.dp)
+            }.single()
+        }
+        val dividerPx = 1.dp.roundToPx()
+        val childMaxHeight = if (constraints.hasBoundedHeight) {
+            (constraints.maxHeight - dividerCount * dividerPx).coerceAtLeast(0)
+        } else {
+            Constraints.Infinity
+        }
+        val loose = constraints.copy(minWidth = 0, minHeight = 0, maxHeight = childMaxHeight)
+        val weights = children.map { (it.parentData as? BlockParentWeight) }
+        val placeables = arrayOfNulls<Placeable>(children.size)
+        var unweightedHeight = 0
+        children.forEachIndexed { index, measurable ->
+            if (weights[index] == null) {
+                placeables[index] = measurable.measure(loose)
+                unweightedHeight += placeables[index]!!.height
+            }
+        }
+        val weightedWeights = weights.map { it?.weight ?: 0f }
+        if (constraints.hasBoundedHeight && weightedWeights.any { it > 0f }) {
+            val remaining = (constraints.maxHeight - unweightedHeight - dividerCount * dividerPx)
+                .coerceAtLeast(0)
+            val heights = blockWeightedHeights(remaining, weightedWeights)
+            children.forEachIndexed { index, measurable ->
+                val weight = weights[index] ?: return@forEachIndexed
+                val heightConstraints = if (weight.fill) {
+                    loose.copy(minHeight = heights[index], maxHeight = heights[index])
+                } else {
+                    loose.copy(minHeight = 0, maxHeight = heights[index])
+                }
+                placeables[index] = measurable.measure(heightConstraints)
+            }
+        } else {
+            children.forEachIndexed { index, measurable ->
+                if (placeables[index] == null) {
+                    placeables[index] = measurable.measure(loose)
+                }
+            }
+        }
+        val contentWidth = placeables.filterNotNull().maxOfOrNull { it.width } ?: 0
+        val width = contentWidth.coerceIn(constraints.minWidth, constraints.maxWidth)
+        val dividerPlaceables = dividers.map { measurable ->
+            measurable.measure(
+                Constraints(minWidth = 0, maxWidth = width, minHeight = 0, maxHeight = dividerPx),
+            )
+        }
+        val contentHeight = placeables.filterNotNull().sumOf { it.height } +
+            dividerPlaceables.sumOf { it.height }
+        val height = contentHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
+        layout(width, height) {
+            var y = 0
+            placeables.forEachIndexed { index, placeable ->
+                placeable!!.placeRelative(0, y)
+                y += placeable.height
+                if (index < dividerPlaceables.size) {
+                    dividerPlaceables[index].placeRelative(0, y)
+                    y += dividerPlaceables[index].height
+                }
+            }
+        }
+    }
+}
+
+/** One connected section of a [BlockStack]: fills the width, applies
+ *  [contentPadding], and paints `surfaceContainerHigh` for [BlockRole.Output]
+ *  (transparent for every other role). */
+@Composable
+fun BlockSlot(
+    role: BlockRole,
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(
+        horizontal = LocalAragentSpacingTokens.current.md,
+        vertical = LocalAragentSpacingTokens.current.sm,
+    ),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val background = if (blockRoleUsesContainerFill(role)) {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    } else {
+        Color.Transparent
+    }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(background)
+            .padding(contentPadding),
+        content = content,
+    )
+}
+
+/**
+ * Expanded body of a block: bounded to [maxHeight] with vertical scrolling
+ * (short content keeps its natural height — the cap is a maximum, never a
+ * forced height) and a nested-scroll threshold gate so a drag first scrolls
+ * the body and only yields to the outer timeline after ~120 dp.
+ *
+ * When [expanded] is false nothing is emitted (callers normally gate with
+ * their own fold visibility; staying safe when the flag reaches here).
+ * When [onViewerClick] is non-null the [BlockViewerButton] is always
+ * rendered as a top-end overlay and the content gains end padding equal to
+ * the touch target so text does not sit under it.
+ */
+@Composable
+fun ScrollableBlockBody(
+    modifier: Modifier = Modifier,
+    expanded: Boolean = true,
+    maxHeight: Dp = LocalBlockMaxHeight.current,
+    initialScrollToBottom: Boolean = false,
+    followTail: Boolean = false,
+    viewerContentDescription: String? = null,
+    onViewerClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (!expanded) return
+    val scrollState = rememberScrollState()
+    val density = LocalDensity.current
+    val scrollGate = remember(density) {
+        ThresholdScrollGate(with(density) { BlockScrollParentThreshold.toPx() })
+    }
+    var initialPositionApplied by remember { mutableStateOf(false) }
+    LaunchedEffect(scrollState.maxValue, followTail, initialScrollToBottom) {
+        val shouldFollow = followTail || (initialScrollToBottom && !initialPositionApplied)
+        if (shouldFollow) {
+            scrollState.scrollTo(scrollState.maxValue)
+            // Only consume the initial positioning once content actually
+            // overflows; a not-yet-measured or short body retries on growth.
+            if (scrollState.maxValue > 0) initialPositionApplied = true
+        }
+    }
+    val touchTarget = LocalAragentDimensTokens.current.touchTarget
+    Box(modifier = modifier) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxHeight)
+                .nestedScroll(rememberThresholdScrollConnection(scrollGate))
+                .verticalScroll(scrollState)
+                .padding(end = blockViewerEndPadding(onViewerClick != null, touchTarget)),
+            content = content,
+        )
+        if (onViewerClick != null) {
+            BlockViewerButton(
+                onClick = onViewerClick,
+                modifier = Modifier.align(Alignment.TopEnd),
+                contentDescription = viewerContentDescription,
+            )
+        }
+    }
+}
+
+/** Full-screen viewer affordance for a block body: the existing
+ *  [AragentIcons] OpenInNew glyph on a 48 dp touch target. The caller owns
+ *  the [contentDescription] so localized labels stay at the call site. */
+@Composable
+fun BlockViewerButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    contentDescription: String? = null,
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = modifier.size(LocalAragentDimensTokens.current.touchTarget),
+    ) {
+        Icon(
+            imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
+            contentDescription = contentDescription,
+        )
+    }
+}
+
+/** Pure threshold gate for nested scrolling inside a capped body: the drag
+ *  distance actually scrolled inside accumulates (signed px) and the
+ *  leftover delta is absorbed while the accumulated distance stays below
+ *  the threshold; beyond it the leftover passes to the outer timeline. A
+ *  direction change restarts accumulation, and [reset] (wired to both
+ *  fling boundaries) zeroes it. Fling-driven (`SideEffect`) deltas never
+ *  feed the gate. Adapted from chat-ui's thinking-preview gate. */
+internal class ThresholdScrollGate(private val thresholdPx: Float) {
+    var accumulatedPx: Float = 0f
+        private set
+
+    fun onPostScrollY(consumedY: Float, availableY: Float): Float {
+        val delta = consumedY + availableY
+        accumulatedPx = when {
+            delta == 0f -> accumulatedPx
+            accumulatedPx == 0f || (delta > 0f) == (accumulatedPx > 0f) -> accumulatedPx + delta
+            else -> delta
+        }
+        return if (abs(accumulatedPx) < thresholdPx) availableY else 0f
+    }
+
+    fun reset() {
+        accumulatedPx = 0f
+    }
+}
+
+internal fun thresholdScrollConnectionFor(gate: ThresholdScrollGate) =
+    object : NestedScrollConnection {
+        override fun onPostScroll(
+            consumed: Offset,
+            available: Offset,
+            source: NestedScrollSource,
+        ): Offset = if (source == NestedScrollSource.UserInput) {
+            Offset(0f, gate.onPostScrollY(consumed.y, available.y))
+        } else {
+            Offset.Zero
+        }
+
+        override suspend fun onPreFling(available: Velocity): Velocity {
+            gate.reset()
+            return Velocity.Zero
+        }
+
+        override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+            gate.reset()
+            return Velocity.Zero
+        }
+    }
+
+@Composable
+internal fun rememberThresholdScrollConnection(gate: ThresholdScrollGate) =
+    remember(gate) { thresholdScrollConnectionFor(gate) }
+
+private data class BlockParentWeight(val weight: Float, val fill: Boolean)
+
+private class BlockWeightParentData(
+    private val parentWeight: BlockParentWeight,
+) : ParentDataModifier {
+    override fun Density.modifyParentData(parentData: Any?): Any? = parentWeight
+}
+
+/** [ColumnScope] for [BlockStack]: `weight` is carried as parent data so
+ *  the subcompose measure pass can distribute leftover height exactly like
+ *  a [Column]. All other scope behavior is layout-side. */
+private class BlockStackScope : ColumnScope {
+    override fun Modifier.weight(weight: Float, fill: Boolean): Modifier =
+        then(BlockWeightParentData(BlockParentWeight(weight, fill)))
+}

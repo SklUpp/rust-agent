@@ -1,0 +1,111 @@
+package dev.aragent.core.ui
+
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BlockContainersTest {
+
+    @Test
+    fun dimensExposeSharedBlockMaxHeightEverywhere() {
+        assertEquals(280.dp, AragentDimens.Default.blockMaxHeight)
+        assertEquals(280.dp, AragentDimensTokens.blockMaxHeight)
+    }
+
+    @Test
+    fun onlyOutputRoleUsesContainerFill() {
+        assertFalse(blockRoleUsesContainerFill(BlockRole.Input))
+        assertTrue(blockRoleUsesContainerFill(BlockRole.Output))
+        assertFalse(blockRoleUsesContainerFill(BlockRole.Error))
+        assertFalse(blockRoleUsesContainerFill(BlockRole.Meta))
+    }
+
+    @Test
+    fun dividerCountJoinsAdjacentSlotsOnly() {
+        assertEquals(0, blockDividerCount(-1))
+        assertEquals(0, blockDividerCount(0))
+        assertEquals(0, blockDividerCount(1))
+        assertEquals(1, blockDividerCount(2))
+        assertEquals(3, blockDividerCount(4))
+    }
+
+    @Test
+    fun viewerPaddingReservesTouchTargetOnlyWithViewer() {
+        assertEquals(48.dp, blockViewerEndPadding(hasViewer = true, touchTarget = 48.dp))
+        assertEquals(0.dp, blockViewerEndPadding(hasViewer = false, touchTarget = 48.dp))
+    }
+
+    @Test
+    fun weightedHeightsSplitProportionallyWithLeftoverInOrder() {
+        assertEquals(listOf(34, 33, 33), blockWeightedHeights(100, listOf(1f, 1f, 1f)))
+        assertEquals(listOf(75, 25), blockWeightedHeights(100, listOf(3f, 1f)))
+        assertEquals(listOf(0, 0), blockWeightedHeights(0, listOf(1f, 1f)))
+        assertEquals(listOf(0, 0), blockWeightedHeights(100, listOf(0f, 0f)))
+        assertEquals(emptyList<Int>(), blockWeightedHeights(100, emptyList()))
+    }
+
+    @Test
+    fun gateAbsorbsLeftoverBelowThreshold() {
+        val gate = ThresholdScrollGate(thresholdPx = 120f)
+        assertEquals(-30f, gate.onPostScrollY(consumedY = -50f, availableY = -30f))
+        assertEquals(-80f, gate.accumulatedPx)
+    }
+
+    @Test
+    fun gatePassesLeftoverOnceThresholdCrossed() {
+        val gate = ThresholdScrollGate(thresholdPx = 120f)
+        gate.onPostScrollY(consumedY = -50f, availableY = -30f)
+        assertEquals(0f, gate.onPostScrollY(consumedY = -30f, availableY = -30f))
+        assertEquals(0f, gate.onPostScrollY(consumedY = -10f, availableY = -10f))
+    }
+
+    @Test
+    fun gatePassesAtExactlyThreshold() {
+        val gate = ThresholdScrollGate(thresholdPx = 120f)
+        assertEquals(0f, gate.onPostScrollY(consumedY = -120f, availableY = -5f))
+    }
+
+    @Test
+    fun gateRestartsAccumulationOnDirectionChange() {
+        val gate = ThresholdScrollGate(thresholdPx = 120f)
+        gate.onPostScrollY(consumedY = -100f, availableY = 0f)
+        assertEquals(-100f, gate.accumulatedPx)
+        assertEquals(10f, gate.onPostScrollY(consumedY = 10f, availableY = 10f))
+        assertEquals(20f, gate.accumulatedPx)
+    }
+
+    @Test
+    fun gateResetRestoresAbsorption() {
+        val gate = ThresholdScrollGate(thresholdPx = 120f)
+        gate.onPostScrollY(consumedY = -200f, availableY = -10f)
+        assertEquals(0f, gate.onPostScrollY(consumedY = -10f, availableY = -10f))
+        gate.reset()
+        assertEquals(0f, gate.accumulatedPx)
+        assertEquals(-10f, gate.onPostScrollY(consumedY = -10f, availableY = -10f))
+    }
+
+    @Test
+    fun connectionIgnoresSideEffectDeltasAndResetsOnPostFling() = runBlocking {
+        val gate = ThresholdScrollGate(thresholdPx = 120f)
+        val connection = thresholdScrollConnectionFor(gate)
+        val absorbed = connection.onPostScroll(
+            Offset(0f, -50f), Offset(0f, -10f), NestedScrollSource.UserInput,
+        )
+        assertEquals(Offset(0f, -10f), absorbed)
+        val fling = connection.onPostScroll(
+            Offset(0f, -500f), Offset(0f, -500f), NestedScrollSource.SideEffect,
+        )
+        assertEquals(Offset.Zero, fling)
+        assertEquals(-60f, gate.accumulatedPx)
+        connection.onPostFling(
+            androidx.compose.ui.unit.Velocity(0f, -100f),
+            androidx.compose.ui.unit.Velocity(0f, -100f),
+        )
+        assertEquals(0f, gate.accumulatedPx)
+    }
+}

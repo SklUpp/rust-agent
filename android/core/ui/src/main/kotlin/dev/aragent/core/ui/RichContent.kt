@@ -127,7 +127,8 @@ fun MarkdownText(
                                     text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs),
+                                    softWrap = false,
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs),
                                 )
                             }
                         }
@@ -443,6 +444,7 @@ fun CodeBlockCard(
                 Text(
                     text = code,
                     style = AragentMono.body,
+                    softWrap = false,
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())

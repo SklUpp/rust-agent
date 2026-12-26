@@ -1,6 +1,7 @@
 package dev.aragent.core.ui
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -58,6 +59,8 @@ data class AragentDimens(
     /** Pane scaffold threshold matching Material's compact/medium split. */
     val mediumBreakpoint: Dp = 600.dp,
     val expandedBreakpoint: Dp = 840.dp,
+    /** Cap for scrollable expanded block bodies (code/output/thinking previews). */
+    val blockMaxHeight: Dp = 280.dp,
 ) {
     companion object {
         val Default = AragentDimens()
@@ -69,6 +72,9 @@ val LocalAragentSpacingTokens = staticCompositionLocalOf { AragentSpacing.Defaul
 
 /** Resolved dimens tokens for the current theme. */
 val LocalAragentDimensTokens = staticCompositionLocalOf { AragentDimens.Default }
+
+/** Resolved cap for expanded scrollable block bodies; see [ScrollableBlockBody]. */
+val LocalBlockMaxHeight = compositionLocalOf { AragentDimens.Default.blockMaxHeight }
 
 /**
  * Legacy global accessors returning the default tokens; kept for legacy
@@ -105,4 +111,5 @@ object AragentDimensTokens {
     val readingWidth: Dp get() = AragentDimens.Default.readingWidth
     val mediumBreakpoint: Dp get() = AragentDimens.Default.mediumBreakpoint
     val expandedBreakpoint: Dp get() = AragentDimens.Default.expandedBreakpoint
+    val blockMaxHeight: Dp get() = AragentDimens.Default.blockMaxHeight
 }
