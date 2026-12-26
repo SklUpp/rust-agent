@@ -94,7 +94,8 @@ const MODEL_CACHE_TTL: Duration = Duration::from_secs(300);
 const MODEL_CACHE_MAX_ENTRIES: usize = 1024;
 
 /// Bound on the decoded-attachment cache (successful decodes only;
-/// cleared wholesale when full).
+/// entries expire after [`MODEL_CACHE_TTL`], and the oldest entry
+/// is evicted when the cache is full).
 const DECODED_ATTACHMENT_MAX_ENTRIES: usize = 16;
 
 pub struct RouterModelGateway {
@@ -116,7 +117,8 @@ pub struct RouterModelGateway {
 	model_windows: RwLock<HashMap<String, (u64, Instant)>>,
 	/// Successful non-image attachment base64 decodes, reused across
 	/// request builds (history replay re-decodes every turn).
-	/// Bounded and cleared wholesale past the entry cap.
+	/// Entries expire after [`MODEL_CACHE_TTL`]; bounded by
+	/// [`DECODED_ATTACHMENT_MAX_ENTRIES`] with oldest-first eviction.
 	decoded_attachments: DecodedAttachmentCache,
 }
 
@@ -1163,27 +1165,41 @@ fn serialize_tools(tools: &[ToolDefinition]) -> String {
 	serde_json::to_string(&values).expect("tool definitions are plain JSON values")
 }
 
-/// Successful attachment base64 decodes shared across request builds.
-type DecodedAttachmentCache = RwLock<HashMap<Arc<str>, Arc<[u8]>>>;
+/// Successful attachment base64 decodes shared across request builds,
+/// each stamped at decode time for [`MODEL_CACHE_TTL`] expiry.
+type DecodedAttachmentCache = RwLock<HashMap<Arc<str>, (Arc<[u8]>, Instant)>>;
 
 /// Decode `data_base64` through the bounded cache (keyed by the exact
 /// payload, so a hit can never serve another attachment's bytes);
-/// failures are not cached.
+/// failures are not cached. Entries expire after
+/// [`MODEL_CACHE_TTL`]; when the cache is full the oldest entry is
+/// evicted (never a wholesale clear).
 fn decode_attachment_cached(
 	cache: &DecodedAttachmentCache,
 	data_base64: &Arc<str>,
 ) -> Option<Arc<[u8]>> {
+	let now = Instant::now();
 	if let Ok(read) = cache.read()
-		&& let Some(bytes) = read.get(&**data_base64)
+		&& let Some((bytes, stamped)) = read.get(&**data_base64)
+		&& now.duration_since(*stamped) < MODEL_CACHE_TTL
 	{
 		return Some(Arc::clone(bytes));
 	}
 	let decoded: Arc<[u8]> = aragent_engine::decode_base64(data_base64).ok()?.into();
 	if let Ok(mut write) = cache.write() {
-		if write.len() >= DECODED_ATTACHMENT_MAX_ENTRIES {
-			write.clear();
+		// Expired entries go first; then, if still at the bound and
+		// the key is new, evict only the oldest entry.
+		write.retain(|_, (_, stamped)| now.duration_since(*stamped) < MODEL_CACHE_TTL);
+		if write.len() >= DECODED_ATTACHMENT_MAX_ENTRIES && !write.contains_key(&**data_base64) {
+			if let Some(oldest) = write
+				.iter()
+				.min_by_key(|(_, (_, stamped))| *stamped)
+				.map(|(key, _)| Arc::clone(key))
+			{
+				write.remove(&*oldest);
+			}
 		}
-		write.insert(Arc::clone(data_base64), Arc::clone(&decoded));
+		write.insert(Arc::clone(data_base64), (Arc::clone(&decoded), Instant::now()));
 	}
 	Some(decoded)
 }
@@ -1765,6 +1781,47 @@ mod tests {
 			"{rendered}"
 		);
 		assert_eq!(cache.read().expect("cache").len(), 1, "failed decode is not cached");
+	}
+
+	#[test]
+	fn expired_decoded_attachment_is_redecoded() {
+		let cache = DecodedAttachmentCache::default();
+		let payload: Arc<str> = "aGVsbG8=".into();
+		let stale = Instant::now() - MODEL_CACHE_TTL - Duration::from_secs(1);
+		cache
+			.write()
+			.expect("cache")
+			.insert(Arc::clone(&payload), (Arc::from("stale".as_bytes()), stale));
+		let decoded = decode_attachment_cached(&cache, &payload).expect("decode");
+		assert_eq!(
+			decoded.to_vec(),
+			b"hello".to_vec(),
+			"expired entry must be re-decoded, not served"
+		);
+		let guard = cache.read().expect("cache");
+		assert_eq!(guard.len(), 1);
+		assert_eq!(guard.get(&*payload).expect("entry").0.to_vec(), b"hello".to_vec());
+	}
+
+	#[test]
+	fn decoded_attachment_cache_evicts_oldest_at_bound() {
+		let cache = DecodedAttachmentCache::default();
+		let now = Instant::now();
+		{
+			let mut guard = cache.write().expect("cache");
+			for i in 0..DECODED_ATTACHMENT_MAX_ENTRIES {
+				let key: Arc<str> = format!("seed-{i}").into();
+				let age = Duration::from_secs((DECODED_ATTACHMENT_MAX_ENTRIES - i) as u64);
+				guard.insert(key, (Arc::from(vec![i as u8]), now - age));
+			}
+		}
+		let extra: Arc<str> = "aGVsbG8=".into();
+		decode_attachment_cached(&cache, &extra).expect("decode");
+		let guard = cache.read().expect("cache");
+		assert_eq!(guard.len(), DECODED_ATTACHMENT_MAX_ENTRIES, "bound holds");
+		assert!(guard.get("seed-0").is_none(), "oldest entry evicted");
+		assert!(guard.get("seed-1").is_some(), "eviction is single-entry, not a wholesale clear");
+		assert!(guard.contains_key(&*extra), "new decode cached");
 	}
 
 	#[test]
