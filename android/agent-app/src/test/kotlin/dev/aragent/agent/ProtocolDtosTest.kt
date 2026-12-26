@@ -3,8 +3,10 @@ package dev.aragent.agent
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.encodeToJsonElement
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -120,24 +122,46 @@ class ProtocolDtosTest {
 
     @Test
     fun sessionStatusResultRejectsMalformedSignal() {
-        // A non-boolean signal value and missing required fields must fail
-        // decoding (callers map failure to inconclusive, never stale).
-        // Note: kotlinx.serialization accepts quoted boolean literals just
-        // like the old JsonPrimitive.booleanOrNull helper did.
-        assertTrue(
-            runCatching {
-                Json.decodeFromJsonElement<SessionStatusResult>(
-                    Json.parseToJsonElement("""{"running":"maybe","active":true,"matched":true}"""),
-                )
-            }.isFailure,
+        // Quoted string booleans, non-boolean values, and missing
+        // required fields must fail decoding (callers map failure to
+        // inconclusive, never stale). The old strict JsonObject helper
+        // rejected quoted booleans because it required a non-string
+        // primitive; StrictWireBooleanSerializer preserves that,
+        // unlike the default Boolean serializer which accepts them.
+        val malformed = listOf(
+            """{"running":"false","active":true,"matched":true}""",
+            """{"running":false,"active":"true","matched":true}""",
+            """{"running":false,"active":true,"matched":"true"}""",
+            """{"running":"maybe","active":true,"matched":true}""",
+            """{"running":false,"matched":true}""",
         )
-        assertTrue(
-            runCatching {
-                Json.decodeFromJsonElement<SessionStatusResult>(
-                    Json.parseToJsonElement("""{"running":false,"matched":true}"""),
-                )
-            }.isFailure,
-        )
+        for (wire in malformed) {
+            assertTrue(
+                "expected decode failure for $wire",
+                runCatching {
+                    Json.decodeFromJsonElement<SessionStatusResult>(
+                        Json.parseToJsonElement(wire),
+                    )
+                }.isFailure,
+            )
+        }
+    }
+
+    @Test
+    fun sessionStatusResultRoundTripsStrictBooleans() {
+        for (running in listOf(true, false)) {
+            val expected = SessionStatusResult(
+                running = running,
+                turnId = "t1",
+                active = true,
+                matched = true,
+            )
+            val encoded = Json.encodeToJsonElement(expected).jsonObject
+            // Booleans are emitted unquoted so the strict decoder accepts them.
+            assertFalse(encoded.getValue("running").jsonPrimitive.isString)
+            assertEquals(running.toString(), encoded.getValue("running").jsonPrimitive.content)
+            assertEquals(expected, Json.decodeFromJsonElement<SessionStatusResult>(encoded))
+        }
     }
 
     @Test

@@ -587,10 +587,10 @@ data class SessionRewindResult(
 
 @Serializable
 data class SessionStatusResult(
-    val running: Boolean,
+    @Serializable(with = StrictWireBooleanSerializer::class) val running: Boolean,
     @SerialName("turn_id") val turnId: String? = null,
-    val active: Boolean,
-    val matched: Boolean
+    @Serializable(with = StrictWireBooleanSerializer::class) val active: Boolean,
+    @Serializable(with = StrictWireBooleanSerializer::class) val matched: Boolean
 )
 
 @Serializable

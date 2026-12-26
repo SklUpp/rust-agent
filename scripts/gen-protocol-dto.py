@@ -92,12 +92,18 @@ ALIASES = {
 ENUM_NAMES = {"ErrorCode", "TurnStatus", "MessageRole", "TimelineItem", "AgentEvent"}
 ENUM_ROOTS = ("TimelineItem", "AgentEvent")
 
-# Hand-maintained Kotlin serializers for fields whose wire decoding must be
-# more tolerant than the generated default. The timeline is decoded row by
-# row so an unknown/future durable `kind` skips that row instead of failing
-# the whole `session.open`/`session.fork` snapshot.
+# Hand-maintained Kotlin serializers for fields whose wire decoding must
+# differ from the generated default. The timeline is decoded row by
+# row so an unknown/future durable `kind` skips that row instead of
+# failing the whole `session.open`/`session.fork` snapshot; the
+# `SessionStatusResult` booleans decode strictly (unquoted JSON
+# `true`/`false` only) so a quoted string boolean cannot confirm a
+# stale-running signal.
 FIELD_SERIALIZERS = {
     ("SessionSnapshot", "timeline"): "TimelineItemListSerializer",
+    ("SessionStatusResult", "running"): "StrictWireBooleanSerializer",
+    ("SessionStatusResult", "active"): "StrictWireBooleanSerializer",
+    ("SessionStatusResult", "matched"): "StrictWireBooleanSerializer",
 }
 
 KOTLIN_KEYWORDS = {
