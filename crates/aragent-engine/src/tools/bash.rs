@@ -11,6 +11,22 @@ use crate::{
 	ports::{Tool, ToolContext, ToolExecution, is_cancelled},
 };
 
+/// Append a bracketed notice to `content` with exactly one blank
+/// line of separation: empty content and content already ending in
+/// a blank line gain no extra spacing, a trailing newline gains
+/// one more, and unterminated content gains the full separator.
+fn append_notice(content: &mut String, notice: &str) {
+	if content.is_empty() || content.ends_with("\n\n") {
+		content.push_str(notice);
+	} else if content.ends_with('\n') {
+		content.push('\n');
+		content.push_str(notice);
+	} else {
+		content.push_str("\n\n");
+		content.push_str(notice);
+	}
+}
+
 /// `bash` tool: run a shell command in the workspace with output
 /// limits. Live progress streams through `ctx.progress` (the engine
 /// buffers/coalesces `tool.update` events and flushes the tail after
@@ -101,15 +117,20 @@ impl Tool for BashTool {
 			// landed while the command ran (entry check above stays).
 			let combined = combine_output(&output);
 			let (mut content, truncated) = truncate_text(&combined, max);
-			if content.is_empty() {
+			if content.is_empty() && !output.cancelled {
 				content = "(no output)".to_string();
 			}
 			// OMP bash.ts append rules: the body always gains
 			// `\n\nCommand exited with code {n}` on nonzero exit;
 			// timeouts gain the bracketed seconds line. A missing
 			// exit status appends nothing here; it is surfaced via
-			// the error message below instead.
-			if output.timed_out {
+			// the error message below instead. Cancelled runs keep
+			// their drained partial output and gain only the
+			// bracketed notice (empty partial -> notice alone, no
+			// `(no output)` filler).
+			if output.cancelled {
+				append_notice(&mut content, "[Command cancelled]");
+			} else if output.timed_out {
 				content.push_str("\n\n");
 				content.push_str(&command_timeout_notice(timeout));
 			} else if let Some(code) = output.exit_code {
@@ -133,6 +154,9 @@ impl Tool for BashTool {
 			}
 			if output.timed_out {
 				details["timedOut"] = json!(true);
+			}
+			if output.cancelled {
+				details["cancelled"] = json!(true);
 			}
 			match requested_timeout {
 				Some(0) => {
@@ -158,7 +182,10 @@ impl Tool for BashTool {
 				duration_ms: None,
 			};
 			execution.truncated = execution.truncated || output.truncated;
-			if output.timed_out {
+			if output.cancelled {
+				execution.ok = false;
+				execution.error = Some(ApiError::cancelled());
+			} else if output.timed_out {
 				execution.ok = false;
 				execution.error = Some(ApiError::new(ErrorCode::Timeout, "command timed out"));
 			} else if output.exit_code.is_none() {
@@ -269,7 +296,16 @@ mod tests {
 			exit_code,
 			truncated: false,
 			timed_out,
+			cancelled: false,
 		}
+	}
+
+	fn cancelled_output(stdout: &str, stderr: &str) -> ShellOutput {
+		let mut output = shell_output(stdout, None, false);
+		output.stderr = stderr.to_string();
+		output.truncated = true;
+		output.cancelled = true;
+		output
 	}
 
 	async fn run(output: ShellOutput, args: Value) -> ToolExecution {
@@ -364,5 +400,32 @@ mod tests {
 		let details = execution.details.expect("details");
 		assert!(details.get("exitCode").is_none());
 		assert!(details["wallTimeMs"].as_u64().is_some());
+	}
+
+	#[tokio::test]
+	async fn cancelled_preserves_partial_output_and_notice() {
+		let execution =
+			run(cancelled_output("partial out\n", "partial err\n"), json!({"command": "sleep 9"}))
+				.await;
+		assert!(!execution.ok);
+		assert_eq!(execution.error.expect("error").code, ErrorCode::Cancelled);
+		let content = execution.content.as_deref().expect("content");
+		assert!(content.contains("partial out"), "{content}");
+		assert!(content.contains("partial err"), "{content}");
+		assert!(content.contains("[Command cancelled]"), "{content}");
+		assert!(execution.truncated);
+		let details = execution.details.expect("details");
+		assert_eq!(details["cancelled"], true);
+		assert!(details["wallTimeMs"].as_u64().is_some());
+	}
+
+	#[tokio::test]
+	async fn cancelled_empty_partial_is_notice_only() {
+		let execution = run(cancelled_output("", ""), json!({"command": "sleep 9"})).await;
+		assert!(!execution.ok);
+		assert_eq!(execution.error.expect("error").code, ErrorCode::Cancelled);
+		assert_eq!(execution.content.as_deref(), Some("[Command cancelled]"));
+		let details = execution.details.expect("details");
+		assert_eq!(details["cancelled"], true);
 	}
 }

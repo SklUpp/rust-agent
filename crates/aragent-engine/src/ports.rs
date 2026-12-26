@@ -938,6 +938,11 @@ pub fn stable_text_hash(text: &str) -> u64 {
 	hash
 }
 
+/// Host shell result. `cancelled` is set only when the host aborted
+/// a running command (user cancel), in which case `stdout`/`stderr`
+/// hold the drained partial output, `exit_code` is `None`, and
+/// `timed_out` is `false`; callers surface it as a cancelled
+/// failure carrying that partial output instead of dropping it.
 #[derive(Debug, Clone)]
 pub struct ShellOutput {
 	pub stdout: String,
@@ -945,6 +950,7 @@ pub struct ShellOutput {
 	pub exit_code: Option<i32>,
 	pub truncated: bool,
 	pub timed_out: bool,
+	pub cancelled: bool,
 }
 
 /// Incremental shell output chunk, invoked as the shell produces it

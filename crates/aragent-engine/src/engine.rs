@@ -3496,6 +3496,7 @@ mod tests {
 				exit_code: Some(0),
 				truncated: false,
 				timed_out: false,
+				cancelled: false,
 			})
 		}
 	}
@@ -3518,6 +3519,7 @@ mod tests {
 				exit_code: Some(0),
 				truncated: false,
 				timed_out: false,
+				cancelled: false,
 			})
 		}
 
@@ -3539,6 +3541,7 @@ mod tests {
 				exit_code: Some(0),
 				truncated: false,
 				timed_out: false,
+				cancelled: false,
 			})
 		}
 	}
@@ -3832,6 +3835,7 @@ mod tests {
 				exit_code: Some(0),
 				truncated: false,
 				timed_out: false,
+				cancelled: false,
 			}
 		}
 	}
@@ -3852,6 +3856,7 @@ mod tests {
 				exit_code: self.exit_code,
 				truncated: false,
 				timed_out: self.timed_out,
+				cancelled: false,
 			})
 		}
 	}
@@ -5121,6 +5126,7 @@ mod tests {
 					exit_code: Some(0),
 					truncated: false,
 					timed_out: false,
+					cancelled: false,
 				})
 			}
 		}

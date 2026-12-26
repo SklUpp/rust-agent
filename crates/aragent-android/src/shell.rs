@@ -309,21 +309,32 @@ impl Shell for PiShellAdapter {
 				});
 			},
 		};
+		let truncated = bounded.dropped > 0;
+		let stdout = bounded.finish();
 		if result.cancelled {
+			// Preserve the drained partial output: the caller turns
+			// it into a cancelled failure carrying the output plus
+			// the cancel notice, instead of dropping it here.
 			self.initialized.store(false, Ordering::SeqCst);
-			return Err(ApiError::cancelled());
+			return Ok(ShellOutput {
+				stdout,
+				stderr: String::new(),
+				exit_code: None,
+				truncated,
+				timed_out: false,
+				cancelled: true,
+			});
 		}
 		self
 			.initialized
 			.store(!result.timed_out && !result.session_reset, Ordering::SeqCst);
-		let truncated = bounded.dropped > 0;
-		let stdout = bounded.finish();
 		Ok(ShellOutput {
 			stdout,
 			stderr: String::new(),
 			exit_code: result.exit_code,
 			truncated,
 			timed_out: result.timed_out,
+			cancelled: false,
 		})
 	}
 }

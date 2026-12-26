@@ -531,6 +531,7 @@ mod tests {
 				exit_code: Some(3),
 				truncated: false,
 				timed_out: false,
+				cancelled: false,
 			})
 		}
 	}
