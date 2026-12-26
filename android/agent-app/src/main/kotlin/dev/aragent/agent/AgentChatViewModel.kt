@@ -2114,6 +2114,8 @@ class AgentChatViewModel(
                 val optimisticId = promptId?.let { "user-$it" }
                 val seq = event.seq
                 val turnId = event.turnId
+                val text = event.text
+                val createdAt = event.ts.takeIf { it > 0L }
                 val liveAttachments = event.attachments
                     .toUiAttachments()
                     .map { it.toChatAttachment() }
@@ -2171,8 +2173,8 @@ class AgentChatViewModel(
                                 ChatMessage(
                                     id = messageId,
                                     role = "user",
-                                    text = event.text,
-                                    createdAt = event.ts.takeIf { it > 0L },
+                                    text = text,
+                                    createdAt = createdAt,
                                     seq = seq,
                                     turnId = turnId,
                                     attachments = liveAttachments,
@@ -2547,7 +2549,8 @@ class AgentChatViewModel(
                 // Turn finished supersedes any in-flight ask response:
                 // a late failure must not resurrect the ask here.
                 askCoordinator.invalidateAsk()
-                val status = when (event.status) {
+                val turnStatus = event.status
+                val status = when (turnStatus) {
                     TurnStatus.Completed -> "completed"
                     TurnStatus.Cancelled -> "cancelled"
                     TurnStatus.Failed -> "failed"
@@ -2595,7 +2598,7 @@ class AgentChatViewModel(
                     state.copy(
                         running = false,
                         cancelling = false,
-                        phase = when (event.status) {
+                        phase = when (turnStatus) {
                             TurnStatus.Completed -> UiPhase.Completed
                             TurnStatus.Cancelled -> UiPhase.Cancelled
                             TurnStatus.Failed -> UiPhase.Error
@@ -2604,19 +2607,19 @@ class AgentChatViewModel(
                         pendingApprovals = emptyList(),
                         approvalReceipt = null,
                         approvalSubmitting = false,
-                        ask = if (event.status == TurnStatus.Cancelled) {
+                        ask = if (turnStatus == TurnStatus.Cancelled) {
                             state.ask?.copy(cancelled = true)
                         } else {
                             null
                         },
                         askSubmitting = false,
                         timeline = nextTimeline,
-                        rateLimitRetryAfterMs = if (event.status == TurnStatus.Failed) {
+                        rateLimitRetryAfterMs = if (turnStatus == TurnStatus.Failed) {
                             error?.retryAfterMs?.takeIf { it > 0L }
                         } else {
                             null
                         },
-                        rateLimitDeadlineMs = if (event.status == TurnStatus.Failed) {
+                        rateLimitDeadlineMs = if (turnStatus == TurnStatus.Failed) {
                             error?.retryAfterMs?.takeIf { it > 0L }
                                 // Anchor to local receipt time: server ts vs
                                 // device clock skew must not expire/inflate it.
@@ -2629,7 +2632,7 @@ class AgentChatViewModel(
                 // Cancel clears the engine queue server-side (abort-drop):
                 // reconcile chips against queue.list (source of truth) and
                 // restore dropped texts to the draft.
-                if (event.status == TurnStatus.Cancelled) {
+                if (turnStatus == TurnStatus.Cancelled) {
                     reconcileQueuedPromptsAfterCancel()
                 }
             }
