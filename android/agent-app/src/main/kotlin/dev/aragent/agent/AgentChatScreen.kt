@@ -124,13 +124,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import dev.aragent.core.ui.AragentDimens
+import dev.aragent.core.ui.AragentStripeColors
 import dev.aragent.core.ui.LocalBlockMaxHeight
+import dev.aragent.core.ui.LocalAragentStripeColors
 import androidx.compose.ui.unit.Dp
 
 @Composable
 fun AgentChatScreen(
     viewModel: AgentChatViewModel,
     blockMaxHeight: Dp = AragentDimens.Default.blockMaxHeight,
+    /** Overrides the theme's vertical-stripe palette; null keeps the
+     *  [AragentTheme] default. Future settings pass their values here. */
+    stripeColors: AragentStripeColors? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var modelPickerOpen by rememberSaveable { mutableStateOf(false) }
@@ -212,7 +217,11 @@ fun AgentChatScreen(
     val statusLabel = agentStatusLabel(state)
     val statusKind = chatStatusKindFor(state)
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
-    CompositionLocalProvider(LocalBlockMaxHeight provides blockMaxHeight) {
+    val resolvedStripeColors = stripeColors ?: LocalAragentStripeColors.current
+    CompositionLocalProvider(
+        LocalBlockMaxHeight provides blockMaxHeight,
+        LocalAragentStripeColors provides resolvedStripeColors,
+    ) {
     ModalNavigationDrawer(
         drawerState = drawerState,
         gesturesEnabled = !state.providerOpen && !state.connecting,

@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Container visual mockups — progressive</title>
+<style>
+  :root { --bg:#000; --fg:#F2F2F2; --muted:#A3A3A3; --chev:#C4C4C4; --border:#2E2E2E; --surface:#1A1A1A; --surface-low:#101010; --surface-output:#242424; --list-active:#7AA2F7; --list-idle:#46597A; --thinking-active:#A8A8A8; --thinking-idle:#4F4F4F; --diff-box:#1A1A1A; --accent:#E4C00F; --warning:#E4C00F; --error:#FC3A4B; --success:#89D281; }
+  @media (prefers-color-scheme: light) {
+    :root { --bg:#fff; --fg:#111; --muted:#555; --chev:#444; --border:#C8C8C8; --surface:#ECECEC; --surface-low:#F3F3F3; --surface-output:#DEDEDE; --list-active:#3B6FD8; --list-idle:#A9BEDF; --thinking-active:#666666; --thinking-idle:#A6A6A6; --diff-box:#ECECEC; --accent:#8A6500; --warning:#8A6500; --error:#B3261E; --success:#2E7D32; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; padding:24px; }
+  h1 { font-size:20px; margin:0 0 6px; }
+  h2 { font-size:15px; margin:28px 0 10px; }
+  .sub, .note { color:var(--muted); font-size:12px; }
+  .note { margin:8px 0 0; }
+  .tool-grid { display:grid; grid-template-columns:1fr; gap:10px; max-width:760px; }
+  .tool-block { border:1px solid var(--border); border-radius:12px; overflow:hidden; }
+  .tool-head { display:flex; align-items:center; gap:8px; padding:8px 10px; min-height:36px; font-size:12px; font-weight:600; }
+  .tool-head .chev { color:var(--chev); font-size:13px; font-weight:400; flex:0 0 auto; margin-left:auto; }
+  .inline-input { flex:1; min-width:0; border:0; background:transparent; padding:2px 0; font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:11px; font-weight:400; color:var(--fg); white-space:nowrap; overflow:hidden; text-overflow:clip; }
+  .inline-input.italic { font-style:italic; color:var(--muted); }
+  .inline-input.small { flex:0 0 auto; }
+  .diff-chip { flex:0 0 auto; display:inline-flex; gap:4px; border:0; border-radius:6px; padding:2px 6px; background:var(--surface-low); font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:10px; font-variant-numeric:tabular-nums; }
+  .diff-chip.staged { background:var(--surface-low); border-left:3px solid var(--warning); border-radius:2px 6px 6px 2px; padding-left:5px; }
+  .inline-input.split { display:flex; align-items:baseline; justify-content:space-between; gap:10px; }
+  .inline-chip { flex:0 0 auto; border:0; border-radius:6px; padding:2px 6px; background:var(--surface-low); font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:10px; color:var(--muted); }
+  .indicator { font-style:italic; color:var(--muted); }
+  .sep { flex:0 0 auto; color:var(--muted); font-size:10px; }
+  .tool-input-row { display:flex; align-items:baseline; gap:8px; padding:2px 10px 7px; }
+  .tool-input-row .tool-input { flex:1; padding:0; }
+  .inline-input .path { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:clip; }
+  .inline-input .stats { flex:0 0 auto; font-variant-numeric:tabular-nums; }
+  .add { color:var(--success); }
+  .del { color:var(--error); }
+  .tool-input { border:0; background:transparent; padding:2px 10px 7px; font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:11px; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .tool-input.split { display:flex; justify-content:space-between; gap:10px; }
+  .tool-input.italic { font-style:italic; }
+  .tool-output { border-top:1px solid var(--border); background:var(--surface); padding:8px 28px 8px 10px; font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:11px; white-space:pre-wrap; overflow-wrap:anywhere; position:relative; }
+  .tool-input { position:relative; }
+  .out-meta { display:flex; justify-content:flex-end; margin-top:4px; color:var(--muted); font-size:10px; font-family:system-ui, sans-serif; }
+  .two-col { display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:14px; align-items:start; }
+  .digest { position:relative; border:0; background:transparent; border-radius:12px; overflow:visible; padding-left:10px; }
+  .digest::before { content:""; position:absolute; left:0; top:0; bottom:0; width:4px; border-radius:2px; background:var(--list-idle); }
+  .digest.active::before { background:var(--list-active); }
+  .digest.partial { background:transparent; }
+  .digest.closed .digest-head { border-bottom:0; }
+  .digest-head { display:flex; align-items:center; gap:6px; padding:8px 10px; border-bottom:0; font-size:12px; font-weight:600; }
+  .digest-head .chev { margin-left:auto; color:var(--chev); font-weight:400; font-size:13px; }
+  .digest-body { display:flex; flex-direction:column; gap:8px; padding:8px; }
+  .digest-body .tool-output { max-height:120px; overflow-y:auto; }
+  .child-block { border:0; border-radius:10px; overflow:hidden; background:transparent; }
+  .child-block .inline-input, .child-block .tool-input { background:transparent; }
+  .child-block .tool-output { background:var(--surface); }
+  .child-head { display:flex; align-items:center; gap:6px; padding:6px 10px; font-size:11px; font-weight:600; }
+  .child-head .chev { color:var(--chev); font-size:13px; font-weight:400; margin-left:auto; }
+  .text-demo { border:1px dashed var(--border); border-radius:10px; padding:10px; }
+  .variant-label { color:var(--muted); font-size:11px; margin-bottom:8px; }
+  .bare-text { font-size:12px; }
+  .special-block { background:var(--surface-low); border:1px solid var(--border); border-radius:8px; padding:8px 9px; margin:8px 0; font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:11px; overflow-x:auto; white-space:pre; }
+  .combo-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:14px; }
+  .scene { border:1px dashed var(--border); border-radius:12px; padding:10px; }
+  .arrow { color:var(--muted); font-size:11px; margin:8px 0; font-style:italic; }
+  .scene-title { color:var(--muted); font-size:11px; margin-bottom:8px; text-transform:uppercase; letter-spacing:.04em; }
+  .assistant { display:flex; flex-direction:column; gap:8px; }
+  .user-bubble { margin-left:auto; max-width:85%; width:fit-content; background:var(--surface); border-radius:18px; padding:7px 11px; font-size:12px; }
+  .thinking { display:flex; gap:8px; align-items:center; }
+  .thinking .stripe { width:4px; border-radius:2px; background:var(--thinking-idle); align-self:stretch; min-height:24px; flex:0 0 4px; }
+  .thinking.streaming .stripe { background:var(--thinking-active); }
+  .thinking .title { font-style:italic; font-weight:600; font-size:12px; color:var(--muted); }
+  .thinking .chev { color:var(--chev); font-size:13px; margin-left:auto; }
+  .thinking .preview { font-style:italic; color:var(--muted); font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:clip; flex:1; }
+  .thinking-body { background:transparent; border-radius:0; padding:2px 0 2px 4px; margin-left:4px; font-style:italic; font-size:12px; color:var(--muted); max-height:120px; overflow-y:auto; }
+  .thinking-block { display:flex; gap:8px; align-items:stretch; }
+  .thinking-block .stripe { width:4px; border-radius:2px; background:var(--thinking-idle); flex:0 0 4px; }
+  .thinking-block.streaming .stripe { background:var(--thinking-active); }
+  .thinking-main { flex:1; min-width:0; display:flex; flex-direction:column; gap:4px; }
+  .thinking-line { display:flex; align-items:center; gap:6px; }
+  .thinking-line .chev { margin-left:auto; color:var(--chev); font-size:13px; }
+  .thinking-block .title { font-style:italic; font-weight:600; font-size:12px; color:var(--muted); }
+  .thinking-block .preview { font-style:italic; color:var(--muted); font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:clip; flex:1; }
+  /* Multi-file Edit keeps the same single outer frame in collapsed (4.5) and expanded (4.6):
+     file sections are flush edge-to-edge, separated by 1dp --border, with no inner frames or side padding on fills. */
+  .multifile .multi-body { display:flex; flex-direction:column; background:transparent; }
+  .filecard { border:0; border-top:1px solid var(--border); border-radius:0; overflow:visible; background:transparent; }
+  .file-head { display:flex; align-items:center; gap:8px; padding:6px 10px; font-size:11px; font-weight:600; background:var(--bg); }
+  .file-path { flex:1; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:clip; font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-weight:400; }
+  .file-stats { flex:0 0 auto; font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-weight:400; font-size:10px; font-variant-numeric:tabular-nums; }
+  .file-output { border-top:1px solid var(--border); background:var(--surface); padding:6px 28px 6px 10px; font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:10px; white-space:pre-wrap; overflow-wrap:anywhere; position:relative; }
+  .diff-add { color:var(--success); }
+  .diff-del { color:var(--error); }
+  .viewer { position:absolute; top:4px; right:4px; width:22px; height:22px; display:inline-flex; align-items:center; justify-content:center; border:0; border-radius:6px; background:var(--surface-output); color:var(--muted); font-size:11px; }
+  /* One tone ladder everywhere: header/input = bg (#000), expanded child tint = surface-low (#101010),
+     output = surface (#1A1A1A); surface-output (#242424) is reserved for raised elements/buttons. */
+  .child-block.expanded { background:var(--surface-low); border-radius:8px; }
+  .child-block.expanded .tool-output { border-radius:0 0 8px 8px; }
+  .child-block.expanded .diff-chip, .child-block.expanded .inline-chip { background:var(--surface); }
+  /* Inside a list the outer frame is dropped for multi-file Edit too (same rule as Bash). */
+  .digest.multifile .file-head, .child-block.multifile .file-head { background:transparent; }
+  /* Single card: input/output joined edge-to-edge, no inner rounding. */
+  .tool-block > .tool-input { padding-bottom:7px; }
+  .tool-block > .tool-output { border-radius:0; margin:0; }
+  /* Diff block: full width below the file row, radius 0 (outer frame clips corners), background surface;
+     saturated color only on the 3px stripe and +/- gutter, code stays onSurface. */
+  .diff-box { background:var(--diff-box); border-radius:0; padding:5px 28px 5px 10px; position:relative; display:flex; flex-direction:column; gap:2px; }
+  .diff-row { display:flex; align-items:stretch; gap:6px; font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:10px; }
+  .diff-row .d-stripe { width:3px; flex:0 0 3px; border-radius:2px; background:transparent; }
+  .diff-row.add .d-stripe { background:var(--success); }
+  .diff-row.del .d-stripe { background:var(--error); }
+  .diff-row .d-gutter { min-width:32px; width:auto; flex:0 0 auto; text-align:left; font-weight:700; white-space:nowrap; }
+  .diff-row.add .d-gutter { color:var(--success); }
+  .diff-row.del .d-gutter { color:var(--error); }
+  .diff-row .d-code { flex:1; min-width:0; color:var(--fg); white-space:pre-wrap; overflow-wrap:anywhere; }
+</style>
+</head>
+<body>
+  <h1>Container visual mockups — progressive</h1>
+  <p class="sub">Approximate only. No decision is recorded here. Collapsed: header + a clean one-line input on the same row + the expand button. Expanded: the input moves below the header. Paths in one-line mode are start-truncated so the file extension stays visible.</p>
+
+  <h2>1. All visible tools — collapsed row: header + clean one-line input + expand button</h2>
+  <div class="tool-grid">
+    <div class="tool-block"><div class="tool-head"><strong>Read:</strong><div class="inline-input">2 files</div><span class="chev">▸</span></div></div>
+    <div class="tool-block"><div class="tool-head"><strong>Write:</strong><div class="inline-input">…/aragent-engine/src/tools/edit.rs</div><span class="chev">▸</span></div></div>
+    <div class="tool-block"><div class="tool-head"><strong>Edit:</strong><div class="inline-input">…/aragent-engine/src/tools/edit.rs</div><span class="diff-chip"><span class="add">+12</span><span class="del">-3</span></span><span class="chev">▸</span></div></div>
+    <div class="tool-block"><div class="tool-head"><strong>Bash:</strong><div class="inline-input">$ ./gradlew :agent-app:test --no-daemon --stacktrace --info</div><span class="chev">▸</span></div></div>
+    <div class="tool-block"><div class="tool-head"><strong>Glob:</strong><div class="inline-input">**/*.kt<em class="indicator"> in </em>crates</div><span class="chev">▸</span></div></div>
+    <div class="tool-block"><div class="tool-head"><strong>Grep:</strong><div class="inline-input">parse_read_selector<em class="indicator"> in </em>crates</div><span class="chev">▸</span></div></div>
+    <div class="tool-block"><div class="tool-head"><strong>AstGrep:</strong><div class="inline-input">$TOOL pattern<em class="indicator"> in </em>rust</div><span class="chev">▸</span></div></div>
+    <div class="tool-block"><div class="tool-head"><strong>AstEdit:</strong><div class="inline-input">2 modified</div><span class="diff-chip staged"><span class="add">+18</span><span class="del">-7</span></span><span class="chev">▸</span></div></div>
+    <div class="tool-block"><div class="tool-head"><strong>Todo:</strong><div class="inline-input small">3/10</div><span class="sep">|</span><div class="inline-input small">1 blocked</div><span class="chev">▸</span></div></div>
+    <div class="tool-block"><div class="tool-head"><strong>Think:</strong><div class="inline-input italic">check shared primitives first…</div><span class="chev">▸</span></div></div>
+    <div class="tool-block"><div class="tool-head"><strong>WebSearch:</strong><div class="inline-input">Tavily | <em class="indicator">recency:week</em> | <em class="indicator">5 results</em></div><span class="chev">▸</span></div></div>
+    <div class="tool-block"><div class="tool-head"><strong>Ask:</strong><div class="inline-input">keep legacy path?</div><em class="indicator">and 2 more questions</em><span class="chev">▸</span></div></div>
+    <div class="tool-block"><div class="tool-head"><strong>Eval:</strong><div class="inline-input">print(1+1)</div><span class="inline-chip">python</span><span class="inline-chip">timeout:30s</span><span class="chev">▸</span></div></div>
+  </div>
+  <p class="note"><code>ApplyPatch</code> is an edit mode configured in settings and is not shown as a separate chat tool. One-line inputs have no border; a long path is clipped at the start (leading <code>…</code>) so the filename and extension stay visible. Edit places the path left and <code>+A/-R</code> in a separate right-aligned diff container. Eval places language and timeout in separate right-aligned chips. Lists use a left stripe — one hue with two shades (dim idle, bright active, accent only while the list is running) — with no outer background or border; list child cards have no fill, and only their output container keeps a fill. The single expanded child inside a list gets a <code>surface-low</code> tint with no border. One tone ladder everywhere: header/input = bg, expanded child tint = surface-low, output = surface; <code>surface-output</code> is reserved for raised elements/buttons. A single tool card outside a list keeps one thin outer border with input and output joined edge-to-edge (no inner rounding). Thinking is dimmed (muted title/preview/body, gray stripe in both states — brighter while streaming). Chevrons are 13px and lighter for contrast. Multi-file Edit keeps the same single outer frame in collapsed (4.5) and expanded (4.6): file sections are flush edge-to-edge separated by 1dp with no inner frames, and a filled diff block whose code stays onSurface while saturated green/red live only on the 3px left stripe and the +/- gutter. Staged <code>ast_edit</code> is marked by a warning 3px stripe on a neutral chip (no tinted background). External view is a floating borderless button with its own fill at the top-right of input/output containers; in multi-file cards it sits on the output, not on the file header. Compose notes: a 48dp touch target for external view should live in the header/output row or open on block tap; path truncation must stay programmatic start-truncate (keeping the extension), while commands and Thinking previews use standard ellipsis. MultiFileEdit body is identical in both shells (transparent file-head, 1dp separators, full-width radius-0 diff-box); only the shell changes — standalone: 1dp border, 12px radius, bg, chips on surface-low; list child expanded: no border, 8px radius, surface-low tint, chips on surface. Diff gutters show sign plus the real file line number with no space (<code>-42</code>, <code>+42</code>); a code line that wraps carries no gutter on its continuation rows, and the number appears once per real file line. In Compose the gutter width is computed from the widest number in the concrete diff (min 32dp), not fixed. List grouping covers only consecutive tool calls — agent text breaks the list, and Thinking is never part of it. When the 1st call was collapsed it turns into a collapsed list row (active blue stripe, same height); when it was expanded the list opens expanded and keeps it open.</p>
+
+  <h2>2. Lists — collapsed and expanded (no detailed child content)</h2>
+  <div class="two-col">
+    <div>
+      <div class="variant-label">collapsed list — idle dim blue stripe</div>
+      <div class="digest closed"><div class="digest-head"><strong>5 actions | 2 files</strong><span class="chev">▸</span></div></div>
+    </div>
+    <div>
+      <div class="variant-label">expanded list — active bright stripe; child rows also keep header + clean input + chevron on one row</div>
+      <div class="digest active">
+        <div class="digest-head"><strong>5 actions | 2 files</strong><span class="chev">▾</span></div>
+        <div class="digest-body">
+          <div class="child-block"><div class="child-head"><strong>Read:</strong><div class="inline-input">2 files</div><span class="chev">▸</span></div></div>
+          <div class="child-block"><div class="child-head"><strong>Bash:</strong><div class="inline-input">$ git status --short</div><span class="chev">▸</span></div></div>
+          <div class="child-block"><div class="child-head"><strong>Edit:</strong><div class="inline-input">…/tools/edit.rs</div><span class="diff-chip"><span class="add">+12</span><span class="del">-3</span></span><span class="chev">▸</span></div></div>
+          <div class="child-block"><div class="child-head"><strong>Ask:</strong><div class="inline-input">keep legacy path?</div><em class="indicator">and 2 more questions</em><span class="chev">▸</span></div></div>
+          <div class="child-block"><div class="child-head"><strong>Todo:</strong><div class="inline-input small">3/10</div><span class="chev">▸</span></div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="variant-label" style="margin-top:14px">partially expanded list — idle dim blue stripe; the expanded child alone gets a subtle tonal fill (no border, no fill on collapsed neighbors); output auto-heights with content up to a max-height cap, then scrolls</div>
+  <div class="digest partial" style="max-width:760px">
+    <div class="digest-head"><strong>3 actions | 1 file</strong><span class="chev">▾</span></div>
+    <div class="digest-body">
+      <div class="child-block"><div class="child-head"><strong>Read:</strong><div class="inline-input">2 files</div><span class="chev">▸</span></div></div>
+      <div class="child-block expanded">
+        <div class="child-head"><strong>Bash:</strong><span class="chev">▾</span></div>
+        <div class="tool-input">$ git status --short</div>
+        <div class="tool-output"><span class="viewer">↗</span> M crates/aragent-engine/src/tools/edit.rs
+ M crates/aragent-engine/src/tools/read.rs
+        </div>
+      </div>
+      <div class="child-block"><div class="child-head"><strong>Ask:</strong><div class="inline-input">keep legacy path?</div><em class="indicator">and 2 more questions</em><span class="chev">▸</span></div></div>
+    </div>
+  </div>
+
+  <div class="variant-label" style="margin-top:14px">list containing an expanded multi-file Edit — the list rule wins: outer frame dropped, the expanded child gets a surface-low tint, and its diff blocks stay on surface</div>
+  <div class="digest active" style="max-width:760px">
+    <div class="digest-head"><strong>2 actions | 2 files</strong><span class="chev">▾</span></div>
+    <div class="digest-body">
+      <div class="child-block expanded multifile">
+        <div class="child-head"><strong>Edit:</strong><div class="inline-input">2 modified</div><span class="diff-chip"><span class="add">+18</span><span class="del">-7</span></span><span class="chev">▾</span></div>
+        <div class="multi-body">
+          <div class="filecard">
+            <div class="file-head"><span class="file-path">…/aragent-engine/src/tools/edit.rs</span><span class="diff-chip"><span class="add">+12</span><span class="del">-3</span></span></div>
+            <div class="file-output diff-box"><span class="viewer">↗</span>
+              <div class="diff-row del"><span class="d-stripe"></span><span class="d-gutter">-42</span><span class="d-code">return Ok(());</span></div>
+              <div class="diff-row add"><span class="d-stripe"></span><span class="d-gutter">+42</span><span class="d-code">return Ok(updated);</span></div>
+            </div>
+          </div>
+          <div class="filecard">
+            <div class="file-head"><span class="file-path">…/aragent-engine/src/tools/read.rs</span><span class="diff-chip"><span class="add">+6</span><span class="del">-4</span></span></div>
+            <div class="file-output diff-box"><span class="viewer">↗</span>
+              <div class="diff-row del"><span class="d-stripe"></span><span class="d-gutter">-118</span><span class="d-code">let window = last_only(selector);</span></div>
+              <div class="diff-row add"><span class="d-stripe"></span><span class="d-gutter">+118</span><span class="d-code">let windows = parse_selector_ranges(selector);</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="child-block"><div class="child-head"><strong>Read:</strong><div class="inline-input">2 files</div><span class="chev">▸</span></div></div>
+    </div>
+  </div>
+
+  <div class="variant-label" style="margin-top:14px">1 → 2+ transition into a list (only consecutive tool calls group; any agent text between them breaks the list; Thinking is never part of the list)</div>
+  <div class="two-col">
+    <div class="scene">
+      <div class="scene-title">branch A — the 1st action was collapsed: single framed card becomes a collapsed list row with the active blue stripe; height stays the same</div>
+      <div class="variant-label">before — 1 action, single card</div>
+      <div class="tool-block"><div class="tool-head"><strong>Bash:</strong><div class="inline-input">$ git status --short</div><span class="chev">▸</span></div></div>
+      <div class="arrow">↓ next tool call arrives</div>
+      <div class="variant-label">after — 2 actions, collapsed list row (header shows the new active action)</div>
+      <div class="digest active closed"><div class="digest-head"><strong>2 actions | Read</strong><span class="chev">▸</span></div></div>
+    </div>
+    <div class="scene">
+      <div class="scene-title">branch B — the 1st action was expanded by the user: the list opens expanded, the 1st stays expanded (frame disappears, surface-low tint, 8px radius, chips on surface), the 2nd appears below</div>
+      <div class="variant-label">before — 1 action, expanded single card</div>
+      <div class="tool-block"><div class="tool-head"><strong>Bash:</strong><span class="chev">▾</span></div><div class="tool-input">$ git status --short</div><div class="tool-output"><span class="viewer">↗</span> M crates/aragent-engine/src/tools/edit.rs</div></div>
+      <div class="arrow">↓ next tool call arrives</div>
+      <div class="variant-label">after — 2 actions, expanded list with the 1st still open; its command stays in .tool-input below the header (never jumps back into the header)</div>
+      <div class="digest active">
+        <div class="digest-head"><strong>2 actions | 1 file</strong><span class="chev">▾</span></div>
+        <div class="digest-body">
+          <div class="child-block expanded">
+            <div class="child-head"><strong>Bash:</strong><span class="chev">▾</span></div>
+            <div class="tool-input">$ git status --short</div>
+            <div class="tool-output"><span class="viewer">↗</span> M crates/aragent-engine/src/tools/edit.rs</div>
+          </div>
+          <div class="child-block"><div class="child-head"><strong>Read:</strong><div class="inline-input">2 files</div><span class="chev">▸</span></div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <h2>3. Agent text and special containers</h2>
+  <div class="two-col">
+    <div class="text-demo">
+      <div class="variant-label">plain text only — bare, wraps</div>
+      <div class="bare-text">The container refactor is in place; next I’ll run the checks.</div>
+    </div>
+    <div class="text-demo">
+      <div class="variant-label">text + code block — special block scrolls horizontally</div>
+      <div class="bare-text">A paragraph before the code block.</div>
+      <div class="special-block">const MAX_HEIGHT = 280.dp
+// horizontal scroll; native agent content</div>
+      <div class="bare-text">A paragraph after the code block.</div>
+    </div>
+    <div class="text-demo">
+      <div class="variant-label">text + table block — horizontal scroll</div>
+      <div class="bare-text">A paragraph before the table.</div>
+      <div class="special-block">| tool | format |
+|------|--------|
+| edit | old/new, apply_patch, hashline |</div>
+    </div>
+    <div class="text-demo">
+      <div class="variant-label">special block only — no surrounding text</div>
+      <div class="special-block">./gradlew :agent-app:test
+BUILD SUCCESSFUL in 42s</div>
+    </div>
+  </div>
+
+  <h2>4. Combo — every display, added step by step</h2>
+  <div class="combo-grid">
+    <div class="scene">
+      <div class="scene-title">4.1 text only</div>
+      <div class="assistant">
+        <div class="user-bubble">Refactor the container cards</div>
+        <div class="bare-text">The container refactor is in place; next I’ll run the checks.</div>
+      </div>
+    </div>
+
+    <div class="scene">
+      <div class="scene-title">4.2 + collapsed thinking (same row: header + preview + chevron)</div>
+      <div class="assistant">
+        <div class="thinking"><div class="stripe"></div><span class="title">Thinking:</span><span class="preview">check shared primitives first…</span><span class="chev">▸</span></div>
+        <div class="bare-text">The container refactor is in place; next I’ll run the checks.</div>
+      </div>
+    </div>
+
+    <div class="scene">
+      <div class="scene-title">4.3 + collapsed actions list</div>
+      <div class="assistant">
+        <div class="thinking"><div class="stripe"></div><span class="title">Thinking:</span><span class="preview">check shared primitives first…</span><span class="chev">▸</span></div>
+        <div class="digest closed"><div class="digest-head"><strong>3 actions | 1 file</strong><span class="chev">▸</span></div></div>
+        <div class="bare-text">The container refactor is in place; next I’ll run the checks.</div>
+      </div>
+    </div>
+
+    <div class="scene">
+      <div class="scene-title">4.4 + expanded Bash — input moved below header; input/output joined</div>
+      <div class="assistant">
+        <div class="tool-block">
+          <div class="tool-head"><strong>Bash:</strong><span class="chev">▾</span></div>
+          <div class="tool-input">$ ./gradlew :agent-app:test --no-daemon --stacktrace</div>
+          <div class="tool-output"><span class="viewer">↗</span>BUILD SUCCESSFUL in 42s
+2 actionable tasks: 2 executed</div>
+        </div>
+        <div class="bare-text">The container refactor is in place.</div>
+      </div>
+    </div>
+
+    <div class="scene">
+      <div class="scene-title">4.5 multi-file Edit — collapsed: same row header + input + chevron</div>
+      <div class="assistant">
+        <div class="tool-block"><div class="tool-head"><strong>Edit:</strong><div class="inline-input">2 modified</div><span class="diff-chip"><span class="add">+18</span><span class="del">-7</span></span><span class="chev">▸</span></div></div>
+        <div class="bare-text">The container refactor is in place.</div>
+      </div>
+    </div>
+
+    <div class="scene">
+      <div class="scene-title">4.6 multi-file Edit — expanded: same single outer frame as 4.5; files are flush sections separated by 1dp, no inner frames; only the diff block gets a fill</div>
+      <div class="assistant">
+        <div class="tool-block multifile">
+          <div class="tool-head"><strong>Edit:</strong><div class="inline-input">2 modified</div><span class="diff-chip"><span class="add">+18</span><span class="del">-7</span></span><span class="chev">▾</span></div>
+          <div class="multi-body">
+            <div class="filecard">
+              <div class="file-head"><span class="file-path">…/aragent-engine/src/tools/edit.rs</span><span class="diff-chip"><span class="add">+12</span><span class="del">-3</span></span></div>
+              <div class="file-output diff-box"><span class="viewer">↗</span>
+                <div class="diff-row del"><span class="d-stripe"></span><span class="d-gutter">-42</span><span class="d-code">return Ok(());</span></div>
+                <div class="diff-row add"><span class="d-stripe"></span><span class="d-gutter">+42</span><span class="d-code">return Ok(updated);</span></div>
+              </div>
+            </div>
+            <div class="filecard">
+              <div class="file-head"><span class="file-path">…/aragent-engine/src/tools/read.rs</span><span class="diff-chip"><span class="add">+6</span><span class="del">-4</span></span></div>
+              <div class="file-output diff-box"><span class="viewer">↗</span>
+                <div class="diff-row del"><span class="d-stripe"></span><span class="d-gutter">-118</span><span class="d-code">let window = last_only(selector);</span></div>
+                <div class="diff-row add"><span class="d-stripe"></span><span class="d-gutter">+118</span><span class="d-code">let windows = parse_selector_ranges(selector);</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="scene">
+      <div class="scene-title">4.7 + Ask, Todo, text and special block</div>
+      <div class="assistant">
+        <div class="tool-block"><div class="tool-head"><strong>Ask:</strong><span class="chev">▾</span></div><div class="tool-input">1. keep legacy path?
+2. add a migration?
+3. run the full suite?</div><div class="tool-output">1: remove
+2:
+  ✓ yes
+  ○ no
+  ○ skip
+3: no</div></div>
+        <div class="tool-block"><div class="tool-head"><strong>Todo:</strong><div class="inline-input small">3/10</div><span class="sep">|</span><div class="inline-input small">1 blocked</div><span class="chev">▸</span></div></div>
+        <div class="bare-text">I removed the legacy path and updated the tests.</div>
+        <div class="special-block">const MAX_HEIGHT = 280.dp
+// special block with horizontal scroll</div>
+        <div class="bare-text">Next I’ll run the validation command.</div>
+      </div>
+    </div>
+  </div>
+
+  <h2>5. Thinking — streaming (bright gray stripe) and completed (dim gray stripe), collapsed and expanded separately</h2>
+  <div class="two-col">
+    <div class="scene">
+      <div class="scene-title">streaming — collapsed: bright gray stripe, header + first-line preview + chevron</div>
+      <div class="thinking-block streaming">
+        <div class="stripe"></div>
+        <div class="thinking-main">
+          <div class="thinking-line"><span class="title">Thinking:</span><span class="preview">Check shared primitives first, then unify…</span><span class="chev">▸</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="scene">
+      <div class="scene-title">streaming — expanded: bright gray stripe, full wrapped text without background, indented from stripe</div>
+      <div class="thinking-block expanded streaming">
+        <div class="stripe"></div>
+        <div class="thinking-main">
+          <div class="thinking-line"><span class="title">Thinking:</span><span class="chev">▾</span></div>
+          <div class="thinking-body">Check shared primitives first, then unify the container cards. Keep the input on the header row while collapsed and move it below when expanded. Verify list backgrounds, separate diff containers, and the structured Ask output.</div>
+        </div>
+      </div>
+    </div>
+    <div class="scene">
+      <div class="scene-title">completed — collapsed: dim gray stripe, header + first-line preview + chevron</div>
+      <div class="thinking-block">
+        <div class="stripe"></div>
+        <div class="thinking-main">
+          <div class="thinking-line"><span class="title">Thinking:</span><span class="preview">Check shared primitives first, then unify…</span><span class="chev">▸</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="scene">
+      <div class="scene-title">completed — expanded: dim gray stripe, full wrapped text without background, indented from stripe</div>
+      <div class="thinking-block expanded">
+        <div class="stripe"></div>
+        <div class="thinking-main">
+          <div class="thinking-line"><span class="title">Thinking:</span><span class="chev">▾</span></div>
+          <div class="thinking-body">Check shared primitives first, then unify the container cards. Keep the input on the header row while collapsed and move it below when expanded. Verify list backgrounds, separate diff containers, and the structured Ask output.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

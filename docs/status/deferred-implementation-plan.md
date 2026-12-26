@@ -729,14 +729,21 @@ Verified state:
   journal durability fix `54a24a4f`/`8e36be0b`; diff hunk ellipsis
   `ced693d5`/`3c861e24`; C6 `8fbea7c5`; C8 eval dead items `06e25083`;
   C2 Typed IPC `46661fb1`/`3b69663a`; C3 thin ViewModel
-  `369de2b1`/`a471a60c`/`242c61b7`. Planner ready: chat-container
-  refactor (`PlanChatContainers`), awaiting header confirmation. Pending:
-  C4b UI seam, L10b remaining slice (content/defaults), C8/L11b legacy
-  transfer, C1b-2c TypedTool deferred design; C8 blocked eval dead items
+  `369de2b1`/`a471a60c`/`242c61b7`; chat-container refactor
+  `9fea897f`/`dbf52471` (unified tool/thinking cards on BlockStack,
+  visible-children/RTL fixes). Reference prototype confirmed —
+  `docs/Chat Containers Interactive Prototype.html` (UI follows it as
+  reference; prototype-only chrome excluded; `apply_patch` rendered as
+  `Edit` multi-file). Stripe palette `AragentStripeColors`/
+  `LocalAragentStripeColors` wired settings-ready in working tree.
+  Pending: prototype-conformance UI (thinking/list stripes, actions-list
+  style, Ask «Свой вариант…», new read/edit details consumption), C4b UI
+  seam, L10b remaining slice (content/defaults), C8/L11b legacy transfer,
+  C1b-2c TypedTool deferred design; C8 blocked eval dead items
   (`kernel.rs`/`port.rs`) need authorization.
 - Critical path: C3 → C4b → C6 → L10b remainder → C8/L11b; container
-  refactor after header confirmation. C7 Slice A done; C1b-2c is
-  deferred and not on the active path.
+  refactor done, prototype-conformance UI follows the confirmed prototype.
+  C7 Slice A done; C1b-2c is deferred and not on the active path.
 - Parallelizable lanes when files are disjoint: C2 (engine/protocol/
   generator/decoder) with C6 (UI tokens/primitives, no VM/ProtocolDtos);
   C8/L11a done except blocked kernel/port dead-code; C8/L11b after B2
@@ -804,7 +811,11 @@ Verified state:
   `7b881a78`, C1a Kotlin `5d59f7f2`/`fdca5863`, C1a Rust P1 `4e8f6c29`,
   B1 `687d4fc3`, C5 `70fa3d5a`, L9a `85acf16a`/`69fdac0b`/`3fddddd6`,
   L9b `56637637`, C1b-1 `4f31493b`/`6d921196`/`776e194c`, L10b Slice A
-  `a509e167`/`7dbb6484`; status docs `4d2a0a9a`.
+  `a509e167`/`7dbb6484`; chat-container refactor `9fea897f`/`dbf52471`;
+  reference prototype `docs/Chat Containers Interactive Prototype.html`
+  (старый `(1).html` — история); stripe palette tokens
+  `AragentStripeColors`/`LocalAragentStripeColors` (working tree,
+  `AragentTheme.kt`/`AgentChatScreen.kt`); status docs `4d2a0a9a`.
 - Prior Gate 0 commits: `443716d25d`, `23081d4b`, `7f9fa87e`, `19803166`,
   `7857cde3`, `db57deb6`, `fa643856`, `1cb12b38`, `05493691`, `c914213a`,
   `ad00b524`, `38458edb`, `7f33e820`, `6ae3f626`.

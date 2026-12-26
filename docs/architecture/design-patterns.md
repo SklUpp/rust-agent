@@ -309,6 +309,14 @@ override возможен параметром `AragentTheme(toolSyntaxColors = 
 pending, пока не подтверждена кодом/тестами). §§3–5 и §8 действуют
 только где не противоречат этому разделу.
 
+- **Reference-прототип:** `docs/Chat Containers Interactive Prototype.html`
+  — визуальный/интерактивный ориентир UI; старый `(1).html` — история.
+  Служебный хром прототипа (переключатели темы и режимов, песочница
+  1→2+, `Сброс`/`Running`/`Idle`, демо-кнопки, включая «Открыть
+  всплывающее окно Ask») в приложение не переносится. `apply_patch`
+  отдельно не отрисовывается — это `Edit` multi-file (скрытый режим edit
+  в настройках).
+
 - **Шаблонный UI, не набор реализаций.** Блоки строятся на общих
   примитивах `core/ui`: `BlockStack`, `BlockSlot`,
   `ScrollableBlockBody`, `BlockViewerButton`, `LocalBlockMaxHeight`.
@@ -331,7 +339,17 @@ pending, пока не подтверждена кодом/тестами). §§
   interrupted / benign-skip — красный контур (исключение из §3
   «без обводки» только для этих статусов; цветной заливки нет).
   Подписи «Proposed» нет: staged diff-контейнеры `ast_edit` —
-  warning-тинт alpha 12%.
+  warning-полоса 3px на нейтральном фоне, без жёлтой заливки.
+- Вертикальные полосы (4px, скругление 2px): thinking — серая,
+  active/idle (стрим ярче, завершён тусклее); actions list — синяя,
+  idle/active, внешний контейнер без фона и рамки, вложенные элементы
+  без border; diff `+`/`-` — только в собственном diff-контейнере;
+  staged `ast_edit` — warning-полоса; error rail — красная. Цвета
+  настраиваемые: `AragentStripeColors`/`LocalAragentStripeColors`,
+  override через `AragentTheme(stripeColors = …)` и
+  `AgentChatScreen(stripeColors = …)` (settings-ready; семантические
+  цвета не меняются). Детали и defaults — `chat-containers-unification.md`
+  §1.5.
 - По инструментам: read — в шапке только число файлов, output —
   `path:130-150,200-210` (без пробелов; без диапазона — только путь);
   edit — single: путь в нераскрываемом контейнере с `…` в начале +
@@ -339,7 +357,9 @@ pending, пока не подтверждена кодом/тестами). §§
   multi: `N modified` + общий `+A/-R` + по контейнеру на файл; diff с
   реальными номерами строк (продолжение переноса — пустой gutter);
   ask — без `N`/`multi` facts, свёрнуто первый вопрос, развёрнуто raw
-  output + нумерованные ответы без «User answers»; todo —
+  output + нумерованные ответы без «User answers»; у вопросов с готовыми
+  вариантами — «Свой вариант…» (radio/checkbox + input, валидация,
+  `✓ Свой вариант: <текст>` в read-only карточке); todo —
   `done+current/total` и отдельно `N blocked` (например `9/10 1 blocked`);
   в числитель входят completed, skipped/abandoned, just-completed,
   in-progress; знаменатель включает blocked.

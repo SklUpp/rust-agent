@@ -297,6 +297,12 @@ first-call success/token cost; их не хардкодить в routing.
 - **D-EDIT-3:** `apply_patch` и `edit` сохраняют оба tool-имени; общий
   envelope-движок; `ast_edit` и `write` отдельно.
 - **D-EDIT-4:** strict typed schemas и пути relative-only.
+- **D-EDIT-5:** UI не отрисовывает `apply_patch` отдельной строкой или
+  карточкой — в чате это `Edit` multi-file (по reference-прототипу
+  `docs/Chat Containers Interactive Prototype.html`, собственной строки
+  `ApplyPatch:` там нет). Как режим edit `apply_patch` скрыт от глаз и
+  виден только в настройках (`edit.mode`); бэкенд сохраняет отдельное
+  tool-имя (D-EDIT-3).
 
 Нужны решения перед реализацией:
 

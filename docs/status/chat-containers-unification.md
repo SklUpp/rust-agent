@@ -24,6 +24,25 @@ domain: android
 
 ## 1. Цель: нормы контейнеров (подтверждено 2026-12-26)
 
+**Reference-прототип (подтверждено 2026-12-26).** Визуальный и
+интерактивный ориентир для UI проекта — `docs/Chat Containers Interactive
+Prototype.html` (интерактивный HTML). Полный предыдущий вариант —
+`docs/Chat Containers Interactive Prototype (1).html` — сохранён как
+история; промежуточные `docs/status/container-visual-mockups.{html,svg}`
+— предыдущие итерации. UI следует прототипу как ориентиру, но не
+копирует служебный хром самого прототипа:
+- НЕ переносить в приложение: переключатели темы/режимов «Одиночный:
+  Без рамки + полоса / С рамкой 1dp» и «В списке: Вложенная линия /
+  Только отступ / Карточка 1dp», песочницу «1 → 2+» (`+2: Read`,
+  `+3: MultiFileEdit`, `+4: Failed Bash`, `Сброс`, `Running/Idle`),
+  демо-кнопки (`Показать pending`, кнопка **«Открыть всплывающее окно
+  Ask»**, прочие Ask-триггеры и отладочные переключатели) — это только
+  инструмент демонстрации прототипа и в UI проекта не переносится.
+- `apply_patch` **отдельно не отрисовывается**: в UI это `Edit`
+  multi-file (в прототипе собственной строки `ApplyPatch:` нет); как
+  режим edit он скрыт от глаз и виден только в настройках
+  (`docs/status/edit-modes-design.md`).
+
 ### 1.0 Принцип: шаблонный UI на единых примитивах
 
 Цель — не набор отдельных реализаций под каждый инструмент, а
@@ -74,7 +93,10 @@ domain: android
   **running/success — обычный**, **failed / interrupted / benign-skip —
   красный контур** (contour, не цветная заливка).
 - Текст **Proposed убирается**: staged diff-контейнеры `ast_edit`
-  выделяются warning-тинтом с alpha **12%** вместо подписи «Proposed».
+  выделяются **warning-полосой** (3px, цвет из `AragentStripeColors.staged`)
+  на нейтральном фоне `surfaceContainerLow`, без жёлтой заливки и без
+  подписи «Proposed» (по reference-прототипу). Прежний warning-тинт 12%
+  в коде заменяется на полосу при реализации UI-пакета.
 
 ### 1.2 Правила по инструментам
 
@@ -96,8 +118,15 @@ domain: android
   однострочном обрезанном контейнере; развёрнуто — output-контейнер с
   сырым выводом агенту как есть + следующий output-контейнер с
   нумерованными ответами пользователя (`1. <answer>`), без текста
-  «User answers». Идея отдельного контейнера на каждый вопрос/варианты —
-  на будущее, не текущий срез.
+  «User answers». У вопросов с готовыми вариантами в шторке Ask есть
+  пункт **«Свой вариант…»** (radio для одиночного q1, checkbox для
+  мультивыбора q2) с полем ввода: пустое поле при выбранном пункте
+  показывает подсказку и блокирует «Отправить ответы»; выбранный свой
+  ответ выводится в read-only карточке строкой
+  `✓ Свой вариант: <текст>` после готовых опций; q3 остаётся свободным
+  текстом. В прототипе по умолчанию показаны оба случая (свой ответ
+  для q1 и свой вариант в мультивыборе q2). Идея отдельного контейнера
+  на каждый вопрос/варианты — на будущее, не текущий срез.
 - **todo**: прогресс `done+current/total` и отдельно `N blocked` (только
   если >0), например `9/10 1 blocked`. В числитель входят completed,
   skipped/abandoned, just-completed и in-progress; знаменатель — общий
@@ -152,11 +181,49 @@ design-patterns); пустые/default значения не рендерятс�
 | `glob` | `limit <N>` + иконка `gitignore`; count/relpath в шапке | Факт: `limit:N`, `gitignore:false`; compact-вид pending |
 | `web_search` | Короткое значение `recency` + `limit <N>` | Факт: `recency:<value>`, `limit:N`/`num_search_results`; compact-вид pending |
 | `ast_grep` | `<pat>` + `skip <N>` | Факт: `skip:N`; compact-вид pending |
-| `ask` | Без `N`/`multi` facts; свёрнуто — первый вопрос с обрезкой | Факт: `N` и `multi` ещё в facts (`ToolPresentation.kt`); цель — убрать |
+| `ask` | Без `N`/`multi` facts; свёрнуто — первый вопрос с обрезкой; у вопросов с готовыми вариантами есть «Свой вариант…» (radio/checkbox + input, валидация, `✓ Свой вариант: <текст>` в read-only карточке) | Факт: `N` и `multi` ещё в facts (`ToolPresentation.kt`); custom-вариант пока только в прототипе, в Compose pending |
 | `todo` | `done+current/total` и отдельно `N blocked` (например `9/10 1 blocked`); операция `op` не входит в компактную шапку | Факт: `done/total` + `op`; blocked пока смешан с active; формула §1.2 pending |
 | `read` | В шапке только `Read N files` (или `Read (N files)` по локали); output — `path:ranges` | Факт: счётчик есть, ranges в теле, multi-target/details pending (§3.1) |
-| `edit`/`apply_patch`/`ast_edit`/`write` | Путь/файлы; ASCII `+A/-R`; staged `ast_edit` — warning-тинт 12% без «Proposed» | Факт: путь + diff-статистика есть; «Proposed» ещё рендерится; multi-file batch/perFileResults pending (§3.3) |
+| `edit`/`ast_edit`/`write` (`apply_patch` — режим edit, в UI как `Edit` multi-file) | Путь/файлы; ASCII `+A/-R`; staged `ast_edit` — warning-полоса без жёлтой заливки и без «Proposed»; отдельной карточки `ApplyPatch` нет | Факт: путь + diff-статистика есть; текста «Proposed» уже нет, но пока рендерится warning-тинт 12% вместо полосы; multi-file batch/perFileResults pending (§3.3); `apply_patch` отдельной строкой не рендерится |
 | прочие (generic) | `Имя: <target>` (path/query/url/pattern/command), иначе голое имя; bare scalar facts по whitelist, без `hidden`, без header-declared ключей, без raw JSON при непарсибельных args | Совпадает |
+
+### 1.5 Вертикальные полосы и настраиваемые цвета
+
+- **Thinking:** без внешней рамки/фона; слева вертикальная полоса 4px во
+  всю высоту блока (скругление 2px), серого оттенка в обоих режимах:
+  active (стриминг) ярче, idle (завершён) тусклее; заголовок и текст
+  thinking — курсивом; содержимое без фона с отступом от полосы.
+- **Actions list:** без внешней рамки и без фона; слева вертикальная
+  полоса 4px во всю высоту (скругление 2px), синий цвет с двумя
+  оттенками активности: idle тусклее, active ярче (пока список
+  выполняется/активен); вложенные элементы списка без border, у
+  свёрнутых фон прозрачный, input без фона, output с собственной
+  подложкой ниже/тусклее; раскрытый child получает свою нейтральную
+  подложку.
+- **Diff/error/staged:** полосы `+`/`-` строятся только внутри
+  собственного diff-контейнера (не общий с путём/шапкой контейнер);
+  staged `ast_edit` — warning-полоса на собственном контейнере без
+  жёлтой заливки; текста «Proposed» нет; `error`-полоса слева у
+  вложенного блока и красный контур при failed/interrupted.
+- **Цвета полос настраиваемые (settings-ready):** в прототипе это
+  CSS-переменные `--stripe-*` (dark/light); в Compose — токен-палитра
+  `AragentStripeColors` + `LocalAragentStripeColors`, прокинутая через
+  `AragentTheme(stripeColors = …)` и `AgentChatScreen(stripeColors = …)`
+  (та же схема проводки, что у `LocalBlockMaxHeight`). Будущие settings
+  передают сюда override; семантические цвета текста/статусов
+  (`StatusColors`/`colorScheme`) при этом не меняются.
+
+| Stripe | Dark default | Light default |
+|---|---|---|
+| thinking active | `#A8A8A8` | `#666666` |
+| thinking idle | `#4F4F4F` | `#A6A6A6` |
+| list active | `#7AA2F7` | `#3B6FD8` |
+| list idle | `#46597A` | `#A9BEDF` |
+| diff add | `#89D281` | `#2E7D32` |
+| diff del | `#FC3A4B` | `#B3261E` |
+| staged | `#E4C00F` | `#8A6500` |
+| error rail | `#FC3A4B` | `#B3261E` |
+| rail (neutral) | `#2E2E2E` | `#C8C8C8` |
 
 ## 2. Цель vs Факт: что уже есть, что pending
 
@@ -173,12 +240,26 @@ design-patterns); пустые/default значения не рендерятс�
 - **Цель (§1) ещё не подтверждена кодом/тестами целиком:** интеграция
   `chat-ui`/`agent-app` с примитивами (связанные input/output, clip без
   ellipsis, viewer 48dp всегда в развёрнутом углу, красный контур
-  failed/interrupted/benign-skip, удаление «Proposed» + тинт 12%,
+  failed/interrupted/benign-skip, удаление «Proposed» + warning-полоса,
   `path:ranges` у read, `+A/-R` multi-layout у edit, ask-ответы без
   «User answers», todo `done+current/total` + blocked, thinking
   first-line preview, горизонтальный скролл спецблоков агента) — в
-  работе отдельным пакетом. Это не закрывает §1, а меняет только объём
+  в работе отдельным пакетом. Это не закрывает §1, а меняет только объём
   оставшейся работы.
+- **Факт (2026-12-26, обновлено):** reference-прототип добавлен в репо —
+  `docs/Chat Containers Interactive Prototype.html` (чинимый
+  интерактивный HTML; старый вариант `(1).html` рядом как история);
+  тул- и thinking-карточки в `android/core/chat-ui` уже переведены на
+  общие `BlockStack`/`BlockSlot`/`ScrollableBlockBody`/`UnifiedBlockCard`
+  (`9fea897f`), в `BlockStack` учтены видимые дети, RTL-выравнивание и
+  zero-height (`dbf52471`). В рабочем дереве добавлена settings-ready
+  палитра полос `AragentStripeColors`/`LocalAragentStripeColors` с
+  проводкой `AragentTheme(stripeColors = …)` и
+  `AgentChatScreen(stripeColors = …)`; прототип синхронизирован
+  (`--stripe-*`, строка `ApplyPatch:` убрана). **Ещё не реализовано в
+  Compose:** отрисовка полос thinking/list по §1.5, стиль actions-list
+  по прототипу, «Свой вариант…» в Ask-шторке, потребление новых details
+  read/edit, полное соответствие карточек прототипу.
 
 ## 3. Факт: бэкенд-исследование (OMP TS vs текущий код)
 
@@ -274,7 +355,7 @@ Future-работа по out-of-workspace absolute-path — отдельный �
 
 1. UI-срезы на общих примитивах §1.0: связанные контейнеры §1.1,
    clip без ellipsis, `LocalBlockMaxHeight`/проводка в `AgentChatScreen`,
-   viewer 48dp, удаление «Proposed» + warning-тинт 12%, thinking preview,
+   viewer 48dp, удаление «Proposed» + warning-полоса, thinking preview,
    read/edit/ask/todo-правила §1.2, спецблоки агента §1.3.
 2. Бэкенд-срезы: (a) read multi-range + `;`-пути + `displayReadTargets`
    — в работе; (b) bash details — базовый срез в рабочем дереве; cancel
@@ -303,7 +384,8 @@ Future-работа по out-of-workspace absolute-path — отдельный �
   статусных подписей нет.
 - **D-UI-4:** статусы — pending dim, running/success обычные,
   failed/interrupted/benign-skip красный контур; «Proposed» убран,
-  staged `ast_edit` diff-контейнеры — warning-тинт 12%.
+  staged `ast_edit` diff-контейнеры — warning-полоса (3px, цвет
+  `AragentStripeColors.staged`) на нейтральном фоне, без жёлтой заливки.
 - **D-UI-5:** read — в шапке только счётчик файлов, output —
   `path:ranges`; edit — single/multi layout §1.2, ASCII `+A/-R`;
   ask — без N/multi facts, raw output + нумерованные ответы без
@@ -314,6 +396,23 @@ Future-работа по out-of-workspace absolute-path — отдельный �
   под шапку, wrap + вертикальный скролл; тап и кнопка.
 - **D-UI-7:** ответы агента — специальные блоки горизонтальный скролл,
   абзацы wrap; обычный текст без лишнего контейнера.
+- **D-UI-8:** reference-прототип — `docs/Chat Containers Interactive
+  Prototype.html`; UI следует ему как ориентиру. Служебный хром
+  прототипа (переключатели темы/режимов, песочница 1→2+, `Сброс`,
+  `Running/Idle`, демо-кнопки) в приложение не переносится.
+  `apply_patch` отдельно не отрисовывается — это `Edit` multi-file и
+  скрытый режим edit в настройках (см. `edit-modes-design.md` D-EDIT-5).
+- **D-UI-9:** вертикальные полосы — по §1.5 (thinking серый active/idle,
+  actions list синий idle/active, diff add/del в собственном
+  diff-контейнере, staged warning-полоса, error rail). Цвета полос
+  настраиваемые: `AragentStripeColors`/`LocalAragentStripeColors`,
+  `AragentTheme(stripeColors = …)` и `AgentChatScreen(stripeColors = …)`
+  — settings-ready (будущие settings прокидывают override; семантические
+  цвета не меняются).
+- **D-UI-10:** Ask поддерживает «Свой вариант…» у вопросов с готовыми
+  вариантами: radio/checkbox + input в шторке, валидация блокирует
+  отправку при пустом выбранном custom, в read-only карточке — строка
+  `✓ Свой вариант: <текст>`; q3 — свободный текст.
 - **D-BE-1:** read: multi-range + `;`-пути + `displayReadTargets` сейчас;
   comma/whitespace tiers и unique-suffix recovery — отложены (§3.1).
 - **D-BE-2:** bash: details exit/timeout реализуются; timeout = error и

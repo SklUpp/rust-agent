@@ -36,6 +36,28 @@ data class StatusColors(
 )
 
 /**
+ * Vertical-stripe palette for transcript blocks: thinking rail (active while
+ * streaming / idle when settled), action-list rail (active / idle), diff-row
+ * stripes, staged edit stripe and the error rail. Defaults mirror the
+ * interactive prototype (`docs/Chat Containers Interactive Prototype.html`);
+ * future settings can override them via [AragentTheme] or
+ * `AgentChatScreen(stripeColors = …)` without touching semantic text/status
+ * colours.
+ */
+@Immutable
+data class AragentStripeColors(
+    val thinkingActive: Color,
+    val thinkingIdle: Color,
+    val listActive: Color,
+    val listIdle: Color,
+    val diffAdded: Color,
+    val diffRemoved: Color,
+    val staged: Color,
+    val errorRail: Color,
+    val rail: Color,
+)
+
+/**
  * Roles the upstream agent UI carries beyond Material 3: bubble and tool-state
  * surfaces, markdown accents, diff gutters and the status line. Keeping them in
  * one immutable palette is what prevents per-screen `copy(alpha = …)` drift.
@@ -89,6 +111,30 @@ private val LightStatusColors = StatusColors(
     info = Color(0xFF34618C),
     infoContainer = Color(0xFFDCE8F6),
     onInfoContainer = Color(0xFF0C2A45),
+)
+
+private val DarkStripeColors = AragentStripeColors(
+    thinkingActive = Color(0xFFA8A8A8),
+    thinkingIdle = Color(0xFF4F4F4F),
+    listActive = Color(0xFF7AA2F7),
+    listIdle = Color(0xFF46597A),
+    diffAdded = Color(0xFF89D281),
+    diffRemoved = Color(0xFFFC3A4B),
+    staged = Color(0xFFE4C00F),
+    errorRail = Color(0xFFFC3A4B),
+    rail = Color(0xFF2E2E2E),
+)
+
+private val LightStripeColors = AragentStripeColors(
+    thinkingActive = Color(0xFF666666),
+    thinkingIdle = Color(0xFFA6A6A6),
+    listActive = Color(0xFF3B6FD8),
+    listIdle = Color(0xFFA9BEDF),
+    diffAdded = Color(0xFF2E7D32),
+    diffRemoved = Color(0xFFB3261E),
+    staged = Color(0xFF8A6500),
+    errorRail = Color(0xFFB3261E),
+    rail = Color(0xFFC8C8C8),
 )
 
 private val DarkExtended = AragentExtendedColors(
@@ -145,6 +191,7 @@ private val LightExtended = AragentExtendedColors(
 
 val LocalStatusColors = staticCompositionLocalOf { DarkStatusColors }
 val LocalAragentColors = staticCompositionLocalOf { DarkExtended }
+val LocalAragentStripeColors = staticCompositionLocalOf { DarkStripeColors }
 
 /** Named alpha steps for token colours; replaces ad-hoc `copy(alpha = …)` literals. */
 object AragentAlpha {
@@ -329,8 +376,9 @@ private val AragentShapes = Shapes(
  *
  * Token system (single provider below): this function is the only place
  * that installs the `Local*Tokens`/`Local*Colors` composition locals —
- * [LocalStatusColors], [LocalAragentColors], [LocalToolSyntaxColors],
- * `LocalAragentSpacingTokens` and `LocalAragentDimensTokens`. Active UI
+ * [LocalStatusColors], [LocalAragentColors], [LocalAragentStripeColors],
+ * [LocalToolSyntaxColors], `LocalAragentSpacingTokens` and
+ * `LocalAragentDimensTokens`. Active UI
  * (core/chat-ui, agent-app, router-ui) reads those locals; the plain
  * `AragentSpacingTokens`/`AragentDimensTokens` objects remain only as
  * frozen `:app`/legacy-feature compatibility getters (see Tokens.kt).
@@ -339,6 +387,7 @@ private val AragentShapes = Shapes(
 fun AragentTheme(
     themeMode: String = "system",
     toolSyntaxColors: ToolSyntaxColors? = null,
+    stripeColors: AragentStripeColors? = null,
     content: @Composable () -> Unit,
 ) {
     val dark = when (themeMode) {
@@ -357,10 +406,12 @@ fun AragentTheme(
     }
     val statusColors = if (dark) DarkStatusColors else LightStatusColors
     val extended = if (dark) DarkExtended else LightExtended
+    val providedStripeColors = stripeColors ?: if (dark) DarkStripeColors else LightStripeColors
     val providedToolSyntaxColors = toolSyntaxColors ?: ToolSyntaxColors.from(colors, statusColors)
     CompositionLocalProvider(
         LocalStatusColors provides statusColors,
         LocalAragentColors provides extended,
+        LocalAragentStripeColors provides providedStripeColors,
         LocalToolSyntaxColors provides providedToolSyntaxColors,
         LocalAragentSpacingTokens provides AragentSpacing.Default,
         LocalAragentDimensTokens provides AragentDimens.Default,
