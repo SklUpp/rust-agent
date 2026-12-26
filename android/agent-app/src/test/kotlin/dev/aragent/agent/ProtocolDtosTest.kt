@@ -95,7 +95,7 @@ class ProtocolDtosTest {
         // Answered idle actor: explicit null turn_id.
         assertEquals(
             SessionStatusResult(running = false, turnId = null, active = true, matched = true),
-            Json.decodeFromJsonElement(
+            Json.decodeFromJsonElement<SessionStatusResult>(
                 Json.parseToJsonElement(
                     """{"running":false,"turn_id":null,"active":true,"matched":true}""",
                 ),
@@ -104,13 +104,13 @@ class ProtocolDtosTest {
         // No active session: turn_id key absent entirely.
         assertEquals(
             SessionStatusResult(running = false, turnId = null, active = false, matched = false),
-            Json.decodeFromJsonElement(
+            Json.decodeFromJsonElement<SessionStatusResult>(
                 Json.parseToJsonElement("""{"running":false,"active":false,"matched":false}"""),
             ),
         )
         assertEquals(
             SessionStatusResult(running = true, turnId = "t1", active = true, matched = true),
-            Json.decodeFromJsonElement(
+            Json.decodeFromJsonElement<SessionStatusResult>(
                 Json.parseToJsonElement(
                     """{"running":true,"turn_id":"t1","active":true,"matched":true}""",
                 ),
@@ -152,6 +152,20 @@ class ProtocolDtosTest {
         assertTrue(decoded.session.timeline[0] is TimelineItem.Message)
         assertTrue(decoded.session.timeline[1] is TimelineItem.Tool)
         assertEquals("c", (decoded.session.timeline[1] as TimelineItem.Tool).callId)
+    }
+
+    @Test
+    fun sessionResultSkipsUnknownTimelineKinds() {
+        val raw = """{"session":{"header":{"type":"session.header","v":2,""" +
+            """"session_id":"s1","created_at":1,"workspace":"w"},"interrupted_calls":[],""" +
+            """"timeline":[{"kind":"message","seq":1,"ts":10,"turn_id":"t","role":"user","text":"hi"},""" +
+            """{"kind":"future_kind","seq":2,"ts":11,"payload":{"x":1}},""" +
+            """{"kind":"tool","seq":3,"ts":12,"turn_id":"t","call_id":"c","name":"bash",""" +
+            """"ok":true,"finished":true,"content":"done"}]}}"""
+        val decoded = Json.decodeFromJsonElement<SessionResult>(Json.parseToJsonElement(raw))
+        assertEquals(2, decoded.session.timeline.size)
+        assertTrue(decoded.session.timeline[0] is TimelineItem.Message)
+        assertTrue(decoded.session.timeline[1] is TimelineItem.Tool)
     }
 
     @Test

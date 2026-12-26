@@ -48,7 +48,7 @@ data class SessionSnapshot(
     val context: ContextUsage? = null,
     val turns: List<TurnSummary> = emptyList(),
     val stats: SessionStats? = null,
-    val timeline: List<TimelineItem> = emptyList(),
+    @Serializable(with = TimelineItemListSerializer::class) val timeline: List<TimelineItem> = emptyList(),
     @SerialName("last_model") val lastModel: String? = null,
     // Replay watermark folded from the raw journal events
     // (pre-projection max `seq`/`ts`): timeline rows alone undercount
@@ -624,5 +624,4 @@ data class ModelsListResult(
 )
 
 @Serializable
-data class EmptyResult(
-)
+object EmptyResult

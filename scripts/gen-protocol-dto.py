@@ -92,6 +92,14 @@ ALIASES = {
 ENUM_NAMES = {"ErrorCode", "TurnStatus", "MessageRole", "TimelineItem", "AgentEvent"}
 ENUM_ROOTS = ("TimelineItem", "AgentEvent")
 
+# Hand-maintained Kotlin serializers for fields whose wire decoding must be
+# more tolerant than the generated default. The timeline is decoded row by
+# row so an unknown/future durable `kind` skips that row instead of failing
+# the whole `session.open`/`session.fork` snapshot.
+FIELD_SERIALIZERS = {
+    ("SessionSnapshot", "timeline"): "TimelineItemListSerializer",
+}
+
 KOTLIN_KEYWORDS = {
     "as", "break", "class", "continue", "do", "else", "false", "for",
     "fun", "if", "in", "interface", "is", "null", "object", "package",
@@ -449,7 +457,15 @@ def render_fields(
         default = default_for(mapped, has_default)
         for doc in f.docs:
             rendered.append(f"{indent}// {doc}")
-        ann = f'@SerialName("{wire}") ' if prop != wire else ""
+        annotations: list[str] = []
+        field_serializer = FIELD_SERIALIZERS.get((owner, f.rust_name))
+        if field_serializer:
+            annotations.append(f"@Serializable(with = {field_serializer}::class)")
+        if prop != wire:
+            annotations.append(f'@SerialName("{wire}")')
+        ann = " ".join(annotations)
+        if ann:
+            ann += " "
         suffix = f" = {default}" if default is not None else ""
         rendered.append(
             f"{indent}{ann}val {kotlin_ident(prop)}: {mapped.kotlin_type}{suffix},"
@@ -483,6 +499,8 @@ def render_struct(
         )
         for f in st.fields
     ]
+    if not fields:
+        return "\n".join(["@Serializable", f"object {st.name}"]), False
     lines = ["@Serializable", f"data class {st.name}("]
     rendered, uses_fallback = render_fields(fields, known_structs, enum_names, st.name)
     lines += rendered
@@ -512,6 +530,17 @@ def render_tagged_enum(
     uses_fallback = False
     variant_blocks: list[str] = []
     for v in ed.variants:
+        if not v.fields:
+            variant_blocks.append(
+                "\n".join(
+                    [
+                        "    @Serializable",
+                        f'    @SerialName("{v.wire}")',
+                        f"    object {v.name} : {ed.name}()",
+                    ]
+                )
+            )
+            continue
         lines = [
             "    @Serializable",
             f'    @SerialName("{v.wire}")',
