@@ -361,8 +361,11 @@ mod tests {
 		let after = "l1\nX2\nl3\nl4\nl5\nl6\nl7\nl8\nX9\nl10\n";
 		let (diff, first) = numbered_diff(before, after);
 		assert_eq!(first, Some(2));
-		// 2 context lines around each hunk; l5-l7 fall between hunks.
-		assert_eq!(diff, " 1|l1\n-2|l2\n+2|X2\n 3|l3\n 4|l4\n 8|l8\n-9|l9\n+9|X9\n 10|l10");
+		// 2 context lines around each hunk; l5-l6 fall between hunks.
+		assert_eq!(
+			diff,
+			" 1|l1\n-2|l2\n+2|X2\n 3|l3\n 4|l4\n 7|l7\n 8|l8\n-9|l9\n+9|X9\n 10|l10"
+		);
 	}
 
 	#[test]
