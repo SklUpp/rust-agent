@@ -231,6 +231,7 @@ dependencies = [
  "base64 0.22.1",
  "serde",
  "serde_json",
+ "similar 3.2.0",
  "thiserror 2.0.20",
  "tokio",
  "uuid",

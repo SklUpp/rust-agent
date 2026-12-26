@@ -25,24 +25,26 @@ impl DiffOp<'_> {
 }
 
 /// Shared diff core: trims the common line prefix/suffix first, then
-/// runs `similar`'s Myers algorithm on the differing middle.
+/// runs `similar`'s bounded Myers algorithm on the differing middle.
 /// Trimming keeps the search proportional to the changed region —
 /// a small edit in a huge file stays cheap — and the re-attached
 /// prefix/suffix are context rows carrying their original line
 /// numbers on both sides.
 ///
-/// Myers (not Patience): it finds a minimal edit script like the old
-/// LCS core, so small-case output is unchanged, and repeated lines
-/// (braces, blanks) stay deterministic — Patience anchors only on
-/// unique lines and can produce larger, less minimal hunks there.
-/// Work is proportional to the edit distance instead of the old
-/// O(n*m) LCS table, which also removes the >1M-product index-zip
-/// fallback that misaligned shifted tails. A `Replace` op maps to
-/// all deletes then all inserts, matching the old LCS
-/// delete-on-tie preference; consecutive deletes share one
+/// Fallback-free bounded Myers (not Patience): `similar` 3.2's `Myers`
+/// is Git-style bounded/non-minimal on hard inputs, trading a shortest
+/// edit script for bounded work; small inputs match the old LCS core's
+/// minimal script and repeated lines (braces, blanks) stay deterministic
+/// where Patience's unique-line anchors can produce larger hunks.
+/// Work is bounded instead of the old O(n*m) LCS table, which removes
+/// the >1M-product index-zip fallback that misaligned shifted tails.
+/// A `Replace` op maps to all deletes then all inserts, matching the
+/// old LCS delete-on-tie preference; consecutive deletes share one
 /// `new_line` (the new-file position they occupy), as the LCS path
 /// did — the zip fallback varied it, but no formatter reads a
 /// delete's `new_line` except `firstChangedLine` on the first op.
+/// `RawMyers` would guarantee the shortest script but can stall on
+/// pathological large rewrites; not used here.
 pub(crate) fn diff_ops<'a>(before: &'a str, after: &'a str) -> Vec<DiffOp<'a>> {
 	let old: Vec<&'a str> = before.lines().collect();
 	let after_lines: Vec<&'a str> = after.lines().collect();
@@ -325,6 +327,30 @@ mod tests {
 		assert_eq!(
 			diff_lines_from_ops(&diff_ops("a\nb\nc\n", "a\nB\nc\n")),
 			["-2:b".to_string(), "+2:B".to_string()]
+		);
+		// Unequal-replace middle (1 old line → 2 new lines): Replace maps
+		// to deletes then both inserts, then the re-attached suffix.
+		assert_eq!(
+			op_shapes(&diff_ops("a\nb\nc\n", "a\nB\nC\nc\n")),
+			["=1>1:a", "-2>2:b", "+2:B", "+3:C", "=3>4:c"]
+		);
+		assert_eq!(
+			numbered_diff("a\nb\nc\n", "a\nB\nC\nc\n"),
+			(" 1|a\n-2|b\n+2|B\n+3|C\n 3|c".to_string(), Some(2))
+		);
+	}
+
+	#[test]
+	fn golden_repeated_lines_inside_middle() {
+		// Repeated `a` lines survive prefix/suffix trimming and are
+		// matched inside the Myers middle between two replacements.
+		assert_eq!(
+			op_shapes(&diff_ops("H\nx\na\na\ny\nT\n", "H\np\na\na\nq\nT\n")),
+			["=1>1:H", "-2>2:x", "+2:p", "=3>3:a", "=4>4:a", "-5>5:y", "+5:q", "=6>6:T"]
+		);
+		assert_eq!(
+			numbered_diff("H\nx\na\na\ny\nT\n", "H\np\na\na\nq\nT\n"),
+			(" 1|H\n-2|x\n+2|p\n 3|a\n 4|a\n-5|y\n+5|q\n 6|T".to_string(), Some(2))
 		);
 	}
 
