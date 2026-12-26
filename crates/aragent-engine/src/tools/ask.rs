@@ -174,7 +174,15 @@ pub(crate) fn parse_ask_questions(args: &Value) -> Result<Vec<AskQuestion>> {
 	}
 	let mut questions = Vec::with_capacity(raw.len());
 	for (index, entry) in raw.iter().enumerate() {
-		ensure_only_keys(entry, &["id", "question", "header", "hint", "options", "multi", "recommended"])?;
+		ensure_only_keys(entry, &[
+			"id",
+			"question",
+			"header",
+			"hint",
+			"options",
+			"multi",
+			"recommended",
+		])?;
 		let id = required_nonempty_str(entry, "id")?.trim().to_string();
 		let question = required_nonempty_str(entry, "question")?.to_string();
 		let header = optional_str(entry, "header")?

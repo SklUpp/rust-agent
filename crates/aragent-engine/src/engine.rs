@@ -3204,8 +3204,8 @@ mod tests {
 
 		let crlf = "one\r\nOLD\r\ntwo\r\n";
 		let (before, after) = edit_context(crlf, "OLD");
-		assert_eq!(before.as_deref(), Some("one\r"));
-		assert_eq!(after.as_deref(), Some("two\r"));
+		assert_eq!(before.as_deref(), Some("one"));
+		assert_eq!(after.as_deref(), Some("two"));
 
 		let multiline = "a\nold1\nold2\nb\n";
 		let (before, after) = edit_context(multiline, "old1\nold2\n");

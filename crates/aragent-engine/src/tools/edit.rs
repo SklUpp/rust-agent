@@ -87,9 +87,11 @@ fn check_sizes(entries: &[(String, String)], max_text_bytes: usize) -> Result<()
 	Ok(())
 }
 
-/// `replacen` in LF-normalized space, mirroring the workspace host:
-/// a CRLF file edited with LF `old`/`new` must synthesize the same
-/// post-edit text the host wrote, or the fallback diff is stale.
+/// `replacen` in LF-normalized space for fallback diff synthesis:
+/// the workspace host applies the edit and restores the file's
+/// dominant EOL, while this helper returns LF-normalized post-edit
+/// text; `diff_ops` compares via `str::lines()` so CRLF/LF remain
+/// equivalent for display.
 fn replacen_normalized_lf(text: &str, old: &str, new: &str) -> String {
 	if !text.contains("\r\n") && !old.contains("\r\n") && !new.contains("\r\n") {
 		return text.replacen(old, new, 1);
