@@ -31,9 +31,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.Measured
 import androidx.compose.ui.layout.ParentDataModifier
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.VerticalAlignmentLine
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
@@ -412,4 +414,10 @@ private class BlockStackScope : ColumnScope {
 
     override fun Modifier.align(alignment: Alignment.Horizontal): Modifier =
         then(BlockParentDataModifier(BlockParentData(alignment = alignment)))
+
+    // BlockStack distributes height and horizontal alignment only; alignment
+    // lines are not part of its layout contract, so these are no-ops.
+    override fun Modifier.alignBy(alignmentLine: VerticalAlignmentLine): Modifier = this
+
+    override fun Modifier.alignBy(alignmentLineBlock: (Measured) -> Int): Modifier = this
 }

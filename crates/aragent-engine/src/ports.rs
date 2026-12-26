@@ -442,7 +442,12 @@ pub fn slice_read_ranges(text: &str, ranges: &[LineRange]) -> Result<ReadRangesR
 			Some(end) => end.saturating_sub(range.start).saturating_add(1),
 			None => usize::MAX,
 		};
-		let content: String = segments.iter().skip(skip).take(take).collect();
+		let content: String = segments
+			.iter()
+			.skip(skip)
+			.take(take)
+			.copied()
+			.collect();
 		slices.push(ReadRangeSlice { range, content });
 	}
 	Ok(ReadRangesResult { total_lines, slices })
