@@ -121,6 +121,28 @@ Verified-fixed in the next reviewed batch (A0/A1/B2/B3):
   `51826045909` success, docs-lint `51826045865` success; APK
   `~/apk/agent-7cf35f6b/` verified (54,737,514 B, sha256
   `d2c21780…3e4df42f`).
+- **C1c `ec7ba5f6`/`76521891` — APPROVE (`RevWaveC1cWorkspace`)**:
+  P0 unclosed `WorkspaceResolver` trait brace fixed; canonical absolute
+  workspace ids + strict registered-root allowlist, default/empty create
+  stores canonical header, legacy `"default"` rejected on open, bounded
+  4-bundle LRU with active pinning/dispose outside lock, bundle-driven
+  actor ports/eval kernel, absent-resolver fallback preserved; no Kotlin/
+  JNI schema changes; tests cover manager/engine edges. `initial_bundle`
+  evicted-drop observation documented non-blocking (called once on empty
+  cache).
+- **C1b-2b `similar` `abacbb53`/`85362732`/`9e8d257b` —
+  APPROVE-WITH-NITS (`RevWaveC1b2Similar`)**: lockfile edge missing (P0)
+  fixed in `85362732`; Myers heuristic comment corrected; added unequal
+  Replace and repeated-middle goldens; final wording nit fixed
+  `9e8d257b`. Bounded Myers non-minimality on hard inputs (>256-edit
+  threshold) documented tradeoff; RawMyers not used.
+- **D2 final `8a2125ec` — APPROVE (`RevWaveD2Final`)**: single tabular
+  denied-magic mapping each in Rust/Python (pip/run/load line, bash/
+  writefile cell), wrong-form/!cmd/assignment/hint semantics unchanged,
+  token-aware multiline handling untouched, table/parity tests added.
+- **D2=A and D3=C final decisions approved 2026-12-26**; briefs updated;
+  C1c/C1d/C1b-2b decisions recorded in deferred plan and consolidated
+  audit. C1d ModelSeams isolated in flight.
 
 Review verdicts: A1 APPROVE, B2/B3 APPROVE, A0 APPROVE-WITH-NITS.
 Remaining open items below still require code verification.

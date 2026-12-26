@@ -21,15 +21,23 @@ User decisions (2026-12-25, final correction):
   (`additionalProperties:false`), remove default `Tool::validate -> Ok(())`,
   list accepted keys in errors, add registry test; never copy OMP
   drop-and-proceed.
-- **D2 eval magics:** **deferred for separate brief.** Temporary base: full
-  Deny on Android + explicit hint to the model to use `bash`; port
-  `_magic_line_indices`; do not open `%pip`/`%load`/`%run`/`%%writefile`;
-  keep rules tabular for future approval modes.
-- **D3 `read.offset`:** **deferred for separate brief.** Temporary base
-  (active contour only, frozen pi-agent untouched): strictly 1-based, `0`
-  is an error, negative without limit means tail, synchronize schema /
-  `MemoryWorkspace` / `ToolPresentation`, support `path:10-20` selector
-  compatible with `prelude.py`.
+- **D2 eval magics (2026-12-26):** **A final** — full Deny on Android at
+  host policy and runner dispatch (`!cmd`, `%%bash`, `%%writefile`, `%pip`,
+  `%run`, `%load`), explicit `bash` hint reachable on host deny,
+  token-aware `_magic_line_indices`, tabular rules; no approval modes.
+- **D3 `read.offset` (2026-12-26):** **C final** — compatibility bridge in
+  active contour (frozen pi-agent untouched): strictly 1-based, `0` is an
+  error, negative without limit means tail, inline selectors
+  (`path:N`, `path:N-M`, `path:N-`, `path:-N`), selector/args conflicts
+  error; schema/MemoryWorkspace/ToolPresentation/prelude synchronized.
+- **C1c/C1d/C1b-2 decisions (2026-12-26):** C1c canonical path + strict
+  root allowlist, default/empty create stores canonical header, old
+  `"default"` open rejected, backend-only, bounded 3–4 bundle LRU cache,
+  close-then-fail. C1d `reasoning_effort`+`max_completion_tokens` only
+  when Some, bounded trimmed non-empty ≤64 `Option<String>` without
+  control chars, provider 400 non-retry verified, per-prompt fields
+  copied to steer/queue, legacy `btw` excluded. `similar` edge approved
+  as separate C1b-2b package with goldens.
 - **Old sessions:** no backward compatibility required; bump journal header
   version without migrators. Remove `replayTimeline`, bare-array fallback in
   `parseEventBatch`, `corrupt: Option<bool>`, heavy
@@ -98,14 +106,23 @@ in Russian.
   coverage): pure `ToolRendererRegistry` drives card/digest/context
   classification with generic fallback, exact lowercase lookup and
   preserved `xd://`/uppercase; content synthesis and legacy `feature/chat`
-  untouched. Two-pass C1c/C1d scouts re-surveyed at `776e194c`; both await
-  product decisions (workspace identity/header/cache bound; wire names/
-  per-prompt source) recorded in deferred plan. Exact-SHA `7cf35f6b`
+  untouched. Two-pass C1c/C1d scouts re-surveyed at `776e194c`; decisions
+  approved 2026-12-26 and recorded in deferred plan/decision briefs
+  (D2=A final, D3=C final). Exact-SHA `7cf35f6b`
   (C1b-1 + L10b + docs): Aragent CI `51826045879` success, Android APK
   `51826045909` success, docs-lint `51826045865` success; APK
   `~/apk/agent-7cf35f6b/agent-app-release.apk` 54,737,514 B, sha256
   `d2c217809219002ee67ddf311c35edaa864027c68bd1731f581dae493e4df42f`
   (sidecar matched; native libs + `python314.zip` present).
+  Post-push 2026-12-26 local reviewed batch (CI/APK pending): C1c
+  `ec7ba5f6`/`76521891` (`RevWaveC1cWorkspace` APPROVE after unclosed trait
+  brace fix; canonical path + strict allowlist, canonical header on create,
+  legacy `"default"` rejected on open, bounded 4-bundle LRU, bundle actor
+  wiring, backend-only); C1b-2b similar diff `abacbb53`/`85362732`/
+  `9e8d257b` (`RevWaveC1b2Similar` APPROVE-WITH-NITS, fixed lock edge and
+  comment; bounded Myers with golden tests); D2 final tabular rules
+  `8a2125ec` (`RevWaveD2Final` APPROVE; identical Rust/Python tables, hint
+  and token-aware behavior preserved). C1d ModelSeams in flight.
 - **Gate 0 status:** closed at `443716d25db911ce93e9f0d581aea82e102c0a12`
   (Aragent CI `51802684050` success, Android APK `51802683994` success,
   APK verified `~/apk/agent-443716d2/`, 54,756,642 B, sha256
@@ -171,7 +188,7 @@ is orphaned.
 | **C. Extract shared data layer (`:core:data`)** | One RPC/log/credentials layer | High risk: rewires deliberately independent app/protocol stack; days + device E2E | Not recommended |
 | **D. Remove legacy entirely** | ~70 files and 6 modules gone; simpler CI | Drops `feature:projects`/`feature:sessions` (no agent-app replacement yet); parity/fallback loss | Blocked on product parity decision |
 
-### D2. Eval shell magics on Android/Termux — DEFERRED for detailed brief
+### D2. Eval shell magics on Android/Termux — APPROVED Option A (final, 2026-12-26)
 
 User asked to work out the best option and provide a separate, more detailed
 options brief (essence/goal + variants). Decision not taken. Draft
@@ -203,7 +220,7 @@ If A is chosen, still port upstream token-aware `_magic_line_indices` to both
 local runners (removes false-positive corruption inside multiline strings;
 correctness, not bypass) and keep explicit "use the bash tool instead" errors.
 
-### D3. `read.offset` base — DEFERRED for detailed brief
+### D3. `read.offset` base — APPROVED Option C (final, 2026-12-26)
 
 User asked to explain the essence/goal and provide options separately. Decision
 not taken. Draft recommendation below stays provisional. Evidence: upstream

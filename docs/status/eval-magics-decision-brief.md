@@ -4,16 +4,19 @@ kind: status
 status: active
 date: 2026-12-25
 updated: 2026-12-25
+updated: 2026-12-26
 domain: android
 ---
 
 # Decision brief D2: eval shell magics on Android/Termux
 
-Status: **final decision deferred.** This brief is decision-ready input, not
-an approved implementation plan and not a record of a taken decision.
-Provisional recommendations below repeat the draft in
-`docs/status/consolidated-audit-and-research.md` §2 D2 (reconciled by §10);
-they become binding only on explicit user approval. Companion:
+Status: **APPROVED 2026-12-26 — Option A is final.** Full Deny on Android
+for shell/file magics at both host policy and runner dispatch, explicit
+model hint to use the `bash` tool, token-aware `_magic_line_indices`
+runner handling, and tabular rules (name → deny tier). No approval modes
+are opened: `%pip`/`%load`/`%run`/`%%writefile`/`!cmd`/`%%bash` remain
+denied. Decision recorded by the user; this brief becomes policy record.
+Companion:
 `docs/status/deferred-implementation-plan.md` §A6 (temporary baseline) and
 §B3 (this brief).
 
@@ -120,8 +123,10 @@ posture. It does not pre-decide options B–D below.
   already split (§A1: `prelude_core.py`/`prelude_bridge.py`); future
   `runner.py` edits stay single-owner.
 
-## 6. Decision requested
+## 6. Decision (2026-12-26)
 
-Approve A as final (baseline becomes policy), or direct B/D scope with
-its preconditions. **Until then the final decision is deferred; only the
-§3 temporary baseline proceeds.**
+**Approved: Option A — final.** The §3 baseline becomes the policy:
+full Deny for `!cmd`, `%%bash`, `%%writefile`, `%pip`, `%run`, `%load`
+at host and runner; explicit `bash` hint reachable on host deny; rules
+kept tabular. Options B/C/D are not approved; revisit only with a new
+brief and explicit approval.

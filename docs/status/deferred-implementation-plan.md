@@ -16,9 +16,13 @@ Inputs: `docs/status/consolidated-audit-and-research.md` (§10 authoritative),
 Authored by PlannerGlobalPlan, reconciled against HEAD
 `23081d4b3cc32fc2d2ee02a66d6d5aa0da7e06d1` (2026-12-25), updated after two
 self-review passes (first REQUEST-CHANGES findings applied, final APPROVE).
-Current code HEAD is `7cf35f6bb4bf08d5df5218c1327bdd8e02494003` (pushed
-and CI/APK verified; includes L9b, C1b-1, L10b Slice A); Gate 0 was closed at
-`443716d25db911ce93e9f0d581aea82e102c0a12`. No local
+Current code HEAD is `9e8d257b2106b7eb8a0f50338574e76bd1759380` (local reviewed
+batch on top of pushed `29b3c7b3`; includes C1c, D2 final tables, similar
+diff; last pushed code `7cf35f6b`);
+Gate 0 was closed at `443716d25db911ce93e9f0d581aea82e102c0a12`. User
+decisions (2026-12-26): C1c 1.1A/1.2-no-alias/1.3A/1.4B/1.5A, C1d
+2.1A/2.2A/2.3A/2.4A, C1b-2 `similar` approved as separate short package,
+D2=A final, D3=C final. No local
 `cargo`/`gradle`/`kotlinc` builds on Termux; local formatter checks only
 for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
 --check`, `py_compile`, DTO/docs checks). Linters (`clippy`, `ktlint`,
@@ -68,11 +72,34 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
     (54,737,514 B, sha256
     `d2c217809219002ee67ddf311c35edaa864027c68bd1731f581dae493e4df42f`,
     sidecar matched; native libs + `python314.zip` present).
-- **Scout PASS 2 complete**: C1c WorkspaceManager and C1d seams re-surveyed
-  at `776e194c`; plans/current anchors recorded below. C1c and C1d await
-  product decisions (workspace identity/header value/cache bound; C1d
-  wire names/field source). Next: C1c/C1d after decisions, C1b-2,
-  C2/C3, C4b, C6/L10b remainder, C8/L11b.
+- **Reviewed 2026-12-26, ready for push (CI/APK pending)**:
+  - C1c WorkspaceManager `ec7ba5f6` + brace fix `76521891` —
+    `RevWaveC1cWorkspace` APPROVE after P0 unclosed trait brace fixed:
+    canonical absolute workspace ids with strict registered-root allowlist,
+    create missing/empty/`"default"` writes canonical `workspace_id` into
+    header, open rejects legacy `"default"`, backend-only (no Kotlin
+    changes), bounded 4-bundle LRU with active pinning and disposal
+    outside lock, close-then-fail accepted; actor wired to bundle
+    workspace/shell/file_search/eval kernel; absent-resolver fallback
+    preserves prior behavior; engine/manager tests cover switching, allowlist,
+    LRU, dispose fan-out, corrupt-open bypass.
+  - C1b-2b `similar` diff `abacbb53` + `85362732` + `9e8d257b` —
+    `RevWaveC1b2Similar` APPROVE-WITH-NITS (threshold comment fixed):
+    `similar = "3.2.0"` lock edge, bounded Myers middle replaces LCS/zip,
+    DiffOp/public formats preserved, golden tests for identity, insert/
+    delete/replace, unequal Replace, repeated middle, CRLF, caps, large
+    shift, details. One documented trade: bounded Myers is non-minimal on
+    hard inputs (>256-edit heuristic threshold); RawMyers rejected to bound
+    pathological work.
+  - D2 final `8a2125ec` — `RevWaveD2Final` APPROVE: Rust/Python tabular
+    denied-magic rules (pip/run/load line, bash/writefile cell), behavior
+    and hint unchanged, token-aware multiline handling untouched, parity
+    tests added. D3=C final baseline already in A7; briefs approved.
+- **In flight**: C1d ModelSeams isolated (approved per-prompt
+  `reasoning_effort`/`max_completion_tokens`, bounded `Option<String>`,
+  `complete_oneshot`, 400 non-retry verification, DTO regen). Next:
+  C1b-2a TypedTool/summarize after C1d (shared `ports.rs`), then C2/C3,
+  C4b, C6/L10b remainder, C8/L11b.
 
 ## Goal and non-goals
 
@@ -210,7 +237,7 @@ Verified state:
 - Acceptance: cwd/containment tests; no `parse_wrapped_cwd`.
 - Order: sequential with B1 (shared `ports.rs`/`args.rs`); A4 → B1.
 
-### A6. D2 temporary baseline (final modes deferred) — DONE (`5b724aec`, `3adfceac`, `78456e91`, `86a0dd3e`)
+### A6. D2 baseline — DONE and FINAL (Option A, approved 2026-12-26; `5b724aec`, `3adfceac`, `78456e91`, `86a0dd3e`)
 - Files: `crates/aragent-android/src/policy.rs` (token-based
   `rejected_eval_magic` at `:933-958`; parity tests `:1204`),
   `eval_kernel/runners/runner.py` (`transform_cell` raw-line scanner
@@ -228,7 +255,7 @@ Verified state:
 - Risk: runner/policy scanner divergence; coordinate with A1 on runner.py
   (shared-file order A1 → A6).
 
-### A7. D3 temporary baseline (active contour only) — DONE (`e7f2b302`, `348b5742`, `fc2f80f7`)
+### A7. D3 compatibility bridge — DONE and FINAL (Option C, approved 2026-12-26; `e7f2b302`, `348b5742`, `fc2f80f7`)
 - Files: `crates/aragent-engine/src/tools/read.rs` (`:24-45`),
   `crates/aragent-engine/src/ports.rs` (`Workspace::read_text` currently
   `offset: Option<usize>` at `:145-146`),
@@ -315,7 +342,7 @@ Verified state:
   `AgentConnection`, pi-agent).
 - Acceptance: CI green, APK verified, reviewer approve. Parallel to Wave A/C1.
 
-### B3. D2/D3 briefs — DONE (`2c1c06c0`, `ba33069b`, `5066e68f`, `2ce6b9e7`); final options still require approval
+### B3. D2/D3 briefs — DONE (`2c1c06c0`, `ba33069b`, `5066e68f`, `2ce6b9e7`); decisions APPROVED 2026-12-26 (D2=A, D3=C)
 - Docs-only, parallel; final option changes only after explicit approval.
   Temporary baselines A6/A7 proceed independently.
 
@@ -369,21 +396,28 @@ Verified state:
   (`parseSessionHeader` ignores `v`; protocol envelope v1 unchanged).
 - Order: after C1a Rust P1; before C1b-2/C2.
 
-### C1b-2. L5a tools/OCP boundary (follows C1b-1)
+### C1b-2a. L5a tools/OCP boundary (follows C1c/C1d ordering on shared files)
 - Files: `args.rs` (`summarize` via `Tool::summarize`),
   `tools/ast_edit.rs`, `tools/todo.rs`, `ports.rs`/tool modules, `lib.rs`,
   tests; `TypedTool` pipeline; deferred domain enums/newtypes and
-  `ToolContext` lifetime/cancel conversion if approved; `similar` diff in
-  `diff.rs` (workspace dep `Cargo.toml:314`; adding crate edge requires
-  explicit approval — confirm or defer); pi-ast policy tokenizer only
-  after final D2 approval.
-- Acceptance: contract tests green; wire JSON unchanged beyond planned
-  header bump; no private types in ports.rs; no dead-code warnings; two
-  separate reviewer passes for C1b-1 and C1b-2 to keep CI-feedback loops
-  bounded.
-- Order: after C1b-1; before C2.
+  `ToolContext` lifetime/cancel conversion if approved; `similar` diff is
+  NOT part of this package (see C1b-2b). D2=A final means the existing
+  token-aware policy/runner rules stay (tabular rules), no pi-ast
+  tokenizer migration is required.
+- Acceptance: contract tests green; wire JSON unchanged; no private types
+  in ports.rs; no dead-code warnings; separate reviewer pass.
+- Order: after C1c/C1d to avoid `ports.rs`/`engine.rs` overlap; before C2.
 
-### C1c. WorkspaceManager seam
+### C1b-2b. `similar` diff package — DONE (`abacbb53`, `85362732`, `9e8d257b`), APPROVED 2026-12-26
+- Files: `crates/aragent-engine/Cargo.toml` (workspace `similar = "3.1.0"`
+  edge), `crates/aragent-engine/src/diff.rs`, tests.
+- Approved with golden/characterization tests first; keep `diff_ops`/
+  `diff_lines_from_ops`/`numbered_diff_from_ops` formats and line
+  numbering; do not mix with TypedTool/summarize. Independent of C1c/
+  C1d shared-file ordering.
+- Order: parallel with C1c; before C2.
+
+### C1c. WorkspaceManager seam — DONE (`ec7ba5f6`, `76521891`)
 - Files: `crates/aragent-android/src/bridge.rs:382,398-442` (including
   `AndroidEvalKernel` construction with initial `workspace_dir` at `:440-443`),
   `crates/aragent-android/src/jni.rs:110-130`,
@@ -401,13 +435,20 @@ Verified state:
   preserves singleton fields when no resolver installed (keeps `unsupported
   workspace` rejection for current tests). New android `workspace_manager.rs`
   caches canonical bundles, reuses seeded shell pinned Python, validates
-  workspace names (reject empty/NUL/relative except `"default"` alias)
-  **before any mkdir/canonicalize filesystem side effect** (journal headers
-  are persisted untrusted-ish input), snapshots cache under lock and disposes
-  concurrently outside the lock; per-workspace dispose_session is no-op on
-  non-owning bundles. `Bridge::new`/JNI signatures unchanged; wire seeded
-  arcs as fallback ports. Open: canonical abs path in header/UI grouping,
-  client send-path for `session.create.workspace` scope, unbounded cache v1.
+  workspace names **before any mkdir/canonicalize filesystem side effect**
+  (journal headers are persisted untrusted-ish input), snapshots cache under
+  lock and disposes concurrently outside the lock; per-workspace
+  dispose_session is no-op on non-owning bundles. `Bridge::new`/JNI
+  signatures unchanged; wire seeded arcs as fallback ports.
+  **Approved 2026-12-26:** canonical absolute path + strict allowlist of
+  registered roots (initial Bridge seeds only canonical `workspace_dir`;
+  no arbitrary header paths); `session.create` missing/empty/`"default"`
+  resolves immediately and stores canonical `workspace_id` in
+  `SessionHeader.workspace`; old literal `"default"` headers are rejected
+  on open (no UI alias; old v1 journals already rejected by header v2);
+  backend-only (VM/Kotlin unchanged); bounded cache of 3–4 bundles (LRU,
+  evict oldest inactive and dispose outside lock); open keeps close-then-
+  fail behavior.
 - Changes: replace single `workspace_dir` in `Bridge::new` with cache keyed
   by canonical path (`ContainedRoot`/`Workspace`/`FileSearch`/`Shell`);
   `session.create(workspace)` and `session.open` switch project without
@@ -416,7 +457,7 @@ Verified state:
   medium-large.
 - Order: after C1b; coordinate `engine.rs` with C2.
 
-### C1d. Rust seams (dynamic tools, capability ports, ModelGateway)
+### C1d. Rust seams (dynamic tools, capability ports, ModelGateway) — IN FLIGHT (`WaveC1dModelSeams`)
 - **Scout PASS 2 demotions**: dynamic registry/generation (`router.rs`
   `TOOLS_JSON`/`ptr::eq`) has no producer today (static `LazyLock` only,
   empty slice guard precedes `ptr::eq`); **do not invent generation
@@ -436,9 +477,13 @@ Verified state:
   `reasoning_effort` + `max_completion_tokens` in `router.rs:1212` while
   `None` keeps byte-identical existing wire/tests. All 13 `ModelGateway`
   impls unaffected by defaulted method.
-- Open approvals: outbound wire names vs 9Router/provider strictness;
-  `Option<String>` vs enum/allowlist; per-prompt field vs `EngineConfig`
-  default source; whether `btw` port is in scope later (not now).
+- **Approved 2026-12-26:** wire names `reasoning_effort` +
+  `max_completion_tokens` only when `Some` (verify through CLIProxyAPI
+  before enabling UI); `thinking_level` is `Option<String>` trimmed,
+  non-empty, ≤64 chars, no control chars, and provider 400 must not be
+  retried endlessly (verify retry classification); per-prompt fields on
+  `TurnPromptParams`/`TurnPromptInput`, copied through steer/queue
+  handling; legacy `btw` is NOT included in C1d.
 - Acceptance: wire/request tests; additive fields default-safe; no behavior
   change to current turns; no new crates.
 
@@ -552,14 +597,14 @@ Verified state:
 ## Critical path and parallelization
 
 - Completed/reviewed: Gate 0; Wave A A0–A7; Wave B B1/B2/B3; L8/L11a;
-  C1a Kotlin + Rust; C1b-1; L9a/L9b; C5/L10a; L10b Slice A. Pending
-  decisions/implementation: C1b-2, C1c, C1d, C2/C3, C4b, C6, L10b
-  remaining slice (content/defaults), C8/L11b. C7 Slice A done; place
-  remaining L10b work explicitly after C6.
-- Critical path: C1b-1 review+push/green CI → C1b-2 → C1c/C1d (after
-  product decisions) → C2 → C3 → C4b → C6 → L10b remainder → C8/L11b.
-  UI lane: C5/C7 Slice A done, C6 (L9) after C4; keep C1c/C1d explicitly
-  in the queue (do not drop when planning C2/C3/C6).
+  C1a Kotlin + Rust; C1b-1; L9a/L9b; C5/L10a; L10b Slice A; decisions
+  D2=A/D3=C finals and C1c/C1d/C1b-2b approved. In flight: C1c and
+  C1b-2b `similar`. Pending implementation: C1d, C1b-2a TypedTool/
+  summarize, C2/C3, C4b, C6, L10b remaining slice (content/defaults),
+  C8/L11b. C7 Slice A done; place remaining L10b work explicitly after C6.
+- Critical path: C1c + C1b-2b in flight → C1d → C1b-2a → C2 → C3 → C4b
+  → C6 → L10b remainder → C8/L11b. UI lane: C5/C7 Slice A done, C6 (L9)
+  after C4.
 - Parallelizable lanes when files are disjoint: `{C1c (android/engine seam),
   C1d (router dynamic tools/ModelGateway)}` after C1b-1, then serialize on
   `engine.rs`/`ports.rs` before C2; C8/L11a cleanup parts after A2/A3;
@@ -591,32 +636,22 @@ Verified state:
   file tail message; `path:-N` display); B2 unconditional Gradle include +
   public `NativeLog`/facade done; C1a Kotlin fallback removed; C5 clean
   cutover done; CI test fix `2aa2022f` approved.
-- **Final D2/D3 mode decisions** remain open after the landed temporary
-  baselines; approve brief options or defer before C1b-2/C2 changes that
-  depend on policy behavior (D2 table/hint and D3 read contract). Until
-  then, baselines are fail-closed and active contour only.
-- **C1d decisions**: dynamic tool generation demoted (no producer; keep
-  static cache); do not declare empty capability traits now (add
-  `Option<Arc<...>>` seam with first consumer); approve adding `similar`
-  as an `aragent-engine` dependency edge (crate already in workspace) or
-  defer diff replacement; approve outbound wire names
-  (`reasoning_effort`/`max_completion_tokens`), `Option<String>` vs enum/
-  allowlist, per-prompt vs `EngineConfig` default, and whether legacy `btw`
-  becomes a `complete_oneshot` consumer; C1d PASS2 confirms
-  `TOOLS_JSON`/`ptr::eq` stays unchanged and no new `AppHost` ctor params.
-- **C1c decisions (PASS2)**: canonical abs path vs opaque id stored in
-  `SessionHeader.workspace` (affects Kotlin grouping exact strings); whether
-  legacy `"default"` headers alias to the canonical dir in UI; whether VM's
-  `session.create` payload starts sending workspace in C1c or follow-up;
-  unbounded per-workspace bundle cache for v1; whether `session.open` does
-  a pre-close header peek or accepts close-then-fail. PASS2 confirms header
-  salvage is gone, `ToolPolicy` stays AppHost-global, eval resets are
-  workspace-scoped once per-bundle kernels land, and `resolve_python3` is
-  now `pub(crate)` for reuse.
-- **Dependency approvals**: DataStore, Navigation Compose, any new crates
-  require explicit approval; `pi-ast`/`similar` already in workspace but new
-  dependency edges still need approval; `PolicyConfig` under `RwLock` changes
-  `ToolPolicy::new` const/API (follow-up in C1b-1).
+- **Resolved 2026-12-26:** D2=A final (full Deny + bash hint + tabular
+  rules); D3=C final (compatibility bridge); C1c approved (canonical path +
+  strict allowlist, no legacy default alias, backend-only, bounded LRU
+  cache of 3–4 bundles, close-then-fail); C1d approved (`reasoning_effort`/
+  `max_completion_tokens` only when Some, bounded `Option<String>` ≤64 no
+  control chars, per-prompt fields copied to steer/queue, 400 non-retry
+  verified, legacy `btw` excluded); `similar` dependency edge approved as
+  separate C1b-2b package.
+- **Remaining product decisions:** L10b remaining slice (content facets,
+  defaults alignment `eval.timeout` 30/glob hidden/`withoutWorkspaceRoot`,
+  `DiffLinesView` indexing, formatter unification) and C4b/C6 scope; no
+  blockers for C1c/C1d/C1b-2 packages beyond their review gates.
+- **Dependency approvals:** DataStore, Navigation Compose, any new crates
+  require explicit approval; `similar` edge approved for C1b-2b; `pi-ast`
+  tokenizer migration not required under D2=A; `PolicyConfig`/ToolPolicy
+  API settled in C1b-1.
 - **Old journals** become unreadable by design after C1b-1 bump; UI must
   surface unsupported version cleanly; restore/legacy migrations not planned.
 - **C4b/C7 ownership**: keep `AgentService.kt`/`IAgentService.aidl` out of

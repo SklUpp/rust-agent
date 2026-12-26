@@ -4,16 +4,19 @@ kind: status
 status: active
 date: 2026-12-25
 updated: 2026-12-25
+updated: 2026-12-26
 domain: cross-platform
 ---
 
 # Decision brief D3: `read.offset` base and line selectors
 
-Status: **final decision deferred.** This brief is decision-ready input,
-not an approved implementation plan and not a record of a taken decision.
-Provisional recommendations below repeat the draft in
-`docs/status/consolidated-audit-and-research.md` §2 D3 (reconciled by §10);
-they become binding only on explicit user approval. Companion:
+Status: **APPROVED 2026-12-26 — Option C is final.** Compatibility bridge
+in the active contour: strictly 1-based offset/limit, `0` and non-integer
+errors, negative offset without limit means tail, inline path selectors
+`path:N`, `path:N-M`, `path:N-`, `path:-N`, selector/args conflicts error;
+schema, `MemoryWorkspace`, production workspace, `ToolPresentation`, and
+prelude stay synchronized; frozen `pi-agent` untouched. Decision recorded
+by the user; this brief becomes policy record. Companion:
 `docs/status/deferred-implementation-plan.md` §A7 (temporary baseline) and
 §B3 (this brief).
 
@@ -133,8 +136,9 @@ API shape (option B below remains open).
   flagged); beyond-EOF messaging must stay consistent between the
   in-memory and windowed read paths.
 
-## 6. Decision requested
+## 6. Decision (2026-12-26)
 
-Approve C (with the §3 baseline as its first step), or direct B as a
-breaking migration with its own plan. **Until then the final decision is
-deferred; only the §3 temporary baseline proceeds.**
+**Approved: Option C — final.** The §3/A7 compatibility bridge becomes
+the active-contour contract. Option A (contradictory legacy behavior) is
+rejected; Option B (path-only breaking schema) is deferred to a future
+release with its own plan and explicit approval.
