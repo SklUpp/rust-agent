@@ -345,7 +345,7 @@ class ToolPresentationTest {
         // Eval language occupies the collapsed header segment (below),
         // so neither language nor title is repeated as a fact.
         assertEquals(
-            emptyList<String>(),
+            listOf("py"),
             presentation("eval", """{"language":"py","code":"x","title":"true"}""").factsLines,
         )
         assertEquals(
@@ -360,7 +360,7 @@ class ToolPresentationTest {
         assertEquals("py", titled.collapsedInput)
         assertEquals("py", titled.targetLine)
         assertEquals(listOf("py"), titled.headerSegments)
-        assertEquals(emptyList<String>(), titled.factsLines)
+        assertEquals(listOf("py"), titled.factsLines)
         assertEquals(
             setOf("language"),
             headerDeclaredArgKeys(
@@ -440,12 +440,12 @@ class ToolPresentationTest {
             """{"pattern":"foo","path":"src","case":true,"multiline":true,"context":2,"skip":0,"limit":50,"gitignore":false}""",
         )
         assertEquals(
-            listOf("gitignore:false", "context:2", "multiline", "limit:50"),
+            listOf("!gi", "ctx 2", "≣", "lim 50"),
             p.factsLines,
         )
         // case:true is the engine default (omitted); case:false is a fact.
         assertEquals(
-            listOf("case:insensitive"),
+            listOf("aa"),
             presentation("grep", """{"pattern":"foo","case":false}""").factsLines,
         )
     }
@@ -454,15 +454,15 @@ class ToolPresentationTest {
     fun factsGlobAndAstGrepShowNonDefaultsOnlyPathLivesInTarget() {
         // `hidden` is suppressed entirely (jargon to users), true or false.
         assertEquals(
-            listOf("limit:5"),
+            listOf("lim 5"),
             presentation("glob", """{"pattern":"*.kt","path":"src","hidden":true,"limit":5}""").factsLines,
         )
         assertEquals(
-            listOf("limit:5"),
+            listOf("lim 5"),
             presentation("glob", """{"pattern":"*.kt","hidden":false,"limit":5}""").factsLines,
         )
         assertEquals(
-            listOf("gitignore:false"),
+            listOf("!gi"),
             presentation("glob", """{"pattern":"*.kt","gitignore":false}""").factsLines,
         )
         assertEquals(
@@ -470,7 +470,7 @@ class ToolPresentationTest {
             presentation("glob", """{"pattern":"*.kt","path":"src","hidden":true,"limit":5}""").targetLine,
         )
         assertEquals(
-            listOf("skip:3"),
+            listOf("skip 3"),
             presentation("ast_grep", """{"pat":"x","path":"src","skip":3}""").factsLines,
         )
         assertEquals(
@@ -486,7 +486,7 @@ class ToolPresentationTest {
             presentation("bash", """{"command":"ls","timeout":300}""").factsLines,
         )
         assertEquals(
-            listOf("30s", "pty"),
+            listOf("⏱ 30s", "pty"),
             presentation("bash", """{"command":"ls","timeout":30,"pty":true,"async":false}""").factsLines,
         )
     }
@@ -497,19 +497,19 @@ class ToolPresentationTest {
             "eval",
             """{"language":"py","code":"print(1)","title":"Cell","timeout":30,"reset":true}""",
         )
-        assertEquals(listOf("reset"), p.factsLines)
+        assertEquals(listOf("py", "reset"), p.factsLines)
         assertEquals("py", p.collapsedInput)
     }
 
     @Test
     fun factsWebSearchDedupesLimitAliasAndOmitsDefault() {
         assertEquals(
-            listOf("week", "5"),
+            listOf("⏱ w", "lim 5"),
             presentation("web_search", """{"query":"q","recency":"week","limit":5,"num_search_results":9}""").factsLines,
         )
         // Fallback alias renders as the single effective limit.
         assertEquals(
-            listOf("7"),
+            listOf("lim 7"),
             presentation("web_search", """{"query":"q","num_search_results":7}""").factsLines,
         )
         assertEquals(
@@ -519,9 +519,9 @@ class ToolPresentationTest {
     }
 
     @Test
-    fun factsAskCountsQuestionsAndFlagsMulti() {
+    fun factsAskHasNoNumberedOrMultiFacts() {
         val p = presentation("ask", """{"questions":[{"question":"A?"},{"question":"B?","multi":true}]}""")
-        assertEquals(listOf("2", "multi"), p.factsLines)
+        assertEquals(emptyList<String>(), p.factsLines)
     }
 
     @Test
@@ -865,7 +865,7 @@ class ToolPresentationTest {
             """{"op":"start","task":"x"}""",
             detailsJson = """{"phases":[{"name":"P","tasks":[{"content":"x","status":"in_progress"},{"content":"y","status":"pending"},{"content":"z","status":"completed"}]}]}""",
         )
-        assertEquals(TodoCounts(active = 1, upcoming = 1, done = 1), p.todoCounts)
+        assertEquals(TodoCounts(active = 1, upcoming = 1, done = 1, inProgress = 1, blocked = 0, total = 3), p.todoCounts)
         assertEquals("z", todoDisplayLine("└─ ✓ z"))
         assertEquals(1, todoLineDepth("├─ ○ y"))
         assertEquals(0, todoLineDepth("I. P"))
@@ -1015,22 +1015,22 @@ class ToolPresentationTest {
         assertEquals(base, toolTitleStyle(base, ""))
     }
 
-    // ---- ast_edit: single diff + Proposed segment gating ----
+    // ---- ast_edit: single diff + staged tint gating ----
 
     @Test
-    fun astEditProposedSegmentGating() {
+    fun astEditProposedTintGating() {
         val diff = listOf(DiffLine("new", DiffKind.Added, "1"))
         val running = ToolRun(id = "a1", name = "ast_edit", args = "{}", running = true)
         assertTrue(isAstEditProposed(running))
-        assertTrue(showsProposedDiffSegment(running, diff))
+        assertTrue(showsProposedDiffTint(running, diff))
         val staged = running.copy(running = false, detailsJson = """{"applied":false}""")
         assertTrue(isAstEditProposed(staged))
-        assertTrue(showsProposedDiffSegment(staged, diff))
+        assertTrue(showsProposedDiffTint(staged, diff))
         val applied = staged.copy(detailsJson = """{"applied":["src/A.kt"]}""")
         assertFalse(isAstEditProposed(applied))
-        assertFalse(showsProposedDiffSegment(applied, diff))
-        assertFalse(showsProposedDiffSegment(staged, null))
-        assertFalse(showsProposedDiffSegment(staged.copy(name = "edit"), diff))
+        assertFalse(showsProposedDiffTint(applied, diff))
+        assertFalse(showsProposedDiffTint(staged, null))
+        assertFalse(showsProposedDiffTint(staged.copy(name = "edit"), diff))
         assertFalse(isAstEditProposed(staged.copy(detailsJson = "")))
     }
 
@@ -1107,7 +1107,7 @@ class ToolPresentationTest {
         assertFalse(p.primaryText.contains("Todo 1/3"))
         assertTrue(p.primaryText.contains("ship it"))
         assertFalse(p.primaryText.contains("[in_progress]"))
-        assertEquals(TodoCounts(active = 0, upcoming = 1, done = 0), p.todoCounts)
+        assertEquals(TodoCounts(active = 0, upcoming = 1, done = 0, inProgress = 0, blocked = 0, total = 1), p.todoCounts)
     }
 
     @Test

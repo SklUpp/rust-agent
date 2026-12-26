@@ -100,7 +100,6 @@
     <string name="tool_truncated_earlier_lines">… %1$d earlier lines, showing %2$d of %3$d</string>
     <string name="tool_truncated_more_lines">… %1$d more lines, showing %2$d of %3$d</string>
     <string name="tool_truncated_more_matches">… %1$d more matches, showing %2$d of %3$d</string>
-    <string name="tool_proposed">Proposed</string>
     <string name="tool_result_image">Tool result image</string>
     <string name="tool_running">Running…</string>
     <string name="tool_show_less">Show less</string>
@@ -116,6 +115,8 @@
     <string name="tool_todo_active_count" formatted="false">%1$d active</string>
     <string name="tool_todo_upcoming_count" formatted="false">%1$d upcoming</string>
     <string name="tool_todo_done_count" formatted="false">%1$d done</string>
+    <string name="tool_todo_blocked_count" formatted="false">%1$d blocked</string>
+    <string name="tool_edit_modified_count" formatted="false">%1$d modified</string>
     <string name="diff_open_full_view">Open diff</string>
     <string name="diff_close">Close diff</string>
     <string name="diff_wrap_toggle">Toggle line wrap</string>

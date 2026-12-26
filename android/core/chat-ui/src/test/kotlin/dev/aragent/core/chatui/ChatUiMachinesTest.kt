@@ -31,11 +31,11 @@ class ChatUiMachinesTest {
     @Test
     fun diffStatsSuffixShowsOnlyNonZeroParts() {
         assertEquals(
-            " [+2/−1]",
+            "+2/-1",
             formatDiffStatsSuffix(diffLines(DiffKind.Added, DiffKind.Added, DiffKind.Removed)),
         )
-        assertEquals(" [+2]", formatDiffStatsSuffix(diffLines(DiffKind.Added, DiffKind.Added)))
-        assertEquals(" [−1]", formatDiffStatsSuffix(diffLines(DiffKind.Removed, DiffKind.Context)))
+        assertEquals("+2", formatDiffStatsSuffix(diffLines(DiffKind.Added, DiffKind.Added)))
+        assertEquals("-1", formatDiffStatsSuffix(diffLines(DiffKind.Removed, DiffKind.Context)))
         assertEquals("", formatDiffStatsSuffix(diffLines(DiffKind.Context)))
         assertEquals("", formatDiffStatsSuffix(null))
         assertEquals("", formatDiffStatsSuffix(DiffStats(0, 0)))
@@ -51,7 +51,7 @@ class ChatUiMachinesTest {
             running = false,
             detailsJson = """{"diff":"@@ -1,2 +1,3 @@\n-1|old\n+1|new\n+2|newer\n 1|ctx"}""",
         )
-        assertEquals("Edit: src/Foo.kt [+2/−1]", buildToolPresentation(tool).header)
+        assertEquals("Edit: src/Foo.kt +2/-1", buildToolPresentation(tool).header)
     }
 
     @Test
@@ -164,9 +164,9 @@ class ChatUiMachinesTest {
             ToolStatusKind.Failed,
             toolStatusKind(base.copy(running = false, isError = true)),
         )
-        // Cancelled/aborted failures are benign skips, not failures.
+        // Benign skips are failures for presentation (red border).
         assertEquals(
-            ToolStatusKind.Pending,
+            ToolStatusKind.Failed,
             toolStatusKind(base.copy(running = false, isError = true, errorCode = "cancelled")),
         )
     }
@@ -181,13 +181,13 @@ class ChatUiMachinesTest {
         assertEquals(ToolStatusKind.Succeeded, aggregateToolStatusKind(listOf(ok, ok.copy(id = "5"))))
         assertEquals(ToolStatusKind.Failed, aggregateToolStatusKind(listOf(ok, failed)))
         assertEquals(ToolStatusKind.Running, aggregateToolStatusKind(listOf(failed, running)))
-        assertEquals(ToolStatusKind.Pending, aggregateToolStatusKind(listOf(cancelled)))
-        assertEquals(ToolStatusKind.Pending, aggregateToolStatusKind(listOf(ok, cancelled)))
+        assertEquals(ToolStatusKind.Failed, aggregateToolStatusKind(listOf(cancelled)))
+        assertEquals(ToolStatusKind.Failed, aggregateToolStatusKind(listOf(ok, cancelled)))
     }
 
     @Test
-    fun groupedChildLabelDimmedOnlyRunningAndPending() {
-        assertTrue(groupedChildLabelDimmed(ToolStatusKind.Running))
+    fun groupedChildLabelDimmedOnlyPending() {
+        assertFalse(groupedChildLabelDimmed(ToolStatusKind.Running))
         assertTrue(groupedChildLabelDimmed(ToolStatusKind.Pending))
         assertFalse(groupedChildLabelDimmed(ToolStatusKind.Succeeded))
         assertFalse(groupedChildLabelDimmed(ToolStatusKind.Failed))
@@ -474,4 +474,126 @@ class ChatUiMachinesTest {
         assertTrue(collapsed.intersect(detail.toSet()).isEmpty())
     }
 
+
+    // ---- unified block pure logic ----
+
+    @Test
+    fun todoHeaderProgressCountsBlockedInDenominatorOnly() {
+        val counts = TodoCounts(active = 1, upcoming = 0, done = 9, inProgress = 0, blocked = 1, total = 10)
+        assertEquals("9/10", todoHeaderProgress(counts))
+        assertEquals("1 blocked", todoBlockedLabel(counts))
+        val withCurrent = TodoCounts(active = 2, upcoming = 3, done = 2, inProgress = 1, blocked = 1, total = 7)
+        assertEquals("3/7", todoHeaderProgress(withCurrent))
+        assertEquals("1 blocked", todoBlockedLabel(withCurrent))
+        val noBlocked = TodoCounts(active = 0, upcoming = 1, done = 1, inProgress = 0, blocked = 0, total = 2)
+        assertNull(todoBlockedLabel(noBlocked))
+        assertNull(todoHeaderProgress(null))
+    }
+
+    @Test
+    fun todoCountsFromPhasesSplitsBlocked() {
+        val details = """{"phases":[{"name":"P","tasks":""" +
+            """[{"content":"a","status":"completed"},{"content":"b","status":"blocked"},""" +
+            """{"content":"c","status":"in_progress"}]}]}"""
+        val counts = todoCountsOf(details, bodyText = "", beforeDoneTitles = emptySet())
+        assertEquals(TodoCounts(active = 2, upcoming = 0, done = 1, inProgress = 1, blocked = 1, total = 3), counts)
+        assertEquals("2/3", todoHeaderProgress(counts))
+    }
+
+    @Test
+    fun readTargetFormattingJoinsRangesWithoutSpaces() {
+        assertEquals("src/A.kt:130-150,200-210", formatReadTarget("src/A.kt", listOf(130..150, 200..210)))
+        assertEquals("src/A.kt", formatReadTarget("src/A.kt"))
+        assertEquals("src/A.kt:5", formatReadTarget("src/A.kt", listOf(5..5)))
+        assertEquals("", formatReadTarget("  "))
+    }
+
+    @Test
+    fun readTargetsPreferDisplayTargetsThenArgsFiles() {
+        val withDetails = ToolRun(
+            id = "r1", name = "read", args = """{"path":"src/X.kt"}""", running = false,
+            detailsJson = """{"displayReadTargets":[{"path":"src/A.kt","ranges":[130,150]}]}""",
+        )
+        assertEquals(
+            listOf("src/A.kt:130-150"),
+            readTargetsOf(withDetails, parseToolArgsForTest(withDetails.args), fallbackLine = "src/X.kt"),
+        )
+        val withRange = ToolRun(
+            id = "r2", name = "read", args = """{"path":"src/X.kt"}""", running = false,
+            detailsJson = """{"displayReadTargets":[{"path":"src/A.kt","ranges":[[130,150],[200,210]]}]}""",
+        )
+        assertEquals(
+            listOf("src/A.kt:130-150,200-210"),
+            readTargetsOf(withRange, parseToolArgsForTest(withRange.args), fallbackLine = "src/X.kt"),
+        )
+        val p = buildToolPresentation(
+            ToolRun(id = "r3", name = "read", args = """{"files":["a.kt","b.kt"]}""", running = false, output = "x"),
+        )
+        assertEquals(listOf("a.kt", "b.kt"), p.readTargets)
+    }
+
+    @Test
+    fun startTruncatePathKeepsTailFilename() {
+        assertEquals("short.kt", startTruncatePath("short.kt", maxChars = 20))
+        assertEquals("…/ong-filename.kt", startTruncatePath("a/very/long/ong-filename.kt", maxChars = 17))
+        assertEquals("…", startTruncatePath("abc.kt", maxChars = 1))
+        assertEquals("abc.kt", startTruncatePath("abc.kt", maxChars = 0))
+    }
+
+    @Test
+    fun editFilesParsePerFileResultsAndOutputSections() {
+        val perFile = buildToolPresentation(
+            ToolRun(
+                id = "e1", name = "ast_edit", args = """{"paths":["src/A.kt"]}""", running = false,
+                detailsJson = """{"perFileResults":[{"path":"src/A.kt","diff":"-1|old\n+1|new\n+2|newer"},{"path":"src/B.kt","insertions":3,"deletions":1}]}""",
+            ),
+        )
+        assertEquals(listOf("src/A.kt", "src/B.kt"), perFile.editFiles.map { it.path })
+        assertEquals(DiffStats(2, 1), perFile.editFiles[0].stats)
+        assertEquals(DiffStats(3, 1), perFile.editFiles[1].stats)
+        val fromOutput = buildToolPresentation(
+            ToolRun(
+                id = "e2", name = "ast_edit", args = """{"paths":["src/A.kt","src/B.kt"]}""", running = false,
+                output = "src/A.kt (1 replacement):\n-1:a\n+1:b\nsrc/B.kt (1 replacement):\n-2:c\n+2:d\n+3:e",
+            ),
+        )
+        assertEquals(listOf("src/A.kt", "src/B.kt"), fromOutput.editFiles.map { it.path })
+        assertEquals(DiffStats(1, 1), fromOutput.editFiles[0].stats)
+        assertEquals(DiffStats(2, 1), fromOutput.editFiles[1].stats)
+    }
+
+    @Test
+    fun askAnswersFormatNumberedWithoutLabel() {
+        assertEquals(listOf("1. one", "2. two"), formatAskAnswers(listOf(" one ", "", "two")))
+        val tool = ToolRun(
+            id = "a1", name = "ask", args = "{}", running = false,
+            output = "User answers:\nfirst\n\nsecond",
+            detailsJson = """{"answers":["first","second"]}""",
+        )
+        assertEquals(listOf("1. first", "2. second"), askAnswersOf(tool))
+        val cancelled = tool.copy(isError = true, errorCode = "cancelled")
+        assertEquals(emptyList<String>(), askAnswersOf(cancelled))
+    }
+
+    @Test
+    fun thinkingPreviewIsFirstNonBlankLineOfFirstPart() {
+        assertEquals("hello world", thinkingPreviewLine(listOf("\n  hello world  \nsecond", "third")))
+        assertEquals("", thinkingPreviewLine(listOf("   ", "later")))
+        assertEquals("", thinkingPreviewLine(emptyList()))
+    }
+
+    @Test
+    fun containerTextsUseFullCommandFirstLineAndExpandedVerbatim() {
+        val bash = buildToolPresentation(
+            ToolRun(id = "b1", name = "bash", args = """{"command":"ls  -la\n&& echo hi"}""", running = false),
+        )
+        assertEquals("ls  -la", collapsedContainerText("bash", bash))
+        assertEquals("ls  -la\n&& echo hi", expandedInputText("bash", bash))
+        val grep = buildToolPresentation(
+            ToolRun(id = "g1", name = "grep", args = """{"pattern":"foo","path":"src"}""", running = false),
+        )
+        assertEquals("foo in src", collapsedContainerText("grep", grep))
+    }
+
+    private fun parseToolArgsForTest(raw: String): Map<String, JsonValue>? = parseToolJsonObject(raw)?.entries
 }

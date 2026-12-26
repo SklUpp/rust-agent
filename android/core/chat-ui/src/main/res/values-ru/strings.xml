@@ -8,6 +8,8 @@
     <string name="tool_todo_active_count" formatted="false">%1$d в работе</string>
     <string name="tool_todo_upcoming_count" formatted="false">%1$d ожидает</string>
     <string name="tool_todo_done_count" formatted="false">%1$d готово</string>
+    <string name="tool_todo_blocked_count" formatted="false">%1$d заблокировано</string>
+    <string name="tool_edit_modified_count" formatted="false">%1$d изменено</string>
     <string name="view_file">Просмотр файла</string>
     <string name="read_close">Закрыть просмотр файла</string>
 </resources>

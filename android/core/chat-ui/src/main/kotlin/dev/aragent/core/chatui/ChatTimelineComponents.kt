@@ -11,7 +11,6 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,7 +27,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.graphics.Color
@@ -60,13 +58,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentColors
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentIcons
-import dev.aragent.core.ui.ExpandableSection
 import dev.aragent.core.ui.MarkdownText
 import dev.aragent.core.ui.StatusPill
 import dev.aragent.core.ui.StatusTone
@@ -76,14 +72,13 @@ import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.formatRate
 import dev.aragent.core.ui.formatTokens
 import dev.aragent.core.ui.tnum
-import dev.aragent.core.ui.LeftStripe
+import dev.aragent.core.ui.FullScreenDialog
+import dev.aragent.core.ui.LocalBlockMaxHeight
+import dev.aragent.core.ui.ScrollableBlockBody
 
-// Expanded thinking caps at the `thinkingMaxHeight` dimens token; collapsed
-// thinking is not rendered at all.
-
-/** Drag distance the expanded thinking preview absorbs before the outer
- *  timeline starts scrolling (see [ThresholdScrollGate]). */
-private val THINKING_SCROLL_PARENT_THRESHOLD = 120.dp
+// Thinking renders on the shared block template (see ThinkingBlock):
+// collapsed = header + one-line clipped preview container; expanded =
+// full-width scrollable container bounded by LocalBlockMaxHeight.
 
 
 /** Bounded thumbnail decode for a base64 image attachment: bounds-first
@@ -471,6 +466,22 @@ internal fun thinkingDurationLabel(durationMs: Long?): String? =
     durationMs?.takeIf { it > 0L }?.let { formatDuration(it) }
 
 
+/**
+ * Thinking on the shared tool-block template ([UnifiedBlockCard]):
+ * the header row matches tool headers exactly (same geometry and
+ * typography — `Icon + Name`) with the fixed label `Thinking`; no
+ * title is ever generated from the thinking text. The collapsed
+ * one-line container previews the first logical line of the agent's
+ * thinking content (`parts.first()`), clipped with no ellipsis; a
+ * future explicit-title slot would sit beside the fixed label, the
+ * preview stays agent-generated content. Expanded, the container
+ * moves under the header at full width, wraps by width, and shows
+ * all merged parts (blank line + divider between parts) in a
+ * vertical scroll bounded by [LocalBlockMaxHeight]; the viewer
+ * button in its corner opens the full text. Header tap and the
+ * 48dp chevron both toggle. Streaming-active renders bright,
+ * settled renders dim; there is no left stripe.
+ */
 @Composable
 private fun ThinkingBlock(
     message: ChatMessage,
@@ -479,94 +490,85 @@ private fun ThinkingBlock(
     active: Boolean = message.streaming,
 ) {
     var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
-    val scrollState = rememberScrollState()
-    val density = LocalDensity.current
-    val scrollGate = remember(density) {
-        ThresholdScrollGate(with(density) { THINKING_SCROLL_PARENT_THRESHOLD.toPx() })
-    }
-    LaunchedEffect(expanded) {
-        if (expanded) {
-            scrollState.scrollTo(0)
-        }
-    }
+    var showFull by rememberSaveable(message.id + "-full") { mutableStateOf(false) }
+    val preview = thinkingPreviewLine(parts)
     val headerColor = if (active) {
         MaterialTheme.colorScheme.onSurface
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
-    // Neutral stripe in both states (color = state only, and
-    // streaming is not a warning): brighter onSurface while
-    // active, dim grey when complete. Matches the header/title
-    // neutral ramp above (onSurface / onSurfaceVariant).
-    val barColor = if (active) {
+    val bodyColor = if (active) {
         MaterialTheme.colorScheme.onSurface
     } else {
-        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75)
     }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.sm),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(IntrinsicSize.Max),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            LeftStripe(color = barColor)
-            Spacer(modifier = Modifier.width(8.dp))
-            ExpandableSection(
-                expanded = expanded,
-                onToggle = { expanded = !expanded },
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(MaterialTheme.shapes.small),
-                chevronTint = headerColor,
-                chevronContentDescription = stringResource(
-                    if (expanded) R.string.chat_thinking_collapse else R.string.chat_thinking_expand,
-                ),
-            ) {
-                Text(
-                    text = thinkingDurationLabel(null)?.let { stringResource(R.string.thought_for_duration, it) }
-                        ?: stringResource(R.string.thinking_label),
-                    style = MaterialTheme.typography.labelMedium.copy(fontStyle = FontStyle.Italic),
-                    color = headerColor,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+    val partsBody: @Composable () -> Unit = {
+        Column {
+            parts.forEachIndexed { index, part ->
+                if (index > 0) {
+                    Spacer(modifier = Modifier.height(LocalAragentSpacingTokens.current.md))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
+                    Spacer(modifier = Modifier.height(LocalAragentSpacingTokens.current.md))
+                }
+                ThinkingText(text = part, active = active, modifier = Modifier.fillMaxWidth())
             }
         }
-        FoldVisibility(visible = expanded) {
-            val bodyModifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = LocalAragentDimensTokens.current.thinkingMaxHeight)
-                .nestedScroll(rememberThresholdScrollConnection(scrollGate))
-                .verticalScroll(scrollState)
-                .padding(end = LocalAragentSpacingTokens.current.sm, bottom = LocalAragentSpacingTokens.current.sm)
-            val body: @Composable () -> Unit = {
-                Column {
-                    parts.forEachIndexed { index, part ->
-                        if (index > 0) {
-                            // Merged parts share one block: blank-line
-                            // spacing, a divider, blank-line spacing. No
-                            // per-part stripe in the body (header stripe
-                            // above keeps its streaming behavior).
-                            Spacer(modifier = Modifier.height(LocalAragentSpacingTokens.current.md))
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
-                            Spacer(modifier = Modifier.height(LocalAragentSpacingTokens.current.md))
-                        }
-                        ThinkingText(text = part, active = active, modifier = Modifier.fillMaxWidth())
-                    }
+    }
+    UnifiedBlockCard(
+        borderColor = MaterialTheme.colorScheme.outlineVariant,
+        expanded = expanded,
+        onToggle = { expanded = !expanded },
+        title = stringResource(R.string.thinking_label),
+        headerIcon = AragentIcons.Outlined.Psychology,
+        headerIconTint = headerColor,
+        titleItalic = true,
+        titleColor = headerColor,
+        expandStateDescription = stringResource(
+            if (expanded) R.string.chat_thinking_collapse else R.string.chat_thinking_expand,
+        ),
+        collapsedInput = if (preview.isNotBlank()) {
+            ({
+                OneLineClippedText(
+                    text = preview,
+                    color = bodyColor,
+                    style = MaterialTheme.typography.labelMedium.copy(fontStyle = FontStyle.Italic),
+                )
+            })
+        } else {
+            null
+        },
+        expandedInput = ({
+            val scrollBody: @Composable () -> Unit = {
+                ScrollableBlockBody(
+                    modifier = Modifier.fillMaxWidth(),
+                    expanded = true,
+                    maxHeight = LocalBlockMaxHeight.current,
+                    viewerContentDescription = stringResource(R.string.tool_open_full_view),
+                    onViewerClick = { showFull = true },
+                ) {
+                    partsBody()
                 }
             }
             if (selectable) {
-                SelectionContainer {
-                    Box(modifier = bodyModifier) { body() }
-                }
+                SelectionContainer { scrollBody() }
             } else {
-                Box(modifier = bodyModifier) { body() }
+                scrollBody()
+            }
+        }),
+        expandedOutput = null,
+    )
+    if (showFull) {
+        FullScreenDialog(
+            title = stringResource(R.string.thinking_label),
+            closeDescription = stringResource(R.string.tool_close_full_view),
+            onDismiss = { showFull = false },
+        ) {
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(LocalAragentSpacingTokens.current.lg),
+            ) {
+                SelectionContainer { partsBody() }
             }
         }
     }

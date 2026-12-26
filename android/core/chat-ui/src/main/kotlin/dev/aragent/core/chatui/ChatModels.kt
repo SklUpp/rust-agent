@@ -115,7 +115,9 @@ data class ChatModelOption(
         get() = inputModalities.any { it.equals("image", ignoreCase = true) }
 }
 
-/** True when a failed tool was merely interrupted by steering/abort, not broken. */
+/** Logic-only benign-skip signal (digest failure counts, ask-body
+ *  suppression): presentation treats every error — benign skips
+ *  included — as a failure (red border, error body). */
 fun ToolRun.isBenignSkip(): Boolean {
     if (!isError) return false
     when (errorCode.lowercase()) {

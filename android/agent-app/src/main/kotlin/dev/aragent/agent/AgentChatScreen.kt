@@ -123,9 +123,15 @@ import dev.aragent.core.ui.rememberClipboardCopy
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import dev.aragent.core.ui.AragentDimens
+import dev.aragent.core.ui.LocalBlockMaxHeight
+import androidx.compose.ui.unit.Dp
 
 @Composable
-fun AgentChatScreen(viewModel: AgentChatViewModel) {
+fun AgentChatScreen(
+    viewModel: AgentChatViewModel,
+    blockMaxHeight: Dp = AragentDimens.Default.blockMaxHeight,
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var modelPickerOpen by rememberSaveable { mutableStateOf(false) }
     var sessionInfoOpen by rememberSaveable { mutableStateOf(false) }
@@ -206,6 +212,7 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
     val statusLabel = agentStatusLabel(state)
     val statusKind = chatStatusKindFor(state)
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    CompositionLocalProvider(LocalBlockMaxHeight provides blockMaxHeight) {
     ModalNavigationDrawer(
         drawerState = drawerState,
         gesturesEnabled = !state.providerOpen && !state.connecting,
@@ -414,6 +421,7 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
             )
         }
         }
+    }
     }
 }
 
@@ -897,7 +905,6 @@ private fun ChatContent(
                             is ChatTimelineItem.Tool -> ToolExecutionCard(
                                 tool = entry.tool,
                                 showTimestamp = false,
-                                onStopTurn = { viewModel.cancelTurn() },
                             )
                             is ChatTimelineItem.BashResult -> Unit
                         }
@@ -909,7 +916,6 @@ private fun ChatContent(
                                 ToolExecutionCard(
                                     tool = tools.first(),
                                     showTimestamp = false,
-                                    onStopTurn = { viewModel.cancelTurn() },
                                 )
                             },
                         )

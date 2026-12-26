@@ -100,17 +100,21 @@ internal fun diffStatsOf(lines: List<DiffLine>?): DiffStats =
         removed = lines?.count { it.kind == DiffKind.Removed } ?: 0,
     )
 
-/** OMP `formatDiffStatsSuffix` (edit/renderer.ts): ` [+N/−M]` with only the
- *  non-zero parts, empty when the diff adds and removes nothing. */
-internal fun formatDiffStatsSuffix(stats: DiffStats): String {
+/** ASCII diff stats (`+12/-3`): only non-zero parts, joined by `/`;
+ *  empty when the diff adds and removes nothing. No brackets. */
+internal fun formatDiffStats(stats: DiffStats): String {
     val parts = ArrayList<String>(2)
     if (stats.added > 0) parts += "+${stats.added}"
-    if (stats.removed > 0) parts += "−${stats.removed}"
-    return if (parts.isEmpty()) "" else " [${parts.joinToString("/")}]"
+    if (stats.removed > 0) parts += "-${stats.removed}"
+    return parts.joinToString("/")
 }
 
+/** Legacy suffix name kept for callers/tests; now the bare
+ *  [formatDiffStats] form (no brackets, no leading space, ASCII `-`). */
+internal fun formatDiffStatsSuffix(stats: DiffStats): String = formatDiffStats(stats)
+
 internal fun formatDiffStatsSuffix(lines: List<DiffLine>?): String =
-    formatDiffStatsSuffix(diffStatsOf(lines))
+    formatDiffStats(diffStatsOf(lines))
 
 /** True while an `ast_edit` call is only a staged proposal: still
  *  running, or finished with engine `details.applied == false` (the
@@ -125,10 +129,73 @@ internal fun isAstEditProposed(tool: ToolRun): Boolean {
     return (root.entries["applied"] as? JsonValue.Scalar)?.value == "false"
 }
 
-/** Header diff segment gate: a proposed `ast_edit` shows `Proposed`
- *  instead of `+A/−R` stats, but only when a diff segment exists. */
-internal fun showsProposedDiffSegment(tool: ToolRun, diffLines: List<DiffLine>?): Boolean =
+/** Staged-ast_edit tint gate: a proposed `ast_edit` diff container
+ *  tints `warning` while its path containers stay untinted. (No
+ *  `Proposed` text renders anywhere; the tint is the only signal.) */
+internal fun showsProposedDiffTint(tool: ToolRun, diffLines: List<DiffLine>?): Boolean =
     !diffLines.isNullOrEmpty() && isAstEditProposed(tool)
+
+/**
+ * One file of a multi-file edit (ast_edit `details.files[]` /
+ * `details.perFileResults[]`, ast_edit output sections, or args
+ * `paths`): display path as passed, its diff stats, and its own
+ * diff lines when a per-file source carries them (null = no
+ * per-file diff known; the card falls back to the overall diff).
+ */
+@Immutable
+internal data class EditFileDisplay(
+    val path: String,
+    val stats: DiffStats,
+    val diffLines: List<DiffLine>? = null,
+)
+
+/** Verbatim first logical line of [text] ("" for blank text); a
+ *  trailing `\r` is dropped, everything else kept as-is. */
+internal fun firstLogicalLine(text: String): String =
+    text.lineSequence().firstOrNull()?.trimEnd('\r').orEmpty()
+
+/** One-line preview of the first thinking part: its first non-blank
+ *  logical line, end-trimmed. Pure (unit-tested); the thinking card
+ *  clips it to one line at render. */
+internal fun thinkingPreviewLine(parts: List<String>): String =
+    parts.firstOrNull().orEmpty().lineSequence()
+        .firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+
+/** Read target line: `path` plus `:start-end,start-end` ranges when
+ *  present (comma-joined, no spaces; a single-line range renders
+ *  bare `start`). Ranges are clamped to start ≥ 1 and de-duplicated
+ *  in order; invalid ranges (end < start) drop. */
+internal fun formatReadTarget(path: String, ranges: List<IntRange> = emptyList()): String {
+    val cleanPath = path.trim()
+    if (cleanPath.isEmpty()) return ""
+    val seen = LinkedHashSet<IntRange>()
+    for (range in ranges) {
+        val start = maxOf(1, range.first)
+        val end = maxOf(start, range.last)
+        seen += start..end
+    }
+    if (seen.isEmpty()) return cleanPath
+    val suffix = seen.joinToString(",") { range ->
+        if (range.first == range.last) "${range.first}" else "${range.first}-${range.last}"
+    }
+    return "$cleanPath:$suffix"
+}
+
+/** Start-truncate [text] to at most [maxChars] with a leading `…`,
+ *  keeping the tail (filename) whole whenever it fits: the kept tail
+ *  is exactly the last `maxChars - 1` chars. Non-positive caps and
+ *  already-short text return [text] unchanged. */
+internal fun startTruncatePath(text: String, maxChars: Int): String {
+    if (maxChars <= 0 || text.length <= maxChars) return text
+    if (maxChars == 1) return "…"
+    return "…" + text.takeLast(maxChars - 1)
+}
+
+/** Numbered ask answers (`1. <answer>`, …); blank answers drop and
+ *  the remainder re-numbers from 1. No label text is added. */
+internal fun formatAskAnswers(answers: List<String>): List<String> =
+    answers.map { it.trim() }.filter { it.isNotEmpty() }
+        .mapIndexed { index, answer -> "${index + 1}. $answer" }
 
 /** Parse one embedded diff line (`-N:text` plain preview, `-N|text`
  *  numbered, unnumbered `+text`, or the standalone `…` hunk separator)
@@ -200,6 +267,19 @@ internal data class ToolPresentation(
     /** Read body line: `<path>:<start>-<end>` (range omitted when
      *  unknown); "" for non-read tools or when no path resolves. */
     val readBodyLine: String = "",
+    /** Formatted read targets (`path` / `path:130-150,200-210`) from
+     *  `details.displayReadTargets` / `details.files`, else args
+     *  `files`/`paths`/`path` (see [readTargetsOf]); empty for
+     *  non-read tools. Header count and expanded list read this. */
+    val readTargets: List<String> = emptyList(),
+    /** Per-file edit rows for multi-file edits / ast_edit (see
+     *  [editFilesOf]); empty for single-file edits and other tools,
+     *  where the card synthesizes one row from [collapsedInput]. */
+    val editFiles: List<EditFileDisplay> = emptyList(),
+    /** Numbered ask answers (`1. <answer>`, …) from details/output
+     *  (see [askAnswersOf]); empty for non-ask tools and cancelled
+     *  asks. */
+    val askAnswers: List<String> = emptyList(),
     /** Scalar non-default metadata facts shown as header segments after
      *  the collapsed input (`key: value` segments); empty = none. */
     val factsLines: List<String> = emptyList(),
@@ -275,7 +355,9 @@ internal fun buildToolPresentation(
     } else {
         rawDiffLines
     }
-    val failedEdit = isDiffEdit && tool.isError && !tool.isBenignSkip()
+    // Presentation treats every error (benign skips included) as a
+    // failure; [ToolRun.isBenignSkip] stays logic-only (digest counts).
+    val failedEdit = isDiffEdit && tool.isError
     val partialPreview = partialArgsPreviewText(tool)
     val inputText = when {
         partialPreview != null -> partialPreview
@@ -384,6 +466,13 @@ internal fun buildToolPresentation(
     } else {
         ""
     }
+    val readTargets = if (toolName == "read") {
+        readTargetsOf(tool, args, readBodyLine)
+    } else {
+        emptyList()
+    }
+    val editFiles = editFilesOf(tool, args, allDiffLines)
+    val askAnswers = if (toolName == "ask") askAnswersOf(tool) else emptyList()
     val factsLines = factsPresentation(
         toolName = toolName,
         args = args,
@@ -405,8 +494,9 @@ internal fun buildToolPresentation(
         grepMatchesLabel = grepMatchesLabel,
         grepSkippedLabel = grepSkippedLabel,
     )
+    val diffSuffix = formatDiffStatsSuffix(allDiffLines)
     val header = renderHeaderPlain(headerParts.name, headerParts.segments, headerParts.firstJoiner) +
-        formatDiffStatsSuffix(allDiffLines)
+        if (diffSuffix.isEmpty()) "" else " $diffSuffix"
     val todoBeforeDoneTitles = if (toolName == "todo") {
         computeTodoBeforeDoneTitles(tool, args, singleDiffPrimaryText)
     } else {
@@ -428,6 +518,9 @@ internal fun buildToolPresentation(
         targetLine = targetLine,
         fullCommand = fullCommand,
         readBodyLine = readBodyLine,
+        readTargets = readTargets,
+        editFiles = editFiles,
+        askAnswers = askAnswers,
         factsLines = factsLines,
         headerName = headerParts.name,
         headerSegments = headerParts.segments,
@@ -591,7 +684,9 @@ internal fun headerPartsPresentation(
                     ?: blank(collapsedInput),
             ),
         )
-        "todo" -> colon(listOfNotNull(blank(todoCurrentItem(tool, args))))
+        // Header shows only `Todo` + numeric progress (see
+        // [todoHeaderProgress]); the current item lives in the body.
+        "todo" -> HeaderParts(displayName)
         "think" -> HeaderParts(displayName)
         "web_search" -> colon(
             listOfNotNull(blank(verbatimStringArg(args, "query")) ?: blank(collapsedInput)),
@@ -755,6 +850,91 @@ internal fun askBodyText(args: Map<String, JsonValue>?, tool: ToolRun): String? 
     } else {
         (lines + listOf("", answers)).joinToString("\n")
     }
+}
+
+/** Numbered ask answers for the expanded second output container:
+ *  `details.answers[]` (strings or `answer`/`text`/`value` objects),
+ *  else per-question `details.questions[].answer`, else a scalar
+ *  `details.answer`, else the raw output with the `User answers:`
+ *  label line stripped (blank-line paragraphs, else lines). Cancelled
+ *  asks answer nothing. Formatted via [formatAskAnswers]. */
+internal fun askAnswersOf(tool: ToolRun): List<String> {
+    if (tool.errorCode.equals("cancelled", true) || tool.errorCode.equals("canceled", true) ||
+        tool.errorCode.equals("aborted", true) || tool.errorCode.equals("interrupted", true) ||
+        (tool.isError && tool.isBenignSkip())
+    ) {
+        return emptyList()
+    }
+    fun answerText(value: JsonValue?): String? = when (value) {
+        is JsonValue.Str -> value.value.trim().takeIf { it.isNotEmpty() }
+        is JsonValue.Scalar -> value.value.trim().takeIf { it.isNotEmpty() }
+        is JsonValue.Obj -> listOf("answer", "text", "value")
+            .firstNotNullOfOrNull { key -> answerText(value.entries[key]) }
+        else -> null
+    }
+    val root = parseToolJsonObject(tool.detailsJson)
+    val fromAnswers = (root?.entries?.get("answers") as? JsonValue.Arr)?.items
+        ?.mapNotNull { answerText(it) }.orEmpty()
+    if (fromAnswers.isNotEmpty()) return formatAskAnswers(fromAnswers)
+    val fromQuestions = (root?.entries?.get("questions") as? JsonValue.Arr)?.items
+        ?.mapNotNull { item ->
+            ((item as? JsonValue.Obj)?.entries?.let { answerText(it["answer"]) })
+        }.orEmpty()
+    if (fromQuestions.isNotEmpty()) return formatAskAnswers(fromQuestions)
+    answerText(root?.entries?.get("answer"))?.let { return formatAskAnswers(listOf(it)) }
+    val rawLines = splitVerbatimLines(tool.output.trim())
+        .dropWhile { it.isBlank() }
+    val bodyLines = if (rawLines.firstOrNull()?.trim()?.startsWith("User answers:", ignoreCase = true) == true) {
+        rawLines.drop(1).dropWhile { it.isBlank() }
+    } else {
+        rawLines
+    }
+    val paragraphs = ArrayList<String>()
+    val current = StringBuilder()
+    fun flush() {
+        if (current.isNotBlank()) paragraphs += current.toString().trim()
+        current.clear()
+    }
+    for (line in bodyLines) {
+        if (line.isBlank()) flush() else {
+            if (current.isNotEmpty()) current.append('\n')
+            current.append(line.trim())
+        }
+    }
+    flush()
+    val answers = if (paragraphs.size > 1) paragraphs else bodyLines.map { it.trim() }
+    return formatAskAnswers(answers)
+}
+
+/** Collapsed one-line container text for a tool card (rendered with
+ *  `softWrap=false`, `overflow=Clip` — no ellipsis): the first
+ *  logical line of [ToolPresentation.fullCommand] verbatim for
+ *  command tools (bash/shell/eval), else [ToolPresentation.collapsedInput]
+ *  (ask: first question; grep/glob/ast_grep/web_search: target line;
+ *  write/generic: path/target). Read/edit/todo render no generic
+ *  input container (their path/progress rows are header-adjacent
+ *  slots built by the card), so callers gate those out. */
+internal fun collapsedContainerText(toolName: String, presentation: ToolPresentation): String {
+    val name = toolName.lowercase()
+    if (presentation.fullCommand.isNotBlank() && name in setOf("bash", "shell", "eval")) {
+        return firstLogicalLine(presentation.fullCommand)
+    }
+    return presentation.collapsedInput
+}
+
+/** Expanded input-container text (full width, wraps, vertical scroll
+ *  within the block max height): full command verbatim for command
+ *  tools; the payload ([ToolPresentation.argsText]) for write/think/
+ *  eval-style tools when present; else the full target line (fallback
+ *  collapsed input). Facts stay in the header row, never duplicated
+ *  here. */
+internal fun expandedInputText(toolName: String, presentation: ToolPresentation): String {
+    val name = toolName.lowercase()
+    if (name in setOf("bash", "shell", "eval") && presentation.fullCommand.isNotBlank()) {
+        return presentation.fullCommand
+    }
+    if (presentation.argsText.isNotBlank()) return presentation.argsText
+    return presentation.targetLine.ifBlank { presentation.collapsedInput }
 }
 
 /** Current todo item for the header segment: the first in-progress task
@@ -1170,15 +1350,42 @@ internal fun dedentTodoLines(text: String): String {
     }
 }
 
-/** Todo body counter line: active (in-progress/blocked), upcoming
- *  (pending) and done (completed/abandoned) task counts. */
+/** Todo counts: [done] = completed + abandoned + skipped,
+ *  [inProgress] = current in-progress tasks, [blocked] = blocked
+ *  tasks (also counted in [active] for the body counter line, but
+ *  exposed separately for the header), [upcoming] = pending (and,
+ *  for now, any future `failed` status), [total] = every counted
+ *  task. Future split: `skipped` already folds into [done]; a
+ *  dedicated `failed` field is future work. */
 @Immutable
-internal data class TodoCounts(val active: Int, val upcoming: Int, val done: Int)
+internal data class TodoCounts(
+    val active: Int,
+    val upcoming: Int,
+    val done: Int,
+    val inProgress: Int = 0,
+    val blocked: Int = 0,
+    val total: Int = 0,
+)
+
+/** Header progress `done+current/total` (done = completed +
+ *  abandoned/skipped + just-completed; current = in-progress;
+ *  blocked counts only in the denominator). Null when nothing is
+ *  countable. Pure (unit-tested). */
+internal fun todoHeaderProgress(counts: TodoCounts?): String? {
+    val total = counts?.total ?: 0
+    if (counts == null || total <= 0) return null
+    return "${counts.done + counts.inProgress}/$total"
+}
+
+/** Blocked header segment (`N blocked`), only when blocked > 0. */
+internal fun todoBlockedLabel(counts: TodoCounts?): String? =
+    counts?.blocked?.takeIf { it > 0 }?.let { "$it blocked" }
 
 /** [TodoCounts] for the todo body counter line: `details.phases`
  *  statuses when countable, else body-line states via [todoLineState]
  *  over ONE source only — the `Remaining items` summary section rows
- *  are ignored (they duplicate the phase rows below).
+ *  are ignored (they duplicate the phase rows below). Blocked rows
+ *  split out of in-progress via [todoIconStatus] in the body path.
  *  Null when nothing is countable. */
 internal fun todoCountsOf(
     detailsJson: String,
@@ -1189,37 +1396,67 @@ internal fun todoCountsOf(
         val root = parseToolJsonObject(detailsJson)
         val phases = (root?.entries?.get("phases") as? JsonValue.Arr)?.items
         if (phases != null) {
-            var active = 0
+            var inProgress = 0
+            var blocked = 0
             var upcoming = 0
             var done = 0
+            var total = 0
             for (phaseValue in phases) {
                 val phase = phaseValue as? JsonValue.Obj ?: continue
                 val tasks = (phase.entries["tasks"] as? JsonValue.Arr)?.items.orEmpty()
                 for (taskValue in tasks) {
                     val task = taskValue as? JsonValue.Obj ?: continue
                     (task.entries["content"] as? JsonValue.Str)?.value?.takeIf { it.isNotBlank() } ?: continue
+                    total++
                     when ((task.entries["status"] as? JsonValue.Str)?.value) {
-                        "completed", "abandoned" -> done++
-                        "in_progress", "blocked" -> active++
+                        "completed", "abandoned", "skipped" -> done++
+                        "in_progress" -> inProgress++
+                        "blocked" -> blocked++
                         else -> upcoming++
                     }
                 }
             }
-            if (active + upcoming + done > 0) return TodoCounts(active, upcoming, done)
+            if (total > 0) {
+                return TodoCounts(
+                    active = inProgress + blocked,
+                    upcoming = upcoming,
+                    done = done,
+                    inProgress = inProgress,
+                    blocked = blocked,
+                    total = total,
+                )
+            }
         }
     }
-    var active = 0
+    var inProgress = 0
+    var blocked = 0
     var upcoming = 0
     var done = 0
+    var total = 0
     for (line in splitVerbatimLines(withoutTodoRemainingItemsSection(bodyText))) {
-        when (todoLineState(line, beforeDoneTitles)) {
-            TodoLineState.InProgress -> active++
-            TodoLineState.Pending -> upcoming++
-            TodoLineState.DoneBefore, TodoLineState.DoneJustNow -> done++
+        val state = todoLineState(line, beforeDoneTitles)
+        when (state) {
+            TodoLineState.InProgress -> {
+                total++
+                if (todoIconStatus(line, state) == "blocked") blocked++ else inProgress++
+            }
+            TodoLineState.Pending -> { upcoming++; total++ }
+            TodoLineState.DoneBefore, TodoLineState.DoneJustNow -> { done++; total++ }
             TodoLineState.Normal -> Unit
         }
     }
-    return if (active + upcoming + done > 0) TodoCounts(active, upcoming, done) else null
+    return if (total > 0) {
+        TodoCounts(
+            active = inProgress + blocked,
+            upcoming = upcoming,
+            done = done,
+            inProgress = inProgress,
+            blocked = blocked,
+            total = total,
+        )
+    } else {
+        null
+    }
 }
 
 /** Todo body line with tree glyphs (`├─`/`└─`), a leading checkbox
@@ -1454,27 +1691,12 @@ private fun toolTargetSummary(toolName: String, args: Map<String, JsonValue>?): 
     }
 }
 
-/** Aggregate `done/total` across `details.phases` tasks (same status
- *  vocabulary as [structuredTodoText]); null when nothing countable. */
-private fun todoProgressLabel(detailsJson: String): String? {
-    if (detailsJson.isBlank()) return null
-    val root = parseToolJsonObject(detailsJson) ?: return null
-    val phases = (root.entries["phases"] as? JsonValue.Arr)?.items ?: return null
-    var done = 0
-    var total = 0
-    for (phaseValue in phases) {
-        val phase = phaseValue as? JsonValue.Obj ?: continue
-        val tasks = (phase.entries["tasks"] as? JsonValue.Arr)?.items.orEmpty()
-        for (taskValue in tasks) {
-            val task = taskValue as? JsonValue.Obj ?: continue
-            (task.entries["content"] as? JsonValue.Str)?.value?.takeIf { it.isNotBlank() } ?: continue
-            total++
-            val status = (task.entries["status"] as? JsonValue.Str)?.value
-            if (status == "completed" || status == "abandoned") done++
-        }
-    }
-    return if (total > 0) "$done/$total" else null
-}
+/** Aggregate header progress `done+current/total` across
+ *  `details.phases` tasks (done = completed/abandoned/skipped,
+ *  current = in-progress; blocked in the denominator only — same
+ *  formula as [todoHeaderProgress]); null when nothing countable. */
+private fun todoProgressLabel(detailsJson: String): String? =
+    todoHeaderProgress(todoCountsOf(detailsJson, bodyText = "", beforeDoneTitles = emptySet()))
 
 /** Structured todo lines from `details.phases` (phase headers +
  *  status glyphs; progress counters omitted, see
@@ -1719,19 +1941,21 @@ private fun targetLinePresentation(
     return if (toolName == "bash" || toolName == "shell") "$ $collapsedInput" else collapsedInput
 }
 
-/** Header facts segments (bare values joined by single spaces at
- *  render as dim meta tokens in the card header), scalar metadata
- *  only, present-and-non-default only (defaults pinned to the engine
+/** Compact header facts (icons/numbers/minimum text only — no verbose
+ *  words like `pattern`/`limit`), scalar metadata only,
+ *  present-and-non-default only (defaults pinned to the engine
  *  schema: bash timeout 300, eval timeout 30, web_search limit 10,
  *  grep/glob gitignore true, grep case true, read offset /
- *  grep context+skip / ast_grep skip 0). Segment forms:
- *  string/number = bare value, timeout = value+`s`, true-flag = bare
- *  key; grep-family flags use `key:value` forms (`case:insensitive`,
- *  `gitignore:false`, `skip:N`, `context:N`, `limit:N`). Whitelist
- *  per tool; edit-family, write and think carry none (diff stats /
- *  path / payload already declare it). Default/custom tools fall
- *  back to bare generic values (header-declared keys dropped).
- *  Unparseable args are silently empty — never raw JSON. */
+ *  grep context+skip / ast_grep skip 0). Token forms: timeout =
+ *  `⏱ Ns`; flags = bare key (`pty`, `async`, `reset`) or short
+ *  glyph (`aa` case-insensitive, `!gi` gitignore off, `≣`
+ *  multiline); numbers = `skip N` / `ctx N` / `lim N`; web_search
+ *  recency = `⏱ d|w|m|y|h` short value. Whitelist per tool;
+ *  edit-family, write, think and ask carry none (diff stats / path /
+ *  payload / first question already declare it). Todo keeps
+ *  `op` + header progress for grouped-child labels. Default/custom
+ *  tools fall back to bare generic values (header-declared keys
+ *  dropped). Unparseable args are silently empty — never raw JSON. */
 private fun factsPresentation(
     toolName: String,
     args: Map<String, JsonValue>?,
@@ -1777,52 +2001,53 @@ private fun factsPresentation(
         // Read header carries only the bracketed file count; offset/
         // limit range digits belong to the body lines (user QA).
         "read" -> emptyList()
-        // OMP grep meta forms, dim at render: case:insensitive,
-        // gitignore:<bool>, skip:<n> after the `pattern in path` head.
         "grep" -> listOfNotNull(
-            factIf("case") { it == "false" }?.let { "case:insensitive" },
-            factIf("gitignore") { it == "false" }?.let { "gitignore:false" },
-            scalarText("skip")?.trim()?.takeIf { it.isNotEmpty() && it != "0" }?.let { "skip:$it" },
-            scalarText("context")?.trim()?.takeIf { it.isNotEmpty() && it != "0" }?.let { "context:$it" },
-            factIf("multiline") { it == "true" },
-            scalarText("limit")?.trim()?.takeIf { it.isNotEmpty() }?.let { "limit:$it" },
+            factIf("case") { it == "false" }?.let { "aa" },
+            factIf("gitignore") { it == "false" }?.let { "!gi" },
+            scalarText("skip")?.trim()?.takeIf { it.isNotEmpty() && it != "0" }?.let { "skip $it" },
+            scalarText("context")?.trim()?.takeIf { it.isNotEmpty() && it != "0" }?.let { "ctx $it" },
+            factIf("multiline") { it == "true" }?.let { "≣" },
+            scalarText("limit")?.trim()?.takeIf { it.isNotEmpty() }?.let { "lim $it" },
         )
         "glob" -> listOfNotNull(
-            scalarText("limit")?.trim()?.takeIf { it.isNotEmpty() }?.let { "limit:$it" },
-            factIf("gitignore") { it == "false" }?.let { "gitignore:false" },
+            scalarText("limit")?.trim()?.takeIf { it.isNotEmpty() }?.let { "lim $it" },
+            factIf("gitignore") { it == "false" }?.let { "!gi" },
         )
         "ast_grep" -> listOfNotNull(
-            scalarText("skip")?.trim()?.takeIf { it.isNotEmpty() && it != "0" }?.let { "skip:$it" },
+            scalarText("skip")?.trim()?.takeIf { it.isNotEmpty() && it != "0" }?.let { "skip $it" },
         )
         // cwd moves to the dim `cd <dir> &&` header prefix (commandCwd).
         "bash", "shell" -> listOfNotNull(
-            factIf("timeout") { it.trim() != "300" },
+            factIf("timeout") { it.trim() != "300" }?.let { "⏱ $it" },
             factIf("pty") { it == "true" },
             factIf("async") { it == "true" },
         )
         "eval" -> listOfNotNull(
-            factIf("timeout") { it.trim() != "30" },
+            scalarText("language")?.trim()?.takeIf { it.isNotEmpty() },
+            factIf("timeout") { it.trim() != "30" }?.let { "⏱ $it" },
             factIf("reset") { it == "true" },
         )
         "web_search" -> listOfNotNull(
-            fact("recency"),
+            scalarText("recency")?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                val short = when (raw.lowercase()) {
+                    "hour", "hours", "h" -> "h"
+                    "day", "days", "d" -> "d"
+                    "week", "weeks", "w" -> "w"
+                    "month", "months", "m" -> "m"
+                    "year", "years", "y" -> "y"
+                    else -> raw.lowercase().take(3)
+                }
+                "⏱ $short"
+            },
             // Alias dedupe: effective limit only, prefer limit, never both.
             (if (args.containsKey("limit")) "limit" else "num_search_results")
                 .takeIf { args.containsKey(it) }
                 ?.takeIf { scalarText(it)?.trim() != "10" }
-                ?.let { alias -> inlineValue(args.getValue(alias)) },
+                ?.let { alias -> "lim ${inlineValue(args.getValue(alias)).trim()}" },
         )
-        "ask" -> {
-            val questions = (args["questions"] as? JsonValue.Arr)?.items.orEmpty()
-            val anyMulti = questions.any { item ->
-                ((item as? JsonValue.Obj)?.entries?.get("multi") as? JsonValue.Scalar)?.value == "true" ||
-                    ((item as? JsonValue.Obj)?.entries?.get("multi") as? JsonValue.Str)?.value == "true"
-            }
-            listOfNotNull(
-                "${questions.size}".takeIf { questions.isNotEmpty() },
-                "multi".takeIf { anyMulti },
-            )
-        }
+        // Ask carries no N/multi facts; the first question is the
+        // collapsed facts container itself.
+        "ask" -> emptyList()
         "edit", "apply_patch", "ast_edit", "write", "think" -> emptyList()
         else -> {
             val declared = headerDeclaredArgKeys(toolName, args, collapsedInput)
@@ -1958,6 +2183,274 @@ internal fun readBodyLineOf(
         else -> null
     }
     return if (range != null) "$path:$range" else path
+}
+
+/** Range(s) carried by one read-target object: explicit `ranges` /
+ *  `range` (strings `"130-150"`, `[start, end]` arrays, or
+ *  `{start,end}`/`{from,to}` objects), else a single offset/limit
+ *  window (`offset` defaulting to 1 when only `limit` is present). */
+private fun readTargetRangesOf(obj: JsonValue.Obj): List<IntRange> {
+    fun scalar(value: JsonValue?): Int? = when (value) {
+        is JsonValue.Scalar -> value.value.trim().toIntOrNull()
+        is JsonValue.Str -> value.value.trim().toIntOrNull()
+        else -> null
+    }
+    fun rangeOf(value: JsonValue?): IntRange? = when (value) {
+        is JsonValue.Str -> {
+            val parts = value.value.trim().split('-', ',').mapNotNull { it.trim().toIntOrNull() }
+            if (parts.size >= 2) parts[0]..parts[1] else parts.firstOrNull()?.let { it..it }
+        }
+        is JsonValue.Arr -> {
+            val parts = value.items.mapNotNull { scalar(it) }
+            if (parts.size >= 2) parts[0]..parts[1] else parts.firstOrNull()?.let { it..it }
+        }
+        is JsonValue.Obj -> {
+            val start = scalar(value.entries["start"]) ?: scalar(value.entries["from"])
+                ?: scalar(value.entries["offset"])
+            val end = scalar(value.entries["end"]) ?: scalar(value.entries["to"])
+                ?: scalar(value.entries["limit"])?.let { limit ->
+                    start?.let { it + limit - 1 }
+                }
+            if (start != null && end != null) start..end else start?.let { it..it }
+        }
+        else -> null
+    }
+    val explicit = ArrayList<IntRange>()
+    for (key in listOf("ranges", "lines")) {
+        val items = (obj.entries[key] as? JsonValue.Arr)?.items
+        if (items != null && items.isNotEmpty() && items.all { scalar(it) != null }) {
+            // Flat `[start, end]` (or `[start, end, start, end, …]`
+            // pairs) rather than a list of range entries.
+            val numbers = items.mapNotNull { scalar(it) }
+            if (numbers.size == 1) {
+                explicit += numbers[0]..numbers[0]
+            } else {
+                var index = 0
+                while (index + 1 < numbers.size) {
+                    explicit += numbers[index]..numbers[index + 1]
+                    index += 2
+                }
+                if (index < numbers.size) explicit += numbers[index]..numbers[index]
+            }
+            continue
+        }
+        items?.forEach { item -> rangeOf(item)?.let { explicit += it } }
+    }
+    rangeOf(obj.entries["range"])?.let { explicit += it }
+    if (explicit.isNotEmpty()) return explicit
+    val offset = scalar(obj.entries["offset"])
+    val limit = scalar(obj.entries["limit"])
+    return if (offset != null || limit != null) {
+        val start = offset ?: 1
+        val end = if (limit != null) start + limit - 1 else start
+        listOf(start..end)
+    } else {
+        emptyList()
+    }
+}
+
+/** Formatted read targets for one read call: `details.displayReadTargets`
+ *  first, then `details.files`, then args `files`/`paths` (string or
+ *  object entries, ranges via [readTargetRangesOf]), else the single
+ *  [fallbackLine] (`readBodyLineOf` result). Paths stay as passed. */
+internal fun readTargetsOf(
+    tool: ToolRun,
+    args: Map<String, JsonValue>?,
+    fallbackLine: String,
+): List<String> {
+    fun targetsOf(value: JsonValue?): List<String> {
+        val items = (value as? JsonValue.Arr)?.items ?: return emptyList()
+        val out = ArrayList<String>()
+        for (item in items) {
+            when (item) {
+                is JsonValue.Str -> item.value.trim().takeIf { it.isNotEmpty() }?.let { out += it }
+                is JsonValue.Obj -> {
+                    val path = listOf("path", "file", "filepath", "file_path", "filename", "name")
+                        .firstNotNullOfOrNull { key ->
+                            (item.entries[key] as? JsonValue.Str)?.value?.trim()
+                                ?.takeIf { it.isNotEmpty() }
+                        } ?: continue
+                    formatReadTarget(path, readTargetRangesOf(item)).takeIf { it.isNotEmpty() }
+                        ?.let { out += it }
+                }
+                else -> Unit
+            }
+        }
+        return out
+    }
+    val details = parseToolJsonObject(tool.detailsJson)
+    val fromDetails = targetsOf(details?.entries?.get("displayReadTargets"))
+        .ifEmpty { targetsOf(details?.entries?.get("files")) }
+    if (fromDetails.isNotEmpty()) return fromDetails.distinct()
+    val fromArgs = targetsOf(args?.get("files")).ifEmpty { targetsOf(args?.get("paths")) }
+    if (fromArgs.isNotEmpty()) return fromArgs.distinct()
+    // Single-file args with offset/limit and no array: the fallback
+    // line already carries the clamped range.
+    return fallbackLine.trim().takeIf { it.isNotEmpty() }?.let { listOf(it) }.orEmpty()
+}
+
+/** Diff lines of one raw per-file diff text: numbered (`-12|old`) or
+ *  unnumbered (`+new`) content rows plus `@@` hunk headers as context;
+ *  file-header/prose lines drop (mirrors the embedded-line grammar of
+ *  [detailsDiffLines] without its JSON wrapper). */
+private fun diffLinesOfText(text: String): List<DiffLine> {
+    val out = ArrayList<DiffLine>()
+    for (line in splitVerbatimLines(text)) {
+        if (line.startsWith("@@")) {
+            out += DiffLine(text = line, kind = DiffKind.Context)
+            continue
+        }
+        if (line == "…") {
+            out += DiffLine(text = line, kind = DiffKind.Context)
+            continue
+        }
+        val parsed = embeddedDiffLine(line) ?: continue
+        // Unnumbered rows are content only inside a real diff text;
+        // a leading-space context row needs a digit after the space
+        // separator handled by embeddedDiffLine already.
+        out += DiffLine(text = parsed.third, kind = parsed.first, number = parsed.second)
+    }
+    return out
+}
+
+/** Per-file edit rows: `details.perFileResults[]` first, then
+ *  `details.files[]` (objects with a `diff`/`patch` text, a
+ *  `changes[]` before/after list, or bare insertion/deletion
+ *  counts), then ast_edit output sections (`<path> (N replacements):`
+ *  headers over numbered embedded lines), then args `paths`/`files`
+ *  strings (paths only, no per-file diff). Empty for plain single
+ *  edits and non-edit tools. */
+internal fun editFilesOf(
+    tool: ToolRun,
+    args: Map<String, JsonValue>?,
+    overallDiffLines: List<DiffLine>?,
+): List<EditFileDisplay> {
+    val toolName = tool.name.lowercase()
+    val isEditFamily = toolName == "edit" || toolName == "apply_patch" || toolName == "ast_edit"
+    if (!isEditFamily) return emptyList()
+    fun scalarInt(value: JsonValue?): Int? = when (value) {
+        is JsonValue.Scalar -> value.value.trim().toIntOrNull()
+        is JsonValue.Str -> value.value.trim().toIntOrNull()
+        else -> null
+    }
+    fun filesOf(value: JsonValue?): List<EditFileDisplay> {
+        val items = (value as? JsonValue.Arr)?.items ?: return emptyList()
+        val out = ArrayList<EditFileDisplay>()
+        for (item in items) {
+            when (item) {
+                is JsonValue.Str -> item.value.trim().takeIf { it.isNotEmpty() }
+                    ?.let { out += EditFileDisplay(path = it, stats = DiffStats(0, 0)) }
+                is JsonValue.Obj -> {
+                    val path = listOf("path", "file", "filepath", "file_path", "filename", "name")
+                        .firstNotNullOfOrNull { key ->
+                            (item.entries[key] as? JsonValue.Str)?.value?.trim()
+                                ?.takeIf { it.isNotEmpty() }
+                        } ?: continue
+                    val diffText = listOf("diff", "patch")
+                        .firstNotNullOfOrNull { key ->
+                            (item.entries[key] as? JsonValue.Str)?.value?.takeIf { it.isNotBlank() }
+                        }
+                    var lines = diffText?.let { diffLinesOfText(it) }?.takeIf { it.isNotEmpty() }
+                    if (lines == null) {
+                        val changes = (item.entries["changes"] as? JsonValue.Arr)?.items
+                        if (changes != null) {
+                            val changeLines = ArrayList<DiffLine>()
+                            for (change in changes) {
+                                val obj = change as? JsonValue.Obj ?: continue
+                                val startLine = scalarInt(obj.entries["startLine"])
+                                    ?: scalarInt(obj.entries["start_line"])
+                                val before = (obj.entries["before"] as? JsonValue.Str)?.value
+                                val after = (obj.entries["after"] as? JsonValue.Str)?.value
+                                before?.let { text ->
+                                    splitVerbatimLines(text).forEachIndexed { index, lineText ->
+                                        changeLines += DiffLine(
+                                            text = lineText,
+                                            kind = DiffKind.Removed,
+                                            number = startLine?.plus(index)?.toString(),
+                                        )
+                                    }
+                                }
+                                after?.let { text ->
+                                    splitVerbatimLines(text).forEachIndexed { index, lineText ->
+                                        changeLines += DiffLine(
+                                            text = lineText,
+                                            kind = DiffKind.Added,
+                                            number = startLine?.plus(index)?.toString(),
+                                        )
+                                    }
+                                }
+                            }
+                            lines = changeLines.takeIf { it.isNotEmpty() }
+                        }
+                    }
+                    val stats = if (lines != null) {
+                        diffStatsOf(lines)
+                    } else {
+                        val added = listOf("insertions", "inserted", "added", "additions")
+                            .firstNotNullOfOrNull { key -> scalarInt(item.entries[key]) } ?: 0
+                        val removed = listOf("deletions", "deleted", "removed", "removals")
+                            .firstNotNullOfOrNull { key -> scalarInt(item.entries[key]) } ?: 0
+                        DiffStats(added = added.coerceAtLeast(0), removed = removed.coerceAtLeast(0))
+                    }
+                    out += EditFileDisplay(path = path, stats = stats, diffLines = lines)
+                }
+                else -> Unit
+            }
+        }
+        return out
+    }
+    val details = parseToolJsonObject(tool.detailsJson)
+    val fromPerFile = filesOf(details?.entries?.get("perFileResults"))
+    if (fromPerFile.isNotEmpty()) return fromPerFile
+    val fromFiles = filesOf(details?.entries?.get("files"))
+    if (fromFiles.isNotEmpty()) return fromFiles
+    // ast_edit output sections: `<path> (N replacement(s)):` headers
+    // (or a bare known-path header) over numbered embedded lines.
+    if (toolName == "ast_edit" && tool.output.isNotBlank()) {
+        val knownPaths = filesOf(args?.get("paths")).map { it.path }.toSet()
+        val headerRegex = Regex("""^(.+?) \(\d+ replacements?\):$""")
+        val sections = ArrayList<EditFileDisplay>()
+        var currentPath: String? = null
+        var currentLines = ArrayList<DiffLine>()
+        fun flushSection() {
+            val path = currentPath ?: return
+            sections += EditFileDisplay(path = path, stats = diffStatsOf(currentLines), diffLines = currentLines.toList())
+            currentLines = ArrayList()
+        }
+        for (line in splitVerbatimLines(tool.output)) {
+            val trimmed = line.trim()
+            val headerPath = headerRegex.matchEntire(trimmed)?.groupValues?.get(1)?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: trimmed.takeIf { it in knownPaths && it.endsWith(":").not() && ':' !in it }
+            if (headerPath != null && (headerRegex.matches(trimmed) || !trimmed.startsWith("+") && !trimmed.startsWith("-"))) {
+                // A known-path line only opens a section when a diff
+                // line actually follows; checked lazily at flush by
+                // requiring following numbered lines is overkill — the
+                // header regex is the primary grammar, bare paths are
+                // accepted as-is (args paths are authoritative).
+                flushSection()
+                currentPath = headerPath
+                continue
+            }
+            if (currentPath == null) continue
+            if (line == "…") {
+                currentLines += DiffLine(text = line, kind = DiffKind.Context)
+                continue
+            }
+            val parsed = embeddedDiffLine(line) ?: continue
+            if (parsed.second == null) continue
+            currentLines += DiffLine(text = parsed.third, kind = parsed.first, number = parsed.second)
+        }
+        flushSection()
+        val withDiffs = sections.filter { !it.diffLines.isNullOrEmpty() }
+        if (withDiffs.isNotEmpty()) return sections
+        if (sections.isNotEmpty() && overallDiffLines.isNullOrEmpty()) return sections
+    }
+    val fromArgs = filesOf(args?.get("paths")).ifEmpty { filesOf(args?.get("files")) }
+    if (fromArgs.size > 1) return fromArgs
+    // A lone ast_edit path still renders as a one-row list.
+    if (fromArgs.size == 1 && toolName == "ast_edit") return fromArgs
+    return emptyList()
 }
 
 private fun inlineValue(value: JsonValue, multiline: Boolean = false): String = when (value) {
