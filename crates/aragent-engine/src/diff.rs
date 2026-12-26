@@ -123,7 +123,7 @@ pub(crate) fn diff_ops<'a>(before: &'a str, after: &'a str) -> Vec<DiffOp<'a>> {
 /// Plain line diff for ast_edit previews: `-LINE:text` / `+LINE:text`
 /// (legacy render_file_changes without hashline tags,
 /// crates/pi-agent/src/tools/ast_edit.rs:843-859). Context ops render
-/// nothing; output capped.
+/// nothing; separated change runs get an `…` separator; output capped.
 pub(crate) fn diff_lines_from_ops(ops: &[DiffOp<'_>]) -> Vec<String> {
 	const MAX_DIFF_LINES: usize = 120;
 	const MAX_DIFF_LINE_CHARS: usize = 200;
@@ -133,11 +133,31 @@ pub(crate) fn diff_lines_from_ops(ops: &[DiffOp<'_>]) -> Vec<String> {
 	// Trailing newline-only differences (same lines) render nothing: they
 	// produce only context ops.
 	let mut out: Vec<String> = Vec::new();
+	let mut seen_change = false;
+	let mut context_since_change = false;
 	for op in ops {
 		match op {
-			DiffOp::Delete { old_line, text, .. } => out.push(format!("-{}:{}", old_line, cap(text))),
-			DiffOp::Insert { new_line, text } => out.push(format!("+{}:{}", new_line, cap(text))),
-			DiffOp::Context { .. } => {},
+			DiffOp::Context { .. } => {
+				if seen_change {
+					context_since_change = true;
+				}
+			},
+			DiffOp::Delete { old_line, text, .. } => {
+				if context_since_change {
+					out.push("…".to_string());
+					context_since_change = false;
+				}
+				seen_change = true;
+				out.push(format!("-{}:{}", old_line, cap(text)));
+			},
+			DiffOp::Insert { new_line, text } => {
+				if context_since_change {
+					out.push("…".to_string());
+					context_since_change = false;
+				}
+				seen_change = true;
+				out.push(format!("+{}:{}", new_line, cap(text)));
+			},
 		}
 	}
 	if out.len() > MAX_DIFF_LINES {
@@ -165,10 +185,11 @@ pub(crate) fn details_with_diff(path: &str, before: &str, after: &str) -> Value 
 /// (`formatNumberedDiffLine`: `-<line>|<text>` / `+<line>|<text>` /
 /// ` <line>|<text>`) and `:235,244-343` (`generateDiffString` with
 /// `contextLines = 2`): changes plus 2 context lines on each side,
-/// context rows numbered in old-file coordinates, `firstChangedLine` in
-/// new-file coordinates (OMP's addMatchingBracketContextRows block rows
-/// are dropped). Returns an empty diff and no first line when the inputs
-/// have identical lines.
+/// context rows numbered in old-file coordinates, `…` separating
+/// non-adjacent hunks, `firstChangedLine` in new-file coordinates
+/// (OMP's addMatchingBracketContextRows block rows are dropped).
+/// Returns an empty diff and no first line when the inputs have
+/// identical lines.
 pub(crate) fn numbered_diff(before: &str, after: &str) -> (String, Option<usize>) {
 	numbered_diff_from_ops(&diff_ops(before, after))
 }
@@ -182,20 +203,31 @@ pub(crate) fn numbered_diff_from_ops(ops: &[DiffOp<'_>]) -> (String, Option<usiz
 	};
 	let first_changed_line = ops[first_index].new_line_pos();
 	let mut out: Vec<String> = Vec::new();
+	let mut last_selected: Option<usize> = None;
 	for (index, op) in ops.iter().enumerate() {
-		match op {
-			DiffOp::Context { old_line, text, .. } => {
+		let selected = match op {
+			DiffOp::Context { .. } => {
 				let next_change = change_indices.partition_point(|&change| change < index);
-				let near_prev = next_change > 0 && index - change_indices[next_change - 1] <= CONTEXT_LINES;
-				let near_next =
-					next_change < change_indices.len() && change_indices[next_change] - index <= CONTEXT_LINES;
-				if near_prev || near_next {
-					out.push(format!(" {old_line}|{text}"));
-				}
+				let near_prev =
+					next_change > 0 && index - change_indices[next_change - 1] <= CONTEXT_LINES;
+				let near_next = next_change < change_indices.len() &&
+					change_indices[next_change] - index <= CONTEXT_LINES;
+				near_prev || near_next
 			},
+			DiffOp::Delete { .. } | DiffOp::Insert { .. } => true,
+		};
+		if !selected {
+			continue;
+		}
+		if last_selected.is_some_and(|previous| index > previous + 1) {
+			out.push("…".to_string());
+		}
+		match op {
+			DiffOp::Context { old_line, text, .. } => out.push(format!(" {old_line}|{text}")),
 			DiffOp::Delete { old_line, text, .. } => out.push(format!("-{old_line}|{text}")),
 			DiffOp::Insert { new_line, text } => out.push(format!("+{new_line}|{text}")),
 		}
+		last_selected = Some(index);
 	}
 	// Bound the journal/UI payload: a whole-file replace, or a
 	// minified single-line file, would otherwise emit the full line.
@@ -361,10 +393,11 @@ mod tests {
 		let after = "l1\nX2\nl3\nl4\nl5\nl6\nl7\nl8\nX9\nl10\n";
 		let (diff, first) = numbered_diff(before, after);
 		assert_eq!(first, Some(2));
-		// 2 context lines around each hunk; l5-l6 fall between hunks.
+		// 2 context lines around each hunk; l5-l6 fall between hunks and
+		// collapse to a single `…` separator row.
 		assert_eq!(
 			diff,
-			" 1|l1\n-2|l2\n+2|X2\n 3|l3\n 4|l4\n 7|l7\n 8|l8\n-9|l9\n+9|X9\n 10|l10"
+			" 1|l1\n-2|l2\n+2|X2\n 3|l3\n 4|l4\n…\n 7|l7\n 8|l8\n-9|l9\n+9|X9\n 10|l10"
 		);
 	}
 
@@ -413,13 +446,13 @@ mod tests {
 		let ops = diff_ops(&before_text, &after_text);
 		assert_eq!(
 			diff_lines_from_ops(&ops),
-			["-1:line0".to_string(), "+1100:inserted-tail".to_string()]
+			["-1:line0".to_string(), "…".to_string(), "+1100:inserted-tail".to_string()]
 		);
 		let (diff, first) = numbered_diff_from_ops(&ops);
 		assert_eq!(first, Some(1));
 		assert_eq!(
 			diff,
-			"-1|line0\n 2|line1\n 3|line2\n 1099|line1098\n 1100|line1099\n+1100|inserted-tail"
+			"-1|line0\n 2|line1\n 3|line2\n…\n 1099|line1098\n 1100|line1099\n+1100|inserted-tail"
 		);
 	}
 
