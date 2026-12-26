@@ -390,10 +390,10 @@ impl AndroidEvalKernel {
 			extra_env: HashMap::new(),
 		};
 		let started = match startup_timeout {
-			Some(timeout) => Kernel::start_with_timeout(spawn, token.clone(), timeout),
-			None => Kernel::start(spawn, token.clone()),
+			Some(timeout) => Kernel::start_with_timeout(spawn, token.clone(), timeout).await,
+			None => Kernel::start(spawn, token.clone()).await,
 		};
-		let kernel = match started.await {
+		let kernel = match started {
 			Ok(kernel) => kernel,
 			Err(error) => {
 				if timed_out.load(Ordering::SeqCst) {
@@ -498,7 +498,7 @@ async fn execute_on(
 		.execute(&request.code, KernelExecuteOptions {
 			run_id: util::random_token(),
 			cwd,
-			env: cell_env,
+			env: &cell_env,
 			silent: false,
 			store_history: true,
 			cancellation: token.clone(),

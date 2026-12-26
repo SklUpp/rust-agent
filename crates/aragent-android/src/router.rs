@@ -1193,7 +1193,7 @@ fn serialize_tools(tools: &[ToolDefinition]) -> String {
 /// against the retained payload (a memcmp on hits only), preserving
 /// the old exact-key equivalence — a hit can never serve another
 /// attachment's bytes.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct AttachmentCacheKey {
 	len:  usize,
 	head: [u8; ATTACHMENT_KEY_SAMPLE],
