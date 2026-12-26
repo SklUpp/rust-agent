@@ -2685,6 +2685,16 @@ UI (chat-ui, этот батч + хвосты прошлого):
   `PlanChatContainers` ready; header confirmation pending. Previously
   pushed batch 2026-12-26 (`8fbea7c5`, `06e25083`, `46661fb1`, `3b69663a`
   + docs) failed CI on C2 compile issues, fixed in `a471a60c`.
+  Interactive container prototype + stripe palette landed (`d8a9f365`,
+  `8c0f144d`, `d76979f4`, `aa3ac465`; docs-lint `51962935461` success;
+  CI/APK on `d5c8c05a` green: `51963238198`/`51963238279`). UI conformance
+  batch `733cfea6` (Ask custom option), `4d372d46` (stripes) with fixes
+  `72ef6c1b`/`1ebd5d71`/`67152f5d`/`67afa32c`, `e9eeddbe` (list-child
+  cards + Ask read-only custom label), backend `04c465c8` (Ask formatter
+  preserves selected+custom). Reviews: RevUiAskCustom APPROVE-WITH-NITS,
+  RevUiStripeThinkingDigest APPROVE-WITH-NITS, RevUiToolListChild
+  APPROVE (after P1/P2 fixes), RevBackendAskFormatter APPROVE-WITH-NITS.
+  Push `67afa32c`; CI/APK verification pending at docs update.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

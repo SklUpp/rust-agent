@@ -176,6 +176,57 @@ Verified-fixed in the next reviewed batch (A0/A1/B2/B3):
   overwrite/failure/concurrency safe, tests for expiry/eviction;
   image_cache already TTL+bounded; SSE helper dedup rejected as
   behavior-divergent; dead eval_kernel items blocked on kernel.rs/port.rs.
+- **Reference prototype + stripe palette `d8a9f365`/`8c0f144d` — docs/UI
+  (docs-lint `51962935461` success, `d76979f4`; contract drift
+  `apply_patch` documented `d76979f4`, contract enumeration 14/14)**:
+  `docs/Chat Containers Interactive Prototype.html` (working interactive
+  prototype; `(1).html` archived); docs/status/chat-containers-unification.md
+  §1.5/§2/D-UI-8..10, design-patterns §18, edit-modes D-EDIT-5; prototype
+  chrome (theme/mode switches, 1→2+ sandbox, Reset/Running, Ask popup
+  button) explicitly excluded from app UI; `apply_patch` is edit
+  multi-file variant, not a separate system. `AragentStripeColors` /
+  `LocalAragentStripeColors` wired settings-ready through
+  `AragentTheme(stripeColors=…)` + `AgentChatScreen(stripeColors=…)`; CI
+  fix `d5c8c05a` (ports.rs `copied()` + `BlockStackScope.alignBy`
+  no-ops): Aragent CI `51963238198` success, Android APK `51963238279`
+  success; later docs wording `aa3ac465`.
+- **Ask custom option `733cfea6` — APPROVE-WITH-NITS
+  (`RevUiAskCustom`)**: single-select radio / multi-select checkbox
+  «Custom answer…» + auto-focus input, blank-custom validation blocks
+  submit, deselect hides/clears, saveable state keyed by requestId,
+  wire `custom_input` only (no sentinel), 4 pure tests; P3s: focus
+  `runCatching` hides false, custom strings still literals; residuals:
+  reserved label in engine ask.rs, optionless-question schema,
+  duplicate question ids, multi-question engine formatter (fixed below).
+- **Thinking/digest stripes `4d372d46` + fixes `72ef6c1b`/`67152f5d`/
+  `67afa32c` — APPROVE-WITH-NITS (`RevUiStripeThinkingDigest`)**:
+  4dp rounded rail via `Modifier.verticalStripeRail` (drawBehind, RTL
+  aware) + 12dp start inset; gray thinkingActive/Idle, blue
+  listActive/Idle from `digest.isRunning`; list outer fill/border
+  removed; thinking card border transparent, body fill none, italic
+  preserved. P0/P1 intrinsic-measurement crash on SubcomposeLayout
+  fixed by replacing `IntrinsicSize.Max` Row with drawBehind; P2 RTL
+  and missing `LayoutDirection` import fixed. P3 remains: rail/inset
+  alignment between thinking (inside AssistantMessageCard 8dp padding)
+  and digest at feed edge.
+- **List-child cards + Ask read-only label `e9eeddbe` + fixes
+  `1ebd5d71`/`72ef6c1b` — APPROVE (`RevUiToolListChild`)**:
+  `BlockStack`/`UnifiedBlockCard` defaulted `bordered`/`containerFill`,
+  `LocalInActionsList` provided only around multi-tool digest body,
+  collapsed list child transparent/borderless, expanded child
+  `surfaceContainerLow`, failed children keep red contour
+  (`bordered = !inList || failed`), standalone/single-tool unchanged;
+  Ask read-only renders ready options + localized `✓ Custom answer:`
+  line (values/values-ru), `customAnswerLabel` passed through digest
+  summaries; tests updated. Residuals: add regression tests for list
+  context/failed contour/Russian label.
+- **Backend Ask formatter `04c465c8` — APPROVE-WITH-NITS
+  (`RevBackendAskFormatter`)**: `format_ask_answers` preserves both
+  selected_options and custom_input in multi-question format, single-
+  question output byte-identical; 6 tests; P3s: duplicated assertion
+  in ordering test, comment says diverges only from OMP TS (legacy
+  pi-agent had same early return). Residual: raw custom text quoted
+  without escaping (pre-existing, no parser depends).
 - **C4 `a7ab840b` — APPROVE-WITH-NITS (`RevWaveC4`)**: internal
   `LocalToolPresentations` reuses gated digest presentations (blank id/
   gate fallback), remembered diffStats/showsProposed/labels, audited

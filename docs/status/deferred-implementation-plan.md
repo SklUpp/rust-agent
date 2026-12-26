@@ -736,9 +736,14 @@ Verified state:
   reference; prototype-only chrome excluded; `apply_patch` rendered as
   `Edit` multi-file). Stripe palette `AragentStripeColors`/
   `LocalAragentStripeColors` wired settings-ready in working tree.
-  Pending: prototype-conformance UI (thinking/list stripes, actions-list
-  style, Ask «Свой вариант…», new read/edit details consumption), C4b UI
-  seam, L10b remaining slice (content/defaults), C8/L11b legacy transfer,
+  Landed UI conformance batch (reviewed): Ask «Свой вариант…»
+  (`733cfea6`), thinking/digest stripes (`4d372d46` + `72ef6c1b`/
+  `67152f5d`/`67afa32c`), list-child cards + Ask read-only custom label
+  (`e9eeddbe` + `1ebd5d71`), backend Ask formatter (`04c465c8`).
+  Pending: new read/edit details consumption, full card parity with
+  prototype, regression tests for list-context/failed contour/Russian
+  Ask label, reserved label/optionless ask.rs follow-ups, C4b UI seam,
+  L10b remaining slice (content/defaults), C8/L11b legacy transfer,
   C1b-2c TypedTool deferred design; C8 blocked eval dead items
   (`kernel.rs`/`port.rs`) need authorization.
 - Critical path: C3 → C4b → C6 → L10b remainder → C8/L11b; container

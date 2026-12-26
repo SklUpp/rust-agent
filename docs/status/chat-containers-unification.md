@@ -256,10 +256,24 @@ design-patterns); пустые/default значения не рендерятс�
   палитра полос `AragentStripeColors`/`LocalAragentStripeColors` с
   проводкой `AragentTheme(stripeColors = …)` и
   `AgentChatScreen(stripeColors = …)`; прототип синхронизирован
-  (`--stripe-*`, строка `ApplyPatch:` убрана). **Ещё не реализовано в
-  Compose:** отрисовка полос thinking/list по §1.5, стиль actions-list
-  по прототипу, «Свой вариант…» в Ask-шторке, потребление новых details
-  read/edit, полное соответствие карточек прототипу.
+  (`--stripe-*`, строка `ApplyPatch:` убрана).
+- **Факт (2026-12-26, после UI-батча):** реализованы полосы
+  thinking/digest (`4d372d46`, фиксы `72ef6c1b`/`67152f5d`/`67afa32c`:
+  drawBehind rail 4dp/2dp, RTL-aware, active/idle цвета из палитры,
+  внешний fill/border списка убран), list-child карточки
+  (`e9eeddbe`/`1ebd5d71`: `LocalInActionsList` только на multi-tool
+  тело digest, collapsed child прозрачный/без рамки, expanded
+  `surfaceContainerLow`, failed сохраняет красный контур),
+  Ask «Свой вариант…» в шторке (`733cfea6`: radio/checkbox + input,
+  валидация, `custom_input` без sentinel) и read-only строка
+  `✓ Свой вариант:` после готовых опций (`e9eeddbe`, локализовано),
+  бэкенд-формат Ask сохраняет selected_options вместе с custom_input в
+  multi-question (`04c465c8`). **Ещё не реализовано/остаётся:**
+  поглощение новых details read/edit в UI, полное соответствие
+  карточек прототипу, P3-выравнивание полосы thinking (внутри карточки
+  с padding) и digest (у края ленты), регрессионные тесты list-context/
+  failed contour/русской метки Ask, reserved-метка «Custom answer…» и
+  optionless-вопрос в engine ask.rs, дубликаты question id.
 
 ## 3. Факт: бэкенд-исследование (OMP TS vs текущий код)
 
