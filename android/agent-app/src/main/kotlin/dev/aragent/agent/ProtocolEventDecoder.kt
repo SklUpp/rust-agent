@@ -5,7 +5,7 @@ import dev.aragent.core.json.doubleOrNull
 import dev.aragent.core.json.longOrNull
 import dev.aragent.core.json.objectOrNull
 import dev.aragent.core.json.stringOrNull
-import kotlinx.serialization.decodeFromJsonElement
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement

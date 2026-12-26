@@ -649,7 +649,7 @@ mod tests {
 	#[test]
 	fn typed_results_serialize_byte_identically() {
 		let encode = |value: Value| serde_json::to_string(&value).expect("encode result");
-		assert_eq!(encode(result_value(EmptyResult).expect("empty")), "{}");
+		assert_eq!(encode(result_value(EmptyResult {}).expect("empty")), "{}");
 		assert_eq!(
 			encode(result_value(SessionDeleteResult { deleted: true }).expect("delete")),
 			r#"{"deleted":true}"#
