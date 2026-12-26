@@ -1,7 +1,4 @@
-use std::{
-	sync::Arc,
-	time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use crate::{
 	domain::{EventKind, HistoryEntry, Message, MessageRole, ModelRequest},
@@ -287,11 +284,10 @@ impl SessionActor {
 			]),
 			first_user_override: None,
 			tools: std::borrow::Cow::Borrowed(&[]),
+			thinking_level: None,
+			max_output_tokens: None,
 		};
-		let result = self
-			.model
-			.stream(request, cancel.clone(), Arc::new(|_| {}))
-			.await;
+		let result = self.model.complete_oneshot(request, cancel.clone()).await;
 		let (summary, compaction_usage) = match result {
 			Ok(response) => (response.text.trim().to_string(), response.usage),
 			Err(error) => {

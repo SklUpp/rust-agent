@@ -1226,7 +1226,11 @@ fn chat_request_body(
 	// serialize the same head object the old code built, then
 	// splice the cached tools bytes in before the closing brace.
 	// Key order is the old insertion order: model, stream,
-	// stream_options, messages, tools, tool_choice.
+	// stream_options, messages, tools, tool_choice. The optional
+	// per-prompt fields (`reasoning_effort`, then
+	// `max_completion_tokens`) are appended after those keys only
+	// when `Some`, so a request with both `None` stays
+	// byte-identical to the pre-field shape.
 	let head = json!({
 		"model": request.model,
 		"stream": true,
@@ -1250,6 +1254,22 @@ fn chat_request_body(
 		body.push_str(",\"tools\":");
 		body.push_str(&tools_json);
 		body.push_str(",\"tool_choice\":\"auto\"}");
+	}
+	let mut extra = String::new();
+	if let Some(level) = &request.thinking_level {
+		extra.push_str(",\"reasoning_effort\":");
+		extra.push_str(
+			&serde_json::to_string(level)
+				.map_err(|error| ApiError::internal(format!("request body serialize failed: {error}")))?,
+		);
+	}
+	if let Some(max_output_tokens) = request.max_output_tokens {
+		extra.push_str(&format!(",\"max_completion_tokens\":{max_output_tokens}"));
+	}
+	if !extra.is_empty() {
+		body.pop();
+		body.push_str(&extra);
+		body.push('}');
 	}
 	Ok(body)
 }
@@ -1480,6 +1500,8 @@ mod tests {
 			messages: std::borrow::Cow::Owned(vec![Message::user("hi")]),
 			first_user_override: None,
 			tools: std::borrow::Cow::Borrowed(&[]),
+			thinking_level: None,
+			max_output_tokens: None,
 		};
 		let body = chat_request_body(&request, false, &DecodedAttachmentCache::default()).expect("body");
 		let body: Value = serde_json::from_str(&body).expect("body parses");
@@ -1496,6 +1518,8 @@ mod tests {
 			messages: std::borrow::Cow::Owned(vec![Message::user("hi")]),
 			first_user_override: None,
 			tools: std::borrow::Cow::Borrowed(tool_definitions()),
+			thinking_level: None,
+			max_output_tokens: None,
 		};
 		let first = chat_request_body(&request, false, &DecodedAttachmentCache::default()).expect("body");
 		let second = chat_request_body(&request, false, &DecodedAttachmentCache::default()).expect("body");
@@ -1540,6 +1564,8 @@ mod tests {
 			messages: std::borrow::Cow::Owned(vec![Message::user("hi")]),
 			first_user_override: None,
 			tools: std::borrow::Cow::Owned(custom),
+			thinking_level: None,
+			max_output_tokens: None,
 		};
 		let body = chat_request_body(&request, false, &DecodedAttachmentCache::default()).expect("body");
 		assert!(body.contains("\"name\":\"custom_tool\""), "{body}");
@@ -1551,9 +1577,129 @@ mod tests {
 			messages: std::borrow::Cow::Owned(vec![Message::user("hi")]),
 			first_user_override: None,
 			tools: std::borrow::Cow::Borrowed(&[]),
+			thinking_level: None,
+			max_output_tokens: None,
 		};
 		let body = chat_request_body(&request, false, &DecodedAttachmentCache::default()).expect("body");
 		assert!(!body.contains("\"tools\""), "{body}");
+	}
+
+	#[test]
+	fn optional_model_fields_omit_wire_keys_when_none() {
+		fn request(
+			thinking_level: Option<&str>,
+			max_output_tokens: Option<u64>,
+			with_tools: bool,
+		) -> ModelRequest<'static> {
+			ModelRequest {
+				model: "m".to_string(),
+				system_messages: Vec::new(),
+				messages: std::borrow::Cow::Owned(vec![Message::user("hi")]),
+				first_user_override: None,
+				tools: if with_tools {
+					std::borrow::Cow::Borrowed(tool_definitions())
+				} else {
+					std::borrow::Cow::Borrowed(&[])
+				},
+				thinking_level: thinking_level.map(str::to_string),
+				max_output_tokens,
+			}
+		}
+		// Both `None` (no tools): byte-identical to the pre-field shape.
+		let body = chat_request_body(&request(None, None, false), false, &DecodedAttachmentCache::default()).expect("body");
+		assert_eq!(
+			body,
+			r#"{"model":"m","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"hi"}]}"#
+		);
+		// Both `None` (static tools): no optional keys, cached tools segment intact.
+		let body = chat_request_body(&request(None, None, true), false, &DecodedAttachmentCache::default()).expect("body");
+		assert!(!body.contains("\"reasoning_effort\""), "{body}");
+		assert!(!body.contains("\"max_completion_tokens\""), "{body}");
+		assert!(body.ends_with(",\"tool_choice\":\"auto\"}"), "{body}");
+		let tools_at = body.find("\"tools\":").expect("tools key");
+		let segment_end = body.find(",\"tool_choice\"").expect("tool_choice key");
+		assert_eq!(&body[tools_at + "\"tools\":".len()..segment_end], *TOOLS_JSON);
+	}
+
+	#[test]
+	fn optional_model_fields_emit_after_existing_keys_only_when_some() {
+		fn request(
+			thinking_level: Option<&str>,
+			max_output_tokens: Option<u64>,
+			with_tools: bool,
+		) -> ModelRequest<'static> {
+			ModelRequest {
+				model: "m".to_string(),
+				system_messages: Vec::new(),
+				messages: std::borrow::Cow::Owned(vec![Message::user("hi")]),
+				first_user_override: None,
+				tools: if with_tools {
+					std::borrow::Cow::Borrowed(tool_definitions())
+				} else {
+					std::borrow::Cow::Borrowed(&[])
+				},
+				thinking_level: thinking_level.map(str::to_string),
+				max_output_tokens,
+			}
+		}
+		fn body_of(request: &ModelRequest<'_>) -> String {
+			chat_request_body(request, false, &DecodedAttachmentCache::default()).expect("body")
+		}
+		// Both set, with tools: after `tool_choice`, reasoning before max.
+		let body = body_of(&request(Some("high"), Some(42), true));
+		assert!(
+			body.ends_with(
+				",\"tool_choice\":\"auto\",\"reasoning_effort\":\"high\",\"max_completion_tokens\":42}",
+			),
+			"{body}"
+		);
+		let parsed: Value = serde_json::from_str(&body).expect("body parses");
+		assert_eq!(parsed["reasoning_effort"], "high");
+		assert_eq!(parsed["max_completion_tokens"], 42);
+		let positions: Vec<usize> = [
+			"\"tools\"",
+			"\"tool_choice\"",
+			"\"reasoning_effort\"",
+			"\"max_completion_tokens\"",
+		]
+		.iter()
+		.map(|key| body.find(key).expect("key present"))
+		.collect();
+		assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "key order: {positions:?}");
+		// Both set, no tools: after `messages`.
+		let body = body_of(&request(Some("high"), Some(42), false));
+		assert!(
+			body.ends_with(
+				r#"{"role":"user","content":"hi"}],"reasoning_effort":"high","max_completion_tokens":42}"#
+			),
+			"{body}"
+		);
+		let parsed: Value = serde_json::from_str(&body).expect("body parses");
+		assert_eq!(parsed["reasoning_effort"], "high");
+		assert_eq!(parsed["max_completion_tokens"], 42);
+		assert!(parsed.get("tools").is_none(), "{body}");
+		// Only thinking, with tools.
+		let body = body_of(&request(Some("low"), None, true));
+		assert!(body.ends_with(",\"tool_choice\":\"auto\",\"reasoning_effort\":\"low\"}"), "{body}");
+		assert!(!body.contains("\"max_completion_tokens\""), "{body}");
+		// Only max, no tools.
+		let body = body_of(&request(None, Some(7), false));
+		assert!(
+			body.ends_with(r#"{"role":"user","content":"hi"}],"max_completion_tokens":7}"#),
+			"{body}"
+		);
+		assert!(!body.contains("\"reasoning_effort\""), "{body}");
+		let parsed: Value = serde_json::from_str(&body).expect("body parses");
+		assert_eq!(parsed["max_completion_tokens"], 7);
+		// Only max, with tools.
+		let body = body_of(&request(None, Some(7), true));
+		assert!(body.ends_with(",\"tool_choice\":\"auto\",\"max_completion_tokens\":7}"), "{body}");
+		assert!(!body.contains("\"reasoning_effort\""), "{body}");
+		// Only thinking, no tools; quoting is JSON-escaped, not raw-spliced.
+		let body = body_of(&request(Some("hi\"x"), None, false));
+		let parsed: Value = serde_json::from_str(&body).expect("body parses");
+		assert_eq!(parsed["reasoning_effort"], "hi\"x");
+		assert!(!body.contains("\"max_completion_tokens\""), "{body}");
 	}
 
 	#[test]
@@ -1910,6 +2056,8 @@ mod tests {
 			)]),
 			first_user_override: None,
 			tools: std::borrow::Cow::Borrowed(&[]),
+			thinking_level: None,
+			max_output_tokens: None,
 		}
 	}
 

@@ -328,6 +328,8 @@ impl SessionActor {
 		&self,
 		model: &str,
 		context_blocks: &[String],
+		thinking_level: Option<&str>,
+		max_output_tokens: Option<u64>,
 	) -> ModelRequest<'_> {
 		let system_messages: Vec<Message> = context_blocks
 			.iter()
@@ -347,6 +349,8 @@ impl SessionActor {
 			messages: std::borrow::Cow::Owned(messages),
 			first_user_override,
 			tools: std::borrow::Cow::Borrowed(tool_definitions()),
+			thinking_level: thinking_level.map(str::to_string),
+			max_output_tokens,
 		}
 	}
 

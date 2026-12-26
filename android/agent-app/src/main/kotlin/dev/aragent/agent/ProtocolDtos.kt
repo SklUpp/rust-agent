@@ -68,7 +68,11 @@ data class TurnPromptParams(
     val text: String,
     val model: String,
     // Additive: absent on legacy frames, decodes to empty.
-    val attachments: List<Attachment> = emptyList()
+    val attachments: List<Attachment> = emptyList(),
+    // Additive: absent on legacy frames, decodes to `None`.
+    @SerialName("thinking_level") val thinkingLevel: String? = null,
+    // Additive: absent on legacy frames, decodes to `None`.
+    @SerialName("max_output_tokens") val maxOutputTokens: Long? = null
 )
 
 @Serializable

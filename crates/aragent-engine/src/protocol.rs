@@ -156,6 +156,12 @@ pub struct TurnPromptParams {
 	/// Additive: absent on legacy frames, decodes to empty.
 	#[serde(default)]
 	pub attachments: Vec<Attachment>,
+	/// Additive: absent on legacy frames, decodes to `None`.
+	#[serde(default)]
+	pub thinking_level: Option<String>,
+	/// Additive: absent on legacy frames, decodes to `None`.
+	#[serde(default)]
+	pub max_output_tokens: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]

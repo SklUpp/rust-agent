@@ -1328,6 +1328,13 @@ pub struct ModelRequest<'a> {
 	/// process-wide static slice (`ports::tool_definitions`) on the
 	/// per-step path, so no per-step clone is built.
 	pub tools: std::borrow::Cow<'a, [ToolDefinition]>,
+	/// Per-prompt reasoning effort level, passed through verbatim
+	/// (already trimmed/validated by the engine prompt path); `None`
+	/// keeps the provider default and emits no wire field.
+	pub thinking_level: Option<String>,
+	/// Per-prompt output-token cap; `None` keeps the provider default
+	/// and emits no wire field.
+	pub max_output_tokens: Option<u64>,
 }
 
 impl<'a> ModelRequest<'a> {

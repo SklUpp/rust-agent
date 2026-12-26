@@ -852,6 +852,17 @@ pub trait ModelGateway: Send + Sync {
 		cancel: CancelSignal,
 		on_delta: DeltaCallback,
 	) -> Result<ModelResponse>;
+	/// One-shot completion without streaming deltas: wraps `stream`
+	/// with a noop delta callback. Defaulted so existing gateways are
+	/// unaffected; callers that need no live deltas (e.g. compaction
+	/// summarization) use this instead of wiring a sink themselves.
+	async fn complete_oneshot(
+		&self,
+		request: ModelRequest<'_>,
+		cancel: CancelSignal,
+	) -> Result<ModelResponse> {
+		self.stream(request, cancel, Arc::new(|_| {})).await
+	}
 	async fn list_models(&self) -> Result<Vec<ModelInfo>>;
 	/// Context windows learned from any successful models fetch the
 	/// gateway already performed (e.g. image-capability resolution

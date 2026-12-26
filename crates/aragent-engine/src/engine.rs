@@ -272,6 +272,8 @@ struct TurnPromptInput {
 	text: String,
 	model: String,
 	attachments: Vec<crate::domain::Attachment>,
+	thinking_level: Option<String>,
+	max_output_tokens: Option<u64>,
 }
 
 /// A prompt accepted while a turn is running (steer) or while an idle
@@ -593,7 +595,7 @@ impl SessionActor {
 					let result = self.apply_rewind(seq).await;
 					let _ = reply.send(result);
 				},
-				ActorCommand::Prompt { input, reply } => {
+				ActorCommand::Prompt { mut input, reply } => {
 					let existing = self.prompt_records.get(&input.prompt_id).map(|record| {
 						if record.text == input.text && record.attachments == input.attachments {
 							Ok((record.turn_id.clone(), record.seq))
@@ -607,7 +609,7 @@ impl SessionActor {
 						let _ = reply.send(result);
 						continue;
 					}
-					if let Err(error) = validate_prompt(&input, self.config.max_text_bytes) {
+					if let Err(error) = validate_prompt(&mut input, self.config.max_text_bytes) {
 						let _ = reply.send(Err(error));
 						continue;
 					}
@@ -872,7 +874,7 @@ impl SessionActor {
 				},
 				command = rx.recv() => {
 					match command {
-						Some(ActorCommand::Prompt { input, reply }) => {
+						Some(ActorCommand::Prompt { mut input, reply }) => {
 							let existing = {
 								let locked = records
 									.lock()
@@ -889,7 +891,7 @@ impl SessionActor {
 								let _ = reply.send(response);
 								continue;
 							}
-							if let Err(error) = validate_prompt(&input, max_text_bytes) {
+							if let Err(error) = validate_prompt(&mut input, max_text_bytes) {
 								let _ = reply.send(Err(error));
 								continue;
 							}
@@ -1495,7 +1497,12 @@ impl SessionActor {
 			if !self.history_clean {
 				self.sanitize_in_place();
 			}
-			let request = self.build_model_request(&input.model, &context_blocks);
+			let request = self.build_model_request(
+				&input.model,
+				&context_blocks,
+				input.thinking_level.as_deref(),
+				input.max_output_tokens,
+			);
 			let receipt = match Self::consume_attempt(
 				Arc::clone(&self.model),
 				Arc::clone(&self.sink),
@@ -1947,7 +1954,7 @@ fn clean_title(name: &str) -> String {
 	let truncated: String = cleaned.chars().take(200).collect();
 	truncated.trim().to_string()
 }
-fn validate_prompt(input: &TurnPromptInput, max_text_bytes: usize) -> Result<()> {
+fn validate_prompt(input: &mut TurnPromptInput, max_text_bytes: usize) -> Result<()> {
 	if input.prompt_id.trim().is_empty() {
 		return Err(ApiError::invalid_request("prompt_id must not be empty"));
 	}
@@ -1965,6 +1972,31 @@ fn validate_prompt(input: &TurnPromptInput, max_text_bytes: usize) -> Result<()>
 	}
 	if input.model.len() > max_text_bytes {
 		return Err(ApiError::invalid_request("model exceeds maximum size"));
+	}
+	// `thinking_level` limit is in chars (counted with
+	// `chars().count()`), unlike the byte-based text limits above:
+	// it is a short provider token, and the approved bound is
+	// "at most 64 characters". The stored value is normalized to
+	// its trimmed form so the model request carries exactly what
+	// was validated.
+	if let Some(level) = &input.thinking_level {
+		let trimmed = level.trim();
+		if trimmed.is_empty() {
+			return Err(ApiError::invalid_request("thinking_level must not be empty"));
+		}
+		if trimmed.chars().count() > 64 {
+			return Err(ApiError::invalid_request("thinking_level exceeds 64 characters"));
+		}
+		if trimmed.chars().any(char::is_control) {
+			return Err(ApiError::invalid_request(
+				"thinking_level must not contain control characters",
+			));
+		}
+		let normalized = trimmed.to_string();
+		input.thinking_level = Some(normalized);
+	}
+	if input.max_output_tokens == Some(0) {
+		return Err(ApiError::invalid_request("max_output_tokens must not be zero"));
 	}
 	if input.attachments.len() > crate::domain::MAX_ATTACHMENTS {
 		return Err(ApiError::invalid_request(format!(
@@ -2395,6 +2427,8 @@ impl AppHost {
 					text: params.text,
 					model: params.model,
 					attachments: params.attachments,
+					thinking_level: params.thinking_level,
+					max_output_tokens: params.max_output_tokens,
 				},
 				reply: reply_tx,
 			})
@@ -2846,6 +2880,8 @@ mod tests {
 							text: format!("text {index}"),
 							model: "m".to_string(),
 							attachments: Vec::new(),
+							thinking_level: None,
+							max_output_tokens: None,
 						},
 						turn_id: format!("t{index}"),
 					},
@@ -2856,6 +2892,78 @@ mod tests {
 		let locked = queue.lock().expect("queue lock");
 		let ids: Vec<&str> = locked.iter().map(|queued| queued.input.prompt_id.as_str()).collect();
 		assert_eq!(ids, vec!["p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7"]);
+	}
+	#[test]
+	fn validate_prompt_thinking_level_and_max_output_boundaries() {
+		fn input(thinking_level: Option<String>, max_output_tokens: Option<u64>) -> TurnPromptInput {
+			TurnPromptInput {
+				prompt_id: "p1".to_string(),
+				text: "hi".to_string(),
+				model: "m".to_string(),
+				attachments: Vec::new(),
+				thinking_level,
+				max_output_tokens,
+			}
+		}
+		// `None`/`None` accepted (legacy frames); nonzero max accepted.
+		let mut none_input = input(None, None);
+		assert!(validate_prompt(&mut none_input, 1024).is_ok());
+		assert_eq!(none_input.thinking_level, None);
+		assert!(validate_prompt(&mut input(Some("high".to_string()), Some(1)), 1024).is_ok());
+		// Trimmed form is what gets stored (and later sent).
+		let mut padded = input(Some("  high  ".to_string()), Some(42));
+		assert!(validate_prompt(&mut padded, 1024).is_ok());
+		assert_eq!(padded.thinking_level.as_deref(), Some("high"));
+		assert_eq!(padded.max_output_tokens, Some(42));
+		// Empty / whitespace-only after trim rejected as invalid_request.
+		for level in ["", "   ", "\t\n"] {
+			let error = validate_prompt(&mut input(Some(level.to_string()), None), 1024)
+				.expect_err("empty thinking_level must fail");
+			assert_eq!(error.code, ErrorCode::InvalidRequest, "{level:?}: {error:?}");
+		}
+		// 64 chars accepted (char count, not bytes: 64 two-byte chars pass);
+		// 65 chars rejected.
+		assert!(validate_prompt(&mut input(Some("a".repeat(64)), None), 1024).is_ok());
+		assert!(validate_prompt(&mut input(Some("\u{00e9}".repeat(64)), None), 1024).is_ok());
+		let error = validate_prompt(&mut input(Some("a".repeat(65)), None), 1024)
+			.expect_err("65-char thinking_level must fail");
+		assert_eq!(error.code, ErrorCode::InvalidRequest, "{error:?}");
+		// Control characters anywhere in the trimmed value rejected.
+		for level in ["a\nb", "a\tb", "a\u{7}b", "a\u{1f}b"] {
+			let error = validate_prompt(&mut input(Some(level.to_string()), None), 1024)
+				.expect_err("control char in thinking_level must fail");
+			assert_eq!(error.code, ErrorCode::InvalidRequest, "{level:?}: {error:?}");
+		}
+		// Zero max rejected; the rest of the prompt is unaffected.
+		let error = validate_prompt(&mut input(None, Some(0)), 1024)
+			.expect_err("zero max_output_tokens must fail");
+		assert_eq!(error.code, ErrorCode::InvalidRequest, "{error:?}");
+		assert!(validate_prompt(&mut input(None, Some(u64::MAX)), 1024).is_ok());
+	}
+
+	#[test]
+	fn queued_prompt_preserves_per_prompt_model_fields() {
+		let queue = Mutex::new(std::collections::VecDeque::new());
+		let accepted = try_enqueue_followup(
+			&queue,
+			QueuedPrompt {
+				input: TurnPromptInput {
+					prompt_id: "p-steer".to_string(),
+					text: "second".to_string(),
+					model: "m2".to_string(),
+					attachments: Vec::new(),
+					thinking_level: Some("high".to_string()),
+					max_output_tokens: Some(99),
+				},
+				turn_id: "t-steer".to_string(),
+			},
+		);
+		assert!(accepted);
+		let mut locked = queue.lock().expect("queue lock");
+		let queued = locked.pop_front().expect("queued prompt");
+		assert_eq!(queued.input.thinking_level.as_deref(), Some("high"));
+		assert_eq!(queued.input.max_output_tokens, Some(99));
+		assert_eq!(queued.input.model, "m2");
 	}
 	#[test]
 	fn tool_argument_validation_rejects_unknown_and_malformed_args() {
@@ -5994,6 +6102,83 @@ mod tests {
 		.expect("prompt");
 		wait_for_completed(&sink_events, 1).await;
 		assert_eq!(*calls.lock().expect("calls"), 2);
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn invalid_request_stream_error_is_terminal_and_not_retried() {
+		// Provider HTTP 400 surfaces as `InvalidRequest` (router
+		// `status_error`); the turn retry predicate covers only
+		// transient codes, so even an error mentioning
+		// `reasoning_effort` must end the turn after one call.
+		struct RejectingModel {
+			calls: Arc<Mutex<usize>>,
+			seen: Arc<Mutex<Vec<(Option<String>, Option<u64>)>>>,
+		}
+		#[async_trait::async_trait]
+		impl ModelGateway for RejectingModel {
+			async fn stream(
+				&self,
+				request: ModelRequest<'_>,
+				_cancel: CancelSignal,
+				_on_delta: DeltaCallback,
+			) -> Result<ModelResponse> {
+				*self.calls.lock().expect("calls") += 1;
+				self.seen
+					.lock()
+					.expect("seen")
+					.push((request.thinking_level.clone(), request.max_output_tokens));
+				Err(ApiError::new(ErrorCode::InvalidRequest, "unsupported reasoning_effort value"))
+			}
+
+			async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+				Ok(Vec::new())
+			}
+		}
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let calls = Arc::new(Mutex::new(0usize));
+		let seen = Arc::new(Mutex::new(Vec::new()));
+		let host = AppHost::new(
+			Arc::new(MemorySessionLog::default()),
+			Arc::new(RejectingModel { calls: Arc::clone(&calls), seen: Arc::clone(&seen) }),
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		);
+		let created = host.execute("session.create", json!({})).await.expect("create session");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		host.execute(
+			"turn.prompt",
+			json!({
+				"session_id": session_id,
+				"prompt_id": "p1",
+				"text": "hi",
+				"model": "m",
+				"thinking_level": "  high  ",
+				"max_output_tokens": 42
+			}),
+		)
+		.await
+		.expect("prompt");
+		wait_for_terminal(&sink_events, 1).await;
+		assert_eq!(*calls.lock().expect("calls"), 1, "invalid request must not be retried");
+		assert_eq!(
+			*seen.lock().expect("seen"),
+			vec![(Some("high".to_string()), Some(42))],
+			"trimmed per-prompt fields reach the gateway"
+		);
+		let finished = sink_events.lock().expect("events").iter().find_map(|event| match event {
+			AgentEvent::TurnFinished { status, .. } => Some(*status),
+			_ => None,
+		});
+		assert_eq!(finished, Some(TurnStatus::Failed));
 		host.shutdown().await;
 	}
 
