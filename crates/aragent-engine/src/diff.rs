@@ -33,9 +33,10 @@ impl DiffOp<'_> {
 ///
 /// Fallback-free bounded Myers (not Patience): `similar` 3.2's `Myers`
 /// is Git-style bounded/non-minimal on hard inputs, trading a shortest
-/// edit script for bounded work; small inputs match the old LCS core's
-/// minimal script and repeated lines (braces, blanks) stay deterministic
-/// where Patience's unique-line anchors can produce larger hunks.
+/// edit script for bounded work; inputs below the 256-edit heuristic
+/// threshold match the old LCS core's minimal script, and repeated
+/// lines (braces, blanks) stay deterministic where Patience's
+/// unique-line anchors can produce larger hunks.
 /// Work is bounded instead of the old O(n*m) LCS table, which removes
 /// the >1M-product index-zip fallback that misaligned shifted tails.
 /// A `Replace` op maps to all deletes then all inserts, matching the
