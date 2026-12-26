@@ -842,6 +842,7 @@ pub trait WorkspaceResolver: Send + Sync {
 	/// Host shutdown: drop every retained workspace bundle/kernel.
 	/// Default: retain nothing.
 	async fn dispose_all(&self) {}
+}
 
 #[async_trait]
 pub trait ModelGateway: Send + Sync {
