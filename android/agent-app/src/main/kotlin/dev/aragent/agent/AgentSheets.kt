@@ -182,7 +182,7 @@ private fun PromptCardShell(
             )
             if (showStripe) {
                 // Overlay with matchParentSize: no intrinsic measurement of
-                // the child tree (BlockStack is a SubcomposeLayout).
+                // the child tree.
                 Box(modifier = Modifier.matchParentSize()) {
                     LeftStripe(
                         color = stripeColor ?: statusColors.warning,

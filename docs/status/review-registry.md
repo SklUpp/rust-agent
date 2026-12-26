@@ -41,10 +41,11 @@ Items below remain the historical ledger; check code before acting.
 ## Wave A/B package status (2026-12-25, HEAD after `2ce6b9e7`)
 
 Verified-fixed in the next reviewed batch (A0/A1/B2/B3):
-- A1 prelude split (`be01293d`/`ca641406`): `prelude_core.py` +
-  `prelude_bridge.py`, runtime `PI_TOOL_BRIDGE_URL` gating, merged
-  child env propagated into startup prelude executions, PATH-safe
-  runtime tests; old prelude rows above are historical.
+- A1 prelude split (`be01293d`/`ca641406`), **superseded by Q4**:
+  `prelude_core.py` + `prelude_bridge.py` and runtime
+  `PI_TOOL_BRIDGE_URL` gating were intermediate; Q4 (2026-12-27) deleted
+  `prelude_bridge.py` and all bridge env/plumbing, leaving pure-Python
+  `prelude_core.py` only. Old prelude rows above are historical.
 - A0 bridge/status (`9e496bc4`/`34f931c4`/`04cbf42b`): bounded
   priority-reserved `EventQueue`, non-blocking `emit`, engine
   `status_view_with_timeout` 2s bound, VM `overflowProbeEligible`
@@ -332,8 +333,9 @@ old bullets as open):
 - Bridge blocking send under `pending.lock()` + `#[cfg(android)]` log gate
   (A0 `9e496bc4`/`34f931c4`; non-blocking `EventQueue::try_push`, log module
   unconditional `store/blob.rs:280`).
-- Eval magic policy bypass (A6 + D2=A `8a2125ec`; tabular `DENIED_EVAL_MAGICS`
-  `policy.rs:941`, runner `_DENIED_MAGICS`/hint `runner.py:273,620,658`).
+- Eval magic policy bypass (A6 + D2=A `8a2125ec`; **final Q4 2026-12-27**:
+  the IPython magic parser/registry and `DENIED_EVAL_MAGICS` were removed;
+  `runner.py` is pure Python and shell/file magics are denied structurally).
 - `read.offset` 0-based schema vs 1-based impl (A7 D3=C `e7f2b302`/`348b5742`/
   `fc2f80f7`; schema `read.rs:368-385`, workspace `workspace.rs:296`).
 - Journal per-event `sync_data` (journal flush fix `54a24a4f`/`8e36be0b`;

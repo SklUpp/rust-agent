@@ -19,6 +19,8 @@ import dev.aragent.core.ui.ActionRow
 import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentSpacingTokens
+import dev.aragent.core.ui.normalizedFontWeight
+import dev.aragent.core.ui.systemFontWeightAdjustment
 
 /**
  * Side navigation menu replacing the old three-dot status-bar menu.
@@ -54,7 +56,7 @@ internal fun AgentSidebar(
                 Text(
                     text = stringResource(R.string.app_title),
                     style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = normalizedFontWeight(FontWeight.SemiBold, systemFontWeightAdjustment()),
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(

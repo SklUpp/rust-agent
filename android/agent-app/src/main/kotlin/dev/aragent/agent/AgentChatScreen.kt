@@ -128,6 +128,8 @@ import dev.aragent.core.ui.AragentDimens
 import dev.aragent.core.ui.AragentStripeColors
 import dev.aragent.core.ui.LocalBlockMaxHeight
 import dev.aragent.core.ui.LocalAragentStripeColors
+import dev.aragent.core.ui.normalizedFontWeight
+import dev.aragent.core.ui.systemFontWeightAdjustment
 import androidx.compose.ui.unit.Dp
 
 @Composable
@@ -1640,7 +1642,7 @@ private fun TimelineNotice(message: ChatMessage) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = normalizedFontWeight(FontWeight.SemiBold, systemFontWeightAdjustment()),
             )
             SelectionContainer(modifier = Modifier.weight(1f)) {
                 Text(

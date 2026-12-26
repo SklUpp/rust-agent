@@ -52,11 +52,10 @@ Prototype.html` (интерактивный HTML). Полный предыдущ
 сборки блока, где различия инструментов задаются небольшими
 адаптациями (данные/слоты/политика), а не копированием вёрстки.
 
-- Базовые примитивы `core/ui`: `BlockStack` (связанная стопка с общей
-  рамкой/разделителями), `BlockSlot` (роль Input/Output/Error/Meta и
+- Базовые примитивы `core/ui`: `BlockSlot` (роль Input/Output/Error/Meta и
   заливка), `ScrollableBlockBody` (wrap + вертикальный скролл с капом
   `LocalBlockMaxHeight` и порогом вложенного скролла), `BlockViewerButton`
-  (48dp viewer в углу).
+  (48dp viewer в углу). `BlockStack` удалён в Wave 1 (историческое имя).
 - Общие части блока: шапка `Icon + Name`, однострочный обрезанный
   контейнер превью/команды/facts, развёрнутое тело с переносом, общий
   viewer. Различия — иконка/имя/контент-слоты/цвет контура/обработчик
@@ -68,19 +67,21 @@ Prototype.html` (интерактивный HTML). Полный предыдущ
 - **Факт (2026-12-26, `171dadd7`):** `core/ui/BlockContainers.kt` и
   `Tokens.kt` (`blockMaxHeight = 280.dp`, `LocalBlockMaxHeight`) добавлены
   и интегрированы: тул-/thinking-карточки в `core/chat-ui` переведены на
-  `BlockStack`/`BlockSlot`/`ScrollableBlockBody`/`UnifiedBlockCard`
-  (`9fea897f`, `dbf52471`), текст агента — bare `BlockSlot` (`fdd975a2`),
+  `BlockSlot`/`ScrollableBlockBody`/`UnifiedBlockCard`
+  (`BlockStack` использовался при интеграции `9fea897f`/`dbf52471`, позже
+  удалён в Wave 1), текст агента — bare `BlockSlot` (`fdd975a2`),
   `AgentChatScreen` прокидывает `blockMaxHeight` и `stripeColors`.
   Остаточные расхождения прототипа/плана перечислены в §2.
 
 ### 1.1 Плоская модель тул-блока (supersedes связанные контейнеры)
 
-- **Факт (`e15c346c`):** тул-блок — плоская модель `UnifiedBlockCard(flat =
-  true)`: без внешней скруглённой карточки/рамки; развёрнутое тело —
-  прямой вложенный левый рельс 2dp (~11dp inset) на поверхности чата,
-  output-слоты прозрачны (`LocalBlockFlatBody`); failed — прямой красный
-  рельс + красный title/icon вместо полной рамки. `BlockStack`/`BlockSlot`
-  остаются примитивами (approval preview использует их).
+- **Факт (`e15c346c`, уточнено Wave 1):** тул-блок — плоская модель
+  `UnifiedBlockCard(bordered = false)`: без внешней скруглённой карточки/рамки;
+  развёрнутое тело — прямой вложенный левый рельс 2dp (~11dp inset) на
+  поверхности чата, output-слоты прозрачны (`LocalBlockFlatBody`); failed —
+  прямой красный рельс + красный title/icon вместо полной рамки.
+  `BlockSlot` остаётся примитивом; `BlockStack` удалён, `ApprovalArgsPreview`
+  использует `Surface`.
 - **Свёрнуто**: одна строка шапки; вторичная подсказка/превью обрезается
   с ellipsis (`OneLinePreviewText`), длинные аргументы шапки — clip.
 - **Развёрнуто**: input уходит под шапку на всю ширину, текст
@@ -158,9 +159,9 @@ Prototype.html` (интерактивный HTML). Полный предыдущ
   тул-контейнеров (§1.1: у тулов горизонтального скролла нет).
 - **Единый контейнерный транскрипт (подтверждено 2026-12-26):** все блоки
   хода — thinking, tool-блоки, список actions, обычный текст агента и
-  спец-блоки — являются контейнерами на общем примитиве (`BlockStack`/
-  `BlockSlot`/`ScrollableBlockBody`), чтобы анимация между контейнерами
-  инструментов/actions и текстом делалась одной механикой.
+  спец-блоки — являются контейнерами на общем примитиве (`BlockSlot`/
+  `ScrollableBlockBody`; `BlockStack` удалён в Wave 1), чтобы анимация
+  между контейнерами инструментов/actions и текстом делалась одной механикой.
   - Текст агента — **bare-контейнер** (`bounded=false`, wrap, без
     ограничения высоты); thinking/tool — bounded scroll с
     `LocalBlockMaxHeight`.
@@ -173,8 +174,8 @@ Prototype.html` (интерактивный HTML). Полный предыдущ
     архитектурная политика, а не замена замеров плавности.
   - Границы, рамки и заливки контейнеров (особенно bare-контейнера
     текста) — **отдельный проход проектирования**; текущие
-    `BlockSlot`/`BlockStack` уже умеют опциональные fill/border, но
-    финальные правила для текста не фиксируются этим документом.
+    `BlockSlot` уже умеет опциональные fill/border (а `BlockStack` удалён),
+    но финальные правила для текста не фиксируются этим документом.
 
 ### 1.4 Факты: компактный инвентарь (Цель)
 
@@ -237,9 +238,10 @@ design-patterns); пустые/default значения не рендерятс�
 
 ## 2. Цель vs Факт: что уже есть, что pending
 
-- **Факт (2026-12-26, рабочее дерево):** добавлены общие примитивы
-  `core/ui/BlockContainers.kt` (`BlockStack`, `BlockSlot`,
-  `ScrollableBlockBody`, `BlockViewerButton`) и токен
+- **Факт (2026-12-26, рабочее дерево; `BlockStack` удалён в Wave 1):**
+  добавлены общие примитивы
+  `core/ui/BlockContainers.kt` (`BlockSlot`, `ScrollableBlockBody`,
+  `BlockViewerButton`) и токен
   `AragentDimens.blockMaxHeight = 280.dp` / `LocalBlockMaxHeight`;
   `FullScreenDialog` и viewer-путь в `ChatToolCards.kt` уже есть;
   `ToolRun.isError/errorCode` и `isBenignSkip()` (`ChatModels.kt:119`)
@@ -270,9 +272,9 @@ design-patterns); пустые/default значения не рендерятс�
   `docs/Chat Containers Interactive Prototype.html` (чинимый
   интерактивный HTML; старый вариант `(1).html` рядом как история);
   тул- и thinking-карточки в `android/core/chat-ui` уже переведены на
-  общие `BlockStack`/`BlockSlot`/`ScrollableBlockBody`/`UnifiedBlockCard`
-  (`9fea897f`), в `BlockStack` учтены видимые дети, RTL-выравнивание и
-  zero-height (`dbf52471`). В рабочем дереве добавлена settings-ready
+  общие `BlockSlot`/`ScrollableBlockBody`/`UnifiedBlockCard`
+  (`9fea897f`; `BlockStack` из этой интеграции удалён в Wave 1, RTL- и
+  zero-height фиксы `dbf52471` сохранены в актуальной реализации). В рабочем дереве добавлена settings-ready
   палитра полос `AragentStripeColors`/`LocalAragentStripeColors` с
   проводкой `AragentTheme(stripeColors = …)` и
   `AgentChatScreen(stripeColors = …)`; прототип синхронизирован
@@ -426,10 +428,10 @@ Future-работа по out-of-workspace absolute-path — отдельный �
   clip без ellipsis; развёрнуто — под шапкой на всю ширину, wrap +
   вертикальный скролл до `LocalBlockMaxHeight` (default 280dp, проводка
   в `AgentChatScreen`, позже из настроек); в тул-контейнерах
-  горизонтального скролла нет. **Уточнение (`e15c346c`):** тул-карточки
-  переведены на плоскую модель (`UnifiedBlockCard(flat=true)`, прямой
-  левый рельс 2dp, прозрачные output-слоты); свёрнутое превью —
-  ellipsis (`OneLinePreviewText`); `BlockStack` остаётся примитивом.
+  горизонтального скролла нет. **Уточнение (`e15c346c`, Wave 1):**
+  тул-карточки переведены на плоскую модель (`UnifiedBlockCard(bordered =
+  false)`, прямой левый рельс 2dp, прозрачные output-слоты); свёрнутое
+  превью — ellipsis (`OneLinePreviewText`); `BlockStack` удалён.
 - **D-UI-3:** viewer — всегда в углу развёрнутого блока, 48dp,
   `FullScreenDialog`; stop-кнопка — только в композере, в карточке её и
   статусных подписей нет. **Уточнение (`e15c346c`):** viewer показывается

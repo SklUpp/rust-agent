@@ -16,9 +16,9 @@ Inputs: `docs/status/consolidated-audit-and-research.md` (§10 authoritative),
 Authored by PlannerGlobalPlan, reconciled against HEAD
 `23081d4b3cc32fc2d2ee02a66d6d5aa0da7e06d1` (2026-12-25), updated after two
 self-review passes (first REQUEST-CHANGES findings applied, final APPROVE).
-Current pushed HEAD is `76021cbe` (docs/CI references after single-workflow
-consolidation); the UI alignment batch `e15c346c` and formatter/CI style
-commits are below it (see §Current status). The prior pushed green
+Latest pushed HEAD is `55ae12ff61` (Wave 0–1 tail batch, 2026-12-27); the
+UI alignment batch `e15c346c` and formatter/CI style commits are below it
+(see §Current status and `unified-continuation-plan.md`). The prior pushed green
 `51844d52` (DataStore test import fix) sat on top of `04363151` (docs
 status), `c9c2ba87` (docs/C8 audit), `7306be09` (C4b review fixes),
 `7a98f440` (C4b) and `bbe346d8` (L10b remainder), on top of `67afa32c`;
@@ -357,9 +357,13 @@ Verified state:
 - Order: before B1 (shared `protocol.rs`/`engine.rs`). Risk: channel
   semantics vs Kotlin `EventBatch`; Binder batch cap.
 
-### A1. Split prelude (do not delete) — DONE (`be01293d`, `ca641406`)
+### A1. Split prelude (do not delete) — DONE (`be01293d`, `ca641406`), superseded by Q4
+- **Current state (Q4, 2026-12-27):** `prelude_bridge.py` and
+  `PI_TOOL_BRIDGE_URL` plumbing were removed; the eval runner is pure
+  Python and `prelude_core.py` is the only prelude shipped. The historical
+  A1 split below is retained for traceability.
 - Files: `crates/aragent-android/src/eval_kernel/runners/prelude.py` →
-  new `prelude_core.py` + `prelude_bridge.py`;
+  new `prelude_core.py` + `prelude_bridge.py` (bridge file later deleted);
   `crates/aragent-android/src/eval_kernel/languages.rs` (`PY_PRELUDE_CORE`/
   `PY_PRELUDE_BRIDGE`, `BRIDGE_URL_ENV`, `bridge_prelude_enabled`,
   `ScriptAssets`); `eval_kernel/kernel.rs` (`build_child_env`, startup
@@ -835,7 +839,7 @@ Verified state:
   `ced693d5`/`3c861e24`; C6 `8fbea7c5`; C8 eval dead items `06e25083`;
   C2 Typed IPC `46661fb1`/`3b69663a`; C3 thin ViewModel
   `369de2b1`/`a471a60c`/`242c61b7`; chat-container refactor
-  `9fea897f`/`dbf52471` (unified tool/thinking cards on BlockStack,
+  `9fea897f`/`dbf52471` (unified tool/thinking cards on shared BlockSlot primitives; BlockStack removed in Wave 1,
   visible-children/RTL fixes). Reference prototype confirmed —
   `docs/Chat Containers Interactive Prototype.html` (UI follows it as
   reference; prototype-only chrome excluded; `apply_patch` rendered as

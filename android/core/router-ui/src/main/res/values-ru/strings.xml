@@ -1,5 +1,48 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="router_status_working">Работает</string>
+    <string name="router_status_running">Запущен</string>
+    <string name="router_status_stopped">Остановлен</string>
+    <string name="router_status_description">Статус роутера: %1$s</string>
+    <string name="router_port_value">Порт %1$d</string>
+
+    <string name="router_action_start">Запустить</string>
+    <string name="router_action_stop">Остановить</string>
+    <string name="router_action_open_in_browser">Открыть в браузере</string>
+    <string name="router_action_panel_back">Назад в панели</string>
+    <string name="router_action_show_details">Подробнее</string>
+    <string name="router_action_hide_details">Скрыть подробности</string>
+    <string name="router_action_copy_url">Копировать URL</string>
+    <string name="router_action_copied_url">URL скопирован</string>
+    <string name="router_action_reload_panel">Обновить панель</string>
+    <string name="router_action_refresh_status">Обновить статус</string>
+    <string name="router_action_more">Дополнительные действия</string>
+    <string name="router_action_retry">Повторить</string>
+    <string name="router_action_start_router">Запустить роутер</string>
+
+    <string name="router_empty_title">Роутер остановлен</string>
+    <string name="router_empty_subtitle">Запустите локальный роутер, чтобы управлять OAuth-аккаунтами, API-ключами и маршрутизацией моделей.</string>
+
+    <string name="router_panel_crashed_title">Панель роутера закрылась с ошибкой</string>
+    <string name="router_panel_crashed_message">Встроенная панель перестала отвечать. Обновите её, чтобы восстановить соединение.</string>
+    <string name="router_panel_load_failed_title">Панель роутера недоступна</string>
+    <string name="router_panel_load_failed_message">Не удалось загрузить панель. Убедитесь, что роутер всё ещё запущен, и повторите попытку.</string>
+    <string name="router_panel_http_failed_title">Ошибка панели роутера</string>
+    <string name="router_panel_http_failed_message">Роутер вернул HTTP %1$d для страницы управления.</string>
+    <string name="router_panel_url_rejected_title">Адрес панели отклонён</string>
+    <string name="router_panel_url_rejected_message">Роутер сообщил адрес, который не является локальной панелью управления. Обновите статус или перезапустите роутер.</string>
+
+    <string name="router_callback_port">%1$s:%2$d</string>
+    <string name="router_callback_bound">%1$s: порт обратного вызова %2$d привязан</string>
+    <string name="router_callback_unbound">%1$s: порт обратного вызова %2$d не привязан</string>
+    <string name="router_callback_error">%1$s: порт обратного вызова %2$d сообщил об ошибке</string>
+
+    <string name="router_error_unavailable">Служба роутера недоступна. Проверьте, что агент запущен, и повторите попытку.</string>
+    <string name="router_error_config_unavailable">Конфигурация роутера недоступна. Перезагрузите настройки агента и повторите попытку.</string>
+    <string name="router_error_start_failed">Не удалось запустить роутер.</string>
+    <string name="router_error_stop_failed">Не удалось остановить роутер.</string>
+    <string name="router_error_not_ready">Роутер не сообщил базовый URL запущенного сервиса.</string>
+
     <string name="router_opencode_key_title">Ключ OpenCode Go API</string>
     <string name="router_opencode_key_present">Ключ задан; он применится при следующем запуске роутера.</string>
     <string name="router_opencode_key_absent">Ключ не задан; плагин OpenCode Go отключён.</string>

@@ -334,8 +334,8 @@ override возможен параметром `AragentTheme(toolSyntaxColors = 
   и виден в настройках.
 
 - **Шаблонный UI, не набор реализаций.** Блоки строятся на общих
-  примитивах `core/ui`: `BlockStack`, `BlockSlot`,
-  `ScrollableBlockBody`, `BlockViewerButton`, `LocalBlockMaxHeight`.
+  примитивах `core/ui`: `BlockSlot`, `ScrollableBlockBody`,
+  `BlockViewerButton`, `LocalBlockMaxHeight` (`BlockStack` удалён в Wave 1).
   Шапка (`Icon + Name`), однострочный обрезанный контейнер и
   развёрнутое тело общие; различия инструментов — маленькие адаптации
   (иконка/заголовок/контент-слоты/цвет контура/viewer), не копипаст
@@ -348,10 +348,10 @@ override возможен параметром `AragentTheme(toolSyntaxColors = 
   wrap + вертикальный скролл с капом `LocalBlockMaxHeight`
   (default 280dp; проводка — `AgentChatScreen(blockMaxHeight)`).
   Горизонтального скролла внутри тул-контейнеров нет.
-  *(Superseded `e15c346c`: плоское тело `UnifiedBlockCard(flat=true)` с
+  *(Superseded `e15c346c`: плоское тело `UnifiedBlockCard(bordered=false)` с
   прямым левым рельсом 2dp, прозрачные output-слоты; свёрнутое превью —
-  ellipsis `OneLinePreviewText`, длинные аргументы шапки — clip; см.
-  «Факт (2026-12-27...)» в конце этого раздела.)*
+  ellipsis `OneLinePreviewText`, длинные аргументы шапки — clip; `BlockStack`
+  позже удалён в Wave 1; см. «Факт (2026-12-27...)» в конце этого раздела.)*
 - Viewer-иконка — всегда в углу развёрнутого блока, тач-цель 48dp,
   открывает `FullScreenDialog`. Stop/status-текста в карточке нет:
   stop — только в композере. *(Superseded `e15c346c`: viewer показывается
@@ -403,10 +403,11 @@ override возможен параметром `AragentTheme(toolSyntaxColors = 
   wrap (правило ответов, не тул-контейнеров).
 - **Факт (2026-12-27, UI-батч `e15c346c`, уточняет/перекрывает §18 выше):**
   тул-карточки (в списке и standalone) переведены на плоскую модель
-  `UnifiedBlockCard(flat = true)`: без внешней скруглённой карточки/рамки;
+  `UnifiedBlockCard(bordered = false)`: без внешней скруглённой карточки/рамки;
   раскрытое тело — прямой вложенный левый рельс 2dp (~11dp inset), failed —
   прямой красный рельс вместо полной рамки; output-слоты прозрачны
-  (`LocalBlockFlatBody`), `BlockStack` остаётся примитивом. Viewer `[↗]`
+  (`LocalBlockFlatBody`); `BlockStack` удалён, `ApprovalArgsPreview` живёт
+  на `Surface`. Viewer `[↗]`
   показывается только при реальном переполнении/обрезке
   (`hasViewerAction && (scrollMaxValue > 0 || truncated)`), короткие однострочные блоки hide; полный текст
   открывается и тапом по телу. Thinking: заголовок/preview/тело курсивом,
