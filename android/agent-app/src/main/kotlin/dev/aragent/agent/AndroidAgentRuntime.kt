@@ -13,7 +13,9 @@ import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -451,7 +453,7 @@ internal class AndroidAgentRuntime(
         }
     }
 
-    private suspend fun cleanupLocked() {
+    private suspend fun cleanupLocked() = withContext(NonCancellable) {
         routerLifecycle++
         routerStartJob?.cancel()
         routerStartJob = null

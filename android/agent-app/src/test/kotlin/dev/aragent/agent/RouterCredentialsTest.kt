@@ -17,7 +17,7 @@ class RouterCredentialsTest {
 
     @Test
     fun loopbackKeysAreGeneratedOnceAndStoredAsPlaintext() = runBlocking {
-        val store = FakePreferencesDataStore()
+        val store = RouterCredentialsFakeDataStore()
         val credentials = RouterCredentials(store)
 
         val apiKey = credentials.apiKey()
@@ -36,7 +36,7 @@ class RouterCredentialsTest {
 
     @Test
     fun existingPlaintextLoopbackKeyIsKept() = runBlocking {
-        val store = FakePreferencesDataStore(
+        val store = RouterCredentialsFakeDataStore(
             emptyPreferences().toMutablePreferences().apply {
                 this[stringPreferencesKey("api_key")] = "existing-plaintext-key"
             },
@@ -52,7 +52,7 @@ class RouterCredentialsTest {
         // path cannot decrypt, so the value is regenerated and
         // rewritten as plaintext; on a device the blob decrypts
         // and the same key is migrated to plaintext instead.
-        val store = FakePreferencesDataStore(
+        val store = RouterCredentialsFakeDataStore(
             emptyPreferences().toMutablePreferences().apply {
                 this[stringPreferencesKey("management_secret")] = "aXY=:Y2lwaGVy"
             },
@@ -67,14 +67,14 @@ class RouterCredentialsTest {
 
     @Test
     fun openCodeKeyDefaultsToEmptyWhenUnset() = runBlocking {
-        val credentials = RouterCredentials(FakePreferencesDataStore())
+        val credentials = RouterCredentials(RouterCredentialsFakeDataStore())
 
         assertEquals("", credentials.openCodeKey())
     }
 }
 
 /** In-memory [DataStore] fake for pure JVM credential tests. */
-private class FakePreferencesDataStore(
+private class RouterCredentialsFakeDataStore(
     initial: Preferences = emptyPreferences(),
 ) : DataStore<Preferences> {
     private val state = MutableStateFlow(initial)

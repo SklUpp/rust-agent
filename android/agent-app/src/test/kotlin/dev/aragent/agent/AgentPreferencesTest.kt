@@ -98,19 +98,18 @@ class AgentPreferencesTest {
     }
 
     @Test
-    fun undecryptableStoredApiKeyIsRegeneratedInMemoryOnly() = runTest {
+    fun colonFreeStoredApiKeyIsServedAsPlaintext() = runTest {
         val store = FakePreferencesDataStore()
         val key = stringPreferencesKey("api_key")
         store.edit { it[key] = "no-separator" }
         val credentials = RouterCredentials(store)
 
-        // No AndroidKeyStore on the JVM: encrypt fails and the generated
-        // key (legacy behavior) is served from the memory cache only.
-        val generated = credentials.apiKey()
+        // Loopback keys are plaintext now; colon-free values are never
+        // interpreted as Keystore blobs and stay unchanged.
+        val served = credentials.apiKey()
 
-        assertEquals(64, generated.length)
-        assertTrue(generated.all { it in '0'..'9' || it in 'a'..'f' })
-        assertEquals(generated, credentials.apiKey())
+        assertEquals("no-separator", served)
+        assertEquals("no-separator", credentials.apiKey())
         assertEquals("no-separator", store.data.first()[key])
     }
 }
