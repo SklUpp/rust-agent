@@ -91,7 +91,7 @@ import kotlinx.coroutines.delay
 import dev.aragent.core.chatui.ApprovalArgsPreview
 import dev.aragent.core.ui.LeftStripe
 import dev.aragent.core.ui.AragentAlertDialog
-import dev.aragent.core.chatui.stripeAwareShape
+import dev.aragent.core.ui.stripeAwareShape
 
 /**
  * Ticking waiting-age tag for a pending approval/ask: `waiting Ns` below a

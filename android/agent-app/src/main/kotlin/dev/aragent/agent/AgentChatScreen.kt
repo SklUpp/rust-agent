@@ -115,7 +115,7 @@ import dev.aragent.core.chatui.R as SharedR
 import dev.aragent.core.ui.LeftStripe
 import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.formatRelativeAge
-import dev.aragent.core.chatui.stripeAwareShape
+import dev.aragent.core.ui.stripeAwareShape
 import dev.aragent.core.chatui.TodoStatusIcon
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy

@@ -151,7 +151,7 @@ fun RouterScreen(
     }
     val portDescription = stringResource(R.string.router_port_value, state.expectedPort)
     val statusDotColor = when {
-        state.busy -> MaterialTheme.colorScheme.tertiary
+        state.busy -> statusColors.warning
         state.running -> statusColors.success
         state.error != null -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.outline

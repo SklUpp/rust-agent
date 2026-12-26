@@ -45,9 +45,6 @@ data class AragentExtendedColors(
     val userMessageBg: Color,
     val userMessageText: Color,
     val selectionBg: Color,
-    val toolPendingBg: Color,
-    val toolSuccessBg: Color,
-    val toolErrorBg: Color,
     val toolOutput: Color,
     val dim: Color,
     val thinkingText: Color,
@@ -98,9 +95,6 @@ private val DarkExtended = AragentExtendedColors(
     userMessageBg = Color(0xFF1C1C1C),
     userMessageText = Color(0xFFF2F2F2),
     selectionBg = Color(0xFF171717),
-    toolPendingBg = Color(0xFF1D2129),
-    toolSuccessBg = Color(0xFF161A1F),
-    toolErrorBg = Color(0xFF291D1D),
     toolOutput = Color(0xFFB3B3B3),
     dim = Color(0xFF737373),
     thinkingText = Color(0xFFA3A3A3),
@@ -127,9 +121,6 @@ private val LightExtended = AragentExtendedColors(
     userMessageBg = Color(0xFFE8E8E8),
     userMessageText = Color(0xFF1C1C1C),
     selectionBg = Color(0xFFDDE4EA),
-    toolPendingBg = Color(0xFFEDF0F6),
-    toolSuccessBg = Color(0xFFE8F0E8),
-    toolErrorBg = Color(0xFFF7E6E6),
     toolOutput = Color(0xFF4A5059),
     dim = Color(0xFF767676),
     thinkingText = Color(0xFF5A5F66),
@@ -335,6 +326,14 @@ private val AragentShapes = Shapes(
  *
  * [toolSyntaxColors] optionally overrides the tool-card syntax palette
  * (see [ToolSyntaxColors]); `null` derives it from the active scheme.
+ *
+ * Token system (single provider below): this function is the only place
+ * that installs the `Local*Tokens`/`Local*Colors` composition locals —
+ * [LocalStatusColors], [LocalAragentColors], [LocalToolSyntaxColors],
+ * `LocalAragentSpacingTokens` and `LocalAragentDimensTokens`. Active UI
+ * (core/chat-ui, agent-app, router-ui) reads those locals; the plain
+ * `AragentSpacingTokens`/`AragentDimensTokens` objects remain only as
+ * frozen `:app`/legacy-feature compatibility getters (see Tokens.kt).
  */
 @Composable
 fun AragentTheme(

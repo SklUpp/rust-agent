@@ -2,10 +2,7 @@ package dev.aragent.core.chatui
 
 import android.graphics.BitmapFactory
 import android.util.Base64
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -86,7 +83,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -104,7 +100,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.Dp
 import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
@@ -136,26 +131,6 @@ import kotlin.math.roundToInt
  */
 internal fun toolElapsedLabel(tool: ToolRun): String? =
     if (tool.running || tool.isError) null else toolPillLabel(tool, nowMs = 0L)
-
-
-/** Container shape for a block carrying a leading stripe: while
- *  the stripe is [active] the start corners square off (0dp) so the
- *  stripe meets a flush wall, and the end corners keep [radius]; when
- *  inactive every corner is [radius]. The start corner animates
- *  between the two so toggling the stripe (e.g. a session row becoming
- *  current) squares/rounds smoothly. Apply at container [Surface]/
- *  clip sites whose content has a real leading stripe; inset stripe
- *  bars inside a row (thinking header) have no container shape and
- *  do not use this. */
-@Composable
-fun stripeAwareShape(active: Boolean, radius: Dp = 14.dp): Shape {
-    val start by animateDpAsState(
-        targetValue = if (active) 0.dp else radius,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "stripe-corner",
-    )
-    return RoundedCornerShape(topStart = start, bottomStart = start, topEnd = radius, bottomEnd = radius)
-}
 
 /** Header title style for a tool card: the `think` tool renders italic
  *  (mirroring the inline thinking block); every other tool keeps [base]. */

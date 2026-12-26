@@ -1,6 +1,9 @@
 package dev.aragent.core.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.selection.selectable
@@ -35,10 +38,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -117,7 +122,7 @@ fun AragentPill(
 fun LeftStripe(
     color: Color,
     modifier: Modifier = Modifier,
-    verticalInset: Dp = 4.dp,
+    verticalInset: Dp = LocalAragentSpacingTokens.current.xs,
     rounded: Boolean = true,
 ) {
     Box(
@@ -130,6 +135,26 @@ fun LeftStripe(
     )
 }
 
+/** Container shape for a block carrying a leading stripe: while
+ *  the stripe is [active] the start corners square off (0dp) so the
+ *  stripe meets a flush wall, and the end corners keep [radius]; when
+ *  inactive every corner is [radius]. The start corner animates
+ *  between the two so toggling the stripe (e.g. a session row becoming
+ *  current) squares/rounds smoothly. Apply at container [Surface]/
+ *  clip sites whose content has a real leading stripe; inset stripe
+ *  bars inside a row (thinking header) have no container shape and
+ *  do not use this. Default [radius] is the card radius
+ *  (`MaterialTheme.shapes.medium`/`small`, 14dp in [AragentTheme]). */
+@Composable
+fun stripeAwareShape(active: Boolean, radius: Dp = 14.dp): Shape {
+    val start by animateDpAsState(
+        targetValue = if (active) 0.dp else radius,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "stripe-corner",
+    )
+    return RoundedCornerShape(topStart = start, bottomStart = start, topEnd = radius, bottomEnd = radius)
+}
+
 /** Colour-only status marker that still exposes its state to accessibility. */
 @Composable
 fun StatusDot(
@@ -139,7 +164,7 @@ fun StatusDot(
 ) {
     Box(
         modifier = modifier
-            .size(8.dp)
+            .size(LocalAragentSpacingTokens.current.sm)
             .clip(CircleShape)
             .background(color)
             .then(
@@ -580,7 +605,7 @@ fun LoadingRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.md),
     ) {
-        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+        CircularProgressIndicator(modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd), strokeWidth = 2.dp)
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
