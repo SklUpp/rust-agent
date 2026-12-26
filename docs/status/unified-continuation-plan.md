@@ -1,5 +1,5 @@
 ---
-title: "Unified continuation plan Q1-Q6, Waves 0-4 (2026-12-27)"
+title: "Waves 1.5-4 implementation plan: Core Hardening, fastproot Linux Env, OMP slice (2026-12-27)"
 kind: status
 status: active
 date: 2026-12-27
@@ -7,284 +7,256 @@ updated: 2026-12-27
 domain: cross-platform
 ---
 
-# Unified continuation plan — Q1–Q6, Waves 0–4
+# Implementation plan — Waves 1.5 → 4 (Core Hardening, fastproot Linux Env, targeted OMP slice)
 
-Repo record of the user-provided unified continuation plan of 2026-12-27.
-Scope: everything except the Wave 4 `targetSdk > 28` raise, which the user
-explicitly deferred. Implementation policy: isolated agents, up to 6
-concurrently, review gate before push.
+Repository: `rust-agent`. Task baseline: `HEAD bd8e259ec6` after Wave 0–1
+closeout. Local reference checkout for `fastproot` development is
+`~/tmp/fastproot` (never vendored into this repo).
 
-Baseline: HEAD `392f62d9` at the time of recording, which already includes
-`e15c346c` ("fix(ui): align tool cards with approved mockups"). Wave 0/1
-Android items below must be re-verified against that commit before any
-reimplementation; work already present there is not duplicated.
+## Working mode (mandatory)
 
-Status of this record (updated 2026-12-27 after Wave 0/1 closeout):
-**Wave 0 and Wave 1 are closed** at HEAD `55ae12ff`/`bd8e259e` (see
-"Wave 0–1 closeout" below). Waves 2–4 remain pending until their own
-steps land them; the Wave 4 `targetSdk > 28` raise remains deferred by
-explicit user decision.
+1. Execute the plan strictly **one PR per iteration** (start with Wave 1.5,
+   then PR 2.1, PR 2.2, and so on).
+2. **Do not move to the next PR** until the current PR passes every local
+   check and is recorded with a report (what changed, tests added, gate
+   results, risks).
+3. Before each PR, briefly re-check the actual code of the touched files; do
+   not rely on assumptions.
+4. Do not re-ask fixed product decisions below. Stop and ask the user
+   **only** on a real blocker or code conflict.
 
-## 1. Fixed product decisions (do not re-ask)
+## Fixed product decisions (do not change)
 
-- **Q1 (Ask in feed):** single read-only card per
-  `docs/Chat Containers Interactive Prototype.html` (questions + hints +
-  selected options + `✓ Свой вариант:`), no second duplicate slot.
-- **Q2 (web_search):** external search with free DuckDuckGo as default
-  fallback on 404/gateway absence; keep
-  `crates/aragent-android/src/router/tls.rs` (rustls + ring + webpki-roots).
-- **Q3 (approval/ask in background):** on `onStop()` keep pending requests
-  queued (no auto-approve); reset only on timeout / turn cancel / shutdown.
-- **Q4 (eval_kernel):** session mode enabled by default
-  (`ARAGENT_EVAL_SESSION` default true); remove IPython magics and parser
-  from `runner.py` + `DENIED_EVAL_MAGICS` from `policy.rs` (pure Python).
-- **Q5 (Phase 2 contracts):** D6 = `apply_patch {input}` + permanent `patch`
-  alias; D7 = `ast_edit` stop-on-stale; D1 = FNV-1a (no new dependency);
-  `enforce_seen_lines = false` by default.
-- **Q6 (openCodeKey and AskQuestion.hint):** keep `openCodeKey` plumbing
-  from router UI to CPA plugin OpenCode Go and expose in `RouterScreen`;
-  add optional `hint` field to Rust `AskQuestion` and regenerate
-  `ProtocolDtos.kt`.
+- **Q1–Q6 (already accepted in Waves 0–1):** single read-only `Ask` card;
+  external search with free DuckDuckGo fallback (`router/tls.rs` stays);
+  pending `approval`/`ask` survive backgrounding; `eval_kernel` defaults to
+  session-mode with pure Python and no IPython magics; Phase 2: `D6 =
+  apply_patch {input}` + `patch` alias, `D7 = ast_edit` stop-on-stale,
+  `D1 = FNV-1a`, `enforce_seen_lines = false`; `openCodeKey` from
+  `RouterScreen` into the OpenCode Go CPA plugin; `AskQuestion.hint` in the
+  schema.
+- **Linux Env (B1–B5):**
+  - Engine: `fastproot` (seccomp `RET_TRAP` + `SIGSYS` + `svc` patching +
+    `libfp_preload.so`, no `ptrace`, `arm64-v8a`).
+  - Release model: open-source APK with `targetSdk 28` and
+    `useLegacyPackaging = true`.
+  - Rootfs: minimal ready `arm64` image + optional extended images loaded on
+    user request.
+  - `bash` mode: persistent shell inside `fastproot`; ordinary commands,
+    env manipulation and networking inside the isolated rootfs are allowed
+    (YOLO default + hard-deny in `BashAwarePolicy`).
+  - Projects: **local directories only** (do not use or pull in SAF).
+- **OMP target slice:** `Thinking-level UI`, `web_fetch`, `Skills`, `Rich
+  display` from `eval`, `Python-to-Tool Bridge`, `MCP`, `Subagents`,
+  `Memory`. Interactive terminal is **not** implemented until a separate
+  request.
 
-## 2. Visual audit (12 screenshots)
+## Hard architectural boundaries (violation = PR rejection)
 
-- Incomplete Russian localization (`values-ru/strings.xml` only 11 strings):
-  English leaks `Message` (composer), `waiting 2s` (AskSheet), `50 lim 50`
-  (Glob), `User selected:` (Ask feed).
-- Ask duplicate/raw output (`ChatToolCards.kt`): both `User selected: ...`
-  and `1. ...` shown.
-- Extra chevron/collapsible inside modal `AskSheet` (`AgentSheets.kt`):
-  `AskCard` renders `PromptCardShell` with chevron in bottom sheet.
-- Empty 48dp MoreVert row above every assistant answer and Thinking block
-  (`ChatTimelineComponents.kt`).
-- Write card (`ChatToolCards.kt`): header lacks filename (unlike Edit);
-  body `draft: hello from write tool` rendered bold proportional instead of
-  monospace code.
-- Mid-line clipping in `ScrollableBlockBody` (`BlockContainers.kt`): Glob
-  top line / Bash bottom line cut in half without soft fade; `[↗]` floats
-  over text on right.
-- Over-bold weight with Android 12+ Bold Text: assistant body and headers
-  overly bold due to direct `SemiBold`/`Bold` bypassing
-  `normalizedFontWeight`.
-- Bottom jump FAB (`↓ N`) overlaps right side of cards: AstGrep (`meta:`)
-  and long Todo items.
+### 1. Decoupling from the evolving `fastproot`
 
-Note: `e15c346c` (already in the baseline HEAD) touched the mockup-related
-UI files above. Which of these eight items remain open is to be confirmed
-by the Android step against current HEAD, not assumed from this list.
+`fastproot` evolves independently; never couple to its internals:
 
-## 3. Wave 0 — critical bugs, CI gates, contract sync
+- **Distribution:** pin a `fastproot` release tag + `SHA256SUMS.txt` in CI
+  and download/package the lockstep trio
+  `jniLibs/arm64-v8a/{libfastproot.so, libfastproot_loader.so,
+  libfp_preload.so}` from one release (ADR 0008: `FP_LAUNCH_ABI` validated
+  at startup). Never vendor `fastproot` C code into `rust-agent`.
+- **Contact point:** all `fastproot` interaction is isolated in one module,
+  `crates/aragent-android/src/fastproot.rs`. Only the public CLI
+  (`--clean-env`, `--kill-on-exit`, `-0`, `-r`, `-b`, `-w`, `--probe`,
+  `--doctor`) and public env (`FP_TMP_DIR`, `FP_DNS`, `FP_RESOLV_CONF`,
+  `FASTPROOT_LOADER`) are allowed.
+- **Forbidden:** reading/writing `.fp-rt-*`, `.fp-cfg-*`, `.fp-ro-*`,
+  `.fp-svc-*`, `.fp.l2s.*`, `.fp-wh`, `FpConfig`, passing `__FP_*` /
+  `FP_CFG_*`, or launching `libfastproot_loader.so` directly.
+- **Preflight and degradation:** check availability via `libfastproot.so
+  --probe` (JSON). On probe error or missing rootfs, fall back transparently
+  to `PiShellAdapter` (`brush-core`).
+- **Filesystem layout for future features (`--overlay`):**
+  `filesDir/linux/rootfs/<profile>`, `filesDir/linux/overlays/<profile>`,
+  `filesDir/linux/tmp` (separate from workspace `.aragent-tmp`).
+- **Android security and resources:** never mount `sessions/`, `router/`,
+  `config/` into the rootfs and never pass `openCodeKey`/MCP secrets into
+  guest env. Account for Phantom Process Killer (~32 processes): at most
+  1–2 active guest shells; set guest env `MAKEFLAGS=-j2`,
+  `CARGO_BUILD_JOBS=2`, `OMP_NUM_THREADS=2`. Check `p_align >= 0x4000`
+  (16 KiB) for shipped ELFs in CI.
 
-### CI (`.github/workflows/android-apk.yml`)
+### 2. Crate and budget boundaries
 
-- Add `android-unit-tests` to `agent-apk.needs`. **Done with this record.**
-- Add `-p pi-ast` to host nextest. **Done with this record.**
+- `aragent-engine` stays fully portable: **zero** dependencies on Android,
+  JNI, HTTP/reqwest, SQLite, `fastproot`, or legacy `crates/{aragent,
+  pi-agent}`.
+- `aragent-android` implements L3 adapters and the JNI bridge; respect
+  Binder budgets (`MAX_EVENT_BATCH_PARCEL_BYTES = 512 KiB`,
+  `SNAPSHOT_PARCEL_BUDGET_BYTES = 384 KiB`).
+- Do not move legacy `:core:data`, RPC, or `supervisor.rs` from `pi-agent`
+  wholesale — take only clean algorithms/parsers from legacy.
+- `eval` (`AndroidEvalKernel`) stays on native bionic Python
+  (`libaragent_py.so`), never wrapped in `fastproot`.
 
-### Android critical
+## PR roadmap (strict order)
 
-- `ChatToolCards.kt` + `ToolPresentation.kt`: `isAsk` → single read-only
-  card per prototype (Q1); add `"apply_patch" -> "ApplyPatch"` to
-  `toolDisplayName`; `TodoBodyView` counter `Row` → `FlowRow`; Write shows
-  filename in header and monospace code in body.
-- `AgentChatViewModel.kt`: `createSession()` initialize
-  `sessionStats = UiSessionStats()` instead of `null`; on
-  `assistant.message` update `totalTokens`, `cost`, `premiumRequests`,
-  `durationMs`, and set `model` in the `messageId != null` branch too.
-- `TimelineProjector.kt` + `AgentChatViewModel.kt` + `ChatToolCards.kt`:
-  propagate `duration_ms` from `TimelineItem.Tool` and live `tool.result`
-  into `ToolRun`; remove computing from `finishedAt - startedAt`.
-- `AgentService.kt` + `AndroidAgentRuntime.kt`: on notification
-  `ACTION_STOP` notify UI of stop (Stopped/Disconnected + `unbindService`)
-  so UI does not hang on dead native runtime.
-- `ModelPickerPreferences.kt`: add
-  `corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }`.
-- `RouterScreen.kt`: replace `LocalContext.current as? LifecycleOwner`
-  with `LocalLifecycleOwner.current`; hook up `saveOpenCodeKey` /
-  `clearOpenCodeKey` from `AgentChatScreen.kt` (Q6).
-- `BlockContainers.kt`: resolve conflict between outer
-  `Modifier.clickable` and `SelectionContainer` in `ScrollableBlockBody`.
-- `PythonProvisioning.kt`: do not set `done = true` when `python314.zip`
-  extraction fails.
-- `android/agent-app/src/main/res/values-ru/strings.xml` + `:core:chat-ui`
-  RU resources: translate `composer_placeholder_message`,
-  `approval_waiting_seconds/minutes`, Glob (`lim`), and remaining
-  active-screen strings.
+### Wave 1.5 — Tail closure and safety nets
 
-### Rust critical
+- **PR 1.5:**
+  1. `android/agent-app`: migrate the remaining
+     `AgentChatViewModel.applyEvent` and
+     `AskCoordinator.{onApprovalRequested, onAskRequested}` branches from
+     manual `JsonObject` handling to generated `AgentEvent`
+     (`ProtocolDtos.kt`), preserving safe skipping of unknown event types.
+  2. `crates/pi-ast`: add unit tests for tag queries / `RepoMap` for Kotlin
+     and Java; add `cargo test -p pi-ast --no-default-features --features
+     android-grammars` to `.github/workflows/android-apk.yml`.
 
-- `aragent-android/src/web_search.rs`: implement free DuckDuckGo HTML
-  fallback on 404/unavailability of `/v1/search` loopback gateway (Q2),
-  keep `tls.rs`.
-- `aragent-engine/src/diff.rs` + `tools/edit.rs`: add LF normalization in
-  `edit_context` and `replacen` fallback branch.
-- `aragent-engine/src/args.rs` + `ports.rs`: check `args.is_object()` in
-  `ensure_only_keys`; remove `max_text_bytes: usize::MAX` from
-  `ToolContext::new`.
-- `aragent-engine/src/policy.rs` + `Cargo.toml`: replace hardcoded
-  `KNOWN_TOOLS` with `shared_registry().by_name(tool)`; remove unused
-  `thiserror` from `aragent-engine/Cargo.toml`.
-- `aragent-engine/src/domain.rs` + `tools/ask.rs`: add optional
-  `hint: Option<String>` to `AskQuestion`; run
-  `python3 scripts/gen-protocol-dto.py` (Q6).
+### Wave 2 — Core Hardening + Guest-Path Seam
 
-**DoD Wave 0:** green CI (`android-unit-tests` + `pi-ast` +
-`gen-protocol-dto.py --check` + `enumerate-contracts.py --check`); tests
-for `sessionStats`, `model` during streaming, `duration_ms`, `isAsk`,
-DuckDuckGo fallback, `ACTION_STOP`.
+- **PR 2.1 (`ValidatedCall` + `Workspace` + `guest_mount`):**
+  - Introduce parse-once `prepare_call` / `ValidatedCall` for all 14 tools,
+    `ToolLimits`, `BoundedFile::Whole | TooLarge` (remove string 4 MiB
+    markers), propagate `CancelSignal` into FS operations.
+  - In `crates/aragent-android/src/paths.rs` (`ContainedRoot`) add optional
+    `guest_mount: Option<String>` (map exact `"/workspace"` and prefix
+    `"/workspace/"` → `host_root` before lexical checks, while preserving
+    hard `canonicalize` + `starts_with(host_root)` and rejecting paths
+    outside `/workspace`).
+- **PR 2.2 (typed `FileSearch` + shared `;` splitter):**
+  - Move the brace/escape path splitter from `tools/read.rs` into
+    `aragent-engine/src/args.rs`.
+  - Convert `FileSearch` (`file_search.rs`) to typed
+    `GrepOutput`/`AstGrepOutput`/`GlobOutput` with global `skip` across all
+    roots and `details` for UI; remove string sentinels `"No matches
+    found"`. Keep `FollowLinks::Never` in `pi-walker`.
+- **PR 2.3 (`EditEngine` + `VirtualWorkspace` + `apply_patch` D6):**
+  - Extract shared `atomic_write` for `workspace.rs` and `store/blob.rs`.
+  - Move matching from `workspace.rs#edit_text_sync` into
+    `aragent-engine/src/edit_core/`: `DecodedText` (BOM + per-line EOL
+    without converting mixed endings to CRLF, reject NUL), ladder `Exact →
+    TrailingSpace → UniformIndentShift` without ambiguity fall-through
+    (>1 match = error), `VirtualWorkspace` prepare-all + compensating
+    rollback.
+  - Add tool `apply_patch {input}` + permanent `patch` alias; update
+    `ToolPresentation.kt` and `docs/contracts/`.
+- **PR 2.4 (`StagingStore` D7 + `compaction.rs`):**
+  - `StagedBatch` (`generation: u64`, depth cap 4, `Vec<ByteEdit>` +
+    `base_hash`, fail-fast stop-on-stale D7 before the first write,
+    symmetric JSON `reject`, real `ErrorCode`).
+  - In `file_search.rs#ast_edit_preview_sync`: strict UTF-8 read via
+    `BoundedFile` instead of lossy `read_capped`, remove extra mtime
+    sorting.
+  - In `compaction.rs`: truncate summarizer input from the head (keeping
+    the tail before the cut), pass `max_output_tokens`, `Send`-safe RAII
+    guard for `compaction_in_flight`, remove `eprintln!`.
+- **PR 2.5 (passive `SnapshotStore`):**
+  - Session-scoped cache (reset on `rewind`, cap 16–24 MiB,
+    `LineIntervalSet`, `Arc<str>`), external drift detection (after
+    `bash`/`git`) and returning the current fragment on 0 matches in `edit`
+    (`enforce_seen_lines = false`).
 
-## 4. Wave 1 — simplifications, perf, debt cleanup
+### Wave 3 — Linux Env on `fastproot` + local projects
 
-### Simplification / IPC
+- **PR 3.1 (package `fastproot`, `fastproot.rs` and
+  `LinuxEnvProvisioning.kt`):**
+  - CI: stage the lockstep trio `libfastproot*.so` (verify SHA-256 and
+    `p_align >= 0x4000`) and the minimal `arm64` Alpine minirootfs tarball;
+    check/record `LICENSE` in `fastproot` and `THIRD_PARTY_NOTICES.md`.
+  - `crates/aragent-android/src/fastproot.rs`: CLI wrapper + `--probe` JSON
+    parser.
+  - `LinuxEnvProvisioning.kt`: safe tar extraction (reject `..`, host
+    absolute paths, escaping hardlinks/symlinks; atomic staging → target;
+    never set `done=true` on error), DNS from `ConnectivityManager`
+    (`FP_DNS`), optional image loader by SHA-256, rootfs reset.
+- **PR 3.2 (`FastProotShellAdapter` + integration in `WorkspaceManager`):**
+  - New `crates/aragent-android/src/linux_shell.rs` implementing `Shell`:
+    persistent `libfastproot.so --clean-env --kill-on-exit -0 -r <rootfs>
+    -b <host_ws>:/workspace -b <host_tmp>:/tmp -w /workspace /bin/sh`.
+  - Command framing by per-call UUID marker (`printf
+    '\n__ARAGENT_DONE_<uuid>__ %d\n' "$?"`), live `on_progress` +
+    `BoundedText`, `cwd` in a subshell with guest ↔ host translation,
+    `kill_process_group` + reset on cancel/timeout/EOF.
+  - In `WorkspaceManager`: when `--probe` succeeds and rootfs exists, build
+    `ContainedRoot` with `guest_mount = Some("/workspace")` +
+    `FastProotShellAdapter` (keep no more than 1–2 live guest shells);
+    otherwise fall back to `PiShellAdapter`. Pass `workspace_name =
+    "/workspace"` into `context_build.rs` when Linux Env is active.
+- **PR 3.3 (local multi-projects without SAF + Linux Env UI):**
+  - Dynamic registration/removal of local roots under
+    `filesDir/agent/workspace/<id>` in `WorkspaceManager`/`Bridge`.
+  - Port `ProjectsPaneLayout.kt` into `agent-app` (without SAF).
+  - Add a **Linux Environment** block in settings (`--probe` status, size,
+    rootfs load/reset, `fastproot` / built-in `brush` switch).
 
-- `RouterCredentials.kt`: remove Keystore AES-GCM for local loopback
-  tokens `api_key`/`management_secret` (keep Keystore only for user
-  `openCodeKey`).
-- `aragent-android/src/approval.rs` + `ask.rs` + `MainActivity.kt`: do not
-  reject pending approval/ask on `onStop()` (Q3); remove double
-  `lock_pending` in `PendingGate::register`.
-- `RouterClient.kt` + `AndroidAgentRuntime.kt`: convert `start`/`stop`/
-  `status` from `runBlocking` to suspend; cancel `routerStartScope` in
-  `close()`.
-- `store/{meta,blob,journal}.rs`: remove `sync_all`/`sync_dir` from cache
-  write `write_meta`; simplify `BlobStore::gc_unreferenced`; move
-  `BlobStore`/`write_meta` to `spawn_blocking`; in `journal.rs#append`
-  skip `serde_json::to_value` for events without nesting.
+### Wave 4 — targeted OMP slice
 
-### eval_kernel cleanup (Q4)
+- **PR 4.1 (Thinking-level UI):** `off/low/medium/high` selector in the
+  composer → `TurnPromptParams.thinking_level`; integration test for
+  `reasoning_effort` passthrough through `router-android` /
+  `cpa-opencode-go`; hide for models with `reasoning == Some(false)`.
+- **PR 4.2 (`web_fetch`):** tool `web_fetch {url, max_bytes?, raw?}` +
+  adapter `aragent-android/src/web_fetch.rs` on `router/tls.rs`, post-DNS
+  SSRF blocking (loopback/private/link-local/metadata IP on every redirect,
+  max 5 redirects), 4 MiB cap, shared HTML→Markdown converter with
+  `eval_kernel/output.rs`.
+- **PR 4.3 (`Skills`):** port `SkillSnapshot`/frontmatter into
+  `aragent-engine` (clean, without `pi-agent`), scan
+  `.omp/skills/**/SKILL.md` and `<configDir>/skills/**/SKILL.md`, ≤ 4 KiB
+  index in `context_build.rs`, read `read("skill://<name>")` through
+  `ContainedRoot`.
+- **PR 4.4 (Rich Display from `eval`):** propagate `displays` from
+  `EvalKernelPort` into `ToolExecution.details["displays"]`; extend
+  `BlobStore` strictly for `tool.result -> data.details.displays[]` (image)
+  and elision in `SessionSnapshot::elide_to_parcel_budget` at step (a);
+  render images/JSON/Markdown/status in `ChatToolCards.kt`.
+- **PR 4.5 (Python-to-Tool Bridge over NDJSON):** bidirectional
+  `tool_call`/`tool_result` frames over `stdin`/`stdout` in `runner.py`
+  (resolve `Future` in `_read_stdin` thread without deadlock) and
+  `eval_kernel/kernel.rs`; dispatch through `ActorToolInvoker` (full
+  `validate`/`Policy`/`ApprovalPort`/`MAX_NESTED_DEPTH` checks);
+  `prelude_bridge.py` with `tool.<name>(**kwargs)` and `output()`.
+- **PR 4.6 (MCP client):** port thin client over vendored `rmcp` into
+  `aragent-android/src/mcp.rs` + `McpPort` in `aragent-engine` (prefix
+  `mcp__<server>__<tool>`); HTTP/SSE transports (secrets in
+  `RouterCredentials.kt`) and `stdio` inside `fastproot` (≤ 3 servers,
+  clean `shutdown`).
+- **PR 4.7 (`Subagents` + `ArtifactStore`):** `ArtifactStore`
+  (`artifact://<id>` under `<sessions_dir>/artifacts/<session_id>/`);
+  clean `TaskTool` in `aragent-engine` (`depth <= 1`, parallelism `<= 2`,
+  `max_steps = 15`, shared `CancelSignal`, read-only `explorer` option);
+  add `agent()` and `completion()` to `prelude_bridge.py`.
+- **PR 4.8 (`Memory` + `session_search`):** tool `memory {op, scope}`
+  (`<configDir>/memory/` and `.aragent/memory/`, ≤ 4 KiB index in
+  `context_build.rs`) and streaming `session_search {query, limit?}` with a
+  cache keyed by `journal_len`.
 
-- Enable session mode by default in `eval_kernel/port.rs`; wire
-  `Kernel::start_with_timeout` from remaining `request.timeout_ms`.
-- Delete `prelude_bridge.py`, `PI_TOOL_BRIDGE_URL` plumbing, dead helpers
-  in `prelude_core.py` (`output()`, `_apply_query`, `PI_EVAL_LOCAL_ROOTS`,
-  bridge stubs).
-- Delete IPython magic parser/registry from `runner.py` and
-  `DENIED_EVAL_MAGICS` from `policy.rs`.
+## Mandatory gates after every PR
 
-Note on Q4 vs the D2 brief: `docs/status/eval-magics-decision-brief.md`
-records the 2026-12-26 decision (Option A: full Deny for shell/file
-magics). Q4 supersedes the *implementation shape* (pure Python, no magic
-parser at all) without reopening the deny posture; the Wave 1 eval_kernel
-step must reconcile both texts when it lands.
+1. `cargo fmt --check` and `cargo clippy --workspace --all-targets`
+   (including Android features).
+2. `cargo nextest run` for the touched crates (including `-p pi-ast
+   --no-default-features --features android-grammars` and `-p aragent-engine
+   -p aragent-android`).
+3. Kotlin unit tests (`./gradlew :agent-app:testDebugUnitTest` and touched
+   `:core:*`).
+4. `python3 scripts/gen-protocol-dto.py --check` (after any change to
+   `protocol.rs` / `domain.rs`, first regenerate without `--check`).
+5. `python3 scripts/enumerate-contracts.py --check` (when adding/renaming
+   methods or tools, update `docs/contracts/*.md` in lockstep).
+6. `python3 .github/scripts/check-docs.py`.
 
-### Android UI/ViewModel perf & cleanup
+## Execution start: PR 1.5
 
-- `AgentChatViewModel.kt` + `ProtocolEventDecoder.kt`: switch live events
-  to generated `AgentEvent` (`ProtocolDtos.kt`), remove legacy fallbacks
-  (`data.*`, camelCase usage), delete dead `fetchModels()` and duplicate
-  `modelProviders`/`modelDisplayNames` maps.
-- `AgentChatScreen.kt` + `ChatScrollPolicy.kt`: collapse double
-  `stickToBottom` + `follow` automaton into one `follow`.
-- `AgentSheets.kt`: remove collapsible `PromptCardShell` inside modal
-  `AskSheet`.
-- `ChatStatusBar.kt`: move `StatusWaveDotIndicator` to Canvas (0
-  recompositions while generating).
-- `ChatTimelineComponents.kt` + `BlockContainers.kt`: ThinkingBlock
-  `flat = true`, `bordered = false`; ApprovalArgsPreview on `Surface` and
-  delete `BlockStack`; remove empty 48dp MoreVert row in
-  `AssistantMessageCard(compact = true)`.
-- `ToolPresentation.kt` + `ChatToolCards.kt`: parse `detailsJson` once in
-  `buildToolPresentation`, extract `isStaged` and constant Regex, wrap
-  `fileLineNumbers` in `remember`; apply `normalizedFontWeight` to direct
-  `FontWeight`.
-- Delete dead code: duplicate `ThresholdScrollGate`, `GroupExpansion*`,
-  `groupedChildLabel*`, `insertHeaderBreaks`, `TruncatedFooterKind`,
-  `TurnDigest.outcome/digestIsCancelled`.
+Start with **PR 1.5**: check the current state of `ProtocolEventDecoder.kt`,
+`AgentChatViewModel.kt`, `AskCoordinator.kt`, `crates/pi-ast/src/map.rs`,
+and `.github/workflows/android-apk.yml`; write a short edit plan and
+implement PR 1.5. Work may be parallelized with isolated agents; keep the
+one-PR-at-a-time gate and report per-PR results.
 
-### Rust core perf
+## Recording status
 
-- `turn_loop.rs`: remove per-step cloning of `Vec<Message>` (use
-  `Arc<[Message]>`/`Cow`).
-- `router.rs`: stop hashing full 2.7 MiB base64 strings in cache.
-
-### Docs sync
-
-- Fix duplicate `updated:` in `eval-magics-decision-brief.md` and
-  `read-offset-decision-brief.md`. **Done with this record.**
-- Update `design-patterns.md`, `deferred-implementation-plan.md`,
-  `patterns.md`, `review-registry.md`, `chat-containers-unification.md`.
-  **Done (2026-12-27, HEAD `bd8e259e`)**; facts described from code at
-  that HEAD, historical notes retained.
-
-### Wave 0–1 closeout (2026-12-27)
-
-- CI gates landed: `android-unit-tests` in `agent-apk.needs`, `-p pi-ast`
-  in host nextest, `gen-protocol-dto.py --check` +
-  `enumerate-contracts.py --check` gated; `check-docs.py` green.
-- Android critical + UI/perf/cleanup landed: single-card Ask, Write
-  filename/mono, MESSAGE/Glob/Todo/RU localization parity, `sessionStats`/
-  `model`/`duration_ms` propagation, `ACTION_STOP` routing + disconnect,
-  `ModelPickerPreferences` corruption handler, `RouterScreen` lifecycle +
-  `openCodeKey`, `BlockStack` removal, `normalizedFontWeight` on remaining
-  direct weights, `detailsJson` parse-once, dead-code cleanup.
-- Live-event path now decodes every generated `AgentEvent` at
-  `ProtocolEventDecoder.decodeAgentEvent` and dispatches typed events in
-  `AgentChatViewModel.applyEvent`/`AskCoordinator` (manual raw event
-  field parsing removed; malformed/legacy `data.*`/camelCase frames are
-  dropped, not reconstructed). `bridge.overflow` stays a raw marker
-  stripped before DTO decode.
-- Rust core Wave 0/1 landed: DuckDuckGo search fallback, LF normalization,
-  `ensure_only_keys` object check + limits, `KNOWN_TOOLS` via registry,
-  `AskQuestion.hint`, approval/ask background retention, eval_kernel
-  session-mode default + pure-Python Q4 surface, store fast paths
-  (`BlobStore::gc_unreferenced` keeps its 60 s grace/trash safety by
-  design), `turn_loop` `Arc<Vec<Message>>` mirror (no per-step message
-  clones), router cache keys without full base64 hashing.
-- Documented residuals (not blockers for Wave 2): `Tap-to-viewer` final
-  pass in `BlockContainers.kt` has no automated Compose UI test (manual/
-  instrumented check only); `TurnDigest`/`ChatTimelineComponents` unit
-  tests cover logic but not device rendering; a few legacy terminology in
-  older historical docs remains marked as history.
-
-## 5. Wave 2 — Phase 2 Core Hardening (PR 2.1–PR 2.5)
-
-- **PR 2.1 (ValidatedCall + Workspace seam):** single parse-once
-  `prepare_call` for all 14 tools; `ToolLimits`;
-  `Workspace::resolve_path`; `BoundedFile::Whole | TooLarge` (no string
-  4 MiB marker); `CancelSignal` in FS operations.
-- **PR 2.2 (typed FileSearch + shared `;` splitter):** move brace/escape
-  splitter from `tools/read.rs` into `args.rs`; structured
-  `GrepOutput`/`AstGrepOutput`/`GlobOutput` with global skip across all
-  roots and details for UI (drop `"No matches found"` sentinels).
-- **PR 2.3 (EditEngine + VirtualWorkspace + apply_patch D6):** move
-  matching from `workspace.rs#edit_text_sync` into
-  `aragent-engine/src/edit_core/` over `write_atomic_sync` (shared
-  `atomic_write` with `workspace.rs` and `store/blob.rs`); `DecodedText`
-  (BOM + per-line EOL without converting mixed files to CRLF + reject
-  NUL); ladder `Exact -> TrailingSpace -> UniformIndentShift` without
-  ambiguity fall-through; `VirtualWorkspace` prepare-all + best-effort
-  compensating rollback; `apply_patch {input}` + permanent alias `patch`
-  (Q5).
-- **PR 2.4 (StagingStore for ast_edit + compaction.rs):** `StagedBatch`
-  with `generation: u64`, depth cap 4, `Vec<ByteEdit>` + `base_hash`,
-  fail-fast stop-on-stale (D7), symmetric JSON reject, propagate real
-  `ErrorCode`; in `file_search.rs#ast_edit_preview_sync` exact UTF-8 read
-  via `BoundedFile` instead of lossy `read_capped` and avoid 5s mtime
-  sorting; in `compaction.rs` truncate input from tail,
-  `max_output_tokens`, RAII guard `compaction_in_flight`, structured
-  diagnostics instead of `eprintln!`.
-- **PR 2.5 (passive SnapshotStore):** session-scoped (reset on rewind, cap
-  16–24 MiB, `LineIntervalSet`, `Arc<str>`), external drift detection
-  (bash/git), return actual file fragment on 0 matches in edit
-  (`enforce_seen_lines = false` default, Q5).
-
-## 6. Wave 3 — high-ROI extensions (after Wave 2)
-
-- Secret scrubbing on `ModelGateway::stream`: port `KnownSecrets` from
-  legacy.
-- RepoMap / bounded workspace tree: with Kotlin/Java tag tests in
-  `pi-ast`.
-- Plan mode: over `Policy::evaluate` without new tools/protocol changes.
-- Read-only Skills (`skill://` containment): after trust model is fixed.
-- PR6 (ToolProfile + code_search/exp_edit): strictly feature-flagged with
-  session-header profile pin and kill criteria by measurements.
-
-## 7. Wave 4 — product tails and Android SDK perspective
-
-- Thinking-level UI: after verifying passthrough in CLIProxyAPI.
-- Legacy UI migration (L11b): `WorkspaceSafRepository`,
-  `ProjectsPaneLayout`, `WorkspaceFileIndex`, `LogsViewerPane` (without
-  `:core:data`/RPC/`pi-agent`).
-- **DEFERRED by user:** raising targetSdk > 28 preparation.
-  (`libaragent_py.so`/`libaragent_qjs.so` already W^X-compatible;
-  requires explicit `sh`/`python3` instead of `./script` in writable
-  workspace and device QA of C4b migration — do not start now.)
+- Task baseline: `bd8e259ec6` (Wave 0–1 closeout).
+- At recording, `main` is `2c4bc13d`; PR 1.5 item 1 (live event migration
+  to generated `AgentEvent`) is already landed. PR 1.5 item 2 (`pi-ast`
+  Kotlin/Java tag/RepoMap tests + CI `android-grammars` check) and the
+  reviewer P2/P3 follow-ups remain.
+- Local `fastproot` reference checkout: `~/tmp/fastproot` (not vendored).
