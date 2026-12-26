@@ -1107,10 +1107,10 @@ mod tests {
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
 		store.create("s-sync", "default").await.expect("create");
 		let mut opened = store.open_writer("s-sync").await.expect("open");
-		// Non-critical append: returns after the synchronous page-cache
-		// write with no fsync and no flush; dropping the writer (as a
-		// software crash / close would) must still leave the event
-		// readable on reopen.
+		// Non-critical append: returns after the blocking write completed in
+		// the page cache with no fsync (and no caller flush); dropping the
+		// writer (as a software crash / close would) must still leave the
+		// event readable on reopen.
 		opened
 			.writer
 			.append(EventKind::UserMessage {
