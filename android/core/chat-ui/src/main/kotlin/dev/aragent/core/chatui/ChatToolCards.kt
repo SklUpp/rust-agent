@@ -120,6 +120,11 @@ import dev.aragent.core.ui.MarkdownText
 import dev.aragent.core.ui.LocalToolSyntaxColors
 import dev.aragent.core.ui.ToolSyntaxColors
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.LayoutDirection
+import dev.aragent.core.ui.LocalAragentStripeColors
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -1086,11 +1091,18 @@ fun ToolExecutionCard(
         }
         parts.joinToString(" ").takeIf { it.isNotBlank() }
     }
-    val factsText = if (isRead || isTodo || isEditFamily) {
-        null
-    } else {
-        val facts = presentation.factsLines.joinToString(" ").takeIf { it.isNotBlank() }
-        listOfNotNull(headerMetaText, facts).joinToString(" ").takeIf { it.isNotBlank() }
+    // Read/edit-family headers suppress generic facts (file count /
+    // `N modified` + diff stats live in headerExtra); their compact
+    // details facts (notes count, failed/applied, parse errors, …)
+    // still surface here. Todo progress stays headerExtra-only.
+    val factsText = when {
+        isTodo -> null
+        isRead || isEditFamily -> presentation.detailsFacts
+            .joinToString(" ").takeIf { it.isNotBlank() }
+        else -> {
+            val facts = presentation.factsLines.joinToString(" ").takeIf { it.isNotBlank() }
+            listOfNotNull(headerMetaText, facts).joinToString(" ").takeIf { it.isNotBlank() }
+        }
     }
     // Pre-diff preamble (ast_edit staging prose etc.): the diff
     // rendering itself is deduped out of primaryText by presentation.
@@ -1108,11 +1120,12 @@ fun ToolExecutionCard(
         null
     }
     val errorText = if (failed) presentation.outputText.ifBlank { presentation.primaryText } else ""
-    val askRawText = if (tool.isCancelledAsk()) {
-        presentation.primaryText
-    } else {
-        presentation.outputText.ifBlank { presentation.primaryText }
-    }
+    // First expanded ask container: raw engine output verbatim when
+    // present ([ToolPresentation.askRawOutput]); otherwise the
+    // questions-only body (pending/legacy empty output, cancelled
+    // asks with parsable questions). Numbered answers render in the
+    // second container below — never duplicated into the first.
+    val askRawText = presentation.askRawOutput.ifBlank { presentation.primaryText }
     val readTargetLines = presentation.readTargets.ifEmpty {
         listOfNotNull(presentation.readBodyLine.takeIf { it.isNotBlank() })
     }
@@ -1250,7 +1263,7 @@ fun ToolExecutionCard(
                         val fileExpanded = file.path in expandedEditFiles
                         val fileLines = file.diffLines
                         val fileLineNumbers = diffLineNumbers(fileLines.orEmpty())
-                        val fileTint = showsProposedDiffTint(tool, fileLines)
+                        val fileStaged = showsStagedDiffRail(tool, fileLines)
                         BlockStack(
                             modifier = Modifier.fillMaxWidth(),
                             borderColor = MaterialTheme.colorScheme.outlineVariant,
@@ -1282,17 +1295,7 @@ fun ToolExecutionCard(
                                     viewerContentDescription = viewerDescription,
                                     onViewerClick = { diffDialogPath = file.path },
                                 ) {
-                                    Box(
-                                        modifier = Modifier.then(
-                                            if (fileTint) {
-                                                Modifier.background(
-                                                    LocalStatusColors.current.warning.copy(alpha = 0.12f),
-                                                )
-                                            } else {
-                                                Modifier
-                                            },
-                                        ),
-                                    ) {
+                                    StagedDiffContainer(staged = fileStaged) {
                                         DiffLinesView(
                                             lines = fileLines,
                                             foldContext = !tool.running,
@@ -1318,22 +1321,12 @@ fun ToolExecutionCard(
                         }
                     }
                     val diffLines = presentation.diffLines.orEmpty()
-                    val tint = showsProposedDiffTint(tool, diffLines)
+                    val staged = showsStagedDiffRail(tool, diffLines)
                     OutputBlockSlot(
                         viewerContentDescription = viewerDescription,
                         onViewerClick = { diffDialogPath = singleEditPath },
                     ) {
-                        Box(
-                            modifier = Modifier.then(
-                                if (tint) {
-                                    Modifier.background(
-                                        LocalStatusColors.current.warning.copy(alpha = 0.12f),
-                                    )
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                        ) {
+                        StagedDiffContainer(staged = staged) {
                             DiffLinesView(
                                 lines = diffLines,
                                 foldContext = !tool.running,
@@ -2279,6 +2272,38 @@ internal fun diffLineNumbers(lines: List<DiffLine>): List<String?> {
         }
     }
     return out
+}
+
+/** Staged-ast_edit diff container (§1.1/D-UI-4): neutral
+ *  `surfaceContainerLow` fill behind the diff block plus a 3dp
+ *  warning rail from [LocalAragentStripeColors] at the leading edge
+ *  — no warning tint, no `Proposed` text. Non-staged diffs render
+ *  the plain box the slot already provides. */
+@Composable
+private fun StagedDiffContainer(staged: Boolean, content: @Composable () -> Unit) {
+    val modifier = if (staged) {
+        Modifier
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .stagedDiffRail(LocalAragentStripeColors.current.staged)
+    } else {
+        Modifier
+    }
+    Box(modifier = modifier) { content() }
+}
+
+/** 3dp staged rail drawn behind the block, full height (RTL-aware:
+ *  drawn at the trailing edge). The shared `verticalStripeRail` is
+ *  4dp for thinking/list rails, so the staged rail keeps its own
+ *  width here rather than changing the shared helper. */
+private fun Modifier.stagedDiffRail(color: Color): Modifier = drawBehind {
+    val railWidth = 3.dp.toPx()
+    val x = if (layoutDirection == LayoutDirection.Rtl) size.width - railWidth else 0f
+    drawRoundRect(
+        color = color,
+        topLeft = Offset(x, 0f),
+        size = Size(width = railWidth, height = size.height),
+        cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
+    )
 }
 
 @Composable

@@ -1,6 +1,7 @@
 package dev.aragent.core.chatui
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.Immutable
+import dev.aragent.core.ui.formatDuration
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -116,12 +117,12 @@ internal fun formatDiffStatsSuffix(stats: DiffStats): String = formatDiffStats(s
 internal fun formatDiffStatsSuffix(lines: List<DiffLine>?): String =
     formatDiffStats(diffStatsOf(lines))
 
-/** True while an `ast_edit` call is only a staged proposal: still
- *  running, or finished with engine `details.applied == false` (the
- *  staging result; applying happens later via `xd://resolve`, whose
- *  own card is a `write`). An applied array / `true`, a missing flag
- *  on a finished call, and every other tool are not proposals. */
-internal fun isAstEditProposed(tool: ToolRun): Boolean {
+/** True while an `ast_edit` call is only staged: still running, or
+ *  finished with engine `details.applied == false` (the staging
+ *  result; applying happens later via `xd://resolve`, whose own
+ *  card is a `write`). An applied array / `true`, a missing flag on
+ *  a finished call, and every other tool are not staged. */
+internal fun isAstEditStaged(tool: ToolRun): Boolean {
     val normalized = tool.name.lowercase().substringAfter("://").substringAfterLast('/')
     if (normalized != "ast_edit") return false
     if (tool.running) return true
@@ -129,11 +130,12 @@ internal fun isAstEditProposed(tool: ToolRun): Boolean {
     return (root.entries["applied"] as? JsonValue.Scalar)?.value == "false"
 }
 
-/** Staged-ast_edit tint gate: a proposed `ast_edit` diff container
- *  tints `warning` while its path containers stay untinted. (No
- *  `Proposed` text renders anywhere; the tint is the only signal.) */
-internal fun showsProposedDiffTint(tool: ToolRun, diffLines: List<DiffLine>?): Boolean =
-    !diffLines.isNullOrEmpty() && isAstEditProposed(tool)
+/** Staged-ast_edit rail gate: a staged `ast_edit` diff container
+ *  carries the warning rail on a neutral surface while its path
+ *  containers stay plain. (No `Proposed` text renders anywhere; the
+ *  rail is the only signal.) */
+internal fun showsStagedDiffRail(tool: ToolRun, diffLines: List<DiffLine>?): Boolean =
+    !diffLines.isNullOrEmpty() && isAstEditStaged(tool)
 
 /**
  * One file of a multi-file edit (ast_edit `details.files[]` /
@@ -280,6 +282,14 @@ internal data class ToolPresentation(
      *  (see [askAnswersOf]); empty for non-ask tools and cancelled
      *  asks. */
     val askAnswers: List<String> = emptyList(),
+    /** Raw engine ask output verbatim for the first expanded output
+     *  container; "" when absent/blank, cancelled, or non-ask (the
+     *  card then falls back to the questions-only [primaryText]). */
+    val askRawOutput: String = "",
+    /** Compact facts projected from engine `details` only (see
+     *  [detailsFactsOf]); also merged into [factsLines]. Empty when
+     *  no projected field is present — never parsed from output. */
+    val detailsFacts: List<String> = emptyList(),
     /** Scalar non-default metadata facts shown as header segments after
      *  the collapsed input (`key: value` segments); empty = none. */
     val factsLines: List<String> = emptyList(),
@@ -474,11 +484,23 @@ internal fun buildToolPresentation(
     }
     val editFiles = editFilesOf(tool, args, allDiffLines)
     val askAnswers = if (toolName == "ask") askAnswersOf(tool, customAnswerLabel) else emptyList()
-    val factsLines = factsPresentation(
-        toolName = toolName,
-        args = args,
-        collapsedInput = collapsedInput,
-        detailsJson = tool.detailsJson,
+    // Raw engine ask output (verbatim `tool.output`, or live partial
+    // output in [outputText] while running) for the first expanded
+    // container; cancelled asks never carry raw error prose there.
+    val askRawOutput = if (toolName == "ask" && !isAskBodyCancelled(tool)) {
+        outputText.takeIf { it.isNotBlank() }.orEmpty()
+    } else {
+        ""
+    }
+    val detFacts = detailsFactsOf(toolName, tool.detailsJson)
+    val factsLines = mergeFacts(
+        factsPresentation(
+            toolName = toolName,
+            args = args,
+            collapsedInput = collapsedInput,
+            detailsJson = tool.detailsJson,
+        ),
+        detFacts,
     )
     val displayName = toolDisplayName(toolName)
     val grepParsed = if (toolName == "grep") grepGroupsOf(outputText) else null
@@ -522,6 +544,8 @@ internal fun buildToolPresentation(
         readTargets = readTargets,
         editFiles = editFiles,
         askAnswers = askAnswers,
+        askRawOutput = askRawOutput,
+        detailsFacts = detFacts,
         factsLines = factsLines,
         headerName = headerParts.name,
         headerSegments = headerParts.segments,
@@ -788,10 +812,30 @@ internal fun astEditDiffLines(detailsJson: String, outputText: String): List<Dif
 internal fun ToolRun.isCancelledAsk(benignSkip: Boolean = isBenignSkip()): Boolean =
     name.equals("ask", ignoreCase = true) && !running && benignSkip
 
-/** Ask expanded body: every question with its options (label +
- *  description), then the engine answer text (`User answers:…`) when
- *  present. Null when no question survives parsing (caller falls back
- *  to the raw output). */
+/** Body-side cancelled-ask signal: suppresses raw-answer rendering
+ *  on the error code alone, or on an error output mentioning
+ *  "cancelled", without requiring a settled error row — deliberately
+ *  looser than [ToolRun.isCancelledAsk] (header): unifying either way
+ *  would paint successful asks red or leak the raw cancelled text
+ *  into the body. The code set matches the header's cancel codes so
+ *  an `aborted` ask cannot paint red while still printing its raw
+ *  output below. Blank-code interruption prose ("operation aborted")
+ *  counts via [ToolRun.isBenignSkip] (the header already paints
+ *  these red, so the body must suppress the same rows). */
+internal fun isAskBodyCancelled(tool: ToolRun): Boolean =
+    tool.errorCode.equals("cancelled", true) ||
+        tool.errorCode.equals("canceled", true) ||
+        tool.errorCode.equals("aborted", true) ||
+        tool.errorCode.equals("interrupted", true) ||
+        (tool.isError && tool.output.contains("cancelled", ignoreCase = true)) ||
+        tool.isBenignSkip()
+
+/** Ask questions-only body: every question with its options (label +
+ *  description), no answer text appended — answers render separately
+ *  (raw output container + numbered answers, see [askAnswersOf]).
+ *  Null when no question survives parsing (caller falls back to the
+ *  raw output); "" for cancelled rows with no parsable question so
+ *  the caller never leaks cancelled prose as fake answers. */
 internal fun askBodyText(args: Map<String, JsonValue>?, tool: ToolRun): String? {
     val questions = (args?.get("questions") as? JsonValue.Arr)?.items.orEmpty()
     val lines = ArrayList<String>()
@@ -822,35 +866,8 @@ internal fun askBodyText(args: Map<String, JsonValue>?, tool: ToolRun): String? 
             ?: partialStringField(tool.argsPreview, "question")
         single?.trim()?.takeIf { it.isNotEmpty() }?.let { lines += it }
     }
-    // Cancelled ask (user QA): the header row turns red; the body
-    // never shows the `cancelled: operation cancelled` error text.
-    // Deliberately looser than [ToolRun.isCancelledAsk] (header): the
-    // body suppresses the answer text on the error code alone, or on
-    // an error output mentioning "cancelled", without requiring a
-    // settled error row — unifying either way would paint successful
-    // asks red or leak the raw cancelled text here. The code set
-    // matches the header's cancel codes so an `aborted` ask cannot
-    // paint red while still printing its raw output below.
-    val cancelled = tool.errorCode.equals("cancelled", true) ||
-        tool.errorCode.equals("canceled", true) ||
-        tool.errorCode.equals("aborted", true) ||
-        tool.errorCode.equals("interrupted", true) ||
-        (tool.isError && tool.output.contains("cancelled", ignoreCase = true)) ||
-        // Blank-code interruption prose ("operation aborted" etc.):
-        // the header already paints these red via isBenignSkip, so
-        // the body must suppress the same rows or the raw error text
-        // leaks in as fake answers (RevCardsFooterA finding 6).
-        tool.isBenignSkip()
-    // Empty string (not null) for cancelled rows with no parsable
-    // question: null would fall back to raw outputText at the call
-    // site and leak the cancelled prose into the body.
-    if (lines.isEmpty()) return if (cancelled) "" else null
-    val answers = if (cancelled) "" else tool.output.trim()
-    return if (answers.isEmpty()) {
-        lines.joinToString("\n")
-    } else {
-        (lines + listOf("", answers)).joinToString("\n")
-    }
+    if (lines.isEmpty()) return if (isAskBodyCancelled(tool)) "" else null
+    return lines.joinToString("\n")
 }
 
 /** Numbered ask answers for the expanded second output container.
@@ -2127,6 +2144,152 @@ private fun factsPresentation(
                 .mapNotNull { (_, value) -> inlineValue(value).takeIf { it.isNotBlank() } }
         }
     }
+}
+
+/** First present entry among [keys] (camel/snake aliases tried in
+ *  order) — the single normalization point for details shapes. */
+private fun JsonValue.Obj.fieldOf(vararg keys: String): JsonValue? =
+    keys.firstNotNullOfOrNull { entries[it] }
+
+private fun JsonValue.Obj.boolFieldOf(vararg keys: String): Boolean? = when (val value = fieldOf(*keys)) {
+    is JsonValue.Scalar -> value.value.trim().lowercase().toBooleanStrictOrNull()
+    is JsonValue.Str -> value.value.trim().lowercase().toBooleanStrictOrNull()
+    else -> null
+}
+
+private fun JsonValue.Obj.longFieldOf(vararg keys: String): Long? = when (val value = fieldOf(*keys)) {
+    is JsonValue.Scalar -> value.value.trim().toDoubleOrNull()?.toLong()
+    is JsonValue.Str -> value.value.trim().toDoubleOrNull()?.toLong()
+    else -> null
+}
+
+private fun JsonValue.Obj.arrayFieldOf(vararg keys: String): List<JsonValue>? =
+    (fieldOf(*keys) as? JsonValue.Arr)?.items
+
+/**
+ * Compact header facts projected from engine `details` only, via
+ * [parseToolJsonObject] (camel/snake normalized once in the helpers
+ * above). Present-and-non-default fields only; absent fields render
+ * nothing — never parsed from output text, never invented:
+ * - bash/shell: nonzero `exitCode`/`exit_code` (`exit N`), true
+ *   `timedOut`/`timed_out` (`timed out`), true `cancelled`
+ *   (`cancelled`), `timeoutDisabled`/`timeout_disabled`
+ *   (`⏱ off`) else non-default `timeoutSeconds`/`timeout_seconds`
+ *   (`⏱ Ns`, bash default 300 omitted) plus `requestedTimeoutSeconds`
+ *   when it differs (`req Ns`), and `wallTimeMs`/`wall_time_ms`
+ *   as a compact duration.
+ * - eval: nonzero `exit_code`/`exitCode`, true `timed_out`/`timedOut`,
+ *   true `cancelled`, and persistent state (`persistent` true, or
+ *   `stateless` false with no `persistent` field) as `persistent`;
+ *   plain `stateless: true` is the default and renders nothing.
+ * - read: `notes` count (`1 note` / `N notes`).
+ * - edit (batch): `failedIndex`/`failed_index` (`failed @N`,
+ *   1-based) and nonzero `appliedCount`/`applied_count`
+ *   (`applied N`).
+ * - apply_patch / resolve / write: nonempty `failed` array
+ *   (`failed N`) and nonempty `applied` array (`applied N`).
+ * - ast_edit: `parseErrorsTotal`/`parse_errors_total` (else
+ *   `parseErrors`/`parse_errors` array size; `N parse error(s)`)
+ *   and nonzero `totalReplacements`/`total_replacements`
+ *   (`N replacement(s)`). Staged `applied: false` is the rail
+ *   signal, not an applied indicator.
+ * Every other tool, or unparseable/absent details: empty.
+ */
+internal fun detailsFactsOf(toolName: String, detailsJson: String): List<String> {
+    if (detailsJson.isBlank()) return emptyList()
+    val root = parseToolJsonObject(detailsJson) ?: return emptyList()
+    val name = toolName.lowercase().substringAfter("://").substringAfterLast('/')
+    val facts = ArrayList<String>()
+    fun exitFact() {
+        val code = root.longFieldOf("exitCode", "exit_code")
+        if (code != null && code != 0L) facts += "exit $code"
+    }
+    fun timedOutFact() {
+        if (root.boolFieldOf("timedOut", "timed_out") == true) facts += "timed out"
+    }
+    fun cancelledFact() {
+        if (root.boolFieldOf("cancelled", "canceled") == true) facts += "cancelled"
+    }
+    when (name) {
+        "bash", "shell" -> {
+            exitFact()
+            timedOutFact()
+            cancelledFact()
+            if (root.boolFieldOf("timeoutDisabled", "timeout_disabled") == true) {
+                facts += "⏱ off"
+            } else {
+                val effective = root.longFieldOf("timeoutSeconds", "timeout_seconds")
+                val requested = root.longFieldOf("requestedTimeoutSeconds", "requested_timeout_seconds")
+                if (effective != null && effective != 300L) facts += "⏱ ${effective}s"
+                if (requested != null && requested != effective) facts += "req ${requested}s"
+            }
+            val wall = root.longFieldOf("wallTimeMs", "wall_time_ms")
+            if (wall != null && wall > 0L) facts += formatDuration(wall)
+        }
+        "eval" -> {
+            exitFact()
+            timedOutFact()
+            cancelledFact()
+            val persistent = root.boolFieldOf("persistent")
+            val stateless = root.boolFieldOf("stateless")
+            if (persistent == true || (persistent == null && stateless == false)) {
+                facts += "persistent"
+            }
+        }
+        "read" -> {
+            val notes = root.arrayFieldOf("notes")?.size ?: when (val value = root.fieldOf("notes")) {
+                is JsonValue.Str -> if (value.value.isNotBlank()) 1 else null
+                else -> null
+            }
+            if (notes != null && notes > 0) {
+                facts += if (notes == 1) "1 note" else "$notes notes"
+            }
+        }
+        "edit" -> {
+            val failedIndex = root.longFieldOf("failedIndex", "failed_index")
+            if (failedIndex != null) facts += "failed @${failedIndex + 1}"
+            val appliedCount = root.longFieldOf("appliedCount", "applied_count")
+            if (appliedCount != null && appliedCount > 0L) facts += "applied $appliedCount"
+        }
+        "apply_patch", "resolve", "write" -> {
+            val failed = root.arrayFieldOf("failed")?.size ?: 0
+            if (failed > 0) facts += "failed $failed"
+            val applied = root.arrayFieldOf("applied")?.size ?: 0
+            if (applied > 0) facts += "applied $applied"
+        }
+        "ast_edit" -> {
+            val parseTotal = root.longFieldOf("parseErrorsTotal", "parse_errors_total")
+                ?: root.arrayFieldOf("parseErrors", "parse_errors")?.size?.toLong()
+            if (parseTotal != null && parseTotal > 0L) {
+                facts += if (parseTotal == 1L) "1 parse error" else "$parseTotal parse errors"
+            }
+            val replacements = root.longFieldOf("totalReplacements", "total_replacements")
+            if (replacements != null && replacements > 0L) {
+                facts += if (replacements == 1L) "1 replacement" else "$replacements replacements"
+            }
+        }
+        else -> Unit
+    }
+    return facts
+}
+
+/** [argFacts] (from args) + [detailsFacts] (from details), exact
+ *  duplicates dropped (first wins). A details timeout token
+ *  supersedes the args timeout token: details carry the effective
+ *  (clamped) value, args the requested one. */
+internal fun mergeFacts(argFacts: List<String>, detailsFacts: List<String>): List<String> {
+    if (detailsFacts.isEmpty()) return argFacts
+    val detailsTimeout = detailsFacts.any { it.startsWith("⏱ ") }
+    val merged = ArrayList<String>(argFacts.size + detailsFacts.size)
+    for (fact in argFacts) {
+        if (fact in detailsFacts) continue
+        if (detailsTimeout && fact.startsWith("⏱ ")) continue
+        if (fact !in merged) merged += fact
+    }
+    for (fact in detailsFacts) {
+        if (fact !in merged) merged += fact
+    }
+    return merged
 }
 
 /** Arg keys already declared by the header line ([collapsedInput], full

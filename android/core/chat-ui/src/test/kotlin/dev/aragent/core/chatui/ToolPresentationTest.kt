@@ -553,6 +553,151 @@ class ToolPresentationTest {
         assertEquals("", p.argsText)
     }
 
+    // ---- detailsFacts: shared details projection (camel + snake) ----
+
+    @Test
+    fun detailsFactsBashCamelExitAndWall() {
+        val p = presentation(
+            "bash",
+            """{"command":"ls"}""",
+            detailsJson = """{"exitCode":3,"wallTimeMs":1500}""",
+        )
+        assertEquals(listOf("exit 3", "1.5s"), p.detailsFacts)
+        assertEquals(listOf("exit 3", "1.5s"), p.factsLines)
+    }
+
+    @Test
+    fun detailsFactsBashSnakeTimedOutCancelled() {
+        val p = presentation(
+            "shell",
+            """{"command":"ls"}""",
+            detailsJson = """{"exit_code":2,"timed_out":true,"cancelled":true}""",
+        )
+        assertEquals(listOf("exit 2", "timed out", "cancelled"), p.detailsFacts)
+    }
+
+    @Test
+    fun detailsFactsBashTimeoutEffectiveWinsOverRequestedArg() {
+        val p = presentation(
+            "bash",
+            """{"command":"ls","timeout":9999}""",
+            detailsJson = """{"timeoutSeconds":3600,"requestedTimeoutSeconds":9999,"wallTimeMs":500}""",
+        )
+        assertEquals(listOf("⏱ 3600s", "req 9999s", "500ms"), p.detailsFacts)
+        // Args timeout token (requested) is superseded by details (effective).
+        assertEquals(listOf("⏱ 3600s", "req 9999s", "500ms"), p.factsLines)
+    }
+
+    @Test
+    fun detailsFactsBashTimeoutDisabledAndDefaultsOmitted() {
+        val disabled = presentation(
+            "bash",
+            """{"command":"ls"}""",
+            detailsJson = """{"timeoutDisabled":true,"exitCode":0}""",
+        )
+        assertEquals(listOf("⏱ off"), disabled.detailsFacts)
+        val defaults = presentation(
+            "bash",
+            """{"command":"ls"}""",
+            detailsJson = """{"timeoutSeconds":300,"timedOut":false,"cancelled":false,"wallTimeMs":0}""",
+        )
+        assertEquals(emptyList<String>(), defaults.detailsFacts)
+        assertEquals(emptyList<String>(), defaults.factsLines)
+    }
+
+    @Test
+    fun detailsFactsEvalSnakeAndPersistent() {
+        val p = presentation(
+            "eval",
+            """{"language":"py","code":"x"}""",
+            detailsJson = """{"exit_code":1,"timed_out":true,"stateless":false}""",
+        )
+        assertEquals(listOf("exit 1", "timed out", "persistent"), p.detailsFacts)
+        val camel = presentation(
+            "eval",
+            """{"language":"py","code":"x"}""",
+            detailsJson = """{"exitCode":4,"timedOut":true,"cancelled":true,"persistent":true}""",
+        )
+        assertEquals(listOf("exit 4", "timed out", "cancelled", "persistent"), camel.detailsFacts)
+        // Default stateless / zero exit render nothing.
+        val plain = presentation(
+            "eval",
+            """{"language":"py","code":"x"}""",
+            detailsJson = """{"exit_code":0,"stateless":true}""",
+        )
+        assertEquals(emptyList<String>(), plain.detailsFacts)
+    }
+
+    @Test
+    fun detailsFactsReadNotesCountOnly() {
+        val many = presentation(
+            "read",
+            """{"path":"a.txt"}""",
+            detailsJson = """{"notes":["one","two"]}""",
+        )
+        assertEquals(listOf("2 notes"), many.detailsFacts)
+        assertEquals(listOf("2 notes"), many.factsLines)
+        val one = presentation(
+            "read",
+            """{"path":"a.txt"}""",
+            detailsJson = """{"notes":["one"]}""",
+        )
+        assertEquals(listOf("1 note"), one.detailsFacts)
+        val none = presentation(
+            "read",
+            """{"path":"a.txt"}""",
+            detailsJson = """{"notes":[]}""",
+        )
+        assertEquals(emptyList<String>(), none.detailsFacts)
+    }
+
+    @Test
+    fun detailsFactsEditBatchAndApplyPatchIndicators() {
+        val batch = presentation(
+            "edit",
+            """{"path":"src/Foo.kt","oldText":"a","newText":"b"}""",
+            detailsJson = """{"appliedCount":2,"failedIndex":2}""",
+        )
+        assertEquals(listOf("failed @3", "applied 2"), batch.detailsFacts)
+        val patch = presentation(
+            "apply_patch",
+            """{"patch":"x"}""",
+            detailsJson = """{"applied":["a.txt"],"failed":["b.txt","c.txt"]}""",
+        )
+        assertEquals(listOf("failed 2", "applied 1"), patch.detailsFacts)
+        val patchOk = presentation(
+            "apply_patch",
+            """{"patch":"x"}""",
+            detailsJson = """{"applied":["a.txt"],"failed":[]}""",
+        )
+        assertEquals(listOf("applied 1"), patchOk.detailsFacts)
+    }
+
+    @Test
+    fun detailsFactsAstEditParseErrorsAndReplacements() {
+        val staged = presentation(
+            "ast_edit",
+            """{"paths":["src/A.kt"]}""",
+            detailsJson = """{"applied":false,"totalReplacements":3,"parseErrors":["e1","e2"]}""",
+        )
+        assertEquals(listOf("2 parse errors", "3 replacements"), staged.detailsFacts)
+        val total = presentation(
+            "ast_edit",
+            """{"paths":["src/A.kt"]}""",
+            detailsJson = """{"parseErrorsTotal":5,"total_replacements":1}""",
+        )
+        assertEquals(listOf("5 parse errors", "1 replacement"), total.detailsFacts)
+    }
+
+    @Test
+    fun detailsFactsMissingMalformedOrUnknownToolIsEmpty() {
+        assertEquals(emptyList<String>(), detailsFactsOf("bash", ""))
+        assertEquals(emptyList<String>(), detailsFactsOf("bash", "not json"))
+        assertEquals(emptyList<String>(), detailsFactsOf("bash", """{"other":1}"""))
+        assertEquals(emptyList<String>(), detailsFactsOf("custom_tool", """{"exitCode":3}"""))
+        assertEquals(emptyList<String>(), detailsFactsOf("bash", """{"exitCode":"x"}"""))
+    }
+
     @Test
     fun factsCustomToolFallsBackToGenericSecondaryLines() {
         // Header declares the first entry (path); the rest are facts.
@@ -849,13 +994,66 @@ class ToolPresentationTest {
     }
 
     @Test
-    fun askBodyCarriesQuestionsOptionsAndAnswers() {
+    fun askBodyCarriesQuestionsOptionsOnlyRawSplitsToContainers() {
+        val raw = "User answers:\nq1: x"
         val p = presentation(
             "ask",
             """{"questions":[{"question":"A?","options":[{"label":"x","description":"dx"},{"label":"y"}]}]}""",
-            output = "User answers:\nq1: x",
+            output = raw,
         )
-        assertEquals("A?\n- x: dx\n- y\n\nUser answers:\nq1: x", p.primaryText)
+        // Questions-only synthesized body: no answer text appended.
+        assertEquals("A?\n- x: dx\n- y", p.primaryText)
+        // First container: raw engine output verbatim.
+        assertEquals(raw, p.askRawOutput)
+        // Second container: numbered answers derived from the raw output.
+        assertEquals(listOf("1. q1: x"), p.askAnswers)
+        // Collapsed preview is unchanged: first question.
+        assertEquals("A?", p.collapsedInput)
+    }
+
+    @Test
+    fun askEmptyOutputFallsBackToQuestionsOnlyNoRawNoAnswers() {
+        val p = presentation(
+            "ask",
+            """{"questions":[{"question":"A?","options":[{"label":"x"}]}]}""",
+            output = "",
+        )
+        assertEquals("", p.askRawOutput)
+        assertEquals("A?\n- x", p.primaryText)
+        assertEquals(emptyList<String>(), p.askAnswers)
+        assertEquals("A?", p.collapsedInput)
+    }
+
+    @Test
+    fun askCancelledSuppressesRawAndAnswersKeepsQuestions() {
+        val p = buildToolPresentation(
+            ToolRun(
+                id = "k1",
+                name = "ask",
+                args = """{"questions":[{"question":"A?"}]}""",
+                output = "cancelled: operation cancelled",
+                running = false,
+                isError = true,
+                errorCode = "cancelled",
+            ),
+        )
+        assertEquals("", p.askRawOutput)
+        assertEquals("A?", p.primaryText)
+        assertEquals(emptyList<String>(), p.askAnswers)
+    }
+
+    @Test
+    fun askStructuredAnswersSplitRawVerbatimFromNumbered() {
+        val raw = "raw engine text\nsecond line"
+        val p = presentation(
+            "ask",
+            """{"questions":[{"question":"A?"}]}""",
+            output = raw,
+            detailsJson = """{"questions":[{"id":"q1"}],"answers":[{"id":"q1","selected_options":["Green"]}]}""",
+        )
+        assertEquals(raw, p.askRawOutput)
+        assertEquals("A?", p.primaryText)
+        assertEquals(listOf("1. Green"), p.askAnswers)
     }
 
     @Test
@@ -1015,23 +1213,24 @@ class ToolPresentationTest {
         assertEquals(base, toolTitleStyle(base, ""))
     }
 
-    // ---- ast_edit: single diff + staged tint gating ----
+    // ---- ast_edit: single diff + staged rail gating ----
 
     @Test
-    fun astEditProposedTintGating() {
+    fun astEditStagedRailGating() {
         val diff = listOf(DiffLine("new", DiffKind.Added, "1"))
         val running = ToolRun(id = "a1", name = "ast_edit", args = "{}", running = true)
-        assertTrue(isAstEditProposed(running))
-        assertTrue(showsProposedDiffTint(running, diff))
+        assertTrue(isAstEditStaged(running))
+        assertTrue(showsStagedDiffRail(running, diff))
         val staged = running.copy(running = false, detailsJson = """{"applied":false}""")
-        assertTrue(isAstEditProposed(staged))
-        assertTrue(showsProposedDiffTint(staged, diff))
+        assertTrue(isAstEditStaged(staged))
+        assertTrue(showsStagedDiffRail(staged, diff))
         val applied = staged.copy(detailsJson = """{"applied":["src/A.kt"]}""")
-        assertFalse(isAstEditProposed(applied))
-        assertFalse(showsProposedDiffTint(applied, diff))
-        assertFalse(showsProposedDiffTint(staged, null))
-        assertFalse(showsProposedDiffTint(staged.copy(name = "edit"), diff))
-        assertFalse(isAstEditProposed(staged.copy(detailsJson = "")))
+        assertFalse(isAstEditStaged(applied))
+        assertFalse(showsStagedDiffRail(applied, diff))
+        assertFalse(showsStagedDiffRail(staged, null))
+        assertFalse(showsStagedDiffRail(staged, emptyList()))
+        assertFalse(showsStagedDiffRail(staged.copy(name = "edit"), diff))
+        assertFalse(isAstEditStaged(staged.copy(detailsJson = "")))
     }
 
     @Test
