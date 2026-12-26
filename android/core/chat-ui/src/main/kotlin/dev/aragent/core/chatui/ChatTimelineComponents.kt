@@ -559,8 +559,6 @@ private fun ThinkingBlock(
             parts.forEachIndexed { index, part ->
                 if (index > 0) {
                     Spacer(modifier = Modifier.height(LocalAragentSpacingTokens.current.md))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
-                    Spacer(modifier = Modifier.height(LocalAragentSpacingTokens.current.md))
                 }
                 ThinkingText(text = part, active = active, modifier = Modifier.fillMaxWidth())
             }
@@ -569,8 +567,7 @@ private fun ThinkingBlock(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .verticalStripeRail(stripeColor)
-            .padding(start = LocalAragentSpacingTokens.current.md),
+            .verticalStripeRail(stripeColor),
     ) {
         UnifiedBlockCard(
             modifier = Modifier.fillMaxWidth(),

@@ -1074,11 +1074,7 @@ fun ToolExecutionCard(
         failed -> MaterialTheme.colorScheme.error
         else -> syntax.title
     }
-    val headerTitle = if (isEditFamily) {
-        "Edit"
-    } else {
-        presentation.headerName.removeSuffix(":").ifBlank { displayName }
-    }
+    val headerTitle = presentation.headerName.removeSuffix(":").ifBlank { displayName }
     // Compact header meta restored from the pre-unification header:
     // Meta tokens (glob count, grep matches/skipped labels) plus any
     // Value token the collapsed container does not already show

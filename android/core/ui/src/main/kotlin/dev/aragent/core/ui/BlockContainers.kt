@@ -2,6 +2,9 @@ package dev.aragent.core.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -35,6 +38,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Measured
 import androidx.compose.ui.layout.ParentDataModifier
 import androidx.compose.ui.layout.SubcomposeLayout
@@ -365,10 +370,10 @@ fun BlockSlot(
  * When [onViewerClick] is non-null the [BlockViewerButton] renders as a
  * top-end overlay only when the content actually overflows (see
  * [blockViewerShouldShow]); the content then gains end padding equal to
- * the touch target so text does not sit under it. The body itself carries
- * no tap handler: long-press text selection inside the content stays
- * uncontested, and the viewer button is the only viewer trigger.
- * Overflowing edges get a soft fade in [fadeColor] (see
+ * the touch target so text does not sit under it. A non-consuming final-pass
+ * tap observer opens the same viewer when the overflowing body is tapped
+ * (child-consumed taps and drag/selection gestures still win). Overflowing
+ * edges get a soft fade in [fadeColor] (see
  * [scrollFadeEdges]) so lines clipped at the cap boundary do not cut
  * mid-glyph; the fade overlay draws only and never consumes touches.
  */
@@ -417,6 +422,22 @@ fun ScrollableBlockBody(
                 .heightIn(max = maxHeight)
                 .then(scrollModifier)
                 .verticalScroll(scrollState)
+                .then(
+                    if (showViewer && viewerClick != null) {
+                        Modifier.pointerInput(viewerClick) {
+                            awaitEachGesture {
+                                awaitFirstDown(
+                                    requireUnconsumed = false,
+                                    pass = PointerEventPass.Final,
+                                )
+                                val up = waitForUpOrCancellation(pass = PointerEventPass.Final)
+                                if (up != null && !up.isConsumed) viewerClick()
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
                 .padding(end = blockViewerEndPadding(showViewer, touchTarget)),
             content = content,
         )
