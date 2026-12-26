@@ -142,7 +142,46 @@ Verified-fixed in the next reviewed batch (A0/A1/B2/B3):
   token-aware multiline handling untouched, table/parity tests added.
 - **D2=A and D3=C final decisions approved 2026-12-26**; briefs updated;
   C1c/C1d/C1b-2b decisions recorded in deferred plan and consolidated
-  audit. C1d ModelSeams isolated in flight.
+  audit.
+- **C1d `ca4527dc` — APPROVE-WITH-NITS (`RevWaveC1dSeams`)**: defaulted
+  `ModelGateway::complete_oneshot` + compaction caller, optional prompt
+  `thinking_level`/`max_output_tokens` (trimmed non-empty ≤64 no-control,
+  nonzero max), wire fields only when Some, queue/steer propagation,
+  provider 400 non-retry verified, DTO generator clean, legacy btw
+  excluded. Nits: queued-prompt integration coverage shallow; a few long
+  lines (report-only fmt).
+- **Diff hunk ellipsis `ced693d5`/`3c861e24` — APPROVE after P2 fixes
+  (`RevWaveDiffEllipsis`)**: `…` between non-adjacent numbered hunks and
+  separated plain change runs; changed-line-only cap avoids dangling
+  separator; Android embedded/`ast_edit` parser treats `…` as Context and
+  dedupes; golden + ToolPresentation tests. Earlier CI failures were
+  golden expectation (`517ced05`/`5f5579ba`) and test fixture borrow
+  (`517ced05`), all resolved.
+- **Journal durability `54a24a4f`/`8e36be0b` — APPROVE-WITH-NITS→APPROVE
+  (`RevWaveJournalFlush`)**: Tokio `fs::File::write_all` queues blocking
+  write; `append` now awaits `AsyncWriteExt::flush` (no fsync) before
+  acknowledging and rolls back on error; regression test immediate
+  visibility; fixes intermittent store test read-after-append failures.
+  Exact-SHA `8e36be0b`: Aragent CI `51913980432` success; Android APK
+  `51913980479` success on attempt 2 (attempt 1 only known flaky
+  `aragent::task_process_kill::sigkill_after_admission_abandons_once_and_does_not_reexecute`);
+  APK verified 54,801,098 B sha256 `650c39931adf…686d889`.
+- **C1b-2a `bf6c99f4`/`80787d16` — APPROVE-WITH-NITS (`RevWaveC1b2a`)**:
+  object-safe defaulted `Tool::summarize`, args delegation via shared
+  registry, byte-identical 12 overrides/caps, 20-case + boundary cap
+  tests; generic TypedTool pipeline explicitly split to tracked
+  C1b-2c DEFERRED (plan amended; D4/B1 closed schemas + per-tool helpers).
+- **C8/L11a `c6559ec5` — APPROVE-WITH-NITS (`RevWaveC8L11a`)**:
+  decoded attachment cache TTL + prune/oldest-evict at bound 16,
+  overwrite/failure/concurrency safe, tests for expiry/eviction;
+  image_cache already TTL+bounded; SSE helper dedup rejected as
+  behavior-divergent; dead eval_kernel items blocked on kernel.rs/port.rs.
+- **C4 `a7ab840b` — APPROVE-WITH-NITS (`RevWaveC4`)**: internal
+  `LocalToolPresentations` reuses gated digest presentations (blank id/
+  gate fallback), remembered diffStats/showsProposed/labels, audited
+  `@Immutable` annotations + GrepFileGroup copy, gated-reuse test;
+  non-blocking residuals (Resources identity, GrepGroups trailer list,
+  sealed TimelineRow annotation).
 
 Review verdicts: A1 APPROVE, B2/B3 APPROVE, A0 APPROVE-WITH-NITS.
 Remaining open items below still require code verification.

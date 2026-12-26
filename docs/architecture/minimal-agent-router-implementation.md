@@ -2633,16 +2633,39 @@ UI (chat-ui, этот батч + хвосты прошлого):
   B, sha256 `d2c217809219002ee67ddf311c35edaa864027c68bd1731f581dae493e4df42f`
   (sidecar совпал; native libs + `python314.zip` проверены).
   2026-12-26: решения D2=A (финал), D3=C (финал), C1c/C1d/C1b-2b
-  одобрены; briefs и план обновлены. Локально отревьюированы (CI/APK
-  pending): C1c WorkspaceManager `ec7ba5f6`/`76521891`
+  одобрены; briefs и план обновлены. Pushed and verified through
+  `8e36be0b`: C1c WorkspaceManager `ec7ba5f6`/`76521891`
   (`RevWaveC1cWorkspace` APPROVE после P0 фикса закрывающей скобки trait;
   canonical path + strict allowlist, canonical header на create, legacy
   `"default"` reject на open, bounded 4-bundle LRU, bundle-порты/eval
   kernel, backend-only); C1b-2b similar `abacbb53`/`85362732`/`9e8d257b`
-  (`RevWaveC1b2Similar` APPROVE-WITH-NITS, lock edge + comment fixed;
-  bounded Myers golden tests); D2 final tabular `8a2125ec`
-  (`RevWaveD2Final` APPROVE; Rust/Python таблицы совпадают, hint/token-
-  aware сохранены). В работе: C1d ModelSeams.
+  (`RevWaveC1b2Similar` APPROVE-WITH-NITS; bounded Myers golden tests);
+  D2 final tabular `8a2125ec` (`RevWaveD2Final` APPROVE; Rust/Python
+  таблицы совпадают, hint/token-aware сохранены); C1d ModelSeams
+  `ca4527dc` (`RevWaveC1dSeams` APPROVE-WITH-NITS: complete_oneshot,
+  optional prompt fields/validation, провода только при Some, 400
+  non-retry, DTO regen, btw исключён); diff hunk ellipsis
+  `ced693d5`/`3c861e24` (`RevWaveDiffEllipsis` APPROVE после фиксов:
+  `…` между ханками, counted cap, Android parser/dedupe); journal
+  durability `54a24a4f`/`8e36be0b` (`RevWaveJournalFlush` APPROVE-WITH-
+  NITS→APPROVE: await Tokio AsyncWriteExt::flush после write_all, no
+  fsync, rollback on error; fixes intermittent store tests). Intermediate
+  CI failures (`517ced05`/`5f5579ba`/`3c861e24`) were diff golden/fixture
+  borrow + store test visibility; exact-SHA `8e36be0b`: Aragent CI
+  `51913980432` success; Android APK `51913980479` success on attempt 2
+  (attempt 1 only known flaky `task_process_kill::sigkill_after_admission...`);
+  APK `~/apk/agent-8e36be0b/agent-app-release.apk`, 54 801 098 B, sha256
+  `650c39931adf7300b50d7b68f538bd0eba43414bf57e1e02343dbdaae686d889`
+  (sidecar совпал; native libs + `python314.zip` проверены). Reviewed
+  locally, next push: C1b-2a `bf6c99f4`/`80787d16` (`RevWaveC1b2a`
+  APPROVE-WITH-NITS: Tool::summarize seam, 20-case + boundary caps,
+  TypedTool split to tracked C1b-2c DEFERRED); C8/L11a `c6559ec5`
+  (`RevWaveC8L11a` APPROVE-WITH-NITS: decoded attachment TTL + oldest
+  eviction; image_cache уже bounded; eval dead items blocked
+  kernel.rs/port.rs); C4 `a7ab840b` (`RevWaveC4` APPROVE-WITH-NITS:
+  LocalToolPresentations reuse, remembered derivations, @Immutable audit).
+  В работе (параллельно, disjoint): C2 Typed IPC (`WaveC2TypedIpc`) и C6
+  L9 design-system (`WaveC6DesignSystem`).
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

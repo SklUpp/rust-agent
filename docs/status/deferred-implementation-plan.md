@@ -28,7 +28,7 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
 --check`, `py_compile`, DTO/docs checks). Linters (`clippy`, `ktlint`,
 `detekt`, Android lint) run in CI.
 
-## Batch status (2026-12-25, HEAD `7dbb6484` + docs)
+## Batch status (2026-12-26, HEAD `80787d16` + docs)
 
 - **Landed and pushed through `fb7d0838`**:
   - C1a Rust P1 `4e8f6c29` (`RevWaveC1aRust` APPROVE); L9a
@@ -72,7 +72,7 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
     (54,737,514 B, sha256
     `d2c217809219002ee67ddf311c35edaa864027c68bd1731f581dae493e4df42f`,
     sidecar matched; native libs + `python314.zip` present).
-- **Reviewed 2026-12-26, ready for push (CI/APK pending)**:
+- **Pushed through `8e36be0b` (CI/APK verified; intermediate failures fixed)**:
   - C1c WorkspaceManager `ec7ba5f6` + brace fix `76521891` —
     `RevWaveC1cWorkspace` APPROVE after P0 unclosed trait brace fixed:
     canonical absolute workspace ids with strict registered-root allowlist,
@@ -84,22 +84,83 @@ for Rust (`rustfmt --check` touched `.rs`), plus static checks (`git diff
     preserves prior behavior; engine/manager tests cover switching, allowlist,
     LRU, dispose fan-out, corrupt-open bypass.
   - C1b-2b `similar` diff `abacbb53` + `85362732` + `9e8d257b` —
-    `RevWaveC1b2Similar` APPROVE-WITH-NITS (threshold comment fixed):
-    `similar = "3.2.0"` lock edge, bounded Myers middle replaces LCS/zip,
-    DiffOp/public formats preserved, golden tests for identity, insert/
-    delete/replace, unequal Replace, repeated middle, CRLF, caps, large
-    shift, details. One documented trade: bounded Myers is non-minimal on
-    hard inputs (>256-edit heuristic threshold); RawMyers rejected to bound
-    pathological work.
+    `RevWaveC1b2Similar` APPROVE-WITH-NITS (threshold comment fixed and
+    lock edge added): `similar = "3.2.0"` lock edge, bounded Myers middle
+    replaces LCS/zip, DiffOp/public formats preserved, golden tests for
+    identity, insert/delete/replace, unequal Replace, repeated middle,
+    CRLF, caps, large shift, details. Documented trade: bounded Myers is
+    non-minimal on hard inputs (>256-edit heuristic threshold); RawMyers
+    rejected to bound pathological work.
   - D2 final `8a2125ec` — `RevWaveD2Final` APPROVE: Rust/Python tabular
     denied-magic rules (pip/run/load line, bash/writefile cell), behavior
     and hint unchanged, token-aware multiline handling untouched, parity
     tests added. D3=C final baseline already in A7; briefs approved.
-- **In flight**: C1d ModelSeams isolated (approved per-prompt
-  `reasoning_effort`/`max_completion_tokens`, bounded `Option<String>`,
-  `complete_oneshot`, 400 non-retry verification, DTO regen). Next:
-  C1b-2a TypedTool/summarize after C1d (shared `ports.rs`), then C2/C3,
-  C4b, C6/L10b remainder, C8/L11b.
+  - C1d ModelSeams `ca4527dc` — `RevWaveC1dSeams` APPROVE-WITH-NITS:
+    defaulted `ModelGateway::complete_oneshot`, compaction first caller;
+    optional `thinking_level`/`max_output_tokens` on ModelRequest and
+    additive prompt params, bounded trimmed non-empty ≤64 no-control
+    `Option<String>` and nonzero max, wire `reasoning_effort` +
+    `max_completion_tokens` only when Some, `None` byte-identical,
+    queue/steer propagation, provider 400 non-retry (InvalidRequest ends
+    failed after 1 call), DTO regen checked, legacy `btw` excluded.
+    Residual P3: queued-prompt integration coverage shallow; a few long
+    lines (report-only fmt).
+  - Diff hunk ellipsis `ced693d5` + cap/dedupe fix `3c861e24` —
+    `RevWaveDiffEllipsis` APPROVE after P2 fixes: numbered diff emits `…`
+    between non-adjacent hunks, plain preview separates change runs,
+    plain cap counts changed lines only (no dangling separator),
+    Android embedded/as_edit diff parsing treats `…` as Context and
+    dedupes it; golden + ToolPresentation tests.
+  - Journal durability `54a24a4f` + comment `8e36be0b` —
+    `RevWaveJournalFlush` APPROVE-WITH-NITS→APPROVE: `tokio::fs::File`
+    queued writes could be read before completion; `append` now awaits
+    `AsyncWriteExt::flush` (write completion, no fsync) and rolls back on
+    error; regression test `append_is_in_page_cache_before_returning`.
+    This fixed intermittent store test failures (`rewind...`,
+    `tool_call...`, `typed_container...`) seen on earlier SHAs; first APK
+    attempt failed only known flaky
+    `aragent::task_process_kill::sigkill_after_admission_abandons_once_and_does_not_reexecute`,
+    rerun passed.
+  - Exact-SHA `8e36be0b`: Aragent CI `51913980432` success (all jobs
+    incl. Rust fmt/clippy, host tests, Android JVM); Android APK
+    `51913980479` success on attempt 2; APK `~/apk/agent-8e36be0b/`
+    verified (54,801,098 B, sha256
+    `650c39931adf7300b50d7b68f538bd0eba43414bf57e1e02343dbdaae686d889`,
+    sidecar matched; native libs + `python314.zip` present).
+- **Reviewed locally, ready for next push**:
+  - C1b-2a summarize/OCP seam `bf6c99f4` + `80787d16` —
+    `RevWaveC1b2a` APPROVE-WITH-NITS after P3 test fix: defaulted
+    object-safe `Tool::summarize` (no private ports types), `args.rs`
+    delegates via shared registry with unknown-name fallback, all 12
+    overrides preserve former format/caps (160/2000), characterization
+    test pins 20 cases + caps+boundaries; wire/policy untouched. Generic
+    `TypedTool` split to tracked **C1b-2c DEFERRED** (plan amended) due
+    D4/B1 closed schemas + per-tool helpers; requires separate brief.
+  - C8/L11a decoded attachment cache `c6559ec5` — `RevWaveC8L11a`
+    APPROVE-WITH-NITS: cache entries invalidate after `MODEL_CACHE_TTL`,
+    prune expired then evict one oldest at bound 16 (existing-key
+    overwrite safe, failures uncached), tests for expiry/eviction;
+    image_cache already TTL+bounded; SSE helpers intentionally divergent
+    (no unsafe dedup); eval_kernel dead items (`stdin_requested`,
+    `execution_count`, `EvalError::UnknownLanguage`) identified but
+    blocked on `kernel.rs`/`port.rs` (not edited).
+  - C4 chat-ui stability `a7ab840b` — `RevWaveC4` APPROVE-WITH-NITS:
+    digest reuses gated `ToolPresentation`s via internal
+    `LocalToolPresentations` (blank ids skipped, running-shell gates
+    fallback, caller labels); `diffStats`/`showsProposed`/digest labels
+    remembered; missing `@Immutable` annotations added with audited
+    immutable producers, `GrepFileGroup.matches` copies builder list;
+    test for gated reuse; no UI grammar/string/wire change.
+- **In flight (parallel, disjoint)**:
+  - C2 Typed IPC (`WaveC2TypedIpc`): typed `*Result`/event DTOs,
+    byte-identical wire snapshots, generator + Kotlin decoder migration;
+    no `aragent-protocol` crate.
+  - C6 L9 design-system unification (`WaveC6DesignSystem`): single
+    Local*Tokens/AragentMenuItem/LeftStripe primitives, neutral AMOLED,
+    no external mockup application; serial UI lane.
+- Next: C3 thin ViewModel, C4b UI seam, L10b remaining slice, C8/L11b
+  legacy transfer, C1b-2c deferred design; C8 blocked eval items await
+  kernel.rs/port.rs authorization.
 
 ## Goal and non-goals
 
@@ -396,17 +457,40 @@ Verified state:
   (`parseSessionHeader` ignores `v`; protocol envelope v1 unchanged).
 - Order: after C1a Rust P1; before C1b-2/C2.
 
-### C1b-2a. L5a tools/OCP boundary (follows C1c/C1d ordering on shared files)
+### C1b-2a. L5a tools/OCP boundary — DONE (`bf6c99f4`); TypedTool pipeline split to C1b-2c
 - Files: `args.rs` (`summarize` via `Tool::summarize`),
   `tools/ast_edit.rs`, `tools/todo.rs`, `ports.rs`/tool modules, `lib.rs`,
-  tests; `TypedTool` pipeline; deferred domain enums/newtypes and
+  tests; deferred domain enums/newtypes and
   `ToolContext` lifetime/cancel conversion if approved; `similar` diff is
   NOT part of this package (see C1b-2b). D2=A final means the existing
   token-aware policy/runner rules stay (tabular rules), no pi-ast
   tokenizer migration is required.
+- Landed: defaulted `Tool::summarize` (object-safe, no private types in
+  ports.rs) and `args::summarize_tool_capped` delegation; all 12 tool
+  overrides preserve former args.rs match formats/caps, wire JSON and
+  policy untouched; characterization test pins 20 cases and both caps.
+- **Scope amendment (2026-12-26):** the generic `TypedTool` typed-args
+  pipeline is split to **C1b-2c (deferred, tracked)** because D4 strict v1
+  (B1) already closed all schemas and every tool uses shared
+  parse/validate helpers; a generic typed execute rework has no
+  wire-visible gain without a separate design, and must not be smuggled
+  into the summarize seam. C1b-2a is complete as the summarize/OCP seam.
 - Acceptance: contract tests green; wire JSON unchanged; no private types
   in ports.rs; no dead-code warnings; separate reviewer pass.
 - Order: after C1c/C1d to avoid `ports.rs`/`engine.rs` overlap; before C2.
+
+### C1b-2c. TypedTool typed-args pipeline — DEFERRED (tracked follow-up)
+- Deferred split from C1b-2a (2026-12-26): design a typed argument
+  decode/validate/execute adapter over the existing per-tool `Value`
+  schemas and shared parse helpers (protocol `*Params` live in
+  `protocol.rs`; tools use manual `Value` schemas; only
+  `Attachment`/`AskAnswer` in `domain.rs` carry `deny_unknown_fields`)
+  without changing wire JSON, error text, or existing per-tool parse
+  helpers.
+- Prerequisite: explicit brief/decision on whether tools migrate to typed
+  params and how validation errors remain byte-compatible. Do not mix
+  with C1b-2a, C2, or policy changes.
+- Files if approved: `ports.rs`/tool modules/`args.rs`/tests.
 
 ### C1b-2b. `similar` diff package — DONE (`abacbb53`, `85362732`, `9e8d257b`), APPROVED 2026-12-26
 - Files: `crates/aragent-engine/Cargo.toml` (workspace `similar = "3.1.0"`
@@ -457,7 +541,7 @@ Verified state:
   medium-large.
 - Order: after C1b; coordinate `engine.rs` with C2.
 
-### C1d. Rust seams (dynamic tools, capability ports, ModelGateway) — IN FLIGHT (`WaveC1dModelSeams`)
+### C1d. Rust seams (dynamic tools, capability ports, ModelGateway) — DONE (`ca4527dc`)
 - **Scout PASS 2 demotions**: dynamic registry/generation (`router.rs`
   `TOOLS_JSON`/`ptr::eq`) has no producer today (static `LazyLock` only,
   empty slice guard precedes `ptr::eq`); **do not invent generation
@@ -507,7 +591,7 @@ Verified state:
   projection/JSON/todo parsing from screen; device visual QA.
 - Order: after C2.
 
-### C4. L8 Compose stability and sync I/O
+### C4. L8 Compose stability and sync I/O — DONE (`84589c6a`, `a7ab840b`)
 - Files: `core/chat-ui/.../{ChatModels.kt:3-88,ModelPickerSheet.kt:147-148,
   ChatToolCards.kt,ChatComposerCore.kt,ChatTurnFooter.kt,
   ChatTimelineComponents.kt}`, `core/ui/.../RichContent.kt:162-190`,
@@ -575,7 +659,7 @@ Verified state:
   formatter unification — separately reviewed.
 - Order: after C5, serial with C6 on shared chat-ui files.
 
-### C8. L11a dead weight + L11b legacy boundary
+### C8. L11a dead weight + L11b legacy boundary — L11a partial DONE (`c6559ec5`); L11b pending
 - L11a (after A2/A3): `eval_kernel/{session.rs,types.rs}` dead methods/types
   — active kernel is Python-only (`EvalLanguage` at `types.rs:4,12`; do NOT
   claim qjs belongs to it; QuickJS (`qjs`) lives in frozen
@@ -596,28 +680,32 @@ Verified state:
 
 ## Critical path and parallelization
 
-- Completed/reviewed: Gate 0; Wave A A0–A7; Wave B B1/B2/B3; L8/L11a;
-  C1a Kotlin + Rust; C1b-1; L9a/L9b; C5/L10a; L10b Slice A; decisions
-  D2=A/D3=C finals and C1c/C1d/C1b-2b approved. In flight: C1c and
-  C1b-2b `similar`. Pending implementation: C1d, C1b-2a TypedTool/
-  summarize, C2/C3, C4b, C6, L10b remaining slice (content/defaults),
-  C8/L11b. C7 Slice A done; place remaining L10b work explicitly after C6.
-- Critical path: C1c + C1b-2b in flight → C1d → C1b-2a → C2 → C3 → C4b
-  → C6 → L10b remainder → C8/L11b. UI lane: C5/C7 Slice A done, C6 (L9)
-  after C4.
-- Parallelizable lanes when files are disjoint: `{C1c (android/engine seam),
-  C1d (router dynamic tools/ModelGateway)}` after C1b-1, then serialize on
-  `engine.rs`/`ports.rs` before C2; C8/L11a cleanup parts after A2/A3;
-  C8/L11b transfer after B2 (legacy boundary); C4b after C4.
+- Completed: Gate 0; Wave A A0–A7; Wave B B1/B2/B3; L8/L11a partial;
+  C1a Kotlin + Rust; C1b-1; C1b-2a summarize/OCP seam; C1b-2b `similar`;
+  C1c; C1d; C4; C5/L10a; C7 Slice A; L9a/L9b; D2=A/D3=C finals;
+  journal durability fix `54a24a4f`/`8e36be0b`; diff hunk ellipsis
+  `ced693d5`/`3c861e24`. In flight: C2 Typed IPC and C6 L9 design system
+  (parallel, disjoint files). Pending: C3 thin ViewModel, C4b UI seam,
+  L10b remaining slice (content/defaults), C8/L11b legacy transfer,
+  C1b-2c TypedTool deferred design; C8 blocked eval dead items
+  (`kernel.rs`/`port.rs`) need authorization.
+- Critical path: C2 → C3 → C4b → C6 → L10b remainder → C8/L11b. C6 runs
+  parallel with C2 on disjoint UI files; C7 Slice A done; C1b-2c is
+  deferred and not on the active path.
+- Parallelizable lanes when files are disjoint: C2 (engine/protocol/
+  generator/decoder) with C6 (UI tokens/primitives, no VM/ProtocolDtos);
+  C8/L11a done except blocked kernel/port dead-code; C8/L11b after B2
+  (legacy boundary); C4b after C3; L10b remainder after C6.
 - Shared-file order:
   - `kernel.rs`/`languages.rs`: A1 → A2 → A3.
-  - `ports.rs`: A4 → A7 → B1 (A7 adds Workspace tail support).
-  - `args.rs`: A4 → A7 → B1.
-  - `engine.rs`: A0 → A4/A7 (done) → B1 → C1a Rust → C1b-1 → C1b-2 →
+  - `ports.rs`: A4 → A7 → B1 → C1b-1 → C1b-2a → C1b-2c (deferred) →
+    C2.
+  - `args.rs`: A4 → A7 → B1 → C1b-2a.
+  - `engine.rs`: A0 → A4/A7 → B1 → C1a Rust → C1b-1 → C1b-2a →
     C1c/C1d → C2.
-  - `ports.rs`: A4 → A7 → B1 → C1b-1 → C1b-2 → C1c/C1d → C2.
   - `domain.rs`: A0 → B1 → C1b-1 (header bump + HistoryEntry) → C2.
-  - `store/{journal,meta}.rs`: C1a Rust P1 only; no B1/A7 overlap.
+  - `store/{journal,meta}.rs`: C1a Rust P1 + `54a24a4f` flush wait only;
+    no B1/A7 overlap.
   - `C1c/C1d/B1`: B1 must land before C1a Rust; C1c/C1d/C7 must be
     scheduled explicitly after their predecessors (do not fold into C2/C3).
   - `bridge.rs`: A0 → C1c.

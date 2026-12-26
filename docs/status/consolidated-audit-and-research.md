@@ -114,7 +114,7 @@ in Russian.
   `~/apk/agent-7cf35f6b/agent-app-release.apk` 54,737,514 B, sha256
   `d2c217809219002ee67ddf311c35edaa864027c68bd1731f581dae493e4df42f`
   (sidecar matched; native libs + `python314.zip` present).
-  Post-push 2026-12-26 local reviewed batch (CI/APK pending): C1c
+  Pushed and verified through `8e36be0b`: C1c
   `ec7ba5f6`/`76521891` (`RevWaveC1cWorkspace` APPROVE after unclosed trait
   brace fix; canonical path + strict allowlist, canonical header on create,
   legacy `"default"` rejected on open, bounded 4-bundle LRU, bundle actor
@@ -122,7 +122,27 @@ in Russian.
   `9e8d257b` (`RevWaveC1b2Similar` APPROVE-WITH-NITS, fixed lock edge and
   comment; bounded Myers with golden tests); D2 final tabular rules
   `8a2125ec` (`RevWaveD2Final` APPROVE; identical Rust/Python tables, hint
-  and token-aware behavior preserved). C1d ModelSeams in flight.
+  and token-aware behavior preserved); C1d ModelSeams `ca4527dc`
+  (`RevWaveC1dSeams` APPROVE-WITH-NITS: complete_oneshot, typed prompt
+  fields/validation/queue propagation, wire fields only when Some, 400
+  non-retry, DTO regen; btw excluded); diff hunk ellipsis `ced693d5`/
+  `3c861e24` (`RevWaveDiffEllipsis` APPROVE after fixes); journal
+  durability `54a24a4f`/`8e36be0b` (`RevWaveJournalFlush` APPROVE-WITH-
+  NITS→APPROVE: await Tokio AsyncWriteExt::flush so acknowledged appends
+  are visible and errors roll back; fixes intermittent store tests).
+  Intermediate CI failures (`517ced05`/`5f5579ba`/`3c861e24`) were the
+  diff golden + fixture borrow and store test visibility; exact-SHA
+  `8e36be0b`: Aragent CI `51913980432` success; Android APK
+  `51913980479` success on attempt 2 (attempt 1 only known flaky
+  `task_process_kill::sigkill_after_admission...`); APK verified
+  54,801,098 B sha256
+  `650c39931adf7300b50d7b68f538bd0eba43414bf57e1e02343dbdaae686d889`.
+  Reviewed locally, next push: C1b-2a `bf6c99f4`/`80787d16` (summarize
+  seam, TypedTool split to tracked C1b-2c deferred), C8/L11a `c6559ec5`
+  (decoded attachment TTL + oldest eviction; eval dead items blocked on
+  kernel.rs/port.rs), C4 `a7ab840b` (digest presentation reuse via local,
+  remembered derivations, @Immutable audit). In flight parallel: C2 typed
+  IPC and C6 design-system unification.
 - **Gate 0 status:** closed at `443716d25db911ce93e9f0d581aea82e102c0a12`
   (Aragent CI `51802684050` success, Android APK `51802683994` success,
   APK verified `~/apk/agent-443716d2/`, 54,756,642 B, sha256
