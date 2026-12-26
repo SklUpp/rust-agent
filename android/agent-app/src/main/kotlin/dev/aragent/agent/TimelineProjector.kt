@@ -434,10 +434,6 @@ internal sealed interface TimelineRow {
         val turnKey: String,
         val summary: ChatTurnSummary,
         val tools: List<ToolRun>,
-        /** Settled turn outcome drives the cancelled indicator/square
-         *  (audit Req8: per-tool any-match false-positives on
-         *  steering-skipped mid-turn tools). */
-        val outcome: ChatTurnOutcome = ChatTurnOutcome.Completed,
     ) : TimelineRow {
         override val key: String get() = "turn-digest-$turnKey"
     }
@@ -691,7 +687,6 @@ internal fun buildTimelineRows(
                     turnKey = tools.first().id,
                     summary = segmentSummary ?: ChatTurnSummary(),
                     tools = tools,
-                    outcome = segmentSummary?.outcome ?: ChatTurnOutcome.Completed,
                 )
             }
             if (i !in swallowed) {

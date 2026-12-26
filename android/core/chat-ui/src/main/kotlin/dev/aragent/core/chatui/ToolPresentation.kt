@@ -1155,28 +1155,6 @@ internal fun askQuestionsOf(args: Map<String, JsonValue>?, tool: ToolRun): List<
     return out
 }
 
-/** Ask questions-only body: every question with its hint (when
- *  present) and options (label + description), no answer text
- *  appended — answers mark the single read-only card (see
- *  [askCardText]). Null when no question survives parsing (caller
- *  falls back to the raw output); "" for cancelled rows with no
- *  parsable question so the caller never leaks cancelled prose. */
-internal fun askBodyText(args: Map<String, JsonValue>?, tool: ToolRun): String? {
-    val questions = askQuestionsOf(args, tool)
-    if (questions.isEmpty()) return if (isAskBodyCancelled(tool)) "" else null
-    val lines = ArrayList<String>()
-    for (question in questions) {
-        if (lines.isNotEmpty()) lines += ""
-        lines += question.text
-        question.hint?.let { lines += it }
-        for (option in question.options) {
-            val description = option.description
-            lines += if (description != null) "- ${option.label}: $description" else "- ${option.label}"
-        }
-    }
-    return lines.joinToString("\n")
-}
-
 /** Scalar text of an ask answer-ish value (string/scalar), trimmed. */
 private fun askScalarText(value: JsonValue?): String? = when (value) {
     is JsonValue.Str -> value.value.trim().takeIf { it.isNotEmpty() }

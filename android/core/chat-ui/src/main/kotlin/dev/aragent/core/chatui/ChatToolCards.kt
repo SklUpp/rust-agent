@@ -1213,7 +1213,7 @@ fun ToolExecutionCard(
             Column(modifier = Modifier.fillMaxWidth()) {
                 // Expanded write keeps its filename visible like Edit
                 // (the collapsed slot is hidden while expanded).
-                if (canonicalToolName == "write") {
+                if (canonicalToolName == "write" && expandedText != collapsedText) {
                     StartTruncatingPathText(
                         path = collapsedText.ifBlank { presentation.targetLine },
                     )
@@ -2244,7 +2244,7 @@ fun toolImagesFromDetails(detailsJson: String): List<ToolImageBlock> {
 }
 
 /** Root-taking overload for [toolImagesFromDetails] (parse-once). */
-fun toolImagesFromDetails(root: JsonValue.Obj?): List<ToolImageBlock> {
+internal fun toolImagesFromDetails(root: JsonValue.Obj?): List<ToolImageBlock> {
     if (root == null) return emptyList()
     val items = (root.entries["images"] as? JsonValue.Arr)?.items ?: return emptyList()
     val images = ArrayList<ToolImageBlock>()
@@ -2631,8 +2631,12 @@ fun ApprovalArgsPreview(
     val fullTitle = stringResource(R.string.tool_full_view_title, toolName, label)
     // Write payloads are code, never markdown (mono gate, see
     // [payloadUsesMarkdown]).
-    val markdown = ToolRendererRegistry.specFor(toolName).payloadMarkdown &&
-        toolIdentity(toolName).canonicalName != "write"
+    val markdown = payloadUsesMarkdown(
+        canonicalToolName = toolIdentity(toolName).canonicalName,
+        spec = ToolRendererRegistry.specFor(toolName),
+        expandedText = args,
+        argsText = args,
+    )
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),

@@ -108,7 +108,7 @@ class ChatToolCardsTurnDigestTest {
         assertEquals(XdDevice.Resolve, p.xdDevice)
         assertEquals("src/Foo.kt", p.collapsedInput)
         assertFalse(p.header.contains("xd://"))
-        assertTrue(p.header.startsWith("Apply_patch src/Foo.kt"))
+        assertTrue(p.header.startsWith("ApplyPatch src/Foo.kt"))
         assertNotNull(p.diffLines)
         assertTrue(p.diffLines.orEmpty().any { it.kind == DiffKind.Added })
         assertTrue(p.diffLines.orEmpty().any { it.kind == DiffKind.Removed })
