@@ -349,18 +349,6 @@ internal class RouterSessionController(
         }
     }
 
-    fun applyModels(models: List<String>) {
-        applyModelOptions(
-            models.map { id ->
-                ChatModelOption(
-                    provider = state.value.modelProviders[id].orEmpty(),
-                    modelId = id,
-                    displayName = state.value.modelDisplayNames[id].orEmpty(),
-                )
-            },
-        )
-    }
-
     fun applyModelOptions(options: List<ChatModelOption>) {
         state.update { current -> withModelOptions(current, options) }
     }

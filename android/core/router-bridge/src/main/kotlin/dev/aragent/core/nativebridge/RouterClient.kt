@@ -11,16 +11,17 @@ import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Synchronous client for [RouterService]'s Messenger IPC. Each call blocks the
- * caller until the `:router` process replies (or times out); call only from a
- * worker thread — never the main thread. Replies are dispatched on a dedicated
+ * Suspending client for [RouterService]'s Messenger IPC. Each call
+ * suspends the caller until the `:router` process replies (or times
+ * out) — no thread ever blocks on a reply, so calls are safe from
+ * any dispatcher. Replies are dispatched on a dedicated
  * [HandlerThread], so no `Looper` of the caller's thread is involved.
  *
  * [unbind] is terminal: it sets the one-way `closed` fence, completes or fails
@@ -117,22 +118,22 @@ class RouterClient(private val context: Context) {
         replyThread.quitSafely()
     }
 
-    fun start(configJson: String): String =
+    suspend fun start(configJson: String): String =
         request(RouterIpc.MSG_START_ROUTER, configJson, START_TIMEOUT_MS)
             ?.getString(RouterIpc.KEY_RESULT)
             ?: RouterIpc.ERROR_DISCONNECTED
 
-    fun stop(): Int =
+    suspend fun stop(): Int =
         request(RouterIpc.MSG_STOP_ROUTER, null, STOP_TIMEOUT_MS)
             ?.getInt(RouterIpc.KEY_RESULT_INT, -1)
             ?: -1
 
-    fun status(): String =
+    suspend fun status(): String =
         request(RouterIpc.MSG_ROUTER_STATUS, null, STATUS_TIMEOUT_MS)
             ?.getString(RouterIpc.KEY_RESULT)
             ?: RouterIpc.ERROR_DISCONNECTED
 
-    private fun request(what: Int, configJson: String?, timeoutMs: Long): Bundle? {
+    private suspend fun request(what: Int, configJson: String?, timeoutMs: Long): Bundle? {
         if (closed) return null
         var service = messenger
         if (service == null) {
@@ -171,8 +172,11 @@ class RouterClient(private val context: Context) {
             pending.remove(id)
             return null
         }
-        return runBlocking {
+        return try {
             withTimeoutOrNull(timeoutMs) { deferred.await() }
+        } catch (error: CancellationException) {
+            pending.remove(id)
+            throw error
         } ?: run {
             NativeLog.w("RouterClient request what=$what id=$id timed out (${timeoutMs}ms)")
             pending.remove(id)
@@ -183,17 +187,12 @@ class RouterClient(private val context: Context) {
         }
     }
 
-    /** Waits up to [REBIND_WAIT_MS] for the in-flight bind; `false` on timeout, failure, or interrupt (flag restored). */
-    private fun awaitBind(): Boolean {
+    /** Waits up to [REBIND_WAIT_MS] for the in-flight bind; `false` on
+     *  timeout or failure. Caller cancellation propagates as
+     *  [CancellationException] from the underlying await. */
+    private suspend fun awaitBind(): Boolean {
         val waiter = bindWaiter ?: return false
-        return try {
-            runBlocking {
-                withTimeoutOrNull(REBIND_WAIT_MS) { waiter.await() }
-            } ?: false
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            false
-        }
+        return withTimeoutOrNull(REBIND_WAIT_MS) { waiter.await() } ?: false
     }
 
     private fun failPending() {

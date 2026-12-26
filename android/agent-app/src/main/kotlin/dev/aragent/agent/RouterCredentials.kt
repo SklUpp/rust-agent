@@ -21,11 +21,17 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /**
- * Per-install loopback router credentials sealed with an Android Keystore
- * key. The [store] holds only `iv:ciphertext` blobs (never plaintext)
- * and is accessed only from the UI process via [AgentPreferences];
- * every operation is suspending so no Keystore/DataStore work runs on
- * the main thread. Plaintexts are cached in memory under [mutex].
+ * Per-install loopback router credentials. The loopback-generated
+ * [api_key]/[management_secret] keys are stored as plaintext in the
+ * app-private [store] only (local-only credentials regenerated on
+ * router start; no Keystore cost on the hot path) and accessed only
+ * from the UI process via [AgentPreferences]; every operation is
+ * suspending so no DataStore work runs on the main thread.
+ * Plaintexts are cached in memory under [mutex].
+ *
+ * Only the user-entered [KEY_OPENCODE_GO] key stays sealed with an
+ * Android Keystore AES-GCM key: the [store] then holds only an
+ * `iv:ciphertext` blob for that key (never plaintext).
  */
 internal class RouterCredentials(
     private val store: DataStore<Preferences>,
@@ -33,9 +39,9 @@ internal class RouterCredentials(
     private val mutex = Mutex()
     private val memory = mutableMapOf<String, String>()
 
-    suspend fun apiKey(): String = mutex.withLock { readOrCreateLocked(KEY_API) }
+    suspend fun apiKey(): String = mutex.withLock { readOrCreatePlaintextLocked(KEY_API) }
 
-    suspend fun managementSecret(): String = mutex.withLock { readOrCreateLocked(KEY_MANAGEMENT) }
+    suspend fun managementSecret(): String = mutex.withLock { readOrCreatePlaintextLocked(KEY_MANAGEMENT) }
 
     /** User-entered OpenCode Go plugin key; empty when unset (never auto-generated). */
     suspend fun openCodeKey(): String = mutex.withLock { readStoredLocked(KEY_OPENCODE_GO) }
@@ -59,25 +65,42 @@ internal class RouterCredentials(
         }
     }
 
-    private suspend fun readOrCreateLocked(key: Preferences.Key<String>): String {
+    /**
+     * Reads (or generates) a loopback key stored as plaintext.
+     * Legacy installs sealed these keys too (`iv:ciphertext` blobs);
+     * such a value is detected by the `:` separator, decrypted once,
+     * and rewritten as plaintext so an upgrade keeps the same key
+     * instead of rotating it. Generated keys are 64-char hex and
+     * never contain `:`, so the discriminator cannot misfire on a
+     * plaintext value. A legacy blob that no longer decrypts (lost
+     * Keystore entry, corruption) falls through to regeneration —
+     * safe here because the router config is rebuilt on every start.
+     */
+    private suspend fun readOrCreatePlaintextLocked(key: Preferences.Key<String>): String {
         memory[key.name]?.let { return it }
-        readStoredPreferences()?.get(key)?.let { stored ->
-            decrypt(stored)?.takeIf { it.isNotBlank() }?.let { plain ->
+        readStoredPreferences()?.get(key)?.takeIf { it.isNotBlank() }?.let { stored ->
+            val plain = if (stored.contains(':')) {
+                decrypt(stored)?.takeIf { it.isNotBlank() }
+            } else {
+                stored
+            }
+            if (plain != null) {
+                if (stored != plain) {
+                    persistLocked(key, plain)
+                }
                 memory[key.name] = plain
                 return plain
             }
         }
         val generated = newKey()
-        runCatching { encrypt(generated) }.onSuccess { encrypted ->
-            persistLocked(key, encrypted)
-        }
+        persistLocked(key, generated)
         memory[key.name] = generated
         return generated
     }
 
-    private suspend fun persistLocked(key: Preferences.Key<String>, encrypted: String) {
+    private suspend fun persistLocked(key: Preferences.Key<String>, value: String) {
         try {
-            store.edit { it[key] = encrypted }
+            store.edit { it[key] = value }
         } catch (error: IOException) {
             Log.w(TAG, "credential persist failed for ${key.name}")
         }

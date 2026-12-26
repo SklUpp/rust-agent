@@ -191,8 +191,6 @@ data class AgentChatUiState(
     val contextUsedTokens: Long = 0L,
     val sessionStats: UiSessionStats? = null,
     val turnSummaries: List<UiTurnSummary> = emptyList(),
-    val modelProviders: Map<String, String> = emptyMap(),
-    val modelDisplayNames: Map<String, String> = emptyMap(),
     /** Metadata-carrying picker options from the last models.list fetch. */
     val modelOptions: List<ChatModelOption> = emptyList(),
     val model: String = "",
@@ -1006,7 +1004,7 @@ class AgentChatViewModel(
                 phase = UiPhase.Ready,
                 contextPercent = null,
                 contextUsedTokens = 0L,
-                sessionStats = null,
+                sessionStats = UiSessionStats(),
                 turnSummaries = emptyList(),
                 input = "",
                 pendingAttachments = emptyList(),
@@ -1559,13 +1557,6 @@ class AgentChatViewModel(
         startPolling()
     }
 
-    /**
-     * Legacy ids-only path kept while callers migrate gradually to
-     * [fetchModelOptions]; prefer the metadata-carrying variant.
-     */
-    private suspend fun fetchModels(): Result<List<String>> =
-        fetchModelOptions().map { options -> options.map { it.modelId } }
-
     private suspend fun fetchModelOptions(): Result<List<ChatModelOption>> {
         val response = sendRequest("models.list", buildJsonObject {})
         if (response.boolOrNull("ok") != true) {
@@ -1573,14 +1564,10 @@ class AgentChatViewModel(
         }
         val models = response.resultOrNull<ModelsListResult>()?.models
             ?: return Result.success(emptyList())
-        val providers = mutableMapOf<String, String>()
-        val displayNames = mutableMapOf<String, String>()
         val options = models.mapNotNull { model ->
             val id = model.id.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val provider = model.ownedBy?.takeIf { it.isNotBlank() }.orEmpty()
             val displayName = model.displayName?.takeIf { it.isNotBlank() }.orEmpty()
-            if (provider.isNotEmpty()) providers[id] = provider
-            if (displayName.isNotEmpty()) displayNames[id] = displayName
             ChatModelOption(
                 provider = provider,
                 modelId = id,
@@ -1605,12 +1592,6 @@ class AgentChatViewModel(
                         cost
                     }
                 },
-            )
-        }
-        _state.update {
-            it.copy(
-                modelProviders = providers,
-                modelDisplayNames = displayNames,
             )
         }
         return Result.success(options)
@@ -1661,7 +1642,7 @@ class AgentChatViewModel(
                 ),
                 error = if (it.models.isEmpty()) it.error else null,
                 phase = UiPhase.Ready,
-                sessionStats = null,
+                sessionStats = UiSessionStats(),
                 turnSummaries = emptyList(),
                 contextPercent = null,
                 contextUsedTokens = 0L,
@@ -2152,13 +2133,25 @@ class AgentChatViewModel(
                 }
             }
             "assistant.message" -> {
-                val data = event.objectOrNull("data")
-                val text = event.stringOrNull("text") ?: data?.stringOrNull("text").orEmpty()
-                val reasoning = (event.stringOrNull("reasoning") ?: data?.stringOrNull("reasoning"))
+                // Generated-DTO-first: the flat AgentEvent wire shape is
+                // authoritative; flat JsonObject reads remain only as a
+                // decode-failure fallback for malformed frames. The
+                // legacy nested `data.*` shape is gone.
+                val decodedMessage = decodeAssistantMessage(event)
+                val text = decodedMessage?.text ?: event.stringOrNull("text").orEmpty()
+                val reasoning = (decodedMessage?.reasoning ?: event.stringOrNull("reasoning"))
                     ?.takeIf { it.isNotEmpty() }
-                val usage = parseAssistantUsage(event["usage"] ?: data?.get("usage"))
-                val ts = eventTimestamp(event)
-                val parsedToolCalls = parseToolCalls(event["tool_calls"] ?: data?.get("tool_calls"))
+                val usage = decodedMessage?.usage?.toAssistantUsage()
+                    ?: parseAssistantUsage(event["usage"])
+                val ts = decodedMessage?.ts?.takeIf { it > 0L } ?: eventTimestamp(event)
+                val parsedToolCalls = decodedMessage?.toolCalls?.associate { call ->
+                    call.id to ToolCallInfo(
+                        call.name,
+                        if (call.arguments is kotlinx.serialization.json.JsonNull) "" else call.arguments.toString(),
+                    )
+                } ?: parseToolCalls(event["tool_calls"])
+                val eventModel = decodedMessage?.model?.takeIf { it.isNotBlank() }
+                    ?: event.stringOrNull("model")?.takeIf { it.isNotBlank() }
                 parsedToolCalls.forEach { (callId, info) ->
                     if (knownToolCalls[callId]?.args.isNullOrBlank()) {
                         rememberToolCall(callId, info.name, info.args)
@@ -2198,7 +2191,7 @@ class AgentChatViewModel(
                 }
                 // Pre-id streamed fragments for this turn are superseded
                 // by the complete calls above.
-                val messageTurnId = event.stringOrNull("turn_id").orEmpty()
+                val messageTurnId = decodedMessage?.turnId ?: event.stringOrNull("turn_id").orEmpty()
                 if (messageTurnId.isNotEmpty()) {
                     pendingPartialArgs.keys.removeAll { it.startsWith("$messageTurnId|") }
                 }
@@ -2228,9 +2221,10 @@ class AgentChatViewModel(
                                         durationMs = usage?.durationMs,
                                         cost = usage?.cost,
                                         premiumRequests = usage?.premiumRequests,
+                                        model = eventModel,
                                         createdAt = ts ?: nowMs(),
                                         seq = assistantSeq,
-                                        turnId = event.stringOrNull("turn_id").orEmpty(),
+                                        turnId = messageTurnId,
                                     ),
                                 ),
                             )
@@ -2250,9 +2244,10 @@ class AgentChatViewModel(
                                 durationMs = usage?.durationMs ?: entry.message.durationMs,
                                 cost = usage?.cost ?: entry.message.cost,
                                 premiumRequests = usage?.premiumRequests ?: entry.message.premiumRequests,
+                                model = eventModel ?: entry.message.model,
                                 createdAt = ts ?: entry.message.createdAt ?: nowMs(),
                                 seq = assistantSeq ?: entry.message.seq,
-                                turnId = entry.message.turnId.ifBlank { event.stringOrNull("turn_id").orEmpty() },
+                                turnId = entry.message.turnId.ifBlank { messageTurnId },
                             ),
                         )
                         state.copy(timeline = updated)
@@ -2273,13 +2268,12 @@ class AgentChatViewModel(
                                     cacheWrite = usage?.cacheWriteTokens,
                                     ttftMs = usage?.ttftMs,
                                     durationMs = usage?.durationMs,
-                                    model = (data?.stringOrNull("model") ?: event.stringOrNull("model"))
-                                        ?.takeIf { it.isNotBlank() },
+                                    model = eventModel,
                                     cost = usage?.cost,
                                     premiumRequests = usage?.premiumRequests,
                                     createdAt = ts ?: nowMs(),
                                     seq = assistantSeq,
-                                    turnId = event.stringOrNull("turn_id").orEmpty(),
+                                    turnId = messageTurnId,
                                 ),
                             ),
                         )
@@ -2310,6 +2304,10 @@ class AgentChatViewModel(
                                     usage.cacheWriteTokens,
                                 ),
                                 reasoningTokens = addOptionalTokens(next.reasoningTokens, usage.reasoningTokens),
+                                totalTokens = addOptionalTokens(next.totalTokens, usageTotalTokens(usage)),
+                                cost = if (usage.cost != null) (next.cost ?: 0.0) + usage.cost else next.cost,
+                                premiumRequests = addOptionalTokens(next.premiumRequests, usage.premiumRequests),
+                                durationMs = addOptionalTokens(next.durationMs, usage.durationMs),
                             )
                         }
                         state.copy(sessionStats = next)
@@ -2477,17 +2475,23 @@ class AgentChatViewModel(
             }
             "tool.result" -> {
                 val callId = eventCallId(event) ?: return false
-                val ok = event.boolOrNull("ok") == true
-                val truncated = event.boolOrNull("truncated") == true
-                val editContextBefore = event.stringOrNull("edit_context_before").orEmpty()
-                val editContextAfter = event.stringOrNull("edit_context_after").orEmpty()
-                val detailsJson = event.objectOrNull("details")?.toString().orEmpty()
+                val decodedResult = decodeToolResult(event)
+                val ok = decodedResult?.ok ?: event.boolOrNull("ok") == true
+                val truncated = decodedResult?.truncated ?: event.boolOrNull("truncated") == true
+                val editContextBefore = decodedResult?.editContextBefore
+                    ?: event.stringOrNull("edit_context_before").orEmpty()
+                val editContextAfter = decodedResult?.editContextAfter
+                    ?: event.stringOrNull("edit_context_after").orEmpty()
+                val detailsJson = decodedResult?.details
+                    ?.let { if (it is kotlinx.serialization.json.JsonNull) "" else it.toString() }
+                    ?: event.objectOrNull("details")?.toString().orEmpty()
                 val content = event.stringOrNull("content")
                 val error = event.objectOrNull("error")
-                val errorCode = error?.stringOrNull("code").orEmpty()
+                val errorCode = decodedResult?.error?.code?.name
+                    ?: error?.stringOrNull("code").orEmpty()
                 val text = toolResultText(ok, content, error)
-                val ts = eventTimestamp(event)
-                val durationMs = event.longOrNull("duration_ms")
+                val ts = decodedResult?.ts?.takeIf { it > 0L } ?: eventTimestamp(event)
+                val durationMs = decodedResult?.durationMs ?: event.longOrNull("duration_ms")
                 val known = knownToolCalls[callId]
                 if (!ok) {
                     Log.w(TAG, "tool.result failed tool=${known?.name.orEmpty()} call_id=$callId")
@@ -2528,12 +2532,14 @@ class AgentChatViewModel(
                             // Preserve the start instant (was overwritten with
                             // the result ts, destroying elapsed time).
                             createdAt = existing.createdAt ?: existing.startedAt ?: ts ?: nowMs(),
-                            startedAt = existing.startedAt ?: existing.createdAt,
+                            startedAt = existing.startedAt ?: existing.createdAt
+                                ?: durationMs?.let { d -> (ts ?: nowMs()) - d },
                             finishedAt = ts
                                 ?: durationMs?.let { d ->
                                     (existing.startedAt ?: existing.createdAt)?.plus(d)
                                 }
                                 ?: nowMs(),
+                            durationMs = durationMs ?: existing.durationMs,
                             editContextBefore = editContextBefore,
                             editContextAfter = editContextAfter,
                             detailsJson = detailsJson.ifBlank { existing.detailsJson },

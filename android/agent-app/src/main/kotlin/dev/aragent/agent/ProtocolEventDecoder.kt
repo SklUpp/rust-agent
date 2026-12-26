@@ -137,17 +137,17 @@ internal fun overflowProbeEligible(
 private fun JsonObject.validTimestampOrNull(key: String = "ts"): Long? =
     longOrNull(key)?.takeIf { it > 0L }
 
-/** Event instant: top-level `ts`, else nested `data.ts`; non-positive ignored. */
+/** Event instant: top-level `ts` (the flat generated-`AgentEvent`
+ *  wire shape); non-positive ignored. The legacy nested `data.ts`
+ *  shape is gone. */
 internal fun eventTimestamp(event: JsonObject): Long? =
     event.validTimestampOrNull("ts")
-        ?: event.objectOrNull("data")?.validTimestampOrNull("ts")
 
 /**
  * `(percent, usedTokens)` carried by an event's `context` object,
  * or null when the event has no context object at all. The live
- * wire shape is top-level (`assistant.message`); the nested
- * `data.context` shape is accepted too, mirroring the other
- * `data.*` fallbacks on that event. `percent` is the engine's
+ * wire shape is the flat generated-`AgentEvent` top-level `context`
+ * object. `percent` is the engine's
  * integer percent (absent when the engine had no window for the
  * model); when it is missing but used/window are present, the
  * percent is recomputed with the engine's integer math
@@ -157,9 +157,7 @@ internal fun eventTimestamp(event: JsonObject): Long? =
  * object" (null result, leave state untouched) from a present
  * object with a null percent (window unknown). */
 internal fun eventContextUpdate(event: JsonObject): Pair<Int?, Long?>? {
-    val context = event.objectOrNull("context")
-        ?: event.objectOrNull("data")?.objectOrNull("context")
-        ?: return null
+    val context = event.objectOrNull("context") ?: return null
     val usedTokens = context.longOrNull("used_tokens")
     var percent = context.longOrNull("percent")?.toInt()
     if (percent == null && usedTokens != null) {
@@ -191,11 +189,49 @@ internal fun parseAssistantUsage(element: JsonElement?): AssistantUsage? {
         cacheReadTokens = usage.longOrNull("cache_read_tokens"),
         cacheWriteTokens = usage.longOrNull("cache_write_tokens"),
         reasoningTokens = usage.longOrNull("reasoning_tokens"),
-        ttftMs = usage.longOrNull("ttft_ms") ?: usage.longOrNull("ttftMs"),
-        durationMs = usage.longOrNull("duration_ms") ?: usage.longOrNull("durationMs"),
+        ttftMs = usage.longOrNull("ttft_ms"),
+        durationMs = usage.longOrNull("duration_ms"),
         cost = usage.doubleOrNull("cost"),
-        premiumRequests = usage.longOrNull("premium_requests") ?: usage.longOrNull("premiumRequests"),
+        premiumRequests = usage.longOrNull("premium_requests"),
     )
+}
+
+/** Lenient live-event decode: live frames carry fields beyond the
+ *  generated DTOs, so unknown keys must not fail the decode. Returns
+ *  null on mismatch; callers keep their flat JsonObject reads for
+ *  that event (unknown/ephemeral kinds stay raw). */
+private val liveEventJson = Json { ignoreUnknownKeys = true }
+
+internal fun decodeAssistantMessage(event: JsonObject): AgentEvent.AssistantMessage? =
+    runCatching { liveEventJson.decodeFromJsonElement<AgentEvent.AssistantMessage>(event) }.getOrNull()
+
+internal fun decodeToolResult(event: JsonObject): AgentEvent.ToolResult? =
+    runCatching { liveEventJson.decodeFromJsonElement<AgentEvent.ToolResult>(event) }.getOrNull()
+
+internal fun ModelUsage.toAssistantUsage(): AssistantUsage = AssistantUsage(
+    inputTokens = inputTokens,
+    outputTokens = outputTokens,
+    cacheReadTokens = cacheReadTokens,
+    cacheWriteTokens = cacheWriteTokens,
+    reasoningTokens = reasoningTokens,
+    ttftMs = ttftMs,
+    durationMs = durationMs,
+    cost = cost,
+    premiumRequests = premiumRequests,
+)
+
+/** `totalTokens` contribution of one request, mirroring the engine
+ *  SessionStats definition (input + output + cache-read + cache-write;
+ *  reasoning is a subset of output and never added separately).
+ *  Null when the usage carries no token fields at all. */
+internal fun usageTotalTokens(usage: AssistantUsage): Long? {
+    val parts = listOfNotNull(
+        usage.inputTokens,
+        usage.outputTokens,
+        usage.cacheReadTokens,
+        usage.cacheWriteTokens,
+    )
+    return if (parts.isEmpty()) null else parts.sum()
 }
 
 internal fun addOptionalTokens(current: Long?, delta: Long?): Long? =

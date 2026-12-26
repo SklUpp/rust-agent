@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="router_opencode_key_title">Ключ OpenCode Go API</string>
+    <string name="router_opencode_key_present">Ключ задан; он применится при следующем запуске роутера.</string>
+    <string name="router_opencode_key_absent">Ключ не задан; плагин OpenCode Go отключён.</string>
+    <string name="router_opencode_key_label">Ключ oc_sk-…</string>
+    <string name="router_opencode_key_save">Сохранить ключ</string>
+    <string name="router_opencode_key_clear">Удалить ключ</string>
+    <string name="router_opencode_key_hint">Хранится в зашифрованном виде на этом устройстве и передаётся процессу роутера при запуске. Изменение вступает в силу после перезапуска роутера.</string>
+</resources>

@@ -83,31 +83,28 @@ class JumpPredicateTest {
     }
 
     @Test
-    fun stickKeepsPinWhileIdleFarFromBottom() {
-        // Idle (no user scroll): distance/visibility never unpin —
-        // in-place growth of the last row (streaming output) pushes
-        // distance past exit without user intent. Only an active
-        // user scroll clears (stickClearsWhileDraggingInDeadZone).
+    fun followKeepsPinWhileIdleFarFromBottom() {
+        // Idle (no user scroll): distance never unpins — in-place
+        // growth of the last row (streaming output) pushes distance
+        // past the enter threshold without user intent. Only an
+        // active user scroll/drag clears (followClearsWhileUserScrollingInDeadZone).
         assertTrue(
-            nextStickToBottom(
+            nextFollow(
                 prev = true, distancePx = Int.MAX_VALUE, atContentEnd = false,
-                hasItems = true, isLastItemVisible = false,
-                stickEnterPx = 160, stickExitPx = 320,
+                hasItems = true, stickEnterPx = 160,
             ),
         )
         assertTrue(
-            nextStickToBottom(
+            nextFollow(
                 prev = true, distancePx = 321, atContentEnd = false,
-                hasItems = true, isLastItemVisible = true,
-                stickEnterPx = 160, stickExitPx = 320,
+                hasItems = true, stickEnterPx = 160,
             ),
         )
         // Unpinned stays unpinned while idle far from the bottom.
         assertFalse(
-            nextStickToBottom(
+            nextFollow(
                 prev = false, distancePx = 900, atContentEnd = false,
-                hasItems = true, isLastItemVisible = true,
-                stickEnterPx = 160, stickExitPx = 320,
+                hasItems = true, stickEnterPx = 160,
             ),
         )
     }
@@ -133,110 +130,112 @@ class JumpPredicateTest {
         // the enter threshold (or at content end) without user intent:
         // an unpinned reader must stay unpinned.
         assertFalse(
-            nextStickToBottom(
+            nextFollow(
                 prev = false, distancePx = 100, atContentEnd = false,
-                hasItems = true, isLastItemVisible = true,
-                stickEnterPx = 160, stickExitPx = 320,
-                viewportGrew = true,
+                hasItems = true, stickEnterPx = 160, viewportGrew = true,
             ),
         )
         assertFalse(
-            nextStickToBottom(
+            nextFollow(
                 prev = false, distancePx = -50, atContentEnd = true,
-                hasItems = true, isLastItemVisible = true,
-                stickEnterPx = 160, stickExitPx = 320,
-                viewportGrew = true,
+                hasItems = true, stickEnterPx = 160, viewportGrew = true,
             ),
         )
         // Pinned stays pinned across growth.
         assertTrue(
-            nextStickToBottom(
+            nextFollow(
                 prev = true, distancePx = 900, atContentEnd = false,
-                hasItems = true, isLastItemVisible = true,
-                stickEnterPx = 160, stickExitPx = 320,
-                viewportGrew = true,
+                hasItems = true, stickEnterPx = 160, viewportGrew = true,
             ),
         )
         // Mid-drag growth emission (reviewer blocker): proximity and
         // at-content-end must not re-pin while the finger is active.
         assertFalse(
-            nextStickToBottom(
+            nextFollow(
                 prev = false, distancePx = 100, atContentEnd = false,
-                hasItems = true, isLastItemVisible = true, isScrollInProgress = true,
-                stickEnterPx = 160, stickExitPx = 320,
-                viewportGrew = true,
+                hasItems = true, isScrollInProgress = true,
+                stickEnterPx = 160, viewportGrew = true,
             ),
         )
         assertFalse(
-            nextStickToBottom(
+            nextFollow(
                 prev = false, distancePx = -50, atContentEnd = true,
-                hasItems = true, isLastItemVisible = true, isScrollInProgress = true,
-                stickEnterPx = 160, stickExitPx = 320,
-                viewportGrew = true,
+                hasItems = true, isScrollInProgress = true,
+                stickEnterPx = 160, viewportGrew = true,
             ),
         )
     }
 
     @Test
-    fun stickPinsNearBottomAndAtContentEnd() {
+    fun followPinsNearBottomAndAtContentEnd() {
         assertTrue(
-            nextStickToBottom(
+            nextFollow(
                 prev = false, distancePx = 100, atContentEnd = false,
-                hasItems = true, isLastItemVisible = true,
-                stickEnterPx = 160, stickExitPx = 320,
+                hasItems = true, stickEnterPx = 160,
             ),
         )
         assertTrue(
-            nextStickToBottom(
+            nextFollow(
                 prev = false, distancePx = -50, atContentEnd = false,
-                hasItems = true, isLastItemVisible = true,
-                stickEnterPx = 160, stickExitPx = 320,
+                hasItems = true, stickEnterPx = 160,
             ),
         )
         assertTrue(
-            nextStickToBottom(
+            nextFollow(
                 prev = false, distancePx = 0, atContentEnd = true,
-                hasItems = true, isLastItemVisible = true,
-                stickEnterPx = 160, stickExitPx = 320,
+                hasItems = true, stickEnterPx = 160,
             ),
         )
     }
 
     @Test
-    fun stickDeadZoneKeepsPreviousBothWays() {
+    fun followDeadZoneKeepsPreviousBothWays() {
         assertTrue(
-            nextStickToBottom(
+            nextFollow(
                 prev = true, distancePx = 200, atContentEnd = false,
-                hasItems = true, isLastItemVisible = true,
-                stickEnterPx = 160, stickExitPx = 320,
+                hasItems = true, stickEnterPx = 160,
             ),
         )
         assertFalse(
-            nextStickToBottom(
+            nextFollow(
                 prev = false, distancePx = 200, atContentEnd = false,
-                hasItems = true, isLastItemVisible = true,
-                stickEnterPx = 160, stickExitPx = 320,
+                hasItems = true, stickEnterPx = 160,
             ),
         )
     }
 
     @Test
-    fun stickClearsWhileDraggingInDeadZone() {
-        // Regression (ReviewerScrollA P1): upward drag leaving a tall last
-        // row visible inside the dead zone must clear stick, or finger-lift
-        // snaps back. Near-bottom (<= enter) stays pinned even mid-drag.
+    fun followClearsWhileUserScrollingInDeadZone() {
+        // Regression (ReviewerScrollA P1): upward scroll leaving a tall
+        // last row visible inside the dead zone must clear follow, or
+        // finger-lift snaps back. Near-bottom (<= enter) pins even
+        // mid scroll when not dragged; an active drag always clears.
         assertFalse(
-            nextStickToBottom(
+            nextFollow(
                 prev = true, distancePx = 200, atContentEnd = false,
-                hasItems = true, isLastItemVisible = true, isScrollInProgress = true,
-                stickEnterPx = 160, stickExitPx = 320,
+                hasItems = true, isScrollInProgress = true, isDragged = true,
+                stickEnterPx = 160,
+            ),
+        )
+        assertFalse(
+            nextFollow(
+                prev = true, distancePx = 200, atContentEnd = false,
+                hasItems = true, isScrollInProgress = true,
+                stickEnterPx = 160,
             ),
         )
         assertTrue(
-            nextStickToBottom(
+            nextFollow(
                 prev = false, distancePx = 100, atContentEnd = false,
-                hasItems = true, isLastItemVisible = true, isScrollInProgress = true,
-                stickEnterPx = 160, stickExitPx = 320,
+                hasItems = true, isScrollInProgress = true,
+                stickEnterPx = 160,
+            ),
+        )
+        assertFalse(
+            nextFollow(
+                prev = true, distancePx = 100, atContentEnd = true,
+                hasItems = true, isScrollInProgress = true, isDragged = true,
+                stickEnterPx = 160,
             ),
         )
     }
@@ -249,12 +248,11 @@ class JumpPredicateTest {
     }
 
     @Test
-    fun stickEmptyListIsFalse() {
+    fun followEmptyListIsFalse() {
         assertFalse(
-            nextStickToBottom(
+            nextFollow(
                 prev = true, distancePx = 0, atContentEnd = true,
-                hasItems = false, isLastItemVisible = false,
-                stickEnterPx = 160, stickExitPx = 320,
+                hasItems = false, stickEnterPx = 160,
             ),
         )
     }
@@ -299,48 +297,34 @@ class JumpPredicateTest {
     }
 
     @Test
-    fun stickKeepsPinOnGrowthAndShrinkOnly() {
+    fun followKeepsPinOnGrowthOnly() {
         // Append below the fold while pinned: keep pin (autoscroll follow).
         assertTrue(
-            nextStickToBottom(
+            nextFollow(
                 prev = true, distancePx = 900, atContentEnd = false,
-                hasItems = true, isLastItemVisible = false,
-                contentGrew = true,
-                stickEnterPx = 160, stickExitPx = 320,
-            ),
-        )
-        // Viewport shrink (dock/todo bar appears) while pinned: keep pin.
-        assertTrue(
-            nextStickToBottom(
-                prev = true, distancePx = 900, atContentEnd = false,
-                hasItems = true, isLastItemVisible = false,
-                viewportShrank = true,
-                stickEnterPx = 160, stickExitPx = 320,
+                hasItems = true, stickEnterPx = 160,
             ),
         )
         // Programmatic scroll in flight: keep previous state both ways.
         assertTrue(
-            nextStickToBottom(
+            nextFollow(
                 prev = true, distancePx = 900, atContentEnd = false,
-                hasItems = true, isLastItemVisible = true, isScrollInProgress = true,
-                programmaticScroll = true,
-                stickEnterPx = 160, stickExitPx = 320,
+                hasItems = true, isScrollInProgress = true,
+                programmaticScroll = true, stickEnterPx = 160,
             ),
         )
         assertFalse(
-            nextStickToBottom(
+            nextFollow(
                 prev = false, distancePx = 900, atContentEnd = false,
-                hasItems = true, isLastItemVisible = true, isScrollInProgress = true,
-                programmaticScroll = true,
-                stickEnterPx = 160, stickExitPx = 320,
+                hasItems = true, isScrollInProgress = true,
+                programmaticScroll = true, stickEnterPx = 160,
             ),
         )
-        // Idle, unpinned, far from bottom: stays unpinned (no growth).
+        // Idle, unpinned, far from bottom: stays unpinned.
         assertFalse(
-            nextStickToBottom(
+            nextFollow(
                 prev = false, distancePx = 900, atContentEnd = false,
-                hasItems = true, isLastItemVisible = true,
-                stickEnterPx = 160, stickExitPx = 320,
+                hasItems = true, stickEnterPx = 160,
             ),
         )
     }

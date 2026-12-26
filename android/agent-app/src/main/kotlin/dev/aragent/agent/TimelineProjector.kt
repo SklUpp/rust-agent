@@ -321,11 +321,14 @@ internal fun snapshotToolRun(item: TimelineItem.Tool): ToolRun? {
             createdAt = ts,
             // Snapshot `ts` is the call-site instant;
             // `finished_at` (additive engine field) the result.
-            startedAt = ts,
-            // Additive engine field; absent on interrupted
-            // rows — fall back to call ts so duration
-            // arithmetic still yields a span.
+            // Start derives from the engine-measured `duration_ms`
+            // when reported (authoritative over the span); otherwise
+            // the call-site ts stands as before.
+            startedAt = item.durationMs?.let { d ->
+                ((item.finishedAt ?: ts) - d).takeIf { it > 0L }
+            } ?: ts,
             finishedAt = item.finishedAt ?: ts,
+            durationMs = item.durationMs,
             editContextBefore = item.editContextBefore.orEmpty(),
             editContextAfter = item.editContextAfter.orEmpty(),
             detailsJson = (item.details as? JsonObject)?.toString().orEmpty(),
@@ -349,6 +352,7 @@ internal fun snapshotToolRun(item: TimelineItem.Tool): ToolRun? {
             createdAt = ts,
             startedAt = ts,
             finishedAt = ts,
+            durationMs = item.durationMs,
             errorCode = "Cancelled",
         )
     }
@@ -387,6 +391,7 @@ internal fun orphanToolResultRun(
         createdAt = finishedAt,
         startedAt = startedAt,
         finishedAt = finishedAt,
+        durationMs = durationMs,
         editContextBefore = editContextBefore,
         editContextAfter = editContextAfter,
         detailsJson = detailsJson,

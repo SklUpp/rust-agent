@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ExecutorService
@@ -103,13 +104,18 @@ class AgentForegroundService : Service() {
             NOT_READY
         }
 
-        /** Blocking: call from a background thread. */
-        fun startRouter(configJson: String): String = routerClient.start(configJson)
+        /**
+         * Blocking binder facade over the suspending [RouterClient]:
+         * binder callers are already on background threads, so the
+         * suspend call is bridged with [runBlocking] at this boundary.
+         * Do not call from the main thread.
+         */
+        fun startRouter(configJson: String): String = runBlocking { routerClient.start(configJson) }
 
-        fun routerStatus(): String = routerClient.status()
+        fun routerStatus(): String = runBlocking { routerClient.status() }
 
         /** Blocking: call from a background thread. */
-        fun stopRouter(): Int = routerClient.stop()
+        fun stopRouter(): Int = runBlocking { routerClient.stop() }
 
         /** Blocking: call from a background thread. */
         fun shutdownRuntime() {
@@ -180,7 +186,7 @@ class AgentForegroundService : Service() {
             runtimeStarted = false
         }
         val client = routerClient
-        workExecutor.execute { runCatching { client.stop() } }
+        workExecutor.execute { runCatching { runBlocking { client.stop() } } }
         routerClient.unbind()
         workExecutor.shutdown()
         if (foregroundStarted.getAndSet(false)) {
@@ -194,7 +200,7 @@ class AgentForegroundService : Service() {
         if (!routerClient.isConnected) return
         pendingRouterConfig = null
         workExecutor.execute {
-            val status = routerClient.start(config)
+            val status = runBlocking { routerClient.start(config) }
             NativeLog.i("AgentForegroundService maybeStartRouter status=$status")
             updateNotification(if (isRouterReady(status)) "Router running" else "Router unavailable")
         }
@@ -206,7 +212,7 @@ class AgentForegroundService : Service() {
             workExecutor.execute { runCatching { AragentJni.shutdownRuntime() } }
             runtimeStarted = false
         }
-        workExecutor.execute { runCatching { routerClient.stop() } }
+        workExecutor.execute { runCatching { runBlocking { routerClient.stop() } } }
         if (foregroundStarted.getAndSet(false)) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         }

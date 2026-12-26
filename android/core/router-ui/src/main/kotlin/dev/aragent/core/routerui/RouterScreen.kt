@@ -22,7 +22,7 @@ import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,6 +46,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -71,6 +72,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebResourceErrorCompat
@@ -100,6 +102,8 @@ fun RouterScreen(
     onStop: () -> Unit,
     onRefresh: () -> Unit,
     onDismissError: () -> Unit,
+    onSaveOpenCodeKey: ((String) -> Unit)? = null,
+    onClearOpenCodeKey: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -124,7 +128,7 @@ fun RouterScreen(
 
     // Refresh on resume (user QA): health was init-only, so a cold start
     // that caught the router still booting latched a stale stopped face.
-    val lifecycleOwner = LocalContext.current as? LifecycleOwner
+    val lifecycleOwner = LocalLifecycleOwner.current
     val currentOnRefresh by rememberUpdatedState(onRefresh)
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -338,7 +342,13 @@ fun RouterScreen(
                 }
             }
         }
-
+        if (onSaveOpenCodeKey != null && onClearOpenCodeKey != null) {
+            OpenCodeKeyCard(
+                present = state.openCodeKeyPresent,
+                onSave = onSaveOpenCodeKey,
+                onClear = onClearOpenCodeKey,
+            )
+        }
 
         if (routerError != null) {
             ErrorBannerCard(
@@ -440,6 +450,76 @@ fun RouterScreen(
                         actionLabel = stringResource(R.string.router_action_start_router),
                         onAction = onStart,
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OpenCodeKeyCard(
+    present: Boolean,
+    onSave: (String) -> Unit,
+    onClear: () -> Unit,
+) {
+    val spacing = LocalAragentSpacingTokens.current
+    var keyInput by remember { mutableStateOf("") }
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = spacing.md, vertical = spacing.md),
+            verticalArrangement = Arrangement.spacedBy(spacing.sm),
+        ) {
+            Text(
+                text = stringResource(R.string.router_opencode_key_title),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = stringResource(
+                    if (present) {
+                        R.string.router_opencode_key_present
+                    } else {
+                        R.string.router_opencode_key_absent
+                    },
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = keyInput,
+                onValueChange = { keyInput = it },
+                label = { Text(stringResource(R.string.router_opencode_key_label)) },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = stringResource(R.string.router_opencode_key_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(spacing.sm)) {
+                FilledTonalButton(
+                    onClick = {
+                        onSave(keyInput)
+                        keyInput = ""
+                    },
+                    enabled = keyInput.isNotBlank(),
+                ) {
+                    Text(stringResource(R.string.router_opencode_key_save))
+                }
+                FilledTonalButton(
+                    onClick = {
+                        onClear()
+                        keyInput = ""
+                    },
+                    enabled = present,
+                ) {
+                    Text(stringResource(R.string.router_opencode_key_clear))
                 }
             }
         }

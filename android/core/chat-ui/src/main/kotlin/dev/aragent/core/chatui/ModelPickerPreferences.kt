@@ -1,9 +1,9 @@
 package dev.aragent.core.chatui
 
 import android.content.Context
-import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.SharedPreferencesMigration
-import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -21,6 +21,7 @@ internal val MODEL_PICKER_KEY_RECENTS = stringPreferencesKey("recents")
  */
 private val Context.modelPickerDataStore: DataStore<Preferences> by preferencesDataStore(
     name = MODEL_PICKER_PREFS,
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
     produceMigrations = { context ->
         listOf(SharedPreferencesMigration(context, MODEL_PICKER_PREFS))
     },

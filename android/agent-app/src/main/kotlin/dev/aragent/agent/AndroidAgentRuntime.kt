@@ -94,7 +94,8 @@ internal class AndroidAgentRuntime(
     // Router start runs fire-and-forget on this scope: startup must not
     // block on router availability verification (the native start waits
     // for readiness internally). Guarded by stateMutex.
-    private val routerStartScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Recreated per connect after close() cancels it (see close()).
+    private var routerStartScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var routerStartJob: Job? = null
     // Emitted when the fire-and-forget router start settles (success or
     // failure) so the VM can refresh status/models without a startup gate.
@@ -149,6 +150,9 @@ internal class AndroidAgentRuntime(
                 // proceeds to bind/init the engine with the loopback
                 // base URL right away; router status polling and the
                 // provider sheet surface later failures.
+                if (routerStartScope.coroutineContext[Job]?.isCancelled == true) {
+                    routerStartScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                }
                 routerStartJob = routerStartScope.launch {
                     val raw = runCatching {
                         newClient.start(
@@ -187,6 +191,8 @@ internal class AndroidAgentRuntime(
                         if (connection === this) {
                             service = null
                             _disconnected.value = true
+                            runCatching { appContext.unbindService(this) }
+                            connection = null
                         }
                         deferred.completeExceptionally(IllegalStateException("server process disconnected"))
                     }
@@ -195,6 +201,8 @@ internal class AndroidAgentRuntime(
                         if (connection === this) {
                             service = null
                             _disconnected.value = true
+                            runCatching { appContext.unbindService(this) }
+                            connection = null
                         }
                         deferred.completeExceptionally(IllegalStateException("server binding died"))
                     }
@@ -241,7 +249,12 @@ internal class AndroidAgentRuntime(
                 routerStartJob = null
                 runCatching { proxy?.shutdown() }
                 if (bound) conn?.let { runCatching { appContext.unbindService(it) } }
-                runCatching { client?.stop() }
+                try {
+                    stopClientQuietly(client)
+                } catch (_: Throwable) {
+                    // Teardown continues below; a CancellationException
+                    // from the original failure is rethrown at the end.
+                }
                 runCatching { client?.unbind() }
                 if (started) {
                     runCatching { appContext.stopService(Intent(appContext, AgentService::class.java)) }
@@ -306,6 +319,7 @@ internal class AndroidAgentRuntime(
                 if (closed) return@withLock
                 closed = true
                 cleanupLocked()
+                routerStartScope.cancel()
                 _disconnected.value = false
             }
         }
@@ -422,9 +436,22 @@ internal class AndroidAgentRuntime(
         if (service !== proxy) return
         service = null
         _disconnected.value = true
+        connection?.let { conn -> runCatching { appContext.unbindService(conn) } }
+        connection = null
     }
 
-    private fun cleanupLocked() {
+    /** Best-effort suspending stop: failures are swallowed, caller
+     *  cancellation is not. */
+    private suspend fun stopClientQuietly(client: RouterClient?) {
+        try {
+            client?.stop()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Throwable) {
+        }
+    }
+
+    private suspend fun cleanupLocked() {
         routerLifecycle++
         routerStartJob?.cancel()
         routerStartJob = null
@@ -434,7 +461,7 @@ internal class AndroidAgentRuntime(
         connection?.let { conn -> runCatching { appContext.unbindService(conn) } }
         connection = null
         routerClient?.let { client ->
-            runCatching { client.stop() }
+            stopClientQuietly(client)
             runCatching { client.unbind() }
         }
         routerClient = null

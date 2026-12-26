@@ -242,9 +242,42 @@ class ViewModelContractTest {
         assertEquals("{}", tool.argsSummary)
     }
 
+    @Test
+    fun finishedSnapshotToolRowPropagatesEngineDuration() {
+        val tool = snapshotToolRun(
+            TimelineItem.Tool(
+                seq = 1, ts = 1_000, turnId = "t", callId = "c9", name = "bash",
+                content = "done", ok = true, finished = true,
+                finishedAt = 2_000, durationMs = 250,
+            ),
+        )
+
+        assertNotNull(tool)
+        assertEquals(250L, tool!!.durationMs)
+        assertEquals(2_000L, tool.finishedAt)
+        // Start derives from the engine duration, not the call-site ts.
+        assertEquals(1_750L, tool.startedAt)
+        assertEquals(1_000L, tool.createdAt)
+    }
+
+    @Test
+    fun orphanToolResultPropagatesEngineDuration() {
+        val tool = orphanToolResultRun(
+            callId = "c10", knownName = "bash", knownArgs = "",
+            ok = true, truncated = false, text = "done", errorCode = "",
+            detailsJson = "", editContextBefore = "", editContextAfter = "",
+            ts = 5_000L, fallbackTs = 9L, durationMs = 400L,
+        )
+
+        assertEquals(400L, tool.durationMs)
+        assertEquals(4_600L, tool.startedAt)
+        assertEquals(5_000L, tool.finishedAt)
+    }
+
     // Fixture 5 — usage key spellings. Pins parseAssistantUsage.
-    // CURRENT behavior at HEAD: snake_case only for input/cache tokens;
-    // camelCase fallback exists for ttftMs/durationMs/premiumRequests.
+    // Snake_case only (the generated `ModelUsage` wire shape);
+    // legacy camelCase fallbacks were removed with the
+    // generated-AgentEvent switch.
     @Test
     fun usageAcceptsSnakeCaseKeys() {
         val usage = parseAssistantUsage(
@@ -275,15 +308,15 @@ class ViewModelContractTest {
     }
 
     @Test
-    fun usageAcceptsCamelCaseForTtftDurationAndPremiumRequests() {
+    fun usageIgnoresCamelCaseFallbacks() {
         val usage = parseAssistantUsage(
             obj("""{"ttftMs":5,"durationMs":9,"premiumRequests":2}"""),
         )
 
         assertNotNull(usage)
-        assertEquals(5L, usage!!.ttftMs)
-        assertEquals(9L, usage.durationMs)
-        assertEquals(2L, usage.premiumRequests)
+        assertNull(usage!!.ttftMs)
+        assertNull(usage.durationMs)
+        assertNull(usage.premiumRequests)
     }
 
     @Test

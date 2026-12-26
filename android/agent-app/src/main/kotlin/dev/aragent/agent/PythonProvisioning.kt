@@ -31,6 +31,22 @@ internal object PythonProvisioning {
     private const val PYTHON_BUNDLE_VERSION = "3.14.11-1"
     private const val PYTHON_LIB_DIR = "lib/python3.14"
 
+    /** Outcome of the bundled-stdlib staging step. [FAILED] (asset
+     *  present but extraction/install failed) must stay unlatched so a
+     *  later [provision] call retries; [ABSENT] is a legitimate
+     *  dev-build no-op. */
+    internal enum class PythonBundleResult { INSTALLED, ABSENT, FAILED }
+
+    /** Ready-latch rule for [done]: installed bundle always latches;
+     *  absent bundle latches only as the no-interpreter no-op;
+     *  extraction failure never latches. Pure (unit-testable). */
+    internal fun shouldMarkDone(hasInterpreter: Boolean, bundle: PythonBundleResult): Boolean =
+        when (bundle) {
+            PythonBundleResult.INSTALLED -> true
+            PythonBundleResult.ABSENT -> !hasInterpreter
+            PythonBundleResult.FAILED -> false
+        }
+
     @Volatile
     private var done = false
 
@@ -45,12 +61,15 @@ internal object PythonProvisioning {
         val nativeLibraryDir =
             appContext.applicationInfo.nativeLibraryDir?.takeIf { it.isNotBlank() }
         val hasInterpreter = File(nativeLibraryDir ?: "", "libaragent_py.so").isFile
-        val hasStdlib = provisionPythonBundle(appContext, prefixDir)
+        val bundle = provisionPythonBundle(appContext, prefixDir)
+        val hasStdlib = bundle == PythonBundleResult.INSTALLED
         if (!hasInterpreter && !hasStdlib) {
             NativeLog.i(
-                "PythonProvisioning: no bundled Python (libaragent_py.so/$PYTHON_BUNDLE_ASSET absent); provisioning is a no-op",
+                "PythonProvisioning: no bundled Python (libaragent_py.so/$PYTHON_BUNDLE_ASSET absent, bundle=$bundle); provisioning is a no-op",
             )
-            done = true
+            if (shouldMarkDone(hasInterpreter, bundle)) {
+                done = true
+            }
             return
         }
         ensureExecutableDir(binDir)
@@ -77,44 +96,50 @@ internal object PythonProvisioning {
         }.distinct()
         val resolvedPath = pathEntries.joinToString(":")
         Os.setenv("PATH", resolvedPath, true)
-        done = true
-        NativeLog.i(
-            "PythonProvisioning: ready prefix=${prefixDir.absolutePath} path=$resolvedPath",
-        )
+        if (shouldMarkDone(hasInterpreter, bundle)) {
+            done = true
+            NativeLog.i(
+                "PythonProvisioning: ready prefix=${prefixDir.absolutePath} path=$resolvedPath",
+            )
+        } else {
+            NativeLog.w(
+                "PythonProvisioning: bundle=$bundle hasInterpreter=$hasInterpreter; not marking done, next provision() retries",
+            )
+        }
     }
 
-    private fun provisionPythonBundle(context: Context, prefixDir: File): Boolean {
+    private fun provisionPythonBundle(context: Context, prefixDir: File): PythonBundleResult {
         val stdlibDir = File(prefixDir, PYTHON_LIB_DIR)
         val marker = File(prefixDir, ".python314.version")
         val alreadyInstalled =
             marker.isFile &&
                 stdlibDir.isDirectory &&
                 runCatching { marker.readText().trim() }.getOrDefault("") == PYTHON_BUNDLE_VERSION
-        if (alreadyInstalled) return true
+        if (alreadyInstalled) return PythonBundleResult.INSTALLED
         val stagingDir = File(prefixDir, "$PYTHON_LIB_DIR.extracting")
         stagingDir.deleteRecursively()
         if (!stagingDir.mkdirs() && !stagingDir.isDirectory) {
             NativeLog.w("PythonProvisioning: cannot create ${stagingDir.absolutePath}")
-            return false
+            return PythonBundleResult.FAILED
         }
-        val extracted =
+        val bundleResult =
             try {
                 context.assets.open(PYTHON_BUNDLE_ASSET).use { input ->
                     ZipInputStream(BufferedInputStream(input)).use { zip ->
                         extractZipEntries(zip, stagingDir)
                     }
                 }
-                true
+                PythonBundleResult.INSTALLED
             } catch (_: FileNotFoundException) {
                 NativeLog.i("PythonProvisioning: no $PYTHON_BUNDLE_ASSET asset; Python eval stays unavailable")
-                false
+                PythonBundleResult.ABSENT
             } catch (error: IOException) {
                 NativeLog.w("PythonProvisioning: failed to extract $PYTHON_BUNDLE_ASSET", error)
-                false
+                PythonBundleResult.FAILED
             }
-        if (!extracted) {
+        if (bundleResult != PythonBundleResult.INSTALLED) {
             stagingDir.deleteRecursively()
-            return false
+            return bundleResult
         }
         val installed =
             runCatching {
@@ -128,7 +153,7 @@ internal object PythonProvisioning {
         if (!installed) {
             NativeLog.w("PythonProvisioning: failed to install Python stdlib into ${stdlibDir.absolutePath}")
         }
-        return installed
+        return if (installed) PythonBundleResult.INSTALLED else PythonBundleResult.FAILED
     }
 
     private fun extractZipEntries(zip: ZipInputStream, destination: File) {

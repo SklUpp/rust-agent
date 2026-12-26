@@ -12,39 +12,42 @@ class ChatScrollPolicyTest {
     fun followClearsOnDragAndRestoresAtContentEnd() {
         assertFalse(
             nextFollow(
-                prev = true, isDragged = true, isScrollInProgress = true,
-                totalItemsCount = 5, atContentEnd = false,
+                prev = true, distancePx = 900, atContentEnd = false,
+                hasItems = true, isScrollInProgress = true, isDragged = true,
+                stickEnterPx = 160,
             ),
         )
         assertTrue(
             nextFollow(
-                prev = false, isDragged = false, isScrollInProgress = false,
-                totalItemsCount = 5, atContentEnd = true,
+                prev = false, distancePx = 0, atContentEnd = true,
+                hasItems = true, stickEnterPx = 160,
             ),
         )
     }
 
     @Test
     fun followKeepsPreviousWhileScrollingOrEmpty() {
-        // Mid-scroll at the end: no restore until the scroll settles.
-        assertFalse(
+        // Scroll reaching the content end pins immediately (merged
+        // stick semantics: at-end wins over the user-scroll clear).
+        assertTrue(
             nextFollow(
-                prev = false, isDragged = false, isScrollInProgress = true,
-                totalItemsCount = 5, atContentEnd = true,
+                prev = false, distancePx = 0, atContentEnd = true,
+                hasItems = true, isScrollInProgress = true,
+                stickEnterPx = 160,
             ),
         )
         // Empty list never follows.
-        assertTrue(
+        assertFalse(
             nextFollow(
-                prev = true, isDragged = false, isScrollInProgress = false,
-                totalItemsCount = 0, atContentEnd = true,
+                prev = true, distancePx = 0, atContentEnd = true,
+                hasItems = false, stickEnterPx = 160,
             ),
         )
         // Idle away from the end keeps previous state.
         assertFalse(
             nextFollow(
-                prev = false, isDragged = false, isScrollInProgress = false,
-                totalItemsCount = 5, atContentEnd = false,
+                prev = false, distancePx = 900, atContentEnd = false,
+                hasItems = true, stickEnterPx = 160,
             ),
         )
     }

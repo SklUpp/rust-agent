@@ -126,7 +126,8 @@ class AgentService : Service() {
      *  stopSelf() alone would never reach onDestroy while bound —
      *  shut the native runtime down explicitly (mirrors the binder
      *  shutdown and the legacy stopAgent), drop the foreground
-     *  notification, then stop; destruction completes on unbind. */
+     *  notification, then exit this dedicated process so the binding
+     *  drops and the UI process unbinds (see stopAgent). */
     private fun stopAgent() {
         synchronized(runtimeLock) {
             if (runtimeInitialized) {
@@ -137,6 +138,15 @@ class AgentService : Service() {
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+        // A bound service only reaches onDestroy after the client
+        // unbinds, and the client would otherwise stay bound to this
+        // shut-down runtime forever (the UI hangs on a dead engine).
+        // This process hosts only this service and the native runtime
+        // was shut down cleanly above, so exit it: the binding drops,
+        // the UI process observes the disconnect, unbinds, and
+        // surfaces Stopped/Disconnected instead of a live connection
+        // to nothing.
+        android.os.Process.killProcess(android.os.Process.myPid())
     }
 
     private fun startForegroundCompat(notification: Notification) {

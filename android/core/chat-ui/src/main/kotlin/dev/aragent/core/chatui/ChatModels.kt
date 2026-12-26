@@ -78,6 +78,11 @@ data class ToolRun(
      *  preview only: empty once authoritative [args] land, and cleared
      *  on `tool.result`. Bounded by the VM (tail-capped). */
     val argsPreview: String = "",
+    /** Engine-measured duration (`duration_ms` on the wire); null when
+     *  the engine did not report one for this call. Authoritative over
+     *  the [startedAt]/[finishedAt] span when present. Kept last so
+     *  existing positional constructions are unaffected. */
+    val durationMs: Long? = null,
 )
 
 /** Upstream-declared cost rates for one token class, as sent (units are

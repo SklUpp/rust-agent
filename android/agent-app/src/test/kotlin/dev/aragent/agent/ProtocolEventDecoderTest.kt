@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -53,21 +54,28 @@ class ProtocolEventDecoderTest {
     }
 
     @Test
-    fun parseAssistantUsagePrefersSnakeThenCamel() {
+    fun parseAssistantUsageReadsSnakeCaseOnly() {
         val usage = parseAssistantUsage(
-            obj("""{"input_tokens":10,"ttftMs":42,"premium_requests":3}"""),
+            obj("""{"input_tokens":10,"ttft_ms":42,"premium_requests":3}"""),
         )
         assertEquals(10L, usage?.inputTokens)
         assertEquals(42L, usage?.ttftMs)
         assertEquals(3L, usage?.premiumRequests)
+        // CamelCase spellings are not accepted (legacy fallbacks
+        // removed): the generated wire shape is snake_case.
+        val camel = parseAssistantUsage(obj("""{"ttftMs":42,"durationMs":9,"premiumRequests":2}"""))
+        assertNull(camel?.ttftMs)
+        assertNull(camel?.durationMs)
+        assertNull(camel?.premiumRequests)
         assertNull(parseAssistantUsage(null))
         assertNull(parseAssistantUsage(obj("""{"x":1}""")["missing"]))
     }
 
     @Test
-    fun eventTimestampReadsNestedDataAndIgnoresNonPositive() {
+    fun eventTimestampReadsTopLevelOnlyAndIgnoresNonPositive() {
         assertEquals(123L, eventTimestamp(obj("""{"ts":123}""")))
-        assertEquals(77L, eventTimestamp(obj("""{"ts":0,"data":{"ts":77}}""")))
+        // Legacy nested data.ts shape is gone.
+        assertNull(eventTimestamp(obj("""{"ts":0,"data":{"ts":77}}""")))
         assertNull(eventTimestamp(obj("""{"ts":-5}""")))
     }
 
@@ -183,13 +191,13 @@ class ProtocolEventDecoderTest {
     }
 
     @Test
-    fun eventContextUpdateReadsTopLevelAndNestedContext() {
+    fun eventContextUpdateReadsTopLevelContext() {
         assertEquals(
             0 to 500L,
             eventContextUpdate(obj("""{"type":"assistant.message","context":{"percent":0,"used_tokens":500,"window":128000}}""")),
         )
-        assertEquals(
-            3 to 999L,
+        // Legacy nested data.context shape is gone.
+        assertNull(
             eventContextUpdate(obj("""{"type":"assistant.message","data":{"context":{"percent":3,"used_tokens":999}}}""")),
         )
         assertEquals(
@@ -222,4 +230,58 @@ class ProtocolEventDecoderTest {
         assertFalse(sessionStatusConfirmsStale(stale.copy(matched = false)))
         assertFalse(sessionStatusConfirmsStale(null))
     }
+    @Test
+    fun decodeAssistantMessageReadsGeneratedFieldsAndToleratesExtras() {
+        val decoded = decodeAssistantMessage(
+            obj(
+                """{"type":"assistant.message","session_id":"s1","seq":7,"ts":100,"turn_id":"t1",""" +
+                    """"text":"hi","reasoning":"think","model":"gpt-x",""" +
+                    """"tool_calls":[{"id":"c1","name":"bash","arguments":{"cmd":"ls"}}],""" +
+                    """"usage":{"input_tokens":10,"output_tokens":3,"cache_read_tokens":7,""" +
+                    """"cache_write_tokens":4,"duration_ms":50,"cost":0.25,"premium_requests":2},""" +
+                    """"unknown_future_field":true}""",
+            ),
+        )
+        assertNotNull(decoded)
+        assertEquals("gpt-x", decoded!!.model)
+        assertEquals("hi", decoded.text)
+        assertEquals(7L, decoded.seq)
+        assertEquals(50L, decoded.usage?.durationMs)
+        assertEquals("c1", decoded.toolCalls.single().id)
+        assertEquals("bash", decoded.toolCalls.single().name)
+        // Malformed frames stay raw for the caller's flat fallback.
+        assertNull(decodeAssistantMessage(obj("""{"type":"assistant.message","text":"hi"}""")))
+    }
+
+    @Test
+    fun decodeToolResultReadsDurationAndToleratesExtras() {
+        val decoded = decodeToolResult(
+            obj(
+                """{"type":"tool.result","session_id":"s1","seq":9,"ts":200,"call_id":"c1",""" +
+                    """"ok":true,"content":"done","duration_ms":1234,"future_field":1}""",
+            ),
+        )
+        assertNotNull(decoded)
+        assertEquals(1234L, decoded!!.durationMs)
+        assertTrue(decoded.ok)
+        assertEquals("done", decoded.content)
+        assertNull(decodeToolResult(obj("""{"type":"tool.result","ok":true}""")))
+    }
+
+    @Test
+    fun usageTotalTokensSumsEngineTotalFieldsOnly() {
+        assertEquals(
+            24L,
+            usageTotalTokens(
+                AssistantUsage(
+                    inputTokens = 10, outputTokens = 3, cacheReadTokens = 7,
+                    cacheWriteTokens = 4, reasoningTokens = 99,
+                ),
+            ),
+        )
+        assertEquals(3L, usageTotalTokens(AssistantUsage(outputTokens = 3)))
+        assertNull(usageTotalTokens(AssistantUsage()))
+        assertNull(usageTotalTokens(AssistantUsage(reasoningTokens = 5)))
+    }
+
 }

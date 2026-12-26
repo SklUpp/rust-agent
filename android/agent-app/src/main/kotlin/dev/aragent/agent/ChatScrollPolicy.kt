@@ -43,7 +43,7 @@ internal data class JumpSnapshot(
 )
 
 /**
- * Reference-counted programmatic-scroll guard for the stick machine:
+ * Reference-counted programmatic-scroll guard for the follow machine:
  * follow/jump/send scrolls arm it so their own emissions never read
  * as user intent. Reference counting (not a plain boolean) because
  * the send animation overlaps the collector's follow scroll, and a
@@ -103,74 +103,44 @@ internal fun shouldShowJumpToLatest(
 }
 
 /**
- * Stick-to-bottom pinned machine, evaluated on every scroll snapshot.
- * Rules (audit Req3, second pass):
+ * Follow machine (single pinned-to-newest state, reverse layout):
+ * merges the former stick-to-bottom and follow machines. While
+ * following, the collector snaps row-count growth to index 0 and the
+ * streaming dock stays visible; growth of the index-0 row never
+ * scrolls here (reverse layout anchors the bottom during layout).
+ * Rules:
  * - empty -> false.
- * - Viewport growth ([viewportGrew]: streaming dock hides on unpin,
- *   floating bars leave) preserves [prev] BEFORE proximity checks —
- *   layout alone must never re-pin (or unpin), including mid-drag
+ * - Viewport growth preserves [prev] BEFORE proximity/drag checks —
+ *   layout alone (streaming dock hides on unpin, floating bars
+ *   leave) must never re-pin or unpin, including mid-drag
  *   emissions where proximity would otherwise win.
- * - Otherwise at content end -> true; distance <= enter -> true.
- * - Explicit user scroll (not programmatic) beyond ENTER clears the
- *   pin immediately — a drag ending in the dead zone must rest where
- *   the user left it (no snap-back yank on the next emission).
- * - Otherwise (idle snapshot): keep [prev] — in-place growth of the
- *   last row (streaming output, appended rows) must never unpin.
- *   Only an explicit user scroll unpins; proximity/at-end pins.
- * [isLastItemVisible], [stickExitPx], [contentGrew] and
- * [viewportShrank] are retained compatibility parameters
- * (pre-idle-semantics callers/tests); the idle path no longer
- * reads them (their old guard returned [prev], as idle does).
+ * - A user drag clears follow immediately.
+ * - Otherwise at content end, or within [stickEnterPx] of it,
+ *   -> true.
+ * - An explicit user scroll (not programmatic) beyond the enter
+ *   threshold clears follow: a drag ending in the dead zone rests
+ *   where the user left it (no snap-back yank on the next emission).
+ * - Idle snapshots keep [prev]: in-place growth of the last row
+ *   (streaming output, appended rows) must never unpin.
  */
-internal fun nextStickToBottom(
+internal fun nextFollow(
     prev: Boolean,
     distancePx: Int,
     atContentEnd: Boolean,
     hasItems: Boolean,
-    isLastItemVisible: Boolean = true,
     isScrollInProgress: Boolean = false,
     stickEnterPx: Int,
-    stickExitPx: Int,
     programmaticScroll: Boolean = false,
-    contentGrew: Boolean = false,
-    viewportShrank: Boolean = false,
     viewportGrew: Boolean = false,
+    isDragged: Boolean = false,
 ): Boolean {
     if (!hasItems) return false
-    val userScrolling = isScrollInProgress && !programmaticScroll
-    // Viewport growth (streaming dock hides when the user unpins)
-    // drops distance/atContentEnd by layout alone — preserving prev
-    // prevents a dock-induced re-pin yank back to the bottom. The
-    // guard must precede proximity checks AND apply during active
-    // drags: the growth emission typically arrives mid-drag, where
-    // atContentEnd/distance<=enter would otherwise re-pin first.
     if (viewportGrew) return prev
+    if (isDragged) return false
     if (atContentEnd) return true
     if (distancePx <= stickEnterPx) return true
-    if (userScrolling) return false
-    // in place (streaming tool output, merged thinking) pushes
-    // distance past exit without any user intent; only an active
-    // user scroll unpins (above).
+    if (isScrollInProgress && !programmaticScroll) return false
     return prev
-}
-
-/**
- * Follow machine (minimal, reverse layout): true while pinned to the
- * newest end. A user drag clears follow; settling at the newest end
- * restores it. While following, the collector snaps row-count growth
- * to index 0; growth of the existing index-0 row never scrolls here
- * (reverse layout anchors the bottom during layout).
- */
-internal fun nextFollow(
-    prev: Boolean,
-    isDragged: Boolean,
-    isScrollInProgress: Boolean,
-    totalItemsCount: Int,
-    atContentEnd: Boolean,
-): Boolean = when {
-    isDragged -> false
-    !isScrollInProgress && totalItemsCount > 0 && atContentEnd -> true
-    else -> prev
 }
 
 /** Continuous fade peak for the composer scrim: 0 at the bottom,

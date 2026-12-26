@@ -329,6 +329,8 @@ fun AgentChatScreen(
                             onStop = viewModel::stopRouter,
                             onRefresh = viewModel::refreshRouterStatus,
                             onDismissError = viewModel::dismissRouterError,
+                            onSaveOpenCodeKey = viewModel::saveOpenCodeKey,
+                            onClearOpenCodeKey = viewModel::clearOpenCodeKey,
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                         )
                     } else {
@@ -429,9 +431,9 @@ fun AgentChatScreen(
                 } else {
                     state.models.map { id ->
                         ChatModelOption(
-                            provider = state.modelProviders[id].orEmpty(),
+                            provider = "",
                             modelId = id,
-                            displayName = state.modelDisplayNames[id].orEmpty(),
+                            displayName = "",
                         )
                     }
                 },
@@ -540,10 +542,8 @@ private fun ChatContent(
     }
     val density = LocalDensity.current
     val stickEnterPx = remember(density) { with(density) { 160.dp.roundToPx() } }
-    val stickExitPx = remember(density) { with(density) { 320.dp.roundToPx() } }
     val scrimFadePx = remember(density) { with(density) { 48.dp.roundToPx() } }
     var scrimPeakAlpha by remember(state.sessionId) { mutableFloatStateOf(0f) }
-    var stickToBottom by rememberSaveable(state.sessionId) { mutableStateOf(true) }
     // Minimal follow for reverse layout: true while pinned to the
     // newest end. A user drag clears it; settling at the newest end
     // (see collector) restores it. Content growth of the index-0 row
@@ -565,7 +565,7 @@ private fun ChatContent(
             workingSinceMs = null
         }
     }
-    // Programmatic-scroll guard for the stick machine: follow/jump/send
+    // Programmatic-scroll guard for the follow machine: follow/jump/send
     // scrolls set this so their own emissions never read as user intent.
     // Reference-counted: the send animation overlaps the collector's
     // follow scroll, and a plain boolean would be cleared by whichever
@@ -625,31 +625,17 @@ private fun ChatContent(
             val (total, _, _) = stickTriple
             val contentGrew = total > prevTotal
             val viewportHeight = jumpSnapshot.viewportHeightPx
-            val viewportShrank = isViewportShrink(prevViewportHeight, viewportHeight)
             val viewportGrew = isViewportGrow(prevViewportHeight, viewportHeight)
             prevTotal = total
             // Previous-emission semantics (not running max): a sticky
             // peak would report shrink on every emission while the
             // floating todo bar stays visible and disable idle unpins.
             prevViewportHeight = viewportHeight
-            stickToBottom = nextStickToBottom(
-                prev = stickToBottom,
-                distancePx = jumpSnapshot.distanceFromBottomPx,
-                atContentEnd = jumpSnapshot.atContentEnd,
-                hasItems = total > 0,
-                isLastItemVisible = jumpSnapshot.isLastItemVisible,
-                isScrollInProgress = jumpSnapshot.isScrollInProgress,
-                stickEnterPx = stickEnterPx,
-                stickExitPx = stickExitPx,
-                programmaticScroll = jumpSnapshot.isProgrammaticScroll,
-                contentGrew = contentGrew,
-                viewportShrank = viewportShrank,
-                viewportGrew = viewportGrew,
-            )
             // Rows below the fold are indices < bottomVisibleIndex.
             unseenBelowCount = jumpSnapshot.bottomVisibleIndex.coerceAtLeast(0)
-            // Follow state (minimal, reverse layout): a user drag
-            // clears follow; settling at the newest end restores it.
+            // Single follow state: a drag or explicit user scroll clears
+            // it; settling at the newest end (or within the enter
+            // threshold) restores it.
             // While following, a row-count increase (new rows land at
             // index 0) snaps to index 0 with no animation. Growth of
             // the existing index-0 row never scrolls here:
@@ -663,10 +649,14 @@ private fun ChatContent(
             // inserted rows' height), not a sign fix.
             follow = nextFollow(
                 prev = follow,
-                isDragged = jumpSnapshot.isDragged,
-                isScrollInProgress = jumpSnapshot.isScrollInProgress,
-                totalItemsCount = total,
+                distancePx = jumpSnapshot.distanceFromBottomPx,
                 atContentEnd = jumpSnapshot.atContentEnd,
+                hasItems = total > 0,
+                isScrollInProgress = jumpSnapshot.isScrollInProgress,
+                stickEnterPx = stickEnterPx,
+                programmaticScroll = jumpSnapshot.isProgrammaticScroll,
+                viewportGrew = viewportGrew,
+                isDragged = jumpSnapshot.isDragged,
             )
             if (contentGrew && follow && !jumpSnapshot.isProgrammaticScroll) {
                 programmaticScrollGuard.withProgrammaticScroll { listState.scrollToItem(0) }
@@ -687,8 +677,8 @@ private fun ChatContent(
             )
         }
     }
-    // Session switch: listState persists (unkeyed) while stick/follow
-    // reset per session — without this the reversed list would reopen
+    // Session switch: listState persists (unkeyed) while follow
+    // resets per session — without this the reversed list would reopen
     // at the stale numeric index instead of the newest row. Keyed by
     // sessionId, so this pins only when the session actually changes.
     // No scrollBy clamp after scrollToItem(0): in reverse layout
@@ -823,11 +813,16 @@ private fun ChatContent(
                     .onGloballyPositioned {
                         foldViewport.bottomRootY = it.boundsInRoot().bottom.roundToInt()
                     },
+                // While the jump pill is shown, reserve its footprint as
+                // bottom inset (reverse layout pads the newest end at
+                // the bottom) so the newest card scrolls clear of the
+                // pill instead of sliding underneath it.
                 contentPadding = PaddingValues(
                     start = LocalAragentSpacingTokens.current.sm,
                     end = LocalAragentSpacingTokens.current.sm,
                     top = LocalAragentSpacingTokens.current.sm,
-                    bottom = LocalAragentSpacingTokens.current.sm,
+                    bottom = LocalAragentSpacingTokens.current.sm +
+                        if (showJumpToLatest && turnRows.isNotEmpty()) 56.dp else 0.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.md),
             ) {
@@ -971,7 +966,6 @@ private fun ChatContent(
                 val unseenBelow = unseenBelowCount
                 SmallFloatingActionButton(
                     onClick = {
-                        stickToBottom = true
                         follow = true
                         showJumpToLatest = false
                         attachScope.launch {
@@ -1153,7 +1147,7 @@ private fun ChatContent(
         // the fold, the growing dock must not shrink the feed viewport
         // and crawl over old text; jump-to-latest already signals unseen
         // content below. Dock returns when the user jumps back down.
-        if (state.running && stickToBottom) {
+        if (state.running && follow) {
             StreamingDock(
                 streamingText = streamingMessage?.message?.text.orEmpty(),
             )
@@ -1275,7 +1269,6 @@ private fun ChatContent(
                 // Own-message send relied on the deleted row-change animate
                 // effect (VM sendMessage only mutates state): pin explicitly
                 // and animate once the optimistic row lands in layout.
-                stickToBottom = true
                 follow = true
                 val sendBaseline = turnRows.size
                 val animateOnSend = !state.running
