@@ -126,11 +126,16 @@ internal fun formatDiffStatsSuffix(lines: List<DiffLine>?): String =
  *  result; applying happens later via `xd://resolve`, whose own
  *  card is a `write`). An applied array / `true`, a missing flag on
  *  a finished call, and every other tool are not staged. */
-internal fun isAstEditStaged(tool: ToolRun): Boolean {
+internal fun isAstEditStaged(tool: ToolRun): Boolean =
+    isAstEditStaged(tool, parseToolJsonObject(tool.detailsJson))
+
+/** Root-taking overload for [isAstEditStaged] (parse-once in
+ *  [buildToolPresentation]). */
+internal fun isAstEditStaged(tool: ToolRun, detailsRoot: JsonValue.Obj?): Boolean {
     val normalized = toolIdentity(tool.name).normalizedName
     if (normalized != "ast_edit") return false
     if (tool.running) return true
-    val root = parseToolJsonObject(tool.detailsJson) ?: return false
+    val root = detailsRoot ?: return false
     return (root.entries["applied"] as? JsonValue.Scalar)?.value == "false"
 }
 
@@ -139,7 +144,11 @@ internal fun isAstEditStaged(tool: ToolRun): Boolean {
  *  containers stay plain. (No `Proposed` text renders anywhere; the
  *  rail is the only signal.) */
 internal fun showsStagedDiffRail(tool: ToolRun, diffLines: List<DiffLine>?): Boolean =
-    !diffLines.isNullOrEmpty() && isAstEditStaged(tool)
+    showsStagedDiffRail(isAstEditStaged(tool), diffLines)
+
+/** [showsStagedDiffRail] over an already-extracted staged flag. */
+internal fun showsStagedDiffRail(isStaged: Boolean, diffLines: List<DiffLine>?): Boolean =
+    !diffLines.isNullOrEmpty() && isStaged
 
 /**
  * One file of a multi-file edit (ast_edit `details.files[]` /
@@ -251,6 +260,7 @@ internal fun stripEmbeddedDiffLines(text: String, diffLines: List<DiffLine>): St
 
 private val APPLY_PATCH_OK_REGEX = Regex("""^(add|update|delete|move) .+: ok$""")
 private val AST_EDIT_STAGED_LABEL_REGEX = Regex("""^AST Edit: \d+ replacements? in \d+ files?$""")
+private val NUMBERED_DIFF_ROW_REGEX = Regex("""^[+\- ]\d+\|""")
 
 /** Drop successful `apply_patch` per-op lines (`add <path>: ok`, …) from
  *  the visible primary text; the raw [ToolPresentation.outputText] keeps
@@ -366,6 +376,14 @@ internal data class ToolPresentation(
      *  or cancelled in engine details) even when `isError` is false;
      *  see [detailsFailureOf]. */
     val detailsFailed: Boolean = false,
+    /** True while an `ast_edit` call is only staged (see
+     *  [isAstEditStaged]); extracted once in [buildToolPresentation]
+     *  so cards never re-parse details per file. */
+    val isStaged: Boolean = false,
+    /** Per-question `hint` lines of an ask call, in question order
+     *  (see [askQuestionsOf]); the card renders them muted. Empty
+     *  for non-ask tools and questions without a hint. */
+    val askHints: List<String> = emptyList(),
 )
 
 /**
@@ -487,15 +505,22 @@ internal fun xdCollapsedInput(
     identity: ToolIdentity,
     args: Map<String, JsonValue>?,
     tool: ToolRun,
+): String = xdCollapsedInput(identity, args, tool, parseToolJsonObject(tool.detailsJson))
+
+/** Root-taking overload for [xdCollapsedInput] (parse-once). */
+internal fun xdCollapsedInput(
+    identity: ToolIdentity,
+    args: Map<String, JsonValue>?,
+    tool: ToolRun,
+    detailsRoot: JsonValue.Obj?,
 ): String = when (identity.xdDevice) {
     XdDevice.Reject -> if (tool.running) {
         ""
     } else {
-        val root = parseToolJsonObject(tool.detailsJson)
-        if (root?.boolFieldOf("discarded") == false) "" else "rejected"
+        if (detailsRoot?.boolFieldOf("discarded") == false) "" else "rejected"
     }
     XdDevice.Resolve -> {
-        val applied = xdAppliedTargetsOf(tool.detailsJson)
+        val applied = detailsRoot?.let { xdAppliedTargetsOf(it) }.orEmpty()
         val patchPath = if (identity.canonicalName == "apply_patch") {
             verbatimStringArg(args, "patch", "input", "diff")?.let { pathFromPatch(it) }
         } else {
@@ -515,8 +540,13 @@ internal fun buildToolPresentation(
     grepSkippedLabel: (Int) -> String = { count -> "$count skipped" },
     customAnswerLabel: (String) -> String = { text -> "✓ Custom answer: $text" },
     factsLabels: DetailsFactsLabels = DetailsFactsLabels.Default,
+    limitLabel: (Int) -> String = { count -> "lim $count" },
 ): ToolPresentation {
     val args = parseToolArgs(tool.args)
+    // Details JSON is parsed exactly once here; every projection
+    // below consumes [detailsRoot] through its root overload.
+    val detailsRoot = parseToolJsonObject(tool.detailsJson)
+    val astEditStaged = isAstEditStaged(tool, detailsRoot)
     // Shared xd:// identity: [toolName] below is the canonical name
     // (`write`/`apply_patch` for resolution devices), so every
     // per-tool branch sees the clean write/edit semantics while the
@@ -542,12 +572,12 @@ internal fun buildToolPresentation(
         (hasDiffArgs || tool.editContextBefore.isNotBlank() || tool.editContextAfter.isNotBlank())
     // Engine details.diff (numbered `-12|old`/`+13|new`/` 12|ctx` lines)
     // wins over the args-synthesized diff when present.
-    val detailsDiff = detailsDiffLines(tool.detailsJson)
+    val detailsDiff = detailsDiffLines(detailsRoot)
     // ast_edit carries no details.diff: its visual diff comes from the
     // embedded `-N:text`/`+N:text` output lines (engine model lines),
     // falling back to structured details.changes before/after pairs.
     val astEditDiff = if (toolName == "ast_edit" && detailsDiff == null) {
-        astEditDiffLines(tool.detailsJson, tool.output)
+        astEditDiffLines(detailsRoot, tool.output)
     } else {
         null
     }
@@ -608,8 +638,8 @@ internal fun buildToolPresentation(
     } else {
         tool.output
     }
-    val todoText = if (toolName == "todo") todoExpandedText(tool.detailsJson, args, tool.args) else null
-    val detailsPath = detailsStringField(tool.detailsJson, "path", "file_path", "file", "filename")
+    val todoText = if (toolName == "todo") todoExpandedText(detailsRoot, args, tool.args) else null
+    val detailsPath = detailsStringField(detailsRoot, "path", "file_path", "file", "filename")
     val rawCollapsedInput = collapsedInputLine(
         toolName = toolName,
         args = args,
@@ -620,7 +650,7 @@ internal fun buildToolPresentation(
     // word only, never the literal xd:// path the generic
     // collapsed logic would surface (see [xdCollapsedInput]).
     val collapsedInput = if (xdDevice != null) {
-        xdCollapsedInput(identity, args, tool)
+        xdCollapsedInput(identity, args, tool, detailsRoot)
     } else {
         rawCollapsedInput
     }
@@ -639,6 +669,7 @@ internal fun buildToolPresentation(
             ?: ""
         else -> ""
     }
+    val askQuestions = if (toolName == "ask") askQuestionsOf(args, tool) else emptyList()
     val primaryText = when {
         todoText != null -> todoText
         toolName == "todo" -> withoutTodoProgressOnlyLines(outputText)
@@ -648,11 +679,11 @@ internal fun buildToolPresentation(
         toolName == "write" -> stripWriteSuccessSentence(outputText)
         toolName == "read" -> stripReadSnapshotHeader(outputText, readPathHint)
         toolName == "grep" -> grepTreeText(outputText) ?: stripGrepTechnicalNotices(outputText)
-        toolName == "ask" -> askBodyText(args, tool) ?: outputText
+        toolName == "ask" -> askCardText(tool, askQuestions, detailsRoot, customAnswerLabel, outputText)
         toolName == "web_search" && tool.isError && outputText.isBlank() ->
-            detailsStringField(tool.detailsJson, "error", "message", "error_message", "errorMessage").orEmpty()
+            detailsStringField(detailsRoot, "error", "message", "error_message", "errorMessage").orEmpty()
         toolName == "apply_patch" && !tool.isError -> stripApplyPatchOkLines(outputText)
-        isAstEditStaged(tool) -> stripStagedAstEditInstructionLines(outputText)
+        astEditStaged -> stripStagedAstEditInstructionLines(outputText)
         else -> outputText
     }
     val todoPrimaryText = if (toolName == "todo") dedentTodoLines(primaryText) else primaryText
@@ -704,12 +735,12 @@ internal fun buildToolPresentation(
         ""
     }
     val readTargets = if (toolName == "read") {
-        readTargetsOf(tool, args, readBodyLine)
+        readTargetsOf(tool, args, readBodyLine, detailsRoot)
     } else {
         emptyList()
     }
-    val editFiles = editFilesOf(tool, args, allDiffLines)
-    val askAnswers = if (toolName == "ask") askAnswersOf(tool, customAnswerLabel) else emptyList()
+    val editFiles = editFilesOf(tool, args, allDiffLines, detailsRoot)
+    val askAnswers = if (toolName == "ask") askAnswersOf(tool, customAnswerLabel, detailsRoot) else emptyList()
     // Raw engine ask output (verbatim `tool.output`, or live partial
     // output in [outputText] while running) for the first expanded
     // container; cancelled asks never carry raw error prose there.
@@ -718,13 +749,14 @@ internal fun buildToolPresentation(
     } else {
         ""
     }
-    val detFacts = detailsFactsOf(toolName, tool.detailsJson, factsLabels, args)
+    val detFacts = detailsFactsOf(toolName, detailsRoot, factsLabels, args)
     val factsLines = mergeFacts(
         factsPresentation(
             toolName = toolName,
             args = args,
             collapsedInput = collapsedInput,
-            detailsJson = tool.detailsJson,
+            detailsRoot = detailsRoot,
+            limitLabel = limitLabel,
         ),
         detFacts,
     )
@@ -749,12 +781,12 @@ internal fun buildToolPresentation(
     val header = renderHeaderPlain(headerParts.name, headerParts.segments, headerParts.firstJoiner) +
         if (diffSuffix.isEmpty()) "" else " $diffSuffix"
     val todoBeforeDoneTitles = if (toolName == "todo") {
-        computeTodoBeforeDoneTitles(tool, args, singleDiffPrimaryText)
+        computeTodoBeforeDoneTitles(tool, args, singleDiffPrimaryText, detailsRoot)
     } else {
         emptySet()
     }
     val todoCounts = if (toolName == "todo") {
-        todoCountsOf(tool.detailsJson, singleDiffPrimaryText, todoBeforeDoneTitles)
+        todoCountsOf(detailsRoot, singleDiffPrimaryText, todoBeforeDoneTitles)
     } else {
         null
     }
@@ -786,7 +818,7 @@ internal fun buildToolPresentation(
         },
         todoCounts = todoCounts,
         todoBeforeDoneTitles = todoBeforeDoneTitles,
-        images = if ("\"images\"" in tool.detailsJson) toolImagesFromDetails(tool.detailsJson) else emptyList(),
+        images = toolImagesFromDetails(detailsRoot),
         grepGroups = grepParsed?.groups ?: astGrepParsed?.groups ?: emptyList(),
         // ast_grep groups reuse the grep slots; its query is a pattern
         // (regex fragment), never a literal highlight query.
@@ -799,15 +831,19 @@ internal fun buildToolPresentation(
         grepTrailer = grepParsed?.trailer?.mapNotNull(::cleanGrepLine) ?: astGrepParsed?.trailer ?: emptyList(),
         canonicalToolName = toolName,
         xdDevice = xdDevice,
-        detailsFailed = detailsFailureOf(toolName, tool.detailsJson),
+        detailsFailed = detailsFailureOf(toolName, detailsRoot),
+        isStaged = astEditStaged,
+        askHints = askQuestions.mapNotNull { it.hint },
     )
 }
 
 /** Header verb for a tool: plain names capitalized as before, with
- *  `ast_grep`/`ast_edit`/`web_search`/`web_fetch` mapped to their
- *  camel-case display names. xd:// resolution devices normalize
- *  through [toolIdentity] first, so `xd://resolve`/`xd://reject`
- *  display as `Write` (the status segment from
+ *  `ast_grep`/`ast_edit`/`web_search`/`web_fetch`/`apply_patch`
+ *  mapped to their camel-case display names; any other snake_case
+ *  name is humanized (underscores to spaces) so no header ever
+ *  shows snake_case or a trailing colon. xd:// resolution devices
+ *  normalize through [toolIdentity] first, so `xd://resolve`/
+ *  `xd://reject` display as `Write` (the status segment from
  *  [xdCollapsedInput] carries applied/rejected) and never leak the
  *  literal device path into the title; other `xd://` names strip
  *  the scheme and humanize the last path segment
@@ -817,7 +853,8 @@ internal fun buildToolPresentation(
 internal fun toolDisplayName(toolName: String): String {
     val identity = toolIdentity(toolName)
     if (identity.xdDevice != null) {
-        return identity.canonicalName.replaceFirstChar { it.uppercase() }
+        return if (identity.canonicalName == "apply_patch") "ApplyPatch"
+        else identity.canonicalName.replaceFirstChar { it.uppercase() }
     }
     if (!toolName.contains("://")) {
         return when {
@@ -825,7 +862,8 @@ internal fun toolDisplayName(toolName: String): String {
             toolName.equals("ast_edit", ignoreCase = true) -> "AstEdit"
             toolName.equals("web_search", ignoreCase = true) -> "WebSearch"
             toolName.equals("web_fetch", ignoreCase = true) -> "WebFetch"
-            else -> toolName.replaceFirstChar { it.uppercase() }
+            toolName.equals("apply_patch", ignoreCase = true) -> "ApplyPatch"
+            else -> toolName.replace('_', ' ').replaceFirstChar { it.uppercase() }
         }
     }
     val lastSegment = toolName.substringAfter("://").substringAfterLast('/')
@@ -1015,7 +1053,11 @@ internal fun grepSkippedCount(outputText: String): Int {
  *  count, plus the standalone `…` hunk separator; a `Parse issues:`
  *  section's `- <error>` lines (and any other unnumbered `-/+` line)
  *  are diagnostics, never Removed/Added rows. */
-internal fun astEditDiffLines(detailsJson: String, outputText: String): List<DiffLine>? {
+internal fun astEditDiffLines(detailsJson: String, outputText: String): List<DiffLine>? =
+    astEditDiffLines(parseToolJsonObject(detailsJson), outputText)
+
+/** Root-taking overload for [astEditDiffLines] (parse-once). */
+internal fun astEditDiffLines(detailsRoot: JsonValue.Obj?, outputText: String): List<DiffLine>? {
     val fromOutput = ArrayList<DiffLine>()
     var inParseIssues = false
     for (line in splitVerbatimLines(outputText)) {
@@ -1034,8 +1076,7 @@ internal fun astEditDiffLines(detailsJson: String, outputText: String): List<Dif
         fromOutput += DiffLine(text = parsed.third, kind = parsed.first, number = parsed.second)
     }
     if (fromOutput.isNotEmpty()) return fromOutput
-    if (detailsJson.isBlank()) return null
-    val root = parseToolJsonObject(detailsJson) ?: return null
+    val root = detailsRoot ?: return null
     val changes = (root.entries["changes"] as? JsonValue.Arr)?.items ?: return null
     val lines = ArrayList<DiffLine>()
     for (entry in changes) {
@@ -1067,43 +1108,191 @@ internal fun isAskBodyCancelled(tool: ToolRun): Boolean =
         (tool.isError && tool.output.contains("cancelled", ignoreCase = true)) ||
         tool.isBenignSkip()
 
-/** Ask questions-only body: every question with its options (label +
- *  description), no answer text appended — answers render separately
- *  (raw output container + numbered answers, see [askAnswersOf]).
- *  Null when no question survives parsing (caller falls back to the
- *  raw output); "" for cancelled rows with no parsable question so
- *  the caller never leaks cancelled prose as fake answers. */
-internal fun askBodyText(args: Map<String, JsonValue>?, tool: ToolRun): String? {
-    val questions = (args?.get("questions") as? JsonValue.Arr)?.items.orEmpty()
-    val lines = ArrayList<String>()
-    for (item in questions) {
+/** One ask option as parsed from args (label + optional description). */
+internal data class AskOptionView(val label: String, val description: String? = null)
+
+/** One ask question as parsed from args, with its optional `hint`. */
+internal data class AskQuestionView(
+    val text: String,
+    val hint: String? = null,
+    val id: String? = null,
+    val options: List<AskOptionView> = emptyList(),
+)
+
+/** Questions parsed from ask args (`questions[]`, else the single
+ *  `question` arg / streamed partial preview). Each question carries
+ *  its optional `hint` field (Q6) when the engine supplied one. */
+internal fun askQuestionsOf(args: Map<String, JsonValue>?, tool: ToolRun): List<AskQuestionView> {
+    fun str(obj: JsonValue.Obj, key: String): String? =
+        (obj.entries[key] as? JsonValue.Str)?.value?.trim()?.takeIf { it.isNotEmpty() }
+    val out = ArrayList<AskQuestionView>()
+    for (item in (args?.get("questions") as? JsonValue.Arr)?.items.orEmpty()) {
         val obj = item as? JsonValue.Obj ?: continue
-        val question = (obj.entries["question"] as? JsonValue.Str)?.value?.trim()
-            ?.takeIf { it.isNotEmpty() } ?: continue
-        if (lines.isNotEmpty()) lines += ""
-        lines += question
-        val options = (obj.entries["options"] as? JsonValue.Arr)?.items.orEmpty()
-        for (option in options) {
+        val question = str(obj, "question") ?: continue
+        val options = (obj.entries["options"] as? JsonValue.Arr)?.items.orEmpty().mapNotNull { option ->
             when (option) {
-                is JsonValue.Str -> if (option.value.isNotBlank()) lines += "- ${option.value.trim()}"
-                is JsonValue.Obj -> {
-                    val label = (option.entries["label"] as? JsonValue.Str)?.value?.trim()
-                        ?.takeIf { it.isNotEmpty() } ?: continue
-                    val description = (option.entries["description"] as? JsonValue.Str)?.value?.trim()
-                        ?.takeIf { it.isNotEmpty() }
-                    lines += if (description != null) "- $label: $description" else "- $label"
+                is JsonValue.Str -> option.value.trim().takeIf { it.isNotEmpty() }
+                    ?.let { AskOptionView(it) }
+                is JsonValue.Obj -> str(option, "label")?.let { label ->
+                    AskOptionView(label = label, description = str(option, "description"))
                 }
-                else -> Unit
+                else -> null
             }
         }
+        out += AskQuestionView(
+            text = question,
+            hint = str(obj, "hint"),
+            id = str(obj, "id"),
+            options = options,
+        )
     }
-    if (lines.isEmpty()) {
+    if (out.isEmpty()) {
         val single = verbatimStringArg(args, "question")
             ?: partialStringField(tool.args, "question")
             ?: partialStringField(tool.argsPreview, "question")
-        single?.trim()?.takeIf { it.isNotEmpty() }?.let { lines += it }
+        single?.trim()?.takeIf { it.isNotEmpty() }?.let { out += AskQuestionView(text = it) }
     }
-    if (lines.isEmpty()) return if (isAskBodyCancelled(tool)) "" else null
+    return out
+}
+
+/** Ask questions-only body: every question with its hint (when
+ *  present) and options (label + description), no answer text
+ *  appended — answers mark the single read-only card (see
+ *  [askCardText]). Null when no question survives parsing (caller
+ *  falls back to the raw output); "" for cancelled rows with no
+ *  parsable question so the caller never leaks cancelled prose. */
+internal fun askBodyText(args: Map<String, JsonValue>?, tool: ToolRun): String? {
+    val questions = askQuestionsOf(args, tool)
+    if (questions.isEmpty()) return if (isAskBodyCancelled(tool)) "" else null
+    val lines = ArrayList<String>()
+    for (question in questions) {
+        if (lines.isNotEmpty()) lines += ""
+        lines += question.text
+        question.hint?.let { lines += it }
+        for (option in question.options) {
+            val description = option.description
+            lines += if (description != null) "- ${option.label}: $description" else "- ${option.label}"
+        }
+    }
+    return lines.joinToString("\n")
+}
+
+/** Scalar text of an ask answer-ish value (string/scalar), trimmed. */
+private fun askScalarText(value: JsonValue?): String? = when (value) {
+    is JsonValue.Str -> value.value.trim().takeIf { it.isNotEmpty() }
+    is JsonValue.Scalar -> value.value.trim().takeIf { it.isNotEmpty() }
+    else -> null
+}
+
+/** Structured `details.answers[]` in question order: paired with
+ *  `details.questions[]` by `id` (unkeyed entries fill in order,
+ *  answers with no matching question keep arrival order at the
+ *  end); id-less shapes keep arrival order. Shared by
+ *  [askAnswersOf] and [askCardText] so both pair identically. */
+private fun structuredAskAnswersInOrder(root: JsonValue.Obj?): List<JsonValue> {
+    val items = (root?.entries?.get("answers") as? JsonValue.Arr)?.items.orEmpty()
+    if (items.isEmpty()) return emptyList()
+    val byId = LinkedHashMap<String, JsonValue>()
+    val unkeyed = ArrayList<JsonValue>()
+    for (item in items) {
+        val id = (item as? JsonValue.Obj)?.entries?.get("id")?.let { askScalarText(it) }
+        if (id != null) byId[id] = item else unkeyed += item
+    }
+    if (byId.isEmpty()) return unkeyed
+    val questionItems = (root?.entries?.get("questions") as? JsonValue.Arr)?.items.orEmpty()
+    val ordered = ArrayList<JsonValue>()
+    val knownIds = HashSet<String>()
+    var unkeyedIndex = 0
+    for (question in questionItems) {
+        val questionId = (question as? JsonValue.Obj)?.entries?.get("id")?.let { askScalarText(it) }
+        if (questionId != null) knownIds += questionId
+        val answer = questionId?.let { byId[it] }
+            ?: unkeyed.getOrNull(unkeyedIndex)?.also { unkeyedIndex++ }
+            ?: continue
+        ordered += answer
+    }
+    for ((id, answer) in byId) {
+        if (id !in knownIds) ordered += answer
+    }
+    return ordered
+}
+
+/** Single read-only ask card text (prototype): per question — text,
+ *  hint (quiet line under the question), options marked `✓`/`○`
+ *  from the structured answer (neutral `-` while unanswered or on
+ *  the raw-output fallback), the localized custom-answer line, and
+ *  `→ <answer>` for free-text answers. Never renders the raw
+ *  engine output (`User selected: …`), so answers appear exactly
+ *  once. Cancelled asks render questions/hints only. */
+internal fun askCardText(
+    tool: ToolRun,
+    questions: List<AskQuestionView>,
+    detailsRoot: JsonValue.Obj?,
+    customAnswerLabel: (String) -> String = { text -> "✓ Custom answer: $text" },
+    outputText: String = tool.output,
+): String {
+    val cancelled = isAskBodyCancelled(tool)
+    if (questions.isEmpty()) {
+        if (cancelled) return ""
+        return askAnswersOf(tool, customAnswerLabel, detailsRoot)
+            .joinToString("\n").ifBlank { outputText }
+    }
+    val structured = if (cancelled) emptyList() else structuredAskAnswersInOrder(detailsRoot)
+    val byId = HashMap<String, JsonValue>()
+    for (answer in structured) {
+        val id = (answer as? JsonValue.Obj)?.entries?.get("id")?.let { askScalarText(it) }
+        if (id != null) byId[id] = answer
+    }
+    val rawAnswers = if (!cancelled && structured.isEmpty()) {
+        askAnswersOf(tool, customAnswerLabel, detailsRoot)
+    } else {
+        emptyList()
+    }
+    val lines = ArrayList<String>()
+    for ((index, question) in questions.withIndex()) {
+        if (index > 0) lines += ""
+        lines += question.text
+        question.hint?.let { lines += it }
+        val answer = if (cancelled) {
+            null
+        } else {
+            question.id?.let { byId[it] } ?: structured.getOrNull(index)
+        }
+        val answerObj = answer as? JsonValue.Obj
+        val selected = (answerObj?.entries?.get("selected_options") as? JsonValue.Arr)
+            ?.items?.mapNotNull { askScalarText(it) }.orEmpty()
+        val custom = answerObj?.let { askScalarText(it.entries["custom_input"]) }
+        val legacy = when (answer) {
+            is JsonValue.Obj -> listOf("answer", "text", "value")
+                .firstNotNullOfOrNull { key -> askScalarText(answer.entries[key]) }
+            else -> askScalarText(answer)
+        }
+        val rawAnswer = rawAnswers.getOrNull(index)
+            ?.replace(ASK_ANSWER_NUMBERING_REGEX, "")?.trim()?.takeIf { it.isNotEmpty() }
+        val hasStructuredAnswer = selected.isNotEmpty() || custom != null || legacy != null
+        for (option in question.options) {
+            val marker = when {
+                !hasStructuredAnswer -> "-"
+                option.label in selected || option.label == legacy -> "✓"
+                else -> "○"
+            }
+            val description = option.description
+            lines += if (description != null) {
+                "$marker ${option.label}: $description"
+            } else {
+                "$marker ${option.label}"
+            }
+        }
+        if (!cancelled) {
+            selected.filter { picked -> question.options.none { it.label == picked } }
+                .forEach { lines += "✓ $it" }
+            if (custom != null) lines += customAnswerLabel(custom)
+            if (legacy != null && question.options.none { it.label == legacy }) {
+                lines += "→ $legacy"
+            }
+            if (rawAnswer != null) lines += "→ $rawAnswer"
+        }
+    }
     return lines.joinToString("\n")
 }
 
@@ -1125,13 +1314,16 @@ internal fun askBodyText(args: Map<String, JsonValue>?, tool: ToolRun): String? 
 internal fun askAnswersOf(
     tool: ToolRun,
     customAnswerLabel: (String) -> String = { text -> "✓ Custom answer: $text" },
+): List<String> = askAnswersOf(tool, customAnswerLabel, parseToolJsonObject(tool.detailsJson))
+
+/** Root-taking overload for [askAnswersOf] (parse-once). */
+internal fun askAnswersOf(
+    tool: ToolRun,
+    customAnswerLabel: (String) -> String,
+    detailsRoot: JsonValue.Obj?,
 ): List<String> {
     if (isAskBodyCancelled(tool)) return emptyList()
-    fun scalarText(value: JsonValue?): String? = when (value) {
-        is JsonValue.Str -> value.value.trim().takeIf { it.isNotEmpty() }
-        is JsonValue.Scalar -> value.value.trim().takeIf { it.isNotEmpty() }
-        else -> null
-    }
+    fun scalarText(value: JsonValue?): String? = askScalarText(value)
     fun structuredAnswerText(answer: JsonValue.Obj): String? {
         val custom = scalarText(answer.entries["custom_input"])
         val selected = (answer.entries["selected_options"] as? JsonValue.Arr)?.items
@@ -1145,58 +1337,37 @@ internal fun askAnswersOf(
         return listOf("answer", "text", "value")
             .firstNotNullOfOrNull { key -> scalarText(answer.entries[key]) }
     }
-    val root = parseToolJsonObject(tool.detailsJson)
-    val answerItems = (root?.entries?.get("answers") as? JsonValue.Arr)?.items.orEmpty()
-    if (answerItems.isNotEmpty()) {
-        val byId = LinkedHashMap<String, JsonValue>()
-        val unkeyed = ArrayList<JsonValue>()
-        for (item in answerItems) {
-            val id = (item as? JsonValue.Obj)?.entries?.get("id")?.let { scalarText(it) }
-            if (id != null) byId[id] = item else unkeyed += item
-        }
-        val structured = ArrayList<String>()
-        if (byId.isNotEmpty()) {
-            val questionItems = (root?.entries?.get("questions") as? JsonValue.Arr)?.items.orEmpty()
-            var unkeyedIndex = 0
-            for (question in questionItems) {
-                val questionId = (question as? JsonValue.Obj)?.entries?.get("id")?.let { scalarText(it) }
-                val answer = (questionId?.let { byId[it] })
-                    ?: unkeyed.getOrNull(unkeyedIndex)?.also { unkeyedIndex++ }
-                    ?: continue
-                val text = when (answer) {
-                    is JsonValue.Obj -> structuredAnswerText(answer)
-                    else -> scalarText(answer)
-                }
-                text?.takeIf { it.isNotBlank() }?.let { structured += it }
+    val root = detailsRoot
+    val structuredAnswers = structuredAskAnswersInOrder(root)
+    if (structuredAnswers.isNotEmpty()) {
+        val structured = structuredAnswers.mapNotNull { answer ->
+            val text = when (answer) {
+                is JsonValue.Obj -> structuredAnswerText(answer)
+                else -> scalarText(answer)
             }
-            // Answers whose id matches no question still render, in
-            // arrival order, after the paired ones.
-            for ((_, answer) in byId) {
-                val paired = questionItems.any { question ->
-                    (question as? JsonValue.Obj)?.entries?.get("id")?.let { scalarText(it) } ==
-                        (answer as? JsonValue.Obj)?.entries?.get("id")?.let { scalarText(it) }
-                }
-                if (paired) continue
-                val text = when (answer) {
-                    is JsonValue.Obj -> structuredAnswerText(answer)
-                    else -> scalarText(answer)
-                }
-                text?.takeIf { it.isNotBlank() }?.let { structured += it }
-            }
-        } else {
-            for (answer in unkeyed) {
-                val text = when (answer) {
-                    is JsonValue.Obj -> structuredAnswerText(answer)
-                    else -> scalarText(answer)
-                }
-                text?.takeIf { it.isNotBlank() }?.let { structured += it }
-            }
+            text?.takeIf { it.isNotBlank() }
         }
         if (structured.isNotEmpty()) return formatAskAnswers(structured)
     }
     scalarText(root?.entries?.get("answer"))?.let { return formatAskAnswers(listOf(it)) }
     // Raw freeform fallback: strip the label line and any existing
     // `1.`/`1)` numbering so formatAskAnswers never double-numbers.
+    // Engine single/multi format (`User selected: a, b` plus an
+    // optional `User provided custom input: …` line) is normalized
+    // to bare answer text / the localized custom label, so the
+    // English leak never reaches the numbered answers either.
+    fun stripEnginePrefix(line: String): String {
+        val trimmed = line.trim()
+        val selectedPrefix = "User selected:"
+        val customPrefix = "User provided custom input:"
+        return when {
+            trimmed.startsWith(selectedPrefix, ignoreCase = true) ->
+                trimmed.substring(selectedPrefix.length).trim()
+            trimmed.startsWith(customPrefix, ignoreCase = true) ->
+                customAnswerLabel(trimmed.substring(customPrefix.length).trim())
+            else -> trimmed
+        }
+    }
     val rawLines = splitVerbatimLines(tool.output.trim())
         .dropWhile { it.isBlank() }
     val bodyLines = if (rawLines.firstOrNull()?.trim()?.startsWith("User answers:", ignoreCase = true) == true) {
@@ -1204,23 +1375,38 @@ internal fun askAnswersOf(
     } else {
         rawLines
     }
+    // A `User provided custom input:` line belongs to the preceding
+    // selected-answers line (one answer, two lines).
+    val normalizedLines = ArrayList<String>()
+    for (line in bodyLines) {
+        val trimmed = line.trim()
+        val customPrefix = "User provided custom input:"
+        if (trimmed.startsWith(customPrefix, ignoreCase = true) &&
+            normalizedLines.isNotEmpty() && normalizedLines.last().isNotBlank()
+        ) {
+            normalizedLines[normalizedLines.lastIndex] =
+                normalizedLines.last() + "\n" + stripEnginePrefix(line)
+        } else {
+            normalizedLines += line
+        }
+    }
     val paragraphs = ArrayList<String>()
     val current = StringBuilder()
     fun flush() {
         if (current.isNotBlank()) paragraphs += current.toString().trim()
         current.clear()
     }
-    for (line in bodyLines) {
+    for (line in normalizedLines) {
         if (line.isBlank()) flush() else {
             if (current.isNotEmpty()) current.append('\n')
-            current.append(line.trim().replace(ASK_ANSWER_NUMBERING_REGEX, ""))
+            current.append(stripEnginePrefix(line).replace(ASK_ANSWER_NUMBERING_REGEX, ""))
         }
     }
     flush()
     val answers = if (paragraphs.size > 1) {
         paragraphs
     } else {
-        bodyLines.map { it.trim().replace(ASK_ANSWER_NUMBERING_REGEX, "") }
+        normalizedLines.map { stripEnginePrefix(it).replace(ASK_ANSWER_NUMBERING_REGEX, "") }
     }
     return formatAskAnswers(answers)
 }
@@ -1258,27 +1444,6 @@ internal fun expandedInputText(toolName: String, presentation: ToolPresentation)
     return presentation.targetLine.ifBlank { presentation.collapsedInput }
 }
 
-/** Current todo item for the header segment: the first in-progress task
- *  in `details.phases`, else the args `task`/`item` target. */
-private fun todoCurrentItem(tool: ToolRun, args: Map<String, JsonValue>?): String? {
-    if (tool.detailsJson.isNotBlank()) {
-        val root = parseToolJsonObject(tool.detailsJson)
-        val phases = (root?.entries?.get("phases") as? JsonValue.Arr)?.items.orEmpty()
-        for (phaseValue in phases) {
-            val phase = phaseValue as? JsonValue.Obj ?: continue
-            val tasks = (phase.entries["tasks"] as? JsonValue.Arr)?.items.orEmpty()
-            for (taskValue in tasks) {
-                val task = taskValue as? JsonValue.Obj ?: continue
-                if ((task.entries["status"] as? JsonValue.Str)?.value == "in_progress") {
-                    (task.entries["content"] as? JsonValue.Str)?.value?.trim()
-                        ?.takeIf { it.isNotEmpty() }?.let { return it }
-                }
-            }
-        }
-    }
-    return verbatimStringArg(args, "task", "item")?.trim()?.takeIf { it.isNotEmpty() }
-        ?: partialStringField(tool.args, "task", "item")
-}
 
 /** Drop trailing incomplete-hunk lines (removals / `@@` headers) from a
  *  still-streaming diff; never blanks the whole diff. */
@@ -1333,9 +1498,12 @@ private fun editPath(
 }
 
 /** First non-blank string field of a details object (`path` etc.). */
-private fun detailsStringField(detailsJson: String, vararg keys: String): String? {
-    if (detailsJson.isBlank()) return null
-    val root = parseToolJsonObject(detailsJson) ?: return null
+private fun detailsStringField(detailsJson: String, vararg keys: String): String? =
+    detailsStringField(parseToolJsonObject(detailsJson), *keys)
+
+/** Root-taking overload for [detailsStringField] (parse-once). */
+private fun detailsStringField(root: JsonValue.Obj?, vararg keys: String): String? {
+    if (root == null) return null
     for (key in keys) {
         val value = (root.entries[key] as? JsonValue.Str)?.value?.trim()
         if (!value.isNullOrEmpty()) return value
@@ -1345,9 +1513,12 @@ private fun detailsStringField(detailsJson: String, vararg keys: String): String
 
 /** Engine `details.diff`: numbered lines `-12|old` / `+13|new` / ` 12|ctx`
  *  (contract S1+S2). Null when absent/blank/unparseable. */
-internal fun detailsDiffLines(detailsJson: String): List<DiffLine>? {
-    if (detailsJson.isBlank()) return null
-    val root = parseToolJsonObject(detailsJson) ?: return null
+internal fun detailsDiffLines(detailsJson: String): List<DiffLine>? =
+    detailsDiffLines(parseToolJsonObject(detailsJson))
+
+/** Root-taking overload for [detailsDiffLines] (parse-once). */
+internal fun detailsDiffLines(root: JsonValue.Obj?): List<DiffLine>? {
+    if (root == null) return null
     val diff = (root.entries["diff"] as? JsonValue.Str)?.value ?: return null
     if (diff.isBlank()) return null
     val allLines = splitVerbatimLines(diff)
@@ -1363,7 +1534,7 @@ internal fun detailsDiffLines(detailsJson: String): List<DiffLine>? {
         return trimmed == "---" || trimmed == "+++" || trimmed.startsWith("--- ") || trimmed.startsWith("+++ ")
     }
     fun isNumberedDiffRow(line: String): Boolean =
-        Regex("""^[+\- ]\d+\|""").containsMatchIn(line)
+        NUMBERED_DIFF_ROW_REGEX.containsMatchIn(line)
     fun startsHunk(line: String?): Boolean =
         line != null && (line.startsWith("@@") || isNumberedDiffRow(line))
     val rawLines = allLines.filterIndexed { index, line ->
@@ -1723,10 +1894,16 @@ internal fun todoCountsOf(
     detailsJson: String,
     bodyText: String,
     beforeDoneTitles: Set<String>,
+): TodoCounts? = todoCountsOf(parseToolJsonObject(detailsJson), bodyText, beforeDoneTitles)
+
+/** Root-taking overload for [todoCountsOf] (parse-once). */
+internal fun todoCountsOf(
+    root: JsonValue.Obj?,
+    bodyText: String,
+    beforeDoneTitles: Set<String>,
 ): TodoCounts? {
-    if (detailsJson.isNotBlank()) {
-        val root = parseToolJsonObject(detailsJson)
-        val phases = (root?.entries?.get("phases") as? JsonValue.Arr)?.items
+    if (root != null) {
+        val phases = (root.entries["phases"] as? JsonValue.Arr)?.items
         if (phases != null) {
             var inProgress = 0
             var blocked = 0
@@ -1863,14 +2040,18 @@ internal fun todoLineDepth(line: String, beforeDoneTitles: Set<String> = emptySe
  *  derives solely from `completedTasks` transitions (engines omit the
  *  key when the transition list is empty, e.g. re-done of an already
  *  completed task), so the args target must not fall back in. */
-private fun todoJustCompletedTitles(tool: ToolRun, args: Map<String, JsonValue>?): Set<String> {
+private fun todoJustCompletedTitles(
+    tool: ToolRun,
+    args: Map<String, JsonValue>?,
+    detailsRoot: JsonValue.Obj?,
+): Set<String> {
     val titles = HashSet<String>()
     var hasCompletedTasks = false
     var hasPhases = false
-    if (tool.detailsJson.isNotBlank()) {
-        val root = parseToolJsonObject(tool.detailsJson)
-        hasPhases = root?.entries?.get("phases") is JsonValue.Arr
-        val completedTasks = root?.entries?.get("completedTasks") as? JsonValue.Arr
+    if (detailsRoot != null) {
+        val root = detailsRoot
+        hasPhases = root.entries["phases"] is JsonValue.Arr
+        val completedTasks = root.entries["completedTasks"] as? JsonValue.Arr
         if (completedTasks != null) {
             hasCompletedTasks = true
             completedTasks.items.forEach { entry ->
@@ -1893,8 +2074,19 @@ internal fun computeTodoBeforeDoneTitles(
     tool: ToolRun,
     args: Map<String, JsonValue>?,
     bodyText: String,
+): Set<String> = computeTodoBeforeDoneTitles(
+    tool, args, bodyText, parseToolJsonObject(tool.detailsJson),
+)
+
+/** Root-taking overload for [computeTodoBeforeDoneTitles]
+ *  (parse-once). */
+internal fun computeTodoBeforeDoneTitles(
+    tool: ToolRun,
+    args: Map<String, JsonValue>?,
+    bodyText: String,
+    detailsRoot: JsonValue.Obj?,
 ): Set<String> {
-    val justNow = todoJustCompletedTitles(tool, args)
+    val justNow = todoJustCompletedTitles(tool, args, detailsRoot)
     val completed = HashSet<String>()
     for (line in splitVerbatimLines(bodyText)) {
         val state = todoLineState(line, emptySet())
@@ -1919,10 +2111,13 @@ internal fun computeTodoBeforeDoneTitles(
  * `phase`); plus post-state active items (`in_progress`/`blocked`, which
  * covers engine auto-start normalization after done/block/rm).
  */
-private fun todoExpandedText(detailsJson: String, args: Map<String, JsonValue>?, rawArgs: String): String? {
-    if (detailsJson.isBlank()) return structuredTodoText(detailsJson)
-    val root = parseToolJsonObject(detailsJson) ?: return structuredTodoText(detailsJson)
-    val phaseValues = (root.entries["phases"] as? JsonValue.Arr)?.items ?: return structuredTodoText(detailsJson)
+private fun todoExpandedText(
+    root: JsonValue.Obj?,
+    args: Map<String, JsonValue>?,
+    rawArgs: String,
+): String? {
+    if (root == null) return structuredTodoText(root)
+    val phaseValues = (root.entries["phases"] as? JsonValue.Arr)?.items ?: return structuredTodoText(root)
     val phases = phaseValues.mapNotNull { phaseValue ->
         val phase = phaseValue as? JsonValue.Obj ?: return@mapNotNull null
         val name = (phase.entries["name"] as? JsonValue.Str)?.value.orEmpty()
@@ -2033,16 +2228,15 @@ private fun toolTargetSummary(toolName: String, args: Map<String, JsonValue>?): 
  *  in the denominator only — same formula as [todoHeaderProgress],
  *  so the header and the status row agree); null when nothing
  *  countable. */
-private fun todoProgressLabel(detailsJson: String): String? =
-    todoHeaderProgress(todoCountsOf(detailsJson, bodyText = "", beforeDoneTitles = emptySet()))
+private fun todoProgressLabel(root: JsonValue.Obj?): String? =
+    todoHeaderProgress(todoCountsOf(root, bodyText = "", beforeDoneTitles = emptySet()))
 
 /** Structured todo lines from `details.phases` (phase headers +
  *  status glyphs; progress counters omitted, see
  *  [withoutTodoProgressOnlyLines]), or null when details are
  *  absent/unparseable (caller falls back to the raw output text). */
-private fun structuredTodoText(detailsJson: String): String? {
-    if (detailsJson.isBlank()) return null
-    val root = parseToolJsonObject(detailsJson) ?: return null
+private fun structuredTodoText(root: JsonValue.Obj?): String? {
+    if (root == null) return null
     val phases = (root.entries["phases"] as? JsonValue.Arr)?.items ?: return null
     val errorText = (root.entries["error"] as? JsonValue.Str)?.value?.takeIf { it.isNotBlank() }
     val lines = ArrayList<String>()
@@ -2359,7 +2553,8 @@ private fun factsPresentation(
     toolName: String,
     args: Map<String, JsonValue>?,
     collapsedInput: String,
-    detailsJson: String,
+    detailsRoot: JsonValue.Obj?,
+    limitLabel: (Int) -> String = { count -> "lim $count" },
 ): List<String> {
     // Todo header facts: bare op (except the default `init`) plus the
     // aggregate `done/total` progress from details — present even when
@@ -2370,7 +2565,7 @@ private fun factsPresentation(
             is JsonValue.Scalar -> value.value
             else -> null
         }?.trim()?.takeIf { it.isNotEmpty() && !it.equals("init", ignoreCase = true) }
-        return listOfNotNull(op, todoProgressLabel(detailsJson))
+        return listOfNotNull(op, todoProgressLabel(detailsRoot))
     }
     if (args.isNullOrEmpty()) return emptyList()
     fun scalarText(key: String): String? = when (val value = args[key]) {
@@ -2396,6 +2591,7 @@ private fun factsPresentation(
     }
     fun factIf(key: String, keep: (String) -> Boolean): String? =
         if (scalarText(key)?.trim()?.lowercase()?.let(keep) == true) fact(key) else null
+    fun limitFact(raw: String): String = raw.toIntOrNull()?.let(limitLabel) ?: "lim $raw"
     return when (toolName) {
         // Read header carries only the bracketed file count; offset/
         // limit range digits belong to the body lines (user QA).
@@ -2406,10 +2602,10 @@ private fun factsPresentation(
             scalarText("skip")?.trim()?.takeIf { it.isNotEmpty() && it != "0" }?.let { "skip $it" },
             scalarText("context")?.trim()?.takeIf { it.isNotEmpty() && it != "0" }?.let { "ctx $it" },
             factIf("multiline") { it == "true" }?.let { "≣" },
-            scalarText("limit")?.trim()?.takeIf { it.isNotEmpty() }?.let { "lim $it" },
+            scalarText("limit")?.trim()?.takeIf { it.isNotEmpty() }?.let { limitFact(it) },
         )
         "glob" -> listOfNotNull(
-            scalarText("limit")?.trim()?.takeIf { it.isNotEmpty() }?.let { "lim $it" },
+            scalarText("limit")?.trim()?.takeIf { it.isNotEmpty() }?.let { limitFact(it) },
             factIf("gitignore") { it == "false" }?.let { "!gi" },
         )
         "ast_grep" -> listOfNotNull(
@@ -2442,7 +2638,7 @@ private fun factsPresentation(
             (if (args.containsKey("limit")) "limit" else "num_search_results")
                 .takeIf { args.containsKey(it) }
                 ?.takeIf { scalarText(it)?.trim() != "10" }
-                ?.let { alias -> "lim ${inlineValue(args.getValue(alias)).trim()}" },
+                ?.let { alias -> limitFact(inlineValue(args.getValue(alias)).trim()) },
         )
         // Ask carries no N/multi facts; the first question is the
         // collapsed facts container itself.
@@ -2558,7 +2754,14 @@ internal fun detailsFailureOf(toolName: String, detailsJson: String): Boolean {
     ) {
         return false
     }
-    val root = parseToolJsonObject(detailsJson) ?: return false
+    return detailsFailureOf(toolName, parseToolJsonObject(detailsJson))
+}
+
+/** Root-taking overload for [detailsFailureOf] (parse-once). */
+internal fun detailsFailureOf(toolName: String, root: JsonValue.Obj?): Boolean {
+    val segment = toolIdentity(toolName).normalizedName
+    if (segment != "bash" && segment != "shell" && segment != "eval") return false
+    if (root == null) return false
     val code = root.longFieldOf("exitCode", "exit_code")
     if (code != null && code != 0L) return true
     if (root.boolFieldOf("timedOut", "timed_out") == true) return true
@@ -2607,9 +2810,16 @@ internal fun detailsFactsOf(
     detailsJson: String,
     labels: DetailsFactsLabels = DetailsFactsLabels.Default,
     args: Map<String, JsonValue>? = null,
+): List<String> = detailsFactsOf(toolName, parseToolJsonObject(detailsJson), labels, args)
+
+/** Root-taking overload for [detailsFactsOf] (parse-once). */
+internal fun detailsFactsOf(
+    toolName: String,
+    root: JsonValue.Obj?,
+    labels: DetailsFactsLabels = DetailsFactsLabels.Default,
+    args: Map<String, JsonValue>? = null,
 ): List<String> {
-    if (detailsJson.isBlank()) return emptyList()
-    val root = parseToolJsonObject(detailsJson) ?: return emptyList()
+    if (root == null) return emptyList()
     // Shared identity normalization (see [toolIdentity]): resolution
     // devices dispatch on their canonical write/apply_patch branch,
     // other names keep the last-segment normalization as before.
@@ -2911,6 +3121,14 @@ internal fun readTargetsOf(
     tool: ToolRun,
     args: Map<String, JsonValue>?,
     fallbackLine: String,
+): List<String> = readTargetsOf(tool, args, fallbackLine, parseToolJsonObject(tool.detailsJson))
+
+/** Root-taking overload for [readTargetsOf] (parse-once). */
+internal fun readTargetsOf(
+    tool: ToolRun,
+    args: Map<String, JsonValue>?,
+    fallbackLine: String,
+    detailsRoot: JsonValue.Obj?,
 ): List<String> {
     fun targetsOf(value: JsonValue?): List<String> {
         val items = (value as? JsonValue.Arr)?.items ?: return emptyList()
@@ -2932,7 +3150,7 @@ internal fun readTargetsOf(
         }
         return out
     }
-    val details = parseToolJsonObject(tool.detailsJson)
+    val details = detailsRoot
     val fromDetails = targetsOf(details?.entries?.get("displayReadTargets"))
         .ifEmpty { targetsOf(details?.entries?.get("files")) }
     if (fromDetails.isNotEmpty()) return fromDetails.distinct()
@@ -2978,6 +3196,16 @@ internal fun editFilesOf(
     tool: ToolRun,
     args: Map<String, JsonValue>?,
     overallDiffLines: List<DiffLine>?,
+): List<EditFileDisplay> = editFilesOf(
+    tool, args, overallDiffLines, parseToolJsonObject(tool.detailsJson),
+)
+
+/** Root-taking overload for [editFilesOf] (parse-once). */
+internal fun editFilesOf(
+    tool: ToolRun,
+    args: Map<String, JsonValue>?,
+    overallDiffLines: List<DiffLine>?,
+    detailsRoot: JsonValue.Obj?,
 ): List<EditFileDisplay> {
     val toolName = toolIdentity(tool.name, args).canonicalName
     val isEditFamily = toolName == "edit" || toolName == "apply_patch" || toolName == "ast_edit"
@@ -3090,7 +3318,7 @@ internal fun editFilesOf(
         }
         return segments
     }
-    val details = parseToolJsonObject(tool.detailsJson)
+    val details = detailsRoot
     val fromPerFile = filesOf(details?.entries?.get("perFileResults"))
     val fromFiles = filesOf(details?.entries?.get("files"))
     val fromArgsEarly = filesOf(args?.get("paths")).ifEmpty { filesOf(args?.get("files")) }

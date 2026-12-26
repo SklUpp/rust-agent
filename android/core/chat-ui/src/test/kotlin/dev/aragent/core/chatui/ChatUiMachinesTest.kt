@@ -1,12 +1,7 @@
 package dev.aragent.core.chatui
 
-import androidx.compose.runtime.saveable.SaverScope
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -85,60 +80,6 @@ class ChatUiMachinesTest {
         assertEquals(clean, stabilizeStreamingDiffLines(clean))
     }
 
-    // ---- grouped expansion reducer ----
-
-    @Test
-    fun parentTapWithoutOpenChildrenTogglesParent() {
-        assertEquals(
-            GroupExpansion(parentOpen = true),
-            groupExpansionOnParentTap(GroupExpansion(parentOpen = false)),
-        )
-        assertEquals(
-            GroupExpansion(parentOpen = false),
-            groupExpansionOnParentTap(GroupExpansion(parentOpen = true)),
-        )
-    }
-
-    @Test
-    fun parentTapWithOpenChildrenClosesEverythingAndClears() {
-        val state = GroupExpansion(parentOpen = true, openChildren = setOf("a", "b"))
-        assertEquals(
-            GroupExpansion(parentOpen = false, openChildren = emptySet()),
-            groupExpansionOnParentTap(state),
-        )
-    }
-
-    @Test
-    fun childTapWithClosedParentOpensOnlyParent() {
-        assertEquals(
-            GroupExpansion(parentOpen = true, openChildren = emptySet()),
-            groupExpansionOnChildTap(GroupExpansion(parentOpen = false), "a"),
-        )
-    }
-
-    @Test
-    fun childTapWithOpenParentTogglesOnlyThatChild() {
-        val open = GroupExpansion(parentOpen = true)
-        val withA = groupExpansionOnChildTap(open, "a")
-        assertEquals(GroupExpansion(true, setOf("a")), withA)
-        val withAB = groupExpansionOnChildTap(withA, "b")
-        assertEquals(GroupExpansion(true, setOf("a", "b")), withAB)
-        // Tapping an open child closes just that child; parent stays open.
-        assertEquals(GroupExpansion(true, setOf("b")), groupExpansionOnChildTap(withAB, "a"))
-        assertEquals(GroupExpansion(true, emptySet()), groupExpansionOnChildTap(withA, "a"))
-    }
-
-    @Test
-    fun closeReopenCycleDoesNotResurrectChildren() {
-        var state = GroupExpansion()
-        state = groupExpansionOnChildTap(state, "a") // closed parent -> opens parent only
-        state = groupExpansionOnChildTap(state, "a") // opens child a
-        assertEquals(GroupExpansion(true, setOf("a")), state)
-        state = groupExpansionOnParentTap(state) // closes everything, clears children
-        assertEquals(GroupExpansion(false, emptySet()), state)
-        state = groupExpansionOnParentTap(state) // reopens parent bare
-        assertEquals(GroupExpansion(true, emptySet()), state)
-    }
 
     // ---- fold alpha: hidden until the block is mostly open ----
 
@@ -185,13 +126,6 @@ class ChatUiMachinesTest {
         assertEquals(ToolStatusKind.Failed, aggregateToolStatusKind(listOf(ok, cancelled)))
     }
 
-    @Test
-    fun groupedChildLabelDimmedOnlyPending() {
-        assertFalse(groupedChildLabelDimmed(ToolStatusKind.Running))
-        assertTrue(groupedChildLabelDimmed(ToolStatusKind.Pending))
-        assertFalse(groupedChildLabelDimmed(ToolStatusKind.Succeeded))
-        assertFalse(groupedChildLabelDimmed(ToolStatusKind.Failed))
-    }
 
     @Test
     fun aggregateDurationPillSpanSumAndRunning() {
@@ -219,61 +153,16 @@ class ChatUiMachinesTest {
         val failed = tool("f", 1_000L, 2_500L).copy(isError = true)
         assertEquals("1.5s", toolPillLabel(failed, nowMs = 9_999L))
         assertNull(toolPillLabel(tool("n", null, null), nowMs = 1_000L))
+        // Backend duration_ms wins over stamp spans, and counts
+        // even without any stamps.
+        val withDuration = tool("d", 1_000L, 9_000L).copy(durationMs = 1_500L)
+        assertEquals("1.5s", toolPillLabel(withDuration, nowMs = 9_999L))
+        val durationOnly = ToolRun(
+            id = "d2", name = "read", args = "{}", running = false, durationMs = 2_000L,
+        )
+        assertEquals(2_000L, aggregateDurationMs(listOf(durationOnly)))
     }
 
-    // ---- threshold scroll gate ----
-
-    @Test
-    fun gateAbsorbsLeftoverBelowThreshold() {
-        val gate = ThresholdScrollGate(thresholdPx = 120f)
-        assertEquals(-30f, gate.onPostScrollY(consumedY = -50f, availableY = -30f))
-        assertEquals(-80f, gate.accumulatedPx)
-    }
-
-    @Test
-    fun gatePassesLeftoverOnceThresholdCrossed() {
-        val gate = ThresholdScrollGate(thresholdPx = 120f)
-        gate.onPostScrollY(consumedY = -50f, availableY = -30f)
-        // Crossing event: accumulated distance reaches past the threshold,
-        // so this leftover already goes to the parent.
-        assertEquals(0f, gate.onPostScrollY(consumedY = -30f, availableY = -30f))
-        assertEquals(0f, gate.onPostScrollY(consumedY = -10f, availableY = -10f))
-    }
-
-    @Test
-    fun gatePassesAtExactlyThreshold() {
-        val gate = ThresholdScrollGate(thresholdPx = 120f)
-        assertEquals(0f, gate.onPostScrollY(consumedY = -120f, availableY = -5f))
-    }
-
-    @Test
-    fun gateCountsUnusedLeftoverDragAtInnerEdge() {
-        val gate = ThresholdScrollGate(thresholdPx = 120f)
-        // Inner scroll exhausted (nothing consumed): the leftover drag
-        // itself accumulates toward the threshold.
-        assertEquals(-100f, gate.onPostScrollY(consumedY = 0f, availableY = -100f))
-        assertEquals(0f, gate.onPostScrollY(consumedY = 0f, availableY = -30f))
-    }
-
-    @Test
-    fun gateRestartsAccumulationOnDirectionChange() {
-        val gate = ThresholdScrollGate(thresholdPx = 120f)
-        gate.onPostScrollY(consumedY = -100f, availableY = 0f)
-        assertEquals(-100f, gate.accumulatedPx)
-        // Reverse drag replaces (not extends) the accumulation.
-        assertEquals(10f, gate.onPostScrollY(consumedY = 10f, availableY = 10f))
-        assertEquals(20f, gate.accumulatedPx)
-    }
-
-    @Test
-    fun gateResetRestoresAbsorption() {
-        val gate = ThresholdScrollGate(thresholdPx = 120f)
-        gate.onPostScrollY(consumedY = -200f, availableY = -10f)
-        assertEquals(0f, gate.onPostScrollY(consumedY = -10f, availableY = -10f))
-        gate.reset()
-        assertEquals(0f, gate.accumulatedPx)
-        assertEquals(-10f, gate.onPostScrollY(consumedY = -10f, availableY = -10f))
-    }
 
     // ---- per-message prompt token segment (footer formula) ----
 
@@ -288,80 +177,8 @@ class ChatUiMachinesTest {
         assertEquals(10L, messagePromptTokens(tokensIn = -5L, cacheWrite = 10L))
     }
 
-    // ---- group expansion saver round-trip ----
 
-    @Test
-    fun groupExpansionSaverRoundTripsOpenChildren() {
-        val saver = groupExpansionSaver()
-        val scope = object : SaverScope {
-            override fun canBeSaved(value: Any): Boolean = true
-        }
-        val original = GroupExpansion(parentOpen = true, openChildren = setOf("a", "b"))
-        assertEquals(original, saver.restore(saver.run { with(scope) { save(original) } }!!))
-        val closed = GroupExpansion()
-        assertEquals(closed, saver.restore(saver.run { with(scope) { save(closed) } }!!))
-    }
 
-    // ---- scroll connection: fling sources never feed the gate ----
-
-    @Test
-    fun connectionIgnoresSideEffectDeltasAndResetsOnPostFling() = runBlocking {
-        val gate = ThresholdScrollGate(thresholdPx = 120f)
-        val connection = thresholdScrollConnectionFor(gate)
-        // User drag below threshold: leftover absorbed.
-        val absorbed = connection.onPostScroll(
-            Offset(0f, -50f), Offset(0f, -10f), NestedScrollSource.UserInput,
-        )
-        assertEquals(Offset(0f, -10f), absorbed)
-        // Fling (SideEffect) delta beyond threshold must not feed or
-        // open the gate for the next drag.
-        val fling = connection.onPostScroll(
-            Offset(0f, -500f), Offset(0f, -500f), NestedScrollSource.SideEffect,
-        )
-        assertEquals(Offset.Zero, fling)
-        assertEquals(-60f, gate.accumulatedPx)
-        // Next user drag is still absorbed (gate not stuck open).
-        val stillAbsorbed = connection.onPostScroll(
-            Offset(0f, -10f), Offset(0f, -5f), NestedScrollSource.UserInput,
-        )
-        assertEquals(Offset(0f, -5f), stillAbsorbed)
-        // onPostFling resets accumulation for the next gesture.
-        connection.onPostFling(
-            androidx.compose.ui.unit.Velocity.Zero,
-            androidx.compose.ui.unit.Velocity.Zero,
-        )
-        assertEquals(0f, gate.accumulatedPx)
-    }
-
-    // ---- grouped child label + realtime elapsed ----
-
-    @Test
-    fun groupedTodoChildLabelUsesFactsWhenCollapsedBlank() {
-        fun todo(id: String, args: String, detailsJson: String) = buildToolPresentation(
-            ToolRun(id = id, name = "todo", args = args, running = false, detailsJson = detailsJson),
-        )
-        val append = todo(
-            "1",
-            """{"op":"append","items":["x"]}""",
-            """{"phases":[{"name":"P","tasks":[{"content":"x","status":"completed"},{"content":"y","status":"pending"}]}]}""",
-        )
-        val start = todo(
-            "2",
-            """{"op":"start","task":"x"}""",
-            """{"phases":[{"name":"P","tasks":[{"content":"x","status":"pending"}]}]}""",
-        )
-        assertEquals("append | 1/2", groupedChildLabel("todo", append))
-        assertEquals("start | 0/1", groupedChildLabel("todo", start))
-        assertNotEquals(groupedChildLabel("todo", append), groupedChildLabel("todo", start))
-        val read = buildToolPresentation(
-            ToolRun(id = "3", name = "read", args = """{"path":"src/Foo.kt"}""", running = false),
-        )
-        assertEquals("src/Foo.kt", groupedChildLabel("read", read))
-        val evalNoTitle = buildToolPresentation(
-            ToolRun(id = "4", name = "eval", args = """{"language":"py","code":"x"}""", running = false),
-        )
-        assertEquals("py", groupedChildLabel("eval", evalNoTitle))
-    }
 
     @Test
     fun runningElapsedLabelFormatsAndGatesTicker() {

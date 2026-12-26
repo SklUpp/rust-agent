@@ -45,6 +45,8 @@ import dev.aragent.core.ui.ExpandableSection
 import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.LocalAragentStripeColors
 import dev.aragent.core.ui.verticalStripeRail
+import dev.aragent.core.ui.normalizedFontWeight
+import dev.aragent.core.ui.systemFontWeightAdjustment
 
 /**
  * Pure per-turn verb aggregation for the inline digest row. [durationMs]
@@ -160,6 +162,7 @@ internal fun summarizeTurnDigest(
     grepMatchesLabel: (Int) -> String = { count -> if (count == 1) "1 match" else "$count matches" },
     grepSkippedLabel: (Int) -> String = { count -> "$count skipped" },
     factsLabels: DetailsFactsLabels = DetailsFactsLabels.Default,
+    limitLabel: (Int) -> String = { count -> "lim $count" },
 ): TurnDigest = summarizeTurnDigestWithPresentations(
     tools = tools,
     durationMs = durationMs,
@@ -167,6 +170,7 @@ internal fun summarizeTurnDigest(
     grepMatchesLabel = grepMatchesLabel,
     grepSkippedLabel = grepSkippedLabel,
     factsLabels = factsLabels,
+    limitLabel = limitLabel,
 ).digest
 
 internal fun summarizeTurnDigestWithPresentations(
@@ -177,6 +181,7 @@ internal fun summarizeTurnDigestWithPresentations(
     grepSkippedLabel: (Int) -> String = { count -> "$count skipped" },
     customAnswerLabel: (String) -> String = { text -> "✓ Custom answer: $text" },
     factsLabels: DetailsFactsLabels = DetailsFactsLabels.Default,
+    limitLabel: (Int) -> String = { count -> "lim $count" },
 ): TurnDigestResult {
     var reads = 0
     var searches = 0
@@ -194,6 +199,8 @@ internal fun summarizeTurnDigestWithPresentations(
     val presentations = LinkedHashMap<String, ToolPresentation>()
     var spanStart: Long? = null
     var spanEnd: Long? = null
+    var durationSumMs = 0L
+    var hasToolDuration = false
     for (tool in tools) {
         val identity = toolIdentity(tool.name, parseToolArgs(tool.args))
         val name = identity.canonicalName
@@ -216,6 +223,7 @@ internal fun summarizeTurnDigestWithPresentations(
                 grepSkippedLabel = grepSkippedLabel,
                 customAnswerLabel = customAnswerLabel,
                 factsLabels = factsLabels,
+                limitLabel = limitLabel,
             )
         } else {
             null
@@ -263,6 +271,12 @@ internal fun summarizeTurnDigestWithPresentations(
             spanEnd = spanEnd?.let { maxOf(it, finished) } ?: finished
         }
         if (!tool.running) {
+            tool.durationMs?.takeIf { it > 0L }?.let {
+                hasToolDuration = true
+                durationSumMs += it
+            }
+        }
+        if (!tool.running) {
             // A failure counts as fixed only when the SAME tool on the
             // SAME target later succeeds (an unrelated success after an
             // intentional probe failure is not a fix).
@@ -287,7 +301,8 @@ internal fun summarizeTurnDigestWithPresentations(
     return TurnDigestResult(
         digest = TurnDigest(
             toolCount = tools.size,
-            durationMs = durationMs?.takeIf { it > 0L } ?: spanMs,
+            durationMs = durationMs?.takeIf { it > 0L } ?: spanMs
+                ?: durationSumMs.takeIf { hasToolDuration && it > 0L },
             readCount = reads,
             searchCount = searches,
             changedFiles = changedFiles.toList(),
@@ -315,11 +330,6 @@ internal fun summarizeTurnDigestWithPresentations(
 internal fun turnPillLabelOf(digest: TurnDigest): String? =
     if (digest.isRunning) null else digest.durationMs?.let { formatDuration(it) }
 
-/** A settled digest whose TURN ended cancelled/interrupted: driven by
- *  the turn outcome, not per-tool any-match (a steering-skipped tool
- *  mid-turn must not paint a completed digest red+square). */
-internal fun digestIsCancelled(outcome: ChatTurnOutcome): Boolean =
-    outcome == ChatTurnOutcome.Cancelled || outcome == ChatTurnOutcome.Interrupted
 
 /** Aggregate time pill for the digest header. Settled turns render a
  *  static label (the ticker is never read); while any tool runs,
@@ -348,9 +358,6 @@ internal fun DigestTimePill(tools: List<ToolRun>, modifier: Modifier = Modifier)
 fun TurnDigestRow(
     turnKey: String,
     tools: List<ToolRun>,
-    /** Turn outcome from the backend summary; drives the cancelled
-     *  indicator. Defaults Completed (live/running rows). */
-    outcome: ChatTurnOutcome = ChatTurnOutcome.Completed,
     /** Single-child runs render the tool directly (no digest chrome
      *  double-wrap); multi-tool runs expand into flat cards. */
     toolCardsContent: @Composable (List<ToolRun>) -> Unit = {},
@@ -402,10 +409,17 @@ fun TurnDigestRow(
             grepSkippedLabel = { count -> resources.getQuantityString(R.plurals.tool_grep_skipped_count, count, count) },
             customAnswerLabel = { text -> "$customAnswerPrefix $text" },
             factsLabels = factsLabels,
+            limitLabel = { count -> resources.getString(R.string.tool_header_limit, count) },
         )
     }
     val digest = digestResult.digest
     val digestKind = remember(tools) { aggregateToolStatusKind(tools) }
+    val digestSemiBold = normalizedFontWeight(
+        FontWeight.SemiBold, systemFontWeightAdjustment(),
+    )
+    val digestNormal = normalizedFontWeight(
+        FontWeight.Normal, systemFontWeightAdjustment(),
+    )
     val execPillLabel = remember(tools) {
         if (digest.isRunning) null else aggregatePillLabel(tools)
     }
@@ -497,10 +511,10 @@ fun TurnDigestRow(
                     Text(
                         text = buildAnnotatedString {
                             val boldPart = if (digest.isRunning) headerText else headerText.substringBefore(" | ")
-                            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = digestNameColor)) { append(boldPart) }
+                            withStyle(SpanStyle(fontWeight = digestSemiBold, color = digestNameColor)) { append(boldPart) }
                             append(headerText.removePrefix(boldPart))
                         },
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = digestNormal),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f, fill = false),
                         maxLines = 1,

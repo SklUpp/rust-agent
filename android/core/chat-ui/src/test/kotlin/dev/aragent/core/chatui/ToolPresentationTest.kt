@@ -345,6 +345,13 @@ class ToolPresentationTest {
         assertEquals("Read", toolDisplayName("read"))
         assertEquals("WebSearch", toolDisplayName("web_search"))
         assertEquals("WebFetch", toolDisplayName("web_fetch"))
+        assertEquals("ApplyPatch", toolDisplayName("apply_patch"))
+        assertEquals("ApplyPatch", toolDisplayName("APPLY_PATCH"))
+        assertEquals("AstGrep", toolDisplayName("ast_grep"))
+        assertEquals("AstEdit", toolDisplayName("ast_edit"))
+        assertEquals("Custom tool", toolDisplayName("custom_tool"))
+        assertFalse(toolDisplayName("apply_patch").contains("_"))
+        assertFalse(toolDisplayName("apply_patch").endsWith(":"))
         val p = presentation("xd://resolve", """{"path":"demo_tools.py"}""")
         assertEquals("Write applied", p.header)
         assertFalse(p.header.contains("xd://"))
@@ -851,6 +858,45 @@ class ToolPresentationTest {
     }
 
     @Test
+    fun writeHeaderCarriesFilenameLikeEdit() {
+        val p = presentation(
+            "write",
+            """{"path":"src/Foo.kt","content":"draft: hello"}""",
+            output = "Successfully wrote 12 bytes to src/Foo.kt",
+        )
+        assertEquals("Write", p.headerName)
+        assertEquals(listOf("src/Foo.kt"), p.headerSegments)
+        assertEquals("Write src/Foo.kt", p.header)
+        assertEquals("src/Foo.kt", p.collapsedInput)
+    }
+
+    @Test
+    fun payloadMarkdownGateExcludesWriteAndEvalCode() {
+        fun uses(name: String) = payloadUsesMarkdown(
+            canonicalToolName = name,
+            spec = ToolRendererRegistry.specFor(name),
+            expandedText = "code",
+            argsText = "code",
+        )
+        assertFalse(uses("write"))
+        assertFalse(uses("eval"))
+        assertFalse(uses("think"))
+        assertTrue(uses("read"))
+    }
+
+    @Test
+    fun limitFactUsesInjectedLocalizedLabel() {
+        val p = buildToolPresentation(
+            ToolRun(
+                id = "g1", name = "glob", running = false,
+                args = """{"pattern":"*.kt","limit":5}""",
+            ),
+            limitLabel = { count -> "лимит $count" },
+        )
+        assertEquals(listOf("лимит 5"), p.factsLines)
+    }
+
+    @Test
     fun payloadThinkThoughtsAndEvalCodeAreVerbatim() {
         val think = presentation("think", """{"thoughts":"deep\nthought"}""", output = "---")
         assertEquals("deep\nthought", think.argsText)
@@ -1201,20 +1247,21 @@ class ToolPresentationTest {
     }
 
     @Test
-    fun askBodyCarriesQuestionsOptionsOnlyRawSplitsToContainers() {
+    fun askSingleCardShowsRawAnswerOnceWithoutEnginePrefix() {
         val raw = "User answers:\nq1: x"
         val p = presentation(
             "ask",
             """{"questions":[{"question":"A?","options":[{"label":"x","description":"dx"},{"label":"y"}]}]}""",
             output = raw,
         )
-        // Questions-only synthesized body: no answer text appended.
-        assertEquals("A?\n- x: dx\n- y", p.primaryText)
-        // First container: raw engine output verbatim.
+        // Single read-only card: questions with neutral options on
+        // the raw fallback, then the answer once as a free line.
+        assertEquals("A?\n- x: dx\n- y\n→ q1: x", p.primaryText)
+        assertFalse(p.primaryText.contains("User selected"))
+        assertFalse(p.primaryText.contains("User answers"))
+        // Kept fields: raw verbatim + numbered answers (compat).
         assertEquals(raw, p.askRawOutput)
-        // Second container: numbered answers derived from the raw output.
         assertEquals(listOf("1. q1: x"), p.askAnswers)
-        // Collapsed preview is unchanged: first question.
         assertEquals("A?", p.collapsedInput)
     }
 
@@ -1227,6 +1274,7 @@ class ToolPresentationTest {
         )
         assertEquals("", p.askRawOutput)
         assertEquals("A?\n- x", p.primaryText)
+        assertEquals(emptyList<String>(), p.askHints)
         assertEquals(emptyList<String>(), p.askAnswers)
         assertEquals("A?", p.collapsedInput)
     }
@@ -1250,7 +1298,7 @@ class ToolPresentationTest {
     }
 
     @Test
-    fun askStructuredAnswersSplitRawVerbatimFromNumbered() {
+    fun askStructuredAnswersMarkSingleCard() {
         val raw = "raw engine text\nsecond line"
         val p = presentation(
             "ask",
@@ -1259,8 +1307,53 @@ class ToolPresentationTest {
             detailsJson = """{"questions":[{"id":"q1"}],"answers":[{"id":"q1","selected_options":["Green"]}]}""",
         )
         assertEquals(raw, p.askRawOutput)
-        assertEquals("A?", p.primaryText)
+        assertEquals("A?\n✓ Green", p.primaryText)
         assertEquals(listOf("1. Green"), p.askAnswers)
+    }
+
+    @Test
+    fun askSingleCardMarksSelectedShowsHintAndCustomOnce() {
+        val p = presentation(
+            "ask",
+            """{"questions":[{"id":"q1","question":"Pick?","hint":"Choose carefully","options":[{"label":"A"},{"label":"B"}]}]}""",
+            output = "User selected: A\nUser provided custom input: mine",
+            detailsJson = """{"questions":[{"id":"q1"}],"answers":[{"id":"q1","selected_options":["A"],"custom_input":"mine"}]}""",
+        )
+        assertEquals(
+            "Pick?\nChoose carefully\n✓ A\n○ B\n✓ Custom answer: mine",
+            p.primaryText,
+        )
+        assertEquals(listOf("Choose carefully"), p.askHints)
+        assertFalse(p.primaryText.contains("User selected"))
+        assertFalse(p.primaryText.contains("User provided"))
+    }
+
+    @Test
+    fun askAnswersStripEngineSelectedAndCustomPrefixes() {
+        val tool = ToolRun(
+            id = "a1", name = "ask", args = """{"questions":[{"question":"A?"}]}""",
+            output = "User selected: Rust\nUser provided custom input: extra",
+            running = false,
+        )
+        assertEquals(
+            listOf("1. Rust\n✓ Custom answer: extra"),
+            askAnswersOf(tool),
+        )
+    }
+
+    @Test
+    fun askHintRendersUnderQuestionWhenPresentOnly() {
+        val withHint = presentation(
+            "ask",
+            """{"questions":[{"question":"A?","hint":"Think first","options":[{"label":"x"}]}]}""",
+            output = "",
+        )
+        assertEquals("A?\nThink first\n- x", withHint.primaryText)
+        assertEquals(listOf("Think first"), withHint.askHints)
+        assertEquals(listOf("Think first"), askQuestionsOf(
+            parseToolArgs("""{"questions":[{"question":"A?","hint":"Think first"}]}"""),
+            ToolRun(id = "h", name = "ask", args = "{}", running = false),
+        ).map { it.hint })
     }
 
     @Test

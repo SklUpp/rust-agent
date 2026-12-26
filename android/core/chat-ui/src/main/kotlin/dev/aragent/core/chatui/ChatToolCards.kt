@@ -10,6 +10,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -44,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -65,10 +68,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.unit.Velocity
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.State
 import kotlinx.coroutines.delay
@@ -125,6 +125,8 @@ import dev.aragent.core.ui.MarkdownText
 import dev.aragent.core.ui.LocalToolSyntaxColors
 import dev.aragent.core.ui.ToolSyntaxColors
 import androidx.compose.foundation.layout.BoxWithConstraints
+import dev.aragent.core.ui.normalizedFontWeight
+import dev.aragent.core.ui.systemFontWeightAdjustment
 import dev.aragent.core.ui.LocalAragentStripeColors
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.Role
@@ -155,6 +157,23 @@ internal fun toolTitleStyle(base: TextStyle, toolName: String): TextStyle =
         base
     }
 
+/** Whether an expanded payload renders as markdown: only generic
+ *  payloads — `write` content is code (verbatim mono, never bold
+ *  proportional), eval code is verbatim mono, and italic-title
+ *  tools (think) render plain text. Pure; unit-tested. */
+internal fun payloadUsesMarkdown(
+    canonicalToolName: String,
+    spec: ToolSpec,
+    expandedText: String,
+    argsText: String,
+): Boolean =
+    canonicalToolName != "write" &&
+        spec.payloadMarkdown &&
+        spec.commandMode != ToolCommandMode.Eval &&
+        !spec.titleItalic &&
+        argsText.isNotBlank() &&
+        expandedText == argsText
+
 /** Start instant for elapsed arithmetic: [ToolRun.startedAt] when known,
  *  else the creation stamp every pill path falls back to. */
 private fun ToolRun.toolStartMs(): Long? = startedAt ?: createdAt
@@ -176,62 +195,29 @@ internal fun runningElapsedTickEnabled(tool: ToolRun): Boolean =
     tool.running && tool.toolStartMs() != null
 
 /** Pill label for one tool: running elapsed (realtime via [nowMs]) or,
- *  for a finished tool with both instants, its elapsed span — including
- *  failed tools (the pill reports time, not status). Null when no
- *  elapsed is known or it is zero/negative. */
+ *  for a finished tool, its backend `duration_ms`
+ *  ([ToolRun.durationMs]) when present, else the finished-started
+ *  stamp span — including failed tools (the pill reports time, not
+ *  status). Null when no elapsed is known or it is zero/negative. */
 internal fun toolPillLabel(tool: ToolRun, nowMs: Long): String? {
     if (tool.running) return runningElapsedLabel(tool, nowMs)
+    tool.durationMs?.takeIf { it > 0L }?.let { return formatDuration(it) }
     val start = tool.toolStartMs() ?: return null
     val finish = tool.finishedAt ?: tool.createdAt ?: return null
     val elapsedMs = finish - start
     // Zero/negative elapsed (interrupted fallback start==finish, or
     // instant tools) renders NO pill — a bogus `0ms` chip per replayed
-    // row is worse than none (pass-2 audit). Backend `duration_ms`
-    // replaces this arithmetic entirely.
+    // row is worse than none (pass-2 audit).
     if (elapsedMs <= 0L) return null
     return formatDuration(elapsedMs)
 }
 
-/** Zero-width-space break opportunities after path/command
- *  separators (user QA: header wraps at natural points instead of
- *  horizontal scroll). Break AFTER: `/` (not `//` scheme), `\`, `_`,
- *  `-` (not digit-digit), `=`, `$`, `"`, `'`, backtick, `(`, `|`,
- *  `+`, `<`; `.`/`:` only BETWEEN LETTERS (never inside numbers like
- *  `3.5`/`1,000`); `&`/`;`/`>` shell chains; closing brackets/quotes;
- *  and long letter/digit runs (>18 chars without spaces). ZWSP is
- *  invisible — pure break hints. */
-internal fun insertHeaderBreaks(text: String): String {
-    if (text.length < 8) return text
-    val out = StringBuilder(text.length + text.length / 8)
-    var runStart = 0
-    for (index in text.indices) {
-        val ch = text[index]
-        out.append(ch)
-        val prev = text.getOrNull(index - 1)
-        val next = text.getOrNull(index + 1)
-        val breakAfter = when (ch) {
-            '/' -> next != '/' && next != null
-            '\\', '_', '=', '$', '"', '\'', '`', '(', '|', '+', '<', ')', ']', '}' ->
-                next != null && !next.isWhitespace()
-            ',', '.', ':' -> next != null && next.isLetter() && prev?.isLetter() == true
-            '-' -> next != null && !next.isWhitespace() && !(prev?.isDigit() == true && next.isDigit())
-            '&', ';', '>' -> true
-            else -> false
-        }
-        val longRun = index - runStart >= 18 && ch.isLetterOrDigit()
-        if (breakAfter || longRun) {
-            out.append('\u200B')
-            runStart = index + 1
-        }
-        if (ch.isWhitespace()) runStart = index + 1
-    }
-    return out.toString()
-}
 
 /** Aggregate duration for a group/digest pill: wall-clock span
  *  (max end − min start) when any started/finished timestamps exist —
  *  running tools end at [nowMs] when supplied; otherwise the sum of
- *  finished per-tool elapsed spans. Null when nothing is countable. */
+ *  finished per-tool durations ([ToolRun.durationMs] when present,
+ *  else stamp spans). Null when nothing is countable. */
 internal fun aggregateDurationMs(tools: List<ToolRun>, nowMs: Long? = null): Long? {
     var minStart: Long? = null
     var maxEnd: Long? = null
@@ -252,7 +238,13 @@ internal fun aggregateDurationMs(tools: List<ToolRun>, nowMs: Long? = null): Lon
         if (start != null && end != null && end > start) {
             minStart = minStart?.let { minOf(it, start) } ?: start
             maxEnd = maxEnd?.let { maxOf(it, end) } ?: end
-            if (!tool.running) {
+        }
+        if (!tool.running) {
+            val durationMs = tool.durationMs?.takeIf { it > 0L }
+            if (durationMs != null) {
+                hasFinishedPair = true
+                sumMs += durationMs
+            } else if (start != null && end != null && end > start) {
                 hasFinishedPair = true
                 sumMs += end - start
             }
@@ -317,11 +309,6 @@ internal fun aggregateToolStatusKind(tools: List<ToolRun>): ToolStatusKind = whe
     else -> ToolStatusKind.Pending
 }
 
-/** Grouped child label dimming: pending children render dimmed
- *  (onSurfaceVariant); running/succeeded children render normal
- *  onSurface text, failed children keep error styling. */
-internal fun groupedChildLabelDimmed(kind: ToolStatusKind): Boolean =
-    kind == ToolStatusKind.Pending
 
 /** Alpha for folded content synced to the fold tween's [fraction]:
  *  invisible until the block is 55% open, fully opaque at 100%, so text
@@ -366,114 +353,7 @@ internal fun rememberTickerNowMsState(): State<Long> {
 }
 
 
-/** Label of a grouped child row: its collapsed input when present; a todo
- *  (blank collapsed input by design) falls back to its facts (`op`,
- *  progress) joined ` | ` so grouped todo calls stay distinguishable;
- *  anything else falls back to the header verb. */
-internal fun groupedChildLabel(toolName: String, presentation: ToolPresentation): String {
-    if (presentation.collapsedInput.isNotBlank()) return presentation.collapsedInput
-    if (ToolRendererRegistry.specFor(toolName).bodyKind == ToolBodyKind.Todo) {
-        val facts = presentation.factsLines.filter { it.isNotBlank() }
-        if (facts.isNotEmpty()) return facts.joinToString(" | ")
-    }
-    return presentation.header
-}
 
-
-/** Pure threshold gate for nested scrolling inside a capped preview (the
- *  expanded thinking card): the drag distance actually scrolled inside
- *  accumulates (signed px) and the leftover delta is absorbed while the
- *  accumulated distance stays below [thresholdPx]; beyond it the leftover
- *  passes to the outer timeline. A direction change restarts the
- *  accumulation, and [reset] (wired to both fling boundaries) zeroes it.
- *  Fling-driven (`SideEffect`) deltas never feed the gate. */
-internal class ThresholdScrollGate(private val thresholdPx: Float) {
-    var accumulatedPx: Float = 0f
-        private set
-
-    /** Feeds one post-scroll delta; returns how much of [availableY] the
-     *  gate absorbs (the full leftover below the threshold, zero above). */
-    fun onPostScrollY(consumedY: Float, availableY: Float): Float {
-        val delta = consumedY + availableY
-        accumulatedPx = when {
-            delta == 0f -> accumulatedPx
-            accumulatedPx == 0f || (delta > 0f) == (accumulatedPx > 0f) -> accumulatedPx + delta
-            else -> delta
-        }
-        return if (kotlin.math.abs(accumulatedPx) < thresholdPx) availableY else 0f
-    }
-
-    fun reset() {
-        accumulatedPx = 0f
-    }
-}
-
-internal fun thresholdScrollConnectionFor(gate: ThresholdScrollGate) =
-    object : NestedScrollConnection {
-        override fun onPostScroll(
-            consumed: Offset,
-            available: Offset,
-            source: NestedScrollSource,
-        ): Offset = if (source == NestedScrollSource.UserInput) {
-            Offset(0f, gate.onPostScrollY(consumed.y, available.y))
-        } else {
-            // Fling-driven deltas (SideEffect) never feed the gate:
-            // they would leave it stuck open for the next drag.
-            Offset.Zero
-        }
-
-        override suspend fun onPreFling(available: Velocity): Velocity {
-            gate.reset()
-            return Velocity.Zero
-        }
-
-        override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-            gate.reset()
-            return Velocity.Zero
-        }
-    }
-
-@Composable
-internal fun rememberThresholdScrollConnection(gate: ThresholdScrollGate) =
-    remember(gate) { thresholdScrollConnectionFor(gate) }
-
-/** Expansion state of a grouped tool card: parent open flag plus the set
- *  of open child ids. Invariant: a closed parent has no open children. */
-internal data class GroupExpansion(
-    val parentOpen: Boolean = false,
-    val openChildren: Set<String> = emptySet(),
-)
-
-/** Tap on the parent card: with any child open it closes everything
- *  (parent + children cleared); otherwise it toggles the parent. */
-internal fun groupExpansionOnParentTap(state: GroupExpansion): GroupExpansion =
-    if (state.openChildren.isNotEmpty()) {
-        GroupExpansion(parentOpen = false, openChildren = emptySet())
-    } else {
-        state.copy(parentOpen = !state.parentOpen)
-    }
-
-/** Tap on a child row: a closed parent only opens (child untouched);
- *  with the parent open it toggles just that child. */
-internal fun groupExpansionOnChildTap(state: GroupExpansion, childId: String): GroupExpansion =
-    if (!state.parentOpen) {
-        state.copy(parentOpen = true)
-    } else if (childId in state.openChildren) {
-        state.copy(openChildren = state.openChildren - childId)
-    } else {
-        state.copy(openChildren = state.openChildren + childId)
-    }
-
-internal fun groupExpansionSaver() = listSaver<GroupExpansion, Any>(
-    save = { listOf<Any>(it.parentOpen, it.openChildren.toList()) },
-    restore = { saved ->
-        @Suppress("UNCHECKED_CAST")
-        GroupExpansion(
-            parentOpen = saved[0] as Boolean,
-            openChildren = (saved[1] as List<String>).toSet(),
-        )
-    },
-)
 
 /** Per-file diff row expansion for multi-file edits: rows default
  *  expanded when the parent card expands (the collapsed set starts
@@ -541,7 +421,6 @@ private fun AnnotatedString.Builder.appendDiffStats(
 }
 
 
-internal enum class TruncatedFooterKind { Lines, Matches }
 
 /** Truncation footer: OMP-style hidden-count label plus a button opening
  *  the full content in an external full-screen view. */
@@ -655,6 +534,9 @@ internal fun UnifiedBlockCard(
     // FoldVisibility) when it differs from the collapsed preview;
     // identical collapsed/expanded rows (edit path row) stay put.
     val foldInput = expandedInput != null && expandedInput !== collapsedInput
+    val titleFontWeight = normalizedFontWeight(
+        FontWeight.SemiBold, systemFontWeightAdjustment(),
+    )
     val headerRow: @Composable () -> Unit = {
         Row(
             modifier = Modifier
@@ -689,7 +571,7 @@ internal fun UnifiedBlockCard(
             Text(
                 text = title,
                 style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = titleFontWeight,
                     fontStyle = if (titleItalic) FontStyle.Italic else FontStyle.Normal,
                     color = resolvedTitleColor,
                 ),
@@ -1080,7 +962,6 @@ fun ToolExecutionCard(
     var menuExpanded by rememberSaveable(tool.id) { mutableStateOf(false) }
     var showInputFull by rememberSaveable(tool.id + "-in") { mutableStateOf(false) }
     var showOutputFull by rememberSaveable(tool.id + "-out") { mutableStateOf(false) }
-    var showAskAnswersFull by rememberSaveable(tool.id + "-ask") { mutableStateOf(false) }
     var showReadFull by rememberSaveable(tool.id + "-read") { mutableStateOf(false) }
     var diffDialogPath by rememberSaveable(tool.id + "-diffpath") { mutableStateOf<String?>(null) }
     var diffWrap by rememberSaveable(tool.id + "-diffwrap") { mutableStateOf(true) }
@@ -1125,6 +1006,7 @@ fun ToolExecutionCard(
             grepSkippedLabel = { count -> resources.getQuantityString(R.plurals.tool_grep_skipped_count, count, count) },
             customAnswerLabel = { text -> "$customAnswerPrefix $text" },
             factsLabels = factsLabels,
+            limitLabel = { count -> resources.getString(R.string.tool_header_limit, count) },
         )
     }
     val failed = tool.isError || presentation.detailsFailed
@@ -1161,13 +1043,14 @@ fun ToolExecutionCard(
     val collapsedText = collapsedContainerText(canonicalToolName, presentation)
     val expandedText = expandedInputText(canonicalToolName, presentation)
     val hasGenericInput = !isRead && !isTodo && !isEditFamily
-    // Eval code renders verbatim mono (never the proportional markdown
-    // path, matching bash/output); think renders plain italic text.
-    val inputMarkdown = spec.payloadMarkdown &&
-        spec.commandMode != ToolCommandMode.Eval &&
-        !spec.titleItalic &&
-        presentation.argsText.isNotBlank() &&
-        expandedText == presentation.argsText
+    // Write/eval code renders verbatim mono (never the proportional
+    // markdown path); think renders plain italic text.
+    val inputMarkdown = payloadUsesMarkdown(
+        canonicalToolName = canonicalToolName,
+        spec = spec,
+        expandedText = expandedText,
+        argsText = presentation.argsText,
+    )
     val containerColor = if (statusKind == ToolStatusKind.Pending) {
         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
     } else {
@@ -1243,12 +1126,12 @@ fun ToolExecutionCard(
         null
     }
     val errorText = if (failed) presentation.outputText.ifBlank { presentation.primaryText } else ""
-    // First expanded ask container: raw engine output verbatim when
-    // present ([ToolPresentation.askRawOutput]); otherwise the
-    // questions-only body (pending/legacy empty output, cancelled
-    // asks with parsable questions). Numbered answers render in the
-    // second container below — never duplicated into the first.
-    val askRawText = presentation.askRawOutput.ifBlank { presentation.primaryText }
+    // Ask renders ONE read-only card: [ToolPresentation.primaryText]
+    // already carries questions + hints + marked selected options +
+    // the custom-answer line (see askCardText); the raw engine
+    // output and the numbered answers are never rendered as
+    // separate containers. Hint lines render muted.
+    val askHintSet = remember(presentation.askHints) { presentation.askHints.toSet() }
     val readTargetLines = presentation.readTargets.ifEmpty {
         listOfNotNull(presentation.readBodyLine.takeIf { it.isNotBlank() })
     }
@@ -1271,13 +1154,13 @@ fun ToolExecutionCard(
         }.trimEnd()
     }
     val outputFullText = when {
-        isAsk -> askRawText
+        isAsk -> presentation.primaryText
         failed -> errorText
         presentation.grepGroups.isNotEmpty() -> grepFullText
         else -> presentation.primaryText.ifBlank { presentation.outputText }
     }
     val hasOutput = (when {
-        isAsk -> askRawText.isNotBlank() || presentation.askAnswers.isNotEmpty()
+        isAsk -> presentation.primaryText.isNotBlank()
         failed -> errorText.isNotBlank()
         useMultiEdit -> presentation.editFiles.isNotEmpty() || preDiffText != null
         !presentation.diffLines.isNullOrEmpty() -> true
@@ -1315,16 +1198,25 @@ fun ToolExecutionCard(
         useMultiEdit -> null
         isEditFamily -> editPathRow
         hasGenericInput && expandedText.isNotBlank() -> ({
-            TextBlockBody(
-                text = expandedText,
-                color = syntax.output,
-                markdown = inputMarkdown,
-                fontStyle = if (spec.titleItalic) FontStyle.Italic else FontStyle.Normal,
-                followTail = tool.running,
-                initialScrollToBottom = tool.running,
-                viewerContentDescription = viewerDescription,
-                onViewerClick = { showInputFull = true },
-            )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Expanded write keeps its filename visible like Edit
+                // (the collapsed slot is hidden while expanded).
+                if (canonicalToolName == "write") {
+                    StartTruncatingPathText(
+                        path = collapsedText.ifBlank { presentation.targetLine },
+                    )
+                }
+                TextBlockBody(
+                    text = expandedText,
+                    color = syntax.output,
+                    markdown = inputMarkdown,
+                    fontStyle = if (spec.titleItalic) FontStyle.Italic else FontStyle.Normal,
+                    followTail = tool.running,
+                    initialScrollToBottom = tool.running,
+                    viewerContentDescription = viewerDescription,
+                    onViewerClick = { showInputFull = true },
+                )
+            }
         })
         else -> null
     }
@@ -1334,37 +1226,27 @@ fun ToolExecutionCard(
         ({
             when {
                 isAsk -> {
-                    // Future idea: one container per question (instead of
-                    // a single raw-output container) once details carry
-                    // per-question answers; today: raw output verbatim,
-                    // then numbered answers, no added labels.
-                    if (askRawText.isNotBlank()) {
-                        OutputBlockSlot(truncated = tool.truncated,
-                            viewerContentDescription = viewerDescription,
-                            onViewerClick = { showOutputFull = true },
-                        ) {
-                            Text(
-                                text = askRawText,
-                                style = AragentMono.label,
-                                color = syntax.output,
-                                softWrap = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                    if (presentation.askAnswers.isNotEmpty()) {
-                        OutputBlockSlot(truncated = tool.truncated,
-                            viewerContentDescription = viewerDescription,
-                            onViewerClick = { showAskAnswersFull = true },
-                        ) {
-                            Text(
-                                text = presentation.askAnswers.joinToString("\n"),
-                                style = AragentMono.label,
-                                color = syntax.output,
-                                softWrap = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
+                    OutputBlockSlot(truncated = tool.truncated,
+                        viewerContentDescription = viewerDescription,
+                        onViewerClick = { showOutputFull = true },
+                    ) {
+                        Text(
+                            text = buildAnnotatedString {
+                                presentation.primaryText.lines()
+                                    .forEachIndexed { index, line ->
+                                        if (index > 0) append("\n")
+                                        if (line in askHintSet) {
+                                            withStyle(SpanStyle(color = syntax.meta)) { append(line) }
+                                        } else {
+                                            append(line)
+                                        }
+                                    }
+                            },
+                            style = AragentMono.label,
+                            color = syntax.output,
+                            softWrap = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
                 failed -> {
@@ -1398,8 +1280,8 @@ fun ToolExecutionCard(
                     presentation.editFiles.forEachIndexed { fileIndex, file ->
                         val fileExpanded = editFileExpanded(file.path, collapsedEditFiles)
                         val fileLines = file.diffLines
-                        val fileLineNumbers = diffLineNumbers(fileLines.orEmpty())
-                        val fileStaged = showsStagedDiffRail(tool, fileLines)
+                        val fileLineNumbers = remember(fileLines) { diffLineNumbers(fileLines.orEmpty()) }
+                        val fileStaged = showsStagedDiffRail(presentation.isStaged, fileLines)
                         // Flat file sections: a 1dp divider between files,
                         // no per-file card/border (double rounded boxes).
                         // The staged rail stays on the diff slot below:
@@ -1472,7 +1354,7 @@ fun ToolExecutionCard(
                         }
                     }
                     val diffLines = presentation.diffLines.orEmpty()
-                    val staged = showsStagedDiffRail(tool, diffLines)
+                    val staged = showsStagedDiffRail(presentation.isStaged, diffLines)
                     OutputBlockSlot(truncated = tool.truncated,
                         viewerContentDescription = viewerDescription,
                         onViewerClick = { diffDialogPath = singleEditPath },
@@ -1704,13 +1586,6 @@ fun ToolExecutionCard(
         }
         if (showOutputFull && outputFullText.isNotBlank()) {
             FullTextDialog(title = outputTitle, text = outputFullText, markdown = false) { showOutputFull = false }
-        }
-        if (showAskAnswersFull && presentation.askAnswers.isNotEmpty()) {
-            FullTextDialog(
-                title = outputTitle,
-                text = presentation.askAnswers.joinToString("\n"),
-                markdown = false,
-            ) { showAskAnswersFull = false }
         }
         if (showReadFull) {
             FullScreenDialog(
@@ -2054,6 +1929,7 @@ internal fun FoldVisibility(
  *  roman phase numbers and status glyphs. Line colors/decoration keep
  *  the prior todo state semantics. */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun TodoBodyView(
     presentation: ToolPresentation,
     color: Color,
@@ -2068,10 +1944,10 @@ private fun TodoBodyView(
     var showFull by remember(presentation.primaryText) { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxWidth()) {
         presentation.todoCounts?.let { counts ->
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth().padding(bottom = spacing.xs),
-                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                verticalArrangement = Arrangement.spacedBy(spacing.xxs),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -2212,6 +2088,7 @@ private fun GrepGroupsView(
         background = MaterialTheme.colorScheme.surfaceContainerHigh,
         color = LocalStatusColors.current.warning,
     )
+    val semiBold = normalizedFontWeight(FontWeight.SemiBold, systemFontWeightAdjustment())
     var renderedMatches = 0
     Column(modifier = Modifier.fillMaxWidth()) {
         groups.forEach { group ->
@@ -2219,7 +2096,7 @@ private fun GrepGroupsView(
             if (!shouldHideGrepGroupHeader(groups.size, group.file, searchPath)) {
                 Text(
                     text = "${group.file} (${group.matches.size})",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = semiBold),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -2284,6 +2161,7 @@ fun TodoStatusIcon(status: String, modifier: Modifier = Modifier) {
         else -> AragentIcons.Outlined.CheckBoxOutline to colors.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75)
     }
     val iconSize = LocalAragentDimensTokens.current.iconSm
+    val bold = normalizedFontWeight(FontWeight.Bold, systemFontWeightAdjustment())
     Box(modifier = modifier.size(iconSize)) {
         Icon(
             imageVector = icon,
@@ -2309,7 +2187,7 @@ fun TodoStatusIcon(status: String, modifier: Modifier = Modifier) {
                 text = "!",
                 color = tint,
                 style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
+                fontWeight = bold,
                 modifier = Modifier.align(Alignment.Center),
             )
         }
@@ -2350,7 +2228,12 @@ private const val TOOL_IMAGE_MAX_DIMENSION = 512
  */
 fun toolImagesFromDetails(detailsJson: String): List<ToolImageBlock> {
     if (detailsJson.isBlank()) return emptyList()
-    val root = parseToolJsonObject(detailsJson) ?: return emptyList()
+    return toolImagesFromDetails(parseToolJsonObject(detailsJson))
+}
+
+/** Root-taking overload for [toolImagesFromDetails] (parse-once). */
+fun toolImagesFromDetails(root: JsonValue.Obj?): List<ToolImageBlock> {
+    if (root == null) return emptyList()
     val items = (root.entries["images"] as? JsonValue.Arr)?.items ?: return emptyList()
     val images = ArrayList<ToolImageBlock>()
     for (item in items) {
@@ -2711,10 +2594,11 @@ private fun DiffLinesView(
 
 /** Diff-first preview body for a pending tool call (approval card):
  *  synthesized diff when the args describe an edit, else the raw args
- *  under an Arguments label with copy action. Both forms sit in the
- *  shared [BlockStack]: diffs in an Output slot alone, raw args in an
+ *  under an Arguments label with copy action. Both forms sit on a
+ *  tonal [Surface]: diffs in an Output slot alone, raw args in an
  *  Input label slot + Output slot, so the body wraps, scrolls within
- *  [LocalBlockMaxHeight], and offers the shared full-view viewer. */
+ *  [LocalBlockMaxHeight], and offers the shared full-view viewer.
+ *  ([BlockStack] remains only for the non-flat [UnifiedBlockCard].) */
 @Composable
 fun ApprovalArgsPreview(
     toolName: String,
@@ -2733,8 +2617,16 @@ fun ApprovalArgsPreview(
     var showFull by remember { mutableStateOf(false) }
     val viewerDescription = stringResource(R.string.tool_open_full_view)
     val fullTitle = stringResource(R.string.tool_full_view_title, toolName, label)
-    val markdown = ToolRendererRegistry.specFor(toolName).payloadMarkdown
-    BlockStack(modifier = modifier.fillMaxWidth()) {
+    // Write payloads are code, never markdown (mono gate, see
+    // [payloadUsesMarkdown]).
+    val markdown = ToolRendererRegistry.specFor(toolName).payloadMarkdown &&
+        toolIdentity(toolName).canonicalName != "write"
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
         if (!lines.isNullOrEmpty()) {
             OutputBlockSlot(
                 viewerContentDescription = viewerDescription,
@@ -2787,6 +2679,7 @@ fun ApprovalArgsPreview(
                     }
                 }
             }
+        }
         }
     }
     if (showFull && (!lines.isNullOrEmpty() || args.isNotEmpty())) {

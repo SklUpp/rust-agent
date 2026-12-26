@@ -276,17 +276,4 @@ class ToolRendererRegistryTest {
         assertEquals("hi", write.argsText)
     }
 
-    @Test
-    fun groupedChildLabelTodoCheckIsCaseInsensitiveViaSpec() {
-        val append = buildToolPresentation(
-            ToolRun(
-                id = "1", name = "todo",
-                args = """{"op":"append","items":["x"]}""",
-                running = false,
-                detailsJson = """{"phases":[{"name":"P","tasks":[{"content":"x","status":"completed"},{"content":"y","status":"pending"}]}]}""",
-            ),
-        )
-        assertEquals("append | 1/2", groupedChildLabel("TODO", append))
-        assertEquals("append | 1/2", groupedChildLabel("todo", append))
-    }
 }
