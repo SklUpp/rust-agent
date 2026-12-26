@@ -127,10 +127,9 @@ jobs:
           set -euo pipefail
           mkdir -p .cache/kotlin-lint
           curl -fL --retry 3 --retry-delay 5 \
-            -o .cache/kotlin-lint/ktlint \
-            https://github.com/ktlint/ktlint/releases/download/2.0.0/ktlint_linux-x86-64
-          echo "78c02e7af9127883b76fe691ff6607d140b4d6fcb09f3d19847fa111fe96c4f0  .cache/kotlin-lint/ktlint" | sha256sum -c -
-          chmod +x .cache/kotlin-lint/ktlint
+            -o .cache/kotlin-lint/ktlint.jar \
+            https://github.com/ktlint/ktlint/releases/download/2.0.0/ktlint
+          echo "863fb449dff3d682a28eef9d00efec86e7da80228a413a11d235eda7472478e5  .cache/kotlin-lint/ktlint.jar" | sha256sum -c -
           curl -fL --retry 3 --retry-delay 5 \
             -o .cache/kotlin-lint/detekt-cli.jar \
             https://github.com/detekt/detekt/releases/download/v1.23.8/detekt-cli-1.23.8-all.jar
@@ -138,14 +137,14 @@ jobs:
       - name: Run ktlint (report only)
         continue-on-error: true
         run: |
-          .cache/kotlin-lint/ktlint "android/**/*.kt" "!**/build/**"
+          java -jar .cache/kotlin-lint/ktlint.jar "android/**/*.kt" "!**/build/**"
       - name: Run detekt (report only)
         continue-on-error: true
         run: |
           java -jar .cache/kotlin-lint/detekt-cli.jar \
             --build-upon-default-config \
             --input android \
-            --exclude '**/build/**'
+            --excludes '**/build/**'
 
   agent-native:
     name: Build native Android runtime library
