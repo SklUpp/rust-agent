@@ -219,6 +219,17 @@ mod tests {
 		assert_eq!(capped.len(), 160 + "\n… [truncated]".len());
 		assert_eq!(approval_prompt_text("bash", &long), format!("bash {}", "x".repeat(200)));
 
+		let approval_long = json!({"command": "x".repeat(2100)});
+		let approval = approval_prompt_text("bash", &approval_long);
+		assert!(approval.ends_with("\n… [truncated]"), "{approval}");
+		assert_eq!(approval.len(), 2000 + "\n… [truncated]".len());
+		assert_eq!(
+			approval_prompt_text("bash", &json!({"command": "x".repeat(1995)})),
+			format!("bash {}", "x".repeat(1995))
+		);
+		let exact_too_long = approval_prompt_text("bash", &json!({"command": "x".repeat(1996)}));
+		assert_eq!(exact_too_long.len(), 2000 + "\n… [truncated]".len());
+
 		// `think` relies on the trait-default summary (bare name).
 		let think = default_registry().by_name("think").expect("think tool");
 		assert_eq!(think.summarize(&json!({"thoughts": "hmm"})), "think");
