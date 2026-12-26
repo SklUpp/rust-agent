@@ -126,7 +126,7 @@ fun AragentPill(
 fun LeftStripe(
     color: Color,
     modifier: Modifier = Modifier,
-    verticalInset: Dp = LocalAragentDimensTokens.current.xs,
+    verticalInset: Dp = LocalAragentSpacingTokens.current.xs,
     rounded: Boolean = true,
 ) {
     val pillWidth = LocalAragentDimensTokens.current.stripePillWidth
