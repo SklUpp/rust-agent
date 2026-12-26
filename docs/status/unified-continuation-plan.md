@@ -114,7 +114,9 @@ closeout. Local reference checkout for `fastproot` development is
   worker without cancelling the parent).
 - **Composer and UX:** slash commands (`/compact`, `/model`, `/think`,
   `/plan`, `/review`, `/rewind`, `/skill:<name>`, `/export`, `/clear`) +
-  fuzzy `@` mentions of files (on `WorkspaceFileIndex`) and skills; smooth
+  fuzzy `@` mentions of files (on a `WorkspaceFileIndex` ported from the
+  frozen `:core:data` into `:agent-app`, not by unfreezing `:core:data`)
+  and skills; smooth
   Markdown/code streaming with auto-scroll detachment, diff/artifact
   viewer, context/cost indicator, session/project export.
 - **Background, network, and Android:**
@@ -143,9 +145,10 @@ closeout. Local reference checkout for `fastproot` development is
   - No C-code vendoring: pin a release tag + `SHA256SUMS.txt` in CI,
     lockstep trio
     `jniLibs/arm64-v8a/{libfastproot.so, libfastproot_loader.so,
-    libfp_preload.so}` with `p_align >= 0x4000` check and presence of
-    `LICENSE` / `THIRD_PARTY_NOTICES.md` (ADR 0008: `FP_LAUNCH_ABI`
-    validated at startup).
+    libfp_preload.so}` with `p_align >= 0x4000` check and
+    `THIRD_PARTY_NOTICES.md` verification (upstream `LICENSE` is currently
+    absent from the pinned checkout and is included automatically if a
+    future tag adds one; ADR 0008: `FP_LAUNCH_ABI` validated at startup).
   - All work is isolated in `crates/aragent-android/src/fastproot.rs`:
     only public CLI (`--clean-env`, `--kill-on-exit`, `-0`, `-r`, `-b`,
     `-w`, `--probe`, `--doctor`) and public env (`FP_TMP_DIR`, `FP_DNS`,
@@ -194,7 +197,8 @@ every PR. Placeholder `.fp-*` names written as `.fp-rt-*`, `.fp-cfg-*`,
 
 ### Wave 1.5 — Tail closure and safety nets
 
-- **PR 1.5 (completed in `312e2504`, `85972541`, `f431a3a3`):**
+- **PR 1.5 (completed in `2c4bc13d`, `85f88266`, `312e2504`,
+  `85972541`, `f431a3a3`):**
   1. `android/agent-app`: malformed `ask.requested` is not dropped but
      sends `ask.respond(cancelled = true)` with stale-batch and
      active-session/suppression checks.
@@ -260,8 +264,8 @@ every PR. Placeholder `.fp-*` names written as `.fp-rt-*`, `.fp-cfg-*`,
 - **PR 3.1 (package `fastproot`, `fastproot.rs`, `LinuxEnvProvisioning.kt`):**
   - CI: stage the lockstep trio `libfastproot*.so` by release tag +
     `SHA256SUMS.txt`, verify `p_align >= 0x4000`, verify
-    `LICENSE`/`THIRD_PARTY_NOTICES.md`, and stage the minimal `arm64`
-    Alpine minirootfs.
+    `THIRD_PARTY_NOTICES.md` (and include `LICENSE` when present upstream),
+    and stage the minimal `arm64` Alpine minirootfs.
   - `crates/aragent-android/src/fastproot.rs` (CLI wrapper + `--probe` JSON
     parser).
   - `LinuxEnvProvisioning.kt`: safe tar extraction (reject `..`, host
@@ -305,7 +309,8 @@ every PR. Placeholder `.fp-*` names written as `.fp-rt-*`, `.fp-cfg-*`,
   - Reasoning-level selector in the composer (hidden when
     `reasoning == Some(false)`), slash commands (`/compact`, `/model`,
     `/think`, `/plan`, `/review`, `/rewind`, `/skill:...`, `/export`,
-    `/clear`), and fuzzy `@` autocomplete via `WorkspaceFileIndex`.
+    `/clear`), and fuzzy `@` autocomplete via a `WorkspaceFileIndex`
+    ported into `:agent-app` from the frozen `:core:data` legacy copy.
 - **PR 4.2 (`web_fetch`):**
   - URL pipeline matching OMP `tools/fetch.ts` contract (range support and
     `:raw`, post-DNS SSRF blocking of loopback/private/link-local/metadata
@@ -372,10 +377,12 @@ every PR. Placeholder `.fp-*` names written as `.fp-rt-*`, `.fp-cfg-*`,
 - Start each PR by reading the current state of the touched files (for
   example PR 1.5 touched `ProtocolEventDecoder.kt`,
   `AgentChatViewModel.kt`, `AskCoordinator.kt`,
-  `crates/pi-ast/src/map.rs`, `crates/pi-ast/src/summary.rs`, and
+  `crates/pi-ast/src/map.rs`, and
   `.github/workflows/android-apk.yml`).
 - Task baseline: `bd8e259ec6` (Wave 0–1 closeout).
 - **PR 1.5 is closed** on `main` at `f431a3a3` (pushed):
+  - `2c4bc13d` decodes all live events through generated `AgentEvent`
+    DTOs (PR 1.5 item 1).
   - `85f88266` hoisted typed event fields out of state lambdas.
   - `312e2504` cancels malformed `ask.requested` and removes dead
     `isDurableEventType`.
