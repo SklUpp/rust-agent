@@ -1,7 +1,6 @@
 package dev.aragent.agent
 
 import android.util.Log
-import dev.aragent.core.json.doubleOrNull
 import dev.aragent.core.json.longOrNull
 import dev.aragent.core.json.objectOrNull
 import dev.aragent.core.json.stringOrNull
@@ -10,22 +9,24 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
 /**
  * Live-event decoding boundary extracted from the ViewModel. The
- * typed RPC results already decode via `ProtocolDtos`; the live
- * event stream stays JsonObject-backed (events arrive untyped from
+ * typed RPC results decode via `ProtocolDtos`; durable live kinds
+ * with generated DTOs (`assistant.message`, `tool.result`) decode
+ * DTO-only — a frame that fails DTO decoding is ignored by the
+ * caller, never reconstructed from flat fields — while the remaining
+ * live kinds stay JsonObject-backed (events arrive untyped from
  * the bridge drain), so this unit owns: event-type classification
  * (durable vs ephemeral), the delta/session/durable-seq fences,
- * per-event scalar extraction (timestamps, call ids, usage, tool
- * calls, attachments), RPC response error decoding, and the batch
- * dispatch loop that coalesces assistant deltas and guards stale
- * rewind batches before handing each event to the state's handler.
+ * per-event scalar extraction (timestamps, call ids, context,
+ * attachments), assistant-message session-stats folding, RPC
+ * response error decoding, and the batch dispatch loop that
+ * coalesces assistant deltas and guards stale rewind batches
+ * before handing each event to the state's handler.
  */
 internal val DURABLE_EVENT_TYPE_MARKERS = listOf(
     "\"assistant.message\"",
@@ -143,30 +144,45 @@ private fun JsonObject.validTimestampOrNull(key: String = "ts"): Long? =
 internal fun eventTimestamp(event: JsonObject): Long? =
     event.validTimestampOrNull("ts")
 
+/** Engine percent when present, else recomputed from used/window
+ *  with the engine's integer math; null when no window is known. */
+private fun resolvedContextPercent(percent: Int?, usedTokens: Long?, window: Long?): Int? =
+    if (percent != null || usedTokens == null || window == null || window <= 0L) {
+        percent
+    } else {
+        ((usedTokens * 100L) / window).coerceIn(0L, 100L).toInt()
+    }
+
 /**
  * `(percent, usedTokens)` carried by an event's `context` object,
  * or null when the event has no context object at all. The live
  * wire shape is the flat generated-`AgentEvent` top-level `context`
- * object. `percent` is the engine's
- * integer percent (absent when the engine had no window for the
- * model); when it is missing but used/window are present, the
- * percent is recomputed with the engine's integer math
- * (`used * 100 / window`, clamped 0..100) so a windowed event
- * never loses its percent on the floor(-ish) path. Either field
- * may individually be null; callers distinguish "no context
- * object" (null result, leave state untouched) from a present
- * object with a null percent (window unknown). */
+ * object. `percent` is the engine's integer percent (absent when
+ * the engine had no window for the model); when it is missing but
+ * used/window are present, the percent is recomputed (see
+ * [resolvedContextPercent]) so a windowed event never loses its
+ * percent on the floor(-ish) path. Either field may individually
+ * be null; callers distinguish "no context object" (null result,
+ * leave state untouched) from a present object with a null
+ * percent (window unknown). */
+
 internal fun eventContextUpdate(event: JsonObject): Pair<Int?, Long?>? {
     val context = event.objectOrNull("context") ?: return null
     val usedTokens = context.longOrNull("used_tokens")
-    var percent = context.longOrNull("percent")?.toInt()
-    if (percent == null && usedTokens != null) {
-        val window = context.longOrNull("window")
-        if (window != null && window > 0L) {
-            percent = ((usedTokens * 100L) / window).coerceIn(0L, 100L).toInt()
-        }
-    }
+    val percent = resolvedContextPercent(
+        percent = context.longOrNull("percent")?.toInt(),
+        usedTokens = usedTokens,
+        window = context.longOrNull("window"),
+    )
     return percent to usedTokens
+}
+
+/** DTO form of [eventContextUpdate] for `assistant.message`: null
+ *  when the event carries no `context` object at all. */
+internal fun contextUpdate(context: ContextUsage?): Pair<Int?, Long?>? {
+    context ?: return null
+    val percent = resolvedContextPercent(context.percent, context.usedTokens, context.window)
+    return percent to context.usedTokens
 }
 
 internal data class AssistantUsage(
@@ -181,25 +197,13 @@ internal data class AssistantUsage(
     val premiumRequests: Long? = null,
 )
 
-internal fun parseAssistantUsage(element: JsonElement?): AssistantUsage? {
-    val usage = element as? JsonObject ?: return null
-    return AssistantUsage(
-        inputTokens = usage.longOrNull("input_tokens"),
-        outputTokens = usage.longOrNull("output_tokens"),
-        cacheReadTokens = usage.longOrNull("cache_read_tokens"),
-        cacheWriteTokens = usage.longOrNull("cache_write_tokens"),
-        reasoningTokens = usage.longOrNull("reasoning_tokens"),
-        ttftMs = usage.longOrNull("ttft_ms"),
-        durationMs = usage.longOrNull("duration_ms"),
-        cost = usage.doubleOrNull("cost"),
-        premiumRequests = usage.longOrNull("premium_requests"),
-    )
-}
 
 /** Lenient live-event decode: live frames carry fields beyond the
  *  generated DTOs, so unknown keys must not fail the decode. Returns
- *  null on mismatch; callers keep their flat JsonObject reads for
- *  that event (unknown/ephemeral kinds stay raw). */
+ *  null on mismatch; callers ignore the event — flat fields are
+ *  never used to reconstruct a DTO-authoritative kind
+ *  (`assistant.message`, `tool.result`). Unknown/ephemeral kinds
+ *  that never reach these decoders stay raw. */
 private val liveEventJson = Json { ignoreUnknownKeys = true }
 
 internal fun decodeAssistantMessage(event: JsonObject): AgentEvent.AssistantMessage? =
@@ -237,28 +241,42 @@ internal fun usageTotalTokens(usage: AssistantUsage): Long? {
 internal fun addOptionalTokens(current: Long?, delta: Long?): Long? =
     if (delta == null) current else (current ?: 0L) + delta
 
+/** Folds one live `assistant.message` into the session counters:
+ *  message/tool-call counts always increment; token, cost,
+ *  premium-request, and duration totals accumulate only the
+ *  fields the event reported (absent fields leave totals — null
+ *  on a fresh session — untouched instead of forcing zero). */
+internal fun accumulateAssistantStats(
+    stats: UiSessionStats,
+    usage: AssistantUsage?,
+    toolCallCount: Int,
+): UiSessionStats {
+    var next = stats.copy(
+        assistantMessages = stats.assistantMessages + 1,
+        toolCalls = stats.toolCalls + toolCallCount,
+    )
+    if (usage != null) {
+        next = next.copy(
+            tokensIn = addOptionalTokens(next.tokensIn, usage.inputTokens),
+            tokensOut = addOptionalTokens(next.tokensOut, usage.outputTokens),
+            cacheReadTokens = addOptionalTokens(next.cacheReadTokens, usage.cacheReadTokens),
+            cacheWriteTokens = addOptionalTokens(next.cacheWriteTokens, usage.cacheWriteTokens),
+            reasoningTokens = addOptionalTokens(next.reasoningTokens, usage.reasoningTokens),
+            totalTokens = addOptionalTokens(next.totalTokens, usageTotalTokens(usage)),
+            cost = if (usage.cost != null) (next.cost ?: 0.0) + usage.cost else next.cost,
+            premiumRequests = addOptionalTokens(next.premiumRequests, usage.premiumRequests),
+            durationMs = addOptionalTokens(next.durationMs, usage.durationMs),
+        )
+    }
+    return next
+}
+
 /** One decoded tool call from an `assistant.message` payload. */
 internal data class ToolCallInfo(
     val name: String,
     val args: String,
 )
 
-internal fun parseToolCalls(element: JsonElement?): Map<String, ToolCallInfo> {
-    val array = element as? JsonArray ?: return emptyMap()
-    val result = linkedMapOf<String, ToolCallInfo>()
-    array.forEach { item ->
-        val obj = item as? JsonObject ?: return@forEach
-        val callId = obj.stringOrNull("id")?.takeIf { it.isNotBlank() } ?: return@forEach
-        val name = obj.stringOrNull("name")?.takeIf { it.isNotBlank() } ?: "tool"
-        val args = when (val arguments = obj["arguments"]) {
-            null -> ""
-            is JsonPrimitive -> arguments.contentOrNull.orEmpty()
-            else -> arguments.toString()
-        }
-        result[callId] = ToolCallInfo(name, args)
-    }
-    return result
-}
 
 /** Sentinel the engine's snapshot parcel-budget elision substitutes
  *  for an attachment payload (`ELIDED_ATTACHMENT_DATA` in

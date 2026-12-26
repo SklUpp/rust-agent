@@ -16,6 +16,28 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
+/** Notification Stop action sent by the foreground-notification
+ *  PendingIntent to this service. */
+internal const val AGENT_SERVICE_ACTION_STOP = "dev.aragent.agent.action.STOP_AGENT"
+
+/** Pure `onStartCommand` routing: the notification Stop action
+ *  shuts the runtime down; a null intent (system restart we cannot
+ *  honor) only stops the service; any other start shows the
+ *  foreground notification. Extracted so the stop routing is
+ *  unit-testable without a Service harness. */
+internal enum class AgentServiceStartDecision {
+    StopAgent,
+    StopSelfOnly,
+    StartForeground,
+}
+
+internal fun agentServiceStartDecision(action: String?, hasIntent: Boolean): AgentServiceStartDecision =
+    when {
+        !hasIntent -> AgentServiceStartDecision.StopSelfOnly
+        action == AGENT_SERVICE_ACTION_STOP -> AgentServiceStartDecision.StopAgent
+        else -> AgentServiceStartDecision.StartForeground
+    }
+
 /** Hosts `libaragent_android.so` in the dedicated `:server` process. */
 class AgentService : Service() {
 
@@ -84,18 +106,21 @@ class AgentService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopAgent()
-            return START_NOT_STICKY
-        }
-        if (intent == null) {
-            stopSelf()
-            return START_NOT_STICKY
+        when (agentServiceStartDecision(intent?.action, intent != null)) {
+            AgentServiceStartDecision.StopAgent -> {
+                stopAgent()
+                return START_NOT_STICKY
+            }
+            AgentServiceStartDecision.StopSelfOnly -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            AgentServiceStartDecision.StartForeground -> Unit
         }
         val stopPendingIntent = PendingIntent.getService(
             this,
             1,
-            Intent(this, AgentService::class.java).setAction(ACTION_STOP),
+            Intent(this, AgentService::class.java).setAction(AGENT_SERVICE_ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val notification = Notification.Builder(this, CHANNEL_ID)
@@ -191,6 +216,5 @@ class AgentService : Service() {
         const val TAG = "AgentSvc"
         const val CHANNEL_ID = "agent_runtime"
         const val NOTIFICATION_ID = 1
-        const val ACTION_STOP = "dev.aragent.agent.action.STOP_AGENT"
     }
 }

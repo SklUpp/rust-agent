@@ -42,33 +42,102 @@ class ProtocolEventDecoderTest {
     }
 
     @Test
-    fun parseToolCallsDecodesStringAndObjectArgsAndSkipsBlankIds() {
-        val calls = parseToolCalls(
-            obj("""{"tool_calls":[{"id":"c1","name":"bash","arguments":"ls"},{"id":"c2","arguments":{"a":1}},{"id":" ","name":"x"}]}""")["tool_calls"],
+    fun decodeAssistantMessageMapsUsageAndToolCallsFromDto() {
+        val decoded = decodeAssistantMessage(
+            obj(
+                """{"type":"assistant.message","session_id":"s1","seq":7,"ts":100,"turn_id":"t1",""" +
+                    """"text":"hi","reasoning":"think","model":"gpt-x",""" +
+                    """"tool_calls":[{"id":"c1","name":"bash","arguments":{"cmd":"ls"}}],""" +
+                    """"usage":{"input_tokens":10,"output_tokens":3,"cache_read_tokens":7,""" +
+                    """"cache_write_tokens":4,"reasoning_tokens":2,"ttft_ms":5,"duration_ms":50,""" +
+                    """"cost":0.25,"premium_requests":2}}""",
+            ),
         )
-        assertEquals("bash", calls["c1"]?.name)
-        assertEquals("ls", calls["c1"]?.args)
-        assertEquals("tool", calls["c2"]?.name)
-        assertEquals("""{"a":1}""", calls["c2"]?.args)
-        assertEquals(2, calls.size)
+        assertNotNull(decoded)
+        val usage = decoded!!.usage
+        assertNotNull(usage)
+        assertEquals(10L, usage!!.inputTokens)
+        assertEquals(3L, usage.outputTokens)
+        assertEquals(7L, usage.cacheReadTokens)
+        assertEquals(4L, usage.cacheWriteTokens)
+        assertEquals(2L, usage.reasoningTokens)
+        assertEquals(5L, usage.ttftMs)
+        assertEquals(50L, usage.durationMs)
+        assertEquals(0.25, usage.cost!!, 0.0)
+        assertEquals(2L, usage.premiumRequests)
+        val call = decoded.toolCalls.single()
+        assertEquals("c1", call.id)
+        assertEquals("bash", call.name)
+        assertEquals("""{"cmd":"ls"}""", call.arguments.toString())
+        // The DTO usage folds into the VM's accumulation shape.
+        val folded = usage.toAssistantUsage()
+        assertEquals(4L, folded.cacheWriteTokens)
+        assertEquals(2L, folded.premiumRequests)
     }
 
     @Test
-    fun parseAssistantUsageReadsSnakeCaseOnly() {
-        val usage = parseAssistantUsage(
-            obj("""{"input_tokens":10,"ttft_ms":42,"premium_requests":3}"""),
-        )
-        assertEquals(10L, usage?.inputTokens)
-        assertEquals(42L, usage?.ttftMs)
-        assertEquals(3L, usage?.premiumRequests)
+    fun decodeAssistantMessageIgnoresCamelCaseUsageKeys() {
         // CamelCase spellings are not accepted (legacy fallbacks
-        // removed): the generated wire shape is snake_case.
-        val camel = parseAssistantUsage(obj("""{"ttftMs":42,"durationMs":9,"premiumRequests":2}"""))
-        assertNull(camel?.ttftMs)
-        assertNull(camel?.durationMs)
-        assertNull(camel?.premiumRequests)
-        assertNull(parseAssistantUsage(null))
-        assertNull(parseAssistantUsage(obj("""{"x":1}""")["missing"]))
+        // removed): the generated wire shape is snake_case, and
+        // unknown camelCase keys are ignored by the DTO decoder.
+        val decoded = decodeAssistantMessage(
+            obj(
+                """{"type":"assistant.message","session_id":"s1","seq":7,"ts":100,"turn_id":"t1",""" +
+                    """"text":"hi","usage":{"inputTokens":10,"cacheReadTokens":7,"ttftMs":5,""" +
+                    """"durationMs":9,"premiumRequests":2}}""",
+            ),
+        )
+        assertNotNull(decoded)
+        assertNull(decoded!!.usage?.inputTokens)
+        assertNull(decoded.usage?.cacheReadTokens)
+        assertNull(decoded.usage?.ttftMs)
+        assertNull(decoded.usage?.durationMs)
+        assertNull(decoded.usage?.premiumRequests)
+        // Snake_case wins where both spellings are present.
+        val both = decodeAssistantMessage(
+            obj(
+                """{"type":"assistant.message","session_id":"s1","seq":7,"ts":100,"turn_id":"t1",""" +
+                    """"text":"hi","usage":{"ttft_ms":1,"ttftMs":2}}""",
+            ),
+        )
+        assertEquals(1L, both!!.usage?.ttftMs)
+    }
+
+    @Test
+    fun decodeAssistantMessageRejectsMalformedFramesWithoutFlatFallback() {
+        // Missing required DTO fields: the flat text/usage/model
+        // spellings must not reconstruct the event (callers drop it).
+        assertNull(decodeAssistantMessage(obj("""{"type":"assistant.message","text":"hi","model":"m"}""")))
+        // Wrong-typed required field.
+        assertNull(
+            decodeAssistantMessage(
+                obj("""{"type":"assistant.message","session_id":"s1","seq":"7","ts":100,"turn_id":"t1","text":"hi"}"""),
+            ),
+        )
+        // Wrong-typed nested usage field.
+        assertNull(
+            decodeAssistantMessage(
+                obj(
+                    """{"type":"assistant.message","session_id":"s1","seq":7,"ts":100,"turn_id":"t1",""" +
+                        """"text":"hi","usage":{"cost":"free"}}""",
+                ),
+            ),
+        )
+        // Legacy nested data.* shape is gone.
+        assertNull(
+            decodeAssistantMessage(
+                obj("""{"type":"assistant.message","data":{"session_id":"s1","seq":7,"ts":100,"turn_id":"t1","text":"hi"}}"""),
+            ),
+        )
+        // Tool call missing its required arguments fails the frame.
+        assertNull(
+            decodeAssistantMessage(
+                obj(
+                    """{"type":"assistant.message","session_id":"s1","seq":7,"ts":100,"turn_id":"t1",""" +
+                        """"text":"hi","tool_calls":[{"id":"c1","name":"bash"}]}""",
+                ),
+            ),
+        )
     }
 
     @Test
@@ -249,7 +318,7 @@ class ProtocolEventDecoderTest {
         assertEquals(50L, decoded.usage?.durationMs)
         assertEquals("c1", decoded.toolCalls.single().id)
         assertEquals("bash", decoded.toolCalls.single().name)
-        // Malformed frames stay raw for the caller's flat fallback.
+        // Malformed frames fail DTO decoding (callers drop them).
         assertNull(decodeAssistantMessage(obj("""{"type":"assistant.message","text":"hi"}""")))
     }
 
@@ -269,6 +338,33 @@ class ProtocolEventDecoderTest {
     }
 
     @Test
+    fun decodeToolResultMapsErrorAndRejectsMalformedFrames() {
+        val failed = decodeToolResult(
+            obj(
+                """{"type":"tool.result","session_id":"s1","seq":9,"ts":200,"call_id":"c1",""" +
+                    """"ok":false,"error":{"code":"Internal","message":"boom"},"truncated":true}""",
+            ),
+        )
+        assertNotNull(failed)
+        assertFalse(failed!!.ok)
+        assertTrue(failed.truncated)
+        assertEquals(ErrorCode.Internal, failed.error?.code)
+        assertEquals("boom", failed.error?.message)
+        // Missing/wrong-typed required fields fail decoding; the
+        // caller drops the event instead of reading flat fields.
+        assertNull(
+            decodeToolResult(
+                obj("""{"type":"tool.result","session_id":"s1","seq":9,"ts":200,"call_id":"c1"}"""),
+            ),
+        )
+        assertNull(
+            decodeToolResult(
+                obj("""{"type":"tool.result","session_id":"s1","seq":9,"ts":200,"call_id":"c1","ok":"true"}"""),
+            ),
+        )
+    }
+
+    @Test
     fun usageTotalTokensSumsEngineTotalFieldsOnly() {
         assertEquals(
             24L,
@@ -282,6 +378,91 @@ class ProtocolEventDecoderTest {
         assertEquals(3L, usageTotalTokens(AssistantUsage(outputTokens = 3)))
         assertNull(usageTotalTokens(AssistantUsage()))
         assertNull(usageTotalTokens(AssistantUsage(reasoningTokens = 5)))
+    }
+
+    @Test
+    fun freshSessionStatsStartZeroed() {
+        // The value createSession/resetActiveSession install.
+        val stats = UiSessionStats()
+        assertEquals(0L, stats.turns)
+        assertEquals(0L, stats.userMessages)
+        assertEquals(0L, stats.assistantMessages)
+        assertEquals(0L, stats.toolResults)
+        assertEquals(0L, stats.toolErrors)
+        assertEquals(0L, stats.toolCalls)
+        assertNull(stats.tokensIn)
+        assertNull(stats.tokensOut)
+        assertNull(stats.cacheReadTokens)
+        assertNull(stats.cacheWriteTokens)
+        assertNull(stats.reasoningTokens)
+        assertNull(stats.totalTokens)
+        assertNull(stats.cost)
+        assertNull(stats.premiumRequests)
+        assertNull(stats.durationMs)
+    }
+
+    @Test
+    fun accumulateAssistantStatsFoldsUsageTotals() {
+        val first = accumulateAssistantStats(
+            UiSessionStats(),
+            AssistantUsage(
+                inputTokens = 10, outputTokens = 3, cacheReadTokens = 7,
+                cacheWriteTokens = 4, reasoningTokens = 5, durationMs = 50,
+                cost = 0.25, premiumRequests = 2,
+            ),
+            toolCallCount = 2,
+        )
+        assertEquals(1L, first.assistantMessages)
+        assertEquals(2L, first.toolCalls)
+        assertEquals(10L, first.tokensIn)
+        assertEquals(3L, first.tokensOut)
+        assertEquals(7L, first.cacheReadTokens)
+        assertEquals(4L, first.cacheWriteTokens)
+        assertEquals(5L, first.reasoningTokens)
+        // totalTokens = in+out+cache-read+cache-write (no reasoning).
+        assertEquals(24L, first.totalTokens)
+        assertEquals(0.25, first.cost!!, 0.0)
+        assertEquals(2L, first.premiumRequests)
+        assertEquals(50L, first.durationMs)
+
+        // Second message accumulates; unreported fields stay put.
+        val second = accumulateAssistantStats(
+            first,
+            AssistantUsage(inputTokens = 5, outputTokens = 2),
+            toolCallCount = 0,
+        )
+        assertEquals(2L, second.assistantMessages)
+        assertEquals(2L, second.toolCalls)
+        assertEquals(15L, second.tokensIn)
+        assertEquals(5L, second.tokensOut)
+        assertEquals(31L, second.totalTokens)
+        assertEquals(0.25, second.cost!!, 0.0)
+        assertEquals(2L, second.premiumRequests)
+        assertEquals(50L, second.durationMs)
+
+        // No usage: counts only, totals untouched (still null).
+        val noUsage = accumulateAssistantStats(UiSessionStats(), usage = null, toolCallCount = 1)
+        assertEquals(1L, noUsage.assistantMessages)
+        assertEquals(1L, noUsage.toolCalls)
+        assertNull(noUsage.tokensIn)
+        assertNull(noUsage.totalTokens)
+        assertNull(noUsage.cost)
+        assertNull(noUsage.premiumRequests)
+        assertNull(noUsage.durationMs)
+    }
+
+    @Test
+    fun contextUpdateReadsDtoContext() {
+        // Engine percent absent: recomputed from used/window.
+        assertEquals(
+            0 to 500L,
+            contextUpdate(ContextUsage(usedTokens = 500L, window = 128_000L, percent = null)),
+        )
+        assertEquals(
+            5 to 500L,
+            contextUpdate(ContextUsage(usedTokens = 500L, window = 128_000L, percent = 5)),
+        )
+        assertNull(contextUpdate(null))
     }
 
 }

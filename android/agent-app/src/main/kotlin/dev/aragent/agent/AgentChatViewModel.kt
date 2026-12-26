@@ -161,6 +161,59 @@ data class UiSessionStats(
     val durationMs: Long? = null,
 )
 
+/** Builds a finalized assistant bubble from a DTO-decoded live
+ *  `assistant.message` (the creation branches). Event model and
+ *  usage are authoritative; a null usage leaves token fields null. */
+internal fun assistantChatMessage(
+    id: String,
+    decoded: AgentEvent.AssistantMessage,
+    usage: AssistantUsage?,
+    fallbackTs: Long,
+): ChatMessage = ChatMessage(
+    id = id,
+    role = "assistant",
+    text = decoded.text,
+    thinking = decoded.reasoning,
+    streaming = false,
+    tokensIn = usage?.inputTokens,
+    tokensOut = usage?.outputTokens,
+    cacheRead = usage?.cacheReadTokens,
+    cacheWrite = usage?.cacheWriteTokens,
+    ttftMs = usage?.ttftMs,
+    durationMs = usage?.durationMs,
+    cost = usage?.cost,
+    premiumRequests = usage?.premiumRequests,
+    model = decoded.model?.takeIf { it.isNotBlank() },
+    createdAt = decoded.ts.takeIf { it > 0L } ?: fallbackTs,
+    seq = decoded.seq,
+    turnId = decoded.turnId,
+)
+
+/** Finalizes an existing (streaming) assistant bubble from a
+ *  DTO-decoded live `assistant.message`: event model and usage win
+ *  when present, existing bubble values are retained otherwise. */
+internal fun ChatMessage.withFinalAssistantMessage(
+    decoded: AgentEvent.AssistantMessage,
+    usage: AssistantUsage?,
+    fallbackTs: Long,
+): ChatMessage = copy(
+    text = decoded.text,
+    thinking = decoded.reasoning,
+    streaming = false,
+    tokensIn = usage?.inputTokens ?: tokensIn,
+    tokensOut = usage?.outputTokens ?: tokensOut,
+    cacheRead = usage?.cacheReadTokens ?: cacheRead,
+    cacheWrite = usage?.cacheWriteTokens ?: cacheWrite,
+    ttftMs = usage?.ttftMs ?: ttftMs,
+    durationMs = usage?.durationMs ?: durationMs,
+    cost = usage?.cost ?: cost,
+    premiumRequests = usage?.premiumRequests ?: premiumRequests,
+    model = decoded.model?.takeIf { it.isNotBlank() } ?: model,
+    createdAt = decoded.ts.takeIf { it > 0L } ?: createdAt ?: fallbackTs,
+    seq = decoded.seq,
+    turnId = turnId.ifBlank { decoded.turnId },
+)
+
 /** Per-turn summary folded by the engine into the snapshot (snapshot.turns). */
 data class UiTurnSummary(
     val turnId: String,
@@ -1956,7 +2009,15 @@ class AgentChatViewModel(
      *  null percent (the engine had no window for the model)
      *  clears the percent, as the former inline handler did. */
     private fun applyEventContext(event: JsonObject) {
-        val (percent, usedTokens) = eventContextUpdate(event) ?: return
+        applyContextUpdate(eventContextUpdate(event))
+    }
+
+    /** Applies a decoded `context` update (when present) to the
+     *  status-bar percent + used tokens. A present object with a
+     *  null percent (the engine had no window for the model)
+     *  clears the percent, as the former inline handler did. */
+    private fun applyContextUpdate(update: Pair<Int?, Long?>?) {
+        val (percent, usedTokens) = update ?: return
         _state.update {
             it.copy(contextPercent = percent, contextUsedTokens = usedTokens ?: 0L)
         }
@@ -2133,25 +2194,20 @@ class AgentChatViewModel(
                 }
             }
             "assistant.message" -> {
-                // Generated-DTO-first: the flat AgentEvent wire shape is
-                // authoritative; flat JsonObject reads remain only as a
-                // decode-failure fallback for malformed frames. The
-                // legacy nested `data.*` shape is gone.
-                val decodedMessage = decodeAssistantMessage(event)
-                val text = decodedMessage?.text ?: event.stringOrNull("text").orEmpty()
-                val reasoning = (decodedMessage?.reasoning ?: event.stringOrNull("reasoning"))
-                    ?.takeIf { it.isNotEmpty() }
-                val usage = decodedMessage?.usage?.toAssistantUsage()
-                    ?: parseAssistantUsage(event["usage"])
-                val ts = decodedMessage?.ts?.takeIf { it > 0L } ?: eventTimestamp(event)
-                val parsedToolCalls = decodedMessage?.toolCalls?.associate { call ->
+                // Generated DTO is authoritative: a frame that
+                // fails AgentEvent.AssistantMessage decoding is
+                // dropped, never reconstructed from flat fields.
+                // The legacy nested `data.*` shape is gone.
+                val decoded = decodeAssistantMessage(event) ?: return false
+                val text = decoded.text
+                val reasoning = decoded.reasoning.takeIf { it.isNotEmpty() }
+                val usage = decoded.usage?.toAssistantUsage()
+                val parsedToolCalls = decoded.toolCalls.associate { call ->
                     call.id to ToolCallInfo(
                         call.name,
                         if (call.arguments is kotlinx.serialization.json.JsonNull) "" else call.arguments.toString(),
                     )
-                } ?: parseToolCalls(event["tool_calls"])
-                val eventModel = decodedMessage?.model?.takeIf { it.isNotBlank() }
-                    ?: event.stringOrNull("model")?.takeIf { it.isNotBlank() }
+                }
                 parsedToolCalls.forEach { (callId, info) ->
                     if (knownToolCalls[callId]?.args.isNullOrBlank()) {
                         rememberToolCall(callId, info.name, info.args)
@@ -2191,12 +2247,12 @@ class AgentChatViewModel(
                 }
                 // Pre-id streamed fragments for this turn are superseded
                 // by the complete calls above.
-                val messageTurnId = decodedMessage?.turnId ?: event.stringOrNull("turn_id").orEmpty()
+                val messageTurnId = decoded.turnId
                 if (messageTurnId.isNotEmpty()) {
                     pendingPartialArgs.keys.removeAll { it.startsWith("$messageTurnId|") }
                 }
                 val messageId = currentAssistantMessageId
-                val assistantSeq = event.longOrNull("seq")
+                val assistantSeq = decoded.seq
                 val fallbackMessageId = UUID.randomUUID().toString()
                 if (messageId != null) {
                     _state.update { state ->
@@ -2207,48 +2263,14 @@ class AgentChatViewModel(
                             if (text.isEmpty() && reasoning.isNullOrEmpty()) return@update state
                             return@update state.copy(
                                 timeline = state.timeline + ChatTimelineItem.Message(
-                                    ChatMessage(
-                                        id = fallbackMessageId,
-                                        role = "assistant",
-                                        text = text,
-                                        thinking = reasoning.orEmpty(),
-                                        streaming = false,
-                                        tokensIn = usage?.inputTokens,
-                                        tokensOut = usage?.outputTokens,
-                                        cacheRead = usage?.cacheReadTokens,
-                                        cacheWrite = usage?.cacheWriteTokens,
-                                        ttftMs = usage?.ttftMs,
-                                        durationMs = usage?.durationMs,
-                                        cost = usage?.cost,
-                                        premiumRequests = usage?.premiumRequests,
-                                        model = eventModel,
-                                        createdAt = ts ?: nowMs(),
-                                        seq = assistantSeq,
-                                        turnId = messageTurnId,
-                                    ),
+                                    assistantChatMessage(fallbackMessageId, decoded, usage, nowMs()),
                                 ),
                             )
                         }
                         val updated = state.timeline.toMutableList()
                         val entry = updated[index] as ChatTimelineItem.Message
-                        updated[index] = entry.copy(
-                            message = entry.message.copy(
-                                text = text,
-                                thinking = reasoning.orEmpty(),
-                                streaming = false,
-                                tokensIn = usage?.inputTokens ?: entry.message.tokensIn,
-                                tokensOut = usage?.outputTokens ?: entry.message.tokensOut,
-                                cacheRead = usage?.cacheReadTokens ?: entry.message.cacheRead,
-                                cacheWrite = usage?.cacheWriteTokens ?: entry.message.cacheWrite,
-                                ttftMs = usage?.ttftMs ?: entry.message.ttftMs,
-                                durationMs = usage?.durationMs ?: entry.message.durationMs,
-                                cost = usage?.cost ?: entry.message.cost,
-                                premiumRequests = usage?.premiumRequests ?: entry.message.premiumRequests,
-                                model = eventModel ?: entry.message.model,
-                                createdAt = ts ?: entry.message.createdAt ?: nowMs(),
-                                seq = assistantSeq ?: entry.message.seq,
-                                turnId = entry.message.turnId.ifBlank { messageTurnId },
-                            ),
+                        updated[index] = ChatTimelineItem.Message(
+                            entry.message.withFinalAssistantMessage(decoded, usage, nowMs()),
                         )
                         state.copy(timeline = updated)
                     }
@@ -2256,64 +2278,23 @@ class AgentChatViewModel(
                     _state.update { state ->
                         state.copy(
                             timeline = state.timeline + ChatTimelineItem.Message(
-                                ChatMessage(
-                                    id = fallbackMessageId,
-                                    role = "assistant",
-                                    text = text,
-                                    thinking = reasoning.orEmpty(),
-                                    streaming = false,
-                                    tokensIn = usage?.inputTokens,
-                                    tokensOut = usage?.outputTokens,
-                                    cacheRead = usage?.cacheReadTokens,
-                                    cacheWrite = usage?.cacheWriteTokens,
-                                    ttftMs = usage?.ttftMs,
-                                    durationMs = usage?.durationMs,
-                                    model = eventModel,
-                                    cost = usage?.cost,
-                                    premiumRequests = usage?.premiumRequests,
-                                    createdAt = ts ?: nowMs(),
-                                    seq = assistantSeq,
-                                    turnId = messageTurnId,
-                                ),
+                                assistantChatMessage(fallbackMessageId, decoded, usage, nowMs()),
                             ),
                         )
                     }
                 }
-                if (assistantSeq != null) {
-                    // The branch taken above decides which id landed in the
-                    // timeline; record both candidates (an unused key is inert).
-                    messageSeqById[fallbackMessageId] = assistantSeq
-                    messageId?.let { messageSeqById[it] = assistantSeq }
-                }
+                // The branch taken above decides which id landed in the
+                // timeline; record both candidates (an unused key is inert).
+                messageSeqById[fallbackMessageId] = assistantSeq
+                messageId?.let { messageSeqById[it] = assistantSeq }
                 _state.update { state ->
                     state.sessionStats?.let { stats ->
-                        var next = stats.copy(
-                            assistantMessages = stats.assistantMessages + 1,
-                            toolCalls = stats.toolCalls + parsedToolCalls.size,
+                        state.copy(
+                            sessionStats = accumulateAssistantStats(stats, usage, parsedToolCalls.size),
                         )
-                        if (usage != null) {
-                            next = next.copy(
-                                tokensIn = addOptionalTokens(next.tokensIn, usage.inputTokens),
-                                tokensOut = addOptionalTokens(next.tokensOut, usage.outputTokens),
-                                cacheReadTokens = addOptionalTokens(
-                                    next.cacheReadTokens,
-                                    usage.cacheReadTokens,
-                                ),
-                                cacheWriteTokens = addOptionalTokens(
-                                    next.cacheWriteTokens,
-                                    usage.cacheWriteTokens,
-                                ),
-                                reasoningTokens = addOptionalTokens(next.reasoningTokens, usage.reasoningTokens),
-                                totalTokens = addOptionalTokens(next.totalTokens, usageTotalTokens(usage)),
-                                cost = if (usage.cost != null) (next.cost ?: 0.0) + usage.cost else next.cost,
-                                premiumRequests = addOptionalTokens(next.premiumRequests, usage.premiumRequests),
-                                durationMs = addOptionalTokens(next.durationMs, usage.durationMs),
-                            )
-                        }
-                        state.copy(sessionStats = next)
                     } ?: state
                 }
-                applyEventContext(event)
+                applyContextUpdate(contextUpdate(decoded.context))
                 currentAssistantMessageId = null
             }
             "tool.started" -> {
@@ -2474,24 +2455,23 @@ class AgentChatViewModel(
                 }
             }
             "tool.result" -> {
-                val callId = eventCallId(event) ?: return false
-                val decodedResult = decodeToolResult(event)
-                val ok = decodedResult?.ok ?: event.boolOrNull("ok") == true
-                val truncated = decodedResult?.truncated ?: event.boolOrNull("truncated") == true
-                val editContextBefore = decodedResult?.editContextBefore
-                    ?: event.stringOrNull("edit_context_before").orEmpty()
-                val editContextAfter = decodedResult?.editContextAfter
-                    ?: event.stringOrNull("edit_context_after").orEmpty()
-                val detailsJson = decodedResult?.details
+                // Generated DTO is authoritative (as for
+                // assistant.message): a frame that fails ToolResult
+                // decoding is dropped, never reconstructed from
+                // flat fields.
+                val decodedResult = decodeToolResult(event) ?: return false
+                val callId = decodedResult.callId.takeIf { it.isNotBlank() } ?: return false
+                val ok = decodedResult.ok
+                val truncated = decodedResult.truncated
+                val editContextBefore = decodedResult.editContextBefore.orEmpty()
+                val editContextAfter = decodedResult.editContextAfter.orEmpty()
+                val detailsJson = decodedResult.details
                     ?.let { if (it is kotlinx.serialization.json.JsonNull) "" else it.toString() }
-                    ?: event.objectOrNull("details")?.toString().orEmpty()
-                val content = event.stringOrNull("content")
-                val error = event.objectOrNull("error")
-                val errorCode = decodedResult?.error?.code?.name
-                    ?: error?.stringOrNull("code").orEmpty()
-                val text = toolResultText(ok, content, error)
-                val ts = decodedResult?.ts?.takeIf { it > 0L } ?: eventTimestamp(event)
-                val durationMs = decodedResult?.durationMs ?: event.longOrNull("duration_ms")
+                    .orEmpty()
+                val text = toolResultText(ok, decodedResult.content, decodedResult.error)
+                val errorCode = decodedResult.error?.code?.name.orEmpty()
+                val ts = decodedResult.ts.takeIf { it > 0L }
+                val durationMs = decodedResult.durationMs
                 val known = knownToolCalls[callId]
                 if (!ok) {
                     Log.w(TAG, "tool.result failed tool=${known?.name.orEmpty()} call_id=$callId")

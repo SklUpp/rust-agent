@@ -274,62 +274,128 @@ class ViewModelContractTest {
         assertEquals(5_000L, tool.finishedAt)
     }
 
-    // Fixture 5 — usage key spellings. Pins parseAssistantUsage.
-    // Snake_case only (the generated `ModelUsage` wire shape);
-    // legacy camelCase fallbacks were removed with the
-    // generated-AgentEvent switch.
+    // Fixture 5 — assistant.message finalization. Pins the DTO-
+    // authoritative model/usage mapping in both creation branches
+    // (assistantChatMessage) and the existing streaming-message
+    // branch (ChatMessage.withFinalAssistantMessage). Snake_case
+    // usage spellings are pinned at the DTO decoder in
+    // ProtocolEventDecoderTest.
+    private fun assistantMessageDto(
+        model: String?,
+        usage: ModelUsage? = null,
+    ): AgentEvent.AssistantMessage = AgentEvent.AssistantMessage(
+        sessionId = "s1",
+        seq = 7L,
+        ts = 100L,
+        turnId = "t1",
+        text = "hi",
+        reasoning = "think",
+        usage = usage,
+        model = model,
+    )
+
     @Test
-    fun usageAcceptsSnakeCaseKeys() {
-        val usage = parseAssistantUsage(
-            obj(
-                """{"input_tokens":10,"output_tokens":3,"cache_read_tokens":7,""" +
-                    """"cache_write_tokens":4,"ttft_ms":5,"duration_ms":50,"cost":0.25,"premium_requests":2}""",
-            ),
+    fun assistantChatMessageSetsModelAndUsageFromDto() {
+        val usage = ModelUsage(
+            inputTokens = 10L,
+            cacheWriteTokens = 4L,
+            ttftMs = 5L,
+            durationMs = 50L,
+            cost = 0.25,
+            premiumRequests = 2L,
+        )
+        val message = assistantChatMessage(
+            id = "m1",
+            decoded = assistantMessageDto(model = "gpt-x", usage = usage),
+            usage = usage.toAssistantUsage(),
+            fallbackTs = 999L,
         )
 
-        assertNotNull(usage)
-        assertEquals(10L, usage!!.inputTokens)
-        assertEquals(3L, usage.outputTokens)
-        assertEquals(7L, usage.cacheReadTokens)
-        assertEquals(4L, usage.cacheWriteTokens)
-        assertEquals(5L, usage.ttftMs)
-        assertEquals(50L, usage.durationMs)
-        assertEquals(0.25, usage.cost!!, 0.0)
-        assertEquals(2L, usage.premiumRequests)
+        assertEquals("gpt-x", message.model)
+        assertFalse(message.streaming)
+        assertEquals("hi", message.text)
+        assertEquals("think", message.thinking)
+        assertEquals(10L, message.tokensIn)
+        assertEquals(4L, message.cacheWrite)
+        assertEquals(5L, message.ttftMs)
+        assertEquals(50L, message.durationMs)
+        assertEquals(0.25, message.cost!!, 0.0)
+        assertEquals(2L, message.premiumRequests)
+        assertEquals(100L, message.createdAt)
+        assertEquals(7L, message.seq)
+        assertEquals("t1", message.turnId)
+        // Blank/absent event model creates a model-less bubble.
+        val blank = assistantChatMessage(
+            id = "m2",
+            decoded = assistantMessageDto(model = " "),
+            usage = null,
+            fallbackTs = 999L,
+        )
+        assertNull(blank.model)
+        assertNull(assistantChatMessage("m3", assistantMessageDto(null), null, 999L).model)
     }
 
     @Test
-    fun usageCamelCaseInputAndCacheReadTokensAreCurrentlyIgnored() {
-        val usage = parseAssistantUsage(obj("""{"inputTokens":10,"cacheReadTokens":7}"""))
+    fun finalizedStreamingMessageOverwritesModelFromDto() {
+        val streaming = ChatMessage(
+            id = "m0",
+            role = "assistant",
+            text = "hel",
+            thinking = "th",
+            streaming = true,
+            tokensIn = 99L,
+            model = "old-model",
+            createdAt = 50L,
+            seq = 3L,
+            turnId = "t1",
+        )
+        val usage = ModelUsage(outputTokens = 3L)
 
-        assertNotNull(usage)
-        assertNull(usage!!.inputTokens)
-        assertNull(usage.cacheReadTokens)
-    }
-
-    @Test
-    fun usageIgnoresCamelCaseFallbacks() {
-        val usage = parseAssistantUsage(
-            obj("""{"ttftMs":5,"durationMs":9,"premiumRequests":2}"""),
+        val finalized = streaming.withFinalAssistantMessage(
+            decoded = assistantMessageDto(model = "new-model", usage = usage),
+            usage = usage.toAssistantUsage(),
+            fallbackTs = 999L,
         )
 
-        assertNotNull(usage)
-        assertNull(usage!!.ttftMs)
-        assertNull(usage.durationMs)
-        assertNull(usage.premiumRequests)
+        assertEquals("new-model", finalized.model)
+        assertFalse(finalized.streaming)
+        assertEquals("hi", finalized.text)
+        assertEquals("think", finalized.thinking)
+        // Reported usage wins; unreported fields keep bubble values.
+        assertEquals(3L, finalized.tokensOut)
+        assertEquals(99L, finalized.tokensIn)
+        assertEquals(100L, finalized.createdAt)
+        assertEquals(7L, finalized.seq)
     }
 
     @Test
-    fun usageSnakeCaseWinsOverCamelCaseWhenBothPresent() {
-        val usage = parseAssistantUsage(obj("""{"ttft_ms":1,"ttftMs":2}"""))
+    fun finalizedStreamingMessageKeepsModelWhenDtoModelAbsent() {
+        val streaming = ChatMessage(
+            id = "m0",
+            role = "assistant",
+            text = "hel",
+            streaming = true,
+            model = "old-model",
+            createdAt = 50L,
+            seq = 3L,
+        )
 
-        assertEquals(1L, usage!!.ttftMs)
-    }
+        val finalized = streaming.withFinalAssistantMessage(
+            decoded = assistantMessageDto(model = null),
+            usage = null,
+            fallbackTs = 999L,
+        )
 
-    @Test
-    fun usageNullAndNonObjectParseToNull() {
-        assertNull(parseAssistantUsage(null))
-        assertNull(parseAssistantUsage(Json.parseToJsonElement("5")))
+        assertEquals("old-model", finalized.model)
+        assertEquals("t1", finalized.turnId)
+        assertEquals(100L, finalized.createdAt)
+        // Blank event model also preserves the existing model.
+        val blankModel = streaming.withFinalAssistantMessage(
+            decoded = assistantMessageDto(model = " "),
+            usage = null,
+            fallbackTs = 999L,
+        )
+        assertEquals("old-model", blankModel.model)
     }
 
     // Fixture — bridge.overflow wire marker (crates/aragent-android
