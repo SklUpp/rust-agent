@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -75,6 +77,7 @@ import dev.aragent.core.ui.tnum
 import dev.aragent.core.ui.FullScreenDialog
 import dev.aragent.core.ui.LocalBlockMaxHeight
 import dev.aragent.core.ui.ScrollableBlockBody
+import dev.aragent.core.ui.LocalAragentStripeColors
 
 // Thinking renders on the shared block template (see ThinkingBlock):
 // collapsed = header + one-line clipped preview container; expanded =
@@ -466,6 +469,21 @@ internal fun thinkingDurationLabel(durationMs: Long?): String? =
     durationMs?.takeIf { it > 0L }?.let { formatDuration(it) }
 
 
+/** Prototype vertical stripe (§1.5): 4dp wide, full height of the
+ *  sibling content (parent Row must use [IntrinsicSize.Max]), 2dp
+ *  rounding. Colour comes from the caller via the stripe palette —
+ *  never hardcoded here. */
+@Composable
+internal fun VerticalStripeRail(color: Color, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .width(4.dp)
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(2.dp))
+            .background(color),
+    )
+}
+
 /**
  * Thinking on the shared tool-block template ([UnifiedBlockCard]):
  * the header row matches tool headers exactly (same geometry and
@@ -480,7 +498,10 @@ internal fun thinkingDurationLabel(durationMs: Long?): String? =
  * vertical scroll bounded by [LocalBlockMaxHeight]; the viewer
  * button in its corner opens the full text. Header tap and the
  * 48dp chevron both toggle. Streaming-active renders bright,
- * settled renders dim; there is no left stripe.
+ * settled renders dim; a 4dp gray stripe (active while streaming,
+ * idle once settled) runs the full height at the left, with an 8dp
+ * gap after it (12dp total inset, as in the prototype). The card
+ * border is transparent and its slots carry no fill (§1.5).
  */
 @Composable
 private fun ThinkingBlock(
@@ -502,6 +523,8 @@ private fun ThinkingBlock(
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75)
     }
+    val stripeColors = LocalAragentStripeColors.current
+    val stripeColor = if (active) stripeColors.thinkingActive else stripeColors.thinkingIdle
     val partsBody: @Composable () -> Unit = {
         Column {
             parts.forEachIndexed { index, part ->
@@ -514,8 +537,16 @@ private fun ThinkingBlock(
             }
         }
     }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Max),
+    ) {
+        VerticalStripeRail(color = stripeColor)
+        Spacer(modifier = Modifier.width(8.dp))
     UnifiedBlockCard(
-        borderColor = MaterialTheme.colorScheme.outlineVariant,
+        modifier = Modifier.weight(1f),
+        borderColor = Color.Transparent,
         expanded = expanded,
         onToggle = { expanded = !expanded },
         title = stringResource(R.string.thinking_label),
@@ -557,6 +588,7 @@ private fun ThinkingBlock(
         }),
         expandedOutput = null,
     )
+    }
     if (showFull) {
         FullScreenDialog(
             title = stringResource(R.string.thinking_label),

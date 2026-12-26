@@ -1,12 +1,15 @@
 package dev.aragent.core.chatui
 
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
@@ -42,6 +45,7 @@ import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.ExpandableChevronVariant
 import dev.aragent.core.ui.ExpandableSection
 import dev.aragent.core.ui.formatDuration
+import dev.aragent.core.ui.LocalAragentStripeColors
 
 /**
  * Pure per-turn verb aggregation for the inline digest row. [durationMs]
@@ -340,18 +344,27 @@ fun TurnDigestRow(
     // On settled turns it renders unless its label duplicates the
     // aggregate exec pill (span covering the whole turn).
     val turnPillLabel = turnPillLabelOf(digest)
-    // Cancelled turns keep the plain rounded container; per-tool
-    // failure contour lives on each card's BlockStack border.
+    // §1.5: the list itself carries no fill and no border — only the
+    // 4dp blue stripe at its left edge (active while any tool in the
+    // turn runs, i.e. [TurnDigest.isRunning]; idle once settled).
+    // Per-tool failure contour lives on each card's BlockStack border.
+    val stripeColors = LocalAragentStripeColors.current
+    val stripeColor = if (digest.isRunning) stripeColors.listActive else stripeColors.listIdle
     // No animateContentSize on this container: the body is already a
     // FoldVisibility (expand/shrink), and a second size animation on
     // the same axis compounds into jerky/jumpy motion (user QA).
     // FoldVisibility is the single animation owner here.
-    Box(modifier = Modifier.fillMaxWidth()) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Max),
+    ) {
+        VerticalStripeRail(color = stripeColor)
+        Spacer(modifier = Modifier.width(8.dp))
         Column(
             modifier = Modifier
+                .weight(1f)
                 .fillMaxWidth()
-                .clip(MaterialTheme.shapes.small)
-                .background(MaterialTheme.colorScheme.surfaceContainerLow)
                 .padding(horizontal = LocalAragentSpacingTokens.current.sm),
     ) {
         val expandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
@@ -432,12 +445,10 @@ fun TurnDigestRow(
             }
         }
         FoldVisibility(visible = expanded) {
-            // Hierarchy ladder, one neutral step apart each (user QA:
-            // nested elements must read clearly, never bright):
-            // background #000 < digest container Low #06 < tool cards
-            // Container #10 < raised surfaces #1A < highest #24. The
-            // inner group Box carries NO fill of its own — cards sit
-            // directly on the digest tone, one step up.
+            // §1.5: no digest-container fill — child tool cards sit
+            // directly on the page surface inside the blue stripe;
+            // their own slot fills/borders are owned by the card
+            // template (ChatToolCards.kt), not by this list.
             CompositionLocalProvider(
                 LocalToolPresentations provides digestResult.presentations,
             ) {
