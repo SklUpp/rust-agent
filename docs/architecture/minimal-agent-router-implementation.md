@@ -2632,6 +2632,17 @@ UI (chat-ui, этот батч + хвосты прошлого):
   success; APK `~/apk/agent-7cf35f6b/agent-app-release.apk`, 54 737 514
   B, sha256 `d2c217809219002ee67ddf311c35edaa864027c68bd1731f581dae493e4df42f`
   (sidecar совпал; native libs + `python314.zip` проверены).
+  2026-12-26: решения D2=A (финал), D3=C (финал), C1c/C1d/C1b-2b
+  одобрены; briefs и план обновлены. Локально отревьюированы (CI/APK
+  pending): C1c WorkspaceManager `ec7ba5f6`/`76521891`
+  (`RevWaveC1cWorkspace` APPROVE после P0 фикса закрывающей скобки trait;
+  canonical path + strict allowlist, canonical header на create, legacy
+  `"default"` reject на open, bounded 4-bundle LRU, bundle-порты/eval
+  kernel, backend-only); C1b-2b similar `abacbb53`/`85362732`/`9e8d257b`
+  (`RevWaveC1b2Similar` APPROVE-WITH-NITS, lock edge + comment fixed;
+  bounded Myers golden tests); D2 final tabular `8a2125ec`
+  (`RevWaveD2Final` APPROVE; Rust/Python таблицы совпадают, hint/token-
+  aware сохранены). В работе: C1d ModelSeams.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
