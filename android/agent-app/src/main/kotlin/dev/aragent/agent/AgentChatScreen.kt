@@ -59,6 +59,7 @@ import androidx.compose.material3.HorizontalDivider
 import dev.aragent.core.chatui.TurnDigestRow
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
@@ -1630,6 +1631,7 @@ private fun TimelineNotice(message: ChatMessage) {
 internal sealed interface TimelineRow {
     val key: String
 
+    @Immutable
     data class Entry(
         val entry: ChatTimelineItem,
         val isLastAssistantText: Boolean = false,
@@ -1640,6 +1642,7 @@ internal sealed interface TimelineRow {
         override val key: String get() = entry.key
     }
 
+    @Immutable
     data class TurnFooter(
         val lastEntryKey: String,
         val summary: ChatTurnSummary,
@@ -1651,6 +1654,7 @@ internal sealed interface TimelineRow {
     /** Actions digest wrapper for one run of consecutive tools, placed
      *  at the run's position in the feed (live from the first tool).
      *  Uniform from tool #1 — no type/key swap at tool #2 (audit Req3). */
+    @Immutable
     data class TurnDigest(
         val turnKey: String,
         val summary: ChatTurnSummary,

@@ -26,7 +26,10 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -95,7 +98,43 @@ internal fun turnDigestHeaderText(
 // Changed/read/grep/eval/shell classification and the failure-key
 // source now live in ToolRendererRegistry (ToolSpec facets).
 
-internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null): TurnDigest {
+/** Digest plus the gated presentations it already built, keyed by tool
+ *  id, so tool cards composed inside the digest reuse them instead of
+ *  re-parsing args/details (the former double `buildToolPresentation`).
+ *  Tools the digest gate skipped are absent; their cards build their
+ *  own presentation as before. */
+internal data class TurnDigestResult(
+    val digest: TurnDigest,
+    val presentations: Map<String, ToolPresentation>,
+)
+
+/** Presentations built by the digest for the cards inside it. The type
+ *  is internal, so it travels via a composition local instead of the
+ *  public `toolCardsContent` seam. Empty outside a digest. */
+internal val LocalToolPresentations =
+    compositionLocalOf<Map<String, ToolPresentation>> { emptyMap() }
+
+internal fun summarizeTurnDigest(
+    tools: List<ToolRun>,
+    durationMs: Long? = null,
+    readFilesLabel: (Int) -> String = { count -> if (count == 1) "1 file" else "$count files" },
+    grepMatchesLabel: (Int) -> String = { count -> if (count == 1) "1 match" else "$count matches" },
+    grepSkippedLabel: (Int) -> String = { count -> "$count skipped" },
+): TurnDigest = summarizeTurnDigestWithPresentations(
+    tools = tools,
+    durationMs = durationMs,
+    readFilesLabel = readFilesLabel,
+    grepMatchesLabel = grepMatchesLabel,
+    grepSkippedLabel = grepSkippedLabel,
+).digest
+
+internal fun summarizeTurnDigestWithPresentations(
+    tools: List<ToolRun>,
+    durationMs: Long? = null,
+    readFilesLabel: (Int) -> String = { count -> if (count == 1) "1 file" else "$count files" },
+    grepMatchesLabel: (Int) -> String = { count -> if (count == 1) "1 match" else "$count matches" },
+    grepSkippedLabel: (Int) -> String = { count -> "$count skipped" },
+): TurnDigestResult {
     var reads = 0
     var searches = 0
     val changedFiles = LinkedHashSet<String>()
@@ -109,6 +148,7 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
     var errorsFixed = 0
     val pendingFailureIds = HashMap<String, MutableList<String>>()
     val fixedErrorIds = LinkedHashSet<String>()
+    val presentations = LinkedHashMap<String, ToolPresentation>()
     var spanStart: Long? = null
     var spanEnd: Long? = null
     for (tool in tools) {
@@ -118,10 +158,20 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
         // Presentation is only consumed by changed/read/grep tools and
         // finished-tool failure matching; building it for every tool
         // (then again in ToolExecutionCard) doubles the parse cost.
+        // Gated builds are kept for the matching card (see
+        // [TurnDigestResult]); blank ids never key the map.
         val presentation = if (spec.needsPresentationForDigest(tool.running)) {
-            buildToolPresentation(tool)
+            buildToolPresentation(
+                tool,
+                readFilesLabel = readFilesLabel,
+                grepMatchesLabel = grepMatchesLabel,
+                grepSkippedLabel = grepSkippedLabel,
+            )
         } else {
             null
+        }
+        if (presentation != null && tool.id.isNotEmpty()) {
+            presentations[tool.id] = presentation
         }
         if (presentation != null && spec.digestBucket == ToolDigestBucket.Changed) {
             val stats = diffStatsOf(presentation.diffLines)
@@ -184,24 +234,27 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
         }
     }
     val spanMs = spanStart?.let { start -> spanEnd?.let { end -> (end - start).takeIf { it > 0L } } }
-    return TurnDigest(
-        toolCount = tools.size,
-        durationMs = durationMs?.takeIf { it > 0L } ?: spanMs,
-        readCount = reads,
-        searchCount = searches,
-        changedFiles = changedFiles.toList(),
-        studiedFiles = studiedFiles.toList(),
-        added = added,
-        removed = removed,
-        bashSucceeded = bashOk,
-        bashFailed = bashFail,
-        codeSucceeded = codeOk,
-        codeFailed = codeFail,
-        errorsFixed = errorsFixed,
-        fixedErrorIds = LinkedHashSet(fixedErrorIds),
-        isRunning = tools.any { it.running },
-        currentToolName = (tools.lastOrNull { it.running } ?: tools.lastOrNull())
-            ?.let { toolDisplayName(it.name) }.orEmpty(),
+    return TurnDigestResult(
+        digest = TurnDigest(
+            toolCount = tools.size,
+            durationMs = durationMs?.takeIf { it > 0L } ?: spanMs,
+            readCount = reads,
+            searchCount = searches,
+            changedFiles = changedFiles.toList(),
+            studiedFiles = studiedFiles.toList(),
+            added = added,
+            removed = removed,
+            bashSucceeded = bashOk,
+            bashFailed = bashFail,
+            codeSucceeded = codeOk,
+            codeFailed = codeFail,
+            errorsFixed = errorsFixed,
+            fixedErrorIds = LinkedHashSet(fixedErrorIds),
+            isRunning = tools.any { it.running },
+            currentToolName = (tools.lastOrNull { it.running } ?: tools.lastOrNull())
+                ?.let { toolDisplayName(it.name) }.orEmpty(),
+        ),
+        presentations = presentations,
     )
 }
 
@@ -297,8 +350,22 @@ fun TurnDigestRow(
         }
         return
     }
-    val digest = remember(tools) {
-        summarizeTurnDigest(tools)
+    // Same localized labels the cards build with, so a reused digest
+    // presentation renders the identical header. Resources join the
+    // keys so a locale change rebuilds instead of serving stale plurals.
+    val resources = LocalContext.current.resources
+    val digestResult = remember(tools, resources) {
+        summarizeTurnDigestWithPresentations(
+            tools = tools,
+            readFilesLabel = { count -> resources.getQuantityString(R.plurals.tool_read_files_count, count, count) },
+            grepMatchesLabel = { count -> resources.getQuantityString(R.plurals.tool_grep_matches_count, count, count) },
+            grepSkippedLabel = { count -> resources.getQuantityString(R.plurals.tool_grep_skipped_count, count, count) },
+        )
+    }
+    val digest = digestResult.digest
+    val digestKind = remember(tools) { aggregateToolStatusKind(tools) }
+    val execPillLabel = remember(tools) {
+        if (digest.isRunning) null else aggregatePillLabel(tools)
     }
     var expanded by rememberSaveable(turnKey) { mutableStateOf(false) }
     // Turn duration pill (footer turn-time stays textual): same pill
@@ -359,7 +426,6 @@ fun TurnDigestRow(
                     pluralStringResource(R.plurals.turn_digest_files_changed, digest.changedFiles.size, digest.changedFiles.size)
                 },
             )
-            val digestKind = aggregateToolStatusKind(tools)
             val digestNameColor = when (digestKind) {
                 ToolStatusKind.Failed -> MaterialTheme.colorScheme.error
                 ToolStatusKind.Running -> LocalStatusColors.current.warning
@@ -399,7 +465,6 @@ fun TurnDigestRow(
             // Turn pill on settled turns, suppressed when identical
             // to the aggregate exec pill above (duplicate pills for
             // one span read as a rendering bug).
-            val execPillLabel = if (digest.isRunning) null else aggregatePillLabel(tools)
             if (turnPillLabel != null && turnPillLabel != execPillLabel) {
                 TimePill(label = turnPillLabel)
             }
@@ -411,18 +476,22 @@ fun TurnDigestRow(
             // Container #10 < raised surfaces #1A < highest #24. The
             // inner group Box carries NO fill of its own — cards sit
             // directly on the digest tone, one step up.
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = LocalAragentSpacingTokens.current.sm, bottom = LocalAragentSpacingTokens.current.sm)
-                    .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.md),
+            CompositionLocalProvider(
+                LocalToolPresentations provides digestResult.presentations,
             ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.md),
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = LocalAragentSpacingTokens.current.sm, bottom = LocalAragentSpacingTokens.current.sm)
+                        .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.md),
                 ) {
-                    tools.forEach { tool ->
-                        toolCardsContent(listOf(tool))
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.md),
+                    ) {
+                        tools.forEach { tool ->
+                            toolCardsContent(listOf(tool))
+                        }
                     }
                 }
             }

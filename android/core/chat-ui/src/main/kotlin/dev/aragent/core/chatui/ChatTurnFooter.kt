@@ -13,6 +13,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +49,7 @@ enum class ChatTurnOutcome {
  * Aggregate metadata for one conversation turn (a user prompt plus all
  * assistant/tool activity until the next user prompt).
  */
+@Immutable
 data class ChatTurnSummary(
     val startedAt: Long? = null,
     val finishedAt: Long? = null,

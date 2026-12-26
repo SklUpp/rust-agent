@@ -49,6 +49,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -624,6 +625,12 @@ fun ToolExecutionCard(
     val benign = tool.isBenignSkip()
     val failed = tool.isError && !benign
     val resources = LocalContext.current.resources
+    // A digest-built presentation (when this card renders inside a turn
+    // digest) is reused verbatim: the digest already parsed this exact
+    // tool snapshot with the same labels, so building again would redo
+    // the args/details JSON work for an identical result.
+    val providedPresentation = LocalToolPresentations.current[tool.id]
+        .takeIf { tool.id.isNotEmpty() }
     val presentation = remember(
         tool.name,
         tool.args,
@@ -636,8 +643,9 @@ fun ToolExecutionCard(
         tool.errorCode,
         tool.editContextBefore,
         tool.editContextAfter,
+        providedPresentation,
     ) {
-        buildToolPresentation(
+        providedPresentation ?: buildToolPresentation(
             tool,
             readFilesLabel = { count -> resources.getQuantityString(R.plurals.tool_read_files_count, count, count) },
             grepMatchesLabel = { count -> resources.getQuantityString(R.plurals.tool_grep_matches_count, count, count) },
@@ -671,8 +679,20 @@ fun ToolExecutionCard(
         ) {
             val expandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
             val proposedLabel = stringResource(R.string.tool_proposed)
-            val diffStats = diffStatsOf(presentation.diffLines)
-            val showsProposed = showsProposedDiffSegment(tool, presentation.diffLines)
+            // Parsed once per presentation/tool snapshot, not per
+            // recomposition (ticker ticks recompose this header):
+            // `showsProposed` re-parses details JSON for ast_edit.
+            val diffStats = remember(presentation.diffLines) {
+                diffStatsOf(presentation.diffLines)
+            }
+            val showsProposed = remember(
+                tool.name,
+                tool.running,
+                tool.detailsJson,
+                presentation.diffLines,
+            ) {
+                showsProposedDiffSegment(tool, presentation.diffLines)
+            }
             val isEvalTool = toolSpec.commandMode == ToolCommandMode.Eval
             val useFullCommand = toolSpec.commandMode != ToolCommandMode.None && presentation.fullCommand.isNotBlank()
             val headerNameText = presentation.headerName.ifBlank { presentation.header }
@@ -1752,6 +1772,7 @@ fun TodoStatusIcon(status: String, modifier: Modifier = Modifier) {
 /** One `details.images` entry (host shape: base64 `data` + `mimeType`;
  *  `mime_type` accepted as fallback, per pi-agent `image_parts_from_details`
  *  in crates/pi-agent/src/loop.rs:101-125). */
+@Immutable
 data class ToolImageBlock(
     val data: String,
     val mimeType: String?,

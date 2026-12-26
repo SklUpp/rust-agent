@@ -1,5 +1,6 @@
 package dev.aragent.core.chatui
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -86,6 +87,7 @@ private fun JsonElement.toToolJsonValue(): JsonValue = when (this) {
 
 internal enum class DiffKind { Added, Removed, Context }
 
+@Immutable
 internal data class DiffLine(val text: String, val kind: DiffKind, val number: String? = null)
 
 /** Added/removed line counts of a diff, counted over the rendered lines
@@ -174,6 +176,7 @@ internal fun stripEmbeddedDiffLines(text: String, diffLines: List<DiffLine>): St
     return if (droppedAny) kept.joinToString("\n") else text
 }
 
+@Immutable
 internal data class ToolPresentation(
     val header: String,
     val inputText: String,
@@ -471,6 +474,7 @@ internal fun toolDisplayName(toolName: String): String {
  *  meta segments (counts, flags, facts) render dim. */
 internal enum class HeaderTokenKind { Value, Meta }
 
+@Immutable
 internal data class HeaderToken(val text: String, val kind: HeaderTokenKind)
 
 /** Header parts of the tool card: bold [HeaderParts.name] (with a
@@ -1168,6 +1172,7 @@ internal fun dedentTodoLines(text: String): String {
 
 /** Todo body counter line: active (in-progress/blocked), upcoming
  *  (pending) and done (completed/abandoned) task counts. */
+@Immutable
 internal data class TodoCounts(val active: Int, val upcoming: Int, val done: Int)
 
 /** [TodoCounts] for the todo body counter line: `details.phases`
@@ -1525,14 +1530,17 @@ private fun parseGrepLine(line: String): GrepLineParts? {
 }
 
 /** One grep match line under its file header. */
+@Immutable
 internal data class GrepMatch(val lineNo: String, val marker: String, val text: String)
 
 /** Grep matches for one file, in output order. */
+@Immutable
 internal data class GrepFileGroup(val file: String, val matches: List<GrepMatch>)
 
 /** Grep output parsed into per-file groups plus non-matching trailer
  *  lines. Engine lines are `path:line: content` (context lines use
  *  `path-line- content`); anything else is trailer kept verbatim. */
+@Immutable
 internal data class GrepGroups(val groups: List<GrepFileGroup>, val trailer: List<String>)
 
 internal fun grepGroupsOf(text: String): GrepGroups {
@@ -1547,7 +1555,7 @@ internal fun grepGroupsOf(text: String): GrepGroups {
         }
     }
     return GrepGroups(
-        groups = byFile.entries.map { (file, matches) -> GrepFileGroup(file, matches) },
+        groups = byFile.entries.map { (file, matches) -> GrepFileGroup(file, matches.toList()) },
         trailer = trailer,
     )
 }
