@@ -254,7 +254,7 @@ design-patterns); пустые/default значения не рендерятс�
   `171dadd7`), `path:ranges` read (`0b944317`), multi-file edit/apply_patch
   layout (`58c0cef6`, `147750e2`), ask-ответы без «User answers» +
   «Свой вариант…» (`733cfea6`, `e9eeddbe`, `04c465c8`), todo
-  `done+current/total` + blocked, thinking preview/scroll, полосы
+  `done/total` (in-progress только в total) + blocked, thinking preview/scroll, полосы
   thinking/digest/list-child/staged (`4d372d46`, `e9eeddbe`, `171dadd7`).
   **Факт (`e15c346c`):** цвета `diffAdded`/`diffRemoved` используются в
   3dp-рельсах diff-строк + тинте 0.10f, `errorRail` — прямой красный рельс
