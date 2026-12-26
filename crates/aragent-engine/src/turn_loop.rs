@@ -329,7 +329,7 @@ impl SessionActor {
 		context_blocks: &[String],
 		thinking_level: Option<&str>,
 		max_output_tokens: Option<u64>,
-	) -> ModelRequest<'_> {
+	) -> ModelRequest<'static> {
 		let system_messages: Vec<Message> = context_blocks
 			.iter()
 			.map(|block| Message::system(block.clone()))
