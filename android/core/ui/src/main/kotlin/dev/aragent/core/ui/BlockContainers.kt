@@ -62,6 +62,16 @@ internal fun blockRoleUsesContainerFill(role: BlockRole): Boolean = role == Bloc
 /** Dividers joining [childCount] stacked slots: one between each pair. */
 internal fun blockDividerCount(childCount: Int): Int = (childCount - 1).coerceAtLeast(0)
 
+/** Indices of children that occupy height; zero-height children (hidden
+ *  folds mid-animation at rest) stay composed/placed but neither advance
+ *  the stack nor attract dividers. */
+internal fun blockVisibleChildIndices(heights: List<Int>): List<Int> =
+    heights.indices.filter { heights[it] > 0 }
+
+/** Dividers joining only the visible (non-zero-height) children. */
+internal fun blockDividerCountForHeights(heights: List<Int>): Int =
+    blockDividerCount(blockVisibleChildIndices(heights).size)
+
 /** End inset reserving the viewer button's touch target so body text never
  *  sits under the overlay button; zero when there is no viewer. */
 internal fun blockViewerEndPadding(hasViewer: Boolean, touchTarget: Dp): Dp =
@@ -119,15 +129,13 @@ fun BlockStack(
     ) { constraints ->
         val scope = BlockStackScope()
         val children = subcompose("content") { with(scope) { content() } }
-        val dividerCount = blockDividerCount(children.size)
-        val dividers = (0 until dividerCount).map { index ->
-            subcompose("divider-$index") {
-                HorizontalDivider(color = dividerColor, thickness = 1.dp)
-            }.single()
-        }
+        // Reserve for the worst-case divider count while measuring; the
+        // actual dividers are composed below once zero-height (hidden)
+        // children are known and excluded.
+        val maxDividerCount = blockDividerCount(children.size)
         val dividerPx = 1.dp.roundToPx()
         val childMaxHeight = if (constraints.hasBoundedHeight) {
-            (constraints.maxHeight - dividerCount * dividerPx).coerceAtLeast(0)
+            (constraints.maxHeight - maxDividerCount * dividerPx).coerceAtLeast(0)
         } else {
             Constraints.Infinity
         }
@@ -154,7 +162,7 @@ fun BlockStack(
         }
         val weightedWeights = weights.map { it ?: 0f }
         if (constraints.hasBoundedHeight && weightedWeights.any { it > 0f }) {
-            val remaining = (constraints.maxHeight - unweightedHeight - dividerCount * dividerPx)
+            val remaining = (constraints.maxHeight - unweightedHeight - maxDividerCount * dividerPx)
                 .coerceAtLeast(0)
             val heights = blockWeightedHeights(remaining, weightedWeights)
             children.forEachIndexed { index, measurable ->
@@ -173,18 +181,25 @@ fun BlockStack(
                 }
             }
         }
-        val contentWidth = placeables.filterNotNull().maxOfOrNull { it.width } ?: 0
+        val measuredHeights = placeables.map { it?.height ?: 0 }
+        val visibleIndices = blockVisibleChildIndices(measuredHeights)
+        val visibleSet = visibleIndices.toSet()
+        val contentWidth = visibleIndices.maxOfOrNull { placeables[it]!!.width } ?: 0
         val width = contentWidth.coerceIn(constraints.minWidth, constraints.maxWidth)
-        val dividerPlaceables = dividers.map { measurable ->
-            measurable.measure(
+        val dividerCount = blockDividerCountForHeights(measuredHeights)
+        val dividerPlaceables = (0 until dividerCount).map { index ->
+            subcompose("divider-$index") {
+                HorizontalDivider(color = dividerColor, thickness = 1.dp)
+            }.single().measure(
                 Constraints(minWidth = 0, maxWidth = width, minHeight = 0, maxHeight = dividerPx),
             )
         }
-        val contentHeight = placeables.filterNotNull().sumOf { it.height } +
+        val contentHeight = visibleIndices.sumOf { measuredHeights[it] } +
             dividerPlaceables.sumOf { it.height }
         val height = contentHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
         layout(width, height) {
             var y = 0
+            var dividerIndex = 0
             placeables.forEachIndexed { index, placeable ->
                 val x = blockChildXPx(
                     parentData[index]?.alignment ?: Alignment.Start,
@@ -192,11 +207,17 @@ fun BlockStack(
                     placeable!!.width,
                     layoutDirection,
                 )
-                placeable.placeRelative(x, y)
-                y += placeable.height
-                if (index < dividerPlaceables.size) {
-                    dividerPlaceables[index].placeRelative(0, y)
-                    y += dividerPlaceables[index].height
+                // Zero-height children stay placed (fold animations keep
+                // their node) but neither advance y nor take a divider.
+                placeable.place(x, y)
+                if (index in visibleSet) {
+                    y += placeable.height
+                    if (dividerIndex < dividerPlaceables.size) {
+                        val divider = dividerPlaceables[dividerIndex]
+                        divider.placeRelative(0, y)
+                        y += divider.height
+                        dividerIndex += 1
+                    }
                 }
             }
         }

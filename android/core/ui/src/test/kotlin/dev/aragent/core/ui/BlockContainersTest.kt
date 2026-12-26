@@ -37,6 +37,22 @@ class BlockContainersTest {
     }
 
     @Test
+    fun zeroHeightChildrenAreSkippedForDividers() {
+        // Hidden middle child: visible siblings still get exactly one divider.
+        assertEquals(listOf(0, 2), blockVisibleChildIndices(listOf(10, 0, 10)))
+        assertEquals(1, blockDividerCountForHeights(listOf(10, 0, 10)))
+        assertEquals(1, blockDividerCountForHeights(listOf(0, 10, 10)))
+        assertEquals(1, blockDividerCountForHeights(listOf(10, 10, 0)))
+        // All hidden or single visible: no divider, no phantom 1dp height.
+        assertEquals(emptyList<Int>(), blockVisibleChildIndices(listOf(0, 0)))
+        assertEquals(0, blockDividerCountForHeights(listOf(0, 0)))
+        assertEquals(0, blockDividerCountForHeights(listOf(10, 0, 0)))
+        assertEquals(0, blockDividerCountForHeights(emptyList()))
+        // Negative heights (defensive) count as hidden too.
+        assertEquals(listOf(1), blockVisibleChildIndices(listOf(-1, 10)))
+    }
+
+    @Test
     fun viewerPaddingReservesTouchTargetOnlyWithViewer() {
         assertEquals(48.dp, blockViewerEndPadding(hasViewer = true, touchTarget = 48.dp))
         assertEquals(0.dp, blockViewerEndPadding(hasViewer = false, touchTarget = 48.dp))
