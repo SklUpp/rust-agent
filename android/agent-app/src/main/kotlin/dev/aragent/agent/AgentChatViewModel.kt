@@ -16,13 +16,9 @@ import dev.aragent.core.chatui.ChatStatusKind
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ToolRun
 import dev.aragent.core.json.boolOrNull
-import dev.aragent.core.json.doubleOrNull
 import dev.aragent.core.json.longOrNull
 import dev.aragent.core.json.objectOrNull
 import dev.aragent.core.json.stringOrNull
-import dev.aragent.core.routerui.RouterErrorCodes
-import dev.aragent.core.routerui.RouterStatusParser
-import dev.aragent.core.routerui.RouterStatusSnapshot
 import dev.aragent.core.routerui.RouterUiState
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -41,16 +37,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.serialization.decodeFromJsonElement
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
@@ -264,15 +253,6 @@ const val MAX_PENDING_ATTACHMENTS = 4
 const val MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
 private val SUPPORTED_IMAGE_MIMES = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
 
-/** Quoted durable event type values; a malformed poll payload carrying
- *  one of these looks durable (journaled) and triggers a resync. */
-private val DURABLE_EVENT_TYPE_MARKERS = listOf(
-    "\"assistant.message\"",
-    "\"tool.result\"",
-    "\"turn.finished\"",
-    "\"user.message\"",
-    "\"session.compacted\"",
-)
 
 class AgentChatViewModel(
     private val runtime: AgentRuntime,
@@ -291,10 +271,6 @@ class AgentChatViewModel(
     // Rewind suppression set/epoch/target + drain: see RewindController.
     private val rewindController = RewindController()
     private var connectJob: Job? = null
-    private var routerPollJob: Job? = null
-    private var routerRefreshJob: Job? = null
-    private var routerRefreshToken = 0
-    private var routerGeneration = 0
     private var currentAssistantMessageId: String? = null
     private var sessionsRequestGeneration = 0L
     private val knownToolCalls = mutableMapOf<String, ToolCallInfo>()
@@ -313,6 +289,23 @@ class AgentChatViewModel(
         responseErrorCode = { response -> responseErrorCode(response) },
         toolArgs = { callId -> knownToolCalls[callId]?.args.orEmpty() },
         onApprovalResolved = { showApprovalReceipt(it) },
+    )
+    // Router/provider/model lifecycle: see RouterSessionController.
+    private val routerSession = RouterSessionController(
+        runtime = runtime,
+        state = _state,
+        scope = viewModelScope,
+        fetchModelOptions = { fetchModelOptions() },
+    )
+    // Snapshot timeline projection: see TimelineProjector.
+    private val timelineProjector = TimelineProjector()
+    // Live-event batch dispatch: see ProtocolEventDecoder.
+    private val eventDecoder = ProtocolEventDecoder(
+        canAcceptDelta = { canAcceptAssistantDelta(it) },
+        appendDelta = { appendAssistantDelta(it) },
+        appendReasoning = { appendAssistantReasoning(it) },
+        isStaleBatch = { epoch, sessionId -> rewindController.isStaleBatch(epoch, sessionId) },
+        applyEvent = { applyEvent(it) },
     )
 
     private fun saveCurrentDraft() = draftStore.saveCurrent(_state.value)
@@ -336,15 +329,13 @@ class AgentChatViewModel(
     private var inFlightTurnRpcs = 0
     private val messageSeqById = mutableMapOf<String, Long>()
 
-    @Volatile
-    private var cachedManagementSecret: String? = null
 
     init {
         (runtime as? AndroidAgentRuntime)?.onRouterStartSettled = {
             viewModelScope.launch {
                 refreshRouterStatus()
                 fetchModelOptions().fold(
-                    onSuccess = { options -> applyModelOptions(options) },
+                    onSuccess = { options -> routerSession.applyModelOptions(options) },
                     onFailure = { /* status poll/manual refresh surface it */ },
                 )
             }
@@ -373,328 +364,30 @@ class AgentChatViewModel(
         _state.update { it.copy(sessionsOpen = false) }
     }
 
-    fun openProviders() {
-        val snapshot = _state.value
-        if (snapshot.connecting || !snapshot.connected || snapshot.running || snapshot.sessionBusy) return
-        routerPollJob?.cancel()
-        routerPollJob = null
-        cancelRouterRefresh()
-        routerGeneration++
-        _state.update {
-            it.copy(
-                providerOpen = true,
-                router = RouterUiState(expectedPort = AGENT_ROUTER_PORT, openCodeKeyPresent = runtime.openCodeKeyPresent()),
-            )
-        }
-        refreshRouterStatus()
-    }
+    fun openProviders() = routerSession.openProviders()
 
-    fun closeProviders() {
-        routerGeneration++
-        routerPollJob?.cancel()
-        routerPollJob = null
-        cancelRouterRefresh()
-        _state.update { it.copy(providerOpen = false) }
-    }
+    fun closeProviders() = routerSession.closeProviders()
 
-    fun providerManagementSecret(): String {
-        return runtime.managementSecret().also { cachedManagementSecret = it }
-    }
+    fun providerManagementSecret(): String = routerSession.providerManagementSecret()
 
-    fun saveOpenCodeKey(value: String) {
-        runtime.setOpenCodeKey(value)
-        _state.update {
-            it.copy(router = it.router.copy(openCodeKeyPresent = runtime.openCodeKeyPresent()))
-        }
-        // Go side compares the env-key fingerprint with the running
-        // instance's (router.go startRouterPayload) and restarts on
-        // mismatch, so re-running start here applies the new key now
-        // instead of waiting for a manual restart.
-        if (_state.value.router.running) startRouter()
-    }
+    fun saveOpenCodeKey(value: String) = routerSession.saveOpenCodeKey(value)
 
-    fun clearOpenCodeKey() {
-        runtime.setOpenCodeKey("")
-        _state.update {
-            it.copy(router = it.router.copy(openCodeKeyPresent = false))
-        }
-    }
+    fun clearOpenCodeKey() = routerSession.clearOpenCodeKey()
 
-    fun refreshRouterStatus() {
-        routerRefreshJob?.cancel()
-        routerRefreshJob = null
-        val generation = routerGeneration
-        val refreshToken = ++routerRefreshToken
-        routerRefreshJob = viewModelScope.launch {
-            val raw = runtime.routerStatus().getOrNull()
-            val snapshot = raw?.let(::parseRouterSnapshot)
-            if (refreshToken != routerRefreshToken || generation != routerGeneration) return@launch
-            if (!_state.value.providerOpen) return@launch
-            if (snapshot == null) {
-                _state.update { state ->
-                    if (
-                        refreshToken != routerRefreshToken ||
-                        generation != routerGeneration ||
-                        !state.providerOpen
-                    ) {
-                        state
-                    } else {
-                        state.copy(
-                            router = state.router.copy(
-                                expectedPort = AGENT_ROUTER_PORT,
-                                status = "stopped",
-                                baseUrl = null,
-                                panelUrl = null,
-                                error = RouterErrorCodes.UNAVAILABLE,
-                            ),
-                        )
-                    }
-                }
-                return@launch
-            }
-            applyRefreshedRouterSnapshot(snapshot, generation, refreshToken)
-        }
-    }
+    fun refreshRouterStatus() = routerSession.refreshRouterStatus()
 
-    fun startRouter() {
-        if (_state.value.router.busy) return
-        routerPollJob?.cancel()
-        routerPollJob = null
-        cancelRouterRefresh()
-        val generation = ++routerGeneration
-        _state.update { it.copy(router = it.router.copy(busy = true, error = null)) }
-        viewModelScope.launch {
-            runtime.startRouter()
-                .onSuccess { raw ->
-                    if (generation != routerGeneration) return@launch
-                    cancelRouterRefresh()
-                    parseRouterSnapshot(raw)?.let(::applyRouterSnapshot)
-                    val router = _state.value.router
-                    if (router.status == "running" && router.baseUrl != null) {
-                        _state.update { it.copy(router = it.router.copy(busy = false)) }
-                    } else {
-                        pollRouterUntilRunning(generation)
-                    }
-                }
-                .onFailure {
-                    if (generation != routerGeneration) return@launch
-                    cancelRouterRefresh()
-                    _state.update {
-                        it.copy(
-                            router = it.router.copy(
-                                busy = false,
-                                error = RouterErrorCodes.START_FAILED,
-                            ),
-                        )
-                    }
-                }
-        }
-    }
+    fun startRouter() = routerSession.startRouter()
 
-    fun stopRouter() {
-        routerPollJob?.cancel()
-        routerPollJob = null
-        cancelRouterRefresh()
-        val generation = ++routerGeneration
-        _state.update { it.copy(router = it.router.copy(busy = true)) }
-        viewModelScope.launch {
-            runtime.stopRouter()
-                .onSuccess { resultCode ->
-                    if (generation != routerGeneration) return@launch
-                    cancelRouterRefresh()
-                    if (resultCode == 0) {
-                        _state.update { it.copy(router = it.router.copy(busy = false)) }
-                        refreshRouterStatus()
-                    } else {
-                        _state.update {
-                            it.copy(
-                                router = it.router.copy(
-                                    busy = false,
-                                    error = RouterErrorCodes.STOP_FAILED,
-                                ),
-                            )
-                        }
-                    }
-                }
-                .onFailure {
-                    if (generation != routerGeneration) return@launch
-                    cancelRouterRefresh()
-                    _state.update {
-                        it.copy(
-                            router = it.router.copy(
-                                busy = false,
-                                error = RouterErrorCodes.STOP_FAILED,
-                            ),
-                        )
-                    }
-                }
-        }
-    }
+    fun stopRouter() = routerSession.stopRouter()
 
-    private fun cancelRouterRefresh() {
-        routerRefreshToken++
-        routerRefreshJob?.cancel()
-        routerRefreshJob = null
-    }
-
-    fun dismissRouterError() {
-        _state.update { it.copy(router = it.router.copy(error = null)) }
-    }
-
-    private fun pollRouterUntilRunning(generation: Int) {
-        routerPollJob?.cancel()
-        routerPollJob = viewModelScope.launch {
-            repeat(MAX_ROUTER_POLLS) {
-                delay(ROUTER_POLL_INTERVAL_MS)
-                if (generation != routerGeneration) return@launch
-                val raw = runtime.routerStatus().getOrElse {
-                    if (generation == routerGeneration) {
-                        cancelRouterRefresh()
-                        _state.update {
-                            it.copy(
-                                router = it.router.copy(
-                                    busy = false,
-                                    error = RouterErrorCodes.UNAVAILABLE,
-                                ),
-                            )
-                        }
-                    }
-                    return@launch
-                }
-                val snapshot = parseRouterSnapshot(raw)
-                if (snapshot != null && generation == routerGeneration) {
-                    applyRouterSnapshot(snapshot)
-                    val router = _state.value.router
-                    if (router.status == "running" && router.baseUrl != null) {
-                        cancelRouterRefresh()
-                        _state.update { it.copy(router = it.router.copy(busy = false)) }
-                        return@launch
-                    }
-                }
-            }
-            if (generation == routerGeneration) {
-                cancelRouterRefresh()
-                _state.update {
-                    it.copy(
-                        router = it.router.copy(
-                            busy = false,
-                            error = RouterErrorCodes.NOT_READY,
-                        ),
-                    )
-                }
-            }
-        }
-    }
-
-    private fun parseRouterSnapshot(raw: String): RouterStatusSnapshot? = runCatching {
-        RouterStatusParser.parse(
-            Json.parseToJsonElement(raw),
-            AGENT_ROUTER_PORT,
-        )
-    }.getOrNull()
-
-    private fun applyRouterSnapshot(snapshot: RouterStatusSnapshot) {
-        _state.update { current -> mergeRouterSnapshot(current, snapshot) }
-    }
-
-    private fun applyRefreshedRouterSnapshot(
-        snapshot: RouterStatusSnapshot,
-        generation: Int,
-        refreshToken: Int,
-    ) {
-        _state.update { current ->
-            if (
-                refreshToken != routerRefreshToken ||
-                generation != routerGeneration ||
-                !current.providerOpen
-            ) {
-                current
-            } else {
-                mergeRouterSnapshot(current, snapshot)
-            }
-        }
-    }
-
-    private fun mergeRouterSnapshot(
-        current: AgentChatUiState,
-        snapshot: RouterStatusSnapshot,
-    ): AgentChatUiState {
-        val router = current.router
-        val clearsOperationFailure = when (router.error) {
-            RouterErrorCodes.START_FAILED -> snapshot.status == "running"
-            RouterErrorCodes.STOP_FAILED -> snapshot.status != "running"
-            else -> false
-        }
-        return current.copy(
-            router = router.copy(
-                expectedPort = AGENT_ROUTER_PORT,
-                status = snapshot.status,
-                baseUrl = snapshot.baseUrl,
-                panelUrl = snapshot.panelUrl,
-                callbackPorts = snapshot.callbackPorts,
-                error = if (clearsOperationFailure) null else router.error,
-            ),
-        )
-    }
+    fun dismissRouterError() = routerSession.dismissRouterError()
 
     fun refreshSessions() {
         if (_state.value.connecting) return
         viewModelScope.launch { fetchSessions() }
     }
 
-    fun refreshModels() {
-        val snapshot = _state.value
-        if (snapshot.connecting || snapshot.modelsLoading) return
-        _state.update { it.copy(modelsLoading = true) }
-        viewModelScope.launch {
-            fetchModelOptions().fold(
-                onSuccess = { options -> applyModelOptions(options) },
-                onFailure = { failure ->
-                    _state.update {
-                        it.copy(
-                            modelsLoading = false,
-                            error = failure.message ?: "failed to load models",
-                        )
-                    }
-                },
-            )
-        }
-    }
-
-    private fun applyModels(models: List<String>) {
-        applyModelOptions(
-            models.map { id ->
-                ChatModelOption(
-                    provider = _state.value.modelProviders[id].orEmpty(),
-                    modelId = id,
-                    displayName = _state.value.modelDisplayNames[id].orEmpty(),
-                )
-            },
-        )
-    }
-
-    private fun applyModelOptions(options: List<ChatModelOption>) {
-        val sorted = options.sortedWith { x, y -> naturalModelCompare(x.modelId, y.modelId) }
-        val models = sorted.map { it.modelId }
-        _state.update { state ->
-            val selected = if (sorted.isEmpty()) {
-                ""
-            } else {
-                sorted.firstOrNull { it.modelId == state.model }?.modelId ?: sorted.first().modelId
-            }
-            state.copy(
-                models = models,
-                modelOptions = sorted,
-                model = selected,
-                modelsLoading = false,
-                error = when {
-                    models.isEmpty() -> NO_MODELS_ERROR
-                    state.models.isEmpty() -> null
-                    else -> state.error
-                },
-            )
-        }
-    }
+    fun refreshModels() = routerSession.refreshModels()
 
     fun setForeground(active: Boolean) {
         val wasForeground = foreground
@@ -732,12 +425,9 @@ class AgentChatViewModel(
                 ),
             )
         }
-        routerGeneration++
         pollJob?.cancel()
         pollJob = null
-        routerPollJob?.cancel()
-        routerPollJob = null
-        cancelRouterRefresh()
+        routerSession.invalidate()
         runtimeScope.launch { runtime.close() }
     }
 
@@ -754,12 +444,9 @@ class AgentChatViewModel(
             )
         }
         (runtime as? AndroidAgentRuntime)?.onRouterStartSettled = null
-        routerGeneration++
         pollJob?.cancel()
         pollJob = null
-        routerPollJob?.cancel()
-        routerPollJob = null
-        cancelRouterRefresh()
+        routerSession.invalidate()
         runtimeScope.launch(NonCancellable) { runtime.close() }
         runtimeScope.cancel()
         super.onCleared()
@@ -946,12 +633,14 @@ class AgentChatViewModel(
         }
         val interrupted = snapshot.interruptedCalls
         val interruptedTurns = snapshot.interruptedTurns
-        val replay = mapTimelineItems(
+        val replay = timelineProjector.mapTimelineItems(
             snapshot.timeline,
             interruptedTurns,
             snapshot.lastSeq,
             snapshot.lastEventTs,
         )
+        messageSeqById.clear()
+        messageSeqById.putAll(replay.messageSeqById)
         saveCurrentDraft()
         pendingPartialArgs.clear()
         runtime.setLastOpenedSessionId(header.sessionId)
@@ -1315,227 +1004,12 @@ class AgentChatViewModel(
         }
     }
 
-    private data class ReplayTimelineResult(
-        val timeline: List<ChatTimelineItem>,
-        val maxSeq: Long,
-    )
-
-    /**
-     * Maps the engine-folded snapshot timeline (`project_timeline`) to chat
-     * rows: empty assistant bubbles are skipped, plain completed notices
-     * disappear via turnNotice, unresolved tool rows become interrupted
-     * placeholders, and interrupted turns get the trailing cancel message.
-     * The snapshot timeline is the sole restore path; there is no
-     * old-session event-replay fallback.
-     */
-    private fun mapTimelineItems(
-        items: List<TimelineItem>,
-        interruptedTurns: List<String>,
-        snapshotLastSeq: Long? = null,
-        snapshotLastEventTs: Long? = null,
-    ): ReplayTimelineResult {
-        // Watermark prefers the engine snapshot scalars (`last_seq` /
-        // `last_event_ts`, folded pre-projection over the raw journal
-        // events): timeline rows alone undercount — a merged tool row
-        // keeps its call-site seq/ts (the result's seq appears in no
-        // row) and synthetic assistant rows project nothing, so a
-        // timeline-derived cursor would let live events re-apply the
-        // tail. The timeline-derived values remain only as the
-        // fallback for older engines that send no scalars.
-        var maxSeq = -1L
-        var lastEventTs: Long? = null
-        messageSeqById.clear()
-        var entries: List<ChatTimelineItem> = emptyList()
-        items.forEachIndexed { index, item ->
-            val seqValue = when (item) {
-                is TimelineItem.Message -> item.seq
-                is TimelineItem.Tool -> item.seq
-                is TimelineItem.Notice -> item.seq
-                is TimelineItem.Compaction -> item.seq
-            }
-            val seq = seqValue.toString()
-            val ts = when (item) {
-                is TimelineItem.Message -> item.ts
-                is TimelineItem.Tool -> item.ts
-                is TimelineItem.Notice -> item.ts
-                is TimelineItem.Compaction -> item.ts
-            }
-            if (seqValue > maxSeq) maxSeq = seqValue
-            lastEventTs = ts
-            when (item) {
-                is TimelineItem.Message -> {
-                    val role = item.role
-                    val text = item.text
-                    val thinking = item.thinking
-                    if (role == "assistant" && text.isEmpty() && thinking.isEmpty()) {
-                        return@forEachIndexed
-                    }
-                    val id = "event-$seq-$index"
-                    val usage = item.usage?.let { u ->
-                        AssistantUsage(
-                            inputTokens = u.inputTokens,
-                            outputTokens = u.outputTokens,
-                            cacheReadTokens = u.cacheReadTokens,
-                            cacheWriteTokens = u.cacheWriteTokens,
-                            ttftMs = u.ttftMs,
-                            durationMs = u.durationMs,
-                            cost = u.cost,
-                            premiumRequests = u.premiumRequests,
-                        )
-                    }
-                    entries = entries + ChatTimelineItem.Message(
-                        ChatMessage(
-                            id = id,
-                            role = role,
-                            text = text,
-                            thinking = thinking,
-                            tokensIn = usage?.inputTokens,
-                            tokensOut = usage?.outputTokens,
-                            cacheRead = usage?.cacheReadTokens,
-                            cacheWrite = usage?.cacheWriteTokens,
-                            ttftMs = usage?.ttftMs,
-                            durationMs = usage?.durationMs,
-                            model = item.model?.takeIf { it.isNotBlank() },
-                            cost = usage?.cost,
-                            premiumRequests = usage?.premiumRequests,
-                            createdAt = ts,
-                            seq = seqValue,
-                            turnId = item.turnId,
-                            attachments = item.attachments.toUiAttachments()
-                                .map { it.toChatAttachment() },
-                        ),
-                    )
-                    messageSeqById[id] = seqValue
-                }
-                is TimelineItem.Tool -> {
-                    val tool = snapshotToolRun(item) ?: return@forEachIndexed
-                    entries = upsertTool(entries, tool)
-                }
-                is TimelineItem.Notice -> {
-                    val id = "event-$seq-$index"
-                    val notice = turnNotice(
-                        status = item.status,
-                        errorCode = item.error?.code?.name,
-                        errorMessage = item.error?.message,
-                        reason = item.reason,
-                        id = id,
-                        createdAt = ts,
-                    )
-                    if (notice != null) {
-                        entries = entries + ChatTimelineItem.Message(notice)
-                        messageSeqById[id] = seqValue
-                    }
-                }
-                is TimelineItem.Compaction -> {
-                    val id = "event-$seq-$index"
-                    val note = compactionNote(
-                        tokensBefore = item.tokensBefore,
-                        tokensAfter = item.tokensAfter,
-                        id = id,
-                        createdAt = ts,
-                    )
-                    entries = entries + ChatTimelineItem.Message(note)
-                    messageSeqById[id] = seqValue
-                }
-            }
-        }
-        interruptedTurns.forEach { turnId ->
-            if (turnId.isNotBlank()) {
-                entries = entries + ChatTimelineItem.Message(
-                    ChatMessage(
-                        id = "interrupted-$turnId",
-                        role = "cancel",
-                        text = "interrupted turn $turnId (no turn.finished)",
-                        createdAt = snapshotLastEventTs ?: lastEventTs ?: nowMs(),
-                    ),
-                )
-            }
-        }
-        return ReplayTimelineResult(entries, snapshotLastSeq ?: maxSeq)
-    }
 
     private fun resetReplayWatermark(sessionId: String? = null, maxSeq: Long = -1L) {
         lastReplayedSessionId = sessionId
         lastReplayedSeq = maxSeq
     }
 
-    /** Subtle timeline note for a durable `session.compacted` event
-     *  (engine `TimelineItem::Compaction` rows and live events alike):
-     *  counts only — the summary text stays in the journal/snapshot. */
-    private fun compactionNote(
-        tokensBefore: Long?,
-        tokensAfter: Long?,
-        id: String,
-        createdAt: Long? = null,
-    ): ChatMessage {
-        val text = if (tokensBefore != null && tokensAfter != null && tokensBefore > 0L) {
-            "Context compacted | $tokensBefore → $tokensAfter tokens"
-        } else {
-            "Context compacted"
-        }
-        return ChatMessage(
-            id = id,
-            role = "compaction",
-            text = text,
-            createdAt = createdAt ?: nowMs(),
-        )
-    }
-
-    private fun turnNotice(
-        status: String,
-        errorCode: String?,
-        errorMessage: String?,
-        reason: String?,
-        id: String,
-        createdAt: Long? = null,
-    ): ChatMessage? {
-        val message = if (errorCode != null || errorMessage != null) {
-            listOfNotNull(errorCode, errorMessage).joinToString(": ")
-        } else {
-            null
-        }
-        val timestamp = createdAt ?: nowMs()
-        // Status outranks the error object: a cancelled turn carrying
-        // an error payload must classify as cancel (role "cancel"),
-        // not as a failure (role "status") — otherwise the digest
-        // outcome never shows the cancelled indicator.
-        val cancelText = listOfNotNull(
-            reason?.takeIf { it.isNotBlank() },
-            message?.takeIf { it.isNotBlank() },
-        ).firstOrNull()
-        return when {
-            status == "cancelled" || status == "canceled" -> ChatMessage(
-                id = id,
-                role = "cancel",
-                text = cancelText ?: "cancelled",
-                createdAt = timestamp,
-            )
-            status == "interrupted" -> ChatMessage(
-                id = id,
-                role = "cancel",
-                // summarizeTurn derives Interrupted from the notice
-                // text containing "interrupt" — guarantee the marker
-                // regardless of reason wording.
-                text = cancelText?.let {
-                    if (it.startsWith("interrupted", ignoreCase = true)) it else "interrupted: $it"
-                } ?: "interrupted",
-                createdAt = timestamp,
-            )
-            !message.isNullOrBlank() -> ChatMessage(
-                id = id,
-                role = "status",
-                text = message,
-                createdAt = timestamp,
-            )
-            status == "failed" -> ChatMessage(
-                id = id,
-                role = "status",
-                text = reason?.takeIf { it.isNotBlank() } ?: "failed",
-                createdAt = timestamp,
-            )
-            else -> null
-        }
-    }
 
 
     fun quoteMessage(message: ChatMessage) {
@@ -1792,49 +1266,6 @@ class AgentChatViewModel(
         }
     }
 
-    /** Rebuilds the draft with restored queued texts prepended (mirrors
-     * the failed-send restore in [sendMessage]): blank draft takes the
-     * texts as-is, an already-identical draft is kept, otherwise the
-     * restored block (FIFO order) goes on top. */
-    private fun restoredDraft(current: String, restoredTexts: List<String>): String {
-        // Blank texts (attachments-only queued prompts) contribute no
-        // block, so they never prepend a leading "\n\n" to the draft.
-        val texts = restoredTexts.filter { it.isNotBlank() }
-        if (texts.isEmpty()) return current
-        val block = texts.joinToString("\n\n")
-        return when {
-            current.isBlank() -> block
-            current.trim() == block -> current
-            else -> "$block\n\n$current"
-        }
-    }
-
-    /** Attachments from a timeline item, journal event, live
-     *  `user.message`, or `queue.list` entry (`attachments` additive
-     *  engine field; absent decodes to empty). Entries without a
-     *  usable kind/mime/data are skipped rather than rendered blank. */
-    private fun parseAttachments(element: JsonElement?): List<UiAttachment> {
-        val array = element as? JsonArray ?: return emptyList()
-        return array.mapNotNull { entry ->
-            (entry as? JsonObject)?.let { parseAttachmentEntry(it) }
-        }.take(MAX_PENDING_ATTACHMENTS)
-    }
-
-    /** Typed-attachment mapping mirroring [parseAttachmentEntry]
-     *  (blank kind/mime/data skipped, elided sentinel kept shell-only),
-     *  capped like [parseAttachments]. */
-    private fun List<Attachment>.toUiAttachments(): List<UiAttachment> =
-        mapNotNull { it.toUiAttachmentOrNull() }.take(MAX_PENDING_ATTACHMENTS)
-
-    private fun Attachment.toUiAttachmentOrNull(): UiAttachment? {
-        if (kind.isBlank() || mime.isBlank() || dataBase64.isEmpty()) return null
-        return UiAttachment(
-            kind = kind,
-            mime = mime,
-            name = name.orEmpty(),
-            dataBase64 = if (dataBase64 == ELIDED_ATTACHMENT_DATA) "" else dataBase64,
-        )
-    }
 
 
     /** Remove one queued prompt (chip X): asks the engine to drop it via
@@ -1961,23 +1392,7 @@ class AgentChatViewModel(
                     if (state.sessionId != sessionId) {
                         state
                     } else {
-                        val vanished = state.queuedPrompts.filter { chip ->
-                            serverQueue.none { it.promptId == chip.promptId }
-                        }
-                        state.copy(
-                            queuedPrompts = serverQueue,
-                            input = restoredDraft(
-                                state.input,
-                                vanished.map { it.text },
-                            ),
-                            pendingAttachments = (vanished.flatMap { it.attachments } +
-                                state.pendingAttachments).take(MAX_PENDING_ATTACHMENTS),
-                            error = if (vanished.flatMap { it.attachments }.size + state.pendingAttachments.size > MAX_PENDING_ATTACHMENTS) {
-                                "some attachments could not be restored: limit $MAX_PENDING_ATTACHMENTS"
-                            } else {
-                                state.error
-                            },
-                        )
+                        reconciledQueueAfterCancel(state, serverQueue)
                     }
                 }
             }
@@ -2056,10 +1471,10 @@ class AgentChatViewModel(
             return
         }
         withContext(Dispatchers.IO) {
-            cachedManagementSecret = runCatching { runtime.managementSecret() }.getOrNull()
+            routerSession.primeManagementSecretCache()
         }
         fetchModelOptions().fold(
-            onSuccess = { options -> applyModelOptions(options) },
+            onSuccess = { options -> routerSession.applyModelOptions(options) },
             onFailure = { failure ->
                 _state.update {
                     it.copy(
@@ -2492,68 +1907,10 @@ class AgentChatViewModel(
         }
     }
 
-    /** Applies [events] in order; returns true when at least one event
-     *  was accepted for the active session (fence-passing delta, or an
-     *  [applyEvent] that was not ignored). The poll loop uses this —
-     *  never raw batch observation — as liveness for the
-     *  stale-running quiet window. */
-    private fun applyEvents(events: List<JsonObject>, batchEpoch: Long): Boolean {
-        if (events.isEmpty()) return false
-        var acceptedAny = false
-
-        val deltaBuffer = StringBuilder()
-
-        fun flushDeltas() {
-            if (deltaBuffer.isEmpty()) return
-            val text = deltaBuffer.toString()
-            deltaBuffer.setLength(0)
-            appendAssistantDelta(text)
-        }
-        for (event in events) {
-            val type = event.stringOrNull("type")
-            if (type == "assistant.delta") {
-                if (!canAcceptAssistantDelta(event)) {
-                    flushDeltas()
-                    continue
-                }
-                acceptedAny = true
-                val delta = event.stringOrNull("text").orEmpty()
-                if (delta.isNotEmpty()) deltaBuffer.append(delta)
-                continue
-            }
-            if (type == "assistant.reasoning_delta") {
-                flushDeltas()
-                if (canAcceptAssistantDelta(event)) {
-                    acceptedAny = true
-                    val delta = event.stringOrNull("text").orEmpty()
-                    if (delta.isNotEmpty()) appendAssistantReasoning(delta)
-                }
-                continue
-            }
-            flushDeltas()
-            val eventSession = event.stringOrNull("session_id")
-            if (rewindController.isStaleBatch(batchEpoch, eventSession)) {
-                // Batch was drained before suppression began (parsed
-                // during suspension): its events — durable
-                // (assistant.message, tool.result, …) and ephemeral
-                // (approval.requested, ask.requested, turn.started, …)
-                // alike — predate the rewind reload and must not be
-                // applied on top of it. Pre-rewind approval/ask would
-                // otherwise surface after unsuppress. Every event
-                // reaching this guard from a mismatched-epoch batch is
-                // pre-bump for the target session: assistant.delta /
-                // reasoning_delta are consumed with `continue` above
-                // (fenced by canAcceptAssistantDelta), and the only
-                // other delta is tool.arguments_delta, whose handler
-                // has no seq fence — exempting it would let a stale
-                // pre-rewind fragment create a phantom preview row.
-                continue
-            }
-            if (applyEvent(event)) acceptedAny = true
-        }
-        flushDeltas()
-        return acceptedAny
-    }
+    /** Applies [events] in order via [eventDecoder]; returns true when at
+     *  least one event was accepted for the active session. */
+    private fun applyEvents(events: List<JsonObject>, batchEpoch: Long): Boolean =
+        eventDecoder.applyEvents(events, batchEpoch)
 
     private fun canAcceptAssistantDelta(event: JsonObject): Boolean {
         val state = _state.value
@@ -2565,22 +1922,6 @@ class AgentChatViewModel(
         )
     }
 
-    private fun isDurableEventType(type: String): Boolean = when (type) {
-        "assistant.message", "tool.result", "turn.finished", "user.message", "session.compacted" -> true
-        // Everything else - including future durable kinds - is not
-        // watermarked on the live path, so an unhandled durable event is
-        // not silently marked seen. Add a new durable kind here together
-        // with its applyEvent branch and snapshot projection.
-        // session.renamed is deliberately excluded: its title arrives via
-        // session.list, not the timeline. session.rewound is excluded too:
-        // it is ephemeral and its target_seq is a dropped journal seq,
-        // not its own — watermarking it would poison the replay cursor.
-        // The session.rewind response path reloads the snapshot instead.
-        else -> false
-    }
-
-    private fun looksDurablePayload(raw: String): Boolean =
-        DURABLE_EVENT_TYPE_MARKERS.any { raw.contains(it) }
 
     private fun acceptDurableEvent(event: JsonObject): Boolean {
         val state = _state.value
@@ -2622,41 +1963,18 @@ class AgentChatViewModel(
 
     private fun appendAssistantReasoning(delta: String) {
         if (delta.isEmpty()) return
-        val existingId = currentAssistantMessageId
-        if (existingId == null) {
-            val newId = UUID.randomUUID().toString()
-            currentAssistantMessageId = newId
-            _state.update { state ->
-                state.copy(
-                    timeline = state.timeline + ChatTimelineItem.Message(
-                        ChatMessage(
-                            id = newId,
-                            role = "assistant",
-                            text = "",
-                            thinking = delta,
-                            streaming = true,
-                            createdAt = nowMs(),
-                        ),
-                    ),
-                )
-            }
-            return
-        }
+        var assignedId = currentAssistantMessageId
         _state.update { state ->
-            val index = state.timeline.indexOfFirst {
-                it is ChatTimelineItem.Message && it.message.id == existingId
-            }
-            if (index < 0) return@update state
-            val updated = state.timeline.toMutableList()
-            val entry = updated[index] as ChatTimelineItem.Message
-            updated[index] = entry.copy(
-                message = entry.message.copy(
-                    thinking = entry.message.thinking + delta,
-                    streaming = true,
-                ),
+            val result = appendedAssistantReasoning(
+                timeline = state.timeline,
+                existingId = currentAssistantMessageId,
+                delta = delta,
+                fallbackTs = nowMs(),
             )
-            state.copy(timeline = updated)
+            assignedId = result.second
+            state.copy(timeline = result.first)
         }
+        currentAssistantMessageId = assignedId
     }
 
     /** Applies one non-delta event; returns false when the event was
@@ -3217,7 +2535,7 @@ class AgentChatViewModel(
                 pendingPartialArgs.clear()
                 val noticeCreatedAt = eventTimestamp(event) ?: nowMs()
                 _state.update { state ->
-                    val notice = turnNotice(
+                    val notice = timelineProjector.turnNotice(
                         status = status,
                         errorCode = error?.stringOrNull("code"),
                         errorMessage = error?.stringOrNull("message"),
@@ -3338,7 +2656,7 @@ class AgentChatViewModel(
                 }
             }
             "session.compacted" -> {
-                val note = compactionNote(
+                val note = timelineProjector.compactionNote(
                     tokensBefore = event.longOrNull("tokens_before"),
                     tokensAfter = event.longOrNull("tokens_after"),
                     id = UUID.randomUUID().toString(),
@@ -3367,13 +2685,6 @@ class AgentChatViewModel(
         return true
     }
 
-    /** Tail-cap for streamed preview buffers: keeps at most [max]
-     *  chars, dropping a leading lone surrogate left by the cut. */
-    private fun capTail(text: String, max: Int): String {
-        if (text.length <= max) return text
-        val tail = text.takeLast(max)
-        return if (tail.isNotEmpty() && tail[0].code in 0xDC00..0xDFFF) tail.substring(1) else tail
-    }
 
     private fun rememberToolCall(callId: String, name: String?, args: String? = null) {
         if (callId.isBlank()) return
@@ -3386,44 +2697,6 @@ class AgentChatViewModel(
     }
 
 
-    private fun parseToolCalls(element: JsonElement?): Map<String, ToolCallInfo> {
-        val array = element as? JsonArray ?: return emptyMap()
-        val result = linkedMapOf<String, ToolCallInfo>()
-        array.forEach { item ->
-            val obj = item as? JsonObject ?: return@forEach
-            val callId = obj.stringOrNull("id")?.takeIf { it.isNotBlank() } ?: return@forEach
-            val name = obj.stringOrNull("name")?.takeIf { it.isNotBlank() } ?: "tool"
-            val args = when (val arguments = obj["arguments"]) {
-                null -> ""
-                is JsonPrimitive -> arguments.contentOrNull.orEmpty()
-                else -> arguments.toString()
-            }
-            result[callId] = ToolCallInfo(name, args)
-        }
-        return result
-    }
-
-    private fun upsertTool(timeline: List<ChatTimelineItem>, tool: ToolRun): List<ChatTimelineItem> {
-        val index = timeline.indexOfFirst { it is ChatTimelineItem.Tool && it.tool.id == tool.id }
-        if (index < 0) return timeline + ChatTimelineItem.Tool(tool)
-        return timeline.mapIndexed { i, entry ->
-            if (i == index) ChatTimelineItem.Tool(tool) else entry
-        }
-    }
-
-    private fun finishStreaming(timeline: List<ChatTimelineItem>): List<ChatTimelineItem> =
-        timeline.map { entry ->
-            if (entry is ChatTimelineItem.Message && entry.message.streaming) {
-                entry.copy(message = entry.message.copy(streaming = false))
-            } else {
-                entry
-            }
-        }
-
-    private fun dropUnfinalizedStreaming(timeline: List<ChatTimelineItem>): List<ChatTimelineItem> =
-        timeline.filterNot { entry ->
-            entry is ChatTimelineItem.Message && entry.message.streaming
-        }
 
     private suspend fun sendRequest(method: String, params: JsonObject): JsonObject {
         val id = UUID.randomUUID().toString()
@@ -3434,45 +2707,11 @@ class AgentChatViewModel(
             put("params", params)
         }.toString()
         val response = runtime.request(raw)
-        return runCatching { Json.parseToJsonElement(response).jsonObject }.getOrElse {
-            buildJsonObject {
-                put("ok", false)
-                putJsonObject("error") {
-                    put("code", "Internal")
-                    put("message", "invalid runtime response")
-                }
-            }
-        }
+        return runCatching { Json.parseToJsonElement(response).jsonObject }
+            .getOrElse { invalidRuntimeResponse() }
     }
 
 
-    /** Typed `result` decode: null when absent or malformed, so callers
-     *  keep their old missing-result fallback behavior. A malformed or
-     *  partially-signalled result (string-typed booleans, missing
-     *  required fields) fails decoding instead of being half-trusted. */
-    private inline fun <reified T> JsonObject.resultOrNull(): T? =
-        objectOrNull("result")?.let {
-            runCatching { Json.decodeFromJsonElement<T>(it) }.getOrNull()
-        }
-
-    private fun responseError(response: JsonObject): String {
-        val error = response.objectOrNull("error") ?: return "request failed".also {
-            Log.e(TAG, "request failed: $it")
-        }
-        val code = error.stringOrNull("code")
-        val message = error.stringOrNull("message")
-        val result = listOfNotNull(code, message).joinToString(": ").ifBlank { "request failed" }
-        Log.e(TAG, "request failed: $result")
-        return result
-    }
-
-    private fun responseErrorCode(response: JsonObject): String? =
-        response.objectOrNull("error")?.stringOrNull("code")
-
-    private data class ToolCallInfo(
-        val name: String,
-        val args: String,
-    )
 
     companion object {
         private const val POLL_INTERVAL_MS = 120L
@@ -3480,9 +2719,6 @@ class AgentChatViewModel(
         private const val POLL_INTERVAL_BACKGROUND_MS = 1000L
         private const val OVERFLOW_STALE_RUNNING_QUIET_MS = 30_000L
         private const val SESSION_STATUS_PROBE_TIMEOUT_MS = 5_000L
-        private const val MAX_ROUTER_POLLS = 30
-        private const val ROUTER_POLL_INTERVAL_MS = 500L
-        private const val NO_MODELS_ERROR = "router returned no models"
         private const val MAX_QUOTE_CHARS = 2000
         private const val MAX_PARTIAL_OUTPUT_CHARS = 32_768
         private const val MAX_ARGS_PREVIEW_CHARS = 8_192
@@ -3497,309 +2733,6 @@ class AgentChatViewModel(
             }
     }
 }
-
-internal const val MAX_ARGS_SUMMARY_CHARS = 80
-
-internal fun toolResultText(ok: Boolean, content: String?, error: JsonObject?): String {
-    if (ok) return content.orEmpty().ifBlank { "ok" }
-    val code = error?.stringOrNull("code")
-    val message = error?.stringOrNull("message")
-    return listOfNotNull(code, message, content).joinToString(": ").ifBlank { "tool failed" }
-}
-
-/** Typed-error overload for snapshot rows; mirrors the JsonObject
- *  version above (live `tool.result` events still carry JsonObject). */
-internal fun toolResultText(ok: Boolean, content: String?, error: ApiError?): String {
-    if (ok) return content.orEmpty().ifBlank { "ok" }
-    return listOfNotNull(error?.code?.name, error?.message, content)
-        .joinToString(": ").ifBlank { "tool failed" }
-}
-
-private val whitespaceRunRegex = Regex("\\s+")
-
-internal fun toolArgsSummary(args: String, fallback: String): String {
-    val compact = args.trim().replace(whitespaceRunRegex, " ")
-    if (compact.isEmpty()) return fallback
-    return if (compact.length <= MAX_ARGS_SUMMARY_CHARS) {
-        compact
-    } else {
-        compact.take(MAX_ARGS_SUMMARY_CHARS - 1) + "…"
-    }
-}
-
-/** True for the bridge's ephemeral overflow marker (no seq/session): its
- *  dropped events are unrecoverable from the channel, so the caller resyncs
- *  the session instead of rendering or watermarking the marker. */
-internal fun isBridgeOverflowEvent(event: JsonObject): Boolean = event.stringOrNull("type") == "bridge.overflow"
-
-/** [events] minus any bridge overflow markers, paired with whether any were
- *  present. Returns the input list unchanged when the batch is marker-free. */
-internal fun stripBridgeOverflowMarkers(events: List<JsonObject>): Pair<List<JsonObject>, Boolean> {
-    if (events.none(::isBridgeOverflowEvent)) return events to false
-    return events.filterNot(::isBridgeOverflowEvent) to true
-}
-
-/** True only when the session.status result explicitly reports both
- *  `active` and `matched` true: the probed session is the engine's
- *  active session and its actor answered. A missing/undecodable
- *  result (older engine without the signal, string-typed booleans)
- *  is inconclusive and never confirms staleness — decoding enforces
- *  the strictness the former JsonObject helpers checked by hand. */
-internal fun sessionStatusActiveMatch(result: SessionStatusResult?): Boolean =
-    result?.active == true && result?.matched == true
-
-/** Stale-running confirmation from a session.status result: an
- *  active, matched actor reporting `running=false`. A plain
- *  `running=false` without the active/match signal (mismatched or
- *  no active session, unanswered actor, older engine) is
- *  inconclusive, never stale. */
-internal fun sessionStatusConfirmsStale(result: SessionStatusResult?): Boolean =
-    sessionStatusActiveMatch(result) && result?.running == false
-
-/** Pure assistant-delta fence: a delta is accepted only for the
- *  active session while its turn is running and started. Extracted
- *  from `canAcceptAssistantDelta` so the acceptance classes are
- *  unit-testable without a ViewModel. */
-internal fun deltaFenceAccepts(
-    eventSessionId: String?,
-    activeSessionId: String?,
-    running: Boolean,
-    activeTurnStarted: Boolean,
-): Boolean =
-    activeSessionId != null &&
-        running &&
-        activeTurnStarted &&
-        eventSessionId == activeSessionId
-
-/** Pure session/suppression guard for non-delta live events:
- *  ignored when suppressed, or when the event names a session other
- *  than the active one. Session-less events are applyable to the
- *  active session (not ignored) unless suppressed. */
-internal fun eventSessionIgnored(
-    eventSessionId: String?,
-    activeSessionId: String?,
-    suppressed: Boolean,
-): Boolean =
-    suppressed || (eventSessionId != null && eventSessionId != activeSessionId)
-
-/** Pure duplicate-seq check for durable live events: a seq at or
- *  below the replay watermark was already applied; a missing seq is
- *  never ignored by the watermark. */
-internal fun durableSeqIgnored(seq: Long?, lastReplayedSeq: Long): Boolean =
-    seq != null && seq <= lastReplayedSeq
-
-/** Non-blank `call_id` of a tool event, or null (event ignored by
- *  its branch) when missing/blank. */
-internal fun eventCallId(event: JsonObject): String? =
-    event.stringOrNull("call_id")?.takeIf { it.isNotBlank() }
-
-/** Overflow stale-running probe gate: both quiet windows must have
- *  elapsed — no accepted live event and no overflow probe/marker
- *  within [quietMs]. A marker receipt stamps [lastProbeMs] (see the
- *  poll loop), so repeated markers keep deferring the probe by a
- *  full window instead of probing on every poll, without the
- *  marker itself counting as accepted-event liveness. */
-internal fun overflowProbeEligible(
-    nowMs: Long,
-    lastLiveEventMs: Long,
-    lastProbeMs: Long,
-    quietMs: Long,
-): Boolean =
-    nowMs - lastLiveEventMs >= quietMs && nowMs - lastProbeMs >= quietMs
-
-/** Maps one engine snapshot `tool` row; null when `call_id` is blank. */
-internal fun snapshotToolRun(item: TimelineItem.Tool): ToolRun? {
-    val callId = item.callId.takeIf { it.isNotBlank() } ?: return null
-    val name = item.name.takeIf { it.isNotBlank() } ?: "tool"
-    val args = if (item.arguments is kotlinx.serialization.json.JsonNull) {
-        ""
-    } else {
-        item.arguments.toString()
-    }
-    val ts = item.ts
-    return if (item.finished) {
-        ToolRun(
-            id = callId,
-            name = name,
-            args = args,
-            argsSummary = toolArgsSummary(args, name),
-            output = toolResultText(item.ok, item.content, item.error),
-            running = false,
-            isError = !item.ok,
-            truncated = item.truncated,
-            createdAt = ts,
-            // Snapshot `ts` is the call-site instant;
-            // `finished_at` (additive engine field) the result.
-            startedAt = ts,
-            // Additive engine field; absent on interrupted
-            // rows — fall back to call ts so duration
-            // arithmetic still yields a span.
-            finishedAt = item.finishedAt ?: ts,
-            editContextBefore = item.editContextBefore.orEmpty(),
-            editContextAfter = item.editContextAfter.orEmpty(),
-            detailsJson = (item.details as? JsonObject)?.toString().orEmpty(),
-            errorCode = item.error?.code?.name.orEmpty(),
-        )
-    } else {
-        ToolRun(
-            id = callId,
-            name = name,
-            args = args,
-            argsSummary = toolArgsSummary(args, name),
-            // Unfinished snapshot row: no invented
-            // "interrupted: <callId>" output text.
-            // finishedAt = call ts keeps span
-            // arithmetic defined; the pill guard
-            // suppresses the resulting 0ms span.
-            output = "",
-            running = false,
-            isError = true,
-            truncated = false,
-            createdAt = ts,
-            startedAt = ts,
-            finishedAt = ts,
-            errorCode = "Cancelled",
-        )
-    }
-}
-
-/** Live `tool.result` with no prior row/`tool.started`: no start
- *  instant exists, so startedAt stays null and createdAt/finishedAt
- *  both collapse to the result ts (or [fallbackTs]). */
-internal fun orphanToolResultRun(
-    callId: String,
-    knownName: String?,
-    knownArgs: String,
-    ok: Boolean,
-    truncated: Boolean,
-    text: String,
-    errorCode: String,
-    detailsJson: String,
-    editContextBefore: String,
-    editContextAfter: String,
-    ts: Long?,
-    fallbackTs: Long,
-    durationMs: Long? = null,
-): ToolRun {
-    val name = knownName?.takeIf { it.isNotBlank() } ?: "tool"
-    val finishedAt = ts ?: fallbackTs
-    val startedAt = durationMs?.let { (finishedAt - it).takeIf { d -> d > 0L } }
-    return ToolRun(
-        id = callId,
-        name = name,
-        args = knownArgs,
-        argsSummary = toolArgsSummary(knownArgs, name),
-        output = text,
-        running = false,
-        isError = !ok,
-        truncated = truncated,
-        createdAt = finishedAt,
-        startedAt = startedAt,
-        finishedAt = finishedAt,
-        editContextBefore = editContextBefore,
-        editContextAfter = editContextAfter,
-        detailsJson = detailsJson,
-        errorCode = errorCode,
-    )
-}
-
-/** Assistant-delta append: creates the streaming bubble (id from
- *  [newId]) when [existingId] is null, else appends to that message.
- *  Returns the new timeline and the id in use. */
-internal fun appendedAssistantDelta(
-    timeline: List<ChatTimelineItem>,
-    existingId: String?,
-    delta: String,
-    fallbackTs: Long,
-    newId: () -> String = { UUID.randomUUID().toString() },
-): Pair<List<ChatTimelineItem>, String> {
-    if (existingId == null) {
-        val id = newId()
-        val message = ChatMessage(
-            id = id,
-            role = "assistant",
-            text = delta,
-            streaming = true,
-            createdAt = fallbackTs,
-        )
-        return (timeline + ChatTimelineItem.Message(message)) to id
-    }
-    val index = timeline.indexOfFirst {
-        it is ChatTimelineItem.Message && it.message.id == existingId
-    }
-    if (index < 0) return timeline to existingId
-    val updated = timeline.toMutableList()
-    val entry = updated[index] as ChatTimelineItem.Message
-    updated[index] = entry.copy(
-        message = entry.message.copy(
-            text = entry.message.text + delta,
-            streaming = true,
-        ),
-    )
-    return updated to existingId
-}
-
-/** Sentinel the engine's snapshot parcel-budget elision substitutes
- *  for an attachment payload (`ELIDED_ATTACHMENT_DATA` in
- *  `domain.rs`): the `blob:` prefix is never valid base64, and the
- *  parser maps it to empty data while keeping the attachment shell,
- *  so thumbnails render their placeholder instead of attempting a
- *  bogus decode. Empty/missing data still skips the entry entirely. */
-internal const val ELIDED_ATTACHMENT_DATA = "blob:elided"
-
-internal fun parseAttachmentEntry(obj: JsonObject): UiAttachment? {
-    val kind = obj.stringOrNull("kind")?.takeIf { it.isNotBlank() } ?: return null
-    val mime = obj.stringOrNull("mime")?.takeIf { it.isNotBlank() } ?: return null
-    val rawData = obj.stringOrNull("data_base64").orEmpty()
-    if (rawData.isEmpty()) return null
-    val data = if (rawData == ELIDED_ATTACHMENT_DATA) "" else rawData
-    return UiAttachment(
-        kind = kind,
-        mime = mime,
-        name = obj.stringOrNull("name").orEmpty(),
-        dataBase64 = data,
-    )
-}
-
-private fun JsonObject.validTimestampOrNull(key: String = "ts"): Long? =
-    longOrNull(key)?.takeIf { it > 0L }
-
-private fun eventTimestamp(event: JsonObject): Long? =
-    event.validTimestampOrNull("ts")
-        ?: event.objectOrNull("data")?.validTimestampOrNull("ts")
-
-private fun nowMs(): Long = System.currentTimeMillis()
-
-internal data class AssistantUsage(
-    val inputTokens: Long? = null,
-    val outputTokens: Long? = null,
-    val cacheReadTokens: Long? = null,
-    val cacheWriteTokens: Long? = null,
-    val reasoningTokens: Long? = null,
-    val ttftMs: Long? = null,
-    val durationMs: Long? = null,
-    val cost: Double? = null,
-    val premiumRequests: Long? = null,
-)
-
-internal fun parseAssistantUsage(element: JsonElement?): AssistantUsage? {
-    val usage = element as? JsonObject ?: return null
-    return AssistantUsage(
-        inputTokens = usage.longOrNull("input_tokens"),
-        outputTokens = usage.longOrNull("output_tokens"),
-        cacheReadTokens = usage.longOrNull("cache_read_tokens"),
-        cacheWriteTokens = usage.longOrNull("cache_write_tokens"),
-        reasoningTokens = usage.longOrNull("reasoning_tokens"),
-        ttftMs = usage.longOrNull("ttft_ms") ?: usage.longOrNull("ttftMs"),
-        durationMs = usage.longOrNull("duration_ms") ?: usage.longOrNull("durationMs"),
-        cost = usage.doubleOrNull("cost"),
-        premiumRequests = usage.longOrNull("premium_requests") ?: usage.longOrNull("premiumRequests"),
-    )
-}
-
-private fun addOptionalTokens(current: Long?, delta: Long?): Long? =
-    if (delta == null) current else (current ?: 0L) + delta
-
 
 /**
  * Natural (numeric-aware) model-id ordering for the picker: digit runs

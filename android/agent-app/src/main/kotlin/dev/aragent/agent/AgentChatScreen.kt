@@ -59,7 +59,6 @@ import androidx.compose.material3.HorizontalDivider
 import dev.aragent.core.chatui.TurnDigestRow
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
@@ -84,11 +83,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import kotlin.math.roundToInt
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.JsonPrimitive
 import java.util.Date
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -99,14 +93,11 @@ import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatModelOption
 import dev.aragent.core.chatui.ChatStatusBar
 import dev.aragent.core.chatui.ChatTimelineItem
-import dev.aragent.core.chatui.ToolRun
 import dev.aragent.core.chatui.ChatTurnFooter
 import dev.aragent.core.chatui.LocalWorkspaceRoot
 import dev.aragent.core.chatui.LocalTickerMs
 import dev.aragent.core.chatui.FoldScrollCompensation
 import dev.aragent.core.chatui.LocalFoldScrollCompensation
-import dev.aragent.core.chatui.ChatTurnOutcome
-import dev.aragent.core.chatui.ChatTurnSummary
 import dev.aragent.core.chatui.MessageMenuActions
 import dev.aragent.core.chatui.ModelPickerSheet
 import dev.aragent.core.chatui.ToolExecutionCard
@@ -554,15 +545,7 @@ private fun ChatContent(
     // follow scroll, and a plain boolean would be cleared by whichever
     // finisher runs first while the other scroll is still in flight
     // (RevScrollVmA pass-2 blocker).
-    var programmaticScrollCount by remember { mutableStateOf(0) }
-    suspend fun withProgrammaticScroll(block: suspend () -> Unit) {
-        programmaticScrollCount++
-        try {
-            block()
-        } finally {
-            programmaticScrollCount--
-        }
-    }
+    val programmaticScrollGuard = remember { ProgrammaticScrollGuard() }
     // Keyed by session too: the scroll states above are recreated per
     // session via remember(sessionId), but listState persists across
     // switches (ChatContent stays composed) — without the session key
@@ -608,7 +591,7 @@ private fun ChatContent(
                 // Reverse layout: at the newest end = cannot scroll
                 // backward toward index 0.
                 atContentEnd = info.totalItemsCount > 0 && !listState.canScrollBackward,
-                isProgrammaticScroll = programmaticScrollCount > 0,
+                isProgrammaticScroll = programmaticScrollGuard.isProgrammatic,
                 bottomVisibleIndex = bottomVisible?.index ?: -1,
                 isDragged = isListDragged,
             )
@@ -652,15 +635,15 @@ private fun ChatContent(
             // at all; the compensation was a redundant approximate
             // scrollBy (priced at average row height instead of the
             // inserted rows' height), not a sign fix.
-            if (jumpSnapshot.isDragged) {
-                follow = false
-            } else if (!jumpSnapshot.isScrollInProgress &&
-                total > 0 && jumpSnapshot.atContentEnd
-            ) {
-                follow = true
-            }
+            follow = nextFollow(
+                prev = follow,
+                isDragged = jumpSnapshot.isDragged,
+                isScrollInProgress = jumpSnapshot.isScrollInProgress,
+                totalItemsCount = total,
+                atContentEnd = jumpSnapshot.atContentEnd,
+            )
             if (contentGrew && follow && !jumpSnapshot.isProgrammaticScroll) {
-                withProgrammaticScroll { listState.scrollToItem(0) }
+                programmaticScrollGuard.withProgrammaticScroll { listState.scrollToItem(0) }
             }
             showJumpToLatest = shouldShowJumpToLatest(
                 isLastItemFullyVisible = jumpSnapshot.isLastItemFullyVisible,
@@ -976,7 +959,7 @@ private fun ChatContent(
                                     first.index * (first.size.coerceAtLeast(1))
                                 } ?: 0
                             val durationMs = (distancePx * 0.45f).toInt().coerceIn(220, 900)
-                            withProgrammaticScroll {
+                            programmaticScrollGuard.withProgrammaticScroll {
                                 val estimate = remainingScrollEstimatePx(listState)
                                 if (estimate > 0f) {
                                     // Reverse layout: toward the newest
@@ -1251,7 +1234,7 @@ private fun ChatContent(
                 // append and the animation start must not read the
                 // growth as follow-eligible and instant-jump under the
                 // tween (RevScrollVmA pass-2 race).
-                if (animateOnSend) programmaticScrollCount++
+                if (animateOnSend) programmaticScrollGuard.begin()
                 viewModel.sendMessage()
                 if (animateOnSend) {
                     attachScope.launch {
@@ -1260,7 +1243,7 @@ private fun ChatContent(
                                 snapshotFlow { listState.layoutInfo.totalItemsCount }
                                     .first { it > sendBaseline }
                             } ?: return@launch
-                            withProgrammaticScroll {
+                            programmaticScrollGuard.withProgrammaticScroll {
                                 // One smooth action to the newest end.
                                 // The former estimate-based animateScrollBy
                                 // plus a clamped scrollBy snap stacked two
@@ -1269,7 +1252,7 @@ private fun ChatContent(
                                 listState.animateScrollToItem(0)
                             }
                         } finally {
-                            programmaticScrollCount--
+                            programmaticScrollGuard.end()
                         }
                     }
                 }
@@ -1628,84 +1611,7 @@ private fun TimelineNotice(message: ChatMessage) {
     }
 }
 
-internal sealed interface TimelineRow {
-    val key: String
 
-    @Immutable
-    data class Entry(
-        val entry: ChatTimelineItem,
-        val isLastAssistantText: Boolean = false,
-        /** Consecutive merged thinking parts for this entry (empty unless
-         *  the entry carries thinking); one stripe segment per part. */
-        val thinkingParts: List<String> = emptyList(),
-    ) : TimelineRow {
-        override val key: String get() = entry.key
-    }
-
-    @Immutable
-    data class TurnFooter(
-        val lastEntryKey: String,
-        val summary: ChatTurnSummary,
-        val tools: List<ToolRun> = emptyList(),
-    ) : TimelineRow {
-        override val key: String get() = "turn-meta-$lastEntryKey"
-    }
-
-    /** Actions digest wrapper for one run of consecutive tools, placed
-     *  at the run's position in the feed (live from the first tool).
-     *  Uniform from tool #1 — no type/key swap at tool #2 (audit Req3). */
-    @Immutable
-    data class TurnDigest(
-        val turnKey: String,
-        val summary: ChatTurnSummary,
-        val tools: List<ToolRun>,
-        /** Settled turn outcome drives the cancelled indicator/square
-         *  (audit Req8: per-tool any-match false-positives on
-         *  steering-skipped mid-turn tools). */
-        val outcome: ChatTurnOutcome = ChatTurnOutcome.Completed,
-    ) : TimelineRow {
-        override val key: String get() = "turn-digest-$turnKey"
-    }
-
-}
-
-private data class TodoUiItem(val content: String, val status: String, val phase: String = "", val phaseIndex: Int = 0, val blocker: String = "")
-
-private fun latestTodoItems(timeline: List<ChatTimelineItem>): List<TodoUiItem> {
-    val tool = timeline.lastOrNull {
-        it is ChatTimelineItem.Tool &&
-            it.tool.name.equals("todo", ignoreCase = true) &&
-            !it.tool.running &&
-            (it.tool.output.isNotBlank() || it.tool.detailsJson.isNotBlank())
-    } as? ChatTimelineItem.Tool ?: return emptyList()
-    val fromDetails = tool.tool.detailsJson.takeIf { it.isNotBlank() }?.let { text ->
-        runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull()
-    }?.takeIf { it["phases"] is JsonArray }
-    val root = fromDetails ?: run {
-        val start = tool.tool.output.indexOf('{')
-        val end = tool.tool.output.lastIndexOf('}')
-        if (start < 0 || end <= start) return emptyList()
-        runCatching {
-            Json.parseToJsonElement(tool.tool.output.substring(start, end + 1)) as? JsonObject
-        }.getOrNull() ?: return emptyList()
-    }
-    val phases = root["phases"] as? JsonArray ?: return emptyList()
-    val result = ArrayList<TodoUiItem>()
-    for ((phaseIndex, phase) in phases.withIndex()) {
-        val phaseObject = phase as? JsonObject ?: continue
-        val phaseName = (phaseObject["name"] as? JsonPrimitive)?.contentOrNull ?: ""
-        val tasks = phaseObject["tasks"] as? JsonArray ?: continue
-        for (task in tasks) {
-            val obj = task as? JsonObject ?: continue
-            val content = (obj["content"] as? JsonPrimitive)?.contentOrNull
-                ?.takeIf { it.isNotBlank() } ?: continue
-            val status = (obj["status"] as? JsonPrimitive)?.contentOrNull ?: "pending"
-            val blocker = (obj["blocker"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: ""
-            result += TodoUiItem(content = content, status = status, phase = phaseName, phaseIndex = phaseIndex, blocker = blocker)
-        }
-    }
-    return result
-}
 
 
 
@@ -1865,171 +1771,6 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, sessionKey: String = "", mo
     }
 }
 
-/** One layout snapshot for jump-pill decisions (reverse layout):
- *  whether the newest item (index 0, visual bottom) is at all visible
- *  / fully visible, its distance past the viewport end, and the
- *  viewport height — all from `layoutInfo` in one pass. Field names
- *  keep "last item" = newest-row semantics post-inversion. */
-private data class JumpSnapshot(
-    val isLastItemVisible: Boolean,
-    val isLastItemFullyVisible: Boolean,
-    val distanceFromBottomPx: Int,
-    val viewportHeightPx: Int,
-    val isScrollInProgress: Boolean = false,
-    /** Captured inside the snapshotFlow (snapshot state): newest end
-     *  at emission time. Reading listState.canScrollBackward live at
-     *  collect time raced the layout pass (audit Req3 cause 3). */
-    val atContentEnd: Boolean = false,
-    /** Programmatic-scroll flag captured inside the snapshot: the
-     *  collector must not read it live after jump/send finally-blocks
-     *  already reset it (conflated emission race). */
-    val isProgrammaticScroll: Boolean = false,
-    /** Index of the visually lowest laid-out visible item (-1 when
-     *  none); in reverse layout that is the minimum visible index.
-     *  The jump pill derives unseen-below from this snapshot state
-     *  instead of reading layoutInfo during composition: unseen rows
-     *  are indices below it. */
-    val bottomVisibleIndex: Int = -1,
-    /** User-drag flag captured inside the snapshot: drives the
-     *  follow machine (drag clears follow) without reading live
-     *  interaction state at collect time. */
-    val isDragged: Boolean = false,
-)
-
-/**
- * Jump-to-latest pill visibility with hysteresis. Root cause of pill
- * jitter at the list end: the old predicate keyed on "last item any part
- * visible", which flaps frame-to-frame while a fast fling crosses the
- * viewport edge (visible -> hidden -> visible). Fix: key on the last
- * item being *fully* visible, hold the previous state while a scroll is
- * in progress, and use a lower hide threshold once shown (quarter
- * viewport) than the show threshold (full viewport).
- */
-internal fun shouldShowJumpToLatest(
-    isLastItemFullyVisible: Boolean,
-    isLastItemVisible: Boolean,
-    distanceFromBottomPx: Int,
-    viewportHeightPx: Int,
-    totalItemsCount: Int,
-    isScrollInProgress: Boolean = false,
-    previouslyShown: Boolean = false,
-): Boolean {
-    if (viewportHeightPx <= 0 || totalItemsCount <= 0) return false
-    if (isScrollInProgress) return previouslyShown
-    if (isLastItemFullyVisible) return false
-    val distance = distanceFromBottomPx.coerceAtLeast(0)
-    val showThresholdPx = if (previouslyShown) viewportHeightPx / 4 else viewportHeightPx
-    return !isLastItemVisible || distance > showThresholdPx
-}
-
-/**
- * Stick-to-bottom pinned machine, evaluated on every scroll snapshot.
- * Rules (audit Req3, second pass):
- * - empty -> false.
- * - Viewport growth ([viewportGrew]: streaming dock hides on unpin,
- *   floating bars leave) preserves [prev] BEFORE proximity checks —
- *   layout alone must never re-pin (or unpin), including mid-drag
- *   emissions where proximity would otherwise win.
- * - Otherwise at content end -> true; distance <= enter -> true.
- * - Explicit user scroll (not programmatic) beyond ENTER clears the
- *   pin immediately — a drag ending in the dead zone must rest where
- *   the user left it (no snap-back yank on the next emission).
- * - Otherwise (idle snapshot): keep [prev] — in-place growth of the
- *   last row (streaming output, appended rows) must never unpin.
- *   Only an explicit user scroll unpins; proximity/at-end pins.
- * [isLastItemVisible], [stickExitPx], [contentGrew] and
- * [viewportShrank] are retained compatibility parameters
- * (pre-idle-semantics callers/tests); the idle path no longer
- * reads them (their old guard returned [prev], as idle does).
- */
-internal fun nextStickToBottom(
-    prev: Boolean,
-    distancePx: Int,
-    atContentEnd: Boolean,
-    hasItems: Boolean,
-    isLastItemVisible: Boolean = true,
-    isScrollInProgress: Boolean = false,
-    stickEnterPx: Int,
-    stickExitPx: Int,
-    programmaticScroll: Boolean = false,
-    contentGrew: Boolean = false,
-    viewportShrank: Boolean = false,
-    viewportGrew: Boolean = false,
-): Boolean {
-    if (!hasItems) return false
-    val userScrolling = isScrollInProgress && !programmaticScroll
-    // Viewport growth (streaming dock hides when the user unpins)
-    // drops distance/atContentEnd by layout alone — preserving prev
-    // prevents a dock-induced re-pin yank back to the bottom. The
-    // guard must precede proximity checks AND apply during active
-    // drags: the growth emission typically arrives mid-drag, where
-    // atContentEnd/distance<=enter would otherwise re-pin first.
-    if (viewportGrew) return prev
-    if (atContentEnd) return true
-    if (distancePx <= stickEnterPx) return true
-    if (userScrolling) return false
-    // in place (streaming tool output, merged thinking) pushes
-    // distance past exit without any user intent; only an active
-    // user scroll unpins (above).
-    return prev
-}
-
-/** Continuous fade peak for the composer scrim: 0 at the bottom,
- *  ramps to 1 over [fadePx] of distance-from-bottom. Drives the
- *  gradient alpha so pinned↔scrolled transitions ease instead of
- *  popping the gradient in/out. */
-internal fun scrimPeakAlphaFor(distancePx: Int, fadePx: Int, hasItems: Boolean): Float {
-    if (!hasItems || fadePx <= 0) return 0f
-    val t = (distancePx.coerceAtLeast(0).toFloat() / fadePx.toFloat()).coerceIn(0f, 1f)
-    return t * t * (3f - 2f * t)
-}
-
-/** True when the viewport shrank since the previous emission.
- *  [prevHeightPx] <= 0 (first emission) never counts as shrink. */
-internal fun isViewportShrink(prevHeightPx: Int, heightPx: Int): Boolean =
-    prevHeightPx > 0 && heightPx < prevHeightPx
-
-/** True when the viewport grew since the previous emission.
- *  [prevHeightPx] <= 0 (first emission) never counts as growth. */
-internal fun isViewportGrow(prevHeightPx: Int, heightPx: Int): Boolean =
-    prevHeightPx > 0 && heightPx > prevHeightPx
-
-/** Estimated px still below the viewport (reverse layout): the
- *  partially visible bottom row's overflow past the viewport end
- *  plus unseen rows below it (indices smaller than the bottom-most
- *  visible index) at the average visible row height.
- *  Used as the `animateScrollBy` magnitude toward the newest end —
- *  the interpolation must run 0→distance, so a huge sentinel value
- *  would spend the whole scroll on the first frame. Overshoot
- *  clamps at the content end. */
-internal fun remainingScrollEstimatePx(
-    listState: androidx.compose.foundation.lazy.LazyListState,
-): Float {
-    val info = listState.layoutInfo
-    val bottomVisible = info.visibleItemsInfo.firstOrNull() ?: return 0f
-    val avgSize = info.visibleItemsInfo.map { it.size }.average().toFloat().coerceAtLeast(1f)
-    return remainingScrollEstimatePx(
-        bottomVisibleIndex = bottomVisible.index,
-        bottomVisibleSize = bottomVisible.size,
-        bottomVisibleOffset = bottomVisible.offset,
-        viewportEndOffset = info.viewportEndOffset,
-        avgVisibleSizePx = avgSize,
-    )
-}
-
-/** Pure core of [remainingScrollEstimatePx]: partially visible bottom
- *  row overflow plus unseen rows below at the average visible height. */
-internal fun remainingScrollEstimatePx(
-    bottomVisibleIndex: Int,
-    bottomVisibleSize: Int,
-    bottomVisibleOffset: Int,
-    viewportEndOffset: Int,
-    avgVisibleSizePx: Float,
-): Float {
-    val partial = (bottomVisibleOffset + bottomVisibleSize - viewportEndOffset).coerceAtLeast(0)
-    val unseen = bottomVisibleIndex.coerceAtLeast(0)
-    return partial + unseen * avgVisibleSizePx
-}
 
 /** Last [maxLines] logical lines of [text], joined with `\n` (dock tail). */
 internal fun streamingTailLines(text: String, maxLines: Int = 12): String {
@@ -2045,322 +1786,6 @@ internal fun shouldPlayCompletionHaptic(workingStartedAtMs: Long?, nowMs: Long):
     val startedAtMs = workingStartedAtMs ?: return false
     return nowMs - startedAtMs >= 30_000L
 }
-/** One timeline entry after consecutive-thinking merging, with the
- *  thinking parts (one stripe segment each) it carries. */
-internal data class ThinkingSegment(
-    val entry: ChatTimelineItem,
-    val thinkingParts: List<String> = emptyList(),
-)
-
-private fun ChatTimelineItem.isThinkingOnlyEntry(): Boolean {
-    val message = (this as? ChatTimelineItem.Message)?.message ?: return false
-    return message.role == "assistant" && message.thinking.isNotBlank() && message.text.isBlank()
-}
-
-/**
- * Tool-run grouping: maximal runs of consecutive tool entries. Thinking-only
- * entries are skipped (non-breaking, not part of a run); any other entry
- * (assistant text included) breaks the run. Returns entry indices per run.
- */
-internal fun toolRunIndices(entries: List<ChatTimelineItem>): List<List<Int>> {
-    val runs = ArrayList<List<Int>>()
-    val current = ArrayList<Int>()
-    fun flush() {
-        if (current.isNotEmpty()) {
-            runs += current.toList()
-            current.clear()
-        }
-    }
-    entries.forEachIndexed { index, entry ->
-        when {
-            entry is ChatTimelineItem.Tool -> current += index
-            entry.isThinkingOnlyEntry() -> Unit
-            else -> flush()
-        }
-    }
-    flush()
-    return runs
-}
-
-/**
- * Merges consecutive thinking-only assistant messages into one entry whose
- * [ChatMessage.thinking] joins the parts with a blank line; the parts list
- * is preserved per segment for per-part rendering (stripes). Non-thinking
- * entries keep their own single thinking part (if any) on their segment.
- */
-internal fun mergeConsecutiveThinking(entries: List<ChatTimelineItem>): List<ThinkingSegment> {
-    val out = ArrayList<ThinkingSegment>(entries.size)
-    // Thinking-only entries merge into ONE segment per text-delimited
-    // phase: tool entries do not break the merge (a tool-heavy turn
-    // otherwise spawns a thinking block per step). The merged segment
-    // stays at the first thinking entry's position and keeps growing
-    // in place as later thinking-only entries arrive. Assistant or
-    // user text breaks the phase (reasoning after an answer is a new
-    // phase with its own block).
-    val pendingMessages = ArrayList<ChatMessage>()
-    var pendingIndex = -1
-    fun addThinking(message: ChatMessage) {
-        pendingMessages += message
-        val segment = ThinkingSegment(
-            ChatTimelineItem.Message(mergeThinkingMessages(pendingMessages)),
-            pendingMessages.map { it.thinking },
-        )
-        if (pendingIndex >= 0) {
-            out[pendingIndex] = segment
-        } else {
-            pendingIndex = out.size
-            out += segment
-        }
-    }
-    for (entry in entries) {
-        when {
-            entry.isThinkingOnlyEntry() -> addThinking((entry as ChatTimelineItem.Message).message)
-            entry is ChatTimelineItem.Tool -> {
-                out += ThinkingSegment(entry, emptyList())
-            }
-            else -> {
-                pendingMessages.clear()
-                pendingIndex = -1
-                val thinking = (entry as? ChatTimelineItem.Message)?.message?.thinking
-                out += ThinkingSegment(entry, if (!thinking.isNullOrBlank()) listOf(thinking) else emptyList())
-            }
-        }
-    }
-    return out
-}
-
-private fun mergeThinkingMessages(messages: List<ChatMessage>): ChatMessage {
-    if (messages.size == 1) return messages.first()
-    val first = messages.first()
-    fun sumLong(select: (ChatMessage) -> Long?): Long? {
-        var acc: Long? = null
-        for (message in messages) {
-            val value = select(message)
-            if (value != null) acc = (acc ?: 0L) + value
-        }
-        return acc
-    }
-    fun sumDouble(select: (ChatMessage) -> Double?): Double? {
-        var acc: Double? = null
-        for (message in messages) {
-            val value = select(message)
-            if (value != null) acc = (acc ?: 0.0) + value
-        }
-        return acc
-    }
-    // Phase-stable identity: ALWAYS the first message id. The feed
-    // filters by membership (thinkingParts size), never by this id,
-    // so the LazyColumn key must not flip first→streaming→first as
-    // deltas land (that disposed/recreated the row = flicker and
-    // lost ThinkingBlock saveable state).
-    return first.copy(
-        text = "",
-        thinking = messages.joinToString("\n\n") { it.thinking },
-        streaming = messages.any { it.streaming },
-        tokensIn = sumLong { it.tokensIn },
-        tokensOut = sumLong { it.tokensOut },
-        cacheRead = sumLong { it.cacheRead },
-        cacheWrite = sumLong { it.cacheWrite },
-        durationMs = sumLong { it.durationMs },
-        tokensPerSecond = null,
-        ttftMs = messages.firstNotNullOfOrNull { it.ttftMs },
-        cost = sumDouble { it.cost },
-        premiumRequests = sumLong { it.premiumRequests },
-        stopReason = messages.lastOrNull { it.stopReason != null }?.stopReason,
-        errorMessage = messages.lastOrNull { it.errorMessage != null }?.errorMessage,
-        turnId = messages.firstOrNull { it.turnId.isNotBlank() }?.turnId.orEmpty(),
-        model = messages.firstNotNullOfOrNull { it.model?.takeIf { model -> model.isNotBlank() } },
-        attachments = messages.flatMap { it.attachments },
-    )
-}
-/**
- * Splits a flat timeline into turns beginning at each user message. A turn's
- * metadata footer is emitted after its last entry once the turn is inactive.
- * Leading non-user entries share a leading turn so replayed/legacy timelines
- * still show their metadata.
- */
-internal fun buildTimelineRows(
-    timeline: List<ChatTimelineItem>,
-    running: Boolean,
-    summaries: List<UiTurnSummary> = emptyList(),
-): List<TimelineRow> {
-    if (timeline.isEmpty()) return emptyList()
-    val turns = ArrayList<MutableList<ChatTimelineItem>>()
-    var current = ArrayList<ChatTimelineItem>()
-    for (entry in timeline) {
-        val startsTurn = entry is ChatTimelineItem.Message && entry.message.role == "user"
-        if (startsTurn && current.isNotEmpty()) {
-            val segmentTurnId = current.firstOrNull {
-                it is ChatTimelineItem.Message && it.message.role == "user"
-            }?.let { (it as ChatTimelineItem.Message).message.turnId }.orEmpty()
-            val entryTurnId = (entry as? ChatTimelineItem.Message)?.message?.turnId.orEmpty()
-            // An absorbed steer journals its user.message into the running
-            // turn (same turnId): it continues the segment instead of
-            // splitting a new footer. Blank ids (legacy/optimistic) split
-            // as before.
-            if (
-                segmentTurnId.isBlank() ||
-                entryTurnId.isBlank() ||
-                entryTurnId != segmentTurnId
-            ) {
-                turns += current
-                current = ArrayList()
-            }
-        }
-        current += entry
-    }
-    if (current.isNotEmpty()) turns += current
-    val rows = ArrayList<TimelineRow>(timeline.size + turns.size)
-    turns.forEachIndexed { index, turn ->
-        val active = running && index == turns.lastIndex
-        val merged = mergeConsecutiveThinking(turn)
-        val entries = merged.map { it.entry }
-        val lastAssistantTextIndex = if (active) {
-            -1
-        } else {
-            entries.indices.lastOrNull { entryIndex ->
-                val candidate = entries[entryIndex] as? ChatTimelineItem.Message ?: return@lastOrNull false
-                candidate.message.isAssistantTurnMessage() &&
-                    candidate.message.text.isNotBlank() &&
-                    !candidate.message.streaming
-            } ?: -1
-        }
-        val backend = if (active) null else turn.firstOrNull {
-            it is ChatTimelineItem.Message && it.message.role == "user"
-        }?.let { (it as ChatTimelineItem.Message).message.turnId }
-            ?.takeIf { it.isNotBlank() }
-            ?.let { tid -> summaries.firstOrNull { it.turnId == tid } }
-        val segmentSummary = if (active) null else summarizeTurn(turn, backend)
-        val segmentTools = turn.filterIsInstance<ChatTimelineItem.Tool>().map { it.tool }
-        // Actions runs: consecutive tools (thinking-only entries do not
-        // break a run; assistant text does). Digest wrapper from tool #1
-        // (audit Req3): the old >=2 collapse swapped row type/key when
-        // the second tool arrived, destroying card #1 = flicker.
-        val runs = toolRunIndices(entries).filter { it.isNotEmpty() }
-        val digestByFirst = runs.associateBy { run -> run.first() }
-        val swallowed = runs.flatten().toSet()
-        entries.forEachIndexed { i, entry ->
-            digestByFirst[i]?.let { runIndices ->
-                val tools = runIndices.map { runIndex ->
-                    (entries[runIndex] as ChatTimelineItem.Tool).tool
-                }
-                rows += TimelineRow.TurnDigest(
-                    turnKey = tools.first().id,
-                    summary = segmentSummary ?: ChatTurnSummary(),
-                    tools = tools,
-                    outcome = segmentSummary?.outcome ?: ChatTurnOutcome.Completed,
-                )
-            }
-            if (i !in swallowed) {
-                rows += TimelineRow.Entry(
-                    entry,
-                    isLastAssistantText = i == lastAssistantTextIndex,
-                    thinkingParts = merged[i].thinkingParts,
-                )
-            }
-        }
-        if (!active) {
-            segmentSummary?.let { summary ->
-                rows += TimelineRow.TurnFooter(
-                    turn.last().key,
-                    summary,
-                    tools = segmentTools,
-                )
-            }
-        }
-    }
-    return rows
-}
-
-private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummary? = null): ChatTurnSummary? {
-    var startedAt: Long? = null
-    var finishedAt: Long? = null
-    var hasAssistant = false
-    var hasFailed = false
-    var hasCancelled = false
-    var hasInterrupted = false
-    var tokensIn: Long? = null
-    var tokensOut: Long? = null
-    var cacheRead: Long? = null
-    var cacheWrite: Long? = null
-    var requestDurationMs: Long? = null
-    var cost: Double? = null
-    var premiumRequests: Long? = null
-    fun record(ts: Long?) {
-        if (ts == null || ts <= 0L) return
-        val start = startedAt
-        if (start == null || ts < start) startedAt = ts
-        val finish = finishedAt
-        if (finish == null || ts > finish) finishedAt = ts
-    }
-    for (entry in entries) {
-        when (entry) {
-            is ChatTimelineItem.Message -> {
-                val message = entry.message
-                record(message.createdAt)
-                when {
-                    message.role == "status" -> hasFailed = true
-                    message.role == "cancel" -> {
-                        if (message.text.startsWith("interrupted", ignoreCase = true)) {
-                            hasInterrupted = true
-                        } else {
-                            hasCancelled = true
-                        }
-                    }
-                    message.isAssistantTurnMessage() -> {
-                        hasAssistant = true
-                        if (message.errorMessage != null || message.stopReason == "error") {
-                            hasFailed = true
-                        }
-                        message.tokensIn?.let { tokensIn = (tokensIn ?: 0L) + it }
-                        message.tokensOut?.let { tokensOut = (tokensOut ?: 0L) + it }
-                        message.cacheRead?.let { cacheRead = (cacheRead ?: 0L) + it }
-                        message.cacheWrite?.let { cacheWrite = (cacheWrite ?: 0L) + it }
-                        message.durationMs?.let { requestDurationMs = (requestDurationMs ?: 0L) + it }
-                        message.cost?.let { cost = (cost ?: 0.0) + it }
-                        message.premiumRequests?.let { premiumRequests = (premiumRequests ?: 0L) + it }
-                    }
-                }
-            }
-            is ChatTimelineItem.Tool -> {
-                record(entry.tool.createdAt)
-                record(entry.tool.finishedAt)
-            }
-            is ChatTimelineItem.BashResult -> Unit
-        }
-    }
-    if (!hasAssistant && startedAt == null && finishedAt == null) return null
-    val outcome = backend?.let { summary ->
-        when (summary.status) {
-            "completed" -> ChatTurnOutcome.Completed
-            "failed" -> ChatTurnOutcome.Failed
-            "cancelled" -> ChatTurnOutcome.Cancelled
-            "interrupted" -> ChatTurnOutcome.Interrupted
-            else -> null
-        }
-    } ?: when {
-        hasFailed -> ChatTurnOutcome.Failed
-        hasInterrupted -> ChatTurnOutcome.Interrupted
-        hasCancelled -> ChatTurnOutcome.Cancelled
-        else -> ChatTurnOutcome.Completed
-    }
-    return ChatTurnSummary(
-        startedAt = backend?.startedAt ?: startedAt,
-        finishedAt = backend?.finishedAt ?: finishedAt,
-        hasAssistant = hasAssistant,
-        tokensIn = backend?.tokensIn ?: tokensIn,
-        tokensOut = backend?.tokensOut ?: tokensOut,
-        cacheRead = backend?.cacheReadTokens ?: cacheRead,
-        cacheWrite = backend?.cacheWriteTokens ?: cacheWrite,
-        requestDurationMs = backend?.durationMs ?: requestDurationMs,
-        cost = backend?.cost ?: cost,
-        premiumRequests = backend?.premiumRequests ?: premiumRequests,
-        outcome = outcome,
-    )
-}
-
-private fun ChatMessage.isAssistantTurnMessage(): Boolean =
-    role != "user" && role != "status" && role != "cancel" && role != "compaction"
 
 internal fun shortSessionId(id: String): String =
     if (id.length <= 8) id else id.take(8)

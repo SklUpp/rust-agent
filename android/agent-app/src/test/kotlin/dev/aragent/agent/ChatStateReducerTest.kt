@@ -1,0 +1,110 @@
+package dev.aragent.agent
+
+import dev.aragent.core.chatui.ChatMessage
+import dev.aragent.core.chatui.ChatModelOption
+import dev.aragent.core.chatui.ChatTimelineItem
+import dev.aragent.core.chatui.ToolRun
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ChatStateReducerTest {
+
+    private fun msg(id: String, text: String = "", thinking: String = "", streaming: Boolean = false) =
+        ChatTimelineItem.Message(
+            ChatMessage(id = id, role = "assistant", text = text, thinking = thinking, streaming = streaming),
+        )
+
+    @Test
+    fun appendedReasoningCreatesThenAppends() {
+        val (created, id) = appendedAssistantReasoning(
+            timeline = emptyList(), existingId = null, delta = "think", fallbackTs = 7L,
+            newId = { "rid" },
+        )
+        assertEquals("rid", id)
+        val createdMsg = (created.single() as ChatTimelineItem.Message).message
+        assertEquals("think", createdMsg.thinking)
+        assertEquals("", createdMsg.text)
+        assertTrue(createdMsg.streaming)
+        assertEquals(7L, createdMsg.createdAt)
+
+        val (appended, sameId) = appendedAssistantReasoning(
+            timeline = created, existingId = id, delta = " more", fallbackTs = 8L,
+        )
+        assertEquals(id, sameId)
+        assertEquals("think more", (appended.single() as ChatTimelineItem.Message).message.thinking)
+    }
+
+    @Test
+    fun appendedReasoningWithMissingRowKeepsTimelineAndId() {
+        val timeline = listOf(msg("a", text = "x"))
+        val (result, id) = appendedAssistantReasoning(
+            timeline = timeline, existingId = "gone", delta = "d", fallbackTs = 1L,
+        )
+        assertEquals(timeline, result)
+        assertEquals("gone", id)
+    }
+
+    @Test
+    fun upsertToolAppendsThenReplacesById() {
+        val tool = ToolRun(id = "c1", name = "bash", args = "")
+        val appended = upsertTool(emptyList(), tool)
+        assertEquals(1, appended.size)
+
+        val updated = tool.copy(output = "out", running = false)
+        val replaced = upsertTool(appended, updated)
+        assertEquals(1, replaced.size)
+        assertEquals("out", (replaced.single() as ChatTimelineItem.Tool).tool.output)
+    }
+
+    @Test
+    fun finishStreamingClearsFlagAndDropRemovesUnfinalized() {
+        val timeline = listOf(msg("a", text = "hi", streaming = true), msg("b", text = "done"))
+        val finished = finishStreaming(timeline)
+        assertFalse((finished[0] as ChatTimelineItem.Message).message.streaming)
+        assertEquals(listOf("b"), dropUnfinalizedStreaming(timeline).map {
+            (it as ChatTimelineItem.Message).message.id
+        })
+    }
+
+    @Test
+    fun restoredDraftPrependsAndDeduplicates() {
+        assertEquals("one\n\ntwo", restoredDraft("", listOf("one", "two")))
+        assertEquals("one", restoredDraft("one", listOf("one")))
+        assertEquals("restored\n\ncurrent", restoredDraft("current", listOf("restored")))
+        assertEquals("current", restoredDraft("current", listOf("", "  ")))
+    }
+
+    @Test
+    fun withModelOptionsKeepsSelectionAndSurfacesEmptyList() {
+        val state = AgentChatUiState(models = listOf("a-1"), model = "a-1", error = "stale")
+        val opts = listOf(
+            ChatModelOption(provider = "p", modelId = "b-2"),
+            ChatModelOption(provider = "p", modelId = "a-1"),
+        )
+        val next = withModelOptions(state, opts)
+        assertEquals(listOf("a-1", "b-2"), next.models)
+        assertEquals("a-1", next.model)
+        assertEquals("stale", next.error)
+        assertFalse(next.modelsLoading)
+
+        val emptied = withModelOptions(state, emptyList())
+        assertEquals("", emptied.model)
+        assertEquals(NO_MODELS_ERROR, emptied.error)
+    }
+
+    @Test
+    fun reconciledQueueRestoresVanishedDraftAndCapsAttachments() {
+        val chip = UiQueuedPrompt(
+            promptId = "p1", text = "hello",
+            attachments = listOf(UiAttachment(kind = "image", mime = "image/png")),
+        )
+        val keep = UiQueuedPrompt(promptId = "p2", text = "stay")
+        val state = AgentChatUiState(queuedPrompts = listOf(chip, keep), input = "draft")
+        val next = reconciledQueueAfterCancel(state, listOf(keep))
+        assertEquals(listOf(keep), next.queuedPrompts)
+        assertEquals("hello\n\ndraft", next.input)
+        assertEquals(1, next.pendingAttachments.size)
+    }
+}

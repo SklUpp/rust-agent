@@ -1,0 +1,339 @@
+package dev.aragent.agent
+
+import android.util.Log
+import dev.aragent.core.json.doubleOrNull
+import dev.aragent.core.json.longOrNull
+import dev.aragent.core.json.objectOrNull
+import dev.aragent.core.json.stringOrNull
+import kotlinx.serialization.decodeFromJsonElement
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+
+/**
+ * Live-event decoding boundary extracted from the ViewModel. The
+ * typed RPC results already decode via `ProtocolDtos`; the live
+ * event stream stays JsonObject-backed (events arrive untyped from
+ * the bridge drain), so this unit owns: event-type classification
+ * (durable vs ephemeral), the delta/session/durable-seq fences,
+ * per-event scalar extraction (timestamps, call ids, usage, tool
+ * calls, attachments), RPC response error decoding, and the batch
+ * dispatch loop that coalesces assistant deltas and guards stale
+ * rewind batches before handing each event to the state's handler.
+ */
+internal val DURABLE_EVENT_TYPE_MARKERS = listOf(
+    "\"assistant.message\"",
+    "\"tool.result\"",
+    "\"turn.finished\"",
+    "\"user.message\"",
+    "\"session.compacted\"",
+)
+
+/** True for the five durable (journaled, watermarked) live kinds. */
+internal fun isDurableEventType(type: String): Boolean = when (type) {
+    "assistant.message", "tool.result", "turn.finished", "user.message", "session.compacted" -> true
+    // Everything else - including future durable kinds - is not
+    // watermarked on the live path, so an unhandled durable event is
+    // not silently marked seen. Add a new durable kind here together
+    // with its applyEvent branch and snapshot projection.
+    // session.renamed is deliberately excluded: its title arrives via
+    // session.list, not the timeline. session.rewound is excluded too:
+    // it is ephemeral and its target_seq is a dropped journal seq,
+    // not its own — watermarking it would poison the replay cursor.
+    // The session.rewind response path reloads the snapshot instead.
+    else -> false
+}
+
+/** Cheap raw-payload sniff: does this drained frame mention a durable kind? */
+internal fun looksDurablePayload(raw: String): Boolean =
+    DURABLE_EVENT_TYPE_MARKERS.any { raw.contains(it) }
+
+/** Pure assistant-delta fence: a delta is accepted only for the
+ *  active session while its turn is running and started. Extracted
+ *  from `canAcceptAssistantDelta` so the acceptance classes are
+ *  unit-testable without a ViewModel. */
+internal fun deltaFenceAccepts(
+    eventSessionId: String?,
+    activeSessionId: String?,
+    running: Boolean,
+    activeTurnStarted: Boolean,
+): Boolean =
+    activeSessionId != null &&
+        running &&
+        activeTurnStarted &&
+        eventSessionId == activeSessionId
+
+/** Pure session/suppression guard for non-delta live events:
+ *  ignored when suppressed, or when the event names a session other
+ *  than the active one. Session-less events are applyable to the
+ *  active session (not ignored) unless suppressed. */
+internal fun eventSessionIgnored(
+    eventSessionId: String?,
+    activeSessionId: String?,
+    suppressed: Boolean,
+): Boolean =
+    suppressed || (eventSessionId != null && eventSessionId != activeSessionId)
+
+/** Pure duplicate-seq check for durable live events: a seq at or
+ *  below the replay watermark was already applied; a missing seq is
+ *  never ignored by the watermark. */
+internal fun durableSeqIgnored(seq: Long?, lastReplayedSeq: Long): Boolean =
+    seq != null && seq <= lastReplayedSeq
+
+/** Non-blank `call_id` of a tool event, or null (event ignored by
+ *  its branch) when missing/blank. */
+internal fun eventCallId(event: JsonObject): String? =
+    event.stringOrNull("call_id")?.takeIf { it.isNotBlank() }
+
+/** True for the bridge's ephemeral overflow marker (no seq/session): its
+ *  dropped events are unrecoverable from the channel, so the caller resyncs
+ *  the session instead of rendering or watermarking the marker. */
+internal fun isBridgeOverflowEvent(event: JsonObject): Boolean = event.stringOrNull("type") == "bridge.overflow"
+
+/** [events] minus any bridge overflow markers, paired with whether any were
+ *  present. Returns the input list unchanged when the batch is marker-free. */
+internal fun stripBridgeOverflowMarkers(events: List<JsonObject>): Pair<List<JsonObject>, Boolean> {
+    if (events.none(::isBridgeOverflowEvent)) return events to false
+    return events.filterNot(::isBridgeOverflowEvent) to true
+}
+
+/** True only when the session.status result explicitly reports both
+ *  `active` and `matched` true: the probed session is the engine's
+ *  active session and its actor answered. A missing/undecodable
+ *  result (older engine without the signal, string-typed booleans)
+ *  is inconclusive and never confirms staleness — decoding enforces
+ *  the strictness the former JsonObject helpers checked by hand. */
+internal fun sessionStatusActiveMatch(result: SessionStatusResult?): Boolean =
+    result?.active == true && result?.matched == true
+
+/** Stale-running confirmation from a session.status result: an
+ *  active, matched actor reporting `running=false`. A plain
+ *  `running=false` without the active/match signal (mismatched or
+ *  no active session, unanswered actor, older engine) is
+ *  inconclusive, never stale. */
+internal fun sessionStatusConfirmsStale(result: SessionStatusResult?): Boolean =
+    sessionStatusActiveMatch(result) && result?.running == false
+
+/** Overflow stale-running probe gate: both quiet windows must have
+ *  elapsed — no accepted live event and no overflow probe/marker
+ *  within [quietMs]. A marker receipt stamps [lastProbeMs] (see the
+ *  poll loop), so repeated markers keep deferring the probe by a
+ *  full window instead of probing on every poll, without the
+ *  marker itself counting as accepted-event liveness. */
+internal fun overflowProbeEligible(
+    nowMs: Long,
+    lastLiveEventMs: Long,
+    lastProbeMs: Long,
+    quietMs: Long,
+): Boolean =
+    nowMs - lastLiveEventMs >= quietMs && nowMs - lastProbeMs >= quietMs
+
+private fun JsonObject.validTimestampOrNull(key: String = "ts"): Long? =
+    longOrNull(key)?.takeIf { it > 0L }
+
+/** Event instant: top-level `ts`, else nested `data.ts`; non-positive ignored. */
+internal fun eventTimestamp(event: JsonObject): Long? =
+    event.validTimestampOrNull("ts")
+        ?: event.objectOrNull("data")?.validTimestampOrNull("ts")
+
+internal data class AssistantUsage(
+    val inputTokens: Long? = null,
+    val outputTokens: Long? = null,
+    val cacheReadTokens: Long? = null,
+    val cacheWriteTokens: Long? = null,
+    val reasoningTokens: Long? = null,
+    val ttftMs: Long? = null,
+    val durationMs: Long? = null,
+    val cost: Double? = null,
+    val premiumRequests: Long? = null,
+)
+
+internal fun parseAssistantUsage(element: JsonElement?): AssistantUsage? {
+    val usage = element as? JsonObject ?: return null
+    return AssistantUsage(
+        inputTokens = usage.longOrNull("input_tokens"),
+        outputTokens = usage.longOrNull("output_tokens"),
+        cacheReadTokens = usage.longOrNull("cache_read_tokens"),
+        cacheWriteTokens = usage.longOrNull("cache_write_tokens"),
+        reasoningTokens = usage.longOrNull("reasoning_tokens"),
+        ttftMs = usage.longOrNull("ttft_ms") ?: usage.longOrNull("ttftMs"),
+        durationMs = usage.longOrNull("duration_ms") ?: usage.longOrNull("durationMs"),
+        cost = usage.doubleOrNull("cost"),
+        premiumRequests = usage.longOrNull("premium_requests") ?: usage.longOrNull("premiumRequests"),
+    )
+}
+
+internal fun addOptionalTokens(current: Long?, delta: Long?): Long? =
+    if (delta == null) current else (current ?: 0L) + delta
+
+/** One decoded tool call from an `assistant.message` payload. */
+internal data class ToolCallInfo(
+    val name: String,
+    val args: String,
+)
+
+internal fun parseToolCalls(element: JsonElement?): Map<String, ToolCallInfo> {
+    val array = element as? JsonArray ?: return emptyMap()
+    val result = linkedMapOf<String, ToolCallInfo>()
+    array.forEach { item ->
+        val obj = item as? JsonObject ?: return@forEach
+        val callId = obj.stringOrNull("id")?.takeIf { it.isNotBlank() } ?: return@forEach
+        val name = obj.stringOrNull("name")?.takeIf { it.isNotBlank() } ?: "tool"
+        val args = when (val arguments = obj["arguments"]) {
+            null -> ""
+            is JsonPrimitive -> arguments.contentOrNull.orEmpty()
+            else -> arguments.toString()
+        }
+        result[callId] = ToolCallInfo(name, args)
+    }
+    return result
+}
+
+/** Sentinel the engine's snapshot parcel-budget elision substitutes
+ *  for an attachment payload (`ELIDED_ATTACHMENT_DATA` in
+ *  `domain.rs`): the `blob:` prefix is never valid base64, and the
+ *  parser maps it to empty data while keeping the attachment shell,
+ *  so thumbnails render their placeholder instead of attempting a
+ *  bogus decode. Empty/missing data still skips the entry entirely. */
+internal const val ELIDED_ATTACHMENT_DATA = "blob:elided"
+
+internal fun parseAttachmentEntry(obj: JsonObject): UiAttachment? {
+    val kind = obj.stringOrNull("kind")?.takeIf { it.isNotBlank() } ?: return null
+    val mime = obj.stringOrNull("mime")?.takeIf { it.isNotBlank() } ?: return null
+    val rawData = obj.stringOrNull("data_base64").orEmpty()
+    if (rawData.isEmpty()) return null
+    val data = if (rawData == ELIDED_ATTACHMENT_DATA) "" else rawData
+    return UiAttachment(
+        kind = kind,
+        mime = mime,
+        name = obj.stringOrNull("name").orEmpty(),
+        dataBase64 = data,
+    )
+}
+
+/** Attachments from a timeline item, journal event, live
+ *  `user.message`, or `queue.list` entry (`attachments` additive
+ *  engine field; absent decodes to empty). Entries without a
+ *  usable kind/mime/data are skipped rather than rendered blank. */
+internal fun parseAttachments(element: JsonElement?): List<UiAttachment> {
+    val array = element as? JsonArray ?: return emptyList()
+    return array.mapNotNull { entry ->
+        (entry as? JsonObject)?.let { parseAttachmentEntry(it) }
+    }.take(MAX_PENDING_ATTACHMENTS)
+}
+
+/** Typed `result` decode: null when absent or malformed, so callers
+ *  keep their old missing-result fallback behavior. A malformed or
+ *  partially-signalled result (string-typed booleans, missing
+ *  required fields) fails decoding instead of being half-trusted. */
+internal inline fun <reified T> JsonObject.resultOrNull(): T? =
+    objectOrNull("result")?.let {
+        runCatching { Json.decodeFromJsonElement<T>(it) }.getOrNull()
+    }
+
+internal fun responseError(response: JsonObject): String {
+    val error = response.objectOrNull("error") ?: return "request failed".also {
+        Log.e("AragentAgent", "request failed: $it")
+    }
+    val code = error.stringOrNull("code")
+    val message = error.stringOrNull("message")
+    val result = listOfNotNull(code, message).joinToString(": ").ifBlank { "request failed" }
+    Log.e("AragentAgent", "request failed: $result")
+    return result
+}
+
+internal fun responseErrorCode(response: JsonObject): String? =
+    response.objectOrNull("error")?.stringOrNull("code")
+
+/** Builds the synthetic error response [sendRequest] falls back to on
+ *  an unparseable runtime reply (kept here so the ViewModel's request
+ *  helper stays a thin transport call). */
+internal fun invalidRuntimeResponse(): JsonObject = buildJsonObject {
+    put("ok", false)
+    putJsonObject("error") {
+        put("code", "Internal")
+        put("message", "invalid runtime response")
+    }
+}
+
+/**
+ * Batch dispatch boundary for live events. Owns the ordering rules
+ * the poll loop relies on — assistant deltas coalesce into one
+ * append, reasoning deltas flush pending text first, and stale
+ * (pre-rewind-epoch) batches are dropped wholesale — and delegates
+ * each accepted event to the host's state handler. Returns true when
+ * at least one event was accepted for the active session
+ * (fence-passing delta, or a handler apply that was not ignored);
+ * the poll loop uses this — never raw batch observation — as
+ * liveness for the stale-running quiet window.
+ */
+internal class ProtocolEventDecoder(
+    private val canAcceptDelta: (JsonObject) -> Boolean,
+    private val appendDelta: (String) -> Unit,
+    private val appendReasoning: (String) -> Unit,
+    private val isStaleBatch: (batchEpoch: Long, eventSessionId: String?) -> Boolean,
+    private val applyEvent: (JsonObject) -> Boolean,
+) {
+    fun applyEvents(events: List<JsonObject>, batchEpoch: Long): Boolean {
+        if (events.isEmpty()) return false
+        var acceptedAny = false
+
+        val deltaBuffer = StringBuilder()
+
+        fun flushDeltas() {
+            if (deltaBuffer.isEmpty()) return
+            val text = deltaBuffer.toString()
+            deltaBuffer.setLength(0)
+            appendDelta(text)
+        }
+        for (event in events) {
+            val type = event.stringOrNull("type")
+            if (type == "assistant.delta") {
+                if (!canAcceptDelta(event)) {
+                    flushDeltas()
+                    continue
+                }
+                acceptedAny = true
+                val delta = event.stringOrNull("text").orEmpty()
+                if (delta.isNotEmpty()) deltaBuffer.append(delta)
+                continue
+            }
+            if (type == "assistant.reasoning_delta") {
+                flushDeltas()
+                if (canAcceptDelta(event)) {
+                    acceptedAny = true
+                    val delta = event.stringOrNull("text").orEmpty()
+                    if (delta.isNotEmpty()) appendReasoning(delta)
+                }
+                continue
+            }
+            flushDeltas()
+            val eventSession = event.stringOrNull("session_id")
+            if (isStaleBatch(batchEpoch, eventSession)) {
+                // Batch was drained before suppression began (parsed
+                // during suspension): its events — durable
+                // (assistant.message, tool.result, …) and ephemeral
+                // (approval.requested, ask.requested, turn.started, …)
+                // alike — predate the rewind reload and must not be
+                // applied on top of it. Pre-rewind approval/ask would
+                // otherwise surface after unsuppress. Every event
+                // reaching this guard from a mismatched-epoch batch is
+                // pre-bump for the target session: assistant.delta /
+                // reasoning_delta are consumed with `continue` above
+                // (fenced by canAcceptDelta), and the only other delta is tool.arguments_delta, whose handler
+                // has no seq fence — exempting it would let a stale
+                // pre-rewind fragment create a phantom preview row.
+                continue
+            }
+            if (applyEvent(event)) acceptedAny = true
+        }
+        flushDeltas()
+        return acceptedAny
+    }
+}
