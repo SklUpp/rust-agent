@@ -988,7 +988,7 @@ fun ToolExecutionCard(
     val providedPresentations = LocalToolPresentations.current
     val providedPresentation = providedPresentations[tool.id]
         .takeIf { tool.id.isNotEmpty() }
-    val effectiveInList = inList || providedPresentations.isNotEmpty()
+    val effectiveInList = inList || LocalInActionsList.current
     val customAnswerPrefix = stringResource(R.string.tool_ask_custom_answer)
     val presentation = remember(
         tool.name,
@@ -1443,7 +1443,7 @@ fun ToolExecutionCard(
     Box(modifier = Modifier.fillMaxWidth()) {
         UnifiedBlockCard(
             borderColor = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant,
-            bordered = !effectiveInList,
+            bordered = !effectiveInList || failed,
             containerFill = if (effectiveInList && expanded) {
                 MaterialTheme.colorScheme.surfaceContainerLow
             } else {

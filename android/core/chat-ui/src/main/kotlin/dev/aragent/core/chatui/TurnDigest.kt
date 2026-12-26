@@ -110,6 +110,11 @@ internal data class TurnDigestResult(
 internal val LocalToolPresentations =
     compositionLocalOf<Map<String, ToolPresentation>> { emptyMap() }
 
+/** True only around the multi-tool body of a [TurnDigestRow]: children
+ *  inside an actions list drop their external border and use the
+ *  list-child fill. Single-tool fast paths stay standalone (false). */
+internal val LocalInActionsList = compositionLocalOf { false }
+
 internal fun summarizeTurnDigest(
     tools: List<ToolRun>,
     durationMs: Long? = null,
@@ -130,6 +135,7 @@ internal fun summarizeTurnDigestWithPresentations(
     readFilesLabel: (Int) -> String = { count -> if (count == 1) "1 file" else "$count files" },
     grepMatchesLabel: (Int) -> String = { count -> if (count == 1) "1 match" else "$count matches" },
     grepSkippedLabel: (Int) -> String = { count -> "$count skipped" },
+    customAnswerLabel: (String) -> String = { text -> "✓ Custom answer: $text" },
 ): TurnDigestResult {
     var reads = 0
     var searches = 0
@@ -162,6 +168,7 @@ internal fun summarizeTurnDigestWithPresentations(
                 readFilesLabel = readFilesLabel,
                 grepMatchesLabel = grepMatchesLabel,
                 grepSkippedLabel = grepSkippedLabel,
+                customAnswerLabel = customAnswerLabel,
             )
         } else {
             null
@@ -320,12 +327,14 @@ fun TurnDigestRow(
     // presentation renders the identical header. Resources join the
     // keys so a locale change rebuilds instead of serving stale plurals.
     val resources = LocalContext.current.resources
-    val digestResult = remember(tools, resources) {
+    val customAnswerPrefix = stringResource(R.string.tool_ask_custom_answer)
+    val digestResult = remember(tools, resources, customAnswerPrefix) {
         summarizeTurnDigestWithPresentations(
             tools = tools,
             readFilesLabel = { count -> resources.getQuantityString(R.plurals.tool_read_files_count, count, count) },
             grepMatchesLabel = { count -> resources.getQuantityString(R.plurals.tool_grep_matches_count, count, count) },
             grepSkippedLabel = { count -> resources.getQuantityString(R.plurals.tool_grep_skipped_count, count, count) },
+            customAnswerLabel = { text -> "$customAnswerPrefix $text" },
         )
     }
     val digest = digestResult.digest
@@ -443,6 +452,7 @@ fun TurnDigestRow(
             // template (ChatToolCards.kt), not by this list.
             CompositionLocalProvider(
                 LocalToolPresentations provides digestResult.presentations,
+                LocalInActionsList provides true,
             ) {
                 Box(
                     modifier = Modifier
