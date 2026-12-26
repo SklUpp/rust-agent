@@ -1,5 +1,7 @@
 package dev.aragent.agent
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /** One capped drain batch: [events] in emission order, [hasMore] when the
@@ -14,6 +16,9 @@ interface AgentRuntime {
     suspend fun drainEvents(): EventBatch
     suspend fun setForeground(active: Boolean)
     suspend fun close()
+
+    /** Fired once when a fire-and-forget router start settles. */
+    val routerStartSettled: Flow<Unit> get() = emptyFlow()
 
     /**
      * Loopback router management only: never proxies remote URLs and never
@@ -31,17 +36,17 @@ interface AgentRuntime {
      * Returns the local loopback management secret for the in-app router panel
      * only. Callers must never persist it in UI state, logs, or chat payloads.
      */
-    fun managementSecret(): String
+    suspend fun managementSecret(): String = ""
 
     /** Whether the user-entered OpenCode Go plugin key is set (value never exposed). */
-    fun openCodeKeyPresent(): Boolean
+    suspend fun openCodeKeyPresent(): Boolean = false
 
     /** Persists (or clears, when blank) the OpenCode Go plugin key. */
-    fun setOpenCodeKey(value: String)
+    suspend fun setOpenCodeKey(value: String) = Unit
 
     /** Last opened session id persisted for cold-start reopen; null when unset. */
-    fun lastOpenedSessionId(): String? = null
+    suspend fun lastOpenedSessionId(): String? = null
 
     /** Persists [id] as the last opened session (clears when blank or null). */
-    fun setLastOpenedSessionId(id: String?) = Unit
+    suspend fun setLastOpenedSessionId(id: String?) = Unit
 }

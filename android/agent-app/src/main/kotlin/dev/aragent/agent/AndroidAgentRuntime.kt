@@ -20,8 +20,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -81,6 +84,7 @@ internal fun isTransactionTooLarge(error: Throwable): Boolean {
  */
 internal class AndroidAgentRuntime(
     context: Context,
+    private val preferences: AgentPreferences,
 ) : AgentRuntime {
     private val appContext = context.applicationContext
     private val stateMutex = Mutex()
@@ -92,14 +96,13 @@ internal class AndroidAgentRuntime(
     // for readiness internally). Guarded by stateMutex.
     private val routerStartScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var routerStartJob: Job? = null
-    // Invoked when the fire-and-forget router start settles (success or
+    // Emitted when the fire-and-forget router start settles (success or
     // failure) so the VM can refresh status/models without a startup gate.
-    @Volatile
-    var onRouterStartSettled: (() -> Unit)? = null
+    private val _routerStartSettled = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    override val routerStartSettled: Flow<Unit> = _routerStartSettled.asSharedFlow()
 
-    private val sessionPrefs by lazy {
-        appContext.getSharedPreferences(PREFS_LAST_SESSION, Context.MODE_PRIVATE)
-    }
+    private fun credentials(): RouterCredentials =
+        RouterCredentials.from(preferences.routerKeysStore)
 
     // Guarded by stateMutex: close() is idempotent, connect() reopens.
     @Volatile
@@ -112,8 +115,6 @@ internal class AndroidAgentRuntime(
 
     @Volatile
     private var desiredForeground = false
-
-    private val secretLock = Any()
 
     @Volatile
     private var lastManagementSecret: String? = null
@@ -131,10 +132,11 @@ internal class AndroidAgentRuntime(
             var started = false
             var bound = false
             try {
-                val credentials = RouterCredentials.from(appContext)
-                val apiKey = credentials.apiKey
-                val managementSecret = credentials.managementSecret
+                val credentials = credentials()
+                val apiKey = credentials.apiKey()
+                val managementSecret = credentials.managementSecret()
                 lastManagementSecret = managementSecret
+                val openCodeKeyValue = credentials.openCodeKey()
 
                 val newClient = RouterClient(appContext)
                 client = newClient
@@ -150,7 +152,7 @@ internal class AndroidAgentRuntime(
                 routerStartJob = routerStartScope.launch {
                     val raw = runCatching {
                         newClient.start(
-                            RouterConfigs.build(stateDir, apiKey, managementSecret, port = AGENT_ROUTER_PORT, openCodeKey = credentials.openCodeKey),
+                            RouterConfigs.build(stateDir, apiKey, managementSecret, port = AGENT_ROUTER_PORT, openCodeKey = openCodeKeyValue),
                         )
                     }.getOrElse { failure ->
                         if (failure is CancellationException) throw failure
@@ -163,7 +165,7 @@ internal class AndroidAgentRuntime(
                         }.getOrNull()
                         NativeLog.w("router start returned error status: ${status ?: "unknown"}")
                     }
-                    onRouterStartSettled?.invoke()
+                    _routerStartSettled.tryEmit(Unit)
                 }
                 currentCoroutineContext().ensureActive()
 
@@ -332,17 +334,18 @@ internal class AndroidAgentRuntime(
             ?: return@withContext routerUnavailable()
         try {
             if (!isRouterLeaseCurrent(lease)) return@withContext routerUnavailable()
-            val credentials = RouterCredentials.from(appContext)
+            val credentials = credentials()
+            val managementSecret = credentials.managementSecret()
             val stateDir = File(appContext.filesDir, "router").apply { mkdirs() }
             val config = RouterConfigs.build(
                 stateDir,
-                credentials.apiKey,
-                credentials.managementSecret,
+                credentials.apiKey(),
+                managementSecret,
                 port = AGENT_ROUTER_PORT,
-                openCodeKey = credentials.openCodeKey,
+                openCodeKey = credentials.openCodeKey(),
             )
             if (!isRouterLeaseCurrent(lease)) return@withContext routerUnavailable()
-            lastManagementSecret = credentials.managementSecret
+            lastManagementSecret = managementSecret
             val raw = lease.client.start(config)
             if (!isRouterLeaseCurrent(lease)) return@withContext routerUnavailable()
             if (isRouterFailurePayload(raw)) {
@@ -387,34 +390,25 @@ internal class AndroidAgentRuntime(
         val generation: Long,
     )
 
-    override fun managementSecret(): String {
+    override suspend fun managementSecret(): String {
         lastManagementSecret?.let { return it }
-        return synchronized(secretLock) {
-            lastManagementSecret?.let { return@synchronized it }
-            RouterCredentials.from(appContext).managementSecret.also { secret ->
-                lastManagementSecret = secret
-            }
+        return withContext(Dispatchers.IO) {
+            credentials().managementSecret().also { lastManagementSecret = it }
         }
     }
 
-    override fun openCodeKeyPresent(): Boolean =
-        RouterCredentials.from(appContext).openCodeKey.isNotBlank()
-
-    override fun setOpenCodeKey(value: String) {
-        RouterCredentials.from(appContext).setOpenCodeKey(value)
+    override suspend fun openCodeKeyPresent(): Boolean = withContext(Dispatchers.IO) {
+        credentials().openCodeKey().isNotBlank()
     }
 
-    override fun lastOpenedSessionId(): String? =
-        sessionPrefs.getString(KEY_LAST_SESSION, null)?.takeIf { it.isNotBlank() }
+    override suspend fun setOpenCodeKey(value: String) {
+        withContext(Dispatchers.IO) { credentials().setOpenCodeKey(value) }
+    }
 
-    override fun setLastOpenedSessionId(id: String?) {
-        val editor = sessionPrefs.edit()
-        if (id.isNullOrBlank()) {
-            editor.remove(KEY_LAST_SESSION)
-        } else {
-            editor.putString(KEY_LAST_SESSION, id)
-        }
-        editor.apply()
+    override suspend fun lastOpenedSessionId(): String? = preferences.lastOpenedSessionId()
+
+    override suspend fun setLastOpenedSessionId(id: String?) {
+        preferences.setLastOpenedSessionId(id)
     }
 
     private fun isRouterFailurePayload(raw: String): Boolean {
@@ -462,7 +456,5 @@ internal class AndroidAgentRuntime(
 
     private companion object {
         const val CONNECT_TIMEOUT_MS = 10_000L
-        const val PREFS_LAST_SESSION = "agent_last_session"
-        const val KEY_LAST_SESSION = "last_session_id"
     }
 }

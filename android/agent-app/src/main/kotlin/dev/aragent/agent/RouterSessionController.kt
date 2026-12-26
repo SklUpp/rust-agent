@@ -5,6 +5,7 @@ import dev.aragent.core.routerui.RouterErrorCodes
 import dev.aragent.core.routerui.RouterStatusParser
 import dev.aragent.core.routerui.RouterStatusSnapshot
 import dev.aragent.core.routerui.RouterUiState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -39,10 +40,27 @@ internal class RouterSessionController(
     @Volatile
     private var cachedManagementSecret: String? = null
 
-    /** Primes the secret cache after (re)connect, mirroring the old
-     *  ViewModel `start()` warm-up call. */
-    fun primeManagementSecretCache() {
-        cachedManagementSecret = runCatching { runtime.managementSecret() }.getOrNull()
+    @Volatile
+    private var cachedOpenCodeKeyPresent: Boolean? = null
+
+    /** Primes the secret caches after (re)connect, mirroring the old
+     *  ViewModel `start()` warm-up call. Failures leave caches unset;
+     *  the async open flow re-reads [AgentRuntime.openCodeKeyPresent]. */
+    suspend fun primeSecretCaches() {
+        cachedManagementSecret = try {
+            runtime.managementSecret()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+        cachedOpenCodeKeyPresent = try {
+            runtime.openCodeKeyPresent()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /** Disconnect/teardown fence: bump the generation and cancel any
@@ -55,17 +73,31 @@ internal class RouterSessionController(
     }
 
     fun openProviders() {
-        val snapshot = state.value
-        if (snapshot.connecting || !snapshot.connected || snapshot.running || snapshot.sessionBusy) return
+        if (!canNavigateToProviders(state.value)) return
         routerPollJob?.cancel()
         routerPollJob = null
         cancelRouterRefresh()
-        routerGeneration++
+        val generation = ++routerGeneration
         state.update {
             it.copy(
-                providerOpen = true,
-                router = RouterUiState(expectedPort = AGENT_ROUTER_PORT, openCodeKeyPresent = runtime.openCodeKeyPresent()),
+                destination = AppDestination.Providers,
+                router = RouterUiState(
+                    expectedPort = AGENT_ROUTER_PORT,
+                    openCodeKeyPresent = cachedOpenCodeKeyPresent ?: false,
+                ),
             )
+        }
+        scope.launch {
+            val present = runtime.openCodeKeyPresent()
+            cachedOpenCodeKeyPresent = present
+            if (generation != routerGeneration) return@launch
+            state.update { current ->
+                if (current.destination == AppDestination.Providers) {
+                    current.copy(router = current.router.copy(openCodeKeyPresent = present))
+                } else {
+                    current
+                }
+            }
         }
         refreshRouterStatus()
     }
@@ -75,29 +107,32 @@ internal class RouterSessionController(
         routerPollJob?.cancel()
         routerPollJob = null
         cancelRouterRefresh()
-        state.update { it.copy(providerOpen = false) }
+        state.update { it.dismissProvidersDestination() }
     }
 
-    fun providerManagementSecret(): String {
-        return runtime.managementSecret().also { cachedManagementSecret = it }
-    }
+    suspend fun providerManagementSecret(): String =
+        runtime.managementSecret().also { cachedManagementSecret = it }
 
     fun saveOpenCodeKey(value: String) {
-        runtime.setOpenCodeKey(value)
-        state.update {
-            it.copy(router = it.router.copy(openCodeKeyPresent = runtime.openCodeKeyPresent()))
+        scope.launch {
+            runtime.setOpenCodeKey(value)
+            val present = runtime.openCodeKeyPresent()
+            cachedOpenCodeKeyPresent = present
+            state.update { it.copy(router = it.router.copy(openCodeKeyPresent = present)) }
+            // Go side compares the env-key fingerprint with the running
+            // instance's (router.go startRouterPayload) and restarts on
+            // mismatch, so re-running start here applies the new key now
+            // instead of waiting for a manual restart.
+            if (state.value.router.running) startRouter()
         }
-        // Go side compares the env-key fingerprint with the running
-        // instance's (router.go startRouterPayload) and restarts on
-        // mismatch, so re-running start here applies the new key now
-        // instead of waiting for a manual restart.
-        if (state.value.router.running) startRouter()
     }
 
     fun clearOpenCodeKey() {
-        runtime.setOpenCodeKey("")
-        state.update {
-            it.copy(router = it.router.copy(openCodeKeyPresent = false))
+        scope.launch {
+            runtime.setOpenCodeKey("")
+            val present = runtime.openCodeKeyPresent()
+            cachedOpenCodeKeyPresent = present
+            state.update { it.copy(router = it.router.copy(openCodeKeyPresent = present)) }
         }
     }
 
@@ -110,13 +145,13 @@ internal class RouterSessionController(
             val raw = runtime.routerStatus().getOrNull()
             val snapshot = raw?.let(::parseRouterSnapshot)
             if (refreshToken != routerRefreshToken || generation != routerGeneration) return@launch
-            if (!state.value.providerOpen) return@launch
+            if (state.value.destination != AppDestination.Providers) return@launch
             if (snapshot == null) {
                 state.update { current ->
                     if (
                         refreshToken != routerRefreshToken ||
                         generation != routerGeneration ||
-                        !current.providerOpen
+                        current.destination != AppDestination.Providers
                     ) {
                         current
                     } else {
@@ -280,7 +315,7 @@ internal class RouterSessionController(
             if (
                 refreshToken != routerRefreshToken ||
                 generation != routerGeneration ||
-                !current.providerOpen
+                current.destination != AppDestination.Providers
             ) {
                 current
             } else {

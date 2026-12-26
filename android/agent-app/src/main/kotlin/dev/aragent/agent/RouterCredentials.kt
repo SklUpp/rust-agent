@@ -1,83 +1,99 @@
 package dev.aragent.agent
 
-import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import java.io.IOException
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
-/** Per-install loopback router credentials sealed with an Android Keystore key. */
-internal class RouterCredentials private constructor(
-    private val preferences: android.content.SharedPreferences,
+/**
+ * Per-install loopback router credentials sealed with an Android Keystore
+ * key. The [store] holds only `iv:ciphertext` blobs (never plaintext)
+ * and is accessed only from the UI process via [AgentPreferences];
+ * every operation is suspending so no Keystore/DataStore work runs on
+ * the main thread. Plaintexts are cached in memory under [mutex].
+ */
+internal class RouterCredentials(
+    private val store: DataStore<Preferences>,
 ) {
-    private val lock = Any()
+    private val mutex = Mutex()
     private val memory = mutableMapOf<String, String>()
 
-    val apiKey: String get() = synchronized(lock) { readOrCreate(KEY_API) }
+    suspend fun apiKey(): String = mutex.withLock { readOrCreateLocked(KEY_API) }
 
-    val managementSecret: String get() = synchronized(lock) { readOrCreate(KEY_MANAGEMENT) }
+    suspend fun managementSecret(): String = mutex.withLock { readOrCreateLocked(KEY_MANAGEMENT) }
 
     /** User-entered OpenCode Go plugin key; empty when unset (never auto-generated). */
-    val openCodeKey: String get() = synchronized(lock) { readStored(KEY_OPENCODE_GO) }
+    suspend fun openCodeKey(): String = mutex.withLock { readStoredLocked(KEY_OPENCODE_GO) }
 
-    fun setOpenCodeKey(value: String) {
-        synchronized(lock) {
+    suspend fun setOpenCodeKey(value: String) {
+        mutex.withLock {
             val trimmed = value.trim()
             if (trimmed.isEmpty()) {
-                memory.remove(KEY_OPENCODE_GO)
-                if (!preferences.edit().remove(KEY_OPENCODE_GO).commit()) {
+                memory.remove(KEY_OPENCODE_GO.name)
+                try {
+                    store.edit { it.remove(KEY_OPENCODE_GO) }
+                } catch (error: IOException) {
                     Log.w(TAG, "credential clear persist failed")
                 }
             } else {
-                memory[KEY_OPENCODE_GO] = trimmed
+                memory[KEY_OPENCODE_GO.name] = trimmed
                 runCatching { encrypt(trimmed) }.onSuccess { encrypted ->
-                    persist(KEY_OPENCODE_GO, encrypted)
+                    persistLocked(KEY_OPENCODE_GO, encrypted)
                 }
             }
         }
     }
 
-    private fun readOrCreate(key: String): String {
-        memory[key]?.let { return it }
-        preferences.getString(key, null)?.let { stored ->
+    private suspend fun readOrCreateLocked(key: Preferences.Key<String>): String {
+        memory[key.name]?.let { return it }
+        store.data.first()[key]?.let { stored ->
             decrypt(stored)?.takeIf { it.isNotBlank() }?.let { plain ->
-                memory[key] = plain
+                memory[key.name] = plain
                 return plain
             }
         }
         val generated = newKey()
-        memory[key] = generated
+        memory[key.name] = generated
         runCatching { encrypt(generated) }.onSuccess { encrypted ->
-            persist(key, encrypted)
+            persistLocked(key, encrypted)
         }
         return generated
     }
 
-    private fun persist(key: String, encrypted: String) {
-        if (!preferences.edit().putString(key, encrypted).commit()) {
-            Log.w(TAG, "credential persist failed for $key")
+    private suspend fun persistLocked(key: Preferences.Key<String>, encrypted: String) {
+        try {
+            store.edit { it[key] = encrypted }
+        } catch (error: IOException) {
+            Log.w(TAG, "credential persist failed for ${key.name}")
         }
     }
-    private fun readStored(key: String): String {
-        memory[key]?.let { return it }
-        val stored = preferences.getString(key, null) ?: return ""
+
+    private suspend fun readStoredLocked(key: Preferences.Key<String>): String {
+        memory[key.name]?.let { return it }
+        val stored = store.data.first()[key] ?: return ""
         val plain = decrypt(stored)?.takeIf { it.isNotBlank() } ?: return ""
-        memory[key] = plain
+        memory[key.name] = plain
         return plain
     }
 
-
     companion object {
-        private const val PREFERENCES = "agent_router_keys"
-        private const val KEY_API = "api_key"
-        private const val KEY_MANAGEMENT = "management_secret"
-        private const val KEY_OPENCODE_GO = "opencode_go_key"
+        private val KEY_API = stringPreferencesKey("api_key")
+        private val KEY_MANAGEMENT = stringPreferencesKey("management_secret")
+        private val KEY_OPENCODE_GO = stringPreferencesKey("opencode_go_key")
         private const val TAG = "RouterCredentials"
         private const val KEYSTORE = "AndroidKeyStore"
         private const val ALIAS = "aragent_router_keys"
@@ -86,11 +102,9 @@ internal class RouterCredentials private constructor(
         @Volatile
         private var instance: RouterCredentials? = null
 
-        fun from(context: Context): RouterCredentials =
+        fun from(store: DataStore<Preferences>): RouterCredentials =
             instance ?: synchronized(this) {
-                instance ?: RouterCredentials(
-                    context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE),
-                ).also { instance = it }
+                instance ?: RouterCredentials(store).also { instance = it }
             }
 
         fun newKey(random: SecureRandom = SecureRandom()): String {

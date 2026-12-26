@@ -8,6 +8,7 @@
 
     <application
         android:allowBackup="false"
+        android:name=".AragentApplication"
         android:label="Aragent"
         android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"

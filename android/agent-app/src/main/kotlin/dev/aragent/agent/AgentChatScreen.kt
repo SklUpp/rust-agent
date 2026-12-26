@@ -224,7 +224,7 @@ fun AgentChatScreen(
     ) {
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = !state.providerOpen && !state.connecting,
+        gesturesEnabled = state.destination != AppDestination.Providers && !state.connecting,
         drawerContent = {
             AgentSidebar(
                 state = state,
@@ -253,7 +253,7 @@ fun AgentChatScreen(
         Scaffold(
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         ) { padding ->
-        BackHandler(enabled = state.providerOpen) {
+        BackHandler(enabled = state.destination == AppDestination.Providers) {
             viewModel.closeProviders()
         }
         Column(
@@ -263,7 +263,7 @@ fun AgentChatScreen(
                 .consumeWindowInsets(padding)
                 .imePadding(),
         ) {
-            if (state.providerOpen) {
+            if (state.destination == AppDestination.Providers) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     Row(
                         modifier = Modifier
@@ -295,15 +295,14 @@ fun AgentChatScreen(
                         )
                     }
                     var managementKey by remember { mutableStateOf<String?>(null) }
-                    LaunchedEffect(state.providerOpen, state.router.status, state.connected, state.connecting) {
-                        // Keystore/prefs read must not run in composition on
-                        // the main thread. Keep the last loaded key until the
-                        // refresh lands: RouterScreen only sends it with the
-                        // initial/reload WebView loads, so an empty-key first
-                        // frame would bake in unauthenticated headers.
-                        managementKey = withContext(Dispatchers.IO) {
-                            viewModel.providerManagementSecret()
-                        }
+                    LaunchedEffect(state.destination, state.router.status, state.connected, state.connecting) {
+                        // Secret read is suspending and runs off the main
+                        // thread inside the runtime. Keep the last loaded
+                        // key until the refresh lands: RouterScreen only
+                        // sends it with the initial/reload WebView loads,
+                        // so an empty-key first frame would bake in
+                        // unauthenticated headers.
+                        managementKey = viewModel.providerManagementSecret()
                     }
                     val loadedManagementKey = managementKey
                     if (loadedManagementKey != null) {
@@ -389,7 +388,7 @@ fun AgentChatScreen(
                 }
             }
         }
-        if (state.sessionsOpen) {
+        if (state.destination == AppDestination.Sessions) {
             SessionsSheet(
                 state = state,
                 viewModel = viewModel,

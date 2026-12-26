@@ -9,7 +9,8 @@ import dev.aragent.core.ui.AragentTheme
 
 class MainActivity : ComponentActivity() {
     private val viewModel: AgentChatViewModel by lazy {
-        ViewModelProvider(this, AgentChatViewModel.factory(applicationContext))[
+        val runtime = (application as AragentApplication).runtime
+        ViewModelProvider(this, AgentChatViewModel.factory(runtime))[
             AgentChatViewModel::class.java
         ]
     }

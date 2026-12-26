@@ -1,6 +1,5 @@
 package dev.aragent.core.chatui
 
-import android.content.Context
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -41,8 +40,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Immutable
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import androidx.compose.runtime.rememberCoroutineScope
+import android.util.Log
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import dev.aragent.core.ui.LoadingRow
 import dev.aragent.core.ui.ListRowItem
 import dev.aragent.core.ui.LocalAragentDimensTokens
@@ -54,8 +56,7 @@ import dev.aragent.core.ui.formatTokens
 
 internal const val MODEL_PICKER_PREFS = "model_picker"
 internal const val MODEL_PICKER_RECENT_CAP = 5
-private const val MODEL_PICKER_KEY_FAVORITES = "favorites"
-private const val MODEL_PICKER_KEY_RECENTS = "recents"
+private const val TAG = "ModelPickerSheet"
 
 /** Picker identity for a model: the modelId the select callback receives. */
 internal fun modelPickerKey(model: ChatModelOption): String = model.modelId.trim()
@@ -148,19 +149,21 @@ fun ModelPickerSheet(
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     val context = LocalContext.current
-    val prefs = remember(context) {
-        context.applicationContext.getSharedPreferences(MODEL_PICKER_PREFS, Context.MODE_PRIVATE)
-    }
+    val preferences = remember(context) { ModelPickerPreferences(context) }
     var favorites by remember { mutableStateOf(emptySet<String>()) }
     var recents by remember { mutableStateOf(emptyList<String>()) }
     var prefsLoaded by remember { mutableStateOf(false) }
-    LaunchedEffect(prefs) {
-        // First SharedPreferences access can block on the on-disk load;
-        // keep it off the main thread. Handlers below ignore input until
-        // prefsLoaded so a tap cannot be overwritten by the pending load.
-        val (loadedFavorites, loadedRecents) = withContext(Dispatchers.IO) {
-            prefs.getStringSet(MODEL_PICKER_KEY_FAVORITES, null)?.toSet().orEmpty() to
-                decodeModelIds(prefs.getString(MODEL_PICKER_KEY_RECENTS, null))
+    LaunchedEffect(preferences) {
+        // DataStore load is async off the main thread. Handlers below
+        // ignore input until prefsLoaded so a tap cannot be overwritten
+        // by the pending load.
+        val (loadedFavorites, loadedRecents) = try {
+            preferences.load()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: IOException) {
+            Log.w(TAG, "model picker preferences load failed")
+            emptySet<String>() to emptyList<String>()
         }
         favorites = loadedFavorites
         recents = loadedRecents
@@ -174,11 +177,18 @@ fun ModelPickerSheet(
         rankModelsForSearch(models, query, currentModel, favorites, recents)
     }
     val filteredModels = if (searching) rankedModels else groups.favorites + groups.recents + groups.all
+    val scope = rememberCoroutineScope()
     val handleSelect = { model: ChatModelOption ->
         if (prefsLoaded) {
             val updated = addRecentModel(recents, model.modelId)
             recents = updated
-            prefs.edit().putString(MODEL_PICKER_KEY_RECENTS, encodeModelIds(updated)).apply()
+            scope.launch {
+                try {
+                    preferences.saveRecents(updated)
+                } catch (_: IOException) {
+                    Log.w(TAG, "model picker recents persist failed")
+                }
+            }
             onSelect(model)
         }
     }
@@ -186,7 +196,13 @@ fun ModelPickerSheet(
         if (prefsLoaded) {
             val updated = toggleFavoriteModel(favorites, model.modelId)
             favorites = updated
-            prefs.edit().putStringSet(MODEL_PICKER_KEY_FAVORITES, updated).apply()
+            scope.launch {
+                try {
+                    preferences.saveFavorites(updated)
+                } catch (_: IOException) {
+                    Log.w(TAG, "model picker favorites persist failed")
+                }
+            }
         }
     }
 

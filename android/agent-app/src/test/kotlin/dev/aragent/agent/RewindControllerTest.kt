@@ -32,9 +32,9 @@ class RewindControllerTest {
         override suspend fun routerStatus(): Result<String> = Result.success("")
         override suspend fun startRouter(): Result<String> = Result.success("")
         override suspend fun stopRouter(): Result<Int> = Result.success(0)
-        override fun managementSecret(): String = ""
-        override fun openCodeKeyPresent(): Boolean = false
-        override fun setOpenCodeKey(value: String) = Unit
+        override suspend fun managementSecret(): String = ""
+        override suspend fun openCodeKeyPresent(): Boolean = false
+        override suspend fun setOpenCodeKey(value: String) = Unit
     }
 
     @Test

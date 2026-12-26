@@ -1,6 +1,5 @@
 package dev.aragent.agent
 
-import android.content.Context
 import android.util.Log
 import android.util.Base64
 import androidx.lifecycle.ViewModel
@@ -191,9 +190,8 @@ data class AgentChatUiState(
     val askSubmitting: Boolean = false,
     val sessions: List<UiSession> = emptyList(),
     val sessionsLoading: Boolean = false,
-    val sessionsOpen: Boolean = false,
+    val destination: AppDestination = AppDestination.Chat,
     val sessionBusy: Boolean = false,
-    val providerOpen: Boolean = false,
     val router: RouterUiState = RouterUiState(expectedPort = AGENT_ROUTER_PORT),
     val error: String? = null,
     val phase: UiPhase = UiPhase.Starting,
@@ -331,8 +329,8 @@ class AgentChatViewModel(
 
 
     init {
-        (runtime as? AndroidAgentRuntime)?.onRouterStartSettled = {
-            viewModelScope.launch {
+        viewModelScope.launch {
+            runtime.routerStartSettled.collect {
                 refreshRouterStatus()
                 fetchModelOptions().fold(
                     onSuccess = { options -> routerSession.applyModelOptions(options) },
@@ -355,20 +353,20 @@ class AgentChatViewModel(
     }
 
     fun openSessions() {
-        if (_state.value.connecting || _state.value.running || _state.value.sessionBusy) return
-        _state.update { it.copy(sessionsOpen = true, sessionsLoading = true) }
+        if (!canNavigateToSessions(_state.value)) return
+        _state.update { it.copy(destination = AppDestination.Sessions, sessionsLoading = true) }
         refreshSessions()
     }
 
     fun closeSessions() {
-        _state.update { it.copy(sessionsOpen = false) }
+        _state.update { it.dismissSessionsDestination() }
     }
 
     fun openProviders() = routerSession.openProviders()
 
     fun closeProviders() = routerSession.closeProviders()
 
-    fun providerManagementSecret(): String = routerSession.providerManagementSecret()
+    suspend fun providerManagementSecret(): String = routerSession.providerManagementSecret()
 
     fun saveOpenCodeKey(value: String) = routerSession.saveOpenCodeKey(value)
 
@@ -428,7 +426,7 @@ class AgentChatViewModel(
         pollJob?.cancel()
         pollJob = null
         routerSession.invalidate()
-        runtimeScope.launch { runtime.close() }
+        runtimeScope.launch(NonCancellable) { runtime.close() }
     }
 
     override fun onCleared() {
@@ -443,11 +441,11 @@ class AgentChatViewModel(
                 sessionInfo = UiSessionInfo(),
             )
         }
-        (runtime as? AndroidAgentRuntime)?.onRouterStartSettled = null
+
         pollJob?.cancel()
         pollJob = null
         routerSession.invalidate()
-        runtimeScope.launch(NonCancellable) { runtime.close() }
+
         runtimeScope.cancel()
         super.onCleared()
     }
@@ -670,7 +668,6 @@ class AgentChatViewModel(
                 askSubmitting = false,
                 running = false,
                 cancelling = false,
-                sessionsOpen = false,
                 sessionInfo = UiSessionInfo(
                     workspace = header.workspace,
                     createdAt = header.createdAt,
@@ -719,7 +716,7 @@ class AgentChatViewModel(
                     )
                 },
                 phase = UiPhase.Ready,
-            )
+            ).dismissSessionsDestination()
         }
         fetchSessions()
     }
@@ -1439,7 +1436,6 @@ class AgentChatViewModel(
                 timeline = emptyList(),
                 queuedPrompts = emptyList(),
                 sessions = emptyList(),
-                sessionsOpen = false,
                 sessionsLoading = false,
                 sessionBusy = false,
                 running = false,
@@ -1456,7 +1452,7 @@ class AgentChatViewModel(
                 contextPercent = null,
                 sessionStats = null,
                 turnSummaries = emptyList(),
-            )
+            ).dismissSessionsDestination()
         }
         val connected = runtime.connect()
         if (connected.isFailure) {
@@ -1470,9 +1466,7 @@ class AgentChatViewModel(
             }
             return
         }
-        withContext(Dispatchers.IO) {
-            routerSession.primeManagementSecretCache()
-        }
+        routerSession.primeSecretCaches()
         fetchModelOptions().fold(
             onSuccess = { options -> routerSession.applyModelOptions(options) },
             onFailure = { failure ->
@@ -1603,7 +1597,6 @@ class AgentChatViewModel(
                 askSubmitting = false,
                 running = false,
                 cancelling = false,
-                sessionsOpen = false,
                 sessionInfo = UiSessionInfo(
                     workspace = header.workspace,
                     createdAt = header.createdAt,
@@ -1618,7 +1611,7 @@ class AgentChatViewModel(
                 contextPercent = null,
                 input = "",
                 pendingAttachments = emptyList(),
-            )
+            ).dismissSessionsDestination()
         }
         fetchSessions()
     }
@@ -1869,7 +1862,7 @@ class AgentChatViewModel(
         val active = state.running ||
             state.approval != null ||
             state.ask != null ||
-            state.providerOpen ||
+            state.destination == AppDestination.Providers ||
             state.sessionBusy
         return if (active) POLL_INTERVAL_MS else POLL_INTERVAL_IDLE_MS
     }
@@ -1894,7 +1887,6 @@ class AgentChatViewModel(
                 ask = null,
                 askSubmitting = false,
                 sessionsLoading = false,
-                sessionsOpen = false,
                 sessionInfo = it.sessionInfo.copy(
                     lastSeq = -1L,
                     interruptedCalls = 0,
@@ -1903,7 +1895,7 @@ class AgentChatViewModel(
                 phase = UiPhase.Disconnected,
                 error = "server connection lost",
                 timeline = finishStreaming(it.timeline),
-            )
+            ).dismissSessionsDestination()
         }
     }
 
@@ -2724,11 +2716,11 @@ class AgentChatViewModel(
         private const val MAX_ARGS_PREVIEW_CHARS = 8_192
         private const val TAG = "AragentAgent"
 
-        fun factory(context: Context): ViewModelProvider.Factory =
+        fun factory(runtime: AgentRuntime): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                    return AgentChatViewModel(AndroidAgentRuntime(context)) as T
+                    return AgentChatViewModel(runtime) as T
                 }
             }
     }
