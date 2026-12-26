@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -62,6 +63,8 @@ import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentColors
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentIcons
+import dev.aragent.core.ui.BlockRole
+import dev.aragent.core.ui.BlockSlot
 import dev.aragent.core.ui.MarkdownText
 import dev.aragent.core.ui.StatusPill
 import dev.aragent.core.ui.StatusTone
@@ -397,10 +400,7 @@ fun AssistantMessageCard(
                     // invisible until jump-to-latest/finalization.
                     val dockCarriesText = compact && message.streaming && message.thinking.isNotEmpty()
                     if (!dockCarriesText) {
-                        MarkdownText(
-                            text = message.text,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        AssistantTextBlock(text = message.text)
                     }
                 }
 
@@ -436,6 +436,27 @@ fun AssistantMessageCard(
         )
     }
 }
+}
+
+/** Bare §1.3 container for one assistant text segment: a single
+ *  transparent [BlockRole.Meta] slot with zero inset (the card column
+ *  above already supplies padding), no border/fill/collapse, wrapping
+ *  by width. [dev.aragent.core.ui.BlockStack] is deliberately not used:
+ *  its 14dp clip would notch first/last glyphs and code corners at
+ *  this zero inset, and its subcompose pass would tax every streamed
+ *  token. Code/table blocks inside [MarkdownText] stay native
+ *  horizontally-scrolling containers within the flow. */
+@Composable
+private fun AssistantTextBlock(text: String) {
+    BlockSlot(
+        role = BlockRole.Meta,
+        contentPadding = PaddingValues(0.dp),
+    ) {
+        MarkdownText(
+            text = text,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 }
 
 @Composable
