@@ -1024,7 +1024,7 @@ fun ToolExecutionCard(
     val displayName = toolDisplayName(tool.name)
     val isRead = spec.bodyKind == ToolBodyKind.Read
     val isTodo = spec.bodyKind == ToolBodyKind.Todo
-    val isAsk = tool.name.equals("ask", ignoreCase = true)
+    val isAsk = spec.bodyKind == ToolBodyKind.Ask
     val isEditFamily = spec.bodyKind == ToolBodyKind.DiffEdit || spec.bodyKind == ToolBodyKind.AstEdit
     val useMultiEdit = presentation.editFiles.size > 1 ||
         (spec.bodyKind == ToolBodyKind.AstEdit && presentation.editFiles.isNotEmpty())
@@ -1063,7 +1063,8 @@ fun ToolExecutionCard(
     // Compact header meta restored from the pre-unification header:
     // Meta tokens (glob count, grep matches/skipped labels) plus any
     // Value token the collapsed container does not already show
-    // (glob/grep path), plus the bash/shell `cd <dir> &&` prefix.
+    // (search-tool paths, per spec.showHeaderValueTokens), plus the
+    // shell `cd <dir> &&` prefix from commandCwd (shell tools only).
     // Meta folds INTO the weighted facts text (same single-line
     // clipped slot): an unweighted meta segment could squeeze the
     // weighted facts and the 48dp chevron (measured first, always
@@ -1072,16 +1073,15 @@ fun ToolExecutionCard(
     val headerMetaText = if (isRead || isTodo || isEditFamily) {
         null
     } else {
-        val toolLower = tool.name.lowercase()
         val parts = ArrayList<String>()
-        if ((toolLower == "bash" || toolLower == "shell") && presentation.commandCwd.isNotBlank()) {
+        if (presentation.commandCwd.isNotBlank()) {
             parts += "cd ${presentation.commandCwd} &&"
         }
         for (token in presentation.headerTokens) {
             when (token.kind) {
                 HeaderTokenKind.Meta -> token.text.takeIf { it.isNotBlank() }?.let { parts += it }
                 HeaderTokenKind.Value -> {
-                    if (toolLower in setOf("glob", "grep", "ast_grep", "web_fetch") &&
+                    if (spec.showHeaderValueTokens &&
                         token.text.isNotBlank() && token.text !in collapsedText
                     ) {
                         parts += token.text
@@ -1906,6 +1906,7 @@ private fun TodoBodyView(
     val spacing = LocalAragentSpacingTokens.current
     val dimmedColor = MaterialTheme.colorScheme.onSurfaceVariant
     val successColor = LocalStatusColors.current.success
+    val workspaceRoot = LocalWorkspaceRoot.current
     val allLines = remember(presentation.primaryText) { splitVerbatimLines(withoutTodoRemainingItemsSection(presentation.primaryText)) }
     val visibleLines = visibleVerbatimLines(allLines, keepTail = true, cap = TOOL_INLINE_LINE_CAP)
     var showFull by remember(presentation.primaryText) { mutableStateOf(false) }
@@ -1982,7 +1983,6 @@ private fun TodoBodyView(
                 state == TodoLineState.DoneJustNow -> successColor
                 else -> color
             }
-            val rootPrefix = LocalWorkspaceRoot.current.trimEnd('/')
             val statusString = todoIconStatus(line, state)
             Row(
                 modifier = Modifier
@@ -1997,7 +1997,7 @@ private fun TodoBodyView(
                     TodoStatusIcon(status = statusString)
                 }
                 Text(
-                    text = todoDisplayLine(line).let { if (rootPrefix.isBlank()) it else it.replace("$rootPrefix/", "") }.ifEmpty { " " },
+                    text = todoDisplayText(line, workspaceRoot),
                     style = AragentMono.label.copy(
                         textDecoration = if (!isTodoErrorLine(line) && state == TodoLineState.DoneJustNow) {
                             TextDecoration.LineThrough
@@ -2310,7 +2310,7 @@ private fun DiffLinesView(
     val effectiveGaps: Map<Int, Int> = if (onGapExpanded != null) gapExpanded else internalGaps
     val gapSnapshot = effectiveGaps.toMap()
     val rows = remember(lines, foldContext, gapSnapshot) {
-        if (foldContext) diffDisplayRows(lines, gapSnapshot) else lines.map { DiffDisplayRow.Line(it) }
+        if (foldContext) diffDisplayRows(lines, gapSnapshot) else lines.mapIndexed { index, line -> DiffDisplayRow.Line(line, index) }
     }
     val expandGap: (Int) -> Unit = { index ->
         if (onGapExpanded != null) {
@@ -2319,8 +2319,23 @@ private fun DiffLinesView(
             internalGaps[index] = (internalGaps[index] ?: 0) + DIFF_GAP_EXPAND_STEP
         }
     }
+    val gutterDigits = remember(lines, lineNumbers) { diffGutterDigits(lines, lineNumbers) }
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val gutterWidth = remember(gutterDigits, textMeasurer, density) {
+        val digitWidthDp = with(density) {
+            textMeasurer.measure(
+                text = AnnotatedString("0"),
+                style = AragentMono.label,
+                overflow = TextOverflow.Clip,
+                softWrap = false,
+                maxLines = 1,
+                constraints = Constraints(),
+            ).size.width.toDp()
+        }
+        maxOf(32.dp, digitWidthDp * (gutterDigits + 1) + 8.dp)
+    }
     Column(modifier = if (softWrap) modifier.fillMaxWidth() else modifier) {
-        var lineIndex = 0
         rows.forEach { row ->
             when (row) {
                 is DiffDisplayRow.Gap -> {
@@ -2345,8 +2360,7 @@ private fun DiffLinesView(
                 }
                 is DiffDisplayRow.Line -> {
                     val line = row.line
-                    val displayNumber = lineNumbers?.getOrNull(lineIndex) ?: line.number
-                    lineIndex += 1
+                    val displayNumber = diffRowDisplayNumber(row, lineNumbers)
                     val isHeader = isDiffHunkHeader(line)
                     val sign = if (isHeader) {
                         ""
@@ -2383,7 +2397,7 @@ private fun DiffLinesView(
                                 style = AragentMono.label,
                                 color = syntax.gutter,
                                 softWrap = false,
-                                modifier = Modifier.width(32.dp),
+                                modifier = Modifier.width(gutterWidth),
                             )
                         }
                         Text(

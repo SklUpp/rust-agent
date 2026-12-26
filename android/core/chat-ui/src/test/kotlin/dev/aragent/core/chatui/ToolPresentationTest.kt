@@ -1181,6 +1181,62 @@ class ToolPresentationTest {
         )
     }
 
+    @Test
+    fun diffDisplayRowsFoldedGapPreservesSourceIndexAndDisplayNumber() {
+        val lines = listOf(DiffLine("+new", DiffKind.Added, number = "40")) +
+            (1..20).map { DiffLine("c$it", DiffKind.Context, number = it.toString()) } +
+            listOf(DiffLine("-old", DiffKind.Removed, number = "39"))
+        val numbers = diffLineNumbers(lines)
+        val lineRows = diffDisplayRows(lines).filterIsInstance<DiffDisplayRow.Line>()
+        // Folded c5..c16 stay hidden; kept rows keep original indexes.
+        assertEquals(listOf(0, 1, 2, 3, 4, 17, 18, 19, 20, 21), lineRows.map { it.sourceIndex })
+        val c17 = lineRows.first { it.line.text == "c17" }
+        assertEquals(17, c17.sourceIndex)
+        // Rendered-row counting would look up index 5 ("5"); source
+        // indexing renders the real display number.
+        assertEquals("17", diffRowDisplayNumber(c17, numbers))
+        assertEquals("40", diffRowDisplayNumber(lineRows.first(), numbers))
+
+        // Gap expansion reveals more rows without shifting indexes.
+        val expanded = diffDisplayRows(lines, gapExpanded = mapOf(0 to 5))
+            .filterIsInstance<DiffDisplayRow.Line>()
+        assertEquals(
+            listOf(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 17, 18, 19, 20, 21),
+            expanded.map { it.sourceIndex },
+        )
+        assertEquals("17", diffRowDisplayNumber(expanded.first { it.line.text == "c17" }, numbers))
+
+        // Pure context run: indexes skip the hidden span.
+        val pure = diffDisplayRows(ctxRun(20)).filterIsInstance<DiffDisplayRow.Line>()
+        assertEquals(listOf(0, 1, 2, 3, 16, 17, 18, 19), pure.map { it.sourceIndex })
+
+        // Short runs stay sequential.
+        val short = diffDisplayRows(
+            listOf(DiffLine("+new", DiffKind.Added)) + ctxRun(8) +
+                listOf(DiffLine("-old", DiffKind.Removed)),
+        ).filterIsInstance<DiffDisplayRow.Line>()
+        assertEquals((0..9).toList(), short.map { it.sourceIndex })
+    }
+
+    @Test
+    fun diffGutterDigitsUsesWidestNumberWithTwoDigitMinimum() {
+        assertEquals(2, diffGutterDigits(emptyList()))
+        assertEquals(2, diffGutterDigits(listOf(DiffLine("a", DiffKind.Context))))
+        assertEquals(2, diffGutterDigits(listOf(DiffLine("a", DiffKind.Context, number = "9"))))
+        assertEquals(2, diffGutterDigits(listOf(DiffLine("a", DiffKind.Context, number = "42"))))
+        assertEquals(5, diffGutterDigits(listOf(DiffLine("a", DiffKind.Context, number = "12345"))))
+        // lineNumbers override wins over embedded numbers, both ways.
+        val lines = listOf(
+            DiffLine("a", DiffKind.Context, number = "12345"),
+            DiffLine("b", DiffKind.Context, number = "7"),
+        )
+        assertEquals(2, diffGutterDigits(lines, listOf("7", "8")))
+        assertEquals(5, diffGutterDigits(lines, listOf(null, "99999")))
+        // Hunk headers never widen the gutter.
+        val headerOnly = listOf(DiffLine("@@ -12345,1 +12345,1 @@", DiffKind.Context))
+        assertEquals(2, diffGutterDigits(headerOnly, listOf("12345")))
+    }
+
     // ---- elapsed labels: sub-second shown as ms ----
 
     @Test
@@ -1483,5 +1539,20 @@ class ToolPresentationTest {
         assertEquals("src/a.kt", "/ws/src/a.kt".withoutWorkspaceRoot("/ws"))
         assertEquals("/ws2/a", "/ws2/a".withoutWorkspaceRoot("/ws"))
         assertEquals("", "/ws".withoutWorkspaceRoot("/ws"))
+        assertEquals("src/a.kt", "/ws/src/a.kt".withoutWorkspaceRoot("/ws/"))
+        assertEquals("/ws/src/a.kt", "/ws/src/a.kt".withoutWorkspaceRoot(""))
+        // Root "/" leaves the path unchanged (trimmed prefix is empty).
+        assertEquals("/ws/src/a.kt", "/ws/src/a.kt".withoutWorkspaceRoot("/"))
+        assertEquals("src/a.kt", "src/a.kt".withoutWorkspaceRoot("/ws"))
+    }
+
+    @Test
+    fun todoDisplayTextStripsOnlyLeadingWorkspaceRoot() {
+        assertEquals("src/task.kt do thing", todoDisplayText("/ws/src/task.kt do thing", "/ws"))
+        assertEquals("src/task", todoDisplayText("└─ [ ] /ws/src/task", "/ws"))
+        assertEquals("/ws2/src/task", todoDisplayText("/ws2/src/task", "/ws"))
+        // Embedded (non-leading) root occurrences stay verbatim.
+        assertEquals("fix /ws/src/a.kt today", todoDisplayText("fix /ws/src/a.kt today", "/ws"))
+        assertEquals(" ", todoDisplayText("/ws", "/ws"))
     }
 }

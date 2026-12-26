@@ -948,7 +948,6 @@ internal fun askAnswersOf(
     scalarText(root?.entries?.get("answer"))?.let { return formatAskAnswers(listOf(it)) }
     // Raw freeform fallback: strip the label line and any existing
     // `1.`/`1)` numbering so formatAskAnswers never double-numbers.
-    val numbering = Regex("""^\s*\d+[.)]\s*""")
     val rawLines = splitVerbatimLines(tool.output.trim())
         .dropWhile { it.isBlank() }
     val bodyLines = if (rawLines.firstOrNull()?.trim()?.startsWith("User answers:", ignoreCase = true) == true) {
@@ -965,14 +964,14 @@ internal fun askAnswersOf(
     for (line in bodyLines) {
         if (line.isBlank()) flush() else {
             if (current.isNotEmpty()) current.append('\n')
-            current.append(line.trim().replace(numbering, ""))
+            current.append(line.trim().replace(ASK_ANSWER_NUMBERING_REGEX, ""))
         }
     }
     flush()
     val answers = if (paragraphs.size > 1) {
         paragraphs
     } else {
-        bodyLines.map { it.trim().replace(numbering, "") }
+        bodyLines.map { it.trim().replace(ASK_ANSWER_NUMBERING_REGEX, "") }
     }
     return formatAskAnswers(answers)
 }
@@ -986,8 +985,9 @@ internal fun askAnswersOf(
  *  input container (their path/progress rows are header-adjacent
  *  slots built by the card), so callers gate those out. */
 internal fun collapsedContainerText(toolName: String, presentation: ToolPresentation): String {
-    val name = toolName.lowercase()
-    if (presentation.fullCommand.isNotBlank() && name in setOf("bash", "shell", "eval")) {
+    if (presentation.fullCommand.isNotBlank() &&
+        ToolRendererRegistry.specFor(toolName).commandMode != ToolCommandMode.None
+    ) {
         return firstLogicalLine(presentation.fullCommand)
     }
     return presentation.collapsedInput
@@ -1000,8 +1000,9 @@ internal fun collapsedContainerText(toolName: String, presentation: ToolPresenta
  *  collapsed input). Facts stay in the header row, never duplicated
  *  here. */
 internal fun expandedInputText(toolName: String, presentation: ToolPresentation): String {
-    val name = toolName.lowercase()
-    if (name in setOf("bash", "shell", "eval") && presentation.fullCommand.isNotBlank()) {
+    if (ToolRendererRegistry.specFor(toolName).commandMode != ToolCommandMode.None &&
+        presentation.fullCommand.isNotBlank()
+    ) {
         return presentation.fullCommand
     }
     if (presentation.argsText.isNotBlank()) return presentation.argsText
@@ -1248,6 +1249,7 @@ private val TODO_TRAILING_PAREN_REGEX =
 private val ROMAN_ITEM_PREFIX_REGEX = Regex("""^[IVXLCDM]+\.\s""")
 private val GREP_INLINE_SKIPPED_REGEX = Regex("""\s*\(\d+ file\(s\) skipped: unreadable\)""")
 private val TODO_REMAINING_ITEMS_HEADER_REGEX = Regex("""^\s*Remaining items(\s*\(\d+\))?\s*:.*$""")
+private val ASK_ANSWER_NUMBERING_REGEX = Regex("""^\s*\d+[.)]\s*""")
 
 /** [text] without the `Remaining items …:` section that precedes the
  *  phase list in raw engine todo output: its item rows duplicate the
@@ -1551,6 +1553,11 @@ internal fun todoDisplayLine(line: String): String {
     val first = text.firstOrNull()
     return if (first != null && first in glyphs) text.drop(1).trimStart() else text
 }
+
+/** [todoDisplayLine] with a leading workspace root stripped (boundary
+ *  only, via [withoutWorkspaceRoot]); blank results render as a space. */
+internal fun todoDisplayText(line: String, workspaceRoot: String): String =
+    todoDisplayLine(line).withoutWorkspaceRoot(workspaceRoot).ifEmpty { " " }
 
 /** Icon status for a todo body row, or null for phase-header rows
  *  (rendered as plain text without a checkbox). Blocked/abandoned
@@ -2336,6 +2343,7 @@ internal fun stripWriteSuccessSentence(text: String): String {
 }
 
 private val READ_SNAPSHOT_HEADER_REGEX = Regex("""^\[([^#\]]+)#([^\]]+)\]\s*$""")
+private val AST_EDIT_SECTION_HEADER_REGEX = Regex("""^(.+?) \(\d+ replacements?\):$""")
 
 /** Read hashline output leads with a `[path#tag]` snapshot line that
  *  repeats the header path; strip it (and one blank separator) when the
@@ -2668,7 +2676,6 @@ internal fun editFilesOf(
     // ast_edit output sections: `<path> (N replacement(s)):` headers
     // (or a bare known-path header) over numbered embedded lines.
     if (toolName == "ast_edit" && tool.output.isNotBlank()) {
-        val headerRegex = Regex("""^(.+?) \(\d+ replacements?\):$""")
         val sections = ArrayList<EditFileDisplay>()
         var currentPath: String? = null
         var currentLines = ArrayList<DiffLine>()
@@ -2679,10 +2686,10 @@ internal fun editFilesOf(
         }
         for (line in splitVerbatimLines(tool.output)) {
             val trimmed = line.trim()
-            val headerPath = headerRegex.matchEntire(trimmed)?.groupValues?.get(1)?.trim()
+            val headerPath = AST_EDIT_SECTION_HEADER_REGEX.matchEntire(trimmed)?.groupValues?.get(1)?.trim()
                 ?.takeIf { it.isNotEmpty() }
                 ?: trimmed.takeIf { it in knownPaths && it.endsWith(":").not() && ':' !in it }
-            if (headerPath != null && (headerRegex.matches(trimmed) || !trimmed.startsWith("+") && !trimmed.startsWith("-"))) {
+            if (headerPath != null && (AST_EDIT_SECTION_HEADER_REGEX.matches(trimmed) || !trimmed.startsWith("+") && !trimmed.startsWith("-"))) {
                 flushSection()
                 currentPath = headerPath
                 continue
@@ -2956,10 +2963,11 @@ internal const val DIFF_FOLD_THRESHOLD = 8
 /** Extra hidden lines revealed per gap-bar tap. */
 internal const val DIFF_GAP_EXPAND_STEP = 20
 
-/** One rendered row of a diff: a source line, or a folded unchanged gap
+/** One rendered row of a diff: a source line (with its [DiffDisplayRow.Line.sourceIndex]
+ *  into the original lines list), or a folded unchanged gap
  *  hiding [DiffDisplayRow.Gap.hidden] lines behind a tappable bar. */
 internal sealed interface DiffDisplayRow {
-    data class Line(val line: DiffLine) : DiffDisplayRow
+    data class Line(val line: DiffLine, val sourceIndex: Int) : DiffDisplayRow
     data class Gap(val gapIndex: Int, val hidden: Int) : DiffDisplayRow
 }
 
@@ -2978,7 +2986,7 @@ internal fun diffDisplayRows(
     var i = 0
     while (i < lines.size) {
         if (lines[i].kind != DiffKind.Context) {
-            rows += DiffDisplayRow.Line(lines[i])
+            rows += DiffDisplayRow.Line(lines[i], i)
             i++
             continue
         }
@@ -2986,7 +2994,7 @@ internal fun diffDisplayRows(
         while (j < lines.size && lines[j].kind == DiffKind.Context) j++
         val runLength = j - i
         if (runLength <= DIFF_FOLD_THRESHOLD) {
-            for (k in i until j) rows += DiffDisplayRow.Line(lines[k])
+            for (k in i until j) rows += DiffDisplayRow.Line(lines[k], k)
         } else {
             val hasBefore = i > 0
             val hasAfter = j < lines.size
@@ -2995,17 +3003,37 @@ internal fun diffDisplayRows(
             val hiddenTotal = runLength - prefix - suffix
             val extra = (gapExpanded[gapIndex] ?: 0).coerceIn(0, hiddenTotal)
             val headEnd = i + prefix + extra
-            for (k in i until headEnd) rows += DiffDisplayRow.Line(lines[k])
+            for (k in i until headEnd) rows += DiffDisplayRow.Line(lines[k], k)
             val remainingHidden = hiddenTotal - extra
             if (remainingHidden > 0) {
                 rows += DiffDisplayRow.Gap(gapIndex = gapIndex, hidden = remainingHidden)
             }
-            for (k in j - suffix until j) rows += DiffDisplayRow.Line(lines[k])
+            for (k in j - suffix until j) rows += DiffDisplayRow.Line(lines[k], k)
             gapIndex++
         }
         i = j
     }
     return rows
+}
+
+/** Display number for a folded-diff row: the entry aligned with the
+ *  row's [DiffDisplayRow.Line.sourceIndex] in [lineNumbers], falling
+ *  back to the line's embedded engine number. */
+internal fun diffRowDisplayNumber(row: DiffDisplayRow.Line, lineNumbers: List<String?>?): String? =
+    lineNumbers?.getOrNull(row.sourceIndex) ?: row.line.number
+
+/** Gutter width in digits for a diff: widest display number over the
+ *  full [lines] list (so folding/expanding gaps never resizes the
+ *  gutter), minimum 2. [lineNumbers] entries win over embedded line
+ *  numbers; hunk-header rows are ignored. */
+internal fun diffGutterDigits(lines: List<DiffLine>, lineNumbers: List<String?>? = null): Int {
+    var maxDigits = 2
+    for (i in lines.indices) {
+        if (isDiffHunkHeader(lines[i])) continue
+        val number = lineNumbers?.getOrNull(i) ?: lines[i].number ?: continue
+        if (number.length > maxDigits) maxDigits = number.length
+    }
+    return maxDigits
 }
 
 private fun pathFromPatch(raw: String): String? {

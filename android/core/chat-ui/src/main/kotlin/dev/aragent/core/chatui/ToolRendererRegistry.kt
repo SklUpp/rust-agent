@@ -7,7 +7,7 @@ internal enum class ToolIconKind { Terminal, Description, Edit, Todo, Search, Co
 /** Expanded-body branch facet selected by name in ExpandedToolPreview;
  *  data-driven branches (error text, details diff, grep groups) keep
  *  their existing precedence ahead of / around this classification. */
-internal enum class ToolBodyKind { Standard, DiffEdit, AstEdit, Read, Todo }
+internal enum class ToolBodyKind { Standard, DiffEdit, AstEdit, Read, Todo, Ask }
 
 internal enum class ToolCommandMode { None, Shell, Eval }
 
@@ -35,6 +35,10 @@ internal data class ToolSpec(
      *  (read/bash/shell/ask/todo); header-segment logic in
      *  [shouldShowExpandedTarget] still decides for eligible tools. */
     val showExpandedTarget: Boolean = true,
+    /** True where the card header also shows Value tokens the collapsed
+     *  container does not already display (glob/grep/ast_grep/web_fetch
+     *  path/url values); false keeps them container-only. */
+    val showHeaderValueTokens: Boolean = false,
 ) {
     /** Digest presentation gate: changed/read/grep always build (running
      *  tools included); every other tool builds only once finished and
@@ -85,11 +89,13 @@ internal object ToolRendererRegistry {
         digestBucket = ToolDigestBucket.SearchContext,
         splitInJoiner = true,
         isListBody = true,
+        showHeaderValueTokens = true,
     )
     private val grepSpec = ToolSpec(
         iconKind = ToolIconKind.Search,
         digestBucket = ToolDigestBucket.Grep,
         splitInJoiner = true,
+        showHeaderValueTokens = true,
     )
     private val evalSpec = ToolSpec(
         iconKind = ToolIconKind.Code,
@@ -105,10 +111,15 @@ internal object ToolRendererRegistry {
     )
     private val askSpec = ToolSpec(
         iconKind = ToolIconKind.Chat,
+        bodyKind = ToolBodyKind.Ask,
         blankHeader = true,
         payloadMarkdown = false,
         uncappedBody = true,
         showExpandedTarget = false,
+    )
+    private val webFetchSpec = ToolSpec(
+        iconKind = ToolIconKind.Build,
+        showHeaderValueTokens = true,
     )
     private val searchSpec = ToolSpec(iconKind = ToolIconKind.Search)
     private val thinkSpec = ToolSpec(
@@ -135,6 +146,7 @@ internal object ToolRendererRegistry {
         "todo" to todoSpec,
         "ask" to askSpec,
         "web_search" to searchSpec,
+        "web_fetch" to webFetchSpec,
         "think" to thinkSpec,
         "find" to findSpec,
     )

@@ -89,6 +89,7 @@ import dev.aragent.core.ui.LoadingRow
 import dev.aragent.core.ui.NoticeBanner
 import dev.aragent.core.ui.StatusPill
 import dev.aragent.core.ui.StatusTone
+import dev.aragent.core.ui.formatTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1313,9 +1314,3 @@ private fun formatSizeKb(sizeKb: Long): String =
     } else {
         "$sizeKb KB"
     }
-
-private fun formatTokens(tokens: Long): String = when {
-    tokens >= 1_000_000L -> "%.1fM".format(Locale.getDefault(), tokens / 1_000_000.0)
-    tokens >= 1_000L -> "%.1fk".format(Locale.getDefault(), tokens / 1_000.0)
-    else -> tokens.toString()
-}

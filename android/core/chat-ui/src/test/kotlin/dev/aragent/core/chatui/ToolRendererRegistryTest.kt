@@ -57,11 +57,13 @@ class ToolRendererRegistryTest {
             assertEquals(ToolDigestBucket.SearchContext, spec(name).digestBucket)
             assertTrue(spec(name).splitInJoiner)
             assertTrue(spec(name).isListBody)
+            assertTrue(spec(name).showHeaderValueTokens)
         }
         assertEquals(ToolDigestBucket.Grep, spec("grep").digestBucket)
         assertEquals(ToolIconKind.Search, spec("grep").iconKind)
         assertTrue(spec("grep").splitInJoiner)
         assertFalse(spec("grep").isListBody)
+        assertTrue(spec("grep").showHeaderValueTokens)
 
         val eval = spec("eval")
         assertEquals(ToolIconKind.Code, eval.iconKind)
@@ -81,8 +83,11 @@ class ToolRendererRegistryTest {
         assertFalse(ask.payloadMarkdown)
         assertTrue(ask.uncappedBody)
         assertFalse(ask.showExpandedTarget)
+        assertEquals(ToolBodyKind.Ask, ask.bodyKind)
+        assertFalse(ask.showHeaderValueTokens)
 
         assertEquals(ToolIconKind.Search, spec("web_search").iconKind)
+        assertFalse(spec("web_search").showHeaderValueTokens)
         assertEquals(ToolDigestBucket.None, spec("web_search").digestBucket)
         assertTrue(spec("think").titleItalic)
         assertEquals(ToolIconKind.Build, spec("think").iconKind)
@@ -122,6 +127,7 @@ class ToolRendererRegistryTest {
         assertFalse(fallback.splitInJoiner)
         assertFalse(fallback.isListBody)
         assertFalse(fallback.uncappedBody)
+        assertFalse(fallback.showHeaderValueTokens)
 
         // Uppercase resolves through lowercasing, like every legacy site.
         assertEquals(spec("bash"), spec("BASH"))
@@ -134,7 +140,20 @@ class ToolRendererRegistryTest {
         // a plain row, while display naming stays humanized-local.
         assertEquals(fallback, spec("xd://x/ast_edit"))
         assertEquals(fallback, spec("XD://X/AST_EDIT"))
-        assertEquals(fallback, spec("web_fetch"))
+        // web_fetch is an explicit row equal to the fallback except
+        // showHeaderValueTokens (legacy header-value display).
+        val webFetch = spec("web_fetch")
+        assertNotEquals(fallback, webFetch)
+        assertEquals(fallback.copy(showHeaderValueTokens = true), webFetch)
+        assertEquals(ToolIconKind.Build, webFetch.iconKind)
+        assertEquals(ToolBodyKind.Standard, webFetch.bodyKind)
+        assertEquals(ToolCommandMode.None, webFetch.commandMode)
+        assertEquals(ToolDigestBucket.None, webFetch.digestBucket)
+        assertEquals(ToolFailureTarget.Collapsed, webFetch.failureTarget)
+        assertTrue(webFetch.payloadMarkdown)
+        assertTrue(webFetch.showExpandedTarget)
+        assertTrue(webFetch.showHeaderValueTokens)
+        assertEquals(webFetch, spec("WEB_FETCH"))
         assertEquals(fallback, spec("custom_tool"))
         assertEquals(fallback, spec(""))
         assertEquals("Ast edit", toolDisplayName("xd://x/ast_edit"))

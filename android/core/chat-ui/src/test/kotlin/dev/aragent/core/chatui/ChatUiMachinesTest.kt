@@ -635,6 +635,25 @@ class ChatUiMachinesTest {
             ToolRun(id = "g1", name = "grep", args = """{"pattern":"foo","path":"src"}""", running = false),
         )
         assertEquals("foo in src", collapsedContainerText("grep", grep))
+        val eval = buildToolPresentation(
+            ToolRun(id = "e1", name = "eval", args = """{"code":"echo hi\nsecond"}""", running = false),
+        )
+        assertEquals("echo hi", collapsedContainerText("eval", eval))
+        assertEquals("echo hi\nsecond", expandedInputText("eval", eval))
+        // Uppercase resolves through registry lowercasing.
+        assertEquals("ls  -la", collapsedContainerText("BASH", bash))
+        assertEquals("echo hi", collapsedContainerText("EVAL", eval))
+        assertEquals("echo hi\nsecond", expandedInputText("EVAL", eval))
+        // Unknown tools take the fallback spec (commandMode None):
+        // fullCommand is never treated as a command container.
+        val manual = ToolPresentation(
+            header = "", inputText = "", outputText = "", diffLines = null,
+            primaryText = "", collapsedInput = "fallback-line", argsText = "",
+            targetLine = "target-line", fullCommand = "ls -la\n&& echo hi",
+        )
+        assertEquals("fallback-line", collapsedContainerText("custom_tool", manual))
+        assertEquals("target-line", expandedInputText("custom_tool", manual))
+        assertEquals("ls -la", collapsedContainerText("shell", manual))
     }
 
     private fun parseToolArgsForTest(raw: String): Map<String, JsonValue>? = parseToolJsonObject(raw)?.entries

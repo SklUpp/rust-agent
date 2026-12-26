@@ -35,7 +35,7 @@ impl Tool for GlobTool {
 			"properties": {
 				"pattern": {"type": "string", "description": "glob pattern to match"},
 				"path": {"type": "string", "description": "glob, file, or directory to search; several roots as a semicolon-delimited list (\"src; tests\")"},
-				"hidden": {"type": "boolean", "description": "include hidden files"},
+				"hidden": {"type": "boolean", "description": "include hidden files (default true)"},
 				"gitignore": {"type": "boolean", "description": "respect .gitignore rules (default true)"},
 				"limit": {"type": "number", "description": "max results"}
 			},
@@ -109,5 +109,45 @@ impl Tool for GlobTool {
 			let (content, truncated) = truncate_head(&joined, max);
 			Ok(ToolExecution::success(content, truncated))
 		})
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn hidden_schema_documents_default_true() {
+		let tool = GlobTool;
+		let schema = tool.schema();
+		assert_eq!(
+			schema["properties"]["hidden"]["description"],
+			"include hidden files (default true)"
+		);
+	}
+
+	#[test]
+	fn hidden_argument_validation_accepts_omitted_and_bool_only() {
+		let tool = GlobTool;
+		assert!(
+			tool
+				.validate(&serde_json::json!({"pattern": "*.rs"}), 1024)
+				.is_ok()
+		);
+		assert!(
+			tool
+				.validate(&serde_json::json!({"pattern": "*.rs", "hidden": true}), 1024)
+				.is_ok()
+		);
+		assert!(
+			tool
+				.validate(&serde_json::json!({"pattern": "*.rs", "hidden": false}), 1024)
+				.is_ok()
+		);
+		assert!(
+			tool
+				.validate(&serde_json::json!({"pattern": "*.rs", "hidden": "yes"}), 1024)
+				.is_err()
+		);
 	}
 }

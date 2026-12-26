@@ -549,8 +549,10 @@ pub struct GrepRequest {
 pub trait FileSearch: Send + Sync {
 	/// List workspace-relative paths matching `pattern` (a glob evaluated
 	/// under `sub_path`, or everything under `sub_path` when `None`), newest
-	/// first, at most `limit` entries. Hidden entries are included only when
-	/// `hidden` is set; `.gitignore` rules apply only when `gitignore` is set
+	/// first, at most `limit` entries. Whether hidden entries are included
+	/// is caller-controlled via the `hidden` argument (the `glob` tool
+	/// defaults it to `true`); `.gitignore` rules apply only when
+	/// `gitignore` is set
 	/// (OMP glob/grep knob, default true; legacy defaults:
 	/// crates/pi-agent/src/tools/mod.rs:4004-4014, limit clamped to
 	async fn list_files(
