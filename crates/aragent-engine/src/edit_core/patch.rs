@@ -1220,7 +1220,7 @@ mod tests {
 		match &ops[0] {
 			PatchOp::Add { path, lines } => {
 				assert_eq!(path, "x.txt");
-				assert_eq!(lines, ["y"]);
+				assert_eq!(lines.iter().map(String::as_str).collect::<Vec<_>>(), ["y"]);
 			},
 			other => panic!("expected Add, got {other:?}"),
 		}

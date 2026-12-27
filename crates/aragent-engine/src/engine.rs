@@ -107,6 +107,7 @@ impl Default for EngineConfig {
 			compaction_threshold_percent:  COMPACTION_THRESHOLD_PERCENT,
 			compaction_keep_recent_tokens: COMPACTION_KEEP_RECENT_TOKENS,
 			edit_mode:                     EditMode::Replace,
+			enforce_seen_lines:            false,
 			fast_model:                    None,
 		}
 	}

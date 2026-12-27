@@ -616,7 +616,7 @@ mod tests {
 		(ctx, workspace, tx)
 	}
 
-	fn hashline_ctx(ctx: &ToolContext<'_>, enforce_seen_lines: bool) -> ToolContext<'_> {
+	fn hashline_ctx<'a>(ctx: &'a ToolContext<'a>, enforce_seen_lines: bool) -> ToolContext<'a> {
 		let mut ctx = ctx.clone();
 		ctx.edit_settings = EditSettings { mode: EditMode::Hashline, enforce_seen_lines };
 		ctx
