@@ -16,7 +16,7 @@ class ToolCardQaTest {
         args: String,
         output: String = "",
         running: Boolean = false,
-        detailsJson: String? = null,
+        detailsJson: String = "",
         isError: Boolean = false,
     ): ToolPresentation = buildToolPresentation(
         ToolRun(
@@ -95,15 +95,15 @@ class ToolCardQaTest {
     fun astEditStagedHasNoServiceFactsAndPatternPreview() {
         val p = presentation(
             "ast_edit",
-            """{"pat":"foo($A)","paths":["src/A.kt"]}""",
+            """{"pat":"foo(${'$'}A)","paths":["src/A.kt"]}""",
             output = "src/A.kt (3 replacements):\n-1:old\n+1:new",
             detailsJson = """{"applied":false,"totalReplacements":3}""",
         )
         assertTrue(p.isStaged)
         assertEquals(emptyList<String>(), p.detailsFacts)
         assertTrue(p.factsLines.none { "replacement" in it || "applied" in it || "notes" in it })
-        assertEquals("foo($A)", p.targetLine)
-        assertEquals(listOf("foo($A)"), p.headerSegments)
+        assertEquals("foo(${'$'}A)", p.targetLine)
+        assertEquals(listOf("foo(${'$'}A)"), p.headerSegments)
         assertFalse(p.primaryText.contains("replacements"))
     }
 
