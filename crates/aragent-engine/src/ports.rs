@@ -34,6 +34,12 @@ pub use sanitize::{sanitize_history, sanitize_history_entries};
 /// and re-exported here with the other port-adjacent types so hosts can
 /// name them at the crate root without reaching into `tools`.
 pub use crate::tools::{ByteEdit, StagedBatch, StagingStore};
+/// Session snapshot store (hashline read-side provenance): owned by the
+/// actor, shared through [`ToolContext::snapshots`], cleared on rewind.
+pub use crate::edit_core::hashline::snapshot::SnapshotStore;
+
+/// Low-RAM default byte cap for one session's [`SnapshotStore`] (8 MiB).
+pub const DEFAULT_SNAPSHOT_CAP_BYTES: usize = 8 * 1024 * 1024;
 
 pub type CancelSignal = tokio::sync::watch::Receiver<bool>;
 pub type DeltaCallback = Arc<dyn Fn(ModelDelta) + Send + Sync>;
@@ -867,6 +873,13 @@ pub struct ToolContext<'a> {
 	pub ask: Arc<dyn AskPort>,
 	pub web_search: Arc<dyn WebSearchPort>,
 	pub eval_kernel: Option<Arc<dyn EvalKernelPort>>,
+	/// Session-scoped read-side snapshot store (hashline `seen_lines`
+	/// provenance; owned by the actor, cleared on rewind, byte cap from
+	/// `EngineConfig::snapshot_cap_bytes`).
+	pub snapshots: Arc<SnapshotStore>,
+	/// Workspace-rooted git seam (default [`UnavailableGitPort`]); the
+	/// actor clones the bundle's port into every context.
+	pub git: Arc<dyn GitPort>,
 	pub todo_state: Arc<std::sync::Mutex<Vec<crate::todo::TodoPhase>>>,
 	/// Staged ast_edit preview batches awaiting `write xd://resolve` /
 	/// `xd://reject` (D7 [`crate::tools::StagingStore`]: cap 4,
@@ -904,6 +917,8 @@ impl<'a> ToolContext<'a> {
 			ask: Arc::new(UnavailableAskPort),
 			web_search: Arc::new(UnavailableWebSearchPort),
 			eval_kernel: None,
+			snapshots: Arc::new(SnapshotStore::with_capacity(DEFAULT_SNAPSHOT_CAP_BYTES)),
+			git: Arc::new(UnavailableGitPort),
 			todo_state: Arc::new(std::sync::Mutex::new(Vec::new())),
 			staging_store: Arc::new(crate::tools::StagingStore::new()),
 			hashline_registers: Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new())),
@@ -1322,17 +1337,163 @@ pub trait EvalKernelPort: Send + Sync {
 	async fn dispose_all(&self) {}
 }
 
+/// Resolved repository metadata for a workspace checkout. Plain engine
+/// mirror of `pi-vcs`'s `GitRepoInfo`: no git library types cross the
+/// [`GitPort`] seam.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoInfo {
+	pub root:        PathBuf,
+	pub git_dir:     PathBuf,
+	pub head:        Option<String>,
+	pub branch:      Option<String>,
+	pub is_reftable: bool,
+}
+
+/// Working-tree summary returned by [`GitPort::status`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RepoStatus {
+	pub staged:        u32,
+	pub unstaged:      u32,
+	pub untracked:     u32,
+	pub changed_files: Vec<String>,
+}
+
+/// Request for [`GitPort::diff`]: optional revision range, optional path
+/// scope, and whether staged (index vs HEAD) changes are requested.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GitDiffRequest {
+	pub base:    Option<String>,
+	pub head:    Option<String>,
+	pub staged:  bool,
+	pub paths:   Vec<String>,
+	pub context: Option<u32>,
+}
+
+/// Request for [`GitPort::log`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitLogRequest {
+	pub limit: usize,
+	pub path:  Option<String>,
+}
+
+impl Default for GitLogRequest {
+	fn default() -> Self {
+		Self { limit: 20, path: None }
+	}
+}
+
+/// One commit row returned by [`GitPort::log`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitCommit {
+	pub sha:          String,
+	pub parents:      Vec<String>,
+	pub author_name:  String,
+	pub author_email: String,
+	pub message:      String,
+}
+
+/// Private rewind checkpoint reference for one session turn:
+/// `refs/aragent/checkpoints/<session_id>/<turn_seq>` (never `HEAD` or
+/// the index).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckpointRef {
+	pub session_id: String,
+	pub turn_seq:   u64,
+}
+
+impl CheckpointRef {
+	#[must_use]
+	pub fn new(session_id: impl Into<String>, turn_seq: u64) -> Self {
+		Self { session_id: session_id.into(), turn_seq }
+	}
+
+	#[must_use]
+	pub fn ref_name(&self) -> String {
+		format!("refs/aragent/checkpoints/{}/{}", self.session_id, self.turn_seq)
+	}
+}
+
+fn git_unavailable<T>() -> Result<T> {
+	Err(ApiError::new(ErrorCode::Unavailable, "git is not configured in this host"))
+}
+
+/// Engine-facing git seam rooted at one workspace. Hosts implement it
+/// over `pi-vcs`/gix; every value crossing the seam is a plain engine
+/// type (no gix types in the engine).
+#[async_trait]
+pub trait GitPort: Send + Sync {
+	/// Repository metadata for the workspace root, or `Ok(None)` when
+	/// the workspace is not inside a git checkout.
+	async fn repo_info(&self) -> Result<Option<RepoInfo>>;
+	/// Working-tree status summary.
+	async fn status(&self) -> Result<RepoStatus>;
+	/// Unified diff text for the requested range/scope.
+	async fn diff(&self, request: &GitDiffRequest) -> Result<String>;
+	/// Recent commit rows.
+	async fn log(&self, request: &GitLogRequest) -> Result<Vec<GitCommit>>;
+	/// Raw blob bytes at `rev:path`.
+	async fn read_blob(&self, rev: &str, path: &str) -> Result<Vec<u8>>;
+	/// Tracked files plus current changed/untracked files (relative paths).
+	async fn tracked_and_changed_files(&self) -> Result<Vec<String>>;
+	/// Write the current worktree tree into the private checkpoint ref
+	/// without touching `HEAD` or the index.
+	async fn create_checkpoint(&self, checkpoint: &CheckpointRef) -> Result<()>;
+	/// Restore the worktree to a previously created checkpoint.
+	async fn restore_checkpoint(&self, checkpoint: &CheckpointRef) -> Result<()>;
+}
+
+/// Default git port for hosts without a git backend: every call reports
+/// [`ErrorCode::Unavailable`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnavailableGitPort;
+
+#[async_trait]
+impl GitPort for UnavailableGitPort {
+	async fn repo_info(&self) -> Result<Option<RepoInfo>> {
+		git_unavailable()
+	}
+
+	async fn status(&self) -> Result<RepoStatus> {
+		git_unavailable()
+	}
+
+	async fn diff(&self, _request: &GitDiffRequest) -> Result<String> {
+		git_unavailable()
+	}
+
+	async fn log(&self, _request: &GitLogRequest) -> Result<Vec<GitCommit>> {
+		git_unavailable()
+	}
+
+	async fn read_blob(&self, _rev: &str, _path: &str) -> Result<Vec<u8>> {
+		git_unavailable()
+	}
+
+	async fn tracked_and_changed_files(&self) -> Result<Vec<String>> {
+		git_unavailable()
+	}
+
+	async fn create_checkpoint(&self, _checkpoint: &CheckpointRef) -> Result<()> {
+		git_unavailable()
+	}
+
+	async fn restore_checkpoint(&self, _checkpoint: &CheckpointRef) -> Result<()> {
+		git_unavailable()
+	}
+}
+
 /// Everything one workspace needs to run a session actor: the canonical
 /// `workspace_id` written into the session header, plus the host ports
-/// rooted at that workspace. `eval_kernel` is per-workspace so a session
-/// switch also switches the kernel (and its user-context paths), not just
-/// the file/shell ports.
+/// rooted at that workspace. `eval_kernel` and `git` are per-workspace
+/// so a session switch also switches the kernel (and its user-context
+/// paths) and repository seam, not just the file/shell ports.
 pub struct WorkspaceBundle {
 	pub workspace_id: String,
 	pub workspace: Arc<dyn Workspace>,
 	pub shell: Arc<dyn Shell>,
 	pub file_search: Arc<dyn FileSearch>,
 	pub eval_kernel: Option<Arc<dyn EvalKernelPort>>,
+	pub git: Arc<dyn GitPort>,
 }
 
 /// Resolves a workspace bundle for `session.create` / `session.open` and

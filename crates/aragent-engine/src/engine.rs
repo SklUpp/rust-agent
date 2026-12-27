@@ -27,14 +27,16 @@ use crate::{
 	},
 	policy::PolicyAction,
 	ports::{
-		ApprovalDecision, ApprovalPort, ApprovalPrompt, AskOutcome, AskPort, AskPrompt, CancelSignal, DeltaCallback,
-		EvalKernelPort, EventSink, FileSearch, GrepRequest, MAX_NESTED_DEPTH,
-		ModelGateway, OpenedSession, Policy, PromptRecord, SessionLog, SessionWriter, Shell,
-		ShellProgressCallback, ToolConcurrency, ToolContext, ToolExecution, ToolInvoker, ToolLimits,
-		ToolProgress, UnavailableAskPort, UnavailableWebSearchPort, ValidatedCall, WebSearchPort,
-		WebSearchRequest, Workspace, WorkspaceBundle, WorkspaceResolver, apply_history_event,
-		ensure_known_tool, evict_oldest_prompt_records, history_snapshot_from_events, is_cancelled,
-		sanitize_history_entries, stable_text_hash, todo_phases_from_events, wait_cancelled,
+		ApprovalDecision, ApprovalPort, ApprovalPrompt, AskOutcome, AskPort, AskPrompt, CancelSignal,
+		CheckpointRef, DEFAULT_SNAPSHOT_CAP_BYTES, DeltaCallback, EvalKernelPort, EventSink,
+		FileSearch, GitPort, GrepRequest, MAX_NESTED_DEPTH, ModelGateway, OpenedSession, Policy,
+		PromptRecord, SessionLog, SessionWriter, Shell, ShellProgressCallback, SnapshotStore,
+		ToolConcurrency, ToolContext, ToolExecution, ToolInvoker, ToolLimits, ToolProgress,
+		UnavailableAskPort, UnavailableGitPort, UnavailableWebSearchPort, ValidatedCall,
+		WebSearchPort, WebSearchRequest, Workspace, WorkspaceBundle, WorkspaceResolver,
+		apply_history_event, ensure_known_tool, evict_oldest_prompt_records,
+		history_snapshot_from_events, is_cancelled, sanitize_history_entries, stable_text_hash,
+		todo_phases_from_events, wait_cancelled,
 	},
 	protocol::{
 		ApprovalRespondParams, AskRespondParams, EmptyResult, ModelsListResult, QueueDropParams,
@@ -84,10 +86,15 @@ pub struct EngineConfig {
 	/// never routes modes by model and never falls back silently.
 	pub edit_mode:                     EditMode,
 	/// Require hashline edits to target lines the session has
-	/// seen (snapshot provenance). Default `false`; when `true`,
-	/// hashline editing fails closed until the PR 2.5 snapshot
-	/// store lands.
+	/// seen (snapshot provenance recorded in the session's
+	/// [`crate::ports::SnapshotStore`]). Default `false`; when
+	/// `true`, hashline editing fails closed until the target
+	/// lines are recorded as seen.
 	pub enforce_seen_lines:            bool,
+	/// Byte cap for the session's hashline snapshot store (default
+	/// [`DEFAULT_SNAPSHOT_CAP_BYTES`] = 8 MiB, the low-RAM profile;
+	/// hosts on 8+ GB devices raise this to 24 MiB).
+	pub snapshot_cap_bytes:            usize,
 }
 
 impl Default for EngineConfig {
@@ -108,6 +115,7 @@ impl Default for EngineConfig {
 			compaction_keep_recent_tokens: COMPACTION_KEEP_RECENT_TOKENS,
 			edit_mode:                     EditMode::Replace,
 			enforce_seen_lines:            false,
+			snapshot_cap_bytes:            DEFAULT_SNAPSHOT_CAP_BYTES,
 			fast_model:                    None,
 		}
 	}
@@ -463,6 +471,12 @@ pub(crate) struct SessionActor {
 	ask: Arc<dyn AskPort>,
 	web_search: Arc<dyn WebSearchPort>,
 	eval_kernel: Option<Arc<dyn EvalKernelPort>>,
+	/// Per-session hashline snapshot store (read-side provenance; byte
+	/// cap from `EngineConfig::snapshot_cap_bytes`; cleared on rewind).
+	snapshots: Arc<SnapshotStore>,
+	/// Workspace-rooted git seam (defaults to [`UnavailableGitPort`];
+	/// `session.open` replaces it with the bundle's port).
+	git: Arc<dyn GitPort>,
 	/// Staged ast_edit preview batches awaiting write xd://resolve|reject
 	/// (session-scoped like the legacy PendingStore; newest applies first —
 	/// legacy `crates/pi-agent/src/tools/pending.rs:267,291-295`). Owned
@@ -540,6 +554,7 @@ impl SessionActor {
 		// steps only re-sanitize after a dirtying append.
 		let history = sanitize_history_entries(&history);
 		let seen_call_ids = Self::collect_call_ids(&history);
+		let snapshots = Arc::new(SnapshotStore::with_capacity(config.snapshot_cap_bytes));
 		let rewind_tracker = Arc::new(Mutex::new(RewindTracker {
 			user_seqs:        history
 				.iter()
@@ -574,6 +589,8 @@ impl SessionActor {
 			ask: Arc::new(UnavailableAskPort),
 			web_search: Arc::new(UnavailableWebSearchPort),
 			eval_kernel: None,
+			snapshots,
+			git: Arc::new(UnavailableGitPort),
 			staging_store: Arc::new(StagingStore::new()),
 			hashline_registers: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
 			sink,
@@ -871,12 +888,24 @@ impl SessionActor {
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.clear();
+		self.snapshots.clear();
+		self.restore_rewind_checkpoint(seq).await;
 		self.emit(AgentEvent::SessionRewound {
 			session_id: self.session_id.clone(),
 			target_seq: seq,
 			text:       rewound.text.clone(),
 		});
 		Ok(rewound.text)
+	}
+
+	/// Best-effort rewind checkpoint hook: restore the workspace to the
+	/// checkpoint recorded for the rewound turn. The journal truncation
+	/// already committed, and hosts without a git backend report
+	/// `Unavailable`, so a restore failure never turns rewind into an
+	/// error.
+	async fn restore_rewind_checkpoint(&self, seq: u64) {
+		let checkpoint = CheckpointRef::new(self.session_id.clone(), seq);
+		let _ = self.git.restore_checkpoint(&checkpoint).await;
 	}
 
 	async fn run_queued(
@@ -2041,6 +2070,8 @@ impl SessionActor {
 		ctx.ask = Arc::clone(&self.ask);
 		ctx.web_search = Arc::clone(&self.web_search);
 		ctx.eval_kernel = self.eval_kernel.clone();
+		ctx.snapshots = Arc::clone(&self.snapshots);
+		ctx.git = Arc::clone(&self.git);
 		ctx.todo_state = Arc::clone(&self.todo_phases);
 		ctx.staging_store = Arc::clone(&self.staging_store);
 		ctx.hashline_registers = Arc::clone(&self.hashline_registers);
@@ -3064,13 +3095,14 @@ impl AppHost {
 				None => None,
 			},
 		};
-		let (workspace, workspace_name, shell, file_search, eval_kernel) = match bundle {
+		let (workspace, workspace_name, shell, file_search, eval_kernel, git) = match bundle {
 			Some(bundle) => (
 				bundle.workspace,
 				bundle.workspace_id,
 				bundle.shell,
 				bundle.file_search,
 				bundle.eval_kernel,
+				bundle.git,
 			),
 			None => (
 				self.workspace.clone(),
@@ -3078,6 +3110,7 @@ impl AppHost {
 				self.shell.clone(),
 				self.file_search.clone(),
 				self.eval_kernel_port(),
+				Arc::new(UnavailableGitPort) as Arc<dyn GitPort>,
 			),
 		};
 		let (tx, rx) = mpsc::channel(16);
@@ -3104,6 +3137,7 @@ impl AppHost {
 		actor.ask = self.ask.clone();
 		actor.web_search = self.web_search.clone();
 		actor.eval_kernel = eval_kernel;
+		actor.git = git;
 		actor.hooks = self.hooks_snapshot();
 		actor
 			.rewind_tracker
@@ -4815,6 +4849,53 @@ mod tests {
 		assert_eq!(workspace.files.lock().expect("files")["a.txt"], "bar");
 	}
 
+	struct RecordingGit {
+		restored: Mutex<Vec<(String, u64)>>,
+	}
+
+	#[async_trait::async_trait]
+	impl GitPort for RecordingGit {
+		async fn repo_info(&self) -> Result<Option<crate::ports::RepoInfo>> {
+			panic!("unused in rewind test")
+		}
+
+		async fn status(&self) -> Result<crate::ports::RepoStatus> {
+			panic!("unused in rewind test")
+		}
+
+		async fn diff(&self, _request: &crate::ports::GitDiffRequest) -> Result<String> {
+			panic!("unused in rewind test")
+		}
+
+		async fn log(
+			&self,
+			_request: &crate::ports::GitLogRequest,
+		) -> Result<Vec<crate::ports::GitCommit>> {
+			panic!("unused in rewind test")
+		}
+
+		async fn read_blob(&self, _rev: &str, _path: &str) -> Result<Vec<u8>> {
+			panic!("unused in rewind test")
+		}
+
+		async fn tracked_and_changed_files(&self) -> Result<Vec<String>> {
+			panic!("unused in rewind test")
+		}
+
+		async fn create_checkpoint(&self, _checkpoint: &CheckpointRef) -> Result<()> {
+			panic!("unused in rewind test")
+		}
+
+		async fn restore_checkpoint(&self, checkpoint: &CheckpointRef) -> Result<()> {
+			self
+				.restored
+				.lock()
+				.expect("restored")
+				.push((checkpoint.session_id.clone(), checkpoint.turn_seq));
+			Ok(())
+		}
+	}
+
 	#[tokio::test]
 	async fn rewind_clears_staging_store_and_hashline_registers() {
 		let events = Arc::new(Mutex::new(Vec::new()));
@@ -4867,6 +4948,13 @@ mod tests {
 			.lock()
 			.expect("registers")
 			.insert("x".to_string(), vec!["line".to_string()]);
+		actor
+			.snapshots
+			.record("a.txt", "foo", None)
+			.expect("snapshot recorded");
+		assert!(actor.snapshots.head("a.txt").is_some(), "snapshot store seeded");
+		let git = Arc::new(RecordingGit { restored: Mutex::new(Vec::new()) });
+		actor.git = git.clone();
 		assert_eq!(actor.staging_store.len(), 1);
 		let generation_before = actor.staging_store.generation();
 		let text = actor.apply_rewind(1).await.expect("rewind to the user message");
@@ -4879,6 +4967,12 @@ mod tests {
 		assert!(
 			actor.hashline_registers.lock().expect("registers").is_empty(),
 			"rewind clears hashline registers alongside staging"
+		);
+		assert!(actor.snapshots.head("a.txt").is_none(), "rewind clears snapshots");
+		assert_eq!(
+			*git.restored.lock().expect("restored"),
+			vec![("s-rewind-staging".to_string(), 1)],
+			"rewind invokes the checkpoint restore hook for the rewound turn"
 		);
 	}
 
@@ -9390,6 +9484,7 @@ mod tests {
 			shell:        Arc::clone(&bundle.shell),
 			file_search:  Arc::clone(&bundle.file_search),
 			eval_kernel:  bundle.eval_kernel.clone(),
+			git:          Arc::clone(&bundle.git),
 		}
 	}
 
@@ -9410,6 +9505,7 @@ mod tests {
 			shell:        Arc::new(MemoryShell),
 			file_search:  Arc::new(MemoryFileSearch { files: Mutex::new(files) }),
 			eval_kernel:  Some(Arc::new(FakeEvalKernel::default())),
+			git:          Arc::new(UnavailableGitPort),
 		}
 	}
 

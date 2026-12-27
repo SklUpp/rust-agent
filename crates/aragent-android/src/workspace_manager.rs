@@ -9,13 +9,13 @@
 //! filesystem touch, canonicalizes the candidate, and exact-matches
 //! it against the allowlist — a rejected path is never mkdir'd.
 //!
-//! The cache is bounded ([`MAX_CACHED_WORKSPACES`] bundles) with
-//! LRU eviction. The most recently resolved workspace is the active
-//! one (the engine runs a single active session) and is pinned:
-//! eviction always takes the oldest non-active entry. Evicted bundles
-//! are snapshotted out under the lock, then their eval kernels are
-//! disposed after the lock is dropped, so disposal never blocks (or
-//! deadlocks against) concurrent resolution.
+//! The cache is bounded by a host-profile workspace cap with LRU
+//! eviction. The most recently resolved workspace is the active one
+//! (the engine runs a single active session) and is pinned: eviction
+//! always takes the oldest non-active entry. Evicted bundles are
+//! snapshotted out under the lock, then their eval kernels are disposed
+//! after the lock is dropped, so disposal never blocks (or deadlocks
+//! against) concurrent resolution.
 
 use std::{
 	path::{Path, PathBuf},
@@ -23,7 +23,8 @@ use std::{
 };
 
 use aragent_engine::{
-	ApiError, FileSearch, Result, Shell, Workspace, WorkspaceBundle, WorkspaceResolver,
+	ApiError, FileSearch, Result, Shell, UnavailableGitPort, Workspace, WorkspaceBundle,
+	WorkspaceResolver,
 };
 use async_trait::async_trait;
 
@@ -31,12 +32,6 @@ use crate::{
 	eval_kernel::AndroidEvalKernel, file_search::WalkerFileSearch, io_error,
 	paths::ContainedRoot, shell::PiShellAdapter, workspace::AppPrivateWorkspace,
 };
-
-/// Maximum number of workspace bundles retained at once. Each bundle
-/// pins a shell session and (lazily) an eval-kernel registry, so the
-/// bound caps that host-process footprint; the active workspace is
-/// never evicted (see module docs).
-pub const MAX_CACHED_WORKSPACES: usize = 4;
 
 /// Shell timeout the bridge has always used for the seeded workspace
 /// (`Bridge::new` passes 300_000 ms); per-workspace bundles keep it.
@@ -53,6 +48,7 @@ fn clone_bundle(bundle: &WorkspaceBundle) -> WorkspaceBundle {
 		shell: Arc::clone(&bundle.shell),
 		file_search: Arc::clone(&bundle.file_search),
 		eval_kernel: bundle.eval_kernel.clone(),
+		git: Arc::clone(&bundle.git),
 	}
 }
 
@@ -81,7 +77,10 @@ fn build_bundle(
 	let file_search: Arc<dyn FileSearch> = Arc::new(WalkerFileSearch::new(root.to_path_buf())?);
 	let eval_kernel: Option<Arc<dyn aragent_engine::EvalKernelPort>> =
 		Some(Arc::new(AndroidEvalKernel::new(eval_python, root.to_path_buf())));
-	Ok(WorkspaceBundle { workspace_id, workspace, shell, file_search, eval_kernel })
+	// WP-2b replaces this stub with the pi-vcs-backed Android adapter;
+	// the seam stays compile-ready in the meantime.
+	let git: Arc<dyn aragent_engine::GitPort> = Arc::new(UnavailableGitPort);
+	Ok(WorkspaceBundle { workspace_id, workspace, shell, file_search, eval_kernel, git })
 }
 
 /// Canonicalize a root being *registered* by the host. Registration is
@@ -118,6 +117,10 @@ pub struct WorkspaceManager {
 	roots: Vec<PathBuf>,
 	user_context_dir: Option<PathBuf>,
 	max_output_bytes: usize,
+	/// Host-profile cache cap (2 low-RAM, 4 high-RAM). Each bundle pins
+	/// a shell session and (lazily) an eval-kernel registry; the active
+	/// workspace is never evicted.
+	max_cached_workspaces: usize,
 	cache: Mutex<CacheState>,
 }
 
@@ -126,14 +129,16 @@ impl WorkspaceManager {
 		initial_root: PathBuf,
 		user_context_dir: Option<PathBuf>,
 		max_output_bytes: usize,
+		max_cached_workspaces: usize,
 	) -> Result<Self> {
-		Self::with_roots(vec![initial_root], user_context_dir, max_output_bytes)
+		Self::with_roots(vec![initial_root], user_context_dir, max_output_bytes, max_cached_workspaces)
 	}
 
 	pub fn with_roots(
 		roots: Vec<PathBuf>,
 		user_context_dir: Option<PathBuf>,
 		max_output_bytes: usize,
+		max_cached_workspaces: usize,
 	) -> Result<Self> {
 		if roots.is_empty() {
 			return Err(unsupported_workspace());
@@ -149,6 +154,7 @@ impl WorkspaceManager {
 			roots: canonical_roots,
 			user_context_dir,
 			max_output_bytes,
+			max_cached_workspaces,
 			cache: Mutex::new(CacheState::default()),
 		})
 	}
@@ -218,7 +224,7 @@ impl WorkspaceManager {
 		}
 		cache.active = Some(built.workspace_id.clone());
 		cache.entries.push(CacheEntry { bundle: clone_bundle(&built) });
-		while cache.entries.len() > MAX_CACHED_WORKSPACES {
+		while cache.entries.len() > self.max_cached_workspaces {
 			let active = cache.active.clone();
 			let Some(pos) = cache
 				.entries
@@ -295,7 +301,12 @@ mod tests {
 	}
 
 	fn manager_with_roots(roots: &[PathBuf]) -> WorkspaceManager {
-		WorkspaceManager::with_roots(roots.to_vec(), None, 262_144).expect("manager")
+		manager_with_cap(roots, 4)
+	}
+
+	fn manager_with_cap(roots: &[PathBuf], max_cached_workspaces: usize) -> WorkspaceManager {
+		WorkspaceManager::with_roots(roots.to_vec(), None, 262_144, max_cached_workspaces)
+			.expect("manager")
 	}
 
 	fn cached_ids(manager: &WorkspaceManager) -> Vec<String> {
@@ -413,12 +424,31 @@ mod tests {
 		manager.resolve(&ids[1]).await.expect("retouch");
 		manager.resolve(&ids[5]).await.expect("resolve sixth");
 		let cached = cached_ids(&manager);
-		assert_eq!(cached.len(), MAX_CACHED_WORKSPACES);
+		assert_eq!(cached.len(), 4);
 		assert_eq!(
 			cached,
 			vec![ids[3].clone(), ids[4].clone(), ids[1].clone(), ids[5].clone()],
 			"ws2 evicted as LRU non-active; touched ws1 and active ws5 pinned"
 		);
+		let _ = std::fs::remove_dir_all(&base);
+	}
+
+	#[tokio::test]
+	async fn cache_cap_follows_host_profile() {
+		let base = temp_base();
+		let roots: Vec<PathBuf> = (0..4).map(|i| base.join(format!("ws{i}"))).collect();
+		for root in &roots {
+			std::fs::create_dir_all(root).expect("root");
+		}
+		let manager = manager_with_cap(&roots, 2);
+		let ids: Vec<String> = roots
+			.iter()
+			.map(|r| std::fs::canonicalize(r).expect("canonical").to_string_lossy().into_owned())
+			.collect();
+		for id in &ids[..3] {
+			manager.resolve(id).await.expect("resolve");
+		}
+		assert_eq!(cached_ids(&manager), ids[1..3].to_vec(), "low-RAM cap of 2 evicts LRU");
 		let _ = std::fs::remove_dir_all(&base);
 	}
 
@@ -471,7 +501,7 @@ mod tests {
 	#[test]
 	fn registration_rejects_relative_and_empty_roots() {
 		for roots in [vec![PathBuf::from("relative")], vec![PathBuf::new()]] {
-			let error = WorkspaceManager::with_roots(roots, None, 1024)
+			let error = WorkspaceManager::with_roots(roots, None, 1024, 2)
 				.err()
 				.expect("unregistered roots must fail");
 			assert_eq!(error.code, aragent_engine::ErrorCode::InvalidRequest);

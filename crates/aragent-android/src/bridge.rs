@@ -314,6 +314,24 @@ impl EventDrain {
 }
 
 #[cfg(test)]
+mod ram_profile_tests {
+	use super::HostRamProfile;
+
+	#[test]
+	fn profile_threshold_is_eight_gibibytes() {
+		assert_eq!(HostRamProfile::from_total_mem_mb(0), HostRamProfile::LOW);
+		assert_eq!(HostRamProfile::from_total_mem_mb(4 * 1024), HostRamProfile::LOW);
+		assert_eq!(HostRamProfile::from_total_mem_mb(8 * 1024 - 1), HostRamProfile::LOW);
+		assert_eq!(HostRamProfile::from_total_mem_mb(8 * 1024), HostRamProfile::HIGH);
+		assert_eq!(HostRamProfile::from_total_mem_mb(16 * 1024), HostRamProfile::HIGH);
+		assert_eq!(HostRamProfile::LOW.snapshot_cap_bytes, 8 * 1024 * 1024);
+		assert_eq!(HostRamProfile::LOW.max_cached_workspaces, 2);
+		assert_eq!(HostRamProfile::HIGH.snapshot_cap_bytes, 24 * 1024 * 1024);
+		assert_eq!(HostRamProfile::HIGH.max_cached_workspaces, 4);
+	}
+}
+
+#[cfg(test)]
 mod event_batch_tests {
 	use super::{
 		Admission, CONTROL_EVENT_RESERVE, EVENT_CHANNEL_CAP, EventBatch, EventDrain, EventQueue,
@@ -659,6 +677,36 @@ mod event_batch_tests {
 	}
 }
 
+/// High-RAM tier threshold: devices with at least 8 GiB total RAM
+/// (`total_mem_mb >= 8 * 1024`) select the high profile; everything
+/// else (including unknown `0`) selects the low profile.
+const HIGH_RAM_THRESHOLD_MB: u64 = 8 * 1024;
+const HIGH_RAM_SNAPSHOT_CAP_BYTES: usize = 24 * 1024 * 1024;
+const LOW_RAM_MAX_CACHED_WORKSPACES: usize = 2;
+const HIGH_RAM_MAX_CACHED_WORKSPACES: usize = 4;
+
+/// Host footprint tier derived from device total RAM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HostRamProfile {
+	snapshot_cap_bytes:    usize,
+	max_cached_workspaces: usize,
+}
+
+impl HostRamProfile {
+	const LOW: Self = Self {
+		snapshot_cap_bytes:    aragent_engine::DEFAULT_SNAPSHOT_CAP_BYTES,
+		max_cached_workspaces: LOW_RAM_MAX_CACHED_WORKSPACES,
+	};
+	const HIGH: Self = Self {
+		snapshot_cap_bytes:    HIGH_RAM_SNAPSHOT_CAP_BYTES,
+		max_cached_workspaces: HIGH_RAM_MAX_CACHED_WORKSPACES,
+	};
+
+	fn from_total_mem_mb(total_mem_mb: u64) -> Self {
+		if total_mem_mb >= HIGH_RAM_THRESHOLD_MB { Self::HIGH } else { Self::LOW }
+	}
+}
+
 /// Testable host boundary with no Android dependencies.
 pub struct Bridge {
 	runtime: tokio::runtime::Runtime,
@@ -674,8 +722,11 @@ impl Bridge {
 		workspace_dir: String,
 		router_url: String,
 		router_api_key: String,
+		total_mem_mb: u64,
 	) -> Result<Self> {
-		let config = EngineConfig::default();
+		let profile = HostRamProfile::from_total_mem_mb(total_mem_mb);
+		let mut config = EngineConfig::default();
+		config.snapshot_cap_bytes = profile.snapshot_cap_bytes;
 		let queue = Arc::new(EventQueue::new());
 		let dropped = Arc::new(AtomicU64::new(0));
 		let sink: Arc<dyn EventSink> =
@@ -696,6 +747,7 @@ impl Bridge {
 			PathBuf::from(&workspace_dir),
 			user_context_dir,
 			config.max_output_bytes,
+			profile.max_cached_workspaces,
 		)?);
 		let initial = manager.initial_bundle()?;
 		let workspace: Arc<dyn Workspace> = initial.workspace.clone();

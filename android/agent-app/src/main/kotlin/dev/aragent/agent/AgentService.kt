@@ -61,7 +61,8 @@ class AgentService : Service() {
                 runCatching { PythonProvisioning.provision(this@AgentService.applicationContext) }
                     .onFailure { Log.e(TAG, "bundled Python provisioning failed", it) }
                 val result = runCatching {
-                    AgentNative.initRuntime(sessionsDir, workspaceDir, routerUrl, apiKey)
+                    val totalMemMb = runCatching { deviceTotalMemMb(applicationContext) }.getOrDefault(0L)
+                    AgentNative.initRuntime(sessionsDir, workspaceDir, routerUrl, apiKey, totalMemMb)
                 }.getOrElse {
                     Log.e(TAG, "initRuntime failed", it)
                     """{"ok":false,"error":"native runtime initialization failed"}"""

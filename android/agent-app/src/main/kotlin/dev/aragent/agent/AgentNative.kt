@@ -19,9 +19,10 @@ internal object AgentNative {
         workspaceDir: String,
         routerUrl: String,
         apiKey: String,
+        totalMemMb: Long,
     ): String {
         ensureLoaded()
-        return nativeInitRuntime(sessionsDir, workspaceDir, routerUrl, apiKey)
+        return nativeInitRuntime(sessionsDir, workspaceDir, routerUrl, apiKey, totalMemMb)
     }
 
     fun request(raw: String): String {
@@ -49,6 +50,7 @@ internal object AgentNative {
         workspaceDir: String,
         routerUrl: String,
         apiKey: String,
+        totalMemMb: Long,
     ): String
 
     private external fun nativeRequest(raw: String): String
