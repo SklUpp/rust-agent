@@ -23,14 +23,13 @@ use std::{
 };
 
 use aragent_engine::{
-	ApiError, FileSearch, Result, Shell, UnavailableGitPort, Workspace, WorkspaceBundle,
-	WorkspaceResolver,
+	ApiError, FileSearch, Result, Shell, Workspace, WorkspaceBundle, WorkspaceResolver,
 };
 use async_trait::async_trait;
 
 use crate::{
-	eval_kernel::AndroidEvalKernel, file_search::WalkerFileSearch, io_error, paths::ContainedRoot,
-	shell::PiShellAdapter, workspace::AppPrivateWorkspace,
+	eval_kernel::AndroidEvalKernel, file_search::WalkerFileSearch, git::AndroidGitPort, io_error,
+	paths::ContainedRoot, shell::PiShellAdapter, workspace::AppPrivateWorkspace,
 };
 
 /// Shell timeout the bridge has always used for the seeded workspace
@@ -74,9 +73,7 @@ fn build_bundle(
 	let file_search: Arc<dyn FileSearch> = Arc::new(WalkerFileSearch::new(root.to_path_buf())?);
 	let eval_kernel: Option<Arc<dyn aragent_engine::EvalKernelPort>> =
 		Some(Arc::new(AndroidEvalKernel::new(eval_python, root.to_path_buf())));
-	// WP-2b replaces this stub with the pi-vcs-backed Android adapter;
-	// the seam stays compile-ready in the meantime.
-	let git: Arc<dyn aragent_engine::GitPort> = Arc::new(UnavailableGitPort);
+	let git: Arc<dyn aragent_engine::GitPort> = Arc::new(AndroidGitPort::new(root.to_path_buf()));
 	Ok(WorkspaceBundle { workspace_id, workspace, shell, file_search, eval_kernel, git })
 }
 

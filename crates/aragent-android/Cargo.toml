@@ -19,6 +19,7 @@ httpdate.workspace = true
 libc.workspace = true
 aragent-engine = { path = "../aragent-engine" }
 pi-shell = { path = "../pi-shell", default-features = false, features = ["android-shell"] }
+pi-vcs.workspace = true
 pi-walker.workspace = true
 # Same slim-grammar pattern as crates/pi-agent/Cargo.toml:34,57-59: the
 # Android build links only the core grammars plus Kotlin/Java. Languages

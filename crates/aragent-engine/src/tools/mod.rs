@@ -1,4 +1,4 @@
-//! Migrated tools (Phases 2a/2b): all 14 builtin tools as
+//! Migrated tools (Phases 2a/2b): all 15 builtin tools as
 //! [`crate::ports::Tool`] impls over the port traits. Per-call state
 //! (todo phases, staged ast_edit previews) arrives via the shared
 //! `Arc<Mutex<…>>` handles on `ToolContext`.
@@ -9,6 +9,7 @@ mod ast_grep;
 mod bash;
 mod edit;
 mod eval;
+mod git;
 mod glob;
 mod grep;
 mod read;
@@ -30,6 +31,7 @@ pub use ast_grep::AstGrepTool;
 pub use bash::BashTool;
 pub use edit::EditTool;
 pub use eval::EvalTool;
+pub use git::GitTool;
 pub use glob::GlobTool;
 pub use grep::GrepTool;
 pub use read::ReadTool;
@@ -62,6 +64,7 @@ pub fn default_registry() -> ToolRegistry {
 		Arc::new(AskTool),
 		Arc::new(AstEditTool),
 		Arc::new(EvalTool),
+		Arc::new(GitTool),
 	])
 }
 
@@ -219,10 +222,10 @@ mod tests {
 	}
 
 	#[test]
-	fn all_fourteen_schemas_closed_and_reject_unknown_args() {
+	fn all_fifteen_schemas_closed_and_reject_unknown_args() {
 		let registry = default_registry();
 		let definitions = registry.definitions();
-		assert_eq!(definitions.len(), 14, "14 builtin definitions");
+		assert_eq!(definitions.len(), 15, "15 builtin definitions");
 		let names: Vec<&str> = definitions.iter().map(|d| d.name.as_str()).collect();
 		assert_eq!(names, [
 			"read",
@@ -239,6 +242,7 @@ mod tests {
 			"ask",
 			"ast_edit",
 			"eval",
+			"git",
 		]);
 
 		for definition in &definitions {
@@ -275,7 +279,7 @@ mod tests {
 
 		// Every tool rejects an unknown top-level key, naming it and
 		// the accepted keys, on top of otherwise-valid minimal args.
-		let minimal: [(&str, Value); 14] = [
+		let minimal: [(&str, Value); 15] = [
 			("read", json!({"path": "a.txt"})),
 			("write", json!({"path": "a.txt", "content": "x"})),
 			("edit", json!({"path": "a.txt", "old": "a", "new": "b"})),
@@ -296,6 +300,7 @@ mod tests {
 			),
 			("ast_edit", json!({"ops": [{"pat": "a", "out": "b"}], "paths": ["a.txt"]})),
 			("eval", json!({"language": "py", "code": "print(1)"})),
+			("git", json!({"op": "info"})),
 		];
 		for (name, valid) in minimal {
 			let tool = registry.by_name(name).expect("tool");

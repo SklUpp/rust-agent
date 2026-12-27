@@ -781,6 +781,7 @@ impl Bridge {
 			sink.clone(),
 			config,
 		);
+		host.set_git(Some(initial.git.clone()));
 		host.set_workspace_resolver(Some(manager));
 		let runtime = tokio::runtime::Builder::new_multi_thread()
 			.worker_threads(2)

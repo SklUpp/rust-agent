@@ -761,7 +761,7 @@ impl SessionActor {
 						})
 						.await;
 					let user_seq = match append {
-						Ok(event) => Some(event.seq),
+						Ok(event) => event.seq,
 						Err(error) => {
 							let _ = reply.send(Err(error));
 							continue;
@@ -771,13 +771,13 @@ impl SessionActor {
 					// append_event -> apply_history (ports::apply_history_event).
 					let (cancel_tx, cancel_rx) = watch::channel(false);
 					*self.lock_cancel_slot() = Some(cancel_tx);
-					let _ = reply.send(Ok((turn_id.clone(), user_seq)));
+					let _ = reply.send(Ok((turn_id.clone(), Some(user_seq))));
 					self.emit(AgentEvent::TurnStarted {
 						session_id: self.session_id.clone(),
 						turn_id:    turn_id.clone(),
 					});
 					let (outcome, shared_records, was_cancelled) = self
-						.run_turn_interactive(&input, &turn_id, cancel_rx, &mut rx)
+						.run_turn_interactive(&input, &turn_id, user_seq, cancel_rx, &mut rx)
 						.await;
 					self.merge_prompt_records(&shared_records);
 					match outcome {
@@ -900,14 +900,29 @@ impl SessionActor {
 		Ok(rewound.text)
 	}
 
+	/// Per-turn checkpoint hook: capture the worktree as it stands
+	/// BEFORE `user_seq`'s turn runs, under
+	/// `CheckpointRef::new(session_id, user_seq)`. Pinned seq
+	/// convention: a checkpoint is keyed by the target turn's
+	/// user-message journal seq and holds the state before that turn;
+	/// `apply_rewind(user_seq)` restores the same ref. Best-effort:
+	/// non-repo workspaces, reftable repos, hosts without git, or a
+	/// backend failure leave the turn running without a checkpoint
+	/// (absence must never fail the turn).
+	async fn create_turn_checkpoint(&self, user_seq: u64) {
+		let checkpoint = CheckpointRef::new(self.session_id.clone(), user_seq);
+		let _ = self.git.create_checkpoint(&checkpoint).await;
+	}
+
 	/// Best-effort rewind checkpoint hook: restore the workspace to the
 	/// checkpoint recorded for the rewound turn. The journal truncation
-	/// already committed, and hosts without a git backend report
-	/// `Unavailable`, so a restore failure never turns rewind into an
-	/// error.
+	/// already committed, so a restore failure is logged (engine
+	/// `eprintln!` idiom) and never turns rewind into an error.
 	async fn restore_rewind_checkpoint(&self, seq: u64) {
 		let checkpoint = CheckpointRef::new(self.session_id.clone(), seq);
-		let _ = self.git.restore_checkpoint(&checkpoint).await;
+		if let Err(error) = self.git.restore_checkpoint(&checkpoint).await {
+			eprintln!("[rewind] checkpoint restore failed for seq {seq}: {error}");
+		}
 	}
 
 	async fn run_queued(
@@ -927,25 +942,28 @@ impl SessionActor {
 				},
 			})
 			.await;
-		if let Err(error) = append {
-			// Mirror the idle prompt path: nothing was started, the
-			// queued prompt is dropped with the journal error. The
-			// client already holds Ok(turn_id) for this prompt, so
-			// surface the failure as a failed turn finish (the journal
-			// write itself just failed, hence the log line too).
-			if self
-				.prompt_records
-				.get(&input.prompt_id)
-				.is_some_and(|record| record.seq.is_none())
-			{
-				self.prompt_records.remove(&input.prompt_id);
-			}
-			eprintln!("[queued] user message journal failed, prompt dropped: {error}");
-			let _ = self
-				.finish_turn(&turn_id, TurnStatus::Failed, Some(error), None)
-				.await;
-			return TurnInterrupt::Finished(Ok(()));
-		}
+		let user_seq = match append {
+			Ok(event) => event.seq,
+			Err(error) => {
+				// Mirror the idle prompt path: nothing was started, the
+				// queued prompt is dropped with the journal error. The
+				// client already holds Ok(turn_id) for this prompt, so
+				// surface the failure as a failed turn finish (the journal
+				// write itself just failed, hence the log line too).
+				if self
+					.prompt_records
+					.get(&input.prompt_id)
+					.is_some_and(|record| record.seq.is_none())
+				{
+					self.prompt_records.remove(&input.prompt_id);
+				}
+				eprintln!("[queued] user message journal failed, prompt dropped: {error}");
+				let _ = self
+					.finish_turn(&turn_id, TurnStatus::Failed, Some(error), None)
+					.await;
+				return TurnInterrupt::Finished(Ok(()));
+			},
+		};
 		let (cancel_tx, cancel_rx) = watch::channel(false);
 		*self.lock_cancel_slot() = Some(cancel_tx);
 		self.emit(AgentEvent::TurnStarted {
@@ -953,7 +971,7 @@ impl SessionActor {
 			turn_id:    turn_id.clone(),
 		});
 		let (outcome, shared_records, was_cancelled) = self
-			.run_turn_interactive(input, &turn_id, cancel_rx, rx)
+			.run_turn_interactive(input, &turn_id, user_seq, cancel_rx, rx)
 			.await;
 		*self.lock_cancel_slot() = None;
 		self.merge_prompt_records(&shared_records);
@@ -980,6 +998,7 @@ impl SessionActor {
 		&mut self,
 		input: &TurnPromptInput,
 		turn_id: &str,
+		user_seq: u64,
 		cancel: CancelSignal,
 		rx: &mut mpsc::Receiver<ActorCommand>,
 	) -> (TurnInterrupt, Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>, bool) {
@@ -998,7 +1017,7 @@ impl SessionActor {
 		// not drop the queue (idle/finished turns are a no-op), while a
 		// cancel of a genuinely running turn keeps today's drop.
 		let cancel_snapshot = cancel.clone();
-		let turn = self.run_turn(input, turn_id, cancel, &records_for_turn);
+		let turn = self.run_turn(input, turn_id, user_seq, cancel, &records_for_turn);
 		tokio::pin!(turn);
 		loop {
 			tokio::select! {
@@ -1636,10 +1655,12 @@ impl SessionActor {
 		&mut self,
 		input: &TurnPromptInput,
 		turn_id: &str,
+		user_seq: u64,
 		cancel: CancelSignal,
 		shared_records: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
 	) -> Result<()> {
 		let mut state = TurnState::new(self.config.max_steps.max(1));
+		self.create_turn_checkpoint(user_seq).await;
 		self.hooks.on_turn_start(&TurnStartEvent {
 			session_id: &self.session_id,
 			turn_id,
@@ -2418,6 +2439,7 @@ pub struct AppHost {
 	ask:                Arc<dyn AskPort>,
 	web_search:         Arc<dyn WebSearchPort>,
 	eval_kernel:        Mutex<Option<Arc<dyn EvalKernelPort>>>,
+	git:                Mutex<Option<Arc<dyn GitPort>>>,
 	workspace_resolver: Mutex<Option<Arc<dyn WorkspaceResolver>>>,
 	sink:               Arc<dyn EventSink>,
 	config:             EngineConfig,
@@ -2484,6 +2506,7 @@ impl AppHost {
 			ask,
 			web_search,
 			eval_kernel: Mutex::new(None),
+			git: Mutex::new(None),
 			workspace_resolver: Mutex::new(None),
 			sink,
 			config,
@@ -2530,6 +2553,23 @@ impl AppHost {
 			.lock()
 			.unwrap_or_else(|poison| poison.into_inner())
 			.clone()
+	}
+
+	/// Install (or clear) the fallback git port used when a session is
+	/// opened without a workspace resolver/bundle. Hosts call this once
+	/// after construction (the bridge seeds it from the initial
+	/// `WorkspaceBundle`); actors opened afterwards snapshot the port.
+	pub fn set_git(&self, port: Option<Arc<dyn GitPort>>) {
+		*self.git.lock().unwrap_or_else(|poison| poison.into_inner()) = port;
+	}
+
+	fn git_port(&self) -> Arc<dyn GitPort> {
+		let configured = self
+			.git
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.clone();
+		configured.unwrap_or_else(|| Arc::new(UnavailableGitPort))
 	}
 
 	/// Install (or clear) the host workspace resolver. When present it
@@ -3019,8 +3059,9 @@ impl AppHost {
 	/// after the corrupt branch below — so a corrupt read-only open
 	/// never touches the resolver, and a resolution failure there
 	/// leaves no actor (the caller already closed the previous active
-	/// session; close-then-fail is accepted). With no resolver, the
-	/// singleton ports (and `set_eval_kernel`) are used unchanged.
+	/// session (close-then-fail is accepted). With no resolver, the
+	/// singleton ports (plus `set_eval_kernel`/`set_git`) are used
+	/// unchanged.
 	async fn open_session_with_bundle(
 		&self,
 		session_id: &str,
@@ -3140,7 +3181,7 @@ impl AppHost {
 				self.shell.clone(),
 				self.file_search.clone(),
 				self.eval_kernel_port(),
-				Arc::new(UnavailableGitPort) as Arc<dyn GitPort>,
+				self.git_port(),
 			),
 		};
 		let (tx, rx) = mpsc::channel(16);
@@ -4882,40 +4923,62 @@ mod tests {
 	}
 
 	struct RecordingGit {
-		restored: Mutex<Vec<(String, u64)>>,
+		created:      Mutex<Vec<(String, u64)>>,
+		restored:     Mutex<Vec<(String, u64)>>,
+		fail_create:  bool,
+		fail_restore: bool,
+	}
+
+	impl RecordingGit {
+		fn new() -> Self {
+			Self {
+				created:      Mutex::new(Vec::new()),
+				restored:     Mutex::new(Vec::new()),
+				fail_create:  false,
+				fail_restore: false,
+			}
+		}
 	}
 
 	#[async_trait::async_trait]
 	impl GitPort for RecordingGit {
 		async fn repo_info(&self) -> Result<Option<crate::ports::RepoInfo>> {
-			panic!("unused in rewind test")
+			panic!("unused in checkpoint tests")
 		}
 
 		async fn status(&self) -> Result<crate::ports::RepoStatus> {
-			panic!("unused in rewind test")
+			panic!("unused in checkpoint tests")
 		}
 
 		async fn diff(&self, _request: &crate::ports::GitDiffRequest) -> Result<String> {
-			panic!("unused in rewind test")
+			panic!("unused in checkpoint tests")
 		}
 
 		async fn log(
 			&self,
 			_request: &crate::ports::GitLogRequest,
 		) -> Result<Vec<crate::ports::GitCommit>> {
-			panic!("unused in rewind test")
+			panic!("unused in checkpoint tests")
 		}
 
 		async fn read_blob(&self, _rev: &str, _path: &str) -> Result<Vec<u8>> {
-			panic!("unused in rewind test")
+			panic!("unused in checkpoint tests")
 		}
 
 		async fn tracked_and_changed_files(&self) -> Result<Vec<String>> {
-			panic!("unused in rewind test")
+			panic!("unused in checkpoint tests")
 		}
 
-		async fn create_checkpoint(&self, _checkpoint: &CheckpointRef) -> Result<()> {
-			panic!("unused in rewind test")
+		async fn create_checkpoint(&self, checkpoint: &CheckpointRef) -> Result<()> {
+			self
+				.created
+				.lock()
+				.expect("created")
+				.push((checkpoint.session_id.clone(), checkpoint.turn_seq));
+			if self.fail_create {
+				return Err(ApiError::internal("injected checkpoint failure"));
+			}
+			Ok(())
 		}
 
 		async fn restore_checkpoint(&self, checkpoint: &CheckpointRef) -> Result<()> {
@@ -4924,6 +4987,9 @@ mod tests {
 				.lock()
 				.expect("restored")
 				.push((checkpoint.session_id.clone(), checkpoint.turn_seq));
+			if self.fail_restore {
+				return Err(ApiError::internal("injected restore failure"));
+			}
 			Ok(())
 		}
 	}
@@ -4984,7 +5050,7 @@ mod tests {
 			.record("a.txt", "foo", None)
 			.expect("snapshot recorded");
 		assert!(actor.snapshots.head("a.txt").is_some(), "snapshot store seeded");
-		let git = Arc::new(RecordingGit { restored: Mutex::new(Vec::new()) });
+		let git = Arc::new(RecordingGit::new());
 		actor.git = git.clone();
 		assert_eq!(actor.staging_store.len(), 1);
 		let generation_before = actor.staging_store.generation();
@@ -5012,6 +5078,117 @@ mod tests {
 			vec![("s-rewind-staging".to_string(), 1)],
 			"rewind invokes the checkpoint restore hook for the rewound turn"
 		);
+	}
+
+	#[tokio::test]
+	async fn turn_start_creates_checkpoint_per_turn_with_user_seq() {
+		let mut actor = test_actor(&[]);
+		let git = Arc::new(RecordingGit::new());
+		actor.git = git.clone();
+		actor.model = Arc::new(ScriptedModel {
+			responses: Mutex::new(vec![text_response("one"), text_response("two")].into()),
+			requests:  Arc::new(Mutex::new(Vec::new())),
+		});
+		let (_tx, cancel) = watch::channel(false);
+		for (seq, text) in [(1_u64, "first"), (2_u64, "second")] {
+			let input = TurnPromptInput {
+				prompt_id:         format!("p-{seq}"),
+				text:              text.to_string(),
+				model:             "m1".to_string(),
+				attachments:       Vec::new(),
+				thinking_level:    None,
+				max_output_tokens: None,
+			};
+			let records: Arc<Mutex<HashMap<String, PromptRecord>>> =
+				Arc::new(Mutex::new(HashMap::new()));
+			actor
+				.run_turn(&input, &format!("t-{seq}"), seq, cancel.clone(), &records)
+				.await
+				.expect("turn succeeds");
+		}
+		assert_eq!(
+			*git.created.lock().expect("created"),
+			vec![("s-test".to_string(), 1), ("s-test".to_string(), 2)],
+			"each turn creates a checkpoint keyed by that turn's user seq"
+		);
+	}
+
+	#[tokio::test]
+	async fn checkpoint_failures_are_best_effort_and_restore_error_keeps_rewind_ok() {
+		let mut actor = test_actor(&[]);
+		let mut recording = RecordingGit::new();
+		recording.fail_create = true;
+		recording.fail_restore = true;
+		let git = Arc::new(recording);
+		actor.git = git.clone();
+		actor.model = Arc::new(ScriptedModel {
+			responses: Mutex::new(vec![text_response("done")].into()),
+			requests:  Arc::new(Mutex::new(Vec::new())),
+		});
+		actor
+			.writer
+			.append(EventKind::UserMessage {
+				turn_id: "t1".to_string(),
+				data:    UserMessageData {
+					text:        "hello".to_string(),
+					prompt_id:   Some("p1".to_string()),
+					attachments: Vec::new(),
+				},
+			})
+			.await
+			.expect("append user event");
+		let input = TurnPromptInput {
+			prompt_id:         "p1".to_string(),
+			text:              "hello".to_string(),
+			model:             "m1".to_string(),
+			attachments:       Vec::new(),
+			thinking_level:    None,
+			max_output_tokens: None,
+		};
+		let records: Arc<Mutex<HashMap<String, PromptRecord>>> = Arc::new(Mutex::new(HashMap::new()));
+		let (_tx, cancel) = watch::channel(false);
+		actor
+			.run_turn(&input, "t1", 1, cancel, &records)
+			.await
+			.expect("checkpoint create failure must not fail the turn");
+		assert_eq!(*git.created.lock().expect("created"), vec![("s-test".to_string(), 1)]);
+		let text = actor
+			.apply_rewind(1)
+			.await
+			.expect("checkpoint restore failure must not fail rewind");
+		assert_eq!(text, "hello");
+		assert_eq!(*git.restored.lock().expect("restored"), vec![("s-test".to_string(), 1)]);
+	}
+
+	#[tokio::test]
+	async fn app_host_fallback_git_port_checkpoints_turn_with_user_seq() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let store = Arc::new(MemorySessionLog::default());
+		let host = test_host(store, Arc::clone(&sink_events), &["done"]);
+		let git = Arc::new(RecordingGit::new());
+		host.set_git(Some(git.clone()));
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m1"}),
+			)
+			.await
+			.expect("prompt");
+		wait_for_completed(&sink_events, 1).await;
+		assert_eq!(
+			*git.created.lock().expect("created"),
+			vec![(session_id, 1)],
+			"prompt path checkpoints with the journaled user-message seq via the fallback git port"
+		);
+		host.shutdown().await;
 	}
 
 	#[tokio::test]
@@ -10188,7 +10365,7 @@ mod tests {
 		};
 		let records: Arc<Mutex<HashMap<String, PromptRecord>>> = Arc::new(Mutex::new(HashMap::new()));
 		actor
-			.run_turn(&input, "t-turn", cancel, &records)
+			.run_turn(&input, "t-turn", 1, cancel, &records)
 			.await
 			.expect("run_turn succeeds");
 		let requests = requests.lock().unwrap();
@@ -10692,7 +10869,7 @@ mod tests {
 			max_output_tokens: None,
 		};
 		actor
-			.run_turn(&input, "t-ttsr", cancel.clone(), &records)
+			.run_turn(&input, "t-ttsr", 1, cancel.clone(), &records)
 			.await
 			.expect("ttsr turn succeeds");
 		assert_eq!(requests.lock().unwrap().len(), 2, "interrupted attempt retries exactly once");
@@ -10735,7 +10912,7 @@ mod tests {
 		let records2: Arc<Mutex<HashMap<String, PromptRecord>>> =
 			Arc::new(Mutex::new(HashMap::new()));
 		actor
-			.run_turn(&input2, "t-ttsr-2", cancel, &records2)
+			.run_turn(&input2, "t-ttsr-2", 2, cancel, &records2)
 			.await
 			.expect("second turn succeeds");
 		assert_eq!(requests.lock().unwrap().len(), 3, "second turn needs no TTSR retry");
@@ -10801,7 +10978,7 @@ mod tests {
 			max_output_tokens: None,
 		};
 		actor
-			.run_turn(&input, "t-tool-ttsr", cancel, &records)
+			.run_turn(&input, "t-tool-ttsr", 1, cancel, &records)
 			.await
 			.expect("tool ttsr turn succeeds");
 		assert_eq!(requests.lock().unwrap().len(), 2);

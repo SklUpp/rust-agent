@@ -1,0 +1,443 @@
+//! Android [`GitPort`] adapter over `pi-vcs`.
+//!
+//! All repository work stays on the donor `Repo` facade (`pi-vcs`), with
+//! `Repo::as_git()` used only for the public `GitRepo` reads the facade does
+//! not wrap yet (`head`, `show_blob`, `rev_list_touching`). Operations are
+//! synchronous gix work, so every port call runs on `spawn_blocking` (the
+//! `workspace.rs` precedent) rather than stalling the Tokio runtime.
+//!
+//! Error strings are deliberately fixed and path-free: [`ApiError`] messages
+//! are model-visible, and a host checkout path must never cross that seam.
+//! Repository metadata from [`GitPort::repo_info`] carries paths as required
+//! by its contract; consumers (`git` tool) render only relative/guest fields.
+
+use std::{
+	path::{Component, Path, PathBuf},
+	sync::{Arc, OnceLock},
+};
+
+use aragent_engine::{
+	ApiError, CheckpointRef, ErrorCode, GitCommit, GitDiffRequest, GitLogRequest, GitPort,
+	HeadState, RepoInfo, RepoStatus, Result,
+};
+use async_trait::async_trait;
+use pi_vcs::{DiffOptions, Error as VcsError, HeadState as VcsHeadState, Repo};
+
+/// WP-4 provisioning installs the pinned binary path under this variable;
+/// `PI_GIT_BIN` remains the canonical pi-vcs variable and takes precedence.
+const ARAGENT_GIT_BIN_ENV: &str = "ARAGENT_GIT_BIN";
+
+/// Hard cap for one `read_blob` (mirrors the workspace whole-file read cap);
+/// larger blobs fail instead of silently truncating raw bytes.
+const MAX_BLOB_BYTES: usize = 4 * 1024 * 1024;
+
+struct Inner {
+	root:    PathBuf,
+	/// Explicit pin passed to pi-vcs when `ARAGENT_GIT_BIN` is configured and
+	/// `PI_GIT_BIN` is not (pi-vcs resolves `PI_GIT_BIN` itself).
+	git_bin: Option<PathBuf>,
+	/// Discovered repository, cached once found. A miss is re-probed on each
+	/// call so a later `git init` in the workspace is picked up.
+	repo:    OnceLock<Repo>,
+}
+
+/// [`GitPort`] rooted at one workspace directory. Cheap to clone: clones
+/// share the lazy repository detection and resolved git binary.
+#[derive(Clone)]
+pub struct AndroidGitPort {
+	inner: Arc<Inner>,
+}
+
+impl AndroidGitPort {
+	pub fn new(root: PathBuf) -> Self {
+		Self { inner: Arc::new(Inner { root, git_bin: configured_git_bin(), repo: OnceLock::new() }) }
+	}
+
+	fn find_repo(&self) -> Result<Option<Repo>> {
+		if let Some(repo) = self.inner.repo.get() {
+			return Ok(Some(repo.clone()));
+		}
+		let detected = pi_vcs::detect_with_git_bin(&self.inner.root, self.inner.git_bin.clone())
+			.map_err(map_vcs_error)?;
+		let Some(repo) = detected else {
+			return Ok(None);
+		};
+		Ok(Some(self.inner.repo.get_or_init(|| repo).clone()))
+	}
+
+	fn require_repo(&self) -> Result<Repo> {
+		self
+			.find_repo()?
+			.ok_or_else(|| ApiError::new(ErrorCode::NotFound, "not a git repository"))
+	}
+
+	async fn run_blocking<T, F>(&self, task: F) -> Result<T>
+	where
+		T: Send + 'static,
+		F: FnOnce(AndroidGitPort) -> Result<T> + Send + 'static,
+	{
+		let port = self.clone();
+		tokio::task::spawn_blocking(move || task(port))
+			.await
+			.map_err(|_| ApiError::internal("git worker task failed"))?
+	}
+
+	fn repo_info_sync(&self) -> Result<Option<RepoInfo>> {
+		let Some(repo) = self.find_repo()? else {
+			return Ok(None);
+		};
+		let git = repo.as_git();
+		let info = git.info();
+		let head_state = map_head_state(git.head().map_err(map_vcs_error)?);
+		Ok(Some(RepoInfo {
+			root: info.repo_root.clone(),
+			git_entry_path: info.git_entry_path.clone(),
+			git_dir: info.git_dir.clone(),
+			common_dir: info.common_dir.clone(),
+			head_path: info.head_path.clone(),
+			head_state,
+			is_reftable: info.is_reftable,
+		}))
+	}
+
+	fn status_sync(&self) -> Result<RepoStatus> {
+		let repo = self.require_repo()?;
+		status_for_repo(&repo)
+	}
+
+	fn diff_sync(&self, request: &GitDiffRequest) -> Result<String> {
+		let repo = self.require_repo()?;
+		if request.head.is_some() && request.base.is_none() {
+			return Err(ApiError::invalid_request("git diff head requires base"));
+		}
+		if request.staged && (request.base.is_some() || request.head.is_some()) {
+			return Err(ApiError::invalid_request(
+				"git diff staged cannot be combined with base or head",
+			));
+		}
+		if let Some(base) = request.base.as_deref() {
+			validate_rev(base)?;
+		}
+		if let Some(head) = request.head.as_deref() {
+			validate_rev(head)?;
+		}
+		for path in &request.paths {
+			validate_repo_path(path)?;
+		}
+		let options = DiffOptions {
+			cached:  request.staged,
+			base:    request.base.clone(),
+			head:    request.head.clone(),
+			files:   request.paths.clone(),
+			context: request.context,
+			binary:  false,
+		};
+		repo.diff_text(&options).map_err(map_vcs_error)
+	}
+
+	fn log_sync(&self, request: &GitLogRequest) -> Result<Vec<GitCommit>> {
+		let repo = self.require_repo()?;
+		if let Some(path) = request.path.as_deref() {
+			validate_repo_path(path)?;
+		}
+		if repo.head_id().map_err(map_vcs_error)?.is_none() || request.limit == 0 {
+			return Ok(Vec::new());
+		}
+		let shas = match request.path.as_deref() {
+			Some(path) => repo
+				.as_git()
+				.rev_list_touching("HEAD", path, request.limit)
+				.map_err(map_vcs_error)?,
+			None => repo
+				.log_onelines(request.limit)
+				.map_err(map_vcs_error)?
+				.into_iter()
+				.filter_map(|line| line.split_whitespace().next().map(str::to_owned))
+				.collect(),
+		};
+		let mut commits = Vec::with_capacity(shas.len());
+		for sha in shas {
+			let details = repo.commit_details(&sha).map_err(map_vcs_error)?;
+			commits.push(GitCommit {
+				sha:          details.sha,
+				parents:      details.parents,
+				author_name:  details.author.name,
+				author_email: details.author.email,
+				message:      details.message,
+			});
+		}
+		Ok(commits)
+	}
+
+	fn read_blob_sync(&self, rev: &str, path: &str) -> Result<Vec<u8>> {
+		let repo = self.require_repo()?;
+		validate_rev(rev)?;
+		validate_repo_path(path)?;
+		let spec = format!("{rev}:{path}");
+		let shown = repo
+			.as_git()
+			.show_blob(&spec, Some(MAX_BLOB_BYTES))
+			.map_err(map_vcs_error)?;
+		if shown.truncated {
+			return Err(ApiError::invalid_request("git blob exceeds maximum readable size"));
+		}
+		Ok(shown.bytes)
+	}
+
+	fn tracked_and_changed_files_sync(&self) -> Result<Vec<String>> {
+		let repo = self.require_repo()?;
+		let status = status_for_repo(&repo)?;
+		let mut files: std::collections::BTreeSet<String> = repo
+			.ls_files(false, false)
+			.map_err(map_vcs_error)?
+			.into_iter()
+			.collect();
+		files.extend(status.staged_files);
+		files.extend(status.unstaged_files);
+		files.extend(status.untracked_files);
+		Ok(files.into_iter().collect())
+	}
+
+	fn create_checkpoint_sync(&self, checkpoint: &CheckpointRef) -> Result<()> {
+		let repo = self.require_repo()?;
+		let token = repo
+			.create_checkpoint(&checkpoint.session_id, checkpoint.turn_seq)
+			.map_err(map_vcs_error)?;
+		if token != checkpoint.ref_name() {
+			return Err(ApiError::internal("git checkpoint reference mismatch"));
+		}
+		Ok(())
+	}
+
+	fn restore_checkpoint_sync(&self, checkpoint: &CheckpointRef) -> Result<()> {
+		let repo = self.require_repo()?;
+		repo
+			.restore_checkpoint(&checkpoint.ref_name())
+			.map_err(map_vcs_error)
+	}
+}
+
+#[async_trait]
+impl GitPort for AndroidGitPort {
+	async fn repo_info(&self) -> Result<Option<RepoInfo>> {
+		self.run_blocking(|port| port.repo_info_sync()).await
+	}
+
+	async fn status(&self) -> Result<RepoStatus> {
+		self.run_blocking(|port| port.status_sync()).await
+	}
+
+	async fn diff(&self, request: &GitDiffRequest) -> Result<String> {
+		let request = request.clone();
+		self
+			.run_blocking(move |port| port.diff_sync(&request))
+			.await
+	}
+
+	async fn log(&self, request: &GitLogRequest) -> Result<Vec<GitCommit>> {
+		let request = request.clone();
+		self.run_blocking(move |port| port.log_sync(&request)).await
+	}
+
+	async fn read_blob(&self, rev: &str, path: &str) -> Result<Vec<u8>> {
+		let rev = rev.to_owned();
+		let path = path.to_owned();
+		self
+			.run_blocking(move |port| port.read_blob_sync(&rev, &path))
+			.await
+	}
+
+	async fn tracked_and_changed_files(&self) -> Result<Vec<String>> {
+		self
+			.run_blocking(|port| port.tracked_and_changed_files_sync())
+			.await
+	}
+
+	async fn create_checkpoint(&self, checkpoint: &CheckpointRef) -> Result<()> {
+		let checkpoint = checkpoint.clone();
+		self
+			.run_blocking(move |port| port.create_checkpoint_sync(&checkpoint))
+			.await
+	}
+
+	async fn restore_checkpoint(&self, checkpoint: &CheckpointRef) -> Result<()> {
+		let checkpoint = checkpoint.clone();
+		self
+			.run_blocking(move |port| port.restore_checkpoint_sync(&checkpoint))
+			.await
+	}
+}
+
+fn status_for_repo(repo: &Repo) -> Result<RepoStatus> {
+	let staged_files = repo
+		.changed_files(&DiffOptions { cached: true, ..DiffOptions::default() })
+		.map_err(map_vcs_error)?;
+	let unstaged_files = repo
+		.changed_files(&DiffOptions::default())
+		.map_err(map_vcs_error)?;
+	let untracked_files = repo.ls_files(true, true).map_err(map_vcs_error)?;
+	Ok(RepoStatus {
+		staged: u32::try_from(staged_files.len()).unwrap_or(u32::MAX),
+		unstaged: u32::try_from(unstaged_files.len()).unwrap_or(u32::MAX),
+		untracked: u32::try_from(untracked_files.len()).unwrap_or(u32::MAX),
+		staged_files,
+		unstaged_files,
+		untracked_files,
+	})
+}
+
+fn map_head_state(state: VcsHeadState) -> HeadState {
+	match state {
+		VcsHeadState::Ref { ref_name, branch, commit } => HeadState::Ref { ref_name, branch, commit },
+		VcsHeadState::Detached { commit } => HeadState::Detached { commit },
+	}
+}
+
+fn configured_git_bin() -> Option<PathBuf> {
+	let pi_pinned =
+		std::env::var_os(pi_vcs::git::GIT_BIN_ENV).is_some_and(|value| !value.is_empty());
+	if pi_pinned {
+		// PI_GIT_BIN is the canonical pi-vcs pin; leave validation and
+		// resolution to pi-vcs instead of shadowing it here.
+		return None;
+	}
+	std::env::var_os(ARAGENT_GIT_BIN_ENV)
+		.filter(|value| !value.is_empty())
+		.map(PathBuf::from)
+}
+
+fn validate_rev(rev: &str) -> Result<()> {
+	let invalid = rev.is_empty()
+		|| rev.starts_with('-')
+		|| rev.contains('\0')
+		|| rev.contains(':')
+		|| rev.contains("..")
+		|| rev.chars().any(char::is_whitespace);
+	if invalid {
+		return Err(ApiError::invalid_request("invalid git revision"));
+	}
+	Ok(())
+}
+
+fn validate_repo_path(path: &str) -> Result<()> {
+	let parsed = Path::new(path);
+	let invalid = path.is_empty()
+		|| path.contains('\0')
+		|| path.starts_with('-')
+		|| parsed.is_absolute()
+		|| !parsed
+			.components()
+			.all(|component| matches!(component, Component::Normal(_) | Component::CurDir));
+	if invalid {
+		return Err(ApiError::invalid_request("invalid repository path"));
+	}
+	Ok(())
+}
+
+/// Map a `pi-vcs` failure to a typed, path-free engine error: `ApiError`
+/// messages are model-visible and pi-vcs diagnostics can embed host paths.
+fn map_vcs_error(error: VcsError) -> ApiError {
+	match error {
+		VcsError::NotARepository { .. } => ApiError::new(ErrorCode::NotFound, "not a git repository"),
+		VcsError::RefNotFound { .. } => ApiError::new(ErrorCode::NotFound, "git reference not found"),
+		VcsError::ObjectNotFound { .. } => ApiError::new(ErrorCode::NotFound, "git object not found"),
+		VcsError::EmptyCherryPick { .. } => {
+			ApiError::new(ErrorCode::Conflict, "git cherry-pick produced an empty commit")
+		},
+		VcsError::Conflict { .. } => ApiError::new(ErrorCode::Conflict, "git merge conflict"),
+		VcsError::PatchFailed { .. } => {
+			ApiError::new(ErrorCode::InvalidRequest, "git patch does not apply")
+		},
+		VcsError::Cli { .. } | VcsError::CliTimeout { .. } => {
+			ApiError::new(ErrorCode::CommandFailed, "git command failed")
+		},
+		VcsError::Io(_) => ApiError::internal("git filesystem error"),
+		VcsError::Backend { context, .. } => {
+			ApiError::internal(format!("git operation failed ({context})"))
+		},
+		VcsError::Unsupported { .. } => ApiError::new(
+			ErrorCode::UnsupportedCapability,
+			"git operation is unsupported in this repository",
+		),
+		VcsError::Unavailable { .. } => {
+			ApiError::new(ErrorCode::Unavailable, "git is unavailable in this host")
+		},
+		VcsError::Canceled => ApiError::cancelled(),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::fs;
+
+	use aragent_engine::unique_id;
+
+	use super::*;
+
+	fn temp_root() -> PathBuf {
+		let root = std::env::temp_dir().join(format!("aragent-git-{}", unique_id("t")));
+		fs::create_dir_all(&root).expect("temp root");
+		root
+	}
+
+	#[tokio::test]
+	async fn outside_repository_info_is_none_and_other_ops_are_typed_errors() {
+		let root = temp_root();
+		let port = AndroidGitPort::new(root.clone());
+		assert_eq!(port.repo_info().await.expect("repo info"), None);
+		let error = port.status().await.expect_err("status outside repo");
+		assert_eq!(error.code, ErrorCode::NotFound);
+		assert_eq!(error.message, "not a git repository");
+		assert!(
+			!error.message.contains(root.to_string_lossy().as_ref()),
+			"model-visible error must not carry host paths"
+		);
+		let checkpoint = CheckpointRef::new("s-1", 1);
+		let error = port
+			.create_checkpoint(&checkpoint)
+			.await
+			.expect_err("checkpoint outside repo");
+		assert_eq!(error.code, ErrorCode::NotFound);
+		let error = port
+			.restore_checkpoint(&checkpoint)
+			.await
+			.expect_err("restore outside repo");
+		assert_eq!(error.code, ErrorCode::NotFound);
+		let error = port
+			.log(&GitLogRequest::default())
+			.await
+			.expect_err("log outside repo");
+		assert_eq!(error.code, ErrorCode::NotFound);
+		let error = port
+			.read_blob("HEAD", "a.txt")
+			.await
+			.expect_err("read_blob outside repo");
+		assert_eq!(error.code, ErrorCode::NotFound);
+		let error = port
+			.diff(&GitDiffRequest::default())
+			.await
+			.expect_err("diff outside repo");
+		assert_eq!(error.code, ErrorCode::NotFound);
+		let error = port
+			.tracked_and_changed_files()
+			.await
+			.expect_err("files outside repo");
+		assert_eq!(error.code, ErrorCode::NotFound);
+		let _ = fs::remove_dir_all(&root);
+	}
+
+	#[test]
+	fn port_is_send_sync_and_validates_inputs() {
+		fn assert_send_sync<T: Send + Sync>() {}
+		assert_send_sync::<AndroidGitPort>();
+		assert!(validate_rev("HEAD").is_ok());
+		assert!(validate_rev("HEAD~1").is_ok());
+		assert!(validate_rev("-bad").is_err());
+		assert!(validate_rev("HEAD:path").is_err());
+		assert!(validate_rev("A..B").is_err());
+		assert!(validate_repo_path("src/lib.rs").is_ok());
+		assert!(validate_repo_path("../escape").is_err());
+		assert!(validate_repo_path("/abs").is_err());
+		assert!(validate_repo_path("").is_err());
+	}
+}

@@ -2471,6 +2471,7 @@ mod tests {
 			"ask",
 			"ast_edit",
 			"eval",
+			"git",
 		]);
 		for expected in &names {
 			assert!(ensure_known_tool(expected).is_ok(), "tool must be known: {expected}");
