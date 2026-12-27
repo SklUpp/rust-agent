@@ -17,6 +17,12 @@ use crate::{
 /// unbounded before/after text in memory.
 pub(crate) const STAGING_STORE_CAP: usize = 4;
 
+/// Legacy parity caps for ast_edit request parsing (`parse_ops` /
+/// `parse_paths` in the donor): at most 16 rewrite ops and 64 paths
+/// per request.
+const MAX_AST_EDIT_OPS: usize = 16;
+const MAX_AST_EDIT_PATHS: usize = 64;
+
 /// One staged file rewrite awaiting `write xd://resolve`: `base_hash`
 /// is the preview-time content hash (`AstEditFilePreview.before_hash`,
 /// see [`crate::ports::stable_text_hash`]) gating the apply.

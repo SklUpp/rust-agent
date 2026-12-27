@@ -29,6 +29,7 @@ pub const RECOVERY_LINE_REMAP_WARNING: &str = "Recovered by remapping stale line
                                                unchanged current lines (file changed since the \
                                                tagged read). Verify the diff matches your intent.";
 
+#[derive(Debug)]
 pub struct RecoveryResult {
 	pub text:          String,
 	pub first_changed: Option<u32>,
