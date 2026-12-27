@@ -583,12 +583,24 @@ async fn prepare_section(
 	let normalized = before_decoded.to_lf_string();
 	let live_tag = hash::compute_file_hash(&normalized);
 	let live_matches = live_tag == tag;
+	let key = snapshot::snapshot_key(vw.root(), path);
 
 	// Warnings (parse, block resolution, landing repair, recovery)
 	// surface on the PreparedFile and in tool details.
 	let mut warnings = section.parsed.warnings.clone();
-	let stored_snapshot = store.and_then(|snapshot_store| snapshot_store.by_hash(path, &tag));
+	let stored_snapshot = store.and_then(|snapshot_store| snapshot_store.by_hash(&key, &tag));
 	let recognized = stored_snapshot.is_some();
+	if live_matches
+		&& let Some(store) = store
+		&& stored_snapshot.is_some()
+		&& store.raw_status(&key, &tag, before_raw.as_bytes()) == snapshot::RawVersionStatus::Differs
+	{
+		return Err(ApiError::conflict(format!(
+			"{path}: raw file bytes differ from the snapshot tagged [{path}#{tag}] despite a \
+			 matching content tag; re-read the file and retry with the current [{path}#{live_tag}] \
+			 header."
+		)));
+	}
 	let has_block = section
 		.parsed
 		.edits
@@ -645,7 +657,7 @@ async fn prepare_section(
 		} else if let Some(store) = store {
 			match recovery::try_recover(
 				store,
-				path,
+				&key,
 				&tag,
 				&normalized,
 				&resolved,
@@ -696,7 +708,7 @@ async fn prepare_section(
 	} else {
 		if enforce_seen_lines {
 			if let Some(store) = store {
-				assert_seen_lines(store, path, path, &tag, &section.parsed.edits, &normalized)
+				assert_seen_lines(store, &key, path, &tag, &section.parsed.edits, &normalized)
 					.map_err(invalid)?;
 			}
 		}
@@ -965,7 +977,10 @@ mod tests {
 		// The reveal carries ±2 context rows around the unseen line.
 		assert!(error.contains("one"), "context above revealed: {error}");
 		assert!(error.contains("three"), "context below revealed: {error}");
-		// The reveal recorded line 2 as seen, so the retry passes.
+		// The reveal recorded line 2 (plus its ±2 context rows) as seen,
+		// merged with the initially seen line 1 into one interval.
+		let seen = store.head("f.txt").expect("head").seen_lines.expect("seen");
+		assert_eq!(seen.ranges(), &[(1, 3)]);
 		assert_seen_lines(&store, "f.txt", "f.txt", &tag, &sections[0].parsed.edits, text)
 			.expect("retry after reveal passes");
 		// Context rows were recorded too: line 3 anchored nothing in the
@@ -1355,7 +1370,7 @@ mod tests {
 		assert_eq!(first, hash::compute_file_hash("one\n"));
 		assert_eq!(store.record("f.txt", "one\n", Some(&[2])).expect("record"), first);
 		let head = store.head("f.txt").expect("head");
-		assert_eq!(head.seen_lines, Some(std::collections::BTreeSet::from([1u32, 2])));
+		assert_eq!(head.seen_lines, Some(snapshot::LineIntervalSet::from_lines(&[1, 2])));
 		assert_eq!(store.by_hash("f.txt", &first).expect("by hash").text, "one\n");
 		assert_eq!(store.by_content("f.txt", "one\n").expect("by content").text, "one\n");
 
@@ -2010,6 +2025,44 @@ mod tests {
 				.expect("not cancelled")
 				.is_none()
 		);
+	}
+
+	#[tokio::test]
+	async fn same_tag_raw_drift_rejects_before_editing() {
+		let raw_at_read = "one\n";
+		let raw_on_disk = "one \n";
+		let store = SnapshotStore::new();
+		let tag = store
+			.record_with_raw("f.txt", raw_at_read.as_bytes(), raw_at_read, None)
+			.expect("records");
+		assert_eq!(tag, tag_of(raw_on_disk), "trailing whitespace keeps the content tag");
+		let workspace = Arc::new(MemoryWorkspace::new(&[("f.txt", raw_on_disk)]));
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		let mut vw = VirtualWorkspace::new(&*workspace, rx.clone());
+		let payload = format!("[f.txt#{tag}]\nPUT 1.=1:\n+ONE\n");
+		let error = prepare_hashline(&mut vw, &payload, false, &rx, Some(&store))
+			.await
+			.expect_err("raw drift rejects despite matching tag");
+		assert_eq!(error.error.code, ErrorCode::Conflict);
+		assert!(error.error.message.contains("raw file bytes differ"), "{}", error.error.message);
+		assert_eq!(workspace.file_text("f.txt").as_deref(), Some(raw_on_disk));
+	}
+
+	#[tokio::test]
+	async fn matching_raw_bytes_allow_same_tag_edit() {
+		let raw = "one\r\n";
+		let store = SnapshotStore::new();
+		let tag = store
+			.record_with_raw("f.txt", raw.as_bytes(), "one\n", None)
+			.expect("records");
+		let workspace = Arc::new(MemoryWorkspace::new(&[("f.txt", raw)]));
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		let mut vw = VirtualWorkspace::new(&*workspace, rx.clone());
+		let payload = format!("[f.txt#{tag}]\nPUT 1.=1:\n+ONE\n");
+		let prepared = prepare_hashline(&mut vw, &payload, false, &rx, Some(&store))
+			.await
+			.expect("matching raw bytes apply");
+		assert_eq!(prepared[0].after, "ONE\r\n");
 	}
 
 	#[tokio::test]

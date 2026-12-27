@@ -101,6 +101,11 @@ impl<'a> VirtualWorkspace<'a> {
 		Self { workspace, cancel, staged: Vec::new() }
 	}
 
+	/// Host workspace root when it has one (`None` for relative-only hosts).
+	pub(crate) fn root(&self) -> Option<&std::path::Path> {
+		self.workspace.root()
+	}
+
 	fn index_of(&self, path: &str) -> Option<usize> {
 		self.staged.iter().position(|entry| entry.path == path)
 	}

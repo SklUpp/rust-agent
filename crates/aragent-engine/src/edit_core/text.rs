@@ -110,14 +110,13 @@ impl DecodedText {
 	/// OMP `normalizeFileHashText`.
 	#[must_use]
 	pub(crate) fn content_tag(&self) -> String {
-		let mut normalized = String::new();
-		for (line, eol) in self.lines.iter().zip(self.eols.iter()) {
-			normalized.push_str(line.trim_end_matches([' ', '\t', '\r']));
-			if eol.is_some() {
-				normalized.push('\n');
-			}
-		}
-		format!("{:04X}", xxhash_rust::xxh32::xxh32(normalized.as_bytes(), 0) & 0xffff)
+		super::hashline::hash::compute_lines_hash(
+			self
+				.lines
+				.iter()
+				.zip(self.eols.iter())
+				.map(|(line, eol)| (line.as_str(), eol.is_some())),
+		)
 	}
 
 	#[must_use]
@@ -693,6 +692,32 @@ mod tests {
 			DecodedText::decode("hello\n").expect("d").content_tag(),
 			DecodedText::decode("hallo\n").expect("d").content_tag()
 		);
+	}
+
+	#[test]
+	fn tag_vectors_agree_between_decoded_text_and_snapshot_store() {
+		use crate::edit_core::hashline::{SnapshotStore, hash::compute_file_hash};
+
+		for (raw, expected) in [
+			("", "5D05"),
+			("\u{feff}", "5D05"),
+			("a", "7456"),
+			("a\n", "9585"),
+			("a\nb\n", "9A46"),
+			("\u{feff}a\r\nb \t\r\n", "9A46"),
+			("a \nb\t\n", "9A46"),
+			("a\r\nb\r\n", "9A46"),
+			("a\nb", "6540"),
+			("  \n\n", "AF96"),
+		] {
+			let decoded = DecodedText::decode(raw).expect("decodes");
+			let normalized = decoded.to_lf_string();
+			let store = SnapshotStore::new();
+			let stored = store.record("f.txt", &normalized, None).expect("records");
+			assert_eq!(decoded.content_tag(), expected, "decoded path for {raw:?}");
+			assert_eq!(compute_file_hash(&normalized), expected, "hash path for {raw:?}");
+			assert_eq!(stored, expected, "snapshot store path for {raw:?}");
+		}
 	}
 
 	#[test]

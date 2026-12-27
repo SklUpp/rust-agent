@@ -9,6 +9,10 @@
 /// Number of hex characters in a content-derived tag.
 pub const HASH_LENGTH: usize = 4;
 
+fn trim_hash_line(line: &str) -> &str {
+	line.trim_end_matches([' ', '\t', '\r'])
+}
+
 /// Trim trailing `[ \t\r]` from every line so CRLF files and display-trimmed
 /// lines hash identically to their LF/no-trailing-space form.
 pub fn normalize_hash_text(text: &str) -> String {
@@ -17,16 +21,38 @@ pub fn normalize_hash_text(text: &str) -> String {
 		if index > 0 {
 			out.push('\n');
 		}
-		out.push_str(line.trim_end_matches([' ', '\t', '\r']));
+		out.push_str(trim_hash_line(line));
 	}
 	out
 }
 
-/// 4-hex content tag carried by a hashline section header.
-pub fn compute_file_hash(text: &str) -> String {
-	let normalized = normalize_hash_text(text);
+/// Canonical content tag over `(line content, terminated)` pairs: each line
+/// has trailing `[ \t\r]` trimmed, a terminated line contributes `\n`, and
+/// `xxh32(normalized, 0) & 0xffff` is formatted as four uppercase hex digits.
+/// Shared by [`compute_file_hash`] (raw/disk text) and
+/// `DecodedText::content_tag` so both paths mint identical tags.
+pub fn compute_lines_hash<'a>(lines: impl IntoIterator<Item = (&'a str, bool)>) -> String {
+	let mut normalized = String::new();
+	for (line, terminated) in lines {
+		normalized.push_str(trim_hash_line(line));
+		if terminated {
+			normalized.push('\n');
+		}
+	}
 	let value = xxhash_rust::xxh32::xxh32(normalized.as_bytes(), 0) & 0xffff;
 	format!("{value:04X}")
+}
+
+/// 4-hex content tag carried by a hashline section header.
+pub fn compute_file_hash(text: &str) -> String {
+	compute_lines_hash(
+		text
+			.split_inclusive('\n')
+			.map(|segment| match segment.strip_suffix('\n') {
+				Some(line) => (line, true),
+				None => (segment, false),
+			}),
+	)
 }
 
 /// First line-ending style in `content`; LF when neither style is present.

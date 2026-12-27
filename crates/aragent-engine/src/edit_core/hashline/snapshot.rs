@@ -9,7 +9,8 @@
 //! Portions derived from oh-my-pi hashline (MIT).
 
 use std::{
-	collections::{BTreeSet, HashMap},
+	cmp::Ordering,
+	collections::HashMap,
 	path::Path,
 	sync::{Arc, Mutex},
 };
@@ -23,8 +24,98 @@ pub const SNAPSHOT_MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PATHS: usize = 256;
 /// Full-file versions retained per path (oldest dropped first).
 const MAX_VERSIONS_PER_PATH: usize = 4;
-/// Global ceiling on retained text across all paths.
-const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+/// Default global ceiling on retained text + raw bytes across all paths.
+const DEFAULT_MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+
+/// Sorted, disjoint, non-adjacent inclusive intervals of 1-indexed lines.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LineIntervalSet {
+	ranges: Vec<(u32, u32)>,
+}
+
+impl LineIntervalSet {
+	pub fn new() -> Self {
+		Self::default()
+	}
+
+	/// Build a set from arbitrary line numbers, coalescing adjacent and
+	/// duplicate values into merged ranges.
+	pub fn from_lines(lines: &[u32]) -> Self {
+		let mut sorted = lines.to_vec();
+		sorted.sort_unstable();
+		sorted.dedup();
+		let mut ranges: Vec<(u32, u32)> = Vec::new();
+		for line in sorted {
+			if let Some(last) = ranges.last_mut()
+				&& last.1.checked_add(1) == Some(line)
+			{
+				last.1 = line;
+				continue;
+			}
+			ranges.push((line, line));
+		}
+		Self { ranges }
+	}
+
+	pub fn is_empty(&self) -> bool {
+		self.ranges.is_empty()
+	}
+
+	pub fn insert(&mut self, line: u32) {
+		self.add_range(line, line);
+	}
+
+	/// Insert the inclusive range `start..=end`, merging overlaps and
+	/// adjacency. Reversed ranges are ignored.
+	pub fn add_range(&mut self, start: u32, end: u32) {
+		if start > end {
+			return;
+		}
+		let mut merged_start = start;
+		let mut merged_end = end;
+		let mut out = Vec::with_capacity(self.ranges.len() + 1);
+		let mut inserted = false;
+		for &(lo, hi) in &self.ranges {
+			if hi.saturating_add(1) < merged_start {
+				out.push((lo, hi));
+			} else if merged_end.saturating_add(1) < lo {
+				if !inserted {
+					out.push((merged_start, merged_end));
+					inserted = true;
+				}
+				out.push((lo, hi));
+			} else {
+				merged_start = merged_start.min(lo);
+				merged_end = merged_end.max(hi);
+			}
+		}
+		if !inserted {
+			out.push((merged_start, merged_end));
+		}
+		self.ranges = out;
+	}
+
+	#[must_use]
+	pub fn contains(&self, line: u32) -> bool {
+		self
+			.ranges
+			.binary_search_by(|&(lo, hi)| {
+				if line < lo {
+					Ordering::Greater
+				} else if line > hi {
+					Ordering::Less
+				} else {
+					Ordering::Equal
+				}
+			})
+			.is_ok()
+	}
+
+	#[must_use]
+	pub fn ranges(&self) -> &[(u32, u32)] {
+		&self.ranges
+	}
+}
 
 /// One observed full-file version.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,7 +132,7 @@ pub struct Snapshot {
 	pub hash:       String,
 	/// 1-indexed lines a producer actually displayed. `None` means no
 	/// provenance was recorded, which disables the seen-line guard.
-	pub seen_lines: Option<BTreeSet<u32>>,
+	pub seen_lines: Option<LineIntervalSet>,
 }
 
 impl Snapshot {
@@ -62,12 +153,24 @@ pub enum RawVersionStatus {
 	Differs,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Inner {
 	/// Per-path version history, newest first.
-	versions: HashMap<String, Vec<Snapshot>>,
+	versions:        HashMap<String, Vec<Snapshot>>,
 	/// Canonical paths, least-recently-used first.
-	recency:  Vec<String>,
+	recency:         Vec<String>,
+	/// Global ceiling on retained text + raw bytes across all paths.
+	max_total_bytes: usize,
+}
+
+impl Default for Inner {
+	fn default() -> Self {
+		Self {
+			versions:        HashMap::new(),
+			recency:         Vec::new(),
+			max_total_bytes: DEFAULT_MAX_TOTAL_BYTES,
+		}
+	}
 }
 
 impl Inner {
@@ -86,15 +189,29 @@ impl Inner {
 	}
 
 	fn evict(&mut self) {
-		while self.versions.len() > MAX_PATHS || self.total_bytes() > MAX_TOTAL_BYTES {
-			if self.recency.len() <= 1 {
-				break;
-			}
+		while self.versions.len() > MAX_PATHS {
 			let Some(lru) = self.recency.first().cloned() else {
 				break;
 			};
 			self.recency.remove(0);
 			self.versions.remove(&lru);
+		}
+		while self.total_bytes() > self.max_total_bytes {
+			if self.recency.len() > 1 {
+				let lru = self.recency.remove(0);
+				self.versions.remove(&lru);
+				continue;
+			}
+			let Some(path) = self.recency.first() else {
+				break;
+			};
+			let Some(history) = self.versions.get_mut(path) else {
+				break;
+			};
+			if history.len() <= 1 {
+				break;
+			}
+			history.pop();
 		}
 	}
 }
@@ -107,8 +224,16 @@ pub struct SnapshotStore {
 }
 
 impl SnapshotStore {
+	/// Default store bounded by the 64 MiB total retained-byte cap.
 	pub fn new() -> Self {
 		Self::default()
+	}
+
+	/// Store with an instance-specific total retained-byte cap (text plus raw
+	/// bytes, across all paths and versions), for profile-adaptive limits.
+	/// The per-file [`SNAPSHOT_MAX_BYTES`] cap still applies to every record.
+	pub fn with_capacity(max_total_bytes: usize) -> Self {
+		Self { inner: Mutex::new(Inner { max_total_bytes, ..Inner::default() }) }
 	}
 
 	/// Record `text` (normalized full file) for `path` and return its tag.
@@ -160,11 +285,15 @@ impl SnapshotStore {
 		{
 			return None;
 		}
-		let hash = compute_file_hash(text);
+		let incoming_bytes = text.len() + raw.as_ref().map_or(0, |bytes| bytes.len());
 		let mut inner = self
 			.inner
 			.lock()
 			.unwrap_or_else(|poison| poison.into_inner());
+		if incoming_bytes > inner.max_total_bytes {
+			return None;
+		}
+		let hash = compute_file_hash(text);
 		inner.touch(path);
 		let mut refreshed = false;
 		{
@@ -340,7 +469,7 @@ fn merge_seen_lines(snapshot: &mut Snapshot, lines: Option<&[u32]>) {
 	if lines.is_empty() {
 		return;
 	}
-	let seen = snapshot.seen_lines.get_or_insert_with(BTreeSet::new);
+	let seen = snapshot.seen_lines.get_or_insert_with(LineIntervalSet::new);
 	for line in lines {
 		seen.insert(*line);
 	}
@@ -361,7 +490,125 @@ pub fn canonical_key(path: &Path) -> String {
 	path.to_string_lossy().into_owned()
 }
 
+/// Stable snapshot-store key for a workspace-relative `path`: the canonical
+/// key of the workspace root joined with `path`. Hosts without a filesystem
+/// root (in-memory/test workspaces) fall back to `path` unchanged.
+pub fn snapshot_key(workspace: Option<&Path>, path: &str) -> String {
+	match workspace {
+		Some(root) => canonical_key(&root.join(path)),
+		None => path.to_string(),
+	}
+}
+
 /// Section header line (`[path#TAG]`) for a displayed path.
 pub fn format_header(display_path: &str, tag: &str) -> String {
 	format!("[{display_path}#{tag}]")
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn line_interval_set_merges_overlaps_and_adjacent_ranges() {
+		let mut set = LineIntervalSet::new();
+		assert!(set.is_empty());
+		set.insert(5);
+		set.insert(3);
+		set.insert(4);
+		assert_eq!(set.ranges(), &[(3, 5)]);
+		set.add_range(7, 9);
+		assert_eq!(set.ranges(), &[(3, 5), (7, 9)]);
+		assert!(!set.contains(6));
+		set.add_range(6, 6);
+		assert_eq!(set.ranges(), &[(3, 9)]);
+		set.add_range(1, 2);
+		assert_eq!(set.ranges(), &[(1, 9)]);
+		set.add_range(12, 15);
+		set.add_range(10, 11);
+		assert_eq!(set.ranges(), &[(1, 15)]);
+		assert!(set.contains(1));
+		assert!(set.contains(15));
+		assert!(!set.contains(16));
+		set.add_range(9, 9);
+		set.add_range(5, 4);
+		assert_eq!(set.ranges(), &[(1, 15)]);
+		assert_eq!(LineIntervalSet::from_lines(&[9, 1, 2, 5, 4, 1, 3, 10]).ranges(), &[
+			(1, 5),
+			(9, 10),
+		]);
+	}
+
+	#[test]
+	fn seen_lines_merge_into_intervals_and_empty_stays_none() {
+		let store = SnapshotStore::new();
+		let tag = store
+			.record("f.txt", "one\ntwo\nthree\nfour\nfive\n", Some(&[1, 5]))
+			.expect("record");
+		store.record_seen_lines("f.txt", &tag, &[2, 3, 5]);
+		let seen = store.head("f.txt").expect("head").seen_lines.expect("seen");
+		assert_eq!(seen.ranges(), &[(1, 3), (5, 5)]);
+		let empty_tag = store.record("g.txt", "x\n", Some(&[])).expect("record");
+		assert_eq!(store.head("g.txt").expect("head").seen_lines, None);
+		store.record("g.txt", "x\n", Some(&[7])).expect("record");
+		store.record_seen_lines("g.txt", &empty_tag, &[8]);
+		assert_eq!(
+			store.head("g.txt").expect("head").seen_lines,
+			Some(LineIntervalSet::from_lines(&[7, 8]))
+		);
+	}
+
+	#[test]
+	fn store_capacity_is_instance_scoped_and_evicts_adaptively() {
+		let store = SnapshotStore::with_capacity(20);
+		store.record("a.txt", "0123456789", None).expect("a");
+		store.record("b.txt", "0123456789", None).expect("b");
+		assert!(store.head("a.txt").is_some());
+		assert!(store.head("b.txt").is_some());
+		store.record("c.txt", "0123456789", None).expect("c");
+		assert!(store.head("a.txt").is_none(), "least-recently-used path evicted");
+		assert!(store.head("b.txt").is_some());
+		assert!(store.head("c.txt").is_some());
+
+		// A default store is independent of the small one above.
+		let default = SnapshotStore::new();
+		for path in ["a.txt", "b.txt", "c.txt"] {
+			default.record(path, "0123456789", None).expect("records");
+		}
+		assert!(default.head("a.txt").is_some());
+		assert!(default.head("b.txt").is_some());
+		assert!(default.head("c.txt").is_some());
+
+		// One path over budget trims its oldest version instead of keeping
+		// the whole history.
+		let single = SnapshotStore::with_capacity(20);
+		single.record("x.txt", "1234567890", None).expect("v1");
+		single.record("x.txt", "12345678901", None).expect("v2");
+		assert_eq!(single.head("x.txt").expect("head").text, "12345678901");
+		assert!(single.by_content("x.txt", "1234567890").is_none());
+
+		// A record that cannot fit the instance cap is refused.
+		let tiny = SnapshotStore::with_capacity(4);
+		assert!(tiny.record("tiny.txt", "12345", None).is_none());
+		assert!(tiny.head("tiny.txt").is_none());
+	}
+
+	#[test]
+	fn snapshot_key_uses_workspace_root_and_relative_fallback() {
+		assert_eq!(snapshot_key(None, "src/f.rs"), "src/f.rs");
+		let dir = std::env::temp_dir().join(format!("aragent-snapshot-key-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		std::fs::create_dir_all(dir.join("src")).expect("mkdir");
+		std::fs::write(dir.join("src/f.rs"), "x\n").expect("write");
+		let existing = std::fs::canonicalize(dir.join("src/f.rs")).expect("canon");
+		assert_eq!(snapshot_key(Some(&dir), "src/f.rs"), existing.to_string_lossy().into_owned());
+		let missing = std::fs::canonicalize(dir.join("src"))
+			.expect("canon dir")
+			.join("missing.rs");
+		assert_eq!(
+			snapshot_key(Some(&dir), "src/missing.rs"),
+			missing.to_string_lossy().into_owned()
+		);
+		std::fs::remove_dir_all(&dir).expect("cleanup");
+	}
 }

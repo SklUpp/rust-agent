@@ -7,7 +7,7 @@
 //!
 //! Portions derived from oh-my-pi hashline (MIT).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use similar::{DiffOp, TextDiff};
 
@@ -16,7 +16,7 @@ use super::{
 	budget::Budget,
 	clipboard::Clipboard,
 	parser::{Cursor, Edit, PasteAt},
-	snapshot::SnapshotStore,
+	snapshot::{LineIntervalSet, SnapshotStore},
 };
 use crate::ports::CancelSignal;
 
@@ -89,25 +89,16 @@ struct AnchorNeighbors {
 }
 
 fn compute_anchor_neighbors(
-	anchor_lines: &BTreeSet<u32>,
+	anchor_lines: &LineIntervalSet,
 	line_count: u32,
 ) -> HashMap<u32, AnchorNeighbors> {
-	let sorted: Vec<u32> = anchor_lines.iter().copied().collect();
 	let mut neighbors = HashMap::new();
-	let mut index = 0;
-	while index < sorted.len() {
-		let mut end = index;
-		while end + 1 < sorted.len() && sorted[end + 1] == sorted[end] + 1 {
-			end += 1;
-		}
-		let start = sorted[index];
-		let last = sorted[end];
+	for &(start, last) in anchor_lines.ranges() {
 		let before = (start > 1 && start - 1 <= line_count).then(|| start - 1);
-		let after = (last + 1 <= line_count).then(|| last + 1);
-		for line in &sorted[index..=end] {
-			neighbors.insert(*line, AnchorNeighbors { before, after });
+		let after = last.checked_add(1).filter(|&after| after <= line_count);
+		for line in start..=last {
+			neighbors.insert(line, AnchorNeighbors { before, after });
 		}
-		index = end + 1;
 	}
 	neighbors
 }
@@ -160,7 +151,7 @@ fn validate_remapped_context(
 ) -> bool {
 	let previous_lines: Vec<&str> = previous.split('\n').collect();
 	let current_lines: Vec<&str> = current.split('\n').collect();
-	let anchor_lines: BTreeSet<u32> = collect_anchor_lines(edits).into_iter().collect();
+	let anchor_lines = LineIntervalSet::from_lines(&collect_anchor_lines(edits));
 	let duplicated_previous = duplicated_values(&previous_lines);
 	let duplicated_current = duplicated_values(&current_lines);
 	let neighbors = compute_anchor_neighbors(&anchor_lines, previous_lines.len() as u32);
