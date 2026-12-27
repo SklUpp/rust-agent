@@ -699,6 +699,20 @@ algorithms over `SessionActor`.
   decoupling, CPA 0006/0007 metadata, enumerate-contracts schema check,
   gating lints (detekt baseline), flake hardening. Device-pending:
   CPA live smoke + 4 GB PSS measurement.
+- Chat UI batch (scroll/cards/cache audit fixes, sidebar cancel-turn
+  removal, StreamingDock removal): CLOSED `d0c57869..ccdd905d`
+  (CardsFix, ScrollFix, parent batch `46c1d3c2`, dock removal
+  `cb6a57e0`, detekt/test fixes `9fd46655`, bare-path split fix
+  `ccdd905d`); reviewer `RevUiBatch` APPROVE on base batch, nit
+  delta, and dock removal. Verified on green CI `52174259956`
+  (`ccdd905d`, all 10 jobs success), APK
+  `~/apk/agent-ccdd905d/agent-app-release.apk` (62,848,756 bytes,
+  sha256 `3908827673ff524cf90a10f97c00784a69d188323241384c592a19a0d3b42277`,
+  sidecar `sha256sum -c` OK). Audit dossiers:
+  `docs/status/ui-scroll-cards-audit-2026-12-28.md`,
+  `docs/status/cache-tokens-audit-2026-12-28.md`. Device-pending:
+  streaming/end-turn smoothness + per-chunk recomposition cost on
+  the dockless feed, CPA live smoke, 4 GB PSS measurement.
 - Next step: PR 4.0 (Phase 2, early slice 4.7a) — `ArtifactStore` +
   `OutputSink`, then `AgentRole` + read-only `TaskTool`; Reuse-First
   Gate (OMP `tools/streaming-output.ts`, `pi-agent` `agent_output`/
