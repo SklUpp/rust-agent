@@ -78,7 +78,7 @@ domain: cross-platform
 | `90ed1608` | fix(file_search): close PR 2.2 review findings |
 | `79097e37` | docs(plan): close PR 2.2 and register PR 2.3 scout |
 
-### PR 2.3 — baseline snapshot на `7247eb86` (engine приземлился позднее — см. §4.2/§5.1)
+### PR 2.3 — landed commits (базовый срез `7247eb86` + последующие engine/docs; см. §4.2/§5.1)
 
 | SHA | Суть |
 |---|---|
@@ -373,8 +373,8 @@ domain: cross-platform
 
 ### 4.2 Engine-часть PR 2.3 (`bd3870a9`, review pending)
 
-- `crates/aragent-engine/src/edit_core/` (`text.rs`/`engine`/`hashline`/
-  `virtual`/`mod.rs`): `DecodedText` (BOM + построчные EOL без
+- `crates/aragent-engine/src/edit_core/` (`text.rs`/`replace.rs`/`patch.rs`/
+  `hashline.rs`/`virtual.rs`/`mod.rs`): `DecodedText` (BOM + построчные EOL без
   конвертации смешанных окончаний, запрет NUL), лестница
   `Exact → TrailingSpace → UniformIndentShift` (строгое отсутствие
   ambiguity fall-through), `EditEngine`, `Hashline` v1 (`PUT/CUT/gap/REM/MV`,
@@ -389,13 +389,14 @@ domain: cross-platform
   префиксов (ветка `xd://` не тронута).
 - `d444a7206f`: content tag переведён на OMP-compatible
   `xxh32(normalize(text), 0) & 0xFFFF` (BOM stripped before hashing;
-  `xxhash-rust` уже был в workspace), pinned vectors `""` → `5D05`,
-  `"a\nb\n"` → `9A46`, `"a\nb"` → `6540` (terminal newline preserved in
-  hashed text per OMP `normalizeFileHashText`); rollback восстанавливает
-  точные POSIX-биты
-  `0o7777` через `Workspace::file_mode` / `write_text_with_mode` (тесты
-  move/delete rollback в `edit_core/virtual.rs` и host test в
-  `aragent-android/src/workspace.rs`).
+  `xxhash-rust` уже был в workspace), rollback восстанавливает точные
+  POSIX-биты `0o7777` через `Workspace::file_mode` /
+  `write_text_with_mode` (тесты move/delete rollback в
+  `edit_core/virtual.rs` и host test в `aragent-android/src/workspace.rs`).
+- `fc3235fdbd`: terminal newline preserved in hashed normalized text per
+  OMP `normalizeFileHashText`; pinned vectors `""` → `5D05`,
+  `"a\nb\n"` → `9A46`, `"a\nb"` → `6540` (docs vectors updated in
+  `a6053eae3c`).
 - `c9a759b8c5`: UI regression test hashline `edit` presentation в
   `ToolPresentationTest.kt` (details `mode: "hashline"`).
 
@@ -410,7 +411,7 @@ domain: cross-platform
   приземлялись); `enforce_seen_lines=true` в PR 2.3 fail-closed с явной
   ошибкой.
 
-### 5.2 Uncommitted (рабочее дерево)
+### 5.2 Uncommitted / pending (рабочее дерево)
 
 - На `main` больше нет unstaged `ToolPresentationTest.kt`; исходный патч
   сохранён в `~/tmp/pr23-hashline-toolpresentation-test.patch` и перенесён
