@@ -867,15 +867,16 @@ impl SessionActor {
 			// `prepare_depth0_call` -> L2 gates -> `Policy::evaluate`.
 			// (Sequential `execute_call` gates before prepare; the
 			// prepare-before-gate order here is deliberate for the
-			// parallel path.) `Allow` calls collect as validated
-			// calls for the concurrent executor; `Deny`, prepare
-			// errors, empty ids and gate blocks synthesize their
-			// failure here; an `Ask` call executes sequentially in
-			// the pre-pass via the approval helper. Every outcome is
-			// journaled through `append_tool_result` (L1 after / L0
-			// observers) in original `tool_calls` order under the
-			// final post-mutation call. A run of one and non-`Shared`
-			// calls keep the unchanged sequential path below.
+			// parallel path.) `Allow` calls are validated for the
+			// concurrent executor; consecutive `Allow` segments run
+			// concurrently in original order, while an `Ask` call is
+			// deferred and executed sequentially at its own position
+			// between segments. `Deny`, prepare errors, empty ids and
+			// gate blocks synthesize their failure here. Every outcome
+			// is journaled through `append_tool_result` (L1 after / L0
+			// observers) in original `tool_calls` order under the final
+			// post-mutation call. A run of one and non-`Shared` calls
+			// keep the unchanged sequential path below.
 			if is_shared_tool(&call.name) {
 				let mut run_end = call_index;
 				while run_end < tool_calls.len() && is_shared_tool(&tool_calls[run_end].name) {
@@ -885,6 +886,7 @@ impl SessionActor {
 					enum SlotOutcome {
 						Done(ToolExecution),
 						Launch(ValidatedCall),
+						Approval(ValidatedCall),
 					}
 					struct Slot {
 						final_call: ToolCall,
@@ -995,48 +997,85 @@ impl SessionActor {
 									message,
 								)))
 							},
-							PolicyAction::Ask => {
-								let execution = self
-									.execute_after_approval(prepared, turn_id, run_call, cancel, &mut cancelled)
-									.await;
-								SlotOutcome::Done(execution)
-							},
+						PolicyAction::Ask => SlotOutcome::Approval(prepared),
 						};
 						slots.push(Slot { final_call, outcome });
 					}
-					let mut launch: Vec<(String, ValidatedCall)> = Vec::new();
-					let mut launch_slots: Vec<usize> = Vec::new();
-					for (slot_index, slot) in slots.iter_mut().enumerate() {
-						if matches!(slot.outcome, SlotOutcome::Launch(_)) {
+					let mut slot_index = 0;
+					while slot_index < slots.len() {
+						if matches!(slots[slot_index].outcome, SlotOutcome::Approval(_)) {
+							let final_call = slots[slot_index].final_call.clone();
 							let replaced = std::mem::replace(
-								&mut slot.outcome,
+								&mut slots[slot_index].outcome,
 								SlotOutcome::Done(ToolExecution::failed(ApiError::cancelled())),
 							);
-							if let SlotOutcome::Launch(prepared) = replaced {
-								launch.push((slot.final_call.id.clone(), prepared));
-								launch_slots.push(slot_index);
+							if let SlotOutcome::Approval(prepared) = replaced {
+								let execution = if cancelled || is_cancelled(cancel) {
+									ToolExecution::failed(ApiError::cancelled())
+								} else {
+									self.execute_after_approval(
+										prepared,
+										turn_id,
+										&final_call,
+										cancel,
+										&mut cancelled,
+									)
+									.await
+								};
+								if execution
+									.error
+									.as_ref()
+									.is_some_and(|error| error.code == ErrorCode::Cancelled)
+								{
+									cancelled = true;
+								}
+								slots[slot_index].outcome = SlotOutcome::Done(execution);
 							}
+							slot_index += 1;
+							continue;
 						}
-					}
-					if !launch.is_empty() {
-						let launched = if cancelled {
-							launch
-								.iter()
-								.map(|_| ToolExecution::failed(ApiError::cancelled()))
-								.collect::<Vec<_>>()
-						} else {
-							let (ctx, _buffer) = self.make_tool_context(cancel, None, turn_id);
-							Self::execute_read_only_run_concurrent(ctx, launch, cancel).await
-						};
-						for (slot_index, execution) in launch_slots.into_iter().zip(launched) {
-							slots[slot_index].outcome = SlotOutcome::Done(execution);
+						if matches!(slots[slot_index].outcome, SlotOutcome::Launch(_)) {
+							let start = slot_index;
+							while slot_index < slots.len()
+								&& matches!(slots[slot_index].outcome, SlotOutcome::Launch(_))
+							{
+								slot_index += 1;
+							}
+							let mut launch: Vec<(String, ValidatedCall)> = Vec::new();
+							let mut launch_slots: Vec<usize> = Vec::new();
+							for index in start..slot_index {
+								let replaced = std::mem::replace(
+									&mut slots[index].outcome,
+									SlotOutcome::Done(ToolExecution::failed(ApiError::cancelled())),
+								);
+								if let SlotOutcome::Launch(prepared) = replaced {
+									launch.push((slots[index].final_call.id.clone(), prepared));
+									launch_slots.push(index);
+								}
+							}
+							if !launch.is_empty() {
+								let launched = if cancelled || is_cancelled(cancel) {
+									launch
+										.iter()
+										.map(|_| ToolExecution::failed(ApiError::cancelled()))
+										.collect::<Vec<_>>()
+								} else {
+									let (ctx, _buffer) = self.make_tool_context(cancel, None, turn_id);
+									Self::execute_read_only_run_concurrent(ctx, launch, cancel).await
+								};
+								for (index, execution) in launch_slots.into_iter().zip(launched) {
+									slots[index].outcome = SlotOutcome::Done(execution);
+								}
+							}
+							continue;
 						}
+						slot_index += 1;
 					}
 					for slot in &slots {
 						let fallback;
 						let execution = match &slot.outcome {
 							SlotOutcome::Done(execution) => execution,
-							SlotOutcome::Launch(_) => {
+							SlotOutcome::Launch(_) | SlotOutcome::Approval(_) => {
 								fallback =
 									ToolExecution::failed(ApiError::internal("read-only tool task failed"));
 								&fallback

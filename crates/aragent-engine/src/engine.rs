@@ -1692,6 +1692,9 @@ impl SessionActor {
 						.await;
 				},
 				AttemptOutcome::Ttsr { matches } => {
+					if is_cancelled(&cancel) {
+						return self.finish_cancelled(turn_id, &effective_model, &state).await;
+					}
 					let rules: Vec<String> = matches.iter().map(|m| m.rule.clone()).collect();
 					let injection = matches
 						.iter()
@@ -10747,7 +10750,7 @@ mod tests {
 		assert!(matches!(
 			&journaled[0].kind,
 			EventKind::ContextCompacted { model: Some(model), summary, .. }
-				if model == "fast-m" && summary == "fast summary"
+				if model == "m1" && summary == "fast summary"
 		));
 		drop(journaled);
 		assert!(!actor.compaction_in_flight.load(Ordering::SeqCst), "guard released after compaction");

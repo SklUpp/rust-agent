@@ -406,7 +406,7 @@ impl SessionActor {
 				compacted_until_seq,
 				tokens_before,
 				tokens_after,
-				model: Some(summarizer_model),
+				model: Some(model_id.to_string()),
 				usage: compaction_usage,
 			})
 			.await
