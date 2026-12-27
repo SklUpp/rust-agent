@@ -10,7 +10,10 @@
 //! - **L3 Stream rules** ([`StreamRule`]): skeleton matching on
 //!   `matcher_digest`/`matcher_entries`, firing at most once per rule per
 //!   `(session_id, turn_id)` — in-memory only, scoped to this pipeline instance
-//!   (the limit resets when the pipeline is dropped). PR 2.4 wires the durable
+//!   (the limit resets when the pipeline is dropped). The fired-set is
+//!   bounded: a turn's entries drop at `on_turn_end`, and at most the most
+//!   recent 64 session-turn keys are retained when an end is missed.
+//!   PR 2.4 wires the durable
 //!   `ttsr_injection` journaling into `turn_loop.rs`; this module does not
 //!   journal yet.
 //!
@@ -20,7 +23,7 @@
 //! JNI, HTTP, SQLite, `fastproot`, or `pi-agent` dependencies.
 
 use std::{
-	collections::HashSet,
+	collections::{HashSet, VecDeque},
 	sync::{Arc, Mutex, PoisonError},
 };
 
@@ -180,7 +183,43 @@ pub struct HookPipeline {
 	mutators:           Vec<Arc<dyn MutatorHook>>,
 	gates:              Vec<Arc<dyn GateHook>>,
 	stream_rules:       Vec<StreamRule>,
-	fired_stream_rules: Mutex<HashSet<(String, String, String)>>,
+	fired_stream_rules: Mutex<FiredStreamRules>,
+}
+
+/// Hard cap on `(session_id, turn_id)` keys retained in the L3
+/// fired-set: entries for a turn are dropped at `on_turn_end`, and
+/// the cap bounds the set when an end notification is missed.
+const MAX_FIRED_STREAM_TURNS: usize = 64;
+
+/// Bounded L3 fired-set: fired `(session, turn, rule)` entries plus
+/// the insertion-ordered session-turn keys backing the cap, so the
+/// oldest turn's entries evict first.
+#[derive(Default)]
+struct FiredStreamRules {
+	entries: HashSet<(String, String, String)>,
+	turns:   VecDeque<(String, String)>,
+}
+
+impl FiredStreamRules {
+	fn record_turn(&mut self, session_id: &str, turn_id: &str) {
+		let key = (session_id.to_owned(), turn_id.to_owned());
+		if self.turns.iter().any(|turn| turn == &key) {
+			return;
+		}
+		self.turns.push_back(key);
+		while self.turns.len() > MAX_FIRED_STREAM_TURNS {
+			let Some(evicted) = self.turns.pop_front() else {
+				break;
+			};
+			self.entries
+				.retain(|(session, turn, _)| (session, turn) != (&evicted.0, &evicted.1));
+		}
+	}
+
+	fn forget_turn(&mut self, session_id: &str, turn_id: &str) {
+		self.turns.retain(|(session, turn)| session != session_id || turn != turn_id);
+		self.entries.retain(|(session, turn, _)| session != session_id || turn != turn_id);
+	}
 }
 
 impl HookPipeline {
@@ -229,6 +268,12 @@ impl HookPipeline {
 	}
 
 	pub fn on_turn_end(&self, event: &TurnEndEvent<'_>) {
+		// Drop this turn's fired-set entries so the bounded set only
+		// retains live turns (plus the hard cap for missed ends).
+		self.fired_stream_rules
+			.lock()
+			.unwrap_or_else(PoisonError::into_inner)
+			.forget_turn(event.session_id, event.turn_id);
 		for observer in &self.observers {
 			observer.on_turn_end(event);
 		}
@@ -299,17 +344,22 @@ impl HookPipeline {
 			.lock()
 			.unwrap_or_else(PoisonError::into_inner);
 		let mut matches = Vec::new();
+		let mut inserted = false;
 		for rule in &self.stream_rules {
 			if !stream_rule_matches(rule, matcher_digest, matcher_entries) {
 				continue;
 			}
 			let key = (session_id.to_owned(), turn_id.to_owned(), rule.name.clone());
-			if fired.insert(key) {
+			if fired.entries.insert(key) {
+				inserted = true;
 				matches.push(StreamRuleMatch {
 					rule:      rule.name.clone(),
 					injection: rule.injection.clone(),
 				});
 			}
+		}
+		if inserted {
+			fired.record_turn(session_id, turn_id);
 		}
 		matches
 	}
@@ -742,5 +792,55 @@ mod tests {
 		let mut gate_only = HookPipeline::new();
 		gate_only.add_gate(Arc::new(NoopGate));
 		assert!(gate_only.has_tool_hooks());
+	}
+
+	#[test]
+	fn stream_rules_refire_after_turn_end_clears_fired_set() {
+		let mut pipeline = HookPipeline::new();
+		pipeline.add_stream_rule(stream_rule("entries-rule", None, &["needle"]));
+		let entries = vec!["needle".to_string()];
+
+		assert_eq!(pipeline.check_stream_rules("s1", "t1", None, &entries), vec![stream_match(
+			"entries-rule"
+		)]);
+		assert!(pipeline.check_stream_rules("s1", "t1", None, &entries).is_empty());
+		// Turn end drops the turn's entries: the same (session, turn)
+		// fires again instead of staying consumed forever.
+		pipeline.on_turn_end(&TurnEndEvent {
+			session_id: "s1",
+			turn_id:    "t1",
+			status:     TurnStatus::Completed,
+			error:      None,
+			reason:     None,
+		});
+		assert_eq!(pipeline.check_stream_rules("s1", "t1", None, &entries), vec![stream_match(
+			"entries-rule"
+		)]);
+	}
+
+	#[test]
+	fn stream_rules_fired_set_evicts_oldest_turn_beyond_cap() {
+		let mut pipeline = HookPipeline::new();
+		pipeline.add_stream_rule(stream_rule("entries-rule", None, &["needle"]));
+		let entries = vec!["needle".to_string()];
+
+		// One more turn than the cap, with no turn-end notifications.
+		for index in 0..=MAX_FIRED_STREAM_TURNS {
+			let turn_id = format!("t{index}");
+			assert_eq!(
+				pipeline.check_stream_rules("s1", &turn_id, None, &entries),
+				vec![stream_match("entries-rule")],
+				"turn {turn_id} must fire once"
+			);
+		}
+		let newest = format!("t{}", MAX_FIRED_STREAM_TURNS);
+		assert!(
+			pipeline.check_stream_rules("s1", &newest, None, &entries).is_empty(),
+			"newest turn stays consumed"
+		);
+		// The oldest turn was evicted by the cap, so it refires.
+		assert_eq!(pipeline.check_stream_rules("s1", "t0", None, &entries), vec![stream_match(
+			"entries-rule"
+		)]);
 	}
 }

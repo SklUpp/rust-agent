@@ -75,7 +75,8 @@ pub fn shared_registry() -> &'static ToolRegistry {
 /// check, registry lookup, then the tool's own `validate` under
 /// `limits`. The internal `ast_edit` `op` form validates here too
 /// (its depth-0 rejection stays in the engine's
-/// `validate_tool_arguments`); nested `xd://` invocations dispatch
+/// test-only `validate_tool_arguments` wrapper over
+/// `prepare_depth0_call`); nested `xd://` invocations dispatch
 /// through this same seam.
 pub(crate) fn prepare_call(
 	name: &str,

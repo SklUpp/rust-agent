@@ -698,7 +698,7 @@ impl SessionActor {
 							ts: Some(now_ms()),
 						});
 					}
-					let (ctx, _buffer) = self.make_tool_context(cancel, None);
+					let (ctx, _buffer) = self.make_tool_context(cancel, None, turn_id);
 					let executions =
 						Self::execute_read_only_run_concurrent(ctx, run, cancel).await;
 					// Append results in CALL order, not completion
@@ -724,8 +724,15 @@ impl SessionActor {
 				}
 			}
 
-			let execution = self.execute_call(turn_id, call, cancel, &mut cancelled).await?;
-			self.append_tool_result(turn_id, call, &execution).await?;
+			let executed = self.execute_call(turn_id, call, cancel, &mut cancelled).await?;
+			// Journal the final (post-mutator) call so after-tool
+			// hooks and observers see the arguments that ran.
+			let final_call = ToolCall {
+				id: call.id.clone(),
+				name: call.name.clone(),
+				arguments: executed.arguments,
+			};
+			self.append_tool_result(turn_id, &final_call, &executed.execution).await?;
 			call_index += 1;
 		}
 

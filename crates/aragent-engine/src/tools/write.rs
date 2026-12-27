@@ -6,7 +6,7 @@ use crate::{
 	args::{ensure_only_keys, required_nonempty_str, required_str, truncate_head},
 	diff::details_with_diff,
 	domain::{ApiError, Result},
-	ports::{BoundedFile, Tool, ToolContext, ToolExecution, is_cancelled},
+	ports::{BoundedFile, Tool, ToolContext, ToolExecution, WHOLE_FILE_READ_LIMIT, is_cancelled},
 };
 
 /// `write` tool: atomic UTF-8 file write, plus generic `xd://` device
@@ -104,14 +104,16 @@ impl Tool for WriteTool {
 			// Overwrite diff (mirror of the edit tool): pre-read the
 			// current content so the result can carry a numbered
 			// diff. A too-large or unreadable existing file skips
-			// the diff instead of diffing a truncated read.
-			let pre_write = match ctx
-				.workspace
-				.read_whole_cancelled(path, ctx.cancel.clone())
-				.await
-			{
-				Ok(BoundedFile::Whole(text)) => Some(text),
-				Ok(BoundedFile::TooLarge { .. }) | Err(_) => None,
+			// the diff instead of diffing a truncated read, and so
+			// does an oversized new payload (both sides must fit the
+			// whole-file read bound for a diff to be built).
+			let pre_write = match ctx.workspace.read_whole_cancelled(path, ctx.cancel.clone()).await {
+				Ok(BoundedFile::Whole(text))
+					if should_build_write_diff(text.len(), content.len(), WHOLE_FILE_READ_LIMIT) =>
+				{
+					Some(text)
+				},
+				_ => None,
 			};
 			ctx.workspace
 				.write_text_cancelled(path, content, ctx.cancel.clone())
@@ -161,5 +163,26 @@ fn wrap_nested(ctx: &ToolContext<'_>, name: &str, inner: ToolExecution) -> ToolE
 		edit_context_after: inner.edit_context_after,
 		details,
 		duration_ms: inner.duration_ms,
+	}
+}
+
+/// Whether an overwrite diff may be built: both the pre-read old
+/// content and the new payload must fit `limit`, so diffing never
+/// runs over an unbounded new side (the old side already comes from
+/// the bounded whole-file read).
+fn should_build_write_diff(old_len: usize, new_len: usize, limit: usize) -> bool {
+	old_len <= limit && new_len <= limit
+}
+
+#[cfg(test)]
+mod tests {
+	use super::should_build_write_diff;
+
+	#[test]
+	fn write_diff_requires_both_sides_within_limit() {
+		assert!(should_build_write_diff(0, 0, 1024));
+		assert!(should_build_write_diff(1024, 1024, 1024));
+		assert!(!should_build_write_diff(1025, 1, 1024), "oversized old side skips the diff");
+		assert!(!should_build_write_diff(1, 1025, 1024), "oversized new side skips the diff");
 	}
 }

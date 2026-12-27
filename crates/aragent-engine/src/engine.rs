@@ -481,6 +481,15 @@ pub(crate) struct ToolProgressBuffer {
 	pub last_emit: Option<Instant>,
 }
 
+/// One executed depth-0 call: its execution plus the final
+/// (post-mutator) arguments it ran with, so the journaled result
+/// (`append_tool_result`) and live consumers report the mutated
+/// call rather than the model's raw `ToolCall`.
+pub(crate) struct ExecutedCall {
+	pub execution: ToolExecution,
+	pub arguments: Value,
+}
+
 impl SessionActor {
 	fn new(
 		session_id: String,
@@ -1576,6 +1585,10 @@ impl SessionActor {
 			turn_id,
 			model: &input.model,
 		});
+		// The initial context blocks are built from `input.model`: the
+		// per-step `before_model_call` hook below can revise the model
+		// for the request and its journaling, never retroactively for
+		// these blocks.
 		let context_blocks = Self::build_context_blocks(
 			Arc::clone(&self.workspace),
 			&self.config,
@@ -1588,11 +1601,16 @@ impl SessionActor {
 			.iter()
 			.map(|block| u64::try_from(block.len() / 4).unwrap_or(u64::MAX))
 			.sum();
+		// Model of the most recent step after the `before_model_call`
+		// hook (`input.model` until the first hook runs): journaling,
+		// pending-usage folds, and compaction accounting all stamp
+		// this, so a hook-revised model is what the journal records.
+		let mut effective_model = input.model.clone();
 		loop {
 			if let Some(result) = self
 				.turn_step_boundary(
 					&mut state,
-					&input.model,
+					&effective_model,
 					turn_id,
 					&cancel,
 					shared_records,
@@ -1619,6 +1637,7 @@ impl SessionActor {
 				turn_id,
 				request: &mut request,
 			});
+			effective_model = request.model.clone();
 			let outcome = Self::consume_attempt(
 				Arc::clone(&self.model),
 				Arc::clone(&self.sink),
@@ -1637,11 +1656,11 @@ impl SessionActor {
 			let receipt = match outcome {
 				AttemptOutcome::Response(receipt) => receipt,
 				AttemptOutcome::Cancelled => {
-					return self.finish_cancelled(turn_id, &input.model, &state).await;
+					return self.finish_cancelled(turn_id, &effective_model, &state).await;
 				},
 				AttemptOutcome::Terminal { error } => {
 					return self
-						.finish_failed_pending(turn_id, &input.model, &state, Some(error), None)
+						.finish_failed_pending(turn_id, &effective_model, &state, Some(error), None)
 						.await;
 				},
 			};
@@ -1649,7 +1668,7 @@ impl SessionActor {
 				.journal_assistant_response(
 					receipt,
 					&mut state,
-					&input.model,
+					&effective_model,
 					turn_id,
 					&cancel,
 					shared_records,
@@ -1661,7 +1680,7 @@ impl SessionActor {
 				AssistantOutcome::Finished(result) => return result,
 				AssistantOutcome::Tools { tool_calls, truncated } => {
 					match self
-						.run_tool_batch(turn_id, &input.model, &cancel, &tool_calls, truncated, &state)
+						.run_tool_batch(turn_id, &effective_model, &cancel, &tool_calls, truncated, &state)
 						.await?
 					{
 						BatchOutcome::Continue => continue,
@@ -1721,27 +1740,15 @@ impl SessionActor {
 		call: &ToolCall,
 		cancel: &CancelSignal,
 		cancelled: &mut bool,
-	) -> Result<ToolExecution> {
-		// `ToolStarted` at entry, before validation/policy, so denied or
-		// invalid calls pair start+result for live consumers too
-		// (journal unchanged; the concurrent read-only path emits its
-		// own starts and never reaches here).
-		self.emit(AgentEvent::ToolStarted {
-			session_id:   self.session_id.clone(),
-			call_id:      call.id.clone(),
-			name:         call.name.clone(),
-			arguments:    call.arguments.clone(),
-			args_summary: summarize_tool(&call.name, &call.arguments),
-			ts:           Some(now_ms()),
-		});
-		if call.id.trim().is_empty() {
-			return Ok(ToolExecution::failed(ApiError::invalid_request("missing tool call id")));
-		}
+	) -> Result<ExecutedCall> {
 		// L1/L2 tool hooks run before validation so a mutator can repair
 		// arguments and a gate can reject without side effects; the
-		// prepared call always sees the final (post-mutation) args.
-		let prepared = if self.hooks.has_tool_hooks() {
-			let mut arguments = call.arguments.clone();
+		// prepared call always sees the final (post-mutation) args, and
+		// the returned `ExecutedCall` carries them so the journaled
+		// result and live events report the mutated call.
+		let mut arguments = call.arguments.clone();
+		let mut blocked_reason: Option<String> = None;
+		if self.hooks.has_tool_hooks() {
 			let decision = self.hooks.before_tool_call(&mut BeforeToolCall {
 				session_id: &self.session_id,
 				turn_id,
@@ -1750,29 +1757,51 @@ impl SessionActor {
 				arguments: &mut arguments,
 			});
 			if let HookDecision::Block { reason } = decision {
-				return Ok(ToolExecution::failed(ApiError::new(ErrorCode::Denied, reason)));
+				blocked_reason = Some(reason);
 			}
-			match prepare_depth0_call(&call.name, &arguments, &self.config) {
-				Ok(prepared) => prepared,
-				Err(error) => return Ok(ToolExecution::failed(error)),
-			}
-		} else {
-			match prepare_depth0_call(&call.name, &call.arguments, &self.config) {
-				Ok(prepared) => prepared,
-				Err(error) => return Ok(ToolExecution::failed(error)),
-			}
+		}
+		// `ToolStarted` after the mutator pass but before
+		// validation/policy, carrying the final arguments, so denied
+		// or invalid calls pair start+result for live consumers too
+		// (journal unchanged; the concurrent read-only path emits its
+		// own starts and never reaches here).
+		self.emit(AgentEvent::ToolStarted {
+			session_id:   self.session_id.clone(),
+			call_id:      call.id.clone(),
+			name:         call.name.clone(),
+			arguments:    arguments.clone(),
+			args_summary: summarize_tool(&call.name, &arguments),
+			ts:           Some(now_ms()),
+		});
+		if call.id.trim().is_empty() {
+			return Ok(ExecutedCall {
+				execution: ToolExecution::failed(ApiError::invalid_request("missing tool call id")),
+				arguments,
+			});
+		}
+		if let Some(reason) = blocked_reason {
+			return Ok(ExecutedCall {
+				execution: ToolExecution::failed(ApiError::new(ErrorCode::Denied, reason)),
+				arguments,
+			});
+		}
+		let prepared = match prepare_depth0_call(&call.name, &arguments, &self.config) {
+			Ok(prepared) => prepared,
+			Err(error) => {
+				return Ok(ExecutedCall { execution: ToolExecution::failed(error), arguments });
+			},
 		};
 		let action = self.policy.evaluate(prepared.name(), prepared.arguments());
 		match action {
 			PolicyAction::Deny => {
-				let message = match self
-					.policy
-					.denial_hint(prepared.name(), prepared.arguments())
-				{
+				let message = match self.policy.denial_hint(prepared.name(), prepared.arguments()) {
 					Some(hint) => format!("tool denied by policy: {hint}"),
 					None => "tool denied by policy".to_string(),
 				};
-				return Ok(ToolExecution::failed(ApiError::new(ErrorCode::Denied, message)));
+				return Ok(ExecutedCall {
+					execution: ToolExecution::failed(ApiError::new(ErrorCode::Denied, message)),
+					arguments,
+				});
 			},
 			PolicyAction::Ask => {
 				let prompt = ApprovalPrompt {
@@ -1785,33 +1814,40 @@ impl SessionActor {
 				match self.approval.request(prompt, cancel.clone()).await {
 					ApprovalDecision::Allow => {},
 					ApprovalDecision::Deny => {
-						return Ok(ToolExecution::failed(ApiError::new(
-							ErrorCode::Denied,
-							"approval denied",
-						)));
+						return Ok(ExecutedCall {
+							execution: ToolExecution::failed(ApiError::new(
+								ErrorCode::Denied,
+								"approval denied",
+							)),
+							arguments,
+						});
 					},
 					ApprovalDecision::Cancelled => {
 						*cancelled = true;
-						return Ok(ToolExecution::failed(ApiError::cancelled()));
+						return Ok(ExecutedCall {
+							execution: ToolExecution::failed(ApiError::cancelled()),
+							arguments,
+						});
 					},
 				}
 			},
 			PolicyAction::Allow => {},
 		}
 
-		// Started already emitted at entry (above).
+		// Started already emitted above (after the mutator pass).
 		let started_at = Instant::now();
-		let mut execution = match self.execute_validated(prepared, cancel, &call.id).await {
-			Ok(execution) => execution,
-			Err(error) => {
-				if is_cancelled(cancel) || error.code == ErrorCode::Cancelled {
-					*cancelled = true;
-					ToolExecution::failed(ApiError::cancelled())
-				} else {
-					ToolExecution::failed(error)
-				}
-			},
-		};
+		let mut execution =
+			match self.execute_validated(prepared, cancel, turn_id, &call.id).await {
+				Ok(execution) => execution,
+				Err(error) => {
+					if is_cancelled(cancel) || error.code == ErrorCode::Cancelled {
+						*cancelled = true;
+						ToolExecution::failed(ApiError::cancelled())
+					} else {
+						ToolExecution::failed(error)
+					}
+				},
+			};
 		if execution.duration_ms.is_none() {
 			// `tool.execute` returned `Err` (no execution to stamp in
 			// `execute_tool_inner`); use the dispatch elapsed instead.
@@ -1820,12 +1856,14 @@ impl SessionActor {
 		// A completed execution keeps its real result even if cancel
 		// landed while it ran; the batch loop ends cancelled before
 		// the next not-started tool.
-		Ok(execution)
+		Ok(ExecutedCall { execution, arguments })
 	}
 
 	/// A read-only call may join a concurrent run only under the same
-	/// preconditions `execute_call` checks before emitting `ToolStarted`:
-	/// non-empty id, valid arguments, and an unconditional `Allow` policy
+	/// preconditions `execute_call` checks before running it
+	/// (`ToolStarted` there follows the mutator pass, trivially the
+	/// identity here since tool hooks disable this path): non-empty
+	/// id, valid arguments, and an unconditional `Allow` policy
 	/// verdict. `Ask` (interactive approval) and `Deny` calls stay on the
 	/// sequential path, which re-checks them and preserves their exact
 	/// legacy result/event behavior.
@@ -1928,10 +1966,13 @@ impl SessionActor {
 	/// is flushed by `execute_tool_inner` after exec, so an update
 	/// always precedes its `tool.result`); direct callers without a
 	/// call id get `None`.
+	/// `turn_id` is captured into the nested invoker (the context
+	/// carries no turn field) so nested hook calls report the turn.
 	pub(crate) fn make_tool_context(
 		&self,
 		cancel: &CancelSignal,
 		call_id: Option<String>,
+		turn_id: &str,
 	) -> (ToolContext<'static>, Option<Arc<Mutex<ToolProgressBuffer>>>) {
 		let mut ctx = ToolContext::new(
 			Arc::clone(&self.workspace),
@@ -1952,6 +1993,8 @@ impl SessionActor {
 		ctx.invoker = Arc::new(ActorToolInvoker {
 			policy:   Arc::clone(&self.policy),
 			approval: Arc::clone(&self.approval),
+			hooks:    Arc::clone(&self.hooks),
+			turn_id:  turn_id.to_string(),
 		});
 		let buffer = match &ctx.call_id {
 			Some(id) => {
@@ -1980,7 +2023,7 @@ impl SessionActor {
 			return Err(ApiError::cancelled());
 		}
 		let prepared = prepare_call(name, args, self.config.tool_limits())?;
-		self.execute_validated(prepared, cancel, call_id).await
+		self.execute_validated(prepared, cancel, "", call_id).await
 	}
 
 	/// Dispatch an already-validated call: builds the per-call
@@ -1991,13 +2034,17 @@ impl SessionActor {
 		&mut self,
 		prepared: ValidatedCall,
 		cancel: &CancelSignal,
+		turn_id: &str,
 		call_id: &str,
 	) -> Result<ToolExecution> {
 		if is_cancelled(cancel) {
 			return Err(ApiError::cancelled());
 		}
-		let (ctx, buffer) =
-			self.make_tool_context(cancel, Some(call_id.to_string()).filter(|id| !id.is_empty()));
+		let (ctx, buffer) = self.make_tool_context(
+			cancel,
+			Some(call_id.to_string()).filter(|id| !id.is_empty()),
+			turn_id,
+		);
 		let started_at = Instant::now();
 		let result = prepared.execute(&ctx).await;
 		if let Some(buffer) = &buffer {
@@ -2021,22 +2068,38 @@ impl SessionActor {
 /// already carries the actor's ports/state `Arc`s (built by
 /// `make_tool_context`). Beyond the registry lookup, argument
 /// validation, and the depth guard, every nested target re-runs the
-/// same policy/approval gate as a depth-0 call in `execute_call`
-/// (on the validated args, so tiers see the real invocation): the
-/// outer call's approval of e.g. `write` must not silently authorize
-/// a nested `bash`. The sole exemption is the staged-preview
-/// resolution routed back as `ast_edit` with `op=resolve|reject`
-/// (the `xd://resolve`/`xd://reject` devices): applying/discarding
-/// an already-staged preview is the outer `write` call's own work,
-/// and the staged preview itself ran the gate when first created.
+/// same tool-hook pass and policy/approval gate as a depth-0 call in
+/// `execute_call`: `before_tool_call` mutators/gates run on the
+/// nested target's arguments before validation and policy (a gate
+/// `Block` denies the nested call), policy/approval then judge the
+/// validated (post-mutation) args, and `after_tool_call` mutators
+/// revise a successful nested execution before it folds into the
+/// outer result. Nested early failures (depth/cancel/validation,
+/// gate/policy/approval denial, or `prepared.execute` returning
+/// `Err`) propagate as `Err` before `after_tool_call`; the outer
+/// call's own `after_tool_call` still sees the resulting failure.
+/// The outer call's approval of e.g. `write` must not
+/// silently authorize a nested `bash`. Observer `on_tool_result`
+/// does not fire for nested calls (their result is never journaled
+/// on its own; the outer `append_tool_result` fires it once), so no
+/// duplicate journal events arise. The sole exemption from hooks
+/// and the gate is the staged-preview resolution routed back as
+/// `ast_edit` with `op=resolve|reject` (the `xd://resolve`/
+/// `xd://reject` devices): applying/discarding an already-staged
+/// preview is the outer `write` call's own work, and the staged
+/// preview itself ran the gate when first created. Depth bounds
+/// recursion: each nesting level clones this invoker (same `Arc`
+/// pipeline, same captured `turn_id`) with `depth + 1`.
 struct ActorToolInvoker {
 	policy:   Arc<dyn Policy>,
 	approval: Arc<dyn ApprovalPort>,
+	hooks:    Arc<HookPipeline>,
+	turn_id:  String,
 }
 
 /// Whether `invoke(name, args)` is the internal staged-preview
 /// resolution (`write xd://resolve|reject` → `ast_edit` `op` args),
-/// exempt from the nested policy/approval gate.
+/// exempt from the nested hook pass and policy/approval gate.
 fn is_staged_preview_resolution(name: &str, args: &Value) -> bool {
 	name == "ast_edit"
 		&& matches!(args.get("op").and_then(Value::as_str), Some("resolve" | "reject"))
@@ -2058,11 +2121,32 @@ impl ToolInvoker for ActorToolInvoker {
 			if is_cancelled(&ctx.cancel) {
 				return Err(ApiError::cancelled());
 			}
+			let staged_preview = is_staged_preview_resolution(name, &args);
+			// Nested calls carry no id of their own: hooks and the
+			// approval prompt report the outer call's id.
+			let nested_call_id = ctx
+				.call_id
+				.clone()
+				.or_else(|| ctx.parent_call_id.clone())
+				.unwrap_or_default();
+			let mut args = args;
+			if !staged_preview && self.hooks.has_tool_hooks() {
+				let decision = self.hooks.before_tool_call(&mut BeforeToolCall {
+					session_id: &ctx.session_id,
+					turn_id:    &self.turn_id,
+					call_id:    &nested_call_id,
+					tool:       name,
+					arguments:  &mut args,
+				});
+				if let HookDecision::Block { reason } = decision {
+					return Err(ApiError::new(ErrorCode::Denied, reason));
+				}
+			}
 			let prepared = prepare_call(name, &args, ctx.limits)?;
-			if !is_staged_preview_resolution(name, &args) {
-				match self.policy.evaluate(name, &args) {
+			if !staged_preview {
+				match self.policy.evaluate(name, prepared.arguments()) {
 					PolicyAction::Deny => {
-						let message = match self.policy.denial_hint(name, &args) {
+						let message = match self.policy.denial_hint(name, prepared.arguments()) {
 							Some(hint) => format!("tool denied by policy: {hint}"),
 							None => "tool denied by policy".to_string(),
 						};
@@ -2071,14 +2155,10 @@ impl ToolInvoker for ActorToolInvoker {
 					PolicyAction::Ask => {
 						let prompt = ApprovalPrompt {
 							session_id: ctx.session_id.clone(),
-							call_id:    ctx
-								.call_id
-								.clone()
-								.or_else(|| ctx.parent_call_id.clone())
-								.unwrap_or_default(),
+							call_id:    nested_call_id.clone(),
 							tool:       name.to_string(),
-							summary:    approval_prompt_text(name, &args),
-							arguments:  args.clone(),
+							summary:    approval_prompt_text(name, prepared.arguments()),
+							arguments:  prepared.arguments().clone(),
 						};
 						match self.approval.request(prompt, ctx.cancel.clone()).await {
 							ApprovalDecision::Allow => {},
@@ -2097,7 +2177,18 @@ impl ToolInvoker for ActorToolInvoker {
 			child.depth = ctx.depth + 1;
 			child.parent_call_id = ctx.call_id.clone().or_else(|| ctx.parent_call_id.clone());
 			child.progress = ToolProgress::noop();
-			prepared.execute(&child).await
+			let mut execution = prepared.execute(&child).await?;
+			if !staged_preview {
+				self.hooks.after_tool_call(&mut AfterToolCall {
+					session_id: &ctx.session_id,
+					turn_id:    &self.turn_id,
+					call_id:    &nested_call_id,
+					tool:       name,
+					arguments:  &args,
+					execution:  &mut execution,
+				});
+			}
+			Ok(execution)
 		})
 	}
 }
@@ -2203,6 +2294,9 @@ fn prepare_depth0_call(name: &str, args: &Value, config: &EngineConfig) -> Resul
 	prepare_call(name, args, config.tool_limits())
 }
 
+/// Test-only shorthand for depth-0 argument validation (the
+/// production paths prepare through `prepare_depth0_call` directly).
+#[cfg(test)]
 fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> Result<()> {
 	prepare_depth0_call(name, args, config).map(|_| ())
 }
@@ -8789,7 +8883,8 @@ mod tests {
 		let failed = actor
 			.execute_call("t-test", &call, &cancel, &mut cancelled)
 			.await
-			.expect("execute_call returns a failed execution");
+			.expect("execute_call returns a failed execution")
+			.execution;
 		assert!(!failed.ok);
 		assert!(failed.duration_ms.is_some(), "error-path execution must carry duration");
 	}
@@ -8810,7 +8905,7 @@ mod tests {
 				arguments: json!({"pattern": "**/*.toml"}),
 			},
 		];
-		let (ctx, _buffer) = actor.make_tool_context(&cancel, None);
+		let (ctx, _buffer) = actor.make_tool_context(&cancel, None, "t-test");
 		let executions = SessionActor::execute_read_only_run_concurrent(ctx, &calls, &cancel).await;
 		assert_eq!(executions.len(), calls.len());
 		assert!(
@@ -9446,14 +9541,19 @@ mod tests {
 			.execute_call("t-hooks", &write_call, &cancel, &mut cancelled)
 			.await
 			.expect("write executes");
-		assert!(executed.ok, "hooked write failed: {:?}", executed.error);
+		// The executed call carries the post-mutator arguments, and
+		// the journaled result is appended under the final call.
+		assert_eq!(executed.arguments["path"], json!("b.txt"));
+		assert!(executed.execution.ok, "hooked write failed: {:?}", executed.execution.error);
 		assert_eq!(
 			actor.workspace.read_text("b.txt", None, None).await.expect("rewritten path"),
 			"x"
 		);
 		assert!(actor.workspace.read_text("a.txt", None, None).await.is_err());
+		let mut final_call = write_call.clone();
+		final_call.arguments = executed.arguments.clone();
 		actor
-			.append_tool_result("t-hooks", &write_call, &executed)
+			.append_tool_result("t-hooks", &final_call, &executed.execution)
 			.await
 			.expect("append result");
 		assert_eq!(*log.lock().unwrap(), vec!["write:ok [hooked]".to_string()]);
@@ -9461,7 +9561,8 @@ mod tests {
 		let blocked = actor
 			.execute_call("t-hooks", &glob, &cancel, &mut cancelled)
 			.await
-			.expect("blocked glob returns failed execution");
+			.expect("blocked glob returns failed execution")
+			.execution;
 		assert!(!blocked.ok);
 		let error = blocked.error.expect("gate error");
 		assert_eq!(error.code, ErrorCode::Denied);
@@ -9548,5 +9649,105 @@ mod tests {
 			"start:t-turn:m1".to_string(),
 			"end:t-turn:Completed".to_string(),
 		]);
+	}
+
+	struct NestedRewriteMutator;
+
+	impl MutatorHook for NestedRewriteMutator {
+		fn before_tool_call(&self, call: &mut BeforeToolCall<'_>) {
+			if call.tool == "write"
+				&& call.arguments.get("path").and_then(Value::as_str) == Some("inner.txt")
+			{
+				if let Some(object) = call.arguments.as_object_mut() {
+					object.insert("path".to_string(), json!("hooked.txt"));
+				}
+			}
+		}
+
+		fn after_tool_call(&self, call: &mut AfterToolCall<'_>) {
+			// Marks nested executions only: the outer xd:// write's own
+			// after pass runs in `append_tool_result`, which this test
+			// never calls.
+			if call.tool == "write" && call.execution.content.as_deref() == Some("ok") {
+				call.execution.content = Some("ok [nested-after]".to_string());
+			}
+		}
+	}
+
+	#[tokio::test]
+	async fn nested_xd_call_runs_tool_hooks() {
+		let mut actor = test_actor(&[]);
+		let mut pipeline = HookPipeline::new();
+		pipeline.add_mutator(Arc::new(NestedRewriteMutator));
+		pipeline.add_gate(Arc::new(BlockGlobGate));
+		actor.hooks = Arc::new(pipeline);
+		let (_tx, cancel) = watch::channel(false);
+		let mut cancelled = false;
+
+		// Nested write: the mutator rewrites the inner path and marks
+		// the inner execution; the marker folds into the outer result.
+		let outer = ToolCall {
+			id:        "w-nested".to_string(),
+			name:      "write".to_string(),
+			arguments: json!({"path": "xd://write", "content": json!({"path": "inner.txt", "content": "hi"}).to_string()}),
+		};
+		let executed = actor
+			.execute_call("t-nested", &outer, &cancel, &mut cancelled)
+			.await
+			.expect("nested write executes");
+		assert!(executed.execution.ok, "nested write failed: {:?}", executed.execution.error);
+		assert_eq!(executed.execution.content.as_deref(), Some("ok [nested-after]"));
+		assert_eq!(
+			actor.workspace.read_text("hooked.txt", None, None).await.expect("rewritten nested path"),
+			"hi"
+		);
+		assert!(actor.workspace.read_text("inner.txt", None, None).await.is_err());
+
+		// Nested glob: the gate blocks the inner target, denying the
+		// outer call without side effects.
+		let outer_glob = ToolCall {
+			id:        "g-nested".to_string(),
+			name:      "write".to_string(),
+			arguments: json!({"path": "xd://glob", "content": json!({"pattern": "**/*.rs"}).to_string()}),
+		};
+		let blocked = actor
+			.execute_call("t-nested", &outer_glob, &cancel, &mut cancelled)
+			.await
+			.expect("blocked nested glob returns failed execution")
+			.execution;
+		assert!(!blocked.ok);
+		let error = blocked.error.expect("gate error");
+		assert_eq!(error.code, ErrorCode::Denied);
+		assert_eq!(error.message, "glob blocked by gate");
+	}
+
+	struct ModelRewriteMutator;
+
+	impl MutatorHook for ModelRewriteMutator {
+		fn before_model_call(&self, call: &mut BeforeModelCall<'_>) {
+			call.request.model = "mutated-model".to_string();
+		}
+	}
+
+	#[tokio::test]
+	async fn hook_revised_model_is_journaled_not_input_model() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let store = Arc::new(MemorySessionLog::default());
+		let host = test_host(Arc::clone(&store), Arc::clone(&sink_events), &["ok"]);
+		let mut pipeline = HookPipeline::new();
+		pipeline.add_mutator(Arc::new(ModelRewriteMutator));
+		host.set_hooks(Arc::new(pipeline));
+		let session_id = create_and_prompt(&host, "hello", "m-original").await;
+		wait_for_completed(&sink_events, 1).await;
+
+		let events = stored_events(&store, &session_id);
+		let stamped = events.iter().any(|event| match &event.kind {
+			EventKind::AssistantMessage { data, .. } => {
+				data.model.as_deref() == Some("mutated-model")
+			},
+			_ => false,
+		});
+		assert!(stamped, "journaled assistant entry must carry the hook-revised model");
+		host.shutdown().await;
 	}
 }

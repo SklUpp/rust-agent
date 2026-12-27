@@ -5,9 +5,10 @@ use serde_json::{Value, json};
 use crate::{
 	args::{ensure_only_keys, required_nonempty_str, truncate_head},
 	diff::{diff_lines_from_ops, diff_ops, numbered_diff, numbered_diff_from_ops},
-	domain::{ApiError, Result},
+	domain::{ApiError, ErrorCode, Result},
 	ports::{
-		AstEditPreview, BoundedFile, Tool, ToolContext, ToolExecution, is_cancelled, stable_text_hash,
+		AstEditPreview, BoundedFile, Tool, ToolContext, ToolExecution, is_cancelled,
+		stable_text_hash,
 	},
 };
 
@@ -95,9 +96,9 @@ impl Tool for AstEditTool {
 		// (`write xd://resolve|reject` → ast_edit `op` args): validate
 		// that internal shape; direct calls keep ops/paths rules.
 		// Depth-0 direct calls never reach policy with this shape: the
-		// engine's depth-0 validation (`validate_tool_arguments`)
-		// rejects `op` before the policy gate, while nested invoker
-		// calls dispatch straight to this `validate`.
+		// engine's depth-0 preparation (`prepare_depth0_call`) rejects
+		// `op` before the policy gate, while nested invoker calls
+		// dispatch straight to this `validate`.
 		if let Some(op) = args.get("op").and_then(Value::as_str) {
 			ensure_only_keys(args, &["op", "reason"])?;
 			if !matches!(op, "resolve" | "reject") {
@@ -264,6 +265,29 @@ fn execute_ast_edit_reject(state: &Mutex<Vec<StagedAstEdit>>, reason: &str) -> T
 		.with_details(Some(json!({"discarded": true, "label": staged.label})))
 }
 
+/// Outcome of re-verifying one staged file at resolve time.
+enum ResolveRead {
+	Fresh,
+	Stale,
+	TooLarge(usize),
+	Failed(ApiError),
+}
+
+/// Classify the bounded re-read of one staged file: a hash match is
+/// fresh, a mismatch is stale, an over-limit file is its own
+/// failure (never stale), and a read error (including cancellation)
+/// propagates as `Failed` for the caller to disposition.
+fn classify_resolve_read(read: Result<BoundedFile, ApiError>, before_hash: u64) -> ResolveRead {
+	match read {
+		Ok(BoundedFile::Whole(current)) if stable_text_hash(&current) == before_hash => {
+			ResolveRead::Fresh
+		},
+		Ok(BoundedFile::Whole(_)) => ResolveRead::Stale,
+		Ok(BoundedFile::TooLarge { limit }) => ResolveRead::TooLarge(limit),
+		Err(error) => ResolveRead::Failed(error),
+	}
+}
+
 /// Apply the newest staged preview (legacy pending.rs resolve,
 /// crates/pi-agent/src/tools/pending.rs:267-295): each file's hash is
 /// re-verified immediately before that file is written (TOCTOU); a
@@ -293,23 +317,47 @@ async fn execute_ast_edit_resolve(ctx: &ToolContext<'_>, reason: &str) -> Result
 	let mut failed: Vec<String> = Vec::new();
 	let mut failed_files: Vec<StagedAstEditFile> = Vec::new();
 	for file in &staged.files {
-		// Re-verify this file's hash immediately before writing it:
-		// a change since the preview (or an unreadable file) makes
-		// only this file failed/retained; the rest still proceed.
-		let fresh = matches!(
-			ctx.workspace.read_whole_cancelled(&file.path, ctx.cancel.clone()).await,
-			Ok(BoundedFile::Whole(current)) if stable_text_hash(&current) == file.before_hash
-		);
-		if !fresh {
-			failed.push(format!("{}: changed since preview (stale)", file.path));
-			failed_files.push(file.clone());
-			continue;
+		if is_cancelled(&ctx.cancel) {
+			return Err(ApiError::cancelled());
 		}
-		match ctx
-			.workspace
-			.write_text_cancelled(&file.path, &file.after, ctx.cancel.clone())
-			.await
-		{
+		// Re-verify this file's hash immediately before writing it:
+		// a change since the preview makes only this file
+		// failed/retained; the rest still proceed. Cancellation is
+		// never reported as stale — it aborts the apply (the staged
+		// state is left untouched, so already-applied files read as
+		// stale on a later retry; applies are never transactions).
+		match classify_resolve_read(
+			ctx.workspace.read_whole_cancelled(&file.path, ctx.cancel.clone()).await,
+			file.before_hash,
+		) {
+			ResolveRead::Fresh => {},
+			ResolveRead::Stale => {
+				failed.push(format!("{}: changed since preview (stale)", file.path));
+				failed_files.push(file.clone());
+				continue;
+			},
+			ResolveRead::TooLarge(limit) => {
+				failed.push(format!(
+					"{}: too large to verify against preview (>{limit} bytes)",
+					file.path
+				));
+				failed_files.push(file.clone());
+				continue;
+			},
+			ResolveRead::Failed(error) => {
+				if error.code == ErrorCode::Cancelled || is_cancelled(&ctx.cancel) {
+					return Err(if is_cancelled(&ctx.cancel) {
+						ApiError::cancelled()
+					} else {
+						error
+					});
+				}
+				failed.push(format!("{}: unreadable since preview ({error})", file.path));
+				failed_files.push(file.clone());
+				continue;
+			},
+		}
+		match ctx.workspace.write_text_cancelled(&file.path, &file.after, ctx.cancel.clone()).await {
 			Ok(()) => {
 				applied.push(file.path.clone());
 				let (file_diff, _) = numbered_diff(&file.before, &file.after);
@@ -318,6 +366,9 @@ async fn execute_ast_edit_resolve(ctx: &ToolContext<'_>, reason: &str) -> Result
 				}
 			},
 			Err(error) => {
+				if error.code == ErrorCode::Cancelled || is_cancelled(&ctx.cancel) {
+					return Err(error);
+				}
 				failed.push(format!("{}: {error}", file.path));
 				failed_files.push(file.clone());
 			},
@@ -427,4 +478,47 @@ pub(crate) fn parse_ast_edit_paths(args: &Value) -> Result<Vec<String>> {
 		paths.push(path.to_string());
 	}
 	Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{ResolveRead, classify_resolve_read};
+	use crate::{
+		domain::{ApiError, ErrorCode},
+		ports::{BoundedFile, WHOLE_FILE_READ_LIMIT, stable_text_hash},
+	};
+
+	#[test]
+	fn resolve_read_classifies_fresh_stale_and_too_large() {
+		let before = stable_text_hash("fn main() {}\n");
+		assert!(matches!(
+			classify_resolve_read(Ok(BoundedFile::Whole("fn main() {}\n".to_string())), before),
+			ResolveRead::Fresh
+		));
+		assert!(matches!(
+			classify_resolve_read(Ok(BoundedFile::Whole("changed\n".to_string())), before),
+			ResolveRead::Stale
+		));
+		// Over-limit is its own failure class, never stale.
+		assert!(matches!(
+			classify_resolve_read(
+				Ok(BoundedFile::TooLarge { limit: WHOLE_FILE_READ_LIMIT }),
+				before
+			),
+			ResolveRead::TooLarge(limit) if limit == WHOLE_FILE_READ_LIMIT
+		));
+	}
+
+	#[test]
+	fn resolve_read_propagates_cancellation_as_failed() {
+		// Cancellation surfaces as a failed read carrying the
+		// cancelled code, so the resolve loop aborts instead of
+		// labeling the file stale.
+		match classify_resolve_read(Err(ApiError::cancelled()), 0) {
+			ResolveRead::Failed(error) => assert_eq!(error.code, ErrorCode::Cancelled),
+			ResolveRead::Fresh | ResolveRead::Stale | ResolveRead::TooLarge(_) => {
+				panic!("cancelled read must classify as Failed")
+			},
+		}
+	}
 }
