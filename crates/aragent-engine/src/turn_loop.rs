@@ -515,13 +515,13 @@ impl SessionActor {
 		// `date-cwd-reminder.ts` behavior via `prepended_first_user`).
 		self.sync_history_messages();
 		let first_user_override = prepended_first_user(&self.history_messages, &self.workspace_name);
+		let definitions = self.registry.definitions();
 		ModelRequest {
 			model: model.to_string(),
 			system_messages,
 			messages: Arc::clone(&self.history_messages),
 			first_user_override,
-			tools: std::borrow::Cow::Borrowed(tool_definitions()),
-			thinking_level: thinking_level.map(str::to_string),
+			tools: std::borrow::Cow::Owned(definitions),
 			max_output_tokens,
 		}
 	}

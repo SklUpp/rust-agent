@@ -467,6 +467,7 @@ pub(crate) struct SessionActor {
 	file_search: Arc<dyn FileSearch>,
 	pub(crate) policy: Arc<dyn Policy>,
 	pub(crate) approval: Arc<dyn ApprovalPort>,
+	pub(crate) registry: Arc<crate::ports::ToolRegistry>,
 	ask: Arc<dyn AskPort>,
 	web_search: Arc<dyn WebSearchPort>,
 	eval_kernel: Option<Arc<dyn EvalKernelPort>>,
@@ -585,6 +586,7 @@ impl SessionActor {
 			model_windows,
 			policy,
 			approval,
+			registry: Arc::new(crate::tools::default_registry()),
 			ask: Arc::new(UnavailableAskPort),
 			web_search: Arc::new(UnavailableWebSearchPort),
 			eval_kernel: None,
@@ -2161,7 +2163,8 @@ impl SessionActor {
 		if is_cancelled(cancel) {
 			return Err(ApiError::cancelled());
 		}
-		let prepared = prepare_call(name, args, self.config.tool_limits())?;
+		let prepared =
+			crate::tools::prepare_call_with(&self.registry, name, args, self.config.tool_limits())?;
 		self.execute_validated(prepared, cancel, "", call_id).await
 	}
 

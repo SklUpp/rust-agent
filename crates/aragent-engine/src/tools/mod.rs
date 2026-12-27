@@ -81,7 +81,8 @@ pub fn shared_registry() -> &'static ToolRegistry {
 /// tool handles `xd://resolve`/`xd://reject` directly over the
 /// staging store, so an `op` arg fails `ast_edit`'s closed-schema
 /// validation here at every depth.
-pub(crate) fn prepare_call(
+pub(crate) fn prepare_call_with(
+	registry: &ToolRegistry,
 	name: &str,
 	arguments: &Value,
 	limits: ToolLimits,
@@ -89,11 +90,19 @@ pub(crate) fn prepare_call(
 	if !arguments.is_object() {
 		return Err(ApiError::invalid_request("tool arguments must be an object"));
 	}
-	let tool = shared_registry()
+	let tool = registry
 		.by_name(name)
 		.ok_or_else(|| ApiError::invalid_request(format!("unknown tool: {name}")))?;
 	tool.validate(arguments, limits.max_text_bytes)?;
 	Ok(ValidatedCall::new(tool, arguments.clone(), limits))
+}
+
+pub(crate) fn prepare_call(
+	name: &str,
+	arguments: &Value,
+	limits: ToolLimits,
+) -> Result<ValidatedCall> {
+	prepare_call_with(shared_registry(), name, arguments, limits)
 }
 
 #[cfg(test)]

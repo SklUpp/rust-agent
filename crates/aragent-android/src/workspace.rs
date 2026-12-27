@@ -1641,4 +1641,19 @@ mod tests {
 		assert_eq!(result.slices[2].content, "");
 		let _ = fs::remove_dir_all(&root);
 	}
+	#[tokio::test]
+	async fn write_text_cancelled_honors_pre_cancelled_signal() {
+		let root = temp_root();
+		fs::create_dir_all(&root).expect("root");
+		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
+		let (tx, cancel) = tokio::sync::watch::channel(true);
+		drop(tx);
+		let err = workspace
+			.write_text_cancelled("aborted.txt", "hello", cancel)
+			.await
+			.expect_err("pre-cancelled write must abort");
+		assert_eq!(err.code, ErrorCode::Cancelled);
+		assert!(!root.join("aborted.txt").exists());
+		let _ = fs::remove_dir_all(&root);
+	}
 }

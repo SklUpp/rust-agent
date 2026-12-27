@@ -72,7 +72,10 @@ impl PiShellAdapter {
 		let shell = pi_shell::Shell::new(Some(ShellOptions {
 			session_env:   Some(session_env),
 			snapshot_path: None,
-			minimizer:     None,
+			minimizer:     Some(pi_shell::minimizer::MinimizerOptions {
+				enabled: Some(true),
+				..Default::default()
+			}),
 		}));
 		let timeout_ms = u32::try_from(timeout_ms.max(MIN_TIMEOUT_MS)).unwrap_or(u32::MAX);
 		Ok(Self {

@@ -1543,4 +1543,58 @@ mod tests {
 		assert_eq!(previewed, ["a.ts", "b.ts"], "deterministic path order: {preview:?}");
 		let _ = fs::remove_dir_all(&dir);
 	}
+	#[tokio::test]
+	async fn error_paths_never_leak_host_root_prefix() {
+		let dir = std::env::temp_dir()
+			.join(format!("aragent-file-search-test-{}", aragent_engine::unique_id("leak")));
+		fs::create_dir_all(&dir).expect("dir");
+		fs::write(dir.join("file.txt"), "hello\n").expect("file");
+		let search = WalkerFileSearch::new(dir.clone()).expect("walker");
+		let root_str = dir.to_string_lossy().into_owned();
+		let canonical_str = fs::canonicalize(&dir)
+			.expect("canon")
+			.to_string_lossy()
+			.into_owned();
+		assert!(
+			!search
+				.display_rel(&dir.join("sub/a.rs"))
+				.contains(&root_str)
+		);
+		assert!(
+			!search
+				.display_rel(Path::new("/definitely/outside/file.rs"))
+				.contains("/definitely/outside")
+		);
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let err = search
+			.grep_target(Some("file.txt"))
+			.expect("single file ok");
+		assert!(!err.0.is_dir());
+		let _ = cancel;
+		fs::create_dir_all(dir.join("sub")).expect("sub");
+		let req = GrepRequest {
+			pattern:        "hello".to_string(),
+			sub_path:       Some("file.txt".to_string()),
+			case_sensitive: true,
+			multiline:      false,
+			context:        0,
+			limit:          10,
+			skip:           0,
+			gitignore:      true,
+		};
+		assert!(search.grep_text(&req, _tx.subscribe()).await.is_ok());
+		let err = search
+			.walk_entries(
+				Path::new("/definitely/outside"),
+				None,
+				true,
+				true,
+				&cancel,
+				Instant::now() + Duration::from_secs(5),
+			)
+			.expect_err("outside walk must fail");
+		assert!(!err.message.contains("/definitely/outside"), "leaked outside: {}", err.message);
+		assert!(!err.message.contains(&canonical_str), "leaked canonical: {}", err.message);
+		let _ = fs::remove_dir_all(&dir);
+	}
 }
