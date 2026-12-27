@@ -967,6 +967,28 @@ pub(crate) fn strip_one_leading_prefix(line: &str) -> Option<&str> {
 	}
 }
 
+fn scan_ascii_digits(text: &str) -> Option<(&str, &str)> {
+	let bytes = text.as_bytes();
+	let mut end = 0;
+	while end < bytes.len() && bytes[end].is_ascii_digit() {
+		end += 1;
+	}
+	if end == 0 {
+		return None;
+	}
+	Some((&text[..end], &text[end..]))
+}
+
+fn has_optional_comma_tail(tail: &str) -> bool {
+	let trimmed = tail.trim();
+	trimmed.is_empty()
+		|| trimmed
+			.strip_prefix(',')
+			.is_some_and(|rest| rest.trim().is_empty())
+}
+
+/// ASCII equivalent of upstream `BARE_LITERAL_VALUE_RE`:
+/// `^\s*(?:"[^"]*"|'[^']*'|[-+]?\d+(?:\.\d+)?)\s*,?\s*$`.
 fn is_literal_value(text: &str) -> bool {
 	let trimmed = text.trim();
 	let trimmed = trimmed.strip_suffix(',').unwrap_or(trimmed).trim();
@@ -1009,25 +1031,46 @@ fn strip_uniform_prefixes(payloads: &mut [PayloadRow]) {
 	}
 }
 
-fn is_read_metadata_line(line: &str) -> bool {
+/// Whether a row is a `read` truncation notice such as
+/// `[Showing lines 1-2 of 8. Use :3 to continue]`.
+fn is_read_truncation_notice(line: &str) -> bool {
 	let trimmed = line.trim();
 	if trimmed == "…" || trimmed == "..." {
 		return true;
 	}
-	if trimmed.starts_with("[Showing lines ")
-		|| (trimmed.starts_with('[') && trimmed.contains("ln elided;"))
-	{
-		return true;
-	}
-	// `N-M: …` collapsed summary row.
-	let Some((prefix, _)) = trimmed.split_once(':') else {
+	let Some((end, rest)) = rest
+		.trim_start()
+		.strip_prefix('-')
+		.and_then(|tail| scan_ascii_digits(tail.trim_start()))
+	else {
 		return false;
 	};
-	let Some((start, end)) = prefix.split_once('-') else {
+	!end.starts_with('0')
+		&& rest
+			.strip_prefix(':')
+			.is_some_and(|body| (body.contains('…') || body.contains("...")) && !body.contains('\n'))
+}
+
+/// Whether a row is a numbered single-line elision such as `12: …` or `12| …`.
+fn is_read_numbered_single_elision(line: &str) -> bool {
+	let Some((start, rest)) = scan_ascii_digits(line.trim_start()) else {
 		return false;
 	};
 	let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
 	digits(start) && digits(end) && trimmed.contains('…')
+}
+
+/// Whether a row consists only of an elision mark.
+fn is_read_single_elision(line: &str) -> bool {
+	matches!(line.trim(), "…" | "...")
+}
+
+/// Whether a row is display-only metadata emitted by `read` (never source).
+pub(crate) fn is_read_metadata_line(line: &str) -> bool {
+	is_read_truncation_notice(line)
+		|| is_read_range_elision(line)
+		|| is_read_numbered_single_elision(line)
+		|| is_read_single_elision(line)
 }
 
 fn detect_contamination(text: &str) -> Option<String> {
@@ -1634,4 +1677,50 @@ pub fn has_anchor_scoped_edit(edits: &[Edit]) -> bool {
 /// Max 100_000-line cap test hook for callers building ranges themselves.
 pub fn max_expanded_range_lines() -> u64 {
 	MAX_EXPANDED_RANGE_LINES
+}
+
+#[cfg(test)]
+mod prefix_tests {
+	use super::{is_literal_value, is_read_metadata_line};
+
+	#[test]
+	fn literal_predicate_matches_bare_literal_regex() {
+		for value in ["\"hello\"", "\"hello\",", "'x'", "42", "+1", "-1.25", "1,", "1 , ", "\"\""] {
+			assert!(is_literal_value(value), "expected literal: {value:?}");
+		}
+		for value in ["1e3", ".5", "1.", "NaN", "inf", "\"a\"b\"", "1.2.3", "+", ""] {
+			assert!(!is_literal_value(value), "expected non-literal: {value:?}");
+		}
+	}
+
+	#[test]
+	fn read_metadata_covers_truncation_and_elision_rows() {
+		for row in [
+			"…",
+			"...",
+			"4-12: …",
+			"12: …",
+			"12| …",
+			"[Showing lines 1-2 of 8. Use :3 to continue]",
+			"[Showing lines 1-20 of 60 (50.0KB limit). Use :21 to continue]",
+			"[Showing last 50.0KB across lines 4-8 of 8; line 4 is partial]",
+			"[40 more lines in file. Use :41 to continue]",
+			"[More lines in README.md. Use :120 to continue]",
+			"[...30ln elided; re-read needed ranges, e.g. a.ts:5-16,40-80]",
+			"[Line 4 exceeds 2000 character limit.]",
+		] {
+			assert!(is_read_metadata_line(row), "expected metadata: {row:?}");
+		}
+		for row in [
+			"12: source",
+			"1|code",
+			"[a.txt#AB12]",
+			"[Showing files 1-20 of 60. Use skip=20 for the next page]",
+			"0-4: …",
+			"12-0: …",
+			"",
+		] {
+			assert!(!is_read_metadata_line(row), "expected content: {row:?}");
+		}
+	}
 }

@@ -65,9 +65,9 @@ pub(crate) struct HashlineSection {
 /// (`strip_uniform_prefixes`); this adapter deliberately does NOT
 /// strip a second time — explicit `+TEXT` rows stay literal
 /// (`+3:keep` inserts `3:keep`), and a bare `2:42:hello` keeps its
-/// numeric-keyed remainder after the parser's one strip. The only
-/// adapter shaping is dropping a payload BOM carried on a body row
-/// (a leading payload BOM is stripped by section splitting).
+/// numeric-keyed remainder after the parser's one strip. A payload
+/// BOM is stripped only at the start of the whole input (section
+/// splitting), never from authored body rows.
 pub(crate) fn parse_hashline(input: &str) -> Result<Vec<HashlineSection>> {
 	if input.contains('\0') {
 		return Err(invalid("hashline input contains a NUL byte; only text can be edited"));
@@ -78,8 +78,7 @@ pub(crate) fn parse_hashline(input: &str) -> Result<Vec<HashlineSection>> {
 	}
 	let mut out = Vec::with_capacity(sections.len());
 	for section in sections {
-		let mut parsed = parser::parse_section_body(&section.diff).map_err(invalid)?;
-		strip_payload_boms(&mut parsed.edits);
+		let parsed = parser::parse_section_body(&section.diff).map_err(invalid)?;
 		out.push(HashlineSection {
 			path: section.path.clone(),
 			tag: section.file_hash.clone(),
@@ -88,28 +87,6 @@ pub(crate) fn parse_hashline(input: &str) -> Result<Vec<HashlineSection>> {
 		});
 	}
 	Ok(out)
-}
-
-/// Drop a payload BOM from each body row (see [`parse_hashline`]).
-fn strip_payload_boms(edits: &mut [parser::Edit]) {
-	use parser::Edit;
-	for edit in edits.iter_mut() {
-		match edit {
-			Edit::Insert { text, .. } => strip_row_bom(text),
-			Edit::Block { payloads, .. } => {
-				for payload in payloads.iter_mut() {
-					strip_row_bom(payload);
-				}
-			},
-			_ => {},
-		}
-	}
-}
-
-fn strip_row_bom(text: &mut String) {
-	if let Some(rest) = text.strip_prefix('\u{feff}') {
-		*text = rest.to_string();
-	}
 }
 
 /// Parse a `[PATH#TAG]` header line (already trimmed). Returns
@@ -175,7 +152,7 @@ fn strip_uniform_display_prefixes(lines: &[&str]) -> Option<String> {
 	let mut headers = 0usize;
 	let mut prefixed = 0usize;
 	for line in lines {
-		if line.is_empty() {
+		if line.is_empty() || parser::is_read_metadata_line(line) {
 			continue;
 		}
 		if is_display_header(line) {
@@ -195,7 +172,7 @@ fn strip_uniform_display_prefixes(lines: &[&str]) -> Option<String> {
 	Some(
 		lines
 			.iter()
-			.filter(|line| !is_display_header(line))
+			.filter(|line| !is_display_header(line) && !parser::is_read_metadata_line(line))
 			.map(|line| {
 				if line.is_empty() {
 					String::new()
@@ -500,9 +477,36 @@ async fn prepare_section(
 	// Warnings (parse, block resolution, landing repair, recovery)
 	// surface on the PreparedFile and in tool details.
 	let mut warnings = section.parsed.warnings.clone();
-	let resolved =
-		block::resolve_block_edits(section.parsed.edits.clone(), &normalized, path, &mut warnings)
-			.map_err(invalid)?;
+	let stored_snapshot = store.and_then(|snapshot_store| snapshot_store.by_hash(path, &tag));
+	let recognized = stored_snapshot.is_some();
+	let has_block = section
+		.parsed
+		.edits
+		.iter()
+		.any(|edit| matches!(edit, parser::Edit::Block { .. }));
+	// Block anchors must resolve against the text they were authored on:
+	// live when tags match, otherwise the stored snapshot text that recovery
+	// will remap onto live content.
+	let resolved = if has_block {
+		let base = if live_matches {
+			normalized.as_str()
+		} else if let Some(snapshot) = &stored_snapshot {
+			snapshot.text.as_str()
+		} else {
+			return Err(stale_tag_error(
+				path,
+				&tag,
+				&live_tag,
+				recognized,
+				&section.parsed.edits,
+				&normalized,
+			));
+		};
+		block::resolve_block_edits(section.parsed.edits.clone(), base, path, &mut warnings)
+			.map_err(invalid)?
+	} else {
+		section.parsed.edits.clone()
+	};
 	clipboard::validate_sequence(&resolved, batch, budget).map_err(invalid)?;
 	budget.charge_edits(resolved.len()).map_err(invalid)?;
 	budget
@@ -511,11 +515,9 @@ async fn prepare_section(
 
 	let anchor_scoped = parser::has_anchor_scoped_edit(&resolved);
 	let file_op = &section.parsed.file_op;
-	let recognized =
-		store.is_some_and(|snapshot_store| snapshot_store.by_hash(path, &tag).is_some());
 
 	let after_normalized: String = if !live_matches {
-		if matches!(file_op, Some(FileOp::Rem)) {
+		if matches!(file_op, Some(FileOp::Rem)) || resolved.is_empty() {
 			return Err(stale_tag_error(
 				path,
 				&tag,
@@ -525,7 +527,10 @@ async fn prepare_section(
 				&normalized,
 			));
 		} else if !anchor_scoped {
-			// Head/tail inserts are position-stable: apply on live text.
+			// Head/tail inserts are position-stable, so a stale tag is
+			// non-fatal (OMP TS 18.1.5 donor behavior); anchored edits still
+			// require recovery or reject below.
+			warnings.push(HEADTAIL_DRIFT_WARNING.to_string());
 			apply_checked(&normalized, &resolved, batch, cancel, path, budget, &mut warnings)?
 		} else if let Some(store) = store {
 			match recovery::try_recover(
@@ -538,11 +543,11 @@ async fn prepare_section(
 				cancel,
 				budget,
 			) {
-				Some(recovered) => {
+				Ok(Some(recovered)) => {
 					warnings.extend(recovered.warnings);
 					recovered.text
 				},
-				None => {
+				Ok(None) => {
 					return Err(stale_tag_error(
 						path,
 						&tag,
@@ -552,6 +557,10 @@ async fn prepare_section(
 						&normalized,
 					));
 				},
+				Err(message) if message == apply::APPLY_CANCELLED => {
+					return Err(ApiError::cancelled());
+				},
+				Err(message) => return Err(invalid(message)),
 			}
 		} else {
 			return Err(stale_tag_error(
@@ -773,18 +782,19 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn payload_bom_stripped_and_explicit_rows_stay_literal() {
-		let text = "one\ntwo\n";
+	async fn payload_bom_header_consumed_and_row_bom_stays_literal() {
+		let text = "one\ntwo\nthree\n";
 		let tag = tag_of(text);
-		// Leading BOM on the payload plus BOM on the body row.
-		let payload = format!("\u{feff}[f.txt#{tag}]\nPUT 1.=1:\n+\u{feff}ONE\n");
+		// Leading BOM on the payload header is consumed; a BOM authored on
+		// a body row stays part of that row's literal content.
+		let payload = format!("\u{feff}[f.txt#{tag}]\nPUT 2.=2:\n+\u{feff}TWO\n");
 		let (_ws, result) = prepare_payload(&[("f.txt", text)], &payload).await;
 		assert_eq!(result.expect("bom payload applies")[0].after, "ONE\ntwo\n");
 		// Explicit `+TEXT` rows are literal: no second prefix pass (the
 		// parser's single bare-row pass is the only stripping).
 		let payload = format!("[f.txt#{tag}]\nPUT 1.=2:\n+1|ONE\n+2|TWO\n");
 		let (_ws, result) = prepare_payload(&[("f.txt", text)], &payload).await;
-		assert_eq!(result.expect("explicit rows literal")[0].after, "1|ONE\n2|TWO\n");
+		assert_eq!(result.expect("explicit rows literal")[0].after, "1|ONE\n2|TWO\nthree\n");
 	}
 
 	#[tokio::test]
@@ -1675,15 +1685,27 @@ mod tests {
 		// Duplicated anchor line in the current text: ambiguous, no remap.
 		let store = SnapshotStore::new();
 		let tag = record(&store, "a\nx\nb\n");
-		assert!(try_with(&store, &tag, "a\nx\nx\nb\n", "PUT 2.=2:\n+X\n").is_none());
+		assert!(
+			try_with(&store, &tag, "a\nx\nx\nb\n", "PUT 2.=2:\n+X\n")
+				.expect("not cancelled")
+				.is_none()
+		);
 		// Changed neighbor context: remap validation fails.
 		let store = SnapshotStore::new();
 		let tag = record(&store, "a\nx\nb\n");
-		assert!(try_with(&store, &tag, "a\nx\nCHANGED\n", "PUT 2.=2:\n+X\n").is_none());
+		assert!(
+			try_with(&store, &tag, "a\nx\nCHANGED\n", "PUT 2.=2:\n+X\n")
+				.expect("not cancelled")
+				.is_none()
+		);
 		// Unknown tag: nothing to recover from.
 		let store = SnapshotStore::new();
 		let _ = record(&store, "a\nx\nb\n");
-		assert!(try_with(&store, "0000", "a\nx\nb\n", "PUT 2.=2:\n+X\n").is_none());
+		assert!(
+			try_with(&store, "0000", "a\nx\nb\n", "PUT 2.=2:\n+X\n")
+				.expect("not cancelled")
+				.is_none()
+		);
 	}
 
 	#[tokio::test]

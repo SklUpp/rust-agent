@@ -40,11 +40,12 @@ decisions of 2026-12-27:
   adapting only our port. The `omp-edit` crate dependency remains
   **rejected** (see §2.1–2.2 rationale, unchanged).
 - **Full port, not partial:** port all hashline edge cases/logic
-  from OMP TS — payload BOM strip, body-row
-  `stripHashlinePrefixes` single-pass semantics, shallow/lenient
-  parser behavior, the 40-line/512-column seen-line guard, block
-  ops, recovery remap, clipboard (named registers persist per
-  session), stale-tag diagnostics, and upstream test vectors.
+  from OMP TS — leading-input payload BOM strip (body-row BOM stays
+  literal), body-row `stripHashlinePrefixes` single-pass semantics,
+  shallow/lenient parser behavior, the 40-line/512-column seen-line
+  guard, block ops, recovery remap, clipboard (named registers
+  persist per session), stale-tag diagnostics, and upstream test
+  vectors.
   The self-written v1 `PUT >0` behavior is **not** preserved (it
   does not exist in OMP TS; use the `<1` head per TS). Donor
   divergences in the `edit_variants` fuzzy/parser/CAS port must be
@@ -75,13 +76,14 @@ refresh; porting/review remains anchored to TS 18.1.5 + official
 update was rejected (non-fast-forward fork branch); use
 `~/tmp/omp-ts-upstream` as the fresh upstream source instead.
 
-**Implementation status (2026-12-27): in progress, review pending —
-not landed.** This record states the target decision; code and CI
-confirm fact. The previously committed self-written v1 hashline is
-not the full donor port. Worktree state (uncommitted):
+**Implementation status (2026-12-27): full port committed in main
+(`b2937a95`), post-review correctness fixes in the working tree
+(uncommitted), re-review/CI pending.** The previously committed
+self-written v1 hashline is superseded by the full donor port.
+Current state:
 
 - `crates/aragent-engine/src/edit_core/hashline.rs` (self-written
-  v1, 807 lines) deleted; replaced by the ported module directory
+  v1, 807 lines) was replaced by the ported module directory
   `crates/aragent-engine/src/edit_core/hashline/` (11 files:
   `mod.rs`, `apply.rs`, `block.rs`, `budget.rs`, `clipboard.rs`,
   `hash.rs`, `mismatch.rs`, `parser.rs`, `recovery.rs`,
@@ -94,17 +96,26 @@ not the full donor port. Worktree state (uncommitted):
   through `pi_ast::block::block_range_at` (no stub/fail-closed block
   path); unavailable compiled-out languages degrade via the donor
   unresolved path without panic.
-- Ported coverage includes: payload BOM strip; single-pass body-row
-  prefix stripping (no second `strip_payload_rows` pass); bracket
-  read-elision banners not parsed as headers; `PUT >0` rejected
-  (`PUT <1` is the head form); 40-line/512-column seen-line guard
-  tests with `enforce_seen_lines=true` fail-closed until PR 2.5;
-  recovery remap, duplicate/context conflict checks; clipboard named
-  registers persisting per session (committed only after successful
-  `VirtualWorkspace::commit`, anonymous batch-local, warnings
-  surfaced); stale-tag diagnostics with real store recognition;
-  NUL rejection; boundary-echo repair and keep-plan; landing-shift
-  warnings.
+- Ported coverage includes: leading-input payload BOM strip
+  (authored body-row BOM preserved literally); single-pass body-row
+  prefix stripping (no second `strip_payload_rows` pass); upstream
+  read-truncation/range-elision/single-line metadata handling
+  (including numbered `N: …`/`N| …` elision rows) in parsing and
+  write-display prefix stripping; bracket read-elision banners not
+  parsed as headers; `PUT >0` rejected (`PUT <1` is the head form);
+  40-line/512-column seen-line guard tests with
+  `enforce_seen_lines=true` fail-closed until PR 2.5; recovery remap,
+  duplicate/context conflict checks; stale block anchors resolved
+  against the stored snapshot before remapping onto live text; stale
+  head/tail inserts applied with `HEADTAIL_DRIFT_WARNING` (position-
+  stable, matching TS 18.1.5 even without a matching snapshot);
+  cancellation propagated (not swallowed as stale) from recovery and
+  boundary-landing trials;
+  clipboard named registers persisting per session (committed only
+  after successful `VirtualWorkspace::commit`, anonymous
+  batch-local, warnings surfaced); stale-tag diagnostics with real
+  store recognition; NUL rejection; boundary-echo repair and
+  keep-plan; landing-shift warnings.
 - Parity fixtures: `hashline/fixtures/parity.json` (≈8.7 KB,
   **33 cases**, compact engine schema) covers core contracts,
   leniency, clipboard, landing-shift, block, boundary-repair, and
@@ -143,11 +154,32 @@ not the full donor port. Worktree state (uncommitted):
   junk rows rejected inside hunks, metadata rows dropped between
   hunks but not mid-hunk.
 - Reviews: independent edit-variants reviewer APPROVE for the earlier
-  fuzzy/parser/CAS delta; a fresh independent reviewer
-  (`RevHashlineFresh`) was dispatched on the full hashline port but
-  no verdict is recorded here yet. No cargo/gradle builds run locally;
-  only nightly rustfmt parse checks, `git diff --check`, JSON fixture
-  validation and docs lint. Nothing is committed/pushed/landed.
+  fuzzy/parser/CAS delta. Fresh reviewer `RevHashlineFresh` returned
+  **CHANGES** on the full hashline port; all seven findings are
+  addressed in the current uncommitted working tree:
+  1. body-row payload BOM no longer stripped at parse time
+     (leading-input header BOM remains consumed);
+  2. `is_literal_value` now mirrors the upstream ASCII regex
+     (no `f64` acceptance of `1e3`, `.5`, `1.`, `NaN`, `inf`);
+  3. read metadata detection expanded to upstream truncation,
+     range-elision, single-elision and numbered `N: …`/`N| …` rows;
+  4. write-display prefix stripping ignores/drops read metadata rows;
+  5. block anchors resolve against snapshot text when the tag is
+     stale, then recovery remaps `block_start`/anchors to live text;
+  6. stale head/tail drift applies on live text with
+     `HEADTAIL_DRIFT_WARNING` even without a matching snapshot
+     (position-stable, matching TS 18.1.5), while anchor-scoped
+     stale edits still fail/remap;
+  7. recovery and landing-trial cancellation now propagates
+     `APPLY_CANCELLED`/`Cancelled` instead of degrading to a stale
+     conflict.
+  Added targeted unit tests for literal/metadata predicates, BOM
+  row preservation, metadata prefix stripping, stale block recovery,
+  head/tail drift warning/unknown-tag conflict, and recovery
+  cancellation. No cargo/gradle builds run locally; only nightly
+  rustfmt parse checks, `git diff --check`, JSON fixture validation
+  and docs lint. Re-review and CI remain pending; the working-tree
+  fixes are not yet committed/pushed.
 
 ## 1. Local slices and provenance
 
@@ -423,15 +455,23 @@ license issue.
 
 ## 6. Implementation status
 
-**In progress, review pending — not landed (2026-12-27).** The full
-donor port into `edit_core` (including the approved `pi-ast`
-dependency with the `core-grammars` feature model documented in
-§2.1, full TS clipboard/landing-shift parity with warnings
-surfaced, removal of v1 `PUT >0` in favor of the `<1` head,
+**Landed and pushed in `b2937a95` / `c12685db`; post-review fixes
+in the working tree (uncommitted), re-review and CI pending
+(2026-12-27).** The full donor port into `edit_core` (including the
+approved `pi-ast` dependency with the `core-grammars` feature model
+documented in §2.1, full TS clipboard/landing-shift parity with
+warnings surfaced, removal of v1 `PUT >0` in favor of the `<1` head,
 `edit_variants` donor parity, and the fail-closed seen-line error
-until PR 2.5) is being implemented in the working tree. The
-edit-variants fuzzy/parser/CAS delta (including `splice_lines`
-EOL fix, patch parser loop/marker/indent fixes, no-op guards) has
-an independent reviewer APPROVE; the hashline port itself is still
-under review. Nothing in this record asserts landed; code, review,
-and CI confirm fact.
+until PR 2.5) is committed. The edit-variants fuzzy/parser/CAS delta
+(including `splice_lines` EOL fix, patch parser loop/marker/indent
+fixes, no-op guards) has an independent reviewer APPROVE.
+`RevHashlineFresh` returned CHANGES on the full hashline port; all
+seven findings (BOM row preservation, literal regex parity, read
+metadata notices, write-strip metadata filtering, block-in-snapshot
+resolution, head/tail drift warning, cancellation propagation) are
+addressed in the current working tree with targeted tests, pending
+re-review and commit. Head/tail drift follows the TS 18.1.5 donor:
+position-stable inserts apply with `HEADTAIL_DRIFT_WARNING` even
+without a matching stored snapshot (the fresh Rust upstream's extra
+`stored.is_none()` rejection is not adopted). No cargo/gradle builds were run locally; CI
+confirms compilation and tests.

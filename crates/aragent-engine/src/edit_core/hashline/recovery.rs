@@ -233,7 +233,10 @@ fn remap_edits(previous: &str, current: &str, edits: &[Edit]) -> Option<(Vec<Edi
 				}
 			},
 			Edit::Paste { at, register, line_num, block_start } => {
-				let mapped_start = block_start.and_then(|start| line_map.get(&start).copied());
+				let mapped_start = match block_start {
+					Some(start) => Some(map_line(&line_map, *start, &mut offsets)?),
+					None => None,
+				};
 				match at {
 					PasteAt::Span(range) => {
 						let start = map_line(&line_map, range.start, &mut offsets)?;
@@ -268,12 +271,15 @@ fn remap_edits(previous: &str, current: &str, edits: &[Edit]) -> Option<(Vec<Edi
 				}
 			},
 			Edit::Insert { cursor, text, line_num, replacement, block_start } => {
+				let mapped_start = match block_start {
+					Some(start) => Some(map_line(&line_map, *start, &mut offsets)?),
+					None => None,
+				};
 				let cursor = match cursor {
 					Cursor::Before(line) => Cursor::Before(map_line(&line_map, *line, &mut offsets)?),
 					Cursor::After(line) => Cursor::After(map_line(&line_map, *line, &mut offsets)?),
 					other => *other,
 				};
-				let mapped_start = block_start.and_then(|start| line_map.get(&start).copied());
 				Edit::Insert {
 					cursor,
 					text: text.clone(),
@@ -293,7 +299,9 @@ fn remap_edits(previous: &str, current: &str, edits: &[Edit]) -> Option<(Vec<Edi
 	Some((remapped, first))
 }
 
-/// Attempt recovery for a stale tag. `None` means no safe path forward.
+/// Attempt recovery for a stale tag. `Ok(None)` means no safe path forward;
+/// `Err(apply::APPLY_CANCELLED)` means the caller's token fired while
+/// replaying the remapped edits.
 pub fn try_recover(
 	store: &SnapshotStore,
 	canonical: &str,
@@ -303,8 +311,10 @@ pub fn try_recover(
 	clipboard: &mut Clipboard,
 	token: &CancelSignal,
 	budget: &mut Budget,
-) -> Option<RecoveryResult> {
-	let snapshot = store.by_hash(canonical, tag)?;
+) -> Result<Option<RecoveryResult>, String> {
+	let Some(snapshot) = store.by_hash(canonical, tag) else {
+		return Ok(None);
+	};
 	let head_is_snapshot = store
 		.head(canonical)
 		.is_some_and(|head| head.hash == snapshot.hash && head.text == snapshot.text);
@@ -314,18 +324,23 @@ pub fn try_recover(
 		RECOVERY_SESSION_CHAIN_WARNING
 	};
 
-	let (remapped, offset) = remap_edits(&snapshot.text, current, edits)?;
-	let applied = apply::apply_edits_checked(
+	let Some((remapped, offset)) = remap_edits(&snapshot.text, current, edits) else {
+		return Ok(None);
+	};
+	let applied = match apply::apply_edits_checked(
 		current,
 		&remapped,
 		clipboard,
 		Some(token),
 		Some(canonical),
 		budget,
-	)
-	.ok()?;
+	) {
+		Ok(applied) => applied,
+		Err(message) if message == apply::APPLY_CANCELLED => return Err(message),
+		Err(_) => return Ok(None),
+	};
 	if applied.text == current {
-		return None;
+		return Ok(None);
 	}
 	let mut warnings = Vec::with_capacity(applied.warnings.len() + 1);
 	warnings.push(if offset == 0 {
@@ -334,5 +349,9 @@ pub fn try_recover(
 		RECOVERY_LINE_REMAP_WARNING.to_string()
 	});
 	warnings.extend(applied.warnings);
-	Some(RecoveryResult { text: applied.text, first_changed: applied.first_changed_line, warnings })
+	Ok(Some(RecoveryResult {
+		text: applied.text,
+		first_changed: applied.first_changed_line,
+		warnings,
+	}))
 }

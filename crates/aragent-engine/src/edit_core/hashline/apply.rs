@@ -87,7 +87,7 @@ pub fn apply_edits_checked(
 				.to_string(),
 		);
 	}
-	repair_after_insert_landings(&mut applied, &original, path, token, &mut warnings);
+	repair_after_insert_landings(&mut applied, &original, path, token, &mut warnings)?;
 	let (normalized, echo_warnings, ambiguities) =
 		normalize_textual_boundary_echoes(&applied, &original, path);
 	warnings.extend(echo_warnings);
@@ -509,7 +509,7 @@ fn repair_after_insert_landings(
 	path: Option<&str>,
 	token: Option<&CancelSignal>,
 	warnings: &mut Vec<String>,
-) {
+) -> Result<(), String> {
 	let mut groups: Vec<AfterInsertGroup> = Vec::new();
 	for (index, edit) in edits.iter().enumerate() {
 		let Edit::Insert {
@@ -537,7 +537,7 @@ fn repair_after_insert_landings(
 		}
 	}
 	if groups.is_empty() {
-		return;
+		return Ok(());
 	}
 	let mut targeted: BTreeSet<u32> = BTreeSet::new();
 	for edit in edits.iter() {
@@ -634,8 +634,10 @@ fn repair_after_insert_landings(
 					}
 					let mut trial = edits.clone();
 					retarget_group(&mut trial, group, landing);
-					let Ok((trial_text, _)) = materialize(file_lines, &trial, token) else {
-						continue;
+					let trial_text = match materialize(file_lines, &trial, token) {
+						Ok((text, _)) => text,
+						Err(message) if message == APPLY_CANCELLED => return Err(message),
+						Err(_) => continue,
 					};
 					if super::syntax::parses_cleanly(path, &trial_text) {
 						retarget_group(edits, group, landing);
@@ -652,6 +654,7 @@ fn repair_after_insert_landings(
 			},
 		}
 	}
+	Ok(())
 }
 
 // ── Replacement indentation repair (port of TS `repairReplacementIndentation`)
