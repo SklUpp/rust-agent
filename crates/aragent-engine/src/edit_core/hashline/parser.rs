@@ -937,7 +937,7 @@ pub(crate) fn is_display_header(line: &str) -> bool {
 	parse_section_header(line).is_some_and(|header| header.file_hash.is_some())
 }
 
-pub(crate) fn strip_one_leading_prefix(line: &str) -> Option<&str> {
+fn split_line_prefix(line: &str) -> Option<(&str, &str)> {
 	let bytes = line.as_bytes();
 	let end = bytes.len();
 	let mut index = skip_ws(bytes, 0, end);
@@ -961,10 +961,19 @@ pub(crate) fn strip_one_leading_prefix(line: &str) -> Option<&str> {
 		return None;
 	}
 	if index < end && matches!(bytes[index], b':' | b'|') {
-		Some(&line[index + 1..])
+		Some((&line[digits_start..index], &line[index + 1..]))
 	} else {
 		None
 	}
+}
+
+pub(crate) fn strip_one_leading_prefix(line: &str) -> Option<&str> {
+	split_line_prefix(line).map(|(_, body)| body)
+}
+
+/// The number of a leading read-output prefix (`8|` in `>>> +8: x`), if any.
+pub(crate) fn leading_prefix_number(line: &str) -> Option<u64> {
+	split_line_prefix(line).and_then(|(number, _)| number.parse().ok())
 }
 
 fn scan_ascii_digits(text: &str) -> Option<(&str, &str)> {

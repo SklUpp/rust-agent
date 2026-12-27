@@ -35,7 +35,7 @@ pub(crate) mod recovery;
 pub(crate) mod snapshot;
 pub(crate) mod syntax;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) use parser::strip_one_leading_prefix;
 pub(crate) use snapshot::{Snapshot, SnapshotStore};
@@ -151,6 +151,29 @@ pub(crate) fn strip_hashline_prefixes(content: &str) -> (String, bool) {
 	strip_write_display_prefixes(content)
 }
 
+/// Whether each numbered row's number is one more than the row above it.
+/// `read` and `grep` count up by one and mark every skip with a blank,
+/// metadata or header row, so a jump elsewhere means the numbers are
+/// content (addresses in a hex dump, timestamps in a log) or a partial
+/// view, not a copied display prefix (donor `prefixes.rs`).
+fn numbers_count_up_by_one(lines: &[&str]) -> bool {
+	let mut previous: Option<u64> = None;
+	for line in lines {
+		if line.is_empty() || parser::is_read_metadata_line(line) || is_display_header(line) {
+			previous = None;
+			continue;
+		}
+		let Some(number) = parser::leading_prefix_number(line) else {
+			return false;
+		};
+		if previous.is_some_and(|previous| previous.checked_add(1) != Some(number)) {
+			return false;
+		}
+		previous = Some(number);
+	}
+	true
+}
+
 fn strip_uniform_display_prefixes(lines: &[&str]) -> Option<String> {
 	let mut non_empty = 0usize;
 	let mut headers = 0usize;
@@ -170,7 +193,7 @@ fn strip_uniform_display_prefixes(lines: &[&str]) -> Option<String> {
 		}
 	}
 	let content_lines = non_empty - headers;
-	if content_lines == 0 || prefixed != content_lines {
+	if content_lines == 0 || prefixed != content_lines || !numbers_count_up_by_one(lines) {
 		return None;
 	}
 	Some(
@@ -195,11 +218,48 @@ fn strip_uniform_display_prefixes(lines: &[&str]) -> Option<String> {
 
 /// Inline cap on unseen anchor lines echoed back by the seen guard.
 pub(crate) const SEEN_LINE_REVEAL_CAP: usize = 40;
+/// Most rows an unseen-lines reply prints with their context; past it the
+/// reply shows the unseen lines alone (donor `patcher.rs`).
+pub(crate) const SEEN_LINE_REVEAL_ROW_CAP: usize = 2 * SEEN_LINE_REVEAL_CAP;
 /// Per-revealed-line column cap for the seen guard.
 pub(crate) const SEEN_LINE_REVEAL_MAX_COLUMNS: usize = 512;
 
-fn clip_columns(text: &str, columns: usize) -> String {
-	text.chars().take(columns).collect()
+/// A wide unseen anchor cannot be safely promoted by a column-capped reveal.
+fn wide_unseen_lines_message(path: &str, unseen_lines: &[u32]) -> String {
+	let ranges = format_line_ranges(unseen_lines);
+	let selector = ranges.replace(", ", ",");
+	format!(
+		"This edit anchors to lines {ranges} of {path} that were not fully displayed. Read \
+		 `{path}:{selector}:raw` for their full content, then re-issue the edit."
+	)
+}
+
+/// No retained read records whether these over-cap anchor lines were shown
+/// whole (process restart or store eviction), so their display may have been
+/// cut.
+fn unverified_wide_lines_message(path: &str, wide_lines: &[u32]) -> String {
+	let ranges = format_line_ranges(wide_lines);
+	let selector = ranges.replace(", ", ",");
+	format!(
+		"This edit anchors to lines {ranges} of {path}, which exceed the display column cap, and no \
+		 retained read shows them in full. Read `{path}:{selector}:raw` for their full content, \
+		 then re-issue the edit."
+	)
+}
+
+/// Line numbers around `anchors` (±2), for in-range anchors only — donor
+/// `anchored_context_lines` with `MISMATCH_CONTEXT = 2`.
+fn anchored_context_lines(anchors: &[u32], line_count: usize) -> BTreeSet<u32> {
+	let mut display = BTreeSet::new();
+	for &line in anchors {
+		if line < 1 || line as usize > line_count {
+			continue;
+		}
+		let lo = line.saturating_sub(2).max(1);
+		let hi = (line + 2).min(line_count as u32);
+		display.extend(lo..=hi);
+	}
+	display
 }
 
 fn format_line_ranges(lines: &[u32]) -> String {
@@ -223,10 +283,19 @@ fn format_line_ranges(lines: &[u32]) -> String {
 }
 
 /// Reject an anchored edit that references a line the read which
-/// minted the tag never displayed. Pure against the snapshot store:
-/// reveals the actual content within the inline caps so a straight
-/// retry can succeed (recording the reveal as seen), and fails
-/// closed otherwise. Donor `assert_seen_lines` semantics.
+/// minted the tag never displayed. Pure against the snapshot store.
+/// Donor `assert_seen_lines` semantics:
+///
+/// - No retained snapshot (restart, store eviction): only over-cap anchors
+///   reject — a longer line may have been cut in whatever display showed it,
+///   and replacing it from a cut view drops its tail. The donor measures those
+///   in bytes against the session display cap; this engine has no display-cap
+///   parameter, so the 512 reveal cap doubles as it.
+/// - With a snapshot, a wide unseen line hard-rejects for a `:raw` re-read
+///   instead of a clipped reveal. Otherwise the reply reveals the unseen lines
+///   with ±2 context (unseen lines alone past [`SEEN_LINE_REVEAL_ROW_CAP`]
+///   rows) and, when nothing was truncated, records the displayed rows as seen
+///   so a straight retry succeeds.
 pub(crate) fn assert_seen_lines(
 	store: &SnapshotStore,
 	canonical: &str,
@@ -235,13 +304,29 @@ pub(crate) fn assert_seen_lines(
 	edits: &[parser::Edit],
 	normalized: &str,
 ) -> std::result::Result<(), String> {
+	let anchors = parser::collect_anchor_lines(edits);
 	let Some(snapshot) = store.by_content(canonical, normalized) else {
-		return Ok(());
+		let source_lines: Vec<&str> = normalized.split('\n').collect();
+		let wide: Vec<u32> = anchors
+			.into_iter()
+			.filter(|&line| {
+				usize::try_from(line)
+					.ok()
+					.and_then(|n| n.checked_sub(1))
+					.and_then(|index| source_lines.get(index))
+					.is_some_and(|text| text.len() > SEEN_LINE_REVEAL_MAX_COLUMNS)
+			})
+			.collect();
+		return if wide.is_empty() {
+			Ok(())
+		} else {
+			Err(unverified_wide_lines_message(path, &wide))
+		};
 	};
 	let Some(seen) = snapshot.seen_lines.as_ref().filter(|seen| !seen.is_empty()) else {
 		return Ok(());
 	};
-	let unseen: Vec<u32> = parser::collect_anchor_lines(edits)
+	let unseen: Vec<u32> = anchors
 		.into_iter()
 		.filter(|line| !seen.contains(line))
 		.collect();
@@ -249,26 +334,47 @@ pub(crate) fn assert_seen_lines(
 		return Ok(());
 	}
 	let source_lines: Vec<&str> = snapshot.text.split('\n').collect();
-	let mut revealed: Vec<(u32, String)> = Vec::new();
-	let mut column_truncated = false;
-	for line in unseen.iter().take(SEEN_LINE_REVEAL_CAP) {
-		let Ok(index) = usize::try_from(*line) else {
-			continue;
-		};
-		let Some(source) = source_lines.get(index - 1) else {
-			continue;
-		};
-		if source.chars().count() > SEEN_LINE_REVEAL_MAX_COLUMNS {
-			revealed.push((*line, format!("{}…", clip_columns(source, SEEN_LINE_REVEAL_MAX_COLUMNS))));
-			column_truncated = true;
-		} else {
-			revealed.push((*line, (*source).to_string()));
-		}
+	let source_at = |line: u32| {
+		usize::try_from(line)
+			.ok()
+			.and_then(|n| n.checked_sub(1))
+			.and_then(|index| source_lines.get(index).copied())
+	};
+	if unseen.iter().any(|&line| {
+		source_at(line).is_some_and(|text| text.chars().count() > SEEN_LINE_REVEAL_MAX_COLUMNS)
+	}) {
+		return Err(wide_unseen_lines_message(path, &unseen));
 	}
-	let truncated = unseen.len() > revealed.len() || column_truncated;
+	let truncated =
+		unseen.len() > SEEN_LINE_REVEAL_CAP || unseen.iter().any(|&line| source_at(line).is_none());
+	let displayed: Vec<u32> = if truncated {
+		unseen
+			.iter()
+			.take(SEEN_LINE_REVEAL_CAP)
+			.copied()
+			.filter(|&line| source_at(line).is_some())
+			.collect()
+	} else {
+		let line_count = source_lines
+			.len()
+			.saturating_sub(usize::from(snapshot.text.ends_with('\n')));
+		let mut displayed = anchored_context_lines(&unseen, line_count);
+		displayed.retain(|&line| {
+			source_at(line).is_some_and(|text| text.chars().count() <= SEEN_LINE_REVEAL_MAX_COLUMNS)
+		});
+		displayed.extend(&unseen);
+		let mut displayed: Vec<u32> = displayed.into_iter().collect();
+		if displayed.len() > SEEN_LINE_REVEAL_ROW_CAP {
+			displayed.retain(|line| unseen.binary_search(line).is_ok());
+		}
+		displayed
+	};
+	let revealed: Vec<(u32, String)> = displayed
+		.iter()
+		.filter_map(|&line| source_at(line).map(|text| (line, text.to_string())))
+		.collect();
 	if !truncated {
-		let revealed_lines: Vec<u32> = revealed.iter().map(|(line, _)| *line).collect();
-		store.record_seen_lines(canonical, tag, &revealed_lines);
+		store.record_seen_lines(canonical, tag, &displayed);
 	}
 	let header = format!(
 		"This edit anchors to lines {} of {} that [{}#{tag}] never displayed (it showed a partial \
@@ -856,13 +962,22 @@ mod tests {
 			assert_seen_lines(&store, "f.txt", "f.txt", &tag, &sections[0].parsed.edits, text)
 				.expect_err("line 2 unseen");
 		assert!(error.contains("two"), "{error}");
+		// The reveal carries ±2 context rows around the unseen line.
+		assert!(error.contains("one"), "context above revealed: {error}");
+		assert!(error.contains("three"), "context below revealed: {error}");
 		// The reveal recorded line 2 as seen, so the retry passes.
 		assert_seen_lines(&store, "f.txt", "f.txt", &tag, &sections[0].parsed.edits, text)
 			.expect("retry after reveal passes");
+		// Context rows were recorded too: line 3 anchored nothing in the
+		// first edit, but the reveal displayed it whole.
+		let context_sections =
+			parse_hashline(&format!("[f.txt#{tag}]\nPUT 3.=3:\n+THREE\n")).expect("parses");
+		assert_seen_lines(&store, "f.txt", "f.txt", &tag, &context_sections[0].parsed.edits, text)
+			.expect("context row recorded seen");
 	}
 
 	#[test]
-	fn seen_guard_truncates_wide_lines_at_512_columns() {
+	fn seen_guard_rejects_wide_unseen_lines_for_raw_reread() {
 		let wide = "x".repeat(600);
 		let text = format!("one\n{wide}\n");
 		let store = SnapshotStore::new();
@@ -871,8 +986,32 @@ mod tests {
 		let error =
 			assert_seen_lines(&store, "f.txt", "f.txt", &tag, &sections[0].parsed.edits, &text)
 				.expect_err("wide unseen line");
-		assert!(error.contains("exceeds the inline preview cap"), "{error}");
-		assert!(error.contains(&"x".repeat(512)), "reveal clipped at 512 columns");
+		assert!(error.contains("were not fully displayed"), "{error}");
+		assert!(error.contains("f.txt:2:raw"), "{error}");
+		assert!(!error.contains(&"x".repeat(100)), "no clipped reveal of the wide line");
+		// The hard reject records nothing: the retry rejects the same way.
+		let retry =
+			assert_seen_lines(&store, "f.txt", "f.txt", &tag, &sections[0].parsed.edits, &text)
+				.expect_err("retry still wide");
+		assert!(retry.contains("were not fully displayed"), "{retry}");
+	}
+
+	#[test]
+	fn seen_guard_without_snapshot_rejects_only_wide_anchors() {
+		let wide = "x".repeat(600);
+		let text = format!("one\n{wide}\n");
+		let store = SnapshotStore::new();
+		let sections = parse_hashline("[f.txt#AB12]\nPUT 2.=2:\n+TWO\n").expect("parses");
+		let error =
+			assert_seen_lines(&store, "f.txt", "f.txt", "AB12", &sections[0].parsed.edits, &text)
+				.expect_err("wide anchor without retained read");
+		assert!(error.contains("exceed the display column cap"), "{error}");
+		assert!(error.contains("no retained read shows them in full"), "{error}");
+		assert!(error.contains("f.txt:2:raw"), "{error}");
+		// Narrow anchors pass snapshotless: nothing may have been cut.
+		let sections = parse_hashline("[f.txt#AB12]\nPUT 1.=1:\n+ONE\n").expect("parses");
+		assert_seen_lines(&store, "f.txt", "f.txt", "AB12", &sections[0].parsed.edits, "one\ntwo\n")
+			.expect("narrow snapshotless anchors pass");
 	}
 
 	#[tokio::test]
@@ -1000,6 +1139,17 @@ mod tests {
 		let (out, stripped) = strip_hashline_prefixes("1: foo\n12: …\n2: bar\n");
 		assert!(stripped);
 		assert_eq!(out, "foo\nbar\n");
+		// Numbers that do not count up by one are content (hex-dump
+		// addresses), not a copied display prefix: leave them untouched.
+		for content in ["1|foo\n3|bar\n", "4096|foo\n8192|bar\n", "2|foo\n1|bar\n"] {
+			let (out, stripped) = strip_hashline_prefixes(content);
+			assert!(!stripped, "jump must not strip: {content:?}");
+			assert_eq!(out, content);
+		}
+		// A run may start at any number; only the +1 step matters.
+		let (out, stripped) = strip_hashline_prefixes("7|foo\n8|bar\n9|baz\n");
+		assert!(stripped);
+		assert_eq!(out, "foo\nbar\nbaz\n");
 	}
 
 	// ── Ported upstream contract vectors (pure parse/apply) ─────────────
@@ -1710,6 +1860,21 @@ mod tests {
 		assert_eq!(prepared[1].after, "B\n");
 	}
 
+	#[tokio::test]
+	async fn indented_header_and_hunk_rows_are_literal_content() {
+		let text = "one\ntwo\n";
+		let tag = tag_of(text);
+		// Only a column-0 `[PATH#TAG]` starts a section and a bare `@@`
+		// row is contamination; indented copies inside a hunk body are
+		// literal file content (donor `input.rs`/`parser.rs` parity).
+		let payload =
+			format!("[f.txt#{tag}]\nPUT 1.=1:\n+  [b.txt#AB12]\n+  @@ -1,2 +1,2 @@\n  [c.txt#CD34]\n");
+		let (_ws, result) = prepare_payload(&[("f.txt", text)], &payload).await;
+		let prepared = result.expect("indented rows apply as content");
+		assert_eq!(prepared.len(), 1, "indented header must not split a section");
+		assert_eq!(prepared[0].after, "  [b.txt#AB12]\n  @@ -1,2 +1,2 @@\n  [c.txt#CD34]\ntwo\n");
+	}
+
 	#[test]
 	fn nul_in_payload_is_rejected_at_parse() {
 		let error = parse_hashline("[f.txt#AB12]\nPUT 1.=1:\n+bad\0row\n").expect_err("NUL rejected");
@@ -1736,6 +1901,32 @@ mod tests {
 		let retry = assert_seen_lines(&store, "f.txt", "f.txt", &tag, edits, &text)
 			.expect_err("retry still truncated");
 		assert!(retry.contains("exceeds the inline preview cap"), "{retry}");
+	}
+
+	#[test]
+	fn seen_guard_row_cap_drops_context_past_eighty_rows() {
+		let text: Vec<String> = (1..=102).map(|n| format!("line{n}")).collect();
+		let text = format!("{}\n", text.join("\n"));
+		let store = SnapshotStore::new();
+		let tag = store.record("f.txt", &text, Some(&[1])).expect("records");
+		// Twenty unseen anchors five lines apart: with ±2 context the
+		// reveal would print 100 rows, over the 80-row cap, so only the
+		// unseen rows themselves are shown (and recorded).
+		let mut ops = String::new();
+		for line in (5..=100).step_by(5) {
+			ops.push_str(&format!("PUT {line}.={line}:\n+X{line}\n"));
+		}
+		let sections = parse_hashline(&format!("[f.txt#{tag}]\n{ops}")).expect("parses");
+		let error =
+			assert_seen_lines(&store, "f.txt", "f.txt", &tag, &sections[0].parsed.edits, &text)
+				.expect_err("twenty unseen lines reveal");
+		assert!(error.contains("  5:line5"), "unseen row shown: {error}");
+		assert!(!error.contains("  3:line3"), "context row dropped past row cap: {error}");
+		assert!(!error.contains("  7:line7"), "context row dropped past row cap: {error}");
+		// Only unseen rows were recorded: a context-only anchor still rejects.
+		let probe = parse_hashline(&format!("[f.txt#{tag}]\nPUT 3.=3:\n+THREE\n")).expect("parses");
+		assert_seen_lines(&store, "f.txt", "f.txt", &tag, &probe[0].parsed.edits, &text)
+			.expect_err("context line 3 was not recorded past the row cap");
 	}
 
 	#[test]

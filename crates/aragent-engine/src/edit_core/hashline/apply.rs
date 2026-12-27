@@ -1,8 +1,20 @@
 //! Pure application of parsed hashline edits to file text.
 //!
-//! Every line number indexes the original snapshot: hunks are bucketed by
-//! anchor line and spliced bottom-up so earlier indices stay valid. No I/O, no
-//! syntax heuristics — the edited text is exactly what the author wrote.
+//! Line numbers index the original snapshot. Materialization is
+//! verbatim, but the pipeline around it is not: replacement-indentation
+//! repair, after-insert landing shifts, boundary-echo normalization and
+//! syntax-probe-verified boundary-variant repair may rewrite or reject
+//! an authored patch (each rewrite warns).
+//!
+//! Divergence pin: this repair behavior follows frozen OMP TS 18.1.5
+//! `apply.ts` (`repairAfterInsertLandings`,
+//! `normalizeTextualBoundaryEchoes`, `repairBoundaryVariants`), which
+//! *rewrites* a mis-landed or mis-boundaried patch. The later Rust donor
+//! (`crates/edit/.../apply.rs`) instead applies body rows verbatim and
+//! only *rejects* such patches with a suggested fix (`landing_rejection`,
+//! `BoundaryFix`) — it never rewrites one. Do not "fix" one behavior
+//! toward the other without a deliberate parity decision; tests here pin
+//! the TS repair semantics.
 //!
 //! Portions derived from oh-my-pi hashline (MIT).
 
@@ -287,6 +299,10 @@ fn materialize(
 // the syntax probe verifies the result. Every shift warns. Shifts cross
 // only pure closing-delimiter lines, fire only on comparable indentation,
 // and are abandoned when another hunk targets a crossed line.
+// Divergence: TS 18.1.5 (and this port) *shifts* the landing and warns;
+// the Rust donor's `landing_rejection` applies the patch as written when
+// it parses there, or rejects it suggesting the shifted form — it never
+// moves the hunk.
 
 fn has_non_whitespace(text: &str) -> bool {
 	!text.trim().is_empty()
@@ -808,10 +824,14 @@ fn repair_replacement_indentation(edits: &mut Vec<Edit>, file_lines: &[String]) 
 }
 
 // Boundary echo normalization plus syntax-essential variants, ported from
-// TS apply.ts: exact-text echoes drop when the remaining payload covers the
-// range; under-filled echoes are ambiguities. Keep-plans retain a selected
-// edge row only with syntax/structure/indentation evidence, and every
-// candidate is verified by the syntax probe.
+// TS 18.1.5 `apply.ts` (`normalizeTextualBoundaryEchoes`): exact-text
+// echoes drop when the remaining payload covers the range; under-filled
+// echoes are ambiguities. Keep-plans retain a selected edge row only with
+// syntax/structure/indentation evidence, and every candidate is verified
+// by the syntax probe.
+// Divergence: the Rust donor never drops body rows — its echo checks
+// (`ambiguous_boundary_echo_message` and kin) apply a patch as written or
+// reject it; only the TS behavior above rewrites the payload.
 
 fn parses_cleanly_opt(path: Option<&str>, text: &str) -> bool {
 	path.is_some_and(|path| super::syntax::parses_cleanly(path, text))
@@ -1330,6 +1350,11 @@ struct BoundaryCombo {
 	dropped: usize,
 }
 
+/// TS 18.1.5 `repairBoundaryVariants`: search retain/drop boundary
+/// variants across the whole patch and apply the cheapest one the syntax
+/// probe verifies. Divergence: the Rust donor surfaces parse-restoring
+/// changes only as `BoundaryFix` suggestions on a rejection
+/// (`boundary_fix_message`) and applies nothing — see the module header pin.
 fn repair_boundary_variants(
 	edits: &[Edit],
 	file_lines: &[String],
