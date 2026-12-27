@@ -60,7 +60,7 @@ data class AragentDimens(
     val mediumBreakpoint: Dp = 600.dp,
     val expandedBreakpoint: Dp = 840.dp,
     /** Cap for scrollable expanded block bodies (code/output/thinking previews). */
-    val blockMaxHeight: Dp = 280.dp,
+    val blockMaxHeight: Dp = 300.dp,
     /** Width of transcript vertical stripe rails (thinking/list, §1.5). */
     val stripeRailWidth: Dp = 4.dp,
     /** Corner radius of the transcript stripe rails ([stripeRailWidth]). */

@@ -533,10 +533,15 @@ private fun ChatContent(
     // remember keys above), so it needs no separate key here.
     val turnRows = remember(state.timeline, state.running, state.turnSummaries) {
         // The streaming row drops out only once it carries plain
-        // text (the dock carries the text tail, so the row and its
-        // thinking block must not linger at the turn top);
-        // thinking-only streaming and merged thinking-only rows
-        // stay visible, finalized rows reappear at turn end.
+        // text (the dock below the feed carries the text tail, so
+        // the row and its thinking block must not linger at the
+        // turn top); settled thinking/operations blocks of the
+        // active turn above it hide with it, so they cannot ride
+        // up against the top bar or collide with the dock as the
+        // dock grows. Thinking-only streaming and merged
+        // thinking-only rows stay visible, and finalized rows —
+        // with every hidden block back in chronological place —
+        // reappear at turn end.
         buildTimelineRows(state.timeline, state.running, state.turnSummaries)
             .withoutStreamingTextRow(streamingMessage?.message?.id)
     }
@@ -604,11 +609,27 @@ private fun ChatContent(
     // collapse change the visible row count without touching the
     // timeline, so they never reach this effect. Reset per session
     // (null = no baseline yet; the session-open pin below scrolls).
+    // The revision itself excludes turn-end flips (see
+    // timelineDataRevision), and the running gate keeps any other
+    // idle-time revision change (late summary, finalized-append
+    // sync) from snapping either: at turn end the dock hands its
+    // text back to the feed card and the reversed list's key
+    // anchor keeps the visible content where it is — no instant
+    // refocus to the very bottom. The jump pill remains the way
+    // to the newest end from there.
     var prevDataRevision by remember(state.sessionId) { mutableStateOf<Long?>(null) }
     LaunchedEffect(dataRevision) {
         val prev = prevDataRevision
         prevDataRevision = dataRevision
-        if (prev != null && prev != dataRevision && follow && !programmaticScrollGuard.isProgrammatic) {
+        if (
+            shouldSnapFollowOnRevision(
+                prevRevision = prev,
+                newRevision = dataRevision,
+                follow = follow,
+                running = state.running,
+                programmaticScroll = programmaticScrollGuard.isProgrammatic,
+            )
+        ) {
             programmaticScrollGuard.withProgrammaticScroll { listState.scrollToItem(0) }
         }
     }
@@ -818,16 +839,24 @@ private fun ChatContent(
                 // is what makes streaming smooth (no follow scrolls).
                 reverseLayout = true,
                 modifier = Modifier.fillMaxSize(),
-                // While the jump pill is shown, reserve its footprint as
-                // bottom inset (reverse layout pads the newest end at
-                // the bottom) so the newest card scrolls clear of the
-                // pill instead of sliding underneath it.
+                // Keep the bottom inset independent of the overlay pill
+                // state: toggling contentPadding when the pill appears
+                // changes viewport/content height, which flips the
+                // distance predicate and loops (visible as a ~56dp
+                // two-position scroll oscillation). The pill stays an
+                // overlay in the Box above and never resizes the list.
                 contentPadding = PaddingValues(
                     start = LocalAragentSpacingTokens.current.sm,
                     end = LocalAragentSpacingTokens.current.sm,
                     top = LocalAragentSpacingTokens.current.sm,
-                    bottom = LocalAragentSpacingTokens.current.sm +
-                        if (showJumpToLatest && turnRows.isNotEmpty()) 56.dp else 0.dp,
+                    // Stable fixed bottom inset accounting for the
+                    // jump FAB footprint (its 24dp bottom inset plus
+                    // the 48dp touch-target height): the last
+                    // response line clears both the composer boundary
+                    // and the pill whenever it appears. Never tied to
+                    // the jump-pill state (that oscillated).
+                    bottom = LocalAragentSpacingTokens.current.xl +
+                        LocalAragentDimensTokens.current.touchTarget,
                 ),
                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.md),
             ) {
@@ -1099,7 +1128,7 @@ private fun ChatContent(
                     },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = LocalAragentSpacingTokens.current.sm, bottom = LocalAragentSpacingTokens.current.sm),
+                        .padding(end = LocalAragentSpacingTokens.current.sm, bottom = LocalAragentSpacingTokens.current.xl),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                 ) {

@@ -143,6 +143,25 @@ internal fun nextFollow(
     return prev
 }
 
+/**
+ * Gate for the data-revision follow snap (the revision effect in
+ * the chat screen): snap to the newest end only on a real revision
+ * change while following an active turn. Turn end
+ * ([running] = false) never snaps — the dock hands its text back
+ * to the feed card, and any idle-time revision change (late
+ * summary, finalized-append sync) must leave the anchored viewport
+ * alone instead of refocusing to the very bottom. Programmatic
+ * scrolls never re-enter the snap.
+ */
+internal fun shouldSnapFollowOnRevision(
+    prevRevision: Long?,
+    newRevision: Long,
+    follow: Boolean,
+    running: Boolean,
+    programmaticScroll: Boolean,
+): Boolean =
+    prevRevision != null && prevRevision != newRevision && follow && running && !programmaticScroll
+
 /** Continuous fade peak for the composer scrim: 0 at the bottom,
  *  ramps to 1 over [fadePx] of distance-from-bottom. Drives the
  *  gradient alpha so pinned↔scrolled transitions ease instead of

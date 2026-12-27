@@ -157,9 +157,9 @@ class ToolRendererRegistryTest {
         assertEquals(fallback, spec("custom_tool"))
         assertEquals(fallback, spec(""))
         assertEquals("Ast edit", toolDisplayName("xd://x/ast_edit"))
-        assertEquals("AstEdit", toolDisplayName("ast_edit"))
-        assertEquals("WebSearch", toolDisplayName("web_search"))
-        assertEquals("WebFetch", toolDisplayName("web_fetch"))
+        assertEquals("AST edit", toolDisplayName("ast_edit"))
+        assertEquals("Web search", toolDisplayName("web_search"))
+        assertEquals("Web fetch", toolDisplayName("web_fetch"))
     }
 
     @Test
@@ -267,7 +267,7 @@ class ToolRendererRegistryTest {
         assertEquals("Find *.kt", find.header)
 
         val webFetch = presentation("web_fetch", """{"url":"https://example.com/a"}""")
-        assertEquals("WebFetch", webFetch.headerName)
+        assertEquals("Web fetch", webFetch.headerName)
         assertEquals(listOf("https://example.com/a"), webFetch.headerSegments)
 
         val write = presentation("write", """{"path":"src/Foo.kt","content":"hi"}""")

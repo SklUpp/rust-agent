@@ -538,16 +538,10 @@ private fun ThinkingBlock(
     var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
 
     val preview = thinkingPreviewLine(parts)
-    val headerColor = if (active) {
-        MaterialTheme.colorScheme.onSurface
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val bodyColor = if (active) {
-        MaterialTheme.colorScheme.onSurface
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75)
-    }
+    // Title + preview stay muted italic (§1.5); only the expanded
+    // body brightens while streaming.
+    val headerColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val previewColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75)
     val stripeColors = LocalAragentStripeColors.current
     val stripeColor = if (active) stripeColors.thinkingActive else stripeColors.thinkingIdle
     val partsBody: @Composable () -> Unit = {
@@ -584,7 +578,7 @@ private fun ThinkingBlock(
             ({
                 OneLinePreviewText(
                     text = preview,
-                    color = bodyColor,
+                    color = previewColor,
                     style = MaterialTheme.typography.labelMedium.copy(fontStyle = FontStyle.Italic),
                 )
             })

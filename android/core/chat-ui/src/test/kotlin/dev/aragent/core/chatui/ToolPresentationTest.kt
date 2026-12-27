@@ -337,23 +337,25 @@ class ToolPresentationTest {
 
     @Test
     fun xdToolDisplayNameHumanizesLastSegment() {
-        // Resolution devices display by canonical name (Write):
-        // no literal xd:// or service word in the title.
-        assertEquals("Write", toolDisplayName("xd://resolve"))
-        assertEquals("Write", toolDisplayName("xd://reject"))
+        // Resolution devices display as the actual call
+        // (`xd resolve` / `xd reject`): no literal xd:// or
+        // inherited Write/ApplyPatch label, no trailing colon.
+        assertEquals("xd resolve", toolDisplayName("xd://resolve"))
+        assertEquals("xd reject", toolDisplayName("xd://reject"))
         assertEquals("Do thing", toolDisplayName("xd://demo_tools/do_thing"))
         assertEquals("Read", toolDisplayName("read"))
-        assertEquals("WebSearch", toolDisplayName("web_search"))
-        assertEquals("WebFetch", toolDisplayName("web_fetch"))
-        assertEquals("ApplyPatch", toolDisplayName("apply_patch"))
-        assertEquals("ApplyPatch", toolDisplayName("APPLY_PATCH"))
-        assertEquals("AstGrep", toolDisplayName("ast_grep"))
-        assertEquals("AstEdit", toolDisplayName("ast_edit"))
+        assertEquals("Web search", toolDisplayName("web_search"))
+        assertEquals("Web fetch", toolDisplayName("web_fetch"))
+        assertEquals("Apply patch", toolDisplayName("apply_patch"))
+        assertEquals("Apply patch", toolDisplayName("APPLY_PATCH"))
+        assertEquals("AST grep", toolDisplayName("ast_grep"))
+        assertEquals("AST edit", toolDisplayName("ast_edit"))
         assertEquals("Custom tool", toolDisplayName("custom_tool"))
         assertFalse(toolDisplayName("apply_patch").contains("_"))
         assertFalse(toolDisplayName("apply_patch").endsWith(":"))
         val p = presentation("xd://resolve", """{"path":"demo_tools.py"}""")
-        assertEquals("Write", p.header)
+        assertEquals("xd resolve", p.headerName)
+        assertEquals("xd resolve demo_tools.py", p.header)
         assertFalse(p.header.contains("xd://"))
         assertFalse(p.collapsedInput.contains("xd://"))
     }
@@ -867,7 +869,7 @@ class ToolPresentationTest {
         )
         assertEquals("Write", p.headerName)
         assertEquals(listOf("src/Foo.kt"), p.headerSegments)
-        assertEquals("Write: src/Foo.kt", p.header)
+        assertEquals("Write src/Foo.kt", p.header)
         assertEquals("src/Foo.kt", p.collapsedInput)
     }
 
@@ -1225,9 +1227,9 @@ class ToolPresentationTest {
             """{"paths":["src/Foo.kt"]}""",
             output = "preview\n-3:old line\n+3:new line",
         )
-        assertEquals("AstEdit", p.headerName)
+        assertEquals("AST edit", p.headerName)
         assertEquals(listOf("src/Foo.kt"), p.headerSegments)
-        assertEquals("AstEdit src/Foo.kt +1/-1", p.header)
+        assertEquals("AST edit src/Foo.kt +1/-1", p.header)
         assertEquals(
             listOf(
                 DiffLine("old line", DiffKind.Removed, "3"),
@@ -1247,7 +1249,7 @@ class ToolPresentationTest {
             """{"paths":["src/Foo.kt"]}""",
             output = "preview\n-3:old line\n+3:new line\nParse issues:\n- Unexpected token at 3:5",
         )
-        assertEquals("AstEdit src/Foo.kt +1/-1", p.header)
+        assertEquals("AST edit src/Foo.kt +1/-1", p.header)
         assertEquals(
             listOf(
                 DiffLine("old line", DiffKind.Removed, "3"),
@@ -1586,23 +1588,23 @@ class ToolPresentationTest {
         assertEquals(base, toolTitleStyle(base, ""))
     }
 
-    // ---- ast_edit: single diff + staged rail gating ----
+    // ---- ast_edit: single diff + staged chip gating ----
 
     @Test
-    fun astEditStagedRailGating() {
-        val diff = listOf(DiffLine("new", DiffKind.Added, "1"))
+    fun astEditStagedChipGating() {
+        val stats = DiffStats(1, 0)
         val running = ToolRun(id = "a1", name = "ast_edit", args = "{}", running = true)
         assertTrue(isAstEditStaged(running))
-        assertTrue(showsStagedDiffRail(running, diff))
+        assertTrue(showsStagedDiffChip(true, stats))
         val staged = running.copy(running = false, detailsJson = """{"applied":false}""")
         assertTrue(isAstEditStaged(staged))
-        assertTrue(showsStagedDiffRail(staged, diff))
+        assertTrue(showsStagedDiffChip(isAstEditStaged(staged), stats))
         val applied = staged.copy(detailsJson = """{"applied":["src/A.kt"]}""")
         assertFalse(isAstEditStaged(applied))
-        assertFalse(showsStagedDiffRail(applied, diff))
-        assertFalse(showsStagedDiffRail(staged, null))
-        assertFalse(showsStagedDiffRail(staged, emptyList()))
-        assertFalse(showsStagedDiffRail(staged.copy(name = "edit"), diff))
+        assertFalse(showsStagedDiffChip(isAstEditStaged(applied), stats))
+        assertFalse(showsStagedDiffChip(true, DiffStats(0, 0)))
+        assertTrue(showsStagedDiffChip(true, DiffStats(0, 1)))
+        assertFalse(showsStagedDiffChip(false, stats))
         assertFalse(isAstEditStaged(staged.copy(detailsJson = "")))
     }
 
@@ -1827,7 +1829,7 @@ class ToolPresentationTest {
         assertEquals("Grep", grep.headerName)
         assertEquals(listOf("foo in src"), grep.headerSegments)
         val astGrep = presentation("ast_grep", """{"pat":"x","path":"src"}""")
-        assertEquals("AstGrep", astGrep.headerName)
+        assertEquals("AST grep", astGrep.headerName)
         assertEquals(listOf("x in src"), astGrep.headerSegments)
         // eval language only (generated title never reaches the header)
         assertEquals(listOf("py"), presentation("eval", """{"language":"py","title":"Run checks","code":"x"}""").headerSegments)

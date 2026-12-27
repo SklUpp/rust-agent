@@ -309,6 +309,83 @@ class RowsGroupingTest {
     }
 
     @Test
+    fun streamingTextHidesActiveTurnThinkingAndDigestBlocks() {
+        val rows = buildTimelineRows(
+            listOf(
+                user("u1"),
+                thinkingOnly("th1", "hmm"),
+                tool("t1", "read"),
+                tool("t2", "grep"),
+                streamingAssistant("s1", text = "hello"),
+            ),
+            running = true,
+        )
+        val visible = rows.withoutStreamingTextRow("s1")
+        // The dock below the feed carries the text; the settled
+        // thinking entry and operations digest above it hide with
+        // the streaming row instead of lingering at the turn top.
+        assertEquals(listOf("u1"), visible.filterIsInstance<TimelineRow.Entry>().map { it.key })
+        assertTrue(headersOf(visible).isEmpty())
+        assertTrue(digestToolsOf(visible).isEmpty())
+    }
+
+    @Test
+    fun streamingTextKeepsPreviousTurnBlocksAndFinishedText() {
+        val rows = buildTimelineRows(
+            listOf(
+                user("u0"),
+                thinkingOnly("th0", "earlier"),
+                tool("pt1", "read"),
+                tool("pt2", "grep"),
+                assistant("a0"),
+                user("u1"),
+                assistant("a1"),
+                thinkingOnly("th1", "hmm"),
+                streamingAssistant("s1", text = "hello"),
+            ),
+            running = true,
+        )
+        val visible = rows.withoutStreamingTextRow("s1")
+        // Only the active turn's settled thinking block hides;
+        // finished text segments and every previous-turn block
+        // stay in their chronological positions.
+        assertEquals(
+            listOf("u0", "th0", "a0", "u1", "a1"),
+            visible.filterIsInstance<TimelineRow.Entry>().map { it.key },
+        )
+        assertEquals(1, headersOf(visible).size)
+        assertEquals(listOf("pt1", "pt2"), digestToolsOf(visible).map { it.tool.id })
+    }
+
+    @Test
+    fun streamingTextKeepsRunningToolVisible() {
+        val rows = buildTimelineRows(
+            listOf(
+                user("u1"),
+                tool("t1", "read", running = true),
+                streamingAssistant("s1", text = "hello"),
+            ),
+            running = true,
+        )
+        val visible = rows.withoutStreamingTextRow("s1")
+        assertEquals(
+            listOf("u1", "tool-t1"),
+            visible.filterIsInstance<TimelineRow.Entry>().map { it.key },
+        )
+    }
+
+    @Test
+    fun streamingTextAsFirstRowHidesOnlyItself() {
+        val rows = buildTimelineRows(
+            listOf(streamingAssistant("s1", text = "hello")),
+            running = true,
+        )
+        // No user entry and no preceding blocks: the scan for the
+        // turn start must not run off the front of the list.
+        assertTrue(rows.withoutStreamingTextRow("s1").isEmpty())
+    }
+
+    @Test
     fun turnFooterCacheReadPassesThroughZeroAndNull() {
         // Reported-zero and unreported cache reads stay distinct in
         // the summary the footer receives (hide-the-segment policy
@@ -376,8 +453,25 @@ class RowsGroupingTest {
             timelineDataRevision(unfinished, running = false) !=
                 timelineDataRevision(finished, running = false),
         )
-        // Running flip changes the revision.
-        assertTrue(revision != timelineDataRevision(timeline, running = false))
+        // Turn-end flips (running, message streaming) and summary
+        // arrival alone do NOT change the revision: counting them
+        // snapped to index 0 the moment the dock handed its text
+        // back to the feed card (end-of-stream jerk to the bottom).
+        assertEquals(revision, timelineDataRevision(timeline, running = false))
+        val streamingTail = timeline + streamingAssistant("s1", text = "done", streaming = true)
+        val finalizedTail = timeline + streamingAssistant("s1", text = "done", streaming = false)
+        assertEquals(
+            timelineDataRevision(streamingTail, running = true),
+            timelineDataRevision(finalizedTail, running = false),
+        )
+        assertEquals(
+            revision,
+            timelineDataRevision(
+                timeline,
+                running = false,
+                summaries = listOf(UiTurnSummary(turnId = "t1", status = "completed")),
+            ),
+        )
     }
 
     @Test

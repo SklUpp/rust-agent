@@ -213,8 +213,8 @@ object AragentMono {
     )
     val label = TextStyle(
         fontFamily = FontFamily.Monospace,
-        fontSize = 13.sp,
-        lineHeight = 18.sp,
+        fontSize = 12.sp,
+        lineHeight = 16.5.sp,
         fontWeight = FontWeight.Medium,
     )
     val title = TextStyle(
@@ -310,6 +310,13 @@ private fun Typography.withNormalizedFontWeights(adjustment: Int): Typography {
         fontWeight = normalizedFontWeight(fontWeight ?: FontWeight.Normal, adjustment),
         lineHeightStyle = StableLineHeightStyle,
     )
+    // Ordinary prose always declares Normal weight (user QA: prose
+    // must not render bold/heavy); only the line-height fix applies.
+    // Headings/labels keep the adjustment compensation above.
+    fun TextStyle.prose() = copy(
+        fontWeight = FontWeight.Normal,
+        lineHeightStyle = StableLineHeightStyle,
+    )
     return Typography(
         displayLarge = displayLarge.normalized(),
         displayMedium = displayMedium.normalized(),
@@ -320,9 +327,9 @@ private fun Typography.withNormalizedFontWeights(adjustment: Int): Typography {
         titleLarge = titleLarge.normalized(),
         titleMedium = titleMedium.normalized(),
         titleSmall = titleSmall.normalized(),
-        bodyLarge = bodyLarge.normalized(),
-        bodyMedium = bodyMedium.normalized(),
-        bodySmall = bodySmall.normalized(),
+        bodyLarge = bodyLarge.prose(),
+        bodyMedium = bodyMedium.prose(),
+        bodySmall = bodySmall.prose(),
         labelLarge = labelLarge.normalized(),
         labelMedium = labelMedium.normalized(),
         labelSmall = labelSmall.normalized(),
@@ -437,6 +444,7 @@ private val AragentTypography = Typography(
     bodySmall = TextStyle(
         fontSize = 14.sp,
         lineHeight = 19.sp,
+        fontWeight = FontWeight.Normal,
     ),
     labelLarge = TextStyle(
         fontSize = 15.sp,

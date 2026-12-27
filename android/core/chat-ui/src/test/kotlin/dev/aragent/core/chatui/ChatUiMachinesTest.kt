@@ -251,6 +251,17 @@ class ChatUiMachinesTest {
         val done = summarizeTurnDigest(listOf(run("1", "read", false), run("2", "glob", false)))
         assertFalse(done.isRunning)
         assertEquals("Glob", done.currentToolName)
+        val xd = summarizeTurnDigest(
+            listOf(
+                ToolRun(
+                    id = "4",
+                    name = "write",
+                    args = """{"path":"xd://resolve","content":"ok"}""",
+                    running = false,
+                ),
+            ),
+        )
+        assertEquals("xd resolve", xd.currentToolName)
     }
 
     @Test

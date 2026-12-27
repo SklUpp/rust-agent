@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -25,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.CornerRadius
@@ -56,6 +58,11 @@ private val BlockScrollParentThreshold = 120.dp
 /** Height of the soft edge fade drawn over clipped scroll-body lines. */
 private val BlockFadeHeight = 24.dp
 
+/** All four corners of an expanded Output/Diff container round at
+ *  8dp (2026-12-27 polish decision); symmetric slot padding lives
+ *  in the caller's `contentPadding` (10dp horizontal / 8dp vertical). */
+val BlockOutputShape: RoundedCornerShape = RoundedCornerShape(8.dp)
+
 /** Which clipped edges of a scroll body need a soft fade: top while
  *  scrolled away from the start, bottom while content remains below.
  *  Pure so the clipping decision stays unit-testable. */
@@ -82,7 +89,8 @@ internal fun blockViewerShouldShow(
     hasViewerAction: Boolean,
     scrollMaxValue: Int,
     truncated: Boolean = false,
-): Boolean = hasViewerAction && (scrollMaxValue > 0 || truncated)
+    forceShow: Boolean = false,
+): Boolean = hasViewerAction && (forceShow || scrollMaxValue > 0 || truncated)
 
 /** Effective px width of a vertical stripe rail inside [containerWidthPx]:
  *  the requested width clamped to the container (and never negative), so a
@@ -123,21 +131,26 @@ fun Modifier.verticalStripeRail(
     color: Color,
     width: Dp = LocalAragentDimensTokens.current.stripeRailWidth,
     cornerRadius: Dp = LocalAragentDimensTokens.current.stripeRailCornerRadius,
+    verticalInset: Dp = 0.dp,
 ): Modifier = drawBehind {
     val stripeWidthPx = stripeRailWidthPx(size.width, width.toPx())
     if (stripeWidthPx <= 0f || size.height <= 0f) return@drawBehind
+    val insetPx = verticalInset.toPx().coerceIn(0f, size.height / 2f)
+    val railHeight = size.height - insetPx * 2f
+    if (railHeight <= 0f) return@drawBehind
     val radiusPx = cornerRadius.toPx().coerceIn(0f, stripeWidthPx / 2f)
     drawRoundRect(
         color = color,
-        topLeft = Offset(stripeRailXPx(size.width, stripeWidthPx, layoutDirection), 0f),
-        size = Size(width = stripeWidthPx, height = size.height),
+        topLeft = Offset(stripeRailXPx(size.width, stripeWidthPx, layoutDirection), insetPx),
+        size = Size(width = stripeWidthPx, height = railHeight),
         cornerRadius = CornerRadius(radiusPx, radiusPx),
     )
 }
 
 /** One section of a flat block: fills the width, applies
  *  [contentPadding], and paints `surfaceContainerHigh` for
- *  [BlockRole.Output] (transparent otherwise). */
+ *  [BlockRole.Output] (transparent otherwise). Output/Diff fills use
+ *  the all-corners 8dp [BlockOutputShape]. */
 @Composable
 fun BlockSlot(
     role: BlockRole,
@@ -147,26 +160,25 @@ fun BlockSlot(
         vertical = LocalAragentSpacingTokens.current.sm,
     ),
     containerFill: Color? = null,
-    leadingRailColor: Color? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val background = containerFill ?: if (blockRoleUsesContainerFill(role)) {
+    val usesFill = blockRoleUsesContainerFill(role)
+    val background = containerFill ?: if (usesFill) {
         MaterialTheme.colorScheme.surfaceContainerHigh
     } else {
         Color.Transparent
     }
-    var slotModifier = modifier
+    val slotModifier = modifier
         .fillMaxWidth()
-        .background(background)
-    if (leadingRailColor != null) {
-        // 3dp straight staged rail spans the whole slot height, outside
-        // content padding; square ends (cornerRadius 0), never a pill.
-        slotModifier = slotModifier.verticalStripeRail(
-            color = leadingRailColor,
-            width = 3.dp,
-            cornerRadius = 0.dp,
-        )
-    }
+        .let { base ->
+            if (usesFill) {
+                base
+                    .background(background, BlockOutputShape)
+                    .clip(BlockOutputShape)
+            } else {
+                base.background(background)
+            }
+        }
     Column(
         modifier = slotModifier.padding(contentPadding),
         content = content,
@@ -200,6 +212,7 @@ fun ScrollableBlockBody(
     followTail: Boolean = false,
     nestedScrollGate: Boolean = true,
     truncated: Boolean = false,
+    forceViewer: Boolean = false,
     viewerContentDescription: String? = null,
     onViewerClick: (() -> Unit)? = null,
     fadeColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -228,7 +241,12 @@ fun ScrollableBlockBody(
         Modifier
     }
     val viewerClick = onViewerClick
-    val showViewer = blockViewerShouldShow(viewerClick != null, scrollState.maxValue, truncated)
+    val showViewer = blockViewerShouldShow(
+        hasViewerAction = viewerClick != null,
+        scrollMaxValue = scrollState.maxValue,
+        truncated = truncated,
+        forceShow = forceViewer,
+    )
     Box(modifier = modifier) {
         Column(
             modifier = Modifier
@@ -309,14 +327,22 @@ fun BlockViewerButton(
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
 ) {
-    IconButton(
-        onClick = onClick,
-        modifier = modifier.size(LocalAragentDimensTokens.current.touchTarget),
+    val badgeShape = RoundedCornerShape(6.dp)
+    Box(
+        modifier = modifier
+            .size(LocalAragentDimensTokens.current.touchTarget)
+            .clip(badgeShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest, badgeShape),
     ) {
-        Icon(
-            imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
-            contentDescription = contentDescription,
-        )
+        IconButton(
+            onClick = onClick,
+            modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+        ) {
+            Icon(
+                imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
+                contentDescription = contentDescription,
+            )
+        }
     }
 }
 

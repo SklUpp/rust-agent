@@ -48,6 +48,23 @@ internal fun endTruncate(text: String, maxChars: Int = COLLAPSED_INPUT_MAX_CHARS
     if (maxChars == 1) return "…"
     return text.take(maxChars - 1) + "…"
 }
+
+/** Segment-based start truncation for paths: drop whole leading
+ *  `/`-segments (never a mid-segment char cut, never ASCII `...`)
+ *  behind a single `…`, e.g. `…/write_demo.txt`. Returns the longest
+ *  segment suffix for which [fits] holds; if even the last segment
+ *  alone does not fit, returns `…/<last segment>` (the caller clips).
+ *  Paths without a `/` are returned unchanged. */
+internal fun segmentStartTruncate(path: String, fits: (String) -> Boolean): String {
+    if (fits(path)) return path
+    val segments = path.split('/').filter { it.isNotEmpty() }
+    if (segments.size < 2) return path
+    for (start in 1 until segments.size) {
+        val candidate = "…/" + segments.subList(start, segments.size).joinToString("/")
+        if (fits(candidate)) return candidate
+    }
+    return "…/" + segments.last()
+}
 /** Workspace root for display-relative paths in tool headers; "" = unknown. */
 val LocalWorkspaceRoot = compositionLocalOf { "" }
 
@@ -140,16 +157,21 @@ internal fun isAstEditStaged(tool: ToolRun, detailsRoot: JsonValue.Obj?): Boolea
     return (root.entries["applied"] as? JsonValue.Scalar)?.value == "false"
 }
 
-/** Staged-ast_edit rail gate: a staged `ast_edit` diff container
- *  carries the warning rail on a neutral surface while its path
- *  containers stay plain. (No Proposed text renders anywhere;
- *  the rail is the only signal.) */
-internal fun showsStagedDiffRail(tool: ToolRun, diffLines: List<DiffLine>?): Boolean =
-    showsStagedDiffRail(isAstEditStaged(tool), diffLines)
+/** Whether an ast_edit diff-stat chip should render in staged style
+ *  (neutral surface-low fill + warning left stripe): only when the
+ *  call is still staged and there are diff stats to show. */
+internal fun showsStagedDiffChip(isStaged: Boolean, stats: DiffStats): Boolean =
+    isStaged && (stats.added > 0 || stats.removed > 0)
 
-/** [showsStagedDiffRail] over an already-extracted staged flag. */
-internal fun showsStagedDiffRail(isStaged: Boolean, diffLines: List<DiffLine>?): Boolean =
-    !diffLines.isNullOrEmpty() && isStaged
+/** Whether the multi-edit header repeats diff stats: a single-file
+ *  `ast_edit` expanded shows path + `+N/-M` once in its file row, so
+ *  the header stats hide while expanded (multi-file keeps the
+ *  header total; collapsed single-file keeps its header stats). */
+internal fun astEditHeaderStatsVisible(
+    isAstEdit: Boolean,
+    editFileCount: Int,
+    expanded: Boolean,
+): Boolean = !(isAstEdit && editFileCount == 1 && expanded)
 
 /**
  * One file of a multi-file edit (ast_edit `details.files[]` /
@@ -208,26 +230,17 @@ internal data class WriteFileDisplay(
      *  when present; null renders every content line as Added. */
     val diffLines: List<DiffLine>? = null,
 )
-/** Visible write-diff lines in the card body (diffs cap: first
- *  lines with a "more lines" footer to the full view). */
-internal const val WRITE_DIFF_VISIBLE_LINES = 40
-
-/** A write is a per-file full write: its content renders as a
- *  normal all-added diff (like edit), gutter-numbered by file
- *  line. Pure over the verbatim content. */
-internal fun writeAddedLines(content: String): List<DiffLine> =
-    if (content.isEmpty()) {
-        emptyList()
-    } else {
-        splitVerbatimLines(content).mapIndexed { index, text ->
-            DiffLine(text, DiffKind.Added, "${index + 1}")
+/** Number of lines written by a `write` call: content lines when the
+ *  payload carries content, else added rows of a backend diff. Used
+ *  for the header line count instead of diff statistics. */
+internal fun writeLineCountOf(files: List<WriteFileDisplay>): Int =
+    files.sumOf { file ->
+        if (file.content.isNotEmpty()) {
+            splitVerbatimLines(file.content).size
+        } else {
+            file.diffLines?.count { it.kind == DiffKind.Added } ?: 0
         }
     }
-
-/** Diff lines for one written file: the backend per-file diff
- *  when present, else every content line as Added. */
-internal fun writeFileDiffLines(file: WriteFileDisplay): List<DiffLine> =
-    file.diffLines?.takeIf { it.isNotEmpty() } ?: writeAddedLines(file.content)
 
 /** Per-file writes from `details.perFileResults`/`details.files`
  *  or args `files`/`writes`: objects carry `path` + `content`
@@ -276,8 +289,22 @@ internal fun writeFilesOf(
         args?.get("files"),
         args?.get("writes"),
     )
-    return sources.firstNotNullOfOrNull { filesOf(it).takeIf { files -> files.isNotEmpty() } }
-        .orEmpty()
+    val direct = sources.firstNotNullOfOrNull { filesOf(it).takeIf { files -> files.isNotEmpty() } }
+    if (!direct.isNullOrEmpty()) return direct
+    // xd://resolve results carry `applied` as a path array (flat or
+    // nested under xdev.inner/sourceResultDetails). Surface those
+    // paths as write files so the card gets the `xd resolve <path>` /
+    // `xd resolve N files` header and expandable output as a resolution
+    // status card.
+    val applied = detailsRoot?.let { xdAppliedTargetsOf(it) }.orEmpty()
+    val diffLines = if (applied.size == 1) {
+        (detailsRoot?.entries?.get("diff") as? JsonValue.Str)?.value
+            ?.takeIf { it.isNotBlank() }
+            ?.let { diffLinesOfText(it) }
+    } else {
+        null
+    }
+    return applied.map { path -> WriteFileDisplay(path = path, content = "", diffLines = diffLines) }
 }
 
 
@@ -540,6 +567,14 @@ internal fun xdDeviceOfPath(path: String?): XdDevice? = when (path?.trim()?.lowe
     else -> null
 }
 
+/** Display label for an xd resolution device, matching the actual
+ *  call (`xd resolve` applies with applied paths as target;
+ *  `xd reject` shows no target/status). */
+internal fun xdDeviceDisplayName(device: XdDevice): String = when (device) {
+    XdDevice.Resolve -> "xd resolve"
+    XdDevice.Reject -> "xd reject"
+}
+
 /**
  * Shared tool-identity normalization (single source of truth for
  * [toolDisplayName], header rendering, [buildToolPresentation],
@@ -617,10 +652,9 @@ internal fun xdAppliedTargetsOf(detailsJson: String): List<String> {
  * Clean collapsed target for an xd:// resolution card: never the
  * literal device path and never the one-sentence reason content.
  * Resolve shows the resolved file names from details (else the
- * patch path for apply_patch semantics); reject shows nothing.
- * The card title is the canonical name (`Write`/`ApplyPatch`),
- * so no service status word is needed here. Pure over the parsed
- * args snapshot.
+ *  patch path for apply_patch semantics); reject shows nothing.
+ *  The card title is `Xd`, so no service status word is needed
+ *  here. Pure over the parsed args snapshot.
  */
 internal fun xdCollapsedInput(
     identity: ToolIdentity,
@@ -679,7 +713,7 @@ internal fun buildToolPresentation(
     }
     val toolName = identity.canonicalName
     val xdDevice = identity.xdDevice
-    val parsedWriteFiles = if (toolName == "write" && xdDevice == null) {
+    val parsedWriteFiles = if (toolName == "write" && xdDevice != XdDevice.Reject) {
         writeFilesOf(args, detailsRoot)
     } else {
         emptyList()
@@ -771,7 +805,12 @@ internal fun buildToolPresentation(
     // word only, never the literal xd:// path the generic
     // collapsed logic would surface (see [xdCollapsedInput]).
     val collapsedInput = if (xdDevice != null) {
-        xdCollapsedInput(identity, args, tool, detailsRoot)
+        if (xdDevice == XdDevice.Reject || parsedWriteFiles.size > 1) {
+            ""
+        } else {
+            xdCollapsedInput(identity, args, tool, detailsRoot)
+                .ifBlank { parsedWriteFiles.firstOrNull()?.path.orEmpty() }
+        }
     } else if (parsedWriteFiles.size > 1) {
         // Multi-file write: the header carries the file count and
         // each file gets its own container; no single path prefix.
@@ -871,8 +910,11 @@ internal fun buildToolPresentation(
     }
     val editFiles = editFilesOf(tool, args, allDiffLines, detailsRoot)
     val writeFiles = parsedWriteFiles.ifEmpty {
-        if (toolName == "write" && xdDevice == null) {
+        if (toolName == "write" && xdDevice != XdDevice.Reject) {
+            // Never surface the literal xd:// device as a path
+            // (running resolve with no applied targets yet).
             val path = collapsedInput.ifBlank { readPathHint.orEmpty() }.trim()
+                .takeIf { xdDeviceOfPath(it) == null } ?: ""
             if (path.isNotEmpty()) listOf(WriteFileDisplay(path, argsText)) else emptyList()
         } else {
             emptyList()
@@ -898,7 +940,11 @@ internal fun buildToolPresentation(
         ),
         detFacts,
     )
-    val displayName = toolDisplayName(toolName)
+    // xd://resolve|reject cards are resolution status cards; show
+    // them as `xd resolve` / `xd reject` matching the actual call
+    // rather than inheriting the canonical Write/Edit label, while
+    // keeping canonical tool semantics below.
+    val displayName = xdDevice?.let { xdDeviceDisplayName(it) } ?: toolDisplayName(toolName)
     val grepParsed = if (toolName == "grep") grepGroupsOf(outputText) else null
     val astGrepParsed = if (toolName == "ast_grep") astGrepGroupsOf(outputText) else null
     val headerParts = headerPartsPresentation(
@@ -979,41 +1025,34 @@ internal fun buildToolPresentation(
 }
 
 /** Header verb for a tool: plain names capitalized as before, with
- *  `ast_grep`/`ast_edit`/`web_search`/`web_fetch`/`apply_patch`
- *  mapped to their camel-case display names; any other snake_case
- *  name is humanized (underscores to spaces) so no header ever
- *  shows snake_case or a trailing colon. xd:// resolution devices
- *  display by their canonical name (`Write`/`ApplyPatch` semantics),
- *  never the literal device path; other `xd://` names strip the
+ *  `ast_grep`/`ast_edit` mapped to `AST grep`/`AST edit` and any
+ *  other snake_case name humanized (underscores to spaces, so
+ *  `web_search` -> `Web search`) so no header ever
+ *  shows snake_case or a trailing colon. Display names are unified
+ *  sentence case (`Web search`, `AST grep`, `AST edit`); xd://
+ *  resolution devices display as `xd resolve` / `xd reject`
+ *  matching the actual call, never the literal device path; other
+ *  `xd://` names strip the
  *  scheme and humanize the last path segment (underscores/hyphens
  *  to spaces, first letter capitalized), e.g.
  *  `xd://demo_tools/do_thing` -> `Do thing`. The card target
  *  segment still comes from the existing collapsed-input logic. */
 internal fun toolDisplayName(toolName: String): String {
     val identity = toolIdentity(toolName)
-    val effectiveName = if (identity.xdDevice != null) identity.canonicalName else toolName
+    identity.xdDevice?.let { return xdDeviceDisplayName(it) }
+    val effectiveName = toolName
     if (!effectiveName.contains("://")) {
-        return when {
-            effectiveName.equals("ast_grep", ignoreCase = true) -> "AstGrep"
-            effectiveName.equals("ast_edit", ignoreCase = true) -> "AstEdit"
-            effectiveName.equals("web_search", ignoreCase = true) -> "WebSearch"
-            effectiveName.equals("web_fetch", ignoreCase = true) -> "WebFetch"
-            effectiveName.equals("apply_patch", ignoreCase = true) -> "ApplyPatch"
-            else -> effectiveName.replace('_', ' ').replaceFirstChar { it.uppercase() }
-        }
-    }
-    if (!toolName.contains("://")) {
-        return when {
-            toolName.equals("ast_grep", ignoreCase = true) -> "AstGrep"
-            toolName.equals("ast_edit", ignoreCase = true) -> "AstEdit"
-            toolName.equals("web_search", ignoreCase = true) -> "WebSearch"
-            toolName.equals("web_fetch", ignoreCase = true) -> "WebFetch"
-            toolName.equals("apply_patch", ignoreCase = true) -> "ApplyPatch"
-            else -> toolName.replace('_', ' ').replaceFirstChar { it.uppercase() }
+        // Sentence case: lowercase first so all-caps stream names
+        // (`APPLY_PATCH`, `BASH`) display as `Apply patch` / `Bash`.
+        val lowered = effectiveName.lowercase()
+        return when (lowered) {
+            "ast_grep" -> "AST grep"
+            "ast_edit" -> "AST edit"
+            else -> lowered.replace('_', ' ').replaceFirstChar { it.uppercase() }
         }
     }
     val lastSegment = toolName.substringAfter("://").substringAfterLast('/')
-    val humanized = lastSegment.replace('_', ' ').replace('-', ' ').trim()
+    val humanized = lastSegment.lowercase().replace('_', ' ').replace('-', ' ').trim()
     return humanized.ifBlank { toolName }.replaceFirstChar { it.uppercase() }
 }
 
@@ -1100,21 +1139,22 @@ internal fun headerPartsPresentation(
             }
         }
         "write" -> {
-            // Colon grammar: `Write: <path>` / `Write: N files` —
-            // the header carries the file name(s); the body never
+            // No colon after the tool name: `Write <path>` /
+            // `Write N files` (xd resolve/reject likewise) — the
+            // header carries the file name(s); the body never
             // repeats the path again for a single write.
             val files = writeFiles.ifEmpty { writeFilesOf(args, null) }
             when {
                 files.size > 1 -> HeaderParts(
                     displayName,
                     listOf(readFilesLabel(files.size)),
-                    ": ",
+                    " ",
                     listOf(HeaderTokenKind.Meta),
                 )
                 else -> {
                     val target = blank(collapsedInput) ?: files.firstOrNull()?.path?.let { blank(it) }
                     if (target != null) {
-                        HeaderParts(displayName, listOf(target), ": ", listOf(HeaderTokenKind.Value))
+                        HeaderParts(displayName, listOf(target), " ", listOf(HeaderTokenKind.Value))
                     } else {
                         HeaderParts(displayName)
                     }
@@ -1601,12 +1641,13 @@ internal fun collapsedContainerText(toolName: String, presentation: ToolPresenta
  *  tools; the payload ([ToolPresentation.argsText]) for write/think/
  *  eval-style tools when present; else the full target line (fallback
  *  collapsed input). Facts stay in the header row, never duplicated
- *  here. Grep-family tools return "" — their single-line preview
- *  already lives in the header row and must never restate in an
- *  expanded Input block. */
+ *  here. `ast_grep` returns its full target line so the expanded
+ *  Input wraps at full width instead of re-showing the ellipsized
+ *  collapsed preview (norm §1.1); plain `grep` keeps returning ""
+ *  (its preview never restates expanded). */
 internal fun expandedInputText(toolName: String, presentation: ToolPresentation): String {
     val canonical = toolIdentity(toolName).canonicalName
-    if (canonical == "grep" || canonical == "ast_grep") return ""
+    if (canonical == "grep") return ""
     if (ToolRendererRegistry.specFor(toolName).commandMode != ToolCommandMode.None &&
         presentation.fullCommand.isNotBlank()
     ) {

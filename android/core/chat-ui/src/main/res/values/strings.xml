@@ -92,7 +92,6 @@
     <string name="tool_error_output">Error output</string>
     <string name="tool_expand_details">Expand tool details</string>
     <string name="tool_more_args">+%1$d more</string>
-    <string name="tool_more_lines">+%1$d more lines</string>
     <string name="tool_no_output">No output</string>
     <string name="tool_output">Output</string>
     <string name="tool_close_full_view">Close</string>
@@ -111,6 +110,7 @@
     <plurals name="turn_digest_completed_count"><item quantity="one">%1$d action completed</item><item quantity="other">%1$d actions completed</item></plurals>
     <plurals name="turn_digest_actions_count"><item quantity="one">%1$d action</item><item quantity="other">%1$d actions</item></plurals>
     <plurals name="tool_read_files_count"><item quantity="one">%1$d file</item><item quantity="other">%1$d files</item></plurals>
+    <plurals name="tool_write_lines_count"><item quantity="one">%1$d line</item><item quantity="other">%1$d lines</item></plurals>
     <plurals name="tool_grep_matches_count"><item quantity="one">%1$d match</item><item quantity="other">%1$d matches</item></plurals>
     <plurals name="tool_grep_skipped_count"><item quantity="one">%1$d skipped</item><item quantity="other">%1$d skipped</item></plurals>
     <string name="tool_todo_active_count" formatted="false">%1$d active</string>

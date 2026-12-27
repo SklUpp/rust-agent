@@ -39,9 +39,10 @@ class ToolCardQaTest {
         )
         assertEquals("Write", p.headerName)
         assertEquals(listOf("src/Foo.kt"), p.headerSegments)
-        assertEquals("Write: src/Foo.kt", p.header)
+        assertEquals("Write src/Foo.kt", p.header)
         assertEquals("src/Foo.kt", p.collapsedInput)
         assertEquals(listOf(WriteFileDisplay("src/Foo.kt", "one\ntwo\nthree")), p.writeFiles)
+        assertEquals(3, writeLineCountOf(p.writeFiles))
         assertEquals("", p.primaryText)
         assertTrue(p.detailsFacts.none { it.contains("applied") })
         assertEquals("one\ntwo\nthree", expandedInputText("write", p))
@@ -56,10 +57,36 @@ class ToolCardQaTest {
         )
         assertEquals("Write", p.headerName)
         assertEquals(listOf("2 files"), p.headerSegments)
-        assertEquals("Write: 2 files", p.header)
+        assertEquals("Write 2 files", p.header)
         assertEquals("", p.collapsedInput)
         assertEquals(listOf("a.kt", "b.kt"), p.writeFiles.map { it.path })
         assertEquals(listOf("x\ny", "z"), p.writeFiles.map { it.content })
+        assertEquals(3, writeLineCountOf(p.writeFiles))
+    }
+
+    @Test
+    fun xdResolveWriteHeaderCarriesPathOrFileCount() {
+        val single = presentation(
+            "write",
+            """{"path":"xd://resolve","content":"ok"}""",
+            output = "Applied: edit",
+            detailsJson = """{"applied":["src/main.rs"],"failed":[],"diff":"-1|old\n+1|new"}""",
+        )
+        assertEquals("xd resolve", single.headerName)
+        assertEquals("xd resolve src/main.rs", single.header)
+        assertEquals("src/main.rs", single.collapsedInput)
+        assertEquals("src/main.rs", single.writeFiles.single().path)
+        assertEquals(listOf("old", "new"), single.diffLines.orEmpty().map { it.text })
+
+        val multi = presentation(
+            "write",
+            """{"path":"xd://resolve","content":"ok"}""",
+            output = "Applied: edit",
+            detailsJson = """{"applied":["a.kt","b.kt"],"failed":[]}""",
+        )
+        assertEquals("xd resolve 2 files", multi.header)
+        assertEquals("", multi.collapsedInput)
+        assertEquals(listOf("a.kt", "b.kt"), multi.writeFiles.map { it.path })
     }
 
     @Test
@@ -82,13 +109,17 @@ class ToolCardQaTest {
     }
 
     @Test
-    fun writeContentRendersAsAllAddedDiffLines() {
-        val lines = writeAddedLines("one\ntwo\nthree")
-        assertEquals(listOf("one", "two", "three"), lines.map { it.text })
-        assertEquals(listOf("1", "2", "3"), lines.map { it.number })
-        assertTrue(lines.all { it.kind == DiffKind.Added })
-        assertEquals(emptyList<DiffLine>(), writeAddedLines(""))
-        assertEquals(40, WRITE_DIFF_VISIBLE_LINES)
+    fun writeLineCountUsesContentOrBackendDiffAdditions() {
+        assertEquals(3, writeLineCountOf(listOf(WriteFileDisplay("a.kt", "one\ntwo\nthree"))))
+        assertEquals(0, writeLineCountOf(emptyList()))
+        val diffOnly = listOf(
+            DiffLine("old", DiffKind.Removed, "1"),
+            DiffLine("ctx", DiffKind.Context, "1"),
+            DiffLine("new", DiffKind.Added, "1"),
+            DiffLine("more", DiffKind.Added, "2"),
+        )
+        // Only Added rows count (Removed/Context excluded).
+        assertEquals(2, writeLineCountOf(listOf(WriteFileDisplay("a.kt", "", diffOnly))))
     }
 
     @Test
@@ -122,12 +153,12 @@ class ToolCardQaTest {
     }
 
     @Test
-    fun astGrepHeaderIsOneTokenAndExpandedInputStaysEmpty() {
+    fun astGrepHeaderIsOneTokenAndExpandedInputWrapsTarget() {
         val p = presentation("ast_grep", """{"pat":"x","path":"src"}""", output = "*1|hit")
         assertEquals(listOf("x in src"), p.headerSegments)
         assertEquals("x in src", p.collapsedInput)
         assertEquals("x in src", p.targetLine)
-        assertEquals("", expandedInputText("ast_grep", p))
+        assertEquals("x in src", expandedInputText("ast_grep", p))
 
         val grep = presentation("grep", """{"pattern":"foo","path":"src"}""", output = "*1|hit")
         assertEquals("", expandedInputText("grep", grep))
@@ -151,8 +182,8 @@ class ToolCardQaTest {
 
     @Test
     fun xdResolveRejectNamingHasNoServiceProse() {
-        assertEquals("Write", toolDisplayName("xd://resolve"))
-        assertEquals("Write", toolDisplayName("xd://reject"))
+        assertEquals("xd resolve", toolDisplayName("xd://resolve"))
+        assertEquals("xd reject", toolDisplayName("xd://reject"))
 
         val reject = presentation(
             "write",
@@ -160,7 +191,8 @@ class ToolCardQaTest {
             output = "Discarded: AST Edit: 1 replacement. Reason: wrong callsites",
             detailsJson = """{"discarded":true}""",
         )
-        assertEquals("Write", reject.headerName)
+        assertEquals("xd reject", reject.headerName)
+        assertEquals("xd reject", reject.header)
         assertEquals("", reject.collapsedInput)
         assertEquals("", reject.primaryText)
         assertFalse(reject.header.contains("rejected"))
@@ -171,7 +203,7 @@ class ToolCardQaTest {
             output = "Applied: AST Edit: 1 replacement. Reason: looks good",
             detailsJson = """{"applied":["src/main.rs"],"failed":[]}""",
         )
-        assertEquals("Write", resolve.headerName)
+        assertEquals("xd resolve", resolve.headerName)
         assertEquals("src/main.rs", resolve.collapsedInput)
         assertEquals("", resolve.primaryText)
         assertTrue(resolve.detailsFacts.none { it.contains("applied") })
@@ -183,5 +215,34 @@ class ToolCardQaTest {
         assertEquals("+2", formatDiffStats(DiffStats(2, 0)))
         assertEquals("-1", formatDiffStats(DiffStats(0, 1)))
         assertEquals("", formatDiffStats(DiffStats(0, 0)))
+    }
+
+    @Test
+    fun segmentStartTruncateDropsWholeSegmentsOnly() {
+        val path = "src/tool_demo/write_demo.txt"
+        assertEquals(path, segmentStartTruncate(path) { it.length <= 40 })
+        assertEquals(
+            "…/tool_demo/write_demo.txt",
+            segmentStartTruncate(path) { it.length <= 26 },
+        )
+        assertEquals(
+            "…/write_demo.txt",
+            segmentStartTruncate(path) { it.length <= 17 },
+        )
+        // Even when the last segment alone overflows, the cut stays
+        // segment-based (single … + / + filename, no ASCII ...).
+        assertEquals(
+            "…/write_demo.txt",
+            segmentStartTruncate(path) { it.length <= 5 },
+        )
+        assertEquals("plainfile.kt", segmentStartTruncate("plainfile.kt") { false })
+    }
+
+    @Test
+    fun singleFileAstEditHeaderStatsHideWhenExpanded() {
+        assertTrue(astEditHeaderStatsVisible(isAstEdit = true, editFileCount = 1, expanded = false))
+        assertFalse(astEditHeaderStatsVisible(isAstEdit = true, editFileCount = 1, expanded = true))
+        assertTrue(astEditHeaderStatsVisible(isAstEdit = true, editFileCount = 3, expanded = true))
+        assertTrue(astEditHeaderStatsVisible(isAstEdit = false, editFileCount = 1, expanded = true))
     }
 }

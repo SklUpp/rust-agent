@@ -1,37 +1,26 @@
 package dev.aragent.core.chatui
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -46,8 +35,6 @@ import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.modelDisplayName
 import dev.aragent.core.ui.normalizedFontWeight
 import dev.aragent.core.ui.systemFontWeightAdjustment
-import kotlin.math.PI
-import kotlin.math.sin
 
 /** Status indicator shown instead of a status text label. */
 enum class ChatStatusKind {
@@ -69,18 +56,33 @@ internal fun contextUsageUnderOnePercent(
     contextUsedTokens: Long?,
 ): Boolean = contextPercent == 0 && (contextUsedTokens ?: 0L) > 0L
 
+/** Minimum height of the one-line status bar: the 36 dp touch height
+ *  plus the row's 2 dp top/bottom padding. Deliberately below the
+ *  48 dp `touchTarget` token (registered dense-bar deviation, §13)
+ *  so the bar stays compact under the composer. */
+internal val ChatStatusBarMinHeight = 40.dp
+
+/** Minimum height of the bar's tap areas (model chip and session
+ *  info): a full-height target inside [ChatStatusBarMinHeight]
+ *  instead of the bare text height, which was hard to tap. */
+internal val ChatStatusBarTouchMinHeight = 36.dp
+
 /**
  * One-line under-composer status bar.
  *
- * One compact line: status wave-dot indicator (a wave while Working that
- * collapses to a single dimmed dot when Ready; Paused/Stopped/Unreachable
- * keep their distinct icons), clickable model, workspace (or session
- * fallback), context percentage when the backend exposes a context
- * window (hidden while unknown). No activity text segment: the live
- * turn state is shown by the timeline's live row instead.
+ * One compact line: status indicator (a standard Material 3
+ * [CircularProgressIndicator] while Working; a single static dimmed dot
+ * when Ready; Paused/Stopped/Unreachable keep their distinct icons),
+ * clickable model, workspace (or session fallback), context percentage
+ * when the backend exposes a context window (hidden while unknown). No
+ * activity text segment: the live turn state is shown by the timeline's
+ * live row instead.
  *
- * Legacy `status`/`active`/token parameters remain for source compatibility;
- * the compact bar renders icons and context percent instead of token totals.
+ * The bar is at least [ChatStatusBarMinHeight] tall and its tap
+ * areas at least [ChatStatusBarTouchMinHeight] tall. Legacy
+ * `status`/`active`/token parameters remain for source
+ * compatibility; the compact bar renders icons and context percent
+ * instead of token totals.
  */
 @Composable
 fun ChatStatusBar(
@@ -139,33 +141,60 @@ fun ChatStatusBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = ChatStatusBarMinHeight)
             .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xxs),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
     ) {
-        if (working || statusKind == ChatStatusKind.Ready) {
-            StatusWaveDotIndicator(
-                working = working,
-                // Working state carries the warning status color; the
-                // settled Ready dot stays neutral.
-                color = if (working) statusTint else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.semantics { contentDescription = statusDescription },
-            )
-        } else {
-            Icon(
-                imageVector = statusIcon,
-                contentDescription = statusDescription,
-                tint = statusTint,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-            )
+        // Status indicator owns a fixed slot (never an overlay on the
+        // model text); the Row's spacedBy separates slot and model.
+        Box(
+            modifier = Modifier.size(
+                width = 24.dp,
+                height = LocalAragentDimensTokens.current.iconMd,
+            ),
+            contentAlignment = Alignment.Center,
+        ) {
+            when {
+                working -> CircularProgressIndicator(
+                    modifier = Modifier
+                        .size(LocalAragentDimensTokens.current.iconSmMd)
+                        .semantics { contentDescription = statusDescription },
+                    strokeWidth = 2.dp,
+                    color = statusTint,
+                )
+                statusKind == ChatStatusKind.Ready -> Box(
+                    modifier = Modifier
+                        .size(LocalAragentSpacingTokens.current.sm)
+                        .background(
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                .copy(alpha = AragentAlpha.alpha45),
+                            shape = CircleShape,
+                        )
+                        .semantics { contentDescription = statusDescription },
+                )
+                else -> Icon(
+                    imageVector = statusIcon,
+                    contentDescription = statusDescription,
+                    tint = statusTint,
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                )
+            }
         }
         if (model.isNotBlank()) {
             Box(
                 modifier = Modifier
-                    // No 48dp touch floor: minimumInteractiveComponentSize
-                    // is a layout modifier and would grow this dense bar
-                    // to 52dp (registered deviation, design-patterns §13).
+                    // Full-height chip: heightIn before clickable so the
+                    // tap/ripple bounds cover the min height and the chip
+                    // padding below. Still below the 48 dp touch floor
+                    // (§13 dense-bar deviation); the padding-inclusive
+                    // bounds are the easily tapped part of the bar.
+                    .heightIn(min = ChatStatusBarTouchMinHeight)
                     .clickable(enabled = onModelClick != null) { onModelClick?.invoke() }
+                    .padding(
+                        horizontal = LocalAragentSpacingTokens.current.md,
+                        vertical = LocalAragentSpacingTokens.current.sm,
+                    )
                     .semantics { contentDescription = modelDescription },
                 contentAlignment = Alignment.Center,
             ) {
@@ -183,7 +212,9 @@ fun ChatStatusBar(
         }
         Box(
                 modifier = Modifier
-                    // No 48dp touch floor here either (§13 deviation).
+                    // Same full-height tap area as the model chip (§13
+                    // deviation applies here too).
+                    .heightIn(min = ChatStatusBarTouchMinHeight)
                     .clickable(enabled = onSessionInfoClick != null) { onSessionInfoClick?.invoke() }
                 .semantics {
                     if (onSessionInfoClick != null) {
@@ -228,99 +259,4 @@ private fun StatusSeparator(color: androidx.compose.ui.graphics.Color) {
         color = color,
         maxLines = 1,
     )
-}
-
-/**
- * Monochrome wave-to-dot indicator for the Working/Ready states.
- *
- * Collapse 0 spreads three dots along a sine wave driven by the phase
- * (radians); 1 merges them into the single centered dot, dimmed to
- * alpha 0.45. Side dots fade out and travel to the center as collapse
- * grows; every dot eases its wave offset and a subtle scale pulse with
- * the same spread factor, so the idle dot sits still at rest. Dots are
- * drawn on a [Canvas] from [statusWaveDots] so the animation reads in
- * the draw phase only.
- *
- * Geometry: dotSize and step both come from the spacing `sm` token
- * (8.dp) — a narrow 24.dp-wide cluster; amplitude is a 2.5.dp literal
- * because no token carries that value (`xxs` is 2.dp). The fixed
- * container (dotSize + 2*step wide, dotSize + 2*amplitude = 13.dp tall)
- * keeps the bar's layout stable across the collapse. Mid-collapse the
- * center dot lifts by `2*amplitude*sin(pi*collapse)`, so the three dots
- * pass through a triangle formation (apex up) before merging into the
- * single centered circle; expansion reverses the same path.
- */
-@Composable
-private fun StatusWaveDotIndicator(
-    working: Boolean,
-    color: androidx.compose.ui.graphics.Color,
-    modifier: Modifier = Modifier,
-) {
-    val dotSize = LocalAragentSpacingTokens.current.sm
-    val step = LocalAragentSpacingTokens.current.sm
-    val amplitude = 2.5.dp
-    // Animations live inside the indicator and are read only in the
-    // Canvas draw scope below, so the wave neither recomposes this
-    // composable nor the surrounding status bar while generating.
-    val collapse by animateFloatAsState(
-        targetValue = if (working) 0f else 1f,
-        animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
-        label = "status-wave-collapse",
-    )
-    val phaseState = if (working) {
-        val waveTransition = rememberInfiniteTransition(label = "status-wave-phase")
-        waveTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = (2 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1650, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "status-wave-phase",
-        )
-    } else {
-        remember { mutableFloatStateOf(0f) }
-    }
-    Canvas(modifier = modifier.size(width = dotSize + step * 2, height = dotSize + amplitude * 2)) {
-        val dotPx = dotSize.toPx()
-        val stepPx = step.toPx()
-        val amplitudePx = amplitude.toPx()
-        statusWaveDots(collapse = collapse, phase = phaseState.value).forEach { dot ->
-            drawCircle(
-                color = color.copy(alpha = dot.alpha),
-                radius = (dotPx / 2f) * dot.scale,
-                center = center + Offset(x = stepPx * dot.xSteps, y = amplitudePx * dot.yAmplitude),
-            )
-        }
-    }
-}
-
-/** One wave dot in step/amplitude units: horizontal offset in steps,
- *  vertical offset in amplitudes, plus alpha and scale pulse. */
-internal data class StatusWaveDot(
-    val xSteps: Float,
-    val yAmplitude: Float,
-    val alpha: Float,
-    val scale: Float,
-)
-
-/** Pure wave geometry for [StatusWaveDotIndicator]: collapse 0 spreads
- *  three dots along a sine wave driven by [phase] (radians); 1 merges
- *  them into the single centered dot, dimmed to alpha 0.45 via the
- *  center dot's `1 - 0.55 * collapse`. Mid-collapse the center dot
- *  lifts by `2*sin(pi*collapse)` amplitudes (triangle apex). */
-internal fun statusWaveDots(collapse: Float, phase: Float): List<StatusWaveDot> {
-    val clampedCollapse = collapse.coerceIn(0f, 1f)
-    val spread = 1f - clampedCollapse
-    val triangle = sin(PI.toFloat() * clampedCollapse)
-    val quarterTurn = PI.toFloat() / 2f
-    return (-1..1).map { index ->
-        val wave = sin(phase + index * quarterTurn)
-        StatusWaveDot(
-            xSteps = index * spread,
-            yAmplitude = wave * spread - (if (index == 0) 2f * triangle else 0f),
-            alpha = if (index == 0) 1f - 0.55f * clampedCollapse else spread,
-            scale = 1f + 0.18f * wave * spread,
-        )
-    }
 }

@@ -473,13 +473,60 @@ internal fun TimelineRow.isHiddenStreamingTextRow(streamingMessageId: String?): 
     return message.streaming && message.id == streamingMessageId && message.text.isNotBlank()
 }
 
-/** [rows] minus the hidden streaming-text row (see
- *  [isHiddenStreamingTextRow]); returns the input list itself when
- *  there is nothing to drop, so unchanged feeds keep identity. */
+/**
+ * True for a settled auxiliary block sitting above the streaming
+ * text in the active turn: a thinking-only entry (merged segment
+ * included), an operations digest header/tool, or a standalone
+ * finished tool card. While the dock below the feed carries the
+ * streaming text, these blocks stay hidden so they cannot ride
+ * up against the top bar and collide with the text container as
+ * the dock grows and the feed viewport shrinks. Running tools
+ * stay visible (live progress), finished assistant text segments
+ * stay visible (readable history), and at turn end every hidden
+ * block reappears in its chronological feed position — expansion
+ * state is hoisted by the caller, never stored in the rows.
+ */
+internal fun TimelineRow.isHiddenStreamingAuxiliaryRow(): Boolean =
+    when (this) {
+        is TimelineRow.Entry -> when (val item = entry) {
+            is ChatTimelineItem.Message -> {
+                val message = item.message
+                message.text.isBlank() &&
+                    (thinkingParts.isNotEmpty() || message.thinking.isNotBlank())
+            }
+            is ChatTimelineItem.Tool -> !item.tool.running
+            is ChatTimelineItem.BashResult -> false
+        }
+        is TimelineRow.TurnDigestHeader -> tools.none { it.running }
+        is TimelineRow.DigestTool -> !tool.running
+        is TimelineRow.TurnFooter -> false
+    }
+
+/** [rows] minus the hidden streaming-text row and the settled
+ *  auxiliary blocks above it in its own (active) turn — rows
+ *  after the last user entry before the streaming row; blocks of
+ *  earlier turns are never touched. Returns the input list
+ *  itself when there is no streaming-text row to drop, so
+ *  unchanged feeds keep identity. */
 internal fun List<TimelineRow>.withoutStreamingTextRow(streamingMessageId: String?): List<TimelineRow> {
     if (streamingMessageId == null) return this
-    if (none { it.isHiddenStreamingTextRow(streamingMessageId) }) return this
-    return filterNot { it.isHiddenStreamingTextRow(streamingMessageId) }
+    val streamingIndex = indexOfFirst { it.isHiddenStreamingTextRow(streamingMessageId) }
+    if (streamingIndex < 0) return this
+    var turnStart = -1
+    for (index in streamingIndex - 1 downTo 0) {
+        val row = this[index]
+        if (
+            row is TimelineRow.Entry &&
+            (row.entry as? ChatTimelineItem.Message)?.message?.role == "user"
+        ) {
+            turnStart = index
+            break
+        }
+    }
+    return filterIndexed { index, row ->
+        index != streamingIndex &&
+            !(index > turnStart && index < streamingIndex && row.isHiddenStreamingAuxiliaryRow())
+    }
 }
 
 /** [rows] with collapsed digest tool rows removed: a [DigestTool]
@@ -498,30 +545,33 @@ internal fun List<TimelineRow>.visibleDigestRows(
 
 /**
  * Data revision driving follow-scroll: changes only on structural
- * timeline changes (append, tail identity/kind or streaming/running
- * flag flip, finish timestamps, summary arrival) — never on
- * in-place content growth (streaming tokens) and never on digest
- * expansion row-count changes. Content lengths are deliberately
- * excluded so streaming does not retrigger scroll-to-newest per
- * token; the index-0 row growing is anchored by reverse layout.
- * Recomputed only when the timeline reference changes.
+ * timeline changes (append, tail identity/kind, finish timestamps)
+ * — never on in-place content growth (streaming tokens), never on
+ * digest expansion row-count changes, and never on the
+ * running/streaming flag flips or summary arrival that mark turn
+ * end. Those finalization flips hand the text back from the dock
+ * to its feed card; counting them changed this revision and the
+ * follow effect snapped to index 0 in the same frame the dock
+ * vanished — the visible end-of-stream jerk to the very bottom.
+ * [running] and [summaries] stay in the signature for call-site
+ * stability but are deliberately excluded from the hash.
+ * Content lengths are excluded so streaming does not retrigger
+ * scroll-to-newest per token; the index-0 row growing is anchored
+ * by reverse layout. Recomputed only when the timeline changes.
  */
 internal fun timelineDataRevision(
     timeline: List<ChatTimelineItem>,
     running: Boolean,
     summaries: List<UiTurnSummary> = emptyList(),
 ): Long {
-    var hash = timeline.size.toLong() * 31L + summaries.size.toLong()
+    var hash = timeline.size.toLong() * 31L
     fun mix(value: Long) {
         hash = hash * 31L + value
     }
-    mix(if (running) 1L else 0L)
-    mix((summaries.lastOrNull()?.turnId?.hashCode() ?: 0).toLong())
     when (val last = timeline.lastOrNull()) {
         is ChatTimelineItem.Message -> {
             val message = last.message
             mix(message.id.hashCode().toLong())
-            mix(if (message.streaming) 1L else 0L)
             mix((message.seq ?: 0L) + (message.createdAt ?: 0L))
         }
         is ChatTimelineItem.Tool -> {

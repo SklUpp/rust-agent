@@ -543,6 +543,7 @@ class ViewModelContractTest {
         assertEquals("s1", delta.sessionIdOrNull())
         assertNull(delta.durableSeqOrNull())
         val renamed = AgentEvent.SessionRenamed(sessionId = "s1", seq = 11, ts = 220, title = "New")
+        assertEquals("s1", renamed.sessionIdOrNull())
         assertNull(renamed.durableSeqOrNull())
         val rewound = AgentEvent.SessionRewound(sessionId = "s1", targetSeq = 5)
         assertEquals("s1", rewound.sessionIdOrNull())

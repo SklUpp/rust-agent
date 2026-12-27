@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,8 +15,23 @@ class BlockContainersTest {
 
     @Test
     fun dimensExposeSharedBlockMaxHeightEverywhere() {
-        assertEquals(280.dp, AragentDimens.Default.blockMaxHeight)
-        assertEquals(280.dp, AragentDimensTokens.blockMaxHeight)
+        assertEquals(300.dp, AragentDimens.Default.blockMaxHeight)
+        assertEquals(300.dp, AragentDimensTokens.blockMaxHeight)
+    }
+
+    @Test
+    fun outputShapeRoundsAllFourCornersAt8dp() {
+        assertEquals(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), BlockOutputShape)
+        assertEquals(androidx.compose.foundation.shape.CornerSize(8.dp), BlockOutputShape.topStart)
+        assertEquals(androidx.compose.foundation.shape.CornerSize(8.dp), BlockOutputShape.topEnd)
+        assertEquals(androidx.compose.foundation.shape.CornerSize(8.dp), BlockOutputShape.bottomStart)
+        assertEquals(androidx.compose.foundation.shape.CornerSize(8.dp), BlockOutputShape.bottomEnd)
+    }
+
+    @Test
+    fun monoLabelIsCompactOutputSize() {
+        assertEquals(12.sp, AragentMono.label.fontSize)
+        assertEquals(16.5.sp, AragentMono.label.lineHeight)
     }
 
     @Test
@@ -75,6 +91,9 @@ class BlockContainersTest {
         // Explicit truncation shows even when the viewport fits.
         assertTrue(blockViewerShouldShow(hasViewerAction = true, scrollMaxValue = 0, truncated = true))
         assertFalse(blockViewerShouldShow(hasViewerAction = false, scrollMaxValue = 0, truncated = true))
+        // Forced viewer (read cards) shows even for a short body.
+        assertTrue(blockViewerShouldShow(hasViewerAction = true, scrollMaxValue = 0, forceShow = true))
+        assertFalse(blockViewerShouldShow(hasViewerAction = false, scrollMaxValue = 0, forceShow = true))
     }
 
     @Test

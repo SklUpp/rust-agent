@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
@@ -36,11 +37,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.rememberCoroutineScope
 import android.util.Log
@@ -141,6 +147,74 @@ internal fun rankModelsForSearch(
         recents.indexOf(modelPickerKey(model)).takeIf { it >= 0 } ?: Int.MAX_VALUE
     return matched.sortedWith(compareBy({ tier(it) }, { recentIndex(it) }))
 }
+
+/**
+ * Top-overscroll decision for the picker list: consume a downward
+ * (sheet-dismissing) delta only when the list is exactly at its top
+ * (first item, zero offset). Delta sign follows the nested-scroll
+ * convention: dragging a finger down is negative and dragging up
+ * (scrolling the list forward) is positive, for fling velocity alike.
+ * There is deliberately no distance threshold/accumulator: any
+ * downward drag or fling that reaches the list at the top is
+ * absorbed, while upward scrolls and downward scrolls away from the
+ * top pass through untouched. The sheet stays dismissible via its
+ * drag handle (outside the list), scrim tap, and back.
+ */
+internal fun shouldConsumeModelPickerTopOverscroll(
+    firstVisibleItemIndex: Int,
+    firstVisibleItemScrollOffset: Int,
+    deltaY: Float,
+): Boolean =
+    firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset == 0 && deltaY < 0f
+
+/**
+ * [NestedScrollConnection] wiring [shouldConsumeModelPickerTopOverscroll]
+ * for [listState]: pre-scroll stops a downward drag at the top before
+ * the sheet sees it, post-scroll absorbs the leftover of a drag that
+ * scrolled the list back to the top within the same event, and both
+ * fling passes absorb a careless downward fling at the top.
+ * Programmatic (`SideEffect`) scrolls are never consumed.
+ */
+internal fun modelPickerTopOverscrollConnection(listState: LazyListState): NestedScrollConnection =
+    object : NestedScrollConnection {
+        private fun consumesOverscroll(deltaY: Float): Boolean =
+            shouldConsumeModelPickerTopOverscroll(
+                firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+                deltaY = deltaY,
+            )
+
+        override fun onPreScroll(
+            available: Offset,
+            source: NestedScrollSource,
+        ): Offset =
+            if (source == NestedScrollSource.UserInput && consumesOverscroll(available.y)) {
+                available
+            } else {
+                Offset.Zero
+            }
+
+        override fun onPostScroll(
+            consumed: Offset,
+            available: Offset,
+            source: NestedScrollSource,
+        ): Offset =
+            if (source == NestedScrollSource.UserInput && consumesOverscroll(available.y)) {
+                available
+            } else {
+                Offset.Zero
+            }
+
+        override suspend fun onPreFling(available: Velocity): Velocity =
+            if (consumesOverscroll(available.y)) available else Velocity.Zero
+
+        override suspend fun onPostFling(
+            consumed: Velocity,
+            available: Velocity,
+        ): Velocity =
+            if (consumesOverscroll(available.y)) available else Velocity.Zero
+    }
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ModelPickerSheet(
@@ -296,6 +370,11 @@ fun ModelPickerSheet(
                 )
             } else {
                 val pickerListState = rememberLazyListState()
+                // Absorbs downward drags/flings at the exact top of the
+                // list so they cannot dismiss the sheet (see factory docs).
+                val sheetDismissGuard = remember(pickerListState) {
+                    modelPickerTopOverscrollConnection(pickerListState)
+                }
                 // Grouping/order only (favorites, recents, rest): no
                 // standalone section-label rows in the picker.
                 val groupedSections = listOfNotNull(
@@ -325,7 +404,7 @@ fun ModelPickerSheet(
                 }
                 LazyColumn(
                     state = pickerListState,
-                    modifier = Modifier.heightIn(max = 360.dp),
+                    modifier = Modifier.heightIn(max = 360.dp).nestedScroll(sheetDismissGuard),
                     verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
                 ) {
                     if (searching) {

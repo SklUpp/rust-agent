@@ -1,6 +1,7 @@
 package dev.aragent.core.chatui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -67,5 +68,20 @@ class ModelPickerLogicTest {
         assertEquals(recents, decodeModelIds(encodeModelIds(recents)))
         assertEquals(emptyList<String>(), decodeModelIds(null))
         assertEquals(emptyList<String>(), decodeModelIds(""))
+    }
+
+    @Test
+    fun topOverscrollGuardConsumesOnlyDownwardDeltaAtExactTop() {
+        // Downward (negative) at the exact top: consumed, for drag and
+        // fling velocity alike, so it cannot dismiss the sheet.
+        assertTrue(shouldConsumeModelPickerTopOverscroll(0, 0, -1f))
+        assertTrue(shouldConsumeModelPickerTopOverscroll(0, 0, -500f))
+        // Upward scroll at the top still scrolls the list normally.
+        assertFalse(shouldConsumeModelPickerTopOverscroll(0, 0, 1f))
+        assertFalse(shouldConsumeModelPickerTopOverscroll(0, 0, 0f))
+        // Away from the exact top the delta passes through so the
+        // list can scroll (back) first.
+        assertFalse(shouldConsumeModelPickerTopOverscroll(1, 0, -1f))
+        assertFalse(shouldConsumeModelPickerTopOverscroll(0, 1, -1f))
     }
 }

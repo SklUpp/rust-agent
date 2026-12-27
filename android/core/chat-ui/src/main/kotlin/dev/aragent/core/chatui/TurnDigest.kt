@@ -300,7 +300,10 @@ internal fun summarizeTurnDigestWithPresentations(
             fixedErrorIds = LinkedHashSet(fixedErrorIds),
             isRunning = tools.any { it.running },
             currentToolName = (tools.lastOrNull { it.running } ?: tools.lastOrNull())
-                ?.let { toolDisplayName(it.name) }.orEmpty(),
+                ?.let { tool ->
+                    val identity = toolIdentity(tool.name, parseToolArgs(tool.args))
+                    identity.xdDevice?.let { xdDeviceDisplayName(it) } ?: toolDisplayName(tool.name)
+                }.orEmpty(),
         ),
         presentations = presentations,
     )
