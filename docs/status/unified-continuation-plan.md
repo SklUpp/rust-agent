@@ -27,9 +27,13 @@ closeout. Local reference checkout for `fastproot` development is
    `scripts/enumerate-contracts.py --check`,
    `.github/scripts/check-docs.py`, `git diff --check`). Do not run local
    heavy `cargo`/`gradlew`/`kotlinc` builds.
-4. **Review before push:** double pass (first compile/API/contracts, then
-   behavior/edges/security); fixes are re-reviewed; green CI does not
-   replace review.
+4. **Review before push:** double pass (first compile/API/contracts,
+   explicitly verifying platform `#[cfg(unix)]`/`#[cfg(target_os = "android")]`
+   imports and feature gates; then behavior/edges/security); fixes are
+   re-reviewed; green CI does not replace review. `enumerate-contracts.py`
+   checks method/tool names only, not argument schemas — schema drift
+   (`apply_patch {input}` vs `{patch}`, `edit {input}`) requires manual
+   review and tests.
 5. **After green CI**, download the APK strictly via
    `gh run download <run-id> -n agent-apk -R SklUpp/rust-agent --dir ~/apk/agent-<shortsha>`
    and verify `.sha256`.
@@ -53,7 +57,9 @@ closeout. Local reference checkout for `fastproot` development is
   pending `approval`/`ask` survive backgrounding; `eval_kernel` defaults to
   session-mode with pure Python and no IPython magics; Phase 2: `D6 =
   apply_patch {input}` + `patch` alias, `D7 = ast_edit` stop-on-stale,
-  `D1 = FNV-1a`, `enforce_seen_lines = false`; `openCodeKey` from
+  `D1 = OMP-compatible xxh32(normalize, 0) & 0xFFFF` (BOM stripped before
+  hashing; `xxhash-rust` is already in workspace; revised 2026-12-27 from
+  FNV-1a to OMP parity), `enforce_seen_lines = false`; `openCodeKey` from
   `RouterScreen` into the OpenCode Go CPA plugin; `AskQuestion.hint` in the
   schema.
 - **Crate boundaries (violation = PR rejection):**
@@ -93,7 +99,8 @@ closeout. Local reference checkout for `fastproot` development is
     `after_tool_call`); **L2 Gate** (`Policy`, `ApprovalPort`,
     `before_tool_call -> block`); **L3 Stream Interceptor** (Stream Rules /
     TTSR by `matcherDigest` / `matcherEntries`, limit `<= 1` trigger per
-    rule per session/turn, `ttsr_injection` written to the journal).
+    rule **per session** (reset on `rewind` and compaction),
+    `ttsr_injection` written to the journal).
 - **Configs — explicit import only:** no automatic inheritance from
   `.claude`/`.cursor`/`.codex` at startup; an explicit import screen in
   settings with preview and migration of MCP secrets into
@@ -214,9 +221,19 @@ every PR. Placeholder `.fp-*` names written as `.fp-rt-*`, `.fp-cfg-*`,
 ### Wave 2 — Core Hardening + Guest-Path Seam + Hooks + Parallel Batches
 
 - **PR 2.1 (`ValidatedCall`, `Workspace`, `guest_mount`, `HookPipeline`):**
-  - Parse-once `prepare_call` / `ValidatedCall` for all tools,
-    `ToolLimits`, `BoundedFile::Whole | TooLarge` (remove string 4 MiB
-    markers), propagate `CancelSignal` into FS operations.
+  - `prepare_call` / `ValidatedCall` for all tools, `ToolLimits`,
+    `BoundedFile::Whole | TooLarge` (remove string 4 MiB markers),
+    propagate `CancelSignal` into FS operations.
+  - **Audit note (2026-12-27):** this is **validate-once, not typed
+    parse-once**. `ValidatedCall` (`ports.rs:1052-1093`) stores
+    `arguments: Value` and every tool re-extracts/parses args in
+    `execute` (`write.rs:66-67`, `edit.rs:143-158`,
+    `apply_patch.rs:479-503`, `bash.rs:64-102`, `read.rs:361-375`,
+    `ast_edit.rs:113-155`, `ask.rs:93-107`). Policy and execute can still
+    diverge on argument interpretation (parser differential risk on
+    `write`/xd://, `edit`, `apply_patch`, `bash`). Do not claim parse-once
+    closed for these tools; add a typed `PreparedArgs`/`Arc<dyn Any>`
+    seam to the post-Wave-2 audit list.
   - `ContainedRoot` with optional `guest_mount: Option<String>` (exact
     mapping `"/workspace"` and `"/workspace/"` → `host_root` while keeping
     hard `canonicalize` + `starts_with` and rejecting paths outside
@@ -224,6 +241,12 @@ every PR. Placeholder `.fp-*` names written as `.fp-rt-*`, `.fp-cfg-*`,
   - Layered hook framework `HookPipeline` (L0–L3) + parallel batch
     scheduler (`Shared` up to 4 / `Exclusive` sequentially) + `think` and
     `todo` in `aragent-engine`.
+  - **Audit note (2026-12-27):** parallel Shared batches are currently
+    disabled when any tool mutator or gate is registered
+    (`has_tool_hooks()` = mutators/gates only; observers and stream rules
+    do not disable it) — `engine.rs:1870-1875`,
+    `read_only_call_is_concurrent_eligible`; fix is scheduled in PR 2.4
+    below, not deferred to Wave 4.
 - **PR 2.2 (typed `FileSearch` + shared `;` splitter):**
   - Move the brace/escape path splitter from `tools/read.rs` into
     `aragent-engine/src/args.rs`.
@@ -232,32 +255,102 @@ every PR. Placeholder `.fp-*` names written as `.fp-rt-*`, `.fp-cfg-*`,
     across all roots and `details` for UI; remove string sentinels
     `"No matches found"`. Keep `FollowLinks::Never` in `pi-walker`.
 - **PR 2.3 (`EditEngine`, `VirtualWorkspace`, `apply_patch` D6, `Hashline`):**
-  - Extract shared `atomic_write` for `workspace.rs` and `store/blob.rs`.
+  - Extract shared `atomic_write` for `workspace.rs` and `store/blob.rs`
+    (**landed** in `2cf4825d` + compile fix `7247eb86`); engine part
+    **landed** in `bd3870a9`; follow-up `d444a7206f` adds OMP-compatible
+    xxh32 tags and original-mode rollback restore; UI hashline test
+    `c9a759b8c5` (review pending).
   - `EditEngine` in `aragent-engine/src/edit_core/`: `DecodedText` (BOM +
     per-line EOL without converting mixed endings to CRLF, reject NUL),
     ladder `Exact → TrailingSpace → UniformIndentShift` without ambiguity
     fall-through (>1 match = error), `VirtualWorkspace` `prepare-all` +
     compensating rollback.
-  - `apply_patch {input}` + permanent `patch` alias; support `Hashline`
-    mode in `EditEngine` + `stripHashlinePrefixes` in `WriteTool`; update
+  - `apply_patch {input}` + permanent `patch` alias (exactly one key
+    required; both present even if equal = error); support `Hashline` mode
+    in `EditEngine` + `stripHashlinePrefixes` in `WriteTool`; update
     `ToolPresentation.kt` and `docs/contracts/`.
+  - **Hashline tag single source:** `tag = format!("{:04X}", xxh32(normalize(text), 0) & 0xFFFF)`
+    per D1 (OMP-compatible, seed 0; `xxhash-rust` already a workspace
+    dependency); `normalize` strips BOM before hashing (matches legacy
+    `strip_bom` + `compute_file_hash`), splits on `\n` (terminal newline
+    is not a line) and trims trailing `[ \t\r]` per line; header format
+    `[path#TAG]` must match `READ_SNAPSHOT_HEADER_REGEX`
+    (`^\[([^#\]]+)#([^\]]+)\]\s*$`) and be the one implementation reused
+    by read/SnapshotStore in PR 2.5. Pinned vectors: `""` → `5D05`,
+    `"a\nb\n"` → `9A46` (same for CRLF/trailing spaces/BOM); include
+    stale tag test.
+  - **Schema conflict guard:** `EditMode` is explicit (from settings);
+    Hashline `{input}` is accepted by `edit` only when mode == Hashline
+    and explicitly rejected otherwise — no auto-routing/fallback.
+    `apply_patch` keeps canonical `{input}` + `{patch}` alias; all strict
+    closed schemas and `ToolPresentation.kt` must be updated together.
+    `stripHashlinePrefixes` is required in the same PR.
+  - **Rollback acceptance:** rollback writes/removes must run with
+    cancellation disabled (a CancelSignal during commit must not abort
+    rollback and leave a half-applied patch); commit keeps original bytes
+    and POSIX mode in memory so delete/move rollback restores originals;
+    failure messages/details must truthfully report rolled-back vs
+    partially-rolled-back state (replace the legacy "files N..n already
+    applied / NOT applied" wording on rollback paths).
+  - **Review checklist (PR 2.3):** verify single tag algorithm, no
+    `edit`/`apply_patch` schema conflict, WriteTool stripping, rollback
+    edge cases above, contract/plan sync (`execution-contract.md` D6
+    `{input}` + `patch` alias, draft wording removed), and the preserved
+    Hashline `ToolPresentationTest` patch re-applied and exercised in CI
+    (unstaged copy was removed from `main` on 2026-12-27 to keep the tree
+    clean; patch saved at `~/tmp/pr23-hashline-toolpresentation-test.patch`).
 - **PR 2.4 (`StagingStore` D7 + `compaction.rs` + Retry/Stream Rules):**
   - `StagingStore` (`StagedBatch`, `generation`, cap 4, strict
     stop-on-stale D7 before the first write, symmetric JSON `reject`, real
     `ErrorCode`; remove internal `op` from `AstEditTool`).
-  - Extract `compaction.rs`: never cut at `MessageRole::Tool`, summarizer
-    window truncation/halving on `ContextOverflow`, `fast` model slot,
-    `max_output_tokens`, `Send`-safe RAII guard `compaction_in_flight`,
-    remove `eprintln!`.
-  - Wire L3 Stream Rules (with `ttsr_injection` and `<= 1` trigger per
-    rule) and network/retry policy with `Retry-After` into `turn_loop.rs`.
+  - **HookPipeline × parallel batches (audit 2026-12-27):** remove
+    `!has_tool_hooks()` from parallel eligibility. Split
+    `before_tool_call` into `run_before_mutators` + `run_gates` and pass
+    `ValidatedCall` into `execute_read_only_run_concurrent`. Run the
+    sequential pre-pass over a Shared read-only run: L1 mutators →
+    `prepare_call` (ValidatedCall) → L2 gates → Policy; then execute only
+    I/O in parallel (JoinSet); then run L1 `after_tool_call` → L0
+    `on_tool_result` → journal sequentially in original `tool_calls`
+    order. Tests: two concurrent reads with mutator+gate+observer (mutated
+    args reach execute, gate Block prevents execution, observer gets
+    both results in call order); stream-rules-only pipeline remains
+    parallel.
+  - **Compaction — existing code inventory first (do not duplicate):**
+    `crates/aragent-engine/src/compaction.rs` already has threshold
+    85% / keep 20k, `find_compaction_cut` (boundaries only before User,
+    fallback Assistant; never cuts at `MessageRole::Tool` via walk guard),
+    window last_context/known/128k, 60s cooldown, manual
+    `compaction_in_flight` bool (Send constraint documented at
+    `:247-251`), and `turn_loop.rs` `retry_sleep` already caps
+    `Retry-After` at 60s (test at `turn_loop.rs:759`). Before PR 2.4
+    starts, diff-check and keep these; implement only the missing parts:
+    summarizer input truncation from tail / halving on `ContextOverflow`,
+    `fast` model slot, `max_output_tokens`, Send-safe RAII guard for
+    `compaction_in_flight`, and replace `eprintln!` diagnostics.
+  - Wire L3 Stream Rules with `ttsr_injection`; limit `<= 1` trigger
+    **per session** (reset on `rewind` and compaction), not per
+    `(session_id, turn_id)` — a per-turn limit would let one rule fire on
+    every turn and burn tokens. Keep `retry_sleep`/`Retry-After` behavior
+    already present (verify, do not duplicate).
 - **PR 2.5 (passive `SnapshotStore` + Rewind Checkpoints):**
-  - Session-scoped `SnapshotStore` (cap 16–24 MiB, `content_tag`,
-    `LineIntervalSet`, `enforce_seen_lines = false`, reset on `rewind`);
-    external drift detection after `bash`/`git` and returning the current
-    fragment on 0 matches in `edit`.
+  - Session-scoped `SnapshotStore` (cap 16–24 MiB, `content_tag` using the
+    same `edit_core` xxh32 tag implementation, `LineIntervalSet`,
+    `enforce_seen_lines = false`, reset on `rewind`); external drift
+    detection after `bash`/`git` and returning the current fragment on 0
+    matches in `edit`; read-side `[path#TAG]` output compatible with
+    `READ_SNAPSHOT_HEADER_REGEX` and round-trip tests against EditEngine.
   - Checkpoint hook for `session.rewind` (private git refs
     `refs/aragent/checkpoints/...` + fallback undo-log outside Git).
+  - **Post-Wave-2 audit (after PR 2.5, before Wave 3):** unification /
+    deadweight audit (~30–40 commits), CI stability audit (reported
+    rerun for legacy `task_process_kill::sigkill_after_admission_abandons_once_and_does_not_reexecute`
+    at `crates/aragent/tests/task_process_kill.rs:338`; documented
+    `daemon_broker_smoke` has no matching test name in current tree —
+    verify actual broker test names), typed parse-once seam for
+    ValidatedCall (`PreparedArgs`/`Arc<dyn Any>`), host-path leak in
+    `WalkerFileSearch` error/fallback branches when `guest_mount` is
+    active, CPA `SupportedInputModalities`/`Thinking` passthrough in
+    `model_registry.go` + `0006`, and schema-drift review checklist.
 
 ### Wave 3 — Linux Env on `fastproot` + Local Projects + Android Background/Network
 
@@ -284,6 +377,13 @@ every PR. Placeholder `.fp-*` names written as `.fp-rt-*`, `.fp-cfg-*`,
     `FastProotShellAdapter`; otherwise fall back to `PiShellAdapter`. Pass
     `workspace_name = "/workspace"` into `context_build.rs` when Linux Env
     is active.
+  - **Guest-path leak check (audit 2026-12-27):** `with_guest_mount` has no
+    production caller yet (`paths.rs:117-121`; tests only). Before
+    enabling it in PR 3.2, ensure `WalkerFileSearch` never emits host
+    absolute paths in single-file grep headers or error/fallback branches
+    (`file_search.rs:113-119,192-194` currently use absolute fallback);
+    emit only relative or guest paths (`/workspace/...`) when
+    `guest_mount` is active.
   - `ConnectivityManager.NetworkCallback` → update `FP_DNS` on network
     change.
 - **PR 3.3 (local multi-projects + Linux Env UI + FGS/notifications/WakeLock):**
@@ -300,10 +400,21 @@ every PR. Placeholder `.fp-*` names written as `.fp-rt-*`, `.fp-cfg-*`,
 ### Wave 4 — targeted OMP slice
 
 - **PR 4.1 (CPA metadata fix + Thinking-level UI + Slash/`@` composer):**
-  - Patch `router-android` (`model_registry.go`
-    `convertModelToMap("openai")` + `0006-models-metadata-passthrough.patch`)
-    so `/v1/models` returns `input_modalities`, `output_modalities`,
-    `thinking`, `reasoning` (fixes Vision and unlocks Thinking UI).
+  - Patch `router-android` (`model_registry.go` /
+    `0006-models-metadata-passthrough.patch`) so `/v1/models` returns
+    `input_modalities`, `output_modalities`, `thinking`, `reasoning`
+    (fixes Vision and unlocks Thinking UI). **Wave 4 radar (audit
+    2026-12-27):** the real source is the gitignored generated checkout
+    `router-android/.cpa-src/internal/registry/model_registry.go`
+    (`convertModelToMap("openai")` at `:2137-2191` emits only
+    id/object/owned_by/created/type/display_name/version/description/
+    context_length/max_context_length/max_completion_tokens/
+    supported_parameters — no `supportedInputModalities`, `supportedOutputModalities`,
+    `reasoning`, or `thinking`). Patch `0006` only forwards lowercase keys
+    that the openai branch never sets. Fix the tracked patch/source to
+    emit and forward `supportedInputModalities`, `supportedOutputModalities`,
+    `reasoning`, `thinking` (and/or the lowercase aliases router.rs reads)
+    before UI work.
   - In `crates/aragent-android/src/router.rs`: parse `thinking` from
     `/v1/models` and map `"off"` → `"none"` for CPA.
   - Reasoning-level selector in the composer (hidden when
@@ -414,6 +525,15 @@ every PR. Placeholder `.fp-*` names written as `.fp-rt-*`, `.fp-cfg-*`,
     `52049014384` and docs-lint run `52049014449` succeeded; APK
     verified at `~/apk/agent-90ed1608/agent-app-release.apk`
     (`.sha256` OK).
-- **Next PR (in progress):** `PR 2.3` (`EditEngine`, `VirtualWorkspace`,
-  `apply_patch` D6, `Hashline`).
+- **Next PR (in progress, local commits; review/push pending):** `PR 2.3`
+  (`EditEngine`, `VirtualWorkspace`, `apply_patch` D6, `Hashline`):
+  - `2cf4825d` + `7247eb86`: shared `atomic_write` in `aragent-android`.
+  - `bd3870a9`: `edit_core` (`DecodedText`, `EditEngine`, `Hashline`,
+    `VirtualWorkspace` prepare-all + compensating rollback), `apply_patch`
+    D6 `{input}` + permanent `patch` alias, `EditMode::{Replace, ApplyPatch,
+    Hashline}`, `WriteTool` `stripHashlinePrefixes`, strict closed schemas.
+  - `d444a7206f`: OMP-compatible `xxh32` content tags (BOM-stripped,
+    workspace dependency) + original POSIX mode restore on rollback via
+    `Workspace::file_mode`/`write_text_with_mode` with tests.
+  - `c9a759b8c5`: chat-ui hashline `edit` presentation regression test.
 - Local `fastproot` reference checkout: `~/tmp/fastproot` (not vendored).

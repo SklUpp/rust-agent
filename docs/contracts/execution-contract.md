@@ -1,15 +1,15 @@
 ---
-title: "Исполнение: контракт реализации на согласование"
+title: "Исполнение: контракт runtime (активная поверхность + историческое предложение)"
 kind: contract
-status: draft
+status: active
 date: 2026-11-06
 updated: 2026-12-27
 domain: runtime
 ---
 
-# Исполнение: контракт реализации на согласование
+# Исполнение: контракт runtime (активная поверхность + историческое предложение)
 
-Статус: предложение, не новая принятая архитектура. Основа: D23/D26/D29/D38/D39/D44/D47/D59/D67/D68/D76/D80–D82; исследования execution/shared-fs от 2026-11-06. Предложение не принято как действующая архитектура; legacy-реализация существует и покрыта тестами (заморожена), минимальный Android-контур реализует свои контракты (implementation §3–§5).
+Статус (2026-12-27): историческая основа (D23/D26/D29/D38/D39/D44/D47/D59/D67/D68/D76/D80–D82; исследования execution/shared-fs от 2026-11-06) сохранена как справочная. Для активного Android-контура rust-agent раздел «Протокол движка и встроенные инструменты (фактическая поверхность)» ниже — действующий контракт, подтверждаемый кодом и `scripts/enumerate-contracts.py --check`; legacy-реализация заморожена. Формулировки «предложение на согласование» относятся только к историческим частям, не к фактическим таблицам активного контура.
 
 **Целевой слой 2026-11-29:** при запуске/восстановлении работа автоматически не начинается и не продолжается; восстанавливается только сохранённое состояние (запросы, сообщения, tool calls, результаты). Отсутствующие данные не выдумываются; специальный пользовательский статус «исход неизвестен» не вводится; уже выполненные инструменты не запускаются повторно. Низкоуровневые `StoreError`/MCP/process `UnknownOutcome` — отдельные факты слоёв, не тождественные целевому восстановлению (`agent-omp-discussion-2026-11-29.md:100-101`). Пункты контракта ниже, ссылающиеся на D47, исторические; контракт не считать действующим target без отдельного согласования.
 
@@ -103,9 +103,9 @@ Edit, formatter и merge используют один контракт верс
 | Инструмент | Назначение |
 |---|---|
 | `read` | Чтение UTF-8 файла внутри workspace |
-| `write` | Атомарная запись UTF-8 файла внутри workspace |
-| `edit` | Замена ровно одного вхождения старого текста в файле; batch-форма `edits[]` применяет последовательный список замен в одном файле (строго один из `{old,new}`/`edits`) |
-| `apply_patch` | Вариация `edit` для multi-file патча (не отдельная система); в UI отображается как `Edit` multi-file |
+| `write` | Атомарная запись UTF-8 файла внутри workspace; перед записью (кроме `xd://`-ветки) снимает скопированные моделью hashline-префиксы `N|`/`N:` |
+| `edit` | Замена ровно одного вхождения старого текста в файле (или batch `edits[]`, prepare-all + compensating rollback); в режиме `EditMode::Hashline` принимает mode-gated `{input}` hashline v1 (`xxh32` tag, PUT/CUT/REM/MV), в остальных режимах `{input}` отклоняется; строго одна форма входа, closed schema |
+| `apply_patch` | Вариация `edit` для multi-file патча (не отдельная система; в UI — `Edit` multi-file); канонический `{input}` + постоянный алиас `{patch}` (D6: ровно один ключ, оба даже равные — ошибка), envelope V4A (`*** Begin Patch`/Add/Update/Delete/Move/`*** End Patch`), prepare-all + compensating rollback |
 | `bash` | Shell-команда в workspace с лимитами вывода |
 | `glob` | Поиск файлов по glob-паттерну; `details.count`/`details.limit`, глобальный лимит по всем корням (`;`-список) |
 | `grep` | Поиск по regex в обычных файлах; типизированный `GrepOutput`, глобальные `skip` (по совпадающим файлам) и `limit` по всем корням, `details` с `matches`/`matchingFiles`/`filesSearched`/`skippedUnreadable`/`oversizedFiles`/`cappedFiles`/`limitReached` (2000-file scan cap)/`outputTruncated`/`skip`/`limit` |
@@ -114,8 +114,25 @@ Edit, formatter и merge используют один контракт верс
 | `think` | Приватный scratchpad модели; в чате показывается компактной карточкой `Think` (иконка psychology), не смешивается с thinking-блоком агента |
 | `web_search` | Веб-поиск актуальной информации |
 | `ask` | Запрос уточнения или ввода у пользователя в ходе задачи |
-| `ast_edit` | AST-переписывание; возвращает staged preview, применение — отдельной записью |
-| `eval` | Stateless python3-ячейка; stdout/stderr, состояние между вызовами не сохраняется |
+| `ast_edit` | AST-переписывание; возвращает staged preview, применение — отдельной записью (`xd://resolve|reject`) |
+| `eval` | Python-ячейка (session-mode по умолчанию; stateless fallback остаётся в контракте хоста); stdout/stderr, IPython-магики удалены |
+
+### PR 2.3 edit details (один источник для model/UI)
+
+- `edit` успех: `path`, `diff`, `firstChangedLine?`, `entries`, `appliedCount`,
+  `failedIndex?`, `rolledBack?`, `notRolledBack?`; hashline добавляет
+  `perFileResults`, `applied`, `failed`, `mode: "hashline"`.
+- `apply_patch` успех: `path`, `diff` (aggregate), `files`,
+  `perFileResults` (`path`/`kind`/`diff`/`error`), `applied`, `failed`.
+- При ошибке prepare-all: ничего не записано (`applied: []`, файлы
+  перечислены в `failed`/`perFileResults` с ошибкой). При ошибке commit:
+  compensating rollback в обратном порядке с отключённой отменой;
+  `rolledBack` (восстановлены байты и POSIX mode) и `notRolledBack`
+  добавляются только если откат реально выполнялся/не удался; текст
+  ошибки честно сообщает откатанные/неоткатанные файлы. Удалённые/
+  перемещённые файлы восстанавливаются через `Workspace::file_mode` +
+  `write_text_with_mode`; `write_text`/`edit_text` сохраняют обычную
+  policy режима.
 
 ## Proof до принятия реализации
 

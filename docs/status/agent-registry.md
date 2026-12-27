@@ -269,6 +269,11 @@ domain: core
 | `ScoutDocsCurrentSync` | двойной read-only аудит docs vs code после `e15c346c`/CI-консолидации (2026-12-27) |
 | `RevPr22` | ревью PR 2.2: typed FileSearch/global skip-limit/diagnostics (CHANGES → delta CHANGES → финальный APPROVE на `90ed1608`) |
 | `ScoutPr23` | двойной read-only design map PR 2.3: EditEngine/VirtualWorkspace/apply_patch D6/Hashline/atomic_write |
+| `ImplPr23AtomicWrite` | исполнитель shared `atomic_write` в `aragent-android` (ветка auto-land `2cf4825d`; compile-fix `7247eb86`) |
+| `RevPr23AtomicWrite` | ревью atomic_write: `CHANGES` (P0 missing `OpenOptionsExt` import) → delta APPROVE на `7247eb86` |
+| `ScoutPr15ToCurrent` | двойной read-only свод реализации PR 1.5 → PR 2.3 landed-часть на `7247eb86` (сохранено в `docs/status/pr15-pr23-implementation-summary.md`) |
+| `ScoutPr23Audit` | двойной read-only re-audit отчёта перед merge PR 2.3: HookPipeline × parallel, ValidatedCall parse-once, tag/schema/rollback/process seams (сохранено в `docs/status/pr23-pre-merge-re-audit.md`) |
+| `ImplPr23Engine2` | заменяет parked `ImplPr23Engine`: PR 2.3 EditEngine/VirtualWorkspace/apply_patch D6/Hashline — completed `bd3870a9`; review pending; follow-up `d444a7206f` (xxh32 + rollback mode) и UI-тест `c9a759b8c5` |
 
 Полный список старых агентов Stage 0–2 сохранён в таблицах выше; агенты без
 записи в этой секции не считаются действующими.

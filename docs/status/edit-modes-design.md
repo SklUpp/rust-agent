@@ -3,7 +3,7 @@ title: "Режимы edit и типизированные форматы для 
 kind: status
 status: active
 date: 2026-12-26
-updated: 2026-12-26
+updated: 2026-12-27
 domain: core
 ---
 
@@ -39,17 +39,21 @@ domain: core
 
 | Tool | Текущая схема (факт) | Примечание |
 |---|---|---|
-| `edit` | `{path, old, new, edits?: [{old, new}]}`, `additionalProperties:false`; ровно одна из форм single/batch | `old`/`new` — Rust-имена; batch до 100, sequential stop-on-first; details `{path, diff, firstChangedLine?, entries, appliedCount, failedIndex?}` |
-| `apply_patch` | `{patch: string}`, strict closed schema | Отдельный tool; envelope `*** Begin Patch` / Add/Update/Delete/Move; единственный model-facing параметр `patch`; details с `files`/`perFileResults`/`applied`/`failed` |
+| `edit` | `{path, old, new, edits?: [{old, new}]}`; plus mode-gated `{input}` hashline form (PR 2.3), `additionalProperties:false`; ровно одна форма | `old`/`new` — Rust-имена; batch до 100, prepare-all + rollback (PR 2.3); hashline `{input}` accepted only when `EditMode::Hashline`; details `{path, diff, firstChangedLine?, entries, appliedCount, failedIndex?, rolledBack?, notRolledBack?}` |
+| `apply_patch` | `{input: string}` + permanent `patch` alias, strict closed schema (D6) | Отдельный tool; envelope `*** Begin Patch` / Add/Update/Delete/Move; exactly one of `input`/`patch`; details with `files`/`perFileResults`/`applied`/`failed` (rollback state reported when present) |
 | `write` | `{path, content}` | Whole-file атомарная запись; `xd://resolve|reject` serving для staged `ast_edit` |
 | `ast_edit` | `{ops:[{pat,out}], paths:[...]}`; служебный `op` только через `write xd://resolve` | Staged preview, не изменяет файл до resolve; `op` не должен рекламироваться модели |
 | `read` | `{path, offset?, limit?}` + inline селекторы (`path:N-M`, `;`-список) | Для hashline пока не отдаёт `[path#TAG]` и не пишет snapshot |
 
-`edit` сейчас не имеет алиасов `old_string`/`new_string`/`replace_all`;
-`apply_patch` использует имя параметра `patch`, а не `input` как
-OMP/Codex-режим; режимов `patch`/`hashline`/`sloppy` нет; `Workspace`
-не хранит snapshot-теги; `apply_patch` и `edit` имеют разные shape
-details.
+`edit` сейчас не имеет алиасов `old_string`/`new_string`/`replace_all`
+(это отдельная фаза A, не PR 2.3); **PR 2.3 реализован в `bd3870a9`**
+(плюс follow-up `xxh32`/mode-restore): `apply_patch {input}`
+(канонический) + постоянный алиас `patch` (D6), явный
+`EditMode::{Replace, ApplyPatch, Hashline}` (default `Replace`,
+`enforce_seen_lines = false`; без auto-routing/fallback),
+`stripHashlinePrefixes` в `WriteTool`; режимов JSON `patch`/`sloppy`
+пока нет; `Workspace` не хранит snapshot-теги (PR 2.5); `apply_patch`
+и `edit` details выравниваются поэтапно.
 
 ## 3. Корректировка существующих model-facing форматов
 
@@ -85,15 +89,16 @@ details.
   исправляет конфликт имени `edits` и снижает риск, что Claude-модели
   начнут изобретать ключи во вложенных массивах.
 
-### 3.2 `apply_patch` — Codex/V4A (решение отложено; см. §10)
+### 3.2 `apply_patch` — Codex/V4A (D6 принят: `{input}` + `patch` alias)
 
-- **Статус (2026-12-26):** обсуждение вариантов состоялось, выбор
-  отложен пользователем. Текущий код принимает только `{patch: string}`
-  (`tools/apply_patch.rs:422-463`), `input` отклоняется как неизвестный
-  ключ; схема ниже — проект, не факт.
-- Схему исправить на OMP/Codex-совместимую: `{ "input": "<envelope>" }`
-  как каноническое имя; `patch` оставить входным алиасом (решение о
-  бессрочности/удалении — D6 в §8/§10; оба одновременно — ошибка).
+- **Статус (2026-12-27):** D6 принят пользователем — `input` —
+  каноническое model-facing имя, `patch` — постоянный входной алиас;
+  ровно один ключ обязателен (оба одновременно, даже с равными
+  значениями, — ошибка). Реализация входит в PR 2.3; прежнее описание
+  `{patch}` — исторический факт до PR 2.3.
+- Схема: `{ "input": "<envelope>" }` + алиас `patch`; компактное
+  описание синтаксиса envelope в schema description (не копировать
+  длинный OMP prompt).
 - Envelope: `*** Begin Patch` / `*** End Patch`, секции
   `*** Add File:`, `*** Delete File:`, `*** Update File:` (+ `*** Move to:`),
   hunks `@@` со строками ` `/`-`/`+`, `*** End of File`.
@@ -153,9 +158,10 @@ enum и error «mode not available» при выборе в настройках
 - Унифицировать details по §5: `files[]` с path/diff/op, `staged`,
   `proposed`-состояние (UI заливает warning-тинтом, без подписи
   «Proposed»).
-- `continue-vs-stop` при ошибке в batch — открытое решение (сейчас
-  staged-resolve может продолжать независимые файлы; OMP multi-file
-  останавливается на первой ошибке). Не менять без отдельного выбора.
+- `continue-vs-stop` при ошибке в batch — **D7 решён (2026-12-27):**
+  stop-on-stale / fail-fast в PR 2.4 (stale fan-out на N файлов = 0
+  write-записей); текущее staged-resolve продолжение независимых файлов
+  заменяется по плану PR 2.4.
 
 ## 4. Все режимы и фазы реализации
 
@@ -163,9 +169,9 @@ enum и error «mode not available» при выборе в настройках
 |---|---|---|---|
 | `replace` | `{path, old_string, new_string, replace_all?}` (+ алиасы `old/new`) | есть прототип `edit`; нужны имена/алиасы | A |
 | `replace_batch` | `{path, edits:[{old,new}]}` | есть как legacy; не рекламировать в replace prompt | A (совместимость) |
-| `apply_patch` | `{input}` (envelope V4A) | есть отдельный tool `{patch}`; решение об алиасе `input` отложено (§10) | A (deferred) |
+| `apply_patch` | `{input}` (envelope V4A) + permanent `patch` alias | D6 решён/реализован (PR 2.3) | A |
 | `patch` (JSON hunks) | `{path, edits:[{op?, rename?, diff?}]}` | нет | C |
-| `hashline` | `{input}` (`[PATH#TAG]`, PUT/CUT/gap/REM/MV) | нет | B |
+| `hashline` | `{input}` (`[PATH#TAG]`, PUT/CUT/gap/REM/MV) | реализован v1 (PR 2.3), mode-gated; SnapshotStore — PR 2.5 | B |
 | `sloppy` | `{input}` | нет | D |
 | `write` (whole-file) | `{path, content}` | есть отдельный tool | — |
 | `ast_edit` | `{ops, paths}` staged | есть отдельный tool | — |
@@ -244,10 +250,18 @@ EditDetails {
 
 ## 6. Hashline v1: спецификация
 
-- **Tag:** `[PATH#XXXX]`, `XXXX = format!("{:04X}", xxh32(normalize(text)) & 0xFFFF)`;
-  `normalize` = strip BOM, trim trailing `[ \t\r]` на строке; terminal
-  newline не строка. `xxhash-rust` добавить в `aragent-engine` только
-  после подтверждения D1 (иначе FNV-вариант, но теги разойдутся с OMP).
+- **Tag:** `[PATH#XXXX]`, `XXXX = format!("{:04X}", xxh32(normalize(text), 0) & 0xFFFF)`
+  (D1 решён 2026-12-27: OMP-compatible `xxh32`, seed 0, low 16 bits;
+  `xxhash-rust` уже в workspace и подключён к `aragent-engine` — новый
+  crate не добавляется). `normalize` = BOM stripped before hashing
+  (matches legacy `strip_bom` + `compute_file_hash`), split `\n`
+  (terminal newline не строка), trim trailing `[ \t\r]` на каждой
+  строке. Pinned vectors: `""` → `5D05`, `"a\nb\n"` → `9A46` (same
+  for `a\r\nb\r\n`, trailing spaces/tabs, BOM). Формат заголовка
+  `[path#TAG]` соответствует `READ_SNAPSHOT_HEADER_REGEX` в
+  `ToolPresentation.kt` (`^\[([^#\]]+)#([^\]]+)\]\s*$`); это
+  единственная реализация тега для EditEngine/read/SnapshotStore
+  (PR 2.5).
 - **Ops v1:** `PUT N.=M:` (+ `+` строки), `PUT <N:`/`>N:`/`>$:`,
   `CUT N.=M`, `REM`, `MV DEST`. Отложено: `N*`/`>N*` (нет tree-sitter
   resolver в engine), `@name` registers/clipboard, recovery-remap и
@@ -255,9 +269,16 @@ EditDetails {
 - **Проверка:** tag обязателен; live tag == tag → apply к live; иначе
   v1 — строгий reject с сообщением expected/actual и re-read (без
   remap). Seen-lines — только если `enforce_seen_lines=true`.
-- **Применение:** prepare-all секций в памяти → commit последовательно;
-  ошибка в середине: применённые остаются, отчёт applied/NOT-applied;
-  no-op секция — ошибка. `REM + другие ops` — ошибка.
+- **Применение (PR 2.3):** prepare-all секций в памяти → commit
+  последовательно; ошибка/отмена в commit-фазе запускает compensating
+  rollback в обратном порядке. Rollback-записи/удаления идут с
+  отключённой отменой (CancelSignal не должен обрывать откат);
+  original bytes + POSIX mode удерживаются в памяти для
+  удалённых/перемещённых/заменённых файлов (`Workspace::file_mode` /
+  `write_text_with_mode` восстанавливают точные биты `0o7777`; default
+  порта сохраняет test doubles); отчёт честно различает `rolledBack` /
+  частичный откат / неоткатанные файлы. no-op секция — ошибка.
+  `REM + другие ops` — ошибка.
 - **Read-side:** Фаза A — успешный `read` пишет snapshot
   `(path, tag, fullText, seenLines)`; Фаза B — добавляет строку
   `[path#TAG]` в read (по одной на multi-target) и сохраняет
@@ -308,25 +329,28 @@ first-call success/token cost; их не хардкодить в routing.
   виден только в настройках (`edit.mode`); бэкенд сохраняет отдельное
   tool-имя (D-EDIT-3).
 
-Нужны решения перед реализацией:
+Статус решений (D1/D6/D7 решены 2026-12-27; D2/D3/D4/D5 остаются
+открытыми):
 
-- **D1 tag:** OMP-точный `xxh32` low-16 (добавить `xxhash-rust` в
-  `aragent-engine`) vs zero-dep FNV.
-- **D2 read annotation:** `[path#TAG]` в content vs details-only/opt-in.
+- **D1 tag — РЕШЕНО (2026-12-27):** OMP-compatible `xxh32(normalize(text), 0) & 0xFFFF`
+  (`format!("{:04X}", ...)`), BOM stripped before hashing; `xxhash-rust`
+  is already a workspace dependency, no new crate; см. §6.
+- **D2 read annotation:** `[path#TAG]` в content vs details-only/opt-in
+  (PR 2.5 SnapshotStore; формат совместим с `READ_SNAPSHOT_HEADER_REGEX`).
 - **D3 schema selection:** как переключать schema по `edit.mode` при
   статическом `Tool::schema()` — контекстная фабрика в session или
   отдельная tool-регистрация? (без auto-routing).
 - **D4 default:** `Replace` как default при отсутствии настройки
-  (рекомендуется) или `Hashline` как в OMP.
+  (рекомендуется) или `Hashline` как в OMP; в PR 2.3 default =
+  `Replace`, `enforce_seen_lines = false`.
 - **D5 `patch` JSON:** делать в фазе C или отложить (сейчас `edits[]`
   занят legacy-batch).
-- **D6 `apply_patch` alias — ОТЛОЖЕНО (2026-12-26):** варианты и якоря
-  зафиксированы в §10; код пока `{patch}`, `input` не принимается.
-  Предварительная рекомендация обсуждения (не решение): `{input}`
-  канонический + `patch` постоянный алиас, с проверкой общего диспетчера
-  `validate_tool_arguments` и компактным описанием envelope.
-- **D7 `ast_edit` continue-vs-stop:** оставить текущее продолжение
-  независимых файлов или OMP stop-on-first.
+- **D6 `apply_patch` alias — РЕШЕНО (2026-12-27):** `{input}` —
+  канонический, `patch` — постоянный алиас; ровно один ключ, оба
+  одновременно (даже равные) — ошибка; PR 2.3.
+- **D7 `ast_edit` continue-vs-stop — РЕШЕНО (2026-12-27):**
+  stop-on-stale (fail-fast) в PR 2.4; stale fan-out на N файлов = 0
+  write-записей.
 
 ## 9. Приёмка реализации (когда начнётся)
 
@@ -342,11 +366,12 @@ first-call success/token cost; их не хардкодить в routing.
 - Потребители `edit`/`apply_patch`/`ast_edit`/UI обновлены на единый
   details shape; закрытые schemas и accepted-key ошибки сохранены.
 
-## 10. Отложенное решение по `apply_patch`: `{input}` vs `{patch}` (2026-12-26)
+## 10. Исторический снимок обсуждения `apply_patch`: `{input}` vs `{patch}` (2026-12-26; решение принято 2026-12-27)
 
-Статус: **решение не принято, отложено пользователем**. Ниже только
-варианты, факты-якоря и результаты обсуждения; ничего не выдаётся за
-выбранное или реализованное.
+Статус: **решение D6 принято 2026-12-27** — `{input}` канонический,
+`patch` постоянный алиас, ровно один ключ. Ниже сохранены только
+варианты, факты-якоря и результаты обсуждения на 2026-12-26; это
+исторический снимок, не текущее состояние реализации.
 
 ### Факты текущего кода и OMP
 
