@@ -927,6 +927,7 @@ async fn write_atomic_with_mode(
 			gate.abort();
 		})
 	});
+	let blocking_cancelled = cancelled.clone();
 	let bytes_vec = bytes.to_vec();
 	let target_clone = canonical_target.clone();
 
@@ -934,7 +935,7 @@ async fn write_atomic_with_mode(
 		atomic_write_sync(&target_clone, &bytes_vec, &AtomicWriteOptions {
 			mode:        mode_bits,
 			sync_dir:    DirSync::BestEffort,
-			cancelled:   &cancelled,
+			cancelled:   &blocking_cancelled,
 			commit_gate: Some(&gate),
 		})
 	})
