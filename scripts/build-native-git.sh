@@ -297,13 +297,26 @@ chmod 0755 "$CURL_CONFIG"
 # --- git (GPL-2.0, separate executable) -------------------------------------
 GIT_SRC="$WORK_ROOT/git-src"
 mkdir -p "$GIT_SRC"
+# Bionic at API 24 does not declare pthread cancellation APIs; git's
+# run-command only toggles cancel state around fork, so a no-op shim is
+# safe. A forced-include header avoids shell-escaping macro parens via make.
+cat > "$WORK_ROOT/pthread-cancel-shim.h" <<'EOF'
+#include <pthread.h>
+#ifndef PTHREAD_CANCEL_DISABLE
+#define PTHREAD_CANCEL_DISABLE 0
+#endif
+#ifndef PTHREAD_CANCEL_ENABLE
+#define PTHREAD_CANCEL_ENABLE 0
+#endif
+#define pthread_setcancelstate(a, b) 0
+EOF
 tar -xJf "$CACHE_DIR/$GIT_TARBALL" -C "$GIT_SRC" --strip-components=1
 (
   cd "$GIT_SRC"
   PATH="$WORK_ROOT:$PATH" \
     CC="$CC" AR="$AR" RANLIB="$RANLIB" STRIP="$STRIP" \
     CFLAGS="$EXE_CFLAGS" \
-    CPPFLAGS="-D_GNU_SOURCE -DPTHREAD_CANCEL_DISABLE=0 -DPTHREAD_CANCEL_ENABLE=0 -Dpthread_setcancelstate(a,b)=0 -I$PREFIX/include" \
+    CPPFLAGS="-D_GNU_SOURCE -include $WORK_ROOT/pthread-cancel-shim.h -I$PREFIX/include" \
     LDFLAGS="-L$PREFIX/lib $PAGE_LDFLAGS" \
     CURL_CONFIG="$CURL_CONFIG" \
     CURL_CONFIG_OPTS="--libs" \
@@ -330,7 +343,7 @@ tar -xJf "$CACHE_DIR/$GIT_TARBALL" -C "$GIT_SRC" --strip-components=1
       RANLIB="$RANLIB" \
       STRIP="$STRIP" \
       CFLAGS="$EXE_CFLAGS" \
-      CPPFLAGS="-D_GNU_SOURCE -DPTHREAD_CANCEL_DISABLE=0 -DPTHREAD_CANCEL_ENABLE=0 -Dpthread_setcancelstate(a,b)=0 -I$PREFIX/include" \
+      CPPFLAGS="-D_GNU_SOURCE -include $WORK_ROOT/pthread-cancel-shim.h -I$PREFIX/include" \
       LDFLAGS="-L$PREFIX/lib $PAGE_LDFLAGS -pie" \
       CURL_LDFLAGS="-L$PREFIX/lib -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz -lm" \
       CURL_CFLAGS="-I$PREFIX/include" \
