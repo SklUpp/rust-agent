@@ -982,6 +982,19 @@ class ToolPresentationTest {
     }
 
     @Test
+    fun editHashlineInputResolvesSnapshotHeaderPathAndShowsDetailsDiff() {
+        val p = presentation(
+            "edit",
+            """{"input":"[src/Foo.kt#1A2B]\nCUT 1.=1"}""",
+            detailsJson = """{"path":"src/Foo.kt","diff":"-1|old\n+1|new","mode":"hashline"}""",
+        )
+        assertEquals("Edit", p.headerName)
+        assertEquals("src/Foo.kt", p.collapsedInput)
+        assertEquals("Edit src/Foo.kt +1/-1", p.header)
+        assertEquals(listOf("old", "new"), p.diffLines.orEmpty().map { it.text })
+    }
+
+    @Test
     fun applyPatchSuccessStripsOkLinesButKeepsPerFileDiffAndRawOutput() {
         val p = presentation(
             "apply_patch",
