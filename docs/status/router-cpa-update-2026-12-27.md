@@ -28,10 +28,15 @@ CI remain fact.
   in the ignored `router-android/.cpa-src/` (not committed).
 - Independent scout report (`~/tmp/scout-cpa-update-2026-12-27.md`)
   verified against clean v8.1.17/v8.1.38 trees:
-  - **No patch content changes required**; all 6 patch hunks sit on
-    unchanged upstream context. `pluginhost` v2 binary wire is
-    additive and is build-tagged out on `GOOS=android`; ABI version
-    remains 1; SchemaVersion is 12 → 16 (additive opt-ins).
+  - **Patch content needed one correction**: all six patch hunks sat
+    on unchanged upstream context, but the scout claim that the
+    `pluginhost` v2 native loader is build-tagged out on
+    `GOOS=android` was wrong (`android` satisfies `linux`). Commit
+    `fef1e586` adds an `android` exclusion to
+    `0001-android-pluginhost.patch`, keeping `loader_v2_native.go`
+    out of the Android build (matching the patched `loader_unix.go`
+    exclusion); ABI version remains 1; SchemaVersion is 12 → 16
+    (additive opt-ins).
   - Models registry: `convertModelToMap("openai")` is **unchanged**
     and still emits only id/object/owned_by/created/type/
     display_name/version/description/context_length/
@@ -130,9 +135,11 @@ are in the tmp report §6.
   (`acquireShadowPluginLoad`/`…FallbackLoad`/`shadowPluginBaseDir` —
   the exact functions `loader_android.go` calls) retained. The new v2
   binary wire's native loader is build-tagged
-  `windows || (cgo && (linux||darwin||freebsd))` — false for
-  `GOOS=android`, so no v2 native code compiles in; the pure-Go v2 files
-  compile unused (new compile surface only).
+  `windows || (cgo && (linux||darwin||freebsd))` — true for
+  `GOOS=android` (android implies the `linux` tag), which failed the
+  Android pluginhost build until `fef1e586` added `&& !android` to
+  the tag in `0001`; the pure-Go v2 files compile unused (new compile
+  surface only).
 - `pluginapi` additions are additive `Capabilities` SessionBinding*
   opt-ins; every type the plugin uses is identical old↔new (`ModelInfo`,
   `ThinkingSupport`, `ProviderExecutor`, `AuthProvider`,
