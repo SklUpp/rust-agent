@@ -6,7 +6,7 @@ use crate::{
 	args::{ensure_only_keys, required_nonempty_str, required_str, truncate_head},
 	diff::details_with_diff,
 	domain::{ApiError, Result},
-	edit_core::{hashline::strip_hashline_prefixes, text::DecodedText},
+	edit_core::{hashline::strip_hashline_prefixes, publish_snapshot, text::DecodedText},
 	ports::{BoundedFile, Tool, ToolContext, ToolExecution, WHOLE_FILE_READ_LIMIT, is_cancelled},
 	tools::{execute_ast_edit_reject, execute_ast_edit_resolve},
 };
@@ -161,6 +161,7 @@ impl Tool for WriteTool {
 			ctx.workspace
 				.write_text_cancelled(path, content, ctx.cancel.clone())
 				.await?;
+			publish_snapshot(ctx.snapshots.as_ref(), ctx.workspace.root(), path, content);
 			let ok_content = if was_stripped {
 				"ok\nNote: auto-stripped hashline display prefixes from content before writing."
 					.to_string()
@@ -365,6 +366,9 @@ mod tests {
 			.expect("diff")
 			.to_string();
 		assert!(diff.contains("+1|foo"), "diff: {diff}");
+		let head = ctx.snapshots.head("a.txt").expect("write snapshot");
+		assert_eq!(head.raw_bytes(), Some(b"foo\nbar\n".as_slice()));
+		assert_eq!(head.text, "foo\nbar\n");
 	}
 
 	#[tokio::test]
@@ -432,6 +436,9 @@ mod tests {
 		assert_eq!(file_text(&workspace, "a.txt").as_deref(), Some("bar\n"));
 		assert_eq!(file_text(&workspace, "xd://resolve"), None, "device path is never written");
 		assert!(ctx.staging_store.is_empty(), "applied batch leaves the store");
+		let head = ctx.snapshots.head("a.txt").expect("ast_edit resolve snapshot");
+		assert_eq!(head.raw_bytes(), Some(b"bar\n".as_slice()));
+		assert_eq!(head.text, "bar\n");
 		let details = resolved.details.expect("resolve details");
 		assert_eq!(details["action"], "apply");
 		assert_eq!(details["applied"], json!(["a.txt"]));

@@ -19,11 +19,12 @@ pub(crate) mod r#virtual;
 
 use std::{
 	collections::BTreeMap,
+	path::Path,
 	sync::{Arc, Mutex},
 };
 
 use self::{
-	hashline::{HashlineSection, prepare_hashline_sections_with_registers},
+	hashline::{HashlineSection, SnapshotStore, prepare_hashline_sections_with_registers},
 	patch::{PatchOp, prepare_patch},
 	replace::apply_replace_batch,
 	r#virtual::{CommitFailure, CommitReport, Probe, VirtualWorkspace},
@@ -116,6 +117,9 @@ pub(crate) struct EditEngine<'a> {
 	/// Named fork staged by a successful hashline prepare; applied
 	/// to the session map only after the workspace commit lands.
 	pending_hashline_named: Option<BTreeMap<String, Vec<String>>>,
+	/// Session snapshot store for hashline raw-version checks,
+	/// stale-tag recovery, and seen-line enforcement.
+	snapshot_store:         Option<Arc<SnapshotStore>>,
 }
 
 impl<'a> EditEngine<'a> {
@@ -130,6 +134,7 @@ impl<'a> EditEngine<'a> {
 			cancel,
 			hashline_registers: Arc::new(Mutex::new(BTreeMap::new())),
 			pending_hashline_named: None,
+			snapshot_store: None,
 		}
 	}
 
@@ -137,6 +142,12 @@ impl<'a> EditEngine<'a> {
 	/// persist across calls on the same session).
 	pub(crate) fn set_hashline_registers(&mut self, registers: HashlineRegisters) {
 		self.hashline_registers = registers;
+	}
+
+	/// Share the session's snapshot store so hashline preparation can
+	/// verify raw versions, recover stale tags, and enforce seen lines.
+	pub(crate) fn set_snapshot_store(&mut self, store: Arc<SnapshotStore>) {
+		self.snapshot_store = Some(store);
 	}
 
 	/// Load one file and apply every replace entry in memory
@@ -190,10 +201,11 @@ impl<'a> EditEngine<'a> {
 		prepare_patch(&mut self.vw, ops, &self.cancel).await
 	}
 
-	/// Prepare parsed hashline sections in memory. No snapshot store
-	/// is threaded through the engine yet, so seen-line enforcement
-	/// fails closed and stale tags strict-reject (see `hashline`);
-	/// named clipboard registers persist in the session map.
+	/// Prepare parsed hashline sections in memory. With a snapshot
+	/// store set, raw versions, stale-tag recovery, and seen-line
+	/// enforcement are active; without one, seen-line enforcement
+	/// fails closed and stale tags strict-reject (see `hashline`).
+	/// Named clipboard registers persist in the session map.
 	pub(crate) async fn prepare_hashline(
 		&mut self,
 		sections: &[HashlineSection],
@@ -203,7 +215,7 @@ impl<'a> EditEngine<'a> {
 			sections,
 			self.settings.enforce_seen_lines,
 			&self.cancel,
-			None,
+			self.snapshot_store.as_deref(),
 			&self.hashline_registers,
 			&mut self.pending_hashline_named,
 		)
@@ -232,6 +244,58 @@ impl<'a> EditEngine<'a> {
 			}
 		}
 		result
+	}
+}
+
+/// Drop any retained snapshot versions for a committed path.
+pub(crate) fn invalidate_snapshot(
+	store: &SnapshotStore,
+	root: Option<&Path>,
+	path: &str,
+) {
+	store.invalidate(&hashline::snapshot::snapshot_key(root, path));
+}
+
+/// Publish a committed file's post-state into the snapshot store with
+/// its exact raw bytes, so a chained hashline tag keeps raw provenance
+/// without a re-read. The old history is dropped first; no seen-line
+/// provenance is recorded for the freshly written version.
+pub(crate) fn publish_snapshot(
+	store: &SnapshotStore,
+	root: Option<&Path>,
+	path: &str,
+	raw: &str,
+) {
+	let key = hashline::snapshot::snapshot_key(root, path);
+	let normalized = text::DecodedText::decode(raw)
+		.map(|decoded| decoded.to_lf_string())
+		.unwrap_or_else(|_| {
+			let (_, body) = hashline::hash::strip_bom(raw);
+			hashline::hash::normalize_to_lf(body)
+		});
+	store.invalidate(&key);
+	store.record_with_raw(&key, raw.as_bytes(), &normalized, None);
+}
+
+/// Publish every prepared file after its commit succeeded: creates and
+/// updates record their post-state, moves drop the source and record the
+/// destination, and deletes drop the removed path.
+pub(crate) fn publish_prepared_files(
+	store: &SnapshotStore,
+	root: Option<&Path>,
+	prepared: &[PreparedFile],
+) {
+	for file in prepared {
+		match file.kind {
+			"delete" => invalidate_snapshot(store, root, &file.source_path),
+			"move" => {
+				if file.path != file.source_path {
+					invalidate_snapshot(store, root, &file.source_path);
+				}
+				publish_snapshot(store, root, &file.path, &file.after);
+			},
+			_ => publish_snapshot(store, root, &file.path, &file.after),
+		}
 	}
 }
 

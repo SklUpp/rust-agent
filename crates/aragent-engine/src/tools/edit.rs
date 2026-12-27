@@ -7,8 +7,8 @@ use crate::{
 	diff::{details_with_diff, edit_context, numbered_diff},
 	domain::{ApiError, Result},
 	edit_core::{
-		EditEngine, EditMode, PreparedFile, hashline::parse_hashline, rollback_note,
-		r#virtual::CommitFailure,
+		EditEngine, EditMode, PreparedFile, hashline::parse_hashline, publish_prepared_files,
+		publish_snapshot, rollback_note, r#virtual::CommitFailure,
 	},
 	ports::{Tool, ToolContext, ToolExecution, is_cancelled},
 };
@@ -227,6 +227,7 @@ async fn execute_replace(
 ) -> Result<ToolExecution> {
 	let total = entries.len();
 	let mut engine = EditEngine::new(ctx.workspace.as_ref(), ctx.cancel.clone(), ctx.edit_settings);
+	engine.set_snapshot_store(ctx.snapshots.clone());
 	let prepared = match engine.prepare_replace(path, entries).await {
 		Ok(prepared) => prepared,
 		Err(failure) if !is_batch => return Err(failure.error),
@@ -259,6 +260,7 @@ async fn execute_replace(
 	};
 	match engine.commit().await {
 		Ok(_report) => {
+			publish_snapshot(ctx.snapshots.as_ref(), ctx.workspace.root(), path, &prepared.after);
 			if !is_batch {
 				let (before_context, after_context) = edit_context(&prepared.before, &entries[0].0);
 				Ok(ToolExecution::success("ok".to_string(), false)
@@ -372,12 +374,16 @@ async fn execute_hashline(
 	}
 	let mut engine = EditEngine::new(ctx.workspace.as_ref(), ctx.cancel.clone(), ctx.edit_settings);
 	engine.set_hashline_registers(ctx.hashline_registers.clone());
+	engine.set_snapshot_store(ctx.snapshots.clone());
 	let prepared = engine
 		.prepare_hashline(&sections)
 		.await
 		.map_err(|failure| failure.error)?;
 	match engine.commit().await {
-		Ok(_report) => Ok(hashline_success(&prepared)),
+		Ok(_report) => {
+			publish_prepared_files(ctx.snapshots.as_ref(), ctx.workspace.root(), &prepared);
+			Ok(hashline_success(&prepared))
+		},
 		Err(commit_failure) => Ok(hashline_commit_failure(&prepared, &commit_failure)),
 	}
 }
@@ -511,6 +517,7 @@ mod tests {
 			AstGrepOutput, FileSearch, GlobOutput, GrepOutput, GrepRequest, ToolLimits, Workspace,
 			slice_read_text,
 		},
+		tools::ReadTool,
 	};
 
 	struct MemoryWorkspace {
@@ -824,6 +831,9 @@ mod tests {
 				.expect("diff")
 				.contains("+1|bye")
 		);
+		let head = ctx.snapshots.head("a.txt").expect("published snapshot");
+		assert_eq!(head.raw_bytes(), Some(b"bye\n".as_slice()));
+		assert_eq!(head.text, "bye\n");
 	}
 
 	#[tokio::test]
@@ -866,6 +876,9 @@ mod tests {
 		assert!(content.contains(&format!("[a.txt#{new_tag}]")), "content: {content}");
 		assert!(content.contains("-1|one"), "content: {content}");
 		assert!(content.contains("+1|ONE"), "content: {content}");
+		let head = ctx.snapshots.head("a.txt").expect("published snapshot");
+		assert_eq!(head.hash, new_tag);
+		assert_eq!(head.raw_bytes(), Some(b"ONE\ntwo\n".as_slice()));
 		let details = result.details.expect("details");
 		assert_eq!(details["applied"], json!(["a.txt"]));
 		assert_eq!(details["mode"], "hashline");
@@ -881,17 +894,134 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn hashline_enforce_seen_lines_explicit_error() {
-		let (ctx, workspace, _tx) = test_ctx(&[("a.txt", "one\n")]);
-		let ctx = hashline_ctx(&ctx, true);
-		let payload = format!("[a.txt#{}]\nPUT 1.=1:\n+ONE\n", tag_of("one\n"));
-		let error = EditTool
-			.execute(&ctx, json!({"input": payload}))
+	async fn read_then_hashline_edit_enforces_seen_lines() {
+		let (base, workspace, _tx) = test_ctx(&[("a.txt", "one\ntwo\nthree\n")]);
+		let read_ctx = hashline_ctx(&base, false);
+		let whole = ReadTool
+			.execute(&read_ctx, json!({"path": "a.txt"}))
 			.await
-			.expect_err("enforce fails closed");
-		assert_eq!(error.code, ErrorCode::Unavailable);
-		assert!(error.message.contains("enforce_seen_lines"), "{}", error.message);
-		assert_eq!(file_text(&workspace, "a.txt"), "one\n");
+			.expect("read whole");
+		let whole_header = whole
+			.content
+			.expect("content")
+			.lines()
+			.next()
+			.expect("header")
+			.to_string();
+		let edit_ctx = hashline_ctx(&base, true);
+		let payload = format!("{whole_header}\nPUT 2.=2:\n+TWO\n");
+		let result = EditTool
+			.execute(&edit_ctx, json!({"input": payload}))
+			.await
+			.expect("whole read authorizes edit");
+		assert!(result.ok, "error: {:?}", result.error);
+		assert_eq!(file_text(&workspace, "a.txt"), "one\nTWO\nthree\n");
+
+		// A range read proves only the displayed line: anchoring an unseen
+		// line fails closed, and the unseen reveal lets a straight retry pass.
+		let (base, workspace, _tx) = test_ctx(&[("a.txt", "one\ntwo\nthree\n")]);
+		let read_ctx = hashline_ctx(&base, false);
+		let ranged = ReadTool
+			.execute(&read_ctx, json!({"path": "a.txt:1"}))
+			.await
+			.expect("read range");
+		let range_header = ranged
+			.content
+			.expect("content")
+			.lines()
+			.next()
+			.expect("header")
+			.to_string();
+		let edit_ctx = hashline_ctx(&base, true);
+		let payload = format!("{range_header}\nPUT 2.=2:\n+TWO\n");
+		let error = EditTool
+			.execute(&edit_ctx, json!({"input": payload.clone()}))
+			.await
+			.expect_err("unseen line rejects");
+		assert!(error.message.contains("never displayed"), "{}", error.message);
+		assert_eq!(file_text(&workspace, "a.txt"), "one\ntwo\nthree\n");
+		let retry = EditTool
+			.execute(&edit_ctx, json!({"input": payload}))
+			.await
+			.expect("retry after reveal");
+		assert!(retry.ok, "error: {:?}", retry.error);
+		assert_eq!(file_text(&workspace, "a.txt"), "one\nTWO\nthree\n");
+	}
+
+	#[tokio::test]
+	async fn stale_tag_recovery_uses_read_snapshot() {
+		let (base, workspace, _tx) = test_ctx(&[("a.txt", "one\ntwo\nthree\n")]);
+		let read_ctx = hashline_ctx(&base, false);
+		let read = ReadTool
+			.execute(&read_ctx, json!({"path": "a.txt"}))
+			.await
+			.expect("read");
+		let header = read
+			.content
+			.expect("content")
+			.lines()
+			.next()
+			.expect("header")
+			.to_string();
+		// External write shifts lines after the read: the old tag is stale,
+		// and recovery remaps the anchor through the read snapshot.
+		workspace
+			.files
+			.lock()
+			.expect("files lock")
+			.insert("a.txt".to_string(), "zero\none\ntwo\nthree\n".to_string());
+		let edit_ctx = hashline_ctx(&base, false);
+		let payload = format!("{header}\nPUT 2.=2:\n+TWO\n");
+		let result = EditTool
+			.execute(&edit_ctx, json!({"input": payload}))
+			.await
+			.expect("recovered edit");
+		assert!(result.ok, "error: {:?}", result.error);
+		assert_eq!(file_text(&workspace, "a.txt"), "zero\none\nTWO\nthree\n");
+		let details = result.details.expect("details");
+		let warnings = details["perFileResults"][0]["warnings"].to_string();
+		assert!(warnings.contains("Recovered"), "recovery warning: {warnings}");
+	}
+
+	#[tokio::test]
+	async fn post_edit_chain_without_reread_keeps_raw_provenance() {
+		let (base, workspace, _tx) = test_ctx(&[("a.txt", "one\ntwo\n")]);
+		let read_ctx = hashline_ctx(&base, false);
+		let read = ReadTool
+			.execute(&read_ctx, json!({"path": "a.txt"}))
+			.await
+			.expect("read");
+		let first_header = read
+			.content
+			.expect("content")
+			.lines()
+			.next()
+			.expect("header")
+			.to_string();
+		assert_eq!(first_header, format!("[a.txt#{}]", tag_of("one\ntwo\n")));
+		let edit_ctx = hashline_ctx(&base, false);
+		let first = EditTool
+			.execute(&edit_ctx, json!({"input": format!("{first_header}\nPUT 1.=1:\n+ONE\n")}))
+			.await
+			.expect("first edit");
+		assert!(first.ok, "error: {:?}", first.error);
+		let new_tag = tag_of("ONE\ntwo\n");
+		let content = first.content.expect("content");
+		assert!(content.contains(&format!("[a.txt#{new_tag}]")), "{content}");
+		let head = base.snapshots.head("a.txt").expect("published snapshot");
+		assert_eq!(head.hash, new_tag);
+		assert_eq!(head.raw_bytes(), Some(b"ONE\ntwo\n".as_slice()));
+		assert_eq!(head.seen_lines, None, "post-commit publication has no seen lines");
+		let chain_ctx = hashline_ctx(&base, true);
+		let second = EditTool
+			.execute(
+				&chain_ctx,
+				json!({"input": format!("[a.txt#{new_tag}]\nPUT 2.=2:\n+TWO\n")}),
+			)
+			.await
+			.expect("chained edit");
+		assert!(second.ok, "error: {:?}", second.error);
+		assert_eq!(file_text(&workspace, "a.txt"), "ONE\nTWO\n");
 	}
 
 	#[tokio::test]

@@ -9,7 +9,7 @@ use crate::{
 	edit_core::{
 		EditEngine, PreparedFile,
 		patch::{PatchOp, parse_patch},
-		rollback_note,
+		publish_prepared_files, rollback_note,
 		r#virtual::CommitFailure,
 	},
 	ports::{Tool, ToolContext, ToolExecution, is_cancelled},
@@ -147,7 +147,10 @@ impl Tool for ApplyPatchTool {
 				},
 			};
 			match engine.commit().await {
-				Ok(_report) => Ok(success_execution(&prepared)),
+				Ok(_report) => {
+					publish_prepared_files(ctx.snapshots.as_ref(), ctx.workspace.root(), &prepared);
+					Ok(success_execution(&prepared))
+				},
 				Err(commit_failure) => {
 					Ok(commit_failure_execution(&sections, &prepared, &commit_failure))
 				},
@@ -434,6 +437,8 @@ mod tests {
 	#[tokio::test]
 	async fn add_update_delete_move_across_files_succeed() {
 		let (ctx, workspace) = full_ctx();
+		ctx.snapshots.record("src/gone.txt", "bye\n", None).expect("seed gone");
+		ctx.snapshots.record("src/old.rs", "fn main() {}\n", None).expect("seed old");
 		let result = run(&ctx, FULL_PATCH).await;
 		assert!(result.ok, "error: {:?}", result.error);
 		assert_eq!(file_text(&workspace, "src/new.txt").as_deref(), Some("hello\nworld\n"));
@@ -444,6 +449,20 @@ mod tests {
 			file_text(&workspace, "src/main.rs").as_deref(),
 			Some("fn main() { println!(\"hi\"); }\n")
 		);
+		assert_eq!(
+			ctx.snapshots.head("src/new.txt").expect("add snapshot").raw_bytes(),
+			Some(b"hello\nworld\n".as_slice())
+		);
+		assert_eq!(
+			ctx.snapshots.head("src/edit.rs").expect("update snapshot").raw_bytes(),
+			Some(b"let a = 1;\nlet b = 3;\n".as_slice())
+		);
+		assert_eq!(
+			ctx.snapshots.head("src/main.rs").expect("move snapshot").raw_bytes(),
+			Some(b"fn main() { println!(\"hi\"); }\n".as_slice())
+		);
+		assert!(ctx.snapshots.head("src/gone.txt").is_none(), "delete drops snapshot");
+		assert!(ctx.snapshots.head("src/old.rs").is_none(), "move drops source snapshot");
 		let content = result.content.expect("content");
 		for expected in [
 			"add src/new.txt: ok",

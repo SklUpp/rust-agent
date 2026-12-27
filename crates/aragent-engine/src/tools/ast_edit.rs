@@ -6,6 +6,7 @@ use crate::{
 	args::{ensure_only_keys, required_nonempty_str, truncate_head},
 	diff::{diff_lines_from_ops, diff_ops, numbered_diff, numbered_diff_from_ops},
 	domain::{ApiError, ErrorCode, Result},
+	edit_core::publish_snapshot,
 	ports::{
 		AstEditPreview, BoundedFile, Tool, ToolContext, ToolExecution, is_cancelled, stable_text_hash,
 	},
@@ -552,6 +553,7 @@ pub(crate) async fn execute_ast_edit_resolve(
 			.await
 		{
 			Ok(()) => {
+				publish_snapshot(ctx.snapshots.as_ref(), ctx.workspace.root(), &file.path, &file.after);
 				applied.push(file.path.clone());
 				let (file_diff, _) = numbered_diff(&file.before, &file.after);
 				if !file_diff.is_empty() {

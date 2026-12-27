@@ -528,6 +528,39 @@ fn applied_or_noop(text: &DecodedText, candidate: &Candidate) -> Result<DecodedT
 	Ok(next)
 }
 
+/// Bounded actual-file excerpt included in a zero-match replace error so the
+/// caller sees the real text instead of only the attempted `old`.
+const NOT_FOUND_FRAGMENT_MAX_LINES: usize = 20;
+const NOT_FOUND_FRAGMENT_MAX_CHARS: usize = 1024;
+
+fn not_found_fragment(lines: &[String]) -> Option<String> {
+	let mut fragment = String::new();
+	let mut used = 0usize;
+	for (index, line) in lines.iter().take(NOT_FOUND_FRAGMENT_MAX_LINES).enumerate() {
+		let row = format!("{}|{}", index + 1, line);
+		let separator = usize::from(!fragment.is_empty());
+		let row_chars = row.chars().count();
+		if used + separator + row_chars > NOT_FOUND_FRAGMENT_MAX_CHARS {
+			let remaining = NOT_FOUND_FRAGMENT_MAX_CHARS.saturating_sub(used + separator);
+			if separator == 1 {
+				fragment.push('\n');
+			}
+			fragment.extend(row.chars().take(remaining));
+			fragment.push_str("\n… [fragment truncated]");
+			return Some(fragment);
+		}
+		if separator == 1 {
+			fragment.push('\n');
+		}
+		fragment.push_str(&row);
+		used += separator + row_chars;
+	}
+	if lines.len() > NOT_FOUND_FRAGMENT_MAX_LINES {
+		fragment.push_str("\n… [fragment truncated]");
+	}
+	(!fragment.is_empty()).then_some(fragment)
+}
+
 /// Apply one `old` → `new` replacement through the ladder.
 pub(crate) fn apply_replace_once(text: &DecodedText, old: &str, new: &str) -> Result<DecodedText> {
 	if old.is_empty() {
@@ -583,10 +616,14 @@ pub(crate) fn apply_replace_once(text: &DecodedText, old: &str, new: &str) -> Re
 		FuzzyOutcome::Miss => {},
 	}
 
-	Err(ApiError::new(
-		ErrorCode::NotFound,
+	let mut message = String::from(
 		"old text not found: no match in file (tried exact, trailing-space, uniform-indent, fuzzy)",
-	))
+	);
+	if let Some(fragment) = not_found_fragment(&lines) {
+		message.push_str("\n\nActual file fragment:\n");
+		message.push_str(&fragment);
+	}
+	Err(ApiError::new(ErrorCode::NotFound, message))
 }
 
 /// Apply a whole replace batch in memory: each entry sees the
@@ -677,6 +714,24 @@ mod tests {
 		let error = apply_replace_once(&decoded, "missing", "y").expect_err("not found");
 		assert_eq!(error.code, ErrorCode::NotFound);
 		assert!(error.message.contains("not found"), "{}", error.message);
+		assert!(error.message.contains("Actual file fragment"), "{}", error.message);
+		assert!(error.message.contains("1|a"), "{}", error.message);
+	}
+
+	#[test]
+	fn zero_match_error_includes_bounded_file_fragment() {
+		let body: String = (1..=100).map(|index| format!("line-{index}\n")).collect();
+		let decoded = DecodedText::decode(&body).expect("d");
+		let error = apply_replace_once(&decoded, "missing", "y").expect_err("not found");
+		assert!(error.message.contains("1|line-1"), "{}", error.message);
+		assert!(error.message.contains("20|line-20"), "{}", error.message);
+		assert!(!error.message.contains("21|line-21"), "{}", error.message);
+		assert!(error.message.contains("fragment truncated"), "{}", error.message);
+		let long = "x".repeat(5000);
+		let decoded = DecodedText::decode(&format!("{long}\n")).expect("d");
+		let error = apply_replace_once(&decoded, "missing", "y").expect_err("not found");
+		assert!(error.message.chars().count() < 2000, "{}", error.message.chars().count());
+		assert!(error.message.contains("fragment truncated"), "{}", error.message);
 	}
 
 	#[test]

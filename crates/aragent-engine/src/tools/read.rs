@@ -8,9 +8,15 @@ use crate::{
 		split_path_list_escaped, truncate_head,
 	},
 	domain::{ApiError, Result},
+	edit_core::{
+		EditMode,
+		hashline::snapshot::{format_header, snapshot_key},
+		text::DecodedText,
+	},
 	ports::{
-		LineRange, Tool, ToolConcurrency, ToolContext, ToolExecution, is_cancelled,
-		parse_line_ranges, validate_read_range,
+		BoundedFile, LineRange, ReadRangesResult, Tool, ToolConcurrency, ToolContext, ToolExecution,
+		is_cancelled, parse_line_ranges, read_window, slice_read_ranges, slice_read_text,
+		validate_read_range,
 	},
 };
 
@@ -261,63 +267,167 @@ fn read_details(display_targets: &[String], notes: &[String]) -> Value {
 	details
 }
 
+struct PendingSnapshot {
+	key:        String,
+	raw:        String,
+	normalized: String,
+}
+
 struct OneRead {
-	content: String,
-	display: String,
-	note:    Option<String>,
+	content:  String,
+	display:  String,
+	note:     Option<String>,
+	/// Parallel to `content.lines()`: source line number for each
+	/// displayed whole source line, `None` for header/notice rows.
+	line_map: Vec<Option<u32>>,
+	snapshot: Option<PendingSnapshot>,
+}
+
+struct MultiPiece {
+	content:  String,
+	line_map: Vec<Option<u32>>,
+	snapshot: Option<PendingSnapshot>,
+}
+
+fn render_window(
+	raw: &str,
+	offset: Option<i64>,
+	limit: Option<usize>,
+) -> Result<(String, Vec<Option<u32>>)> {
+	let text = slice_read_text(raw, offset, limit)?;
+	if offset.is_none() && limit.is_none() {
+		let line_count = u32::try_from(raw.lines().count()).unwrap_or(u32::MAX);
+		return Ok((text, (1..=line_count).map(Some).collect()));
+	}
+	let total = raw.split_inclusive('\n').count();
+	let (skip, take) = read_window(total, offset, limit)?;
+	if skip >= total {
+		return Ok((text, vec![None; text.lines().count()]));
+	}
+	let displayed = text.lines().count().min(take);
+	let line_map = (0..displayed)
+		.map(|index| u32::try_from(skip + 1 + index).ok())
+		.collect();
+	Ok((text, line_map))
+}
+
+fn render_ranges(result: &ReadRangesResult) -> (String, Option<String>, Vec<Option<u32>>) {
+	let mut lines: Vec<String> = Vec::new();
+	let mut line_map: Vec<Option<u32>> = Vec::new();
+	let mut notices: Vec<String> = Vec::new();
+	for slice in &result.slices {
+		let range = slice.range;
+		if range.start > result.total_lines {
+			notices.push(format!(
+				"[Range {range} is beyond end of file ({} lines total); skipped]",
+				result.total_lines
+			));
+			continue;
+		}
+		if slice.content.is_empty() {
+			continue;
+		}
+		for (index, segment) in slice.content.split_inclusive('\n').enumerate() {
+			let line = segment.strip_suffix('\n').unwrap_or(segment);
+			let line = line.strip_suffix('\r').unwrap_or(line);
+			let number = range.start + index;
+			lines.push(format!("{number}|{line}"));
+			line_map.push(u32::try_from(number).ok());
+		}
+	}
+	for notice in &notices {
+		lines.push(notice.clone());
+		line_map.push(None);
+	}
+	let note = if notices.is_empty() {
+		None
+	} else {
+		Some(notices.join("\n"))
+	};
+	(lines.join("\n"), note, line_map)
+}
+
+/// Number of whole lines from the start of `full` that survived
+/// `truncate_head`. A partial single-line fallback matches no full line.
+fn emitted_whole_lines(full: &str, truncated_out: &str, truncated: bool) -> usize {
+	if !truncated {
+		return full.lines().count();
+	}
+	let Some((head, _footer)) = truncated_out.rsplit_once('\n') else {
+		return 0;
+	};
+	full
+		.lines()
+		.zip(head.lines())
+		.take_while(|(expected, emitted)| expected == emitted)
+		.count()
+}
+
+fn record_read_snapshot(ctx: &ToolContext<'_>, snapshot: &PendingSnapshot, seen: &[u32]) {
+	ctx.snapshots.record_with_raw(
+		&snapshot.key,
+		snapshot.raw.as_bytes(),
+		&snapshot.normalized,
+		Some(seen),
+	);
 }
 
 async fn read_one(ctx: &ToolContext<'_>, target: &ParsedTarget) -> Result<OneRead> {
+	if ctx.edit_settings.mode == EditMode::Hashline
+		&& let Ok(BoundedFile::Whole(raw)) = ctx
+			.workspace
+			.read_whole_cancelled(&target.path, ctx.cancel.clone())
+			.await
+		&& let Ok(decoded) = DecodedText::decode(&raw)
+	{
+		let normalized = decoded.to_lf_string();
+		let tag = decoded.content_tag();
+		let (body, note, mut line_map) = match &target.kind {
+			TargetKind::Window { offset, limit } => {
+				let (text, line_map) = render_window(&raw, *offset, *limit)?;
+				(text, None, line_map)
+			},
+			TargetKind::Ranges(ranges) => {
+				let result = slice_read_ranges(&raw, ranges)?;
+				render_ranges(&result)
+			},
+		};
+		let header = format_header(&target.path, &tag);
+		let content = format!("{header}\n{body}");
+		line_map.insert(0, None);
+		return Ok(OneRead {
+			content,
+			display: target.display_spec(),
+			note,
+			line_map,
+			snapshot: Some(PendingSnapshot {
+				key: snapshot_key(ctx.workspace.root(), &target.path),
+				raw,
+				normalized,
+			}),
+		});
+	}
 	match &target.kind {
 		TargetKind::Window { offset, limit } => {
 			let text = ctx
 				.workspace
 				.read_text_cancelled(&target.path, *offset, *limit, ctx.cancel.clone())
 				.await?;
-			Ok(OneRead { content: text, display: target.display_spec(), note: None })
+			Ok(OneRead {
+				content:  text,
+				display:  target.display_spec(),
+				note:     None,
+				line_map: Vec::new(),
+				snapshot: None,
+			})
 		},
 		TargetKind::Ranges(ranges) => {
 			let result = ctx
 				.workspace
 				.read_ranges_cancelled(&target.path, ranges, ctx.cancel.clone())
 				.await?;
-			let mut blocks: Vec<String> = Vec::new();
-			let mut notices: Vec<String> = Vec::new();
-			for slice in &result.slices {
-				let range = slice.range;
-				if range.start > result.total_lines {
-					notices.push(format!(
-						"[Range {range} is beyond end of file ({} lines total); skipped]",
-						result.total_lines
-					));
-					continue;
-				}
-				if slice.content.is_empty() {
-					continue;
-				}
-				let mut lines: Vec<String> = Vec::new();
-				for (index, segment) in slice.content.split_inclusive('\n').enumerate() {
-					let line = segment.strip_suffix('\n').unwrap_or(segment);
-					let line = line.strip_suffix('\r').unwrap_or(line);
-					lines.push(format!("{}|{line}", range.start + index));
-				}
-				if !lines.is_empty() {
-					blocks.push(lines.join("\n"));
-				}
-			}
-			let mut content = blocks.join("\n");
-			for notice in &notices {
-				if !content.is_empty() {
-					content.push('\n');
-				}
-				content.push_str(notice);
-			}
-			let note = if notices.is_empty() {
-				None
-			} else {
-				Some(notices.join("\n"))
-			};
-			Ok(OneRead { content, display: target.display_spec(), note })
+			let (content, note, line_map) = render_ranges(&result);
+			Ok(OneRead { content, display: target.display_spec(), note, line_map, snapshot: None })
 		},
 	}
 }
@@ -376,6 +486,16 @@ impl Tool for ReadTool {
 			if targets.len() == 1 {
 				let one = read_one(ctx, &targets[0]).await?;
 				let (content, truncated) = truncate_head(&one.content, ctx.limits.max_output_bytes);
+				if let Some(snapshot) = one.snapshot.as_ref() {
+					let emitted = emitted_whole_lines(&one.content, &content, truncated);
+					let seen: Vec<u32> = one
+						.line_map
+						.iter()
+						.take(emitted)
+						.filter_map(|line| *line)
+						.collect();
+					record_read_snapshot(ctx, snapshot, &seen);
+				}
 				let notes: Vec<String> = one.note.into_iter().collect();
 				let details = read_details(std::slice::from_ref(&one.display), &notes);
 				return Ok(ToolExecution::success(content, truncated).with_details(Some(details)));
@@ -390,7 +510,8 @@ impl Tool for ReadTool {
 					.join(", ")
 			);
 			let mut notes = vec![notice.clone()];
-			let mut contents = vec![notice];
+			let mut pieces =
+				vec![MultiPiece { content: notice, line_map: vec![None], snapshot: None }];
 			let mut displays: Vec<String> = Vec::with_capacity(targets.len());
 			let mut first_error: Option<ApiError> = None;
 			for target in &targets {
@@ -402,13 +523,21 @@ impl Tool for ReadTool {
 						if let Some(note) = &one.note {
 							notes.push(note.clone());
 						}
-						contents.push(one.content);
+						pieces.push(MultiPiece {
+							content:  one.content,
+							line_map: one.line_map,
+							snapshot: one.snapshot,
+						});
 						displays.push(one.display);
 					},
 					Err(error) => {
 						let message = format!("Could not read {}: {}", target.raw, error.message);
 						notes.push(message.clone());
-						contents.push(format!("[{message}]"));
+						pieces.push(MultiPiece {
+							content:  format!("[{message}]"),
+							line_map: vec![None],
+							snapshot: None,
+						});
 						displays.push(target.display_spec());
 						if first_error.is_none() {
 							first_error = Some(error);
@@ -416,8 +545,28 @@ impl Tool for ReadTool {
 					},
 				}
 			}
-			let (content, truncated) =
-				truncate_head(&contents.join("\n\n"), ctx.limits.max_output_bytes);
+			let contents: Vec<&str> = pieces.iter().map(|piece| piece.content.as_str()).collect();
+			let full = contents.join("\n\n");
+			let (content, truncated) = truncate_head(&full, ctx.limits.max_output_bytes);
+			let total_emitted = emitted_whole_lines(&full, &content, truncated);
+			let mut cursor = 0usize;
+			for (index, piece) in pieces.iter().enumerate() {
+				if let Some(snapshot) = piece.snapshot.as_ref() {
+					let start_line = full[..cursor].bytes().filter(|byte| *byte == b'\n').count();
+					let within = total_emitted
+						.saturating_sub(start_line)
+						.min(piece.line_map.len());
+					let seen: Vec<u32> = piece.line_map[..within]
+						.iter()
+						.filter_map(|line| *line)
+						.collect();
+					record_read_snapshot(ctx, snapshot, &seen);
+				}
+				cursor += piece.content.len();
+				if index + 1 < pieces.len() {
+					cursor += 2;
+				}
+			}
 			let details = read_details(&displays, &notes);
 			let mut execution = ToolExecution::success(content, truncated).with_details(Some(details));
 			if let Some(error) = first_error {
@@ -438,9 +587,10 @@ mod tests {
 	use super::*;
 	use crate::{
 		domain::ErrorCode,
+		edit_core::{EditMode, EditSettings, hashline::hash::compute_file_hash},
 		ports::{
-			AstGrepOutput, FileSearch, GlobOutput, GrepOutput, GrepRequest, ToolLimits, Workspace,
-			slice_read_text,
+			AstGrepOutput, BoundedFile, FileSearch, GlobOutput, GrepOutput, GrepRequest, ToolLimits,
+			WHOLE_FILE_READ_LIMIT, Workspace, slice_read_text,
 		},
 	};
 
@@ -453,6 +603,28 @@ mod tests {
 			.validate(&args, 0)
 			.expect_err("must be rejected")
 			.message
+	}
+
+	fn hashline_ctx(mut ctx: ToolContext<'static>) -> ToolContext<'static> {
+		ctx.edit_settings =
+			EditSettings { mode: EditMode::Hashline, enforce_seen_lines: false };
+		ctx
+	}
+
+	fn assert_snapshot_header(line: &str, path: &str) -> String {
+		let inner = line
+			.strip_prefix('[')
+			.and_then(|line| line.strip_suffix(']'))
+			.expect("bracketed snapshot header");
+		let (header_path, tag) = inner.split_once('#').expect("hash separator");
+		assert_eq!(header_path, path);
+		assert_eq!(tag.len(), 4, "4-hex tag: {tag}");
+		assert!(
+			tag.bytes()
+				.all(|byte| matches!(byte, b'0'..=b'9' | b'A'..=b'F')),
+			"uppercase hex tag: {tag}"
+		);
+		tag.to_string()
 	}
 
 	struct MemoryWorkspace {
@@ -763,5 +935,229 @@ mod tests {
 			.await
 			.expect_err("single failure stays an Err");
 		assert_eq!(error.message, "file not found");
+	}
+
+	#[tokio::test]
+	async fn replace_mode_reads_emit_no_header_or_snapshot() {
+		let ctx = test_ctx(&[("a.txt", "one\ntwo\n")]);
+		let result = ReadTool
+			.execute(&ctx, json!({"path": "a.txt"}))
+			.await
+			.expect("read");
+		assert_eq!(result.content.as_deref(), Some("one\ntwo\n"));
+		assert!(ctx.snapshots.head("a.txt").is_none());
+	}
+
+	#[tokio::test]
+	async fn hashline_read_emits_snapshot_header_with_known_tag() {
+		let ctx = hashline_ctx(test_ctx(&[("a.txt", "a\nb\n")]));
+		let result = ReadTool
+			.execute(&ctx, json!({"path": "a.txt"}))
+			.await
+			.expect("read");
+		assert!(result.ok, "error: {:?}", result.error);
+		let content = result.content.expect("content");
+		assert_eq!(content, "[a.txt#9A46]\na\nb\n");
+		let tag = assert_snapshot_header(content.lines().next().expect("header"), "a.txt");
+		assert_eq!(tag, "9A46");
+		let snapshot = ctx.snapshots.head("a.txt").expect("snapshot");
+		assert_eq!(snapshot.hash, "9A46");
+		assert_eq!(snapshot.text, "a\nb\n");
+		assert_eq!(snapshot.raw_bytes(), Some(b"a\nb\n".as_slice()));
+		assert_eq!(snapshot.seen_lines.expect("seen lines").ranges(), &[(1, 2)]);
+	}
+
+	#[tokio::test]
+	async fn hashline_read_preserves_exact_raw_bytes_for_bom_crlf() {
+		let raw = "\u{feff}a\r\nb\r\n";
+		let ctx = hashline_ctx(test_ctx(&[("f.txt", raw)]));
+		let result = ReadTool
+			.execute(&ctx, json!({"path": "f.txt"}))
+			.await
+			.expect("read");
+		let content = result.content.expect("content");
+		assert_eq!(content, format!("[f.txt#9A46]\n{raw}"));
+		let snapshot = ctx.snapshots.head("f.txt").expect("snapshot");
+		assert_eq!(snapshot.text, "a\nb\n");
+		assert_eq!(snapshot.raw_bytes(), Some(raw.as_bytes()));
+		assert_eq!(snapshot.seen_lines.expect("seen lines").ranges(), &[(1, 2)]);
+	}
+
+	#[tokio::test]
+	async fn hashline_range_and_multi_target_reads_record_displayed_lines() {
+		let ctx = hashline_ctx(test_ctx(&[
+			("a.txt", "one\ntwo\nthree\n"),
+			("b.txt", "alpha\nbeta\ngamma\n"),
+		]));
+		let ranged = ReadTool
+			.execute(&ctx, json!({"path": "a.txt:2-3"}))
+			.await
+			.expect("range read");
+		let content = ranged.content.expect("content");
+		let tag = assert_snapshot_header(content.lines().next().expect("header"), "a.txt");
+		assert_eq!(tag, compute_file_hash("one\ntwo\nthree\n"));
+		assert_eq!(content, format!("[a.txt#{tag}]\ntwo\nthree\n"));
+		assert_eq!(
+			ctx.snapshots
+				.head("a.txt")
+				.expect("a snapshot")
+				.seen_lines
+				.expect("seen")
+				.ranges(),
+			&[(2, 3)]
+		);
+
+		let multi = ReadTool
+			.execute(&ctx, json!({"path": "a.txt;b.txt:2"}))
+			.await
+			.expect("multi-target read");
+		let content = multi.content.expect("content");
+		let headers: Vec<&str> = content
+			.lines()
+			.filter(|line| line.starts_with('['))
+			.collect();
+		assert_eq!(headers.len(), 2, "one header per target: {content}");
+		assert_snapshot_header(headers[0], "a.txt");
+		assert_snapshot_header(headers[1], "b.txt");
+		assert_eq!(
+			ctx.snapshots
+				.head("a.txt")
+				.expect("a snapshot")
+				.seen_lines
+				.expect("seen")
+				.ranges(),
+			&[(1, 3)]
+		);
+		assert_eq!(
+			ctx.snapshots
+				.head("b.txt")
+				.expect("b snapshot")
+				.seen_lines
+				.expect("seen")
+				.ranges(),
+			&[(2, 2)]
+		);
+	}
+
+	#[tokio::test]
+	async fn hashline_truncated_read_marks_only_emitted_lines_seen() {
+		let mut ctx = hashline_ctx(test_ctx(&[("a.txt", "one\ntwo\nthree\nfour\nfive\n")]));
+		let tag = compute_file_hash("one\ntwo\nthree\nfour\nfive\n");
+		let header = format!("[a.txt#{tag}]");
+		ctx.limits.max_output_bytes = header.len() + (1 + "one".len()) + (1 + "two".len());
+		let result = ReadTool
+			.execute(&ctx, json!({"path": "a.txt"}))
+			.await
+			.expect("truncated read");
+		assert!(result.truncated, "output must carry the truncation footer");
+		let content = result.content.expect("content");
+		assert!(content.starts_with(&header), "{content}");
+		assert!(content.contains("… [truncated"), "{content}");
+		assert!(!content.contains("three"), "line 3 was not emitted: {content}");
+		let seen = ctx
+			.snapshots
+			.head("a.txt")
+			.expect("snapshot")
+			.seen_lines
+			.expect("seen");
+		assert_eq!(seen.ranges(), &[(1, 2)], "only emitted lines are seen");
+	}
+
+	#[tokio::test]
+	async fn hashline_multi_target_truncation_never_marks_unemitted_lines_seen() {
+		let mut ctx = hashline_ctx(test_ctx(&[("a.txt", "one\ntwo\n"), ("b.txt", "alpha\nbeta\n")]));
+		let a_tag = compute_file_hash("one\ntwo\n");
+		let b_tag = compute_file_hash("alpha\nbeta\n");
+		let notice = "Note: interpreted as 2 paths: a.txt, b.txt";
+		let a_piece = format!("[a.txt#{a_tag}]\none\ntwo\n");
+		let b_piece = format!("[b.txt#{b_tag}]\nalpha\nbeta\n");
+		let full = format!("{notice}\n\n{a_piece}\n\n{b_piece}");
+		let keep = format!("{notice}\n\n{a_piece}\n\n[b.txt#{b_tag}]");
+		assert!(full.starts_with(&keep), "fixture prefix");
+		ctx.limits.max_output_bytes = keep.len();
+		let result = ReadTool
+			.execute(&ctx, json!({"path": "a.txt;b.txt"}))
+			.await
+			.expect("truncated multi read");
+		assert!(result.truncated, "truncated");
+		assert_eq!(
+			ctx.snapshots
+				.head("a.txt")
+				.expect("a snapshot")
+				.seen_lines
+				.expect("seen")
+				.ranges(),
+			&[(1, 2)]
+		);
+		let b_snapshot = ctx.snapshots.head("b.txt").expect("b snapshot");
+		assert_eq!(b_snapshot.raw_bytes(), Some(b"alpha\nbeta\n".as_slice()));
+		assert_eq!(
+			b_snapshot.seen_lines, None,
+			"only b's header was emitted, so no source line is seen"
+		);
+	}
+
+	enum WholeMode {
+		TooLarge,
+		NotUtf8,
+	}
+
+	struct FallbackWorkspace {
+		raw:  String,
+		mode: WholeMode,
+	}
+
+	#[async_trait]
+	impl Workspace for FallbackWorkspace {
+		async fn read_text(
+			&self,
+			_path: &str,
+			offset: Option<i64>,
+			limit: Option<usize>,
+		) -> Result<String> {
+			slice_read_text(&self.raw, offset, limit)
+		}
+
+		async fn write_text(&self, _path: &str, _content: &str) -> Result<()> {
+			Err(ApiError::internal("unused"))
+		}
+
+		async fn edit_text(&self, _path: &str, _old: &str, _new: &str) -> Result<()> {
+			Err(ApiError::internal("unused"))
+		}
+
+		async fn read_whole(&self, _path: &str) -> Result<BoundedFile> {
+			match self.mode {
+				WholeMode::TooLarge => Ok(BoundedFile::TooLarge { limit: WHOLE_FILE_READ_LIMIT }),
+				WholeMode::NotUtf8 => Err(ApiError::invalid_request("file is not valid UTF-8")),
+			}
+		}
+	}
+
+	fn fallback_ctx(raw: &str, mode: WholeMode) -> ToolContext<'static> {
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		std::mem::forget(_tx);
+		let mut ctx = ToolContext::new(
+			Arc::new(FallbackWorkspace { raw: raw.to_string(), mode }),
+			Arc::new(FakeFileSearch),
+			rx,
+			ToolLimits::new(64 * 1024, 1_048_576),
+		);
+		ctx.edit_settings =
+			EditSettings { mode: EditMode::Hashline, enforce_seen_lines: false };
+		ctx
+	}
+
+	#[tokio::test]
+	async fn hashline_read_falls_back_without_header_on_too_large_or_non_utf8() {
+		for mode in [WholeMode::TooLarge, WholeMode::NotUtf8] {
+			let ctx = fallback_ctx("alpha\nbeta\n", mode);
+			let result = ReadTool
+				.execute(&ctx, json!({"path": "a.txt"}))
+				.await
+				.expect("fallback read");
+			assert_eq!(result.content.as_deref(), Some("alpha\nbeta\n"));
+			assert!(ctx.snapshots.head("a.txt").is_none(), "no snapshot on fallback");
+		}
 	}
 }
