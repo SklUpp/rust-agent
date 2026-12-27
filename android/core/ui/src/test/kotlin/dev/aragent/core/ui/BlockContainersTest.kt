@@ -73,9 +73,17 @@ class BlockContainersTest {
     }
 
     @Test
-    fun viewerPaddingReservesTouchTargetOnlyWithViewer() {
-        assertEquals(48.dp, blockViewerEndPadding(hasViewer = true, touchTarget = 48.dp))
-        assertEquals(0.dp, blockViewerEndPadding(hasViewer = false, touchTarget = 48.dp))
+    fun viewerPaddingReservesShrunkBadgeOnlyWithViewer() {
+        val badge = blockViewerBadgeSize(AragentDimensTokens.iconSm, BlockViewerBadgePadding)
+        assertEquals(22.dp, badge)
+        assertEquals(
+            badge + BlockViewerBadgeGap,
+            blockViewerEndPadding(hasViewer = true, badgeSize = badge, gap = BlockViewerBadgeGap),
+        )
+        assertEquals(
+            0.dp,
+            blockViewerEndPadding(hasViewer = false, badgeSize = badge, gap = BlockViewerBadgeGap),
+        )
     }
 
     @Test

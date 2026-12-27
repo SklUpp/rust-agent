@@ -161,7 +161,8 @@ class ToolCardQaTest {
         assertEquals("x in src", expandedInputText("ast_grep", p))
 
         val grep = presentation("grep", """{"pattern":"foo","path":"src"}""", output = "*1|hit")
-        assertEquals("", expandedInputText("grep", grep))
+        assertEquals("foo in src", grep.targetLine)
+        assertEquals("foo in src", expandedInputText("grep", grep))
 
         val noPath = presentation("ast_grep", """{"pat":"x"}""", output = "*1|hit")
         assertEquals(listOf("x"), noPath.headerSegments)

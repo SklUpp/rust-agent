@@ -407,13 +407,13 @@ private fun AnnotatedString.Builder.appendInlineSegment(
                             color = codeFg,
                         ),
                     ) {
-                        // Thin spaces inside the span give the pill its
-                        // horizontal padding (SpanStyle backgrounds have
-                        // no padding/rounding); the span lineHeight keeps
-                        // wrapped inline-code lines from colliding.
-                        append(" ")
+                        // Narrow spaces inside the span give the pill its
+                        // horizontal padding without widening gaps before
+                        // punctuation (SpanStyle backgrounds have no
+                        // padding/rounding).
+                        append('\u2009')
                         append(text.substring(i + 1, end))
-                        append(" ")
+                        append('\u2009')
                     }
                     i = end + 1
                 } else {

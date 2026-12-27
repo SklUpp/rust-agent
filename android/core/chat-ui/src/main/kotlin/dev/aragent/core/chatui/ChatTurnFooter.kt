@@ -12,7 +12,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -337,12 +336,6 @@ private fun TurnMetricsRow(
     val detailSegments = segments.filter { it.key in detailKeys }
     val description = (collapsedSegments + detailSegments).joinToString(", ") { it.description }
     val metricsScrollState = rememberScrollState()
-    LaunchedEffect(metricsScrollState.maxValue) {
-        // Start scrolled to the end: under overflow the rate (last
-        // segment) stays visible instead of clipped off the right edge;
-        // earlier segments remain reachable by horizontal scroll.
-        metricsScrollState.scrollTo(metricsScrollState.maxValue)
-    }
     Column(modifier = modifier, horizontalAlignment = Alignment.End) {
         if (collapsedSegments.isNotEmpty()) {
             Box(

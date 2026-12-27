@@ -65,6 +65,39 @@ internal fun segmentStartTruncate(path: String, fits: (String) -> Boolean): Stri
     }
     return "…/" + segments.last()
 }
+
+/** Segment-based start truncation with an extension-preserving fallback:
+ *  when the last segment alone cannot fit (even `…/name` overflows),
+ *  middle-truncate that filename via [middleTruncate] so the extension
+ *  stays visible; otherwise keep [segmentStartTruncate] behavior. */
+internal fun segmentStartTruncateKeepingExtension(
+    path: String,
+    fits: (String) -> Boolean,
+): String {
+    val segmented = segmentStartTruncate(path, fits)
+    if (fits(segmented)) return segmented
+    val hasDirs = path.contains('/')
+    val last = path.substringAfterLast('/')
+    val extensionLen = last.lastIndexOf('.').takeIf { it > 0 && it < last.length - 1 }
+        ?.let { last.length - it } ?: 0
+    val minChars = if (extensionLen > 0) extensionLen + 2 else 4
+    if (last.length <= minChars) return segmented
+    val prefix = if (hasDirs) "…/" else ""
+    var low = minChars
+    var high = last.length - 1
+    var best = segmented
+    while (low <= high) {
+        val mid = (low + high) / 2
+        val candidate = prefix + middleTruncate(last, mid)
+        if (fits(candidate)) {
+            best = candidate
+            low = mid + 1
+        } else {
+            high = mid - 1
+        }
+    }
+    return best
+}
 /** Workspace root for display-relative paths in tool headers; "" = unknown. */
 val LocalWorkspaceRoot = compositionLocalOf { "" }
 
@@ -402,6 +435,14 @@ internal fun stripAstEditSectionHeaders(text: String): String {
     }
     if (!droppedAny) return text
     return kept.dropWhile { it.isBlank() }.dropLastWhile { it.isBlank() }.joinToString("\n")
+}
+
+/** True when [text] carries only success tokens (`ok`, one per line,
+ *  blank separators ignored): single write/edit returns `ok`, batch edit
+ *  returns `ok\n\nok`. */
+private fun isOkOnlyOutput(text: String): Boolean {
+    val lines = text.lineSequence().filter { it.isNotBlank() }.toList()
+    return lines.isNotEmpty() && lines.all { it.trim().equals("ok", ignoreCase = true) }
 }
 
 /** Drop successful `apply_patch` per-op lines (`add <path>: ok`, …) from
@@ -787,7 +828,7 @@ internal fun buildToolPresentation(
         tool.partialOutput
     } else if (
         (toolName == "write" || toolName == "edit") &&
-            tool.output.trim().equals("ok", ignoreCase = true)
+            isOkOnlyOutput(tool.output)
     ) {
         ""
     } else {
@@ -1641,13 +1682,10 @@ internal fun collapsedContainerText(toolName: String, presentation: ToolPresenta
  *  tools; the payload ([ToolPresentation.argsText]) for write/think/
  *  eval-style tools when present; else the full target line (fallback
  *  collapsed input). Facts stay in the header row, never duplicated
- *  here. `ast_grep` returns its full target line so the expanded
+ *  here. `grep`/`ast_grep` return their full target line so the expanded
  *  Input wraps at full width instead of re-showing the ellipsized
- *  collapsed preview (norm §1.1); plain `grep` keeps returning ""
- *  (its preview never restates expanded). */
+ *  collapsed preview (norm §1.1). */
 internal fun expandedInputText(toolName: String, presentation: ToolPresentation): String {
-    val canonical = toolIdentity(toolName).canonicalName
-    if (canonical == "grep") return ""
     if (ToolRendererRegistry.specFor(toolName).commandMode != ToolCommandMode.None &&
         presentation.fullCommand.isNotBlank()
     ) {
@@ -1750,18 +1788,43 @@ internal fun detailsDiffLines(root: JsonValue.Obj?): List<DiffLine>? {
         NUMBERED_DIFF_ROW_REGEX.containsMatchIn(line)
     fun startsHunk(line: String?): Boolean =
         line != null && (line.startsWith("@@") || isNumberedDiffRow(line))
+    fun isBarePathHeader(index: Int, line: String): Boolean {
+        if (line.isBlank() || line.startsWith("@@") || line == "…") return false
+        val first = line[0]
+        if (first == '+' || first == '-' || first == ' ') return false
+        // A bare `<path>` line from apply_patch's aggregate diff opens a
+        // file section (start of diff or after a blank separator) and is
+        // immediately followed by that file's first hunk/numbered row.
+        val prev = allLines.getOrNull(index - 1)
+        if (!(index == 0 || prev.isNullOrBlank() || (prev != null && isFileHeader(prev)))) return false
+        val next = allLines.getOrNull(index + 1)
+        return startsHunk(next) || (next != null && isFileHeader(next))
+    }
     val rawLines = allLines.filterIndexed { index, line ->
-        if (!isFileHeader(line)) {
-            true
-        } else {
-            // Only the immediate next line or a directly following header
-            // pair can be a file header; scanning an unbounded run would
-            // swallow a mid-hunk content line that starts with `--- `
-            // right before the next file's actual header pair.
-            val next = allLines.getOrNull(index + 1)
-            val next2 = allLines.getOrNull(index + 2)
-            val stripped = startsHunk(next) || (next != null && isFileHeader(next) && startsHunk(next2))
-            !stripped
+        when {
+            // Leading file headers are unconditional: the card path row
+            // already names the file (apply_patch aggregate diff leads
+            // with a bare `<path>` line; unified diffs lead `---`/`+++`).
+            isFileHeader(line) -> {
+                val onlyHeadersBefore = (0 until index).all { i ->
+                    val prior = allLines[i]
+                    isFileHeader(prior) || isBarePathHeader(i, prior) || prior.isBlank()
+                }
+                if (onlyHeadersBefore) {
+                    false
+                } else {
+                    // Only the immediate next line or a directly following header
+                    // pair can be a file header; scanning an unbounded run would
+                    // swallow a mid-hunk content line that starts with `--- `
+                    // right before the next file's actual header pair.
+                    val next = allLines.getOrNull(index + 1)
+                    val next2 = allLines.getOrNull(index + 2)
+                    val stripped = startsHunk(next) || (next != null && isFileHeader(next) && startsHunk(next2))
+                    !stripped
+                }
+            }
+            isBarePathHeader(index, line) -> false
+            else -> true
         }
     }
     if (rawLines.isEmpty()) return null
@@ -1824,6 +1887,9 @@ private fun collapsedInputLine(
         "read", "write", "glob", "grep", "ast_grep" -> toolTargetSummary(toolName, args)
             ?: partialStringField(tool.argsPreview, *pathKeys, "pattern", "pat", "query")
             ?: partialStringField(tool.args, *pathKeys, "pattern", "pat", "query")
+        "git" -> verbatimStringArg(args, "op")
+            ?: partialStringField(tool.args, "op")
+            ?: partialStringField(tool.argsPreview, "op")
         else -> toolTargetSummary(toolName, args)
             ?: args?.entries?.firstOrNull()?.let { "${it.key}: ${inlineValue(it.value)}" }
             ?: partialStringField(tool.args, "path", "pattern", "query", "pat")

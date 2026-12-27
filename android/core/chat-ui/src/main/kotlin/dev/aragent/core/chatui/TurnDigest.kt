@@ -68,24 +68,28 @@ internal data class TurnDigest(
 )
 
 /**
- * Digest header text from already-pluralized resource segments,
- * prototype-exact (renderSandbox headerText): collapsed shows
- * "N actions | <last tool>" ([TurnDigest.currentToolName]);
- * expanded shows "N actions" plus the files-changed segment only
- * when [filesChangedLabel] is non-null (filesChanged > 0).
- * Running/active state affects only the stripe color, never text.
+ * Digest header text from already-pluralized resource segments:
+ * collapsed shows "N actions | <last tool>" ([TurnDigest.currentToolName]);
+ * expanded shows "N actions" plus the files-changed segment only when
+ * [filesChangedLabel] is non-null (filesChanged > 0). Optional
+ * [processedFilesLabel] and [durationLabel] facts follow the summary
+ * segments in both states, separated by " | ".
  */
 internal fun turnDigestHeaderText(
     digest: TurnDigest,
     actionsLabel: String,
     filesChangedLabel: String?,
     expanded: Boolean,
+    processedFilesLabel: String? = null,
+    durationLabel: String? = null,
 ): String {
     val actions = actionsLabel.takeIf { it.isNotBlank() }
+    val facts = listOfNotNull(processedFilesLabel, durationLabel)
+        .filter { it.isNotBlank() }
     return if (!expanded && digest.currentToolName.isNotBlank()) {
-        listOfNotNull(actions, digest.currentToolName).joinToString(" | ")
+        (listOfNotNull(actions, digest.currentToolName) + facts).joinToString(" | ")
     } else {
-        listOfNotNull(actions, filesChangedLabel).joinToString(" | ")
+        (listOfNotNull(actions, filesChangedLabel) + facts).joinToString(" | ")
     }
 }
 
@@ -311,8 +315,8 @@ internal fun summarizeTurnDigestWithPresentations(
 
 /** Turn-duration pill label: null while running (the live exec pill
  *  ticks; a second ticking pill would flicker). Pure helper kept
- *  for its tests; the header no longer renders time pills
- *  (prototype/QA removal — restoring them needs confirmation). */
+ *  for its tests; the header renders duration as a plain text fact,
+ *  not a pill. */
 internal fun turnPillLabelOf(digest: TurnDigest): String? =
     if (digest.isRunning) null else digest.durationMs?.let { formatDuration(it) }
 
@@ -397,8 +401,9 @@ private fun Modifier.digestGroupStripe(
 /**
  * Digest header row for a run of 2+ tools: summary text
  * (collapsed "N actions | <last tool>", expanded
- * "N actions | <files changed>") and chevron only, per the
- * HTML prototypes. Running affects only the stripe color.
+ * "N actions | <files changed>"), processed-files and duration
+ * facts, and chevron. Failed runs use the error stripe color;
+ * running/active state uses the active stripe color.
  * Flat LazyColumn item (key `digest-header-<turnKey>`); the
  * run's tools are separate [DigestToolRow] items below it,
  * shown only while [expanded] (collapsed by default).
@@ -428,18 +433,19 @@ fun TurnDigestHeaderRow(
     val digestSemiBold = normalizedFontWeight(
         FontWeight.SemiBold, systemFontWeightAdjustment(),
     )
-    // No time pills and no leading icon in the digest head
-    // (HTML prototype; removals only — restoring either needs
-    // explicit confirmation, see report).
+    // Total duration is rendered as a plain header text segment (not a
+    // pill), matching the processed-files fact; no leading icon.
     // §1.5: the header carries no fill and no border — only the 4dp
-    // blue stripe at its left edge (active while any tool in the run
-    // runs, i.e. [TurnDigest.isRunning]; idle once settled). The
-    // stripe is one continuous segment per flat row (extended
-    // across the gaps, see [digestGroupStripe]) so header and
-    // tools read as one list. Per-tool failure signal lives on
-    // each flat card (red title/icon + error rail), not here.
+    // stripe at its left edge: error color when the run failed, active
+    // blue while any tool runs, idle once settled. The stripe is one
+    // continuous segment per flat row (extended across the gaps, see
+    // [digestGroupStripe]) so header and tools read as one list.
     val stripeColors = LocalAragentStripeColors.current
-    val stripeColor = if (digest.isRunning) stripeColors.listActive else stripeColors.listIdle
+    val stripeColor = when (digestKind) {
+        ToolStatusKind.Failed -> stripeColors.errorRail
+        ToolStatusKind.Running -> stripeColors.listActive
+        else -> stripeColors.listIdle
+    }
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -464,6 +470,13 @@ fun TurnDigestHeaderRow(
             contentPadding = PaddingValues(horizontal = LocalAragentSpacingTokens.current.sm),
             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
         ) {
+            val processedFilesCount = (digest.changedFiles + digest.studiedFiles).distinct().size
+            val processedFilesLabel = if (processedFilesCount > 0) {
+                pluralStringResource(R.plurals.tool_read_files_count, processedFilesCount, processedFilesCount)
+            } else {
+                null
+            }
+            val durationLabel = digest.durationMs?.let { formatDuration(it) }
             val headerText = turnDigestHeaderText(
                 digest = digest,
                 actionsLabel = pluralStringResource(R.plurals.turn_digest_actions_count, digest.toolCount, digest.toolCount),
@@ -473,6 +486,8 @@ fun TurnDigestHeaderRow(
                     pluralStringResource(R.plurals.turn_digest_files_changed, digest.changedFiles.size, digest.changedFiles.size)
                 },
                 expanded = expanded,
+                processedFilesLabel = processedFilesLabel,
+                durationLabel = durationLabel,
             )
             // Status colors: failed rows red text only; running and
             // pending render normal/dim text — no warning/error fills.
@@ -560,7 +575,11 @@ fun DigestToolRow(
         ).presentations
     }
     val stripeColors = LocalAragentStripeColors.current
-    val stripeColor = if (groupRunning) stripeColors.listActive else stripeColors.listIdle
+    val stripeColor = when {
+        groupRunning -> stripeColors.listActive
+        toolStatusKind(tool) == ToolStatusKind.Failed -> stripeColors.errorRail
+        else -> stripeColors.listIdle
+    }
     CompositionLocalProvider(
         LocalToolPresentations provides presentations,
         LocalInActionsList provides true,

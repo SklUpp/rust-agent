@@ -76,10 +76,20 @@ internal fun scrollFadeEdges(scrollValuePx: Int, scrollMaxPx: Int): Pair<Boolean
 internal fun blockRoleUsesContainerFill(role: BlockRole): Boolean =
     role == BlockRole.Output
 
-/** End inset reserving the viewer button's touch target so body text never
- *  sits under the overlay button; zero when there is no viewer. */
-internal fun blockViewerEndPadding(hasViewer: Boolean, touchTarget: Dp): Dp =
-    if (hasViewer) touchTarget else 0.dp
+/** Padding inside the visual viewer badge around its icon. */
+internal val BlockViewerBadgePadding = 4.dp
+
+/** Gap between the visual viewer badge and the content end. */
+internal val BlockViewerBadgeGap = 6.dp
+
+/** Visual viewer badge edge: icon plus symmetric horizontal padding. */
+internal fun blockViewerBadgeSize(iconSize: Dp, padding: Dp): Dp =
+    iconSize + padding * 2
+
+/** End inset reserving the visual viewer badge and its gap so body text
+ *  never sits under the overlay badge; zero when there is no viewer. */
+internal fun blockViewerEndPadding(hasViewer: Boolean, badgeSize: Dp, gap: Dp): Dp =
+    if (hasViewer) badgeSize + gap else 0.dp
 
 /** Whether the full-screen viewer affordance shows for a scrollable body:
  *  only when the content actually overflows ([scrollMaxValue] > 0) or the
@@ -234,7 +244,8 @@ fun ScrollableBlockBody(
             if (scrollState.maxValue > 0) initialPositionApplied = true
         }
     }
-    val touchTarget = LocalAragentDimensTokens.current.touchTarget
+    val iconSize = LocalAragentDimensTokens.current.iconSm
+    val badgeSize = blockViewerBadgeSize(iconSize, BlockViewerBadgePadding)
     val scrollModifier = if (nestedScrollGate) {
         Modifier.nestedScroll(rememberThresholdScrollConnection(scrollGate))
     } else {
@@ -270,7 +281,13 @@ fun ScrollableBlockBody(
                         Modifier
                     },
                 )
-                .padding(end = blockViewerEndPadding(showViewer, touchTarget)),
+                .padding(
+                    end = blockViewerEndPadding(
+                        hasViewer = showViewer,
+                        badgeSize = badgeSize,
+                        gap = BlockViewerBadgeGap,
+                    ),
+                ),
             content = content,
         )
         if (scrollState.maxValue > 0) {
@@ -319,8 +336,9 @@ fun ScrollableBlockBody(
 }
 
 /** Full-screen viewer affordance for a block body: the existing
- *  [AragentIcons] OpenInNew glyph on a 48 dp touch target. The caller owns
- *  the [contentDescription] so localized labels stay at the call site. */
+ *  [AragentIcons] OpenInNew glyph in a compact visual badge centered in
+ *  a 48 dp transparent touch box. The caller owns the
+ *  [contentDescription] so localized labels stay at the call site. */
 @Composable
 fun BlockViewerButton(
     onClick: () -> Unit,
@@ -328,19 +346,23 @@ fun BlockViewerButton(
     contentDescription: String? = null,
 ) {
     val badgeShape = RoundedCornerShape(6.dp)
-    Box(
-        modifier = modifier
-            .size(LocalAragentDimensTokens.current.touchTarget)
-            .clip(badgeShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest, badgeShape),
+    val iconSize = LocalAragentDimensTokens.current.iconSm
+    val badgeSize = blockViewerBadgeSize(iconSize, BlockViewerBadgePadding)
+    IconButton(
+        onClick = onClick,
+        modifier = modifier.size(LocalAragentDimensTokens.current.touchTarget),
     ) {
-        IconButton(
-            onClick = onClick,
-            modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+        Box(
+            modifier = Modifier
+                .size(badgeSize)
+                .clip(badgeShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest, badgeShape),
+            contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
                 contentDescription = contentDescription,
+                modifier = Modifier.size(iconSize),
             )
         }
     }

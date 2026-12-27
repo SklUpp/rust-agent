@@ -511,10 +511,10 @@ internal fun UnifiedBlockCard(
     // FoldVisibility) when it differs from the collapsed preview;
     // identical collapsed/expanded rows (edit path row) stay put.
     val foldInput = expandedInput != null && expandedInput !== collapsedInput
-    // Italic titles (think/thinking, §1.5) render Medium, not the
+    // Italic titles (think/thinking, §1.5) render Normal, not the
     // SemiBold tool-title weight.
     val titleFontWeight = normalizedFontWeight(
-        if (titleItalic) FontWeight.Medium else FontWeight.SemiBold,
+        if (titleItalic) FontWeight.Normal else FontWeight.SemiBold,
         systemFontWeightAdjustment(),
     )
     val headerRow: @Composable () -> Unit = {
@@ -625,7 +625,7 @@ internal fun UnifiedBlockCard(
                                         color = bodyRailColor,
                                         width = 2.dp,
                                         cornerRadius = 0.dp,
-                                        verticalInset = spacing.sm,
+                                        verticalInset = 0.dp,
                                     )
                                 } else {
                                     Modifier
@@ -845,7 +845,9 @@ internal fun StartTruncatingPathText(path: String, modifier: Modifier = Modifier
                 // Measure intrinsically (unbounded): a maxWidth-capped
                 // measure would always report <= the cap and hide the
                 // overflow. Segment-based start truncation (whole
-                // `/`-segments behind one `…`) via the pure helper.
+                // `/`-segments behind one `…`), falling back to
+                // middleTruncate when the filename alone overflows so the
+                // extension survives.
                 fun fits(candidate: String): Boolean =
                     measurer.measure(
                         text = AnnotatedString(candidate),
@@ -855,7 +857,7 @@ internal fun StartTruncatingPathText(path: String, modifier: Modifier = Modifier
                         maxLines = 1,
                         constraints = Constraints(),
                     ).size.width <= maxWidthPx
-                segmentStartTruncate(path, ::fits)
+                segmentStartTruncateKeepingExtension(path, ::fits)
             }
         }
         Text(
@@ -1035,7 +1037,6 @@ fun ToolExecutionCard(
         spec.titleItalic -> MaterialTheme.colorScheme.onSurfaceVariant
         else -> syntax.title
     }
-    val writeHeader = isWriteCard
     // No trailing colon after the tool name (Write/xd resolve alike).
     val headerTitle = presentation.headerName.removeSuffix(":").ifBlank { displayName }
     // Compact header meta restored from the pre-unification header:
@@ -1156,6 +1157,34 @@ fun ToolExecutionCard(
             staged = showsStagedDiffChip(presentation.isStaged, overallStats),
         )
     }
+    val singleWritePathRow: @Composable (Modifier) -> Unit = { rowModifier ->
+        Row(
+            modifier = rowModifier,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+        ) {
+            if (singleWritePath.isNotBlank()) {
+                StartTruncatingPathText(
+                    path = singleWritePath,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (writeLineCount > 0) {
+                Text(
+                    text = pluralStringResource(
+                        R.plurals.tool_write_lines_count,
+                        writeLineCount,
+                        writeLineCount,
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
     val collapsedInputContent: (@Composable () -> Unit)? = when {
         isTodo || isRead || useMultiEdit -> null
         isWriteMulti || isSingleWrite -> null
@@ -1210,7 +1239,7 @@ fun ToolExecutionCard(
                 }
             }
         })
-        isSingleWrite -> null
+        isSingleWrite -> ({ singleWritePathRow(Modifier.fillMaxWidth()) })
         hasGenericInput && expandedText.isNotBlank() -> ({
             TextBlockBody(
                 text = expandedText,
@@ -1500,7 +1529,7 @@ fun ToolExecutionCard(
             titleColor = titleColor,
             factsText = factsText,
             factsColor = syntax.meta,
-            headerExtraWeighted = writeHeader,
+            headerExtraWeighted = isWriteCard && !(isSingleWrite && expanded),
             headerExtra = {
                 when {
                     isRead && readTargetLines.isNotEmpty() -> {
@@ -1518,31 +1547,8 @@ fun ToolExecutionCard(
                         )
                     }
                     isSingleWrite -> {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-                        ) {
-                            if (singleWritePath.isNotBlank()) {
-                                StartTruncatingPathText(
-                                    path = singleWritePath,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                            if (writeLineCount > 0) {
-                                Text(
-                                    text = pluralStringResource(
-                                        R.plurals.tool_write_lines_count,
-                                        writeLineCount,
-                                        writeLineCount,
-                                    ),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Clip,
-                                    maxLines = 1,
-                                )
-                            }
+                        if (!expanded) {
+                            singleWritePathRow(Modifier.weight(1f))
                         }
                     }
                     isWriteMulti -> {
@@ -2840,6 +2846,9 @@ internal fun toolIconFor(name: String): ImageVector =
     // tool card and inline thinking read as one family.
     if (name.equals("think", ignoreCase = true)) {
         AragentIcons.Outlined.Psychology
+    } else if (name.equals("git", ignoreCase = true)) {
+        // Existing branch-shaped glyph for the read-only git tool.
+        AragentIcons.Outlined.AccountTree
     } else {
         when (ToolRendererRegistry.specFor(name).iconKind) {
             ToolIconKind.Terminal -> AragentIcons.Outlined.Terminal

@@ -483,11 +483,6 @@ private fun AssistantTextBlock(text: String) {
 @Composable
 private fun AssistantStatusPill(message: ChatMessage) {
     when {
-        message.streaming -> StatusPill(
-            label = stringResource(R.string.message_streaming),
-            tone = StatusTone.Info,
-            loading = true,
-        )
         message.stopReason == "length" -> StatusPill(
             label = stringResource(R.string.message_truncated),
             tone = StatusTone.Warning,
@@ -776,18 +771,17 @@ private fun legacyMessageFooterMetrics(message: ChatMessage): String {
             R.string.chat_metrics_out,
             message.tokensOut?.let { formatTokens(it) } ?: placeholder,
         )
-        val cacheRead = message.cacheRead
-        if (cacheRead != null) {
-            parts += stringResource(R.string.chat_metrics_cache_read, formatTokens(cacheRead.coerceAtLeast(0L)))
-        } else {
-            parts += stringResource(R.string.chat_metrics_cache, placeholder)
+        message.cacheRead?.takeIf { it > 0L }?.let { cacheRead ->
+            parts += stringResource(R.string.chat_metrics_cache_read, formatTokens(cacheRead))
         }
     } else {
         messagePromptTokens(message.tokensIn, message.cacheWrite)?.let {
             parts += stringResource(R.string.chat_metrics_in, formatTokens(it))
         }
         message.tokensOut?.let { parts += stringResource(R.string.chat_metrics_out, formatTokens(it)) }
-        message.cacheRead?.let { parts += stringResource(R.string.chat_metrics_cache_read, formatTokens(it)) }
+        message.cacheRead?.takeIf { it > 0L }?.let { cacheRead ->
+            parts += stringResource(R.string.chat_metrics_cache_read, formatTokens(cacheRead))
+        }
     }
     if (isAssistant) {
         // Duration deliberately omitted: the turn footer carries
