@@ -25,7 +25,8 @@ const INDEX_WRITE: gix::index::write::Options = gix::index::write::Options {
 	extensions: gix::index::write::Extensions::None,
 	skip_hash:  false,
 };
-const INDEX_SHARED_PERMISSIONS: gix::fs::SharedPermissions = gix::fs::SharedPermissions::Umask;
+pub(super) const INDEX_SHARED_PERMISSIONS: gix::fs::SharedPermissions =
+	gix::fs::SharedPermissions::Umask;
 
 /// Private ref namespace holding rewind checkpoint trees.
 const CHECKPOINT_REF_PREFIX: &str = "refs/aragent/checkpoints/";
@@ -583,7 +584,8 @@ impl GitRepo {
 		};
 		// From here on every failure must unwind both halves of the claim:
 		// the admin directory we atomically created and the exact owned entries
-		// created inside `path` (removing `path` itself only if empty and we created it).
+		// created inside `path` (removing `path` itself only if empty and we created
+		// it).
 		let mut claim = WorktreeAddClaim {
 			path: path.to_owned(),
 			admin: admin.clone(),
@@ -634,10 +636,7 @@ impl GitRepo {
 		fs::write(admin.join("HEAD"), format!("{head}\n"))?;
 		let stage = StageGuard(claim_worktree_stage_dir(&admin)?);
 		fs::write(stage.0.join(".git"), format!("gitdir: {}\n", admin.display()))?;
-		fs::write(
-			admin.join("gitdir"),
-			format!("{}\n", stage.0.join(".git").display()),
-		)?;
+		fs::write(admin.join("gitdir"), format!("{}\n", stage.0.join(".git").display()))?;
 		let staged = Self::require(&stage.0)?;
 		let staged_repo = staged.gix()?;
 		checkout_tree(&staged, &staged_repo, id, true)?;
@@ -856,7 +855,7 @@ fn run_commit_hook(
 		return Ok(());
 	}
 	Err(Error::Cli {
-		command:   format!("git commit ({name} hook)"),
+		command: format!("git commit ({name} hook)"),
 		exit_code: status.code().unwrap_or(1),
 		stdout,
 		stderr,
@@ -1272,7 +1271,9 @@ fn read_checkpoint_tree(
 	let mut reference = repo
 		.try_find_reference(token)
 		.map_err(|err| Error::backend("git checkpoint", err))?
-		.ok_or_else(|| Error::backend("git checkpoint", format!("checkpoint {token} is unavailable")))?;
+		.ok_or_else(|| {
+			Error::backend("git checkpoint", format!("checkpoint {token} is unavailable"))
+		})?;
 	let id = reference
 		.peel_to_id()
 		.map_err(|err| Error::backend("git checkpoint", err))?
@@ -1600,12 +1601,10 @@ fn reject_checkout_symlink_ancestors(root: &Path, path: &str) -> Result<()> {
 /// directory tree.
 fn remove_checkout_path(path: &Path) -> Result<()> {
 	match fs::symlink_metadata(path) {
-		Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
-			Err(Error::backend(
-				"git restore",
-				format!("refusing to replace directory {}", path.display()),
-			))
-		},
+		Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => Err(Error::backend(
+			"git restore",
+			format!("refusing to replace directory {}", path.display()),
+		)),
 		Ok(_) => {
 			fs::remove_file(path)?;
 			Ok(())
@@ -1720,10 +1719,7 @@ fn remove_empty_dirs(root: &Path, dir: &Path) -> Result<bool> {
 		let path = entry.path();
 		// `Path::is_dir` follows symlinks; use the dirent type so an empty
 		// symlinked directory is never traversed or removed.
-		if entry.file_type()?.is_dir()
-			&& path != root.join(".git")
-			&& !is_nested_repo(root, &path)
-		{
+		if entry.file_type()?.is_dir() && path != root.join(".git") && !is_nested_repo(root, &path) {
 			remove_empty_dirs(root, &path)?;
 		}
 	}
@@ -1756,16 +1752,8 @@ fn set_config_file(path: &Path, key: &str, value: &str) -> Result<()> {
 /// removed outright; the target directory is returned to its prior state
 /// (absent, or empty when the caller supplied an existing empty directory).
 enum OwnedWorktreeEntry {
-	File {
-		parent: Arc<pi_sys::OwnedDir>,
-		name:   OsString,
-		id:     pi_sys::EntryId,
-	},
-	Dir {
-		parent: Arc<pi_sys::OwnedDir>,
-		name:   OsString,
-		id:     pi_sys::EntryId,
-	},
+	File { parent: Arc<pi_sys::OwnedDir>, name: OsString, id: pi_sys::EntryId },
+	Dir { parent: Arc<pi_sys::OwnedDir>, name: OsString, id: pi_sys::EntryId },
 }
 
 /// Only `worktree_add` disarms this on success; best-effort cleanup never
@@ -1843,11 +1831,7 @@ fn move_stage_tree(
 			let child_dir = Arc::new(child_dir);
 			if created {
 				let id = child_dir.id()?;
-				owned_entries.push(OwnedWorktreeEntry::Dir {
-					parent: Arc::clone(dst_dir),
-					name,
-					id,
-				});
+				owned_entries.push(OwnedWorktreeEntry::Dir { parent: Arc::clone(dst_dir), name, id });
 			}
 			move_stage_tree(src_root, &child_dir, &rel, owned_entries)?;
 			continue;
@@ -1920,14 +1904,18 @@ fn claim_worktree_admin_dir(common: &Path, path: &Path) -> Result<PathBuf> {
 	fs::create_dir_all(common.join("worktrees"))?;
 	let mut n = 0u32;
 	loop {
-		let name = if n == 0 { base.to_owned() } else { format!("{base}{n}") };
+		let name = if n == 0 {
+			base.to_owned()
+		} else {
+			format!("{base}{n}")
+		};
 		let admin = common.join("worktrees").join(&name);
 		match fs::create_dir(&admin) {
 			Ok(()) => return Ok(admin),
 			Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-				n = n.checked_add(1).ok_or_else(|| {
-					Error::backend("git worktree add", "no free worktree admin name")
-				})?;
+				n = n
+					.checked_add(1)
+					.ok_or_else(|| Error::backend("git worktree add", "no free worktree admin name"))?;
 			},
 			Err(err) => return Err(err.into()),
 		}
@@ -2290,10 +2278,7 @@ mod tests {
 	fn worktree_remove_rejects_primary_checkout() {
 		let (_temp, repo) = fixture();
 		let err = repo.worktree_remove(repo.root(), true).unwrap_err();
-		assert!(
-			err.to_string().contains("primary checkout"),
-			"unexpected error: {err:?}"
-		);
+		assert!(err.to_string().contains("primary checkout"), "unexpected error: {err:?}");
 	}
 
 	#[test]
@@ -2377,7 +2362,7 @@ mod tests {
 		let err = repo
 			.restore(&RestoreOptions {
 				worktree: true,
-				files:    vec!["dir/file.txt".into()],
+				files: vec!["dir/file.txt".into()],
 				..Default::default()
 			})
 			.unwrap_err();
@@ -2392,13 +2377,14 @@ mod tests {
 		fs::remove_file(temp.path().join("a")).unwrap();
 		std::os::unix::fs::symlink("b", temp.path().join("a")).unwrap();
 		repo
-			.restore(&RestoreOptions {
-				worktree: true,
-				files:    vec!["a".into()],
-				..Default::default()
-			})
+			.restore(&RestoreOptions { worktree: true, files: vec!["a".into()], ..Default::default() })
 			.unwrap();
-		assert!(!fs::symlink_metadata(temp.path().join("a")).unwrap().file_type().is_symlink());
+		assert!(
+			!fs::symlink_metadata(temp.path().join("a"))
+				.unwrap()
+				.file_type()
+				.is_symlink()
+		);
 		assert_eq!(fs::read(temp.path().join("a")).unwrap(), b"one\n");
 		assert_eq!(fs::read(temp.path().join("b")).unwrap(), b"two\n");
 	}

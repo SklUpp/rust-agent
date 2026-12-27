@@ -48,7 +48,9 @@ impl PartialEq for FileEntry {
 	fn eq(&self, other: &Self) -> bool {
 		// Content identity drives change detection; extended flags are only
 		// preserved, not treated as a worktree change.
-		self.id == other.id && self.mode == other.mode && self.intent_to_add() == other.intent_to_add()
+		self.id == other.id
+			&& self.mode == other.mode
+			&& self.intent_to_add() == other.intent_to_add()
 	}
 }
 impl Eq for FileEntry {}
@@ -737,10 +739,7 @@ fn strip_side_path(token: &str, side: char) -> std::result::Result<String, Apply
 	Ok(decoded.strip_prefix(&prefix).unwrap_or(&decoded).to_owned())
 }
 
-fn parse_marker_path(
-	value: &str,
-	side: char,
-) -> std::result::Result<Option<String>, ApplyFailure> {
+fn parse_marker_path(value: &str, side: char) -> std::result::Result<Option<String>, ApplyFailure> {
 	let path = value.split('\t').next().unwrap_or(value).trim_end();
 	if path == "/dev/null" {
 		Ok(None)
@@ -1594,7 +1593,7 @@ fn write_index_map_at(
 	);
 	index.remove_tree();
 	index
-		.write(gix::index::write::Options::default(), gix::fs::SharedPermissions::Umask)
+		.write(gix::index::write::Options::default(), super::mutate::INDEX_SHARED_PERMISSIONS)
 		.map_err(|err| Error::backend("git write index", err))
 }
 
@@ -1743,8 +1742,7 @@ fn validate_repo_path(path: &str) -> std::result::Result<(), ApplyFailure> {
 			Component::ParentDir | Component::RootDir | Component::Prefix(_) => true,
 			Component::Normal(name) => name.eq_ignore_ascii_case(".git"),
 			Component::CurDir => false,
-		})
-	{
+		}) {
 		return Err(ApplyFailure::Invalid(format!("unsafe patch path: {path}")));
 	}
 	Ok(())
@@ -1891,9 +1889,9 @@ mod tests {
 		assert_eq!(files[0].old_path.as_deref(), Some("dir/with space.txt"));
 		assert_eq!(files[0].new_path.as_deref(), Some("dir/with space.txt"));
 
-		let quoted = "diff --git \"a/dir/with space\\tname\" \"b/dir/with \
-		               space\\tname\"\n--- \"a/dir/with space\\tname\"\n+++ \"b/dir/with \
-		               space\\tname\"\n@@ -1 +1 @@\n-old\n+new\n";
+		let quoted = "diff --git \"a/dir/with space\\tname\" \"b/dir/with space\\tname\"\n--- \
+		              \"a/dir/with space\\tname\"\n+++ \"b/dir/with space\\tname\"\n@@ -1 +1 \
+		              @@\n-old\n+new\n";
 		let files = parse_patch(quoted).expect("parse quoted header");
 		assert_eq!(files[0].old_path.as_deref(), Some("dir/with space\tname"));
 		assert_eq!(files[0].new_path.as_deref(), Some("dir/with space\tname"));
@@ -1901,14 +1899,9 @@ mod tests {
 
 	#[test]
 	fn patch_preserves_sparse_and_assume_valid_flags() {
-		let flags = Flags::SKIP_WORKTREE
-			| Flags::ASSUME_VALID
-			| Flags::PATHSPEC_MATCHED
-			| Flags::PATH_LEN;
-		assert_eq!(
-			persistable_flags(flags),
-			Flags::SKIP_WORKTREE | Flags::ASSUME_VALID
-		);
+		let flags =
+			Flags::SKIP_WORKTREE | Flags::ASSUME_VALID | Flags::PATHSPEC_MATCHED | Flags::PATH_LEN;
+		assert_eq!(persistable_flags(flags), Flags::SKIP_WORKTREE | Flags::ASSUME_VALID);
 	}
 
 	#[cfg(unix)]
@@ -1916,8 +1909,8 @@ mod tests {
 	fn patch_rejects_git_metadata_and_symlink_escapes() {
 		let temp = init(&[("base.txt", b"base\n")]);
 		let repository = repo(temp.path());
-		let metadata_patch = "diff --git a/.git/config b/.git/config\nnew file mode \
-		                      100644\n--- /dev/null\n+++ b/.git/config\n@@ -0,0 +1 @@\n+evil\n";
+		let metadata_patch = "diff --git a/.git/config b/.git/config\nnew file mode 100644\n--- \
+		                      /dev/null\n+++ b/.git/config\n@@ -0,0 +1 @@\n+evil\n";
 		let err = repository
 			.apply_patch(metadata_patch, &ApplyOptions { cached: true, ..Default::default() })
 			.unwrap_err();
@@ -1926,8 +1919,8 @@ mod tests {
 		let outside = temp.path().parent().expect("parent").join("patch-outside");
 		fs::create_dir_all(&outside).expect("outside dir");
 		std::os::unix::fs::symlink(&outside, temp.path().join("escape")).expect("symlink");
-		let escape_patch = "diff --git a/escape/pwn.txt b/escape/pwn.txt\nnew file mode \
-		                    100644\n--- /dev/null\n+++ b/escape/pwn.txt\n@@ -0,0 +1 @@\n+pwn\n";
+		let escape_patch = "diff --git a/escape/pwn.txt b/escape/pwn.txt\nnew file mode 100644\n--- \
+		                    /dev/null\n+++ b/escape/pwn.txt\n@@ -0,0 +1 @@\n+pwn\n";
 		let err = repository
 			.apply_patch(escape_patch, &ApplyOptions::default())
 			.unwrap_err();
