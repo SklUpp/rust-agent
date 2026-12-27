@@ -1259,29 +1259,24 @@ fn validate_checkpoint_token(token: &str) -> Result<()> {
 }
 
 fn write_checkpoint_ref(common_dir: &Path, token: &str, tree: gix::hash::ObjectId) -> Result<()> {
-	let path = common_dir.join(token);
-	if let Some(parent) = path.parent() {
-		fs::create_dir_all(parent)?;
-	}
-	fs::write(path, format!("{}\n", tree.to_hex()))?;
-	Ok(())
+	write_loose_ref(common_dir, token, &gix::refs::Target::Object(tree))
 }
 
 fn read_checkpoint_tree(
-	owner: &GitRepo,
+	_owner: &GitRepo,
 	repo: &gix::Repository,
 	token: &str,
 ) -> Result<gix::hash::ObjectId> {
 	validate_checkpoint_token(token)?;
-	let path = owner.info().common_dir.join(token);
-	let content = fs::read_to_string(&path).map_err(|err| {
-		Error::backend("git checkpoint", format!("checkpoint {token} is unavailable: {err}"))
-	})?;
-	let hex = content.trim();
-	if hex.is_empty() {
-		return Err(Error::backend("git checkpoint", format!("checkpoint {token} is empty")));
-	}
-	resolve_tree(repo, hex)
+	let mut reference = repo
+		.try_find_reference(token)
+		.map_err(|err| Error::backend("git checkpoint", err))?
+		.ok_or_else(|| Error::backend("git checkpoint", format!("checkpoint {token} is unavailable")))?;
+	let id = reference
+		.peel_to_id()
+		.map_err(|err| Error::backend("git checkpoint", err))?
+		.detach();
+	resolve_tree(repo, &id.to_hex().to_string())
 }
 
 /// Build a tree from the tracked path set in the real index refreshed with
@@ -1291,6 +1286,16 @@ fn capture_worktree_tree(owner: &GitRepo, repo: &gix::Repository) -> Result<gix:
 		.index_or_load_from_head_or_empty()
 		.map_err(|err| Error::backend("git checkpoint", err))?
 		.into_owned();
+	if index
+		.entries()
+		.iter()
+		.any(|entry| entry.stage() != gix::index::entry::Stage::Unconflicted)
+	{
+		return Err(Error::backend(
+			"git checkpoint",
+			"cannot checkpoint a worktree with unmerged index entries",
+		));
+	}
 	let tracked: Vec<(String, gix::index::entry::Mode)> = index
 		.entries()
 		.iter()

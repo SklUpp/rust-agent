@@ -320,9 +320,12 @@ fn resolve_git_bin_from(
 		return validate_configured_git_bin(PathBuf::from(raw), GIT_BIN_ENV).map(Some);
 	}
 	if let Some(prefix) = prefix.filter(|value| !value.is_empty()) {
-		let candidate = Path::new(prefix).join("bin").join(git_executable_name());
-		if is_executable_file(&candidate) {
-			return Ok(Some(candidate));
+		let prefix = Path::new(prefix);
+		if prefix.is_absolute() {
+			let candidate = prefix.join("bin").join(git_executable_name());
+			if is_executable_file(&candidate) {
+				return Ok(Some(candidate));
+			}
 		}
 	}
 	let Some(path_var) = path_var else {
