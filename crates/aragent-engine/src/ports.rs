@@ -460,7 +460,7 @@ pub const WHOLE_FILE_READ_LIMIT: usize = 4 * 1024 * 1024;
 
 /// Outcome of a whole-file read: the complete contents, or the cap
 /// the file exceeded (its contents were not materialized).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum BoundedFile {
 	Whole(String),
 	TooLarge { limit: usize },

@@ -459,9 +459,9 @@ impl Workspace for AppPrivateWorkspace {
 
 	async fn read_whole(&self, path: &str) -> Result<BoundedFile> {
 		let workspace = AppPrivateWorkspace {
-			contained: self.contained.clone(),
+			contained:        self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
-			tmp_dir_path: self.tmp_dir_path.clone(),
+			tmp_dir_path:     self.tmp_dir_path.clone(),
 		};
 		let path = path.to_owned();
 		tokio::task::spawn_blocking(move || workspace.read_whole_sync(&path))

@@ -1015,12 +1015,12 @@ mod tests {
 			reasoning_tokens: None,
 			..Default::default()
 		});
-		// CamelCase pair with an inclusive prompt: both subtracted.
+		// CamelCase cacheRead with an inclusive prompt: both subtracted.
 		let camel = parse_usage(Some(&json!({
 			"prompt_tokens": 20,
 			"completion_tokens": 2,
 			"cacheRead": 5,
-			"cacheWrite": 3,
+			"cache_creation": 3,
 		})))
 		.expect("camelCase cache alias usage");
 		assert_eq!(camel.input_tokens, Some(12));

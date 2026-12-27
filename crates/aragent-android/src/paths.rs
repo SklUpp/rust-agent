@@ -78,8 +78,11 @@ fn validate_guest_mount(mount: &str) -> io::Result<String> {
 	fn invalid_mount(message: &'static str) -> io::Error {
 		io::Error::new(io::ErrorKind::InvalidInput, message)
 	}
-	if mount.is_empty() || mount.contains('\0') || !mount.starts_with('/') {
+	if mount.contains('\0') || !mount.starts_with('/') {
 		return Err(invalid_mount("guest mount must be a non-empty absolute POSIX path"));
+	}
+	if mount.contains("//") {
+		return Err(invalid_mount("guest mount must not contain empty components"));
 	}
 	let normalized = mount.trim_end_matches('/');
 	if normalized.is_empty() {
@@ -90,9 +93,7 @@ fn validate_guest_mount(mount: &str) -> io::Result<String> {
 		.skip(1)
 		.any(|part| part.is_empty() || part == "." || part == "..")
 	{
-		return Err(invalid_mount(
-			"guest mount must not contain empty, `.` or `..` components",
-		));
+		return Err(invalid_mount("guest mount must not contain empty, `.` or `..` components"));
 	}
 	Ok(normalized.to_string())
 }
@@ -219,8 +220,10 @@ impl ContainedRoot {
 
 	/// Resolve `path`'s parent for a new-file write, creating missing
 	/// parent directories one level at a time and rechecking canonical
-	/// containment at every existing/created level. Absolute paths are
-	/// rejected ([`AbsPath::Reject`]). Returns `(parent, file_name)`.
+	/// containment at every existing/created level. Non-guest absolute
+	/// paths are rejected ([`AbsPath::Reject`]); absolute paths under a
+	/// configured `guest_mount` translate to contained relative paths.
+	/// Returns `(parent, file_name)`.
 	pub fn resolve_parent_create(&self, path: &str) -> Result<(PathBuf, String), ContainError> {
 		let relative = self.lexical_relative(path, AbsPath::Reject)?;
 		if relative.as_os_str().is_empty() {
@@ -764,7 +767,7 @@ mod tests {
 			),
 			(ErrorCode::InvalidRequest, "absolute paths are not allowed".to_string())
 		);
-		for mount in ["workspace", "/", "/a/../b", "//workspace", "/a//b"] {
+		for mount in ["workspace", "/", "/a/../b", "//workspace", "/a//b", "/workspace//"] {
 			let error = ContainedRoot::with_guest_mount(&root, Some(mount)).unwrap_err();
 			assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "mount={mount:?}");
 		}

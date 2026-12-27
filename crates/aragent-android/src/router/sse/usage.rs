@@ -140,7 +140,6 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 		"cache_creation_input_tokens",
 		"cache_write_tokens",
 		"cache_creation",
-		"cacheWrite",
 	]);
 	let deepseek_miss = usage_count(usage, "prompt_cache_miss_tokens");
 	let deepseek_hit = usage_count(usage, "prompt_cache_hit_tokens");
