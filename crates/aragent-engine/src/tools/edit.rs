@@ -343,6 +343,7 @@ async fn execute_hashline(
 		}
 	}
 	let mut engine = EditEngine::new(ctx.workspace.as_ref(), ctx.cancel.clone(), ctx.edit_settings);
+	engine.set_hashline_registers(ctx.hashline_registers.clone());
 	let prepared = engine
 		.prepare_hashline(&sections)
 		.await
@@ -368,6 +369,9 @@ fn hashline_per_file(f: &PreparedFile, error_text: Option<String>) -> Value {
 	});
 	if let Some(first_changed_line) = first_changed_line {
 		result["firstChangedLine"] = json!(first_changed_line);
+	}
+	if !f.warnings.is_empty() {
+		result["warnings"] = json!(f.warnings);
 	}
 	result
 }
@@ -872,6 +876,24 @@ mod tests {
 			.expect_err("stale tag");
 		assert_eq!(error.code, ErrorCode::Conflict);
 		assert!(error.message.contains("expected 0000"), "{}", error.message);
+		assert_eq!(file_text(&workspace, "a.txt"), "one\n");
+	}
+
+	#[tokio::test]
+	async fn hashline_path_mismatch_rejected_at_tool_level() {
+		let (ctx, workspace, _tx) = test_ctx(&[("a.txt", "one\n")]);
+		let ctx = hashline_ctx(&ctx, false);
+		let payload = format!("[a.txt#{}]\nPUT 1.=1:\n+ONE\n", tag_of("one\n"));
+		let error = EditTool
+			.execute(&ctx, json!({"path": "b.txt", "input": payload}))
+			.await
+			.expect_err("path mismatch");
+		assert_eq!(error.code, ErrorCode::InvalidRequest);
+		assert!(
+			error.message.contains("does not match hashline section path a.txt"),
+			"{}",
+			error.message
+		);
 		assert_eq!(file_text(&workspace, "a.txt"), "one\n");
 	}
 

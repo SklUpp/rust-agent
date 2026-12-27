@@ -865,6 +865,10 @@ pub struct ToolContext<'a> {
 	pub eval_kernel: Option<Arc<dyn EvalKernelPort>>,
 	pub todo_state: Arc<std::sync::Mutex<Vec<crate::todo::TodoPhase>>>,
 	pub ast_state: Arc<std::sync::Mutex<Vec<crate::tools::StagedAstEdit>>>,
+	/// Per-session hashline clipboard registers (`CUT … @name` →
+	/// `PUT … @name` across calls; actor-owned like `ast_state`,
+	/// cleared on `session.rewind` alongside it).
+	pub hashline_registers: Arc<std::sync::Mutex<std::collections::BTreeMap<String, Vec<String>>>>,
 	pub edit_settings: crate::edit_core::EditSettings,
 	pub session_id: String,
 	pub call_id: Option<String>,
@@ -894,6 +898,7 @@ impl<'a> ToolContext<'a> {
 			eval_kernel: None,
 			todo_state: Arc::new(std::sync::Mutex::new(Vec::new())),
 			ast_state: Arc::new(std::sync::Mutex::new(Vec::new())),
+			hashline_registers: Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new())),
 			edit_settings: crate::edit_core::EditSettings::default(),
 			session_id: String::new(),
 			call_id: None,

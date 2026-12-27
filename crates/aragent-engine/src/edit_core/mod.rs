@@ -17,8 +17,13 @@ pub(crate) mod replace;
 pub(crate) mod text;
 pub(crate) mod r#virtual;
 
+use std::{
+	collections::BTreeMap,
+	sync::{Arc, Mutex},
+};
+
 use self::{
-	hashline::{HashlineSection, prepare_hashline_sections},
+	hashline::{HashlineSection, prepare_hashline_sections_with_registers},
 	patch::{PatchOp, prepare_patch},
 	replace::apply_replace_batch,
 	r#virtual::{CommitFailure, CommitReport, Probe, VirtualWorkspace},
@@ -27,6 +32,10 @@ use crate::{
 	domain::ApiError,
 	ports::{CancelSignal, Workspace},
 };
+
+/// Per-session hashline clipboard registers, shared with the
+/// `ToolContext` session state (`hashline_registers`).
+pub(crate) type HashlineRegisters = Arc<Mutex<BTreeMap<String, Vec<String>>>>;
 
 /// Explicit edit mode (settings seam; never inferred).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -75,6 +84,9 @@ pub(crate) struct PreparedFile {
 	pub before:      String,
 	pub after:       String,
 	pub new_tag:     Option<String>,
+	/// Non-fatal staging warnings (landing shifts, recoveries);
+	/// surfaced in tool details, empty for patch-mode files.
+	pub warnings:    Vec<String>,
 }
 
 /// A prepare failure at `index` (batch entry or payload section).
@@ -95,9 +107,15 @@ pub(crate) struct PreparedReplace {
 /// settings, preparing replace / patch / hashline edits in
 /// memory and committing them once.
 pub(crate) struct EditEngine<'a> {
-	vw:       VirtualWorkspace<'a>,
-	settings: EditSettings,
-	cancel:   CancelSignal,
+	vw:                     VirtualWorkspace<'a>,
+	settings:               EditSettings,
+	cancel:                 CancelSignal,
+	/// Session hashline registers; replaced with the ToolContext's
+	/// session map by the hashline tool before preparing.
+	hashline_registers:     HashlineRegisters,
+	/// Named fork staged by a successful hashline prepare; applied
+	/// to the session map only after the workspace commit lands.
+	pending_hashline_named: Option<BTreeMap<String, Vec<String>>>,
 }
 
 impl<'a> EditEngine<'a> {
@@ -106,7 +124,19 @@ impl<'a> EditEngine<'a> {
 		cancel: CancelSignal,
 		settings: EditSettings,
 	) -> Self {
-		Self { vw: VirtualWorkspace::new(workspace, cancel.clone()), settings, cancel }
+		Self {
+			vw: VirtualWorkspace::new(workspace, cancel.clone()),
+			settings,
+			cancel,
+			hashline_registers: Arc::new(Mutex::new(BTreeMap::new())),
+			pending_hashline_named: None,
+		}
+	}
+
+	/// Share the session's hashline register map (named registers
+	/// persist across calls on the same session).
+	pub(crate) fn set_hashline_registers(&mut self, registers: HashlineRegisters) {
+		self.hashline_registers = registers;
 	}
 
 	/// Load one file and apply every replace entry in memory
@@ -160,18 +190,48 @@ impl<'a> EditEngine<'a> {
 		prepare_patch(&mut self.vw, ops, &self.cancel).await
 	}
 
-	/// Prepare parsed hashline sections in memory.
+	/// Prepare parsed hashline sections in memory. No snapshot store
+	/// is threaded through the engine yet, so seen-line enforcement
+	/// fails closed and stale tags strict-reject (see `hashline`);
+	/// named clipboard registers persist in the session map.
 	pub(crate) async fn prepare_hashline(
 		&mut self,
 		sections: &[HashlineSection],
 	) -> std::result::Result<Vec<PreparedFile>, PrepareError> {
-		prepare_hashline_sections(&mut self.vw, sections, self.settings.enforce_seen_lines).await
+		prepare_hashline_sections_with_registers(
+			&mut self.vw,
+			sections,
+			self.settings.enforce_seen_lines,
+			&self.cancel,
+			None,
+			&self.hashline_registers,
+			&mut self.pending_hashline_named,
+		)
+		.await
 	}
 
 	/// Commit the staged workspace once (compensating rollback
-	/// on failure; see [`VirtualWorkspace::commit`]).
+	/// on failure; see [`VirtualWorkspace::commit`]). Staged
+	/// hashline registers apply to the session map only when this
+	/// commit succeeds; a failed commit discards them.
 	pub(crate) async fn commit(self) -> std::result::Result<CommitReport, CommitFailure> {
-		self.vw.commit().await
+		let pending = self.pending_hashline_named.clone();
+		let registers = Arc::clone(&self.hashline_registers);
+		let result = self.vw.commit().await;
+		if result.is_ok() {
+			if let Some(named) = pending {
+				let fork =
+					hashline::clipboard::Clipboard { named, lines: None, pending_anon_cuts: Vec::new() };
+				let mut session = registers
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner);
+				// Bounds were validated against a scratch copy at
+				// prepare time; a failure here can only come from a
+				// concurrent session mutation, and the landing stands.
+				let _ = hashline::clipboard::commit_batch(&fork, &mut session);
+			}
+		}
+		result
 	}
 }
 

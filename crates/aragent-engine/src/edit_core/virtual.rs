@@ -130,12 +130,12 @@ impl<'a> VirtualWorkspace<'a> {
 					.map_err(|error| ApiError::new(error.code, format!("{path}: {}", error.message)))?;
 				let before_mode = self.workspace.file_mode(path).await.ok().flatten();
 				StagedFile {
-					path:             path.to_string(),
-					before:           Some(decoded.clone()),
+					path: path.to_string(),
+					before: Some(decoded.clone()),
 					before_mode,
 					before_too_large: None,
-					working:          Some(decoded),
-					unloaded_exists:  false,
+					working: Some(decoded),
+					unloaded_exists: false,
 				}
 			},
 			Ok(BoundedFile::TooLarge { limit }) => StagedFile {
@@ -249,10 +249,64 @@ impl<'a> VirtualWorkspace<'a> {
 			.map_or_else(String::new, DecodedText::encode)
 	}
 
+	/// Re-read `path` and compare against the staged `before`
+	/// bytes — the donor expected-bytes compare-and-swap from
+	/// `fsops::commit_text` (MIT): a file changed by another
+	/// writer after prepare is never silently overwritten.
+	/// Creations (no `before`) must still be absent. A too-large
+	/// deletion has no materialized `before` bytes to compare
+	/// (its content is never read whole), so its check is
+	/// skipped; that divergence is inherent to the unloaded
+	/// staging state. The re-read→write window remains a
+	/// check-then-act race, exactly as in the donor.
+	async fn check_expected(
+		&self,
+		path: &str,
+		expected: Option<&str>,
+		before_too_large: bool,
+	) -> std::result::Result<(), ApiError> {
+		let changed = || {
+			ApiError::conflict(format!(
+				"{path} changed after the edit was prepared; re-read it and re-issue the edit"
+			))
+		};
+		match expected {
+			Some(expected) => {
+				match self
+					.workspace
+					.read_whole_cancelled(path, self.cancel.clone())
+					.await
+				{
+					Ok(BoundedFile::Whole(current)) if current == expected => Ok(()),
+					Ok(BoundedFile::Whole(_)) | Ok(BoundedFile::TooLarge { .. }) => Err(changed()),
+					Err(error) if error.code == ErrorCode::NotFound => Err(changed()),
+					Err(error) => Err(error),
+				}
+			},
+			None if before_too_large => Ok(()),
+			None => {
+				match self
+					.workspace
+					.read_whole_cancelled(path, self.cancel.clone())
+					.await
+				{
+					Err(error) if error.code == ErrorCode::NotFound => Ok(()),
+					Ok(_) => Err(ApiError::conflict(format!(
+						"{path} already exists (created after the edit was prepared); re-read it and \
+						 re-issue the edit"
+					))),
+					Err(error) => Err(error),
+				}
+			},
+		}
+	}
+
 	/// Commit every changed staged entry: writes (creates and
-	/// updates) in load order first, then removals. On failure or
-	/// cancellation, committed entries are rolled back in reverse
-	/// commit order and the failure is reported with the per-path
+	/// updates) in load order first, then removals. Each entry
+	/// first re-checks its expected `before` bytes (see
+	/// [`Self::check_expected`]). On failure or cancellation,
+	/// committed entries are rolled back in reverse commit
+	/// order and the failure is reported with the per-path
 	/// outcome; nothing is claimed applied that was restored.
 	pub(crate) async fn commit(self) -> std::result::Result<CommitReport, CommitFailure> {
 		let mut order: Vec<usize> = Vec::new();
@@ -277,6 +331,15 @@ impl<'a> VirtualWorkspace<'a> {
 			// borrow is held across a suspension point.
 			let path = self.staged[index].path.clone();
 			let content = self.staged[index].working.as_ref().map(DecodedText::encode);
+			let expected = self.staged[index].before.as_ref().map(DecodedText::encode);
+			let before_too_large = self.staged[index].before_too_large.is_some();
+			if let Err(error) = self
+				.check_expected(&path, expected.as_deref(), before_too_large)
+				.await
+			{
+				failure = Some((error, Some(path)));
+				break;
+			}
 			let result = match &content {
 				Some(content) => {
 					self
@@ -321,7 +384,8 @@ impl<'a> VirtualWorkspace<'a> {
 			let restored = match &before {
 				Some(before) => {
 					let content = before.encode();
-					self.workspace
+					self
+						.workspace
 						.write_text_with_mode(&path, &content, before_mode)
 						.await
 						.is_ok()
@@ -387,7 +451,10 @@ pub(crate) mod test_support {
 						.collect(),
 				),
 				modes:               Mutex::new(
-					files.iter().map(|(k, _)| ((*k).to_owned(), 0o600)).collect(),
+					files
+						.iter()
+						.map(|(k, _)| ((*k).to_owned(), 0o600))
+						.collect(),
 				),
 				too_large_paths:     Mutex::new(Vec::new()),
 				fail_write_at:       Mutex::new(None),
@@ -425,7 +492,11 @@ pub(crate) mod test_support {
 		}
 
 		pub(crate) fn set_mode(&self, path: &str, mode: u32) {
-			self.modes.lock().expect("modes lock").insert(path.to_string(), mode);
+			self
+				.modes
+				.lock()
+				.expect("modes lock")
+				.insert(path.to_string(), mode);
 		}
 
 		#[must_use]
@@ -504,9 +575,17 @@ pub(crate) mod test_support {
 				.insert(path.to_string(), content.to_string())
 				.is_some();
 			if let Some(mode) = mode {
-				self.modes.lock().expect("modes lock").insert(path.to_string(), mode);
+				self
+					.modes
+					.lock()
+					.expect("modes lock")
+					.insert(path.to_string(), mode);
 			} else if !existed {
-				self.modes.lock().expect("modes lock").insert(path.to_string(), 0o600);
+				self
+					.modes
+					.lock()
+					.expect("modes lock")
+					.insert(path.to_string(), 0o600);
 			}
 			drop(count);
 			self.flip_cancel_if_due(this_write);
@@ -658,10 +737,8 @@ mod tests {
 
 	#[tokio::test]
 	async fn move_rollback_restores_source_and_removes_destination() {
-		let workspace = Arc::new(MemoryWorkspace::new(&[
-			("src.txt", "body\n"),
-			("other.txt", "other\n"),
-		]));
+		let workspace =
+			Arc::new(MemoryWorkspace::new(&[("src.txt", "body\n"), ("other.txt", "other\n")]));
 		workspace.set_mode("src.txt", 0o751);
 		// Commit order: writes first (destination), then removals
 		// (source, then other.txt fails). Rollback must restore the
@@ -669,8 +746,11 @@ mod tests {
 		workspace.set_fail_remove_at(Some(2));
 		let (_tx, rx) = tokio::sync::watch::channel(false);
 		let mut vw = VirtualWorkspace::new(&*workspace, rx);
-		vw.create("dst.txt", decoded("body\n")).await.expect("create dest");
-		vw.set_working("src.txt", None).expect("stage source delete");
+		vw.create("dst.txt", decoded("body\n"))
+			.await
+			.expect("create dest");
+		vw.set_working("src.txt", None)
+			.expect("stage source delete");
 		vw.delete("other.txt").await.expect("stage other delete");
 		let failure = vw.commit().await.expect_err("second removal fails");
 		assert_eq!(workspace.file_text("src.txt").as_deref(), Some("body\n"));
@@ -684,10 +764,8 @@ mod tests {
 
 	#[tokio::test]
 	async fn rollback_restores_deleted_file_mode() {
-		let workspace = Arc::new(MemoryWorkspace::new(&[
-			("del.txt", "body\n"),
-			("other.txt", "other\n"),
-		]));
+		let workspace =
+			Arc::new(MemoryWorkspace::new(&[("del.txt", "body\n"), ("other.txt", "other\n")]));
 		workspace.set_mode("del.txt", 0o755);
 		// Removals commit del.txt first, then other.txt fails; rollback
 		// must recreate del.txt with its original POSIX mode.
@@ -713,5 +791,58 @@ mod tests {
 		let report = vw.commit().await.expect("no changes, no writes");
 		assert!(report.applied.is_empty());
 		assert_eq!(workspace.file_text("a.txt").as_deref(), Some("a\n"));
+	}
+
+	#[tokio::test]
+	async fn commit_cas_refuses_externally_changed_file() {
+		// Donor `fsops::commit_text` CAS vector: bytes changed
+		// after prepare are never silently overwritten.
+		let workspace = Arc::new(MemoryWorkspace::new(&[("a.txt", "a\n")]));
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		let mut vw = VirtualWorkspace::new(&*workspace, rx);
+		let mut next = vw.load("a.txt").await.expect("load").clone();
+		next.splice_lines(0, 1, vec!["changed".to_string()]);
+		vw.set_working("a.txt", Some(next)).expect("stage");
+		workspace
+			.files
+			.lock()
+			.expect("files lock")
+			.insert("a.txt".to_string(), "external\n".to_string());
+		let failure = vw.commit().await.expect_err("CAS refusal");
+		assert_eq!(failure.error.code, ErrorCode::Conflict);
+		assert!(
+			failure
+				.error
+				.message
+				.contains("changed after the edit was prepared"),
+			"{}",
+			failure.error.message
+		);
+		assert_eq!(failure.failed_path.as_deref(), Some("a.txt"));
+		assert_eq!(workspace.file_text("a.txt").as_deref(), Some("external\n"));
+		assert!(failure.report.applied.is_empty());
+		assert!(failure.report.rolled_back.is_empty());
+		assert!(failure.report.not_rolled_back.is_empty());
+	}
+
+	#[tokio::test]
+	async fn commit_cas_refuses_creation_over_new_file() {
+		let workspace = Arc::new(MemoryWorkspace::new(&[]));
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		let mut vw = VirtualWorkspace::new(&*workspace, rx);
+		vw.create("new.txt", decoded("new\n"))
+			.await
+			.expect("stage create");
+		workspace
+			.files
+			.lock()
+			.expect("files lock")
+			.insert("new.txt".to_string(), "external\n".to_string());
+		let failure = vw.commit().await.expect_err("CAS refusal");
+		assert_eq!(failure.error.code, ErrorCode::Conflict);
+		assert!(failure.error.message.contains("already exists"), "{}", failure.error.message);
+		assert_eq!(failure.failed_path.as_deref(), Some("new.txt"));
+		assert_eq!(workspace.file_text("new.txt").as_deref(), Some("external\n"));
+		assert!(failure.report.applied.is_empty());
 	}
 }

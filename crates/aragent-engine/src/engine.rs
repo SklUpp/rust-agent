@@ -461,6 +461,10 @@ pub(crate) struct SessionActor {
 	/// (session-scoped like the legacy PendingStore; newest applies first —
 	/// legacy `crates/pi-agent/src/tools/pending.rs:267,291-295`).
 	ast_pending: Arc<Mutex<Vec<StagedAstEdit>>>,
+	/// Per-session hashline clipboard registers (named `CUT … @name`
+	/// captures persist across calls; cleared on rewind with
+	/// `ast_pending`).
+	hashline_registers: Arc<Mutex<std::collections::BTreeMap<String, Vec<String>>>>,
 	pub(crate) sink: Arc<dyn EventSink>,
 	pub(crate) config: EngineConfig,
 	/// In-memory todo phases (crates/pi-agent/src/tools/todo.rs state machine,
@@ -563,6 +567,7 @@ impl SessionActor {
 			web_search: Arc::new(UnavailableWebSearchPort),
 			eval_kernel: None,
 			ast_pending: Arc::new(Mutex::new(Vec::new())),
+			hashline_registers: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
 			sink,
 			config,
 			rewind_tracker,
@@ -853,6 +858,11 @@ impl SessionActor {
 		self.compaction_cooldown_until = None;
 		self
 			.ast_pending
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clear();
+		self
+			.hashline_registers
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.clear();
@@ -1998,6 +2008,7 @@ impl SessionActor {
 		ctx.eval_kernel = self.eval_kernel.clone();
 		ctx.todo_state = Arc::clone(&self.todo_phases);
 		ctx.ast_state = Arc::clone(&self.ast_pending);
+		ctx.hashline_registers = Arc::clone(&self.hashline_registers);
 		ctx.edit_settings = EditSettings {
 			mode:               self.config.edit_mode,
 			enforce_seen_lines: self.config.enforce_seen_lines,

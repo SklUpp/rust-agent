@@ -1,14 +1,17 @@
 //! The replace matcher ladder: `Exact` → `TrailingSpace` →
-//! `UniformIndentShift`.
+//! `UniformIndentShift` → `Fuzzy`.
 //!
 //! At each rung ALL matches are collected. More than one match is
 //! an ambiguity error and never falls through to the next rung
 //! (a later rung matching uniquely does not rescue an earlier
-//! rung's ambiguity); zero matches at every rung is a not-found
-//! error. Rungs 2 and 3 match whole lines only — partial-line
-//! matches are the exact rung's job — and consume the matched
-//! lines including their endings, subject to the payload
-//! trailing-newline merge rules in [`apply_candidate`].
+//! rung's ambiguity), except that the fuzzy rung accepts a
+//! decisively dominant best window (donor rule, see below);
+//! zero matches at every rung is a not-found error. Rungs 2–4
+//! match whole lines only — partial-line matches are the exact
+//! rung's job — and consume the matched lines including their
+//! endings, subject to the payload trailing-newline merge
+//! rules in [`apply_candidate`]. A no-op edit (`old` equals
+//! `new` after LF normalization) is rejected before matching.
 //!
 //! - `Exact`: substring occurrences of the LF-normalized `old` in the
 //!   LF-normalized file text (overlaps counted).
@@ -26,8 +29,18 @@
 //!   replacement line's indent (after the reference file indent when present,
 //!   else at the line start) when it is there to strip, and the line is left
 //!   unchanged otherwise.
+//! - `Fuzzy`: whole-line windows whose normalized lines (with a
+//!   relative-indent-depth prefix) average `similarity` ≥ 0.95 (donor
+//!   `edit_variants/replace.rs`, MIT), accepted only when unique or decisively
+//!   dominant (best ≥ 0.97 and ≥ 0.08 above the runner-up). A no-depth retry
+//!   applies when the best score lands in [0.8, 0.95). The replacement is
+//!   re-indented via upstream `adjust_indentation` (19.8.14): uniform delta
+//!   between `old` and the matched window, with tab↔space ratio conversion when
+//!   the profiles prove one.
 
-use super::text::{DecodedText, payload_lines, to_lf};
+use super::text::{
+	DecodedText, adjust_indentation, js_trim, normalize_for_fuzzy, payload_lines, similarity, to_lf,
+};
 use crate::{
 	domain::{ApiError, ErrorCode, Result},
 	ports::{CancelSignal, is_cancelled},
@@ -39,6 +52,7 @@ pub(crate) enum MatchRung {
 	Exact,
 	TrailingSpace,
 	UniformIndentShift,
+	Fuzzy,
 }
 
 impl MatchRung {
@@ -48,6 +62,7 @@ impl MatchRung {
 			Self::Exact => "exact",
 			Self::TrailingSpace => "trailing-space",
 			Self::UniformIndentShift => "uniform-indent",
+			Self::Fuzzy => "fuzzy",
 		}
 	}
 }
@@ -292,10 +307,13 @@ fn apply_indent_shift(shift: &IndentShift, new_lf: &str) -> String {
 				IndentShift::Remove { delta, file_indent } => {
 					let indent = leading_ws(line);
 					let rest = &line[indent.len()..];
-					let new_indent = if indent.starts_with(file_indent.as_str())
-						&& indent[file_indent.len()..].starts_with(delta.as_str())
-					{
-						format!("{}{}", file_indent, &indent[file_indent.len() + delta.len()..])
+					let new_indent = if indent.starts_with(file_indent.as_str()) {
+						let tail = &indent[file_indent.len()..];
+						if tail.starts_with(delta.as_str()) {
+							format!("{}{}", file_indent, &tail[delta.len()..])
+						} else {
+							indent.to_string()
+						}
 					} else if let Some(stripped) = indent.strip_prefix(delta.as_str()) {
 						stripped.to_string()
 					} else {
@@ -335,6 +353,181 @@ fn uniform_indent_candidates(lines: &[String], old_lf: &str, new_lf: &str) -> Ve
 	candidates
 }
 
+/// Donor fuzzy thresholds (`edit_variants/replace.rs`, MIT).
+const FUZZY_THRESHOLD: f64 = 0.95;
+const FUZZY_FALLBACK_THRESHOLD: f64 = 0.8;
+const FUZZY_DOMINANT_MIN: f64 = 0.97;
+const FUZZY_DOMINANT_DELTA: f64 = 0.08;
+
+enum FuzzyOutcome {
+	Miss,
+	Ambiguous(Vec<usize>),
+	Hit(Candidate),
+}
+
+fn indent_len(line: &str) -> usize {
+	leading_ws(line).len()
+}
+
+/// Relative indent depth per line. Ported from donor
+/// `compute_relative_indent_depths` (MIT).
+fn relative_indent_depths(lines: &[String]) -> Vec<usize> {
+	let indents: Vec<usize> = lines.iter().map(|line| indent_len(line)).collect();
+	let non_empty: Vec<usize> = lines
+		.iter()
+		.enumerate()
+		.filter(|(_, line)| !js_trim(line).is_empty())
+		.map(|(index, _)| indents[index])
+		.collect();
+	let min_indent = non_empty.iter().copied().min().unwrap_or(0);
+	let steps: Vec<usize> = non_empty
+		.iter()
+		.filter(|value| **value > min_indent)
+		.map(|value| value - min_indent)
+		.collect();
+	let unit = steps.iter().copied().min().unwrap_or(1);
+	lines
+		.iter()
+		.enumerate()
+		.map(|(index, line)| {
+			if js_trim(line).is_empty() || unit == 0 {
+				return 0;
+			}
+			((indents[index] - min_indent) as f64 / unit as f64).round() as usize
+		})
+		.collect()
+}
+
+/// Normalized window lines. Ported from donor
+/// `normalize_lines` (MIT).
+fn fuzzy_normalize_window(lines: &[String], include_depth: bool) -> Vec<String> {
+	let depths = include_depth.then(|| relative_indent_depths(lines));
+	lines
+		.iter()
+		.enumerate()
+		.map(|(index, line)| {
+			let prefix = depths
+				.as_ref()
+				.map_or_else(String::new, |values| values[index].to_string());
+			let trimmed = js_trim(line);
+			if trimmed.is_empty() {
+				return format!("{prefix}|");
+			}
+			format!("{prefix}|{}", normalize_for_fuzzy(trimmed))
+		})
+		.collect()
+}
+
+fn fuzzy_window_scores(
+	lines: &[String],
+	old_lines: &[String],
+	include_depth: bool,
+) -> Vec<(usize, f64)> {
+	let target_normalized = fuzzy_normalize_window(old_lines, include_depth);
+	let mut scores: Vec<(usize, f64)> = Vec::new();
+	for start in 0..=(lines.len() - old_lines.len()) {
+		let window_normalized =
+			fuzzy_normalize_window(&lines[start..start + old_lines.len()], include_depth);
+		let score: f64 = target_normalized
+			.iter()
+			.zip(window_normalized.iter())
+			.map(|(a, b)| similarity(a, b))
+			.sum::<f64>()
+			/ old_lines.len() as f64;
+		scores.push((start, score));
+	}
+	scores
+}
+
+fn fuzzy_best(scores: &[(usize, f64)]) -> (Option<usize>, f64, f64, Vec<usize>) {
+	let mut best: Option<usize> = None;
+	let mut best_score = -1.0f64;
+	let mut second_best = -1.0f64;
+	let mut above: Vec<usize> = Vec::new();
+	for &(start, score) in scores {
+		if score >= FUZZY_THRESHOLD {
+			above.push(start);
+		}
+		if score > best_score {
+			second_best = best_score;
+			best_score = score;
+			best = Some(start);
+		} else if score > second_best {
+			second_best = score;
+		}
+	}
+	(best, best_score, second_best.max(0.0), above)
+}
+
+/// Re-indent the replacement from the authored `old_lines` to
+/// the matched window via upstream `adjust_indentation`
+/// (19.8.14, MIT, in `super::text`): uniform delta plus
+/// tab↔space ratio conversion.
+fn fuzzy_adjust(old_lines: &[String], actual_window: &[String], new_lf: &str) -> String {
+	adjust_indentation(&old_lines.join("\n"), &actual_window.join("\n"), new_lf)
+}
+
+/// The fuzzy rung (last): donor `find_best_fuzzy`/`fuzzy_core`
+/// logic (MIT) over whole-line windows, spliced through the
+/// caller's `DecodedText` candidate machinery so mixed EOL and
+/// BOM survive. Ambiguity never falls through (no rung follows).
+fn fuzzy_candidate(lines: &[String], old_lf: &str, new_lf: &str) -> FuzzyOutcome {
+	let (old_lines, old_ends_with_newline) = payload_lines(old_lf);
+	if old_lines.is_empty() || old_lines.len() > lines.len() {
+		return FuzzyOutcome::Miss;
+	}
+	let mut scores = fuzzy_window_scores(lines, &old_lines, true);
+	let (best, best_score, second_best, above) = fuzzy_best(&scores);
+	let (best, best_score, second_best, above) =
+		if best_score < FUZZY_THRESHOLD && best_score >= FUZZY_FALLBACK_THRESHOLD {
+			let no_depth = fuzzy_window_scores(lines, &old_lines, false);
+			let candidate = fuzzy_best(&no_depth);
+			if candidate.1 > best_score {
+				scores = no_depth;
+				candidate
+			} else {
+				(best, best_score, second_best, above)
+			}
+		} else {
+			(best, best_score, second_best, above)
+		};
+	drop(scores);
+	let Some(start) = best else {
+		return FuzzyOutcome::Miss;
+	};
+	if above.len() == 1
+		|| (above.len() > 1
+			&& best_score >= FUZZY_DOMINANT_MIN
+			&& best_score - second_best >= FUZZY_DOMINANT_DELTA)
+	{
+		let window = &lines[start..start + old_lines.len()];
+		return FuzzyOutcome::Hit(Candidate {
+			start_line:         start,
+			end_line_exclusive: start + old_lines.len(),
+			prefix:             String::new(),
+			suffix:             String::new(),
+			ends_at_boundary:   old_ends_with_newline,
+			replacement_lf:     fuzzy_adjust(&old_lines, window, new_lf),
+			rung:               MatchRung::Fuzzy,
+		});
+	}
+	if above.len() > 1 {
+		return FuzzyOutcome::Ambiguous(above.iter().map(|start| start + 1).collect());
+	}
+	FuzzyOutcome::Miss
+}
+
+/// Apply one candidate, refusing a no-op result on every rung:
+/// a trailing/uniform/fuzzy match whose replacement reproduces
+/// the input must error, never report success.
+fn applied_or_noop(text: &DecodedText, candidate: &Candidate) -> Result<DecodedText> {
+	let next = apply_candidate(text, candidate);
+	if next == *text {
+		return Err(ApiError::invalid_request("edit does not change the file"));
+	}
+	Ok(next)
+}
+
 /// Apply one `old` → `new` replacement through the ladder.
 pub(crate) fn apply_replace_once(text: &DecodedText, old: &str, new: &str) -> Result<DecodedText> {
 	if old.is_empty() {
@@ -347,6 +540,9 @@ pub(crate) fn apply_replace_once(text: &DecodedText, old: &str, new: &str) -> Re
 	}
 	let old_lf = to_lf(old);
 	let new_lf = to_lf(new);
+	if old_lf == new_lf {
+		return Err(ApiError::invalid_request("edit does not change the file"));
+	}
 	let lf = text.to_lf_string();
 	let lines: Vec<String> = text.lines().to_vec();
 
@@ -360,7 +556,7 @@ pub(crate) fn apply_replace_once(text: &DecodedText, old: &str, new: &str) -> Re
 	}
 	if let Some(&start) = starts.first() {
 		let candidate = exact_candidate(&lf, &lines, &old_lf, &new_lf, start);
-		return Ok(apply_candidate(text, &candidate));
+		return applied_or_noop(text, &candidate);
 	}
 
 	for rung_candidates in [
@@ -375,13 +571,21 @@ pub(crate) fn apply_replace_once(text: &DecodedText, old: &str, new: &str) -> Re
 			return Err(ambiguous(rung_candidates[0].rung, &line_numbers));
 		}
 		if let Some(candidate) = rung_candidates.first() {
-			return Ok(apply_candidate(text, candidate));
+			return applied_or_noop(text, candidate);
 		}
+	}
+
+	match fuzzy_candidate(&lines, &old_lf, &new_lf) {
+		FuzzyOutcome::Hit(candidate) => return applied_or_noop(text, &candidate),
+		FuzzyOutcome::Ambiguous(line_numbers) => {
+			return Err(ambiguous(MatchRung::Fuzzy, &line_numbers));
+		},
+		FuzzyOutcome::Miss => {},
 	}
 
 	Err(ApiError::new(
 		ErrorCode::NotFound,
-		"old text not found: no match in file (tried exact, trailing-space, uniform-indent)",
+		"old text not found: no match in file (tried exact, trailing-space, uniform-indent, fuzzy)",
 	))
 }
 
@@ -511,5 +715,99 @@ mod tests {
 		let error = apply_replace_batch(&before, &entries, &rx).expect_err("fails");
 		assert_eq!(error.index, 1);
 		assert_eq!(error.error.code, ErrorCode::NotFound);
+	}
+
+	#[test]
+	fn noop_old_equals_new_rejected() {
+		// PR 2.3 review P2: identical and CRLF-equivalent payloads
+		// are rejected after LF normalization, before matching.
+		let decoded = DecodedText::decode("a\nb\n").expect("d");
+		for (old, new) in [("a", "a"), ("a\r\nb", "a\nb"), ("a\nb\n", "a\r\nb\r\n")] {
+			let error = apply_replace_once(&decoded, old, new).expect_err("noop");
+			assert!(
+				error.message.contains("edit does not change the file"),
+				"{old:?} -> {new:?}: {}",
+				error.message
+			);
+		}
+	}
+
+	#[test]
+	fn remove_indent_rung_leaves_new_indent_unchanged() {
+		// PR 2.3 review P2 regression: the replacement indent
+		// equals the file indent, so no delta strips from it.
+		assert_eq!(edited("  foo\n", "    foo", "  bar"), "  bar\n");
+	}
+
+	#[test]
+	fn fuzzy_rung_matches_unique_near_line() {
+		// One-char typo in `old`; no exact/trailing/uniform rung
+		// matches, the fuzzy rung (last) uniquely does.
+		assert_eq!(
+			edited(
+				"const total = price * quantity;\n",
+				"const total = price * quentity;",
+				"const total = price * count;"
+			),
+			"const total = price * count;\n"
+		);
+	}
+
+	#[test]
+	fn fuzzy_rung_refuses_ambiguous_near_lines() {
+		let decoded =
+			DecodedText::decode("const total = price * quantity;\nconst total = price * quantity;\n")
+				.expect("d");
+		let error = apply_replace_once(
+			&decoded,
+			"const total = price * quentity;",
+			"const total = price * count;",
+		)
+		.expect_err("ambiguous fuzzy");
+		assert_eq!(error.code, ErrorCode::Conflict);
+		assert!(error.message.contains("fuzzy rung"), "{}", error.message);
+	}
+
+	#[test]
+	fn fuzzy_rung_preserves_crlf_and_bom() {
+		// Donor vector `replace_preserves_crlf_and_bom`, adapted to
+		// the fuzzy rung: BOM and per-line CRLF survive the splice.
+		assert_eq!(
+			edited(
+				"\u{feff}const total = price * quantity;\r\nother\r\n",
+				"const total = price * quentity;",
+				"const total = price * count;"
+			),
+			"\u{feff}const total = price * count;\r\nother\r\n"
+		);
+	}
+
+	#[test]
+	fn fuzzy_rung_converts_tab_indentation() {
+		// Upstream `adjust_indentation` tab→space conversion
+		// through the fuzzy rung: authored tabs, file spaces.
+		assert_eq!(
+			edited(
+				"    const total = price * quantity;\n",
+				"\tconst total = price * quentity;",
+				"\tconst total = price * count;"
+			),
+			"    const total = price * count;\n"
+		);
+	}
+
+	#[test]
+	fn noop_result_on_any_rung_is_rejected() {
+		// Review regression: the fuzzy rung matches the near line
+		// but the replacement reproduces the file — must error.
+		let decoded = DecodedText::decode("let total_count = 42;").expect("d");
+		let error = apply_replace_once(&decoded, "let total_count = 4Z;", "let total_count = 42;")
+			.expect_err("fuzzy noop result rejected");
+		assert!(error.message.contains("edit does not change the file"), "{}", error.message);
+		// Uniform-indent rung: replacement re-indents to the
+		// file's own line.
+		let decoded = DecodedText::decode("  foo\n").expect("d");
+		let error = apply_replace_once(&decoded, "    foo", "  foo").expect_err("uniform noop");
+		assert!(error.message.contains("edit does not change the file"), "{}", error.message);
 	}
 }

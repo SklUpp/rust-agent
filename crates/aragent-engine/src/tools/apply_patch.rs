@@ -90,17 +90,11 @@ impl Tool for ApplyPatchTool {
 	}
 
 	fn summarize(&self, args: &Value) -> String {
+		// Count by parsing, so a hunk context line whose content
+		// starts with `*** ` is never misclassified as a header.
 		let files = resolve_patch_input(args)
-			.map(|patch| {
-				patch
-					.lines()
-					.filter(|line| {
-						line.starts_with("*** Add File:")
-							|| line.starts_with("*** Delete File:")
-							|| line.starts_with("*** Update File:")
-					})
-					.count()
-			})
+			.and_then(|patch| parse_patch(patch))
+			.map(|sections| sections.len())
 			.unwrap_or(0);
 		if files > 0 {
 			format!("apply_patch [{files} file(s)]")
@@ -223,18 +217,40 @@ fn commit_failure_execution(
 	let mut applied: Vec<String> = Vec::new();
 	let mut failed: Vec<String> = Vec::new();
 	for f in prepared {
-		if report.not_rolled_back.contains(&f.path) {
+		// A move whose destination could not be rolled back is
+		// a partial move (destination live, source still live),
+		// never an `ok`: report the source path as failed.
+		let is_move = f.source_path != f.path;
+		let dest_not_rolled_back = report.not_rolled_back.contains(&f.path);
+		if dest_not_rolled_back && !is_move {
 			per_file.push(per_file_result(&f.path, f.kind, &f.before, &f.after, None));
 			content_sections.push(format!("{} {}: ok", f.kind, f.path));
 			applied.push(f.path.clone());
 		} else {
-			let error_text = if report.rolled_back.contains(&f.path) {
+			let source_failed =
+				is_move && commit_failure.failed_path.as_deref() == Some(f.source_path.as_str());
+			let error_text = if is_move && dest_not_rolled_back {
+				format!(
+					"partial move: destination {} was written but source {} could not be removed, and \
+					 the destination could not be rolled back: {}",
+					f.path, f.source_path, error.message
+				)
+			} else if source_failed {
+				format!(
+					"move source {} could not be removed (destination {} rolled back): {}",
+					f.source_path, f.path, error.message
+				)
+			} else if report.rolled_back.contains(&f.path) {
 				format!("rolled back after commit failure: {}", error.message)
 			} else {
 				error.message.clone()
 			};
 			per_file.push(per_file_result(&f.path, f.kind, "", "", Some(error_text)));
-			failed.push(f.path.clone());
+			failed.push(if is_move {
+				f.source_path.clone()
+			} else {
+				f.path.clone()
+			});
 		}
 	}
 	let mut details = json!({
@@ -257,7 +273,7 @@ fn commit_failure_execution(
 		.unwrap_or_else(|| sections.first().map_or("?", PatchOp::dest).to_string());
 	let failed_index = sections
 		.iter()
-		.position(|op| op.dest() == failed_dest)
+		.position(|op| op.dest() == failed_dest || op.path() == failed_dest)
 		.unwrap_or(0);
 	let message = format!(
 		"Error applying patch to {failed_dest} (file {} of {total}): {}",
@@ -755,5 +771,83 @@ mod tests {
 		let deleted = run(&ctx, "*** Begin Patch\n*** Delete File: big.txt\n*** End Patch").await;
 		assert!(deleted.ok, "error: {:?}", deleted.error);
 		assert_eq!(file_text(&workspace, "big.txt"), None);
+	}
+
+	#[tokio::test]
+	async fn move_source_removal_failure_reports_source_path() {
+		// PR 2.3 review P2: commit writes the destination, then
+		// the source removal fails (`failed_path` is the source);
+		// attribution must name the source, not only the move
+		// destination.
+		let (ctx, workspace) = test_ctx(&[("src.txt", "body\n")]);
+		workspace.set_fail_remove_at(Some(1));
+		let patch = "*** Begin Patch\n*** Update File: src.txt\n*** Move to: \
+		             dst.txt\n@@\n-body\n+moved\n*** End Patch";
+		let result = run(&ctx, patch).await;
+		assert!(!result.ok);
+		// Destination rolled back; source intact.
+		assert_eq!(file_text(&workspace, "dst.txt"), None);
+		assert_eq!(file_text(&workspace, "src.txt").as_deref(), Some("body\n"));
+		let details = result.details.expect("details");
+		assert_eq!(details["failed"].as_array().expect("failed"), &vec![json!("src.txt")]);
+		assert_eq!(details["perFileResults"][0]["isError"], json!(true));
+		assert!(
+			details["perFileResults"][0]["errorText"]
+				.as_str()
+				.expect("errorText")
+				.contains("src.txt")
+		);
+		let content = result.content.expect("content");
+		assert!(!content.contains("move dst.txt: ok"), "content: {content}");
+		assert!(content.contains("Error applying patch to src.txt"), "content: {content}");
+	}
+
+	#[test]
+	fn partial_move_destination_not_rolled_back_is_not_ok() {
+		// Direct attribution check: a destination that stayed
+		// live after the source removal failed and its rollback
+		// failed is a partial move reported against the source,
+		// never `move <dest>: ok`.
+		let sections = parse_patch(
+			"*** Begin Patch\n*** Update File: src.txt\n*** Move to: dst.txt\n@@\n-body\n+moved\n*** \
+			 End Patch",
+		)
+		.expect("parses");
+		let prepared = vec![PreparedFile {
+			path:        "dst.txt".to_string(),
+			source_path: "src.txt".to_string(),
+			kind:        "move",
+			before:      "body\n".to_string(),
+			after:       "moved\n".to_string(),
+			new_tag:     None,
+			warnings:    Vec::new(),
+		}];
+		let failure = CommitFailure {
+			error:       ApiError::internal("simulated remove failure"),
+			report:      crate::edit_core::r#virtual::CommitReport {
+				applied:         vec!["dst.txt".to_string()],
+				rolled_back:     Vec::new(),
+				not_rolled_back: vec!["dst.txt".to_string()],
+			},
+			failed_path: Some("src.txt".to_string()),
+		};
+		let execution = commit_failure_execution(&sections, &prepared, &failure);
+		let details = execution.details.expect("details");
+		assert_eq!(details["failed"].as_array().expect("failed"), &vec![json!("src.txt")]);
+		assert!(details["applied"].as_array().expect("applied").is_empty());
+		assert_eq!(details["perFileResults"][0]["isError"], json!(true));
+		let content = execution.content.expect("content");
+		assert!(!content.contains("move dst.txt: ok"), "content: {content}");
+		assert!(content.contains("partial move"), "content: {content}");
+		assert!(content.contains("Error applying patch to src.txt"), "content: {content}");
+	}
+
+	#[test]
+	fn summarize_counts_parsed_sections_not_context_lines() {
+		// A context line whose content starts with `*** ` must
+		// not be counted as a section header.
+		let patch = "*** Begin Patch\n*** Update File: f.txt\n@@\n *** Update File: \
+		             fake.txt\n-old\n+new\n*** End Patch";
+		assert_eq!(ApplyPatchTool.summarize(&json!({"patch": patch})), "apply_patch [1 file(s)]");
 	}
 }
