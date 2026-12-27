@@ -73,7 +73,7 @@ class ToolCardQaTest {
             detailsJson = """{"applied":["src/main.rs"],"failed":[],"diff":"-1|old\n+1|new"}""",
         )
         assertEquals("xd resolve", single.headerName)
-        assertEquals("xd resolve src/main.rs", single.header)
+        assertEquals("xd resolve src/main.rs +1/-1", single.header)
         assertEquals("src/main.rs", single.collapsedInput)
         assertEquals("src/main.rs", single.writeFiles.single().path)
         assertEquals(listOf("old", "new"), single.diffLines.orEmpty().map { it.text })
