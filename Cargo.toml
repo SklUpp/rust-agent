@@ -281,6 +281,7 @@ gix = { version = "0.91", default-features = false, features = [
    "status",
    "worktree-mutation",
 ] }
+gix-fs = "1.0.0"
 ignore = "0.4"
 jni = "0.22"
 libc = "0.2"

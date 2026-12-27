@@ -302,7 +302,8 @@ fn render_window(
 	let total = raw.split_inclusive('\n').count();
 	let (skip, take) = read_window(total, offset, limit)?;
 	if skip >= total {
-		return Ok((text, vec![None; text.lines().count()]));
+		let line_count = text.lines().count();
+		return Ok((text, vec![None; line_count]));
 	}
 	let displayed = text.lines().count().min(take);
 	let line_map = (0..displayed)

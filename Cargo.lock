@@ -5666,6 +5666,7 @@ name = "pi-vcs"
 version = "0.2.0-dev.1"
 dependencies = [
  "gix",
+ "gix-fs",
  "pi-sys",
  "tempfile",
  "thiserror 2.0.20",

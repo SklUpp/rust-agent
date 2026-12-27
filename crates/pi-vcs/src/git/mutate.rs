@@ -25,8 +25,8 @@ const INDEX_WRITE: gix::index::write::Options = gix::index::write::Options {
 	extensions: gix::index::write::Extensions::None,
 	skip_hash:  false,
 };
-pub(super) const INDEX_SHARED_PERMISSIONS: gix::fs::SharedPermissions =
-	gix::fs::SharedPermissions::Umask;
+pub(super) const INDEX_SHARED_PERMISSIONS: gix_fs::SharedPermissions =
+	gix_fs::SharedPermissions::Umask;
 
 /// Private ref namespace holding rewind checkpoint trees.
 const CHECKPOINT_REF_PREFIX: &str = "refs/aragent/checkpoints/";

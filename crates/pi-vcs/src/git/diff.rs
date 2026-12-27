@@ -319,7 +319,7 @@ fn index_changes(
 			&index,
 			pathspec.as_mut(),
 			gix::status::tree_index::TrackRenames::AsConfigured,
-			|change, _, _| -> Result<_> {
+			|change: gix::diff::index::ChangeRef<'_, '_>, _, _| -> Result<_> {
 				out.push(index_change(repo, change.into_owned())?);
 				Ok(std::ops::ControlFlow::Continue(()))
 			},
