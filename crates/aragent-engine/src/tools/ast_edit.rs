@@ -171,6 +171,8 @@ impl StagingStore {
 	}
 }
 
+pub struct AstEditTool;
+
 /// `ast_edit` tool: dry-run preview staged in-session; applying happens
 /// through `write xd://resolve`, discarding through `xd://reject`
 /// (both handled directly by the write tool over the staging store —

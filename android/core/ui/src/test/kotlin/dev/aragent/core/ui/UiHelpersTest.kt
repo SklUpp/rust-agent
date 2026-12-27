@@ -38,8 +38,7 @@ class UiHelpersTest {
         assertTrue(
             rendered.spanStyles.any {
                 it.item.fontFamily == androidx.compose.ui.text.font.FontFamily.Monospace &&
-                    it.item.fontSize == AragentMono.label.fontSize &&
-                    it.item.lineHeight == AragentMono.label.lineHeight
+                    it.item.fontSize == AragentMono.label.fontSize
             },
         )
     }

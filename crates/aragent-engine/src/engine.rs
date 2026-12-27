@@ -10380,7 +10380,7 @@ mod tests {
 			.iter()
 			.filter_map(|event| match event {
 				AgentEvent::ToolResult { call_id, error, .. } if call_id == "c2" || call_id == "c3" => {
-					Some(error.as_ref().map(|error| error.code))
+					Some(error.as_ref().map(|error| error.code.clone()))
 				},
 				_ => None,
 			})

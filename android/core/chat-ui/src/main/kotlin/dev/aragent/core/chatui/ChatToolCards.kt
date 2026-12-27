@@ -603,7 +603,8 @@ internal fun UnifiedBlockCard(
     ) {
         Box(
             modifier = Modifier.padding(
-                horizontal = spacing.sm,
+                start = spacing.sm,
+                end = spacing.sm,
                 top = if (compactHeader) 0.dp else spacing.xs,
                 bottom = if (compactHeader || expanded) 0.dp else spacing.xs,
             ),
