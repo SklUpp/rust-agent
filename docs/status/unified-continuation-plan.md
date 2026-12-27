@@ -1,5 +1,5 @@
 ---
-title: "Waves 1.5-4 implementation plan: Core Hardening, fastproot Linux Env, OMP slice (2026-12-27)"
+title: "Master plan: PR 2.4 → Core hardening → External tracks (2026-12-27)"
 kind: status
 status: active
 date: 2026-12-27
@@ -7,784 +7,649 @@ updated: 2026-12-27
 domain: cross-platform
 ---
 
-# Implementation plan — Waves 1.5 → 4 (Core Hardening, fastproot Linux Env, targeted OMP slice)
+# Master plan — Plan Sync, PR 2.4 → Core, External Tracks
 
-Repository: `rust-agent`. Task baseline: `HEAD bd8e259ec6` after Wave 0–1
-closeout. Local reference checkout for `fastproot` development is
-`~/tmp/fastproot` (never vendored into this repo).
+Repository: `rust-agent`. Current baseline: `HEAD 571bae1a` on `main`
+(PR 2.3 hashline port and its post-review fixes, `2229019d` chat UI
+polish/timeline/tool cards, `bbb1207f` router v8.1.38/token accounting,
+`c12685db` docs sync). Local development reference for `fastproot` is
+`~/tmp/fastproot` (never vendored here).
 
-## Working mode and rules (mandatory)
+This document is the authoritative continuation plan after the
+2026-12-27 master-plan sync. It replaces the earlier Wave 1.5–4 plan
+text; `status/omp-hashline-reuse-decision.md` remains the detailed
+decision record for the hashline port and `status/chat-containers-unification.md`
+remains the normative UI detail record.
 
-1. Execute the plan strictly **one PR per iteration**:
-   `PR 1.5 → Wave 2 (PR 2.1–2.5) → Wave 3 (PR 3.1–3.3) → Wave 4
-   (PR 4.1–4.8)`. Do not skip ahead or start the next PR before the
-   current one is closed.
-2. Before each PR, verify the actual code of the touched files in the
-   repository; do not rely on memory or old signatures.
-3. **CI is the first compiler:** no local `cargo`/`gradle`/`kotlinc`
-   builds on Termux. Locally run only light checks (nightly
-   `rustfmt` parse/`--check`, `ktlint`, python XML check,
-   `py_compile`, `scripts/gen-protocol-dto.py --check`,
-   `scripts/enumerate-contracts.py --check`,
-   `.github/scripts/check-docs.py`, `git diff --check`).
-4. **Review before push:** double pass (first compile/API/contracts,
-   explicitly verifying platform `#[cfg(unix)]`/`#[cfg(target_os = "android")]`
-   imports and feature gates; then behavior/edges/security); fixes are
-   re-reviewed; green CI does not replace review. `enumerate-contracts.py`
-   checks method/tool names only, not argument schemas — schema drift
-   (`apply_patch {input}` vs `{patch}`, `edit {input}`) requires manual
-   review and tests.
-5. **After green CI**, download the APK strictly via
+## Stage 0 — Plan Sync (this commit)
+
+- Rewrite this plan to match the master roadmap (sections I–V below).
+- Fix the official OMP `v19.8.14` tag SHA in this plan and in
+  `docs/status/omp-hashline-reuse-decision.md` to
+  `b5d5c0788df0edc83b960a1765eae2158de9b53e`
+  (`3766207235...` is only the earlier catalog-PR merge / historical
+  audit pin, never the tag).
+- Run docs-only light checks: `python3 .github/scripts/check-docs.py`,
+  `python3 scripts/enumerate-contracts.py --check`,
+  `python3 scripts/gen-protocol-dto.py --check`, `git diff --check`.
+
+## Mandatory working mode
+
+1. Execute **one PR per iteration** in strict order:
+   `PR 2.4 → PR 2.5 → Post-Wave-2 Audit → Phase 2 PRs 4.0–4.6 →
+   External Tracks A–D`. Do not start the next PR until the current PR
+   has double self-review, green CI, and a verified APK `.sha256`.
+2. Before each PR, verify the actual code of the touched files at
+   `HEAD`; do not rely on memory or stale signatures.
+3. **CI is the first compiler.** In Termux never run heavy local
+   `cargo build/test/nextest`, `gradlew`, or `kotlinc`. Locally run
+   only light checks: nightly `rustfmt --check` parse on touched Rust,
+   `ktlint --editorconfig .editorconfig` on touched Kotlin,
+   `python3 -m py_compile` on Python, `scripts/gen-protocol-dto.py
+   --check` (regenerate first after `protocol.rs`/`domain.rs`
+   changes), `scripts/enumerate-contracts.py --check`,
+   `.github/scripts/check-docs.py`, `git diff --check`, and a clean
+   `git status`.
+4. **Double self-review before push:**
+   - *Pass 1 — Compile/API/Contract:* signatures, imports (especially
+     `#[cfg(unix)]` / `#[cfg(target_os = "android")]`), future
+     `Send`-ness, update `docs/contracts/*.md` and this plan in
+     lockstep, license files (`deny.toml`/`about.toml`).
+   - *Pass 2 — Edge cases/Security/UX:* cancel-safety, no host-path
+     leaks, no `Policy`/`Approval` bypass, Binder/RAM budgets,
+     deterministic tests.
+5. **Independent reviewer gate:** a reviewer returns
+   APPROVE/APPROVE-WITH-NITS for the exact reviewed range before push
+   (unless the user explicitly orders a push earlier); fixes are
+   re-reviewed by the same reviewer. Green CI does not replace review.
+6. **After green CI:** confirm both `android-apk.yml` and
+   `docs-lint.yml` are green (do not swallow failures), download the
+   APK only with
    `gh run download <run-id> -n agent-apk -R SklUpp/rust-agent --dir ~/apk/agent-<shortsha>`
-   and verify `.sha256`.
-6. **Documentation and hygiene:** `docs/contracts/*.md` are always
-   current; canonical git author is
-   `SklUpp <243209465+SklUpp@users.noreply.github.com>`. Once every
-   ~30–40 commits, run a unification and deadweight audit.
-7. **Frozen areas:** legacy `android/feature/*`, `:app`, `:core:data`,
-   `:core:native` (behind `-PincludeLegacy=true`) and `crates/pi-agent/`
-   must not be edited without a separate decision. Chrome from
-   `docs/Chat Containers Interactive Prototype.html` (demo buttons,
-   theme/sandbox switches, Reset/Running/Idle) must not be ported into
-   the app.
-8. Do not re-ask fixed product decisions below. Stop and ask the user
-   **only** on a real blocker or code conflict.
-9. **Reuse-First Gate (Waves 2–4) — mandatory, permanent:** for every
-   subsystem larger than ~150 LOC — including `edit`/diff,
-   HTML→Markdown, compaction, the MCP client, SQLite/FTS memory, the
-   NDJSON Python bridge, and skills/frontmatter:
-   1. Check first for a reusable donor: fresh OMP TypeScript
-      sources (hashline authority: `@oh-my-pi/hashline` 18.1.5) and
-      pure algorithms already in-tree in `crates/pi-agent`
-      (secondary reference; official 19.8.14 Rust-rewrite checkout
-      where relevant).
-   2. If a donor is MIT-licensed or otherwise
-      dependency/license-compatible, vendor or port the module
-      together with its tests, adapting only our port (our seams,
-      crate boundaries, and error shapes) — do not re-invent the
-      algorithm.
-   3. Write from scratch only when there is no donor, or a donor is
-      proven incompatible (license, dependency closure, seam, or
-      platform cost), **and** the user explicitly agrees before
-      coding starts. Record the check, the donor accepted/rejected,
-      and the reason in the plan/status before implementation.
+   and verify the `.sha256` sidecar. Record commit SHA, CI run ID, and
+   APK path in this plan, then mark the PR closed.
+7. **Docs and hygiene:** `docs/contracts/*.md` are always current;
+   canonical git author is
+   `SklUpp <243209465+SklUpp@users.noreply.github.com>`. Every
+   ~30–40 commits run a unification/deadweight audit. No junk files
+   (`rustc-ice-*.txt`, `B0===`, `.trash-*`) in the tree.
+8. **Frozen zones (do not edit):** `android/feature/*`, `android/app`
+   (`:app`), `:core:data`, `:core:native`, `crates/pi-agent` (read-only
+   donor only; never an `aragent-engine` dependency), and legacy
+   `crates/aragent` runtime/RPC/SQLite. Do not port prototype chrome
+   from `docs/Chat Containers Interactive Prototype.html` (demo
+   buttons, theme/sandbox switches, Reset/Running/Idle).
+9. Ask the user only on a real blocker or code conflict. Never
+   re-ask fixed product decisions below.
 
-## Fixed product and architectural decisions (do not change)
+## I. Hard architectural boundaries (violation = PR rejection)
 
-- **Q1–Q6 (already accepted in Waves 0–1):** single read-only `Ask` card;
-  external search with free DuckDuckGo fallback (`router/tls.rs` stays);
-  pending `approval`/`ask` survive backgrounding; `eval_kernel` defaults to
-  session-mode with pure Python and no IPython magics; Phase 2: `D6 =
-  apply_patch {input}` + `patch` alias, `D7 = ast_edit` stop-on-stale,
-  `D1 = OMP-compatible xxh32(normalize, 0) & 0xFFFF` (BOM stripped before
-  hashing; `xxhash-rust` is already in workspace; revised 2026-12-27 from
-  FNV-1a to OMP parity), `enforce_seen_lines = false`; `openCodeKey` from
-  `RouterScreen` into the OpenCode Go CPA plugin; `AskQuestion.hint` in the
-  schema.
-- **UI polish target (2026-12-27, supersedes conflicting UI details in
-  `status/chat-containers-unification.md`; all in one pass):**
-  Output/Diff containers use `RoundedCornerShape(8.dp)` on all four
-  corners with symmetric padding (10dp horizontal, 8dp vertical);
-  `BlockMaxHeight=300dp`; shorter expandable-tool body rail via
-  vertical inset; no orange left stripe in output (standard green/red
-  diff only); staged `ast_edit` is a header chip (`+N/-M` on neutral
-  surface with warning stripe), no duplicate gray/yellow output rail;
-  normal `write` shows plain content and written line count after the
-  file path, never a diff; tool headers have no trailing colon; display
-  names are unified (`Web search`, `AST grep`, `AST edit`, etc.);
-  `xd://resolve`/`xd://reject` display as `xd resolve`/`xd reject`
-  according to the call (resolve shows applied paths, reject shows no
-  target/status); facts follow arguments (Bash duration after command);
-  single-file `ast_edit` stats are not duplicated; viewer `[↗]` shows
-  for Read external-open and on overflow for other tools, with a
-  compact backdrop badge; expanded Input wraps full width (no
-  `maxLines=1`); 6dp gap between Input and Output; reduced header
-  bottom padding while keeping a 48dp touch target; Thinking title and
-  preview italic and muted; Markdown prose body is not bold and
-  inline-code uses padded rounded pills; compact diff gutter (`+N`/`-N`
-  without `|`), two-column grep/AstGrep continuation alignment,
-  segment-based `/` path ellipsis, mono 11.5–12sp/16.5sp; footer sync
-  icon in its own slot (no overlap on model text); stable bottom
-  content padding (no state-dependent oscillation) and a jump-to-latest
-  FAB that never covers content. Additional 2026-12-27 decisions
-  (same UI batch, in progress): status-bar height/model tap target
-  enlarged (`ChatStatusBarMinHeight=40dp`, touch 36dp); custom wave-dot
-  status animation replaced by standard MD3
-  `CircularProgressIndicator` (16dp, 2dp stroke) while Working/static
-  ready dot; model-picker top overscroll guard (a thoughtless upward
-  scroll at list top must not dismiss/hide the models sheet); streaming
-  timeline removes the block above streaming text and moves the
-  streaming indicator below the building elements (action list/thinking)
-  so streaming text is not pushed under the top block and does not
-  jump/re-focus to the bottom at end-of-stream; FAB overlap needs
-  dedicated APK QA. Implementation in progress via UI agent;
-  `chat-containers-unification.md` is the normative detail record.
-- **Crate boundaries (violation = PR rejection):**
-  - `aragent-engine` — 100% portable core: **zero** dependencies on
-    Android, JNI, HTTP/`reqwest`, SQLite, `fastproot`, or legacy
-    `pi-agent`.
-  - `aragent-android` — L3 port adapters and L4 `jni.rs`; strict Binder
-    budgets (`MAX_EVENT_BATCH_PARCEL_BYTES = 512 KiB`,
-    `SNAPSHOT_PARCEL_BUDGET_BYTES = 384 KiB`).
-  - `eval` (`AndroidEvalKernel`) stays on native bionic Python
-    (`libaragent_py.so`) and is **never** wrapped in `fastproot`.
-- **Unified role system (without UI bloat):**
-  - Settings expose only 2 model slots: `default` (main) and optional
-    `fast` (falls back to `default`).
-  - Unified `AgentRole` profiles: `main` (`default`, all tools), `explorer`
-    (`fast`, read-only, `max_steps = 15`), `worker` (`default`, all tools,
-    `max_steps = 20`), `reviewer` (`default`, read-only + diff). Service
-    oneshot tasks (`compaction`, `title`, `memory_reflect`) use `fast`.
-- **Tools, batches, and parallelism:**
-  - Additional tools: `think` (private scratchpad), `todo` (phase
-    tracker), `apply_patch` (alias `patch`, an edit variant, not a separate
-    UI card), `web_fetch`, `task` (subagents),
-    `retain`/`recall`/`reflect`/`memory_edit`, `session_search`, built-in
-    `brush` (`PiShellAdapter` as fallback).
-  - Parallel batch execution by model: `concurrency: Shared | Exclusive`
-    (up to 4 `Shared` in parallel; `Exclusive` runs sequentially; results
-    are always written to history in the original `tool_calls` order; on
-    `steering`, remaining calls in the batch receive a skipped result).
-- **Editing and Hashline:**
-  - `EditEngine` supports modes `Replace`, `ApplyPatch`, and toggleable
-    `Hashline` (`[path#TAG]` + `N:` + `SnapshotStore`,
-    `enforce_seen_lines = false` by default). `WriteTool` must strip
-    copied hashline prefixes (`stripHashlinePrefixes`).
-  - **Hashline reuse (2026-12-27, Option B full port):** port all
-    donor edge cases/logic from fresh OMP TS 18.1.5 into `edit_core`
-    (payload BOM strip, single-pass body-row `stripHashlinePrefixes`,
-    lenient parser, 40-line/512-column seen-line guard, block ops via
-    approved `pi-ast` dependency with real
-    `pi_ast::block::block_range_at`, recovery remap, per-session
-    clipboard registers, stale-tag diagnostics, upstream test
-    vectors; v1 `PUT >0` removed for `<1` head; `edit_variants`
-    divergences closed to parity). `omp-edit` dependency rejected.
-    Seen-line wiring is PR 2.5; until then `enforce_seen_lines=true`
-    is an explicit fail-closed error. Status: in progress, review
-    pending — not landed. Record:
-    `docs/status/omp-hashline-reuse-decision.md`.
-- **Unified layered hook system (`HookPipeline` in `aragent-engine`):**
-  - **L0 Observer** (`on_turn_start`, `on_turn_end`, `on_tool_result`);
-    **L1 Mutator** (`before_model_call`, `before_tool_call -> args`,
-    `after_tool_call`); **L2 Gate** (`Policy`, `ApprovalPort`,
-    `before_tool_call -> block`); **L3 Stream Interceptor** (Stream Rules /
-    TTSR by `matcherDigest` / `matcherEntries`, limit `<= 1` trigger per
-    rule **per session** (reset on `rewind` and compaction),
-    `ttsr_injection` written to the journal).
-- **Configs — explicit import only:** no automatic inheritance from
-  `.claude`/`.cursor`/`.codex` at startup; an explicit import screen in
-  settings with preview and migration of MCP secrets into
-  `RouterCredentials.kt` (Keystore AES-GCM).
-- **Memory:** OMP-style API (`retain` / `recall` / `reflect` /
-  `memory_edit`, `memory://root`, `memory://<id>`) + `MemoryStore` port in
-  `aragent-engine` + local SQLite/FTS5 backend (`mnemopi` approach) in
-  `aragent-android` (`user` and `project` banks, index `<= 4 KiB` in
-  `context_build.rs`).
-- **Rewind with code:** in Git projects use private refs
-  `refs/aragent/checkpoints/<session_id>/<turn_seq>` via `git write-tree`
-  (without touching `HEAD`/branches/index); outside Git use the file undo
-  log from `EditEngine`/`WriteTool` with an explicit warning about `bash`
-  side effects.
+### 1. `aragent-engine` portability
+
+`aragent-engine` has **zero** dependencies on Android, JNI, HTTP
+(`reqwest`), SQLite (`rusqlite`), `fastproot`, `gix`, `russh`, `rmcp`,
+or legacy `crates/{aragent,pi-agent}`. All platform/network/storage
+capabilities live behind ports in `ports.rs` with L3 implementations
+in `aragent-android`.
+
+### 2. Android platform profile (`agent-app`)
+
+- `minSdk = 26`, `targetSdk = 28`, `abiFilters = ["arm64-v8a"]`,
+  `useLegacyPackaging = true`.
+- Three processes: UI (`dev.aragent.agent`), `:server`
+  (`AgentService`), `:router` (`RouterService`).
+- Every packaged `.so` and PIE ELF must pass
+  `.github/scripts/check-16kb-elf.sh` (`PT_LOAD p_align >= 0x4000`,
+  no `ld-linux`, no non-bionic `NEEDED`).
+- APK budget: comfortably under 200–300 MB; heavy images/packages are
+  lazy-downloaded on user request with mandatory SHA-256 verification.
+
+### 3. Adaptive RAM profile (4 GB minimum, auto-detect via `ActivityManager`)
+
+- **`4 GB` profile:** router `GOMEMLIMIT=128MiB` (not 192MiB),
+  `plugin_shim` `GOMEMLIMIT=48MiB` (not 64MiB),
+  `SnapshotStore = 8 MiB`, `MAX_CACHED_WORKSPACES = 2`, `1` guest
+  shell, `task.maxConcurrency = 2`, `MAKEFLAGS=-j2`,
+  `CARGO_BUILD_JOBS=2`.
+- **`8+ GB` profile:** `192MiB` / `64MiB`, `SnapshotStore = 24 MiB`,
+  `MAX_CACHED_WORKSPACES = 4`; lifting subagent limits to `4–8` only
+  under the Phantom Process Killer Gate.
+
+### 4. Binder budgets (always preserved)
+
+- Event batch: `MAX_EVENT_BATCH_PARCEL_BYTES = 512 KiB` (UTF-16 × 2).
+- Snapshot reply: `SNAPSHOT_PARCEL_BUDGET_BYTES = 384 KiB`.
+- Event channel: `EVENT_CHANNEL_CAP = 1024`,
+  `CONTROL_EVENT_RESERVE = 64`.
+- `ProtocolEventDecoder.kt::durableSeqOrNull()` remains on the 5
+  watermark events (`SessionRenamed` is intentionally excluded).
+
+### 5. Cryptography and Termux compatibility
+
+In `reqwest`, `russh`, and every TLS/SSH client use
+`rustls-no-provider` + `ring`; never enable `aws-lc-rs` (breaks Termux
+builds and duplicates crypto providers).
+
+### 6. Security, secrets, and hooks
+
+- User secrets (`openCodeKey`, Git HTTPS tokens, search/MCP/remote
+  API keys, SSH keys) are **write-only** in `RouterCredentials`
+  (Android Keystore `AES/GCM/NoPadding`, names validated by
+  `^[A-Z0-9_]+$`). Never write them into `config.yaml`,
+  `.git/config`, URLs, chat history, or guest env; never overwrite a
+  working key before the candidate passes validation.
+- No hidden auto-inheritance from `.claude`, `.cursor`, `.opencode`,
+  `.gemini`; only explicit UI import with preview.
+- **Hooks Security Gate:** hook format is Claude Code compatible
+  (`hooks.json`), but a silent `exit 0` means "no objection" (continue
+  normal `Policy`/`Approval`). Project or agent-authored hooks **cannot**
+  return `allow` to bypass `Approval`/hard-deny. Any write/edit under
+  `.aragent/hooks/` always requires explicit `Approval` with a diff,
+  even under YOLO.
+- For CLI inside `fastproot` (e.g. `claude`), use a separate revocable
+  non-management CPA `api-keys` key limited to `/v1/*`; never expose
+  `management_secret`.
+
+### 7. License gate D83 (`deny.toml` / `about.toml` / `THIRD-PARTY-NOTICES.apk.txt`)
+
+- Rust crates globally reject GPL/AGPL/LGPL in `deny.toml` /
+  `about.toml` (including `GPL-2.0-with-linking-exception`).
+- Separate ELF binaries executed via `fork`/`exec` without linking into
+  our `.so` (native bionic `git`) are allowed only through D83: an ADR
+  in `docs/decisions/architecture-decisions.md`, `COPYING` and
+  dependency licenses in `THIRD-PARTY-NOTICES.apk.txt`, pinned versions
+  + SHA-256 source tarballs, and a public build script in the repo.
+- File icons: use only MIT **Material Icon Theme `5.41.0`**; never use
+  `vscode-icons` graphics (CC BY-SA 4.0).
+
+## II. Reuse-First Gate (permanent rule for every PR)
+
+Before writing any nontrivial subsystem (`> 150 LOC`), check:
+1. Fresh upstream OMP: tag **`v19.8.14` =
+   `b5d5c0788df0edc83b960a1765eae2158de9b53e`**, `main =
+   a5437f9f4403f4ea4347352bea1a2b22e7a82cd5`; frozen TypeScript
+   hashline authority `@oh-my-pi/hashline 18.1.5` (`~/tmp/omp-ts-hashline-18.1.5/package/src`).
+2. In-repo donors: clean crates `crates/{pi-vcs,pi-ast,pi-shell,pi-walker,pi-sys}`
+   and read-only modules in `crates/{pi-agent,aragent}`.
+3. Order of choice: **(A)** connect/vendor a clean MIT crate →
+   **(B)** port the clean module + test vectors behind our port →
+   **(C)** implement from scratch **only** after proving
+   closure/platform incompatibility and recording the rationale in this
+   plan before coding.
+
+**Recorded Reuse-First decisions:**
+
+- `edit_core/hashline`: **Option B** — clean port with MIT attribution
+  in `THIRD-PARTY-NOTICES.txt`; `omp-edit` rejected (`omp-vfs` /
+  `omp-xfs` / `omp-ast` closure). Landed in `b2937a95` + review fixes
+  `5becb880`/`571bae1a`; details in
+  `status/omp-hashline-reuse-decision.md`.
+- **Local `GitPort`:** reuse `crates/pi-vcs` (update to `gix >= 0.91.0`
+  + SHA-pinned `clone`). Network Git uses a separate native bionic `git`
+  ELF under D83 (see PR 2.5).
+- **Subagents (`TaskTool`):** Gate clause-3 rejection of wholesale OMP
+  `task/executor.ts` (~6800 LOC, Bun/IRC/OAuth/MCP) and
+  `pi-agent/tools/task.rs` (6499 LOC + legacy closure); port only clean
+  algorithms (`parallel.ts` semaphore, `ArtifactManager`,
+  `canSpawnAtDepth`, ID allocator) over our `SessionActor`.
+- **MCP:** port clean `crates/pi-agent/src/mcp/` (`rmcp 3.9.0`) into
+  `aragent-android` without legacy runtime (Track B).
+- **Hooks / Skills / Memory / HTML→MD / Minimizer / JS runner / `@file`:**
+  port/adapt `pi-agent/src/hooks.rs`, `aragent/src/skills.rs`,
+  `aragent/src/memory_store.rs` (including fixing the missing
+  `facts_au` trigger), `eval/output.rs::html_to_markdown`, enable the
+  `minimizer` feature of `pi-shell`, use `runner_qjs.js` over the
+  already-built `libaragent_qjs.so`, and copy standalone
+  `WorkspaceFileIndex.kt` without connecting `:core:data`.
+
+## III. Mandatory verification gates on every PR
+
+1. Never run heavy local builds in Termux (`cargo build/test/nextest`,
+   `gradlew`, `kotlinc`); CI is the compiler and test runner.
+2. Mandatory light local checks before push:
+   - `rustfmt --check` on touched Rust files;
+   - `ktlint --editorconfig .editorconfig` on touched Kotlin files;
+   - `python3 -m py_compile` on touched Python files;
+   - `python3 scripts/gen-protocol-dto.py --check` (regenerate first
+     after `protocol.rs`/`domain.rs` changes);
+   - `python3 scripts/enumerate-contracts.py --check`;
+   - `python3 .github/scripts/check-docs.py`;
+   - `git diff --check` and clean `git status`.
+3. Double self-review (Pass 1 compile/API/contract, Pass 2
+   edge/security/UX) before push; independent reviewer gate per
+   working mode.
+4. Green CI (`android-apk.yml` + `docs-lint.yml`), APK download and
+   `.sha256` verification per working mode.
+
+## IV. Fixed product and architectural decisions
+
+- **Q1–Q6 (already accepted):** single read-only `Ask` card; external
+  search with free DuckDuckGo fallback (`router/tls.rs` stays);
+  pending `approval`/`ask` survive backgrounding; `eval_kernel`
+  defaults to session-mode with pure Python and no IPython magics;
+  Phase 2 `D6 = apply_patch {input}` + `patch` alias, `D7 = ast_edit`
+  stop-on-stale, `D1 = OMP-compatible xxh32(normalize, 0) & 0xFFFF`
+  (BOM stripped before hashing, `xxhash-rust` workspace dependency),
+  `enforce_seen_lines = false`; `openCodeKey` from `RouterScreen` into
+  the OpenCode Go CPA plugin; `AskQuestion.hint` in the schema.
+- **Crate boundaries:** `aragent-engine` portable core (zero Android,
+  JNI, HTTP, SQLite, `fastproot`, `gix`, `russh`, `rmcp`, legacy
+  deps); `aragent-android` L3 adapters + L4 `jni.rs`; `eval`
+  (`AndroidEvalKernel`) stays on native bionic Python
+  (`libaragent_py.so`) and is never wrapped in `fastproot`.
+- **Unified roles:** only two model slots in settings: `default` and
+  optional `fast` (falls back to `default`). `AgentRole`: `main`
+  (`default`, all tools), `explorer` (`fast`, read-only,
+  `max_steps = 15`), `worker` (`default`, all tools,
+  `max_steps = 20`), `reviewer` (`default`, read-only + diff).
+  Oneshot `compaction`/`title`/`memory_reflect` use `fast`.
+- **Tools and parallel batches:** `think`, `todo`, `apply_patch`
+  (alias `patch`, an edit variant — not a separate UI card),
+  `web_fetch`, `task` (subagents), `retain`/`recall`/`reflect`/
+  `memory_edit`, `session_search`, built-in `brush` (`PiShellAdapter`
+  fallback). Batch concurrency `Shared` up to 4 in parallel,
+  `Exclusive` sequentially, history in original `tool_calls` order;
+  on steering, remaining batch calls get a skipped result.
+- **Editing/Hashline:** `EditEngine` modes `Replace`, `ApplyPatch`,
+  toggleable `Hashline` (`[path#TAG]` + `N:` + `SnapshotStore`,
+  `enforce_seen_lines = false` default). No auto-routing/fallback;
+  explicit mode from settings; strict closed schemas; relative paths
+  only; `WriteTool` strips copied hashline prefixes. Hashline full
+  port is landed; `SEEN_LINE_REVEAL_ROW_CAP = 80` + wide/unverified
+  branch and the remaining `edit_core` tails are tracked in PR 2.4.
+- **Hooks (`HookPipeline` in `aragent-engine`):** L0 Observer
+  (`on_turn_start`, `on_turn_end`, `on_tool_result`); L1 Mutator
+  (`before_model_call`, `before_tool_call -> args`, `after_tool_call`);
+  L2 Gate (`Policy`, `ApprovalPort`, `before_tool_call -> block`);
+  L3 Stream Interceptor (TTSR by `matcherDigest`/`matcherEntries`,
+  limit `<= 1` per rule **per session**, reset on rewind/compaction,
+  `ttsr_injection` written to journal). Hooks Security Gate applies
+  (section I.6).
+- **Configs:** explicit import only; no auto-inheritance; UI import
+  preview with MCP secrets migrated to Keystore.
+- **Memory:** OMP-style `retain`/`recall`/`reflect`/`memory_edit`,
+  `memory://root`, `memory://<id>`, `MemoryStore` port, local
+  SQLite/FTS5 (`mnemopi` approach, `user`/`project` banks, missing
+  `facts_au` trigger added, index `<= 4 KiB` in `context_build.rs`).
+- **Rewind with code:** Git projects use private refs
+  `refs/aragent/checkpoints/<session_id>/<turn_seq>` via git
+  `write_tree` (never touch `HEAD`/branches/index); outside Git use
+  file undo-log from `EditEngine`/`WriteTool` with explicit bash
+  side-effect warning.
 - **Agent Hub:** active-worker indicator in the chat status bar →
-  BottomSheet with worker list (role, status, `lastIntent`, tokens/cost,
-  live transcript on demand, `Steer` and `Kill` buttons for an individual
-  worker without cancelling the parent).
-- **Composer and UX:** slash commands (`/compact`, `/model`, `/think`,
-  `/plan`, `/review`, `/rewind`, `/skill:<name>`, `/export`, `/clear`) +
-  fuzzy `@` mentions of files (on a `WorkspaceFileIndex` ported from the
-  frozen `:core:data` into `:agent-app`, not by unfreezing `:core:data`)
-  and skills; smooth
-  Markdown/code streaming with auto-scroll detachment, diff/artifact
-  viewer, context/cost indicator, session/project export.
-- **Chat UI polish (user decisions 2026-12-27; target, implementation
-  in progress in one agent-executed pass — not asserted landed):**
-  Output/Diff containers use `RoundedCornerShape(8.dp)` on all four
-  corners with symmetric padding (10dp horizontal, 8dp vertical) and
-  `BlockMaxHeight = 300dp`; left body rail shorter via vertical inset;
-  viewer `[↗]` shows for Read (external open) and on overflow for other
-  tools, with badge backdrop; no trailing colon in Write/AstEdit/other
-  headers (`Write path`, `xd resolve path`/`xd reject`); unified
-  display names (`Web search`, `AST grep`, `AST edit`, ...);
-  `xd://resolve` shows applied paths, `xd://reject` no target/status;
-  staged `ast_edit` uses a staged chip in the header with no duplicate
-  gray/yellow output rail; normal write shows plain content + written
-  line count after the path, never a diff; no orange left stripe in
-  output (standard green/red diff only); compact diff gutter
-  (`+N`/`-N` without `|`); two-column grep/AstGrep continuation
-  alignment; segment-based `/` path ellipsis; mono 11.5-12sp/16.5sp;
-  Thinking italic muted; facts after args (no speed-before-command);
-  no sync-icon overlap on footer model text; expanded Input wraps
-  full width (no `maxLines = 1`); Markdown prose non-bold body with
-  padded rounded inline-code pills; stable bottom `contentPadding`
-  (no state-dependent oscillation) and FAB not covering content;
-  6dp input-output gap; reduced excess header bottom padding with
-  touch target retained; single-file AstEdit stats deduped. Normative
-  detail: `docs/status/chat-containers-unification.md` §1
-  (2026-12-27 polish block supersedes conflicting older values).
-- **Background, network, and Android:**
-  - Persistent FGS notification + `PARTIAL_WAKE_LOCK` (with safety timeout
-    and guaranteed release) + interactive `ApprovalRequested`
-    notifications (preview + Allow/Deny) and `AskRequested` notifications
-    (question + quick options + `RemoteInput`) directly from the shade +
-    UX prompt to disable battery optimization and a note about Phantom
-    Process Killer.
-  - `ConnectivityManager.NetworkCallback` updates `FP_DNS` on network
-    change; retry in `turn_loop.rs` with backoff and `Retry-After` + UI
-    reconnect banner.
-- **Linux Env (B1–B5):**
-  - Engine: `fastproot` (seccomp `RET_TRAP` + `SIGSYS` + `svc` patching +
-    `libfp_preload.so`, no `ptrace`, `arm64-v8a`).
-  - Release model: open-source APK with `targetSdk 28` and
-    `useLegacyPackaging = true`.
-  - Rootfs: minimal ready `arm64` image + optional extended images loaded
-    on user request.
-  - `bash` mode: persistent shell inside `fastproot`; ordinary commands,
-    env manipulation and networking inside the isolated rootfs are allowed
-    (YOLO default + hard-deny in `BashAwarePolicy`).
-  - Projects: **local directories only** (do not use or pull in SAF);
-    local multi-projects live under `filesDir/agent/workspace/<id>`.
-- **Contract with `fastproot` (hard decoupling):**
-  - No C-code vendoring: pin a release tag + `SHA256SUMS.txt` in CI,
-    lockstep trio
-    `jniLibs/arm64-v8a/{libfastproot.so, libfastproot_loader.so,
-    libfp_preload.so}` with `p_align >= 0x4000` check and
-    `THIRD_PARTY_NOTICES.md` verification (upstream `LICENSE` is currently
-    absent from the pinned checkout and is included automatically if a
-    future tag adds one; ADR 0008: `FP_LAUNCH_ABI` validated at startup).
-  - All work is isolated in `crates/aragent-android/src/fastproot.rs`:
-    only public CLI (`--clean-env`, `--kill-on-exit`, `-0`, `-r`, `-b`,
-    `-w`, `--probe`, `--doctor`) and public env (`FP_TMP_DIR`, `FP_DNS`,
-    `FP_RESOLV_CONF`, `FASTPROOT_LOADER`).
-  - Forbidden: touching `.fp-*`, `FpConfig`, `__FP_*`, `FP_CFG_*`, or
-    launching `libfastproot_loader.so` directly.
-  - Layout: `filesDir/linux/{rootfs/<profile>, overlays/<profile>, tmp}`
-    (ready for future `--overlay`).
-  - Never mount `sessions/`, `router/`, `config/` into the rootfs; never
-    pass `openCodeKey`/MCP secrets into guest env.
-  - Process budget (accounting for `:router` + `cliproxy-plugin-shim`): at
-    most 1–2 live guest shells; guest env sets `MAKEFLAGS=-j2`,
-    `CARGO_BUILD_JOBS=2`, `OMP_NUM_THREADS=2`, `HOME=/root`, `TMPDIR=/tmp`,
-    `TERM=dumb`, `LANG=C.UTF-8`. Account for Phantom Process Killer (~32
-    processes).
-  - On failed `--probe` or missing rootfs, fall back transparently to
-    `PiShellAdapter` (`brush-core`).
-- **OMP target slice:** `Thinking-level UI`, `web_fetch`, `Skills`, `Rich
-  display` from `eval`, `Python-to-Tool Bridge`, `MCP`, `Subagents`,
-  `Memory`. Interactive terminal is **not** implemented until a separate
-  request.
+  BottomSheet with role, status, `lastIntent`, tokens/cost, live
+  transcript on demand, `Steer`/`Kill` per worker without cancelling
+  the parent.
+- **Composer/UX:** slash commands (`/compact`, `/model`, `/think`,
+  `/plan`, `/review`, `/rewind`, `/skill:<name>`, `/export`, `/clear`)
+  + fuzzy `@` mentions of files (`WorkspaceFileIndex` ported standalone
+  into `:agent-app`) and skills; smooth Markdown/code streaming with
+  auto-scroll detachment, diff/artifact viewer, context/cost indicator,
+  session/project export.
+- **UI polish target (landed `2229019d` + status-slot test `571bae1a`):**
+  Output/Diff containers `RoundedCornerShape(8.dp)` and symmetric
+  padding; `BlockMaxHeight=300dp`; shorter expandable rail; standard
+  green/red diff only; staged `ast_edit` header chip; normal `write`
+  plain content + written line count (no diff); headers without
+  trailing colon; unified display names (`Web search`, `AST grep`,
+  `AST edit`); `xd://resolve/reject` shown as `xd resolve`/`xd reject`;
+  facts after arguments; single-file `ast_edit` stats deduped; Read
+  external-open viewer; expanded Input wraps; 6dp Input/Output gap;
+  Thinking italic muted; Markdown prose non-bold; compact diff gutter;
+  segment `/` path ellipsis; mono 11.5–12sp/16.5sp; status bar 40dp /
+  touch 36dp with fixed 24dp indicator slot; MD3
+  `CircularProgressIndicator`; model-picker overscroll guard;
+  streaming block order and stable end-of-stream scroll; FAB never
+  covers content. Normative detail:
+  `docs/status/chat-containers-unification.md` §1.
+- **Background/network/Android:** persistent FGS notification +
+  `PARTIAL_WAKE_LOCK` (timeout + guaranteed release) + interactive
+  `ApprovalRequested`/`AskRequested` notifications (Allow/Deny,
+  quick options, `RemoteInput`) + battery-optimization prompt +
+  Phantom Process Killer note; `ConnectivityManager.NetworkCallback`
+  updates `FP_DNS`; `turn_loop.rs` backoff/`Retry-After` + reconnect
+  banner.
+- **Linux Env (B1–B5):** `fastproot` arm64 (`seccomp RET_TRAP` +
+  `SIGSYS` + `svc` patching + `libfp_preload.so`, no `ptrace`);
+  open-source APK `targetSdk 28` + `useLegacyPackaging=true`; minimal
+  `arm64` rootfs + optional lazy images; persistent `/bin/sh` inside
+  `fastproot` with YOLO default + `BashAwarePolicy` hard-deny; local
+  projects only (no SAF); local projects under
+  `filesDir/agent/workspace/<id>`.
+- **`fastproot` contract:** pin release tag + `SHA256SUMS.txt`; fetch
+  lockstep trio `jniLibs/arm64-v8a/{libfastproot.so,
+  libfastproot_loader.so, libfp_preload.so}` from one release
+  (requires LICENSE + tag `v0.2.0` upstream); verify `p_align >= 0x4000`;
+  all interaction isolated in `crates/aragent-android/src/fastproot.rs`
+  using only public CLI (`--clean-env`, `--kill-on-exit`, `-0`, `-r`,
+  `-b`, `-w`, `--probe`, `--doctor`) and public env (`FP_TMP_DIR`,
+  `FP_DNS`, `FP_RESOLV_CONF`, `FASTPROOT_LOADER`); never touch
+  `.fp-*`/`FpConfig`/`__FP_*`/`FP_CFG_*` or launch the loader directly;
+  layout `filesDir/linux/{rootfs/<profile>, overlays/<profile>, tmp}`;
+  never mount `sessions/`, `router/`, `config/` into rootfs or pass
+  `openCodeKey`/MCP secrets into guest env; process budget (phantom
+  killer ~32): max 1–2 live guest shells, `MAKEFLAGS=-j2`,
+  `CARGO_BUILD_JOBS=2`, `OMP_NUM_THREADS=2`, `HOME=/root`,
+  `TMPDIR=/tmp`, `TERM=dumb`, `LANG=C.UTF-8`; fallback to
+  `PiShellAdapter` if `--probe` fails or rootfs missing.
+- **OMP target slice:** `Thinking-level UI`, `web_fetch`, `Skills`,
+  `Rich display` from `eval`, Python-to-Tool Bridge, `MCP`,
+  `Subagents`, `Memory`. Interactive terminal is out of scope until a
+  separate request.
+- **Deferred:** `targetSdk > 28` is explicitly postponed.
 
-## Hard architectural boundaries (violation = PR rejection)
+## V. Roadmap
 
-### 1. Decoupling from the evolving `fastproot`
+### Completed baseline (Wave 0–1 + Wave 2 through PR 2.3)
 
-`fastproot` evolves independently; never couple to its internals. The
-distribution, contact point, forbidden surfaces, preflight/fallback, layout,
-and resource/security rules from the fixed decision above are binding for
-every PR. Placeholder `.fp-*` names written as `.fp-rt-*`, `.fp-cfg-*`,
-`.fp-ro-*`, `.fp-svc-*`, `.fp.l2s.*`, `.fp-wh` are equally forbidden.
+- Waves 0–1 closeout at `bd8e259e`: CI gates
+  (`android-unit-tests` in `agent-apk.needs`, `-p pi-ast` nextest,
+  DTO/contract checks), Android critical fixes (single-card Ask, Write
+  filename/mono, RU localization parity, `sessionStats`/`model`,
+  `duration_ms`, `ACTION_STOP`, `ModelPickerPreferences` corruption
+  handler, `RouterScreen` lifecycle/`openCodeKey`, dead-code cleanup),
+  Rust core fixes, docs synced.
+- **PR 1.5 closed** (`f431a3a3`): generated `AgentEvent` DTO migration,
+  malformed `ask.requested` cancelled, dead `isDurableEventType`
+  removed, Kotlin/Java pi-ast tag-query/RepoMap tests, CI
+  `--features android-grammars`. CI `52019281475`; APK verified.
+- **PR 2.1 closed** (`7987624f`): `ValidatedCall`, `Workspace`,
+  `guest_mount`, bounded `read_whole`, layered hook pipeline L0–L3,
+  actor/batch wiring, cache-only usage fix, UI alignments. Reviewers
+  `RevPr21Android`/`RevPr21CoreFix`/`RevUiPr21Final` approved after
+  nits; CI `52041711703`; APK verified.
+- **PR 2.2 closed** (`90ed1608`): structured
+  `GrepOutput`/`AstGrepOutput`/`GlobOutput`, shared brace/escape `;`
+  splitter in `args.rs`, global skip/limit, `FollowLinks::Never`,
+  typed ports without string sentinels. Reviewer `RevPr22` APPROVE;
+  CI `52049014384` + docs-lint `52049014449`; APK verified.
+- **PR 2.3 landed and pushed** (`2cf4825d`, `7247eb86`, `bd3870a9`,
+  `d444a7206f`, `c9a759b8c5`, `b2937a95`, `fc3235fd`, `5becb880`,
+  `571bae1a`): shared `atomic_write`, `edit_core` `DecodedText`/
+  `EditEngine`/`VirtualWorkspace` prepare-all + compensating rollback,
+  `apply_patch {input}` + permanent `patch` alias, OMP-compatible
+  `xxh32` content tags and mode restore, full 11-file hashline port
+  (Option B; `pi-ast` `core-grammars` dependency), `edit_variants`
+  upstream parity, hashline review fixes (BOM row preservation,
+  literal regex parity, read metadata notices, write-prefix metadata
+  filtering, block-in-snapshot resolution, head/tail drift warning,
+  cancellation propagation). Reviewer `RevHashlineFresh` returned
+  CHANGES; fixes are committed/pushed in `5becb880`/`571bae1a`, fresh
+  re-review (`RevHashlineFixes`) pending. CI on `571bae1a`:
+  docs-lint `52088790891` success, Android APK `52088790835` tracked
+  after sync (APK not yet verified here).
+- **UI/router batch landed:** `2229019d` chat UI polish, streaming
+  timeline/tool cards; `bbb1207f` CLIProxyAPI v8.1.38 update and
+  router model/token accounting fixes; `571bae1a` fixed status slot
+  `ChatStatusBarIndicatorSlotWidth = 24.dp` + `ChatStatusBarSlotTest`.
+  `docs/status/omp-hashline-reuse-decision.md` records the full
+  hashline provenance and donor authority.
 
-### 2. Crate and budget boundaries
+### Phase 1 — Close Wave 2 (strict order)
 
-- `aragent-engine` stays portable: **zero** dependencies on Android, JNI,
-  HTTP/reqwest, SQLite, `fastproot`, or legacy `crates/{aragent, pi-agent}`.
-- `aragent-android` implements L3 adapters and the JNI bridge; respect
-  Binder budgets (`MAX_EVENT_BATCH_PARCEL_BYTES = 512 KiB`,
-  `SNAPSHOT_PARCEL_BUDGET_BYTES = 384 KiB`).
-- Do not move legacy `:core:data`, RPC, or `supervisor.rs` from `pi-agent`
-  wholesale — take only clean algorithms/parsers from legacy.
-- `eval` (`AndroidEvalKernel`) stays on native bionic Python
-  (`libaragent_py.so`), never wrapped in `fastproot`.
+#### PR 2.4 — `HookPipeline` × Parallel, `StagingStore` (D7), L3 TTSR, `compaction.rs`, `edit_core` tails
 
-## PR roadmap (strict order)
+1. **`HookPipeline` × parallel `Shared` batches:**
+   - `hooks.rs`: split `before_tool_call` into
+     `run_before_mutators(args)` and `run_gates(args) -> HookDecision`.
+   - `engine.rs` (`read_only_call_is_concurrent_eligible`): remove
+     `!self.hooks.has_tool_hooks()`.
+   - `turn_loop.rs`: for a sequence of `Shared` calls run sequentially:
+     L1 mutators → `prepare_depth0_call` → L2 gates →
+     `Policy::evaluate`; launch `Allow` calls into
+     `execute_read_only_run_concurrent` via `ValidatedCall` (window
+     `MAX_CONCURRENT_READ_ONLY_TOOLS = 4`); write results and run L1
+     `after_tool_call` / L0 `on_tool_result` through
+     `append_tool_result` in the original `tool_calls` order.
+   - Update tests (`hook_pipeline_mutates_blocks_and_observes_tool_calls`:
+     ≥2 parallel `Shared` calls with mutator + gate + observer).
+2. **`StagingStore` (D7) + removal of internal `ast_edit {op}`:**
+   - Replace `ToolContext.ast_state` with `StagingStore` (cap 4,
+     `generation`, `Vec<ByteEdit>` + `base_hash`, reset on rewind).
+   - D7 stop-on-stale: recheck hashes of all batch files before the
+     first disk write; symmetric JSON for `xd://reject`.
+   - Remove the internal `ast_edit {op}` form and the `xd://resolve`
+     exception in the nested invoker in one pair.
+   - `aragent-android/src/file_search.rs` (`ast_edit_preview_sync`):
+     strict UTF-8 read via `BoundedFile` (4 MiB); remove extra mtime
+     sorting.
+3. **L3 Stream Rules (TTSR) in `turn_loop.rs`:**
+   - Project `matcherDigest`/`matcherEntries`; `resetBuffer()` at
+     turn/message start; `resetSession()` on rewind and after
+     compaction.
+   - Trigger limit **per session** (`once` default + `after-gap`
+     with `repeatGap`).
+   - Stream interruption → inject `<system-reminder>` → record
+     `ttsr_injection` → retry the step. If new events are added,
+     regenerate `ProtocolDtos.kt` and update
+     `ProtocolEventDecoderTest.kt`.
+4. **`compaction.rs` (do NOT duplicate `retry_sleep` or
+   `find_compaction_cut`):**
+   - Replace manual `bool compaction_in_flight` with a `Send`-safe
+     RAII guard `Arc<AtomicBool>`.
+   - Truncate >256 KiB **from the head** (preserve the fresh tail
+     before cut), explicit `max_output_tokens`, retry with window
+     halving on `ContextOverflow`, remove `eprintln!`.
+   - Add `EngineConfig.fast_model: Option<String>` (fallback to the
+     current turn `model_id`) and use it in the summarizer.
+5. **Four `edit_core` tails:**
+   - `hashline/parser.rs::is_read_metadata_line` align with
+     `crates/edit/src/modes/hashline/prefixes.rs:54-85` (`N-M: ...`,
+     `"More lines in…"`, oversized notice, mandatory re-read suffix).
+   - `hashline/mod.rs`: gate `numbers_count_up_by_one` in write-strip,
+     test rejecting `PUT >0`, `SEEN_LINE_REVEAL_ROW_CAP = 80` +
+     wide/unverified branch.
+   - `hashline/apply.rs`: comment recording TS semantics of
+     boundary-repair/landing-shift.
+   - `edit_core/{text,replace,patch}.rs` + `tools/apply_patch.rs`:
+     port `adjust_indentation` (tab↔space rescaling) and
+     sequence/context strategies from `fuzzy.rs`; verify
+     `HunkVariantKind`/`first_match` and indented-header rules.
 
-### Wave 1.5 — Tail closure and safety nets
+#### PR 2.5 — `SnapshotStore`, `GitPort` (`pi-vcs` + `gix >= 0.91.0`), native bionic `git` ELF (D83), `SessionMeta`
 
-- **PR 1.5 (completed in `2c4bc13d`, `85f88266`, `312e2504`,
-  `85972541`, `f431a3a3`):**
-  1. `android/agent-app`: malformed `ask.requested` is not dropped but
-     sends `ask.respond(cancelled = true)` with stale-batch and
-     active-session/suppression checks.
-  2. Remove dead `isDurableEventType`, keep `durableSeqOrNull` as the single
-     source; tests cover all 5 durable and all 10 ephemeral `AgentEvent`
-     variants.
-  3. `crates/pi-ast`: expand Kotlin/Java tag-query tests and inter-file
-     `RepoMap` coverage (ensure Java tests are enabled under
-     `android-grammars`); add
-     `cargo nextest run -p pi-ast --no-default-features --features android-grammars`
-     step to `.github/workflows/android-apk.yml`.
+1. **`SnapshotStore`:** passive cache with adaptive cap `8 MiB` on
+   4 GB / `24 MiB` on 8+ GB RAM, shared `content_tag` with
+   `edit_core/hashline`, `LineIntervalSet`, `enforce_seen_lines=false`
+   default, reset on `rewind`; read-side `[path#TAG]` compatible with
+   `READ_SNAPSHOT_HEADER_REGEX`, drift detection after bash/git,
+   actual fragment on 0 matches in `edit`.
+2. **Local `GitPort` (`crates/pi-vcs`):**
+   - Update root `Cargo.toml` `gix` `0.85` → **`>= 0.91.0`**
+     (CVE-2026-147644, CVE-2026-150678, CVE-2026-147645).
+   - `crates/pi-vcs/src/git/cli.rs`: validate 40/64-hex SHA on `clone`
+     (CVE-2026-86063), explicit pinned `git_bin: Option<PathBuf>` +
+     env profile (never bare `Command::new("git")`).
+   - Define `ports::GitPort` in `aragent-engine` (`repo_info`, `status`,
+     `diff`, `log`, `read_blob`, `tracked_and_changed_files`,
+     `create_checkpoint`, `restore_checkpoint`) and implement in
+     `aragent-android/src/git.rs` over `pi-vcs`.
+   - Read-only `git` tool (`ToolConcurrency::Shared`) + Rewind
+     checkpoints via `write_tree` into private refs
+     `refs/aragent/checkpoints/<session>/<turn_seq>` (never touch
+     `HEAD`/index) + undo-log outside Git.
+3. **Native bionic `git` ELF for network operations under D83:**
+   - CI build (`aarch64-linux-android24-clang`,
+     `-Wl,-z,max-page-size=16384`, `check-16kb-elf.sh`):
+     `libaragent_git.so` + `libaragent_git_https.so` (static
+     `libcurl` + TLS + `zlib`, no third-party `.so`) +
+     `assets/cacert.pem`.
+   - Provisioning in `:server` (next to `PythonProvisioning.kt`):
+     symlinks `filesDir/bin/git`,
+     `filesDir/libexec/git-core/git-remote-http(s)`, env
+     `GIT_EXEC_PATH`, `GIT_SSL_CAINFO`, `GIT_CONFIG_NOSYSTEM=1`,
+     `GIT_TEMPLATE_DIR=""`, `GIT_TERMINAL_PROMPT=0`.
+   - HTTPS tokens strictly from Keystore (`RouterCredentials`) via
+     one-shot `http.extraHeader` / in-memory `GIT_ASKPASS` with stderr
+     redaction.
+   - D83 closure: ADR in `architecture-decisions.md`, `COPYING`
+     (GPLv2) + `curl`/TLS/`zlib`/CA licenses in
+     `THIRD-PARTY-NOTICES.apk.txt`, SHA-256 pins of source tarballs and
+     public build script.
+4. **`SessionMeta` (`store/meta.rs` + `domain.rs`):** additive fields
+   `pinned`, `archived`, `fork_of`, `last_turn_status`
+   (`#[serde(default)]`) for `Sessions` without reading `.jsonl`.
 
-### Wave 2 — Core Hardening + Guest-Path Seam + Hooks + Parallel Batches
+#### Post-Wave-2 Audit PR (immediately after PR 2.5)
 
-- **PR 2.1 (`ValidatedCall`, `Workspace`, `guest_mount`, `HookPipeline`):**
-  - `prepare_call` / `ValidatedCall` for all tools, `ToolLimits`,
-    `BoundedFile::Whole | TooLarge` (remove string 4 MiB markers),
-    propagate `CancelSignal` into FS operations.
-  - **Audit note (2026-12-27):** this is **validate-once, not typed
-    parse-once**. `ValidatedCall` (`ports.rs:1052-1093`) stores
-    `arguments: Value` and every tool re-extracts/parses args in
-    `execute` (`write.rs:66-67`, `edit.rs:143-158`,
-    `apply_patch.rs:479-503`, `bash.rs:64-102`, `read.rs:361-375`,
-    `ast_edit.rs:113-155`, `ask.rs:93-107`). Policy and execute can still
-    diverge on argument interpretation (parser differential risk on
-    `write`/xd://, `edit`, `apply_patch`, `bash`). Do not claim parse-once
-    closed for these tools; add a typed `PreparedArgs`/`Arc<dyn Any>`
-    seam to the post-Wave-2 audit list.
-  - `ContainedRoot` with optional `guest_mount: Option<String>` (exact
-    mapping `"/workspace"` and `"/workspace/"` → `host_root` while keeping
-    hard `canonicalize` + `starts_with` and rejecting paths outside
-    `/workspace`).
-  - Layered hook framework `HookPipeline` (L0–L3) + parallel batch
-    scheduler (`Shared` up to 4 / `Exclusive` sequentially) + `think` and
-    `todo` in `aragent-engine`.
-  - **Audit note (2026-12-27):** parallel Shared batches are currently
-    disabled when any tool mutator or gate is registered
-    (`has_tool_hooks()` = mutators/gates only; observers and stream rules
-    do not disable it) — `engine.rs:1870-1875`,
-    `read_only_call_is_concurrent_eligible`; fix is scheduled in PR 2.4
-    below, not deferred to Wave 4.
-- **PR 2.2 (typed `FileSearch` + shared `;` splitter):**
-  - Move the brace/escape path splitter from `tools/read.rs` into
-    `aragent-engine/src/args.rs`.
-  - Convert `FileSearch` (`file_search.rs`) to typed
-    `GrepOutput`/`AstGrepOutput`/`GlobOutput` with global `skip`/`limit`
-    across all roots and `details` for UI; remove string sentinels
-    `"No matches found"`. Keep `FollowLinks::Never` in `pi-walker`.
-- **PR 2.3 (`EditEngine`, `VirtualWorkspace`, `apply_patch` D6, `Hashline`):**
-  - Extract shared `atomic_write` for `workspace.rs` and `store/blob.rs`
-    (**landed** in `2cf4825d` + compile fix `7247eb86`); engine part
-    **landed** in `bd3870a9`; follow-up `d444a7206f` adds OMP-compatible
-    xxh32 tags and original-mode rollback restore; UI hashline test
-    `c9a759b8c5` (review pending).
-  - `EditEngine` in `aragent-engine/src/edit_core/`: `DecodedText` (BOM +
-    per-line EOL without converting mixed endings to CRLF, reject NUL),
-    ladder `Exact → TrailingSpace → UniformIndentShift` without ambiguity
-    fall-through (>1 match = error), `VirtualWorkspace` `prepare-all` +
-    compensating rollback.
-  - `apply_patch {input}` + permanent `patch` alias (exactly one key
-    required; both present even if equal = error); support `Hashline` mode
-    in `EditEngine` + `stripHashlinePrefixes` in `WriteTool`; update
-    `ToolPresentation.kt` and `docs/contracts/`.
-  - **Hashline tag single source:** `tag = format!("{:04X}", xxh32(normalize(text), 0) & 0xFFFF)`
-    per D1 (OMP-compatible, seed 0; `xxhash-rust` already a workspace
-    dependency); `normalize` strips BOM before hashing (matches legacy
-    `strip_bom` + OMP `normalizeFileHashText`), trims trailing `[ \t\r]`
-    per line, normalizes EOL to `\n`, and preserves a terminal newline
-    in the hashed text (it changes the tag like in OMP, even though it is
-    not an addressable line); header format `[path#TAG]` must match
-    `READ_SNAPSHOT_HEADER_REGEX` (`^\[([^#\]]+)#([^\]]+)\]\s*$`) and be
-    the one implementation reused by read/SnapshotStore in PR 2.5.
-    Pinned vectors: `""` → `5D05`, `"a\nb\n"` → `9A46`, `"a\nb"` → `6540`
-    (same for CRLF/trailing spaces/BOM); include stale tag test.
-  - **Schema conflict guard:** `EditMode` is explicit (from settings);
-    Hashline `{input}` is accepted by `edit` only when mode == Hashline
-    and explicitly rejected otherwise — no auto-routing/fallback.
-    `apply_patch` keeps canonical `{input}` + `{patch}` alias; all strict
-    closed schemas and `ToolPresentation.kt` must be updated together.
-    `stripHashlinePrefixes` is required in the same PR.
-  - **Rollback acceptance:** rollback writes/removes must run with
-    cancellation disabled (a CancelSignal during commit must not abort
-    rollback and leave a half-applied patch); commit keeps original bytes
-    and POSIX mode in memory so delete/move rollback restores originals;
-    failure messages/details must truthfully report rolled-back vs
-    partially-rolled-back state (replace the legacy "files N..n already
-    applied / NOT applied" wording on rollback paths).
-  - **Review checklist (PR 2.3):** verify single tag algorithm, no
-    `edit`/`apply_patch` schema conflict, WriteTool stripping, rollback
-    edge cases above, contract/plan sync (`execution-contract.md` D6
-    `{input}` + `patch` alias, draft wording removed), and the preserved
-    Hashline `ToolPresentationTest` patch re-applied and exercised in CI
-    (unstaged copy was removed from `main` on 2026-12-27 to keep the tree
-    clean; patch saved at `~/tmp/pr23-hashline-toolpresentation-test.patch`).
-  - **OMP hashline reuse decision (2026-12-27, Reuse-First Gate;
-    revised same day — authoritative): Option B, full port.**
-    Port clean hashline sources + tests into `edit_core`,
-    adapting only our port; do not depend on or vendor `omp-edit`
-    as-is (Option A rejected: `omp-ast`/`omp-walker`/`omp-core`
-    closure with ~55 tree-sitter grammars, sync
-    `FileSource`/`EditWriter` vs async
-    `Workspace`/`BoundedFile` seam mismatch).
-    **Donor authority is fresh OMP TypeScript:** verify logic
-    against `@oh-my-pi/hashline` 18.1.5 sources in
-    `~/tmp/omp-ts-hashline-18.1.5/package/src` and the upstream
-    test suite in `~/omp-work/packages/hashline/test/`.
-    `~/tmp/omp2-blyzer` (`c2ebfb06`) is a refinement cross-check
-    only; official OMP `v19.8.14` tag commit `b5d5c078…`
-    (`3766207235…` was a mis-cited catalog-PR merge) is available
-    via `~/tmp/omp-ts-19.8.14` as a Rust-rewrite reference
-    (`packages/hashline` removed there). Official fresh upstream
-    `main` `a5437f9f…` (2026-12-27) is checked out at
-    `~/tmp/omp-ts-upstream`; refresh diff shows `hashline/**`
-    byte-identical to 19.8.14 (only `sloppy` changed), and npm
-    `@oh-my-pi/hashline` latest remains 18.1.5. Pure in-tree
-    `crates/pi-agent` algorithms are a secondary reference only
-    (earlier primary-donor choice superseded; `crates/pi-agent`
-    stays frozen and must not become an `aragent-engine`
-    dependency). **Full port scope (all donor edge cases/logic):**
-    payload BOM strip; body-row `stripHashlinePrefixes`
-    single-pass semantics; shallow/lenient parser; 40-line /
-    512-column seen-line guard; block ops; recovery remap;
-    clipboard (named registers persist per session); stale-tag
-    diagnostics; upstream test vectors. Self-written v1
-    `PUT >0` is removed (not in OMP TS; use `<1` head per TS).
-    `edit_variants` fuzzy/parser/CAS divergences from the donor
-    are closed to parity, not kept as silent gaps. **Block ops:**
-    user approved adding the `pi-ast` workspace dependency to
-    `aragent-engine` (pure MIT, already in repo, no legacy runtime
-    deps); `block.rs` uses real `pi_ast::block::block_range_at` —
-    no stub/fail-closed block resolution. **`pi-ast` features
-    (documented 2026-12-27):** `aragent-engine` uses
-    `default-features = false, features = ["core-grammars"]` (12
-    languages, same as `pi-agent`); `aragent-android` additively
-    enables `android-grammars` (core + Kotlin/Java = 14 in APK);
-    `full-grammars` (~54 langs) is desktop `arag` opt-in only, not
-    default engine/APK; `SupportLang::is_available()` guards
-    compiled-out variants (donor unresolved degradation, no panic).
-    **Clipboard:** exact OMP TS semantics — named `@name` registers
-    persist across edit batches per session (engine-owned),
-    anonymous `lines` batch-local, fork/commit only named, empty
-    named gap warns/no-op, empty named span errors, anonymous empty
-    errors, multiple unlabeled CUTs before paste ambiguous, name
-    `[A-Za-z0-9_-]` 1–64 chars, colon on register PUT rejected,
-    block CUT/PUT via `N*`, warnings surfaced. **Landing shift:**
-    full TS parity with warnings surfaced — `repairReplacementIndentation`
-    + `repairAfterInsertLandings` (outward after-insert, inward for
-    block-lowered inserts, opener-escape via approved `pi-ast`
-    syntax probe, respect `targetedLines`, comparable indent only,
-    pure-closer depth-neutral, tabs/spaces incompatible, blanks
-    skipped); no silent pure-text subset. **Seen-lines:**
-    snapshot-store read-side wiring is PR 2.5; until then
-    `enforce_seen_lines=true` returns an explicit error
-    (fail closed, no silent degradation). Attribution: root
-    `LICENSE` three-holder MIT (Mario Zechner, Can Bölük,
-    Stencil Labs) — not the src slice's Stencil-only `LICENSE`;
-    per-file headers in ported `edit_core` files + explicit
-    `THIRD-PARTY-NOTICES.txt` entry with the port.
-    **Status: full port in progress, review pending — not landed**
-    (committed v1 above is not the full port). Full record:
-    `docs/status/omp-hashline-reuse-decision.md`.
-- **PR 2.4 (`StagingStore` D7 + `compaction.rs` + Retry/Stream Rules):**
-  - `StagingStore` (`StagedBatch`, `generation`, cap 4, strict
-    stop-on-stale D7 before the first write, symmetric JSON `reject`, real
-    `ErrorCode`; remove internal `op` from `AstEditTool`).
-  - **HookPipeline × parallel batches (audit 2026-12-27):** remove
-    `!has_tool_hooks()` from parallel eligibility. Split
-    `before_tool_call` into `run_before_mutators` + `run_gates` and pass
-    `ValidatedCall` into `execute_read_only_run_concurrent`. Run the
-    sequential pre-pass over a Shared read-only run: L1 mutators →
-    `prepare_call` (ValidatedCall) → L2 gates → Policy; then execute only
-    I/O in parallel (JoinSet); then run L1 `after_tool_call` → L0
-    `on_tool_result` → journal sequentially in original `tool_calls`
-    order. Tests: two concurrent reads with mutator+gate+observer (mutated
-    args reach execute, gate Block prevents execution, observer gets
-    both results in call order); stream-rules-only pipeline remains
-    parallel.
-  - **Compaction — existing code inventory first (do not duplicate):**
-    `crates/aragent-engine/src/compaction.rs` already has threshold
-    85% / keep 20k, `find_compaction_cut` (boundaries only before User,
-    fallback Assistant; never cuts at `MessageRole::Tool` via walk guard),
-    window last_context/known/128k, 60s cooldown, manual
-    `compaction_in_flight` bool (Send constraint documented at
-    `:247-251`), and `turn_loop.rs` `retry_sleep` already caps
-    `Retry-After` at 60s (test at `turn_loop.rs:759`). Before PR 2.4
-    starts, diff-check and keep these; implement only the missing parts:
-    summarizer input truncation from tail / halving on `ContextOverflow`,
-    `fast` model slot, `max_output_tokens`, Send-safe RAII guard for
-    `compaction_in_flight`, and replace `eprintln!` diagnostics.
-  - Wire L3 Stream Rules with `ttsr_injection`; limit `<= 1` trigger
-    **per session** (reset on `rewind` and compaction), not per
-    `(session_id, turn_id)` — a per-turn limit would let one rule fire on
-    every turn and burn tokens. Keep `retry_sleep`/`Retry-After` behavior
-    already present (verify, do not duplicate).
-- **PR 2.5 (passive `SnapshotStore` + Rewind Checkpoints):**
-  - Session-scoped `SnapshotStore` (cap 16–24 MiB, `content_tag` using the
-    same `edit_core` xxh32 tag implementation, `LineIntervalSet`,
-    `enforce_seen_lines = false`, reset on `rewind`); external drift
-    detection after `bash`/`git` and returning the current fragment on 0
-    matches in `edit`; read-side `[path#TAG]` output compatible with
-    `READ_SNAPSHOT_HEADER_REGEX` and round-trip tests against EditEngine.
-  - Checkpoint hook for `session.rewind` (private git refs
-    `refs/aragent/checkpoints/...` + fallback undo-log outside Git).
-  - **Post-Wave-2 audit (after PR 2.5, before Wave 3):** unification /
-    deadweight audit (~30–40 commits), CI stability audit (reported
-    rerun for legacy `task_process_kill::sigkill_after_admission_abandons_once_and_does_not_reexecute`
-    at `crates/aragent/tests/task_process_kill.rs:338`; documented
-    `daemon_broker_smoke` has no matching test name in current tree —
-    verify actual broker test names), typed parse-once seam for
-    ValidatedCall (`PreparedArgs`/`Arc<dyn Any>`), host-path leak in
-    `WalkerFileSearch` error/fallback branches when `guest_mount` is
-    active, CPA `SupportedInputModalities`/`Thinking` passthrough in
-    `model_registry.go` + `0006`, and schema-drift review checklist.
+- Convert `ValidatedCall` (`ports.rs:1079-1126`) to typed `ParsedArgs`
+  (remove duplicate `Value` parsing in
+  `write`/`edit`/`apply_patch`/`bash`/`read`/`ast_edit`/`ask`) and
+  pass parsed args into `Policy::evaluate`.
+- Close 3 confirmed host-path leaks in
+  `aragent-android/src/file_search.rs` (`:117` `display_rel`, `:193`
+  `walk_entries`, `:936` `grep_target`).
+- Enable the `minimizer` feature of `pi-shell` in
+  `aragent-android/Cargo.toml` (`shellMinimizer.enabled`).
+- CPA v8.1.38: `go mod tidy` in `router-android` (align
+  `moego v0.1.0-alpha.6`), rebuild `cpa-opencode-go.so` + shim, patch
+  `model_registry.go` (`convertModelToMap("openai")`) +
+  `0006-models-metadata-passthrough.patch` to pass
+  `input_modalities`, `output_modalities`, `thinking`, `reasoning`
+  (fixes Vision and unlocks Thinking UI).
+- CI hardening: add `license-audit` and `rust-host-tests` to release
+  gates, log APK size in bytes (`stat -c%s`), expand
+  `enumerate-contracts.py` to check mandatory argument schemas, fix
+  flaky `task_process_kill::sigkill_after_admission_abandons_once_and_does_not_reexecute`.
 
-### Wave 3 — Linux Env on `fastproot` + Local Projects + Android Background/Network
+### Phase 2 — Local Core expansion (no external blockers)
 
-- **PR 3.1 (package `fastproot`, `fastproot.rs`, `LinuxEnvProvisioning.kt`):**
-  - CI: stage the lockstep trio `libfastproot*.so` by release tag +
-    `SHA256SUMS.txt`, verify `p_align >= 0x4000`, verify
-    `THIRD_PARTY_NOTICES.md` (and include `LICENSE` when present upstream),
-    and stage the minimal `arm64` Alpine minirootfs.
-  - `crates/aragent-android/src/fastproot.rs` (CLI wrapper + `--probe` JSON
-    parser).
-  - `LinuxEnvProvisioning.kt`: safe tar extraction (reject `..`, host
-    absolute paths, traversal/escaping hardlinks/symlinks), SHA-256,
-    atomic staging, optional image loading, rootfs reset (never set
-    `done=true` on error).
-- **PR 3.2 (`FastProotShellAdapter` + `WorkspaceManager` + `EvalTool` guard):**
-  - `crates/aragent-android/src/linux_shell.rs`: persistent `/bin/sh` in
-    `fastproot`, framing by per-call UUID marker
-    (`__ARAGENT_DONE_<uuid>__`), `BoundedText`, `kill_process_group` +
-    reset on cancel/timeout/EOF, at most 1–2 live guest shells.
-  - Forbid shell fallback in `EvalTool` when `eval_kernel`/`guest_mount` is
-    active, so `eval` never goes to `fastproot`.
-  - `WorkspaceManager`: when `--probe` succeeds and rootfs exists, build
-    `ContainedRoot` with `guest_mount = Some("/workspace")` +
-    `FastProotShellAdapter`; otherwise fall back to `PiShellAdapter`. Pass
-    `workspace_name = "/workspace"` into `context_build.rs` when Linux Env
-    is active.
-  - **Guest-path leak check (audit 2026-12-27):** `with_guest_mount` has no
-    production caller yet (`paths.rs:117-121`; tests only). Before
-    enabling it in PR 3.2, ensure `WalkerFileSearch` never emits host
-    absolute paths in single-file grep headers or error/fallback branches
-    (`file_search.rs:113-119,192-194` currently use absolute fallback);
-    emit only relative or guest paths (`/workspace/...`) when
-    `guest_mount` is active.
-  - `ConnectivityManager.NetworkCallback` → update `FP_DNS` on network
-    change.
-- **PR 3.3 (local multi-projects + Linux Env UI + FGS/notifications/WakeLock):**
-  - Dynamic registration/removal of local roots under
-    `filesDir/agent/workspace/<id>` without SAF + `ProjectsPaneLayout.kt`
-    + **Linux Environment** settings screen (`--probe` status, size,
-    rootfs load/reset, `fastproot` / built-in `brush` switch).
-  - Persistent FGS notification + `PARTIAL_WAKE_LOCK` (safety timeout,
-    guaranteed release) + interactive `ApprovalRequested` notifications
-    (preview + Allow/Deny) and `AskRequested` notifications (question +
-    quick options + `RemoteInput`) + battery optimization UX prompt +
-    Phantom Process Killer note + UI reconnect banner on network loss.
+#### PR 4.0 (Early slice 4.7a)
 
-### Wave 4 — targeted OMP slice
+- `ArtifactStore` port + Android implementation (`artifact://<id>`,
+  spill on overflow + range reads `:1-3000` / `:raw:1-3000`) +
+  `OutputSink` middle-elision and column-cap (port OMP
+  `tools/streaming-output.ts`).
+- `AgentRole` (`main`/`explorer`/`worker`/`reviewer`, two slots
+  `default`/`fast`), per-actor `Arc<ToolRegistry>` (replace static
+  `tool_definitions()`), read-only `TaskTool` (`explorer`/`reviewer`,
+  `Semaphore(2)`, ephemeral writer, fresh `todo`/`ast`/`hashline`,
+  suppressed sink, progress via `ToolProgress`, no `ProtocolDtos.kt`
+  changes).
 
-- **PR 4.1 (CPA metadata fix + Thinking-level UI + Slash/`@` composer):**
-  - Patch `router-android` (`model_registry.go` /
-    `0006-models-metadata-passthrough.patch`) so `/v1/models` returns
-    `input_modalities`, `output_modalities`, `thinking`, `reasoning`
-    (fixes Vision and unlocks Thinking UI). **Wave 4 radar (audit
-    2026-12-27):** the real source is the gitignored generated checkout
-    `router-android/.cpa-src/internal/registry/model_registry.go`
-    (`convertModelToMap("openai")` at `:2137-2191` emits only
-    id/object/owned_by/created/type/display_name/version/description/
-    context_length/max_context_length/max_completion_tokens/
-    supported_parameters — no `supportedInputModalities`, `supportedOutputModalities`,
-    `reasoning`, or `thinking`). Patch `0006` only forwards lowercase keys
-    that the openai branch never sets. Fix the tracked patch/source to
-    emit and forward `supportedInputModalities`, `supportedOutputModalities`,
-    `reasoning`, `thinking` (and/or the lowercase aliases router.rs reads)
-    before UI work.
-  - In `crates/aragent-android/src/router.rs`: parse `thinking` from
-    `/v1/models` and map `"off"` → `"none"` for CPA.
-  - Reasoning-level selector in the composer (hidden when
-    `reasoning == Some(false)`), slash commands (`/compact`, `/model`,
-    `/think`, `/plan`, `/review`, `/rewind`, `/skill:...`, `/export`,
-    `/clear`), and fuzzy `@` autocomplete via a `WorkspaceFileIndex`
-    ported into `:agent-app` from the frozen `:core:data` legacy copy.
-- **PR 4.2 (`web_fetch`):**
-  - URL pipeline matching OMP `tools/fetch.ts` contract (range support and
-    `:raw`, post-DNS SSRF blocking of loopback/private/link-local/metadata
-    IPs on each of `<= 5` redirects, 4 MiB cap, shared HTML→Markdown
-    converter with `eval_kernel/output.rs`).
-- **PR 4.3 (`Skills` + explicit config import):**
-  - Port `SkillStore`/`SkillSnapshot`/frontmatter into `aragent-engine`
-    (clean, without `pi-agent`) + adapter in `aragent-android`
-    (`skill://` via `ContainedRoot`, index `<= 4 KiB` in
-    `context_build.rs`).
-  - Manual import screen (`.mcp.json`, `SKILL.md`, `CLAUDE.md`/`AGENTS.md`)
-    with preview and migration of MCP secrets into Keystore.
-- **PR 4.4 (Rich Display from `eval`):**
-  - Propagate `displays` into `ToolExecution.details["displays"]`; extend
-    `BlobStore` strictly on `tool.result -> data.details.displays[]`
-    (image) + elision in `SessionSnapshot::elide_to_parcel_budget` at step
-    (a); render in `ChatToolCards.kt` + full-screen diff/image/artifact
-    viewer.
-- **PR 4.5 (Python-to-Tool Bridge over NDJSON):**
-  - Bidirectional NDJSON `tool_call`/`tool_result` frames over
-    stdin/stdout in `runner.py` (duplicate fd 1 + capture-pipe for raw
-    stdout of child processes, resolve `Future` in `_read_stdin`
-    without deadlock) and `eval_kernel/kernel.rs`; route every call
-    through `ActorToolInvoker` (full policy/approval/`CancelSignal`).
-- **PR 4.6 (MCP client):**
-  - Thin client over vendored `rmcp` + `McpPort` in `aragent-engine`
-    (`mcp__<server>__<tool>`), HTTP/SSE (secrets in
-    `RouterCredentials.kt`, redirects forbidden, 16 MiB limit) + `stdio`
-    inside `fastproot` (`<= 3` servers, clean `shutdown`).
-- **PR 4.7 (`Subagents` + `ArtifactStore` + `Agent Hub`):**
-  - `ArtifactStore` (`artifact://<id>`, range reads `:1-3000` /
-    `:raw:1-3000`, automatic spill of large tool outputs).
-  - `TaskTool` in `aragent-engine` on unified `AgentRole` (`depth <= 1`,
-    parallelism `<= 2`, shared `CancelSignal`) + `agent()`/`completion()`
-    in the Python prelude.
-  - Mobile **Agent Hub** (status-bar indicator → BottomSheet with worker
-    role/status, tokens/cost, live transcript on demand, `Steer`/`Kill`
-    per worker without cancelling the parent).
-- **PR 4.8 (`Memory` + `session_search` + Export):**
-  - `MemoryStore` (`retain`, `recall`, `reflect`, `memory_edit`,
-    `memory://root`, `memory://<id>`) on SQLite + FTS5 (`user` and
-    `project` banks).
-  - Streaming `session_search` over `.jsonl` with a cache keyed by
-    `journal_len`.
-  - Export session (Markdown/JSONL) and project (tar/zip).
+#### PR 4.1 — Thinking/Vision UX + Slash/`@` + File Icons
 
-## Mandatory gates after every PR
-> Gates run in CI (CI is the first compiler); locally on Termux only
-> the light checks of rule 3 — no local cargo/gradle/kotlinc builds.
+- `router.rs`: parse `thinking` from `/v1/models`, map `"off"` →
+  `"none"`, verify host-vs-plugin `reasoning_suffix` against a live
+  `cpa-opencode-go.so`.
+- `ChatComposerCore.kt`: Thinking selector (hidden when
+  `reasoning == Some(false)`), Slash menu, fuzzy `@` autocomplete
+  (copy standalone `WorkspaceFileIndex.kt` without `:core:data`).
+- `core/ui/FileIcons.kt`: ~100 MIT VectorDrawable XML from
+  **Material Icon Theme 5.41.0** (`tint = Color.Unspecified`, resolve
+  path up to suffix `:ranges`), integrate into `ChatToolCards.kt` and
+  `@` bar.
 
-1. `cargo fmt --check` and `cargo clippy --workspace --all-targets`
-   (including Android features).
-2. `cargo nextest run` for the touched crates (including `-p pi-ast
-   --no-default-features --features android-grammars` and `-p aragent-engine
-   -p aragent-android`).
-3. Kotlin unit tests (`./gradlew :agent-app:testDebugUnitTest` and touched
-   `:core:*`).
-4. `python3 scripts/gen-protocol-dto.py --check` (after any change to
-   `protocol.rs` / `domain.rs`, first regenerate without `--check`).
-5. `python3 scripts/enumerate-contracts.py --check` (when adding/renaming
-   methods or tools, update `docs/contracts/*.md` in lockstep).
-6. `python3 .github/scripts/check-docs.py`.
+#### PR 4.2 — `read` URL/summary + local `web_fetch` + `find`
 
-## Execution start and recording status
+- `read`: scheme dispatcher `artifact://`, `git://`, `skill://`,
+  `memory://`, `http(s)://`; `read.summarize` over
+  `crates/pi-ast/src/summary.rs` (`android-grammars`).
+- Local `web_fetch`: in-process `html_to_markdown`
+  (`pi-agent/eval/output.rs:39`) + post-DNS SSRF protection + 4 MiB
+  cap + spill into `ArtifactStore` over `router/tls.rs`.
+- `find` tool: `GitPort` cascade
+  (`git_scope: all|tracked|changed|staged|diff:<rev>|recent:<N>`) +
+  `pi-walker` + `pi-ast` `RepoMap`; default `lexical` mode (<150 ms) +
+  optional `semantic` on `fast` slot with hard `find.timeoutMs`.
 
-- Start each PR by reading the current state of the touched files (for
-  example PR 1.5 touched `ProtocolEventDecoder.kt`,
-  `AgentChatViewModel.kt`, `AskCoordinator.kt`,
-  `crates/pi-ast/src/map.rs`, and
-  `.github/workflows/android-apk.yml`).
-- Task baseline: `bd8e259ec6` (Wave 0–1 closeout).
-- **PR 1.5 is closed** on `main` at `f431a3a3` (pushed):
-  - `2c4bc13d` decodes all live events through generated `AgentEvent`
-    DTOs (PR 1.5 item 1).
-  - `85f88266` hoisted typed event fields out of state lambdas.
-  - `312e2504` cancels malformed `ask.requested` and removes dead
-    `isDurableEventType`.
-  - `85972541` adds Kotlin/Java tag-query `RepoMap` tests and the
-    `pi-ast --features android-grammars` CI step.
-  - `f431a3a3` closes reviewer P3 nits.
-  - CI run `52019281475` succeeded; APK verified at
-    `~/apk/agent-f431a3a3/agent-app-release.apk` (`.sha256` OK).
-- **PR 2.1 is closed** on `main` at `7987624f` (pushed, CI green):
-  - `0b222df5` plan fold, `5b913e5f` guest mount, `009e0a2c` bounded
-    whole-file read, `df775049` hook pipeline, `657ef056` actor/batch
-    wiring, `5e8f65fe` cache-only usage fix, `2679cafe`/`6528a454`/
-    `77dba2c4`/`7987624f` review fixes and tool-card/timeline fixes.
-  - Reviewer verdicts: `RevPr21Android` APPROVE-WITH-NITS (nit fixed),
-    `RevPr21CoreFix` APPROVE-WITH-NITS (nits fixed), `RevUiPr21Final`
-    APPROVE.
-  - CI run `52041711703` succeeded (after one rerun of the flaky legacy
-    `daemon_broker_smoke`/`task_process_kill` tests); APK verified at
-    `~/apk/agent-7987624f/agent-app-release.apk` (`.sha256` OK).
-- **PR 2.2 is closed** on `main` at `90ed1608` (pushed, CI green):
-  - `c12f1e1e` converts `FileSearch` to typed
-    `GrepOutput`/`AstGrepOutput`/`GlobOutput`, moves the path splitter
-    into `args.rs`, and adds global `skip`/`limit` accounting.
-  - `90ed1608` closes `RevPr22` review findings: overlapping-root glob
-    over-fetch, single-file grep skip, aggregated zero-match
-    diagnostics with legacy priority, mixed-root diagnostics, and
-    `outputTruncated` trailer overflow.
-  - Reviewer `RevPr22` verdict: APPROVE (two fix rounds). CI run
-    `52049014384` and docs-lint run `52049014449` succeeded; APK
-    verified at `~/apk/agent-90ed1608/agent-app-release.apk`
-    (`.sha256` OK).
-- **Next PR (in progress, local commits; review/push pending):** `PR 2.3`
-  (`EditEngine`, `VirtualWorkspace`, `apply_patch` D6, `Hashline`):
-  - `2cf4825d` + `7247eb86`: shared `atomic_write` in `aragent-android`.
-  - `bd3870a9`: `edit_core` (`DecodedText`, `EditEngine`, `Hashline`,
-    `VirtualWorkspace` prepare-all + compensating rollback), `apply_patch`
-    D6 `{input}` + permanent `patch` alias, `EditMode::{Replace, ApplyPatch,
-    Hashline}`, `WriteTool` `stripHashlinePrefixes`, strict closed schemas.
-  - `d444a7206f`: OMP-compatible `xxh32` content tags (BOM-stripped,
-    workspace dependency) + original POSIX mode restore on rollback via
-    `Workspace::file_mode`/`write_text_with_mode` with tests.
-  - `c9a759b8c5`: chat-ui hashline `edit` presentation regression test.
-  - Reuse-First Gate applied (2026-12-27, revised same day): PR 2.3
-    hashline proceeds by **Option B full port** into `edit_core` —
-    fresh OMP TS 18.1.5 (`~/tmp/omp-ts-hashline-18.1.5/package/src` +
-    `~/omp-work/packages/hashline/test/`) is the donor authority,
-    `~/tmp/omp2-blyzer` cross-check only, official 19.8.14 via
-    `~/tmp/omp-ts-19.8.14` Rust-rewrite reference; `omp-edit`
-    dependency rejected. Full scope: payload BOM strip, single-pass
-    `stripHashlinePrefixes`, lenient parser, block ops via approved
-    `pi-ast` dependency (real `pi_ast::block::block_range_at`, no
-    stub), recovery remap, per-session clipboard, stale-tag
-    diagnostics, upstream vectors; v1 `PUT >0` removed (`<1` head);
-    `edit_variants` divergences closed to parity. Seen-line wiring
-    remains PR 2.5 (explicit fail-closed error until then).
-    Attribution: root three-holder MIT `LICENSE` + per-file headers
-    + `THIRD-PARTY-NOTICES.txt` entry with the port. **Status: full
-    port in progress in the working tree, review pending — not
-    landed** (the committed v1 items above are not the full port).
-- Local `fastproot` reference checkout: `~/tmp/fastproot` (not vendored).
+#### PR 4.3 — `Skills` + explicit import + Rich Display
 
-## 2026-12-27 worktree batch (uncommitted; review/CI pending)
+- `SkillStore` (port from `aragent/src/skills.rs`, `skill://`, index
+  budget `<= 4 KiB` in `context_build.rs`), UI manual import of
+  `.mcp.json` / `SKILL.md` / `AGENTS.md` / `hooks.json` with
+  Claude/Gemini alias mapping.
+- Rich Display from `eval`: `BlobStore` on
+  `tool.result -> details.displays[]` + elision under 384 KiB +
+  full-screen artifact viewer.
 
-This is a status snapshot of uncommitted worktree changes on top of
-`main` HEAD `6980bb0c` (PR 2.3 v1 commits). Nothing in this section
-is claimed committed, pushed, landed, built or device-verified.
+#### PR 4.4 — Python TTB + `hooks.json` on Python/`qjs`
 
-- **OMP upstream refresh:** official `can1357/oh-my-pi` `main`
-  `a5437f9f4403f4ea4347352bea1a2b22e7a82cd5` fetched to
-  `~/tmp/omp-ts-upstream` (partial clone, `--no-checkout`); official
-  tag `v19.8.14` is commit `b5d5c0788df0edc83b960a1765eae2158de9b53e`
-  (fetched to `~/tmp/omp-ts-19.8.14`; previous `3766207235…` was a
-  mis-cited catalog-PR merge). Diff `v19.8.14..main` inside edit
-  changes only `modes/sloppy/{apply.rs,tests}`; all 16
-  `modes/hashline/**` files are byte-identical. TS `@oh-my-pi/hashline`
-  npm latest remains 18.1.5; 18.0.9→18.1.5 TS `src/` is logic-identical
-  (only package metadata/tooling changed). `edit_variants` Rust
-  sources (`text.rs`, `fuzzy.rs`, `modes/{replace,patch,apply_patch}.rs`)
-  are also byte-identical between v19.8.14 and main. Full evidence:
-  `~/tmp/scout-omp-ts-version-diff-2026-12-27.md`.
-- **PR 2.3 full hashline port + edit_variants parity (in progress):**
-  self-written `edit_core/hashline.rs` replaced by 11-file
-  `edit_core/hashline/**` + `fixtures/parity.json` (33 cases) and
-  harness; `pi-ast` approved dependency (`core-grammars`),
-  single-pass prefix stripping, read-elision banner handling,
-  clipboard per-session + post-commit timing, boundary repair,
-  landing-shift warnings, recovery, block ops via
-  `pi_ast::block::block_range_at`, `PUT >0` rejected (`<1` head),
-  seen-lines fail-closed until PR 2.5; `edit_variants` updated to
-  upstream placement/parser/indent semantics. Detailed status and
-  skipped cases: `status/omp-hashline-reuse-decision.md` §6.
-  Independent review pending (a fresh reviewer was dispatched; no
-  verdict recorded); no cargo/gradle builds locally.
-- **CPA v8.1.38 + router token/model refresh (in progress):**
-  CLIProxyAPI requirement bumped `v8.1.17` → `v8.1.38` with go.sum
-  and `prepare-cpa.sh` updated; all 6 Android patches apply cleanly;
-  `moego` indirect bumped `alpha.5` → `alpha.6`. Scout report
-  (`~/tmp/scout-cpa-update-2026-12-27.md`) verified no patch content
-  change needed; `convertModelToMap("openai")` still does not emit
-  `cost`/`thinking`/`reasoning`/`modalities` (PR 4.1 dependency).
-  Router worktree fixes model refresh/retry and SSE token usage
-  normalization; independent review returned CHANGES with 2 open P2
-  findings (see `status/router-cpa-update-2026-12-27.md`). Needs Go
-  tidy/plugin rebuild/android compile+smoke and reviewer re-check.
-- **UI polish + streaming/model-picker/status-bar fixes (in progress):**
-  UI agent applied the D-UI-11 checklist plus review fixes; a second
-  delta adds MD3 status spinner, model-picker top-overscroll guard,
-  taller status bar/model tap target, streaming block ordering and
-  end-of-stream scroll stability. Ktlint/diff-check on touched files
-  reported clean at last check; Android unit tests, Compose UI tests
-  and device/APK QA remain CI/device work. APK QA checklist in
-  `status/chat-containers-unification.md`.
-- **Subagent portability research (no code):** recommendation B —
-  pull forward only an `ArtifactStore` port + read-only `TaskTool`
-  core after Wave 2, keep full PR 4.7 after 4.1–4.6; port only small
-  pure OMP algorithms, reject wholesale `pi-agent`/Bun supervisor
-  closures. Details: `status/subagent-portability-analysis.md`.
-- **File/language icons research (no code):** OMP TS uses text-glyph
-  language mapping; recommended Option A — OMP detection semantics
-  (special names/case/final extension/default/directory) plus a
-  vendored generated subset of MIT Material Icon Theme (pin version,
-  MIT notice; avoid vscode-icons CC BY-SA artwork). Details:
-  `status/file-icons-research.md`.
-- **Local checks for this batch:** `python3 .github/scripts/
-  check-docs.py`, `git diff --check`, nightly `rustfmt --check`/parse
-  on touched Rust files, `ktlint` on touched Kotlin files, JSON
-  fixture/schema validation, XML resource parse. No local
-  cargo/gradle/kotlinc/Go build tests; CI remains the first compiler
-  and no APK was downloaded/verified for this batch.
+- Bidirectional NDJSON `tool_call`/`tool_result` in
+  `eval_kernel/runners/runner.py` (over existing `fd 1` capture and
+  `_read_stdin`) + `kernel.rs` through `ActorToolInvoker`.
+- Execute user hooks `hooks.json` (port `pi-agent/src/hooks.rs`) on
+  built-in `libaragent_py.so` and `libaragent_qjs.so`
+  (`runner_qjs.js`) with strict Hooks Security Gate enforcement.
+
+#### PR 4.5 — Local `Memory` + `session_search` + Export
+
+- `MemoryStore` (`retain`/`recall`/`reflect`/`memory_edit`,
+  `memory://`): port `aragent/src/memory_store.rs` / `mnemopi`
+  SQLite FTS5 (`rusqlite 0.33.0`, **must add missing `facts_au`
+  trigger**).
+- Streaming `session_search` (O(1) iterator over
+  `store/journal.rs::read_line_capped`) and session export
+  (`Markdown`/`JSONL`).
+
+#### PR 4.6 — Android UX: `Settings`, `Sessions`, `Projects`, FGS/WakeLock/Notifications
+
+- Catalog-driven `Settings` via JSON-RPC (`settings.catalog` /
+  `settings.set` in `IAgentService.request` with live reload in
+  `AppHost` + DataStore for UI prefs + Keystore write-only secrets +
+  expert mode + Global/Project scopes + `aragent://` deep links).
+- `Sessions` screen (from `SessionMeta`,
+  `Текущий / Все / Архив`, pin/rename/fork/archive/delete, highlight
+  >50 MB) and local multi-projects
+  (`filesDir/agent/workspace/<id>`, no SAF).
+- Adaptive 4 GB RAM profile + `AgentService`: `PARTIAL_WAKE_LOCK`
+  (15 min timeout), intercept `approval.requested`/`ask.requested` in
+  `:server`, interactive notifications with buttons + `RemoteInput`,
+  battery-optimization UX prompt.
+
+### Phase 3 — External tracks (after ports exist, any order; do not block Phase 2)
+
+#### Track A — Linux Env (`fastproot`)
+
+Unblocked only after `fastproot` repo adds `LICENSE` and tag
+`v0.2.0` (`jnilibs` zip + `SHA256SUMS.txt`). Includes
+`fastproot.rs`, `LinuxEnvProvisioning.kt` (must delete/clean
+`etc/resolv.conf` in rootfs so `FP_DNS` works), `FastProotShellAdapter`,
+forbid `EvalTool` shell fallback when `guest_mount` active,
+`ContainedRoot::with_guest_mount("/workspace")`, `NetworkCallback` in
+`AgentService`, `GitGuardHook`, `tools.commands` (including
+`gh`/`glab`/`claude` with separate non-management loopback
+`cli_api_key`), Phantom Process Killer Gate (default 1 shell /
+2 workers). All `fastproot` contract rules in section IV apply.
+
+#### Track B — External providers (MCP + Search + Remote Memory + Expert Orchestration)
+
+Port `crates/pi-agent/src/mcp/` (`rmcp 3.9.0`, `<= 3` servers) into
+`aragent-android`; Search chain (`Tavily`, `Brave`, `Exa`,
+self-hosted `SearXNG` with LAN SSRF allowlist, `Parallel`, `DDG`) +
+`Firecrawl`/`Jina`; Remote Memory (`Hindsight` HTTP + remote
+embeddings API in `mnemopi` + `Sharpshooter`); Expert `advisor`/
+`prewalk` and `retry.fallbackChains`.
+
+#### Track C — Full Subagents (`PR 4.7b`) + `Agent Hub`
+
+`worker` with bash, batch `tasks[]`, `yield`/`outputSchema`, new
+ephemeral `subagent.*` `AgentEvent`s + regenerate `ProtocolDtos.kt`,
+mobile `Agent Hub` BottomSheet (`Steer`/`Kill`), `agent()`/
+`completion()` in Python prelude. Reuse-First Gate rejects wholesale
+OMP `task/executor.ts` / `pi-agent/tools/task.rs`; port only clean
+algorithms over `SessionActor`.
+
+#### Track D — Hybrid Self-Hosted + SSH + Forge API
+
+- Headless `aragent-server` over `aragent-engine` (WSS + HTTP/SSE
+  fallback + SSH `direct-tcpip` tunnel,
+  `session.subscribe { session_id, after_seq }` by durable seq,
+  idempotent `client_msg_id`) + `RemoteAgentRuntime : AgentRuntime` in
+  `agent-app`.
+- Agentless SSH (`SshWorkspace`/`SshFileSearch`/`SshShell`/`SshGit`
+  on `russh` with `ring` + `russh-sftp`, key-only, host-key pinning in
+  Keystore, checksum-guarded write-back).
+- Native Forge tools `github` / `gitlab` (REST/GraphQL, Device Flow
+  OAuth in Keystore, auth-namespaced cache).
+
+## Current execution state / next step
+
+- Phase 0 Plan Sync: **in progress** — this document and the v19.8.14
+  SHA/status note in `docs/status/omp-hashline-reuse-decision.md` are
+  being committed as a docs-only change; light docs/contract checks
+  run before push.
+- Next PR: **PR 2.4** — inspect actual code at `HEAD` for
+  `HookPipeline` (`hooks.rs`, `engine.rs`, `turn_loop.rs`),
+  `StagingStore`/`ast_edit`, L3 TTSR, `compaction.rs`, and
+  `edit_core` tails; then implement and verify per sections III and V.

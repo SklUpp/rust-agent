@@ -77,10 +77,10 @@ update was rejected (non-fast-forward fork branch); use
 `~/tmp/omp-ts-upstream` as the fresh upstream source instead.
 
 **Implementation status (2026-12-27): full port committed in main
-(`b2937a95`), post-review correctness fixes in the working tree
-(uncommitted), re-review/CI pending.** The previously committed
-self-written v1 hashline is superseded by the full donor port.
-Current state:
+(`b2937a95`), post-review correctness fixes committed and pushed
+(`5becb880`, `571bae1a`); fresh re-review and CI are pending.** The
+previously committed self-written v1 hashline is superseded by the
+full donor port. Current state:
 
 - `crates/aragent-engine/src/edit_core/hashline.rs` (self-written
   v1, 807 lines) was replaced by the ported module directory
@@ -156,7 +156,8 @@ Current state:
 - Reviews: independent edit-variants reviewer APPROVE for the earlier
   fuzzy/parser/CAS delta. Fresh reviewer `RevHashlineFresh` returned
   **CHANGES** on the full hashline port; all seven findings are
-  addressed in the current uncommitted working tree:
+  addressed in commits `5becb880` / `571bae1a` (pushed) with targeted
+  tests:
   1. body-row payload BOM no longer stripped at parse time
      (leading-input header BOM remains consumed);
   2. `is_literal_value` now mirrors the upstream ASCII regex
@@ -178,8 +179,9 @@ Current state:
   head/tail drift warning/unknown-tag conflict, and recovery
   cancellation. No cargo/gradle builds run locally; only nightly
   rustfmt parse checks, `git diff --check`, JSON fixture validation
-  and docs lint. Re-review and CI remain pending; the working-tree
-  fixes are not yet committed/pushed.
+  and docs lint. Fresh re-review (`RevHashlineFixes`) and CI remain
+  pending; docs-lint run `52088790891` passed and Android APK run
+  `52088790835` was still in progress at sync time.
 
 ## 1. Local slices and provenance
 
@@ -455,9 +457,9 @@ license issue.
 
 ## 6. Implementation status
 
-**Landed and pushed in `b2937a95` / `c12685db`; post-review fixes
-in the working tree (uncommitted), re-review and CI pending
-(2026-12-27).** The full donor port into `edit_core` (including the
+**Landed and pushed in `b2937a95` / `5becb880` / `571bae1a`;
+post-review fixes committed and pushed, fresh re-review and CI
+pending (2026-12-27).** The full donor port into `edit_core` (including the
 approved `pi-ast` dependency with the `core-grammars` feature model
 documented in §2.1, full TS clipboard/landing-shift parity with
 warnings surfaced, removal of v1 `PUT >0` in favor of the `<1` head,
@@ -469,8 +471,8 @@ fixes, no-op guards) has an independent reviewer APPROVE.
 seven findings (BOM row preservation, literal regex parity, read
 metadata notices, write-strip metadata filtering, block-in-snapshot
 resolution, head/tail drift warning, cancellation propagation) are
-addressed in the current working tree with targeted tests, pending
-re-review and commit. Head/tail drift follows the TS 18.1.5 donor:
+addressed in commits `5becb880` / `571bae1a` with targeted tests,
+pending fresh re-review. Head/tail drift follows the TS 18.1.5 donor:
 position-stable inserts apply with `HEADTAIL_DRIFT_WARNING` even
 without a matching stored snapshot (the fresh Rust upstream's extra
 `stored.is_none()` rejection is not adopted). No cargo/gradle builds were run locally; CI
