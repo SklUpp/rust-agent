@@ -67,6 +67,10 @@ internal val ChatStatusBarMinHeight = 40.dp
  *  instead of the bare text height, which was hard to tap. */
 internal val ChatStatusBarTouchMinHeight = 36.dp
 
+/** Fixed width of the status-indicator slot: the indicator owns this
+ *  space and never overlays the model chip text. */
+internal val ChatStatusBarIndicatorSlotWidth = 24.dp
+
 /**
  * One-line under-composer status bar.
  *
@@ -150,7 +154,7 @@ fun ChatStatusBar(
         // model text); the Row's spacedBy separates slot and model.
         Box(
             modifier = Modifier.size(
-                width = 24.dp,
+                width = ChatStatusBarIndicatorSlotWidth,
                 height = LocalAragentDimensTokens.current.iconMd,
             ),
             contentAlignment = Alignment.Center,

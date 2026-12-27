@@ -991,15 +991,31 @@ fn has_optional_comma_tail(tail: &str) -> bool {
 /// `^\s*(?:"[^"]*"|'[^']*'|[-+]?\d+(?:\.\d+)?)\s*,?\s*$`.
 fn is_literal_value(text: &str) -> bool {
 	let trimmed = text.trim();
-	let trimmed = trimmed.strip_suffix(',').unwrap_or(trimmed).trim();
-	if trimmed.len() >= 2 {
-		let first = trimmed.as_bytes()[0];
-		let last = trimmed.as_bytes()[trimmed.len() - 1];
-		if (first == b'"' || first == b'\'') && first == last {
-			return true;
-		}
+	if let Some(rest) = trimmed.strip_prefix('"') {
+		let Some(close) = rest.find('"') else {
+			return false;
+		};
+		return has_optional_comma_tail(&rest[close + 1..]);
 	}
-	trimmed.parse::<f64>().is_ok()
+	if let Some(rest) = trimmed.strip_prefix('\'') {
+		let Some(close) = rest.find('\'') else {
+			return false;
+		};
+		return has_optional_comma_tail(&rest[close + 1..]);
+	}
+	let number = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+	let Some((_, rest)) = scan_ascii_digits(number) else {
+		return false;
+	};
+	let tail = if let Some(after_dot) = rest.strip_prefix('.') {
+		let Some((_, tail)) = scan_ascii_digits(after_dot) else {
+			return false;
+		};
+		tail
+	} else {
+		rest
+	};
+	has_optional_comma_tail(tail)
 }
 
 /// Strip one read-output line-number prefix from every bare row, but only when
@@ -1035,8 +1051,36 @@ fn strip_uniform_prefixes(payloads: &mut [PayloadRow]) {
 /// `[Showing lines 1-2 of 8. Use :3 to continue]`.
 fn is_read_truncation_notice(line: &str) -> bool {
 	let trimmed = line.trim();
-	if trimmed == "…" || trimmed == "..." {
-		return true;
+	let Some(body) = trimmed
+		.strip_prefix('[')
+		.and_then(|rest| rest.strip_suffix(']'))
+	else {
+		return false;
+	};
+	let showing_notice = body.starts_with("Showing ")
+		&& (body.contains(" line") || body.contains("lines ") || body.contains("bytes "))
+		&& (body.contains(" of ") || body.contains(" elided"));
+	let more_notice = (body.starts_with("More lines in ")
+		|| body.split_once(" more line").is_some_and(|(count, _)| {
+			!count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit())
+		})) && body.contains(" in ")
+		&& body.contains(". Use ")
+		&& body.ends_with(" to continue");
+	let elided_notice = (body.starts_with('…') || body.starts_with("..."))
+		&& body.contains("ln elided;")
+		&& body.contains("re-read needed ranges");
+	let oversized_line_notice =
+		body.starts_with("Line ") && body.contains(" exceeds ") && body.contains(" limit.");
+	showing_notice || more_notice || elided_notice || oversized_line_notice
+}
+
+/// Whether a row announces elision across a positive range, such as `4-12: …`.
+fn is_read_range_elision(line: &str) -> bool {
+	let Some((start, rest)) = scan_ascii_digits(line.trim_start()) else {
+		return false;
+	};
+	if start.starts_with('0') {
+		return false;
 	}
 	let Some((end, rest)) = rest
 		.trim_start()
@@ -1056,8 +1100,13 @@ fn is_read_numbered_single_elision(line: &str) -> bool {
 	let Some((start, rest)) = scan_ascii_digits(line.trim_start()) else {
 		return false;
 	};
-	let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-	digits(start) && digits(end) && trimmed.contains('…')
+	if start.starts_with('0') {
+		return false;
+	}
+	let Some(body) = rest.strip_prefix(':').or_else(|| rest.strip_prefix('|')) else {
+		return false;
+	};
+	matches!(body.trim(), "…" | "...")
 }
 
 /// Whether a row consists only of an elision mark.

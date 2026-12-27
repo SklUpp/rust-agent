@@ -50,6 +50,10 @@ fn invalid(message: impl Into<String>) -> ApiError {
 	ApiError::invalid_request(message)
 }
 
+const HEADTAIL_DRIFT_WARNING: &str =
+	"Applied the `PUT <1:`/`PUT >$:` edit despite a stale snapshot tag (file changed since your \
+	 read) — head/tail position is content-independent. Re-read if the drift was unexpected.";
+
 /// One parsed hashline section: donor `PatchSection` + parsed body,
 /// kept together so preparation runs the ported pipeline unchanged.
 #[derive(Debug, Clone)]
@@ -789,7 +793,7 @@ mod tests {
 		// a body row stays part of that row's literal content.
 		let payload = format!("\u{feff}[f.txt#{tag}]\nPUT 2.=2:\n+\u{feff}TWO\n");
 		let (_ws, result) = prepare_payload(&[("f.txt", text)], &payload).await;
-		assert_eq!(result.expect("bom payload applies")[0].after, "ONE\ntwo\n");
+		assert_eq!(result.expect("row bom stays literal")[0].after, "one\n\u{feff}TWO\nthree\n");
 		// Explicit `+TEXT` rows are literal: no second prefix pass (the
 		// parser's single bare-row pass is the only stripping).
 		let payload = format!("[f.txt#{tag}]\nPUT 1.=2:\n+1|ONE\n+2|TWO\n");
@@ -816,6 +820,30 @@ mod tests {
 		let payload = format!("[x.rs#{tag}]\nCUT 1*\n");
 		let (_ws, result) = prepare_payload(&[("x.rs", text)], &payload).await;
 		assert_eq!(result.expect("block cut")[0].after, "tail();\n");
+	}
+
+	#[tokio::test]
+	async fn stale_block_resolves_against_snapshot_then_remaps_to_live() {
+		let snapshot_text = "fn outer() {\n    one();\n}\ntail();\n";
+		let current = "zero\nfn outer() {\n    one();\n}\ntail();\n";
+		let store = SnapshotStore::new();
+		let tag = store.record("x.rs", snapshot_text, None).expect("records");
+		let workspace = Arc::new(MemoryWorkspace::new(&[("x.rs", current)]));
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		let mut vw = VirtualWorkspace::new(&*workspace, rx.clone());
+		let payload = format!("[x.rs#{tag}]\nPUT 1*:\n+fn outer() {{\n+    two();\n+}}\n");
+		let prepared = prepare_hashline(&mut vw, &payload, false, &rx, Some(&store))
+			.await
+			.expect("block resolves on snapshot and remaps");
+		assert_eq!(prepared[0].after, "zero\nfn outer() {\n    two();\n}\ntail();\n");
+		let workspace = Arc::new(MemoryWorkspace::new(&[("x.rs", current)]));
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		let mut vw = VirtualWorkspace::new(&*workspace, rx.clone());
+		let payload = format!("[x.rs#{tag}]\nPUT >1*:\n+inserted();\n");
+		let prepared = prepare_hashline(&mut vw, &payload, false, &rx, Some(&store))
+			.await
+			.expect("block after-insert keeps block_start through remap");
+		assert_eq!(prepared[0].after, "zero\nfn outer() {\n    one();\n}\ninserted();\ntail();\n");
 	}
 
 	#[test]
@@ -864,6 +892,68 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn stale_head_tail_applies_with_drift_warning_when_tag_was_issued() {
+		let snapshot_text = "one\ntwo\n";
+		let current = "zero\none\ntwo\n";
+		let store = SnapshotStore::new();
+		let tag = store.record("f.txt", snapshot_text, None).expect("records");
+		let workspace = Arc::new(MemoryWorkspace::new(&[("f.txt", current)]));
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		let mut vw = VirtualWorkspace::new(&*workspace, rx.clone());
+		let payload = format!("[f.txt#{tag}]\nPUT >$:\n+tail\n");
+		let prepared = prepare_hashline(&mut vw, &payload, false, &rx, Some(&store))
+			.await
+			.expect("head/tail drift applies");
+		assert_eq!(prepared[0].after, "zero\none\ntwo\ntail\n");
+		assert!(
+			prepared[0]
+				.warnings
+				.iter()
+				.any(|warning| warning.contains("stale snapshot tag")),
+			"{:?}",
+			prepared[0].warnings
+		);
+	}
+
+	#[tokio::test]
+	async fn stale_head_tail_without_matching_snapshot_applies_with_warning() {
+		let store = SnapshotStore::new();
+		let _ = store.record("f.txt", "one\ntwo\n", None).expect("records");
+		let workspace = Arc::new(MemoryWorkspace::new(&[("f.txt", "one\ntwo\n")]));
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		let mut vw = VirtualWorkspace::new(&*workspace, rx.clone());
+		let payload = "[f.txt#0000]\nPUT >$:\n+tail\n";
+		let prepared = prepare_hashline(&mut vw, payload, false, &rx, Some(&store))
+			.await
+			.expect("head/tail drift applies without snapshot");
+		assert_eq!(prepared[0].after, "one\ntwo\ntail\n");
+		assert!(
+			prepared[0]
+				.warnings
+				.iter()
+				.any(|warning| warning.contains("stale snapshot tag")),
+			"{:?}",
+			prepared[0].warnings
+		);
+	}
+
+	#[tokio::test]
+	async fn stale_recovery_propagates_cancellation() {
+		let snapshot_text = "one\ntwo\nthree\n";
+		let current = "zero\none\ntwo\nthree\n";
+		let store = SnapshotStore::new();
+		let tag = store.record("f.txt", snapshot_text, None).expect("records");
+		let workspace = Arc::new(MemoryWorkspace::new(&[("f.txt", current)]));
+		let (_tx, rx) = tokio::sync::watch::channel(true);
+		let mut vw = VirtualWorkspace::new(&*workspace, rx.clone());
+		let payload = format!("[f.txt#{tag}]\nPUT 2.=2:\n+TWO\n");
+		let error = prepare_hashline(&mut vw, &payload, false, &rx, Some(&store))
+			.await
+			.expect_err("cancelled recovery");
+		assert_eq!(error.error.code, ErrorCode::Cancelled);
+	}
+
+	#[tokio::test]
 	async fn bom_and_crlf_are_preserved_on_write() {
 		let text = "\u{feff}one\r\ntwo\r\n";
 		let payload = format!("[f.txt#{}]\nPUT 1.=1:\n+ONE\n", tag_of("one\ntwo\n"));
@@ -902,6 +992,14 @@ mod tests {
 		let (out, stripped) = strip_hashline_prefixes("1|foo\n\n2|bar\n");
 		assert!(stripped);
 		assert_eq!(out, "foo\n\nbar\n");
+		// Read metadata rows are ignored for uniformity and dropped.
+		let (out, stripped) =
+			strip_hashline_prefixes("1|foo\n[Showing lines 1-2 of 3. Use :3 to continue]\n2|bar\n");
+		assert!(stripped);
+		assert_eq!(out, "foo\nbar\n");
+		let (out, stripped) = strip_hashline_prefixes("1: foo\n12: …\n2: bar\n");
+		assert!(stripped);
+		assert_eq!(out, "foo\nbar\n");
 	}
 
 	// ── Ported upstream contract vectors (pure parse/apply) ─────────────
