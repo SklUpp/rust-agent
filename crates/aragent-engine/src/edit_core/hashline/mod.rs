@@ -1083,20 +1083,28 @@ mod tests {
 		);
 	}
 
-	#[tokio::test]
-	async fn stale_recovery_propagates_cancellation() {
+	#[test]
+	fn stale_recovery_propagates_cancellation() {
 		let snapshot_text = "one\ntwo\nthree\n";
 		let current = "zero\none\ntwo\nthree\n";
 		let store = SnapshotStore::new();
 		let tag = store.record("f.txt", snapshot_text, None).expect("records");
-		let workspace = Arc::new(MemoryWorkspace::new(&[("f.txt", current)]));
+		let sections = parse_hashline(&format!("[f.txt#{tag}]\nPUT 2.=2:\n+TWO\n")).expect("parses");
+		let mut clipboard = clipboard::Clipboard::default();
+		let mut budget = budget::Budget::default();
 		let (_tx, rx) = tokio::sync::watch::channel(true);
-		let mut vw = VirtualWorkspace::new(&*workspace, rx.clone());
-		let payload = format!("[f.txt#{tag}]\nPUT 2.=2:\n+TWO\n");
-		let error = prepare_hashline(&mut vw, &payload, false, &rx, Some(&store))
-			.await
-			.expect_err("cancelled recovery");
-		assert_eq!(error.error.code, ErrorCode::Cancelled);
+		let error = recovery::try_recover(
+			&store,
+			"f.txt",
+			&tag,
+			current,
+			&sections[0].parsed.edits,
+			&mut clipboard,
+			&rx,
+			&mut budget,
+		)
+		.expect_err("cancelled recovery");
+		assert_eq!(error, apply::APPLY_CANCELLED);
 	}
 
 	#[tokio::test]

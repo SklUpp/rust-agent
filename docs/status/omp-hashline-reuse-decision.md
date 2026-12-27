@@ -177,11 +177,16 @@ full donor port. Current state:
   Added targeted unit tests for literal/metadata predicates, BOM
   row preservation, metadata prefix stripping, stale block recovery,
   head/tail drift warning/unknown-tag conflict, and recovery
-  cancellation. No cargo/gradle builds run locally; only nightly
-  rustfmt parse checks, `git diff --check`, JSON fixture validation
-  and docs lint. Fresh re-review (`RevHashlineFixes`) and CI remain
-  pending; docs-lint run `52088790891` passed and Android APK run
-  `52088790835` was still in progress at sync time.
+  cancellation (`stale_recovery_propagates_cancellation` now calls
+  `recovery::try_recover` directly with a pre-cancelled token).
+  Fresh reviewer `RevHashlineFixes` returned **APPROVE-WITH-NITS**
+  after static verification of all seven fixes; the false-positive
+  cancellation-test nit was fixed. Residual known gaps: landing-trial
+  cancellation has no dedicated test, and `repair_boundary_variants`
+  still passes `None` to `materialize` (`apply.rs:1411,1422`).
+  No cargo/gradle builds run locally; only nightly rustfmt parse
+  checks, `git diff --check`, JSON fixture validation and docs lint.
+  CI on `571bae1a` is tracked in the plan.
 
 ## 1. Local slices and provenance
 
@@ -471,9 +476,14 @@ fixes, no-op guards) has an independent reviewer APPROVE.
 seven findings (BOM row preservation, literal regex parity, read
 metadata notices, write-strip metadata filtering, block-in-snapshot
 resolution, head/tail drift warning, cancellation propagation) are
-addressed in commits `5becb880` / `571bae1a` with targeted tests,
-pending fresh re-review. Head/tail drift follows the TS 18.1.5 donor:
-position-stable inserts apply with `HEADTAIL_DRIFT_WARNING` even
-without a matching stored snapshot (the fresh Rust upstream's extra
-`stored.is_none()` rejection is not adopted). No cargo/gradle builds were run locally; CI
+addressed in commits `5becb880` / `571bae1a` with targeted tests;
+fresh reviewer `RevHashlineFixes` returned **APPROVE-WITH-NITS** and
+the cancellation-test nit was fixed. Head/tail drift follows the TS
+18.1.5 donor: position-stable inserts apply with
+`HEADTAIL_DRIFT_WARNING` even without a matching stored snapshot (the
+fresh Rust upstream's extra `stored.is_none()` rejection is not
+adopted); the fresh-Rust empty-edit/`REM` stale safety guard is kept
+as a documented divergence. Known residual gaps: no dedicated
+landing-trial cancellation test; `repair_boundary_variants` passes
+`None` to `materialize`. No cargo/gradle builds were run locally; CI
 confirms compilation and tests.
