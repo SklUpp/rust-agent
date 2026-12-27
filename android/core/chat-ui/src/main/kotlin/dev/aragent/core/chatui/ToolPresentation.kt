@@ -1033,11 +1033,23 @@ internal fun buildToolPresentation(
     } else {
         null
     }
+    // apply_patch aggregate diffs lead with a bare `<path>` context row
+    // that repeats the card path; drop it from the presented overall
+    // diff only (split/stats above still see the header rows).
+    val presentedDiffLines = if (toolName == "apply_patch" && !allDiffLines.isNullOrEmpty()) {
+        val first = allDiffLines.first()
+        val pathLike = first.kind == DiffKind.Context && first.number == null
+        val notDiffPrefixed = !first.text.startsWith("+") && !first.text.startsWith("-") && !first.text.startsWith(" ")
+        val barePath = pathLike && first.text.isNotBlank() && notDiffPrefixed
+        if (barePath) allDiffLines.drop(1) else allDiffLines
+    } else {
+        allDiffLines
+    }
     return ToolPresentation(
         header = header,
         inputText = inputText,
         outputText = outputText,
-        diffLines = allDiffLines,
+        diffLines = presentedDiffLines,
         detailsDiffPresent = detailsDiffPresent,
         primaryText = singleDiffPrimaryText,
         collapsedInput = collapsedInput,
@@ -1846,7 +1858,6 @@ internal fun detailsDiffLines(root: JsonValue.Obj?): List<DiffLine>? {
                     !stripped
                 }
             }
-            isBarePathHeader(index, line) -> false
             else -> true
         }
     }
