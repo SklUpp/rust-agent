@@ -329,7 +329,10 @@ old bullets as open):
 - Journal header v1 → `SESSION_HEADER_VERSION = 2` single bump (C1b-1;
   `domain.rs:386-433`).
 - `Retry-After` cap, `first_delta_at` empty-delta guard, `ContextOverflow`
-  retry (Gate 0 engine batch; `turn_loop.rs:24-30,130`).
+  retry (Gate 0 engine batch; `turn_loop.rs:24-30,130`). Layer note
+  (PR 2.4): summarizer-level overflow halving×2 exists
+  (`compaction.rs:42-44,360-364`); turn-level force-compact→retry is
+  still open (see `turn_loop.rs` bullet below).
 - Bridge blocking send under `pending.lock()` + `#[cfg(android)]` log gate
   (A0 `9e496bc4`/`34f931c4`; non-blocking `EventQueue::try_push`, log module
   unconditional `store/blob.rs:280`).
@@ -368,9 +371,16 @@ old bullets as open):
   green (`52000307986`, docs-lint `52000308009`), APK
   `~/apk/agent-76021cbe/agent-app-release.apk` sha256
   `d4891f424c8084902f83763f8907bff158ed03e3b444534db545eb0309752c35`.
+- Compaction manual `compaction_in_flight` reset → RAII `CompactionGuard`
+  (`compaction.rs:49-65`, acquired `:296`; PR 2.4 `e53bcd05`).
+- `write.rs#wrap_nested` details duplication (2^d) → inner details merged
+  at top level, second copy inside `details["nested"][0]` removed
+  (`write.rs#wrap_nested`).
+- `ast_edit validate()` accepting internal `op` at depth 0 → closed schema
+  rejects `op` as unknown key (`ast_edit.rs:225-227`); `"No replacements
+  made"` is a plain success string, no `truncate_head` (`ast_edit.rs:272`).
 
-Still open from the ledger (verified not covered): compaction manual
-`compaction_in_flight` reset (`compaction.rs:247,260`), `context_build`
+Still open from the ledger (verified not covered): `context_build`
 Clock/date attachment, double arg parsing in `tools/*`, remaining
 `web_search` description check, legacy `feature/*` items, and items tracked
 in `deferred-implementation-plan.md` §Risks/open decisions.
@@ -388,7 +398,7 @@ in `deferred-implementation-plan.md` §Risks/open decisions.
 - `turn_loop.rs#DeltaCollector` — records `first_delta_at` before checking `!text.is_empty()` (false `ttft_ms`).
 - `turn_loop.rs#run_tool_batch` — `truncated`/`cancelled`/steer mid-batch branches write `ToolResult` without a preceding `ToolStarted`.
 - `turn_loop.rs` — no `ContextOverflow → force-compact → 1 retry` and no bounded continue for a text-only `finish_reason=length`; dead init of `attempt_started_at`.
-- `compaction.rs` — no cooldown after a summarizer error (hits the model every step); manual reset of `compaction_in_flight` instead of RAII; drops reasoning/attachments; does not escape `</conversation>`; trims only at `User`; does not trigger before `models.list`.
+- `compaction.rs` — no cooldown after a summarizer error (hits the model every step); drops reasoning/attachments; does not escape `</conversation>`; trims only at `User`; does not trigger before `models.list`.
 - `context_build.rs` — `Date`/`Workspace` attached to the compaction summary instead of the first real user message; inserts the project-context header even with an empty file list; `SystemTime::now()` bypasses `Clock`.
 - `ports/folds.rs` — `result_call_ids`/`tool_index` not scoped to a turn: a repeated `call_id` hides `interrupted` and leaves `finished: false`; `synthetic: true` counted in `assistant_messages`/`last_model`; wrappers (`interrupted_turns` etc.) re-fold the entire `fold_open_session`.
 - `ports/history.rs` & `ports/sanitize.rs` — quadratic `evict_oldest_prompt_records` (>512); parallel `history`/`history_seqs` (desync permanently disables compaction); duplicate `is_todo` with `folds.rs`; unused `HashSet` import.
@@ -400,12 +410,11 @@ in `deferred-implementation-plan.md` §Risks/open decisions.
 - `lib.rs` — internal modules (`args`, `compaction`, `context_build`, `diff`, `todo`, `turn_loop`) exposed via `pub mod`.
 - `todo.rs` — `Done`/`Drop`/`Rm` without `task`/`phase` silently apply to every task in every phase.
 - `tools/eval.rs` — shell fallback runs `exit $__ec` and kills the persistent pi-shell; `schema()` documents timeout default 120 s while the actual default is 30 s.
-- `tools/write.rs#wrap_nested` — duplicates `details` inside `details["nested"][0]` (2^d growth on nested `xd://`); formats `error.code` via `Debug`; redundant `std::mem::take`.
+- `tools/write.rs#wrap_nested` — formats `error.code` via `Debug`; redundant `std::mem::take`.
 - `tools/bash.rs` — allows absolute/`..` cwd and packs it into the command string.
 - `tools/web_search.rs` — `description()` tells the model to read URLs with `read`, which cannot read URLs; `Exclusive` concurrency.
 - `tools/think.rs` — `Exclusive` concurrency instead of `Shared`.
 - `tools/ask.rs` — does not bounds-check `recommended` (`0..options.len()`); with ≥2 questions `custom_input` discards `selected_options`.
-- `tools/ast_edit.rs` — `validate()` accepts the internal `op: resolve|reject` form at depth 0 (triggers `Policy::Ask` before rejection); `truncate_head` on the constant `"No replacements made"`.
 - `tools/edit.rs` — reads the file three times (`pre_edit`, inside `edit_text`, `post_edit`); `\r` stays in `edit_context` vs trimmed in `numbered_diff`.
 - `tools/read.rs` — schema `offset` is 0-based (`minimum: 0`) while `AppPrivateWorkspace` is 1-based.
 - `tools/glob.rs` — default `hidden = true` contradicts `FileSearch::list_files` KDoc and is undocumented in the schema; O(N²) dedupe via `Vec::contains`.

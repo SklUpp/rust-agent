@@ -636,7 +636,10 @@ APK попадают только эти минимальные классы и 
     сессии; при open/create/delete/disconnect/reset transient-сообщение и `activeTurnStarted`
     сбрасываются. Для replay `session.open` вычисляется max `seq` и watermark текущей сессии:
     live durable-события (`assistant.message`/`tool.result`/`turn.finished`) с `seq <=
-    watermark` игнорируются, принятые обновляют watermark и `sessionInfo.lastSeq`;
+    watermark` игнорируются, принятые обновляют watermark и `sessionInfo.lastSeq`
+    (TTSR carve-out: journal watermark включает `ttsr_injection`, но live
+    seq этого события не продвигает клиентский replay watermark —
+    `ProtocolEventDecoder.kt:86-91`, как `SessionRenamed`);
   - `sessionInfo` (`UiSessionInfo`) хранит `workspace`, `createdAt`, `lastSeq` и счётчики
     `interruptedCalls`/`interruptedTurns` из snapshot при open/create; `UiSession` из
     `session.list` содержит `workspace`, а также опциональные `title`, `lastActivityAt`
@@ -1350,7 +1353,8 @@ python3 .github/scripts/check-docs.py
   отдаёт — честный 404 до поддержки гейтом, фолбэков нет), `ask`
   (roundtrip вопрос→VM-карточка→ответ, background→cancelled, без
   выдуманных ответов), `ast_edit` (preview→`write xd://resolve`
-  hash-gated по всем файлам / `xd://reject`), `eval` (только stateless
+  hash-gated по всем файлам — предпроверка всех файлов до первой записи,
+  0 записей при любом stale, `StagingStore` cap 4 + generation / `xd://reject`), `eval` (только stateless
   `py` через python3; js/rb/jl отклоняются явно). Неподключённые порты
   хоста остаются unavailable-default и помечены, не вырезаны.
 - Attachments: вложения промпта (≤4, ≤2MiB; картинки png/jpeg/webp/gif,
@@ -2790,6 +2794,14 @@ UI (chat-ui, этот батч + хвосты прошлого):
   проходом, не landed. Детали: `status/omp-hashline-reuse-decision.md`,
   `status/unified-continuation-plan.md`,
   `status/chat-containers-unification.md` §1, `status/pr15-pr23-implementation-summary.md`.
+- **2026-12-27 (PR 2.4 local).** Локально на `main` реализован диапазон
+  `cb93ba5d..16ed5105`: HookPipeline mutator/gate split, TTSR
+  `ttsr_injection`+step refund, `ErrorCode::ContextOverflow`,
+  `StagingStore` cap-4/generation + D7 stop-on-stale + removal of
+  `ast_edit {op}`, compaction RAII/`fast_model`/4096/halving×2,
+  hashline tails ROW_CAP-80/wide-indent-verified.
+  Final review и exact-SHA CI — pending; run-id не записан, не
+  бэкфиллить из PR 2.3 runs. PR 2.5 не начат.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

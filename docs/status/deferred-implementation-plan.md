@@ -46,6 +46,10 @@ tabs, Markdown trailing spaces preserved). Local ktlint uses
 > Пункты «Open/deferred» про `apply_patch {input}/{patch}` и `N notes`
 > закрыты: D6 решён/реализован в PR 2.3; `notes` удалены из UI
 > (QA 2026-12-27).
+> **PR 2.4 update (2026-12-27):** реализован локально
+> `cb93ba5d..16ed5105` (HookPipeline split, TTSR, StagingStore D7,
+> compaction guard/`fast_model`, hashline tails); final review +
+> exact-SHA CI pending, run-id не записан. Waves A–C ниже не менялись.
 
 - **UI alignment batch `e15c346c`**: flat tool bodies/straight rails,
   thinking italic/preview/height and streaming footer/context/todo

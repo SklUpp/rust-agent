@@ -534,3 +534,12 @@ domain: cross-platform
   `android/agent-app/.../{ProtocolEventDecoder,AskCoordinator,
   AgentChatViewModel}.kt`;
   `android/core/chat-ui/.../ToolPresentation.kt`.
+
+## Addendum (2026-12-27): PR 2.4 supersedes §5.3 statements above
+
+PR 2.4 implemented locally in `cb93ba5d..16ed5105`: TTSR wired
+(`engine.rs:1696-1712`, journal `ttsr_injection`), `{op}` removed
+(`ast_edit.rs:225-227` + direct `write xd://resolve|reject` dispatch
+`write.rs:113-116`), `StagingStore` cap 4/generation/D7 stop-on-stale;
+final review + exact-SHA CI pending. PR 2.5 still not started. Body
+above remains the dated PR 1.5→2.3 snapshot.

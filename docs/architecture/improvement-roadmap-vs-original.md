@@ -29,7 +29,7 @@ domain: core
 
 ## Батч I — мёртвые концы и корректность (делать первыми)
 
-> Статус на 2026-12-23: I-7 реализован, I-10 частично; остальные пункты открыты (проверено по коду).
+> Статус на 2026-12-23: I-7 реализован, I-10 частично; остальные пункты открыты (проверено по коду). Аннотация PR 2.4: дискриминант `ContextOverflow` есть (`domain.rs:35`), summarizer halving×2 landed (`compaction.rs:42-44,360-364`); turn-level force-compact→retry шага по-прежнему tracked (review-registry).
 | # | Что | Где | Эффект |
 |---|---|---|---|
 | I-1 | Overflow → force-compact → retry шага один раз (`ContextOverflow` дискриминант в ошибках роутера по evidence-паттернам легаси `error_flags`) | `router.rs` маппинг + `turn_loop.rs` | Чинит терминальный InvalidRequest на переполнении контекста |
@@ -53,7 +53,7 @@ domain: core
 2. Read selectors `:N-M`/multi/`:raw` — чистый парсер.
 3. Grep: не тримить context-строки (потеря данных в
    `file_search.rs`) + предупреждение о скипах >4 MiB.
-4. `ast_edit`: единый кап ops (16/64 vs 200 — три источника правды).
+4. `ast_edit`: единый кап ops (16/64 vs 200 — три источника правды; PR 2.4 этим не занимался — `StagingStore` cap 4 — другой кап, не путать).
 5. Ask timeout + auto-select recommended (висящий диалог = висящий ход).
 6. `read xd://` — генерируемые из реестра доки диспетча.
 7. Bash `env` аргумент (ISP: Shell-порт +1 опциональный параметр).

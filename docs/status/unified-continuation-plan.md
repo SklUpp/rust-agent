@@ -9,11 +9,13 @@ domain: cross-platform
 
 # Master plan — Plan Sync, PR 2.4 → Core, External Tracks
 
-Repository: `rust-agent`. Current baseline: `HEAD 571bae1a` on `main`
+Repository: `rust-agent`. Plan baseline: `HEAD 571bae1a` on `main`
 (PR 2.3 hashline port and its post-review fixes, `2229019d` chat UI
 polish/timeline/tool cards, `bbb1207f` router v8.1.38/token accounting,
-`c12685db` docs sync). Local development reference for `fastproot` is
-`~/tmp/fastproot` (never vendored here).
+`c12685db` docs sync). PR 2.4 is implemented locally through
+`36c4b859` (`cb93ba5d..36c4b859`); final review and exact-SHA CI are
+pending (no run-id recorded). Local development reference for
+`fastproot` is `~/tmp/fastproot` (never vendored here).
 
 This document is the authoritative continuation plan after the
 2026-12-27 master-plan sync. It replaces the earlier Wave 1.5–4 plan
@@ -256,13 +258,17 @@ Before writing any nontrivial subsystem (`> 150 LOC`), check:
   explicit mode from settings; strict closed schemas; relative paths
   only; `WriteTool` strips copied hashline prefixes. Hashline full
   port is landed; `SEEN_LINE_REVEAL_ROW_CAP = 80` + wide/unverified
-  branch and the remaining `edit_core` tails are tracked in PR 2.4.
+  branch and the remaining `edit_core` tails landed in PR 2.4
+  (`hashline/mod.rs:223,227-251`).
 - **Hooks (`HookPipeline` in `aragent-engine`):** L0 Observer
   (`on_turn_start`, `on_turn_end`, `on_tool_result`); L1 Mutator
-  (`before_model_call`, `before_tool_call -> args`, `after_tool_call`);
-  L2 Gate (`Policy`, `ApprovalPort`, `before_tool_call -> block`);
+  (`before_model_call`, `run_before_mutators(call)` (`hooks.rs:333`),
+  `after_tool_call`); L2 Gate (`Policy`, `ApprovalPort`,
+  `run_gates(...) -> HookDecision` (`hooks.rs:342`); sequential
+  `before_tool_call` is the composition of both (`hooks.rs:365-368`));
   L3 Stream Interceptor (TTSR by `matcherDigest`/`matcherEntries`,
-  limit `<= 1` per rule **per session**, reset on rewind/compaction,
+  `repeat_gap=None` once per session / `Some(gap)` re-eligible after
+  ≥gap completed turns, `reset_session` on rewind/compaction,
   `ttsr_injection` written to journal). Hooks Security Gate applies
   (section I.6).
 - **Configs:** explicit import only; no auto-inheritance; UI import
@@ -389,62 +395,55 @@ Before writing any nontrivial subsystem (`> 150 LOC`), check:
 
 #### PR 2.4 — `HookPipeline` × Parallel, `StagingStore` (D7), L3 TTSR, `compaction.rs`, `edit_core` tails
 
-1. **`HookPipeline` × parallel `Shared` batches:**
-   - `hooks.rs`: split `before_tool_call` into
-     `run_before_mutators(args)` and `run_gates(args) -> HookDecision`.
-   - `engine.rs` (`read_only_call_is_concurrent_eligible`): remove
-     `!self.hooks.has_tool_hooks()`.
-   - `turn_loop.rs`: for a sequence of `Shared` calls run sequentially:
-     L1 mutators → `prepare_depth0_call` → L2 gates →
-     `Policy::evaluate`; launch `Allow` calls into
-     `execute_read_only_run_concurrent` via `ValidatedCall` (window
-     `MAX_CONCURRENT_READ_ONLY_TOOLS = 4`); write results and run L1
-     `after_tool_call` / L0 `on_tool_result` through
-     `append_tool_result` in the original `tool_calls` order.
-   - Update tests (`hook_pipeline_mutates_blocks_and_observes_tool_calls`:
-     ≥2 parallel `Shared` calls with mutator + gate + observer).
-2. **`StagingStore` (D7) + removal of internal `ast_edit {op}`:**
-   - Replace `ToolContext.ast_state` with `StagingStore` (cap 4,
-     `generation`, `Vec<ByteEdit>` + `base_hash`, reset on rewind).
-   - D7 stop-on-stale: recheck hashes of all batch files before the
-     first disk write; symmetric JSON for `xd://reject`.
-   - Remove the internal `ast_edit {op}` form and the `xd://resolve`
-     exception in the nested invoker in one pair.
-   - `aragent-android/src/file_search.rs` (`ast_edit_preview_sync`):
-     strict UTF-8 read via `BoundedFile` (4 MiB); remove extra mtime
-     sorting.
-3. **L3 Stream Rules (TTSR) in `turn_loop.rs`:**
-   - Project `matcherDigest`/`matcherEntries`; `resetBuffer()` at
-     turn/message start; `resetSession()` on rewind and after
-     compaction.
-   - Trigger limit **per session** (`once` default + `after-gap`
-     with `repeatGap`).
-   - Stream interruption → inject `<system-reminder>` → record
-     `ttsr_injection` → retry the step. If new events are added,
-     regenerate `ProtocolDtos.kt` and update
-     `ProtocolEventDecoderTest.kt`.
-4. **`compaction.rs` (do NOT duplicate `retry_sleep` or
-   `find_compaction_cut`):**
-   - Replace manual `bool compaction_in_flight` with a `Send`-safe
-     RAII guard `Arc<AtomicBool>`.
-   - Truncate >256 KiB **from the head** (preserve the fresh tail
-     before cut), explicit `max_output_tokens`, retry with window
-     halving on `ContextOverflow`, remove `eprintln!`.
-   - Add `EngineConfig.fast_model: Option<String>` (fallback to the
-     current turn `model_id`) and use it in the summarizer.
-5. **Four `edit_core` tails:**
-   - `hashline/parser.rs::is_read_metadata_line` align with
-     `crates/edit/src/modes/hashline/prefixes.rs:54-85` (`N-M: ...`,
-     `"More lines in…"`, oversized notice, mandatory re-read suffix).
-   - `hashline/mod.rs`: gate `numbers_count_up_by_one` in write-strip,
-     test rejecting `PUT >0`, `SEEN_LINE_REVEAL_ROW_CAP = 80` +
-     wide/unverified branch.
-   - `hashline/apply.rs`: comment recording TS semantics of
-     boundary-repair/landing-shift.
-   - `edit_core/{text,replace,patch}.rs` + `tools/apply_patch.rs`:
-     port `adjust_indentation` (tab↔space rescaling) and
-     sequence/context strategies from `fuzzy.rs`; verify
-     `HunkVariantKind`/`first_match` and indented-header rules.
+**Status: implemented locally in `cb93ba5d..36c4b859`; final review
+and exact-SHA CI pending (no run-id recorded yet); PR 2.5 not
+started.** All five items below landed in this range:
+
+1. **`HookPipeline` × parallel `Shared` batches — done.**
+   `hooks.rs` split into `run_before_mutators(call)` (`hooks.rs:333`)
+   and `run_gates(...) -> HookDecision` (`hooks.rs:342`); sequential
+   `before_tool_call` = composition (`hooks.rs:365-368`). `turn_loop.rs`
+   runs `Shared` sequences through a sequential pre-pass (L1 mutators
+   → prepare → L2 gates → policy); `Allow` launches concurrently
+   (window 4), `Ask` stays sequential in the pre-pass; results are
+   journaled via after-hooks/L0 in original `tool_calls` order.
+2. **`StagingStore` (D7) + removal of internal `ast_edit {op}` —
+   done.** Cap 4 with oldest eviction (`ast_edit.rs:18,120-122`),
+   monotonic `generation` bumped on stage/pop/clear/finish
+   (`ast_edit.rs:83-87,117,133,155,164`), `finish_resolve` stale-start
+   guard (`ast_edit.rs:138-157,553`). D7 stop-on-stale: recheck
+   hashes of all batch files before the first write, 0 writes on any
+   stale/too-large/unreadable (`ast_edit.rs:462-520`); write failure
+   retains failed + unattempted only (`:522-553`); symmetric reject
+   JSON (`:331-368`). No internal `ast_edit {op}` form (closed schema
+   rejects `op`, `ast_edit.rs:225-227`); resolve/reject dispatch
+   directly in the write tool (`write.rs:113-116`). Bounded strict
+   UTF-8 preview read landed in `da99ce99`.
+3. **L3 Stream Rules (TTSR) — done (`cb93ba5d`).**
+   `reset_buffer()` is a documented no-op; `reset_session(session)`
+   on rewind/compaction (`hooks.rs:428-442`). `repeat_gap=None` =
+   once per session; `Some(gap)` = re-eligible after ≥gap completed
+   turns (`Some(0)`≡`Some(1)`); per-session in-memory state capped at
+   64 sessions (`hooks.rs:196-198`). Journal `ttsr_injection` +
+   interrupted-step refund (`engine.rs:1696-1712`); live event
+   carries `rules` only (`domain.rs:1682-1690`).
+4. **`compaction.rs` — done (`e53bcd05`).** RAII `CompactionGuard`
+   replaces manual `compaction_in_flight` reset; input head-truncated
+   to 256 KiB chars with explicit marker, fresh tail kept
+   (`compaction.rs:24,47,84-99`); `max_output_tokens=4096` (`:41,356`);
+   overflow halvings = 2 retries after the first call (`:42-44,360-364`);
+   `fast_model` empty-string falls back to the turn model
+   (`:337-341`, config `engine.rs:81`).
+5. **`edit_core` tails — done.** `is_read_metadata_line` covers
+   `N-M: ...`, "More lines in…", oversized notice and re-read suffix
+   (`parser.rs:1065-1132`); `numbers_count_up_by_one` gate in
+   write-strip (`mod.rs:159-175,196`); `SEEN_LINE_REVEAL_ROW_CAP=80`
+   (`mod.rs:223`) + wide/unverified branches (`mod.rs:227-251,310-320`,
+   columns-not-bytes in `b3455195`); landing-shift divergence
+   documented (`apply.rs:293-308`, commit `8c16c924`). Indent
+   (`adjust_indentation`, tab↔space) was already-satisfied pre-range
+   (`text.rs:595-599`, `replace.rs:463-467`) — verified only, not
+   ported in PR 2.4.
 
 #### PR 2.5 — `SnapshotStore`, `GitPort` (`pi-vcs` + `gix >= 0.91.0`), native bionic `git` ELF (D83), `SessionMeta`
 
@@ -645,11 +644,11 @@ algorithms over `SessionActor`.
 
 ## Current execution state / next step
 
-- Phase 0 Plan Sync: **in progress** — this document and the v19.8.14
-  SHA/status note in `docs/status/omp-hashline-reuse-decision.md` are
-  being committed as a docs-only change; light docs/contract checks
-  run before push.
-- Next PR: **PR 2.4** — inspect actual code at `HEAD` for
-  `HookPipeline` (`hooks.rs`, `engine.rs`, `turn_loop.rs`),
-  `StagingStore`/`ast_edit`, L3 TTSR, `compaction.rs`, and
-  `edit_core` tails; then implement and verify per sections III and V.
+- Phase 0 Plan Sync: this document and the v19.8.14 SHA/status note
+  in `docs/status/omp-hashline-reuse-decision.md` were committed as
+  the plan-sync baseline (`571bae1a`).
+- PR 2.4: implemented locally `cb93ba5d..36c4b859` (hooks/TTSR/
+  StagingStore/compaction/hashline tails); **final review and
+  exact-SHA CI pending — run-id not recorded yet**. PR 2.5 not started.
+- Next step: complete PR 2.4 final review + exact-SHA CI (and APK
+  `.sha256` verification per section III), then start PR 2.5 below.

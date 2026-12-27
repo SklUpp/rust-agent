@@ -114,7 +114,7 @@ Edit, formatter и merge используют один контракт верс
 | `think` | Приватный scratchpad модели; в чате показывается компактной карточкой `Think` (иконка psychology), не смешивается с thinking-блоком агента |
 | `web_search` | Веб-поиск актуальной информации |
 | `ask` | Запрос уточнения или ввода у пользователя в ходе задачи |
-| `ast_edit` | AST-переписывание; возвращает staged preview, применение — отдельной записью (`xd://resolve|reject`) |
+| `ast_edit` | AST-переписывание; closed schema `{ops,paths}` (внутренней формы `{op}` нет: неизвестный ключ отклоняется); staging — `StagingStore` cap 4, монотонная generation, stop-on-stale (resolve предпроверяет хэши всех файлов до первой записи); применение/отброс — только прямой диспетч `write xd://resolve|reject` без nested-invoker/policy round-trip |
 | `eval` | Python-ячейка (session-mode по умолчанию; stateless fallback остаётся в контракте хоста); stdout/stderr, IPython-магики удалены |
 
 ### PR 2.3 edit details (один источник для model/UI)
@@ -135,7 +135,8 @@ Edit, formatter и merge используют один контракт верс
   diff, op, isError, errorText}` with optional `firstChangedLine`.
   Prepare failure returns `Err` without details. Payload BOM is
   stripped; body rows are stripped single-pass per OMP TS; seen-line
-  guard (40 lines / 512 columns) is ported but `enforce_seen_lines=true`
+  guard (40 lines / 512 columns, PR 2.4 tails — row cap 80/wide
+  branches, см. ниже) is ported but `enforce_seen_lines=true`
   returns an explicit fail-closed error until PR 2.5 snapshot-store
   read-side wiring.
 - `apply_patch`: success has `path`, `diff` (aggregate), `files`,
@@ -164,17 +165,56 @@ Edit, formatter и merge используют один контракт верс
 - L3 stream rules (TTSR): совпадение по накопленному тексту/reasoning/
   фрагментам tool-аргументов или по итоговой проекции (`write`
   content, `edit` new/input, `apply_patch` input) прерывает поток,
-  журналирует событие `ttsr_injection` (`rules`, `injection`) и
-  повторяет шаг без расхода бюджета шагов; правило срабатывает один
-  раз на сессию (или после gap), сброс — на rewind и после compaction.
-  Reminder материализуется в истории как user-сообщение
-  `<system-reminder>`; в meta-агрегатах не считается сообщением/моделью.
-- Compaction: single-flight RAII-guard; вход суммаризатора обрезается
-  с головы (сохраняется свежий хвост, явный маркер), выход ограничен
-  4096 токенами, модель — `fast_model` при заданном значении; при
-  `ContextOverflow` вход уполовинивается (хвост сохраняется) с
-  ограниченными повторами.
+  журналирует durable `ttsr_injection{turn_id,rules,injection}` и
+  повторяет шаг; прерванный шаг возвращается бюджету (`refund_step`).
+  Live-событие `AgentEvent::TtsrInjection` несёт только `rules` (без
+  текста `injection`; `domain.rs:587-594,1682-1690`, эмиссия
+  `engine.rs:3196-3202`). Повтор: `repeat_gap=None` — один раз на
+  сессию; `Some(gap)` — снова допустимо после ≥`gap` завершённых ходов
+  (`Some(0)`≡`Some(1)`, ≤1/ход; `hooks.rs:157-170,211-218`).
+  `reset_buffer()` — no-op (repeat-состояние не трогает),
+  `reset_session(session)` — только на rewind/compaction
+  (`hooks.rs:428-442`); состояние ограничено 64 сессиями, старейшая
+  вытесняется (`hooks.rs:196-198`). Fold: journal-событие
+  материализуется в `<system-reminder>` в history+timeline и не
+  считается user-сообщением (`ports/history.rs:230-235`,
+  `ports/folds.rs:402-421`); journal watermark включает все события,
+  включая TTSR (`folds.rs:145-152,562-584`), но live seq
+  `ttsr_injection` не продвигает клиентский replay watermark
+  (`ProtocolEventDecoder.kt:86-91`, как `SessionRenamed`).
+- `ast_edit` staging (D7): `StagingStore` cap 4 (старейший
+  вытесняется), монотонная `generation` бампится на
+  stage/pop/clear/finish; `finish_resolve(started_generation,…)`
+  не воскрешает superseded batch (`ast_edit.rs:18,56-60,108-164,553`).
+  Resolve предпроверяет хэши всех файлов до первой записи — любой
+  stale/too-large/unreadable → 0 записей, все причины перечислены
+  (`ast_edit.rs:462-520`); write-failure сохраняет failed +
+  непопытные (`:522-553`); reject — симметричный JSON (`:331-368`).
+  Внутренней формы `ast_edit {op}` нет (closed schema отклоняет `op`
+  как неизвестный ключ, `ast_edit.rs:225-227`); resolve/reject —
+  прямой диспетч write-инструмента (`write.rs:21-23,113-116`).
+- Compaction: single-flight RAII `CompactionGuard`
+  (`compaction.rs:49-65,296`); вход суммаризатора обрезается с головы
+  до 256 KiB символов (`256*1024`, свежий хвост + маркер
+  `[earlier conversation truncated for summarization]`,
+  `compaction.rs:24,47,84-99`); `max_output_tokens=4096`
+  (`compaction.rs:41,356`); при `ContextOverflow` вход уполовинивается
+  (хвост сохраняется), повторы — 2 после первого вызова
+  (`COMPACTION_OVERFLOW_RETRIES=2`, `compaction.rs:42-44,360-364`);
+  модель — `fast_model`, пустая строка откатывается к модели хода
+  (`compaction.rs:337-341`, конфиг `engine.rs:81`).
+- edit_core hashline tails: `SEEN_LINE_REVEAL_ROW_CAP=80` (2×40;
+  `hashline/mod.rs:223`); wide unseen со snapshot — hard reject для
+  `:raw` re-read, без snapshot проверяются только wide-якоря
+  (>512 колонок, колонки не байты; `mod.rs:227-251,310-320`), reveal
+  с ±2 контекстом; write-strip гейтится `numbers_count_up_by_one`
+  (`mod.rs:159-175,196`); `is_read_metadata_line` покрывает
+  `N-M: ...`, «More lines in…», oversized notice и re-read suffix
+  (`parser.rs:1065-1132`); indent (`adjust_indentation`,
+  tab↔space) уже в `text.rs:595-599`/`replace.rs:463-467`
+  (pre-PR 2.4, только верифицирован).
 
 ## Proof до принятия реализации
 
 Нужен runnable smoke с fake backend для orchestration boundaries и настоящими subprocess для lifecycle, не source-text assertions: queued cancel; deny после ожидания; persistence failure до запуска; crash после эффекта до outcome; отдельные cwd/env; долгий процесс после ответа; stop ветви без stop соседа; stale edit и partial multi-file outcome; cross-runtime writer exclusion; dirty/non-Git snapshot integration. Проверки engines на Bionic и тяжёлые builds — CI, не телефон. Часть проверок выполнена CI legacy/Android-контуров (`android-apk.yml`, после консолидации 2026-12-27 единственный CI-workflow; `agent-ci.yml` удалён); живой Termux smoke набора целиком остаётся открытым.
+PR 2.4 (`cb93ba5d..36c4b859`) реализован локально; final review и exact-SHA CI pending, run-id не записан.

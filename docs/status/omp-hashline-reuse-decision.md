@@ -78,7 +78,12 @@ update was rejected (non-fast-forward fork branch); use
 
 **Implementation status (2026-12-27): full port committed in main
 (`b2937a95`), post-review correctness fixes committed and pushed
-(`5becb880`, `571bae1a`); fresh re-review and CI are pending.** The
+(`5becb880`, `571bae1a`); PR 2.4 tails landed locally in
+`cb93ba5d..16ed5105` (ROW_CAP=80/wide-unverified guards
+`mod.rs:220-251,310-320`, `numbers_count_up_by_one` write-strip gate
+`mod.rs:159-196`, metadata alignment `parser.rs:1065-1132`, landing-shift
+divergence comment `apply.rs:293-308` in `8c16c924`); PR 2.4 final
+review and exact-SHA CI pending, no run-id recorded.** The
 previously committed self-written v1 hashline is superseded by the
 full donor port. Current state:
 
@@ -186,7 +191,8 @@ full donor port. Current state:
   still passes `None` to `materialize` (`apply.rs:1411,1422`).
   No cargo/gradle builds run locally; only nightly rustfmt parse
   checks, `git diff --check`, JSON fixture validation and docs lint.
-  CI on `571bae1a` is tracked in the plan.
+  CI on `571bae1a` is tracked in the plan; PR 2.4 exact-SHA CI is
+  pending (run-id not recorded).
 
 ## 1. Local slices and provenance
 
@@ -463,7 +469,8 @@ license issue.
 ## 6. Implementation status
 
 **Landed and pushed in `b2937a95` / `5becb880` / `571bae1a`;
-post-review fixes committed and pushed, fresh re-review and CI
+post-review fixes committed and pushed; PR 2.4 tails landed locally
+in `cb93ba5d..16ed5105`, PR 2.4 final re-review and exact-SHA CI
 pending (2026-12-27).** The full donor port into `edit_core` (including the
 approved `pi-ast` dependency with the `core-grammars` feature model
 documented in §2.1, full TS clipboard/landing-shift parity with
@@ -487,3 +494,12 @@ as a documented divergence. Known residual gaps: no dedicated
 landing-trial cancellation test; `repair_boundary_variants` passes
 `None` to `materialize`. No cargo/gradle builds were run locally; CI
 confirms compilation and tests.
+
+PR 2.4 tail paragraph: `SEEN_LINE_REVEAL_ROW_CAP=80` (`mod.rs:223`) and
+wide/snapshotless guards (`mod.rs:227-251,310-320`; columns-not-bytes per
+`b3455195`), `numbers_count_up_by_one` write-strip gate
+(`mod.rs:159-196`), read-metadata alignment (`parser.rs:1065-1132`), and
+the landing-shift divergence comment (`apply.rs:293-308`, `8c16c924`)
+closed the remaining local tails. Residual gap carried forward
+unchanged: landing-trial cancellation still has no dedicated test
+(recovery cancellation itself is exercised directly since `3aabf321`).

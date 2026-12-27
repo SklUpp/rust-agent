@@ -42,16 +42,17 @@ domain: core
 | `edit` | `{path, old, new, edits?: [{old, new}]}`; plus mode-gated `{input}` hashline form (PR 2.3), `additionalProperties:false`; ровно одна форма | `old`/`new` — Rust-имена; batch до 100, prepare-all + rollback (PR 2.3); hashline `{input}` accepted only when `EditMode::Hashline`; details `{path, diff, firstChangedLine?, entries, appliedCount, failedIndex?, rolledBack?, notRolledBack?}` |
 | `apply_patch` | `{input: string}` + permanent `patch` alias, strict closed schema (D6) | Отдельный tool; envelope `*** Begin Patch` / Add/Update/Delete/Move; exactly one of `input`/`patch`; details with `files`/`perFileResults`/`applied`/`failed` (rollback state reported when present) |
 | `write` | `{path, content}` | Whole-file атомарная запись; `xd://resolve|reject` serving для staged `ast_edit` |
-| `ast_edit` | `{ops:[{pat,out}], paths:[...]}`; служебный `op` только через `write xd://resolve` | Staged preview, не изменяет файл до resolve; `op` не должен рекламироваться модели |
+| `ast_edit` | `{ops:[{pat,out}], paths:[...]}` closed schema; внутренней формы `{op}` нет | Staged preview (`StagingStore` cap 4/generation), не изменяет файл до resolve; apply/discard — только прямой диспетч `write xd://resolve|reject`, без nested-invoker/policy round-trip (`write.rs:113-116`) |
 | `read` | `{path, offset?, limit?}` + inline селекторы (`path:N-M`, `;`-список) | Для hashline пока не отдаёт `[path#TAG]` и не пишет snapshot |
 
 **Target-vs-fact (2026-12-27):** таблица §2 описывает факт PR 2.3 v1
 (`bd3870a9` + follow-ups `d444a7206f`/`c9a759b8c5`, review/push
 pending); полный порт hashline OMP TS 18.1.5 (Option B, block ops
 через `pi-ast`, clipboard per-session, recovery, upstream vectors) —
-цель in progress, не landed; детали в §6/§8 и
-`omp-hashline-reuse-decision.md`. `edit_core/hashline.rs` v1 заменяется
-полным портом; `PUT >0` удаляется (`<1` head).
+landed полным портом (PR 2.3) + PR 2.4 tails (`b3455195` wide-guard по
+колонкам, ROW_CAP=80); PR 2.4 final review/exact-SHA CI pending, детали
+в §6/§8 и `omp-hashline-reuse-decision.md`. `edit_core/hashline.rs` v1
+заменён полным портом; `PUT >0` удалён (`<1` head).
 
 `edit` сейчас не имеет алиасов `old_string`/`new_string`/`replace_all`
 (это отдельная фаза A, не PR 2.3); **PR 2.3 реализован в `bd3870a9`**
@@ -164,7 +165,7 @@ pending); полный порт hashline OMP TS 18.1.5 (Option B, block ops
 вторичный референс (прежний выбор первичного донора superseded).
 Scope — вся донорная логика: payload BOM strip, body-row
 `stripHashlinePrefixes` (single-pass), shallow/lenient parser,
-seen-line guard 40/512, block ops, recovery remap, clipboard
+seen-line guard 40/512 (+ PR 2.4: ROW_CAP=80, wide/unverified branches),
 (named registers живут per session), stale-tag diagnostics,
 upstream test vectors; v1 `PUT >0` удаляется (нет в OMP TS,
 используется `<1` head per TS); расхождения `edit_variants`
@@ -208,16 +209,20 @@ enum и error «mode not available» при выборе в настройках
 
 ### 3.7 `ast_edit`
 
-- Оставить отдельным tool, не смешивать с `edit`; `op` (resolve/reject)
-  — только внутренний служебный путь через `write xd://resolve|reject`,
-  не рекламировать в schema модели.
+- Отдельный tool, не смешивать с `edit`; внутренней служебной формы
+  `ast_edit {op}` больше нет: closed schema `{ops,paths}` отклоняет `op`
+  как неизвестный ключ (`ast_edit.rs:225-227`). Resolve/reject — прямой
+  диспетч write-инструмента по `xd://resolve|reject` над staging store,
+  без nested-invoker/policy round-trip (`write.rs:21-23,113-116`).
 - Унифицировать details по §5: `files[]` с path/diff/op, `staged`,
   `proposed`-состояние (UI заливает warning-тинтом, без подписи
   «Proposed»).
-- `continue-vs-stop` при ошибке в batch — **D7 решён (2026-12-27):**
-  stop-on-stale / fail-fast в PR 2.4 (stale fan-out на N файлов = 0
-  write-записей); текущее staged-resolve продолжение независимых файлов
-  заменяется по плану PR 2.4.
+- `continue-vs-stop` при ошибке в batch — **D7 реализован в PR 2.4:**
+  stop-on-stale: resolve предпроверяет хэши всех файлов до первой записи;
+  любой stale/too-large/unreadable → 0 write-записей, все причины
+  перечислены (`ast_edit.rs:462-520`); write-failure сохраняет только
+  failed + непопытные (`:522-553`); reject — симметричный JSON
+  (`:331-368`); staging cap 4 + монотонная generation (`:18,56-164`).
 
 ## 4. Все режимы и фазы реализации
 
@@ -227,10 +232,10 @@ enum и error «mode not available» при выборе в настройках
 | `replace_batch` | `{path, edits:[{old,new}]}` | есть как legacy; не рекламировать в replace prompt | A (совместимость) |
 | `apply_patch` | `{input}` (envelope V4A) + permanent `patch` alias | D6 решён/реализован (PR 2.3) | A |
 | `patch` (JSON hunks) | `{path, edits:[{op?, rename?, diff?}]}` | нет | C |
-| `hashline` | `{input}` (`[PATH#TAG]`, PUT/CUT/gap/REM/MV) | v1 закоммичен (PR 2.3), mode-gated; полный порт OMP TS 18.1.5 (Option B: payload BOM, single-pass `stripHashlinePrefixes`, lenient parser, block ops через одобренный `pi-ast` с реальным `block_range_at`, recovery, clipboard per session, stale-tag diagnostics; v1 `PUT >0` удалён в пользу `<1` head) — **in progress, review pending, not landed**; SnapshotStore read-side wiring и `enforce_seen_lines` (явная fail-closed ошибка до wiring) — PR 2.5 | B |
+| `hashline` | `{input}` (`[PATH#TAG]`, PUT/CUT/gap/REM/MV) | полный порт landed (PR 2.3; Option B: payload BOM, single-pass `stripHashlinePrefixes`, lenient parser, block ops через одобренный `pi-ast` с реальным `block_range_at`, recovery, clipboard per session, stale-tag diagnostics; v1 `PUT >0` удалён в пользу `<1` head) + PR 2.4 tails (ROW_CAP=80 `mod.rs:223`, wide/snapshotless guards `mod.rs:227-251,310-320`, anchored ±2 context `mod.rs:253-265`, `numbers_count_up_by_one` `mod.rs:159-196`); PR 2.4 final review/CI pending; SnapshotStore read-side wiring и `enforce_seen_lines` (явная fail-closed ошибка до wiring) — PR 2.5 | B |
 | `sloppy` | `{input}` | нет | D |
 | `write` (whole-file) | `{path, content}` | есть отдельный tool | — |
-| `ast_edit` | `{ops, paths}` staged | есть отдельный tool | — |
+| `ast_edit` | `{ops, paths}` staged, closed schema (нет `{op}`) | D7 landed (PR 2.4): `StagingStore` cap 4/generation, stop-on-stale 0 writes, direct `write xd://resolve|reject` dispatch | — |
 
 ### Фаза A — schema corrections + settings seam
 
@@ -259,14 +264,14 @@ enum и error «mode not available» при выборе в настройках
 single-pass body-row `stripHashlinePrefixes`, lenient parser,
 block ops через одобренную зависимость `pi-ast` (реальный
 `pi_ast::block::block_range_at`), recovery remap, clipboard
-(named registers per session), seen-line guard 40/512,
+(named registers per session), seen-line guard 40/512 + ROW_CAP=80/wide branches,
 stale-tag diagnostics, upstream test vectors; v1 `PUT >0`
 убирается (`<1` head per TS); расхождения `edit_variants`
 закрываются до паритета. Read-side теги/snapshot store и
 `enforce_seen_lines` wiring остаются PR 2.5 (до него
 `enforce_seen_lines=true` — явная fail-closed ошибка, guard не
-деградирует молча). Статус: реализация in progress, review
-pending — not landed.
+деградирует молча). Статус: полный порт landed (PR 2.3) + PR 2.4 tails;
+PR 2.4 final review/CI pending.
 
 ### Фаза C — patch JSON + fuzzy replace
 
@@ -349,7 +354,8 @@ EditDetails {
   до snapshot store (PR 2.5) — строгий reject с expected/actual и
   re-read; recovery remap активируется с PR 2.5 (логика портируется
   в полном объёме). Seen-lines — только если
-  `enforce_seen_lines=true` (guard 40 строк / колонка 512, wiring —
+  `enforce_seen_lines=true` (guard 40 строк / колонка 512, PR 2.4 tails:
+  ROW_CAP=80 и wide/unverified branches `mod.rs:220-251,310-320`, wiring —
   PR 2.5); до wiring это явная ошибка `Unavailable` (fail closed,
   без silent degradation).
 - **Применение (PR 2.3):** prepare-all секций в памяти → commit
@@ -416,8 +422,8 @@ first-call success/token cost; их не хардкодить в routing.
   реальном `pi-ast` (`block_range_at`); v1 `PUT >0` удалён (`<1`
   head); расхождения `edit_variants` закрываются до паритета;
   seen-line wiring — PR 2.5 с явной fail-closed ошибкой до него.
-  Статус реализации — in progress, not landed; детали —
-  `status/omp-hashline-reuse-decision.md`, §6.
+  Статус реализации — полный порт landed (PR 2.3) + PR 2.4 tails; PR 2.4
+  final review/CI pending; детали —
 
 Статус решений (D1/D6/D7 решены 2026-12-27; D2/D3/D4/D5 остаются
 открытыми):

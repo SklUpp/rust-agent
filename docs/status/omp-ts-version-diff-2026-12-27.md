@@ -9,6 +9,13 @@ domain: core
 
 # OMP TS/Rust version diff vs rust-agent port — scout report
 > Imported 2026-12-27 from `~/tmp/scout-omp-ts-version-diff-2026-12-27.md` (read-only scout report; no repo files were modified by the scout). Verified SHA facts: official OMP `v19.8.14` = `b5d5c0788df0edc83b960a1765eae2158de9b53e`; upstream `main` = `a5437f9f4403f4ea4347352bea1a2b22e7a82cd5`; TS `@oh-my-pi/hashline` frozen at **18.1.5** (§1–§2). `3766207235…` is a different catalog-PR merge commit, not the tag.
+> **Errata (PR 2.4, 2026-12-27):** §2 table rows below are superseded where
+> noted: `numbers_count_up_by_one` gate confirmed in ours
+> (`hashline/mod.rs:159-175,196`); read-metadata now aligned
+> (`parser.rs:1065-1132`, incl. `N-M: ...`, "More lines in…", oversized
+> notice); landing-shift/boundary authority documented in code
+> (`apply.rs:293-308`); `SEEN_LINE_REVEAL_ROW_CAP=80` + wide/unverified
+> path implemented (`mod.rs:220-251,310-320`).
 
 
 **Method note:** read-only scout report (no repo files modified, no builds run). Every claim below was double-verified (two independent anchors unless marked `[INFERENCE]`).
