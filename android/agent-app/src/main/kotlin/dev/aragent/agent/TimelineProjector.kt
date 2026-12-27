@@ -416,16 +416,30 @@ internal sealed interface TimelineRow {
         override val key: String get() = "turn-meta-$lastEntryKey"
     }
 
-    /** Actions digest wrapper for one run of consecutive tools, placed
-     *  at the run's position in the feed (live from the first tool).
-     *  Uniform from tool #1 — no type/key swap at tool #2 (audit Req3). */
+    /** Digest header for one run of 2+ consecutive tools, placed at
+     *  the run's position in the feed. Flat rows: the header is its
+     *  own LazyColumn item and every tool in the run follows as its
+     *  own [DigestTool] item, so expanding one card never resizes a
+     *  mega-item holding the whole run. */
     @Immutable
-    data class TurnDigest(
+    data class TurnDigestHeader(
         val turnKey: String,
         val summary: ChatTurnSummary,
         val tools: List<ToolRun>,
     ) : TimelineRow {
-        override val key: String get() = "turn-digest-$turnKey"
+        override val key: String get() = "digest-header-$turnKey"
+    }
+
+    /** One tool of a digest run (2+ tools only) as its own LazyColumn
+     *  item; the feed filters these out while the run's header is
+     *  collapsed (see [visibleDigestRows]). Single tools are plain
+     *  [Entry] rows instead. */
+    @Immutable
+    data class DigestTool(
+        val turnKey: String,
+        val tool: ToolRun,
+    ) : TimelineRow {
+        override val key: String get() = "tool-${tool.id}"
     }
 }
 
@@ -467,6 +481,90 @@ internal fun List<TimelineRow>.withoutStreamingTextRow(streamingMessageId: Strin
     if (none { it.isHiddenStreamingTextRow(streamingMessageId) }) return this
     return filterNot { it.isHiddenStreamingTextRow(streamingMessageId) }
 }
+
+/** [rows] with collapsed digest tool rows removed: a [DigestTool]
+ *  stays only while its run's header ([DigestTool.turnKey]) is in
+ *  [expandedTurnKeys]. Headers and every other row always stay.
+ *  Returns the input list itself when nothing is filtered out, so
+ *  unchanged feeds keep identity. Expansion state lives in the
+ *  caller (the feed hoists it), never in the projector output. */
+internal fun List<TimelineRow>.visibleDigestRows(
+    expandedTurnKeys: Set<String>,
+): List<TimelineRow> {
+    if (none { it is TimelineRow.DigestTool }) return this
+    if (none { it is TimelineRow.DigestTool && it.turnKey !in expandedTurnKeys }) return this
+    return filter { it !is TimelineRow.DigestTool || it.turnKey in expandedTurnKeys }
+}
+
+/**
+ * Data revision driving follow-scroll: changes only on structural
+ * timeline changes (append, tail identity/kind or streaming/running
+ * flag flip, finish timestamps, summary arrival) — never on
+ * in-place content growth (streaming tokens) and never on digest
+ * expansion row-count changes. Content lengths are deliberately
+ * excluded so streaming does not retrigger scroll-to-newest per
+ * token; the index-0 row growing is anchored by reverse layout.
+ * Recomputed only when the timeline reference changes.
+ */
+internal fun timelineDataRevision(
+    timeline: List<ChatTimelineItem>,
+    running: Boolean,
+    summaries: List<UiTurnSummary> = emptyList(),
+): Long {
+    var hash = timeline.size.toLong() * 31L + summaries.size.toLong()
+    fun mix(value: Long) {
+        hash = hash * 31L + value
+    }
+    mix(if (running) 1L else 0L)
+    mix((summaries.lastOrNull()?.turnId?.hashCode() ?: 0).toLong())
+    when (val last = timeline.lastOrNull()) {
+        is ChatTimelineItem.Message -> {
+            val message = last.message
+            mix(message.id.hashCode().toLong())
+            mix(if (message.streaming) 1L else 0L)
+            mix((message.seq ?: 0L) + (message.createdAt ?: 0L))
+        }
+        is ChatTimelineItem.Tool -> {
+            val tool = last.tool
+            mix(tool.id.hashCode().toLong())
+            mix(if (tool.running) 1L else 0L)
+            mix(tool.finishedAt ?: 0L)
+        }
+        is ChatTimelineItem.BashResult -> {
+            mix(last.id.hashCode().toLong())
+            mix(if (last.running) 1L else 0L)
+        }
+        null -> Unit
+    }
+    return hash
+}
+
+/** Scroll-space anchor offset (the `scrollOffset` argument of
+ *  `requestScrollToItem`) that keeps an item at its captured layout
+ *  offset after a dataset change. `LazyListItemInfo.offset` is the
+ *  raw forward-layout offset relative to the lazy list start: in
+ *  `reverseLayout` the first visible item has raw offset
+ *  `-firstVisibleItemScrollOffset`, and `requestScrollToItem(item,
+ *  S')` places that item at raw offset `-S'`. Preserving the raw
+ *  offset therefore needs `S' = -itemRaw = S_first - (itemRaw -
+ *  firstRaw)`; item sizes are irrelevant because raw offsets are
+ *  start-edge coordinates. All values are captured before the
+ *  toggle. */
+internal fun anchorScrollOffsetPx(
+    firstVisibleScrollOffset: Int,
+    firstVisibleRawOffsetPx: Int,
+    itemRawOffsetPx: Int,
+): Int = firstVisibleScrollOffset - (itemRawOffsetPx - firstVisibleRawOffsetPx)
+
+/** Lazy index of a digest header after its tool rows are inserted
+ *  below it or removed: in the reversed feed list the tool rows sit
+ *  at lower indices than the header, so expanding shifts the
+ *  header up by the run size and collapsing shifts it back. */
+internal fun indexAfterDigestToggle(
+    headerIndex: Int,
+    expanding: Boolean,
+    toolCount: Int,
+): Int = (headerIndex + if (expanding) toolCount else -toolCount).coerceAtLeast(0)
 
 /**
  * Tool-run grouping: maximal runs of consecutive tool entries. Thinking-only
@@ -662,10 +760,12 @@ internal fun buildTimelineRows(
         val segmentSummary = if (active) null else summarizeTurn(turn, backend)
         val segmentTools = turn.filterIsInstance<ChatTimelineItem.Tool>().map { it.tool }
         // Actions runs: consecutive tools (thinking-only entries do not
-        // break a run; assistant text does). Digest wrapper from tool #1
-        // (audit Req3): the old >=2 collapse swapped row type/key when
-        // the second tool arrived, destroying card #1 = flicker.
-        val runs = toolRunIndices(entries).filter { it.isNotEmpty() }
+        // break a run; assistant text does). Prototype rule
+        // (isList = count > 1): only runs of 2+ become a flat digest
+        // (header first, then one DigestTool row per tool). A single
+        // tool stays a standalone Entry row — its own card, no
+        // digest header, nothing to collapse.
+        val runs = toolRunIndices(entries).filter { it.size > 1 }
         val digestByFirst = runs.associateBy { run -> run.first() }
         val swallowed = runs.flatten().toSet()
         entries.forEachIndexed { i, entry ->
@@ -673,11 +773,18 @@ internal fun buildTimelineRows(
                 val tools = runIndices.map { runIndex ->
                     (entries[runIndex] as ChatTimelineItem.Tool).tool
                 }
-                rows += TimelineRow.TurnDigest(
-                    turnKey = tools.first().id,
+                val turnKey = tools.first().id
+                rows += TimelineRow.TurnDigestHeader(
+                    turnKey = turnKey,
                     summary = segmentSummary ?: ChatTurnSummary(),
                     tools = tools,
                 )
+                tools.forEach { tool ->
+                    rows += TimelineRow.DigestTool(
+                        turnKey = turnKey,
+                        tool = tool,
+                    )
+                }
             }
             if (i !in swallowed) {
                 rows += TimelineRow.Entry(
@@ -772,17 +879,23 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
         hasCancelled -> ChatTurnOutcome.Cancelled
         else -> ChatTurnOutcome.Completed
     }
+    // Backend snapshot is a stale fold (never updated live): its
+    // zero values must not override live local sums, so every
+    // numeric field prefers the backend only when positive and
+    // otherwise falls back to the local sum (null when neither
+    // reported). Timestamps keep backend-first (0 is already an
+    // invalid timestamp handled by the local min/max above).
     return ChatTurnSummary(
         startedAt = backend?.startedAt ?: startedAt,
         finishedAt = backend?.finishedAt ?: finishedAt,
         hasAssistant = hasAssistant,
-        tokensIn = backend?.tokensIn ?: tokensIn,
-        tokensOut = backend?.tokensOut ?: tokensOut,
-        cacheRead = backend?.cacheReadTokens ?: cacheRead,
-        cacheWrite = backend?.cacheWriteTokens ?: cacheWrite,
-        requestDurationMs = backend?.durationMs ?: requestDurationMs,
-        cost = backend?.cost ?: cost,
-        premiumRequests = backend?.premiumRequests ?: premiumRequests,
+        tokensIn = backend?.tokensIn?.takeIf { it > 0L } ?: tokensIn,
+        tokensOut = backend?.tokensOut?.takeIf { it > 0L } ?: tokensOut,
+        cacheRead = backend?.cacheReadTokens?.takeIf { it > 0L } ?: cacheRead,
+        cacheWrite = backend?.cacheWriteTokens?.takeIf { it > 0L } ?: cacheWrite,
+        requestDurationMs = backend?.durationMs?.takeIf { it > 0L } ?: requestDurationMs,
+        cost = backend?.cost?.takeIf { it > 0.0 } ?: cost,
+        premiumRequests = backend?.premiumRequests?.takeIf { it > 0L } ?: premiumRequests,
         outcome = outcome,
     )
 }

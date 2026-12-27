@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalConfiguration
@@ -287,11 +288,27 @@ fun systemFontWeightAdjustment(): Int {
     }
 }
 
-/** [Typography] with every style's weight passed through [normalizedFontWeight]. */
+/**
+ * Per-line line-height measurement: with the Compose default `Fixed` mode
+ * every line in a paragraph reuses the first line's font metrics, so a
+ * wrapped line that picks up a taller span (inline monospace code, mixed
+ * scripts, emoji) clips into the inter-line gap and line spacing jumps as
+ * streaming reflows. `PerLine` measures each line independently; `Trim.None`
+ * keeps first/last line padding stable. Available since Compose 1.13
+ * (BOM 2026.12.00).
+ */
+private val StableLineHeightStyle = LineHeightStyle(
+    alignment = LineHeightStyle.Alignment.Proportional,
+    trim = LineHeightStyle.Trim.None,
+    mode = LineHeightStyle.Mode.PerLine,
+)
+
+/** [Typography] with every style's weight passed through [normalizedFontWeight]
+ *  and per-line line-height metrics applied. */
 private fun Typography.withNormalizedFontWeights(adjustment: Int): Typography {
-    if (adjustment == 0) return this
     fun TextStyle.normalized() = copy(
         fontWeight = normalizedFontWeight(fontWeight ?: FontWeight.Normal, adjustment),
+        lineHeightStyle = StableLineHeightStyle,
     )
     return Typography(
         displayLarge = displayLarge.normalized(),

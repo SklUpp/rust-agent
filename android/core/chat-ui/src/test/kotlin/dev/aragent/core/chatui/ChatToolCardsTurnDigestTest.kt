@@ -96,7 +96,7 @@ class ChatToolCardsTurnDigestTest {
         // No raw reason-args dump in the expanded payload slot.
         assertEquals("", p.argsText)
         assertTrue(p.header.contains("src/main.rs"))
-        assertTrue(p.detailsFacts.contains("applied 1"))
+        assertTrue(p.detailsFacts.none { it.contains("applied") || it.contains("rejected") })
         assertNotNull(p.diffLines)
         assertTrue(p.diffLines.orEmpty().any { it.kind == DiffKind.Added })
     }
@@ -133,19 +133,19 @@ class ChatToolCardsTurnDigestTest {
         assertEquals("write", p.canonicalToolName)
         assertEquals(XdDevice.Reject, p.xdDevice)
         assertEquals("Write", p.headerName)
-        assertEquals("rejected", p.collapsedInput)
-        assertEquals("Write rejected", p.header)
+        assertEquals("", p.collapsedInput)
+        assertEquals("Write", p.header)
         assertEquals("", p.argsText)
         assertFalse(p.header.contains("xd://"))
         assertFalse(p.collapsedInput.contains("xd://"))
-        assertTrue(p.primaryText.contains("Discarded:"))
+        assertEquals("", p.primaryText)
     }
 
     @Test
     fun xdDetailsFactsReadNestedResolveShapes() {
         val nested = """{"xdev":{"inner":{"action":"apply","sourceToolName":"ast_edit","sourceResultDetails":{"applied":["a.kt","b.kt"],"failed":["c.kt: stale"]}}}}"""
         val facts = detailsFactsOf("xd://resolve", nested)
-        assertTrue(facts.contains("applied 2"))
+        assertFalse(facts.any { it.contains("applied") })
         assertTrue(facts.contains("failed 1"))
         assertEquals(listOf("a.kt", "b.kt"), xdAppliedTargetsOf(nested))
 
@@ -154,7 +154,7 @@ class ChatToolCardsTurnDigestTest {
             """{"applied":["x.kt"]}""",
             args = parseToolArgs("""{"path":"xd://resolve","content":"go"}"""),
         )
-        assertTrue(byWritePath.contains("applied 1"))
+        assertEquals(emptyList<String>(), byWritePath)
     }
 
     // ---- bash/shell/eval details-derived failure ----

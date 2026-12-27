@@ -40,8 +40,11 @@ class RowsGroupingTest {
     private fun tool(id: String, name: String, running: Boolean = false) =
         ChatTimelineItem.Tool(ToolRun(id = id, name = name, args = "{}", running = running))
 
-    private fun digestsOf(rows: List<TimelineRow>): List<TimelineRow.TurnDigest> =
-        rows.filterIsInstance<TimelineRow.TurnDigest>()
+    private fun headersOf(rows: List<TimelineRow>): List<TimelineRow.TurnDigestHeader> =
+        rows.filterIsInstance<TimelineRow.TurnDigestHeader>()
+
+    private fun digestToolsOf(rows: List<TimelineRow>): List<TimelineRow.DigestTool> =
+        rows.filterIsInstance<TimelineRow.DigestTool>()
 
     private fun toolEntriesOf(rows: List<TimelineRow>): List<TimelineRow.Entry> =
         rows.filterIsInstance<TimelineRow.Entry>().filter { it.entry is ChatTimelineItem.Tool }
@@ -52,31 +55,31 @@ class RowsGroupingTest {
             listOf(user("u1"), tool("t1", "read"), tool("t2", "grep"), assistant("a1")),
             running = true,
         )
-        val digests = digestsOf(rows)
-        assertEquals(1, digests.size)
-        assertEquals(listOf("t1", "t2"), digests[0].tools.map { it.id })
-        assertEquals("turn-digest-t1", digests[0].key)
+        val headers = headersOf(rows)
+        assertEquals(1, headers.size)
+        assertEquals(listOf("t1", "t2"), headers[0].tools.map { it.id })
+        assertEquals("digest-header-t1", headers[0].key)
+        assertEquals(listOf("tool-t1", "tool-t2"), digestToolsOf(rows).map { it.key })
         assertTrue(toolEntriesOf(rows).isEmpty())
-        val digestIndex = rows.indexOfFirst { it is TimelineRow.TurnDigest }
+        val headerIndex = rows.indexOfFirst { it is TimelineRow.TurnDigestHeader }
+        val toolIndex = rows.indexOfFirst { it is TimelineRow.DigestTool }
         val answerIndex = rows.indexOfFirst {
             it is TimelineRow.Entry && (it.entry as? ChatTimelineItem.Message)?.message?.role == "assistant"
         }
-        assertTrue(digestIndex >= 0 && answerIndex > digestIndex)
+        assertTrue(headerIndex >= 0 && toolIndex == headerIndex + 1 && answerIndex > toolIndex)
     }
 
     @Test
-    fun singleToolStaysSingleDigestEntry() {
-        // Every non-empty tool run is a TurnDigest row (tool #1 renders
-        // its plain card inside that row); no plain tool entries.
+    fun singleToolStaysStandaloneEntryWithoutDigestHeader() {
+        // Prototype isList = count > 1: a lone tool is a plain
+        // standalone entry (its own card), never a digest header.
         val rows = buildTimelineRows(
             listOf(user("u1"), tool("t1", "read"), assistant("a1")),
             running = true,
         )
-        val digests = digestsOf(rows)
-        assertEquals(1, digests.size)
-        assertEquals(listOf("t1"), digests[0].tools.map { it.id })
-        assertEquals("turn-digest-t1", digests[0].key)
-        assertTrue(toolEntriesOf(rows).isEmpty())
+        assertTrue(headersOf(rows).isEmpty())
+        assertTrue(digestToolsOf(rows).isEmpty())
+        assertEquals(listOf("tool-t1"), toolEntriesOf(rows).map { it.key })
     }
 
     @Test
@@ -88,9 +91,10 @@ class RowsGroupingTest {
             ),
             running = true,
         )
-        val digests = digestsOf(rows)
-        assertEquals(1, digests.size)
-        assertEquals(listOf("t1", "t2", "t3", "t4"), digests[0].tools.map { it.id })
+        val headers = headersOf(rows)
+        assertEquals(1, headers.size)
+        assertEquals(listOf("t1", "t2", "t3", "t4"), headers[0].tools.map { it.id })
+        assertEquals(listOf("t1", "t2", "t3", "t4"), digestToolsOf(rows).map { it.tool.id })
     }
 
     @Test
@@ -99,10 +103,10 @@ class RowsGroupingTest {
             listOf(user("u1"), tool("t1", "read", running = true), tool("t2", "bash", running = true)),
             running = true,
         )
-        val digests = digestsOf(rows)
-        assertEquals(1, digests.size)
-        assertEquals(listOf("t1", "t2"), digests[0].tools.map { it.id })
-        assertTrue(digests[0].tools.all { it.running })
+        val headers = headersOf(rows)
+        assertEquals(1, headers.size)
+        assertEquals(listOf("t1", "t2"), headers[0].tools.map { it.id })
+        assertTrue(headers[0].tools.all { it.running })
     }
 
     @Test
@@ -117,24 +121,21 @@ class RowsGroupingTest {
             ),
             running = false,
         )
-        val digests = digestsOf(rows)
-        assertEquals(2, digests.size)
-        assertEquals(listOf("t1", "t2"), digests[0].tools.map { it.id })
-        assertEquals(listOf("t3", "t4"), digests[1].tools.map { it.id })
+        val headers = headersOf(rows)
+        assertEquals(2, headers.size)
+        assertEquals(listOf("t1", "t2"), headers[0].tools.map { it.id })
+        assertEquals(listOf("t3", "t4"), headers[1].tools.map { it.id })
         assertTrue(toolEntriesOf(rows).isEmpty())
     }
 
     @Test
-    fun assistantTextSplitsSingleToolsIntoSeparateDigests() {
+    fun assistantTextSplitsSingleToolsIntoStandaloneEntries() {
         val rows = buildTimelineRows(
             listOf(user("u1"), tool("t1", "read"), assistant("a1"), tool("t2", "grep")),
             running = true,
         )
-        val digests = digestsOf(rows)
-        assertEquals(2, digests.size)
-        assertEquals(listOf("t1"), digests[0].tools.map { it.id })
-        assertEquals(listOf("t2"), digests[1].tools.map { it.id })
-        assertTrue(toolEntriesOf(rows).isEmpty())
+        assertTrue(headersOf(rows).isEmpty())
+        assertEquals(listOf("tool-t1", "tool-t2"), toolEntriesOf(rows).map { it.key })
     }
 
     @Test
@@ -147,9 +148,9 @@ class RowsGroupingTest {
             ),
             running = true,
         )
-        val digests = digestsOf(rows)
-        assertEquals(1, digests.size)
-        assertEquals(listOf("t1", "t2"), digests[0].tools.map { it.id })
+        val headers = headersOf(rows)
+        assertEquals(1, headers.size)
+        assertEquals(listOf("t1", "t2"), headers[0].tools.map { it.id })
     }
 
     @Test
@@ -159,13 +160,14 @@ class RowsGroupingTest {
             running = false,
         )
         assertTrue(toolEntriesOf(rows).isEmpty())
-        val digestIndex = rows.indexOfFirst { it is TimelineRow.TurnDigest }
+        val headerIndex = rows.indexOfFirst { it is TimelineRow.TurnDigestHeader }
         val answerIndex = rows.indexOfFirst {
             it is TimelineRow.Entry && (it.entry as? ChatTimelineItem.Message)?.message?.role == "assistant"
         }
-        assertTrue(digestIndex >= 0 && answerIndex > digestIndex)
-        val digest = digestsOf(rows).single()
-        assertEquals(listOf("t1", "t2"), digest.tools.map { it.id })
+        assertTrue(headerIndex >= 0 && answerIndex > headerIndex)
+        val header = headersOf(rows).single()
+        assertEquals(listOf("t1", "t2"), header.tools.map { it.id })
+        assertEquals(listOf("t1", "t2"), digestToolsOf(rows).map { it.tool.id })
     }
 
     @Test
@@ -327,5 +329,71 @@ class RowsGroupingTest {
             null,
             withNull.filterIsInstance<TimelineRow.TurnFooter>().single().summary.cacheRead,
         )
+    }
+
+    @Test
+    fun visibleDigestRowsFilterCollapsedToolsOnly() {
+        val rows = buildTimelineRows(
+            listOf(user("u1"), tool("t1", "read"), tool("t2", "grep"), assistant("a1")),
+            running = true,
+        )
+        val collapsed = rows.visibleDigestRows(emptySet())
+        assertEquals(1, headersOf(collapsed).size)
+        assertTrue(digestToolsOf(collapsed).isEmpty())
+        // Non-digest rows always stay (user + answer entries).
+        assertEquals(
+            listOf("u1", "a1"),
+            collapsed.filterIsInstance<TimelineRow.Entry>().map { it.key },
+        )
+        val expanded = rows.visibleDigestRows(setOf("t1"))
+        assertEquals(listOf("t1", "t2"), digestToolsOf(expanded).map { it.tool.id })
+        // Fully expanded feeds are unchanged.
+        assertEquals(rows, expanded)
+    }
+
+    @Test
+    fun dataRevisionTracksDataNotRowCount() {
+        val timeline = listOf(user("u1"), tool("t1", "read"))
+        val revision = timelineDataRevision(timeline, running = true)
+        // Same data -> same revision (expansion changes no data).
+        assertEquals(revision, timelineDataRevision(timeline, running = true))
+        // Append changes the revision.
+        assertTrue(revision != timelineDataRevision(timeline + assistant("a1"), running = true))
+        // In-place streaming growth does NOT change the revision
+        // (content lengths excluded: no scroll-to-newest per token).
+        val grown = timeline + streamingAssistant("s1", text = "hello world")
+        val shorter = timeline + streamingAssistant("s1", text = "hi")
+        assertEquals(
+            timelineDataRevision(grown, running = true),
+            timelineDataRevision(shorter, running = true),
+        )
+        // Tool finish (finishedAt appears, flags unchanged) changes it.
+        val unfinished = listOf(ChatTimelineItem.Tool(ToolRun(id = "t1", name = "read", args = "{}")))
+        val finished = listOf(
+            ChatTimelineItem.Tool(ToolRun(id = "t1", name = "read", args = "{}", finishedAt = 123L)),
+        )
+        assertTrue(
+            timelineDataRevision(unfinished, running = false) !=
+                timelineDataRevision(finished, running = false),
+        )
+        // Running flip changes the revision.
+        assertTrue(revision != timelineDataRevision(timeline, running = false))
+    }
+
+    @Test
+    fun digestToggleAnchorMath() {
+        // Reversed feed: expanding inserts tool rows at lower
+        // indices than the header, shifting it up by the run size.
+        assertEquals(7, indexAfterDigestToggle(headerIndex = 5, expanding = true, toolCount = 2))
+        assertEquals(3, indexAfterDigestToggle(headerIndex = 5, expanding = false, toolCount = 2))
+        assertEquals(0, indexAfterDigestToggle(headerIndex = 1, expanding = false, toolCount = 4))
+        // Reverse-layout raw offsets: first visible item raw offset
+        // is -S = -50; an item above it has raw offset 150 (visual
+        // top 750 with H=1000, size=100). S' = -itemRaw preserves
+        // that raw offset: 50 - (150 - (-50)) = -150; this depends
+        // only on raw start-edge offsets, not on item heights.
+        assertEquals(-150, anchorScrollOffsetPx(50, -50, 150))
+        // The first visible item itself anchors at its own offset.
+        assertEquals(50, anchorScrollOffsetPx(50, -50, -50))
     }
 }

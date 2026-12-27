@@ -62,9 +62,12 @@ private val BlockFadeHeight = 24.dp
 internal fun scrollFadeEdges(scrollValuePx: Int, scrollMaxPx: Int): Pair<Boolean, Boolean> =
     (scrollValuePx > 0) to (scrollValuePx < scrollMaxPx.coerceAtLeast(0))
 
-/** Whether [role] paints the container fill (`surfaceContainerHigh`).
- *  Pure so the role mapping stays unit-testable without a composition. */
-internal fun blockRoleUsesContainerFill(role: BlockRole): Boolean = role == BlockRole.Output
+/** Whether [role] paints the container fill (`surfaceContainerHigh`):
+ *  only the Output role does (prototype `.tool-output`); Input stays
+ *  transparent (prototype `.tool-input`). Pure so the role mapping
+ *  stays unit-testable without a composition. */
+internal fun blockRoleUsesContainerFill(role: BlockRole): Boolean =
+    role == BlockRole.Output
 
 /** End inset reserving the viewer button's touch target so body text never
  *  sits under the overlay button; zero when there is no viewer. */
@@ -133,8 +136,8 @@ fun Modifier.verticalStripeRail(
 }
 
 /** One section of a flat block: fills the width, applies
- *  [contentPadding], and paints `surfaceContainerHigh` for [BlockRole.Output]
- *  (transparent for every other role). */
+ *  [contentPadding], and paints `surfaceContainerHigh` for
+ *  [BlockRole.Output] (transparent otherwise). */
 @Composable
 fun BlockSlot(
     role: BlockRole,

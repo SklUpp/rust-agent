@@ -6,8 +6,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import dev.aragent.core.chatui.decodeChatAttachmentBitmap
 import android.provider.OpenableColumns
@@ -33,7 +31,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -56,7 +54,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.HorizontalDivider
-import dev.aragent.core.chatui.TurnDigestRow
+import dev.aragent.core.chatui.DigestToolRow
+import dev.aragent.core.chatui.TurnDigestHeaderRow
+import dev.aragent.core.chatui.StandaloneToolCard
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -69,6 +69,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -83,7 +84,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import kotlin.math.roundToInt
 import java.util.Date
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -97,8 +97,6 @@ import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ChatTurnFooter
 import dev.aragent.core.chatui.LocalWorkspaceRoot
 import dev.aragent.core.chatui.LocalTickerMs
-import dev.aragent.core.chatui.FoldScrollCompensation
-import dev.aragent.core.chatui.LocalFoldScrollCompensation
 import dev.aragent.core.chatui.MessageMenuActions
 import dev.aragent.core.chatui.ModelPickerSheet
 import dev.aragent.core.chatui.ToolExecutionCard
@@ -542,15 +540,43 @@ private fun ChatContent(
         buildTimelineRows(state.timeline, state.running, state.turnSummaries)
             .withoutStreamingTextRow(streamingMessage?.message?.id)
     }
+    // Digest expansion hoisted here (flat rows): collapsed by
+    // default, per session. [expandedDigestKeys] holds turnKeys
+    // whose tool rows are in the feed; [openToolIds] remembers
+    // children the user opened so a run growing a second tool
+    // keeps the first card open (forced-open seed for the card).
+    var expandedDigestKeys by rememberSaveable(
+        state.sessionId,
+        stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
+    ) { mutableStateOf(emptySet()) }
+    var openToolIds by rememberSaveable(
+        state.sessionId,
+        stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
+    ) { mutableStateOf(emptySet()) }
+    val visibleRows = remember(turnRows, expandedDigestKeys) {
+        turnRows.visibleDigestRows(expandedDigestKeys)
+    }
+    // Group lookup for the single continuous digest stripe:
+    // per-run tools (active color + last segment) by turnKey.
+    val digestHeadByKey = remember(turnRows) {
+        turnRows.filterIsInstance<TimelineRow.TurnDigestHeader>().associateBy { it.turnKey }
+    }
+    // Follow-scroll revision: derived from timeline data only, so
+    // expand/collapse row-count changes never retrigger the snap
+    // to the newest end (see the revision effect below).
+    val dataRevision = remember(state.timeline, state.running, state.turnSummaries) {
+        timelineDataRevision(state.timeline, state.running, state.turnSummaries)
+    }
     val density = LocalDensity.current
     val stickEnterPx = remember(density) { with(density) { 160.dp.roundToPx() } }
     val scrimFadePx = remember(density) { with(density) { 48.dp.roundToPx() } }
     var scrimPeakAlpha by remember(state.sessionId) { mutableFloatStateOf(0f) }
     // Minimal follow for reverse layout: true while pinned to the
     // newest end. A user drag clears it; settling at the newest end
-    // (see collector) restores it. Content growth of the index-0 row
-    // never scrolls (reverse layout anchors the bottom during
-    // layout); only a row-count increase snaps to index 0.
+    // (see collector) restores it. Data-revision changes (not row
+    // count) snap to index 0 while following; growth of the
+    // index-0 row never scrolls (reverse layout anchors the
+    // bottom during layout).
     var follow by rememberSaveable(state.sessionId) { mutableStateOf(true) }
     val isListDragged by listState.interactionSource.collectIsDraggedAsState()
     var showJumpToLatest by remember(state.sessionId) { mutableStateOf(false) }
@@ -574,13 +600,24 @@ private fun ChatContent(
     // finisher runs first while the other scroll is still in flight
     // (RevScrollVmA pass-2 blocker).
     val programmaticScrollGuard = remember { ProgrammaticScrollGuard() }
+    // Follow snap on DATA revision, not row count: expansion and
+    // collapse change the visible row count without touching the
+    // timeline, so they never reach this effect. Reset per session
+    // (null = no baseline yet; the session-open pin below scrolls).
+    var prevDataRevision by remember(state.sessionId) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(dataRevision) {
+        val prev = prevDataRevision
+        prevDataRevision = dataRevision
+        if (prev != null && prev != dataRevision && follow && !programmaticScrollGuard.isProgrammatic) {
+            programmaticScrollGuard.withProgrammaticScroll { listState.scrollToItem(0) }
+        }
+    }
     // Keyed by session too: the scroll states above are recreated per
     // session via remember(sessionId), but listState persists across
     // switches (ChatContent stays composed) — without the session key
     // this collector would keep writing the OLD state instances while
     // the UI reads the new ones.
     LaunchedEffect(listState, state.sessionId) {
-        var prevTotal = 0
         var prevViewportHeight = 0
         snapshotFlow {
             val info = listState.layoutInfo
@@ -625,10 +662,8 @@ private fun ChatContent(
             )
         }.collect { (stickTriple, jumpSnapshot) ->
             val (total, _, _) = stickTriple
-            val contentGrew = total > prevTotal
             val viewportHeight = jumpSnapshot.viewportHeightPx
             val viewportGrew = isViewportGrow(prevViewportHeight, viewportHeight)
-            prevTotal = total
             // Previous-emission semantics (not running max): a sticky
             // peak would report shrink on every emission while the
             // floating todo bar stays visible and disable idle unpins.
@@ -638,17 +673,18 @@ private fun ChatContent(
             // Single follow state: a drag or explicit user scroll clears
             // it; settling at the newest end (or within the enter
             // threshold) restores it.
-            // While following, a row-count increase (new rows land at
-            // index 0) snaps to index 0 with no animation. Growth of
-            // the existing index-0 row never scrolls here:
-            // reverseLayout anchors the viewport bottom during layout
-            // and pushes older rows up, which is the smooth streaming
-            // behaviour. The former append-shift compensation is gone:
-            // LazyList anchors the viewport by the first visible item's
-            // key, so prepending rows keeps the anchor with no scroll
-            // at all; the compensation was a redundant approximate
-            // scrollBy (priced at average row height instead of the
-            // inserted rows' height), not a sign fix.
+            // While following, a data-revision change snaps to
+            // index 0 with no animation (the revision effect
+            // above); growth of the existing index-0 row never
+            // scrolls here: reverseLayout anchors the viewport
+            // bottom during layout and pushes older rows up,
+            // which is the smooth streaming behaviour. The former
+            // append-shift compensation is gone: LazyList anchors
+            // the viewport by the first visible item's key, so
+            // prepending rows keeps the anchor with no scroll at
+            // all; the compensation was a redundant approximate
+            // scrollBy (priced at average row height instead of
+            // the inserted rows' height), not a sign fix.
             follow = nextFollow(
                 prev = follow,
                 distancePx = jumpSnapshot.distanceFromBottomPx,
@@ -660,9 +696,6 @@ private fun ChatContent(
                 viewportGrew = viewportGrew,
                 isDragged = jumpSnapshot.isDragged,
             )
-            if (contentGrew && follow && !jumpSnapshot.isProgrammaticScroll) {
-                programmaticScrollGuard.withProgrammaticScroll { listState.scrollToItem(0) }
-            }
             showJumpToLatest = shouldShowJumpToLatest(
                 isLastItemFullyVisible = jumpSnapshot.isLastItemFullyVisible,
                 isLastItemVisible = jumpSnapshot.isLastItemVisible,
@@ -769,39 +802,13 @@ private fun ChatContent(
                 )
             }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            // Folds inside the feed keep their header fixed while the
-            // body grows downward: every animation frame the fold
-            // reports its height delta, and the list scrolls by the
-            // same amount in the same frame (reverse layout anchors the
-            // bottom, so without this the header rides the anchor up).
-            // Viewport bottom (root px) for the fold expansion budget:
-            // [FoldScrollCompensation.roomBelow] caps compensation to the
-            // space left below the fold, and a fold at the very bottom of
-            // the viewport is not compensated at all (its body stays
-            // visible through the list's own bottom anchor).
-            val foldViewport = remember { FoldScrollViewport() }
-            val foldBottomPaddingPx = with(density) {
-                LocalAragentSpacingTokens.current.sm.roundToPx()
-            }
-            val foldScrollCompensation = remember(listState, state.sessionId, foldBottomPaddingPx) {
-                object : FoldScrollCompensation {
-                    override fun compensate(deltaPx: Int): Int {
-                        if (deltaPx == 0) return 0
-                        if (deltaPx > 0) follow = false
-                        return listState.dispatchRawDelta(deltaPx.toFloat()).roundToInt()
-                    }
-
-                    override fun roomBelow(foldBottomRootY: Int): Int {
-                        val viewportBottom = foldViewport.bottomRootY
-                        if (viewportBottom == FoldScrollViewport.UNKNOWN) return Int.MAX_VALUE
-                        return (viewportBottom - foldBottomPaddingPx - foldBottomRootY).coerceAtLeast(0)
-                    }
-                }
-            }
+            // No fold scroll-compensation host: flat rows anchor
+            // by key, and header/tool toggles re-anchor the tapped
+            // item via requestScrollToItem (item branches below).
+            // The card-local fold local stays unset (null-safe).
             CompositionLocalProvider(
                 LocalWorkspaceRoot provides state.sessionInfo.workspace,
                 LocalTickerMs provides viewModel.tickerMs,
-                LocalFoldScrollCompensation provides foldScrollCompensation,
             ) {
             LazyColumn(
                 state = listState,
@@ -810,11 +817,7 @@ private fun ChatContent(
                 // and appends push older rows up during layout, which
                 // is what makes streaming smooth (no follow scrolls).
                 reverseLayout = true,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .onGloballyPositioned {
-                        foldViewport.bottomRootY = it.boundsInRoot().bottom.roundToInt()
-                    },
+                modifier = Modifier.fillMaxSize(),
                 // While the jump pill is shown, reserve its footprint as
                 // bottom inset (reverse layout pads the newest end at
                 // the bottom) so the newest card scrolls clear of the
@@ -897,17 +900,18 @@ private fun ChatContent(
                         }
                     }
                 }
-                items(
-                    turnRows.asReversed(),
-                    key = { it.key },
-                    contentType = { row ->
+                itemsIndexed(
+                    visibleRows.asReversed(),
+                    key = { _, row -> row.key },
+                    contentType = { _, row ->
                         when (row) {
                             is TimelineRow.Entry -> "entry"
-                            is TimelineRow.TurnDigest -> "digest"
+                            is TimelineRow.TurnDigestHeader -> "digest-header"
+                            is TimelineRow.DigestTool -> "digest-tool"
                             is TimelineRow.TurnFooter -> "footer"
                         }
                     },
-                ) { row ->
+                ) { index, row ->
                     when (row) {
                         is TimelineRow.Entry -> when (val entry = row.entry) {
                             is ChatTimelineItem.Message -> TimelineMessage(
@@ -917,20 +921,112 @@ private fun ChatContent(
                                 modelName = entry.message.model,
                                 thinkingParts = row.thinkingParts,
                             )
-                            is ChatTimelineItem.Tool -> ToolExecutionCard(
+                            is ChatTimelineItem.Tool -> StandaloneToolCard(
                                 tool = entry.tool,
-                                showTimestamp = false,
+                                forcedExpandedToolIds = openToolIds,
+                                onExpansionChange = { toolId, open ->
+                                    val wasOpen = toolId in openToolIds
+                                    val toolInfo = listState.layoutInfo.visibleItemsInfo
+                                        .firstOrNull { it.key == row.key }
+                                    val firstVisible = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+                                    openToolIds = if (open) openToolIds + toolId else openToolIds - toolId
+                                    // Pre-seed branch B: while this card
+                                    // is open, a second tool arriving
+                                    // opens the list with it still open;
+                                    // closing removes the pre-seed so
+                                    // the future header starts collapsed.
+                                    expandedDigestKeys = if (open) {
+                                        if (toolId in expandedDigestKeys) expandedDigestKeys else expandedDigestKeys + toolId
+                                    } else {
+                                        expandedDigestKeys - toolId
+                                    }
+                                    if (wasOpen != open && toolInfo != null && firstVisible != null) {
+                                        listState.requestScrollToItem(
+                                            toolInfo.index,
+                                            anchorScrollOffsetPx(
+                                                listState.firstVisibleItemScrollOffset,
+                                                firstVisible.offset,
+                                                toolInfo.offset,
+                                            ),
+                                        )
+                                    }
+                                },
                             )
                             is ChatTimelineItem.BashResult -> Unit
                         }
-                        is TimelineRow.TurnDigest -> TurnDigestRow(
-                            turnKey = row.key,
+                        is TimelineRow.TurnDigestHeader -> TurnDigestHeaderRow(
                             tools = row.tools,
-                            toolCardsContent = { tools ->
-                                ToolExecutionCard(
-                                    tool = tools.first(),
-                                    showTimestamp = false,
-                                )
+                            expanded = row.turnKey in expandedDigestKeys,
+                            onToggle = {
+                                // Anchor before the flip: capture the
+                                // header's visual position, flip the
+                                // hoisted set, then re-anchor to the
+                                // header's post-toggle index in the
+                                // same frame (requestScrollToItem
+                                // overrides key-anchoring for exactly
+                                // the next remeasure). Off-screen
+                                // headers anchor the first visible
+                                // item at its shifted index instead.
+                                val info = listState.layoutInfo
+                                val headerInfo = info.visibleItemsInfo.firstOrNull { it.key == row.key }
+                                val firstVisible = info.visibleItemsInfo.firstOrNull()
+                                val expanding = row.turnKey !in expandedDigestKeys
+                                expandedDigestKeys = if (expanding) {
+                                    expandedDigestKeys + row.turnKey
+                                } else {
+                                    expandedDigestKeys - row.turnKey
+                                }
+                                if (headerInfo != null && firstVisible != null) {
+                                    listState.requestScrollToItem(
+                                        indexAfterDigestToggle(headerInfo.index, expanding, row.tools.size),
+                                        anchorScrollOffsetPx(
+                                            listState.firstVisibleItemScrollOffset,
+                                            firstVisible.offset,
+                                            headerInfo.offset,
+                                        ),
+                                    )
+                                } else if (firstVisible != null) {
+                                    val shifted = if (firstVisible.index > index) {
+                                        indexAfterDigestToggle(firstVisible.index, expanding, row.tools.size)
+                                    } else {
+                                        firstVisible.index
+                                    }
+                                    listState.requestScrollToItem(
+                                        shifted,
+                                        listState.firstVisibleItemScrollOffset,
+                                    )
+                                }
+                            },
+                        )
+                        is TimelineRow.DigestTool -> DigestToolRow(
+                            tool = row.tool,
+                            forcedExpandedToolIds = openToolIds,
+                            groupRunning = digestHeadByKey[row.turnKey]?.tools?.any { it.running }
+                                ?: row.tool.running,
+                            isLastInGroup = digestHeadByKey[row.turnKey]?.tools?.lastOrNull()?.id == row.tool.id,
+                            onExpansionChange = { toolId, open ->
+                                // Mount reports (wasOpen == open) only
+                                // sync the set; a real toggle captures
+                                // the tool's position and re-anchors
+                                // it in the same frame.
+                                val wasOpen = toolId in openToolIds
+                                val toolInfo = listState.layoutInfo.visibleItemsInfo
+                                    .firstOrNull { it.key == row.key }
+                                val firstVisible = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+                                openToolIds = if (open) openToolIds + toolId else openToolIds - toolId
+                                if (open && row.turnKey !in expandedDigestKeys) {
+                                    expandedDigestKeys = expandedDigestKeys + row.turnKey
+                                }
+                                if (wasOpen != open && toolInfo != null && firstVisible != null) {
+                                    listState.requestScrollToItem(
+                                        toolInfo.index,
+                                        anchorScrollOffsetPx(
+                                            listState.firstVisibleItemScrollOffset,
+                                            firstVisible.offset,
+                                            toolInfo.offset,
+                                        ),
+                                    )
+                                }
                             },
                         )
                         is TimelineRow.TurnFooter -> ChatTurnFooter(summary = row.summary)
@@ -1143,16 +1239,6 @@ private fun ChatContent(
                 }
             }
         }
-        // Bottom streaming dock: list -> dock -> approval/ask -> composer.
-        // Pinned-only (user QA): while the user reads old messages above
-        // the fold, the growing dock must not shrink the feed viewport
-        // and crawl over old text; jump-to-latest already signals unseen
-        // content below. Dock returns when the user jumps back down.
-        if (state.running && follow) {
-            StreamingDock(
-                streamingText = streamingMessage?.message?.text.orEmpty(),
-            )
-        }
         val approval = state.approval
         val approvalReceipt = state.approvalReceipt
         val ask = state.ask
@@ -1259,6 +1345,18 @@ private fun ChatContent(
         val modelSupportsImages = currentModelOption == null ||
             currentModelOption.inputModalities.isEmpty() ||
             currentModelOption.inputModalities.any { it.equals("image", true) }
+        // Bottom streaming dock: directly above the composer,
+        // below every feed element (approval/ask and queued
+        // chips included), so the streaming tail stays visible
+        // even while scrolled up reading history (no follow
+        // gate; the dock itself no-ops on a blank tail). The feed
+        // is weight(1f), so dock growth (capped 320dp) shrinks
+        // the viewport smoothly instead of reflowing feed rows.
+        if (state.running) {
+            StreamingDock(
+                streamingText = streamingMessage?.message?.text.orEmpty(),
+            )
+        }
         ChatComposerCore(
             draft = state.input,
             streaming = state.running,
@@ -1271,7 +1369,7 @@ private fun ChatContent(
                 // effect (VM sendMessage only mutates state): pin explicitly
                 // and animate once the optimistic row lands in layout.
                 follow = true
-                val sendBaseline = turnRows.size
+                val sendBaseline = visibleRows.size
                 val animateOnSend = !state.running
                 // Arm the programmatic guard synchronously, before the
                 // optimistic row lands: collector emissions between the
@@ -1321,7 +1419,7 @@ private fun ChatContent(
     }
 }
 /**
- * Bottom streaming dock (pinned between feed and approval/composer):
+ * Bottom streaming dock (directly above the composer, below
  * the in-progress assistant tail as plain last-lines text. User QA:
  * the tail must stay pinned at the very bottom above the composer.
  * No status words here: work indication lives inside the feed blocks
@@ -1901,15 +1999,4 @@ internal fun workspaceDisplayName(path: String): String {
         .substringAfterLast('/')
         .substringAfterLast('\\')
         .ifBlank { trimmed }
-}
-
-/** Root-coordinate bottom of the chat list viewport: written from layout
- *  callbacks and read from fold animation effects only (plain holder, no
- *  snapshot state). */
-private class FoldScrollViewport {
-    var bottomRootY: Int = UNKNOWN
-
-    companion object {
-        const val UNKNOWN = Int.MIN_VALUE
-    }
 }

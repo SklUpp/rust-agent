@@ -162,8 +162,8 @@ class ToolDetailsProjectionTest {
             listOf("cancelled"),
             detailsFactsOf("bash", """{"canceled":true}"""),
         )
-        // A single string note counts as one note; a blank one as none.
-        assertEquals(listOf("1 note"), detailsFactsOf("read", """{"notes":"heads up"}"""))
+        // Read notes are inline body text, never a counted fact.
+        assertEquals(emptyList<String>(), detailsFactsOf("read", """{"notes":"heads up"}"""))
         assertEquals(emptyList<String>(), detailsFactsOf("read", """{"notes":"  "}"""))
     }
 

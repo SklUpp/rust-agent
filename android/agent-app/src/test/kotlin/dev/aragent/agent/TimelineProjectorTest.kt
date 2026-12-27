@@ -193,4 +193,88 @@ class TimelineProjectorTest {
         assertEquals(listOf("a", "b", "c"), items.map { it.content })
         assertEquals(listOf("completed", "skipped", "in_progress"), items.map { it.status })
     }
+
+    private fun turnWithAssistantTokens() = listOf(
+        ChatTimelineItem.Message(
+            ChatMessage(id = "u1", role = "user", text = "hi", turnId = "turn-1"),
+        ),
+        ChatTimelineItem.Message(
+            ChatMessage(
+                id = "a1", role = "assistant", text = "done",
+                tokensIn = 100L, tokensOut = 20L,
+                cacheRead = 30L, cacheWrite = 5L,
+                durationMs = 40L, cost = 0.5, premiumRequests = 2L,
+            ),
+        ),
+    )
+
+    @Test
+    fun backendZeroTokenFieldsFallBackToLiveLocalSums() {
+        val rows = buildTimelineRows(
+            timeline = turnWithAssistantTokens(),
+            running = false,
+            summaries = listOf(
+                UiTurnSummary(
+                    turnId = "turn-1", status = "completed",
+                    tokensIn = 0L, tokensOut = 0L,
+                    cacheReadTokens = 0L, cacheWriteTokens = 0L,
+                    durationMs = 0L, cost = 0.0, premiumRequests = 0L,
+                ),
+            ),
+        )
+        val summary = rows.filterIsInstance<TimelineRow.TurnFooter>().single().summary
+        assertEquals(100L, summary.tokensIn)
+        assertEquals(20L, summary.tokensOut)
+        assertEquals(30L, summary.cacheRead)
+        assertEquals(5L, summary.cacheWrite)
+        assertEquals(40L, summary.requestDurationMs)
+        assertEquals(0.5, summary.cost!!, 0.001)
+        assertEquals(2L, summary.premiumRequests)
+    }
+
+    @Test
+    fun backendPositiveTokenFieldsWinOverLocalSums() {
+        val rows = buildTimelineRows(
+            timeline = turnWithAssistantTokens(),
+            running = false,
+            summaries = listOf(
+                UiTurnSummary(
+                    turnId = "turn-1", status = "completed",
+                    tokensIn = 999L, tokensOut = 888L,
+                    cacheReadTokens = 777L, cacheWriteTokens = 666L,
+                    durationMs = 555L, cost = 9.5, premiumRequests = 7L,
+                ),
+            ),
+        )
+        val summary = rows.filterIsInstance<TimelineRow.TurnFooter>().single().summary
+        assertEquals(999L, summary.tokensIn)
+        assertEquals(888L, summary.tokensOut)
+        assertEquals(777L, summary.cacheRead)
+        assertEquals(666L, summary.cacheWrite)
+        assertEquals(555L, summary.requestDurationMs)
+        assertEquals(9.5, summary.cost!!, 0.001)
+        assertEquals(7L, summary.premiumRequests)
+    }
+
+    @Test
+    fun backendAbsentAndLocalAbsentTokenFieldsStayNull() {
+        val rows = buildTimelineRows(
+            timeline = listOf(
+                ChatTimelineItem.Message(
+                    ChatMessage(id = "u1", role = "user", text = "hi", turnId = "turn-1"),
+                ),
+                ChatTimelineItem.Message(
+                    ChatMessage(id = "a1", role = "assistant", text = "done"),
+                ),
+            ),
+            running = false,
+            summaries = emptyList(),
+        )
+        val summary = rows.filterIsInstance<TimelineRow.TurnFooter>().single().summary
+        assertNull(summary.tokensIn)
+        assertNull(summary.tokensOut)
+        assertNull(summary.cacheRead)
+        assertNull(summary.cacheWrite)
+        assertNull(summary.cost)
+    }
 }

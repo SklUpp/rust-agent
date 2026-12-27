@@ -23,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.LaunchedEffect
@@ -30,6 +31,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.AnnotatedString
@@ -399,6 +402,7 @@ private fun AnnotatedString.Builder.appendInlineSegment(
                     withStyle(
                         SpanStyle(
                             fontFamily = AragentMono.label.fontFamily,
+                            fontSize = AragentMono.label.fontSize,
                             background = codeBg,
                             color = codeFg,
                         ),
@@ -457,16 +461,48 @@ fun CodeBlockCard(
     // left side for future language icons); header keeps Wrap + Copy at end.
     val spacing = LocalAragentSpacingTokens.current
     var wrapped by rememberSaveable { mutableStateOf(false) }
+    var actionsHeightPx by remember { mutableIntStateOf(0) }
+    val actionsHeight = with(LocalDensity.current) { actionsHeightPx.toDp() }
+    val contentTopPadding = if (actionsHeightPx > 0) actionsHeight + spacing.xs else spacing.sm
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
         shape = MaterialTheme.shapes.small,
         modifier = modifier.fillMaxWidth(),
     ) {
-        Column {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            SelectionContainer {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (wrapped) {
+                                Modifier
+                            } else {
+                                Modifier.horizontalScroll(rememberScrollState())
+                            },
+                        )
+                        .padding(
+                            start = spacing.sm,
+                            top = contentTopPadding,
+                            bottom = spacing.sm,
+                            end = spacing.sm,
+                        ),
+                ) {
+                    Text(
+                        text = code,
+                        style = AragentMono.bodyStyle(),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        softWrap = wrapped,
+                    )
+                }
+            }
+            // Floating overlay actions at the top-right inside the
+            // body (viewer-button pattern): no header strip.
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = spacing.xs, end = spacing.xs, top = spacing.xxs),
+                    .align(Alignment.TopEnd)
+                    .onSizeChanged { actionsHeightPx = it.height }
+                    .padding(top = spacing.xxs, end = spacing.xxs),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.End,
             ) {
@@ -491,27 +527,6 @@ fun CodeBlockCard(
                     contentDescription = stringResource(R.string.copy_code),
                     labelStyle = MaterialTheme.typography.labelSmall,
                 )
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
-            SelectionContainer {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(
-                            if (wrapped) {
-                                Modifier
-                            } else {
-                                Modifier.horizontalScroll(rememberScrollState())
-                            },
-                        )
-                        .padding(spacing.sm),
-                ) {
-                    Text(
-                        text = code,
-                        style = AragentMono.bodyStyle(),
-                        softWrap = wrapped,
-                    )
-                }
             }
         }
     }

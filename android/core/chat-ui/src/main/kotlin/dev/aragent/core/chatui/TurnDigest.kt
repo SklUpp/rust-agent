@@ -4,27 +4,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.Row
-import androidx.compose.ui.Alignment
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Icon
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.LayoutDirection
+import dev.aragent.core.ui.LocalAragentDimensTokens
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.saveable.listSaver
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
@@ -33,18 +28,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
-import dev.aragent.core.ui.AragentIcons
-import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.ExpandableChevronVariant
 import dev.aragent.core.ui.ExpandableSection
 import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.LocalAragentStripeColors
-import dev.aragent.core.ui.verticalStripeRail
 import dev.aragent.core.ui.normalizedFontWeight
 import dev.aragent.core.ui.systemFontWeightAdjustment
 
@@ -79,22 +68,26 @@ internal data class TurnDigest(
 )
 
 /**
- * Digest header text from already-pluralized resource segments:
- * while running, the single current-tool display name ([TurnDigest.currentToolName]);
- * after completion, "N actions" plus the files-changed segment only when
- * [filesChangedLabel] is non-null (i.e. filesChanged > 0).
+ * Digest header text from already-pluralized resource segments,
+ * prototype-exact (renderSandbox headerText): collapsed shows
+ * "N actions | <last tool>" ([TurnDigest.currentToolName]);
+ * expanded shows "N actions" plus the files-changed segment only
+ * when [filesChangedLabel] is non-null (filesChanged > 0).
+ * Running/active state affects only the stripe color, never text.
  */
 internal fun turnDigestHeaderText(
     digest: TurnDigest,
     actionsLabel: String,
     filesChangedLabel: String?,
-): String =
-    if (digest.isRunning && digest.currentToolName.isNotBlank()) {
-        digest.currentToolName
+    expanded: Boolean,
+): String {
+    val actions = actionsLabel.takeIf { it.isNotBlank() }
+    return if (!expanded && digest.currentToolName.isNotBlank()) {
+        listOfNotNull(actions, digest.currentToolName).joinToString(" | ")
     } else {
-        listOfNotNull(actionsLabel.takeIf { it.isNotBlank() }, filesChangedLabel)
-            .joinToString(" | ")
+        listOfNotNull(actions, filesChangedLabel).joinToString(" | ")
     }
+}
 
 // Changed/read/grep/eval/shell classification and the failure-key
 // source now live in ToolRendererRegistry (ToolSpec facets).
@@ -115,14 +108,13 @@ internal data class TurnDigestResult(
 internal val LocalToolPresentations =
     compositionLocalOf<Map<String, ToolPresentation>> { emptyMap() }
 
-/** True only around the multi-tool body of a [TurnDigestRow]: children
- *  inside an actions list drop their external border and use the
- *  list-child fill. Single-tool fast paths stay standalone (false). */
+/** True only around a [DigestToolRow]: children inside an actions
+ *  list drop their external border and use the list-child fill. */
 internal val LocalInActionsList = compositionLocalOf { false }
 
-/** Per-tool expansion reporter for cards inside a [TurnDigestRow]:
+/** Per-tool expansion reporter for cards inside a [DigestToolRow]:
  *  the card reports `(toolId, expanded)` whenever its own expanded
- *  flag flips (see ToolExecutionCard), so the digest can remember
+ *  flag flips (see ToolExecutionCard), so the caller can remember
  *  which children were open before the run grew a second tool.
  *  Null outside a digest row. */
 internal val LocalToolExpansionReporter =
@@ -315,86 +307,32 @@ internal fun summarizeTurnDigestWithPresentations(
 }
 
 /** Turn-duration pill label: null while running (the live exec pill
- *  ticks; a second ticking pill would flicker). On settled turns it
- *  renders ALWAYS next to the exec pill (user QA: turn time was
- *  missing on device even when the aggregate pill showed). */
+ *  ticks; a second ticking pill would flicker). Pure helper kept
+ *  for its tests; the header no longer renders time pills
+ *  (prototype/QA removal — restoring them needs confirmation). */
 internal fun turnPillLabelOf(digest: TurnDigest): String? =
     if (digest.isRunning) null else digest.durationMs?.let { formatDuration(it) }
 
+/** Localized label set shared by the digest header and tool rows so
+ *  a reused digest presentation renders identically to the card's
+ *  own. Resources join the remember keys so a locale change
+ *  rebuilds instead of serving stale plurals. */
+private data class DigestLabels(
+    val readFilesLabel: (Int) -> String,
+    val grepMatchesLabel: (Int) -> String,
+    val grepSkippedLabel: (Int) -> String,
+    val customAnswerLabel: (String) -> String,
+    val factsLabels: DetailsFactsLabels,
+    val limitLabel: (Int) -> String,
+)
 
-/** Aggregate time pill for the digest header. Settled turns render a
- *  static label (the ticker is never read); while any tool runs,
- *  subscribes to [LocalTickerMs] in this leaf via [derivedStateOf]
- *  so only the pill recomposes per tick. */
 @Composable
-internal fun DigestTimePill(tools: List<ToolRun>, modifier: Modifier = Modifier) {
-    if (!aggregateElapsedTickEnabled(tools)) {
-        aggregatePillLabel(tools)?.let { TimePill(label = it, modifier = modifier) }
-        return
-    }
-    val nowState = rememberTickerNowMsState()
-    val label by remember(tools, nowState) {
-        derivedStateOf { aggregatePillLabel(tools, nowState.value) }
-    }
-    label?.let { TimePill(label = it, modifier = modifier) }
-}
-
-/**
- * Inline expandable digest at the end of a completed turn: the summary
- * row toggles the turn's tool cards, each tool as its own flat single
- * card — no grouping and no nested per-tool rows inside the digest.
- * State is saveable per turn.
- */
-@Composable
-fun TurnDigestRow(
-    turnKey: String,
-    tools: List<ToolRun>,
-    /** Single-child runs render the tool directly (no digest chrome
-     *  double-wrap); multi-tool runs expand into flat cards. */
-    toolCardsContent: @Composable (List<ToolRun>) -> Unit = {},
-    modifier: Modifier = Modifier,
-) {
-    if (tools.isEmpty()) return
-    // Child-expansion state is hoisted above the 1-vs-multi branch
-    // so it survives the 1 -> 2+ transition: a first tool the user
-    // opened while single must still be open (and the digest must
-    // start expanded) once the second call arrives. Cards report
-    // through [LocalToolExpansionReporter]; no animateContentSize
-    // anywhere on this path (FoldVisibility owns the motion).
-    var openChildIds by rememberSaveable(
-        turnKey,
-        stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
-    ) { mutableStateOf(emptySet()) }
-    val reportChildExpansion: (String, Boolean) -> Unit = { toolId, open ->
-        openChildIds = openChildIdsAfter(openChildIds, toolId, open)
-    }
-    if (tools.size == 1) {
-        // Tool #1 renders as its own plain card (stable identity with
-        // the pre-digest era); the wrapper only appears at >=2 tools
-        // INSIDE this composable, so no row type/key swap occurs —
-        // LazyColumn still sees one TurnDigest row whose content
-        // grows a header + siblings. Failed/cancelled single tools
-        // carry their failure signal on the flat card itself (red
-        // title/icon + error rail) — no stripe/square chrome here.
-        CompositionLocalProvider(
-            LocalToolExpansionReporter provides reportChildExpansion,
-            LocalForcedExpandedToolIds provides openChildIds,
-        ) {
-            Box(modifier = modifier.fillMaxWidth()) {
-                toolCardsContent(tools)
-            }
-        }
-        return
-    }
-    // Same localized labels the cards build with, so a reused digest
-    // presentation renders the identical header. Resources join the
-    // keys so a locale change rebuilds instead of serving stale plurals.
+private fun rememberDigestLabels(): DigestLabels {
     val resources = LocalContext.current.resources
     val customAnswerPrefix = stringResource(R.string.tool_ask_custom_answer)
     val factsLabels = rememberDetailsFactsLabels()
-    val digestResult = remember(tools, resources, customAnswerPrefix, factsLabels) {
-        summarizeTurnDigestWithPresentations(
-            tools = tools,
+    return remember(resources, customAnswerPrefix, factsLabels) {
+        DigestLabels(
             readFilesLabel = { count -> resources.getQuantityString(R.plurals.tool_read_files_count, count, count) },
             grepMatchesLabel = { count -> resources.getQuantityString(R.plurals.tool_grep_matches_count, count, count) },
             grepSkippedLabel = { count -> resources.getQuantityString(R.plurals.tool_grep_skipped_count, count, count) },
@@ -403,55 +341,118 @@ fun TurnDigestRow(
             limitLabel = { count -> resources.getString(R.string.tool_header_limit, count) },
         )
     }
-    val digest = digestResult.digest
+}
+
+/**
+ * One segment of the digest group's single continuous 4dp stripe
+ * (prototype `.cluster.is-list::before`): each flat row draws its
+ * segment extended across the LazyColumn spacing gap toward its
+ * neighbours (all segments same group color, so joints are
+ * invisible), with corner rounding only at the true group ends.
+ * RTL-aware start edge, same tokens as `verticalStripeRail`.
+ */
+@Composable
+private fun Modifier.digestGroupStripe(
+    color: Color,
+    extendTop: Boolean,
+    extendBottom: Boolean,
+    roundTop: Boolean,
+    roundBottom: Boolean,
+): Modifier {
+    val stripeWidth = LocalAragentDimensTokens.current.stripeRailWidth
+    val cornerRadius = LocalAragentDimensTokens.current.stripeRailCornerRadius
+    val spacingPx = with(LocalDensity.current) {
+        LocalAragentSpacingTokens.current.md.toPx()
+    }
+    return drawBehind {
+        val widthPx = stripeWidth.toPx().coerceAtMost(size.width)
+        if (widthPx <= 0f || size.height <= 0f) return@drawBehind
+        val radiusPx = cornerRadius.toPx().coerceIn(0f, widthPx / 2f)
+        val x = if (layoutDirection == LayoutDirection.Rtl) size.width - widthPx else 0f
+        val top = if (extendTop) -spacingPx else 0f
+        val bottom = size.height + if (extendBottom) spacingPx else 0f
+        val path = Path().apply {
+            val tl = if (roundTop) radiusPx else 0f
+            val tr = tl
+            val bl = if (roundBottom) radiusPx else 0f
+            val br = bl
+            moveTo(x + tl, top)
+            lineTo(x + widthPx - tr, top)
+            if (tr > 0f) arcTo(Rect(x + widthPx - 2f * tr, top, x + widthPx, top + 2f * tr), -90f, 90f, false)
+            lineTo(x + widthPx, bottom - br)
+            if (br > 0f) arcTo(Rect(x + widthPx - 2f * br, bottom - 2f * br, x + widthPx, bottom), 0f, 90f, false)
+            lineTo(x + bl, bottom)
+            if (bl > 0f) arcTo(Rect(x, bottom - 2f * bl, x + 2f * bl, bottom), 90f, 90f, false)
+            lineTo(x, top + tl)
+            if (tl > 0f) arcTo(Rect(x, top, x + 2f * tl, top + 2f * tl), 180f, 90f, false)
+            close()
+        }
+        drawPath(path, color)
+    }
+}
+
+/**
+ * Digest header row for a run of 2+ tools: summary text
+ * (collapsed "N actions | <last tool>", expanded
+ * "N actions | <files changed>") and chevron only, per the
+ * HTML prototypes. Running affects only the stripe color.
+ * Flat LazyColumn item (key `digest-header-<turnKey>`); the
+ * run's tools are separate [DigestToolRow] items below it,
+ * shown only while [expanded] (collapsed by default).
+ * No nested tool bodies and no [FoldVisibility] group wrap here.
+ */
+@Composable
+fun TurnDigestHeaderRow(
+    tools: List<ToolRun>,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (tools.isEmpty()) return
+    val labels = rememberDigestLabels()
+    val digest = remember(tools, labels) {
+        summarizeTurnDigestWithPresentations(
+            tools = tools,
+            readFilesLabel = labels.readFilesLabel,
+            grepMatchesLabel = labels.grepMatchesLabel,
+            grepSkippedLabel = labels.grepSkippedLabel,
+            customAnswerLabel = labels.customAnswerLabel,
+            factsLabels = labels.factsLabels,
+            limitLabel = labels.limitLabel,
+        )
+    }.digest
     val digestKind = remember(tools) { aggregateToolStatusKind(tools) }
     val digestSemiBold = normalizedFontWeight(
         FontWeight.SemiBold, systemFontWeightAdjustment(),
     )
-    val digestNormal = normalizedFontWeight(
-        FontWeight.Normal, systemFontWeightAdjustment(),
-    )
-    val execPillLabel = remember(tools) {
-        if (digest.isRunning) null else aggregatePillLabel(tools)
-    }
-    var expanded by rememberSaveable(turnKey) { mutableStateOf(digestInitialExpanded(openChildIds)) }
-    // A child opening inside the digest keeps/puts the list in the
-    // expanded state; manual header collapse afterwards is not
-    // overridden (the effect only reruns when the child set
-    // changes, and only ever expands).
-    LaunchedEffect(openChildIds) {
-        if (digestExpandedAfterChildChange(expanded, openChildIds)) expanded = true
-    }
-    // Turn duration pill (footer turn-time stays textual): same pill
-    // style, immediately after the execution-time pill. While running
-    // the exec pill already ticks live, so the turn pill is suppressed.
-    // On settled turns it renders unless its label duplicates the
-    // aggregate exec pill (same settled duration).
-    val turnPillLabel = turnPillLabelOf(digest)
-    // §1.5: the list itself carries no fill and no border — only the
-    // 4dp blue stripe at its left edge (active while any tool in the
-    // turn runs, i.e. [TurnDigest.isRunning]; idle once settled).
-    // Per-tool failure signal lives on each flat card (red title/icon
-    // + error rail), not on this list.
+    // No time pills and no leading icon in the digest head
+    // (HTML prototype; removals only — restoring either needs
+    // explicit confirmation, see report).
+    // §1.5: the header carries no fill and no border — only the 4dp
+    // blue stripe at its left edge (active while any tool in the run
+    // runs, i.e. [TurnDigest.isRunning]; idle once settled). The
+    // stripe is one continuous segment per flat row (extended
+    // across the gaps, see [digestGroupStripe]) so header and
+    // tools read as one list. Per-tool failure signal lives on
+    // each flat card (red title/icon + error rail), not here.
     val stripeColors = LocalAragentStripeColors.current
     val stripeColor = if (digest.isRunning) stripeColors.listActive else stripeColors.listIdle
-    // No animateContentSize on this container: the body is already a
-    // FoldVisibility (expand/shrink), and a second size animation on
-    // the same axis compounds into jerky/jumpy motion (user QA).
-    // FoldVisibility is the single animation owner here.
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .verticalStripeRail(stripeColor)
+            .digestGroupStripe(
+                color = stripeColor,
+                extendTop = false,
+                extendBottom = expanded,
+                roundTop = true,
+                roundBottom = !expanded,
+            )
             .padding(start = LocalAragentSpacingTokens.current.md, end = LocalAragentSpacingTokens.current.sm),
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
     ) {
         val expandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
         ExpandableSection(
             expanded = expanded,
-            onToggle = { expanded = !expanded },
+            onToggle = onToggle,
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)),
@@ -460,26 +461,15 @@ fun TurnDigestRow(
             contentPadding = PaddingValues(horizontal = LocalAragentSpacingTokens.current.sm),
             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
         ) {
-            if (!digest.isRunning) {
-                Icon(
-                    imageVector = AragentIcons.Outlined.Checklist,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                )
-            }
             val headerText = turnDigestHeaderText(
                 digest = digest,
-                actionsLabel = if (digest.isRunning) {
-                    ""
-                } else {
-                    pluralStringResource(R.plurals.turn_digest_actions_count, digest.toolCount, digest.toolCount)
-                },
-                filesChangedLabel = if (digest.isRunning || digest.changedFiles.isEmpty()) {
+                actionsLabel = pluralStringResource(R.plurals.turn_digest_actions_count, digest.toolCount, digest.toolCount),
+                filesChangedLabel = if (digest.changedFiles.isEmpty()) {
                     null
                 } else {
                     pluralStringResource(R.plurals.turn_digest_files_changed, digest.changedFiles.size, digest.changedFiles.size)
                 },
+                expanded = expanded,
             )
             // Status colors: failed rows red text only; running and
             // pending render normal/dim text — no warning/error fills.
@@ -489,70 +479,113 @@ fun TurnDigestRow(
                     MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
             }
-            // Single weighted Box owns the flexible width: inside it the
-            // text caps at the box width (weight fill=false) with the
-            // chevron right after intrinsic text; pills after the box
-            // always reach the far edge (review P1: Text+Spacer as two
-            // weighted siblings split the remainder and starved both).
+            // Weighted text owns the flexible width (ellipsizes);
+            // the chevron sits at the far end (prototype
+            // margin-left:auto), always visible.
             Box(modifier = Modifier.weight(1f)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
-                ) {
-                    Text(
-                        text = buildAnnotatedString {
-                            val boldPart = if (digest.isRunning) headerText else headerText.substringBefore(" | ")
-                            withStyle(SpanStyle(fontWeight = digestSemiBold, color = digestNameColor)) { append(boldPart) }
-                            append(headerText.removePrefix(boldPart))
-                        },
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = digestNormal),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f, fill = false),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (expanded) {
-                        ChevronGlyph(expanded = expanded)
-                    }
-                }
+                Text(
+                    text = headerText,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = digestSemiBold),
+                    color = digestNameColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            DigestTimePill(tools)
-            // Turn pill on settled turns, suppressed when identical
-            // to the aggregate exec pill above (duplicate pills for
-            // one duration read as a rendering bug).
-            if (turnPillLabel != null && turnPillLabel != execPillLabel) {
-                TimePill(label = turnPillLabel)
-            }
+            ChevronGlyph(expanded = expanded)
         }
-        FoldVisibility(visible = expanded) {
-            // §1.5: no digest-container fill — child tool cards sit
-            // directly on the page surface inside the blue stripe;
-            // their own slot fills/borders are owned by the card
-            // template (ChatToolCards.kt), not by this list.
-            CompositionLocalProvider(
-                LocalToolPresentations provides digestResult.presentations,
-                LocalInActionsList provides true,
-                LocalToolExpansionReporter provides reportChildExpansion,
-                LocalForcedExpandedToolIds provides openChildIds,
+    }
+}
+
+/**
+ * Standalone single tool card (run of exactly 1 — prototype
+ * `isList = count > 1`): the plain [ToolExecutionCard] with no
+ * stripe/list chrome, mirroring [DigestToolRow] only in the
+ * hoisted expansion reporting, so a card the user opened while
+ * single stays open (and opens the list) once a second tool
+ * arrives (prototype branch B / `hasOpenChild`).
+ */
+@Composable
+fun StandaloneToolCard(
+    tool: ToolRun,
+    forcedExpandedToolIds: Set<String>,
+    onExpansionChange: (String, Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    CompositionLocalProvider(
+        LocalToolExpansionReporter provides onExpansionChange,
+        LocalForcedExpandedToolIds provides forcedExpandedToolIds,
+    ) {
+        Box(modifier = modifier.fillMaxWidth()) {
+            ToolExecutionCard(
+                tool = tool,
+                showTimestamp = false,
+            )
+        }
+    }
+}
+
+/**
+ * Single tool card of a digest run as its own flat LazyColumn item
+ * (key `tool-<id>`): the existing [ToolExecutionCard] path with the
+ * digest composition locals — the gated presentation built for
+ * this one tool, actions-list chrome, and the caller's hoisted
+ * expansion reporter/forced-open set (the 1 -> 2+ transition keeps
+ * a child the user opened open). The card's own fold lives inside
+ * [ToolExecutionCard]; no group fold wraps this row.
+ */
+@Composable
+fun DigestToolRow(
+    tool: ToolRun,
+    forcedExpandedToolIds: Set<String>,
+    onExpansionChange: (String, Boolean) -> Unit,
+    /** Whole-group active state (any tool in the run running):
+     *  the group stripe takes this single color for every row. */
+    groupRunning: Boolean,
+    isLastInGroup: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val labels = rememberDigestLabels()
+    val presentations = remember(tool, labels) {
+        summarizeTurnDigestWithPresentations(
+            tools = listOf(tool),
+            readFilesLabel = labels.readFilesLabel,
+            grepMatchesLabel = labels.grepMatchesLabel,
+            grepSkippedLabel = labels.grepSkippedLabel,
+            customAnswerLabel = labels.customAnswerLabel,
+            factsLabels = labels.factsLabels,
+            limitLabel = labels.limitLabel,
+        ).presentations
+    }
+    val stripeColors = LocalAragentStripeColors.current
+    val stripeColor = if (groupRunning) stripeColors.listActive else stripeColors.listIdle
+    CompositionLocalProvider(
+        LocalToolPresentations provides presentations,
+        LocalInActionsList provides true,
+        LocalToolExpansionReporter provides onExpansionChange,
+        LocalForcedExpandedToolIds provides forcedExpandedToolIds,
+    ) {
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .digestGroupStripe(
+                    color = stripeColor,
+                    extendTop = true,
+                    extendBottom = !isLastInGroup,
+                    roundTop = false,
+                    roundBottom = isLastInGroup,
+                )
+                .padding(start = LocalAragentSpacingTokens.current.md, end = LocalAragentSpacingTokens.current.sm),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = LocalAragentSpacingTokens.current.sm),
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = LocalAragentSpacingTokens.current.sm, bottom = LocalAragentSpacingTokens.current.sm)
-                        .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.md),
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.md),
-                    ) {
-                        tools.forEach { tool ->
-                            toolCardsContent(listOf(tool))
-                        }
-                    }
-                }
+                ToolExecutionCard(
+                    tool = tool,
+                    showTimestamp = false,
+                )
             }
-        }
         }
     }
 }

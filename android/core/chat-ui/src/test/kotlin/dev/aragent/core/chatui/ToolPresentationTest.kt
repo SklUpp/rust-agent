@@ -337,8 +337,8 @@ class ToolPresentationTest {
 
     @Test
     fun xdToolDisplayNameHumanizesLastSegment() {
-        // Resolution devices normalize to the write status card
-        // (see toolIdentity): no literal xd:// in the title.
+        // Resolution devices display by canonical name (Write):
+        // no literal xd:// or service word in the title.
         assertEquals("Write", toolDisplayName("xd://resolve"))
         assertEquals("Write", toolDisplayName("xd://reject"))
         assertEquals("Do thing", toolDisplayName("xd://demo_tools/do_thing"))
@@ -353,7 +353,7 @@ class ToolPresentationTest {
         assertFalse(toolDisplayName("apply_patch").contains("_"))
         assertFalse(toolDisplayName("apply_patch").endsWith(":"))
         val p = presentation("xd://resolve", """{"path":"demo_tools.py"}""")
-        assertEquals("Write applied", p.header)
+        assertEquals("Write", p.header)
         assertFalse(p.header.contains("xd://"))
         assertFalse(p.collapsedInput.contains("xd://"))
     }
@@ -692,20 +692,20 @@ class ToolPresentationTest {
     }
 
     @Test
-    fun detailsFactsReadNotesCountOnly() {
+    fun detailsFactsReadNotesAreInlineOnlyNeverCounted() {
         val many = presentation(
             "read",
             """{"path":"a.txt"}""",
             detailsJson = """{"notes":["one","two"]}""",
         )
-        assertEquals(listOf("2 notes"), many.detailsFacts)
-        assertEquals(listOf("2 notes"), many.factsLines)
+        assertEquals(emptyList<String>(), many.detailsFacts)
+        assertEquals(emptyList<String>(), many.factsLines)
         val one = presentation(
             "read",
             """{"path":"a.txt"}""",
             detailsJson = """{"notes":["one"]}""",
         )
-        assertEquals(listOf("1 note"), one.detailsFacts)
+        assertEquals(emptyList<String>(), one.detailsFacts)
         val none = presentation(
             "read",
             """{"path":"a.txt"}""",
@@ -721,35 +721,36 @@ class ToolPresentationTest {
             """{"path":"src/Foo.kt","oldText":"a","newText":"b"}""",
             detailsJson = """{"appliedCount":2,"failedIndex":2}""",
         )
-        assertEquals(listOf("failed @3", "applied 2"), batch.detailsFacts)
+        assertEquals(listOf("failed @3"), batch.detailsFacts)
         val patch = presentation(
             "apply_patch",
             """{"patch":"x"}""",
             detailsJson = """{"applied":["a.txt"],"failed":["b.txt","c.txt"]}""",
         )
-        assertEquals(listOf("failed 2", "applied 1"), patch.detailsFacts)
+        assertEquals(listOf("failed 2"), patch.detailsFacts)
         val patchOk = presentation(
             "apply_patch",
             """{"patch":"x"}""",
             detailsJson = """{"applied":["a.txt"],"failed":[]}""",
         )
-        assertEquals(listOf("applied 1"), patchOk.detailsFacts)
+        assertEquals(emptyList<String>(), patchOk.detailsFacts)
     }
 
     @Test
-    fun detailsFactsAstEditParseErrorsAndReplacements() {
+    fun detailsFactsAstEditNeverProjectsServiceCounts() {
         val staged = presentation(
             "ast_edit",
             """{"paths":["src/A.kt"]}""",
             detailsJson = """{"applied":false,"totalReplacements":3,"parseErrors":["e1","e2"]}""",
         )
-        assertEquals(listOf("2 parse errors", "3 replacements"), staged.detailsFacts)
+        assertEquals(emptyList<String>(), staged.detailsFacts)
+        assertEquals(emptyList<String>(), staged.factsLines)
         val total = presentation(
             "ast_edit",
             """{"paths":["src/A.kt"]}""",
             detailsJson = """{"parseErrorsTotal":5,"total_replacements":1}""",
         )
-        assertEquals(listOf("5 parse errors", "1 replacement"), total.detailsFacts)
+        assertEquals(emptyList<String>(), total.detailsFacts)
     }
 
     @Test
@@ -799,19 +800,19 @@ class ToolPresentationTest {
             ),
         )
         assertEquals(
-            listOf("заметок: 2"),
+            emptyList<String>(),
             detailsFactsOf("read", """{"notes":["a","b"]}""", labels),
         )
         assertEquals(
-            listOf("ошибка @1", "применено 3"),
+            listOf("ошибка @1"),
             detailsFactsOf("edit", """{"failedIndex":0,"appliedCount":3}""", labels),
         )
         assertEquals(
-            listOf("провалено 2", "применено 1"),
+            listOf("провалено 2"),
             detailsFactsOf("apply_patch", """{"failed":["a","b"],"applied":["x"]}""", labels),
         )
         assertEquals(
-            listOf("ошибок разбора: 2", "замен: 3"),
+            emptyList<String>(),
             detailsFactsOf("ast_edit", """{"parseErrors":["e1","e2"],"totalReplacements":3}""", labels),
         )
         // Plumbing: buildToolPresentation facts come from the labels too.
@@ -866,7 +867,7 @@ class ToolPresentationTest {
         )
         assertEquals("Write", p.headerName)
         assertEquals(listOf("src/Foo.kt"), p.headerSegments)
-        assertEquals("Write src/Foo.kt", p.header)
+        assertEquals("Write: src/Foo.kt", p.header)
         assertEquals("src/Foo.kt", p.collapsedInput)
     }
 
@@ -1788,7 +1789,7 @@ class ToolPresentationTest {
         assertEquals(listOf("src/Foo.kt"), edit.headerSegments)
         assertEquals(" ", edit.headerFirstJoiner)
         assertEquals("Edit src/Foo.kt +1/-1", edit.header)
-        // read count plural, no path
+        // read: header carries only the file count (no path)
         val read1 = presentation("read", """{"path":"src/Foo.kt"}""", output = "content")
         assertEquals("Read", read1.headerName)
         assertEquals(listOf("(1 file)"), read1.headerSegments)
@@ -1814,7 +1815,7 @@ class ToolPresentationTest {
         assertEquals(listOf("foo in src"), grep.headerSegments)
         val astGrep = presentation("ast_grep", """{"pat":"x","path":"src"}""")
         assertEquals("AstGrep", astGrep.headerName)
-        assertEquals(listOf("x", "src"), astGrep.headerSegments)
+        assertEquals(listOf("x in src"), astGrep.headerSegments)
         // eval language only (generated title never reaches the header)
         assertEquals(listOf("py"), presentation("eval", """{"language":"py","title":"Run checks","code":"x"}""").headerSegments)
         assertEquals(listOf("py"), presentation("eval", """{"language":"py","code":"x"}""").headerSegments)

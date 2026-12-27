@@ -105,17 +105,18 @@ internal fun diffStatsOf(lines: List<DiffLine>?): DiffStats =
         removed = lines?.count { it.kind == DiffKind.Removed } ?: 0,
     )
 
-/** ASCII diff stats (`+12/-3`): only non-zero parts, joined by `/`;
- *  empty when the diff adds and removes nothing. No brackets. */
+/** ASCII diff stats (`+12/-3`): only non-zero parts joined by `/`;
+ *  empty when the diff adds and removes nothing. */
 internal fun formatDiffStats(stats: DiffStats): String {
+    if (stats.added <= 0 && stats.removed <= 0) return ""
     val parts = ArrayList<String>(2)
     if (stats.added > 0) parts += "+${stats.added}"
     if (stats.removed > 0) parts += "-${stats.removed}"
     return parts.joinToString("/")
 }
 
-/** Legacy suffix name kept for callers/tests; now the bare
- *  [formatDiffStats] form (no brackets, no leading space, ASCII `-`). */
+/** Suffix name kept for callers/tests; the [formatDiffStats]
+ *  form (no leading space, ASCII `-`). */
 internal fun formatDiffStatsSuffix(stats: DiffStats): String = formatDiffStats(stats)
 
 internal fun formatDiffStatsSuffix(lines: List<DiffLine>?): String =
@@ -141,8 +142,8 @@ internal fun isAstEditStaged(tool: ToolRun, detailsRoot: JsonValue.Obj?): Boolea
 
 /** Staged-ast_edit rail gate: a staged `ast_edit` diff container
  *  carries the warning rail on a neutral surface while its path
- *  containers stay plain. (No `Proposed` text renders anywhere; the
- *  rail is the only signal.) */
+ *  containers stay plain. (No Proposed text renders anywhere;
+ *  the rail is the only signal.) */
 internal fun showsStagedDiffRail(tool: ToolRun, diffLines: List<DiffLine>?): Boolean =
     showsStagedDiffRail(isAstEditStaged(tool), diffLines)
 
@@ -195,6 +196,91 @@ internal fun formatReadTarget(path: String, ranges: List<IntRange> = emptyList()
     }
     return "$cleanPath:$suffix"
 }
+
+/** One file of a (possibly multi-file) `write` call: display path
+ *  plus its full content. A write is a per-file full write, never
+ *  an edit; multi-file writes render one container per file. */
+@Immutable
+internal data class WriteFileDisplay(
+    val path: String,
+    val content: String,
+    /** Backend per-file diff lines (`details` `diff`/`patch` entry)
+     *  when present; null renders every content line as Added. */
+    val diffLines: List<DiffLine>? = null,
+)
+/** Visible write-diff lines in the card body (diffs cap: first
+ *  lines with a "more lines" footer to the full view). */
+internal const val WRITE_DIFF_VISIBLE_LINES = 40
+
+/** A write is a per-file full write: its content renders as a
+ *  normal all-added diff (like edit), gutter-numbered by file
+ *  line. Pure over the verbatim content. */
+internal fun writeAddedLines(content: String): List<DiffLine> =
+    if (content.isEmpty()) {
+        emptyList()
+    } else {
+        splitVerbatimLines(content).mapIndexed { index, text ->
+            DiffLine(text, DiffKind.Added, "${index + 1}")
+        }
+    }
+
+/** Diff lines for one written file: the backend per-file diff
+ *  when present, else every content line as Added. */
+internal fun writeFileDiffLines(file: WriteFileDisplay): List<DiffLine> =
+    file.diffLines?.takeIf { it.isNotEmpty() } ?: writeAddedLines(file.content)
+
+/** Per-file writes from `details.perFileResults`/`details.files`
+ *  or args `files`/`writes`: objects carry `path` + `content`
+ *  (aliases `file`/`filepath`/`file_path`/`filename`/`name` and
+ *  `text`/`body`); bare strings are paths with no known content.
+ *  Empty when no multi/single file entry parses (callers fall back
+ *  to the singular `path`+`content` args). */
+internal fun writeFilesOf(
+    args: Map<String, JsonValue>?,
+    detailsRoot: JsonValue.Obj?,
+): List<WriteFileDisplay> {
+    fun scalarText(value: JsonValue?): String? = when (value) {
+        is JsonValue.Str -> value.value
+        is JsonValue.Scalar -> value.value
+        else -> null
+    }
+    fun filesOf(value: JsonValue?): List<WriteFileDisplay> {
+        val items = (value as? JsonValue.Arr)?.items ?: return emptyList()
+        val out = ArrayList<WriteFileDisplay>()
+        for (item in items) {
+            when (item) {
+                is JsonValue.Str -> item.value.trim().takeIf { it.isNotEmpty() }
+                    ?.let { out += WriteFileDisplay(path = it, content = "") }
+                is JsonValue.Obj -> {
+                    val path = listOf("path", "file", "filepath", "file_path", "filename", "name")
+                        .firstNotNullOfOrNull { key ->
+                            scalarText(item.entries[key])?.trim()?.takeIf { it.isNotEmpty() }
+                        } ?: continue
+                    val content = listOf("content", "text", "body")
+                        .firstNotNullOfOrNull { key -> scalarText(item.entries[key]) }
+                        .orEmpty()
+                    val diffText = listOf("diff", "patch")
+                        .firstNotNullOfOrNull { key -> scalarText(item.entries[key]) }
+                    val diffLines = diffText?.let { diffLinesOfText(it) }
+                        ?.takeIf { lines -> lines.isNotEmpty() }
+                    out += WriteFileDisplay(path = path, content = content, diffLines = diffLines)
+                }
+                else -> Unit
+            }
+        }
+        return out
+    }
+    val sources = listOf(
+        detailsRoot?.entries?.get("perFileResults"),
+        detailsRoot?.entries?.get("files"),
+        args?.get("files"),
+        args?.get("writes"),
+    )
+    return sources.firstNotNullOfOrNull { filesOf(it).takeIf { files -> files.isNotEmpty() } }
+        .orEmpty()
+}
+
+
 
 /** Start-truncate [text] to at most [maxChars] with a leading `…`,
  *  keeping the tail (filename) whole whenever it fits: the kept tail
@@ -262,12 +348,41 @@ private val APPLY_PATCH_OK_REGEX = Regex("""^(add|update|delete|move) .+: ok$"""
 private val AST_EDIT_STAGED_LABEL_REGEX = Regex("""^AST Edit: \d+ replacements? in \d+ files?$""")
 private val NUMBERED_DIFF_ROW_REGEX = Regex("""^[+\- ]\d+\|""")
 
+/** Engine service-prose lines that must never reach a card body
+ *  (`Applied: …`, `Discarded: …`, `Reason: …`, bare status words). */
+private fun isServiceProseLine(line: String): Boolean {
+    val lower = line.trim().lowercase()
+    return lower == "applied" || lower == "rejected" || lower == "reason" ||
+        lower.startsWith("reason:") || lower.startsWith("applied:") ||
+        lower.startsWith("rejected:") || lower.startsWith("discarded:")
+}
+
+/** Drop xd:// resolution service sentences from visible text. */
+internal fun stripXdServiceSentences(text: String): String {
+    if (text.isEmpty()) return text
+    val kept = splitVerbatimLines(text).filterNot(::isServiceProseLine)
+    return kept.dropWhile { it.isBlank() }.dropLastWhile { it.isBlank() }.joinToString("\n")
+}
+
+/** Drop ast_edit output section headers (`<path> (N replacements):`)
+ *  from visible text: the per-file rows already carry the path. */
+internal fun stripAstEditSectionHeaders(text: String): String {
+    if (text.isEmpty()) return text
+    var droppedAny = false
+    val kept = ArrayList<String>()
+    for (line in splitVerbatimLines(text)) {
+        if (AST_EDIT_SECTION_HEADER_REGEX.matches(line.trim())) droppedAny = true else kept += line
+    }
+    if (!droppedAny) return text
+    return kept.dropWhile { it.isBlank() }.dropLastWhile { it.isBlank() }.joinToString("\n")
+}
+
 /** Drop successful `apply_patch` per-op lines (`add <path>: ok`, …) from
  *  the visible primary text; the raw [ToolPresentation.outputText] keeps
  *  them. Caller gates on success so failure lines always survive. */
 internal fun stripApplyPatchOkLines(text: String): String {
     if (text.isEmpty()) return text
-    val kept = splitVerbatimLines(text).filterNot { APPLY_PATCH_OK_REGEX.matches(it) }
+    val kept = splitVerbatimLines(text).filterNot { APPLY_PATCH_OK_REGEX.matches(it) || isServiceProseLine(it) }
     return kept.dropWhile { it.isBlank() }.dropLastWhile { it.isBlank() }.joinToString("\n")
 }
 
@@ -289,6 +404,10 @@ internal data class ToolPresentation(
     val inputText: String,
     val outputText: String,
     val diffLines: List<DiffLine>?,
+    /** True when engine `details.diff` was present even if blank (no-op
+     *  overwrite): distinguishes an empty diff from a missing one so UI
+     *  does not synthesize all-added lines for unchanged `write`. */
+    val detailsDiffPresent: Boolean = false,
     val primaryText: String,
     /** Variant A single semantic input line for the collapsed card. */
     val collapsedInput: String,
@@ -316,6 +435,10 @@ internal data class ToolPresentation(
      *  [editFilesOf]); empty for single-file edits and other tools,
      *  where the card synthesizes one row from [collapsedInput]. */
     val editFiles: List<EditFileDisplay> = emptyList(),
+    /** Per-file writes for `write` calls (see [writeFilesOf]);
+     *  single-element for a plain `path`+`content` write, empty
+     *  for other tools and xd:// resolution cards. */
+    val writeFiles: List<WriteFileDisplay> = emptyList(),
     /** Numbered ask answers (`1. <answer>`, …) from details/output
      *  (see [askAnswersOf]); empty for non-ask tools and cancelled
      *  asks. */
@@ -428,8 +551,7 @@ internal fun xdDeviceOfPath(path: String?): XdDevice? = when (path?.trim()?.lowe
  *   `write` (clean write/edit status card: header target comes
  *   from applied details, never the literal device path or the
  *   reason content);
- * - reject -> `write` (status segment carries "rejected", see
- *   [xdCollapsedInput]);
+ * - reject -> `write` semantics; no status word is shown;
  * - every other name (including `xd://<ns>/<tool>`) keeps its full
  *   lowercased name, preserving the generic fallback/display
  *   humanization those custom names have today.
@@ -494,12 +616,11 @@ internal fun xdAppliedTargetsOf(detailsJson: String): List<String> {
 /**
  * Clean collapsed target for an xd:// resolution card: never the
  * literal device path and never the one-sentence reason content.
- * Resolve shows the applied files from details (else "applied"
- * once finished clean, else the patch path for apply_patch
- * semantics); reject shows "rejected" once finished (a
- * `discarded:false` nothing-pending result shows nothing — the
- * output prose carries it). Running calls show "" until the
- * outcome lands. Pure over the already-parsed args snapshot.
+ * Resolve shows the resolved file names from details (else the
+ * patch path for apply_patch semantics); reject shows nothing.
+ * The card title is the canonical name (`Write`/`ApplyPatch`),
+ * so no service status word is needed here. Pure over the parsed
+ * args snapshot.
  */
 internal fun xdCollapsedInput(
     identity: ToolIdentity,
@@ -514,11 +635,7 @@ internal fun xdCollapsedInput(
     tool: ToolRun,
     detailsRoot: JsonValue.Obj?,
 ): String = when (identity.xdDevice) {
-    XdDevice.Reject -> if (tool.running) {
-        ""
-    } else {
-        if (detailsRoot?.boolFieldOf("discarded") == false) "" else "rejected"
-    }
+    XdDevice.Reject -> ""
     XdDevice.Resolve -> {
         val applied = detailsRoot?.let { xdAppliedTargetsOf(it) }.orEmpty()
         val patchPath = if (identity.canonicalName == "apply_patch") {
@@ -526,9 +643,7 @@ internal fun xdCollapsedInput(
         } else {
             null
         }
-        applied.joinToString("; ").takeIf { applied.isNotEmpty() }
-            ?: patchPath
-            ?: if (!tool.running && !tool.isError) "applied" else ""
+        applied.joinToString("; ").takeIf { applied.isNotEmpty() } ?: patchPath.orEmpty()
     }
     null -> ""
 }
@@ -564,6 +679,11 @@ internal fun buildToolPresentation(
     }
     val toolName = identity.canonicalName
     val xdDevice = identity.xdDevice
+    val parsedWriteFiles = if (toolName == "write" && xdDevice == null) {
+        writeFilesOf(args, detailsRoot)
+    } else {
+        emptyList()
+    }
     val hasDiffArgs = args?.let { parsed ->
         listOf("oldText", "old_string", "old_text", "old", "oldStr", "newText", "new_string", "new_text", "new", "newStr")
             .any { key -> parsed.containsKey(key) }
@@ -572,6 +692,7 @@ internal fun buildToolPresentation(
         (hasDiffArgs || tool.editContextBefore.isNotBlank() || tool.editContextAfter.isNotBlank())
     // Engine details.diff (numbered `-12|old`/`+13|new`/` 12|ctx` lines)
     // wins over the args-synthesized diff when present.
+    val detailsDiffPresent = detailsRoot?.entries?.get("diff") is JsonValue.Str
     val detailsDiff = detailsDiffLines(detailsRoot)
     // ast_edit carries no details.diff: its visual diff comes from the
     // embedded `-N:text`/`+N:text` output lines (engine model lines),
@@ -651,6 +772,10 @@ internal fun buildToolPresentation(
     // collapsed logic would surface (see [xdCollapsedInput]).
     val collapsedInput = if (xdDevice != null) {
         xdCollapsedInput(identity, args, tool, detailsRoot)
+    } else if (parsedWriteFiles.size > 1) {
+        // Multi-file write: the header carries the file count and
+        // each file gets its own container; no single path prefix.
+        ""
     } else {
         rawCollapsedInput
     }
@@ -670,7 +795,7 @@ internal fun buildToolPresentation(
         else -> ""
     }
     val askQuestions = if (toolName == "ask") askQuestionsOf(args, tool) else emptyList()
-    val primaryText = when {
+    val primaryTextRaw = when {
         todoText != null -> todoText
         toolName == "todo" -> withoutTodoProgressOnlyLines(outputText)
         failedEdit -> inputText
@@ -685,6 +810,11 @@ internal fun buildToolPresentation(
         toolName == "apply_patch" && !tool.isError -> stripApplyPatchOkLines(outputText)
         astEditStaged -> stripStagedAstEditInstructionLines(outputText)
         else -> outputText
+    }
+    val primaryText = when {
+        xdDevice != null -> stripXdServiceSentences(primaryTextRaw)
+        toolName == "ast_edit" -> stripAstEditSectionHeaders(primaryTextRaw)
+        else -> primaryTextRaw
     }
     val todoPrimaryText = if (toolName == "todo") dedentTodoLines(primaryText) else primaryText
     // Write-canonical resolution suppresses the reason-content
@@ -740,6 +870,14 @@ internal fun buildToolPresentation(
         emptyList()
     }
     val editFiles = editFilesOf(tool, args, allDiffLines, detailsRoot)
+    val writeFiles = parsedWriteFiles.ifEmpty {
+        if (toolName == "write" && xdDevice == null) {
+            val path = collapsedInput.ifBlank { readPathHint.orEmpty() }.trim()
+            if (path.isNotEmpty()) listOf(WriteFileDisplay(path, argsText)) else emptyList()
+        } else {
+            emptyList()
+        }
+    }
     val askAnswers = if (toolName == "ask") askAnswersOf(tool, customAnswerLabel, detailsRoot) else emptyList()
     // Raw engine ask output (verbatim `tool.output`, or live partial
     // output in [outputText] while running) for the first expanded
@@ -776,6 +914,7 @@ internal fun buildToolPresentation(
         grepMatchesLabel = grepMatchesLabel,
         grepSkippedLabel = grepSkippedLabel,
         readTargets = readTargets,
+        writeFiles = writeFiles,
     )
     val diffSuffix = formatDiffStatsSuffix(allDiffLines)
     val header = renderHeaderPlain(headerParts.name, headerParts.segments, headerParts.firstJoiner) +
@@ -795,6 +934,7 @@ internal fun buildToolPresentation(
         inputText = inputText,
         outputText = outputText,
         diffLines = allDiffLines,
+        detailsDiffPresent = detailsDiffPresent,
         primaryText = singleDiffPrimaryText,
         collapsedInput = collapsedInput,
         argsText = argsText,
@@ -803,6 +943,7 @@ internal fun buildToolPresentation(
         readBodyLine = readBodyLine,
         readTargets = readTargets,
         editFiles = editFiles,
+        writeFiles = writeFiles,
         askAnswers = askAnswers,
         askRawOutput = askRawOutput,
         detailsFacts = detFacts,
@@ -842,19 +983,24 @@ internal fun buildToolPresentation(
  *  mapped to their camel-case display names; any other snake_case
  *  name is humanized (underscores to spaces) so no header ever
  *  shows snake_case or a trailing colon. xd:// resolution devices
- *  normalize through [toolIdentity] first, so `xd://resolve`/
- *  `xd://reject` display as `Write` (the status segment from
- *  [xdCollapsedInput] carries applied/rejected) and never leak the
- *  literal device path into the title; other `xd://` names strip
- *  the scheme and humanize the last path segment
- *  (underscores/hyphens to spaces, first letter capitalized), e.g.
- *  `xd://demo_tools/do_thing` -> `Do thing`. The card target segment
- *  still comes from the existing collapsed-input logic. */
+ *  display by their canonical name (`Write`/`ApplyPatch` semantics),
+ *  never the literal device path; other `xd://` names strip the
+ *  scheme and humanize the last path segment (underscores/hyphens
+ *  to spaces, first letter capitalized), e.g.
+ *  `xd://demo_tools/do_thing` -> `Do thing`. The card target
+ *  segment still comes from the existing collapsed-input logic. */
 internal fun toolDisplayName(toolName: String): String {
     val identity = toolIdentity(toolName)
-    if (identity.xdDevice != null) {
-        return if (identity.canonicalName == "apply_patch") "ApplyPatch"
-        else identity.canonicalName.replaceFirstChar { it.uppercase() }
+    val effectiveName = if (identity.xdDevice != null) identity.canonicalName else toolName
+    if (!effectiveName.contains("://")) {
+        return when {
+            effectiveName.equals("ast_grep", ignoreCase = true) -> "AstGrep"
+            effectiveName.equals("ast_edit", ignoreCase = true) -> "AstEdit"
+            effectiveName.equals("web_search", ignoreCase = true) -> "WebSearch"
+            effectiveName.equals("web_fetch", ignoreCase = true) -> "WebFetch"
+            effectiveName.equals("apply_patch", ignoreCase = true) -> "ApplyPatch"
+            else -> effectiveName.replace('_', ' ').replaceFirstChar { it.uppercase() }
+        }
     }
     if (!toolName.contains("://")) {
         return when {
@@ -925,6 +1071,7 @@ internal fun headerPartsPresentation(
     grepMatchesLabel: (Int) -> String = { count -> if (count == 1) "1 match" else "$count matches" },
     grepSkippedLabel: (Int) -> String = { count -> "$count skipped" },
     readTargets: List<String> = emptyList(),
+    writeFiles: List<WriteFileDisplay> = emptyList(),
 ): HeaderParts {
     fun named(segments: List<String>, firstJoiner: String = " "): HeaderParts =
         if (segments.isEmpty()) HeaderParts(displayName) else HeaderParts(displayName, segments, firstJoiner)
@@ -939,9 +1086,40 @@ internal fun headerPartsPresentation(
     // direct callers get the same clean header build produces.
     val effectiveToolName = toolIdentity(toolName, args).canonicalName
     return when (effectiveToolName) {
-        "edit", "apply_patch", "ast_edit", "write" -> {
-            val target = if (effectiveToolName == "ast_edit" && targetLine.isNotBlank()) targetLine else collapsedInput
-            named(listOfNotNull(blank(target)))
+        "edit", "apply_patch", "ast_edit" -> {
+            // Multi-file ast_edit carries no inline segment: the
+            // header count + stats live in the card header extra
+            // (prototype `AstEdit: 2 modified`).
+            val astEditFileCount = (args?.get("paths") as? JsonValue.Arr)?.items?.size
+                ?: (args?.get("files") as? JsonValue.Arr)?.items?.size
+            if (effectiveToolName == "ast_edit" && (astEditFileCount ?: 0) > 1) {
+                HeaderParts(displayName)
+            } else {
+                val target = if (effectiveToolName == "ast_edit" && targetLine.isNotBlank()) targetLine else collapsedInput
+                named(listOfNotNull(blank(target)))
+            }
+        }
+        "write" -> {
+            // Colon grammar: `Write: <path>` / `Write: N files` —
+            // the header carries the file name(s); the body never
+            // repeats the path again for a single write.
+            val files = writeFiles.ifEmpty { writeFilesOf(args, null) }
+            when {
+                files.size > 1 -> HeaderParts(
+                    displayName,
+                    listOf(readFilesLabel(files.size)),
+                    ": ",
+                    listOf(HeaderTokenKind.Meta),
+                )
+                else -> {
+                    val target = blank(collapsedInput) ?: files.firstOrNull()?.path?.let { blank(it) }
+                    if (target != null) {
+                        HeaderParts(displayName, listOf(target), ": ", listOf(HeaderTokenKind.Value))
+                    } else {
+                        HeaderParts(displayName)
+                    }
+                }
+            }
         }
         "read" -> {
             val files = readTargets.size.takeIf { it > 0 }
@@ -949,7 +1127,7 @@ internal fun headerPartsPresentation(
                 ?: (args?.get("paths") as? JsonValue.Arr)?.items?.size
             val count = files ?: if (collapsedInput.isNotBlank() || targetLine.isNotBlank()) 1 else 0
             if (count > 0) {
-                HeaderParts(displayName, listOf("(${readFilesLabel(count)})"), firstJoiner = " ", kinds = listOf(HeaderTokenKind.Meta))
+                namedTokens(listOf(HeaderToken("(${readFilesLabel(count)})", HeaderTokenKind.Meta)))
             } else {
                 HeaderParts(displayName)
             }
@@ -984,12 +1162,15 @@ internal fun headerPartsPresentation(
                 ),
             )
         }
-        "ast_grep" -> named(
-            listOfNotNull(
-                blank(verbatimStringArg(args, "pat", "pattern")) ?: blank(collapsedInput),
-                relPath(verbatimStringArg(args, "path", "file_path", "file", "filename")),
-            ),
-        )
+        "ast_grep" -> {
+            val pattern = blank(verbatimStringArg(args, "pat", "pattern")) ?: blank(collapsedInput)
+            val path = relPath(verbatimStringArg(args, "path", "file_path", "file", "filename"))
+            val combined = when {
+                pattern != null && path != null -> "$pattern in $path"
+                else -> pattern ?: path
+            }
+            namedTokens(listOfNotNull(combined?.let { HeaderToken(it, HeaderTokenKind.Value) }))
+        }
         "bash", "shell" -> named(
             listOfNotNull(blank(collapsedInput)?.let { "$ $it" }),
         )
@@ -1420,8 +1601,12 @@ internal fun collapsedContainerText(toolName: String, presentation: ToolPresenta
  *  tools; the payload ([ToolPresentation.argsText]) for write/think/
  *  eval-style tools when present; else the full target line (fallback
  *  collapsed input). Facts stay in the header row, never duplicated
- *  here. */
+ *  here. Grep-family tools return "" — their single-line preview
+ *  already lives in the header row and must never restate in an
+ *  expanded Input block. */
 internal fun expandedInputText(toolName: String, presentation: ToolPresentation): String {
+    val canonical = toolIdentity(toolName).canonicalName
+    if (canonical == "grep" || canonical == "ast_grep") return ""
     if (ToolRendererRegistry.specFor(toolName).commandMode != ToolCommandMode.None &&
         presentation.fullCommand.isNotBlank()
     ) {
@@ -1662,7 +1847,10 @@ private val GREP_SKIPPED_COUNT_REGEX = Regex("""[\[(](\d+) file\(s\) skipped""")
 private val TODO_TRAILING_STATUS_REGEX =
     Regex("""\s*\[(completed|in_progress|pending|blocked)\]\s*(\([^)]*\))?\s*$""")
 private val TODO_TRAILING_PAREN_REGEX =
-    Regex("""\s*\((in progress|blocked[^)]*|dropped)\)\s*$""")
+    Regex("""\s*\((in progress|pending|blocked[^)]*|dropped)\)\s*$""")
+private val TODO_BLOCKED_PAREN_NOTE_REGEX = Regex("""\s*\(blocked:\s*([^)]+)\)\s*$""")
+private val TODO_BLOCKED_BRACKET_NOTE_REGEX = Regex("""\s*\[blocked\]\s*\(([^)]+)\)\s*$""")
+private val TODO_STATUS_TAG_REGEX = Regex("""\s*\[(completed|in_progress|pending|blocked)\]""")
 private val ROMAN_ITEM_PREFIX_REGEX = Regex("""^[IVXLCDM]+\.\s""")
 private val GREP_INLINE_SKIPPED_REGEX = Regex("""\s*\(\d+ file\(s\) skipped: unreadable\)""")
 private val TODO_REMAINING_ITEMS_HEADER_REGEX = Regex("""^\s*Remaining items(\s*\(\d+\))?\s*:.*$""")
@@ -1956,8 +2144,10 @@ internal fun todoCountsOf(
 }
 
 /** Todo body line with tree glyphs (`├─`/`└─`), a leading checkbox
- *  (`[ ]`/`[x]`) and a leading state glyph removed: the body renders
- *  [TodoStatusIcon] per row, so raw markers would duplicate it.
+ *  (`[ ]`/`[x]`), a leading state glyph and any textual status
+ *  marker (`[in_progress]`, `(in progress)`, …) removed: the body
+ *  renders [TodoStatusIcon] per row (icons only), so status words
+ *  would duplicate it. A blocked note survives as `— <note>`.
  *  Roman phase numbers and the remaining text stay verbatim. */
 internal fun todoDisplayLine(line: String): String {
     var text = line.trim()
@@ -1974,7 +2164,12 @@ internal fun todoDisplayLine(line: String): String {
     }.trimStart()
     val glyphs = if (hadTreePrefix) "●○■□☑☒✓✔!—" else "●○■□☑☒✓✔—"
     val first = text.firstOrNull()
-    return if (first != null && first in glyphs) text.drop(1).trimStart() else text
+    if (first != null && first in glyphs) text = text.drop(1).trimStart()
+    TODO_BLOCKED_BRACKET_NOTE_REGEX.replace(text) { " — ${it.groupValues[1].trim()}" }.let { text = it }
+    TODO_BLOCKED_PAREN_NOTE_REGEX.replace(text) { " — ${it.groupValues[1].trim()}" }.let { text = it }
+    text = text.replace(TODO_TRAILING_STATUS_REGEX, "")
+    text = text.replace(TODO_TRAILING_PAREN_REGEX, "")
+    return text.replace(TODO_STATUS_TAG_REGEX, "").trim()
 }
 
 /** [todoDisplayLine] with a leading workspace root stripped (boundary
@@ -2202,7 +2397,11 @@ private fun toolTargetSummary(toolName: String, args: Map<String, JsonValue>?): 
             val path = verbatimStringArg(args, "path")?.takeIf { it.isNotBlank() }
             if (path == null) pattern else "$pattern in $path"
         }
-        "ast_grep" -> verbatimStringArg(args, "pat", "pattern")
+        "ast_grep" -> {
+            val pattern = verbatimStringArg(args, "pat", "pattern") ?: return null
+            val path = verbatimStringArg(args, "path")?.takeIf { it.isNotBlank() }
+            if (path == null) pattern else "$pattern in $path"
+        }
         "web_search" -> verbatimStringArg(args, "query")
         "ask" -> ((args["questions"] as? JsonValue.Arr)?.items?.firstOrNull() as? JsonValue.Obj)
             ?.entries?.get("question")?.let { it as? JsonValue.Str }?.value?.takeIf { it.isNotBlank() }
@@ -2498,6 +2697,12 @@ private fun targetLinePresentation(
     collapsedInput: String,
 ): String {
     if (toolName == "ast_edit") {
+        // Input preview is the pattern (like other tools), not the
+        // target filename; paths are only a fallback when no
+        // pattern arg is present.
+        val pattern = verbatimStringArg(args, "pat", "pattern", "query")
+            ?.trim()?.takeIf { it.isNotEmpty() }
+        if (pattern != null) return pattern
         val paths = (args?.get("paths") as? JsonValue.Arr)?.items
             ?.mapNotNull { (it as? JsonValue.Str)?.value?.trim()?.takeIf { path -> path.isNotEmpty() } }
             .orEmpty()
@@ -2779,17 +2984,13 @@ internal fun toolDetailsFailed(tool: ToolRun): Boolean =
  *   true `cancelled`, and persistent state (`persistent` true, or
  *   `stateless` false with no `persistent` field) as `persistent`;
  *   plain `stateless: true` is the default and renders nothing.
- * - read: `notes` count (`1 note` / `N notes`).
  * - edit (batch): `failedIndex`/`failed_index` (`failed @N`,
- *   1-based) and nonzero `appliedCount`/`applied_count`
- *   (`applied N`).
+ *   1-based).
  * - apply_patch / resolve / write: nonempty `failed` array
- *   (`failed N`) and nonempty `applied` array (`applied N`).
- * - ast_edit: `parseErrorsTotal`/`parse_errors_total` (else
- *   `parseErrors`/`parse_errors` array size; `N parse error(s)`)
- *   and nonzero `totalReplacements`/`total_replacements`
- *   (`N replacement(s)`). Staged `applied: false` is the rail
- *   signal, not an applied indicator.
+ *   (`failed N`).
+ * Service-bookkeeping fields (applied counts, replacement
+ *   counts, note counts, parse-error counts) are never facts:
+ *   counts live in header meta only.
  * Every other tool, or unparseable/absent details: empty.
  */
 internal fun detailsFactsOf(
@@ -2849,20 +3050,10 @@ internal fun detailsFactsOf(
                 facts += labels.persistent
             }
         }
-        "read" -> {
-            val notes = root.arrayFieldOf("notes")?.size ?: when (val value = root.fieldOf("notes")) {
-                is JsonValue.Str -> if (value.value.isNotBlank()) 1 else null
-                else -> null
-            }
-            if (notes != null && notes > 0) {
-                facts += labels.notes(notes)
-            }
-        }
+        "read" -> Unit
         "edit" -> {
             val failedIndex = root.longFieldOf("failedIndex", "failed_index")
             if (failedIndex != null) facts += labels.failedAt(failedIndex + 1)
-            val appliedCount = root.longFieldOf("appliedCount", "applied_count")
-            if (appliedCount != null && appliedCount > 0L) facts += labels.appliedCount(appliedCount)
         }
         "apply_patch", "resolve", "write" -> {
             // Flat engine shapes first, then the nested
@@ -2870,20 +3061,8 @@ internal fun detailsFactsOf(
             // [xdDetailsArrayOf]): same counts either way.
             val failed = xdFailedCountOf(root)
             if (failed > 0) facts += labels.failedCount(failed.toLong())
-            val applied = xdDetailsArrayOf(root, "applied")?.size ?: 0
-            if (applied > 0) facts += labels.appliedCount(applied.toLong())
         }
-        "ast_edit" -> {
-            val parseTotal = root.longFieldOf("parseErrorsTotal", "parse_errors_total")
-                ?: root.arrayFieldOf("parseErrors", "parse_errors")?.size?.toLong()
-            if (parseTotal != null && parseTotal > 0L) {
-                facts += labels.parseErrors(parseTotal)
-            }
-            val replacements = root.longFieldOf("totalReplacements", "total_replacements")
-            if (replacements != null && replacements > 0L) {
-                facts += labels.replacements(replacements)
-            }
-        }
+        "ast_edit" -> Unit
         else -> Unit
     }
     return facts
@@ -2959,13 +3138,16 @@ internal fun headerDeclaredArgKeys(
     }
 }
 
-/** Write result is an engine sentence (`Successfully wrote N bytes to
- *  {path}`): the path is already in the header, so drop the sentence
- *  line and keep any following lines. Single-line results become "". */
+/** Write result is engine prose (`Successfully wrote N bytes to
+ *  {path}`, resolution service sentences): the path is already in
+ *  the header, so drop the success/service lines and keep any
+ *  following body lines. Single-line results become "". */
 internal fun stripWriteSuccessSentence(text: String): String {
     val lines = text.lineSequence().toList()
-    if (lines.isEmpty() || !lines.first().startsWith("Successfully wrote ")) return text
-    return lines.drop(1).joinToString("\n")
+    if (lines.isEmpty()) return text
+    val rest = if (lines.first().startsWith("Successfully wrote ")) lines.drop(1) else lines
+    val kept = rest.filterNot(::isServiceProseLine)
+    return kept.dropWhile { it.isBlank() }.dropLastWhile { it.isBlank() }.joinToString("\n")
 }
 
 private val READ_SNAPSHOT_HEADER_REGEX = Regex("""^\[([^#\]]+)#([^\]]+)\]\s*$""")

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -99,7 +100,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
-import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import dev.aragent.core.ui.AragentAlpha
@@ -493,7 +493,8 @@ internal fun UnifiedBlockCard(
     headerIconTint: Color = Color.Unspecified,
     titleItalic: Boolean = false,
     titleColor: Color = Color.Unspecified,
-    headerExtra: @Composable () -> Unit = {},
+    headerExtra: @Composable RowScope.() -> Unit = {},
+    headerExtraWeighted: Boolean = false,
     factsText: String? = null,
     factsColor: Color? = null,
     expandStateDescription: String? = null,
@@ -570,7 +571,7 @@ internal fun UnifiedBlockCard(
                 Box(modifier = Modifier.weight(1f)) {
                     collapsedInput.invoke()
                 }
-            } else {
+            } else if (!headerExtraWeighted) {
                 Spacer(modifier = Modifier.weight(1f))
             }
             if (hasExpandable) {
@@ -709,10 +710,10 @@ internal fun TextBlockBody(
 
 /** One Output slot: [BlockSlot] (Output) + [ScrollableBlockBody]
  *  around arbitrary expanded content (diff, grep groups, todo list,
- *  ask answers, …). Inside a flat body ([LocalBlockFlatBody]) the slot
- *  paints transparent unless an explicit [containerFill] is passed, so
- *  no rounded/gray output box covers the nested body rail. The viewer
- *  button draws top-end only when the content overflows. */
+ *  ask answers, …). The slot paints the visible tonal
+ *  `surfaceContainerHigh` background by default (callers pass
+ *  [containerFill] transparent explicitly). The viewer button
+ *  draws top-end only when the content overflows. */
 @Composable
 internal fun OutputBlockSlot(
     modifier: Modifier = Modifier,
@@ -727,12 +728,7 @@ internal fun OutputBlockSlot(
     content: @Composable () -> Unit,
 ) {
     val spacing = LocalAragentSpacingTokens.current
-    val flatBody = LocalBlockFlatBody.current
-    val slotFill = containerFill ?: if (flatBody) {
-        Color.Transparent
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    }
+    val slotFill = containerFill ?: MaterialTheme.colorScheme.surfaceContainerHigh
     val fadeColor = if (slotFill == Color.Transparent) {
         MaterialTheme.colorScheme.background
     } else {
@@ -762,9 +758,12 @@ internal fun OutputBlockSlot(
     }
 }
 
-/** Colored ASCII diff stats text (`+A/-R`); renders nothing at zero. */
+/** Colored diff stats text (`+N/-M`); renders nothing at zero. */
 @Composable
-internal fun DiffStatsText(stats: DiffStats, modifier: Modifier = Modifier) {
+internal fun DiffStatsText(
+    stats: DiffStats,
+    modifier: Modifier = Modifier,
+) {
     if (stats.added <= 0 && stats.removed <= 0) return
     val syntax = LocalToolSyntaxColors.current
     Text(
@@ -843,18 +842,14 @@ internal fun StartTruncatingPathText(path: String, modifier: Modifier = Modifier
     }
 }
 
-/** Edit path row (single + per-file): start-truncated path, diff
- *  stats attached at the right inside the same container, and a
- *  48dp diff expand button (chevron). The path text itself never
- *  expands. */
+/** Edit file-head row (prototype `.file-head`): start-truncated
+ *  path left, diff stats right. No chevron of its own — the
+ *  card header chevron is the only toggle. */
 @Composable
 internal fun EditPathRow(
     path: String,
     stats: DiffStats,
-    expanded: Boolean,
-    onToggle: () -> Unit,
     modifier: Modifier = Modifier,
-    showToggle: Boolean = true,
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -863,19 +858,6 @@ internal fun EditPathRow(
     ) {
         StartTruncatingPathText(path = path, modifier = Modifier.weight(1f))
         DiffStatsText(stats = stats)
-        if (showToggle) {
-            val toggleDescription = stringResource(
-                if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details,
-            )
-            IconButton(
-                onClick = onToggle,
-                modifier = Modifier
-                    .size(LocalAragentDimensTokens.current.touchTarget)
-                    .semantics { contentDescription = toggleDescription },
-            ) {
-                ChevronGlyph(expanded = expanded)
-            }
-        }
     }
 }
 
@@ -901,10 +883,7 @@ fun ToolExecutionCard(
     var showReadFull by rememberSaveable(tool.id + "-read") { mutableStateOf(false) }
     var diffDialogPath by rememberSaveable(tool.id + "-diffpath") { mutableStateOf<String?>(null) }
     var diffWrap by rememberSaveable(tool.id + "-diffwrap") { mutableStateOf(true) }
-    var collapsedEditFiles by rememberSaveable(
-        stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
-        key = tool.id + "-files-collapsed",
-    ) { mutableStateOf(emptySet()) }
+    var writeFullContent by rememberSaveable(tool.id + "-writefull") { mutableStateOf<String?>(null) }
     var diffGapExpanded by remember(tool.id) { mutableStateOf<Map<Int, Int>>(emptyMap()) }
     // Failed styling keys on the presentation below (error flag or
     // details-derived failure); benign-skip logic stays in
@@ -955,6 +934,7 @@ fun ToolExecutionCard(
     LaunchedEffect(tool.id, expanded) { expansionReporter?.invoke(tool.id, expanded) }
     val syntax = LocalToolSyntaxColors.current
     val stripeColors = LocalAragentStripeColors.current
+    val spacing = LocalAragentSpacingTokens.current
     val copyText = rememberClipboardCopy()
     val spec = ToolRendererRegistry.specFor(canonicalToolName)
     val displayName = toolDisplayName(canonicalToolName)
@@ -964,6 +944,32 @@ fun ToolExecutionCard(
     val isEditFamily = spec.bodyKind == ToolBodyKind.DiffEdit || spec.bodyKind == ToolBodyKind.AstEdit
     val useMultiEdit = presentation.editFiles.size > 1 ||
         (spec.bodyKind == ToolBodyKind.AstEdit && presentation.editFiles.isNotEmpty())
+    val isWriteMulti = canonicalToolName == "write" && presentation.xdDevice == null &&
+        presentation.writeFiles.size > 1
+    val isSingleWrite = canonicalToolName == "write" && presentation.xdDevice == null && !isWriteMulti
+    val singleWritePath = presentation.writeFiles.firstOrNull()?.path
+        ?.takeIf { it.isNotBlank() }
+        ?: presentation.collapsedInput.trim()
+    val writeContent = presentation.argsText.ifBlank { presentation.primaryText }.takeIf { it.isNotBlank() }
+    val writeStats = remember(
+        presentation.writeFiles,
+        presentation.diffLines,
+        presentation.detailsDiffPresent,
+    ) {
+        val backendDiff = presentation.diffLines
+        if (isSingleWrite && presentation.detailsDiffPresent) {
+            if (backendDiff.isNullOrEmpty()) DiffStats(0, 0) else diffStatsOf(backendDiff)
+        } else {
+            presentation.writeFiles.fold(DiffStats(0, 0)) { acc, file ->
+                val fileStats = file.diffLines?.takeIf { it.isNotEmpty() }?.let { diffStatsOf(it) }
+                    ?: DiffStats(
+                        added = if (file.content.isEmpty()) 0 else splitVerbatimLines(file.content).size,
+                        removed = 0,
+                    )
+                DiffStats(acc.added + fileStats.added, acc.removed + fileStats.removed)
+            }
+        }
+    }
     val overallStats = diffStatsOf(presentation.diffLines)
     val multiStats = if (useMultiEdit) {
         val summed = presentation.editFiles.fold(DiffStats(0, 0)) { acc, file ->
@@ -973,8 +979,12 @@ fun ToolExecutionCard(
     } else {
         overallStats
     }
-    val singleEditPath = presentation.collapsedInput.ifBlank {
-        presentation.targetLine.substringBefore("; ").substringBefore(" (+").trim()
+    val singleEditPath = if (canonicalToolName == "ast_edit") {
+        presentation.targetLine.ifBlank { presentation.collapsedInput }
+    } else {
+        presentation.collapsedInput.ifBlank {
+            presentation.targetLine.substringBefore("; ").substringBefore(" (+").trim()
+        }
     }
     val collapsedText = collapsedContainerText(canonicalToolName, presentation)
     val expandedText = expandedInputText(canonicalToolName, presentation)
@@ -998,7 +1008,9 @@ fun ToolExecutionCard(
         failed -> MaterialTheme.colorScheme.error
         else -> syntax.title
     }
-    val headerTitle = presentation.headerName.removeSuffix(":").ifBlank { displayName }
+    val writeHeader = canonicalToolName == "write" && presentation.xdDevice == null
+    val headerTitle = presentation.headerName.removeSuffix(":").ifBlank { displayName } +
+        if (writeHeader) ":" else ""
     // Compact header meta restored from the pre-unification header:
     // Meta tokens (glob count, grep matches/skipped labels) plus any
     // Value token the collapsed container does not already show
@@ -1094,10 +1106,13 @@ fun ToolExecutionCard(
     val hasOutput = (when {
         isAsk -> presentation.primaryText.isNotBlank()
         failed -> errorText.isNotBlank()
+        isWriteMulti -> false
         useMultiEdit -> presentation.editFiles.isNotEmpty() || preDiffText != null
         !presentation.diffLines.isNullOrEmpty() -> true
         presentation.grepGroups.isNotEmpty() -> true
         isRead -> readTargetLines.isNotEmpty() || readErrorLines.isNotEmpty()
+        isSingleWrite -> (!presentation.detailsDiffPresent && writeContent != null) ||
+            !presentation.diffLines.isNullOrEmpty()
         presentation.primaryText.isNotEmpty() -> true
         preDiffText != null -> true
         else -> false
@@ -1110,12 +1125,11 @@ fun ToolExecutionCard(
         EditPathRow(
             path = singleEditPath,
             stats = overallStats,
-            expanded = expanded,
-            onToggle = { expanded = !expanded },
         )
     }
     val collapsedInputContent: (@Composable () -> Unit)? = when {
-        isRead || isTodo || useMultiEdit -> null
+        isTodo || isRead || useMultiEdit -> null
+        isWriteMulti || isSingleWrite -> null
         isEditFamily -> editPathRow
         collapsedText.isNotBlank() -> ({
             if (canonicalToolName == "write") {
@@ -1129,26 +1143,62 @@ fun ToolExecutionCard(
     val expandedInputContent: (@Composable () -> Unit)? = when {
         useMultiEdit -> null
         isEditFamily -> editPathRow
-        hasGenericInput && expandedText.isNotBlank() -> ({
+        isWriteMulti -> ({
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Expanded write keeps its filename visible like Edit
-                // (the collapsed slot is hidden while expanded).
-                if (canonicalToolName == "write" && expandedText != collapsedText) {
-                    StartTruncatingPathText(
-                        path = collapsedText.ifBlank { presentation.targetLine },
-                    )
+                presentation.writeFiles.forEachIndexed { index, file ->
+                    if (index > 0) {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50),
+                            thickness = 1.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        BlockSlot(role = BlockRole.Input) {
+                            StartTruncatingPathText(path = file.path)
+                        }
+                        val fileLines = writeFileDiffLines(file)
+                        if (fileLines.isNotEmpty()) {
+                            OutputBlockSlot(
+                                truncated = tool.truncated,
+                                followTail = tool.running,
+                                initialScrollToBottom = tool.running,
+                                viewerContentDescription = viewerDescription,
+                                onViewerClick = { writeFullContent = file.content },
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    DiffLinesView(lines = fileLines.take(WRITE_DIFF_VISIBLE_LINES))
+                                    if (fileLines.size > WRITE_DIFF_VISIBLE_LINES) {
+                                        Text(
+                                            text = stringResource(
+                                                R.string.tool_more_lines,
+                                                fileLines.size - WRITE_DIFF_VISIBLE_LINES,
+                                            ),
+                                            style = AragentMono.label,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            softWrap = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                TextBlockBody(
-                    text = expandedText,
-                    color = syntax.output,
-                    markdown = inputMarkdown,
-                    fontStyle = if (spec.titleItalic) FontStyle.Italic else FontStyle.Normal,
-                    followTail = tool.running,
-                    initialScrollToBottom = tool.running,
-                    viewerContentDescription = viewerDescription,
-                    onViewerClick = { showInputFull = true },
-                )
             }
+        })
+        isSingleWrite -> null
+        hasGenericInput && expandedText.isNotBlank() -> ({
+            TextBlockBody(
+                text = expandedText,
+                color = MaterialTheme.colorScheme.onSurface,
+                markdown = inputMarkdown,
+                fontStyle = if (spec.titleItalic) FontStyle.Italic else FontStyle.Normal,
+                followTail = tool.running,
+                initialScrollToBottom = tool.running,
+                viewerContentDescription = viewerDescription,
+                onViewerClick = { showInputFull = true },
+            )
         })
         else -> null
     }
@@ -1175,7 +1225,7 @@ fun ToolExecutionCard(
                                     }
                             },
                             style = AragentMono.label,
-                            color = syntax.output,
+                            color = MaterialTheme.colorScheme.onSurface,
                             softWrap = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -1203,22 +1253,20 @@ fun ToolExecutionCard(
                             Text(
                                 text = preDiffText,
                                 style = AragentMono.label,
-                                color = syntax.output,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 softWrap = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }
                     presentation.editFiles.forEachIndexed { fileIndex, file ->
-                        val fileExpanded = editFileExpanded(file.path, collapsedEditFiles)
                         val fileLines = file.diffLines
                         val fileLineNumbers = remember(fileLines) { diffLineNumbers(fileLines.orEmpty()) }
-                        val fileStaged = showsStagedDiffRail(presentation.isStaged, fileLines)
-                        // Flat file sections: a 1dp divider between files,
-                        // no per-file card/border (double rounded boxes).
-                        // The staged rail stays on the diff slot below:
-                        // straight 3dp on neutral surfaceContainerLow,
-                        // unclipped in the flat body.
+                        // Per-file sections in one flat body: a 1dp divider
+                        // between files, path row without a second chevron
+                        // (the header chevron toggles the whole card), and
+                        // the diff in its own tonal output container with
+                        // only the standard green/red row stripes.
                         if (fileIndex > 0) {
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50),
@@ -1236,25 +1284,17 @@ fun ToolExecutionCard(
                                 EditPathRow(
                                     path = file.path,
                                     stats = file.stats,
-                                    expanded = fileExpanded,
-                                    onToggle = {
-                                        collapsedEditFiles = collapsedEditFilesAfter(
-                                            collapsedEditFiles,
-                                            file.path,
-                                            expanded = !fileExpanded,
-                                        )
-                                    },
-                                    showToggle = !fileLines.isNullOrEmpty(),
                                 )
                             }
-                            if (fileExpanded && !fileLines.isNullOrEmpty()) {
+                            if (!fileLines.isNullOrEmpty()) {
+                                val fileStaged = showsStagedDiffRail(presentation.isStaged, fileLines)
                                 OutputBlockSlot(truncated = tool.truncated,
                                     viewerContentDescription = viewerDescription,
                                     onViewerClick = { diffDialogPath = file.path },
                                     containerFill = if (fileStaged) {
                                         MaterialTheme.colorScheme.surfaceContainerLow
                                     } else {
-                                        Color.Transparent
+                                        null
                                     },
                                     leadingRailColor = if (fileStaged) {
                                         stripeColors.staged
@@ -1279,7 +1319,7 @@ fun ToolExecutionCard(
                             Text(
                                 text = preDiffText,
                                 style = AragentMono.label,
-                                color = syntax.output,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 softWrap = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -1324,7 +1364,7 @@ fun ToolExecutionCard(
                                 groups = presentation.grepGroups,
                                 trailer = presentation.grepTrailer,
                                 query = presentation.grepQuery,
-                                color = syntax.output,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 searchPath = presentation.grepPath,
                             )
                             val totalMatches = presentation.grepGroups.sumOf { it.matches.size }
@@ -1352,7 +1392,7 @@ fun ToolExecutionCard(
                                 Text(
                                     text = line,
                                     style = AragentMono.label,
-                                    color = syntax.output,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     softWrap = true,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
@@ -1378,9 +1418,35 @@ fun ToolExecutionCard(
                     ) {
                         TodoBodyView(
                             presentation = presentation,
-                            color = syntax.output,
+                            color = MaterialTheme.colorScheme.onSurface,
                             dialogTitle = outputTitle,
                         )
+                    }
+                }
+                isSingleWrite && !presentation.detailsDiffPresent && writeContent != null -> {
+                    val content = writeContent
+                    val writeLines = writeAddedLines(content)
+                    OutputBlockSlot(truncated = tool.truncated,
+                        followTail = tool.running,
+                        initialScrollToBottom = tool.running,
+                        viewerContentDescription = viewerDescription,
+                        onViewerClick = { writeFullContent = content },
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            DiffLinesView(lines = writeLines.take(WRITE_DIFF_VISIBLE_LINES))
+                            if (writeLines.size > WRITE_DIFF_VISIBLE_LINES) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.tool_more_lines,
+                                        writeLines.size - WRITE_DIFF_VISIBLE_LINES,
+                                    ),
+                                    style = AragentMono.label,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    softWrap = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
                     }
                 }
                 presentation.primaryText.isNotEmpty() -> {
@@ -1393,7 +1459,7 @@ fun ToolExecutionCard(
                         Text(
                             text = presentation.primaryText,
                             style = AragentMono.label,
-                            color = syntax.output,
+                            color = MaterialTheme.colorScheme.onSurface,
                             softWrap = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -1419,11 +1485,9 @@ fun ToolExecutionCard(
     }
     Box(modifier = Modifier.fillMaxWidth()) {
         UnifiedBlockCard(
-            // Flat model everywhere (in-list and standalone alike): no
-            // outer rounded card/border/fill; the expanded body carries
-            // the straight nested rail (error rail when failed, else the
-            // neutral transcript rail). Failed tools signal via red
-            // title/icon + error rail, never a full red border.
+            // Prototype rail chrome: transparent card, no outer
+            // border; the straight nested body rail is neutral,
+            // red on error (error border sits on the output slot).
             borderColor = MaterialTheme.colorScheme.outlineVariant,
             bordered = false,
             containerFill = null,
@@ -1438,6 +1502,7 @@ fun ToolExecutionCard(
             titleColor = titleColor,
             factsText = factsText,
             factsColor = syntax.meta,
+            headerExtraWeighted = writeHeader,
             headerExtra = {
                 when {
                     isRead && readTargetLines.isNotEmpty() -> {
@@ -1454,6 +1519,42 @@ fun ToolExecutionCard(
                             maxLines = 1,
                         )
                     }
+                    isSingleWrite -> {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                        ) {
+                            if (singleWritePath.isNotBlank()) {
+                                StartTruncatingPathText(
+                                    path = singleWritePath,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            DiffStatsText(stats = writeStats)
+                        }
+                    }
+                    isWriteMulti -> {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                        ) {
+                            Text(
+                                text = pluralStringResource(
+                                    R.plurals.tool_read_files_count,
+                                    presentation.writeFiles.size,
+                                    presentation.writeFiles.size,
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                softWrap = false,
+                                overflow = TextOverflow.Clip,
+                                maxLines = 1,
+                            )
+                            DiffStatsText(stats = writeStats)
+                        }
+                    }
                     useMultiEdit -> {
                         Text(
                             text = stringResource(R.string.tool_edit_modified_count, presentation.editFiles.size),
@@ -1463,7 +1564,9 @@ fun ToolExecutionCard(
                             overflow = TextOverflow.Clip,
                             maxLines = 1,
                         )
-                        DiffStatsText(stats = multiStats)
+                        DiffStatsText(
+                            stats = multiStats,
+                        )
                     }
                     isTodo -> {
                         val progress = todoHeaderProgress(presentation.todoCounts)
@@ -1514,6 +1617,9 @@ fun ToolExecutionCard(
         }
         if (showInputFull && expandedText.isNotBlank()) {
             FullTextDialog(title = inputTitle, text = expandedText, markdown = inputMarkdown) { showInputFull = false }
+        }
+        writeFullContent?.let { content ->
+            FullTextDialog(title = inputTitle, text = content, markdown = false) { writeFullContent = null }
         }
         if (showOutputFull && outputFullText.isNotBlank()) {
             FullTextDialog(title = outputTitle, text = outputFullText, markdown = false) { showOutputFull = false }
@@ -1874,6 +1980,7 @@ private fun TodoBodyView(
     val visibleLines = visibleVerbatimLines(allLines, keepTail = true, cap = TOOL_INLINE_LINE_CAP)
     var showFull by remember(presentation.primaryText) { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxWidth()) {
+        // Top counter: icons + numbers only, no status words.
         presentation.todoCounts?.let { counts ->
             FlowRow(
                 modifier = Modifier.fillMaxWidth().padding(bottom = spacing.xs),
@@ -1891,7 +1998,7 @@ private fun TodoBodyView(
                         modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                     )
                     Text(
-                        text = stringResource(R.string.tool_todo_active_count, counts.active),
+                        text = counts.active.toString(),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         softWrap = false,
@@ -1899,16 +2006,21 @@ private fun TodoBodyView(
                         overflow = TextOverflow.Clip,
                     )
                 }
-                // Blocked is separate from active (in-progress) above.
                 if (counts.blocked > 0) {
-                    Text(
-                        text = stringResource(R.string.tool_todo_blocked_count, counts.blocked),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.error,
-                        softWrap = false,
-                        maxLines = 1,
-                        overflow = TextOverflow.Clip,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
+                    ) {
+                        TodoStatusIcon(status = "blocked")
+                        Text(
+                            text = counts.blocked.toString(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            softWrap = false,
+                            maxLines = 1,
+                            overflow = TextOverflow.Clip,
+                        )
+                    }
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1921,7 +2033,7 @@ private fun TodoBodyView(
                         modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                     )
                     Text(
-                        text = stringResource(R.string.tool_todo_upcoming_count, counts.upcoming),
+                        text = counts.upcoming.toString(),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         softWrap = false,
@@ -1940,7 +2052,7 @@ private fun TodoBodyView(
                         modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                     )
                     Text(
-                        text = stringResource(R.string.tool_todo_done_count, counts.done),
+                        text = counts.done.toString(),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         softWrap = false,
@@ -1950,15 +2062,24 @@ private fun TodoBodyView(
                 }
             }
         }
+        // Icons only per row: status is carried by [TodoStatusIcon]
+        // (completed struck green, in-progress foreground semibold,
+        // blocked error with its note suffix, pending dim) — no
+        // textual status words in the body.
         visibleLines.forEach { line ->
             val state = todoLineState(line, presentation.todoBeforeDoneTitles)
+            val statusString = todoIconStatus(line, state)
             val lineColor = when {
                 isTodoErrorLine(line) -> color
-                state == TodoLineState.DoneBefore || state == TodoLineState.Pending -> dimmedColor
-                state == TodoLineState.DoneJustNow -> successColor
+                statusString == "blocked" -> MaterialTheme.colorScheme.error
+                state == TodoLineState.DoneBefore || state == TodoLineState.DoneJustNow -> successColor
+                statusString == "in_progress" -> color
+                state == TodoLineState.Pending -> dimmedColor
                 else -> color
             }
-            val statusString = todoIconStatus(line, state)
+            val struck = !isTodoErrorLine(line) && (
+                state == TodoLineState.DoneBefore || state == TodoLineState.DoneJustNow
+                )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1966,19 +2087,18 @@ private fun TodoBodyView(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(spacing.sm),
             ) {
-                // Square/check/green-check glyphs, same set as the bar;
-                // phase-header rows (null status) render text only.
                 if (statusString != null) {
                     TodoStatusIcon(status = statusString)
                 }
                 Text(
                     text = todoDisplayText(line, workspaceRoot),
                     style = AragentMono.label.copy(
-                        textDecoration = if (!isTodoErrorLine(line) && state == TodoLineState.DoneJustNow) {
-                            TextDecoration.LineThrough
+                        fontWeight = if (statusString == "in_progress") {
+                            FontWeight.SemiBold
                         } else {
-                            TextDecoration.None
+                            FontWeight.Normal
                         },
+                        textDecoration = if (struck) TextDecoration.LineThrough else TextDecoration.None,
                     ),
                     color = lineColor,
                     softWrap = true,
@@ -2075,12 +2195,12 @@ private fun GrepGroupsView(
     }
 }
 
-/** Todo status glyph (user QA): hollow square = pending, hollow square
- *  with a filled center dot = in-progress (bright, distinct from the
- *  checked states), GREEN square+check = completed. Blocked keeps the
- *  error `!` in a square frame via CheckBoxOutline tinted error;
- *  abandoned dims the outline. Single source for the todo floating bar
- *  and the todo tool-card body. */
+/** Todo status glyph (icons only, no status words): hollow square
+ *  = pending, hollow square with a filled center dot = in-progress
+ *  (foreground), GREEN square+check = completed. Blocked keeps
+ *  the `!` in a square frame tinted error; abandoned dims the
+ *  outline. Single source for the todo floating bar and
+ *  the todo tool-card body. */
 @Composable
 fun TodoStatusIcon(status: String, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
@@ -2524,10 +2644,10 @@ private fun DiffLinesView(
 }
 
 /** Diff-first preview body for a pending tool call (approval card):
- *  synthesized diff when the args describe an edit, else the raw args
- *  under an Arguments label with copy action. Both forms sit on a
- *  tonal [Surface]: diffs in an Output slot alone, raw args in an
- *  Input label slot + Output slot, so the body wraps, scrolls within
+ *  synthesized diff when the args describe an edit, else the raw
+ *  args under a label with copy action. Both forms sit on a tonal
+ *  [Surface] in ONE output container (never an Input+Output label
+ *  pair for the same payload), so the body wraps, scrolls within
  *  [LocalBlockMaxHeight], and offers the shared full-view viewer. */
 @Composable
 fun ApprovalArgsPreview(
@@ -2570,46 +2690,47 @@ fun ApprovalArgsPreview(
                 DiffLinesView(lines = lines.orEmpty())
             }
         } else {
-            BlockSlot(role = BlockRole.Input) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (args.isNotEmpty()) {
-                        AragentCopyButton(
-                            text = args,
-                            contentDescription = copyDescription,
+            OutputBlockSlot(
+                viewerContentDescription = viewerDescription,
+                onViewerClick = { showFull = true },
+                nestedScrollGate = false,
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
                         )
+                        if (args.isNotEmpty()) {
+                            AragentCopyButton(
+                                text = args,
+                                contentDescription = copyDescription,
+                            )
+                        }
                     }
-                }
-            }
-            if (args.isNotEmpty()) {
-                OutputBlockSlot(
-                    viewerContentDescription = viewerDescription,
-                    onViewerClick = { showFull = true },
-                    nestedScrollGate = false,
-                ) {
                     // Args render as markdown (user QA); ask keeps the
                     // verbatim mono preview. Both wrap by width and
                     // scroll vertically in the shared bounded body —
                     // no horizontal scroll in tool containers (§1.1).
-                    if (!markdown) {
-                        SelectionContainer {
-                            Text(
-                                text = args,
-                                style = AragentMono.body,
-                                softWrap = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                    if (args.isNotEmpty()) {
+                        if (!markdown) {
+                            SelectionContainer {
+                                Text(
+                                    text = args,
+                                    style = AragentMono.body,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    softWrap = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        } else {
+                            MarkdownText(text = args, modifier = Modifier.fillMaxWidth())
                         }
-                    } else {
-                        MarkdownText(text = args, modifier = Modifier.fillMaxWidth())
                     }
                 }
             }
