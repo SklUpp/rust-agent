@@ -819,6 +819,14 @@
  
  package pluginhost
  
+--- orig/internal/pluginhost/loader_v2_native.go	2026-12-08 04:09:09.240868043 +0500
++++ new/internal/pluginhost/loader_v2_native.go	2026-12-09 17:17:03.962069938 +0500
+@@ -1,4 +1,4 @@
+-//go:build windows || (cgo && (linux || darwin || freebsd))
++//go:build windows || (cgo && ((linux && !android) || darwin || freebsd))
+ 
+ package pluginhost
+ 
 --- orig/internal/pluginhost/shadow.go	2026-12-08 04:09:09.248868043 +0500
 +++ new/internal/pluginhost/shadow.go	2026-12-09 17:17:03.970069938 +0500
 @@ -1,4 +1,4 @@
