@@ -39,6 +39,18 @@ fn usage_count_any(object: &Map<String, Value>, keys: &[&str]) -> Option<u64> {
 	keys.iter().find_map(|key| usage_count(object, key))
 }
 
+/// First-positive count over several spellings (OMP
+/// `firstPositiveNumber`): a defined zero in an early spelling must
+/// not shadow a positive count in a later one; presence (including
+/// a zero) is preserved when every spelling reports zero.
+fn usage_count_first_positive(object: &Map<String, Value>, keys: &[&str]) -> Option<u64> {
+	keys
+		.iter()
+		.filter_map(|key| usage_count(object, key))
+		.find(|value| *value > 0)
+		.or_else(|| usage_count_any(object, keys))
+}
+
 fn nested_usage_count(object: &Map<String, Value>, details_key: &str, field: &str) -> Option<u64> {
 	object
 		.get(details_key)
@@ -134,8 +146,23 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 		.flatten()
 		.find(|value| *value > 0)
 		.or_else(|| cache_read_candidates.iter().copied().flatten().next());
-	let write_detail = nested_usage_count(usage, "prompt_tokens_details", "cache_write_tokens")
-		.or_else(|| nested_usage_count(usage, "input_tokens_details", "cache_write_tokens"));
+	// Detail-carried write counters come in two spellings per details
+	// object (`cache_write_tokens`, and the Anthropic-dialect
+	// `cache_creation_tokens` CPA's own translators accept at
+	// openai_claude_response.go:1045 / codex_claude_response.go:921).
+	// First-positive across all four, presence (incl. zero) preserved.
+	let write_detail_candidates = [
+		nested_usage_count(usage, "prompt_tokens_details", "cache_write_tokens"),
+		nested_usage_count(usage, "prompt_tokens_details", "cache_creation_tokens"),
+		nested_usage_count(usage, "input_tokens_details", "cache_write_tokens"),
+		nested_usage_count(usage, "input_tokens_details", "cache_creation_tokens"),
+	];
+	let write_detail = write_detail_candidates
+		.iter()
+		.copied()
+		.flatten()
+		.find(|value| *value > 0)
+		.or_else(|| write_detail_candidates.iter().copied().flatten().next());
 	let cache_write_top = usage_count_any(usage, &[
 		"cache_creation_input_tokens",
 		"cache_write_tokens",
@@ -228,7 +255,9 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 		.get("input_tokens_details")
 		.and_then(|value| value.as_object())
 		.is_some_and(|details| {
-			details.contains_key("cached_tokens") || details.contains_key("cache_write_tokens")
+			details.contains_key("cached_tokens")
+				|| details.contains_key("cache_write_tokens")
+				|| details.contains_key("cache_creation_tokens")
 		});
 	let subtract_caches = |value: u64| {
 		value
@@ -246,15 +275,33 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 	};
 	let parsed = ModelUsage {
 		input_tokens,
-		output_tokens: usage_count_any(usage, &[
+		// First-positive over the output spellings: a zero
+		// `completion_tokens` must not shadow a positive
+		// `output_tokens` (same rule as the prompt/cache chains).
+		output_tokens: usage_count_first_positive(usage, &[
 			"completion_tokens",
 			"output_tokens",
 			"candidatesTokenCount",
 		]),
 		cache_read_tokens,
 		cache_write_tokens,
-		reasoning_tokens: nested_usage_count(usage, "completion_tokens_details", "reasoning_tokens")
-			.or_else(|| usage_count(usage, "reasoning_tokens")),
+		// Reasoning counters: chat-completions detail, then the
+		// Responses-API detail (`output_tokens_details`, emitted by
+		// CPA at openai_openai-responses_response.go:438), then the
+		// top-level spelling — first-positive across all three.
+		reasoning_tokens: [
+			nested_usage_count(usage, "completion_tokens_details", "reasoning_tokens"),
+			nested_usage_count(usage, "output_tokens_details", "reasoning_tokens"),
+			usage_count(usage, "reasoning_tokens"),
+		]
+		.into_iter()
+		.flatten()
+		.find(|value| *value > 0)
+		.or_else(|| {
+			nested_usage_count(usage, "completion_tokens_details", "reasoning_tokens")
+				.or_else(|| nested_usage_count(usage, "output_tokens_details", "reasoning_tokens"))
+				.or_else(|| usage_count(usage, "reasoning_tokens"))
+		}),
 		ttft_ms: None,
 		duration_ms: None,
 		cost: usage_cost(usage),

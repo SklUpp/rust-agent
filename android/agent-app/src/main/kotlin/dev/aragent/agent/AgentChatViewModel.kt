@@ -405,10 +405,11 @@ class AgentChatViewModel(
         viewModelScope.launch {
             runtime.routerStartSettled.collect {
                 refreshRouterStatus()
-                fetchModelOptions().fold(
-                    onSuccess = { options -> routerSession.applyModelOptions(options) },
-                    onFailure = { /* status poll/manual refresh surface it */ },
-                )
+                // The native start settling only proves the HTTP
+                // listener is up; the provider catalog snapshot can
+                // still lag, so refetch with bounded retries instead
+                // of a single shot that wedges the picker empty.
+                routerSession.scheduleModelRefreshRetry()
             }
         }
         launchConnect()
@@ -756,6 +757,10 @@ class AgentChatViewModel(
         // timeline, superseding any pending overflow mark.
         pendingOverflowResyncSessionId = null
         askCoordinator.invalidateAsk()
+        // Same resolution as live events: recompute the percent from
+        // used/window when the engine snapshot carries no percent, so
+        // a restored session does not stuck-null the status bar.
+        val snapshotContext = contextUpdate(snapshot.context)
         _state.update {
             it.copy(
                 sessionId = header.sessionId,
@@ -783,8 +788,8 @@ class AgentChatViewModel(
                 error = null,
                 rateLimitRetryAfterMs = null,
                 rateLimitDeadlineMs = null,
-                contextPercent = snapshot.context?.percent?.toInt(),
-                contextUsedTokens = snapshot.context?.usedTokens ?: 0L,
+                contextPercent = snapshotContext?.first,
+                contextUsedTokens = snapshotContext?.second ?: 0L,
                 sessionStats = snapshot.stats?.let { stats ->
                     UiSessionStats(
                         turns = stats.turns,
@@ -1575,17 +1580,26 @@ class AgentChatViewModel(
         }
         routerSession.primeSecretCaches()
         fetchModelOptions().fold(
-            onSuccess = { options -> routerSession.applyModelOptions(options) },
+            onSuccess = { options ->
+                // An empty success here usually means the router
+                // catalog snapshot has not landed yet (connect does
+                // not wait for router readiness); retry in the
+                // background without wiping a previously loaded
+                // model list/selection.
+                if (options.isEmpty()) {
+                    routerSession.scheduleModelRefreshRetry()
+                } else {
+                    routerSession.applyModelOptions(options)
+                }
+            },
             onFailure = { failure ->
                 _state.update {
                     it.copy(
-                        models = emptyList(),
-                        modelOptions = emptyList(),
-                        model = "",
                         modelsLoading = false,
                         error = failure.message ?: "failed to load models",
                     )
                 }
+                routerSession.scheduleModelRefreshRetry()
             },
         )
         _state.update { it.copy(connected = true, userStopped = false) }

@@ -142,7 +142,7 @@ internal fun overflowProbeEligible(
 
 /** Engine percent when present, else recomputed from used/window
  *  with the engine's integer math; null when no window is known. */
-private fun resolvedContextPercent(percent: Int?, usedTokens: Long?, window: Long?): Int? =
+internal fun resolvedContextPercent(percent: Int?, usedTokens: Long?, window: Long?): Int? =
     if (percent != null || usedTokens == null || window == null || window <= 0L) {
         percent
     } else {

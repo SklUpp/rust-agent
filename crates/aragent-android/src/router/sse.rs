@@ -1189,6 +1189,71 @@ mod tests {
 		assert_eq!(zero_shadow.input_tokens, Some(200));
 	}
 
+	#[test]
+	fn parse_usage_creation_detail_spelling_and_first_positive_output_reasoning() {
+		// Anthropic-dialect detail spelling `cache_creation_tokens`
+		// (CPA accepts it at openai_claude_response.go:1045): the
+		// write counter is subtracted and reported, like
+		// `cache_write_tokens`.
+		let creation_detail = parse_usage(Some(&json!({
+			"prompt_tokens": 1000,
+			"completion_tokens": 5,
+			"prompt_tokens_details": {"cached_tokens": 800, "cache_creation_tokens": 100},
+		})))
+		.expect("creation-detail usage");
+		assert_eq!(creation_detail.cache_read_tokens, Some(800));
+		assert_eq!(creation_detail.cache_write_tokens, Some(100));
+		assert_eq!(creation_detail.input_tokens, Some(100));
+		// Same spelling inside `input_tokens_details` (Responses
+		// shape): inclusive input subtracts read+write.
+		let responses_creation = parse_usage(Some(&json!({
+			"input_tokens": 1000,
+			"output_tokens": 5,
+			"input_tokens_details": {"cached_tokens": 800, "cache_creation_tokens": 100},
+		})))
+		.expect("responses-creation usage");
+		assert_eq!(responses_creation.cache_write_tokens, Some(100));
+		assert_eq!(responses_creation.input_tokens, Some(100));
+		// Responses shape with ONLY the creation detail (no cached
+		// key): detection must still flip to inclusive subtraction,
+		// or the write count double-counts inside input.
+		let responses_creation_only = parse_usage(Some(&json!({
+			"input_tokens": 1000,
+			"output_tokens": 5,
+			"input_tokens_details": {"cache_creation_tokens": 100},
+		})))
+		.expect("responses-creation-only usage");
+		assert_eq!(responses_creation_only.cache_read_tokens, None);
+		assert_eq!(responses_creation_only.cache_write_tokens, Some(100));
+		assert_eq!(responses_creation_only.input_tokens, Some(900));
+		// First-positive output: a zero `completion_tokens` must not
+		// shadow a positive `output_tokens`.
+		let output_zero = parse_usage(Some(&json!({
+			"prompt_tokens": 10,
+			"completion_tokens": 0,
+			"output_tokens": 7,
+		})))
+		.expect("output zero-shadow usage");
+		assert_eq!(output_zero.output_tokens, Some(7));
+		// Responses-API reasoning detail spelling.
+		let reasoning_detail = parse_usage(Some(&json!({
+			"prompt_tokens": 10,
+			"completion_tokens": 12,
+			"output_tokens_details": {"reasoning_tokens": 4},
+		})))
+		.expect("reasoning-detail usage");
+		assert_eq!(reasoning_detail.reasoning_tokens, Some(4));
+		// A zero nested reasoning count must not shadow the positive
+		// top-level counter.
+		let reasoning_zero = parse_usage(Some(&json!({
+			"prompt_tokens": 10,
+			"completion_tokens": 12,
+			"completion_tokens_details": {"reasoning_tokens": 0},
+			"reasoning_tokens": 9,
+		})))
+		.expect("reasoning zero-shadow usage");
+		assert_eq!(reasoning_zero.reasoning_tokens, Some(9));
+	}
 
 	#[test]
 	fn parse_completion_json_collects_reasoning_and_usage() {

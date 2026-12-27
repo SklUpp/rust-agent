@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -45,11 +46,13 @@ class RouterSessionControllerTest {
         scope: TestScope,
         runtime: FakeRuntime,
         state: MutableStateFlow<AgentChatUiState>,
+        fetchModelOptions: suspend () -> Result<List<dev.aragent.core.chatui.ChatModelOption>> =
+            { Result.success(emptyList()) },
     ) = RouterSessionController(
         runtime = runtime,
         state = state,
         scope = scope,
-        fetchModelOptions = { Result.success(emptyList()) },
+        fetchModelOptions = fetchModelOptions,
     )
 
     private fun connectedState(
@@ -174,5 +177,221 @@ class RouterSessionControllerTest {
         assertEquals(AppDestination.Chat, state.value.destination)
         assertFalse(state.value.router.openCodeKeyPresent)
         assertEquals(0, runtime.startCalls)
+    }
+
+    @Test
+    fun modelRefreshRetryAppliesFirstNonEmptyAfterFailureAndEmpty() = runTest {
+        val runtime = FakeRuntime()
+        val state = connectedState()
+        var calls = 0
+        val option = dev.aragent.core.chatui.ChatModelOption(
+            provider = "opencode-go",
+            modelId = "m1",
+            contextWindow = 128_000L,
+        )
+        val controller = controller(this, runtime, state) {
+            calls++
+            when (calls) {
+                1 -> Result.failure(IllegalStateException("router down"))
+                2 -> Result.success(emptyList())
+                else -> Result.success(listOf(option))
+            }
+        }
+
+        controller.scheduleModelRefreshRetry()
+        advanceUntilIdle()
+
+        assertEquals(3, calls)
+        assertEquals(listOf("m1"), state.value.models)
+        assertEquals("m1", state.value.model)
+        assertFalse(state.value.modelsLoading)
+    }
+
+    @Test
+    fun modelRefreshRetryExhaustionSurfacesNoModelsError() = runTest {
+        val runtime = FakeRuntime()
+        val state = connectedState()
+        var calls = 0
+        val controller = controller(this, runtime, state) {
+            calls++
+            Result.success(emptyList())
+        }
+
+        controller.scheduleModelRefreshRetry()
+        advanceUntilIdle()
+
+        assertEquals(12, calls)
+        assertEquals(emptyList<String>(), state.value.models)
+        assertEquals(NO_MODELS_ERROR, state.value.error)
+        assertFalse(state.value.modelsLoading)
+    }
+
+    @Test
+    fun applyModelOptionsRecomputesContextPercentFromWindow() = runTest {
+        val runtime = FakeRuntime()
+        val state = MutableStateFlow(
+            AgentChatUiState(
+                connecting = false,
+                connected = true,
+                contextPercent = null,
+                contextUsedTokens = 64_000L,
+            ),
+        )
+        val controller = controller(this, runtime, state)
+
+        controller.applyModelOptions(
+            listOf(
+                dev.aragent.core.chatui.ChatModelOption(
+                    provider = "opencode-go",
+                    modelId = "m1",
+                    contextWindow = 128_000L,
+                ),
+            ),
+        )
+
+        assertEquals(50, state.value.contextPercent)
+    }
+
+    @Test
+    fun modelRefreshDelayCapsBackoff() {
+        assertEquals(1_000L, modelRefreshDelayMs(1))
+        assertEquals(3_000L, modelRefreshDelayMs(3))
+        assertEquals(5_000L, modelRefreshDelayMs(99))
+    }
+
+    @Test
+    fun providerNavigationDoesNotCancelModelRetry() = runTest {
+        val runtime = FakeRuntime()
+        val state = connectedState()
+        var calls = 0
+        val option = dev.aragent.core.chatui.ChatModelOption(
+            provider = "opencode-go",
+            modelId = "m1",
+            contextWindow = 128_000L,
+        )
+        val controller = controller(this, runtime, state) {
+            calls++
+            if (calls == 1) Result.success(emptyList()) else Result.success(listOf(option))
+        }
+
+        controller.scheduleModelRefreshRetry()
+        runCurrent()
+        assertEquals(1, calls)
+        assertTrue(state.value.modelsLoading)
+
+        // Provider-panel navigation bumps routerGeneration but must
+        // not cancel the model retry scheduled by router start.
+        controller.openProviders()
+        controller.closeProviders()
+        advanceUntilIdle()
+
+        assertEquals(2, calls)
+        assertEquals(listOf("m1"), state.value.models)
+        assertFalse(state.value.modelsLoading)
+    }
+
+    @Test
+    fun invalidateCancelsModelRetryAndClearsLoading() = runTest {
+        val runtime = FakeRuntime()
+        val state = connectedState()
+        var calls = 0
+        val controller = controller(this, runtime, state) {
+            calls++
+            Result.success(emptyList())
+        }
+
+        controller.scheduleModelRefreshRetry()
+        runCurrent()
+        assertEquals(1, calls)
+        assertTrue(state.value.modelsLoading)
+
+        controller.invalidate()
+        assertFalse(state.value.modelsLoading)
+
+        advanceUntilIdle()
+        assertEquals(1, calls)
+        assertFalse(state.value.modelsLoading)
+    }
+
+    @Test
+    fun modelRefreshRetryExhaustionKeepsPreloadedModels() = runTest {
+        val runtime = FakeRuntime()
+        val state = connectedState().also {
+            it.value = it.value.copy(models = listOf("m1"), model = "m1")
+        }
+        val controller = controller(this, runtime, state) {
+            Result.success(emptyList())
+        }
+
+        controller.scheduleModelRefreshRetry()
+        advanceUntilIdle()
+
+        assertEquals(listOf("m1"), state.value.models)
+        assertEquals("m1", state.value.model)
+        assertTrue(state.value.error != NO_MODELS_ERROR)
+        assertFalse(state.value.modelsLoading)
+    }
+
+    @Test
+    fun scheduleModelRefreshRetryDoesNothingWhenDisconnected() = runTest {
+        val runtime = FakeRuntime()
+        val state = MutableStateFlow(AgentChatUiState(connecting = false, connected = false))
+        var calls = 0
+        val controller = controller(this, runtime, state) {
+            calls++
+            Result.success(emptyList())
+        }
+
+        controller.scheduleModelRefreshRetry()
+        advanceUntilIdle()
+
+        assertEquals(0, calls)
+        assertFalse(state.value.modelsLoading)
+    }
+
+    @Test
+    fun invalidateFencesPostFetchModelResult() = runTest {
+        val runtime = FakeRuntime()
+        val state = connectedState()
+        val gate = kotlinx.coroutines.CompletableDeferred<Result<List<dev.aragent.core.chatui.ChatModelOption>>>()
+        val option = dev.aragent.core.chatui.ChatModelOption(
+            provider = "opencode-go",
+            modelId = "m1",
+            contextWindow = 128_000L,
+        )
+        val controller = controller(this, runtime, state) { gate.await() }
+
+        controller.scheduleModelRefreshRetry()
+        runCurrent()
+        assertTrue(state.value.modelsLoading)
+
+        controller.invalidate()
+        gate.complete(Result.success(listOf(option)))
+        advanceUntilIdle()
+
+        assertEquals(emptyList<String>(), state.value.models)
+        assertFalse(state.value.modelsLoading)
+    }
+
+    @Test
+    fun manualRefreshOwnsLoadingWhileRetrySchedulingIsIgnored() = runTest {
+        val runtime = FakeRuntime()
+        val state = connectedState()
+        val manualGate = kotlinx.coroutines.CompletableDeferred<Result<List<dev.aragent.core.chatui.ChatModelOption>>>()
+        val controller = controller(this, runtime, state) { manualGate.await() }
+
+        controller.refreshModels()
+        runCurrent()
+        assertTrue(state.value.modelsLoading)
+
+        // Retry scheduling is ignored while the manual fetch is active
+        // and provider navigation must not clear its loading flag.
+        controller.scheduleModelRefreshRetry()
+        controller.closeProviders()
+        assertTrue(state.value.modelsLoading)
+
+        manualGate.complete(Result.success(emptyList()))
+        advanceUntilIdle()
+        assertFalse(state.value.modelsLoading)
     }
 }

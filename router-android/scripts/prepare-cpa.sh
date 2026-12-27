@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Materialize CLIProxyAPI v8.1.17 with the Android patches under .cpa-src.
+# Materialize CLIProxyAPI v8.1.38 with the Android patches under .cpa-src.
 #
 # router-android/go.mod replaces github.com/router-for-me/CLIProxyAPI/v8 with
 # ./.cpa-src, so this script must run before any go build/test in this module.

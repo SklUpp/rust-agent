@@ -35,7 +35,10 @@ internal class RouterSessionController(
     private var routerPollJob: Job? = null
     private var routerRefreshJob: Job? = null
     private var routerRefreshToken = 0
+    private var modelRetryJob: Job? = null
+    private var manualModelRefreshJob: Job? = null
     private var routerGeneration = 0
+    private var modelGeneration = 0
 
     @Volatile
     private var cachedManagementSecret: String? = null
@@ -67,9 +70,11 @@ internal class RouterSessionController(
      *  in-flight router poll/refresh so nothing writes state after. */
     fun invalidate() {
         routerGeneration++
+        modelGeneration++
         routerPollJob?.cancel()
         routerPollJob = null
         cancelRouterRefresh()
+        cancelModelRetry()
     }
 
     fun openProviders() {
@@ -183,7 +188,9 @@ internal class RouterSessionController(
         routerPollJob?.cancel()
         routerPollJob = null
         cancelRouterRefresh()
+        cancelModelRetry()
         val generation = ++routerGeneration
+        modelGeneration++
         state.update { it.copy(router = it.router.copy(busy = true, error = null)) }
         scope.launch {
             runtime.startRouter()
@@ -194,6 +201,7 @@ internal class RouterSessionController(
                     val router = state.value.router
                     if (router.status == "running" && router.baseUrl != null) {
                         state.update { it.copy(router = it.router.copy(busy = false)) }
+                        scheduleModelRefreshRetry()
                     } else {
                         pollRouterUntilRunning(generation)
                     }
@@ -217,7 +225,9 @@ internal class RouterSessionController(
         routerPollJob?.cancel()
         routerPollJob = null
         cancelRouterRefresh()
+        cancelModelRetry()
         val generation = ++routerGeneration
+        modelGeneration++
         state.update { it.copy(router = it.router.copy(busy = true)) }
         scope.launch {
             runtime.stopRouter()
@@ -259,6 +269,24 @@ internal class RouterSessionController(
         routerRefreshJob = null
     }
 
+    /** Cancels a live model-retry job and clears its loading flag.
+     *  Called on model-generation bumps (invalidate/router start/stop)
+     *  so an orphaned retry cannot die on the generation fence and
+     *  wedge `modelsLoading` (which would make manual refresh return
+     *  early forever). Provider-panel open/close does not cancel it.
+     *  A completed/absent job leaves state untouched, so a manual
+     *  refresh in flight keeps owning the flag. */
+    private fun cancelModelRetry() {
+        val job = modelRetryJob ?: return
+        modelRetryJob = null
+        if (job.isActive) {
+            job.cancel()
+            if (manualModelRefreshJob?.isActive != true) {
+                state.update { it.copy(modelsLoading = false) }
+            }
+        }
+    }
+
     fun dismissRouterError() {
         state.update { it.copy(router = it.router.copy(error = null)) }
     }
@@ -290,6 +318,7 @@ internal class RouterSessionController(
                     if (router.status == "running" && router.baseUrl != null) {
                         cancelRouterRefresh()
                         state.update { it.copy(router = it.router.copy(busy = false)) }
+                        scheduleModelRefreshRetry()
                         return@launch
                     }
                 }
@@ -333,8 +362,12 @@ internal class RouterSessionController(
     fun refreshModels() {
         val snapshot = state.value
         if (snapshot.connecting || snapshot.modelsLoading) return
+        // A manual refresh supersedes an active background retry; the
+        // manual job owns modelsLoading from here on.
+        modelRetryJob?.cancel()
+        modelRetryJob = null
         state.update { it.copy(modelsLoading = true) }
-        scope.launch {
+        manualModelRefreshJob = scope.launch {
             fetchModelOptions().fold(
                 onSuccess = { options -> applyModelOptions(options) },
                 onFailure = { failure ->
@@ -350,12 +383,99 @@ internal class RouterSessionController(
     }
 
     fun applyModelOptions(options: List<ChatModelOption>) {
-        state.update { current -> withModelOptions(current, options) }
+        state.update { current ->
+            val next = withModelOptions(current, options)
+            // The engine may have had no window for the last model
+            // when it computed context (snapshot/live percent null);
+            // now that the picker knows the selected model's window,
+            // derive the percent locally instead of leaving the
+            // status bar blank until the next reply lands.
+            if (next.contextPercent == null && next.contextUsedTokens > 0L) {
+                val window = next.modelOptions
+                    .firstOrNull { it.modelId == next.model }
+                    ?.contextWindow
+                val percent = resolvedContextPercent(null, next.contextUsedTokens, window)
+                if (percent != null) next.copy(contextPercent = percent) else next
+            } else {
+                next
+            }
+        }
+    }
+
+    /** Bounded background refetch of the model catalog, used when a
+     *  single-shot fetch is expected to race router/catalog readiness
+     *  (startup, router-start settle, manual router start): retries
+     *  failures and empty successes with capped backoff until a
+     *  non-empty list lands or attempts run out. Intermediate empty
+     *  results never wipe the current selection; the terminal state
+     *  (exhaustion with no models) surfaces like a one-shot failure.
+     *  Fenced by [modelGeneration] (router lifecycle/disconnect, not
+     *  provider-panel navigation) and cancelled by [invalidate]. */
+    fun scheduleModelRefreshRetry() {
+        if (!state.value.connected) return
+        if (manualModelRefreshJob?.isActive == true) return
+        modelRetryJob?.cancel()
+        val generation = modelGeneration
+        modelRetryJob = scope.launch {
+            var lastFailure: Throwable? = null
+            var attempt = 0
+            fun clearModelsLoading() {
+                state.update { it.copy(modelsLoading = false) }
+            }
+            while (attempt < MAX_MODEL_REFRESH_ATTEMPTS) {
+                attempt++
+                if (generation != modelGeneration) {
+                    clearModelsLoading()
+                    return@launch
+                }
+                state.update { it.copy(modelsLoading = true) }
+                val result = fetchModelOptions()
+                if (generation != modelGeneration) {
+                    clearModelsLoading()
+                    return@launch
+                }
+                val options = result.getOrNull()
+                if (!options.isNullOrEmpty()) {
+                    applyModelOptions(options)
+                    return@launch
+                }
+                lastFailure = result.exceptionOrNull()
+                if (attempt < MAX_MODEL_REFRESH_ATTEMPTS) {
+                    delay(modelRefreshDelayMs(attempt))
+                }
+            }
+            if (generation != modelGeneration) {
+                clearModelsLoading()
+                return@launch
+            }
+            if (state.value.models.isEmpty()) {
+                val failure = lastFailure
+                if (failure != null) {
+                    state.update {
+                        it.copy(
+                            modelsLoading = false,
+                            error = failure.message ?: "failed to load models",
+                        )
+                    }
+                } else {
+                    applyModelOptions(emptyList())
+                }
+            } else {
+                state.update { it.copy(modelsLoading = false) }
+            }
+        }
     }
 }
 
 private const val MAX_ROUTER_POLLS = 30
 private const val ROUTER_POLL_INTERVAL_MS = 500L
+private const val MAX_MODEL_REFRESH_ATTEMPTS = 12
+private const val MODEL_REFRESH_BASE_DELAY_MS = 1_000L
+private const val MODEL_REFRESH_MAX_DELAY_MS = 5_000L
+
+/** Capped linear backoff between model-catalog retry attempts. */
+internal fun modelRefreshDelayMs(attempt: Int): Long =
+    (MODEL_REFRESH_BASE_DELAY_MS * attempt.coerceAtLeast(1)).coerceAtMost(MODEL_REFRESH_MAX_DELAY_MS)
 
 internal fun parseRouterSnapshot(raw: String): RouterStatusSnapshot? = runCatching {
     RouterStatusParser.parse(

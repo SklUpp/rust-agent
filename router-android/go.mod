@@ -2,7 +2,7 @@ module github.com/router-for-me/rust-agent/router-android
 
 go 1.26.10
 
-require github.com/router-for-me/CLIProxyAPI/v8 v8.1.17
+require github.com/router-for-me/CLIProxyAPI/v8 v8.1.38
 
 replace github.com/router-for-me/CLIProxyAPI/v8 => ./.cpa-src
 
@@ -15,7 +15,7 @@ require (
 
 require (
 	cloud.google.com/go/compute/metadata v0.3.0 // indirect
-	github.com/MoeForge/moego v0.1.0-alpha.5 // indirect
+	github.com/MoeForge/moego v0.1.0-alpha.6 // indirect
 	github.com/andybalholm/brotli v1.0.6 // indirect
 	github.com/bytedance/sonic v1.11.6 // indirect
 	github.com/bytedance/sonic/loader v0.1.1 // indirect
