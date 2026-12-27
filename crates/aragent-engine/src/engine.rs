@@ -3642,6 +3642,10 @@ mod tests {
 					file_size_bytes:  None,
 					message_count:    None,
 					model:            None,
+					pinned:           false,
+					archived:         false,
+					fork_of:          None,
+					last_turn_status: None,
 					corrupt:          false,
 				})
 				.collect())

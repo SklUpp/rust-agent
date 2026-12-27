@@ -486,7 +486,9 @@ impl SessionWriter for JsonlSessionWriter {
 		}
 		self.size = keep_len;
 		self.next_seq = prefix.last().map_or(1, |kept| kept.seq + 1);
-		self.meta = meta_from_events(&prefix, self.size);
+		let mut meta = meta_from_events(&prefix, self.size);
+		meta.adopt_durable(Some(&self.meta));
+		self.meta = meta;
 		// Meta cache write + blob resolution are sync IO; run them on
 		// the blocking pool instead of an async executor thread. The
 		// kept prefix was parsed straight off the journal lines, so

@@ -4,7 +4,7 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use aragent_engine::{EventKind, JournalEvent, SessionHeader, SessionSummary};
+use aragent_engine::{EventKind, JournalEvent, SessionHeader, SessionSummary, TurnStatus};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -31,6 +31,14 @@ pub(crate) struct SessionMeta {
 	pub(crate) message_count:    u64,
 	pub(crate) model:            Option<String>,
 	#[serde(default, skip_serializing_if = "is_false")]
+	pub(crate) pinned:           bool,
+	#[serde(default, skip_serializing_if = "is_false")]
+	pub(crate) archived:         bool,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) fork_of:          Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) last_turn_status: Option<String>,
+	#[serde(default, skip_serializing_if = "is_false")]
 	pub(crate) corrupt:          bool,
 }
 
@@ -43,7 +51,22 @@ impl SessionMeta {
 			last_activity_at: None,
 			message_count: 0,
 			model: None,
+			pinned: false,
+			archived: false,
+			fork_of: None,
+			last_turn_status: None,
 			corrupt: false,
+		}
+	}
+
+	/// Copies the sidecar-only UI flags (`pinned`/`archived`) and fork
+	/// provenance across a rebuild from journal events: those fields
+	/// cannot be derived from the journal, so healing must not drop them.
+	pub(crate) fn adopt_durable(&mut self, prior: Option<&SessionMeta>) {
+		if let Some(prior) = prior {
+			self.pinned = prior.pinned;
+			self.archived = prior.archived;
+			self.fork_of = prior.fork_of.clone();
 		}
 	}
 
@@ -70,13 +93,15 @@ impl SessionMeta {
 					self.title = Some(title.to_string());
 				}
 			},
+			EventKind::TurnFinished { data, .. } => {
+				self.last_turn_status = Some(turn_status_wire(data.status).to_string());
+			},
 			// Synthetic TTSR reminders (and other non-message kinds)
 			// count neither as a message nor as the model's source,
 			// like `SessionRenamed` above apart from its title effect;
 			// `last_activity_at` still advances at the top of `apply`.
 			EventKind::AssistantMessage { .. }
 			| EventKind::ToolResult { .. }
-			| EventKind::TurnFinished { .. }
 			| EventKind::TtsrInjection { .. }
 			| EventKind::ContextCompacted { .. } => {},
 		}
@@ -84,6 +109,16 @@ impl SessionMeta {
 
 	pub(crate) fn summary_title(&self) -> Option<String> {
 		self.title.clone().or_else(|| self.first_user_title.clone())
+	}
+}
+
+/// Wire form of `last_turn_status`, matching `TurnStatus`'s serde
+/// `rename_all = "snake_case"` representation.
+fn turn_status_wire(status: TurnStatus) -> &'static str {
+	match status {
+		TurnStatus::Completed => "completed",
+		TurnStatus::Cancelled => "cancelled",
+		TurnStatus::Failed => "failed",
 	}
 }
 
@@ -212,16 +247,20 @@ pub(crate) fn load_meta_parts(
 	let file_size_bytes = fs::metadata(path).map(|metadata| metadata.len()).ok();
 	let oversized = file_size_bytes.is_some_and(|size| size > MAX_JOURNAL_BYTES);
 	let meta_path = meta_path_for(sessions_dir, session_id);
-	if let (Some(size), Some(meta)) = (file_size_bytes, read_meta(&meta_path)) {
-		if meta.journal_len == size {
-			if let Some(header) = read_header_bounded(path, session_id) {
-				let corrupt = meta.corrupt || oversized;
-				return Some((header, meta, file_size_bytes, corrupt));
-			}
+	let cached = read_meta(&meta_path);
+	let is_fresh = cached
+		.as_ref()
+		.is_some_and(|meta| file_size_bytes == Some(meta.journal_len));
+	if is_fresh {
+		if let Some(header) = read_header_bounded(path, session_id) {
+			let meta = cached.expect("fresh sidecar meta");
+			let corrupt = meta.corrupt || oversized;
+			return Some((header, meta, file_size_bytes, corrupt));
 		}
 	}
 	let (header, mut meta, corrupt) = compute_meta_parts(path, session_id)?;
 	meta.corrupt = corrupt;
+	meta.adopt_durable(cached.as_ref());
 	if !oversized {
 		let _ = write_meta(&meta_path, &meta);
 	}
@@ -258,19 +297,23 @@ pub(crate) fn corrupt_summary(
 		.filter(|created_at| *created_at > 0)
 		.unwrap_or(modified_ms);
 	let meta = read_meta(&meta_path_for(sessions_dir, session_id));
+	let meta = meta.as_ref();
 	SessionSummary {
 		id: session_id.to_string(),
 		created_at,
 		workspace,
-		title: meta.as_ref().and_then(SessionMeta::summary_title),
+		title: meta.and_then(SessionMeta::summary_title),
 		last_activity_at: meta
-			.as_ref()
 			.and_then(|meta| meta.last_activity_at)
 			.filter(|ts| *ts > 0)
 			.or_else(|| (modified_ms > 0).then_some(modified_ms)),
 		file_size_bytes,
-		message_count: meta.as_ref().map(|meta| meta.message_count),
-		model: meta.and_then(|meta| meta.model),
+		message_count: meta.map(|meta| meta.message_count),
+		model: meta.and_then(|meta| meta.model.clone()),
+		pinned: meta.is_some_and(|meta| meta.pinned),
+		archived: meta.is_some_and(|meta| meta.archived),
+		fork_of: meta.and_then(|meta| meta.fork_of.clone()),
+		last_turn_status: meta.and_then(|meta| meta.last_turn_status.clone()),
 		corrupt: true,
 	}
 }
@@ -346,5 +389,55 @@ mod tests {
 		meta.corrupt = true;
 		let corrupt_json = serde_json::to_string(&meta).expect("corrupt json");
 		assert!(corrupt_json.contains("\"corrupt\":true"), "true is kept: {corrupt_json}");
+	}
+
+	#[test]
+	fn turn_finished_tracks_latest_status_in_turn_status_wire_form() {
+		let finished = |status: TurnStatus| EventKind::TurnFinished {
+			turn_id: "t-1".to_string(),
+			data:    aragent_engine::TurnFinishedData { status, error: None, reason: None },
+		};
+		let mut meta = SessionMeta::empty(0);
+		meta.apply(&finished(TurnStatus::Completed), 3);
+		assert_eq!(meta.last_turn_status.as_deref(), Some("completed"));
+		meta.apply(&finished(TurnStatus::Failed), 5);
+		assert_eq!(meta.last_turn_status.as_deref(), Some("failed"));
+		meta.apply(&finished(TurnStatus::Cancelled), 7);
+		assert_eq!(meta.last_turn_status.as_deref(), Some("cancelled"));
+		// Persisted wire spelling stays identical to the journal's own
+		// `TurnStatus` serde representation.
+		for status in [TurnStatus::Completed, TurnStatus::Cancelled, TurnStatus::Failed] {
+			assert_eq!(
+				serde_json::to_value(status).expect("status json"),
+				serde_json::Value::String(turn_status_wire(status).to_string())
+			);
+		}
+	}
+
+	#[test]
+	fn session_state_fields_default_for_legacy_sidecars_and_skip_empty() {
+		// Sidecars predating pin/archive/fork/status carry none of the keys.
+		let legacy: SessionMeta = serde_json::from_str(
+			r#"{"journal_len":3,"title":null,"first_user_title":null,"last_activity_at":null,"message_count":0,"model":null}"#,
+		)
+		.expect("legacy sidecar");
+		assert!(!legacy.pinned);
+		assert!(!legacy.archived);
+		assert!(legacy.fork_of.is_none());
+		assert!(legacy.last_turn_status.is_none());
+		let empty_json = serde_json::to_string(&SessionMeta::empty(0)).expect("empty json");
+		for key in ["pinned", "archived", "fork_of", "last_turn_status"] {
+			assert!(!empty_json.contains(key), "{key} skipped when default: {empty_json}");
+		}
+		let mut meta = SessionMeta::empty(0);
+		meta.pinned = true;
+		meta.archived = true;
+		meta.fork_of = Some("s-src".to_string());
+		meta.last_turn_status = Some("failed".to_string());
+		let value = serde_json::to_value(&meta).expect("meta json");
+		assert_eq!(value["pinned"], true);
+		assert_eq!(value["archived"], true);
+		assert_eq!(value["fork_of"], "s-src");
+		assert_eq!(value["last_turn_status"], "failed");
 	}
 }

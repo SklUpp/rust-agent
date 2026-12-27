@@ -36,6 +36,10 @@ data class SessionSummary(
     @SerialName("file_size_bytes") val fileSizeBytes: Long? = null,
     @SerialName("message_count") val messageCount: Long? = null,
     val model: String? = null,
+    val pinned: Boolean = false,
+    val archived: Boolean = false,
+    @SerialName("fork_of") val forkOf: String? = null,
+    @SerialName("last_turn_status") val lastTurnStatus: String? = null,
     // Header-corrupt journal: listed from filename/file metadata so the session stays visible and deletable (OMP session-manager.ts:2948: a missing/empty/invalid file has no usable session, but is still enumerated by directory scan).
     val corrupt: Boolean = false
 )

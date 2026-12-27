@@ -618,6 +618,14 @@ pub struct SessionSummary {
 	pub message_count: Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub model: Option<String>,
+	#[serde(default, skip_serializing_if = "is_false")]
+	pub pinned: bool,
+	#[serde(default, skip_serializing_if = "is_false")]
+	pub archived: bool,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub fork_of: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub last_turn_status: Option<String>,
 	/// Header-corrupt journal: listed from filename/file metadata so the session stays visible and deletable (OMP session-manager.ts:2948: a missing/empty/invalid file has no usable session, but is still enumerated by directory scan).
 	#[serde(default, skip_serializing_if = "is_false")]
 	pub corrupt: bool,
@@ -1886,10 +1894,18 @@ mod tests {
 		assert!(summary.file_size_bytes.is_none());
 		assert!(summary.message_count.is_none());
 		assert!(summary.model.is_none());
+		assert!(!summary.pinned);
+		assert!(!summary.archived);
+		assert!(summary.fork_of.is_none());
+		assert!(summary.last_turn_status.is_none());
 		assert!(!summary.corrupt);
 		let value = serde_json::to_value(&summary).expect("summary");
 		assert!(value.get("title").is_none());
 		assert!(value.get("model").is_none());
+		assert!(value.get("pinned").is_none());
+		assert!(value.get("archived").is_none());
+		assert!(value.get("fork_of").is_none());
+		assert!(value.get("last_turn_status").is_none());
 		assert!(value.get("corrupt").is_none());
 
 		let event: JournalEvent = serde_json::from_str(

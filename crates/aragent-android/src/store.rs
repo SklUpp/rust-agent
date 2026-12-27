@@ -110,6 +110,10 @@ impl JsonlSessionStore {
 						file_size_bytes,
 						message_count: Some(meta.message_count),
 						model: meta.model.clone(),
+						pinned: meta.pinned,
+						archived: meta.archived,
+						fork_of: meta.fork_of.clone(),
+						last_turn_status: meta.last_turn_status.clone(),
 						corrupt,
 					});
 				},
@@ -186,7 +190,9 @@ impl JsonlSessionStore {
 		let size = std_file.metadata().map_err(io_error)?.len();
 		let next_seq = events.last().map_or(1, |event| event.seq + 1);
 		let meta_path = meta_path_for(&self.sessions_dir, session_id);
-		let meta = meta_from_events(&events, size);
+		let prior = read_meta(&meta_path);
+		let mut meta = meta_from_events(&events, size);
+		meta.adopt_durable(prior.as_ref());
 		let writer = JsonlSessionWriter {
 			file: tokio::fs::File::from_std(std_file),
 			path: path.clone(),
@@ -354,6 +360,7 @@ impl JsonlSessionStore {
 		for event in &prefix {
 			meta.apply(&event.kind, event.ts);
 		}
+		meta.fork_of = Some(source_session_id.to_string());
 		let _ = write_meta(&meta_path_for(&self.sessions_dir, new_session_id), &meta);
 		Ok(header)
 	}
@@ -599,6 +606,20 @@ mod tests {
 		journal.push('\n');
 		journal.push_str("{\"seq\":3");
 		fs::write(&path, journal.as_bytes()).expect("write");
+		let sidecar = SessionMeta {
+			journal_len:      fs::metadata(&path).expect("meta").len(),
+			title:            Some("cached title".to_string()),
+			first_user_title: None,
+			last_activity_at: Some(12),
+			message_count:    2,
+			model:            None,
+			pinned:           true,
+			archived:         true,
+			fork_of:          Some("s-parent".to_string()),
+			last_turn_status: Some("failed".to_string()),
+			corrupt:          false,
+		};
+		write_meta(&meta_path_for(&dir, "bad"), &sidecar).expect("write sidecar");
 		let before = fs::read(&path).expect("read");
 		// v=1 is unsupported since the C1b-1 header bump to v=2 (old
 		// journals are unreadable by design): the journal is listed
@@ -613,6 +634,11 @@ mod tests {
 		assert!(bad.corrupt);
 		assert_eq!(bad.workspace, "default");
 		assert_eq!(bad.created_at, 7);
+		assert_eq!(bad.title.as_deref(), Some("cached title"));
+		assert!(bad.pinned);
+		assert!(bad.archived);
+		assert_eq!(bad.fork_of.as_deref(), Some("s-parent"));
+		assert_eq!(bad.last_turn_status.as_deref(), Some("failed"));
 		let error = store
 			.open_writer("bad")
 			.await
@@ -1372,6 +1398,160 @@ mod tests {
 		let rewritten = read_meta(&meta_path).expect("meta rewritten by heal");
 		assert_eq!(rewritten.journal_len, file_len);
 		assert_eq!(rewritten.message_count, 2);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn sidecar_state_fields_survive_heal_open_append_and_rewind_rebuild() {
+		let dir = temp_dir("aragent-store-state");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store.create("s-state", "default").await.expect("create");
+		let meta_path = meta_path_for(&dir, "s-state");
+		let mut opened = store.open_writer("s-state").await.expect("open");
+		opened.writer.append(user("first")).await.expect("user 1");
+		opened
+			.writer
+			.append(assistant("answer", Some("m-state")))
+			.await
+			.expect("assistant");
+		opened
+			.writer
+			.append(EventKind::TurnFinished {
+				turn_id: "t-1".to_string(),
+				data: aragent_engine::TurnFinishedData {
+					status: aragent_engine::TurnStatus::Completed,
+					error: None,
+					reason: None,
+				},
+			})
+			.await
+			.expect("finished 1");
+		opened.writer.append(user("second")).await.expect("user 2");
+		opened.writer.flush().await.expect("flush");
+		drop(opened);
+
+		// Durable sidecar-only state (no mutation API yet): patch the
+		// stale sidecar written at open.
+		let mut patched = read_meta(&meta_path).expect("sidecar");
+		patched.pinned = true;
+		patched.archived = true;
+		patched.fork_of = Some("s-parent".to_string());
+		write_meta(&meta_path, &patched).expect("write patched sidecar");
+
+		// Heal path: stale journal_len forces a journal rescan.
+		let sessions = store.list().await.expect("list heal");
+		let listed = sessions.iter().find(|s| s.id == "s-state").expect("listed");
+		assert!(listed.pinned, "pinned survives heal");
+		assert!(listed.archived, "archived survives heal");
+		assert_eq!(listed.fork_of.as_deref(), Some("s-parent"));
+		assert_eq!(listed.last_turn_status.as_deref(), Some("completed"));
+		let healed = read_meta(&meta_path).expect("healed sidecar");
+		assert!(healed.pinned && healed.archived);
+		assert_eq!(healed.fork_of.as_deref(), Some("s-parent"));
+		assert_eq!(healed.last_turn_status.as_deref(), Some("completed"));
+
+		// Open rebuild: open_writer_sync recomputes aggregates and must
+		// keep the sidecar-only fields.
+		let mut opened = store.open_writer("s-state").await.expect("reopen");
+		let opened_meta = read_meta(&meta_path).expect("sidecar after open");
+		assert!(opened_meta.pinned && opened_meta.archived);
+		assert_eq!(opened_meta.fork_of.as_deref(), Some("s-parent"));
+		assert_eq!(opened_meta.last_turn_status.as_deref(), Some("completed"));
+
+		// Append a terminal failed turn: latest status advances.
+		opened
+			.writer
+			.append(EventKind::TurnFinished {
+				turn_id: "t-2".to_string(),
+				data: aragent_engine::TurnFinishedData {
+					status: aragent_engine::TurnStatus::Failed,
+					error: None,
+					reason: None,
+				},
+			})
+			.await
+			.expect("finished 2");
+		opened.writer.flush().await.expect("flush 2");
+		drop(opened);
+		let sessions = store.list().await.expect("list after append");
+		let listed = sessions.iter().find(|s| s.id == "s-state").expect("listed");
+		assert!(listed.pinned && listed.archived);
+		assert_eq!(listed.fork_of.as_deref(), Some("s-parent"));
+		assert_eq!(listed.last_turn_status.as_deref(), Some("failed"));
+
+		// Rewind rebuild: truncating the failed turn drops its status
+		// while the sidecar-only fields survive.
+		let mut opened = store.open_writer("s-state").await.expect("open rewind");
+		opened.writer.truncate_before(1).await.expect("rewind");
+		drop(opened);
+		let rewound_meta = read_meta(&meta_path).expect("sidecar after rewind");
+		assert!(rewound_meta.pinned && rewound_meta.archived);
+		assert_eq!(rewound_meta.fork_of.as_deref(), Some("s-parent"));
+		assert_eq!(rewound_meta.last_turn_status, None, "status rebuilt from kept prefix");
+		let sessions = store.list().await.expect("list after rewind");
+		let listed = sessions.iter().find(|s| s.id == "s-state").expect("listed");
+		assert!(listed.pinned && listed.archived);
+		assert_eq!(listed.fork_of.as_deref(), Some("s-parent"));
+		assert_eq!(listed.last_turn_status, None);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn fork_records_fork_of_on_new_session_summary() {
+		let dir = temp_dir("aragent-store-fork-of");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store.create("s-src", "default").await.expect("create");
+		let mut opened = store.open_writer("s-src").await.expect("open");
+		opened.writer.append(user("hello")).await.expect("user");
+		opened
+			.writer
+			.append(assistant("answer", None))
+			.await
+			.expect("assistant");
+		opened
+			.writer
+			.append(EventKind::TurnFinished {
+				turn_id: "t-1".to_string(),
+				data: aragent_engine::TurnFinishedData {
+					status: aragent_engine::TurnStatus::Cancelled,
+					error: None,
+					reason: None,
+				},
+			})
+			.await
+			.expect("finished");
+		opened.writer.flush().await.expect("flush");
+		drop(opened);
+
+		store
+			.fork("s-src", "s-fork-all", None)
+			.await
+			.expect("fork all");
+		let forked_meta = read_meta(&meta_path_for(&dir, "s-fork-all")).expect("fork sidecar");
+		assert_eq!(forked_meta.fork_of.as_deref(), Some("s-src"));
+		assert_eq!(forked_meta.last_turn_status.as_deref(), Some("cancelled"));
+		assert!(!forked_meta.pinned && !forked_meta.archived);
+		store
+			.fork("s-src", "s-fork-prefix", Some(1))
+			.await
+			.expect("fork prefix");
+		let prefix_meta = read_meta(&meta_path_for(&dir, "s-fork-prefix")).expect("prefix sidecar");
+		assert_eq!(prefix_meta.fork_of.as_deref(), Some("s-src"));
+		assert_eq!(prefix_meta.last_turn_status, None, "prefix excludes the finished turn");
+
+		let sessions = store.list().await.expect("list");
+		let forked = sessions
+			.iter()
+			.find(|s| s.id == "s-fork-all")
+			.expect("forked listed");
+		assert_eq!(forked.fork_of.as_deref(), Some("s-src"));
+		assert_eq!(forked.last_turn_status.as_deref(), Some("cancelled"));
+		let prefix = sessions
+			.iter()
+			.find(|s| s.id == "s-fork-prefix")
+			.expect("prefix listed");
+		assert_eq!(prefix.fork_of.as_deref(), Some("s-src"));
+		assert_eq!(prefix.last_turn_status, None);
 		let _ = fs::remove_dir_all(&dir);
 	}
 
