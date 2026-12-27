@@ -1609,7 +1609,7 @@ class ToolPresentationTest {
         assertFalse(p.primaryText.contains("+11:new line"))
         assertFalse(p.primaryText.contains("Staged as a proposal"))
         assertFalse(p.primaryText.contains("AST Edit: 1 replacement in 1 file"))
-        assertTrue(p.primaryText.contains("src/A.kt (1 replacement):"))
+        assertFalse(p.primaryText.contains("src/A.kt (1 replacement):"))
     }
 
     @Test
@@ -1626,7 +1626,7 @@ class ToolPresentationTest {
         assertFalse(p.primaryText.contains("Staged as a proposal"))
         assertFalse(p.primaryText.contains("xd://resolve"))
         assertFalse(p.primaryText.contains("AST Edit: 1 replacement in 1 file"))
-        assertTrue(p.primaryText.contains("src/A.kt (1 replacement):"))
+        assertFalse(p.primaryText.contains("src/A.kt (1 replacement):"))
         assertTrue(p.primaryText.contains("Parse issues:"))
         assertTrue(p.primaryText.contains("- Unexpected token at 3:5"))
         assertEquals(

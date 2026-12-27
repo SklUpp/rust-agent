@@ -3753,6 +3753,9 @@ internal fun shouldShowExpandedTarget(
 ): Boolean {
     val name = toolName.lowercase()
     if (isShell || name == "read" || name == "bash" || name == "shell" || name == "ask" || name == "todo") return false
+    // Multi-file edit/ast_edit/write rows carry their paths in per-file
+    // containers; an extra target row under the header would duplicate them.
+    if (presentation.editFiles.size > 1 || presentation.writeFiles.size > 1) return false
     val target = presentation.targetLine
     if (target.isBlank()) return false
     val segments = presentation.headerSegments
