@@ -314,7 +314,7 @@ pub(crate) fn assert_seen_lines(
 					.ok()
 					.and_then(|n| n.checked_sub(1))
 					.and_then(|index| source_lines.get(index))
-					.is_some_and(|text| text.len() > SEEN_LINE_REVEAL_MAX_COLUMNS)
+					.is_some_and(|text| text.chars().count() > SEEN_LINE_REVEAL_MAX_COLUMNS)
 			})
 			.collect();
 		return if wide.is_empty() {
@@ -1012,6 +1012,13 @@ mod tests {
 		let sections = parse_hashline("[f.txt#AB12]\nPUT 1.=1:\n+ONE\n").expect("parses");
 		assert_seen_lines(&store, "f.txt", "f.txt", "AB12", &sections[0].parsed.edits, "one\ntwo\n")
 			.expect("narrow snapshotless anchors pass");
+		// Column cap counts characters, not UTF-8 bytes: 300 two-byte
+		// characters are 600 bytes but only 300 columns.
+		let multibyte = "é".repeat(300);
+		let text = format!("one\n{multibyte}\n");
+		let sections = parse_hashline("[f.txt#AB12]\nPUT 2.=2:\n+TWO\n").expect("parses");
+		assert_seen_lines(&store, "f.txt", "f.txt", "AB12", &sections[0].parsed.edits, &text)
+			.expect("multibyte line within column cap passes snapshotless");
 	}
 
 	#[tokio::test]
