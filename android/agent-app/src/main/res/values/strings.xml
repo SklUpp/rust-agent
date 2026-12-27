@@ -59,7 +59,6 @@
     <string name="menu_new_session">New session</string>
     <string name="menu_session_info">Session info</string>
     <string name="menu_refresh_models">Refresh models</string>
-    <string name="menu_cancel_turn">Cancel turn</string>
 
     <string name="connecting_content_description">Connecting to router and server</string>
     <string name="connecting_text">Connecting to router and server…</string>

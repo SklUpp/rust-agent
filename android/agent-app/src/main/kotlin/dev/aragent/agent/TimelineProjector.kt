@@ -589,33 +589,6 @@ internal fun timelineDataRevision(
     return hash
 }
 
-/** Scroll-space anchor offset (the `scrollOffset` argument of
- *  `requestScrollToItem`) that keeps an item at its captured layout
- *  offset after a dataset change. `LazyListItemInfo.offset` is the
- *  raw forward-layout offset relative to the lazy list start: in
- *  `reverseLayout` the first visible item has raw offset
- *  `-firstVisibleItemScrollOffset`, and `requestScrollToItem(item,
- *  S')` places that item at raw offset `-S'`. Preserving the raw
- *  offset therefore needs `S' = -itemRaw = S_first - (itemRaw -
- *  firstRaw)`; item sizes are irrelevant because raw offsets are
- *  start-edge coordinates. All values are captured before the
- *  toggle. */
-internal fun anchorScrollOffsetPx(
-    firstVisibleScrollOffset: Int,
-    firstVisibleRawOffsetPx: Int,
-    itemRawOffsetPx: Int,
-): Int = firstVisibleScrollOffset - (itemRawOffsetPx - firstVisibleRawOffsetPx)
-
-/** Lazy index of a digest header after its tool rows are inserted
- *  below it or removed: in the reversed feed list the tool rows sit
- *  at lower indices than the header, so expanding shifts the
- *  header up by the run size and collapsing shifts it back. */
-internal fun indexAfterDigestToggle(
-    headerIndex: Int,
-    expanding: Boolean,
-    toolCount: Int,
-): Int = (headerIndex + if (expanding) toolCount else -toolCount).coerceAtLeast(0)
-
 /**
  * Tool-run grouping: maximal runs of consecutive tool entries. Thinking-only
  * entries are skipped (non-breaking, not part of a run); any other entry
@@ -866,32 +839,53 @@ private fun isTodoToolEntry(entry: ChatTimelineItem): Boolean =
  * latest state only: intermediate snapshots (0/3, 1/3, 2/3) must
  * not spam the feed/actions group. Thinking-only entries do not
  * break a tool run (see [toolRunIndices]), so they are transparent
- * here too; any other entry starts a new run. The latest todo
- * entry is kept verbatim; returns [entries] itself when nothing
- * is coalesced.
+ * here too; any other entry starts a new run. The kept entry carries
+ * the LATEST todo's content/status but the FIRST todo's tool id:
+ * expansion state is keyed by tool id (`expandedDigestKeys` holds
+ * the standalone todo's id; a digest header's `turnKey` is its first
+ * tool's id), so re-id-ing to the latest would collapse a group the
+ * user already expanded the moment the next todo lands. Returns
+ * [entries] itself when nothing is coalesced.
  */
 private fun coalesceConsecutiveTodoTools(
     entries: List<ChatTimelineItem>,
 ): List<ChatTimelineItem> {
     if (entries.size < 2) return entries
     val removed = BooleanArray(entries.size)
+    val anchoredIdByKeptIndex = HashMap<Int, String>()
     var pendingTodoIndex = -1
+    var firstTodoId: String? = null
     var anyRemoved = false
     entries.forEachIndexed { index, entry ->
         when {
             isTodoToolEntry(entry) -> {
+                val toolId = (entry as ChatTimelineItem.Tool).tool.id
                 if (pendingTodoIndex >= 0) {
                     removed[pendingTodoIndex] = true
                     anyRemoved = true
+                    anchoredIdByKeptIndex[index] = firstTodoId ?: toolId
+                } else {
+                    firstTodoId = toolId
                 }
                 pendingTodoIndex = index
             }
             entry.isThinkingOnlyEntry() -> Unit
-            else -> pendingTodoIndex = -1
+            else -> {
+                pendingTodoIndex = -1
+                firstTodoId = null
+            }
         }
     }
     if (!anyRemoved) return entries
-    return entries.filterIndexed { index, _ -> !removed[index] }
+    return entries.mapIndexedNotNull { index, entry ->
+        val anchoredId = anchoredIdByKeptIndex[index]
+        when {
+            removed[index] -> null
+            anchoredId != null && entry is ChatTimelineItem.Tool ->
+                entry.copy(tool = entry.tool.copy(id = anchoredId))
+            else -> entry
+        }
+    }
 }
 
 private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummary? = null): ChatTurnSummary? {

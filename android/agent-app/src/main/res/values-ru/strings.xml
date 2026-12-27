@@ -56,7 +56,6 @@
     <string name="menu_new_session">Новая сессия</string>
     <string name="menu_session_info">Информация о сессии</string>
     <string name="menu_refresh_models">Обновить модели</string>
-    <string name="menu_cancel_turn">Отменить ход</string>
     <string name="connecting_content_description">Подключение к роутеру и серверу</string>
     <string name="connecting_text">Подключение к роутеру и серверу…</string>
     <string name="connection_lost_title">Соединение потеряно</string>

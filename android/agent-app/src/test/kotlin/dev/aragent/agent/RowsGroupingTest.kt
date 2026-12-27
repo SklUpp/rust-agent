@@ -475,19 +475,36 @@ class RowsGroupingTest {
     }
 
     @Test
-    fun digestToggleAnchorMath() {
-        // Reversed feed: expanding inserts tool rows at lower
-        // indices than the header, shifting it up by the run size.
-        assertEquals(7, indexAfterDigestToggle(headerIndex = 5, expanding = true, toolCount = 2))
-        assertEquals(3, indexAfterDigestToggle(headerIndex = 5, expanding = false, toolCount = 2))
-        assertEquals(0, indexAfterDigestToggle(headerIndex = 1, expanding = false, toolCount = 4))
-        // Reverse-layout raw offsets: first visible item raw offset
-        // is -S = -50; an item above it has raw offset 150 (visual
-        // top 750 with H=1000, size=100). S' = -itemRaw preserves
-        // that raw offset: 50 - (150 - (-50)) = -150; this depends
-        // only on raw start-edge offsets, not on item heights.
-        assertEquals(-150, anchorScrollOffsetPx(50, -50, 150))
-        // The first visible item itself anchors at its own offset.
-        assertEquals(50, anchorScrollOffsetPx(50, -50, -50))
+    fun todoCoalescingKeepsFirstIdWithLatestContent() {
+        // Standalone todo1 expanded by user (its id in expansion
+        // state); todo2 lands next: the coalesced row must keep
+        // todo1's id so the expansion survives, with todo2's
+        // content verbatim.
+        val rows = buildTimelineRows(
+            listOf(
+                user("u1"),
+                ChatTimelineItem.Tool(ToolRun(id = "todo1", name = "todo", args = "{\"op\":\"init\"}")),
+                ChatTimelineItem.Tool(ToolRun(id = "todo2", name = "todo", args = "{\"op\":\"view\"}")),
+            ),
+            running = true,
+        )
+        val kept = (toolEntriesOf(rows).single().entry as ChatTimelineItem.Tool).tool
+        assertEquals("todo1", kept.id)
+        assertEquals("{\"op\":\"view\"}", kept.args)
     }
+
+    @Test
+    fun todoCoalescingDoesNotChangeDigestTurnKey() {
+        val before = buildTimelineRows(
+            listOf(user("u1"), tool("todo1", "todo"), tool("t9", "read")),
+            running = true,
+        )
+        val after = buildTimelineRows(
+            listOf(user("u1"), tool("todo1", "todo"), tool("todo2", "todo"), tool("t9", "read")),
+            running = true,
+        )
+        assertEquals(headersOf(before).single().key, headersOf(after).single().key)
+        assertEquals("digest-header-todo1", headersOf(after).single().key)
+    }
+
 }

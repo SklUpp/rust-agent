@@ -264,12 +264,6 @@ fun AgentChatScreen(
                         viewModel.openProviders()
                     }
                 },
-                onCancelTurn = {
-                    scope.launch {
-                        drawerState.close()
-                        viewModel.cancelTurn()
-                    }
-                },
             )
         },
     ) {
@@ -768,7 +762,14 @@ private fun ChatContent(
                 wasDragging = true
             } else if (wasDragging && !jumpSnapshot.isScrollInProgress) {
                 wasDragging = false
-                if (jumpSnapshot.atContentEnd && !jumpSnapshot.isProgrammaticScroll) {
+                // Stick-enter: a drag settling within 160dp of the
+                // newest end re-pins (former nextFollow threshold);
+                // exact-end only would strand near-end readers
+                // unpinned while the turn keeps streaming away.
+                val stickEnterPx = with(density) { 160.dp.toPx() }
+                if (!jumpSnapshot.isProgrammaticScroll &&
+                    (jumpSnapshot.atContentEnd || jumpSnapshot.distanceFromBottomPx <= stickEnterPx)
+                ) {
                     follow = true
                 }
             }

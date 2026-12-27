@@ -51,7 +51,6 @@
     <string name="stop_command">Остановить команду</string>
     <string name="jump_to_latest">К последнему сообщению</string>
     <string name="message_copied_meta">Скопировано</string>
-    <string name="message_streaming">Поток</string>
     <string name="message_truncated">Обрезано</string>
     <string name="models_loading">Загрузка моделей…</string>
     <string name="models_refresh">Обновить модели</string>

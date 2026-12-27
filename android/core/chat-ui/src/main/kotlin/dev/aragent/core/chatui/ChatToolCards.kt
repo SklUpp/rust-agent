@@ -1532,6 +1532,12 @@ fun ToolExecutionCard(
             headerExtraWeighted = isWriteCard && !(isSingleWrite && expanded),
             headerExtra = {
                 when {
+                    isRead && readTargetLines.size == 1 -> {
+                        StartTruncatingPathText(
+                            path = readTargetLines.single(),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                     isRead && readTargetLines.isNotEmpty() -> {
                         Text(
                             text = pluralStringResource(

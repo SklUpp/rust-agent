@@ -1,7 +1,6 @@
 package dev.aragent.core.chatui
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -23,20 +22,7 @@ class ChatTurnFooterMetricsTest {
         requestDurationMs = requestDurationMs,
     )
 
-    // ---- cache segment visibility: hidden at null/0, shown above 0 ----
-
-    @Test
-    fun visibleCacheReadHiddenAtNullAndZero() {
-        assertNull(turnFooterVisibleCacheRead(summary(cacheRead = null)))
-        assertNull(turnFooterVisibleCacheRead(summary(cacheRead = 0L)))
-        assertNull(turnFooterVisibleCacheRead(summary(cacheRead = -1L)))
-    }
-
-    @Test
-    fun visibleCacheReadPresentAboveZero() {
-        assertEquals(1L, turnFooterVisibleCacheRead(summary(cacheRead = 1L)))
-        assertEquals(2_048L, turnFooterVisibleCacheRead(summary(cacheRead = 2_048L)))
-    }
+    // ---- cache segment: never on the turn footer (OMP parity) ----
 
     @Test
     fun collapsedKeysOmitCacheAtNullAndZero() {
@@ -45,24 +31,23 @@ class ChatTurnFooterMetricsTest {
     }
 
     @Test
-    fun collapsedKeysIncludeCacheOnlyAboveZero() {
+    fun collapsedKeysNeverIncludeCache() {
         assertEquals(
-            listOf("in", "out", "cache"),
+            listOf("in", "out"),
             turnFooterCollapsedSegmentKeys(summary(cacheRead = 2_048L)),
         )
         assertEquals(
-            listOf("in", "out", "cache"),
+            listOf("in", "out"),
             turnFooterCollapsedSegmentKeys(summary(cacheRead = 1L)),
         )
     }
 
     @Test
-    fun collapsedKeysCacheIndependentOfTokensIn() {
-        // Cache reads are their own usage signal: present even when the
-        // in/out segments are unknown, mirroring the row construction.
+    fun collapsedKeysCacheReadAloneShowsNoSegments() {
+        // Turn footer never carries cache reads (OMP TurnUsageSummary):
+        // with prompt unknown there are no collapsed segments at all.
         val keys = turnFooterCollapsedSegmentKeys(summary(cacheRead = 512L, tokensIn = null))
-        assertTrue("cache" in keys)
-        assertEquals(listOf("cache"), keys)
+        assertEquals(emptyList<String>(), keys)
     }
 
     @Test
@@ -74,7 +59,7 @@ class ChatTurnFooterMetricsTest {
             turnFooterCollapsedSegmentKeys(summary(tokensIn = null, cacheWrite = 25L)),
         )
         assertEquals(
-            listOf("in", "out", "cache"),
+            listOf("in", "out"),
             turnFooterCollapsedSegmentKeys(
                 summary(tokensIn = null, cacheWrite = 25L, cacheRead = 512L),
             ),
@@ -113,7 +98,7 @@ class ChatTurnFooterMetricsTest {
     }
 
     @Test
-    fun collapsedKeysFullOrderWithCacheAndRate() {
+    fun collapsedKeysFullOrderWithRate() {
         val keys = turnFooterCollapsedSegmentKeys(
             summary(
                 cacheRead = 300_000L,
@@ -122,11 +107,11 @@ class ChatTurnFooterMetricsTest {
                 requestDurationMs = 5_000L,
             ),
         )
-        assertEquals(listOf("in", "out", "cache", "rate"), keys)
+        assertEquals(listOf("in", "out", "rate"), keys)
     }
 
     @Test
-    fun collapsedKeysMatchVisibleCacheRead() {
+    fun collapsedKeysNeverContainCache() {
         val samples = listOf(
             summary(cacheRead = null),
             summary(cacheRead = 0L),
@@ -135,21 +120,19 @@ class ChatTurnFooterMetricsTest {
             summary(cacheRead = 7L, hasAssistant = false),
         )
         samples.forEach { sample ->
-            val expectCache = sample.hasAssistant && turnFooterVisibleCacheRead(sample) != null
-            assertEquals(
-                "cache key mismatch for $sample",
-                expectCache,
-                "cache" in turnFooterCollapsedSegmentKeys(sample),
+            assertTrue(
+                "cache key present for $sample",
+                "cache" !in turnFooterCollapsedSegmentKeys(sample),
             )
         }
     }
 
     @Test
-    fun detailKeysNeverDuplicateCache() {
+    fun detailKeysNeverContainCache() {
         val sample = summary(cacheRead = 2_048L).copy(cost = 0.5, premiumRequests = 3L)
         val collapsed = turnFooterCollapsedSegmentKeys(sample)
         val detail = turnFooterDetailSegmentKeys(sample)
-        assertEquals(1, collapsed.count { it == "cache" })
+        assertEquals(0, collapsed.count { it == "cache" })
         assertTrue("cache" !in detail)
         assertTrue(collapsed.intersect(detail.toSet()).isEmpty())
     }

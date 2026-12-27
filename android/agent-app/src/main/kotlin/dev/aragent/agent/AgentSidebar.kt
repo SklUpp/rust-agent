@@ -25,7 +25,8 @@ import dev.aragent.core.ui.systemFontWeightAdjustment
 /**
  * Side navigation menu replacing the old three-dot status-bar menu.
  *
- * Content: Sessions, Providers, and Cancel turn while a turn is running.
+ * Content: Sessions and Providers. (Turn cancel lives on the composer
+ * Stop button only; it is not duplicated in this menu.)
  * New session / Session info / Refresh models were removed from this menu;
  * New session and Session info live in the Sessions sheet, and models can be
  * refreshed from the model picker sheet.
@@ -36,7 +37,6 @@ internal fun AgentSidebar(
     canMutateSession: Boolean,
     onSessions: () -> Unit,
     onProviders: () -> Unit,
-    onCancelTurn: () -> Unit,
 ) {
     ModalDrawerSheet(modifier = Modifier.widthIn(max = 320.dp)) {
         Column(
@@ -83,15 +83,6 @@ internal fun AgentSidebar(
                 enabled = canMutateSession,
                 onClick = onProviders,
             )
-            if (state.running) {
-                ActionRow(
-                    label = stringResource(R.string.menu_cancel_turn),
-                    icon = AragentIcons.Outlined.Stop,
-                    enabled = !state.cancelling,
-                    onClick = onCancelTurn,
-                    destructive = true,
-                )
-            }
         }
     }
 }

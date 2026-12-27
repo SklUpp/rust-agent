@@ -51,7 +51,6 @@
     <string name="stop_command">Stop command</string>
     <string name="jump_to_latest">Jump to latest</string>
     <string name="message_copied_meta">Copied</string>
-    <string name="message_streaming">Streaming</string>
     <string name="message_truncated">Truncated</string>
     <string name="models_loading">Loading models…</string>
     <string name="models_refresh">Refresh models</string>

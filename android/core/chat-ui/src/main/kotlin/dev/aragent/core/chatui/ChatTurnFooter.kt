@@ -72,22 +72,14 @@ data class ChatTurnSummary(
 )
 
 /**
- * Visible cache-read value for the footer, or null when the cache segment
- * must be hidden: null or 0 cache reads render no segment at all (a
- * `cache 0` placeholder only crowded the collapsed row and pushed the
- * rate onto a second line). Single source for the segment condition,
- * shared by the key list and the metrics row.
- */
-internal fun turnFooterVisibleCacheRead(summary: ChatTurnSummary): Long? =
-    summary.cacheRead?.takeIf { it > 0L }
-
-/**
- * Pure collapsed-footer segment keys: in/out once usage is known, cache
- * only when [turnFooterVisibleCacheRead] is non-null, plus the throughput
- * rate when computable. Duration is NOT a metric segment anymore — it
- * lives in the left time label next to the turn start time (user QA: turn
- * time must sit next to the time, and the rate must never be ellipsized
- * behind `...`).
+ * Pure collapsed-footer segment keys: in/out once usage is known, plus
+ * the throughput rate when computable. No cache segment on the turn
+ * footer (OMP parity, `TurnUsageSummary`: cache reads re-read the
+ * context each request, so they stay out of turn totals; per-request
+ * cache reads remain on the per-message footer). Duration is NOT a
+ * metric segment anymore — it lives in the left time label next to the
+ * turn start time (user QA: turn time must sit next to the time, and
+ * the rate must never be ellipsized behind `...`).
  */
 internal fun turnFooterCollapsedSegmentKeys(
     summary: ChatTurnSummary,
@@ -97,9 +89,6 @@ internal fun turnFooterCollapsedSegmentKeys(
         if (messagePromptTokens(summary.tokensIn, summary.cacheWrite) != null) {
             add("in")
             add("out")
-        }
-        if (turnFooterVisibleCacheRead(summary) != null) {
-            add("cache")
         }
         val requestDurationMs = summary.requestDurationMs
         val tokensOut = summary.tokensOut
@@ -117,7 +106,7 @@ internal fun turnFooterDetailSegmentKeys(summary: ChatTurnSummary): List<String>
 
 /**
  * Compact turn-level footer: local start time and wall-clock duration on the
- * left; collapsed metrics show token usage (in/out[/cache when reads > 0]/rate)
+ * left; collapsed metrics show token usage (in/out/rate)
  * on one horizontally scrollable line, with the remaining aggregated
  * metrics behind the footer tap. Message cards carry no per-message
  * time/token footer.
@@ -251,14 +240,14 @@ private fun TurnMetricsRow(
     if (!summary.hasAssistant) return
     val placeholder = stringResource(R.string.chat_metrics_placeholder)
     val segments = ArrayList<TurnMetricSegment>(8)
-    // OMP footer shape (usage-row.ts:35-72): in+cacheW out cacheRead
-    // duration rate. cacheWrite is folded into the in segment only (OMP
-    // usage-row semantics) — no separate segment, so displayed parts never
-    // double-count. In/out use text arrows (↑/↓); cache is a labeled text
-    // segment; clock/bolt are vectors. In/out render only when prompt
-    // usage is known (tokensIn or cacheWrite reported); cache renders
-    // only when reads actually happened ([turnFooterVisibleCacheRead]) —
-    // never a `cache 0` segment.
+    // OMP turn footer shape (usage-row.ts TurnUsageSummary): turn input
+    // is billedInput summed over the turn's requests (input + cacheWrite
+    // folded in — no separate write segment, so displayed parts never
+    // double-count); cache reads stay OUT of the turn total (they
+    // re-read the context each request) and remain only on the
+    // per-message footer. In/out use text arrows (↑/↓); clock/bolt are
+    // vectors. In/out render only when prompt usage is known
+    // (tokensIn or cacheWrite reported).
     val promptTokens = messagePromptTokens(summary.tokensIn, summary.cacheWrite)
     promptTokens?.let { prompt ->
         segments += TurnMetricSegment(
@@ -272,13 +261,6 @@ private fun TurnMetricsRow(
             "↓ " + (summary.tokensOut?.let { formatTokens(it) } ?: placeholder),
             stringResource(R.string.chat_metrics_out, summary.tokensOut?.let { formatTokens(it) } ?: placeholder),
             key = "out",
-        )
-    }
-    turnFooterVisibleCacheRead(summary)?.let { cacheRead ->
-        segments += TurnMetricSegment(
-            null,
-            stringResource(R.string.chat_metrics_cache_read, formatTokens(cacheRead)),
-            key = "cache",
         )
     }
     // Duration lives in the left time label now (see ChatTurnFooter);

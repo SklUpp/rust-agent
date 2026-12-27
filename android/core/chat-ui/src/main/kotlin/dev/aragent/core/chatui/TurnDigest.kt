@@ -480,7 +480,10 @@ fun TurnDigestHeaderRow(
             val headerText = turnDigestHeaderText(
                 digest = digest,
                 actionsLabel = pluralStringResource(R.plurals.turn_digest_actions_count, digest.toolCount, digest.toolCount),
-                filesChangedLabel = if (digest.changedFiles.isEmpty()) {
+                filesChangedLabel = if (expanded || digest.changedFiles.isEmpty()) {
+                    // Expanded: processed-files segment (union incl.
+                    // changed) replaces the changed-only segment —
+                    // showing both restates the changed subset.
                     null
                 } else {
                     pluralStringResource(R.plurals.turn_digest_files_changed, digest.changedFiles.size, digest.changedFiles.size)

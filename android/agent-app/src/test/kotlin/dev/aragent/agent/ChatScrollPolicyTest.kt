@@ -9,51 +9,6 @@ import org.junit.Test
 class ChatScrollPolicyTest {
 
     @Test
-    fun followClearsOnDragAndRestoresAtContentEnd() {
-        assertFalse(
-            nextFollow(
-                prev = true, distancePx = 900, atContentEnd = false,
-                hasItems = true, isScrollInProgress = true, isDragged = true,
-                stickEnterPx = 160,
-            ),
-        )
-        assertTrue(
-            nextFollow(
-                prev = false, distancePx = 0, atContentEnd = true,
-                hasItems = true, stickEnterPx = 160,
-            ),
-        )
-    }
-
-    @Test
-    fun followKeepsPreviousWhileScrollingOrEmpty() {
-        // Scroll reaching the content end pins immediately (merged
-        // stick semantics: at-end wins over the user-scroll clear).
-        assertTrue(
-            nextFollow(
-                prev = false, distancePx = 0, atContentEnd = true,
-                hasItems = true, isScrollInProgress = true,
-                stickEnterPx = 160,
-            ),
-        )
-        // Empty list never follows.
-        assertFalse(
-            nextFollow(
-                prev = true, distancePx = 0, atContentEnd = true,
-                hasItems = false, stickEnterPx = 160,
-            ),
-        )
-        // Idle away from the end keeps previous state.
-        assertFalse(
-            nextFollow(
-                prev = false, distancePx = 900, atContentEnd = false,
-                hasItems = true, stickEnterPx = 160,
-            ),
-        )
-    }
-
-
-    @Test
     fun followSnapOnlyOnActiveTurnRevisionChange() {
         // Structural change during an active, followed turn snaps.
         assertTrue(

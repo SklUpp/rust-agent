@@ -87,9 +87,12 @@ internal fun blockViewerBadgeSize(iconSize: Dp, padding: Dp): Dp =
     iconSize + padding * 2
 
 /** End inset reserving the visual viewer badge and its gap so body text
- *  never sits under the overlay badge; zero when there is no viewer. */
-internal fun blockViewerEndPadding(hasViewer: Boolean, badgeSize: Dp, gap: Dp): Dp =
-    if (hasViewer) badgeSize + gap else 0.dp
+ *  never sits under the overlay badge; zero when there is no viewer.
+ *  The badge is centered in the touch box, so its near edge sits
+ *  `(touchSize - badgeSize) / 2` in from the right edge: reserve that
+ *  centering inset plus the badge plus the gap. */
+internal fun blockViewerEndPadding(hasViewer: Boolean, badgeSize: Dp, gap: Dp, touchSize: Dp): Dp =
+    if (hasViewer) (touchSize - badgeSize) / 2 + badgeSize + gap else 0.dp
 
 /** Whether the full-screen viewer affordance shows for a scrollable body:
  *  only when the content actually overflows ([scrollMaxValue] > 0) or the
@@ -286,6 +289,7 @@ fun ScrollableBlockBody(
                         hasViewer = showViewer,
                         badgeSize = badgeSize,
                         gap = BlockViewerBadgeGap,
+                        touchSize = LocalAragentDimensTokens.current.touchTarget,
                     ),
                 ),
             content = content,

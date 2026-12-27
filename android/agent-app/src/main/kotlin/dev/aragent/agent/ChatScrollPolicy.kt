@@ -103,47 +103,6 @@ internal fun shouldShowJumpToLatest(
 }
 
 /**
- * Follow machine (single pinned-to-newest state, reverse layout):
- * merges the former stick-to-bottom and follow machines. While
- * following, the collector snaps row-count growth to index 0 and the
- * streaming dock stays visible; growth of the index-0 row never
- * scrolls here (reverse layout anchors the bottom during layout).
- * Rules:
- * - empty -> false.
- * - Viewport growth preserves [prev] BEFORE proximity/drag checks —
- *   layout alone (streaming dock hides on unpin, floating bars
- *   leave) must never re-pin or unpin, including mid-drag
- *   emissions where proximity would otherwise win.
- * - A user drag clears follow immediately.
- * - Otherwise at content end, or within [stickEnterPx] of it,
- *   -> true.
- * - An explicit user scroll (not programmatic) beyond the enter
- *   threshold clears follow: a drag ending in the dead zone rests
- *   where the user left it (no snap-back yank on the next emission).
- * - Idle snapshots keep [prev]: in-place growth of the last row
- *   (streaming output, appended rows) must never unpin.
- */
-internal fun nextFollow(
-    prev: Boolean,
-    distancePx: Int,
-    atContentEnd: Boolean,
-    hasItems: Boolean,
-    isScrollInProgress: Boolean = false,
-    stickEnterPx: Int,
-    programmaticScroll: Boolean = false,
-    viewportGrew: Boolean = false,
-    isDragged: Boolean = false,
-): Boolean {
-    if (!hasItems) return false
-    if (viewportGrew) return prev
-    if (isDragged) return false
-    if (atContentEnd) return true
-    if (distancePx <= stickEnterPx) return true
-    if (isScrollInProgress && !programmaticScroll) return false
-    return prev
-}
-
-/**
  * Gate for the data-revision follow snap (the revision effect in
  * the chat screen): snap to the newest end only on a real revision
  * change while following an active turn. Turn end
@@ -171,16 +130,6 @@ internal fun scrimPeakAlphaFor(distancePx: Int, fadePx: Int, hasItems: Boolean):
     val t = (distancePx.coerceAtLeast(0).toFloat() / fadePx.toFloat()).coerceIn(0f, 1f)
     return t * t * (3f - 2f * t)
 }
-
-/** True when the viewport shrank since the previous emission.
- *  [prevHeightPx] <= 0 (first emission) never counts as shrink. */
-internal fun isViewportShrink(prevHeightPx: Int, heightPx: Int): Boolean =
-    prevHeightPx > 0 && heightPx < prevHeightPx
-
-/** True when the viewport grew since the previous emission.
- *  [prevHeightPx] <= 0 (first emission) never counts as growth. */
-internal fun isViewportGrow(prevHeightPx: Int, heightPx: Int): Boolean =
-    prevHeightPx > 0 && heightPx > prevHeightPx
 
 /** Estimated px still below the viewport (reverse layout): the
  *  partially visible bottom row's overflow past the viewport end
