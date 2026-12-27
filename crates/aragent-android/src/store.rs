@@ -193,6 +193,9 @@ impl JsonlSessionStore {
 		let prior = read_meta(&meta_path);
 		let mut meta = meta_from_events(&events, size);
 		meta.adopt_durable(prior.as_ref());
+		if meta.fork_of.is_none() {
+			meta.fork_of = header.parent_session_id.clone();
+		}
 		let writer = JsonlSessionWriter {
 			file: tokio::fs::File::from_std(std_file),
 			path: path.clone(),

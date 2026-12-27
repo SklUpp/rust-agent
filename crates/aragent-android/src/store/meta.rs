@@ -253,7 +253,10 @@ pub(crate) fn load_meta_parts(
 		.is_some_and(|meta| file_size_bytes == Some(meta.journal_len));
 	if is_fresh {
 		if let Some(header) = read_header_bounded(path, session_id) {
-			let meta = cached.expect("fresh sidecar meta");
+			let mut meta = cached.expect("fresh sidecar meta");
+			if meta.fork_of.is_none() {
+				meta.fork_of = header.parent_session_id.clone();
+			}
 			let corrupt = meta.corrupt || oversized;
 			return Some((header, meta, file_size_bytes, corrupt));
 		}
@@ -261,6 +264,13 @@ pub(crate) fn load_meta_parts(
 	let (header, mut meta, corrupt) = compute_meta_parts(path, session_id)?;
 	meta.corrupt = corrupt;
 	meta.adopt_durable(cached.as_ref());
+	if meta.fork_of.is_none() {
+		meta.fork_of = header.parent_session_id.clone();
+	}
+	if oversized {
+		meta.last_turn_status =
+			cached.as_ref().and_then(|meta| meta.last_turn_status.clone());
+	}
 	if !oversized {
 		let _ = write_meta(&meta_path, &meta);
 	}
