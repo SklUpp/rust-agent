@@ -65,6 +65,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.runtime.remember
@@ -561,6 +568,7 @@ private fun ChatContent(
     val visibleRows = remember(turnRows, expandedDigestKeys) {
         turnRows.visibleDigestRows(expandedDigestKeys)
     }
+    val displayedRows = remember(visibleRows) { visibleRows.asReversed() }
     // Group lookup for the single continuous digest stripe:
     // per-run tools (active color + last segment) by turnKey.
     val digestHeadByKey = remember(turnRows) {
@@ -573,19 +581,21 @@ private fun ChatContent(
         timelineDataRevision(state.timeline, state.running, state.turnSummaries)
     }
     val density = LocalDensity.current
-    val stickEnterPx = remember(density) { with(density) { 160.dp.roundToPx() } }
     val scrimFadePx = remember(density) { with(density) { 48.dp.roundToPx() } }
     var scrimPeakAlpha by remember(state.sessionId) { mutableFloatStateOf(0f) }
-    // Minimal follow for reverse layout: true while pinned to the
-    // newest end. A user drag clears it; settling at the newest end
-    // (see collector) restores it. Data-revision changes (not row
-    // count) snap to index 0 while following; growth of the
-    // index-0 row never scrolls (reverse layout anchors the
-    // bottom during layout).
+    // Explicit auto-follow state machine for the reverse-layout feed:
+    // true while pinned to the newest end. Only real user intent changes
+    // it: an upward history drag clears it (nestedScroll below), while
+    // send, FAB tap, session open, and a real drag settling at the newest
+    // end set it. Content growth and structural revisions never clear it.
     var follow by rememberSaveable(state.sessionId) { mutableStateOf(true) }
     val isListDragged by listState.interactionSource.collectIsDraggedAsState()
     var showJumpToLatest by remember(state.sessionId) { mutableStateOf(false) }
-    var unseenBelowCount by remember(state.sessionId) { mutableStateOf(0) }
+    // Deferred toggle anchor: capture the tapped item's top edge before the
+    // toggle; after remeasure keep that top edge fixed with an instant
+    // scrollBy. Keyed by toggleGeneration (not timeline dataRevision).
+    var pendingToggleAnchor by remember(state.sessionId) { mutableStateOf<ToggleAnchor?>(null) }
+    var toggleGeneration by remember(state.sessionId) { mutableIntStateOf(0) }
     val hapticFeedback = LocalHapticFeedback.current
     var workingSinceMs by remember(state.sessionId) { mutableStateOf<Long?>(null) }
     LaunchedEffect(state.running, state.phase) {
@@ -605,6 +615,73 @@ private fun ChatContent(
     // finisher runs first while the other scroll is still in flight
     // (RevScrollVmA pass-2 blocker).
     val programmaticScrollGuard = remember { ProgrammaticScrollGuard() }
+    val armToggleAnchor: (Any, Boolean) -> Unit = { rowKey, expectsSizeChange ->
+        val info = listState.layoutInfo
+        val item = info.visibleItemsInfo.firstOrNull { it.key == rowKey }
+        pendingToggleAnchor = item?.let {
+            ToggleAnchor(
+                key = rowKey,
+                topEdgeRaw = it.offset + it.size,
+                itemIndex = it.index,
+                itemSize = it.size,
+                expectsSizeChange = expectsSizeChange,
+                previousLayout = info,
+            )
+        }
+        // Hold the guard across the fold window: the immediate toggle
+        // remeasure and fold animation must never let the revision snap or
+        // follow-scroll yank the feed to index 0.
+        programmaticScrollGuard.begin()
+        toggleGeneration++
+    }
+    // Real user upward history drag (positive nested-scroll delta in the
+    // reversed feed) is the only event that clears follow; content growth
+    // never reaches nestedScroll.
+    val followNestedScrollConnection = remember(listState, state.sessionId) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                    follow = false
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(toggleGeneration, state.sessionId) {
+        if (toggleGeneration == 0) return@LaunchedEffect
+        try {
+            val anchor = pendingToggleAnchor
+            if (anchor != null) {
+                val layout = withTimeoutOrNull(TOGGLE_FOLD_GUARD_MS) {
+                    snapshotFlow { listState.layoutInfo }
+                        .first { info ->
+                            if (info === anchor.previousLayout) return@first false
+                            val item = info.visibleItemsInfo.firstOrNull { it.key == anchor.key }
+                            item == null || if (anchor.expectsSizeChange) {
+                                item.size != anchor.itemSize
+                            } else {
+                                item.index != anchor.itemIndex
+                            }
+                        }
+                }
+                if (layout != null) {
+                    val item = layout.visibleItemsInfo.firstOrNull { it.key == anchor.key }
+                    if (item != null) {
+                        val delta = (item.offset + item.size) - anchor.topEdgeRaw
+                        if (delta != 0) {
+                            programmaticScrollGuard.withProgrammaticScroll {
+                                listState.scrollBy(delta.toFloat())
+                            }
+                        }
+                    }
+                }
+                pendingToggleAnchor = null
+            }
+            delay(TOGGLE_FOLD_GUARD_MS)
+        } finally {
+            programmaticScrollGuard.end()
+        }
+    }
     // Follow snap on DATA revision, not row count: expansion and
     // collapse change the visible row count without touching the
     // timeline, so they never reach this effect. Reset per session
@@ -639,7 +716,7 @@ private fun ChatContent(
     // this collector would keep writing the OLD state instances while
     // the UI reads the new ones.
     LaunchedEffect(listState, state.sessionId) {
-        var prevViewportHeight = 0
+        var wasDragging = false
         snapshotFlow {
             val info = listState.layoutInfo
             // Reverse layout: index 0 is the newest row at the visual
@@ -683,40 +760,18 @@ private fun ChatContent(
             )
         }.collect { (stickTriple, jumpSnapshot) ->
             val (total, _, _) = stickTriple
-            val viewportHeight = jumpSnapshot.viewportHeightPx
-            val viewportGrew = isViewportGrow(prevViewportHeight, viewportHeight)
-            // Previous-emission semantics (not running max): a sticky
-            // peak would report shrink on every emission while the
-            // floating todo bar stays visible and disable idle unpins.
-            prevViewportHeight = viewportHeight
-            // Rows below the fold are indices < bottomVisibleIndex.
-            unseenBelowCount = jumpSnapshot.bottomVisibleIndex.coerceAtLeast(0)
-            // Single follow state: a drag or explicit user scroll clears
-            // it; settling at the newest end (or within the enter
-            // threshold) restores it.
-            // While following, a data-revision change snaps to
-            // index 0 with no animation (the revision effect
-            // above); growth of the existing index-0 row never
-            // scrolls here: reverseLayout anchors the viewport
-            // bottom during layout and pushes older rows up,
-            // which is the smooth streaming behaviour. The former
-            // append-shift compensation is gone: LazyList anchors
-            // the viewport by the first visible item's key, so
-            // prepending rows keeps the anchor with no scroll at
-            // all; the compensation was a redundant approximate
-            // scrollBy (priced at average row height instead of
-            // the inserted rows' height), not a sign fix.
-            follow = nextFollow(
-                prev = follow,
-                distancePx = jumpSnapshot.distanceFromBottomPx,
-                atContentEnd = jumpSnapshot.atContentEnd,
-                hasItems = total > 0,
-                isScrollInProgress = jumpSnapshot.isScrollInProgress,
-                stickEnterPx = stickEnterPx,
-                programmaticScroll = jumpSnapshot.isProgrammaticScroll,
-                viewportGrew = viewportGrew,
-                isDragged = jumpSnapshot.isDragged,
-            )
+            // Explicit follow state machine: the nested-scroll connection
+            // clears follow on a real upward history drag; here a real drag
+            // that settles at the newest end re-enables it. Content growth
+            // and structural revisions never touch follow.
+            if (jumpSnapshot.isDragged) {
+                wasDragging = true
+            } else if (wasDragging && !jumpSnapshot.isScrollInProgress) {
+                wasDragging = false
+                if (jumpSnapshot.atContentEnd && !jumpSnapshot.isProgrammaticScroll) {
+                    follow = true
+                }
+            }
             showJumpToLatest = shouldShowJumpToLatest(
                 isLastItemFullyVisible = jumpSnapshot.isLastItemFullyVisible,
                 isLastItemVisible = jumpSnapshot.isLastItemVisible,
@@ -747,11 +802,29 @@ private fun ChatContent(
         follow = true
         listState.scrollToItem(0)
     }
-    // Streaming growth of the index-0 row needs no scroll calls
-    // (reverse layout pushes older rows up during layout); row-count
-    // growth snaps via the collector above when following, and the
-    // session-open pin is the only other instant scroll. Animated
-    // scrolls remain jump-pill/send only.
+    // While following an active streaming turn, keep the newest end at the
+    // viewport end with instant scrollBy on layout deltas (never an
+    // animated scroll per chunk). The toggle guard and pending anchor keep
+    // a fold toggle's remeasure from ever reading as a follow scroll.
+    val runningState = rememberUpdatedState(state.running)
+    LaunchedEffect(listState, state.sessionId) {
+        snapshotFlow { listState.layoutInfo }.collect { layout ->
+            if (!follow || !runningState.value) return@collect
+            if (programmaticScrollGuard.isProgrammatic || pendingToggleAnchor != null) {
+                return@collect
+            }
+            if (!listState.canScrollBackward) return@collect
+            val lastItem = layout.visibleItemsInfo.firstOrNull { it.index == 0 }
+            val delta = if (lastItem != null) {
+                lastItem.offset.toFloat()
+            } else {
+                -1_000_000f
+            }
+            programmaticScrollGuard.withProgrammaticScroll {
+                listState.scrollBy(delta)
+            }
+        }
+    }
     val emptyLabel = stringResource(R.string.chat_empty_state)
     val connectionLostTitle = stringResource(R.string.connection_lost_title)
     val serverUnreachable = stringResource(R.string.server_unreachable)
@@ -788,7 +861,6 @@ private fun ChatContent(
         InterruptedBanner(state)
         CorruptBanner(state)
         val topBarTitle = state.sessions.firstOrNull { it.id == state.sessionId }?.title?.trim().orEmpty()
-            .ifBlank { workspaceDisplayName(state.sessionInfo.workspace) }
             .ifBlank { context.applicationInfo.loadLabel(context.packageManager).toString() }
         Row(
             modifier = Modifier
@@ -813,7 +885,7 @@ private fun ChatContent(
         }
         Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
             val todoItems = remember(state.timeline) { latestTodoItems(state.timeline) }
-            if (todoItems.any { it.status == "in_progress" || it.status == "pending" || it.status == "blocked" }) {
+            if (state.running && todoItems.any { it.status == "in_progress" || it.status == "pending" || it.status == "blocked" }) {
                 TodoFloatingBar(
                     items = todoItems,
                     sessionKey = state.sessionId.orEmpty(),
@@ -824,8 +896,8 @@ private fun ChatContent(
             }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             // No fold scroll-compensation host: flat rows anchor
-            // by key, and header/tool toggles re-anchor the tapped
-            // item via requestScrollToItem (item branches below).
+            // by key, and a toggle's captured anchor is restored after
+            // remeasure by the deferred toggle-generation effect above.
             // The card-local fold local stays unset (null-safe).
             CompositionLocalProvider(
                 LocalWorkspaceRoot provides state.sessionInfo.workspace,
@@ -838,27 +910,21 @@ private fun ChatContent(
                 // and appends push older rows up during layout, which
                 // is what makes streaming smooth (no follow scrolls).
                 reverseLayout = true,
-                modifier = Modifier.fillMaxSize(),
-                // Keep the bottom inset independent of the overlay pill
-                // state: toggling contentPadding when the pill appears
-                // changes viewport/content height, which flips the
-                // distance predicate and loops (visible as a ~56dp
-                // two-position scroll oscillation). The pill stays an
-                // overlay in the Box above and never resizes the list.
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(followNestedScrollConnection),
+                // Fixed small bottom margin only (no large empty gap above
+                // the composer) and independent of the overlay pill state:
+                // toggling contentPadding when the pill appears changes
+                // viewport/content height and loops (~56dp two-position
+                // scroll oscillation). The pill stays an overlay in the Box
+                // above and never resizes the list.
                 contentPadding = PaddingValues(
                     start = LocalAragentSpacingTokens.current.sm,
                     end = LocalAragentSpacingTokens.current.sm,
                     top = LocalAragentSpacingTokens.current.sm,
-                    // Stable fixed bottom inset accounting for the
-                    // jump FAB footprint (its 24dp bottom inset plus
-                    // the 48dp touch-target height): the last
-                    // response line clears both the composer boundary
-                    // and the pill whenever it appears. Never tied to
-                    // the jump-pill state (that oscillated).
-                    bottom = LocalAragentSpacingTokens.current.xl +
-                        LocalAragentDimensTokens.current.touchTarget,
+                    bottom = LocalAragentSpacingTokens.current.md,
                 ),
-                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.md),
             ) {
                 if (turnRows.isEmpty()) {
                     item(key = "empty-state", contentType = "empty") {
@@ -930,7 +996,7 @@ private fun ChatContent(
                     }
                 }
                 itemsIndexed(
-                    visibleRows.asReversed(),
+                    displayedRows,
                     key = { _, row -> row.key },
                     contentType = { _, row ->
                         when (row) {
@@ -941,6 +1007,17 @@ private fun ChatContent(
                         }
                     },
                 ) { index, row ->
+                    val rowAbove = displayedRows.getOrNull(index + 1)
+                    val groupKey = row.digestGroupKey()
+                    val gapAbove = rowAbove != null &&
+                        (groupKey == null || groupKey != rowAbove.digestGroupKey())
+                    Box(
+                        modifier = if (gapAbove) {
+                            Modifier.padding(top = LocalAragentSpacingTokens.current.md)
+                        } else {
+                            Modifier
+                        },
+                    ) {
                     when (row) {
                         is TimelineRow.Entry -> when (val entry = row.entry) {
                             is ChatTimelineItem.Message -> TimelineMessage(
@@ -955,9 +1032,7 @@ private fun ChatContent(
                                 forcedExpandedToolIds = openToolIds,
                                 onExpansionChange = { toolId, open ->
                                     val wasOpen = toolId in openToolIds
-                                    val toolInfo = listState.layoutInfo.visibleItemsInfo
-                                        .firstOrNull { it.key == row.key }
-                                    val firstVisible = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+                                    if (wasOpen != open) armToggleAnchor(row.key, true)
                                     openToolIds = if (open) openToolIds + toolId else openToolIds - toolId
                                     // Pre-seed branch B: while this card
                                     // is open, a second tool arriving
@@ -969,16 +1044,6 @@ private fun ChatContent(
                                     } else {
                                         expandedDigestKeys - toolId
                                     }
-                                    if (wasOpen != open && toolInfo != null && firstVisible != null) {
-                                        listState.requestScrollToItem(
-                                            toolInfo.index,
-                                            anchorScrollOffsetPx(
-                                                listState.firstVisibleItemScrollOffset,
-                                                firstVisible.offset,
-                                                toolInfo.offset,
-                                            ),
-                                        )
-                                    }
                                 },
                             )
                             is ChatTimelineItem.BashResult -> Unit
@@ -987,43 +1052,14 @@ private fun ChatContent(
                             tools = row.tools,
                             expanded = row.turnKey in expandedDigestKeys,
                             onToggle = {
-                                // Anchor before the flip: capture the
-                                // header's visual position, flip the
-                                // hoisted set, then re-anchor to the
-                                // header's post-toggle index in the
-                                // same frame (requestScrollToItem
-                                // overrides key-anchoring for exactly
-                                // the next remeasure). Off-screen
-                                // headers anchor the first visible
-                                // item at its shifted index instead.
-                                val info = listState.layoutInfo
-                                val headerInfo = info.visibleItemsInfo.firstOrNull { it.key == row.key }
-                                val firstVisible = info.visibleItemsInfo.firstOrNull()
-                                val expanding = row.turnKey !in expandedDigestKeys
-                                expandedDigestKeys = if (expanding) {
-                                    expandedDigestKeys + row.turnKey
-                                } else {
+                                // Capture the header top before the flip;
+                                // the deferred anchor effect restores it
+                                // after remeasure.
+                                armToggleAnchor(row.key, false)
+                                expandedDigestKeys = if (row.turnKey in expandedDigestKeys) {
                                     expandedDigestKeys - row.turnKey
-                                }
-                                if (headerInfo != null && firstVisible != null) {
-                                    listState.requestScrollToItem(
-                                        indexAfterDigestToggle(headerInfo.index, expanding, row.tools.size),
-                                        anchorScrollOffsetPx(
-                                            listState.firstVisibleItemScrollOffset,
-                                            firstVisible.offset,
-                                            headerInfo.offset,
-                                        ),
-                                    )
-                                } else if (firstVisible != null) {
-                                    val shifted = if (firstVisible.index > index) {
-                                        indexAfterDigestToggle(firstVisible.index, expanding, row.tools.size)
-                                    } else {
-                                        firstVisible.index
-                                    }
-                                    listState.requestScrollToItem(
-                                        shifted,
-                                        listState.firstVisibleItemScrollOffset,
-                                    )
+                                } else {
+                                    expandedDigestKeys + row.turnKey
                                 }
                             },
                         )
@@ -1035,30 +1071,18 @@ private fun ChatContent(
                             isLastInGroup = digestHeadByKey[row.turnKey]?.tools?.lastOrNull()?.id == row.tool.id,
                             onExpansionChange = { toolId, open ->
                                 // Mount reports (wasOpen == open) only
-                                // sync the set; a real toggle captures
-                                // the tool's position and re-anchors
-                                // it in the same frame.
+                                // sync the set; a real toggle arms the
+                                // deferred anchor for the tool's row key.
                                 val wasOpen = toolId in openToolIds
-                                val toolInfo = listState.layoutInfo.visibleItemsInfo
-                                    .firstOrNull { it.key == row.key }
-                                val firstVisible = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+                                if (wasOpen != open) armToggleAnchor(row.key, true)
                                 openToolIds = if (open) openToolIds + toolId else openToolIds - toolId
                                 if (open && row.turnKey !in expandedDigestKeys) {
                                     expandedDigestKeys = expandedDigestKeys + row.turnKey
                                 }
-                                if (wasOpen != open && toolInfo != null && firstVisible != null) {
-                                    listState.requestScrollToItem(
-                                        toolInfo.index,
-                                        anchorScrollOffsetPx(
-                                            listState.firstVisibleItemScrollOffset,
-                                            firstVisible.offset,
-                                            toolInfo.offset,
-                                        ),
-                                    )
-                                }
                             },
                         )
                         is TimelineRow.TurnFooter -> ChatTurnFooter(summary = row.summary)
+                    }
                     }
                 }
             }
@@ -1089,7 +1113,6 @@ private fun ChatContent(
                 )
             }
             if (showJumpToLatest && turnRows.isNotEmpty()) {
-                val unseenBelow = unseenBelowCount
                 SmallFloatingActionButton(
                     onClick = {
                         follow = true
@@ -1128,26 +1151,17 @@ private fun ChatContent(
                     },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = LocalAragentSpacingTokens.current.sm, bottom = LocalAragentSpacingTokens.current.xl),
+                        .padding(
+                            end = LocalAragentSpacingTokens.current.md,
+                            bottom = LocalAragentSpacingTokens.current.xl,
+                        ),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
-                    ) {
-                        Icon(
-                            imageVector = AragentIcons.Outlined.ArrowDownToLine,
-                            contentDescription = stringResource(SharedR.string.jump_to_latest),
-                        )
-                        if (unseenBelow > 0) {
-                            Text(
-                                text = unseenBelow.toString(),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
+                    Icon(
+                        imageVector = AragentIcons.Outlined.ArrowDownToLine,
+                        contentDescription = stringResource(SharedR.string.jump_to_latest),
+                    )
                 }
             }
         }
@@ -2015,6 +2029,24 @@ internal fun streamingTailLines(text: String, maxLines: Int = 12): String {
 internal fun shouldPlayCompletionHaptic(workingStartedAtMs: Long?, nowMs: Long): Boolean {
     val startedAtMs = workingStartedAtMs ?: return false
     return nowMs - startedAtMs >= 30_000L
+}
+
+private const val TOGGLE_FOLD_GUARD_MS = 220L
+
+/** Captured pre-toggle row anchor for the deferred scroll correction. */
+private data class ToggleAnchor(
+    val key: Any,
+    val topEdgeRaw: Int,
+    val itemIndex: Int,
+    val itemSize: Int,
+    val expectsSizeChange: Boolean,
+    val previousLayout: LazyListLayoutInfo,
+)
+
+private fun TimelineRow.digestGroupKey(): String? = when (this) {
+    is TimelineRow.TurnDigestHeader -> turnKey
+    is TimelineRow.DigestTool -> turnKey
+    else -> null
 }
 
 internal fun shortSessionId(id: String): String =

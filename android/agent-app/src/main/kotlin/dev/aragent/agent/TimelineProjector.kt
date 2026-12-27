@@ -788,8 +788,9 @@ internal fun buildTimelineRows(
     }
     if (current.isNotEmpty()) turns += current
     val rows = ArrayList<TimelineRow>(timeline.size + turns.size)
-    turns.forEachIndexed { index, turn ->
+    turns.forEachIndexed { index, originalTurn ->
         val active = running && index == turns.lastIndex
+        val turn = coalesceConsecutiveTodoTools(originalTurn)
         val merged = mergeConsecutiveThinking(turn)
         val entries = merged.map { it.entry }
         val lastAssistantTextIndex = if (active) {
@@ -855,6 +856,42 @@ internal fun buildTimelineRows(
         }
     }
     return rows
+}
+
+private fun isTodoToolEntry(entry: ChatTimelineItem): Boolean =
+    entry is ChatTimelineItem.Tool && entry.tool.name.equals("todo", ignoreCase = true)
+
+/**
+ * Collapses consecutive todo tool rows within one turn to the
+ * latest state only: intermediate snapshots (0/3, 1/3, 2/3) must
+ * not spam the feed/actions group. Thinking-only entries do not
+ * break a tool run (see [toolRunIndices]), so they are transparent
+ * here too; any other entry starts a new run. The latest todo
+ * entry is kept verbatim; returns [entries] itself when nothing
+ * is coalesced.
+ */
+private fun coalesceConsecutiveTodoTools(
+    entries: List<ChatTimelineItem>,
+): List<ChatTimelineItem> {
+    if (entries.size < 2) return entries
+    val removed = BooleanArray(entries.size)
+    var pendingTodoIndex = -1
+    var anyRemoved = false
+    entries.forEachIndexed { index, entry ->
+        when {
+            isTodoToolEntry(entry) -> {
+                if (pendingTodoIndex >= 0) {
+                    removed[pendingTodoIndex] = true
+                    anyRemoved = true
+                }
+                pendingTodoIndex = index
+            }
+            entry.isThinkingOnlyEntry() -> Unit
+            else -> pendingTodoIndex = -1
+        }
+    }
+    if (!anyRemoved) return entries
+    return entries.filterIndexed { index, _ -> !removed[index] }
 }
 
 private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummary? = null): ChatTurnSummary? {
@@ -929,26 +966,41 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
         hasCancelled -> ChatTurnOutcome.Cancelled
         else -> ChatTurnOutcome.Completed
     }
-    // Backend snapshot is a stale fold (never updated live): its
-    // zero values must not override live local sums, so every
-    // numeric field prefers the backend only when positive and
-    // otherwise falls back to the local sum (null when neither
-    // reported). Timestamps keep backend-first (0 is already an
-    // invalid timestamp handled by the local min/max above).
+    // Backend snapshot is a snapshot-time fold (not refreshed on
+    // turn.finished): a turn open at fetch time can carry partial
+    // values while the local sum has the fuller count. Zero backend
+    // values still never override local sums; otherwise each numeric
+    // field takes max(backend positive, local) and stays null when
+    // neither reported. Timestamps keep backend-first (0 is already
+    // an invalid timestamp handled by the local min/max above).
     return ChatTurnSummary(
         startedAt = backend?.startedAt ?: startedAt,
         finishedAt = backend?.finishedAt ?: finishedAt,
         hasAssistant = hasAssistant,
-        tokensIn = backend?.tokensIn?.takeIf { it > 0L } ?: tokensIn,
-        tokensOut = backend?.tokensOut?.takeIf { it > 0L } ?: tokensOut,
-        cacheRead = backend?.cacheReadTokens?.takeIf { it > 0L } ?: cacheRead,
-        cacheWrite = backend?.cacheWriteTokens?.takeIf { it > 0L } ?: cacheWrite,
-        requestDurationMs = backend?.durationMs?.takeIf { it > 0L } ?: requestDurationMs,
-        cost = backend?.cost?.takeIf { it > 0.0 } ?: cost,
-        premiumRequests = backend?.premiumRequests?.takeIf { it > 0L } ?: premiumRequests,
+        tokensIn = maxPositiveLong(backend?.tokensIn, tokensIn),
+        tokensOut = maxPositiveLong(backend?.tokensOut, tokensOut),
+        cacheRead = maxPositiveLong(backend?.cacheReadTokens, cacheRead),
+        cacheWrite = maxPositiveLong(backend?.cacheWriteTokens, cacheWrite),
+        requestDurationMs = maxPositiveLong(backend?.durationMs, requestDurationMs),
+        cost = maxPositiveDouble(backend?.cost, cost),
+        premiumRequests = maxPositiveLong(backend?.premiumRequests, premiumRequests),
         outcome = outcome,
     )
 }
+
+private fun maxPositiveLong(backend: Long?, local: Long?): Long? =
+    if (backend != null && backend > 0L) {
+        if (local == null) backend else maxOf(backend, local)
+    } else {
+        local
+    }
+
+private fun maxPositiveDouble(backend: Double?, local: Double?): Double? =
+    if (backend != null && backend > 0.0) {
+        if (local == null) backend else maxOf(backend, local)
+    } else {
+        local
+    }
 
 private fun ChatMessage.isAssistantTurnMessage(): Boolean =
     role != "user" && role != "status" && role != "cancel" && role != "compaction"
