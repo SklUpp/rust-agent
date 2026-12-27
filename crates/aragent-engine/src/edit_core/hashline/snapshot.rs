@@ -286,6 +286,7 @@ impl SnapshotStore {
 			return None;
 		}
 		let incoming_bytes = text.len() + raw.as_ref().map_or(0, |bytes| bytes.len());
+		let hash = compute_file_hash(text);
 		let mut inner = self
 			.inner
 			.lock()
@@ -293,7 +294,6 @@ impl SnapshotStore {
 		if incoming_bytes > inner.max_total_bytes {
 			return None;
 		}
-		let hash = compute_file_hash(text);
 		inner.touch(path);
 		let mut refreshed = false;
 		{

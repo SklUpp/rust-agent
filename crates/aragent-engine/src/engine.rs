@@ -85,11 +85,11 @@ pub struct EngineConfig {
 	/// `edit_core::EditMode`). Explicit setting only: the engine
 	/// never routes modes by model and never falls back silently.
 	pub edit_mode:                     EditMode,
-	/// Require hashline edits to target lines the session has
-	/// seen (snapshot provenance recorded in the session's
-	/// [`crate::ports::SnapshotStore`]). Default `false`; when
-	/// `true`, hashline editing fails closed until the target
-	/// lines are recorded as seen.
+	/// Require hashline edits to target lines recorded as seen
+	/// in the session's [`crate::ports::SnapshotStore`]. Default
+	/// `false`; when `true`, hashline editing fails closed until
+	/// the read/edit tools record seen lines (snapshot minting
+	/// wiring lands with PR 2.5 WP-1b).
 	pub enforce_seen_lines:            bool,
 	/// Byte cap for the session's hashline snapshot store (default
 	/// [`DEFAULT_SNAPSHOT_CAP_BYTES`] = 8 MiB, the low-RAM profile;

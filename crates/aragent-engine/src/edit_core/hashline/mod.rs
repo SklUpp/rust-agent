@@ -597,8 +597,8 @@ async fn prepare_section(
 	{
 		return Err(ApiError::conflict(format!(
 			"{path}: raw file bytes differ from the snapshot tagged [{path}#{tag}] despite a \
-			 matching content tag; re-read the file and retry with the current [{path}#{live_tag}] \
-			 header."
+			 matching content tag; re-read the file and retry with the same header (a \
+			 re-read refreshes the recorded raw bytes)."
 		)));
 	}
 	let has_block = section

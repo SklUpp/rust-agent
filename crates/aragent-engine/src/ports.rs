@@ -1337,25 +1337,67 @@ pub trait EvalKernelPort: Send + Sync {
 	async fn dispose_all(&self) {}
 }
 
+/// HEAD resolution: engine mirror of `pi-vcs`'s `HeadState`.
+/// Distinguishes symbolic-ref HEAD (born or unborn) from detached.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeadState {
+	/// HEAD is a symbolic ref.
+	Ref {
+		/// Full ref name (`refs/heads/main`).
+		ref_name: String,
+		/// Short branch name under `refs/heads/`; `None` outside it.
+		branch:   Option<String>,
+		/// Commit the ref points at; `None` for an unborn branch.
+		commit:   Option<String>,
+	},
+	/// HEAD points directly at a commit; `None` when unreadable.
+	Detached {
+		/// The commit SHA; `None` when HEAD is unreadable/empty.
+		commit: Option<String>,
+	},
+}
+
+impl HeadState {
+	/// Commit SHA HEAD ultimately resolves to, when born.
+	pub fn commit(&self) -> Option<&str> {
+		match self {
+			HeadState::Ref { commit, .. } => commit.as_deref(),
+			HeadState::Detached { commit } => commit.as_deref(),
+		}
+	}
+}
+
 /// Resolved repository metadata for a workspace checkout. Plain engine
 /// mirror of `pi-vcs`'s `GitRepoInfo`: no git library types cross the
 /// [`GitPort`] seam.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoInfo {
-	pub root:        PathBuf,
-	pub git_dir:     PathBuf,
-	pub head:        Option<String>,
-	pub branch:      Option<String>,
-	pub is_reftable: bool,
+	/// Checkout root: directory containing the `.git` entry.
+	pub root:           PathBuf,
+	/// The `.git` entry (directory or linked-worktree pointer file).
+	pub git_entry_path: PathBuf,
+	/// Resolved git directory (worktree-private for linked worktrees).
+	pub git_dir:        PathBuf,
+	/// Shared common directory (equals `git_dir` for primary checkouts).
+	pub common_dir:     PathBuf,
+	/// Path of the `HEAD` file inside `git_dir`.
+	pub head_path:      PathBuf,
+	/// HEAD resolution state (ref/unborn/detached disambiguated).
+	pub head_state:     HeadState,
+	/// Whether refs use reftable storage (`extensions.refStorage`).
+	pub is_reftable:    bool,
 }
 
-/// Working-tree summary returned by [`GitPort::status`].
+/// Working-tree summary returned by [`GitPort::status`], files split by
+/// area (staged / unstaged / untracked) with counts mirroring lengths.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RepoStatus {
-	pub staged:        u32,
-	pub unstaged:      u32,
-	pub untracked:     u32,
-	pub changed_files: Vec<String>,
+	pub staged:         u32,
+	pub unstaged:       u32,
+	pub untracked:      u32,
+	pub staged_files:   Vec<String>,
+	pub unstaged_files: Vec<String>,
+	pub untracked_files: Vec<String>,
 }
 
 /// Request for [`GitPort::diff`]: optional revision range, optional path
