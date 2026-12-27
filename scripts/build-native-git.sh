@@ -303,7 +303,7 @@ tar -xJf "$CACHE_DIR/$GIT_TARBALL" -C "$GIT_SRC" --strip-components=1
   PATH="$WORK_ROOT:$PATH" \
     CC="$CC" AR="$AR" RANLIB="$RANLIB" STRIP="$STRIP" \
     CFLAGS="$EXE_CFLAGS" \
-    CPPFLAGS="-I$PREFIX/include" \
+    CPPFLAGS="-D_GNU_SOURCE -I$PREFIX/include" \
     LDFLAGS="-L$PREFIX/lib $PAGE_LDFLAGS" \
     CURL_CONFIG="$CURL_CONFIG" \
     CURL_CONFIG_OPTS="--libs" \
@@ -330,7 +330,7 @@ tar -xJf "$CACHE_DIR/$GIT_TARBALL" -C "$GIT_SRC" --strip-components=1
       RANLIB="$RANLIB" \
       STRIP="$STRIP" \
       CFLAGS="$EXE_CFLAGS" \
-      CPPFLAGS="-I$PREFIX/include" \
+      CPPFLAGS="-D_GNU_SOURCE -I$PREFIX/include" \
       LDFLAGS="-L$PREFIX/lib $PAGE_LDFLAGS -pie" \
       CURL_LDFLAGS="-L$PREFIX/lib -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz -lm" \
       CURL_CFLAGS="-I$PREFIX/include" \
