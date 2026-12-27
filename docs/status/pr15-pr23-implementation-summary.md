@@ -13,12 +13,16 @@ domain: cross-platform
 > Базовый аудит ниже снят на `7247eb86`; текущее состояние `main`:
 > `2cf4825d` + `7247eb86` (`atomic_write`) → `bd3870a9` (PR 2.3 engine)
 > → `d444a7206f` (OMP-compatible xxh32 + rollback POSIX mode)
-> → `c9a759b8c5` (UI hashline test). Review/push PR 2.3 pending.
-> См. также `pr23-pre-merge-re-audit.md` и `edit-modes-design.md`.
+> → `c9a759b8c5` (UI hashline test) → `38cd293c87` (docs sync)
+> → `fc3235fdbd` (terminal-newline hash fix) → `a6053eae3c` (vector docs).
+> Review/push PR 2.3 pending. См. также `pr23-pre-merge-re-audit.md` и
+> `edit-modes-design.md`.
 
 - Baseline: `bd8e259ec6` (Wave 0–1 closeout)
 - HEAD baseline аудита: `7247eb86` (на момент первой редакции,
-  `0 ahead / 0 behind`); текущий `main` — `c9a759b8c5` (local, ahead 5)
+  `0 ahead / 0 behind`); текущий `main` — локальная ветка PR 2.3 surface
+  tip на момент обновления (`bd3870a9`/`d444a7206f`/`c9a759b8c5`/
+  `38cd293c87`/`fc3235fdbd`/`a6053eae3c`), review/push pending
 - Дата аудита: 2026-12-27
 - Диапазон: 27 коммитов, 83 файла, +7029/−6214 (`git diff --stat bd8e259ec6..HEAD`)
   - В объём входят массовые удаления архивных документов в `2679cafe`
@@ -74,12 +78,18 @@ domain: cross-platform
 | `90ed1608` | fix(file_search): close PR 2.2 review findings |
 | `79097e37` | docs(plan): close PR 2.2 and register PR 2.3 scout |
 
-### PR 2.3 — landed-часть (engine-часть ещё пишется в изолированном worktree)
+### PR 2.3 — baseline snapshot на `7247eb86` (engine приземлился позднее — см. §4.2/§5.1)
 
 | SHA | Суть |
 |---|---|
 | `2cf4825d` | feat(android): add shared atomic write primitive |
 | `7247eb86` | fix(android): import OpenOptionsExt for atomic write |
+| `bd3870a9` | feat(edit): PR 2.3 engine (EditEngine/VirtualWorkspace/apply_patch D6/Hashline) |
+| `d444a7206f` | fix(edit): OMP xxh32 content tags + rollback POSIX mode restore |
+| `c9a759b8c5` | test(chat-ui): hashline edit presentation |
+| `38cd293c87` | docs: PR 2.3 contracts/plan/audit sync |
+| `fc3235fdbd` | fix(edit): preserve terminal newline in content tag hash |
+| `a6053eae3c` | docs: correct xxh32 terminal-newline vectors |
 
 ## 1. PR 1.5 — tail closure and safety nets
 
@@ -405,8 +415,8 @@ domain: cross-platform
 - На `main` больше нет unstaged `ToolPresentationTest.kt`; исходный патч
   сохранён в `~/tmp/pr23-hashline-toolpresentation-test.patch` и перенесён
   в `c9a759b8c5` (details `mode: "hashline"`).
-- Незакоммиченные docs-правки и follow-up review закроются перед push
-  PR 2.3.
+- Docs-правки PR 2.3 закоммичены (`38cd293c87`, `a6053eae3c`); остаётся
+  review/push PR 2.3.
 
 ### 5.3 PR 2.4 / 2.5 — не начаты
 

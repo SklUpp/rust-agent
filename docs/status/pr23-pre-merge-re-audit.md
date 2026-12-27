@@ -19,7 +19,8 @@ domain: cross-platform
 > остаётся пунктом PR 2.4; (c) `router-android/.cpa-src/internal/registry/model_registry.go`
 > существует (gitignored checkout) — реальный якорь для `convertModelToMap("openai")`;
 > (d) PR 2.3 engine landed локально в `bd3870a9`, follow-up xxh32 +
-> original-mode rollback restore находится в рабочем дереве до ревью.
+> original-mode rollback restore landed в `d444a7206f` (плюс UI-тест
+> `c9a759b8c5` и terminal-newline fix `fc3235fdbd`); review/push pending.
 
 Подтверждение: Pass 1 — codegraph-карта всех пяти областей; Pass 2 — прямые `read`/`grep` по каждому якорю ниже. Тяжёлых сборок не запускал, файлов не менял.
 

@@ -119,20 +119,31 @@ Edit, formatter и merge используют один контракт верс
 
 ### PR 2.3 edit details (один источник для model/UI)
 
-- `edit` успех: `path`, `diff`, `firstChangedLine?`, `entries`, `appliedCount`,
-  `failedIndex?`, `rolledBack?`, `notRolledBack?`; hashline добавляет
-  `perFileResults`, `applied`, `failed`, `mode: "hashline"`.
-- `apply_patch` успех: `path`, `diff` (aggregate), `files`,
-  `perFileResults` (`path`/`kind`/`diff`/`error`), `applied`, `failed`.
-- При ошибке prepare-all: ничего не записано (`applied: []`, файлы
-  перечислены в `failed`/`perFileResults` с ошибкой). При ошибке commit:
-  compensating rollback в обратном порядке с отключённой отменой;
-  `rolledBack` (восстановлены байты и POSIX mode) и `notRolledBack`
-  добавляются только если откат реально выполнялся/не удался; текст
-  ошибки честно сообщает откатанные/неоткатанные файлы. Удалённые/
-  перемещённые файлы восстанавливаются через `Workspace::file_mode` +
-  `write_text_with_mode`; `write_text`/`edit_text` сохраняют обычную
-  policy режима.
+- `edit` replace single success: `path`, `diff`, `firstChangedLine?`.
+  `edit` replace batch success adds `entries` (`[{index, applied, error}]`),
+  `appliedCount`; prepare failure returns `ToolExecution::failed` with
+  `path`/`diff`/`entries`/`appliedCount: 0`/`failedIndex` (no file written);
+  commit failure has the batch details plus optional `rolledBack`/
+  `notRolledBack`. Single replace prepare failure returns `Err` without
+  details.
+- `edit` hashline (`{input}`, only in `EditMode::Hashline`): success has
+  `path`, `diff`, `perFileResults`, `applied`, `failed`, `mode: "hashline"`;
+  commit failure keeps that shape plus `rolledBack`/`notRolledBack`;
+  per-file entry is `{path, diff, op, isError, errorText}` with optional
+  `firstChangedLine`. Prepare failure returns `Err` without details.
+- `apply_patch`: success has `path`, `diff` (aggregate), `files`,
+  `perFileResults` (same per-file shape), `applied`, `failed`. Prepare
+  failure has `path`/`diff: ""`/`files`/`perFileResults` up to the failing
+  section (earlier entries marked not applied, failing one carries the
+  error)/`applied: []`/`failed: [failing dest]`. Commit failure keeps the
+  full shape plus optional `rolledBack`/`notRolledBack`.
+- Commit-error semantics: compensating rollback runs in reverse order with
+  cancellation disabled; `rolledBack` (bytes and POSIX mode restored) and
+  `notRolledBack` appear only when rollback ran or partially failed; error
+  text honestly lists rolled-back and non-rolled-back files. Deleted/moved
+  files are restored through `Workspace::file_mode` +
+  `write_text_with_mode`; `write_text`/`edit_text` retain normal mode
+  policy.
 
 ## Proof до принятия реализации
 
