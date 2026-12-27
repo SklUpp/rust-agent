@@ -1,0 +1,60 @@
+--- orig/internal/registry/model_registry_metadata_test.go
++++ new/internal/registry/model_registry_metadata_test.go
+@@ -0,0 +1,57 @@
++package registry
++
++import (
++	"testing"
++)
++
++// TestOpenAIModelsIncludeMetadataPassthrough covers patch 0006: the
++// openai handler conversion must pass thinking/reasoning/input_modalities
++// from ModelInfo into the /v1/models payload the Android picker reads.
++func TestOpenAIModelsIncludeMetadataPassthrough(t *testing.T) {
++	reg := newTestModelRegistry()
++	reg.RegisterClient("meta-client", "codex", []*ModelInfo{
++		{
++			ID:                       "meta-reasoning-model",
++			OwnedBy:                  "openai",
++			ContextLength:            128000,
++			MaxCompletionTokens:      16384,
++			SupportedInputModalities: []string{"text", "image"},
++			Thinking:                 &ThinkingSupport{Levels: []string{"low", "high"}},
++		},
++		{
++			ID:               "meta-no-thinking-model",
++			OwnedBy:          "openai",
++			ExplicitThinking: true,
++		},
++	})
++
++	models := reg.GetAvailableModels("openai")
++	byID := make(map[string]map[string]any, len(models))
++	for _, m := range models {
++		if id, ok := m["id"].(string); ok {
++			byID[id] = m
++		}
++	}
++
++	rm := byID["meta-reasoning-model"]
++	if rm == nil {
++		t.Fatalf("meta-reasoning-model missing from GetAvailableModels(\"openai\")")
++	}
++	if got, ok := rm["reasoning"].(bool); !ok || !got {
++		t.Fatalf("reasoning = %#v, want true", rm["reasoning"])
++	}
++	if rm["thinking"] == nil {
++		t.Fatalf("thinking missing from GetAvailableModels(\"openai\")")
++	}
++	if mods, ok := rm["input_modalities"].([]string); !ok || len(mods) != 2 || mods[0] != "text" || mods[1] != "image" {
++		t.Fatalf("input_modalities = %#v, want [text image]", rm["input_modalities"])
++	}
++
++	plain := byID["meta-no-thinking-model"]
++	if plain == nil {
++		t.Fatalf("meta-no-thinking-model missing")
++	}
++	if got, ok := plain["reasoning"].(bool); !ok || got {
++		t.Fatalf("explicit non-thinking reasoning = %#v, want false", plain["reasoning"])
++	}
++}

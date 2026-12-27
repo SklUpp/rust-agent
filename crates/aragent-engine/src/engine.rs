@@ -3527,10 +3527,23 @@ mod tests {
 			)
 			.is_err()
 		);
+		// Optionless (free-text) questions are valid since the
+		// Post-Wave-2 ask hardening; duplicate question ids are not.
 		assert!(
 			validate_tool_arguments(
 				"ask",
 				&json!({"questions": [{"id": "q1", "question": "Pick?", "options": []}]}),
+				&config
+			)
+			.is_ok()
+		);
+		assert!(
+			validate_tool_arguments(
+				"ask",
+				&json!({"questions": [
+					{"id": "q1", "question": "Pick?", "options": [{"label": "A"}]},
+					{"id": "q1", "question": "Again?", "options": [{"label": "B"}]}
+				]}),
 				&config
 			)
 			.is_err()

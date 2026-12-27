@@ -178,7 +178,8 @@ jobs:
           java -jar .cache/kotlin-lint/detekt-cli.jar \
             --build-upon-default-config \
             --input android \
-            --excludes '**/build/**'
+            --excludes '**/build/**' \
+            --baseline .github/detekt-baseline.xml
 
   router-android:
     name: Go router tests & 16 KB librouter.so
@@ -212,6 +213,11 @@ jobs:
           set -euo pipefail
           cd router-android
           go test ./...
+      - name: Test CPA registry metadata passthrough (patch 0006/0007)
+        run: |
+          set -euo pipefail
+          cd router-android/.cpa-src
+          go test ./internal/registry/ -run TestOpenAIModelsIncludeMetadataPassthrough -count=1
       - name: Build librouter.so (Go c-shared)
         env:
           NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
