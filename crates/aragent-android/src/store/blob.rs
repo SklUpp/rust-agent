@@ -1,17 +1,16 @@
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
 use std::{
 	collections::HashSet,
 	fs,
-	io::Write,
-	path::{Path, PathBuf},
+	path::PathBuf,
+	sync::atomic::AtomicBool,
 	time::{Duration, SystemTime},
 };
 
 use aragent_engine::{EventKind, JournalEvent, Result, decode_base64, encode_base64};
 use sha2::{Digest, Sha256};
 
-use super::{FILE_MODE, io_error, set_dir_mode, set_file_mode, sync_dir, unique_id};
+use super::{FILE_MODE, io_error, set_dir_mode, sync_dir, unique_id};
+use crate::atomic_write::{AtomicWriteOptions, DirSync, atomic_write_sync};
 
 /// Encoded `data_base64` length at/above which an attachment payload is
 /// extracted to the CAS instead of inlined in the journal line. Small
@@ -49,10 +48,11 @@ impl BlobStore {
 	}
 
 	/// Stores `bytes` under their sha256 (no rewrite when already present)
-	/// via temp file + `sync_data` + atomic rename, and returns the hex
-	/// digest. Reads verify the digest (see [`BlobStore::get`]): a torn
-	/// or tampered blob surfaces as a missing payload, never as corrupt
-	/// journal structure.
+	/// via the shared atomic write (exclusive temp + sync + `0o600` +
+	/// rename + parent-dir sync), and returns the hex digest. Reads
+	/// verify the digest (see [`BlobStore::get`]): a torn or tampered
+	/// blob surfaces as a missing payload, never as corrupt journal
+	/// structure.
 	pub(crate) fn put(&self, bytes: &[u8]) -> Result<String> {
 		let sha256 = sha256_hex(bytes);
 		let path = self.blob_path(&sha256);
@@ -75,27 +75,20 @@ impl BlobStore {
 				return Ok(sha256);
 			}
 		}
-		let tmp = self
-			.root
-			.join(format!(".tmp-{sha256}-{}", unique_id("blob")));
-		let result = (|tmp: &Path| -> std::io::Result<()> {
-			let mut options = fs::OpenOptions::new();
-			options.write(true).create_new(true);
-			#[cfg(unix)]
-			options.mode(FILE_MODE);
-			let mut file = options.open(tmp)?;
-			file.write_all(bytes)?;
-			file.sync_data()?;
-			drop(file);
-			set_file_mode(tmp);
-			fs::rename(tmp, &path)?;
-			sync_dir(&self.root)?;
-			Ok(())
-		})(&tmp);
+		// No cancellation source on this path: a never-set flag
+		// satisfies the shared helper's chunk/commit checks. The
+		// parent sync stays required (blob legacy); its error is
+		// tolerated below when the rename already landed the blob.
+		let cancelled = AtomicBool::new(false);
+		let result = atomic_write_sync(&path, bytes, &AtomicWriteOptions {
+			mode:        Some(FILE_MODE),
+			sync_dir:    DirSync::Required,
+			cancelled:   &cancelled,
+			commit_gate: None,
+		});
 		if let Err(error) = result {
 			// A racing put may have landed the same blob first; only a
 			// still-absent blob is an error.
-			let _ = fs::remove_file(&tmp);
 			if !path.exists() {
 				return Err(io_error(error));
 			}
@@ -125,7 +118,7 @@ impl BlobStore {
 
 	/// Deletes aged CAS files no journal references and returns the
 	/// count removed. Only regular files named exactly 64 lowercase hex
-	/// are considered — `.tmp-*` in-flight puts are left in this slice.
+	/// are considered — `.aragent-*.tmp` in-flight puts are left in this slice.
 	/// A blob younger than the grace window is kept even when
 	/// unreferenced: `put` completes before the journal append that
 	/// references it, so a concurrent writer's just-stored blob can
@@ -335,6 +328,22 @@ mod tests {
 		let _ = fs::remove_dir_all(&dir);
 	}
 
+	#[cfg(unix)]
+	#[test]
+	fn put_lands_blob_with_private_file_mode() {
+		use std::os::unix::fs::PermissionsExt;
+		let dir = temp_root("aragent-blob-mode");
+		let store = BlobStore::new(dir.join("blobs")).expect("blob store");
+		let sha = store.put(&vec![7u8; 2048]).expect("put");
+		let mode = fs::metadata(store.blob_path(&sha))
+			.expect("blob meta")
+			.permissions()
+			.mode()
+			& 0o777;
+		assert_eq!(mode, 0o600, "shared helper lands blobs at FILE_MODE");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
 	#[test]
 	fn get_rejects_tampered_blob_bytes() {
 		let dir = temp_root("aragent-blob-tamper");
@@ -380,7 +389,7 @@ mod tests {
 		let leftovers: Vec<_> = fs::read_dir(dir.join("blobs"))
 			.expect("blobs dir")
 			.flatten()
-			.filter(|entry| entry.file_name().to_string_lossy().starts_with(".tmp-"))
+			.filter(|entry| entry.file_name().to_string_lossy().starts_with(".aragent-"))
 			.collect();
 		assert!(leftovers.is_empty(), "no temp blob files: {leftovers:?}");
 		let _ = fs::remove_dir_all(&dir);
@@ -444,7 +453,7 @@ mod tests {
 		let _ = fs::remove_dir_all(&dir);
 	}
 
-	fn age_file(path: &Path) {
+	fn age_file(path: &std::path::Path) {
 		let file = fs::OpenOptions::new()
 			.write(true)
 			.open(path)
@@ -463,7 +472,7 @@ mod tests {
 		age_file(&store.blob_path(&referenced_sha));
 		age_file(&store.blob_path(&orphan_sha));
 		// In-flight puts are outside GC scope even when aged.
-		let tmp = dir.join("blobs").join(".tmp-inflight");
+		let tmp = dir.join("blobs").join(".aragent-inflight.tmp");
 		fs::write(&tmp, b"x").expect("tmp file");
 		age_file(&tmp);
 		let referenced: HashSet<String> = [referenced_sha.clone()].into_iter().collect();

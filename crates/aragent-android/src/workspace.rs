@@ -1,15 +1,13 @@
 use std::{
 	collections::HashSet,
 	fs,
-	io::{BufReader, Read, Write},
+	io::{BufReader, Read},
 	path::{Path, PathBuf},
-	sync::{
-		Arc, Mutex,
-		atomic::{AtomicBool, AtomicU64, Ordering},
-	},
+	sync::{Arc, atomic::AtomicBool},
 };
 
 use crate::{
+	atomic_write::{AbortGuard, AtomicWriteOptions, CommitGate, DirSync, atomic_write_sync},
 	io_error,
 	paths::{AbsPath, ContainError, ContainedRoot, set_dir_mode},
 };
@@ -731,83 +729,18 @@ fn read_windowed_tail(target: &Path, count: usize) -> Result<String> {
 	Ok(out)
 }
 
-// Atomic-write helpers adapted from `crates/pi-agent/src/tools/mod.rs`
-// (`write_atomic_with_mode` / `write_atomic_sync` and their guards), keeping
-// the same exclusive-temp, fsync, mode-before-rename, and cancellation-safe
-// commit semantics.
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// Guard that removes a temporary file on drop unless disarmed.
-struct TempFileGuard {
-	path: Option<PathBuf>,
-}
-
-impl TempFileGuard {
-	fn new(path: PathBuf) -> Self {
-		Self { path: Some(path) }
-	}
-
-	fn disarm(&mut self) {
-		self.path = None;
-	}
-}
-
-impl Drop for TempFileGuard {
-	fn drop(&mut self) {
-		if let Some(path) = self.path.take() {
-			let _ = std::fs::remove_file(path);
-		}
-	}
-}
-
-#[derive(Default)]
-struct CommitState {
-	cancelled: bool,
-	committed: bool,
-}
-
-/// Drops the write token on future cancellation/drop so detached workers cannot rename.
-struct AbortGuard {
-	cancelled: Option<Arc<AtomicBool>>,
-	state: Option<Arc<Mutex<CommitState>>>,
-}
-
-impl AbortGuard {
-	fn new(cancelled: Arc<AtomicBool>, state: Arc<Mutex<CommitState>>) -> Self {
-		Self { cancelled: Some(cancelled), state: Some(state) }
-	}
-
-	fn disarm(&mut self) {
-		self.cancelled = None;
-		self.state = None;
-	}
-}
-
-impl Drop for AbortGuard {
-	fn drop(&mut self) {
-		if let Some(cancelled) = self.cancelled.take() {
-			cancelled.store(true, Ordering::SeqCst);
-		}
-		if let Some(state) = self.state.take() {
-			let mut lock = state
-				.lock()
-				.unwrap_or_else(std::sync::PoisonError::into_inner);
-			if lock.committed {
-				return;
-			}
-			lock.cancelled = true;
-		}
-	}
-}
+// Atomic-write mechanics (exclusive temp, chunked write, fsync,
+// mode-before-rename, commit gate) live in `crate::atomic_write`;
+// this module keeps containment checks and mode policy
+// (`effective_mode` below, plus the async `AbortGuard` arming) and
+// delegates the byte commit to the shared primitive.
 
 /// Mode for an atomic write (OMP write.ts:317,412-416): an existing file's
 /// mode is preserved; a new file gets the private `FILE_MODE`; content
 /// starting with a `#!` shebang gains the execute bits (`chmod a+x`
-/// mirrored on the existing/base mode).
-fn effective_mode(
-	existing: Option<std::fs::Permissions>,
-	bytes: &[u8],
-) -> Option<std::fs::Permissions> {
+/// mirrored on the existing/base mode). Returns raw permission bits
+/// for the shared helper, or `None` off-unix where modes do not apply.
+fn effective_mode(existing: Option<std::fs::Permissions>, bytes: &[u8]) -> Option<u32> {
 	#[cfg(unix)]
 	{
 		use std::os::unix::fs::PermissionsExt;
@@ -815,113 +748,13 @@ fn effective_mode(
 		if bytes.starts_with(b"#!") {
 			mode |= 0o111;
 		}
-		Some(std::fs::Permissions::from_mode(mode))
+		Some(mode)
 	}
 	#[cfg(not(unix))]
 	{
 		let _ = (existing, bytes);
 		None
 	}
-}
-
-fn create_exclusive_temp(
-	target: &Path,
-	existing_permissions: &Option<std::fs::Permissions>,
-) -> std::io::Result<(PathBuf, std::fs::File)> {
-	let dir = target
-		.parent()
-		.filter(|p| !p.as_os_str().is_empty())
-		.unwrap_or_else(|| Path::new("."));
-
-	#[cfg(unix)]
-	let mode = match existing_permissions {
-		Some(perms) => {
-			use std::os::unix::fs::PermissionsExt;
-			perms.mode() & 0o7777
-		},
-		None => 0o600,
-	};
-
-	for _ in 0..64 {
-		let nanos = std::time::SystemTime::now()
-			.duration_since(std::time::UNIX_EPOCH)
-			.map_or(0, |d| d.as_nanos() as u64);
-		let tag = nanos
-			.wrapping_mul(0x517c_c1b7_2722_0a95)
-			.wrapping_add(TEMP_COUNTER.fetch_add(1, Ordering::Relaxed))
-			.wrapping_add((std::process::id() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-		let path = dir.join(format!(".aragent-{tag:016x}.tmp"));
-
-		let mut options = std::fs::OpenOptions::new();
-		options.write(true).create_new(true);
-
-		#[cfg(unix)]
-		{
-			use std::os::unix::fs::OpenOptionsExt;
-			options.mode(mode);
-		}
-
-		match options.open(&path) {
-			Ok(file) => return Ok((path, file)),
-			Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-			Err(err) => return Err(err),
-		}
-	}
-	Err(std::io::Error::new(
-		std::io::ErrorKind::AlreadyExists,
-		"could not allocate a unique temporary file",
-	))
-}
-
-fn write_atomic_sync(
-	real_target: &Path,
-	bytes: &[u8],
-	cancelled: &AtomicBool,
-	commit_state: &Arc<Mutex<CommitState>>,
-	permissions: Option<std::fs::Permissions>,
-) -> std::io::Result<()> {
-	if cancelled.load(Ordering::SeqCst) {
-		return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
-	}
-
-	let (temp_path, mut temp_file) = create_exclusive_temp(real_target, &permissions)?;
-	let mut guard = TempFileGuard::new(temp_path.clone());
-
-	for chunk in bytes.chunks(64 * 1024) {
-		if cancelled.load(Ordering::SeqCst) {
-			return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
-		}
-		temp_file.write_all(chunk)?;
-	}
-	temp_file.flush()?;
-	temp_file.sync_all()?;
-
-	if cancelled.load(Ordering::SeqCst) {
-		return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
-	}
-
-	if let Some(perms) = permissions {
-		std::fs::set_permissions(&temp_path, perms)?;
-	}
-
-	{
-		let mut lock = commit_state
-			.lock()
-			.unwrap_or_else(std::sync::PoisonError::into_inner);
-		if lock.cancelled || cancelled.load(Ordering::SeqCst) {
-			return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
-		}
-
-		std::fs::rename(&temp_path, real_target)?;
-		guard.disarm();
-		lock.committed = true;
-	}
-	if let Some(parent) = real_target.parent()
-		&& let Ok(directory) = std::fs::File::open(parent)
-	{
-		let _ = directory.sync_all();
-	}
-	Ok(())
 }
 
 async fn write_atomic_with_mode(root: &Path, target: &Path, bytes: &[u8]) -> Result<()> {
@@ -956,16 +789,25 @@ async fn write_atomic_with_mode(root: &Path, target: &Path, bytes: &[u8]) -> Res
 		.await
 		.ok()
 		.map(|m| m.permissions());
-	let effective_permissions = effective_mode(existing_permissions, bytes);
+	let mode_bits = effective_mode(existing_permissions, bytes);
 
 	let cancelled = Arc::new(AtomicBool::new(false));
-	let commit_state = Arc::new(Mutex::new(CommitState::default()));
-	let mut abort_guard = AbortGuard::new(cancelled.clone(), commit_state.clone());
+	let gate = Arc::new(CommitGate::new());
+	let mut abort_guard = AbortGuard::new(cancelled.clone(), gate.clone());
 	let bytes_vec = bytes.to_vec();
 	let target_clone = canonical_target.clone();
 
 	tokio::task::spawn_blocking(move || {
-		write_atomic_sync(&target_clone, &bytes_vec, &cancelled, &commit_state, effective_permissions)
+		atomic_write_sync(
+			&target_clone,
+			&bytes_vec,
+			&AtomicWriteOptions {
+				mode: mode_bits,
+				sync_dir: DirSync::BestEffort,
+				cancelled: &cancelled,
+				commit_gate: Some(&gate),
+			},
+		)
 	})
 	.await
 	.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
