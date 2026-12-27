@@ -127,6 +127,28 @@ pub(crate) fn required_present_str<'a>(args: &'a Value, key: &str) -> Result<&'a
 	Ok(value)
 }
 
+/// Resolve the `apply_patch` envelope text (decision D6):
+/// `input` is canonical, `patch` is a permanent alias. Exactly
+/// one of the two keys must be present — both (even when equal)
+/// or neither is an error — and no other keys are accepted.
+pub(crate) fn resolve_patch_input(args: &Value) -> Result<&str> {
+	ensure_only_keys(args, &["input", "patch"])?;
+	match (args.get("input"), args.get("patch")) {
+		(Some(_), Some(_)) => Err(ApiError::invalid_request(
+			"provide either input or patch, not both",
+		)),
+		(None, None) => Err(ApiError::invalid_request(
+			"provide either input or patch with the patch envelope",
+		)),
+		(Some(value), None) => value
+			.as_str()
+			.ok_or_else(|| ApiError::invalid_request("missing string argument: input")),
+		(None, Some(value)) => value
+			.as_str()
+			.ok_or_else(|| ApiError::invalid_request("missing string argument: patch")),
+	}
+}
+
 pub(crate) fn optional_usize(args: &Value, key: &str) -> Result<Option<usize>> {
 	match args.get(key) {
 		None | Some(Value::Null) => Ok(None),

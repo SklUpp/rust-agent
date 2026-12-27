@@ -4,46 +4,69 @@ use serde_json::{Value, json};
 
 use crate::{
 	args::{ensure_only_keys, required_nonempty_str, required_present_str, required_str},
-	diff::{details_with_diff, edit_context},
+	diff::{details_with_diff, edit_context, numbered_diff},
 	domain::{ApiError, Result},
-	ports::{BoundedFile, Tool, ToolContext, ToolExecution, is_cancelled},
+	edit_core::{
+		EditEngine, EditMode, PreparedFile, hashline::parse_hashline, rollback_note,
+		r#virtual::CommitFailure,
+	},
+	ports::{Tool, ToolContext, ToolExecution, is_cancelled},
 };
 
-/// Cap on same-file batch entries (`edits`): each entry costs one
-/// workspace read-modify-write, and the aggregate diff is built from
-/// the first/last states, so the batch length is the only unbounded
-/// multiplier a single call can request.
+/// Cap on same-file batch entries (`edits`): entries apply
+/// sequentially in memory, so the batch length is the only
+/// unbounded multiplier a single call can request.
 const MAX_BATCH_EDITS: usize = 100;
 
-/// `edit` tool: replace exactly one occurrence of `old` with `new`, or
-/// apply a same-file batch `edits: [{old, new}, …]` sequentially (each
-/// entry sees the prior post-state; stop on first failure, mirroring
-/// OMP TS `PatchParams` batch semantics). Exactly one of the single
-/// `{old, new}` form and the `edits` form must be present.
-pub struct EditTool;
+/// The three argument forms of the `edit` tool. Exactly one form
+/// must be present: single `{old, new}`, batch `{edits}`, or the
+/// hashline `{input}` payload (hashline mode only, checked at
+/// execute time because `validate` has no settings).
+enum EditForm {
+	Replace { path: String, entries: Vec<(String, String)>, is_batch: bool },
+	Hashline { input: String, path: Option<String> },
+}
 
-/// Parse and validate the two argument forms into owned `(old, new)`
-/// pairs plus whether the batch form was used. Size caps are checked
-/// per entry against `max_text_bytes`.
-fn parse_entries(args: &Value, max_text_bytes: usize) -> Result<(Vec<(String, String)>, bool)> {
-	ensure_only_keys(args, &["path", "old", "new", "edits"])?;
-	let _ = required_nonempty_str(args, "path")?;
+/// Parse and validate the argument forms. Size caps are checked
+/// per entry (or for the whole hashline payload) against
+/// `max_text_bytes`.
+fn parse_form(args: &Value, max_text_bytes: usize) -> Result<EditForm> {
+	ensure_only_keys(args, &["path", "old", "new", "edits", "input"])?;
+	let has_input = args.get("input").is_some_and(|value| !value.is_null());
 	let has_edits = args.get("edits").is_some_and(|value| !value.is_null());
 	let has_single = args.get("old").is_some() || args.get("new").is_some();
+	if has_input && (has_single || has_edits) {
+		return Err(ApiError::invalid_request("provide either input or old/new or edits, not both"));
+	}
+	if has_input {
+		let input = required_str(args, "input")?;
+		if input.len() > max_text_bytes {
+			return Err(ApiError::invalid_request("hashline input exceeds maximum size"));
+		}
+		let _ = parse_hashline(input)?;
+		let path = match args.get("path") {
+			None | Some(Value::Null) => None,
+			Some(_) => Some(required_nonempty_str(args, "path")?.to_string()),
+		};
+		return Ok(EditForm::Hashline { input: input.to_string(), path });
+	}
+	let path = required_nonempty_str(args, "path")?.to_string();
 	match (has_single, has_edits) {
-		(true, true) => Err(ApiError::invalid_request(
-			"provide either old/new or edits, not both",
-		)),
-		(false, false) => Err(ApiError::invalid_request(
-			"provide either old/new or a non-empty edits array",
-		)),
+		(true, true) => Err(ApiError::invalid_request("provide either old/new or edits, not both")),
+		(false, false) => {
+			Err(ApiError::invalid_request("provide either old/new or a non-empty edits array"))
+		},
 		(true, false) => {
 			let old = required_present_str(args, "old")?;
 			let new = required_str(args, "new")?;
 			if old.len() > max_text_bytes || new.len() > max_text_bytes {
 				return Err(ApiError::invalid_request("edit text exceeds maximum size"));
 			}
-			Ok((vec![(old.to_string(), new.to_string())], false))
+			Ok(EditForm::Replace {
+				path,
+				entries: vec![(old.to_string(), new.to_string())],
+				is_batch: false,
+			})
 		},
 		(false, true) => {
 			let entries = args
@@ -72,35 +95,24 @@ fn parse_entries(args: &Value, max_text_bytes: usize) -> Result<(Vec<(String, St
 				})?;
 				parsed.push((old.to_string(), new.to_string()));
 			}
-			check_sizes(&parsed, max_text_bytes)?;
-			Ok((parsed, true))
+			for (old, new) in &parsed {
+				if old.len() > max_text_bytes || new.len() > max_text_bytes {
+					return Err(ApiError::invalid_request("edit text exceeds maximum size"));
+				}
+			}
+			Ok(EditForm::Replace { path, entries: parsed, is_batch: true })
 		},
 	}
 }
 
-fn check_sizes(entries: &[(String, String)], max_text_bytes: usize) -> Result<()> {
-	for (old, new) in entries {
-		if old.len() > max_text_bytes || new.len() > max_text_bytes {
-			return Err(ApiError::invalid_request("edit text exceeds maximum size"));
-		}
-	}
-	Ok(())
-}
-
-/// `replacen` in LF-normalized space for fallback diff synthesis:
-/// the workspace host applies the edit and restores the file's
-/// dominant EOL, while this helper returns LF-normalized post-edit
-/// text; `diff_ops` compares via `str::lines()` so CRLF/LF remain
-/// equivalent for display.
-fn replacen_normalized_lf(text: &str, old: &str, new: &str) -> String {
-	if !text.contains("\r\n") && !old.contains("\r\n") && !new.contains("\r\n") {
-		return text.replacen(old, new, 1);
-	}
-	let lf_text = text.replace("\r\n", "\n");
-	let lf_old = old.replace("\r\n", "\n");
-	let lf_new = new.replace("\r\n", "\n");
-	lf_text.replacen(&lf_old, &lf_new, 1)
-}
+/// `edit` tool: replace exactly one occurrence of `old` with
+/// `new` (through the edit-core matcher ladder), or apply a
+/// same-file batch `edits: [{old, new}, …]` sequentially in
+/// memory with a single commit, or — in Hashline mode only —
+/// apply a `{input}` payload of `[PATH#TAG]` sections. Exactly
+/// one form must be present. Prepare failures apply nothing;
+/// commit failures roll back and say so.
+pub struct EditTool;
 
 impl Tool for EditTool {
 	fn name(&self) -> &str {
@@ -108,7 +120,8 @@ impl Tool for EditTool {
 	}
 
 	fn description(&self) -> &str {
-		"Replace exactly one occurrence of old text in a file (or a sequential batch of edits)."
+		"Replace exactly one occurrence of old text in a file (or a sequential batch of edits). In \
+		 Hashline mode, pass {input} with [PATH#TAG] sections instead of path/old/new."
 	}
 
 	fn schema(&self) -> Value {
@@ -129,19 +142,31 @@ impl Tool for EditTool {
 						"required": ["old", "new"],
 						"additionalProperties": false
 					}
-				}
+				},
+				"input": {"type": "string", "description": "Hashline payload ([PATH#TAG] sections); requires Hashline edit mode."}
 			},
-			"required": ["path"],
 			"additionalProperties": false
 		})
 	}
 
 	fn summarize(&self, args: &Value) -> String {
-		format!("edit {}", args.get("path").and_then(Value::as_str).unwrap_or("?"))
+		if let Some(input) = args.get("input").and_then(Value::as_str) {
+			let sections = input
+				.lines()
+				.filter(|line| line.trim_start().starts_with('['))
+				.count();
+			if sections > 0 {
+				format!("edit [hashline: {sections} section(s)]")
+			} else {
+				"edit [hashline]".to_string()
+			}
+		} else {
+			format!("edit {}", args.get("path").and_then(Value::as_str).unwrap_or("?"))
+		}
 	}
 
 	fn validate(&self, args: &Value, max_text_bytes: usize) -> Result<()> {
-		let _ = parse_entries(args, max_text_bytes)?;
+		let _ = parse_form(args, max_text_bytes)?;
 		Ok(())
 	}
 
@@ -154,153 +179,113 @@ impl Tool for EditTool {
 			if is_cancelled(&ctx.cancel) {
 				return Err(ApiError::cancelled());
 			}
-			let path = required_nonempty_str(&args, "path")?.to_string();
-			let (entries, is_batch) = parse_entries(&args, ctx.limits.max_text_bytes)?;
-			if !is_batch {
-				let (old, new) = &entries[0];
-				let pre_edit = match ctx
-					.workspace
-					.read_whole_cancelled(&path, ctx.cancel.clone())
-					.await
-				{
-					Ok(BoundedFile::Whole(text)) => text,
-					Ok(BoundedFile::TooLarge { limit }) => {
-						return Err(ApiError::invalid_request(format!(
-							"{path}: file is too large to edit ({limit}-byte read cap)"
-						)));
-					},
-					Err(error) => return Err(error),
-				};
-				ctx.workspace
-					.edit_text_cancelled(&path, old, new, ctx.cancel.clone())
-					.await?;
-				let (edit_context_before, edit_context_after) = edit_context(&pre_edit, old);
-				// Numbered diff: prefer the post-edit bytes over an
-				// args-synthesized diff; a failed or too-large re-read
-				// synthesizes the post-edit bytes in memory instead
-				// (`edit_text` guarantees exactly one occurrence, so
-				// `replacen` reproduces it).
-				let post_edit = match ctx
-					.workspace
-					.read_whole_cancelled(&path, ctx.cancel.clone())
-					.await
-				{
-					Ok(BoundedFile::Whole(post_edit)) => post_edit,
-					Ok(BoundedFile::TooLarge { .. }) | Err(_) => {
-						replacen_normalized_lf(&pre_edit, old, new)
-					},
-				};
-				let details = details_with_diff(&path, &pre_edit, &post_edit);
-				return Ok(ToolExecution::success("ok".to_string(), false)
-					.with_edit_context(edit_context_before, edit_context_after)
-					.with_details(Some(details)));
+			match parse_form(&args, ctx.limits.max_text_bytes)? {
+				EditForm::Replace { path, entries, is_batch } => {
+					execute_replace(ctx, &path, &entries, is_batch).await
+				},
+				EditForm::Hashline { input, path } => {
+					execute_hashline(ctx, &input, path.as_deref()).await
+				},
 			}
-			Ok(execute_batch(ctx, &path, &entries).await)
 		})
 	}
 }
 
-/// Sequential same-file batch: each entry goes through
-/// `Workspace::edit_text` (exact-one occurrence, same as the single
-/// form) so entry *i+1* sees the post-state of entry *i*. Stops on the
-/// first failure (including cancellation between entries); entries
-/// already applied stay applied, which the content and the
-/// `applied`/`failedIndex` details state explicitly.
-async fn execute_batch(
+async fn execute_replace(
 	ctx: &ToolContext<'_>,
 	path: &str,
 	entries: &[(String, String)],
-) -> ToolExecution {
+	is_batch: bool,
+) -> Result<ToolExecution> {
 	let total = entries.len();
-	let first_result = match ctx
-		.workspace
-		.read_whole_cancelled(path, ctx.cancel.clone())
-		.await
-	{
-		Ok(BoundedFile::Whole(text)) => Ok(text),
-		Ok(BoundedFile::TooLarge { limit }) => Err(ApiError::invalid_request(format!(
-			"{path}: file is too large to edit ({limit}-byte read cap)"
-		))),
-		Err(error) => Err(error),
-	};
-	let first_before = match first_result {
-		Ok(text) => text,
-		Err(error) => {
-			let message = format!("Error editing {path} (entry 1 of {total}): {}", error.message);
+	let mut engine = EditEngine::new(ctx.workspace.as_ref(), ctx.cancel.clone(), ctx.edit_settings);
+	let prepared = match engine.prepare_replace(path, entries).await {
+		Ok(prepared) => prepared,
+		Err(failure) if !is_batch => return Err(failure.error),
+		Err(failure) => {
+			// The batch is prepare-all: a failed entry means no
+			// entry was written, so the diff is empty and every
+			// entry is reported NOT applied.
+			let message = format!(
+				"Error editing {path} (entry {} of {total}): {}",
+				failure.index + 1,
+				failure.error.message
+			);
 			let mut execution =
-				ToolExecution::failed(ApiError::new(error.code.clone(), message.clone()));
+				ToolExecution::failed(ApiError::new(failure.error.code.clone(), message.clone()));
 			execution.content = Some(format!(
 				"{message}\nNo entries applied. Entries 1-{total} NOT applied; re-read the file \
 				 before retrying."
 			));
-			execution.details = Some(batch_details(path, "", "", entries, 0, Some(0), &error.message));
-			return execution;
-		},
-	};
-	// In-memory post-state, advanced only by successful entries, is the
-	// fallback when the final re-read fails (each `edit_text` success
-	// guarantees exactly one `replacen` happened host-side).
-	let mut in_memory = first_before.clone();
-	let mut applied = 0usize;
-	let mut failure: Option<(usize, ApiError)> = None;
-	for (index, (old, new)) in entries.iter().enumerate() {
-		if index > 0 && is_cancelled(&ctx.cancel) {
-			failure = Some((index, ApiError::cancelled()));
-			break;
-		}
-		match ctx
-			.workspace
-			.edit_text_cancelled(path, old, new, ctx.cancel.clone())
-			.await
-		{
-			Ok(()) => {
-				applied += 1;
-				in_memory = replacen_normalized_lf(&in_memory, old, new);
-			},
-			Err(error) => {
-				failure = Some((index, error));
-				break;
-			},
-		}
-	}
-	let last_after = match ctx
-		.workspace
-		.read_whole_cancelled(path, ctx.cancel.clone())
-		.await
-	{
-		Ok(BoundedFile::Whole(post_edit)) => post_edit,
-		Ok(BoundedFile::TooLarge { .. }) | Err(_) => in_memory,
-	};
-	let mut content_sections: Vec<String> = (0..applied).map(|_| "ok".to_string()).collect();
-	match failure {
-		None => {
-			let details = batch_details(path, &first_before, &last_after, entries, applied, None, "");
-			ToolExecution::success(content_sections.join("\n\n"), false).with_details(Some(details))
-		},
-		Some((index, error)) => {
-			let message = format!(
-				"Error editing {path} (entry {} of {total}): {}",
-				index + 1,
-				error.message
-			);
-			let applied_line = if applied > 0 {
-				format!("Entries 1-{applied} already applied.")
-			} else {
-				"No entries applied.".to_string()
-			};
-			content_sections.push(format!(
-				"{message}\n{applied_line} Entries {}-{total} NOT applied; re-read the file before retrying the remaining entries.",
-				index + 1
+			execution.details = Some(batch_details(
+				path,
+				"",
+				"",
+				entries,
+				0,
+				Some(failure.index),
+				&failure.error.message,
 			));
-			let details =
-				batch_details(path, &first_before, &last_after, entries, applied, Some(index), &error.message);
-			let mut execution =
-				ToolExecution::failed(ApiError::new(error.code.clone(), message));
-			execution.content = Some(content_sections.join("\n\n"));
-			execution.details = Some(details);
-			execution
+			return Ok(execution);
 		},
+	};
+	match engine.commit().await {
+		Ok(_report) => {
+			if !is_batch {
+				let (before_context, after_context) = edit_context(&prepared.before, &entries[0].0);
+				Ok(ToolExecution::success("ok".to_string(), false)
+					.with_edit_context(before_context, after_context)
+					.with_details(Some(details_with_diff(path, &prepared.before, &prepared.after))))
+			} else {
+				let content = vec!["ok"; total].join("\n\n");
+				let details =
+					batch_details(path, &prepared.before, &prepared.after, entries, total, None, "");
+				Ok(ToolExecution::success(content, false).with_details(Some(details)))
+			}
+		},
+		Err(commit_failure) => Ok(replace_commit_failure(
+			path,
+			entries,
+			is_batch,
+			&prepared.before,
+			&prepared.after,
+			&commit_failure,
+		)),
 	}
+}
+
+fn replace_commit_failure(
+	path: &str,
+	entries: &[(String, String)],
+	is_batch: bool,
+	before: &str,
+	after: &str,
+	commit_failure: &CommitFailure,
+) -> ToolExecution {
+	let total = entries.len();
+	let report = &commit_failure.report;
+	let still_applied = report.not_rolled_back.iter().any(|rolled| rolled == path);
+	let applied_count = if still_applied { total } else { 0 };
+	let actual_after = if still_applied { after } else { before };
+	let mut details = batch_details(path, before, actual_after, entries, applied_count, None, "");
+	if !report.rolled_back.is_empty() {
+		details["rolledBack"] = json!(report.rolled_back);
+	}
+	if !report.not_rolled_back.is_empty() {
+		details["notRolledBack"] = json!(report.not_rolled_back);
+	}
+	let message = format!("Error editing {path}: {}", commit_failure.error.message);
+	let note = rollback_note(report);
+	let content = if is_batch {
+		format!("{message}\n{note}Entries 1-{total} NOT applied; re-read the file before retrying.")
+	} else {
+		format!("{message}\n{note}Re-read the file before retrying.")
+	};
+	let mut execution =
+		ToolExecution::failed(ApiError::new(commit_failure.error.code.clone(), message));
+	execution.content = Some(content);
+	execution.details = Some(details);
+	execution
 }
 
 /// Aggregate details for a batch: the numbered diff from the first
@@ -336,6 +321,150 @@ fn batch_details(
 	details
 }
 
+async fn execute_hashline(
+	ctx: &ToolContext<'_>,
+	input: &str,
+	path: Option<&str>,
+) -> Result<ToolExecution> {
+	if ctx.edit_settings.mode != EditMode::Hashline {
+		return Err(ApiError::invalid_request(format!(
+			"edit {{input}} (hashline) requires edit mode Hashline, current mode is {}; use the \
+			 replace form or the apply_patch tool for envelope patches",
+			ctx.edit_settings.mode.label()
+		)));
+	}
+	let sections = parse_hashline(input)?;
+	if let Some(expected) = path {
+		if let Some(section) = sections.iter().find(|section| section.path != expected) {
+			return Err(ApiError::invalid_request(format!(
+				"path {expected} does not match hashline section path {}",
+				section.path
+			)));
+		}
+	}
+	let mut engine = EditEngine::new(ctx.workspace.as_ref(), ctx.cancel.clone(), ctx.edit_settings);
+	let prepared = engine
+		.prepare_hashline(&sections)
+		.await
+		.map_err(|failure| failure.error)?;
+	match engine.commit().await {
+		Ok(_report) => Ok(hashline_success(&prepared)),
+		Err(commit_failure) => Ok(hashline_commit_failure(&prepared, &commit_failure)),
+	}
+}
+
+fn hashline_per_file(f: &PreparedFile, error_text: Option<String>) -> Value {
+	let (diff, first_changed_line) = if error_text.is_some() {
+		(String::new(), None)
+	} else {
+		numbered_diff(&f.before, &f.after)
+	};
+	let mut result = json!({
+		"path": f.path,
+		"diff": diff,
+		"op": f.kind,
+		"isError": error_text.is_some(),
+		"errorText": error_text,
+	});
+	if let Some(first_changed_line) = first_changed_line {
+		result["firstChangedLine"] = json!(first_changed_line);
+	}
+	result
+}
+
+fn hashline_header(f: &PreparedFile) -> String {
+	match (f.kind, &f.new_tag) {
+		("delete", _) => format!("[{}] deleted", f.path),
+		(_, Some(tag)) => format!("[{}#{tag}]", f.path),
+		_ => format!("[{}]", f.path),
+	}
+}
+
+fn hashline_success(prepared: &[PreparedFile]) -> ToolExecution {
+	let mut segments: Vec<String> = Vec::new();
+	let mut aggregate_parts: Vec<String> = Vec::new();
+	let mut per_file: Vec<Value> = Vec::new();
+	let mut applied: Vec<String> = Vec::new();
+	for f in prepared {
+		let (diff, _) = numbered_diff(&f.before, &f.after);
+		let header = hashline_header(f);
+		let segment = if diff.is_empty() && f.kind == "move" {
+			format!("{header}\nmoved from {}", f.source_path)
+		} else if diff.is_empty() {
+			header
+		} else {
+			format!("{header}\n{diff}")
+		};
+		segments.push(segment);
+		if !diff.is_empty() {
+			aggregate_parts.push(format!("{}\n{}", f.path, diff));
+		}
+		per_file.push(hashline_per_file(f, None));
+		applied.push(f.path.clone());
+	}
+	let details = json!({
+		"path": prepared.first().map_or("", |f| f.path.as_str()),
+		"diff": aggregate_parts.join("\n\n"),
+		"perFileResults": per_file,
+		"applied": applied,
+		"failed": Vec::<String>::new(),
+		"mode": "hashline",
+	});
+	ToolExecution::success(segments.join("\n\n"), false).with_details(Some(details))
+}
+
+fn hashline_commit_failure(
+	prepared: &[PreparedFile],
+	commit_failure: &CommitFailure,
+) -> ToolExecution {
+	let report = &commit_failure.report;
+	let mut per_file: Vec<Value> = Vec::new();
+	let mut applied: Vec<String> = Vec::new();
+	let mut failed: Vec<String> = Vec::new();
+	for f in prepared {
+		if report.not_rolled_back.contains(&f.path) {
+			per_file.push(hashline_per_file(f, None));
+			applied.push(f.path.clone());
+		} else {
+			let error_text = if report.rolled_back.contains(&f.path) {
+				format!("rolled back after commit failure: {}", commit_failure.error.message)
+			} else {
+				commit_failure.error.message.clone()
+			};
+			per_file.push(hashline_per_file(f, Some(error_text)));
+			failed.push(f.path.clone());
+		}
+	}
+	let mut details = json!({
+		"path": prepared.first().map_or("", |f| f.path.as_str()),
+		"diff": "",
+		"perFileResults": per_file,
+		"applied": applied,
+		"failed": failed.clone(),
+		"mode": "hashline",
+	});
+	if !report.rolled_back.is_empty() {
+		details["rolledBack"] = json!(report.rolled_back);
+	}
+	if !report.not_rolled_back.is_empty() {
+		details["notRolledBack"] = json!(report.not_rolled_back);
+	}
+	let message = format!(
+		"Error editing {}: {}",
+		prepared.first().map_or("?", |f| f.path.as_str()),
+		commit_failure.error.message
+	);
+	let mut execution =
+		ToolExecution::failed(ApiError::new(commit_failure.error.code.clone(), message.clone()));
+	execution.content = Some(format!(
+		"{message}\n{}Files NOT applied: {}; re-read the affected files before retrying.",
+		rollback_note(report),
+		failed.join(", ")
+	));
+	execution.details = Some(details);
+	execution
+}
+
 #[cfg(test)]
 mod tests {
 	use std::{collections::HashMap, sync::Arc};
@@ -345,15 +474,15 @@ mod tests {
 	use super::*;
 	use crate::{
 		domain::ErrorCode,
-		ports::{AstGrepOutput, FileSearch, GlobOutput, GrepOutput, GrepRequest, ToolLimits, Workspace, slice_read_text},
+		edit_core::{EditSettings, text::DecodedText},
+		ports::{
+			AstGrepOutput, FileSearch, GlobOutput, GrepOutput, GrepRequest, ToolLimits, Workspace,
+			slice_read_text,
+		},
 	};
 
 	struct MemoryWorkspace {
 		files: std::sync::Mutex<HashMap<String, String>>,
-		// When set, the first successful edit publishes cancellation so
-		// the batch loop's between-entries check fires.
-		cancel_after_first_edit: Option<Arc<std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>>>,
-		edits_done: std::sync::Mutex<usize>,
 	}
 
 	#[async_trait::async_trait]
@@ -375,42 +504,21 @@ mod tests {
 		}
 
 		async fn write_text(&self, path: &str, content: &str) -> Result<()> {
-			self.files
+			self
+				.files
 				.lock()
 				.expect("files lock")
 				.insert(path.to_string(), content.to_string());
 			Ok(())
 		}
 
-		async fn edit_text(&self, path: &str, old: &str, new: &str) -> Result<()> {
-			if old.is_empty() {
-				return Err(ApiError::invalid_request("old text must not be empty"));
-			}
-			{
-				let mut files = self.files.lock().expect("files lock");
-				let text = files
-					.get_mut(path)
-					.ok_or_else(|| ApiError::new(ErrorCode::NotFound, "file not found"))?;
-				match text.matches(old).count() {
-					0 => return Err(ApiError::new(ErrorCode::NotFound, "old text not found")),
-					1 => *text = text.replacen(old, new, 1),
-					_ => return Err(ApiError::conflict("multiple occurrences")),
-				}
-			}
-			let mut done = self.edits_done.lock().expect("edits lock");
-			*done += 1;
-			if *done == 1 {
-				if let Some(slot) = &self.cancel_after_first_edit {
-					if let Some(sender) = slot.lock().expect("cancel slot").as_ref() {
-						let _ = sender.send(true);
-					}
-				}
-			}
-			Ok(())
+		async fn edit_text(&self, _path: &str, _old: &str, _new: &str) -> Result<()> {
+			Err(ApiError::internal("unused: edit goes through edit_core"))
 		}
 
 		async fn remove_file(&self, rel: &str) -> Result<()> {
-			self.files
+			self
+				.files
 				.lock()
 				.expect("files lock")
 				.remove(rel)
@@ -457,20 +565,15 @@ mod tests {
 
 	fn test_ctx(
 		files: &[(&str, &str)],
-		flip_cancel_after_first_edit: bool,
-	) -> (
-		ToolContext<'static>,
-		Arc<MemoryWorkspace>,
-		Arc<std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
-	) {
+	) -> (ToolContext<'static>, Arc<MemoryWorkspace>, tokio::sync::watch::Sender<bool>) {
 		let (tx, rx) = tokio::sync::watch::channel(false);
-		let slot = Arc::new(std::sync::Mutex::new(Some(tx)));
 		let workspace = Arc::new(MemoryWorkspace {
 			files: std::sync::Mutex::new(
-				files.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
+				files
+					.iter()
+					.map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+					.collect(),
 			),
-			cancel_after_first_edit: flip_cancel_after_first_edit.then(|| slot.clone()),
-			edits_done: std::sync::Mutex::new(0),
 		});
 		let ctx = ToolContext::new(
 			workspace.clone(),
@@ -478,16 +581,32 @@ mod tests {
 			rx,
 			ToolLimits::new(64 * 1024, 1_000_000),
 		);
-		(ctx, workspace, slot)
+		(ctx, workspace, tx)
+	}
+
+	fn hashline_ctx(ctx: &ToolContext<'_>, enforce_seen_lines: bool) -> ToolContext<'_> {
+		let mut ctx = ctx.clone();
+		ctx.edit_settings = EditSettings { mode: EditMode::Hashline, enforce_seen_lines };
+		ctx
 	}
 
 	fn file_text(workspace: &MemoryWorkspace, path: &str) -> String {
-		workspace.files.lock().expect("files lock").get(path).cloned().unwrap_or_default()
+		workspace
+			.files
+			.lock()
+			.expect("files lock")
+			.get(path)
+			.cloned()
+			.unwrap_or_default()
+	}
+
+	fn tag_of(text: &str) -> String {
+		DecodedText::decode(text).expect("decode").content_tag()
 	}
 
 	#[tokio::test]
 	async fn batch_success_aggregates_diff_and_ok_sections() {
-		let (ctx, workspace, _slot) = test_ctx(&[("a.txt", "one\ntwo\nthree\n")], false);
+		let (ctx, workspace, _tx) = test_ctx(&[("a.txt", "one\ntwo\nthree\n")]);
 		let result = EditTool
 			.execute(
 				&ctx,
@@ -514,7 +633,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn batch_second_entry_sees_prior_post_state() {
-		let (ctx, workspace, _slot) = test_ctx(&[("a.txt", "a\n")], false);
+		let (ctx, workspace, _tx) = test_ctx(&[("a.txt", "a\n")]);
 		let result = EditTool
 			.execute(
 				&ctx,
@@ -530,8 +649,11 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn batch_second_entry_failure_persists_first_and_stops() {
-		let (ctx, workspace, _slot) = test_ctx(&[("a.txt", "one\ntwo\n")], false);
+	async fn batch_second_entry_failure_applies_nothing() {
+		// Prepare-all semantics (intentional change from the old
+		// per-entry write-through): entry 2 failing in memory
+		// leaves the file at its original content.
+		let (ctx, workspace, _tx) = test_ctx(&[("a.txt", "one\ntwo\n")]);
 		let result = EditTool
 			.execute(
 				&ctx,
@@ -547,23 +669,22 @@ mod tests {
 		let error = result.error.expect("error set");
 		assert!(error.message.contains("Error editing a.txt (entry 2 of 3)"), "{}", error.message);
 		let content = result.content.expect("content");
-		assert!(content.contains("ok"), "content: {content}");
-		assert!(content.contains("Entries 1-1 already applied."), "content: {content}");
-		assert!(content.contains("Entries 2-3 NOT applied"), "content: {content}");
+		assert!(content.contains("No entries applied."), "content: {content}");
+		assert!(content.contains("NOT applied"), "content: {content}");
 		assert!(content.contains("re-read the file"), "content: {content}");
-		// First entry persisted, third never attempted.
-		assert_eq!(file_text(&workspace, "a.txt"), "1\ntwo\n");
+		assert_eq!(file_text(&workspace, "a.txt"), "one\ntwo\n");
 		let details = result.details.expect("details");
 		assert_eq!(details["failedIndex"], 1);
-		assert_eq!(details["appliedCount"], 1);
+		assert_eq!(details["appliedCount"], 0);
 		assert_eq!(details["diff"].as_str().expect("diff").contains("-2|two"), false);
-		assert!(details["diff"].as_str().expect("diff").contains("+1|1"));
+		assert_eq!(details["diff"].as_str().expect("diff").contains("+1|1"), false);
 	}
 
 	#[tokio::test]
-	async fn batch_cancel_between_entries_stops_with_not_applied() {
-		let (ctx, workspace, _slot) = test_ctx(&[("a.txt", "one\ntwo\n")], true);
-		let result = EditTool
+	async fn cancelled_before_start_applies_nothing() {
+		let (ctx, workspace, tx) = test_ctx(&[("a.txt", "one\ntwo\n")]);
+		let _ = tx.send(true);
+		let error = EditTool
 			.execute(
 				&ctx,
 				json!({"path": "a.txt", "edits": [
@@ -572,69 +693,92 @@ mod tests {
 				]}),
 			)
 			.await
-			.expect("batch executes");
-		assert!(!result.ok);
-		assert_eq!(result.error.expect("error").code, ErrorCode::Cancelled);
-		let content = result.content.expect("content");
-		assert!(content.contains("entry 2 of 2"), "content: {content}");
-		assert!(content.contains("NOT applied"), "content: {content}");
-		assert_eq!(file_text(&workspace, "a.txt"), "1\ntwo\n");
-		assert_eq!(result.details.expect("details")["failedIndex"], 1);
+			.expect_err("cancelled");
+		assert_eq!(error.code, ErrorCode::Cancelled);
+		assert_eq!(file_text(&workspace, "a.txt"), "one\ntwo\n");
 	}
 
 	#[test]
 	fn validation_rejects_both_neither_empty_and_malformed_entries() {
 		let tool = EditTool;
-		// Both forms.
-		let both = json!({"path": "a.txt", "old": "a", "new": "b", "edits": [{"old": "a", "new": "b"}]});
+		let both =
+			json!({"path": "a.txt", "old": "a", "new": "b", "edits": [{"old": "a", "new": "b"}]});
 		assert!(tool.validate(&both, 1_000_000).is_err());
-		// Neither form.
 		assert!(tool.validate(&json!({"path": "a.txt"}), 1_000_000).is_err());
-		// Empty batch.
-		assert!(tool.validate(&json!({"path": "a.txt", "edits": []}), 1_000_000).is_err());
-		// Non-array edits.
-		assert!(tool.validate(&json!({"path": "a.txt", "edits": "x"}), 1_000_000).is_err());
-		// Unknown entry key (strict nested keys).
+		assert!(
+			tool
+				.validate(&json!({"path": "a.txt", "edits": []}), 1_000_000)
+				.is_err()
+		);
+		assert!(
+			tool
+				.validate(&json!({"path": "a.txt", "edits": "x"}), 1_000_000)
+				.is_err()
+		);
 		let bogus = json!({"path": "a.txt", "edits": [{"old": "a", "new": "b", "bogus": 1}]});
-		let error = tool.validate(&bogus, 1_000_000).expect_err("bogus entry key");
+		let error = tool
+			.validate(&bogus, 1_000_000)
+			.expect_err("bogus entry key");
 		assert!(error.message.contains("bogus"), "{}", error.message);
-		// Entry missing `new`.
-		assert!(tool.validate(&json!({"path": "a.txt", "edits": [{"old": "a"}]}), 1_000_000).is_err());
-		// Entry with empty `old`.
 		assert!(
-			tool.validate(&json!({"path": "a.txt", "edits": [{"old": "", "new": "b"}]}), 1_000_000)
+			tool
+				.validate(&json!({"path": "a.txt", "edits": [{"old": "a"}]}), 1_000_000)
 				.is_err()
 		);
-		// Oversize entry text.
 		assert!(
-			tool.validate(&json!({"path": "a.txt", "edits": [{"old": "aaaa", "new": "b"}]}), 3).is_err()
-		);
-		// Single form still validates (and rejects oversize).
-		assert!(tool.validate(&json!({"path": "a.txt", "old": "a", "new": "b"}), 1_000_000).is_ok());
-		assert!(tool.validate(&json!({"path": "a.txt", "old": "aaaa", "new": "b"}), 3).is_err());
-		// Unknown top-level key still rejected.
-		assert!(
-			tool.validate(&json!({"path": "a.txt", "old": "a", "new": "b", "bogus": 1}), 1_000_000)
+			tool
+				.validate(&json!({"path": "a.txt", "edits": [{"old": "", "new": "b"}]}), 1_000_000)
 				.is_err()
 		);
-	}
-
-	#[test]
-	fn replacen_normalized_lf_matches_host_lf_space() {
-		// CRLF text, LF old/new: replaces in normalized space.
-		assert_eq!(replacen_normalized_lf("a\r\nb\r\nc\r\n", "b", "B"), "a\nB\nc\n");
-		// CRLF old against LF text.
-		assert_eq!(replacen_normalized_lf("a\nb\n", "a\r\nb", "x"), "x\n");
-		// No CRLF anywhere: unchanged replacen behavior.
-		assert_eq!(replacen_normalized_lf("hello\n", "hello", "bye"), "bye\n");
-		// Batch fallback: the normalized result feeds the next entry.
-		let once = replacen_normalized_lf("a\r\nb\r\n", "a", "A");
-		assert_eq!(replacen_normalized_lf(&once, "b", "B"), "A\nB\n");
+		assert!(
+			tool
+				.validate(&json!({"path": "a.txt", "edits": [{"old": "aaaa", "new": "b"}]}), 3)
+				.is_err()
+		);
+		assert!(
+			tool
+				.validate(&json!({"path": "a.txt", "old": "a", "new": "b"}), 1_000_000)
+				.is_ok()
+		);
+		assert!(
+			tool
+				.validate(&json!({"path": "a.txt", "old": "aaaa", "new": "b"}), 3)
+				.is_err()
+		);
+		assert!(
+			tool
+				.validate(&json!({"path": "a.txt", "old": "a", "new": "b", "bogus": 1}), 1_000_000)
+				.is_err()
+		);
+		// Hashline form: input alone (or with path) validates
+		// syntactically; mixing forms and malformed payloads fail.
+		let hashline = "[a.txt#AB12]\nPUT 1.=1:\n+x\n";
+		assert!(
+			tool
+				.validate(&json!({"input": hashline}), 1_000_000)
+				.is_ok()
+		);
+		assert!(
+			tool
+				.validate(&json!({"path": "a.txt", "input": hashline}), 1_000_000)
+				.is_ok()
+		);
+		assert!(
+			tool
+				.validate(&json!({"input": hashline, "old": "a", "new": "b"}), 1_000_000)
+				.is_err()
+		);
+		assert!(
+			tool
+				.validate(&json!({"input": "not hashline"}), 1_000_000)
+				.is_err()
+		);
+		assert!(tool.validate(&json!({"input": hashline}), 3).is_err());
 	}
 
 	#[tokio::test]
 	async fn single_form_still_works() {
-		let (ctx, workspace, _slot) = test_ctx(&[("a.txt", "hello\n")], false);
+		let (ctx, workspace, _tx) = test_ctx(&[("a.txt", "hello\n")]);
 		let result = EditTool
 			.execute(&ctx, json!({"path": "a.txt", "old": "hello", "new": "bye"}))
 			.await
@@ -642,6 +786,103 @@ mod tests {
 		assert!(result.ok);
 		assert_eq!(result.content.as_deref(), Some("ok"));
 		assert_eq!(file_text(&workspace, "a.txt"), "bye\n");
-		assert!(result.details.expect("details")["diff"].as_str().expect("diff").contains("+1|bye"));
+		assert!(
+			result.details.expect("details")["diff"]
+				.as_str()
+				.expect("diff")
+				.contains("+1|bye")
+		);
+	}
+
+	#[tokio::test]
+	async fn single_form_replace_ladder_and_mixed_eol() {
+		let (ctx, workspace, _tx) = test_ctx(&[("a.txt", "x\r\ny\n")]);
+		// Trailing-space rung: `old` carries a space the file line lacks.
+		let result = EditTool
+			.execute(&ctx, json!({"path": "a.txt", "old": "x ", "new": "z"}))
+			.await
+			.expect("ladder executes");
+		assert!(result.ok, "error: {:?}", result.error);
+		assert_eq!(file_text(&workspace, "a.txt"), "z\r\ny\n");
+	}
+
+	#[tokio::test]
+	async fn hashline_form_requires_hashline_mode() {
+		let (ctx, workspace, _tx) = test_ctx(&[("a.txt", "one\n")]);
+		let payload = format!("[a.txt#{}]\nPUT 1.=1:\n+ONE\n", tag_of("one\n"));
+		let error = EditTool
+			.execute(&ctx, json!({"input": payload}))
+			.await
+			.expect_err("mode gate");
+		assert!(error.message.contains("requires edit mode Hashline"), "{}", error.message);
+		assert_eq!(file_text(&workspace, "a.txt"), "one\n");
+	}
+
+	#[tokio::test]
+	async fn hashline_form_succeeds_and_chains_with_new_tag() {
+		let (ctx, workspace, _tx) = test_ctx(&[("a.txt", "one\ntwo\n")]);
+		let ctx = hashline_ctx(&ctx, false);
+		let payload = format!("[a.txt#{}]\nPUT 1.=1:\n+ONE\n", tag_of("one\ntwo\n"));
+		let result = EditTool
+			.execute(&ctx, json!({"input": payload}))
+			.await
+			.expect("hashline executes");
+		assert!(result.ok, "error: {:?}", result.error);
+		assert_eq!(file_text(&workspace, "a.txt"), "ONE\ntwo\n");
+		let content = result.content.expect("content");
+		let new_tag = tag_of("ONE\ntwo\n");
+		assert!(content.contains(&format!("[a.txt#{new_tag}]")), "content: {content}");
+		assert!(content.contains("-1|one"), "content: {content}");
+		assert!(content.contains("+1|ONE"), "content: {content}");
+		let details = result.details.expect("details");
+		assert_eq!(details["applied"], json!(["a.txt"]));
+		assert_eq!(details["mode"], "hashline");
+		// Chaining: the returned tag drives the next edit without
+		// a re-read.
+		let payload2 = format!("[a.txt#{new_tag}]\nPUT 2.=2:\n+TWO\n");
+		let result2 = EditTool
+			.execute(&ctx, json!({"input": payload2}))
+			.await
+			.expect("chain executes");
+		assert!(result2.ok, "error: {:?}", result2.error);
+		assert_eq!(file_text(&workspace, "a.txt"), "ONE\nTWO\n");
+	}
+
+	#[tokio::test]
+	async fn hashline_enforce_seen_lines_explicit_error() {
+		let (ctx, workspace, _tx) = test_ctx(&[("a.txt", "one\n")]);
+		let ctx = hashline_ctx(&ctx, true);
+		let payload = format!("[a.txt#{}]\nPUT 1.=1:\n+ONE\n", tag_of("one\n"));
+		let error = EditTool
+			.execute(&ctx, json!({"input": payload}))
+			.await
+			.expect_err("enforce fails closed");
+		assert_eq!(error.code, ErrorCode::Unavailable);
+		assert!(error.message.contains("enforce_seen_lines"), "{}", error.message);
+		assert_eq!(file_text(&workspace, "a.txt"), "one\n");
+	}
+
+	#[tokio::test]
+	async fn hashline_stale_tag_rejected_at_tool_level() {
+		let (ctx, workspace, _tx) = test_ctx(&[("a.txt", "one\n")]);
+		let ctx = hashline_ctx(&ctx, false);
+		let error = EditTool
+			.execute(&ctx, json!({"input": "[a.txt#0000]\nPUT 1.=1:\n+ONE\n"}))
+			.await
+			.expect_err("stale tag");
+		assert_eq!(error.code, ErrorCode::Conflict);
+		assert!(error.message.contains("expected 0000"), "{}", error.message);
+		assert_eq!(file_text(&workspace, "a.txt"), "one\n");
+	}
+
+	#[test]
+	fn summarize_handles_input() {
+		let tool = EditTool;
+		assert_eq!(tool.summarize(&json!({"path": "a.txt"})), "edit a.txt");
+		assert_eq!(
+			tool.summarize(&json!({"input": "[a.txt#AB12]\nPUT 1.=1:\n+x\n[b.txt#CD34]\nREM\n"})),
+			"edit [hashline: 2 section(s)]"
+		);
+		assert_eq!(tool.summarize(&json!({"input": "junk"})), "edit [hashline]");
 	}
 }

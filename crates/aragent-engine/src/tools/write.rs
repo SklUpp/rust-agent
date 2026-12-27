@@ -6,6 +6,7 @@ use crate::{
 	args::{ensure_only_keys, required_nonempty_str, required_str, truncate_head},
 	diff::details_with_diff,
 	domain::{ApiError, Result},
+	edit_core::{hashline::strip_hashline_prefixes, text::DecodedText},
 	ports::{BoundedFile, Tool, ToolContext, ToolExecution, WHOLE_FILE_READ_LIMIT, is_cancelled},
 };
 
@@ -45,10 +46,21 @@ impl Tool for WriteTool {
 
 	fn validate(&self, args: &Value, max_text_bytes: usize) -> Result<()> {
 		ensure_only_keys(args, &["path", "content"])?;
-		let _ = required_nonempty_str(args, "path")?;
+		let path = required_nonempty_str(args, "path")?;
 		let content = required_str(args, "content")?;
 		if content.len() > max_text_bytes {
 			return Err(ApiError::invalid_request("file content exceeds maximum size"));
+		}
+		// The xd:// branches own their content verbatim (JSON or
+		// a plain-text reason); the file-write path rejects NUL
+		// in the text that would actually be written.
+		let device = path.trim();
+		let is_device = device
+			.get(..5)
+			.is_some_and(|prefix| prefix.eq_ignore_ascii_case("xd://"));
+		if !is_device {
+			let (stripped, _) = strip_hashline_prefixes(content);
+			DecodedText::decode(&stripped)?;
 		}
 		Ok(())
 	}
@@ -79,7 +91,11 @@ impl Tool for WriteTool {
 				// applied/discarded by the ast_edit tool itself; the
 				// plain-text content is its reason.
 				if name.eq_ignore_ascii_case("resolve") || name.eq_ignore_ascii_case("reject") {
-					let op = if name.eq_ignore_ascii_case("resolve") { "resolve" } else { "reject" };
+					let op = if name.eq_ignore_ascii_case("resolve") {
+						"resolve"
+					} else {
+						"reject"
+					};
 					let inner = ctx
 						.invoker
 						.invoke("ast_edit", json!({"op": op, "reason": content}), ctx.clone())
@@ -101,13 +117,24 @@ impl Tool for WriteTool {
 				let inner = ctx.invoker.invoke(name, parsed, ctx.clone()).await?;
 				return Ok(wrap_nested(ctx, name, inner));
 			}
+			// File-write path only (the xd:// branches above own
+			// their content verbatim): strip hashline display
+			// prefixes a model copied from read output, then
+			// write, diff, and size-gate the stripped text.
+			let (stripped, was_stripped) = strip_hashline_prefixes(content);
+			let content: &str = if was_stripped { &stripped } else { content };
+			DecodedText::decode(content)?;
 			// Overwrite diff (mirror of the edit tool): pre-read the
 			// current content so the result can carry a numbered
 			// diff. A too-large or unreadable existing file skips
 			// the diff instead of diffing a truncated read, and so
 			// does an oversized new payload (both sides must fit the
 			// whole-file read bound for a diff to be built).
-			let pre_write = match ctx.workspace.read_whole_cancelled(path, ctx.cancel.clone()).await {
+			let pre_write = match ctx
+				.workspace
+				.read_whole_cancelled(path, ctx.cancel.clone())
+				.await
+			{
 				Ok(BoundedFile::Whole(text))
 					if should_build_write_diff(text.len(), content.len(), WHOLE_FILE_READ_LIMIT) =>
 				{
@@ -118,10 +145,16 @@ impl Tool for WriteTool {
 			ctx.workspace
 				.write_text_cancelled(path, content, ctx.cancel.clone())
 				.await?;
+			let ok_content = if was_stripped {
+				"ok\nNote: auto-stripped hashline display prefixes from content before writing."
+					.to_string()
+			} else {
+				"ok".to_string()
+			};
 			Ok(match pre_write {
-				Some(pre_write) => ToolExecution::success("ok".to_string(), false)
+				Some(pre_write) => ToolExecution::success(ok_content, false)
 					.with_details(Some(details_with_diff(path, &pre_write, content))),
-				None => ToolExecution::success("ok".to_string(), false),
+				None => ToolExecution::success(ok_content, false),
 			})
 		})
 	}
@@ -176,7 +209,119 @@ fn should_build_write_diff(old_len: usize, new_len: usize, limit: usize) -> bool
 
 #[cfg(test)]
 mod tests {
-	use super::should_build_write_diff;
+	use std::{collections::HashMap, sync::Arc};
+
+	use serde_json::json;
+
+	use super::*;
+	use crate::{
+		domain::ErrorCode,
+		ports::{
+			AstGrepOutput, FileSearch, GlobOutput, GrepOutput, GrepRequest, ToolLimits, Workspace,
+			slice_read_text,
+		},
+	};
+
+	struct MemoryWorkspace {
+		files: std::sync::Mutex<HashMap<String, String>>,
+	}
+
+	#[async_trait::async_trait]
+	impl Workspace for MemoryWorkspace {
+		async fn read_text(
+			&self,
+			path: &str,
+			offset: Option<i64>,
+			limit: Option<usize>,
+		) -> Result<String> {
+			let text = self
+				.files
+				.lock()
+				.expect("files lock")
+				.get(path)
+				.cloned()
+				.ok_or_else(|| ApiError::new(ErrorCode::NotFound, "file not found"))?;
+			slice_read_text(&text, offset, limit)
+		}
+
+		async fn write_text(&self, path: &str, content: &str) -> Result<()> {
+			self
+				.files
+				.lock()
+				.expect("files lock")
+				.insert(path.to_string(), content.to_string());
+			Ok(())
+		}
+
+		async fn edit_text(&self, _path: &str, _old: &str, _new: &str) -> Result<()> {
+			Err(ApiError::internal("unused"))
+		}
+	}
+
+	struct FakeFileSearch;
+
+	#[async_trait::async_trait]
+	impl FileSearch for FakeFileSearch {
+		async fn list_files(
+			&self,
+			_pattern: Option<&str>,
+			_sub_path: Option<&str>,
+			_hidden: bool,
+			_gitignore: bool,
+			_limit: usize,
+			_cancel: crate::ports::CancelSignal,
+		) -> Result<GlobOutput> {
+			Ok(GlobOutput::default())
+		}
+
+		async fn grep_text(
+			&self,
+			_request: &GrepRequest,
+			_cancel: crate::ports::CancelSignal,
+		) -> Result<GrepOutput> {
+			Ok(GrepOutput::default())
+		}
+
+		async fn ast_grep_text(
+			&self,
+			_pat: &str,
+			_sub_path: Option<&str>,
+			_skip: usize,
+			_limit: usize,
+			_cancel: crate::ports::CancelSignal,
+		) -> Result<AstGrepOutput> {
+			Ok(AstGrepOutput::default())
+		}
+	}
+
+	fn test_ctx(files: &[(&str, &str)]) -> (ToolContext<'static>, Arc<MemoryWorkspace>) {
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		std::mem::forget(_tx);
+		let workspace = Arc::new(MemoryWorkspace {
+			files: std::sync::Mutex::new(
+				files
+					.iter()
+					.map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+					.collect(),
+			),
+		});
+		let ctx = ToolContext::new(
+			workspace.clone(),
+			Arc::new(FakeFileSearch),
+			rx,
+			ToolLimits::new(64 * 1024, 1_000_000),
+		);
+		(ctx, workspace)
+	}
+
+	fn file_text(workspace: &MemoryWorkspace, path: &str) -> Option<String> {
+		workspace
+			.files
+			.lock()
+			.expect("files lock")
+			.get(path)
+			.cloned()
+	}
 
 	#[test]
 	fn write_diff_requires_both_sides_within_limit() {
@@ -184,5 +329,75 @@ mod tests {
 		assert!(should_build_write_diff(1024, 1024, 1024));
 		assert!(!should_build_write_diff(1025, 1, 1024), "oversized old side skips the diff");
 		assert!(!should_build_write_diff(1, 1025, 1024), "oversized new side skips the diff");
+	}
+
+	#[tokio::test]
+	async fn uniform_prefixed_content_is_stripped_with_note() {
+		let (ctx, workspace) = test_ctx(&[("a.txt", "old\n")]);
+		let result = WriteTool
+			.execute(&ctx, json!({"path": "a.txt", "content": "1|foo\n2|bar\n"}))
+			.await
+			.expect("write executes");
+		assert!(result.ok, "error: {:?}", result.error);
+		assert_eq!(file_text(&workspace, "a.txt").as_deref(), Some("foo\nbar\n"));
+		let content = result.content.expect("content");
+		assert!(content.contains("ok"), "content: {content}");
+		assert!(content.contains("auto-stripped hashline display prefixes"), "content: {content}");
+		let diff = result.details.expect("details")["diff"]
+			.as_str()
+			.expect("diff")
+			.to_string();
+		assert!(diff.contains("+1|foo"), "diff: {diff}");
+	}
+
+	#[tokio::test]
+	async fn header_plus_uniform_content_is_stripped() {
+		let (ctx, workspace) = test_ctx(&[]);
+		let result = WriteTool
+			.execute(&ctx, json!({"path": "a.txt", "content": "[a.txt#AB12]\n1|foo\n"}))
+			.await
+			.expect("write executes");
+		assert!(result.ok, "error: {:?}", result.error);
+		assert_eq!(file_text(&workspace, "a.txt").as_deref(), Some("foo\n"));
+	}
+
+	#[tokio::test]
+	async fn non_uniform_content_is_written_verbatim_without_note() {
+		let (ctx, workspace) = test_ctx(&[]);
+		let content = "1| not a prefix\nplain line\n";
+		let result = WriteTool
+			.execute(&ctx, json!({"path": "a.txt", "content": content}))
+			.await
+			.expect("write executes");
+		assert!(result.ok, "error: {:?}", result.error);
+		assert_eq!(file_text(&workspace, "a.txt").as_deref(), Some(content));
+		assert_eq!(result.content.as_deref(), Some("ok"));
+	}
+
+	#[tokio::test]
+	async fn xd_branch_content_is_never_stripped_or_written() {
+		let (ctx, workspace) = test_ctx(&[]);
+		// xd://resolve routes the content verbatim as the ast_edit
+		// reason through the invoker; the default test invoker is
+		// unavailable, which proves the branch was taken and no
+		// file was written.
+		let error = WriteTool
+			.execute(&ctx, json!({"path": "xd://resolve", "content": "1|foo\n2|bar\n"}))
+			.await
+			.expect_err("no invoker in test ctx");
+		assert!(error.message.contains("ast_edit"), "{}", error.message);
+		assert!(workspace.files.lock().expect("files lock").is_empty());
+	}
+
+	#[tokio::test]
+	async fn empty_content_writes_empty_without_note() {
+		let (ctx, workspace) = test_ctx(&[]);
+		let result = WriteTool
+			.execute(&ctx, json!({"path": "a.txt", "content": ""}))
+			.await
+			.expect("write executes");
+		assert!(result.ok, "error: {:?}", result.error);
+		assert_eq!(file_text(&workspace, "a.txt").as_deref(), Some(""));
+		assert_eq!(result.content.as_deref(), Some("ok"));
 	}
 }

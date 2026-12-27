@@ -20,6 +20,7 @@ use crate::{
 		ModelRequest, ModelUsage, Result, SessionSnapshot, ToolCall, ToolResultData,
 		TurnFinishedData, TurnStatus, UserMessageData, now_ms, unique_id, validate_session_id,
 	},
+	edit_core::{EditMode, EditSettings},
 	hooks::{
 		AfterToolCall, BeforeModelCall, BeforeToolCall, HookDecision, HookPipeline,
 		ToolResultEvent, TurnEndEvent, TurnStartEvent,
@@ -73,6 +74,15 @@ pub struct EngineConfig {
 	/// compaction.ts:214). Clamped to a quarter of the model window at
 	/// trigger time so the kept tail fits under the threshold.
 	pub compaction_keep_recent_tokens: u64,
+	/// Edit mode for the `edit` tool (`Replace` by default; see
+	/// `edit_core::EditMode`). Explicit setting only: the engine
+	/// never routes modes by model and never falls back silently.
+	pub edit_mode:                     EditMode,
+	/// Require hashline edits to target lines the session has
+	/// seen (snapshot provenance). Default `false`; when `true`,
+	/// hashline editing fails closed until the PR 2.5 snapshot
+	/// store lands.
+	pub enforce_seen_lines:            bool,
 }
 
 impl Default for EngineConfig {
@@ -91,6 +101,8 @@ impl Default for EngineConfig {
 			context_files:                 true,
 			compaction_threshold_percent:  COMPACTION_THRESHOLD_PERCENT,
 			compaction_keep_recent_tokens: COMPACTION_KEEP_RECENT_TOKENS,
+			edit_mode:                     EditMode::Replace,
+			enforce_seen_lines:            false,
 		}
 	}
 }
@@ -1986,6 +1998,10 @@ impl SessionActor {
 		ctx.eval_kernel = self.eval_kernel.clone();
 		ctx.todo_state = Arc::clone(&self.todo_phases);
 		ctx.ast_state = Arc::clone(&self.ast_pending);
+		ctx.edit_settings = EditSettings {
+			mode:               self.config.edit_mode,
+			enforce_seen_lines: self.config.enforce_seen_lines,
+		};
 		ctx.session_id = self.session_id.clone();
 		ctx.call_id = call_id.clone().filter(|id| !id.is_empty());
 		ctx.parent_call_id = ctx.call_id.clone();
@@ -3451,6 +3467,43 @@ mod tests {
 			validate_tool_arguments(
 				"eval",
 				&json!({"language": "py", "code": "x", "timeout": 0}),
+				&config
+			)
+			.is_ok()
+		);
+		// PR 2.3 D6: apply_patch canonical {input} + permanent
+		// {patch} alias through the depth-0 dispatcher — exactly
+		// one key (both, even equal, is an error), no unknowns,
+		// size-capped; edit {input} validates syntactically (the
+		// Hashline mode gate is an execute-time setting check).
+		let patch = "*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch";
+		assert!(
+			validate_tool_arguments("apply_patch", &json!({"input": patch}), &config).is_ok()
+		);
+		assert!(
+			validate_tool_arguments("apply_patch", &json!({"patch": patch}), &config).is_ok()
+		);
+		assert!(
+			validate_tool_arguments(
+				"apply_patch",
+				&json!({"input": patch, "patch": patch}),
+				&config
+			)
+			.is_err()
+		);
+		assert!(validate_tool_arguments("apply_patch", &json!({}), &config).is_err());
+		assert!(
+			validate_tool_arguments(
+				"apply_patch",
+				&json!({"input": patch, "bogus": 1}),
+				&config
+			)
+			.is_err()
+		);
+		assert!(
+			validate_tool_arguments(
+				"edit",
+				&json!({"input": "[a.txt#AB12]\nPUT 1.=1:\n+x\n"}),
 				&config
 			)
 			.is_ok()

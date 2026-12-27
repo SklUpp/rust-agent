@@ -500,6 +500,11 @@ pub trait Workspace: Send + Sync {
 		Ok(BoundedFile::Whole(self.read_text(path, None, None).await?))
 	}
 	async fn write_text(&self, path: &str, content: &str) -> Result<()>;
+	/// Legacy host-side exact-one substring replace. New edit
+	/// flows go through `edit_core` (in-memory ladder + staged
+	/// commit) and do not call this; hosts keep it for existing
+	/// test doubles and non-engine callers. Implementations must
+	/// reject zero and multiple occurrences.
 	async fn edit_text(&self, path: &str, old: &str, new: &str) -> Result<()>;
 	/// Absolute filesystem root when the host workspace has one: the
 	/// `eval` temp cell runs in the shared shell whose cwd drifts after
@@ -839,6 +844,7 @@ pub struct ToolContext<'a> {
 	pub eval_kernel: Option<Arc<dyn EvalKernelPort>>,
 	pub todo_state: Arc<std::sync::Mutex<Vec<crate::todo::TodoPhase>>>,
 	pub ast_state: Arc<std::sync::Mutex<Vec<crate::tools::StagedAstEdit>>>,
+	pub edit_settings: crate::edit_core::EditSettings,
 	pub session_id: String,
 	pub call_id: Option<String>,
 	pub cancel_slot: Option<Arc<std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>>>,
@@ -867,6 +873,7 @@ impl<'a> ToolContext<'a> {
 			eval_kernel: None,
 			todo_state: Arc::new(std::sync::Mutex::new(Vec::new())),
 			ast_state: Arc::new(std::sync::Mutex::new(Vec::new())),
+			edit_settings: crate::edit_core::EditSettings::default(),
 			session_id: String::new(),
 			call_id: None,
 			cancel_slot: None,

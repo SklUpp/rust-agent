@@ -14,6 +14,7 @@ pub(crate) mod compaction;
 pub(crate) mod context_build;
 pub(crate) mod diff;
 pub(crate) mod domain;
+pub(crate) mod edit_core;
 pub(crate) mod engine;
 pub(crate) mod hooks;
 pub(crate) mod policy;
@@ -24,6 +25,7 @@ pub(crate) mod tools;
 pub(crate) mod turn_loop;
 
 pub use domain::*;
+pub use edit_core::{EditMode, EditSettings};
 pub use engine::{AppHost, EngineConfig};
 pub use hooks::{
 	AfterToolCall, BeforeModelCall, BeforeToolCall, GateHook, HookDecision, HookPipeline,
