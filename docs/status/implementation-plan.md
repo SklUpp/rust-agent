@@ -1,13 +1,15 @@
 ---
 title: "Preliminary implementation plan — Rust runtime (предложение planner)"
 kind: status
-status: active
+status: historical
 date: 2026-11-06
 updated: 2026-12-27
 domain: core
 ---
 
 # Preliminary implementation plan — Rust runtime (предложение planner)
+> **Historical (2026-12-27):** R0–R16 execution record. Forward plan is `unified-continuation-plan.md`; live facts are code/tests and `docs/architecture/minimal-agent-router-implementation.md` §14. This file stays at this path because `specs/` epics reference it — do not treat the 2026-11-06 planner proposal text as current normative guidance.
+
 
 Актуальный статус: нормативный план работ R0–R16; действующие критерии — в разделе «Актуальный план» и состояниях R0/R1 ниже. Android APK-контур (`agent/main`) ведётся по implementation-документу и его §14; срезы R13+ ниже фиксируют его состояние. Первый абзац о «предложении planner» и ограничении «не разрешение кодировать» описывает 2026-11-06 и заменён историей исполнения; он сохранён как provenance, а не как текущее ограничение.
 

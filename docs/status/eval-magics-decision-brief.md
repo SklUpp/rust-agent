@@ -73,7 +73,7 @@ Active contour (Android host + embedded runner):
 
 ## 3. Temporary baseline already scheduled (not the final decision)
 
-Per `docs/status/consolidated-audit-and-research.md` §2 D2/§10 and
+Per `docs/archive/consolidated-audit-and-research.md` §2 D2/§10 and
 `docs/status/deferred-implementation-plan.md` §A6, independently of this
 brief's outcome:
 

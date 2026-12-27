@@ -109,3 +109,49 @@ detekt, Go build/tidy; `rustfmt --check` on touched Rust files ran
 clean). Next: independent re-review of the fixed delta, CI, and
 commit/push (review-before-push gate still requires an APPROVE verdict
 for the exact range).
+
+## 3. Additional scout evidence (upstream diff detail)
+
+Method caveat from the scout (`~/tmp/scout-cpa-update-2026-12-27.md`):
+no shell was available, so claims come from direct read/grep of clean
+v8.1.17 / v8.1.38 / patched trees (patch-hunk context lines
+byte-identical, patched tree contains post-hunk results) — **not** a
+performed `patch --dry-run` or build. Exact commands for the main agent
+are in the tmp report §6.
+
+- Go directive identical (`go 1.26.10`); the only `go.mod` change is
+  moego alpha.5 → alpha.6, used only inside CPA (`pluginabi`,
+  `model_registry` imports) — router-android/plugin do not import it
+  (scout-time: `router-android/go.mod` still pinned alpha.5 `// indirect`
+  against a `replace => ./.cpa-src` at alpha.6, so a tidy is required
+  for reproducibility).
+- Pluginhost v1 seam byte-identical: `pluginClient`/`pluginLoader`
+  (`abi.go:11-19`), `hostCallbackInstance`, shadow-load helpers
+  (`acquireShadowPluginLoad`/`…FallbackLoad`/`shadowPluginBaseDir` —
+  the exact functions `loader_android.go` calls) retained. The new v2
+  binary wire's native loader is build-tagged
+  `windows || (cgo && (linux||darwin||freebsd))` — false for
+  `GOOS=android`, so no v2 native code compiles in; the pure-Go v2 files
+  compile unused (new compile surface only).
+- `pluginapi` additions are additive `Capabilities` SessionBinding*
+  opt-ins; every type the plugin uses is identical old↔new (`ModelInfo`,
+  `ThinkingSupport`, `ProviderExecutor`, `AuthProvider`,
+  `ModelProvider`, `ModelRegistrar`, `QuotaProvider`,
+  `ExecutorRequest`, `ExecutorStreamChunk`).
+- Registry nuance: `ThinkingSupport` gained `Modes []string`
+  (`json:"modes,omitempty"`, registry `:157-158`) but pluginapi
+  `ThinkingSupport` has no `Modes` in either version; `UnmarshalJSON`
+  dropped the `support_configuration_update` aux field. Codex catalog
+  `input_modalities` growth feeds only the `client_version` codex
+  branch, not the OpenAI handler.
+- Config: every key router-android touches (`Port`, `Host`,
+  `RemoteManagement.*`, `Pprof.Enable`, `TLS.Enable`,
+  `Discovery.Enabled`, `RequestRetry`, `AuthDir`, `LoggingToFile`,
+  `Plugins.*`, `LogsMaxTotalSizeMB`) is present in v8.1.38 with unchanged
+  type; `config.example.yaml` grew 93.9KB → 97.8KB (new keys not
+  enumerated). Management: `docs/management-api-v8.md` grew, but
+  router-android only prefix-proxies `/v0/management/` and injects the
+  secret — no per-endpoint coupling; `api-key-usage` handler is not new.
+- Usage internals moved (new `upstream_usage_test.go`;
+  `stream_bridge.go`/`handlers.go` grew) — executor usage attribution
+  may change; covered by the smoke test required in §1.

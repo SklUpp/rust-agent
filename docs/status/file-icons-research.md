@@ -96,3 +96,39 @@ ligature packs, hand-drawn 36+ brand marks (not VS Code-grade).
   alter `ToolPresentation.kt` strings (existing tests stay valid).
 - This is a UI change; needs user approval/PR scoping and does not
   block PR 2.3/2.4. No implementation started.
+
+## 5. Additional scout evidence (full report `~/tmp/scout-file-icons-2026-12-27.md`)
+
+- Stage-1 quirks: `themeExtensionKey()` scans the **full path**, so
+  `my.dir/README` yields key `dir/readme` → unknown → default; no-dot
+  files use the whole lowercased basename as key (hence `Makefile` →
+  `make`, `.gitignore` → `conf`); `.env` alone falls through to ext
+  `env` (only `.env.*` is special). A sibling `detectLanguageId()`
+  (`lang-from-path.ts:230-251`, LSP) adds `Makefile`/`GNUmakefile` →
+  `makefile` + `plaintext` fallback; the UI path does not use it.
+- Stage-2 ceiling: many `EXTENSION_LANG` languages (zig, scala, groovy,
+  clojure, haskell, ocaml, dart, terraform…) have no `langMap` entry →
+  default glyph. Brand colours exist for only 4 keys (JS `#f7df1e`,
+  Python `#3776ab`, Ruby `#cc342d`, Julia `#9558b2`); the `nerd` preset's
+  default glyph is an invisible `""` (PUA codepoints require a Nerd
+  Font). Feature origin: commit `8cbf7aaf` "added language-specific
+  icons to file listings" (MIT; codepoints reference Devicon glyphs but
+  shipping them needs the font).
+- OMP TUI consumption anchors: `tui/file-list.ts:39-44` (directories →
+  folder icon), `tools/render-utils.ts:436`, `edit/renderer.ts:295,1078`,
+  `tools/write.ts:1640,1706,1763`, `tools/read-renderer.ts:160`,
+  `lsp/render.ts:282`, `tui/code-cell.ts:60`.
+- Local precedent: `AragentIcons.kt:11-21` is hand-built single-colour
+  Compose `ImageVector`s (the extended-icons artifact was deliberately
+  unlinked); there is **no** codegen task, SVG/VectorDrawable assets, or
+  generated-source precedent under `android/` — committing generated
+  output with a provenance header fits precedent, a build-time generator
+  would be new machinery.
+- Generation facts: Material SVGs are ~130B–1KB each (100-icon subset
+  ≪200KB source); run Valkyrie or SVG-to-Compose **offline at vendor
+  time** and commit output. Android VectorDrawable supports
+  paths/basic shapes/groups/transforms/gradients/clip, not
+  filters/masks/text — audit the subset and visually QA per icon.
+- Pack versions at scout time: `material-icon-theme@5.41.0` (36.5M
+  marketplace installs), Catppuccin icons v1.26.0 (Oct 2025),
+  `seti-ui@1.11.0` (npm).

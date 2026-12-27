@@ -1,13 +1,15 @@
 ---
 title: "Consolidated audit and research handoff (2026-12-25)"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-25
-updated: 2026-12-26
+updated: 2026-12-27
 domain: cross-platform
 ---
 
 # Consolidated audit and research handoff
+> **SUPERSEDED (2026-12-27, archived):** decisions D1/D2/D3/D4 extracted to `docs/decisions/architecture-decisions.md` and the D2/D3 briefs; execution recorded in `docs/status/deferred-implementation-plan.md` (for which §10 below was the authoritative input); forward plan is `docs/status/unified-continuation-plan.md`. §3 is a 2026-12-25 historical snapshot. Do not use as current state.
+
 
 User decisions (2026-12-25, final correction):
 - **D1 legacy:** **B+** — extract `:core:router-bridge` from agent-app
@@ -382,7 +384,7 @@ pi-shell, `7269cef38c` aragent-android runtime, `583bc56ce6` Android UI,
 
 ## 5. Deferred global research backlog
 
-Recorded in `docs/status/large-work-plan.md` §"Global research backlog":
+Recorded in `docs/archive/large-work-plan.md` §"Global research backlog":
 before L4–L11 start, run a fresh scout pass against pinned upstream OMP TS
 current commit + local code, record ADR/options, never reuse old reports.
 Corrected dependency order from peer review (LLM/domain types before generated
@@ -506,7 +508,7 @@ silent-ignore risk).
 ## 8. Planner handoff
 
 Planner: consume this file together with
-`docs/status/review-registry.md`, `docs/status/large-work-plan.md`,
+`docs/status/review-registry.md`, `docs/archive/large-work-plan.md`,
 `docs/architecture/minimal-agent-router-implementation.md` §14, and verify
 current `git log`/tree state. **§10 is authoritative for the latest
 user-confirmed wave sequence, temporary baselines, and the six extension

@@ -2546,7 +2546,7 @@ UI (chat-ui, этот батч + хвосты прошлого):
   `~/apk/agent-443716d2/`; manifest + `libarm64-v8a` native libs +
   `python314.zip` verified. Решения D1 B+/D4 strict v1/D2-D3
   временные baseline, старые сессии без совместимости, prelude split
-  и шесть швов — `docs/status/consolidated-audit-and-research.md`
+  и шесть швов — `docs/archive/consolidated-audit-and-research.md`
   §10, план волн —
   `docs/status/deferred-implementation-plan.md` (self-review
   PlannerGlobalPlan).
@@ -2570,7 +2570,7 @@ UI (chat-ui, этот батч + хвосты прошлого):
   APPROVE после fix delta; `RevWaveB2B3` — APPROVE после anchor
   refresh; `RevWaveA0Bridge` — APPROVE-WITH-NITS (KDoc spacing nits,
   unreachable suppression combo note; non-blocking). Аудит/план:
-  `docs/status/consolidated-audit-and-research.md`,
+  `docs/archive/consolidated-audit-and-research.md`,
   `docs/status/deferred-implementation-plan.md`. CI: первый push
   `88079e4a` упал на `Android JVM unit tests`
   (`sessionStatusMissingOrMalformedSignalIsInconclusive` — строковые

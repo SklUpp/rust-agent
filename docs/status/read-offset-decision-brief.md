@@ -88,7 +88,7 @@ tail. The local contour does not implement this combination today.
 
 ## 3. Temporary baseline already scheduled (not the final decision)
 
-Per `docs/status/consolidated-audit-and-research.md` §2 D3/§10 and
+Per `docs/archive/consolidated-audit-and-research.md` §2 D3/§10 and
 `docs/status/deferred-implementation-plan.md` §A7, active contour only;
 frozen pi-agent untouched:
 

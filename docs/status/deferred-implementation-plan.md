@@ -8,9 +8,10 @@ domain: cross-platform
 ---
 
 # Deferred implementation plan (Waves A-C, post-Gate 0)
+> Forward plan: `docs/status/unified-continuation-plan.md`. This file remains the Waves A–C execution record (referenced by implementation §14 and the registries); its 2026-12-25 inputs now live under `docs/archive/`.
 
-Inputs: `docs/status/consolidated-audit-and-research.md` (§10 authoritative),
-`docs/status/large-work-plan.md` ("Decisions (2026-12-25)"),
+Inputs: `docs/archive/consolidated-audit-and-research.md` (§10 authoritative at the time),
+`docs/archive/large-work-plan.md` ("Decisions (2026-12-25)"),
 `docs/status/review-registry.md`,
 `docs/architecture/minimal-agent-router-implementation.md` §14.
 Authored by PlannerGlobalPlan, reconciled against HEAD
@@ -932,8 +933,8 @@ Verified state:
 
 ## Evidence
 
-- `docs/status/consolidated-audit-and-research.md:15-38,480-551`;
-  `docs/status/large-work-plan.md:20-60,258-314`;
+- `docs/archive/consolidated-audit-and-research.md:15-38,480-551`;
+  `docs/archive/large-work-plan.md:20-60,258-314`;
   `docs/status/review-registry.md:15-70`;
   `docs/architecture/minimal-agent-router-implementation.md:998-1123,2440-2499`.
 - Current batch commits: A2 `41abe62b`, A4 `135a974e`, A6 `5b724aec`/

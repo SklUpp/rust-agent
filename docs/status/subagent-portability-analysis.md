@@ -98,3 +98,50 @@ re-verify imported small algorithms at implementation time.
 This is a scheduling recommendation, not an approved plan change; the
 user must accept the slice and the Gate clause-3 rejection before
 coding.
+
+## Appendix: scout evidence details (tmp §0, §2.4, §3)
+
+- **Identity corrections:** official OMP `v19.8.14` tag =
+  `b5d5c0788df0edc83b960a1765eae2158de9b53e`; the `3766207235…`
+  cited as "official 19.8.14" in older plan text is a different
+  catalog-PR merge commit (see `omp-ts-version-diff-2026-12-27.md` §2;
+  parent-owned plan citations to fix when next touched). `~/omp-work`
+  is an older fork: its `task/executor.ts` is 3,649 lines ("main
+  thread") vs upstream ~6,800 lines (pooled home-thread) — fork line
+  anchors do not transfer verbatim; concepts and module boundaries do.
+  License MIT, three holders (Mario Zechner, Can Bölük, Stencil Labs).
+- **ArtifactManager specifics (§2.4):** `session/artifacts.ts` (~190
+  lines, pure `node:fs/promises`) — sequential numeric IDs
+  (`${id}.${sanitizedToolType}.log`, sanitize `[^A-Za-z0-9_-]` → `_`,
+  cap 64), lazy dir create, one-time reseed scan on (re)open, atomic
+  verified write (stage temp → byte-count verify → rename). The parent
+  instance is adopted by all subagents (one ID space for the tree);
+  zero coupling to executor/sessions/tools. Spill is separate
+  (`output-meta.ts` `spillLargeResultToArtifact`, threshold + notice
+  slack, `[raw output: artifact://N]` footer). `AgentOutputManager`
+  (`task/output-manager.ts`) is a different small pure allocator
+  (`Anna`, `Anna-2`, nested `Anna.Bob`) for `agent://` resolution.
+- **Protocol defaults deliberately not adopted:** fork settings
+  `task.maxConcurrency` default 32, `task.maxRecursionDepth` default 2
+  (`-1` = unlimited) — our plan tightens both (depth ≤1, parallelism
+  ≤2), so the semaphore *algorithm* ports, not the defaults. Soft
+  request budgets `{scout:100, sonic:100, default:200}` with
+  forced-yield at 1.5×; output caps `MAX_OUTPUT_BYTES` 500_000 /
+  `MAX_OUTPUT_LINES` 5000.
+- **Seam anchors (§3):** `ValidatedCall` `ports.rs:1085-1126`;
+  `ToolInvoker` (`MAX_NESTED_DEPTH=8`) is the template, not the
+  mechanism (TaskTool runs a whole turn loop, not a nested single
+  call). Child actor must override fresh todo/ast/hashline state —
+  sharing staged ast_edit previews or hashline registers with the
+  parent corrupts both. Child sink stays suppressed: `AgentEvent` has
+  15 variants and no `subagent.*` (new variants = protocol change +
+  DTO regen + Kotlin exhaustive-when, deferred to full 4.7). Deadlock
+  check: the parent holds `&mut SessionActor` while awaiting
+  `TaskTool::execute(ctx,…)`, but `ctx` is an owned clone — building a
+  new child actor inside the tool future cannot borrow-conflict; the
+  approval round-trip re-enters the host mid-turn (same situation as
+  the nested invoker).
+- **Sequencing:** ArtifactStore is a predecessor, not a dependent — it
+  also unblocks PR 4.2 (`web_fetch` 4 MiB cap spill) and PR 4.4 (rich
+  display / artifact viewer). Slice integration: journaling-path spill
+  on `ToolLimits.max_output_bytes` + `read` `artifact://` branch.

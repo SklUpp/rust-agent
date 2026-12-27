@@ -9,10 +9,14 @@ domain: meta
 
 # Документация aragent
 
-Единый комплект: нормативные документы, предложения и архив исследований.
-Нормативный статус имеет только первый раздел; остальное — основания и история.
+Единый комплект: нормативные документы, действующие проекты/исследования,
+закрытые записи решений и архив. Нормативный статус имеют документы
+первого раздела; остальное — основания, факты срезов и история.
 
-**Код и тесты — единственный источник фактического состояния.** Журнал обсуждения — источник пользовательских целевых решений; он не описывает реализацию и не доказывает, что цель уже работает. Разрыв «цель — не реализовано» фиксируется явно, а не выдаётся за работающее поведение.
+**Код и тесты — единственный источник фактического состояния.** Журнал
+обсуждения — источник пользовательских целевых решений; он не описывает
+реализацию и не доказывает, что цель уже работает. Разрыв «цель — не
+реализовано» фиксируется явно, а не выдаётся за работающее поведение.
 
 ## Статусы
 
@@ -21,67 +25,94 @@ domain: meta
 - **Историческое** — прежнее решение/реализация; сохраняется с контекстом, не действует как предписание.
 - **Отложено/открыто** — решения нет; не выдавать за принятое.
 
-## Порядок чтения
-
-1. [План работ](status/implementation-plan.md) — порядок работ, факты срезов и что осталось; не заменяет целевые решения.
-2. [Решения](decisions/architecture-decisions.md) — действующие цели, исторические решения и границы D01–D83, D97.
-3. [Минимальная реализация](architecture/minimal-agent-router-implementation.md) — нормативная спецификация текущего стека (engine/android, JNI, UI) и журнал отступлений §14.
-4. [Дорожная карта улучшений](architecture/improvement-roadmap-vs-original.md) — батчи работ vs OMP TS и явный YAGNI-reject список с причинами и триггерами пересмотра.
-5. [Журнал обсуждения 2026-11-29](decisions/omp-discussion-2026-11-29.md) — целевые решения пользователя, открытые вопросы и подтверждённые расхождения с кодом.
-
-При расхождении фактов: код и тесты описывают, что есть; журнал и решения — что должно быть. Если новые целевые решения журнала расходятся со старыми целевыми пунктами, действует журнал; старый текст сохраняется как история того решения/реализации. Исследовательский документ не является требованием, даже если содержит «принято».
+При расхождении фактов: код и тесты описывают, что есть; журнал и решения —
+что должно быть. Если новые целевые решения журнала расходятся со старыми
+целевыми пунктами, действует журнал; старый текст сохраняется как история.
+Исследовательский документ не является требованием, даже если содержит
+«принято».
 
 ## Нормативные
 
-| Файл | Роль | Актуальность |
-|---|---|---|
-| `status/implementation-plan.md` | порядок R0–R16, критерии и факты срезов; R9/R10 и другие исторические срезы помечены | обновляется при закрытии среза |
-| `decisions/architecture-decisions.md` | действующие цели, исторические решения, факты и отложенные вопросы | обновляется при новом решении |
+Порядок чтения — в этом порядке. Статус среза меняется только в плане;
+решение — только в решениях.
 
-## Журнал целевых решений
+| Файл | Роль |
+|---|---|
+| `status/unified-continuation-plan.md` | мастер-план PR 2.4 → Core → внешние треки: границы, Reuse-First Gate, зафиксированные решения, фазы и гейты (forward-план; владеет родительский агент) |
+| `decisions/architecture-decisions.md` | действующие цели, исторические решения, факты и отложенные вопросы D01–D83, D97 |
+| `decisions/omp-discussion-2026-11-29.md` | журнал целевых решений пользователя по `arag`/OMP; при расхождении со старыми целевыми пунктами действует журнал |
+| `architecture/minimal-agent-router-implementation.md` | нормативная спецификация текущего стека (engine/android, JNI, UI) и живой журнал отступлений §14 |
+| `contracts/execution-contract.md` | исполнение: активная поверхность runtime-контракта + историческое предложение (владеет родительский агент) |
+| `contracts/provider-mcp-contract.md` | provider и MCP: контракт интеграции (предложение реализации) |
+| `contracts/cross-os-exec-pipeline.md` | кросс-платформенный пайплайн изоляции/запуска команд (`pi-sys::exec`, Linux/Android/macOS/Windows) |
+| `status/patterns.md` | конвенции кода и UI: токены/типографика/форматтеры, ошибки/unwrap/логирование, usage-семантика |
+| `status/chat-containers-unification.md` | норматив UI/контейнеров чата: плоская модель тул-блоков, рельсы, палитра, правила read/edit/ask/todo/thinking; UI polish 2026-12-27 landed (`2229019d`, слот-тест `571bae1a`) |
+| `status/edit-modes-design.md` | проект всех режимов `edit` (replace/patch/hashline/apply_patch/sloppy) и model-facing typed схемы; D6 решён (`apply_patch {input}` + `patch` алиас, PR 2.3), D1 = OMP-compatible xxh32; hashline — полный порт OMP TS 18.1.5 (Option B) |
+| `status/omp-hashline-reuse-decision.md` | решение Reuse-First Gate по hashline (PR 2.3): Option B, полный порт чистых источников + тестов в `edit_core` по OMP TS `@oh-my-pi/hashline` 18.1.5; block ops через одобренный `pi-ast`; seen-line wiring — PR 2.5 (до него fail-closed) |
 
-Не нормативный план реализации и не подтверждение работы кода. Хранит целевые решения пользователя и открытые вопросы; при расхождении с прежними целевыми пунктами действует журнал, старый текст остаётся историей того решения/реализации.
+## Действующие проекты, исследования и статус
 
-| Файл | Роль | Актуальность |
-|---|---|---|
-| `decisions/omp-discussion-2026-11-29.md` | решения обсуждения `arag`/OMP, отложенное и открытые вопросы; статические расхождения с кодом | обновляется при новом решении или закрытии вопроса |
-
-## Предложения и проекты
-
-Не нормативны, пока решение не внесено в `decisions/architecture-decisions.md`.
+Не нормативны, пока решение не внесено в `decisions/architecture-decisions.md`
+или мастер-план. Снапшоты фиксируют состояние на дату; актуальность —
+код, тесты и §14 implementation-документа.
 
 | Файл | Тема |
 |---|---|
-| `contracts/provider-mcp-contract.md` | provider и MCP: контракт интеграции |
-| `contracts/execution-contract.md` | исполнение инструментов, admission и границы эффекта |
-| `contracts/cross-os-exec-pipeline.md` | кросс-платформенный пайплайн изоляции/запуска команд (`pi-sys::exec`, Linux/Android/macOS/Windows) (2026-11-27) |
-| `architecture/minimal-agent-router.md` | минимальный агент v0 с роутером: `crates/aragent-engine`+`crates/aragent-android`, `android/agent-app`, JSONL на сессию, tools, router adapter, инварианты (проект, 2026-12-21; актуальность 2026-12-27 — один CI `android-apk.yml`) |
-| `architecture/minimal-agent-router-implementation.md` | минимальная реализация v0: точечные изменения, новые крейты/модуль, протокол/JNI/UI/CI, тесты и открытые решения (проект, 2026-12-21; §14 — живой журнал, актуальность 2026-12-27) |
-| `architecture/improvement-roadmap-vs-original.md` | дорожная карта улучшений vs OMP TS: батчи I–IV (корректность/инструменты/perf/условные фичи), YAGNI-reject список (проект, 2026-12-23) |
-| `status/agent-registry.md` | реестр всех субагентов и ревьюеров проекта с коммитами и вердиктами (обновлён 2026-12-27) |
-| `status/pr15-pr23-implementation-summary.md` | сводка реализации PR 1.5 → PR 2.3: baseline-аудит на `7247eb86` + обновление после PR 2.3 engine (`bd3870a9`, `d444a7206f`, `c9a759b8c5`, docs/fixes; review/push pending) — коммиты, поведение, тесты, контракты, in-progress и проверенные пробелы (2026-12-27) |
-| `status/pr23-pre-merge-re-audit.md` | re-audit утверждений ревью перед merge PR 2.3: HookPipeline × parallel batches, ValidatedCall validate-once vs typed parse-once, tag/BOM/schema seams, rollback edge cases, process/hygiene и требуемые правки плана (аудит ScoutPr23Audit, 2026-12-27) |
-| `status/opencode-settings-analysis.md` | разбор страницы настроек OpenCode web (`localhost:4096`, проход 2 по публичным `i18n/ru.json`, `split-manifest.json`, JS-чанкам, `boot.js`): табы, секции, поля, дефолты, сохранение/API и релевантность rust-agent (ScoutOpenCodeSettings, 2026-12-27) |
-| `status/patterns.md` | конвенции кода и UI: токены/типографика/форматтеры, ошибки/unwrap/логирование, usage-семантика (2026-12-27) |
-| `status/chat-containers-unification.md` | унификация контейнеров чата: плоская модель тул-блоков (`UnifiedBlockCard(bordered=false)`), прямой левый рельс 2dp, `LocalBlockMaxHeight`, статусные контуры, вертикальные полосы и палитра `AragentStripeColors`, правила read/edit/ask (включая «Свой вариант…» и `hint`)/todo/thinking и ответов агента; **UI polish 2026-12-27 (цель, in progress): Output/Diff — `RoundedCornerShape(8.dp)` на всех углах + padding 10dp×8dp, `BlockMaxHeight=300dp`, viewer Read-всегда+overflow с badge backdrop, шапки без двоеточия, unified display names (`Web search`, `AST grep`, `AST edit`), staged chip без output-рейла, plain write без diff, compact gutter, стабильный contentPadding/FAB**; reference-прототип `docs/Chat Containers Interactive Prototype.html` (служебный хром прототипа не переносится, `apply_patch` — это Edit multi-file); инвентарь compact facts; бэкенд-разрывы read/bash/edit по OMP TS; **реализация UI/бэкенда подтверждена через `e15c346c`, остаточные разрывы и открытые вопросы — §2/§3.4** |
-| `status/edit-modes-design.md` | проект всех режимов `edit` (replace/patch/hashline/apply_patch/sloppy), корректировка model-facing typed схем (`old_string/new_string`, `apply_patch{input}`), details, задел `edit.mode` для будущих settings без auto-routing/fallback и справочный роутинг по семействам моделей (обновлён 2026-12-27); **D6 решён: `apply_patch {input}` канонический + постоянный `patch` алиас (ровно один ключ), реализовано в PR 2.3; D1 = OMP-compatible xxh32**; **hashline — полный порт OMP TS 18.1.5 (Option B, block ops через одобренный `pi-ast`), in progress/not landed, seen-line wiring PR 2.5 fail-closed (2026-12-27)** |
-| `status/omp-hashline-reuse-decision.md` | решение Reuse-First Gate по hashline (PR 2.3): **Option B, полный порт** — чистые источники + тесты в `edit_core` по свежему OMP TS `@oh-my-pi/hashline` **18.1.5** (authority; `~/tmp/omp2-blyzer` — только cross-check, официальный 19.8.14 доступен как Rust-rewrite reference) вместо зависимости от `omp-edit`; block ops — через одобренную зависимость `pi-ast` (реальный `block_range_at`), v1 `PUT >0` удалён в пользу `<1` head; атрибуция — root LICENSE (три держателя) + per-file headers + `THIRD-PARTY-NOTICES.txt`; snapshot-store read-side wiring — PR 2.5 (до него явная fail-closed ошибка seen-line guard); **реализация in progress, review pending, not landed (2026-12-27)** |
-| `status/router-cpa-update-2026-12-27.md` | CPA `v8.1.17 → v8.1.38` (go.mod/go.sum/prepare-cpa.sh, 6 патчей применились, `moego alpha.6`, scout-вердикт «patch content не меняется», `convertModelToMap` всё ещё без cost/thinking/modalities) + worktree router model refresh/retry и SSE token/usage нормализация; открытые P2 находки `RevRouterFresh` (in progress, не landed) |
-| `status/file-icons-research.md` | ресерч file/language иконок: OMP TS path→language→glyph (special basenames, final extension, case-insensitive, default/directory), пакеты (Material Icon Theme MIT — рекомендуемый, Catppuccin MIT, vscode-icons CC BY-SA artwork — avoid, Devicon/Codicons/Seti), план интеграции FileIcons.kt и точки потребления; код не начат |
-| `status/subagent-portability-analysis.md` | ресерч переносимости subagents (Wave 4, PR 4.7): OMP TS executor / Rust pi-agent closure boundary-риск, Reuse-First Gate (порт только малых pure-алгоритмов), рекомендация B — вынести `ArtifactStore` + read-only `TaskTool` core после Wave 2, остальное после 4.1–4.6; требует одобрения пользователя |
-| `status/review-registry.md` | сводный реестр находок аудита (2026-12-25): crates/aragent-engine, crates/aragent-android, crates/pi-shell, android/agent-app + core/{ui,router-ui,nativebridge}, android/core/chat-ui, legacy android/feature | обновляется при закрытии находки |
-| `status/large-work-plan.md` | план крупных работ по отложенному бэклогу (потоки L1–L11, зависимости, файлы, приёмка, открытые решения) для передачи агентам (2026-12-25) | обновляется при старте/закрытии пакета |
-| `status/consolidated-audit-and-research.md` | сводный аудит и ресерч для planner: текущий батч, double-pass OMP TS по четырём решениям, legacy split-brain, security audit, глобальный ресерч-бэклог (2026-12-25) | обновляется при завершении аудитов/решений |
-| `status/deferred-implementation-plan.md` | план PlannerGlobalPlan по волнам A–C (Gate 0, D2/D3 финальные, D4/legacy B+, старые сессии, шесть швов, критический путь и открытые решения) (обновлён 2026-12-27) | обновляется по мере закрытия пакетов/CI |
-| `status/eval-magics-decision-brief.md` | бриф решения D2 по shell-магикам eval на Android/Termux: варианты, временный baseline полного Deny; **решение принято: D2=A (2026-12-26), §6; тело §2–4 — исторический снимок** | обновляется при новом решении |
-| `status/read-offset-decision-brief.md` | бриф решения D3 по базе `read.offset` и селекторам строк: варианты, временный baseline строгой 1-based семантики; **решение принято: D3=C (2026-12-26), §6; тело §2–4 — исторический снимок** | обновляется при новом решении |
-| `status/unified-continuation-plan.md` | поэтапный план Волн 1.5 → 4: Core Hardening, Linux Env на `fastproot`, целевой срез OMP; режим работы, зафиксированные решения (роли, `HookPipeline`, `Hashline`, память, rewind-checkpoints, Agent Hub, FGS/сеть, `fastproot` контракт), Reuse-First Gate и Chat UI polish (решения 2026-12-27), архитектурные границы и PR-гейты; PR 1.5 закрыт на `f431a3a3` (2026-12-27, базовая точка `bd8e259ec6`); **2026-12-27 worktree batch status: PR 2.3 full port/edit_variants parity, CPA v8.1.38 + router token work, UI polish/streaming/status bar/picker, subagents/file-icons research — uncommitted, review/CI pending** | обновляется при закрытии PR |
+| `architecture/minimal-agent-router.md` | минимальный агент v0 с роутером: crates, JSONL-сессии, tools, router adapter, инварианты (проект v0, 2026-12-21) |
+| `architecture/improvement-roadmap-vs-original.md` | дорожная карта улучшений vs OMP TS: батчи I–IV, YAGNI-reject список с причинами и триггерами пересмотра (проект, 2026-12-23; hashline-пункты superseded решением Option B) |
+| `status/deferred-implementation-plan.md` | исполнение волн A–C после Gate 0: закрытые пакеты, батч-статус и критический путь (запись исполнения; forward-план — `unified-continuation-plan.md`) |
+| `status/pr15-pr23-implementation-summary.md` | сводка реализации PR 1.5 → PR 2.3: baseline-аудит на `7247eb86` + обновление после PR 2.3 engine; hashline-правки запушены (`5becb880`, `571bae1a`), ре-ревью `RevHashlineFixes` — APPROVE-WITH-NITS (2026-12-27) |
+| `status/pr23-pre-merge-re-audit.md` | re-audit утверждений ревью перед merge PR 2.3: HookPipeline × parallel batches, validate-once vs typed parse-once, seams, rollback (2026-12-27) |
+| `status/audit-wave0-2-linux-env-2026-12-27.md` | аудит волн 0–1 и Wave 2 / Linux Env на `bd8e259ec6`: чек-лист по коду, швы под OMP-перенос, CPA-стыки, гейты, ключевые файлы проектирования (2026-12-27) |
+| `status/router-cpa-update-2026-12-27.md` | CPA `v8.1.17 → v8.1.38` (6 патчей применились, `convertModelToMap` всё ещё без cost/thinking/modalities) + router model refresh/retry и SSE token/usage нормализация; изменения на `main` (`bbb1207f`) |
+| `status/file-icons-research.md` | ресерч file/language иконок: OMP TS path→language→glyph, пакеты (Material Icon Theme MIT — рекомендуемый, vscode-icons CC BY-SA artwork — avoid), план `FileIcons.kt`; код не начат |
+| `status/subagent-portability-analysis.md` | переносимость subagents (Wave 4, PR 4.7): Reuse-First Gate, рекомендация B — `ArtifactStore` + read-only `TaskTool` core после Wave 2; требует одобрения пользователя |
+| `status/opencode-settings-analysis.md` | разбор страницы настроек OpenCode web: табы, секции, поля, дефолты, сохранение/API и релевантность rust-agent (2026-12-27) |
+| `status/omp-settings-ui-reference-2026-12-27.md` | концизный референс каталога настроек OMP 19.8.14 (728 зарегистрировано / 510 в UI): вкладки, контролы, условная видимость, следствия для `settings.catalog` PR 4.6 (expert mode, Global/Project scopes); полные таблицы — в `~/tmp/omp-settings-ui-19.8.14.md` |
+| `status/omp-ts-version-diff-2026-12-27.md` | дифф версий OMP: TS hashline 18.0.9→18.1.5 без изменений `src/` (заморожен на 18.1.5); Rust hashline v19.8.14 ≡ main (изменился только `sloppy/apply.rs`); SHA-факты: tag `b5d5c078…`, main `a5437f9f…`; задачи владельцам портов |
+| `status/scout-dossier-6-vcs-forges-licenses.md` | досье Scout-6: `pi-vcs` (gix vs CLI), OMP forge/ssh контракты, лицензии/D83 |
+| `status/scout-dossier-7-android-adapters-shell.md` | досье Scout-7: Android-адаптеры (`paths`/`workspace`/`file_search`/`shell`/`web_search`/router/store/bridge) и `pi-{shell,walker,sys,iso}` |
+| `status/scout-dossier-8-omp-reuse-mcp-subagents.md` | досье Scout-8: Rust reuse (MCP rmcp, skills, memory, hooks, ArtifactStore), OMP TTSR/Task/Hub/yield, eval `@tool` и streaming-output |
+| `status/scout-dossier-9-agent-app-ui-lifecycle.md` | досье Scout-9: agent-app UI и lifecycle (`durableSeqOrNull`, `AgentService`/FGS, VM→RPC seam, composer/picker, `:router` bridge) |
+| `status/scout-dossier-10-dirty-tree-quality.md` | досье Scout-10: снапшот дерева на `c12685db`, `args: Value` re-parsing якоря по 14 инструментам, flaky/`#[ignore]` тест-якоря |
+| `status/agent-registry.md` | реестр всех субагентов и ревьюеров проекта с коммитами и вердиктами |
+| `status/review-registry.md` | сводный реестр находок аудита по крейтам/модулям; обновляется при закрытии находки |
 
-## Архив вне git
+## Закрытые решения и исторические записи
 
-2026-12-23: архивный корпус (исследования 2026-11-05/06/27, замороженные проекты и снимки статуса) вынесен из репозитория в `$HOME/rust-agent-docs-archive` с сохранением исходной структуры каталогов (`archive/`, `architecture/`, `status/`, `decisions/`, `specs/`). В git остаются только документы, прямо используемые при разработке; архив не обновляется и не является источником требований. Ссылки на архивные файлы в живых документах оформлены plain-text пометкой «архив вне git».
+Тексты ниже — записи принятых решений или исторические снимки; как текущее
+предписание не действуют (действующая норма — в разделах выше).
 
-2026-12-27: после проверки актуальности в архив вне git перенесены устаревшие документы: `Chat Containers Interactive Prototype (1).html`, `architecture/design-patterns.md`, `architecture/decomposition-optimization-plan.md`, `architecture/modular-reuse-blueprint.md`, `architecture/android-apk-agent-design.md`, `status/android-apk-agent-plan.md`, `status/ui-text-scheme-plan.md`, `status/container-visual-mockups.{html,svg}`, `status/engine-review-chunk-02bc.md`, `status/engine-review-chunk-03.md`, `status/ui-review-chunk-04.md`. Актуальные UI-нормы — `status/chat-containers-unification.md` и `docs/Chat Containers Interactive Prototype.html`; план работ — `status/unified-continuation-plan.md`.
+| Файл | Тема |
+|---|---|
+| `status/eval-magics-decision-brief.md` | бриф D2 по shell-магикам eval: **решение принято D2=A (2026-12-26)** — полный Deny на Android; тело §2–4 — исторический снимок baseline |
+| `status/read-offset-decision-brief.md` | бриф D3 по базе `read.offset`: **решение принято D3=C (2026-12-26)** — строгая 1-based семантика + селекторы; тело §2–4 — исторический снимок |
+| `status/implementation-plan.md` | план R0–R16 и история срезов (2026-11-06…); **historical**: forward-план — `unified-continuation-plan.md`, факты — код и §14; путь сохранён из-за ссылок `specs/` |
+
+## Архив
+
+В репозитории (`docs/archive/`, не индексируется, `kind: archive` /
+`status: superseded`):
+
+| Файл | Статус |
+|---|---|
+| `archive/large-work-plan.md` | superseded 2026-12-27: исполнение L1–L11 ушло в `status/deferred-implementation-plan.md`, forward-план — `status/unified-continuation-plan.md` (L11b/C1b-2c отслеживаются там) |
+| `archive/consolidated-audit-and-research.md` | superseded 2026-12-27: решения D1–D4 извлечены в `decisions/architecture-decisions.md` и брифы D2/D3; §10 был входом deferred-плана; §3 — исторический снимок 2026-12-25 |
+
+Вне git: 2026-12-23 архивный корпус (исследования 2026-11-05/06/27,
+замороженные проекты и снимки статуса) вынесен из репозитория в
+`$HOME/rust-agent-docs-archive` с сохранением структуры; архив не
+обновляется и не является источником требований. 2026-12-27 туда же
+перенесены устаревшие UI/проектные документы (`Chat Containers Interactive
+Prototype (1).html`, `architecture/design-patterns.md`,
+`decomposition-optimization-plan.md`, `modular-reuse-blueprint.md`,
+`android-apk-agent-design.md`, `status/android-apk-agent-plan.md`,
+`ui-text-scheme-plan.md`, `container-visual-mockups.{html,svg}`,
+`engine-review-chunk-02bc.md`, `engine-review-chunk-03.md`,
+`ui-review-chunk-04.md`). Актуальные UI-нормы — `status/chat-containers-unification.md`
+и `docs/Chat Containers Interactive Prototype.html`; план работ —
+`status/unified-continuation-plan.md`. Ссылки на архивные файлы в живых
+документах оформлены plain-text пометкой «архив вне git».
 
 ## Правила обновления
 
@@ -91,3 +122,4 @@ domain: meta
 - Состояние HEAD/CI фиксируется в git log и §14 минимального пакета; отдельный снимок статуса не ведётся.
 - Старые исследования не переписываются; новое состояние оформляется решением или срезом плана.
 - Удалённые документы не восстанавливаются из истории молча: замена указывается в решении.
+- Новые scout-отчёты из `~/tmp/` импортируются копией с frontmatter и provenance-строкой либо концизной сводкой с указанием источника; уже отражённые в docs факты дубликатами не копируются.
