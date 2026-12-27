@@ -267,6 +267,8 @@ domain: core
 | `ImplUiPresentation`, `ImplUiFollowup*`, `ImplContainers*`, `ImplStreaming*`, `ImplAsk*` | исполнители UI-батча `e15c346c` (плоские карточки/thinking/streaming/Ask/diff/заголовки) |
 | `RevPresentationUi`, `RevStreamingUi`, `RevDiffNumbersUi`, `RevContainersUi`, `RevFollowupA2`, `RevFollowupB`, `RevFormatterStyle`, `RevCiMerge` | ревью UI-батча `e15c346c` (APPROVE/READY), форматтера (`e8089452`/`52cb0c5b`/`71868ec3`) и консолидации CI (`6d960ad1`/`3610ec69`/`76021cbe`) |
 | `ScoutDocsCurrentSync` | двойной read-only аудит docs vs code после `e15c346c`/CI-консолидации (2026-12-27) |
+| `RevPr22` | ревью PR 2.2: typed FileSearch/global skip-limit/diagnostics (CHANGES → delta CHANGES → финальный APPROVE на `90ed1608`) |
+| `ScoutPr23` | двойной read-only design map PR 2.3: EditEngine/VirtualWorkspace/apply_patch D6/Hashline/atomic_write |
 
 Полный список старых агентов Stage 0–2 сохранён в таблицах выше; агенты без
 записи в этой секции не считаются действующими.

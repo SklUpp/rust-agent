@@ -402,6 +402,18 @@ every PR. Placeholder `.fp-*` names written as `.fp-rt-*`, `.fp-cfg-*`,
   - CI run `52041711703` succeeded (after one rerun of the flaky legacy
     `daemon_broker_smoke`/`task_process_kill` tests); APK verified at
     `~/apk/agent-7987624f/agent-app-release.apk` (`.sha256` OK).
-- **Next PR (in progress):** `PR 2.2` (typed `FileSearch` + shared `;`
-  splitter).
+- **PR 2.2 is closed** on `main` at `90ed1608` (pushed, CI green):
+  - `c12f1e1e` converts `FileSearch` to typed
+    `GrepOutput`/`AstGrepOutput`/`GlobOutput`, moves the path splitter
+    into `args.rs`, and adds global `skip`/`limit` accounting.
+  - `90ed1608` closes `RevPr22` review findings: overlapping-root glob
+    over-fetch, single-file grep skip, aggregated zero-match
+    diagnostics with legacy priority, mixed-root diagnostics, and
+    `outputTruncated` trailer overflow.
+  - Reviewer `RevPr22` verdict: APPROVE (two fix rounds). CI run
+    `52049014384` and docs-lint run `52049014449` succeeded; APK
+    verified at `~/apk/agent-90ed1608/agent-app-release.apk`
+    (`.sha256` OK).
+- **Next PR (in progress):** `PR 2.3` (`EditEngine`, `VirtualWorkspace`,
+  `apply_patch` D6, `Hashline`).
 - Local `fastproot` reference checkout: `~/tmp/fastproot` (not vendored).
