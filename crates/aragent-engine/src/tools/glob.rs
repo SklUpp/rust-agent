@@ -80,6 +80,9 @@ impl Tool for GlobTool {
 				.clamp(1, MAX_GLOB_LIMIT);
 			let mut files: Vec<String> = Vec::new();
 			for root in split_path_list(optional_str(&args, "path")?) {
+				if files.len() >= limit {
+					break;
+				}
 				let found = ctx
 					.file_search
 					.list_files(
@@ -87,27 +90,26 @@ impl Tool for GlobTool {
 						root.as_deref(),
 						include_hidden,
 						gitignore,
-						limit,
+						limit - files.len(),
 						ctx.cancel.clone(),
 					)
 					.await?;
-				for file in found {
+				for file in found.paths {
 					if !files.contains(&file) {
 						files.push(file);
 					}
 				}
-				if files.len() >= limit {
-					break;
-				}
 			}
 			files.truncate(limit);
+			let count = files.len();
 			let joined = if files.is_empty() {
 				"No files found matching pattern".to_string()
 			} else {
 				files.join("\n")
 			};
 			let (content, truncated) = truncate_head(&joined, max);
-			Ok(ToolExecution::success(content, truncated))
+			let details = json!({ "count": count, "limit": limit });
+			Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
 		})
 	}
 }

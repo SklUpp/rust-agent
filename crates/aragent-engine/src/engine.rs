@@ -26,8 +26,8 @@ use crate::{
 	},
 	policy::PolicyAction,
 	ports::{
-		ApprovalDecision, ApprovalPort, ApprovalPrompt, AskOutcome, AskPort, AskPrompt, CancelSignal,
-		DeltaCallback, EvalKernelPort, EventSink, FileSearch, GrepRequest, MAX_NESTED_DEPTH,
+		ApprovalDecision, ApprovalPort, ApprovalPrompt, AskOutcome, AskPort, AskPrompt, AstGrepOutput, CancelSignal,
+		DeltaCallback, EvalKernelPort, EventSink, FileSearch, GlobOutput, GrepOutput, GrepRequest, MAX_NESTED_DEPTH,
 		ModelGateway, OpenedSession, Policy, PromptRecord, SessionLog, SessionWriter, Shell,
 		ShellProgressCallback, ToolConcurrency, ToolContext, ToolExecution, ToolInvoker, ToolLimits,
 		ToolProgress, UnavailableAskPort, UnavailableWebSearchPort, ValidatedCall, WebSearchPort,
@@ -3939,7 +3939,7 @@ mod tests {
 			_gitignore: bool,
 			limit: usize,
 			_cancel: CancelSignal,
-		) -> Result<Vec<String>> {
+		) -> Result<GlobOutput> {
 			let prefix = sub_path.filter(|path| !path.is_empty());
 			let mut paths: Vec<String> = self
 				.files
@@ -3963,17 +3963,20 @@ mod tests {
 				});
 			}
 			paths.truncate(limit);
-			Ok(paths)
+			Ok(GlobOutput { paths })
 		}
 
-		async fn grep_text(&self, request: &GrepRequest, _cancel: CancelSignal) -> Result<String> {
+		async fn grep_text(&self, request: &GrepRequest, _cancel: CancelSignal) -> Result<GrepOutput> {
 			let files = self.files.lock().expect("files");
 			let mut paths: Vec<&String> = files.keys().collect();
 			paths.sort();
 			let mut output = String::new();
-			let mut emitted = 0usize;
+			let mut matches = 0usize;
+			let mut matching_files = 0usize;
+			let mut files_searched = 0usize;
+			let mut remaining_skip = request.skip;
 			for path in paths {
-				if emitted >= request.limit {
+				if matches >= request.limit {
 					break;
 				}
 				if request
@@ -3983,8 +3986,10 @@ mod tests {
 				{
 					continue;
 				}
+				files_searched += 1;
 				let text = &files[path];
 				let lines: Vec<&str> = text.lines().collect();
+				let mut matched_indexes: Vec<usize> = Vec::new();
 				for (index, line) in lines.iter().enumerate() {
 					let matched = if request.case_sensitive {
 						line.contains(request.pattern.as_str())
@@ -3993,8 +3998,21 @@ mod tests {
 							.to_lowercase()
 							.contains(&request.pattern.to_lowercase())
 					};
-					if !matched {
-						continue;
+					if matched {
+						matched_indexes.push(index);
+					}
+				}
+				if matched_indexes.is_empty() {
+					continue;
+				}
+				matching_files += 1;
+				if remaining_skip > 0 {
+					remaining_skip -= 1;
+					continue;
+				}
+				for &index in &matched_indexes {
+					if matches >= request.limit {
+						break;
 					}
 					let start = index.saturating_sub(request.context);
 					let end = (index + request.context + 1).min(lines.len());
@@ -4005,21 +4023,23 @@ mod tests {
 							ctx_index + 1,
 							lines[ctx_index].trim()
 						));
-						emitted += 1;
-						if emitted >= request.limit {
-							break;
+						if ctx_index == index {
+							matches += 1;
 						}
-					}
-					if emitted >= request.limit {
-						break;
 					}
 				}
 			}
-			if output.is_empty() {
-				Ok("No matches found".to_string())
-			} else {
-				Ok(output.trim_end_matches('\n').to_string())
-			}
+			Ok(GrepOutput {
+				text: if matches == 0 {
+					String::new()
+				} else {
+					output.trim_end_matches('\n').to_string()
+				},
+				matches,
+				matching_files,
+				files_searched,
+				..GrepOutput::default()
+			})
 		}
 
 		async fn ast_grep_text(
@@ -4027,28 +4047,36 @@ mod tests {
 			pat: &str,
 			sub_path: Option<&str>,
 			skip: usize,
+			limit: usize,
 			_cancel: CancelSignal,
-		) -> Result<String> {
+		) -> Result<AstGrepOutput> {
 			let files = self.files.lock().expect("files");
 			let mut paths: Vec<&String> = files.keys().collect();
 			paths.sort();
 			let mut hits: Vec<String> = Vec::new();
+			let mut files_searched = 0usize;
 			for path in paths {
 				if sub_path.is_some_and(|base| !path.starts_with(base)) {
 					continue;
 				}
+				files_searched += 1;
 				for (index, line) in files[path].lines().enumerate() {
 					if line.contains(pat) {
 						hits.push(format!("{path}:\n*{}|{}", index + 1, line.trim()));
 					}
 				}
 			}
-			let visible: Vec<String> = hits.into_iter().skip(skip).take(50).collect();
-			if visible.is_empty() {
-				Ok("No matches found".to_string())
-			} else {
-				Ok(visible.join("\n"))
-			}
+			let total_matches = hits.len();
+			let visible: Vec<String> = hits.into_iter().skip(skip).take(limit).collect();
+			let matches_returned = visible.len();
+			Ok(AstGrepOutput {
+				text: visible.join("\n"),
+				total_matches,
+				matches_returned,
+				files_searched,
+				limit_reached: total_matches > skip.saturating_add(limit),
+				..AstGrepOutput::default()
+			})
 		}
 
 		// Test double only: literal pat->out replacement stands in for the
@@ -8362,6 +8390,130 @@ mod tests {
 			.expect("think executes");
 		assert!(think.ok);
 		assert_eq!(think.content.as_deref(), Some("------"));
+	}
+
+	#[tokio::test]
+	async fn execute_search_tools_global_limit_skip_and_details() {
+		let mut actor = test_actor(&[
+			("r1/a.txt", "foo 1\nfoo 2\nfoo 3\n"),
+			("r1/b.txt", "foo 4\nfoo 5\nfoo 6\n"),
+			("r2/c.txt", "foo 7\nfoo 8\nfoo 9\n"),
+		]);
+		let (_tx, cancel) = watch::channel(false);
+
+		// Global grep limit across roots: 3 from r1/a + 1 from r1/b fills
+		// limit=4, so r2 is never queried.
+		let limited = actor
+			.execute_tool(
+				"grep",
+				&json!({"pattern": "foo", "path": "r1;r2", "limit": 4}),
+				&cancel,
+			)
+			.await
+			.expect("grep limited executes");
+		assert!(limited.ok);
+		let limited_text = limited.content.expect("grep limited content");
+		assert!(limited_text.contains("foo 4"), "fourth match kept: {limited_text}");
+		assert!(!limited_text.contains("foo 5"), "fifth match over limit: {limited_text}");
+		assert!(!limited_text.contains("foo 7"), "second root over limit: {limited_text}");
+		let details = limited.details.expect("grep limited details");
+		assert_eq!(details["matches"], json!(4), "details: {details}");
+		assert_eq!(details["matchingFiles"], json!(2), "details: {details}");
+		assert_eq!(details["limit"], json!(4), "details: {details}");
+		assert_eq!(details["skip"], json!(0), "details: {details}");
+		assert_eq!(details["limitReached"], json!(false), "details: {details}");
+
+		// Global grep skip counts matched files across roots: skip=1 drops
+		// all of r1/a.txt, then r1/b.txt and r2/c.txt contribute 3 each.
+		let skipped = actor
+			.execute_tool(
+				"grep",
+				&json!({"pattern": "foo", "path": "r1;r2", "skip": 1, "limit": 10}),
+				&cancel,
+			)
+			.await
+			.expect("grep skipped executes");
+		let skipped_text = skipped.content.expect("grep skipped content");
+		assert!(!skipped_text.contains("foo 1"), "skipped file absent: {skipped_text}");
+		assert!(skipped_text.contains("foo 4"), "second file kept: {skipped_text}");
+		assert!(skipped_text.contains("foo 9"), "second root kept: {skipped_text}");
+		let details = skipped.details.expect("grep skipped details");
+		assert_eq!(details["matches"], json!(6), "details: {details}");
+		assert_eq!(details["matchingFiles"], json!(3), "details: {details}");
+		assert_eq!(details["skip"], json!(1), "details: {details}");
+
+		// Skip past the end synthesizes the legacy wording from typed totals.
+		let past_end = actor
+			.execute_tool(
+				"grep",
+				&json!({"pattern": "foo", "path": "r1;r2", "skip": 3}),
+				&cancel,
+			)
+			.await
+			.expect("grep past end executes");
+		assert_eq!(
+			past_end.content.as_deref(),
+			Some("No more results (3 files total; skip=3 is past the end)")
+		);
+		let details = past_end.details.expect("grep past end details");
+		assert_eq!(details["matches"], json!(0), "details: {details}");
+		assert_eq!(details["matchingFiles"], json!(3), "details: {details}");
+
+		// No matches synthesizes the legacy empty wording.
+		let none = actor
+			.execute_tool("grep", &json!({"pattern": "absent", "path": "r1"}), &cancel)
+			.await
+			.expect("grep none executes");
+		assert_eq!(none.content.as_deref(), Some("No matches found"));
+		let details = none.details.expect("grep none details");
+		assert_eq!(details["matches"], json!(0), "details: {details}");
+		assert_eq!(details["matchingFiles"], json!(0), "details: {details}");
+
+		// Global ast_grep skip counts matches across roots: skip=4 drops
+		// foo 1..4 (r1/a all + r1/b first), returns foo 5..9.
+		let ast = actor
+			.execute_tool(
+				"ast_grep",
+				&json!({"pat": "foo", "path": "r1;r2", "skip": 4}),
+				&cancel,
+			)
+			.await
+			.expect("ast_grep executes");
+		let ast_text = ast.content.expect("ast_grep content");
+		assert!(!ast_text.contains("foo 1"), "skipped matches absent: {ast_text}");
+		assert!(ast_text.contains("foo 5"), "fifth match kept: {ast_text}");
+		assert!(ast_text.contains("foo 9"), "second root kept: {ast_text}");
+		let details = ast.details.expect("ast_grep details");
+		assert_eq!(details["totalMatches"], json!(9), "details: {details}");
+		assert_eq!(details["matchesReturned"], json!(5), "details: {details}");
+		assert_eq!(details["filesSearched"], json!(3), "details: {details}");
+		assert_eq!(details["skip"], json!(4), "details: {details}");
+
+		let ast_none = actor
+			.execute_tool("ast_grep", &json!({"pat": "absent", "path": "r1"}), &cancel)
+			.await
+			.expect("ast_grep none executes");
+		assert_eq!(ast_none.content.as_deref(), Some("No matches found"));
+		let details = ast_none.details.expect("ast_grep none details");
+		assert_eq!(details["totalMatches"], json!(0), "details: {details}");
+		assert_eq!(details["matchesReturned"], json!(0), "details: {details}");
+
+		// Global glob limit across roots.
+		let glob = actor
+			.execute_tool(
+				"glob",
+				&json!({"pattern": "*.txt", "path": "r1;r2", "limit": 2}),
+				&cancel,
+			)
+			.await
+			.expect("glob executes");
+		let glob_text = glob.content.expect("glob content");
+		assert!(glob_text.contains("r1/a.txt"), "glob first root: {glob_text}");
+		assert!(glob_text.contains("r1/b.txt"), "glob first root: {glob_text}");
+		assert!(!glob_text.contains("r2/c.txt"), "glob limit stops before r2: {glob_text}");
+		let details = glob.details.expect("glob details");
+		assert_eq!(details["count"], json!(2), "details: {details}");
+		assert_eq!(details["limit"], json!(2), "details: {details}");
 	}
 
 	#[tokio::test]

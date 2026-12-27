@@ -677,7 +677,8 @@ mod tests {
 		let listed = search
 			.list_files(None, Some("/sub"), true, true, 10, cancel)
 			.await
-			.expect("search absolute sub");
+			.expect("search absolute sub")
+			.paths;
 		assert_eq!(listed, vec!["sub/f.txt".to_string()]);
 		let _ = fs::remove_dir_all(&root);
 	}

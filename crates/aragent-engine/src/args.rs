@@ -7,23 +7,97 @@ use crate::{
 	engine::{DEFAULT_EVAL_TIMEOUT_SECS, MAX_EVAL_TIMEOUT_SECS},
 };
 
-/// Split a `;`-separated path list (OMP TS `toPathList` semantics: trim
-/// segments, drop empties; absent/blank = workspace root sentinel `None`).
+/// Split a semicolon-delimited path list at the top level only:
+/// `\;`/`\{`/`\}`/`\\` are literal characters (the backslash is
+/// resolved away) and `;` inside `{...}` does not split. Parts are
+/// whitespace-trimmed and empties are preserved (callers decide
+/// whether an empty entry is an error or is dropped).
+pub(crate) fn split_path_list_escaped(raw: &str) -> Vec<String> {
+	let mut parts: Vec<String> = Vec::new();
+	let mut current = String::new();
+	let mut depth = 0usize;
+	let mut chars = raw.chars().peekable();
+	while let Some(ch) = chars.next() {
+		if ch == '\\' {
+			match chars.peek() {
+				Some(next) if matches!(next, ';' | '{' | '}' | '\\') => {
+					if let Some(next) = chars.next() {
+						current.push(next);
+					}
+				},
+				_ => current.push(ch),
+			}
+			continue;
+		}
+		match ch {
+			'{' => {
+				depth += 1;
+				current.push(ch);
+			},
+			'}' => {
+				depth = depth.saturating_sub(1);
+				current.push(ch);
+			},
+			';' if depth == 0 => parts.push(std::mem::take(&mut current)),
+			_ => current.push(ch),
+		}
+	}
+	parts.push(current);
+	parts
+		.into_iter()
+		.map(|part| part.trim().to_owned())
+		.collect()
+}
+
+/// Split a `;`-separated search path list (OMP TS `toPathList`
+/// semantics: trim segments, drop empties; absent/blank = workspace
+/// root sentinel `None`). Brace/escape-aware via
+/// [`split_path_list_escaped`].
 pub(crate) fn split_path_list(raw: Option<&str>) -> Vec<Option<String>> {
 	let parts: Vec<Option<String>> = raw
 		.map(|value| {
-			value
-				.split(';')
-				.map(str::trim)
+			split_path_list_escaped(value)
+				.into_iter()
 				.filter(|part| !part.is_empty())
-				.map(|part| Some(part.to_string()))
+				.map(Some)
 				.collect()
 		})
 		.unwrap_or_default();
-	if parts.is_empty() {
-		vec![None]
-	} else {
-		parts
+	if parts.is_empty() { vec![None] } else { parts }
+}
+
+#[cfg(test)]
+mod split_path_list_tests {
+	use super::{split_path_list, split_path_list_escaped};
+
+	#[test]
+	fn escaped_core_is_brace_and_escape_aware() {
+		assert_eq!(split_path_list_escaped("a.txt;b.txt"), vec!["a.txt", "b.txt"]);
+		assert_eq!(split_path_list_escaped("a{b;c};d"), vec!["a{b;c}", "d"]);
+		assert_eq!(split_path_list_escaped(r"a\;b;c"), vec!["a;b", "c"]);
+		assert_eq!(split_path_list_escaped(r"a\{b\}c;d"), vec!["a{b}c", "d"]);
+		assert_eq!(split_path_list_escaped(r"a\\b;c"), vec![r"a\b", "c"]);
+		assert_eq!(split_path_list_escaped("a.txt; b.txt "), vec!["a.txt", "b.txt"]);
+		assert_eq!(split_path_list_escaped("only.txt"), vec!["only.txt"]);
+		// Empties are preserved for callers that treat them as errors.
+		assert_eq!(split_path_list_escaped("a;;b"), vec!["a", "", "b"]);
+	}
+
+	#[test]
+	fn search_wrapper_drops_empties_and_defaults_to_root() {
+		assert_eq!(split_path_list(None), vec![None]);
+		assert_eq!(split_path_list(Some("")), vec![None]);
+		assert_eq!(split_path_list(Some("  ")), vec![None]);
+		assert_eq!(split_path_list(Some(";;")), vec![None]);
+		assert_eq!(split_path_list(Some("a;;b")), vec![Some("a".to_string()), Some("b".to_string())]);
+		assert_eq!(split_path_list(Some(r"a\;b;c")), vec![
+			Some("a;b".to_string()),
+			Some("c".to_string())
+		]);
+		assert_eq!(split_path_list(Some("a{b;c};d")), vec![
+			Some("a{b;c}".to_string()),
+			Some("d".to_string())
+		]);
 	}
 }
 

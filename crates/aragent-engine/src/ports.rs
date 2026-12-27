@@ -642,6 +642,45 @@ pub struct GrepRequest {
 	pub gitignore: bool,
 }
 
+/// Typed result of one [`FileSearch::grep_text`] root scan. `text` is
+/// the formatted match lines plus adapter trailers, empty when no
+/// matches were emitted; counters mirror the trailers so tool layers
+/// never parse text sentinels. `matching_files` is the total number
+/// of matched files in this root (drives engine-side global
+/// file-skip accounting across roots).
+#[derive(Debug, Clone, Default)]
+pub struct GrepOutput {
+	pub text: String,
+	pub matches: usize,
+	pub matching_files: usize,
+	pub files_searched: usize,
+	pub skipped_unreadable: usize,
+	pub oversized_files: usize,
+	pub capped_files: usize,
+	pub limit_reached: bool,
+	pub output_truncated: bool,
+}
+
+/// Typed result of one [`FileSearch::ast_grep_text`] root scan.
+/// `text` is the formatted matches plus adapter trailers, empty
+/// when no matches were returned.
+#[derive(Debug, Clone, Default)]
+pub struct AstGrepOutput {
+	pub text: String,
+	pub total_matches: usize,
+	pub matches_returned: usize,
+	pub files_searched: usize,
+	pub parse_errors: Vec<String>,
+	pub parse_errors_total: usize,
+	pub limit_reached: bool,
+}
+
+/// Typed result of one [`FileSearch::list_files`] root scan.
+#[derive(Debug, Clone, Default)]
+pub struct GlobOutput {
+	pub paths: Vec<String>,
+}
+
 /// Host filesystem search over the workspace: file listing plus formatted
 /// text/AST search results. Adapted from the legacy glob/grep/ast_grep tools
 /// (crates/pi-agent/src/tools/mod.rs:4001 GlobTool, :4372 GrepTool;
@@ -670,23 +709,26 @@ pub trait FileSearch: Send + Sync {
 		gitignore: bool,
 		limit: usize,
 		cancel: CancelSignal,
-	) -> Result<Vec<String>>;
-	/// Run a regex text search and return the legacy formatted output
-	/// (`No matches found` when nothing matches). No PCRE2/lookaround: the
-	/// pattern is compiled with the plain `regex` crate by the adapter.
-	async fn grep_text(&self, request: &GrepRequest, cancel: CancelSignal) -> Result<String>;
+	) -> Result<GlobOutput>;
+	/// Run a regex text search over one root and return the typed
+	/// output (`text` is empty when nothing matches; the tool layer
+	/// synthesizes the legacy empty-result wording). No
+	/// PCRE2/lookaround: the pattern is compiled with the plain
+	/// `regex` crate by the adapter.
+	async fn grep_text(&self, request: &GrepRequest, cancel: CancelSignal) -> Result<GrepOutput>;
 	/// Run a structural AST search for `pat` under `sub_path` (the whole
-	/// workspace when `None`), skipping `skip` matches and returning at most
-	/// the legacy fixed window of 50 matches (crates/pi-agent/src/tools/ast_grep.rs
-	/// DEFAULT_AST_LIMIT). Languages whose grammar is compiled out of the host
-	/// build are filtered before parsing and never panic.
+	/// workspace when `None`), skipping `skip` matches and returning
+	/// at most `limit` matches. Languages whose grammar is compiled
+	/// out of the host build are filtered before parsing and never
+	/// panic.
 	async fn ast_grep_text(
 		&self,
 		pat: &str,
 		sub_path: Option<&str>,
 		skip: usize,
+		limit: usize,
 		cancel: CancelSignal,
-	) -> Result<String>;
+	) -> Result<AstGrepOutput>;
 	/// Dry-run an `ast_edit` preview: compile each `(pat, out)` rule per
 	/// language found among `paths` candidates and return the files whose
 	/// content would change, without writing anything. The default keeps

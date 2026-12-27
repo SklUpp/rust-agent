@@ -101,7 +101,8 @@ mod tests {
 	use crate::args::{approval_prompt_text, summarize_tool};
 	use crate::domain::{ApiError, Result};
 	use crate::ports::{
-		CancelSignal, FileSearch, GrepRequest, ToolConcurrency, ToolContext, ToolLimits, Workspace,
+		AstGrepOutput, CancelSignal, FileSearch, GlobOutput, GrepOutput, GrepRequest,
+		ToolConcurrency, ToolContext, ToolLimits, Workspace,
 	};
 	use std::sync::Arc;
 
@@ -139,12 +140,12 @@ mod tests {
 			_gitignore: bool,
 			_limit: usize,
 			_cancel: CancelSignal,
-		) -> Result<Vec<String>> {
-			Ok(Vec::new())
+		) -> Result<GlobOutput> {
+			Ok(GlobOutput::default())
 		}
 
-		async fn grep_text(&self, _request: &GrepRequest, _cancel: CancelSignal) -> Result<String> {
-			Ok(String::new())
+		async fn grep_text(&self, _request: &GrepRequest, _cancel: CancelSignal) -> Result<GrepOutput> {
+			Ok(GrepOutput::default())
 		}
 
 		async fn ast_grep_text(
@@ -152,9 +153,10 @@ mod tests {
 			_pat: &str,
 			_sub_path: Option<&str>,
 			_skip: usize,
+			_limit: usize,
 			_cancel: CancelSignal,
-		) -> Result<String> {
-			Ok(String::new())
+		) -> Result<AstGrepOutput> {
+			Ok(AstGrepOutput::default())
 		}
 	}
 

@@ -323,8 +323,8 @@ fn execution_from_output(
 mod tests {
 	use super::*;
 	use crate::ports::{
-		CancelSignal, EvalKernelOutcome, EvalKernelPort, FileSearch, GrepRequest, Shell,
-		ShellOutput, ToolLimits, Workspace,
+		AstGrepOutput, CancelSignal, EvalKernelOutcome, EvalKernelPort, FileSearch, GlobOutput,
+		GrepOutput, GrepRequest, Shell, ShellOutput, ToolLimits, Workspace,
 	};
 	use async_trait::async_trait;
 	use std::{
@@ -372,12 +372,12 @@ mod tests {
 			_gitignore: bool,
 			_limit: usize,
 			_cancel: CancelSignal,
-		) -> Result<Vec<String>> {
-			Ok(Vec::new())
+		) -> Result<GlobOutput> {
+			Ok(GlobOutput::default())
 		}
 
-		async fn grep_text(&self, _request: &GrepRequest, _cancel: CancelSignal) -> Result<String> {
-			Ok(String::new())
+		async fn grep_text(&self, _request: &GrepRequest, _cancel: CancelSignal) -> Result<GrepOutput> {
+			Ok(GrepOutput::default())
 		}
 
 		async fn ast_grep_text(
@@ -385,9 +385,10 @@ mod tests {
 			_pat: &str,
 			_sub_path: Option<&str>,
 			_skip: usize,
+			_limit: usize,
 			_cancel: CancelSignal,
-		) -> Result<String> {
-			Ok(String::new())
+		) -> Result<AstGrepOutput> {
+			Ok(AstGrepOutput::default())
 		}
 	}
 

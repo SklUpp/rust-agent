@@ -3,7 +3,10 @@ use std::{future::Future, pin::Pin};
 use serde_json::{Value, json};
 
 use crate::{
-	args::{ensure_only_keys, optional_i64, optional_usize, required_nonempty_str, truncate_head},
+	args::{
+		ensure_only_keys, optional_i64, optional_usize, required_nonempty_str,
+		split_path_list_escaped, truncate_head,
+	},
 	domain::{ApiError, Result},
 	ports::{
 		LineRange, Tool, ToolConcurrency, ToolContext, ToolExecution, is_cancelled,
@@ -204,46 +207,6 @@ fn split_read_selector(raw: &str) -> Result<Option<ReadArgs>> {
 	}
 }
 
-/// Split a semicolon-delimited path list at the top level only:
-/// `\;`/`\{`/`\}`/`\\` are literal characters (the backslash is
-/// resolved away) and `;` inside `{...}` does not split. Parts are
-/// whitespace-trimmed. No brace expansion and no comma/whitespace
-/// heuristic (deferred OMP behaviors).
-fn split_path_list(raw: &str) -> Vec<String> {
-	let mut parts: Vec<String> = Vec::new();
-	let mut current = String::new();
-	let mut depth = 0usize;
-	let mut chars = raw.chars().peekable();
-	while let Some(ch) = chars.next() {
-		if ch == '\\' {
-			match chars.peek() {
-				Some(next) if matches!(next, ';' | '{' | '}' | '\\') => {
-					current.push(chars.next().expect("peeked char"));
-				},
-				_ => current.push(ch),
-			}
-			continue;
-		}
-		match ch {
-			'{' => {
-				depth += 1;
-				current.push(ch);
-			},
-			'}' => {
-				depth = depth.saturating_sub(1);
-				current.push(ch);
-			},
-			';' if depth == 0 => parts.push(std::mem::take(&mut current)),
-			_ => current.push(ch),
-		}
-	}
-	parts.push(current);
-	parts
-		.into_iter()
-		.map(|part| part.trim().to_owned())
-		.collect()
-}
-
 fn literal_target(raw: &str) -> ParsedTarget {
 	ParsedTarget {
 		raw: raw.to_owned(),
@@ -257,7 +220,7 @@ fn parse_read_request(args: &Value) -> Result<Vec<ParsedTarget>> {
 	let raw = required_nonempty_str(args, "path")?;
 	let offset = optional_i64(args, "offset")?;
 	let limit = optional_usize(args, "limit")?;
-	let parts = split_path_list(raw);
+	let parts = split_path_list_escaped(raw);
 	if parts.len() > 1 {
 		if offset.is_some() || limit.is_some() {
 			return Err(ApiError::invalid_request(
@@ -470,7 +433,7 @@ impl Tool for ReadTool {
 mod tests {
 	use super::*;
 	use crate::domain::ErrorCode;
-	use crate::ports::{FileSearch, GrepRequest, ToolLimits, Workspace, slice_read_text};
+	use crate::ports::{AstGrepOutput, FileSearch, GlobOutput, GrepOutput, GrepRequest, ToolLimits, Workspace, slice_read_text};
 	use async_trait::async_trait;
 	use std::collections::HashMap;
 	use std::sync::Arc;
@@ -527,16 +490,16 @@ mod tests {
 			_gitignore: bool,
 			_limit: usize,
 			_cancel: crate::ports::CancelSignal,
-		) -> Result<Vec<String>> {
-			Ok(Vec::new())
+		) -> Result<GlobOutput> {
+			Ok(GlobOutput::default())
 		}
 
 		async fn grep_text(
 			&self,
 			_request: &GrepRequest,
 			_cancel: crate::ports::CancelSignal,
-		) -> Result<String> {
-			Ok(String::new())
+		) -> Result<GrepOutput> {
+			Ok(GrepOutput::default())
 		}
 
 		async fn ast_grep_text(
@@ -544,9 +507,10 @@ mod tests {
 			_pat: &str,
 			_sub_path: Option<&str>,
 			_skip: usize,
+			_limit: usize,
 			_cancel: crate::ports::CancelSignal,
-		) -> Result<String> {
-			Ok(String::new())
+		) -> Result<AstGrepOutput> {
+			Ok(AstGrepOutput::default())
 		}
 	}
 
@@ -663,11 +627,11 @@ mod tests {
 
 	#[test]
 	fn semicolon_splitter_is_brace_and_escape_aware() {
-		assert_eq!(split_path_list("a.txt;b.txt"), vec!["a.txt", "b.txt"]);
-		assert_eq!(split_path_list("a{b;c};d"), vec!["a{b;c}", "d"]);
-		assert_eq!(split_path_list(r"a\;b;c"), vec!["a;b", "c"]);
-		assert_eq!(split_path_list("a.txt; b.txt "), vec!["a.txt", "b.txt"]);
-		assert_eq!(split_path_list("only.txt"), vec!["only.txt"]);
+		assert_eq!(split_path_list_escaped("a.txt;b.txt"), vec!["a.txt", "b.txt"]);
+		assert_eq!(split_path_list_escaped("a{b;c};d"), vec!["a{b;c}", "d"]);
+		assert_eq!(split_path_list_escaped(r"a\;b;c"), vec!["a;b", "c"]);
+		assert_eq!(split_path_list_escaped("a.txt; b.txt "), vec!["a.txt", "b.txt"]);
+		assert_eq!(split_path_list_escaped("only.txt"), vec!["only.txt"]);
 		// A single escaped path resolves through the splitter result.
 		let semi = parse_read_request(&json!({"path": r"a\;b.txt"})).expect("parse");
 		assert_eq!(semi.len(), 1);

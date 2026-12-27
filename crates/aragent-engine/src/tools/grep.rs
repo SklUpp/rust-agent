@@ -93,32 +93,84 @@ impl Tool for GrepTool {
 				.clamp(1, MAX_GREP_MATCHES);
 			let skip = optional_usize(&args, "skip")?.unwrap_or(0);
 			let mut sections: Vec<String> = Vec::new();
+			let mut total_matches = 0usize;
+			let mut total_matching_files = 0usize;
+			let mut total_files_searched = 0usize;
+			let mut total_skipped_unreadable = 0usize;
+			let mut total_oversized_files = 0usize;
+			let mut total_capped_files = 0usize;
+			let mut any_limit_reached = false;
+			let mut any_output_truncated = false;
+			let mut remaining_limit = limit;
+			let mut remaining_skip_files = skip;
 			for root in split_path_list(optional_str(&args, "path")?) {
+				if remaining_limit == 0 {
+					break;
+				}
 				let request = GrepRequest {
 					pattern: pattern.to_string(),
 					sub_path: root,
 					case_sensitive,
 					multiline,
 					context,
-					limit,
-					skip,
+					limit: remaining_limit,
+					skip: remaining_skip_files,
 					gitignore,
 				};
-				let text = ctx
+				let out = ctx
 					.file_search
 					.grep_text(&request, ctx.cancel.clone())
 					.await?;
-				if text != "No matches found" {
-					sections.push(text);
+				total_matches += out.matches;
+				total_matching_files += out.matching_files;
+				total_files_searched += out.files_searched;
+				total_skipped_unreadable += out.skipped_unreadable;
+				total_oversized_files += out.oversized_files;
+				total_capped_files += out.capped_files;
+				any_limit_reached |= out.limit_reached;
+				any_output_truncated |= out.output_truncated;
+				if !out.text.is_empty() {
+					sections.push(out.text);
 				}
+				remaining_skip_files = remaining_skip_files.saturating_sub(out.matching_files);
+				remaining_limit = remaining_limit.saturating_sub(out.matches);
 			}
 			let text = if sections.is_empty() {
-				"No matches found".to_string()
+				let mut message = if total_matching_files > 0 && skip >= total_matching_files {
+					format!(
+						"No more results ({total_matching_files} files total; skip={skip} is past the \
+						 end)"
+					)
+				} else {
+					"No matches found".to_string()
+				};
+				if total_skipped_unreadable > 0 {
+					message
+						.push_str(&format!("\n[{total_skipped_unreadable} file(s) skipped: unreadable]"));
+				}
+				if total_oversized_files > 0 {
+					message.push_str(&format!(
+						"\n[searched first 4 MiB of oversized file; {total_oversized_files} file(s)]"
+					));
+				}
+				message
 			} else {
 				sections.join("\n")
 			};
 			let (content, truncated) = truncate_head(&text, max);
-			Ok(ToolExecution::success(content, truncated))
+			let details = json!({
+				"matches": total_matches,
+				"matchingFiles": total_matching_files,
+				"filesSearched": total_files_searched,
+				"skippedUnreadable": total_skipped_unreadable,
+				"oversizedFiles": total_oversized_files,
+				"cappedFiles": total_capped_files,
+				"limitReached": any_limit_reached,
+				"outputTruncated": any_output_truncated,
+				"skip": skip,
+				"limit": limit,
+			});
+			Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
 		})
 	}
 }

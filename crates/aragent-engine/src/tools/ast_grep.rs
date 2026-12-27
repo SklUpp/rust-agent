@@ -11,9 +11,12 @@ use crate::{
 	ports::{Tool, ToolConcurrency, ToolContext, ToolExecution, is_cancelled},
 };
 
+const DEFAULT_AST_LIMIT: usize = 50;
+
 /// `ast_grep` tool: structural search via the `FileSearch` port (plain
 /// path adapted from crates/pi-agent/src/tools/ast_grep.rs run_ast_grep;
-/// the fixed 50-match window and candidate filtering live in the adapter).
+/// candidate filtering lives in the adapter). Limit/skip accounting
+/// is global across roots in this layer.
 pub struct AstGrepTool;
 
 impl Tool for AstGrepTool {
@@ -66,23 +69,77 @@ impl Tool for AstGrepTool {
 			let max = ctx.limits.max_output_bytes;
 			let pat = required_str(&args, "pat")?.trim().to_string();
 			let skip = optional_usize(&args, "skip")?.unwrap_or(0);
+			let limit = DEFAULT_AST_LIMIT;
 			let mut sections: Vec<String> = Vec::new();
+			let mut total_matches = 0usize;
+			let mut total_returned = 0usize;
+			let mut total_files_searched = 0usize;
+			let mut all_parse_errors: Vec<String> = Vec::new();
+			let mut total_parse_errors = 0usize;
+			let mut any_limit_reached = false;
+			let mut remaining_skip = skip;
+			let mut remaining_limit = limit;
 			for root in split_path_list(optional_str(&args, "path")?) {
-				let text = ctx
-					.file_search
-					.ast_grep_text(&pat, root.as_deref(), skip, ctx.cancel.clone())
-					.await?;
-				if text != "No matches found" {
-					sections.push(text);
+				if remaining_limit == 0 {
+					break;
 				}
+				let out = ctx
+					.file_search
+					.ast_grep_text(
+						&pat,
+						root.as_deref(),
+						remaining_skip,
+						remaining_limit,
+						ctx.cancel.clone(),
+					)
+					.await?;
+				total_matches += out.total_matches;
+				total_returned += out.matches_returned;
+				total_files_searched += out.files_searched;
+				total_parse_errors += out.parse_errors_total;
+				any_limit_reached |= out.limit_reached;
+				all_parse_errors.extend(out.parse_errors.iter().cloned());
+				if !out.text.is_empty() {
+					sections.push(out.text);
+				}
+				remaining_skip = remaining_skip.saturating_sub(out.total_matches);
+				remaining_limit = remaining_limit.saturating_sub(out.matches_returned);
 			}
 			let text = if sections.is_empty() {
-				"No matches found".to_string()
+				let mut message = if total_matches == 0 {
+					"No matches found".to_string()
+				} else {
+					format!(
+						"No more results ({total_matches} matches total; skip={skip} is past the end)"
+					)
+				};
+				if !all_parse_errors.is_empty() {
+					message.push_str("\nParse issues:");
+					for error in &all_parse_errors {
+						message.push_str("\n- ");
+						message.push_str(error);
+					}
+					if total_parse_errors > all_parse_errors.len() {
+						message.push_str(&format!(
+							"\n({} more parse issues)",
+							total_parse_errors - all_parse_errors.len()
+						));
+					}
+				}
+				message
 			} else {
 				sections.join("\n")
 			};
 			let (content, truncated) = truncate_head(&text, max);
-			Ok(ToolExecution::success(content, truncated))
+			let details = json!({
+				"totalMatches": total_matches,
+				"matchesReturned": total_returned,
+				"filesSearched": total_files_searched,
+				"parseErrorsTotal": total_parse_errors,
+				"limitReached": any_limit_reached,
+				"skip": skip,
+			});
+			Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
 		})
 	}
 }

@@ -39,8 +39,8 @@ use std::{
 use crate::paths::{AbsPath, ContainError, ContainedRoot};
 
 use aragent_engine::{
-	ApiError, AstEditFilePreview, AstEditPreview, CancelSignal, ErrorCode, FileSearch, GrepRequest,
-	Result, stable_text_hash,
+	ApiError, AstEditFilePreview, AstEditPreview, AstGrepOutput, CancelSignal, ErrorCode,
+	FileSearch, GlobOutput, GrepOutput, GrepRequest, Result, stable_text_hash,
 };
 use async_trait::async_trait;
 use pi_ast::ops::{
@@ -64,9 +64,8 @@ const MAX_GREP_OUTPUT_BYTES: usize = 32 * 1024;
 const MAX_GREP_LINE_CHARS: usize = 200;
 /// Legacy grep context clamp (crates/pi-agent/src/tools/mod.rs:4415 `.min(20)`).
 const MAX_GREP_CONTEXT: usize = 20;
-/// Legacy ast_grep window (crates/pi-agent/src/tools/ast_grep.rs
-/// DEFAULT_AST_LIMIT / MAX_PARSE_ERRORS).
-const DEFAULT_AST_LIMIT: usize = 50;
+/// Legacy ast_grep parse-error cap (crates/pi-agent/src/tools/ast_grep.rs
+/// MAX_PARSE_ERRORS); the match window limit arrives per call.
 const MAX_PARSE_ERRORS: usize = 20;
 /// Slice cap on ast_grep candidates actually parsed (see module docs).
 const MAX_AST_FILES: usize = 2000;
@@ -230,7 +229,7 @@ impl WalkerFileSearch {
 		gitignore: bool,
 		limit: usize,
 		cancel: CancelSignal,
-	) -> Result<Vec<String>> {
+	) -> Result<GlobOutput> {
 		let base = self.resolve_sub(sub_path)?;
 		if !base.exists() {
 			return Err(ApiError::new(
@@ -250,10 +249,10 @@ impl WalkerFileSearch {
 					.map(|name| name.to_string_lossy().into_owned())
 					.unwrap_or_default();
 				if !compiled.is_match(&display) && !compiled.is_match(&file_name) {
-					return Ok(Vec::new());
+					return Ok(GlobOutput::default());
 				}
 			}
-			return Ok(vec![display]);
+			return Ok(GlobOutput { paths: vec![display] });
 		}
 		let entries = self.walk_entries(
 			&base,
@@ -295,9 +294,9 @@ impl WalkerFileSearch {
 				break;
 			}
 		}
-		Ok(paths)
+		Ok(GlobOutput { paths })
 	}
-	fn grep_text_sync(&self, request: &GrepRequest, cancel: CancelSignal) -> Result<String> {
+	fn grep_text_sync(&self, request: &GrepRequest, cancel: CancelSignal) -> Result<GrepOutput> {
 		let deadline = Instant::now() + GREP_SCAN_TIMEOUT;
 		let regex = regex::RegexBuilder::new(&request.pattern)
 			.case_insensitive(!request.case_sensitive)
@@ -351,6 +350,7 @@ impl WalkerFileSearch {
 		let mut oversized = 0usize;
 		let mut total_matching_files = 0usize;
 		let mut output_truncated = false;
+		let mut files_searched = 0usize;
 		for path in &candidates {
 			if *cancel.borrow() {
 				return Err(ApiError::cancelled());
@@ -361,6 +361,7 @@ impl WalkerFileSearch {
 			if matches >= match_limit || output_truncated || output.len() > MAX_GREP_OUTPUT_BYTES {
 				break;
 			}
+			files_searched += 1;
 			if fs::metadata(path).is_ok_and(|meta| meta.len() > MAX_GREP_FILE_BYTES) {
 				oversized += 1;
 			}
@@ -482,31 +483,17 @@ impl WalkerFileSearch {
 		}
 
 		if matches == 0 {
-			let skip_past_end = can_paginate
-				&& request.skip > 0
-				&& total_matching_files > 0
-				&& request.skip >= total_matching_files;
-			let mut message = if limit_reached {
-				format!(
-					"Search limit reached ({MAX_GREP_FILES} files scanned); scan truncated, more matching files may exist beyond this window"
-				)
-			} else if skip_past_end {
-				format!(
-					"No more results ({total_matching_files} files total; skip={} is past the end)",
-					request.skip
-				)
-			} else {
-				"No matches found".to_string()
-			};
-			if skipped > 0 {
-				message.push_str(&format!("\n[{skipped} file(s) skipped: unreadable]"));
-			}
-			if oversized > 0 {
-				message.push_str(&format!(
-					"\n[searched first 4 MiB of oversized file; {oversized} file(s)]"
-				));
-			}
-			return Ok(message);
+			return Ok(GrepOutput {
+				text: String::new(),
+				matches,
+				matching_files: total_matching_files,
+				files_searched,
+				skipped_unreadable: skipped,
+				oversized_files: oversized,
+				capped_files,
+				limit_reached,
+				output_truncated,
+			});
 		}
 		if skipped > 0 {
 			output.push_str(&format!("[{skipped} file(s) skipped: unreadable]\n"));
@@ -522,21 +509,33 @@ impl WalkerFileSearch {
 		}
 		if capped_files > 0 {
 			output.push_str(&format!(
-				"[{capped_files} file(s) capped at {MAX_GREP_MATCHES_PER_FILE} result lines; narrow pattern/path or paginate with skip]\n"
+				"[{capped_files} file(s) capped at {MAX_GREP_MATCHES_PER_FILE} result lines; narrow \
+				 pattern/path or paginate with skip]\n"
 			));
 		}
 		if output_truncated || output.len() > MAX_GREP_OUTPUT_BYTES {
 			output.push_str("[grep output truncated]\n");
 		}
-		Ok(output.trim_end_matches('\n').to_string())
+		Ok(GrepOutput {
+			text: output.trim_end_matches('\n').to_string(),
+			matches,
+			matching_files: total_matching_files,
+			files_searched,
+			skipped_unreadable: skipped,
+			oversized_files: oversized,
+			capped_files,
+			limit_reached,
+			output_truncated,
+		})
 	}
 	fn ast_grep_text_sync(
 		&self,
 		pat: &str,
 		sub_path: Option<&str>,
 		skip: usize,
+		limit: usize,
 		cancel: CancelSignal,
-	) -> Result<String> {
+	) -> Result<AstGrepOutput> {
 		// Candidates via list_files (no pattern for a plain dir/file target;
 		// a glob target keeps its leading-segment base). Filtered below
 		// through is_supported_file so compiled-out grammars never parse.
@@ -546,7 +545,7 @@ impl WalkerFileSearch {
 		let mut compiled: HashMap<&'static str, std::result::Result<Vec<Pattern>, String>> =
 			HashMap::new();
 		let mut parse_errors: Vec<String> = Vec::new();
-		let capacity = skip.saturating_add(DEFAULT_AST_LIMIT).saturating_add(1);
+		let capacity = skip.saturating_add(limit).saturating_add(1);
 		let mut retained_heap: BinaryHeap<RetainedAstMatch> = BinaryHeap::new();
 		let mut total_matches = 0usize;
 		let mut parsed_files = 0usize;
@@ -633,21 +632,22 @@ impl WalkerFileSearch {
 
 		retained.sort_by(|left, right| left.key.cmp(&right.key));
 		retained.dedup_by(|next, kept| next.key == kept.key);
-		let limit_reached = total_matches > skip.saturating_add(DEFAULT_AST_LIMIT);
-		let visible: Vec<&RetainedAstMatch> =
-			retained.iter().skip(skip).take(DEFAULT_AST_LIMIT).collect();
+		let limit_reached = total_matches > skip.saturating_add(limit);
+		let visible: Vec<&RetainedAstMatch> = retained.iter().skip(skip).take(limit).collect();
 
 		let parse_errors_total = parse_errors.len();
 		let capped_errors: Vec<String> = parse_errors.into_iter().take(MAX_PARSE_ERRORS).collect();
 
 		if visible.is_empty() {
-			let mut message = if total_matches == 0 {
-				"No matches found".to_string()
-			} else {
-				format!("No more results ({total_matches} matches total; skip={skip} is past the end)")
-			};
-			append_ast_parse_errors(&mut message, &capped_errors, parse_errors_total);
-			return Ok(message);
+			return Ok(AstGrepOutput {
+				text: String::new(),
+				total_matches,
+				matches_returned: 0,
+				files_searched: parsed_files,
+				parse_errors: capped_errors,
+				parse_errors_total,
+				limit_reached,
+			});
 		}
 
 		let mut by_file: BTreeMap<String, Vec<&RetainedAstMatch>> = BTreeMap::new();
@@ -692,7 +692,16 @@ impl WalkerFileSearch {
 			lines.push("Result limit reached; narrow path or increase limit.".to_string());
 		}
 		append_ast_parse_errors_block(&mut lines, &capped_errors, parse_errors_total);
-		Ok(lines.join("\n"))
+		let matches_returned = visible.len();
+		Ok(AstGrepOutput {
+			text: lines.join("\n"),
+			total_matches,
+			matches_returned,
+			files_searched: parsed_files,
+			parse_errors: capped_errors,
+			parse_errors_total,
+			limit_reached,
+		})
 	}
 	/// Dry-run structural rewrite (legacy `compute_edits`,
 	/// crates/pi-agent/src/tools/ast_edit.rs:511-747 narrowed): candidates
@@ -801,7 +810,9 @@ impl WalkerFileSearch {
 		cancel: &CancelSignal,
 	) -> Result<(bool, Vec<String>)> {
 		let Some(raw) = sub_path.filter(|value| !value.trim().is_empty()) else {
-			let files = self.list_files_sync(None, None, true, true, usize::MAX, cancel.clone())?;
+			let files = self
+				.list_files_sync(None, None, true, true, usize::MAX, cancel.clone())?
+				.paths;
 			return Ok((false, files));
 		};
 		let (base_rel, pattern) = Self::split_glob_target(raw);
@@ -812,14 +823,16 @@ impl WalkerFileSearch {
 		if !base.exists() {
 			return Err(ApiError::new(ErrorCode::NotFound, format!("Path not found: {raw}")));
 		}
-		let files = self.list_files_sync(
-			pattern.as_deref(),
-			Some(&base_rel),
-			true,
-			true,
-			usize::MAX,
-			cancel.clone(),
-		)?;
+		let files = self
+			.list_files_sync(
+				pattern.as_deref(),
+				Some(&base_rel),
+				true,
+				true,
+				usize::MAX,
+				cancel.clone(),
+			)?
+			.paths;
 		Ok((false, files))
 	}
 }
@@ -834,7 +847,7 @@ impl FileSearch for WalkerFileSearch {
 		gitignore: bool,
 		limit: usize,
 		cancel: CancelSignal,
-	) -> Result<Vec<String>> {
+	) -> Result<GlobOutput> {
 		let search = WalkerFileSearch { contained: self.contained.clone() };
 		let pattern = pattern.map(str::to_owned);
 		let sub_path = sub_path.map(str::to_owned);
@@ -852,7 +865,7 @@ impl FileSearch for WalkerFileSearch {
 		.map_err(blocking_error)?
 	}
 
-	async fn grep_text(&self, request: &GrepRequest, cancel: CancelSignal) -> Result<String> {
+	async fn grep_text(&self, request: &GrepRequest, cancel: CancelSignal) -> Result<GrepOutput> {
 		let search = WalkerFileSearch { contained: self.contained.clone() };
 		let request = request.clone();
 		tokio::task::spawn_blocking(move || search.grep_text_sync(&request, cancel))
@@ -865,13 +878,14 @@ impl FileSearch for WalkerFileSearch {
 		pat: &str,
 		sub_path: Option<&str>,
 		skip: usize,
+		limit: usize,
 		cancel: CancelSignal,
-	) -> Result<String> {
+	) -> Result<AstGrepOutput> {
 		let search = WalkerFileSearch { contained: self.contained.clone() };
 		let pat = pat.to_owned();
 		let sub_path = sub_path.map(str::to_owned);
 		tokio::task::spawn_blocking(move || {
-			search.ast_grep_text_sync(&pat, sub_path.as_deref(), skip, cancel)
+			search.ast_grep_text_sync(&pat, sub_path.as_deref(), skip, limit, cancel)
 		})
 		.await
 		.map_err(blocking_error)?
@@ -986,20 +1000,6 @@ fn collect_deduped_ast_matches(ast: &SourceAst, patterns: &[Pattern]) -> Vec<Ast
 	matches
 }
 
-fn append_ast_parse_errors(message: &mut String, errors: &[String], total: usize) {
-	if errors.is_empty() {
-		return;
-	}
-	message.push_str("\nParse issues:");
-	for error in errors {
-		message.push_str("\n- ");
-		message.push_str(error);
-	}
-	if total > errors.len() {
-		message.push_str(&format!("\n({} more parse issues)", total - errors.len()));
-	}
-}
-
 fn append_ast_parse_errors_block(lines: &mut Vec<String>, errors: &[String], total: usize) {
 	if errors.is_empty() {
 		return;
@@ -1069,13 +1069,15 @@ mod tests {
 		let respected = search
 			.list_files(None, None, true, true, 100, cancel.clone())
 			.await
-			.expect("list respect");
+			.expect("list respect")
+			.paths;
 		assert!(respected.contains(&"visible.txt".to_string()), "visible listed: {respected:?}");
 		assert!(!respected.contains(&"ignored.txt".to_string()), "ignored hidden: {respected:?}");
 		let ignored_off = search
 			.list_files(None, None, true, false, 100, cancel)
 			.await
-			.expect("list ignore-off");
+			.expect("list ignore-off")
+			.paths;
 		assert!(ignored_off.contains(&"ignored.txt".to_string()), "ignored listed: {ignored_off:?}");
 		let _ = fs::remove_dir_all(&dir);
 	}
@@ -1091,26 +1093,32 @@ mod tests {
 		let search = WalkerFileSearch::new(dir.clone()).expect("walker");
 		let (_tx, cancel) = tokio::sync::watch::channel(false);
 		let request = |sub_path: Option<&str>| GrepRequest {
-			pattern: "needle".to_string(),
-			sub_path: sub_path.map(str::to_string),
+			pattern:        "needle".to_string(),
+			sub_path:       sub_path.map(str::to_string),
 			case_sensitive: true,
-			multiline: false,
-			context: 0,
-			limit: 100,
-			skip: 0,
-			gitignore: true,
+			multiline:      false,
+			context:        0,
+			limit:          100,
+			skip:           0,
+			gitignore:      true,
 		};
-		let multi = search
+		let multi_out = search
 			.grep_text(&request(None), cancel.clone())
 			.await
 			.expect("multi grep");
+		assert_eq!(multi_out.capped_files, 2, "typed capped count: {multi_out:?}");
+		assert_eq!(multi_out.matches, 40, "typed match count: {multi_out:?}");
+		let multi = multi_out.text;
 		assert_eq!(multi.matches("hot1.txt:").count(), 20, "hot1 capped: {multi}");
 		assert_eq!(multi.matches("hot2.txt:").count(), 20, "hot2 capped: {multi}");
 		assert!(multi.contains("[2 file(s) capped at 20 result lines;"), "trailer: {multi}");
-		let single = search
+		let single_out = search
 			.grep_text(&request(Some("hot1.txt")), cancel)
 			.await
 			.expect("single grep");
+		assert_eq!(single_out.matches, 25, "typed single match count: {single_out:?}");
+		assert_eq!(single_out.capped_files, 0, "typed single uncapped: {single_out:?}");
+		let single = single_out.text;
 		assert_eq!(single.matches("hot1.txt:").count(), 25, "single uncapped: {single}");
 		assert!(!single.contains("capped at"), "no trailer: {single}");
 		let _ = fs::remove_dir_all(&dir);
@@ -1126,16 +1134,18 @@ mod tests {
 		let search = WalkerFileSearch::new(dir.clone()).expect("walker");
 		let (_tx, cancel) = tokio::sync::watch::channel(false);
 		let request = GrepRequest {
-			pattern: "needle".to_string(),
-			sub_path: Some("ctx.txt".to_string()),
+			pattern:        "needle".to_string(),
+			sub_path:       Some("ctx.txt".to_string()),
 			case_sensitive: true,
-			multiline: false,
-			context: 2,
-			limit: 2,
-			skip: 0,
-			gitignore: true,
+			multiline:      false,
+			context:        2,
+			limit:          2,
+			skip:           0,
+			gitignore:      true,
 		};
-		let out = search.grep_text(&request, cancel).await.expect("grep");
+		let grep_out = search.grep_text(&request, cancel).await.expect("grep");
+		assert_eq!(grep_out.matches, 2, "typed match count excludes context: {grep_out:?}");
+		let out = grep_out.text;
 		// limit=2 counts matches only: both matches survive despite 5 context lines.
 		assert!(out.contains("ctx.txt:2: needle one"), "first match: {out}");
 		assert!(out.contains("ctx.txt:5: needle two"), "second match: {out}");
@@ -1156,24 +1166,23 @@ mod tests {
 		let dir = std::env::temp_dir()
 			.join(format!("aragent-file-search-test-{}", aragent_engine::unique_id("test")));
 		fs::create_dir_all(&dir).expect("dir");
-		fs::write(
-			dir.join("indent.py"),
-			"def f(x):\n    y = x + 1   \n    return y\n",
-		)
-		.expect("indent file");
+		fs::write(dir.join("indent.py"), "def f(x):\n    y = x + 1   \n    return y\n")
+			.expect("indent file");
 		let search = WalkerFileSearch::new(dir.clone()).expect("walker");
 		let (_tx, cancel) = tokio::sync::watch::channel(false);
 		let request = GrepRequest {
-			pattern: "return".to_string(),
-			sub_path: Some("indent.py".to_string()),
+			pattern:        "return".to_string(),
+			sub_path:       Some("indent.py".to_string()),
 			case_sensitive: true,
-			multiline: false,
-			context: 1,
-			limit: 10,
-			skip: 0,
-			gitignore: true,
+			multiline:      false,
+			context:        1,
+			limit:          10,
+			skip:           0,
+			gitignore:      true,
 		};
-		let out = search.grep_text(&request, cancel).await.expect("grep");
+		let grep_out = search.grep_text(&request, cancel).await.expect("grep");
+		assert_eq!(grep_out.matches, 1, "typed match count: {grep_out:?}");
+		let out = grep_out.text;
 		assert!(out.ends_with("indent.py:3:     return y"), "indent kept: {out:?}");
 		assert!(out.contains("indent.py:2-     y = x + 1\n"), "trailing ws stripped: {out:?}");
 		let _ = fs::remove_dir_all(&dir);
@@ -1191,7 +1200,8 @@ mod tests {
 		let all = search
 			.list_files(Some("**"), None, true, true, 100, cancel.clone())
 			.await
-			.expect("list all");
+			.expect("list all")
+			.paths;
 		assert!(all.contains(&"sub/".to_string()), "dir suffixed: {all:?}");
 		assert!(!all.contains(&"sub".to_string()), "no bare dir entry: {all:?}");
 		assert!(all.contains(&"file.txt".to_string()), "file listed: {all:?}");
@@ -1199,13 +1209,15 @@ mod tests {
 		let absolute = search
 			.list_files(Some("/file.txt"), None, true, true, 100, cancel.clone())
 			.await
-			.expect("list absolute pattern");
+			.expect("list absolute pattern")
+			.paths;
 		assert_eq!(absolute, vec!["file.txt".to_string()], "absolute pattern: {absolute:?}");
 		// Absolute path arg is accepted as workspace-relative...
 		let nested = search
 			.list_files(None, Some("/sub"), true, true, 100, cancel.clone())
 			.await
-			.expect("list absolute path");
+			.expect("list absolute path")
+			.paths;
 		assert_eq!(nested, vec!["sub/inner.txt".to_string()], "absolute path: {nested:?}");
 		// ...but a bare "/" is rejected.
 		let bare = search
@@ -1245,22 +1257,25 @@ mod tests {
 		fs::write(dir.join("big.txt"), &content).expect("big file");
 		let search = WalkerFileSearch::new(dir.clone()).expect("walker");
 		let (_tx, cancel) = tokio::sync::watch::channel(false);
-		let out = search
+		let grep_out = search
 			.grep_text(
 				&GrepRequest {
-					pattern: "needle".to_string(),
-					sub_path: Some("big.txt".to_string()),
+					pattern:        "needle".to_string(),
+					sub_path:       Some("big.txt".to_string()),
 					case_sensitive: true,
-					multiline: false,
-					context: 1,
-					limit: 100,
-					skip: 0,
-					gitignore: true,
+					multiline:      false,
+					context:        1,
+					limit:          100,
+					skip:           0,
+					gitignore:      true,
 				},
 				cancel,
 			)
 			.await
 			.expect("grep big");
+		assert!(grep_out.output_truncated, "typed truncation flag: {grep_out:?}");
+		assert!(grep_out.matches < 60, "typed stopped mid-file: {grep_out:?}");
+		let out = grep_out.text;
 		assert!(out.contains("[grep output truncated]"), "truncation notice: tail={:.80}", out.len());
 		assert!(
 			out.len() <= MAX_GREP_OUTPUT_BYTES + "[grep output truncated]\n".len(),
@@ -1269,6 +1284,54 @@ mod tests {
 		);
 		let emitted = out.matches(": needle").count();
 		assert!(emitted < 60, "stopped mid-file, emitted {emitted} of 60 matches");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn grep_skip_past_end_returns_typed_empty_output() {
+		let dir = std::env::temp_dir()
+			.join(format!("aragent-file-search-test-{}", aragent_engine::unique_id("test")));
+		fs::create_dir_all(&dir).expect("dir");
+		fs::write(dir.join("a.txt"), "needle\n").expect("a file");
+		let search = WalkerFileSearch::new(dir.clone()).expect("walker");
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let out = search
+			.grep_text(
+				&GrepRequest {
+					pattern:        "needle".to_string(),
+					sub_path:       None,
+					case_sensitive: true,
+					multiline:      false,
+					context:        0,
+					limit:          10,
+					skip:           5,
+					gitignore:      true,
+				},
+				cancel,
+			)
+			.await
+			.expect("grep skip past end");
+		assert!(out.text.is_empty(), "empty text: {out:?}");
+		assert_eq!(out.matches, 0, "no emitted matches: {out:?}");
+		assert_eq!(out.matching_files, 1, "one matched file drives past-end: {out:?}");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn ast_no_match_returns_typed_empty_output() {
+		let dir = std::env::temp_dir()
+			.join(format!("aragent-file-search-test-{}", aragent_engine::unique_id("test")));
+		fs::create_dir_all(&dir).expect("dir");
+		fs::write(dir.join("a.rs"), "fn main() {}\n").expect("a file");
+		let search = WalkerFileSearch::new(dir.clone()).expect("walker");
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let out = search
+			.ast_grep_text("missing_call($X)", None, 0, 50, cancel)
+			.await
+			.expect("ast no match");
+		assert!(out.text.is_empty(), "empty text: {out:?}");
+		assert_eq!(out.total_matches, 0, "no matches: {out:?}");
+		assert_eq!(out.matches_returned, 0, "none returned: {out:?}");
 		let _ = fs::remove_dir_all(&dir);
 	}
 }

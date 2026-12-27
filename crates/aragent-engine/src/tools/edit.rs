@@ -345,7 +345,7 @@ mod tests {
 	use super::*;
 	use crate::{
 		domain::ErrorCode,
-		ports::{FileSearch, GrepRequest, ToolLimits, Workspace, slice_read_text},
+		ports::{AstGrepOutput, FileSearch, GlobOutput, GrepOutput, GrepRequest, ToolLimits, Workspace, slice_read_text},
 	};
 
 	struct MemoryWorkspace {
@@ -431,16 +431,16 @@ mod tests {
 			_gitignore: bool,
 			_limit: usize,
 			_cancel: crate::ports::CancelSignal,
-		) -> Result<Vec<String>> {
-			Ok(Vec::new())
+		) -> Result<GlobOutput> {
+			Ok(GlobOutput::default())
 		}
 
 		async fn grep_text(
 			&self,
 			_request: &GrepRequest,
 			_cancel: crate::ports::CancelSignal,
-		) -> Result<String> {
-			Ok(String::new())
+		) -> Result<GrepOutput> {
+			Ok(GrepOutput::default())
 		}
 
 		async fn ast_grep_text(
@@ -448,9 +448,10 @@ mod tests {
 			_pat: &str,
 			_sub_path: Option<&str>,
 			_skip: usize,
+			_limit: usize,
 			_cancel: crate::ports::CancelSignal,
-		) -> Result<String> {
-			Ok(String::new())
+		) -> Result<AstGrepOutput> {
+			Ok(AstGrepOutput::default())
 		}
 	}
 
