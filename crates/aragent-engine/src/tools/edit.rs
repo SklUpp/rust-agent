@@ -165,6 +165,34 @@ impl Tool for EditTool {
 		}
 	}
 
+	fn matcher_digest(&self, args: &Value) -> Option<String> {
+		if let Some(input) = args.get("input").and_then(Value::as_str) {
+			return Some(input.to_string());
+		}
+		let entries = self.matcher_entries(args);
+		if entries.is_empty() {
+			None
+		} else {
+			Some(entries.join("\n"))
+		}
+	}
+
+	fn matcher_entries(&self, args: &Value) -> Vec<String> {
+		if let Some(input) = args.get("input").and_then(Value::as_str) {
+			return vec![input.to_string()];
+		}
+		if let Some(edits) = args.get("edits").and_then(Value::as_array) {
+			return edits
+				.iter()
+				.filter_map(|edit| edit.get("new").and_then(Value::as_str).map(str::to_string))
+				.collect();
+		}
+		match args.get("new").and_then(Value::as_str) {
+			Some(new) => vec![new.to_string()],
+			None => Vec::new(),
+		}
+	}
+
 	fn validate(&self, args: &Value, max_text_bytes: usize) -> Result<()> {
 		let _ = parse_form(args, max_text_bytes)?;
 		Ok(())

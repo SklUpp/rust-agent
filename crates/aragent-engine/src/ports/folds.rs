@@ -399,6 +399,30 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 				last_compaction = Some((event.seq, *tokens_after, model.clone()));
 			},
 			EventKind::SessionRenamed { .. } => {},
+			EventKind::TtsrInjection { turn_id, injection, .. } => {
+				// `apply_history_event` above already materialized the
+				// `<system-reminder>` user entry into `history` (the
+				// reopened model context); mirror it on the timeline
+				// so the reopened view keeps the reminder in place.
+				// It is not a real user message: no user-message count.
+				if !injection.is_empty() {
+					insert_seen(&mut seen_turns, turn_id);
+					let index = turn_index(&mut turns, &mut index_by_id, turn_id, event);
+					turns[index].seq_end = Some(event.seq);
+					timeline.push(TimelineItem::Message {
+						seq: event.seq,
+						ts: event.ts,
+						turn_id: turn_id.clone(),
+						role: "user".to_string(),
+						text: format!("<system-reminder>\n{injection}\n</system-reminder>"),
+						thinking: String::new(),
+						tool_calls: Vec::new(),
+						usage: None,
+						model: None,
+						attachments: Vec::new(),
+					});
+				}
+			},
 		}
 	}
 
@@ -1051,5 +1075,54 @@ mod tests {
 				("c1".to_string(), false, Some(500)),
 			]
 		);
+	}
+
+	#[test]
+	fn ttsr_injection_materializes_reminder_in_history_and_timeline() {
+		let events = vec![
+			user(1, "t1"),
+			event(
+				2,
+				200,
+				EventKind::TtsrInjection {
+					turn_id: "t1".to_string(),
+					rules: vec!["no-badword".to_string()],
+					injection: "do not use badword".to_string(),
+				},
+			),
+			assistant(3, "t1", "m1", 0, &[], false),
+			event(
+				4,
+				400,
+				EventKind::TtsrInjection {
+					turn_id: "t1".to_string(),
+					rules: Vec::new(),
+					injection: String::new(),
+				},
+			),
+		];
+		let fold = fold_open_session(&events, None);
+		let texts: Vec<&str> =
+			fold.history.entries.iter().map(|entry| entry.message.text.as_str()).collect();
+		assert_eq!(texts, vec![
+			"u1",
+			"<system-reminder>\ndo not use badword\n</system-reminder>",
+			"a3",
+		]);
+		assert_eq!(fold.history.entries[1].seq, 2);
+		let timeline_texts: Vec<&str> = fold
+			.timeline
+			.iter()
+			.filter_map(|item| match item {
+				TimelineItem::Message { text, .. } => Some(text.as_str()),
+				_ => None,
+			})
+			.collect();
+		assert_eq!(timeline_texts, vec![
+			"u1",
+			"<system-reminder>\ndo not use badword\n</system-reminder>",
+			"a3",
+		]);
+		assert_eq!(fold.stats.user_messages, 1, "reminder is not a real user message");
 	}
 }

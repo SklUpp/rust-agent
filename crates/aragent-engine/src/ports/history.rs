@@ -227,6 +227,15 @@ pub fn apply_history_event(
 			);
 		},
 		EventKind::TurnFinished { .. } => {},
+		EventKind::TtsrInjection { injection, .. } => {
+			if !injection.is_empty() {
+				push_entry(
+					entries,
+					event.seq,
+					Message::user(format!("<system-reminder>\n{injection}\n</system-reminder>")),
+				);
+			}
+		},
 		// Non-message journal kinds are folded out of history (cf. omp2 fold ignoring unknown kinds, ~/tmp/omp2-blyzer/crates/session/src/fold.rs:23-36).
 		EventKind::SessionRenamed { .. } => {},
 	}

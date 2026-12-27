@@ -152,6 +152,29 @@ Edit, formatter и merge используют один контракт верс
   `write_text_with_mode`; `write_text`/`edit_text` retain normal mode
   policy.
 
+### PR 2.4 hooks, TTSR and compaction
+
+- Параллельные `Shared`-вызовы (прогон >1) проходят последовательный
+  pre-pass в исходном порядке: L1-мутаторы → `tool.started` →
+  проверка id → подготовка → L2-гейты → policy; `Allow` запускается
+  конкурентно (окно 4), `Ask` исполняется последовательно в pre-pass,
+  `Deny`/ошибка подготовки/блок гейта синтезируются на месте; все
+  результаты журналируются через after-хуки и L0-observer в исходном
+  порядке под итоговыми (post-mutation) аргументами.
+- L3 stream rules (TTSR): совпадение по накопленному тексту/reasoning/
+  фрагментам tool-аргументов или по итоговой проекции (`write`
+  content, `edit` new/input, `apply_patch` input) прерывает поток,
+  журналирует событие `ttsr_injection` (`rules`, `injection`) и
+  повторяет шаг без расхода бюджета шагов; правило срабатывает один
+  раз на сессию (или после gap), сброс — на rewind и после compaction.
+  Reminder материализуется в истории как user-сообщение
+  `<system-reminder>`; в meta-агрегатах не считается сообщением/моделью.
+- Compaction: single-flight RAII-guard; вход суммаризатора обрезается
+  с головы (сохраняется свежий хвост, явный маркер), выход ограничен
+  4096 токенами, модель — `fast_model` при заданном значении; при
+  `ContextOverflow` вход уполовинивается (хвост сохраняется) с
+  ограниченными повторами.
+
 ## Proof до принятия реализации
 
 Нужен runnable smoke с fake backend для orchestration boundaries и настоящими subprocess для lifecycle, не source-text assertions: queued cancel; deny после ожидания; persistence failure до запуска; crash после эффекта до outcome; отдельные cwd/env; долгий процесс после ответа; stop ветви без stop соседа; stale edit и partial multi-file outcome; cross-runtime writer exclusion; dirty/non-Git snapshot integration. Проверки engines на Bionic и тяжёлые builds — CI, не телефон. Часть проверок выполнена CI legacy/Android-контуров (`android-apk.yml`, после консолидации 2026-12-27 единственный CI-workflow; `agent-ci.yml` удалён); живой Termux smoke набора целиком остаётся открытым.

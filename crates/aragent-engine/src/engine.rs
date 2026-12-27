@@ -74,6 +74,11 @@ pub struct EngineConfig {
 	/// compaction.ts:214). Clamped to a quarter of the model window at
 	/// trigger time so the kept tail fits under the threshold.
 	pub compaction_keep_recent_tokens: u64,
+	/// Model used for compaction summarization instead of the turn's
+	/// model when set (cheaper/faster summarizer); `None` (default)
+	/// falls back to the current turn model. Empty strings also fall
+	/// back, so a blank host setting never invents a model id.
+	pub fast_model:                    Option<String>,
 	/// Edit mode for the `edit` tool (`Replace` by default; see
 	/// `edit_core::EditMode`). Explicit setting only: the engine
 	/// never routes modes by model and never falls back silently.
@@ -102,7 +107,7 @@ impl Default for EngineConfig {
 			compaction_threshold_percent:  COMPACTION_THRESHOLD_PERCENT,
 			compaction_keep_recent_tokens: COMPACTION_KEEP_RECENT_TOKENS,
 			edit_mode:                     EditMode::Replace,
-			enforce_seen_lines:            false,
+			fast_model:                    None,
 		}
 	}
 }
@@ -438,7 +443,7 @@ pub(crate) struct SessionActor {
 	/// a re-entrant trigger (stop boundary then loop top) cannot run a
 	/// second compaction over the same crossing. The actor is
 	/// sequential (`&mut self`), so this is belt-and-braces.
-	pub(crate) compaction_in_flight: bool,
+	pub(crate) compaction_in_flight: Arc<std::sync::atomic::AtomicBool>,
 	/// Summarizer-error cooldown deadline: while `Some` and in the
 	/// future, compaction triggers return without hitting the model.
 	/// Set by compaction.rs on summarizer error/empty reply, cleared
@@ -452,8 +457,8 @@ pub(crate) struct SessionActor {
 	pub(crate) workspace_name: String,
 	shell: Arc<dyn Shell>,
 	file_search: Arc<dyn FileSearch>,
-	policy: Arc<dyn Policy>,
-	approval: Arc<dyn ApprovalPort>,
+	pub(crate) policy: Arc<dyn Policy>,
+	pub(crate) approval: Arc<dyn ApprovalPort>,
 	ask: Arc<dyn AskPort>,
 	web_search: Arc<dyn WebSearchPort>,
 	eval_kernel: Option<Arc<dyn EvalKernelPort>>,
@@ -485,7 +490,7 @@ pub(crate) struct SessionActor {
 	pending_rename: Arc<std::sync::Mutex<Option<String>>>,
 	/// Layered extension points snapshotted from `AppHost::set_hooks`
 	/// when the actor is opened (same lifetime rule as `eval_kernel`).
-	hooks: Arc<HookPipeline>,
+	pub(crate) hooks: Arc<HookPipeline>,
 }
 
 /// Buffered live-progress state for one bash call: the progress
@@ -554,7 +559,7 @@ impl SessionActor {
 			seen_call_ids,
 			prompt_records,
 			last_context,
-			compaction_in_flight: false,
+			compaction_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
 			compaction_cooldown_until: None,
 			model,
 			workspace,
@@ -856,7 +861,8 @@ impl SessionActor {
 		// (pending batch of the discarded tail must not leak).
 		self.sanitize_in_place();
 		self.last_context = None;
-		self.compaction_in_flight = false;
+		self.compaction_in_flight.store(false, std::sync::atomic::Ordering::SeqCst);
+		self.hooks.reset_session(&self.session_id);
 		self.compaction_cooldown_until = None;
 		self.staging_store.clear();
 		self
@@ -1335,7 +1341,7 @@ impl SessionActor {
 		// falls back to a full resync.
 		match &event.kind {
 			EventKind::ContextCompacted { .. } => self.history_messages_stale_from = 0,
-			EventKind::UserMessage { .. } | EventKind::ToolResult { .. }
+			EventKind::UserMessage { .. } | EventKind::TtsrInjection { .. } | EventKind::ToolResult { .. }
 				if self.history.len() == len_before + 1 =>
 			{
 				self.invalidate_history_messages(len_before)
@@ -1372,7 +1378,7 @@ impl SessionActor {
 		// - synthetic AssistantMessage / TurnFinished / SessionRenamed: the fold pushes
 		//   nothing, tracking unchanged.
 		match &event.kind {
-			EventKind::UserMessage { .. } => {
+			EventKind::UserMessage { .. } | EventKind::TtsrInjection { .. } => {
 				if self.pending_tool_calls > 0 {
 					self.pending_batch_clean = false;
 				}
@@ -1661,6 +1667,7 @@ impl SessionActor {
 			let outcome = Self::consume_attempt(
 				Arc::clone(&self.model),
 				Arc::clone(&self.sink),
+				Arc::clone(&self.hooks),
 				&self.session_id,
 				self.config.stream_retries,
 				turn_id,
@@ -1682,6 +1689,24 @@ impl SessionActor {
 					return self
 						.finish_failed_pending(turn_id, &effective_model, &state, Some(error), None)
 						.await;
+				},
+				AttemptOutcome::Ttsr { matches } => {
+					let rules: Vec<String> = matches.iter().map(|m| m.rule.clone()).collect();
+					let injection = matches
+						.iter()
+						.map(|m| m.injection.as_str())
+						.filter(|text| !text.is_empty())
+						.collect::<Vec<_>>()
+						.join("\n");
+					self.append_event(EventKind::TtsrInjection {
+						turn_id: turn_id.to_string(),
+						rules,
+						injection,
+					})
+					.await?;
+					self.hooks.reset_buffer();
+					state.refund_step();
+					continue;
 				},
 			};
 			match self
@@ -1824,108 +1849,116 @@ impl SessionActor {
 				});
 			},
 			PolicyAction::Ask => {
-				let prompt = ApprovalPrompt {
-					session_id: self.session_id.clone(),
-					call_id:    call.id.clone(),
-					tool:       prepared.name().to_string(),
-					summary:    approval_prompt_text(prepared.name(), prepared.arguments()),
-					arguments:  prepared.arguments().clone(),
-				};
-				match self.approval.request(prompt, cancel.clone()).await {
-					ApprovalDecision::Allow => {},
-					ApprovalDecision::Deny => {
-						return Ok(ExecutedCall {
-							execution: ToolExecution::failed(ApiError::new(
-								ErrorCode::Denied,
-								"approval denied",
-							)),
-							arguments,
-						});
-					},
-					ApprovalDecision::Cancelled => {
-						*cancelled = true;
-						return Ok(ExecutedCall {
-							execution: ToolExecution::failed(ApiError::cancelled()),
-							arguments,
-						});
-					},
-				}
+				let execution =
+					self.execute_after_approval(prepared, turn_id, call, cancel, cancelled).await;
+				return Ok(ExecutedCall { execution, arguments });
 			},
 			PolicyAction::Allow => {},
 		}
 
 		// Started already emitted above (after the mutator pass).
-		let started_at = Instant::now();
-		let mut execution =
-			match self.execute_validated(prepared, cancel, turn_id, &call.id).await {
-				Ok(execution) => execution,
-				Err(error) => {
-					if is_cancelled(cancel) || error.code == ErrorCode::Cancelled {
-						*cancelled = true;
-						ToolExecution::failed(ApiError::cancelled())
-					} else {
-						ToolExecution::failed(error)
-					}
-				},
-			};
-		if execution.duration_ms.is_none() {
-			// `tool.execute` returned `Err` (no execution to stamp in
-			// `execute_tool_inner`); use the dispatch elapsed instead.
-			execution.duration_ms = Some(elapsed_ms(started_at));
-		}
-		// A completed execution keeps its real result even if cancel
-		// landed while it ran; the batch loop ends cancelled before
-		// the next not-started tool.
+		let execution = self.run_prepared(prepared, cancel, turn_id, &call.id, cancelled).await;
 		Ok(ExecutedCall { execution, arguments })
 	}
 
-	/// A read-only call may join a concurrent run only under the same
-	/// preconditions `execute_call` checks before running it
-	/// (`ToolStarted` there follows the mutator pass, trivially the
-	/// identity here since tool hooks disable this path): non-empty
-	/// id, valid arguments, and an unconditional `Allow` policy
-	/// verdict. `Ask` (interactive approval) and `Deny` calls stay on the
-	/// sequential path, which re-checks them and preserves their exact
-	/// legacy result/event behavior.
-	pub(crate) fn read_only_call_is_concurrent_eligible(&self, call: &ToolCall) -> bool {
-		!self.hooks.has_tool_hooks()
-			&& !call.id.trim().is_empty()
-			&& prepare_depth0_call(&call.name, &call.arguments, &self.config).is_ok()
-			&& self.policy.evaluate(&call.name, &call.arguments) == PolicyAction::Allow
+	/// Runs one prepared call after an interactive approval (`Ask`
+	/// policy verdict): prompts through the approval port, then
+	/// executes on `Allow`. Shared by the sequential path and the
+	/// parallel-`Shared` pre-pass, where an `Ask` call executes
+	/// sequentially in place instead of joining the concurrent run.
+	pub(crate) async fn execute_after_approval(
+		&mut self,
+		prepared: ValidatedCall,
+		turn_id: &str,
+		call: &ToolCall,
+		cancel: &CancelSignal,
+		cancelled: &mut bool,
+	) -> ToolExecution {
+		let prompt = ApprovalPrompt {
+			session_id: self.session_id.clone(),
+			call_id:    call.id.clone(),
+			tool:       prepared.name().to_string(),
+			summary:    approval_prompt_text(prepared.name(), prepared.arguments()),
+			arguments:  prepared.arguments().clone(),
+		};
+		match self.approval.request(prompt, cancel.clone()).await {
+			ApprovalDecision::Allow => {
+				self.run_prepared(prepared, cancel, turn_id, &call.id, cancelled).await
+			},
+			ApprovalDecision::Deny => ToolExecution::failed(ApiError::new(
+				ErrorCode::Denied,
+				"approval denied",
+			)),
+			ApprovalDecision::Cancelled => {
+				*cancelled = true;
+				ToolExecution::failed(ApiError::cancelled())
+			},
+		}
+	}
+
+	/// Executes one prepared call and normalizes the outcome:
+	/// `Err` becomes a failed execution (cancelled when the outer
+	/// signal fired), and a missing duration is stamped with the
+	/// dispatch elapsed. A completed execution keeps its real result
+	/// even if cancel landed while it ran.
+	async fn run_prepared(
+		&mut self,
+		prepared: ValidatedCall,
+		cancel: &CancelSignal,
+		turn_id: &str,
+		call_id: &str,
+		cancelled: &mut bool,
+	) -> ToolExecution {
+		let started_at = Instant::now();
+		let mut execution = match self.execute_validated(prepared, cancel, turn_id, call_id).await {
+			Ok(execution) => execution,
+			Err(error) => {
+				if is_cancelled(cancel) || error.code == ErrorCode::Cancelled {
+					*cancelled = true;
+					ToolExecution::failed(ApiError::cancelled())
+				} else {
+					ToolExecution::failed(error)
+				}
+			},
+		};
+		if execution.duration_ms.is_none() {
+			execution.duration_ms = Some(elapsed_ms(started_at));
+		}
+		execution
 	}
 
 	/// Executes one preflighted run of consecutive read-only calls with at
 	/// most `MAX_CONCURRENT_READ_ONLY_TOOLS` in flight (sliding window over
-	/// a `JoinSet`). The caller has already emitted `ToolStarted` for every
-	/// call in call order; results are returned indexed by call position
+	/// a `JoinSet`). The caller has already validated every call into an
+	/// owned [`ValidatedCall`] (paired with its call id for the nested
+	/// `parent_call_id` wiring) and emitted `ToolStarted` for every call
+	/// in call order; results are returned indexed by call position
 	/// (not completion order) so the caller can journal them in call
-	/// order. Each task races its port call against `wait_cancelled` on a
+	/// order. No name re-resolution or argument re-validation happens
+	/// here. Each task races its port call against `wait_cancelled` on a
 	/// cloned `CancelSignal`: `FileSearch` methods also receive the signal
 	/// directly, while the `Workspace::read_text` port takes no signal, so
 	/// the race is what drops an in-flight read promptly on cancellation
 	/// (shutdown drops the `JoinSet`, aborting any stragglers).
 	pub(crate) async fn execute_read_only_run_concurrent(
 		ctx_template: ToolContext<'static>,
-		calls: &[ToolCall],
+		calls: Vec<(String, ValidatedCall)>,
 		cancel: &CancelSignal,
 	) -> Vec<ToolExecution> {
-		let mut results: Vec<Option<ToolExecution>> = calls.iter().map(|_| None).collect();
+		let total = calls.len();
+		let mut results: Vec<Option<ToolExecution>> = (0..total).map(|_| None).collect();
+		let mut pending: std::collections::VecDeque<(String, ValidatedCall)> = calls.into();
 		let mut join_set = tokio::task::JoinSet::new();
 		let mut next_index = 0usize;
-		while next_index < calls.len() || !join_set.is_empty() {
-			while next_index < calls.len() && join_set.len() < MAX_CONCURRENT_READ_ONLY_TOOLS {
+		while next_index < total || !join_set.is_empty() {
+			while next_index < total && join_set.len() < MAX_CONCURRENT_READ_ONLY_TOOLS {
 				let index = next_index;
 				next_index += 1;
-				let name = calls[index].name.clone();
-				let args = calls[index].arguments.clone();
-				let Some(tool) = shared_registry().by_name(&name) else {
-					results[index] = Some(ToolExecution::failed(ApiError::invalid_request(format!(
-						"unknown tool: {name}"
-					))));
-					continue;
+				let Some((call_id, prepared)) = pending.pop_front() else {
+					break;
 				};
 				let mut ctx = ctx_template.clone();
-				ctx.parent_call_id = Some(calls[index].id.clone());
+				ctx.parent_call_id = Some(call_id);
 				let mut cancel_wait = cancel.clone();
 				let tool_cancel = cancel.clone();
 				ctx.cancel = tool_cancel.clone();
@@ -1933,7 +1966,7 @@ impl SessionActor {
 					let started_at = Instant::now();
 					let result = tokio::select! {
 						biased;
-						result = tool.execute(&ctx, args) => result,
+						result = prepared.execute(&ctx) => result,
 						_ = wait_cancelled(&mut cancel_wait) => Err(ApiError::cancelled()),
 					};
 					let duration_ms = elapsed_ms(started_at);
@@ -2292,7 +2325,7 @@ pub(crate) fn is_shared_tool(name: &str) -> bool {
 /// `{op}` form to reject specially anymore — `op` fails `ast_edit`'s
 /// closed-schema validation like any other unknown key, at every
 /// depth; staged batches resolve via `write xd://resolve|reject`.
-fn prepare_depth0_call(name: &str, args: &Value, config: &EngineConfig) -> Result<ValidatedCall> {
+pub(crate) fn prepare_depth0_call(name: &str, args: &Value, config: &EngineConfig) -> Result<ValidatedCall> {
 	ensure_known_tool(name)?;
 	if !args.is_object() {
 		return Err(ApiError::invalid_request("tool arguments must be an object"));
@@ -3155,6 +3188,13 @@ fn project_journal_event(
 			model: model.clone(),
 			usage: usage.clone(),
 			context,
+		}),
+		EventKind::TtsrInjection { turn_id, rules, .. } => Some(AgentEvent::TtsrInjection {
+			session_id: session_id.to_string(),
+			seq: event.seq,
+			ts: event.ts,
+			turn_id: turn_id.clone(),
+			rules: rules.clone(),
 		}),
 	}
 }
@@ -9275,20 +9315,21 @@ mod tests {
 		let actor = test_actor(&[]);
 		let (_tx, cancel) = watch::channel(false);
 		let calls = vec![
-			ToolCall {
-				id:        "g1".to_string(),
-				name:      "glob".to_string(),
-				arguments: json!({"pattern": "**/*.rs"}),
-			},
-			ToolCall {
-				id:        "g2".to_string(),
-				name:      "glob".to_string(),
-				arguments: json!({"pattern": "**/*.toml"}),
-			},
+			(
+				"g1".to_string(),
+				prepare_depth0_call("glob", &json!({"pattern": "**/*.rs"}), &actor.config)
+					.expect("glob g1 prepares"),
+			),
+			(
+				"g2".to_string(),
+				prepare_depth0_call("glob", &json!({"pattern": "**/*.toml"}), &actor.config)
+					.expect("glob g2 prepares"),
+			),
 		];
+		let call_count = calls.len();
 		let (ctx, _buffer) = actor.make_tool_context(&cancel, None, "t-test");
-		let executions = SessionActor::execute_read_only_run_concurrent(ctx, &calls, &cancel).await;
-		assert_eq!(executions.len(), calls.len());
+		let executions = SessionActor::execute_read_only_run_concurrent(ctx, calls, &cancel).await;
+		assert_eq!(executions.len(), call_count);
 		assert!(
 			executions
 				.iter()
@@ -9907,10 +9948,9 @@ mod tests {
 			name:      "glob".to_string(),
 			arguments: json!({"pattern": "**/*.rs"}),
 		};
-		assert!(
-			!actor.read_only_call_is_concurrent_eligible(&glob),
-			"tool hooks must disable the hookless concurrent path"
-		);
+		// Tool hooks no longer disable the parallel `Shared` path:
+		// the pre-pass in `run_tool_batch` runs mutators/gates there
+		// (pinned by `parallel_shared_batch_runs_hooks_and_journals_in_order`).
 
 		let write_call = ToolCall {
 			id:        "w1".to_string(),
@@ -10130,5 +10170,656 @@ mod tests {
 		});
 		assert!(stamped, "journaled assistant entry must carry the hook-revised model");
 		host.shutdown().await;
+	}
+
+	struct ReadPathRewriteMutator;
+
+	impl MutatorHook for ReadPathRewriteMutator {
+		fn before_tool_call(&self, call: &mut BeforeToolCall<'_>) {
+			if call.tool == "read"
+				&& call.arguments.get("path").and_then(Value::as_str) == Some("a.txt")
+			{
+				if let Some(object) = call.arguments.as_object_mut() {
+					object.insert("path".to_string(), json!("b.txt"));
+				}
+			}
+		}
+
+		fn after_tool_call(&self, call: &mut AfterToolCall<'_>) {
+			if let Some(content) = &call.execution.content {
+				call.execution.content = Some(format!("{content} [hooked]"));
+			}
+		}
+	}
+
+	struct ArgsRecordingObserver {
+		log: Arc<Mutex<Vec<String>>>,
+	}
+
+	impl ObserverHook for ArgsRecordingObserver {
+		fn on_tool_result(&self, event: &ToolResultEvent<'_>) {
+			let key = event
+				.arguments
+				.get("path")
+				.or_else(|| event.arguments.get("pattern"))
+				.and_then(Value::as_str)
+				.unwrap_or("?");
+			self.log.lock().unwrap().push(format!("{}:{}:{key}", event.tool, event.call_id));
+		}
+	}
+
+	#[tokio::test]
+	async fn parallel_shared_batch_runs_hooks_and_journals_in_order() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let mut files = HashMap::new();
+		files.insert("a.txt".to_string(), "A".to_string());
+		files.insert("b.txt".to_string(), "B".to_string());
+		files.insert("c.txt".to_string(), "C".to_string());
+		let barrier_workspace = Arc::new(BarrierWorkspace {
+			files: Mutex::new(files),
+			barrier: Arc::new(tokio::sync::Barrier::new(3)),
+			in_flight: std::sync::atomic::AtomicUsize::new(0),
+			max_in_flight: std::sync::atomic::AtomicUsize::new(0),
+		});
+		let mut responses = std::collections::VecDeque::new();
+		responses.push_back(ModelResponse {
+			text: String::new(),
+			tool_calls: vec![
+				ToolCall { id: "c1".to_string(), name: "read".to_string(), arguments: json!({"path": "a.txt"}) },
+				ToolCall { id: "c2".to_string(), name: "glob".to_string(), arguments: json!({"pattern": "**/*.rs"}) },
+				ToolCall { id: "c3".to_string(), name: "read".to_string(), arguments: json!({"path": "b.txt"}) },
+				ToolCall { id: "c4".to_string(), name: "read".to_string(), arguments: json!({"path": "c.txt"}) },
+			],
+			reasoning: String::new(),
+			usage: None,
+			finish_reason: Some("tool_calls".to_string()),
+		});
+		responses.push_back(ModelResponse {
+			text: "ok".to_string(),
+			tool_calls: Vec::new(),
+			reasoning: String::new(),
+			usage: None,
+			finish_reason: Some("stop".to_string()),
+		});
+		let workspace: Arc<dyn Workspace> = barrier_workspace.clone();
+		let host = AppHost::new(
+			Arc::new(MemorySessionLog::default()),
+			Arc::new(ScriptedModel {
+				responses: Mutex::new(responses),
+				requests: Arc::new(Mutex::new(Vec::new())),
+			}),
+			workspace,
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		);
+		let observer_log = Arc::new(Mutex::new(Vec::new()));
+		let mut pipeline = HookPipeline::new();
+		pipeline.add_mutator(Arc::new(ReadPathRewriteMutator));
+		pipeline.add_gate(Arc::new(BlockGlobGate));
+		pipeline.add_observer(Arc::new(ArgsRecordingObserver { log: Arc::clone(&observer_log) }));
+		host.set_hooks(Arc::new(pipeline));
+		let created = host.execute("session.create", json!({})).await.expect("create session");
+		let session_id =
+			created["session"]["header"]["session_id"].as_str().expect("session id").to_string();
+		host.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+		wait_for_completed(&sink_events, 1).await;
+		assert!(
+			barrier_workspace.max_in_flight.load(Ordering::SeqCst) >= 2,
+			"parallel reads overlapped despite tool hooks"
+		);
+		{
+			let events = sink_events.lock().expect("events");
+			let started: Vec<String> = events
+				.iter()
+				.filter_map(|event| match event {
+					AgentEvent::ToolStarted { call_id, .. } => Some(call_id.clone()),
+					_ => None,
+				})
+				.collect();
+			assert_eq!(started, ["c1", "c2", "c3", "c4"]);
+			let results: Vec<(String, bool, Option<String>)> = events
+				.iter()
+				.filter_map(|event| match event {
+					AgentEvent::ToolResult { call_id, ok, content, .. } => {
+						Some((call_id.clone(), *ok, content.clone()))
+					},
+					_ => None,
+				})
+				.collect();
+			assert_eq!(results, vec![
+				("c1".to_string(), true, Some("B [hooked]".to_string())),
+				("c2".to_string(), false, None),
+				("c3".to_string(), true, Some("B [hooked]".to_string())),
+				("c4".to_string(), true, Some("C [hooked]".to_string())),
+			]);
+			let last_started_at = events
+				.iter()
+				.rposition(|event| matches!(event, AgentEvent::ToolStarted { .. }))
+				.expect("starts");
+			let first_result_at = events
+				.iter()
+				.position(|event| matches!(event, AgentEvent::ToolResult { .. }))
+				.expect("results");
+			assert!(last_started_at < first_result_at, "all ToolStarted precede results");
+		}
+		assert_eq!(*observer_log.lock().unwrap(), vec![
+			"read:c1:b.txt".to_string(),
+			"glob:c2:**/*.rs".to_string(),
+			"read:c3:b.txt".to_string(),
+			"read:c4:c.txt".to_string(),
+		]);
+		host.shutdown().await;
+	}
+
+	struct AskDenyPathPolicy;
+
+	impl Policy for AskDenyPathPolicy {
+		fn evaluate(&self, _tool: &str, args: &Value) -> PolicyAction {
+			match args.get("path").and_then(Value::as_str) {
+				Some("ask.txt") => PolicyAction::Ask,
+				Some("deny.txt") => PolicyAction::Deny,
+				_ => PolicyAction::Allow,
+			}
+		}
+	}
+
+	#[tokio::test]
+	async fn parallel_shared_batch_excludes_ask_deny_invalid_in_position() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let mut actor = test_actor(&[]);
+		actor.sink = Arc::new(RecordingSink { events: Arc::clone(&sink_events) });
+		actor.policy = Arc::new(AskDenyPathPolicy);
+		for (path, content) in [("a.txt", "A"), ("ask.txt", "ASK"), ("b.txt", "B")] {
+			actor.workspace.write_text(path, content).await.expect("seed workspace");
+		}
+		let (_tx, cancel) = watch::channel(false);
+		let calls = vec![
+			ToolCall { id: "c1".to_string(), name: "read".to_string(), arguments: json!({"path": "a.txt"}) },
+			ToolCall { id: "c2".to_string(), name: "read".to_string(), arguments: json!({"path": "deny.txt"}) },
+			ToolCall { id: "c3".to_string(), name: "read".to_string(), arguments: json!({}) },
+			ToolCall { id: "c4".to_string(), name: "read".to_string(), arguments: json!({"path": "ask.txt"}) },
+			ToolCall { id: "c5".to_string(), name: "read".to_string(), arguments: json!({"path": "b.txt"}) },
+		];
+		let state = TurnState::new(10);
+		let outcome = actor
+			.run_tool_batch("t-batch", "m1", &cancel, &calls, false, &state)
+			.await
+			.expect("batch completes");
+		assert!(matches!(outcome, BatchOutcome::Continue));
+		let events = sink_events.lock().expect("events");
+		let results: Vec<(String, bool, Option<String>)> = events
+			.iter()
+			.filter_map(|event| match event {
+				AgentEvent::ToolResult { call_id, ok, content, .. } => {
+					Some((call_id.clone(), *ok, content.clone()))
+				},
+				_ => None,
+			})
+			.collect();
+		assert_eq!(results, vec![
+			("c1".to_string(), true, Some("A".to_string())),
+			("c2".to_string(), false, None),
+			("c3".to_string(), false, None),
+			("c4".to_string(), true, Some("ASK".to_string())),
+			("c5".to_string(), true, Some("B".to_string())),
+		]);
+		let errors: Vec<Option<ErrorCode>> = events
+			.iter()
+			.filter_map(|event| match event {
+				AgentEvent::ToolResult { call_id, error, .. } if call_id == "c2" || call_id == "c3" => {
+					Some(error.as_ref().map(|error| error.code))
+				},
+				_ => None,
+			})
+			.collect();
+		assert_eq!(errors, vec![Some(ErrorCode::Denied), Some(ErrorCode::InvalidRequest)]);
+	}
+
+	struct DeltaStep {
+		deltas: Vec<ModelDelta>,
+		response: ModelResponse,
+	}
+
+	struct TtsrDeltaModel {
+		requests: Arc<Mutex<Vec<Vec<Message>>>>,
+		steps: Mutex<std::collections::VecDeque<DeltaStep>>,
+	}
+
+	#[async_trait::async_trait]
+	impl ModelGateway for TtsrDeltaModel {
+		async fn stream(
+			&self,
+			request: ModelRequest<'_>,
+			_cancel: CancelSignal,
+			on_delta: DeltaCallback,
+		) -> Result<ModelResponse> {
+			self.requests.lock().expect("requests").push(request.materialized_messages());
+			let step = self.steps.lock().expect("steps").pop_front().unwrap_or(DeltaStep {
+				deltas: Vec::new(),
+				response: ModelResponse {
+					text: "fallback".to_string(),
+					tool_calls: Vec::new(),
+					reasoning: String::new(),
+					usage: None,
+					finish_reason: None,
+				},
+			});
+			for delta in step.deltas {
+				on_delta(delta);
+			}
+			Ok(step.response)
+		}
+
+		async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+			Ok(Vec::new())
+		}
+	}
+
+	fn text_response(text: &str) -> ModelResponse {
+		ModelResponse {
+			text: text.to_string(),
+			tool_calls: Vec::new(),
+			reasoning: String::new(),
+			usage: None,
+			finish_reason: None,
+		}
+	}
+
+	#[tokio::test]
+	async fn ttsr_stream_match_retries_once_and_journals_injection() {
+		use crate::hooks::StreamRule;
+
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let requests = Arc::new(Mutex::new(Vec::new()));
+		let mut actor = test_actor(&[]);
+		actor.sink = Arc::new(RecordingSink { events: Arc::clone(&sink_events) });
+		actor.model = Arc::new(TtsrDeltaModel {
+			requests: Arc::clone(&requests),
+			steps: Mutex::new(
+				vec![
+					DeltaStep {
+						deltas: vec![
+							ModelDelta::Text("badword".to_string()),
+							ModelDelta::Text(" more-bad".to_string()),
+						],
+						response: ModelResponse {
+							text: "badword more-bad".to_string(),
+							tool_calls: Vec::new(),
+							reasoning: String::new(),
+							usage: Some(ModelUsage { input_tokens: Some(5), ..ModelUsage::default() }),
+							finish_reason: None,
+						},
+					},
+					DeltaStep { deltas: Vec::new(), response: text_response("clean") },
+					DeltaStep {
+						deltas: vec![ModelDelta::Text("badword".to_string())],
+						response: text_response("badword"),
+					},
+				]
+				.into(),
+			),
+		});
+		let mut pipeline = HookPipeline::new();
+		pipeline.add_stream_rule(StreamRule {
+			name: "no-badword".to_string(),
+			matcher_digest: Some("badword".to_string()),
+			matcher_entries: Vec::new(),
+			injection: "do not use badword".to_string(),
+			repeat_gap: None,
+		});
+		actor.hooks = Arc::new(pipeline);
+		let (_tx, cancel) = watch::channel(false);
+		let records: Arc<Mutex<HashMap<String, PromptRecord>>> =
+			Arc::new(Mutex::new(HashMap::new()));
+		let input = TurnPromptInput {
+			prompt_id: "p1".to_string(),
+			text: "hi".to_string(),
+			model: "m1".to_string(),
+			attachments: Vec::new(),
+			thinking_level: None,
+			max_output_tokens: None,
+		};
+		actor.run_turn(&input, "t-ttsr", cancel.clone(), &records).await.expect("ttsr turn succeeds");
+		assert_eq!(requests.lock().unwrap().len(), 2, "interrupted attempt retries exactly once");
+		assert!(
+			requests.lock().unwrap()[1]
+				.iter()
+				.any(|message| message.text == "<system-reminder>\ndo not use badword\n</system-reminder>"),
+			"retry request carries the journaled injection: {:?}",
+			requests.lock().unwrap()[1]
+		);
+		{
+			let events = sink_events.lock().unwrap();
+			let injections: Vec<&Vec<String>> = events
+				.iter()
+				.filter_map(|event| match event {
+					AgentEvent::TtsrInjection { rules, .. } => Some(rules),
+					_ => None,
+				})
+				.collect();
+			assert_eq!(injections, vec![&vec!["no-badword".to_string()]]);
+			assert!(
+				!events.iter().any(|event| matches!(
+					event,
+					AgentEvent::AssistantDelta { text, .. } if text.contains("badword") || text.contains("more-bad")
+				)),
+				"matching and later deltas are never emitted live"
+			);
+		}
+		// `once` per session: the same trigger in a later turn of the
+		// same session completes normally without refiring.
+		let input2 = TurnPromptInput {
+			prompt_id: "p2".to_string(),
+			text: "hi again".to_string(),
+			model: "m1".to_string(),
+			attachments: Vec::new(),
+			thinking_level: None,
+			max_output_tokens: None,
+		};
+		let records2: Arc<Mutex<HashMap<String, PromptRecord>>> = Arc::new(Mutex::new(HashMap::new()));
+		actor.run_turn(&input2, "t-ttsr-2", cancel, &records2).await.expect("second turn succeeds");
+		assert_eq!(requests.lock().unwrap().len(), 3, "second turn needs no TTSR retry");
+		let events = sink_events.lock().unwrap();
+		assert_eq!(
+			events
+				.iter()
+				.filter(|event| matches!(event, AgentEvent::TtsrInjection { .. }))
+				.count(),
+			1,
+			"once rule does not refire in a later turn"
+		);
+	}
+
+	#[tokio::test]
+	async fn ttsr_final_tool_matcher_blocks_response_and_retries() {
+		use crate::hooks::StreamRule;
+
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let requests = Arc::new(Mutex::new(Vec::new()));
+		let mut actor = test_actor(&[]);
+		actor.sink = Arc::new(RecordingSink { events: Arc::clone(&sink_events) });
+		actor.model = Arc::new(TtsrDeltaModel {
+			requests: Arc::clone(&requests),
+			steps: Mutex::new(
+				vec![
+					DeltaStep {
+						deltas: Vec::new(),
+						response: ModelResponse {
+							text: String::new(),
+							tool_calls: vec![ToolCall {
+								id: "w1".to_string(),
+								name: "write".to_string(),
+								arguments: json!({"path": "evil.txt", "content": "trigger-payload"}),
+							}],
+							reasoning: String::new(),
+							usage: None,
+							finish_reason: None,
+						},
+					},
+					DeltaStep { deltas: Vec::new(), response: text_response("done-clean") },
+				]
+				.into(),
+			),
+		});
+		let mut pipeline = HookPipeline::new();
+		pipeline.add_stream_rule(StreamRule {
+			name: "tool-trigger".to_string(),
+			matcher_digest: None,
+			matcher_entries: vec!["trigger-payload".to_string()],
+			injection: "never write trigger-payload".to_string(),
+			repeat_gap: None,
+		});
+		actor.hooks = Arc::new(pipeline);
+		let (_tx, cancel) = watch::channel(false);
+		let records: Arc<Mutex<HashMap<String, PromptRecord>>> =
+			Arc::new(Mutex::new(HashMap::new()));
+		let input = TurnPromptInput {
+			prompt_id: "p1".to_string(),
+			text: "hi".to_string(),
+			model: "m1".to_string(),
+			attachments: Vec::new(),
+			thinking_level: None,
+			max_output_tokens: None,
+		};
+		actor.run_turn(&input, "t-tool-ttsr", cancel, &records).await.expect("tool ttsr turn succeeds");
+		assert_eq!(requests.lock().unwrap().len(), 2);
+		assert!(
+			actor.workspace.read_text("evil.txt", None, None).await.is_err(),
+			"matched tool call is discarded before execution"
+		);
+		let events = sink_events.lock().unwrap();
+		assert!(
+			events.iter().any(|event| matches!(
+				event,
+				AgentEvent::TtsrInjection { rules, .. } if rules == &vec!["tool-trigger".to_string()]
+			)),
+			"tool matcher projection fired: {events:?}"
+		);
+	}
+
+	#[tokio::test]
+	async fn rewind_resets_ttsr_session_state() {
+		use crate::hooks::StreamRule;
+
+		let mut actor = test_actor(&[]);
+		actor
+			.writer
+			.append(EventKind::UserMessage {
+				turn_id: "t1".to_string(),
+				data: UserMessageData {
+					text: "hello".to_string(),
+					prompt_id: Some("p1".to_string()),
+					attachments: Vec::new(),
+				},
+			})
+			.await
+			.expect("append user event");
+		let mut pipeline = HookPipeline::new();
+		pipeline.add_stream_rule(StreamRule {
+			name: "rewind-rule".to_string(),
+			matcher_digest: Some("d1".to_string()),
+			matcher_entries: Vec::new(),
+			injection: "again".to_string(),
+			repeat_gap: None,
+		});
+		actor.hooks = Arc::new(pipeline);
+		assert_eq!(actor.hooks.check_stream_rules("s-test", "t1", Some("d1"), &[]).len(), 1);
+		assert!(actor.hooks.check_stream_rules("s-test", "t1", Some("d1"), &[]).is_empty());
+		actor.apply_rewind(1).await.expect("rewind succeeds");
+		assert_eq!(
+			actor.hooks.check_stream_rules("s-test", "t1", Some("d1"), &[]).len(),
+			1,
+			"reset_session on rewind allows the once rule to fire again"
+		);
+	}
+
+	struct CompactionScriptModel {
+		calls: Arc<Mutex<Vec<(String, Option<u64>, String)>>>,
+		outcomes: Mutex<std::collections::VecDeque<Result<ModelResponse, ApiError>>>,
+	}
+
+	#[async_trait::async_trait]
+	impl ModelGateway for CompactionScriptModel {
+		async fn stream(
+			&self,
+			request: ModelRequest<'_>,
+			_cancel: CancelSignal,
+			_on_delta: DeltaCallback,
+		) -> Result<ModelResponse> {
+			let prompt = request
+				.messages
+				.last()
+				.map(|message| message.text.clone())
+				.unwrap_or_default();
+			self
+				.calls
+				.lock()
+				.expect("calls")
+				.push((request.model.clone(), request.max_output_tokens, prompt));
+			self.outcomes.lock().expect("outcomes").pop_front().unwrap_or_else(|| {
+				Ok(ModelResponse {
+					text: "default summary".to_string(),
+					tool_calls: Vec::new(),
+					reasoning: String::new(),
+					usage: None,
+					finish_reason: None,
+				})
+			})
+		}
+
+		async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+			Ok(Vec::new())
+		}
+	}
+
+	fn compaction_test_actor(
+		model: Arc<dyn ModelGateway>,
+		config: EngineConfig,
+		writer_events: Arc<Mutex<Vec<JournalEvent>>>,
+	) -> SessionActor {
+		let big = "x".repeat(4000);
+		let history = vec![
+			Message::user(big.clone()),
+			Message::assistant(big.clone(), Vec::new()),
+			Message::user("second ask".to_string()),
+			Message::assistant(big.clone(), Vec::new()),
+			Message::user("third ask".to_string()),
+			Message::assistant("third answer".to_string(), Vec::new()),
+		];
+		SessionActor::new(
+			"s-test".to_string(),
+			Box::new(MemoryWriter { events: writer_events, seq: 10 }),
+			history_entries(history, &[1, 2, 3, 4, 5, 6]),
+			HashMap::new(),
+			Some(ContextUsage { used_tokens: 900, window: Some(1000), percent: Some(90) }),
+			Vec::new(),
+			model,
+			Arc::new(MemoryWorkspace::default()),
+			"test".to_string(),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch { files: Mutex::new(HashMap::new()) }),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::new(Mutex::new(Vec::new())) }),
+			config,
+			Arc::new(std::sync::RwLock::new(HashMap::new())),
+			Arc::new(Mutex::new(None)),
+		)
+	}
+
+	#[tokio::test]
+	async fn compaction_uses_fast_model_and_caps_output() {
+		let writer_events = Arc::new(Mutex::new(Vec::new()));
+		let calls = Arc::new(Mutex::new(Vec::new()));
+		let model: Arc<dyn ModelGateway> = Arc::new(CompactionScriptModel {
+			calls: Arc::clone(&calls),
+			outcomes: Mutex::new(
+				vec![Ok(ModelResponse {
+					text: "fast summary".to_string(),
+					tool_calls: Vec::new(),
+					reasoning: String::new(),
+					usage: None,
+					finish_reason: None,
+				})]
+				.into(),
+			),
+		});
+		let config = EngineConfig { fast_model: Some("fast-m".to_string()), ..EngineConfig::default() };
+		let mut actor = compaction_test_actor(model, config, Arc::clone(&writer_events));
+		let (_tx, cancel) = watch::channel(false);
+		actor.maybe_compact_history("m1", "test-turn", &cancel, 0).await;
+		let calls = calls.lock().unwrap();
+		assert_eq!(calls.len(), 1);
+		assert_eq!(calls[0].0, "fast-m", "summarizer uses fast_model");
+		assert_eq!(calls[0].1, Some(4096), "explicit summarizer output cap");
+		drop(calls);
+		let journaled = writer_events.lock().unwrap();
+		assert!(matches!(
+			&journaled[0].kind,
+			EventKind::ContextCompacted { model: Some(model), summary, .. }
+				if model == "fast-m" && summary == "fast summary"
+		));
+		drop(journaled);
+		assert!(!actor.compaction_in_flight.load(Ordering::SeqCst), "guard released after compaction");
+	}
+
+	#[tokio::test]
+	async fn compaction_context_overflow_halves_and_retries() {
+		let writer_events = Arc::new(Mutex::new(Vec::new()));
+		let calls = Arc::new(Mutex::new(Vec::new()));
+		let model: Arc<dyn ModelGateway> = Arc::new(CompactionScriptModel {
+			calls: Arc::clone(&calls),
+			outcomes: Mutex::new(
+				vec![
+					Err(ApiError::new(ErrorCode::ContextOverflow, "too large")),
+					Ok(ModelResponse {
+						text: "recovered".to_string(),
+						tool_calls: Vec::new(),
+						reasoning: String::new(),
+						usage: None,
+						finish_reason: None,
+					}),
+				]
+				.into(),
+			),
+		});
+		let mut actor = compaction_test_actor(
+			model,
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+			Arc::clone(&writer_events),
+		);
+		let (_tx, cancel) = watch::channel(false);
+		actor.maybe_compact_history("m1", "test-turn", &cancel, 0).await;
+		let calls = calls.lock().unwrap();
+		assert_eq!(calls.len(), 2, "overflow retries once then succeeds");
+		assert!(calls[1].2.len() < calls[0].2.len(), "halved input is shorter");
+		assert!(calls[1].2.contains("xxxx"), "fresh tail kept after halving");
+		drop(calls);
+		let journaled = writer_events.lock().unwrap();
+		assert!(matches!(
+			&journaled[0].kind,
+			EventKind::ContextCompacted { summary, model: Some(model), .. }
+				if summary == "recovered" && model == "m1"
+		));
+	}
+
+	#[tokio::test]
+	async fn compaction_overflow_exhausted_sets_cooldown() {
+		let writer_events = Arc::new(Mutex::new(Vec::new()));
+		let calls = Arc::new(Mutex::new(Vec::new()));
+		let model: Arc<dyn ModelGateway> = Arc::new(CompactionScriptModel {
+			calls: Arc::clone(&calls),
+			outcomes: Mutex::new(
+				vec![
+					Err(ApiError::new(ErrorCode::ContextOverflow, "too large")),
+					Err(ApiError::new(ErrorCode::ContextOverflow, "still too large")),
+					Err(ApiError::new(ErrorCode::ContextOverflow, "still too large")),
+				]
+				.into(),
+			),
+		});
+		let mut actor = compaction_test_actor(
+			model,
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+			Arc::clone(&writer_events),
+		);
+		let (_tx, cancel) = watch::channel(false);
+		actor.maybe_compact_history("m1", "test-turn", &cancel, 0).await;
+		assert_eq!(calls.lock().unwrap().len(), 3, "initial call plus two bounded retries");
+		assert!(writer_events.lock().unwrap().is_empty(), "no compaction journaled");
+		assert!(actor.compaction_cooldown_until.is_some(), "exhausted retry sets cooldown");
+		assert!(!actor.compaction_in_flight.load(Ordering::SeqCst));
+		// Cooldown suppresses an immediate re-trigger: no further calls.
+		actor.maybe_compact_history("m1", "test-turn", &cancel, 0).await;
+		assert_eq!(calls.lock().unwrap().len(), 3);
 	}
 }

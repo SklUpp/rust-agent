@@ -1067,6 +1067,22 @@ pub trait Tool: Send + Sync {
 		self.name().to_string()
 	}
 
+	/// L3 stream-rule projection of one call's arguments: the
+	/// `matcher_digest` stream rules compare against, if the tool
+	/// has a single canonical text payload (`write` content). Default
+	/// none; text-producing tools override.
+	fn matcher_digest(&self, _args: &Value) -> Option<String> {
+		None
+	}
+
+	/// L3 stream-rule projection entries for one call's arguments
+	/// (each entry compared for equality against rule entries).
+	/// Default empty; tools with several text payloads (`edit`
+	/// batch news) override to list them.
+	fn matcher_entries(&self, _args: &Value) -> Vec<String> {
+		Vec::new()
+	}
+
 	fn validate(&self, args: &Value, max_text_bytes: usize) -> Result<()>;
 	fn execute<'a>(
 		&'a self,

@@ -7,6 +7,8 @@ use std::{
 	time::{Duration, Instant},
 };
 
+use tokio::sync::watch;
+
 use crate::{
 	args::summarize_tool,
 	context_build::prepended_first_user,
@@ -15,10 +17,13 @@ use crate::{
 		ModelRequest, ModelResponse, ModelUsage, Result, ToolCall, TurnStatus, now_ms,
 	},
 	engine::{SessionActor, is_shared_tool},
+	hooks::{BeforeToolCall, HookDecision, HookPipeline, StreamRuleMatch},
+	policy::PolicyAction,
 	ports::{
-		CancelSignal, DeltaCallback, EventSink, ModelGateway, PromptRecord, ToolExecution, add_usage,
-		is_cancelled, tool_definitions, wait_cancelled,
+		CancelSignal, DeltaCallback, EventSink, ModelGateway, PromptRecord, ToolExecution,
+		ValidatedCall, add_usage, is_cancelled, tool_definitions, wait_cancelled,
 	},
+	tools::shared_registry,
 };
 
 /// Hard cap on one retry sleep: a provider-supplied `Retry-After`
@@ -55,6 +60,12 @@ impl TurnState {
 			pending_reasoning: String::new(),
 		}
 	}
+
+	/// Gives back one step of budget (TTSR retry: the interrupted
+	/// attempt must not consume the step it is retrying).
+	pub(crate) fn refund_step(&mut self) {
+		self.steps = self.steps.saturating_sub(1);
+	}
 }
 
 /// Successful stream result plus the per-attempt collector snapshot the
@@ -71,6 +82,7 @@ pub(crate) enum AttemptOutcome {
 	Response(ResponseReceipt),
 	Cancelled,
 	Terminal { error: ApiError },
+	Ttsr { matches: Vec<StreamRuleMatch> },
 }
 
 /// Disposition after journaling (or empty-stop handling of) one
@@ -93,41 +105,129 @@ pub(crate) enum BatchOutcome {
 /// the inline closure previously built inside `run_turn`.
 struct DeltaCollector {
 	sink: Arc<dyn EventSink>,
+	hooks: Arc<HookPipeline>,
 	session_id: Arc<str>,
 	turn_id: Arc<str>,
 	attempt_reasoning: Arc<Mutex<String>>,
+	attempt_text: Arc<Mutex<String>>,
+	attempt_tool_args: Arc<Mutex<HashMap<usize, String>>>,
+	ttsr_matches: Arc<Mutex<Vec<StreamRuleMatch>>>,
+	ttsr_fired: Arc<AtomicBool>,
+	child_cancel: Arc<watch::Sender<bool>>,
 	stream_attempt: Arc<AtomicU32>,
 	attempt_emitted: Arc<AtomicBool>,
 	first_delta_at: Arc<Mutex<Option<Instant>>>,
 }
 
+/// Records freshly fired stream-rule matches for this attempt:
+/// returns `true` when any matched (the caller then cancels the
+/// per-attempt child stream and stops emitting further deltas).
+fn note_stream_matches(
+	matches: &Mutex<Vec<StreamRuleMatch>>,
+	fired: &AtomicBool,
+	child_cancel: &watch::Sender<bool>,
+	new_matches: Vec<StreamRuleMatch>,
+) -> bool {
+	if new_matches.is_empty() {
+		return false;
+	}
+	matches.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(new_matches);
+	fired.store(true, Ordering::Relaxed);
+	let _ = child_cancel.send(true);
+	true
+}
+
 impl DeltaCollector {
-	fn new(sink: Arc<dyn EventSink>, session_id: Arc<str>, turn_id: Arc<str>) -> Self {
+	fn new(
+		sink: Arc<dyn EventSink>,
+		hooks: Arc<HookPipeline>,
+		session_id: Arc<str>,
+		turn_id: Arc<str>,
+	) -> Self {
+		let (child_cancel, _rx) = watch::channel(false);
 		Self {
 			sink,
+			hooks,
 			session_id,
 			turn_id,
 			attempt_reasoning: Arc::new(Mutex::new(String::new())),
+			attempt_text: Arc::new(Mutex::new(String::new())),
+			attempt_tool_args: Arc::new(Mutex::new(HashMap::new())),
+			ttsr_matches: Arc::new(Mutex::new(Vec::new())),
+			ttsr_fired: Arc::new(AtomicBool::new(false)),
+			child_cancel: Arc::new(child_cancel),
 			stream_attempt: Arc::new(AtomicU32::new(0)),
 			attempt_emitted: Arc::new(AtomicBool::new(false)),
 			first_delta_at: Arc::new(Mutex::new(None)),
 		}
 	}
 
+	fn child_receiver(&self) -> watch::Receiver<bool> {
+		self.child_cancel.subscribe()
+	}
+
+	fn child_sender(&self) -> Arc<watch::Sender<bool>> {
+		Arc::clone(&self.child_cancel)
+	}
+
+	fn run_check(&self, digest: Option<&str>, entries: &[String]) -> bool {
+		let new_matches =
+			self.hooks.check_stream_rules(&self.session_id, &self.turn_id, digest, entries);
+		note_stream_matches(&self.ttsr_matches, &self.ttsr_fired, &self.child_cancel, new_matches)
+	}
+
+	fn matches_snapshot(&self) -> Vec<StreamRuleMatch> {
+		self.ttsr_matches.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+	}
+
+	/// Final-response TTSR projection: checks the response text and
+	/// reasoning (buffer as both digest and sole entry, so digest
+	/// rules and entry rules both fire) plus each parsed tool call
+	/// through its registry matcher projection. Returns every match
+	/// recorded for this attempt (streaming checks included).
+	fn check_response(&self, response: &ModelResponse) -> Vec<StreamRuleMatch> {
+		if !response.text.is_empty() {
+			let entries = vec![response.text.clone()];
+			self.run_check(Some(&response.text), &entries);
+		}
+		let reasoning =
+			if response.reasoning.trim().is_empty() { self.reasoning_snapshot() } else { response.reasoning.clone() };
+		if !reasoning.is_empty() {
+			let entries = vec![reasoning.clone()];
+			self.run_check(Some(&reasoning), &entries);
+		}
+		for call in &response.tool_calls {
+			if let Some(tool) = shared_registry().by_name(&call.name) {
+				let digest = tool.matcher_digest(&call.arguments);
+				let entries = tool.matcher_entries(&call.arguments);
+				self.run_check(digest.as_deref(), &entries);
+			}
+		}
+		self.matches_snapshot()
+	}
+
 	/// Builds the delta callback handed to the gateway; body moved
 	/// verbatim from the former inline closure in `run_turn`.
 	fn callback(&self) -> DeltaCallback {
 		let sink = Arc::clone(&self.sink);
+		let hooks = Arc::clone(&self.hooks);
 		let session_id = Arc::clone(&self.session_id);
 		let turn_id = Arc::clone(&self.turn_id);
 		let attempt_reasoning = Arc::clone(&self.attempt_reasoning);
+		let attempt_text = Arc::clone(&self.attempt_text);
+		let attempt_tool_args = Arc::clone(&self.attempt_tool_args);
+		let ttsr_matches = Arc::clone(&self.ttsr_matches);
+		let ttsr_fired = Arc::clone(&self.ttsr_fired);
+		let child_cancel = Arc::clone(&self.child_cancel);
 		let stream_attempt = Arc::clone(&self.stream_attempt);
 		let attempt_emitted = Arc::clone(&self.attempt_emitted);
 		let first_delta_at = Arc::clone(&self.first_delta_at);
 		Arc::new(move |delta: ModelDelta| {
-			// Only a delta that will actually be emitted counts as
-			// the first delta (TTFT); empty provider chunks must
-			// not stamp `first_delta_at` early.
+			// After a TTSR match the child stream is cancelled and no
+			// further deltas are emitted (the step retries clean).
+			if ttsr_fired.load(Ordering::Relaxed) {
+				return;
+			}
 			let has_content = match &delta {
 				ModelDelta::Text(text) | ModelDelta::Reasoning(text) => !text.is_empty(),
 				ModelDelta::ToolArguments { id, name, arguments_delta, .. } => {
@@ -144,9 +244,31 @@ impl DeltaCollector {
 					*slot = Some(Instant::now());
 				}
 			}
+			// L3 check on the accumulated buffer (digest + sole entry)
+			// before anything is emitted for this delta.
+			let check_buffer = |buffer: &str| -> bool {
+				let entries = vec![buffer.to_string()];
+				let new_matches = hooks.check_stream_rules(
+					&session_id,
+					&turn_id,
+					Some(buffer),
+					&entries,
+				);
+				note_stream_matches(&ttsr_matches, &ttsr_fired, &child_cancel, new_matches)
+			};
 			match delta {
 				ModelDelta::Text(text) => {
 					if !text.is_empty() {
+						let buffer = {
+							let mut slot = attempt_text
+								.lock()
+								.unwrap_or_else(std::sync::PoisonError::into_inner);
+							slot.push_str(&text);
+							slot.clone()
+						};
+						if check_buffer(&buffer) {
+							return;
+						}
 						attempt_emitted.store(true, Ordering::Relaxed);
 						sink.emit(AgentEvent::AssistantDelta {
 							session_id: Arc::clone(&session_id),
@@ -157,11 +279,17 @@ impl DeltaCollector {
 				},
 				ModelDelta::Reasoning(text) => {
 					if !text.is_empty() {
+						let buffer = {
+							let mut slot = attempt_reasoning
+								.lock()
+								.unwrap_or_else(std::sync::PoisonError::into_inner);
+							slot.push_str(&text);
+							slot.clone()
+						};
+						if check_buffer(&buffer) {
+							return;
+						}
 						attempt_emitted.store(true, Ordering::Relaxed);
-						attempt_reasoning
-							.lock()
-							.unwrap_or_else(std::sync::PoisonError::into_inner)
-							.push_str(&text);
 						sink.emit(AgentEvent::AssistantReasoningDelta {
 							session_id: Arc::clone(&session_id),
 							turn_id: Arc::clone(&turn_id),
@@ -170,13 +298,23 @@ impl DeltaCollector {
 					}
 				},
 				ModelDelta::ToolArguments { slot, id, name, arguments_delta } => {
-					// Ephemeral preview only (see the variant docs):
-					// forward identity + raw fragment; the parsed
-					// arguments in the final response supersede it.
 					if !arguments_delta.is_empty()
 						|| id.as_ref().is_some_and(|value| !value.is_empty())
 						|| name.as_ref().is_some_and(|value| !value.is_empty())
 					{
+						if !arguments_delta.is_empty() {
+							let buffer = {
+								let mut map = attempt_tool_args
+									.lock()
+									.unwrap_or_else(std::sync::PoisonError::into_inner);
+								let entry = map.entry(slot).or_default();
+								entry.push_str(&arguments_delta);
+								entry.clone()
+							};
+							if check_buffer(&buffer) {
+								return;
+							}
+						}
 						attempt_emitted.store(true, Ordering::Relaxed);
 						sink.emit(AgentEvent::ToolArgumentsDelta {
 							session_id: Arc::clone(&session_id),
@@ -195,10 +333,23 @@ impl DeltaCollector {
 
 	/// Resets per-attempt collector state; returns the attempt start.
 	fn begin_attempt(&self) -> Instant {
+		// Per-attempt (retry) reset: buffers, TTSR matches/fired flag
+		// and the child cancel all restart, and `reset_buffer` clears
+		// any transient stream-buffer state in the pipeline (a
+		// documented no-op today; per-session repeat state survives).
 		self.attempt_reasoning
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.clear();
+		self.attempt_text.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+		self.attempt_tool_args
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clear();
+		self.ttsr_matches.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+		self.ttsr_fired.store(false, Ordering::Relaxed);
+		let _ = self.child_cancel.send(false);
+		self.hooks.reset_buffer();
 		*self.first_delta_at
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner) = None;
@@ -360,6 +511,7 @@ impl SessionActor {
 	pub(crate) async fn consume_attempt(
 		model: Arc<dyn ModelGateway>,
 		sink: Arc<dyn EventSink>,
+		hooks: Arc<HookPipeline>,
 		session_id: &str,
 		stream_retries: u32,
 		turn_id: &str,
@@ -372,14 +524,44 @@ impl SessionActor {
 		// actor-borrowed may live across the stream await. The
 		// request shares the actor's `Arc` history snapshot
 		// instead, so it is `Send` outright.
-		let collector = DeltaCollector::new(sink, Arc::from(session_id), Arc::from(turn_id));
+		let collector =
+			DeltaCollector::new(sink, hooks, Arc::from(session_id), Arc::from(turn_id));
 		let on_delta = collector.callback();
 		let mut attempt = 0u32;
 		let mut attempt_started_at = Instant::now();
 		loop {
 			attempt_started_at = collector.begin_attempt();
-			match model.stream(request.clone(), cancel.clone(), on_delta.clone()).await {
+			// Per-attempt child cancel: the gateway sees this signal,
+			// a forwarder mirrors the outer cancel into it, and a
+			// TTSR match in the delta callback sets it directly so
+			// the provider stream aborts mid-flight.
+			let child_receiver = collector.child_receiver();
+			let child_sender = collector.child_sender();
+			let mut outer_cancel = cancel.clone();
+			let forwarder = tokio::spawn(async move {
+				wait_cancelled(&mut outer_cancel).await;
+				let _ = child_sender.send(true);
+			});
+			let stream_result =
+				model.stream(request.clone(), child_receiver, on_delta.clone()).await;
+			forwarder.abort();
+			match stream_result {
 				Ok(response) => {
+					let matches = collector.check_response(&response);
+					if !matches.is_empty() {
+						if let Some(usage) = &response.usage {
+							add_usage(&mut state.pending_usage, usage);
+						}
+						let reasoning = if response.reasoning.trim().is_empty() {
+							collector.reasoning_snapshot()
+						} else {
+							response.reasoning.clone()
+						};
+						if !reasoning.trim().is_empty() {
+							state.pending_reasoning = reasoning;
+						}
+						return AttemptOutcome::Ttsr { matches };
+					}
 					return AttemptOutcome::Response(ResponseReceipt {
 						response,
 						attempt_reasoning: collector.reasoning_snapshot(),
@@ -399,6 +581,15 @@ impl SessionActor {
 						if !reasoning.trim().is_empty() {
 							state.pending_reasoning = reasoning;
 						}
+					}
+					// TTSR outranks Cancelled/Terminal: a match aborted
+					// the child stream (its error reads Cancelled) but
+					// the step retries with the injection instead of
+					// finishing. Usage/reasoning folded above survive,
+					// and an emitted delta never vetoes this path.
+					let matches = collector.matches_snapshot();
+					if !matches.is_empty() {
+						return AttemptOutcome::Ttsr { matches };
 					}
 					if is_cancelled(cancel) || error.code == ErrorCode::Cancelled {
 						return AttemptOutcome::Cancelled;
@@ -669,47 +860,188 @@ impl SessionActor {
 			}
 
 			// A maximal run of consecutive shared-concurrency calls
-			// (registry `Tool::concurrency`) that all pass the
-			// `execute_call` preflight runs concurrently, bounded by
-			// `MAX_CONCURRENT_READ_ONLY_TOOLS`. Anything else —
-			// mutating tools, a run of one, ineligible calls
-			// (`Ask`/`Deny`/invalid) — falls through to the unchanged
-			// sequential `execute_call` path below, so mixed batches
-			// keep their relative order and sequential semantics.
+			// (registry `Tool::concurrency`, len > 1) runs through a
+			// sequential pre-pass then one concurrent launch. The
+			// pre-pass is, per call in original order: L1 mutators ->
+			// `ToolStarted` (post-mutation args) -> empty-id check ->
+			// `prepare_depth0_call` -> L2 gates -> `Policy::evaluate`.
+			// (Sequential `execute_call` gates before prepare; the
+			// prepare-before-gate order here is deliberate for the
+			// parallel path.) `Allow` calls collect as validated
+			// calls for the concurrent executor; `Deny`, prepare
+			// errors, empty ids and gate blocks synthesize their
+			// failure here; an `Ask` call executes sequentially in
+			// the pre-pass via the approval helper. Every outcome is
+			// journaled through `append_tool_result` (L1 after / L0
+			// observers) in original `tool_calls` order under the
+			// final post-mutation call. A run of one and non-`Shared`
+			// calls keep the unchanged sequential path below.
 			if is_shared_tool(&call.name) {
 				let mut run_end = call_index;
-				while run_end < tool_calls.len()
-					&& is_shared_tool(&tool_calls[run_end].name)
-					&& self.read_only_call_is_concurrent_eligible(&tool_calls[run_end])
-				{
+				while run_end < tool_calls.len() && is_shared_tool(&tool_calls[run_end].name) {
 					run_end += 1;
 				}
 				if run_end - call_index > 1 {
-					let run = &tool_calls[call_index..run_end];
-					// `ToolStarted` in call order, before any execution
-					// (all of them, like tools a model listed together).
-					for run_call in run {
+					enum SlotOutcome {
+						Done(ToolExecution),
+						Launch(ValidatedCall),
+					}
+					struct Slot {
+						final_call: ToolCall,
+						outcome: SlotOutcome,
+					}
+					let steer_guidance = "tool call skipped: new user message arrived before this call ran; remaining tools in this batch were not executed";
+					let mut slots: Vec<Slot> = Vec::new();
+					for (offset, run_call) in tool_calls[call_index..run_end].iter().enumerate() {
+						if cancelled || is_cancelled(cancel) {
+							cancelled = true;
+							slots.push(Slot {
+								final_call: run_call.clone(),
+								outcome: SlotOutcome::Done(ToolExecution::failed(
+									ApiError::cancelled(),
+								)),
+							});
+							continue;
+						}
+						if (call_index + offset > 0) && self.has_pending_steer() {
+							let execution = ToolExecution {
+								ok: false,
+								content: Some(steer_guidance.to_string()),
+								error: Some(ApiError::invalid_request(steer_guidance)),
+								truncated: false,
+								edit_context_before: None,
+								edit_context_after: None,
+								details: None,
+								duration_ms: None,
+							};
+							slots.push(Slot {
+								final_call: run_call.clone(),
+								outcome: SlotOutcome::Done(execution),
+							});
+							continue;
+						}
+						let mut arguments = run_call.arguments.clone();
+						if self.hooks.has_tool_hooks() {
+							self.hooks.run_before_mutators(&mut BeforeToolCall {
+								session_id: &self.session_id,
+								turn_id,
+								call_id: &run_call.id,
+								tool: &run_call.name,
+								arguments: &mut arguments,
+							});
+						}
+						let final_call = ToolCall {
+							id: run_call.id.clone(),
+							name: run_call.name.clone(),
+							arguments: arguments.clone(),
+						};
 						self.emit(AgentEvent::ToolStarted {
 							session_id: self.session_id.clone(),
 							call_id: run_call.id.clone(),
 							name: run_call.name.clone(),
-							arguments: run_call.arguments.clone(),
-							args_summary: summarize_tool(&run_call.name, &run_call.arguments),
+							arguments: arguments.clone(),
+							args_summary: summarize_tool(&run_call.name, &arguments),
 							ts: Some(now_ms()),
 						});
+						if run_call.id.trim().is_empty() {
+							slots.push(Slot {
+								final_call,
+								outcome: SlotOutcome::Done(ToolExecution::failed(
+									ApiError::invalid_request("missing tool call id"),
+								)),
+							});
+							continue;
+						}
+						let prepared = match crate::engine::prepare_depth0_call(
+							&run_call.name,
+							&arguments,
+							&self.config,
+						) {
+							Ok(prepared) => prepared,
+							Err(error) => {
+								slots.push(Slot {
+									final_call,
+									outcome: SlotOutcome::Done(ToolExecution::failed(error)),
+								});
+								continue;
+							},
+						};
+						if let HookDecision::Block { reason } = self.hooks.run_gates(
+							&self.session_id,
+							turn_id,
+							&run_call.id,
+							&run_call.name,
+							&arguments,
+						) {
+							slots.push(Slot {
+								final_call,
+								outcome: SlotOutcome::Done(ToolExecution::failed(ApiError::new(
+									ErrorCode::Denied,
+									reason,
+								))),
+							});
+							continue;
+						}
+						let outcome = match self.policy.evaluate(prepared.name(), prepared.arguments()) {
+							PolicyAction::Allow => SlotOutcome::Launch(prepared),
+							PolicyAction::Deny => {
+								let message =
+									match self.policy.denial_hint(prepared.name(), prepared.arguments()) {
+										Some(hint) => format!("tool denied by policy: {hint}"),
+										None => "tool denied by policy".to_string(),
+									};
+								SlotOutcome::Done(ToolExecution::failed(ApiError::new(
+									ErrorCode::Denied,
+									message,
+								)))
+							},
+							PolicyAction::Ask => {
+								let execution = self
+									.execute_after_approval(prepared, turn_id, run_call, cancel, &mut cancelled)
+									.await;
+								SlotOutcome::Done(execution)
+							},
+						};
+						slots.push(Slot { final_call, outcome });
 					}
-					let (ctx, _buffer) = self.make_tool_context(cancel, None, turn_id);
-					let executions =
-						Self::execute_read_only_run_concurrent(ctx, run, cancel).await;
-					// Append results in CALL order, not completion
-					// order: the journal pairs each result with its
-					// assistant call, and history/timeline folds assume
-					// results follow the calls in emitted order.
-					for (run_call, execution) in run.iter().zip(executions) {
-						// Completed executions keep their real result
-						// even if cancel landed while they ran; the
-						// batch still ends cancelled before the next
-						// not-started tool.
+					let mut launch: Vec<(String, ValidatedCall)> = Vec::new();
+					let mut launch_slots: Vec<usize> = Vec::new();
+					for (slot_index, slot) in slots.iter_mut().enumerate() {
+						if matches!(slot.outcome, SlotOutcome::Launch(_)) {
+							let replaced = std::mem::replace(
+								&mut slot.outcome,
+								SlotOutcome::Done(ToolExecution::failed(ApiError::cancelled())),
+							);
+							if let SlotOutcome::Launch(prepared) = replaced {
+								launch.push((slot.final_call.id.clone(), prepared));
+								launch_slots.push(slot_index);
+							}
+						}
+					}
+					if !launch.is_empty() {
+						let launched = if cancelled {
+							launch
+								.iter()
+								.map(|_| ToolExecution::failed(ApiError::cancelled()))
+								.collect::<Vec<_>>()
+						} else {
+							let (ctx, _buffer) = self.make_tool_context(cancel, None, turn_id);
+							Self::execute_read_only_run_concurrent(ctx, launch, cancel).await
+						};
+						for (slot_index, execution) in launch_slots.into_iter().zip(launched) {
+							slots[slot_index].outcome = SlotOutcome::Done(execution);
+						}
+					}
+					for slot in &slots {
+						let fallback;
+						let execution = match &slot.outcome {
+							SlotOutcome::Done(execution) => execution,
+							SlotOutcome::Launch(_) => {
+								fallback =
+									ToolExecution::failed(ApiError::internal("read-only tool task failed"));
+								&fallback
+							},
+						};
 						if execution
 							.error
 							.as_ref()
@@ -717,7 +1049,7 @@ impl SessionActor {
 						{
 							cancelled = true;
 						}
-						self.append_tool_result(turn_id, run_call, &execution).await?;
+						self.append_tool_result(turn_id, &slot.final_call, execution).await?;
 					}
 					call_index = run_end;
 					continue;
@@ -764,8 +1096,12 @@ mod tests {
 
 	#[test]
 	fn first_delta_at_ignores_empty_deltas() {
-		let collector =
-			DeltaCollector::new(Arc::new(NullSink), Arc::from("s"), Arc::from("t"));
+		let collector = DeltaCollector::new(
+			Arc::new(NullSink),
+			Arc::new(HookPipeline::new()),
+			Arc::from("s"),
+			Arc::from("t"),
+		);
 		let on_delta = collector.callback();
 		on_delta(ModelDelta::Text(String::new()));
 		on_delta(ModelDelta::Reasoning(String::new()));

@@ -1,10 +1,13 @@
 use std::{
-	sync::Arc,
+	sync::{
+		Arc,
+		atomic::{AtomicBool, Ordering},
+	},
 	time::{Duration, Instant},
 };
 
 use crate::{
-	domain::{EventKind, HistoryEntry, Message, MessageRole, ModelRequest},
+	domain::{ErrorCode, EventKind, HistoryEntry, Message, MessageRole, ModelRequest},
 	engine::SessionActor,
 	ports::{COMPACTION_SUMMARY_PREFIX, CancelSignal, ModelGateway, estimate_message_tokens},
 };
@@ -34,6 +37,91 @@ const FALLBACK_CONTEXT_WINDOW_TOKENS: u64 = 128_000;
 /// without it every step boundary retries the same failing call
 /// against the same over-threshold history.
 const COMPACTION_ERROR_COOLDOWN: Duration = Duration::from_secs(60);
+/// Explicit output cap for the summarization call.
+const COMPACTION_MAX_OUTPUT_TOKENS: u64 = 4096;
+/// `ContextOverflow` retries: halve the conversation input (fresh
+/// tail kept) and retry at most this many times after the first call.
+const COMPACTION_OVERFLOW_RETRIES: u32 = 2;
+/// Marker prefixed when the head of the summarizer input was dropped
+/// to fit [`MAX_COMPACTION_INPUT_CHARS`] (the fresh tail is kept).
+const COMPACTION_TRUNCATED_MARKER: &str = "[earlier conversation truncated for summarization]\n";
+
+/// Send-safe RAII single-flight guard for compaction: acquiring sets
+/// the shared `Arc<AtomicBool>`, dropping (any return path) resets it.
+pub(crate) struct CompactionGuard {
+	flag: Arc<AtomicBool>,
+}
+
+impl CompactionGuard {
+	fn acquire(flag: Arc<AtomicBool>) -> Option<Self> {
+		if flag.swap(true, Ordering::AcqRel) {
+			None
+		} else {
+			Some(Self { flag })
+		}
+	}
+}
+
+impl Drop for CompactionGuard {
+	fn drop(&mut self) {
+		self.flag.store(false, Ordering::Release);
+	}
+}
+
+/// Char-boundary-safe suffix of `text` of at most `max_bytes` bytes.
+fn tail_suffix(text: &str, max_bytes: usize) -> &str {
+	let mut start = text.len().saturating_sub(max_bytes);
+	while start < text.len() && !text.is_char_boundary(start) {
+		start += 1;
+	}
+	&text[start..]
+}
+
+/// Joins `chunks` dropping from the HEAD until the result fits
+/// `max_chars` (bytes), preserving the fresh tail; returns the
+/// joined text and whether anything was dropped (a clear marker is
+/// prefixed in that case, counted against the budget).
+fn truncate_from_head(chunks: &[String], max_chars: usize) -> (String, bool) {
+	let total: usize = chunks.iter().map(|chunk| chunk.len()).sum();
+	if total <= max_chars {
+		return (chunks.concat(), false);
+	}
+	let budget = max_chars.saturating_sub(COMPACTION_TRUNCATED_MARKER.len());
+	let mut parts: Vec<&str> = Vec::new();
+	let mut used = 0usize;
+	for chunk in chunks.iter().rev() {
+		if used + chunk.len() <= budget {
+			parts.push(chunk);
+			used += chunk.len();
+		} else {
+			let remaining = budget - used;
+			if remaining > 0 {
+				parts.push(tail_suffix(chunk, remaining));
+			}
+			break;
+		}
+	}
+	parts.reverse();
+	(format!("{COMPACTION_TRUNCATED_MARKER}{}", parts.concat()), true)
+}
+
+/// Builds the summarizer user prompt from the (raw) previous summary
+/// and the conversation text, escaping closing fences so recovered
+/// content cannot terminate the fenced blocks early.
+fn build_compaction_user_prompt(previous_summary: Option<&str>, conversation: &str) -> String {
+	let conversation = conversation.replace("</conversation>", "<\\/conversation>");
+	let mut user_prompt = String::new();
+	if let Some(previous) = previous_summary {
+		let previous = previous.replace("</previous-summary>", "<\\/previous-summary>");
+		user_prompt.push_str(&format!(
+			"<previous-summary>\n{previous}\n</previous-summary>\n\nUpdate that summary with the new conversation below: merge, do not nest headings.\n\n"
+		));
+	}
+	user_prompt.push_str(&format!(
+		"<conversation>\n{conversation}\n</conversation>\n\nWrite the structured summary now (Goals / Decisions / Files and commands / Current state / Next steps)."
+	));
+	user_prompt
+}
 
 /// Walks back over per-message estimates to the first boundary at or
 /// past `keep_recent` tokens. A user boundary is a turn boundary
@@ -94,7 +182,7 @@ impl SessionActor {
 		cancel: &CancelSignal,
 		system_tokens: u64,
 	) {
-		if self.compaction_in_flight {
+		if self.compaction_in_flight.load(Ordering::SeqCst) {
 			return;
 		}
 		if self
@@ -158,28 +246,10 @@ impl SessionActor {
 		}
 		let compacted_until_seq = self.history[cut_idx - 1].seq;
 		let mut previous_summary: Option<String> = None;
-		let mut conversation = String::new();
-		let mut input_truncated = false;
-		// Build the summarizer input incrementally, stopping at the
-		// cap: a chunk that crosses it contributes only its fitting
-		// prefix (char-boundary adjusted), matching the old
-		// build-unbounded-then-truncate output without ever holding
-		// more than one chunk past the cap.
-		let push_capped = |conversation: &mut String, chunk: &str| -> bool {
-			let remaining = MAX_COMPACTION_INPUT_CHARS.saturating_sub(conversation.len());
-			if chunk.len() <= remaining {
-				conversation.push_str(chunk);
-				true
-			} else {
-				let mut end = remaining;
-				while end > 0 && !chunk.is_char_boundary(end) {
-					end -= 1;
-				}
-				conversation.push_str(&chunk[..end]);
-				false
-			}
-		};
-		'build: for entry in &self.history[..cut_idx] {
+		// Collect the summarizer input as chunks, then truncate from
+		// the HEAD (fresh tail kept) to the cap.
+		let mut chunks: Vec<String> = Vec::new();
+		for entry in &self.history[..cut_idx] {
 			let message = &entry.message;
 			if message.text.starts_with(COMPACTION_SUMMARY_PREFIX) {
 				previous_summary = Some(Self::unwrap_summary_fence(
@@ -193,10 +263,7 @@ impl SessionActor {
 				MessageRole::Assistant => "assistant",
 				MessageRole::Tool => "tool",
 			};
-			if !push_capped(&mut conversation, &format!("[{role}] {}\n", message.text)) {
-				input_truncated = true;
-				break 'build;
-			}
+			chunks.push(format!("[{role}] {}\n", message.text));
 			// Reasoning and attachment metadata survive into the
 			// summary input (attachment bytes do not: the summarizer
 			// is a text call, so only kind/name/size are named).
@@ -212,42 +279,24 @@ impl SessionActor {
 					attachment.data_base64.len()
 				));
 			}
-			if !extra.is_empty() && !push_capped(&mut conversation, &extra) {
-				input_truncated = true;
-				break 'build;
+			if !extra.is_empty() {
+				chunks.push(extra);
 			}
 			for call in &message.tool_calls {
-				let chunk = format!("[tool call] {} {}\n", call.name, call.arguments);
-				if !push_capped(&mut conversation, &chunk) {
-					input_truncated = true;
-					break 'build;
-				}
+				chunks.push(format!("[tool call] {} {}\n", call.name, call.arguments));
 			}
 		}
-		if input_truncated {
-			conversation.push_str("\n[…truncated for summarization]");
-		}
-		// A literal closing fence inside the summarized text must not
-		// terminate the fenced blocks early (prompt injection via
-		// recovered conversation/tool content).
-		let conversation = conversation.replace("</conversation>", "<\\/conversation>");
-		let mut user_prompt = String::new();
-		if let Some(previous) = &previous_summary {
-			let previous = previous.replace("</previous-summary>", "<\\/previous-summary>");
-			user_prompt.push_str(&format!(
-				"<previous-summary>\n{previous}\n</previous-summary>\n\nUpdate that summary with the new conversation below: merge, do not nest headings.\n\n"
-			));
-		}
-		user_prompt.push_str(&format!(
-			"<conversation>\n{conversation}\n</conversation>\n\nWrite the structured summary now (Goals / Decisions / Files and commands / Current state / Next steps)."
-		));
+		let (conversation, _truncated) =
+			truncate_from_head(&chunks, MAX_COMPACTION_INPUT_CHARS);
 		let tokens_before = ctx.used_tokens;
-		// Single-flight: set around the awaited summarize+journal call
-		// and reset unconditionally after it. No guard value is held
-		// across the await (a raw-pointer guard broke the Send-ness of
-		// the actor future); the extracted method's early returns
-		// cannot skip the reset because control always returns here.
-		self.compaction_in_flight = true;
+		// Single-flight RAII guard: held across the awaited
+		// summarize+journal call; its `Drop` resets the flag on every
+		// return path (no manual reset to forget).
+		let Some(_guard) =
+			CompactionGuard::acquire(Arc::clone(&self.compaction_in_flight))
+		else {
+			return;
+		};
 		self
 			.summarize_and_journal_compaction(
 				model_id,
@@ -257,16 +306,20 @@ impl SessionActor {
 				compacted_until_seq,
 				tokens_before,
 				tail_tokens,
-				user_prompt,
+				previous_summary,
+				conversation,
 			)
 			.await;
-		self.compaction_in_flight = false;
 	}
 
 	/// Summarizes the dropped prefix and journals the compaction (or
-	/// the billed-usage fallback on failure/empty). Called with
-	/// `compaction_in_flight` already set by `maybe_compact_history`,
-	/// which resets it after this returns.
+	/// the billed-usage fallback on failure/empty). Called with the
+	/// single-flight guard held by `maybe_compact_history`, whose
+	/// `Drop` resets the flag after this returns. The summarizer
+	/// model is `config.fast_model` when set, else the turn model;
+	/// `ContextOverflow` halves the conversation (fresh tail kept)
+	/// and retries a bounded number of times. Failures stay silent
+	/// (history kept, cooldown set); billed usage is still journaled.
 	async fn summarize_and_journal_compaction(
 		&mut self,
 		model_id: &str,
@@ -276,45 +329,61 @@ impl SessionActor {
 		compacted_until_seq: u64,
 		tokens_before: u64,
 		tail_tokens: u64,
-		user_prompt: String,
+		previous_summary: Option<String>,
+		conversation: String,
 	) {
-		let request = ModelRequest {
-			model:               model_id.to_string(),
-			system_messages:     Vec::new(),
-			messages:            Arc::new(vec![
-				Message::system(COMPACTION_SYSTEM_PROMPT),
-				Message::user(user_prompt),
-			]),
-			first_user_override: None,
-			tools:               std::borrow::Cow::Borrowed(&[]),
-			thinking_level:      None,
-			max_output_tokens:   None,
-		};
-		let result = self.model.complete_oneshot(request, cancel.clone()).await;
-		let (summary, compaction_usage) = match result {
-			Ok(response) => (response.text.trim().to_string(), response.usage),
-			Err(error) => {
-				eprintln!("[compaction] summarization failed, history kept: {error}");
-				if let Some(usage) = Self::usage_from_error_details(&error) {
-					if let Err(journal_error) = self
-						.journal_pending_attempt_usage(turn_id, model_id, &Some(usage), "")
-						.await
-					{
-						eprintln!("[compaction] failed-usage journal failed: {journal_error}");
+		let summarizer_model = self
+			.config
+			.fast_model
+			.clone()
+			.filter(|model| !model.is_empty())
+			.unwrap_or_else(|| model_id.to_string());
+		let mut conversation = conversation;
+		let mut retries_left = COMPACTION_OVERFLOW_RETRIES;
+		let (summary, compaction_usage) = loop {
+			let user_prompt =
+				build_compaction_user_prompt(previous_summary.as_deref(), &conversation);
+			let request = ModelRequest {
+				model:               summarizer_model.clone(),
+				system_messages:     Vec::new(),
+				messages:            Arc::new(vec![
+					Message::system(COMPACTION_SYSTEM_PROMPT),
+					Message::user(user_prompt),
+				]),
+				first_user_override: None,
+				tools:               std::borrow::Cow::Borrowed(&[]),
+				thinking_level:      None,
+				max_output_tokens:   Some(COMPACTION_MAX_OUTPUT_TOKENS),
+			};
+			match self.model.complete_oneshot(request, cancel.clone()).await {
+				Ok(response) => break (response.text.trim().to_string(), response.usage),
+				Err(error) if error.code == ErrorCode::ContextOverflow && retries_left > 0 => {
+					retries_left -= 1;
+					conversation =
+						tail_suffix(&conversation, conversation.len() / 2).to_string();
+					continue;
+				},
+				Err(error) => {
+					if let Some(usage) = Self::usage_from_error_details(&error) {
+						let _ = self
+							.journal_pending_attempt_usage(
+								turn_id,
+								&summarizer_model,
+								&Some(usage),
+								"",
+							)
+							.await;
 					}
-				}
-				self.compaction_cooldown_until = Some(Instant::now() + COMPACTION_ERROR_COOLDOWN);
-				return;
-			},
+					self.compaction_cooldown_until =
+						Some(Instant::now() + COMPACTION_ERROR_COOLDOWN);
+					return;
+				},
+			}
 		};
 		if summary.is_empty() {
-			eprintln!("[compaction] summarization returned empty, history kept");
-			if let Err(journal_error) = self
-				.journal_pending_attempt_usage(turn_id, model_id, &compaction_usage, "")
-				.await
-			{
-				eprintln!("[compaction] empty-usage journal failed: {journal_error}");
-			}
+			let _ = self
+				.journal_pending_attempt_usage(turn_id, &summarizer_model, &compaction_usage, "")
+				.await;
 			self.compaction_cooldown_until = Some(Instant::now() + COMPACTION_ERROR_COOLDOWN);
 			return;
 		}
@@ -331,18 +400,19 @@ impl SessionActor {
 			.unwrap_or(u64::MAX)
 			.saturating_add(tail_tokens)
 			.saturating_add(system_tokens);
-		let appended = self
+		if self
 			.append_event(EventKind::ContextCompacted {
 				summary,
 				compacted_until_seq,
 				tokens_before,
 				tokens_after,
-				model: Some(model_id.to_string()),
+				model: Some(summarizer_model),
 				usage: compaction_usage,
 			})
-			.await;
-		if let Err(error) = appended {
-			eprintln!("[compaction] journal append failed, history kept: {error}");
+			.await
+			.is_ok()
+		{
+			self.hooks.reset_session(&self.session_id);
 		}
 	}
 
@@ -360,5 +430,63 @@ impl SessionActor {
 			.map(str::trim)
 			.unwrap_or(inner);
 		inner.to_string()
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn compaction_guard_resets_on_drop_and_blocks_reentry() {
+		let flag = Arc::new(AtomicBool::new(false));
+		{
+			let _guard = CompactionGuard::acquire(Arc::clone(&flag)).expect("first acquire");
+			assert!(flag.load(Ordering::SeqCst));
+			assert!(
+				CompactionGuard::acquire(Arc::clone(&flag)).is_none(),
+				"second acquire while held must fail"
+			);
+		}
+		assert!(!flag.load(Ordering::SeqCst), "drop resets the flag");
+		assert!(
+			CompactionGuard::acquire(Arc::clone(&flag)).is_some(),
+			"flag is acquirable again after drop (early-return safe)"
+		);
+	}
+
+	#[test]
+	fn truncate_from_head_preserves_fresh_tail() {
+		let chunks = vec![
+			"old-head-content-that-is-quite-long-xxxx\n".to_string(),
+			"middle-content-that-is-quite-long-yyyyy\n".to_string(),
+			"fresh-tail-content-that-is-long-zzzzzz\n".to_string(),
+		];
+		let max_chars = COMPACTION_TRUNCATED_MARKER.len() + chunks[2].len() + 5;
+		let (joined, truncated) = truncate_from_head(&chunks, max_chars);
+		assert!(truncated);
+		assert!(joined.starts_with(COMPACTION_TRUNCATED_MARKER), "marker first: {joined}");
+		assert!(joined.ends_with(&chunks[2]), "fresh tail kept: {joined}");
+		assert!(!joined.contains("old-head-content"), "head dropped: {joined}");
+		assert!(joined.len() <= max_chars, "fits budget: {} bytes", joined.len());
+	}
+
+	#[test]
+	fn truncate_from_head_noop_when_fitting() {
+		let chunks = vec!["a\n".to_string(), "b\n".to_string()];
+		let (joined, truncated) = truncate_from_head(&chunks, 80);
+		assert!(!truncated);
+		assert_eq!(joined, "a\nb\n");
+	}
+
+	#[test]
+	fn tail_suffix_is_char_boundary_safe() {
+		// "é" is 2 bytes; asking for 3 bytes of "aééé" must land on a
+		// boundary (the last full é plus alignment), never mid-char.
+		let text = "aééé";
+		let suffix = tail_suffix(text, 3);
+		assert!(text.ends_with(suffix));
+		assert!(!suffix.is_empty());
+		assert_eq!(suffix, "é");
 	}
 }

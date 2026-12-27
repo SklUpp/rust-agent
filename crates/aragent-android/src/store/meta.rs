@@ -70,9 +70,14 @@ impl SessionMeta {
 					self.title = Some(title.to_string());
 				}
 			},
+			// Synthetic TTSR reminders (and other non-message kinds)
+			// count neither as a message nor as the model's source,
+			// like `SessionRenamed` above apart from its title effect;
+			// `last_activity_at` still advances at the top of `apply`.
 			EventKind::AssistantMessage { .. }
 			| EventKind::ToolResult { .. }
 			| EventKind::TurnFinished { .. }
+			| EventKind::TtsrInjection { .. }
 			| EventKind::ContextCompacted { .. } => {},
 		}
 	}
@@ -302,6 +307,23 @@ mod tests {
 		meta.apply(&assistant(Some("real-model"), false), 7);
 		assert_eq!(meta.message_count, 1);
 		assert_eq!(meta.model.as_deref(), Some("real-model"));
+	}
+
+	#[test]
+	fn ttsr_injection_counts_neither_message_nor_model() {
+		let mut meta = SessionMeta::empty(0);
+		meta.apply(
+			&EventKind::TtsrInjection {
+				turn_id: "t-1".to_string(),
+				rules: vec!["no-badword".to_string()],
+				injection: "do not use badword".to_string(),
+			},
+			9,
+		);
+		assert_eq!(meta.message_count, 0);
+		assert_eq!(meta.model, None);
+		assert_eq!(meta.first_user_title, None);
+		assert_eq!(meta.last_activity_at, Some(9));
 	}
 
 	#[test]

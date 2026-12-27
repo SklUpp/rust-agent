@@ -103,6 +103,17 @@ impl Tool for ApplyPatchTool {
 		}
 	}
 
+	fn matcher_digest(&self, args: &Value) -> Option<String> {
+		resolve_patch_input(args).ok().map(str::to_string)
+	}
+
+	fn matcher_entries(&self, args: &Value) -> Vec<String> {
+		match resolve_patch_input(args) {
+			Ok(patch) => vec![patch.to_string()],
+			Err(_) => Vec::new(),
+		}
+	}
+
 	fn validate(&self, args: &Value, max_text_bytes: usize) -> Result<()> {
 		let patch = resolve_patch_input(args)?;
 		if patch.len() > max_text_bytes {
