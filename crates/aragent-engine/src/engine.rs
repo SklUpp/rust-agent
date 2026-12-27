@@ -26,8 +26,8 @@ use crate::{
 	},
 	policy::PolicyAction,
 	ports::{
-		ApprovalDecision, ApprovalPort, ApprovalPrompt, AskOutcome, AskPort, AskPrompt, AstGrepOutput, CancelSignal,
-		DeltaCallback, EvalKernelPort, EventSink, FileSearch, GlobOutput, GrepOutput, GrepRequest, MAX_NESTED_DEPTH,
+		ApprovalDecision, ApprovalPort, ApprovalPrompt, AskOutcome, AskPort, AskPrompt, CancelSignal, DeltaCallback,
+		EvalKernelPort, EventSink, FileSearch, GrepRequest, MAX_NESTED_DEPTH,
 		ModelGateway, OpenedSession, Policy, PromptRecord, SessionLog, SessionWriter, Shell,
 		ShellProgressCallback, ToolConcurrency, ToolContext, ToolExecution, ToolInvoker, ToolLimits,
 		ToolProgress, UnavailableAskPort, UnavailableWebSearchPort, ValidatedCall, WebSearchPort,
@@ -3174,6 +3174,7 @@ mod tests {
 	use serde_json::json;
 
 	use super::*;
+	use crate::ports::{AstGrepOutput, GlobOutput, GrepOutput};
 
 	#[test]
 	fn followup_queue_cap_drops_newest_beyond_eight() {
@@ -8514,6 +8515,56 @@ mod tests {
 		let details = glob.details.expect("glob details");
 		assert_eq!(details["count"], json!(2), "details: {details}");
 		assert_eq!(details["limit"], json!(2), "details: {details}");
+	}
+
+	#[tokio::test]
+	async fn file_root_grep_skip_and_overlapping_glob_limits_are_global() {
+		let mut actor = test_actor(&[
+			("src/x/a.txt", "foo 1\n"),
+			("src/x/b.txt", "foo 4\n"),
+			("src/y/c.txt", "x\n"),
+			("src/y/d.txt", "x\n"),
+			("src/y/e.txt", "x\n"),
+		]);
+		let (_tx, cancel) = watch::channel(false);
+
+		// Single-file roots still honor the global file skip: skip=1 drops
+		// src/x/a.txt and emits only src/x/b.txt.
+		let skipped = actor
+			.execute_tool(
+				"grep",
+				&json!({"pattern": "foo", "path": "src/x/a.txt;src/x/b.txt", "skip": 1}),
+				&cancel,
+			)
+			.await
+			.expect("grep file roots executes");
+		assert!(skipped.ok);
+		let skipped_text = skipped.content.expect("grep file roots content");
+		assert!(!skipped_text.contains("foo 1"), "first file skipped: {skipped_text}");
+		assert!(skipped_text.contains("foo 4"), "second file kept: {skipped_text}");
+		let details = skipped.details.expect("grep file roots details");
+		assert_eq!(details["matches"], json!(1), "details: {details}");
+		assert_eq!(details["matchingFiles"], json!(2), "details: {details}");
+
+		// Overlapping roots must not starve the global glob limit: src/x
+		// returns its two lexicographically-first paths, then src re-lists
+		// them first and must still contribute three novel paths to reach
+		// limit=5.
+		let glob = actor
+			.execute_tool(
+				"glob",
+				&json!({"pattern": "**/*.txt", "path": "src/x;src", "limit": 5}),
+				&cancel,
+			)
+			.await
+			.expect("glob overlapping roots executes");
+		assert!(glob.ok);
+		let glob_text = glob.content.expect("glob overlapping roots content");
+		for path in ["src/x/a.txt", "src/x/b.txt", "src/y/c.txt", "src/y/d.txt", "src/y/e.txt"] {
+			assert!(glob_text.contains(path), "missing {path}: {glob_text}");
+		}
+		let details = glob.details.expect("glob overlapping roots details");
+		assert_eq!(details["count"], json!(5), "details: {details}");
 	}
 
 	#[tokio::test]

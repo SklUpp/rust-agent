@@ -313,7 +313,6 @@ impl WalkerFileSearch {
 		let context_lines = request.context.min(MAX_GREP_CONTEXT);
 
 		let (base, glob_pattern, single_file) = self.grep_target(request.sub_path.as_deref())?;
-		let can_paginate = !single_file;
 		let mut candidates: Vec<PathBuf> = Vec::new();
 		if single_file {
 			candidates.push(base.clone());
@@ -370,7 +369,7 @@ impl WalkerFileSearch {
 				continue;
 			};
 			let display = self.display_rel(path);
-			let is_skipping_file = can_paginate && total_matching_files < request.skip;
+			let is_skipping_file = total_matching_files < request.skip;
 			let mut file_matched = false;
 			let mut file_lines: Vec<(String, bool)> = Vec::new();
 			let mut file_match_count = 0usize;
@@ -514,6 +513,7 @@ impl WalkerFileSearch {
 			));
 		}
 		if output_truncated || output.len() > MAX_GREP_OUTPUT_BYTES {
+			output_truncated = true;
 			output.push_str("[grep output truncated]\n");
 		}
 		Ok(GrepOutput {
@@ -1314,6 +1314,42 @@ mod tests {
 		assert!(out.text.is_empty(), "empty text: {out:?}");
 		assert_eq!(out.matches, 0, "no emitted matches: {out:?}");
 		assert_eq!(out.matching_files, 1, "one matched file drives past-end: {out:?}");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn grep_single_file_root_honors_skip() {
+		let dir = std::env::temp_dir()
+			.join(format!("aragent-file-search-test-{}", aragent_engine::unique_id("test")));
+		fs::create_dir_all(&dir).expect("dir");
+		fs::write(dir.join("a.txt"), "needle\n").expect("a file");
+		let search = WalkerFileSearch::new(dir.clone()).expect("walker");
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let request = |skip: usize| GrepRequest {
+			pattern:        "needle".to_string(),
+			sub_path:       Some("a.txt".to_string()),
+			case_sensitive: true,
+			multiline:      false,
+			context:        0,
+			limit:          10,
+			skip,
+			gitignore:      true,
+		};
+		let skipped = search
+			.grep_text(&request(1), cancel)
+			.await
+			.expect("single file skip");
+		assert!(skipped.text.is_empty(), "single file skipped: {skipped:?}");
+		assert_eq!(skipped.matches, 0, "no emitted matches: {skipped:?}");
+		assert_eq!(skipped.matching_files, 1, "matched file counted: {skipped:?}");
+
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let kept = search
+			.grep_text(&request(0), cancel)
+			.await
+			.expect("single file kept");
+		assert!(kept.text.contains("a.txt:1: needle"), "kept: {kept:?}");
+		assert_eq!(kept.matches, 1, "one match: {kept:?}");
 		let _ = fs::remove_dir_all(&dir);
 	}
 

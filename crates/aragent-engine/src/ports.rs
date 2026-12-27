@@ -645,9 +645,9 @@ pub struct GrepRequest {
 /// Typed result of one [`FileSearch::grep_text`] root scan. `text` is
 /// the formatted match lines plus adapter trailers, empty when no
 /// matches were emitted; counters mirror the trailers so tool layers
-/// never parse text sentinels. `matching_files` is the total number
-/// of matched files in this root (drives engine-side global
-/// file-skip accounting across roots).
+/// never parse text sentinels. `matching_files` is the number of
+/// matched files observed in this root (scan stops at its limits;
+/// drives engine-side global file-skip accounting across roots).
 #[derive(Debug, Clone, Default)]
 pub struct GrepOutput {
 	pub text: String,

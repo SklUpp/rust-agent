@@ -8,10 +8,54 @@ use crate::{
 		split_path_list, truncate_head,
 	},
 	domain::{ApiError, Result},
-	ports::{Tool, ToolConcurrency, ToolContext, ToolExecution, is_cancelled},
+	ports::{
+		AstGrepOutput, Tool, ToolConcurrency, ToolContext, ToolExecution, is_cancelled,
+	},
 };
 
 const DEFAULT_AST_LIMIT: usize = 50;
+
+/// Parse-issue section for a root with no emitted match lines, matching
+/// the legacy no-match wording. Clean "No matches found" stays global.
+fn parse_error_diagnostics(out: &AstGrepOutput, skip: usize) -> Option<String> {
+	if out.parse_errors.is_empty() && out.parse_errors_total == 0 {
+		return None;
+	}
+	let mut message = if out.total_matches == 0 {
+		"No matches found".to_string()
+	} else {
+		format!(
+			"No more results ({} matches total; skip={skip} is past the end)",
+			out.total_matches
+		)
+	};
+	if !out.parse_errors.is_empty() {
+		message.push_str("\nParse issues:");
+		for error in &out.parse_errors {
+			message.push_str("\n- ");
+			message.push_str(error);
+		}
+		if out.parse_errors_total > out.parse_errors.len() {
+			message.push_str(&format!(
+				"\n({} more parse issues)",
+				out.parse_errors_total - out.parse_errors.len()
+			));
+		}
+	}
+	Some(message)
+}
+
+/// Append one root's model-visible section, keeping typed parse-issue
+/// diagnostics even when another root produced matches.
+fn push_root_section(sections: &mut Vec<String>, out: AstGrepOutput, skip: usize) {
+	if out.text.is_empty() {
+		if let Some(section) = parse_error_diagnostics(&out, skip) {
+			sections.push(section);
+		}
+	} else {
+		sections.push(out.text);
+	}
+}
 
 /// `ast_grep` tool: structural search via the `FileSearch` port (plain
 /// path adapted from crates/pi-agent/src/tools/ast_grep.rs run_ast_grep;
@@ -74,7 +118,6 @@ impl Tool for AstGrepTool {
 			let mut total_matches = 0usize;
 			let mut total_returned = 0usize;
 			let mut total_files_searched = 0usize;
-			let mut all_parse_errors: Vec<String> = Vec::new();
 			let mut total_parse_errors = 0usize;
 			let mut any_limit_reached = false;
 			let mut remaining_skip = skip;
@@ -83,6 +126,7 @@ impl Tool for AstGrepTool {
 				if remaining_limit == 0 {
 					break;
 				}
+				let root_skip = remaining_skip;
 				let out = ctx
 					.file_search
 					.ast_grep_text(
@@ -98,35 +142,18 @@ impl Tool for AstGrepTool {
 				total_files_searched += out.files_searched;
 				total_parse_errors += out.parse_errors_total;
 				any_limit_reached |= out.limit_reached;
-				all_parse_errors.extend(out.parse_errors.iter().cloned());
-				if !out.text.is_empty() {
-					sections.push(out.text);
-				}
 				remaining_skip = remaining_skip.saturating_sub(out.total_matches);
 				remaining_limit = remaining_limit.saturating_sub(out.matches_returned);
+				push_root_section(&mut sections, out, root_skip);
 			}
 			let text = if sections.is_empty() {
-				let mut message = if total_matches == 0 {
+				if total_matches == 0 {
 					"No matches found".to_string()
 				} else {
 					format!(
 						"No more results ({total_matches} matches total; skip={skip} is past the end)"
 					)
-				};
-				if !all_parse_errors.is_empty() {
-					message.push_str("\nParse issues:");
-					for error in &all_parse_errors {
-						message.push_str("\n- ");
-						message.push_str(error);
-					}
-					if total_parse_errors > all_parse_errors.len() {
-						message.push_str(&format!(
-							"\n({} more parse issues)",
-							total_parse_errors - all_parse_errors.len()
-						));
-					}
 				}
-				message
 			} else {
 				sections.join("\n")
 			};
@@ -141,5 +168,54 @@ impl Tool for AstGrepTool {
 			});
 			Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
 		})
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{parse_error_diagnostics, push_root_section};
+	use crate::ports::AstGrepOutput;
+
+	#[test]
+	fn clean_no_match_root_is_omitted() {
+		let out = AstGrepOutput::default();
+		assert_eq!(parse_error_diagnostics(&out, 0), None);
+		let mut sections = Vec::new();
+		push_root_section(&mut sections, out, 0);
+		assert!(sections.is_empty());
+	}
+
+	#[test]
+	fn parse_errors_survive_mixed_roots() {
+		let out = AstGrepOutput {
+			parse_errors:       vec!["bad.rs: parse error".to_string()],
+			parse_errors_total: 2,
+			..AstGrepOutput::default()
+		};
+		let text = parse_error_diagnostics(&out, 0).expect("diagnostic");
+		assert_eq!(
+			text,
+			"No matches found\nParse issues:\n- bad.rs: parse error\n(1 more parse issues)"
+		);
+		let mut sections = vec!["ok.rs:\n*1|hit".to_string()];
+		push_root_section(&mut sections, out, 0);
+		assert_eq!(sections.len(), 2);
+		assert_eq!(sections[1], text);
+	}
+
+	#[test]
+	fn skipped_matches_with_parse_errors_use_past_end_wording() {
+		let out = AstGrepOutput {
+			total_matches:      3,
+			parse_errors:       vec!["bad.rs: parse error".to_string()],
+			parse_errors_total: 1,
+			..AstGrepOutput::default()
+		};
+		assert_eq!(
+			parse_error_diagnostics(&out, 3).as_deref(),
+			Some(
+				"No more results (3 matches total; skip=3 is past the end)\nParse issues:\n- bad.rs: parse error"
+			)
+		);
 	}
 }

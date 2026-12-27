@@ -1201,13 +1201,13 @@ internal fun headerPartsPresentation(
     }
 }
 
-/** Skipped count shown in the grep header, derived from available data
- *  only: the engine grep tool ships no details totals (its result is
- *  plain text), so the count comes from trailer lines — `[N file(s)
- *  skipped: unreadable]`, the pi-agent parenthetical `No matches found
- *  (N file(s) skipped: …)`, and `Skipped missing paths: a, b`. A truncated
- *  match window (`[Search limit reached…]`) carries no numeric total,
- *  so it contributes nothing; 0 = segment omitted. */
+/** Skipped count shown in the grep header. Typed details totals ship with
+ *  grep/ast_grep results; this parser remains for legacy/raw text output and
+ *  derives the count from trailer lines — `[N file(s) skipped: unreadable]`,
+ *  the pi-agent parenthetical `No matches found (N file(s) skipped: …)`,
+ *  and `Skipped missing paths: a, b`. A truncated match window
+ *  (`[Search limit reached…]`) carries no numeric total, so it contributes
+ *  nothing; 0 = segment omitted. */
 internal fun grepSkippedCount(outputText: String): Int {
     var skipped = 0
     for (line in grepGroupsOf(outputText).trailer) {

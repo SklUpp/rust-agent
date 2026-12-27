@@ -83,6 +83,10 @@ impl Tool for GlobTool {
 				if files.len() >= limit {
 					break;
 				}
+				// Intentional over-fetch: ask for the global limit plus
+				// already-collected paths (at most < 3 * limit after clamping)
+				// so overlapping roots (e.g. "src;.") can still fill the budget
+				// after duplicates are removed below.
 				let found = ctx
 					.file_search
 					.list_files(
@@ -90,7 +94,7 @@ impl Tool for GlobTool {
 						root.as_deref(),
 						include_hidden,
 						gitignore,
-						limit - files.len(),
+						limit.saturating_add(files.len()),
 						ctx.cancel.clone(),
 					)
 					.await?;

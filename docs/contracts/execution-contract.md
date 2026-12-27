@@ -108,7 +108,7 @@ Edit, formatter и merge используют один контракт верс
 | `apply_patch` | Вариация `edit` для multi-file патча (не отдельная система); в UI отображается как `Edit` multi-file |
 | `bash` | Shell-команда в workspace с лимитами вывода |
 | `glob` | Поиск файлов по glob-паттерну; `details.count`/`details.limit`, глобальный лимит по всем корням (`;`-список) |
-| `grep` | Поиск по regex в обычных файлах; типизированный `GrepOutput`, глобальные `skip` (по совпадающим файлам) и `limit` по всем корням, `details` с `matches`/`matchingFiles`/`filesSearched`/`skippedUnreadable`/`oversizedFiles`/`cappedFiles`/`limitReached`/`outputTruncated`/`skip`/`limit` |
+| `grep` | Поиск по regex в обычных файлах; типизированный `GrepOutput`, глобальные `skip` (по совпадающим файлам) и `limit` по всем корням, `details` с `matches`/`matchingFiles`/`filesSearched`/`skippedUnreadable`/`oversizedFiles`/`cappedFiles`/`limitReached` (2000-file scan cap)/`outputTruncated`/`skip`/`limit` |
 | `ast_grep` | Структурный поиск по AST-паттернам; типизированный `AstGrepOutput`, глобальные `skip`/`limit` (окно 50) по всем корням, `details` с `totalMatches`/`matchesReturned`/`filesSearched`/`parseErrorsTotal`/`limitReached`/`skip` |
 | `todo` | Phased todo-список многошаговой работы |
 | `think` | Приватный scratchpad модели; в чате показывается компактной карточкой `Think` (иконка psychology), не смешивается с thinking-блоком агента |
