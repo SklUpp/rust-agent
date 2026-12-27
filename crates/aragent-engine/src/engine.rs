@@ -47,7 +47,7 @@ use crate::{
 	},
 	todo::*,
 	tools::{
-		StagedAstEdit, execute_todo_with_state, parse_ask_questions, prepare_call, shared_registry,
+		StagingStore, execute_todo_with_state, parse_ask_questions, prepare_call, shared_registry,
 	},
 	turn_loop::{AssistantOutcome, AttemptOutcome, BatchOutcome, TurnState},
 };
@@ -457,13 +457,15 @@ pub(crate) struct SessionActor {
 	ask: Arc<dyn AskPort>,
 	web_search: Arc<dyn WebSearchPort>,
 	eval_kernel: Option<Arc<dyn EvalKernelPort>>,
-	/// Staged ast_edit previews awaiting write xd://resolve|reject
+	/// Staged ast_edit preview batches awaiting write xd://resolve|reject
 	/// (session-scoped like the legacy PendingStore; newest applies first —
-	/// legacy `crates/pi-agent/src/tools/pending.rs:267,291-295`).
-	ast_pending: Arc<Mutex<Vec<StagedAstEdit>>>,
+	/// legacy `crates/pi-agent/src/tools/pending.rs:267,291-295`). Owned
+	/// behind the store's own mutex (D7 cap 4 + generation); re-initialized
+	/// here per actor and cleared on rewind.
+	staging_store: Arc<StagingStore>,
 	/// Per-session hashline clipboard registers (named `CUT … @name`
 	/// captures persist across calls; cleared on rewind with
-	/// `ast_pending`).
+	/// `staging_store`).
 	hashline_registers: Arc<Mutex<std::collections::BTreeMap<String, Vec<String>>>>,
 	pub(crate) sink: Arc<dyn EventSink>,
 	pub(crate) config: EngineConfig,
@@ -566,7 +568,7 @@ impl SessionActor {
 			ask: Arc::new(UnavailableAskPort),
 			web_search: Arc::new(UnavailableWebSearchPort),
 			eval_kernel: None,
-			ast_pending: Arc::new(Mutex::new(Vec::new())),
+			staging_store: Arc::new(StagingStore::new()),
 			hashline_registers: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
 			sink,
 			config,
@@ -856,11 +858,7 @@ impl SessionActor {
 		self.last_context = None;
 		self.compaction_in_flight = false;
 		self.compaction_cooldown_until = None;
-		self
-			.ast_pending
-			.lock()
-			.unwrap_or_else(std::sync::PoisonError::into_inner)
-			.clear();
+		self.staging_store.clear();
 		self
 			.hashline_registers
 			.lock()
@@ -2007,7 +2005,7 @@ impl SessionActor {
 		ctx.web_search = Arc::clone(&self.web_search);
 		ctx.eval_kernel = self.eval_kernel.clone();
 		ctx.todo_state = Arc::clone(&self.todo_phases);
-		ctx.ast_state = Arc::clone(&self.ast_pending);
+		ctx.staging_store = Arc::clone(&self.staging_store);
 		ctx.hashline_registers = Arc::clone(&self.hashline_registers);
 		ctx.edit_settings = EditSettings {
 			mode:               self.config.edit_mode,
@@ -2109,27 +2107,18 @@ impl SessionActor {
 /// silently authorize a nested `bash`. Observer `on_tool_result`
 /// does not fire for nested calls (their result is never journaled
 /// on its own; the outer `append_tool_result` fires it once), so no
-/// duplicate journal events arise. The sole exemption from hooks
-/// and the gate is the staged-preview resolution routed back as
-/// `ast_edit` with `op=resolve|reject` (the `xd://resolve`/
-/// `xd://reject` devices): applying/discarding an already-staged
-/// preview is the outer `write` call's own work, and the staged
-/// preview itself ran the gate when first created. Depth bounds
-/// recursion: each nesting level clones this invoker (same `Arc`
-/// pipeline, same captured `turn_id`) with `depth + 1`.
+/// duplicate journal events arise. There is no staged-preview
+/// exemption: `xd://resolve`/`xd://reject` never reach this invoker
+/// (the write tool handles them directly over the staging store),
+/// and every nested target that does arrive — including a nested
+/// `ast_edit` ops call — runs hooks and the policy/approval gate.
+/// Depth bounds recursion: each nesting level clones this invoker
+/// (same `Arc` pipeline, same captured `turn_id`) with `depth + 1`.
 struct ActorToolInvoker {
 	policy:   Arc<dyn Policy>,
 	approval: Arc<dyn ApprovalPort>,
 	hooks:    Arc<HookPipeline>,
 	turn_id:  String,
-}
-
-/// Whether `invoke(name, args)` is the internal staged-preview
-/// resolution (`write xd://resolve|reject` → `ast_edit` `op` args),
-/// exempt from the nested hook pass and policy/approval gate.
-fn is_staged_preview_resolution(name: &str, args: &Value) -> bool {
-	name == "ast_edit"
-		&& matches!(args.get("op").and_then(Value::as_str), Some("resolve" | "reject"))
 }
 
 impl ToolInvoker for ActorToolInvoker {
@@ -2148,7 +2137,6 @@ impl ToolInvoker for ActorToolInvoker {
 			if is_cancelled(&ctx.cancel) {
 				return Err(ApiError::cancelled());
 			}
-			let staged_preview = is_staged_preview_resolution(name, &args);
 			// Nested calls carry no id of their own: hooks and the
 			// approval prompt report the outer call's id.
 			let nested_call_id = ctx
@@ -2157,7 +2145,7 @@ impl ToolInvoker for ActorToolInvoker {
 				.or_else(|| ctx.parent_call_id.clone())
 				.unwrap_or_default();
 			let mut args = args;
-			if !staged_preview && self.hooks.has_tool_hooks() {
+			if self.hooks.has_tool_hooks() {
 				let decision = self.hooks.before_tool_call(&mut BeforeToolCall {
 					session_id: &ctx.session_id,
 					turn_id:    &self.turn_id,
@@ -2170,51 +2158,47 @@ impl ToolInvoker for ActorToolInvoker {
 				}
 			}
 			let prepared = prepare_call(name, &args, ctx.limits)?;
-			if !staged_preview {
-				match self.policy.evaluate(name, prepared.arguments()) {
-					PolicyAction::Deny => {
-						let message = match self.policy.denial_hint(name, prepared.arguments()) {
-							Some(hint) => format!("tool denied by policy: {hint}"),
-							None => "tool denied by policy".to_string(),
-						};
-						return Err(ApiError::new(ErrorCode::Denied, message));
-					},
-					PolicyAction::Ask => {
-						let prompt = ApprovalPrompt {
-							session_id: ctx.session_id.clone(),
-							call_id:    nested_call_id.clone(),
-							tool:       name.to_string(),
-							summary:    approval_prompt_text(name, prepared.arguments()),
-							arguments:  prepared.arguments().clone(),
-						};
-						match self.approval.request(prompt, ctx.cancel.clone()).await {
-							ApprovalDecision::Allow => {},
-							ApprovalDecision::Deny => {
-								return Err(ApiError::new(ErrorCode::Denied, "approval denied"));
-							},
-							ApprovalDecision::Cancelled => {
-								return Err(ApiError::cancelled());
-							},
-						}
-					},
-					PolicyAction::Allow => {},
-				}
+			match self.policy.evaluate(name, prepared.arguments()) {
+				PolicyAction::Deny => {
+					let message = match self.policy.denial_hint(name, prepared.arguments()) {
+						Some(hint) => format!("tool denied by policy: {hint}"),
+						None => "tool denied by policy".to_string(),
+					};
+					return Err(ApiError::new(ErrorCode::Denied, message));
+				},
+				PolicyAction::Ask => {
+					let prompt = ApprovalPrompt {
+						session_id: ctx.session_id.clone(),
+						call_id:    nested_call_id.clone(),
+						tool:       name.to_string(),
+						summary:    approval_prompt_text(name, prepared.arguments()),
+						arguments:  prepared.arguments().clone(),
+					};
+					match self.approval.request(prompt, ctx.cancel.clone()).await {
+						ApprovalDecision::Allow => {},
+						ApprovalDecision::Deny => {
+							return Err(ApiError::new(ErrorCode::Denied, "approval denied"));
+						},
+						ApprovalDecision::Cancelled => {
+							return Err(ApiError::cancelled());
+						},
+					}
+				},
+				PolicyAction::Allow => {},
 			}
 			let mut child = ctx.clone();
 			child.depth = ctx.depth + 1;
 			child.parent_call_id = ctx.call_id.clone().or_else(|| ctx.parent_call_id.clone());
 			child.progress = ToolProgress::noop();
 			let mut execution = prepared.execute(&child).await?;
-			if !staged_preview {
-				self.hooks.after_tool_call(&mut AfterToolCall {
-					session_id: &ctx.session_id,
-					turn_id:    &self.turn_id,
-					call_id:    &nested_call_id,
-					tool:       name,
-					arguments:  &args,
-					execution:  &mut execution,
-				});
-			}
+			self.hooks.after_tool_call(&mut AfterToolCall {
+				session_id: &ctx.session_id,
+				turn_id:    &self.turn_id,
+				call_id:    &nested_call_id,
+				tool:       name,
+				arguments:  &args,
+				execution:  &mut execution,
+			});
 			Ok(execution)
 		})
 	}
@@ -2302,21 +2286,16 @@ pub(crate) fn is_shared_tool(name: &str) -> bool {
 	)
 }
 
-/// Depth-0 preparation preserving the historical error ordering
-/// exactly: unknown tool, then non-object arguments, then the
-/// internal `ast_edit` `op` rejection (depth-0 only; the nested
-/// `xd://` invoker prepares through `prepare_call` directly, which
-/// allows the op form), then the tool's own validation inside
-/// `prepare_call`.
+/// Depth-0 preparation preserving the historical error ordering:
+/// unknown tool, then non-object arguments, then the tool's own
+/// validation inside `prepare_call`. There is no internal `ast_edit`
+/// `{op}` form to reject specially anymore — `op` fails `ast_edit`'s
+/// closed-schema validation like any other unknown key, at every
+/// depth; staged batches resolve via `write xd://resolve|reject`.
 fn prepare_depth0_call(name: &str, args: &Value, config: &EngineConfig) -> Result<ValidatedCall> {
 	ensure_known_tool(name)?;
 	if !args.is_object() {
 		return Err(ApiError::invalid_request("tool arguments must be an object"));
-	}
-	if name == "ast_edit" && args.get("op").is_some() {
-		return Err(ApiError::invalid_request(
-			"\"op\" is internal: resolve staged edits via write xd://resolve",
-		));
 	}
 	prepare_call(name, args, config.tool_limits())
 }
@@ -4486,7 +4465,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn xd_dispatch_allow_passes_and_resolve_is_exempt() {
+	async fn xd_dispatch_allow_passes_and_resolve_skips_invoker() {
 		// Allow: nested bash executes under AllowPolicy.
 		let mut actor = xd_actor(Arc::new(AllowPolicy), Arc::new(AllowApproval));
 		let (_tx, cancel) = watch::channel(false);
@@ -4500,8 +4479,10 @@ mod tests {
 			.await
 			.expect("allowed nested bash");
 		assert!(allowed.ok, "allowed nested bash runs: {allowed:?}");
-		// Exemption: a deny-everything policy still cannot block
-		// xd://resolve for an already-staged preview.
+		// Direct device handling: xd://resolve never reaches the
+		// nested invoker, so a deny-everything policy (which gates
+		// nested targets) cannot block resolving an already-staged
+		// preview the outer write call was allowed to perform.
 		struct DenyAll;
 		impl Policy for DenyAll {
 			fn evaluate(&self, _tool: &str, _args: &Value) -> PolicyAction {
@@ -4528,7 +4509,7 @@ mod tests {
 				"",
 			)
 			.await
-			.expect("resolve exempt from nested gate");
+			.expect("resolve handled directly by write tool");
 		assert!(resolved.ok, "resolve succeeds despite deny-all: {resolved:?}");
 	}
 
@@ -4549,9 +4530,10 @@ mod tests {
 			}),
 		);
 		let (_tx, cancel) = watch::channel(false);
-		// The `ops` form is not the exempt staged-preview resolution
-		// (`op=resolve|reject` via xd://resolve): under DenyAll the
-		// nested gate blocks it before anything is staged.
+		// The nested `ops` form goes through the invoker gate: under
+		// DenyAll it is blocked before anything is staged. (There is
+		// no `op` form anymore; xd://resolve is handled directly by
+		// the write tool and never arrives here.)
 		let error = actor
 			.execute_tool_inner(
 				"write",
@@ -4562,12 +4544,9 @@ mod tests {
 			.await
 			.expect_err("deny-all must block nested ast_edit ops");
 		assert_eq!(error.code, ErrorCode::Denied, "denied nested ast_edit: {error:?}");
-		assert!(
-			actor.ast_pending.lock().expect("ast_pending").is_empty(),
-			"denied ast_edit stages nothing"
-		);
-		// A non-resolve `op` is not exempt either: ast_edit validation
-		// rejects any op other than resolve/reject before staging.
+		assert!(actor.staging_store.is_empty(), "denied ast_edit stages nothing");
+		// The removed internal `op` form fails ast_edit's closed
+		// schema validation (unknown key) before staging anything.
 		let error = actor
 			.execute_tool_inner(
 				"write",
@@ -4578,10 +4557,7 @@ mod tests {
 			.await
 			.expect_err("non-resolve op must not stage");
 		assert_eq!(error.code, ErrorCode::InvalidRequest, "non-resolve op rejected: {error:?}");
-		assert!(
-			actor.ast_pending.lock().expect("ast_pending").is_empty(),
-			"non-resolve op stages nothing"
-		);
+		assert!(actor.staging_store.is_empty(), "op-form ast_edit stages nothing");
 		assert!(prompts.lock().expect("prompts").is_empty(), "deny policy never prompts");
 	}
 
@@ -4650,7 +4626,7 @@ mod tests {
 			.execute_tool_inner("ast_edit", &stage("baz", "qux", "b.txt"), &cancel, "")
 			.await
 			.expect("stage b");
-		assert_eq!(actor.ast_pending.lock().unwrap().len(), 2);
+		assert_eq!(actor.staging_store.len(), 2);
 		// Resolve applies the newest (b) first, not the oldest staged (a).
 		let resolved = actor
 			.execute_tool_inner(
@@ -4668,13 +4644,13 @@ mod tests {
 			"foo",
 			"older preview still staged"
 		);
-		assert_eq!(actor.ast_pending.lock().unwrap().len(), 1);
+		assert_eq!(actor.staging_store.len(), 1);
 		let rejected = actor
 			.execute_tool_inner("write", &json!({"path": "xd://reject", "content": "no"}), &cancel, "")
 			.await
 			.expect("reject");
 		assert!(rejected.ok);
-		assert_eq!(actor.ast_pending.lock().unwrap().len(), 0);
+		assert_eq!(actor.staging_store.len(), 0);
 		// Reject with an empty queue succeeds (legacy pending.rs).
 		let rejected_empty = actor
 			.execute_tool_inner("write", &json!({"path": "xd://reject", "content": ""}), &cancel, "")
@@ -4724,9 +4700,9 @@ mod tests {
 		assert!(!partial.ok, "partial apply fails: {partial:?}");
 		assert_eq!(workspace.files.lock().expect("files")["a.txt"], "bar");
 		assert_eq!(workspace.files.lock().expect("files")["b.txt"], "foo");
-		assert_eq!(actor.ast_pending.lock().unwrap().len(), 1, "failed preview retained");
-		assert_eq!(actor.ast_pending.lock().unwrap()[0].files.len(), 1, "only failed file retained");
-		assert_eq!(actor.ast_pending.lock().unwrap()[0].files[0].path, "b.txt");
+		assert_eq!(actor.staging_store.len(), 1, "failed preview retained");
+		assert_eq!(actor.staging_store.snapshot()[0].files.len(), 1, "only failed file retained");
+		assert_eq!(actor.staging_store.snapshot()[0].files[0].path, "b.txt");
 		workspace.write_failures.lock().expect("failures").clear();
 		let retried = actor
 			.execute_tool_inner(
@@ -4739,7 +4715,123 @@ mod tests {
 			.expect("retry resolve");
 		assert!(retried.ok, "retry ok: {retried:?}");
 		assert_eq!(workspace.files.lock().expect("files")["b.txt"], "bar");
-		assert!(actor.ast_pending.lock().unwrap().is_empty());
+		assert!(actor.staging_store.is_empty());
+	}
+
+	#[tokio::test]
+	async fn staging_store_cap_four_evicts_oldest_and_generation_grows() {
+		let initial: HashMap<String, String> =
+			[("a.txt".to_string(), "foo".to_string())].into_iter().collect();
+		let workspace = Arc::new(MemoryWorkspace {
+			files:          Mutex::new(initial.clone()),
+			external:       Vec::new(),
+			write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
+			removed_files:  Arc::new(Mutex::new(Vec::new())),
+		});
+		let file_search = Arc::new(MemoryFileSearch { files: Mutex::new(initial) });
+		let mut actor = batch_a_actor(workspace.clone(), Arc::new(MemoryShell), file_search);
+		let (_tx, cancel) = watch::channel(false);
+		assert_eq!(actor.staging_store.generation(), 0, "fresh actor store starts at 0");
+		for _ in 0..5 {
+			actor
+				.execute_tool_inner(
+					"ast_edit",
+					&json!({"ops": [{"pat": "foo", "out": "bar"}], "paths": ["a.txt"]}),
+					&cancel,
+					"",
+				)
+				.await
+				.expect("stage preview");
+		}
+		assert_eq!(actor.staging_store.len(), 4, "cap 4 after five stages");
+		assert_eq!(actor.staging_store.generation(), 5, "each stage bumps generation");
+		let generations: Vec<u64> =
+			actor.staging_store.snapshot().iter().map(|batch| batch.generation).collect();
+		assert_eq!(generations, [2, 3, 4, 5], "oldest (generation 1) evicted");
+		// Reject pops the newest and bumps; resolve applies the next
+		// newest (still fresh: staging never wrote) and bumps again.
+		let rejected = actor
+			.execute_tool_inner("write", &json!({"path": "xd://reject", "content": "no"}), &cancel, "")
+			.await
+			.expect("reject newest");
+		assert!(rejected.ok, "reject ok: {rejected:?}");
+		assert_eq!(actor.staging_store.generation(), 6, "reject pop bumps generation");
+		assert_eq!(actor.staging_store.len(), 3);
+		let resolved = actor
+			.execute_tool_inner("write", &json!({"path": "xd://resolve", "content": "go"}), &cancel, "")
+			.await
+			.expect("resolve newest remaining");
+		assert!(resolved.ok, "resolve ok: {resolved:?}");
+		assert_eq!(actor.staging_store.generation(), 7, "resolve finish bumps generation");
+		assert_eq!(actor.staging_store.len(), 2);
+		assert_eq!(workspace.files.lock().expect("files")["a.txt"], "bar");
+	}
+
+	#[tokio::test]
+	async fn rewind_clears_staging_store_and_hashline_registers() {
+		let events = Arc::new(Mutex::new(Vec::new()));
+		let mut actor = SessionActor::new(
+			"s-rewind-staging".to_string(),
+			Box::new(MemoryWriter { events: Arc::clone(&events), seq: 0 }),
+			Vec::new(),
+			HashMap::new(),
+			None,
+			Vec::new(),
+			Arc::new(ScriptedModel {
+				responses: Mutex::new(std::collections::VecDeque::new()),
+				requests:  Arc::new(Mutex::new(Vec::new())),
+			}),
+			Arc::new(MemoryWorkspace::default()),
+			"test".to_string(),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::new(Mutex::new(Vec::new())) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+			Arc::new(std::sync::RwLock::new(HashMap::new())),
+			Arc::new(Mutex::new(None)),
+		);
+		actor
+			.writer
+			.append(EventKind::UserMessage {
+				turn_id: "t1".to_string(),
+				data:    UserMessageData {
+					text:        "hello".to_string(),
+					prompt_id:   Some("p1".to_string()),
+					attachments: Vec::new(),
+				},
+			})
+			.await
+			.expect("append user event");
+		actor.staging_store.stage(
+			"label".to_string(),
+			vec![crate::tools::ByteEdit {
+				path:         "a.txt".to_string(),
+				base_hash:    crate::ports::stable_text_hash("foo"),
+				before:       "foo".to_string(),
+				after:        "bar".to_string(),
+				replacements: 1,
+			}],
+		);
+		actor
+			.hashline_registers
+			.lock()
+			.expect("registers")
+			.insert("x".to_string(), vec!["line".to_string()]);
+		assert_eq!(actor.staging_store.len(), 1);
+		let generation_before = actor.staging_store.generation();
+		let text = actor.apply_rewind(1).await.expect("rewind to the user message");
+		assert_eq!(text, "hello");
+		assert!(actor.staging_store.is_empty(), "rewind clears staged batches");
+		assert!(
+			actor.staging_store.generation() > generation_before,
+			"rewind clear bumps generation so in-flight resolves cannot resurrect"
+		);
+		assert!(
+			actor.hashline_registers.lock().expect("registers").is_empty(),
+			"rewind clears hashline registers alongside staging"
+		);
 	}
 
 	#[tokio::test]
@@ -5065,7 +5157,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn ast_edit_resolve_rechecks_hash_per_file_and_applies_the_rest() {
+	async fn ast_edit_resolve_d7_stale_batch_writes_zero_files() {
 		let initial: HashMap<String, String> =
 			[("a.txt".to_string(), "foo".to_string()), ("b.txt".to_string(), "foo".to_string())]
 				.into_iter()
@@ -5088,8 +5180,11 @@ mod tests {
 			)
 			.await
 			.expect("stage both");
-		// b.txt changes between preview and resolve (TOCTOU): only b is
-		// retained as failed; a still applies.
+		let generation_after_stage = actor.staging_store.generation();
+		// b.txt changes between preview and resolve: D7 stops the whole
+		// batch — ZERO files are written (a.txt stays at its preview
+		// bytes too), the batch remains pending untouched, and the
+		// failure is a real Conflict.
 		workspace
 			.files
 			.lock()
@@ -5104,22 +5199,41 @@ mod tests {
 			)
 			.await
 			.expect("resolve");
-		assert!(!resolved.ok, "stale file makes apply partial: {resolved:?}");
-		assert_eq!(workspace.files.lock().expect("files")["a.txt"], "bar", "fresh file applied");
+		assert!(!resolved.ok, "stale batch must fail: {resolved:?}");
+		assert_eq!(
+			resolved.error.expect("conflict error").code,
+			ErrorCode::Conflict,
+			"D7 stale resolve reports Conflict"
+		);
+		assert_eq!(
+			workspace.files.lock().expect("files")["a.txt"],
+			"foo",
+			"D7: fresh file NOT written when a sibling is stale"
+		);
 		assert_eq!(
 			workspace.files.lock().expect("files")["b.txt"],
 			"changed",
 			"stale file untouched"
 		);
-		assert_eq!(actor.ast_pending.lock().unwrap().len(), 1, "preview retained");
+		assert_eq!(actor.staging_store.len(), 1, "whole batch retained");
 		assert_eq!(
-			actor.ast_pending.lock().unwrap()[0].files.len(),
-			1,
-			"only the stale file retained"
+			actor.staging_store.snapshot()[0].files.len(),
+			2,
+			"both files retained untouched"
 		);
-		assert_eq!(actor.ast_pending.lock().unwrap()[0].files[0].path, "b.txt");
+		assert_eq!(
+			actor.staging_store.generation(),
+			generation_after_stage,
+			"stale resolve does not bump/mutate the store"
+		);
+		let details = resolved.details.expect("resolve details");
+		assert_eq!(details["action"], "apply");
+		assert_eq!(details["applied"], json!([]));
+		assert_eq!(details["pending"], true);
+		assert_eq!(details["retained"], true);
 		let content = resolved.content.expect("content");
 		assert!(content.contains("changed since preview"), "stale reason named: {content}");
+		assert!(content.contains("no files were written"), "zero-write outcome named: {content}");
 	}
 
 	async fn wait_for_completed(events: &Arc<Mutex<Vec<AgentEvent>>>, count: usize) {

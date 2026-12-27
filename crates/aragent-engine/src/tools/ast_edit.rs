@@ -12,33 +12,163 @@ use crate::{
 	},
 };
 
-/// One staged ast_edit file awaiting `write xd://resolve` (legacy
-/// PendingStore/staged_ops shape, crates/pi-agent/src/tools/pending.rs:1-12):
-/// the preview-time content hash gates the apply.
+/// Maximum staged batches retained per session (PR 2.4 D7): staging a
+/// further batch drops the oldest so a long session cannot accumulate
+/// unbounded before/after text in memory.
+pub(crate) const STAGING_STORE_CAP: usize = 4;
+
+/// One staged file rewrite awaiting `write xd://resolve`: `base_hash`
+/// is the preview-time content hash (`AstEditFilePreview.before_hash`,
+/// see [`crate::ports::stable_text_hash`]) gating the apply.
 #[derive(Debug, Clone)]
-pub(crate) struct StagedAstEditFile {
-	pub(crate) path: String,
-	pub(crate) before_hash: u64,
-	pub(crate) before: String,
-	pub(crate) after: String,
-	pub(crate) replacements: u32,
+pub struct ByteEdit {
+	pub path: String,
+	pub base_hash: u64,
+	pub before: String,
+	pub after: String,
+	pub replacements: u32,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct StagedAstEdit {
-	pub(crate) label: String,
-	pub(crate) files: Vec<StagedAstEditFile>,
+impl ByteEdit {
+	/// Compatibility alias for the preview-time hash name.
+	#[must_use]
+	pub fn before_hash(&self) -> u64 {
+		self.base_hash
+	}
 }
 
-/// Slice-2 caps (OMP/legacy schemas carry no explicit ceilings).
-const MAX_AST_EDIT_OPS: usize = 16;
-const MAX_AST_EDIT_PATHS: usize = 64;
+/// One staged preview batch (legacy PendingStore shape,
+/// crates/pi-agent/src/tools/pending.rs): newest applies first.
+#[derive(Debug, Clone)]
+pub struct StagedBatch {
+	pub label: String,
+	pub files: Vec<ByteEdit>,
+	/// Store generation assigned when this batch was staged.
+	pub generation: u64,
+}
+
+#[derive(Debug)]
+struct StagingInner {
+	stack:      Vec<StagedBatch>,
+	generation: u64,
+}
+
+/// Session-scoped staging stack for ast_edit previews (D7): cap
+/// [`STAGING_STORE_CAP`] with oldest-first eviction, plus a monotonic
+/// `generation` bumped on every stage/pop/clear/finish so a
+/// resolve/reject already in flight cannot resurrect or clobber a
+/// batch staged (or cleared by a rewind) after it started. The store
+/// owns its mutex; callers hold only the `Arc`.
+#[derive(Debug)]
+pub struct StagingStore {
+	inner: Mutex<StagingInner>,
+}
+
+impl Default for StagingStore {
+	fn default() -> Self {
+		Self::new()
+	}
+}
+
+impl StagingStore {
+	#[must_use]
+	pub fn new() -> Self {
+		Self { inner: Mutex::new(StagingInner { stack: Vec::new(), generation: 0 }) }
+	}
+
+	fn lock(&self) -> std::sync::MutexGuard<'_, StagingInner> {
+		self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+	}
+
+	/// Current monotonic generation (bumped on stage/pop/clear/finish).
+	#[must_use]
+	pub fn generation(&self) -> u64 {
+		self.lock().generation
+	}
+
+	#[must_use]
+	pub fn len(&self) -> usize {
+		self.lock().stack.len()
+	}
+
+	#[must_use]
+	pub fn is_empty(&self) -> bool {
+		self.len() == 0
+	}
+
+	/// Oldest-first snapshot of the staged stack (test/diagnostic seam).
+	#[must_use]
+	pub fn snapshot(&self) -> Vec<StagedBatch> {
+		self.lock().stack.clone()
+	}
+
+	/// Newest batch plus the generation captured atomically with it:
+	/// the pair a resolve compares against when finishing.
+	#[must_use]
+	pub fn newest_with_generation(&self) -> (Option<StagedBatch>, u64) {
+		let guard = self.lock();
+		(guard.stack.last().cloned(), guard.generation)
+	}
+
+	/// Push a batch, dropping oldest batches past the cap. Returns the
+	/// new store generation (also the batch's `generation`).
+	pub fn stage(&self, label: String, files: Vec<ByteEdit>) -> u64 {
+		let mut inner = self.lock();
+		inner.generation = inner.generation.saturating_add(1);
+		let generation = inner.generation;
+		inner.stack.push(StagedBatch { label, files, generation });
+		while inner.stack.len() > STAGING_STORE_CAP {
+			inner.stack.remove(0);
+		}
+		generation
+	}
+
+	/// Atomically pop the newest batch, returning it with the
+	/// generation captured before the pop (the reject path).
+	pub fn take_newest(&self) -> (Option<StagedBatch>, u64) {
+		let mut inner = self.lock();
+		let generation = inner.generation;
+		let popped = inner.stack.pop();
+		if popped.is_some() {
+			inner.generation = inner.generation.saturating_add(1);
+		}
+		(popped, generation)
+	}
+
+	/// Finish a resolve that started at `started_generation`: only if
+	/// no stage/pop/clear intervened, pop the batch (no failures) or
+	/// replace its files with the failed/unwritten remainder. Returns
+	/// whether the store was mutated; `false` means the batch was
+	/// superseded mid-apply and nothing is resurrected.
+	pub fn finish_resolve(&self, started_generation: u64, failed_files: Vec<ByteEdit>) -> bool {
+		let mut inner = self.lock();
+		if inner.generation != started_generation || inner.stack.is_empty() {
+			return false;
+		}
+		if failed_files.is_empty() {
+			inner.stack.pop();
+		} else if let Some(top) = inner.stack.last_mut() {
+			top.files = failed_files;
+		} else {
+			return false;
+		}
+		inner.generation = inner.generation.saturating_add(1);
+		true
+	}
+
+	/// Drop every staged batch (rewind reset); always bumps generation
+	/// so an in-flight resolve/reject finishing afterwards is a no-op.
+	pub fn clear(&self) {
+		let mut inner = self.lock();
+		inner.stack.clear();
+		inner.generation = inner.generation.saturating_add(1);
+	}
+}
 
 /// `ast_edit` tool: dry-run preview staged in-session; applying happens
-/// through `write xd://resolve` (routed back here by the write tool's
-/// generic device dispatch with `{"op": "resolve"|"reject", "reason"}`),
-/// discarding through `xd://reject`.
-pub struct AstEditTool;
+/// through `write xd://resolve`, discarding through `xd://reject`
+/// (both handled directly by the write tool over the staging store —
+/// there is no internal `ast_edit {op}` form).
 
 impl Tool for AstEditTool {
 	fn name(&self) -> &str {
@@ -92,23 +222,9 @@ impl Tool for AstEditTool {
 	}
 
 	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {
-		// Staged-preview resolution routed through xd:// dispatch
-		// (`write xd://resolve|reject` → ast_edit `op` args): validate
-		// that internal shape; direct calls keep ops/paths rules.
-		// Depth-0 direct calls never reach policy with this shape: the
-		// engine's depth-0 preparation (`prepare_depth0_call`) rejects
-		// `op` before the policy gate, while nested invoker calls
-		// dispatch straight to this `validate`.
-		if let Some(op) = args.get("op").and_then(Value::as_str) {
-			ensure_only_keys(args, &["op", "reason"])?;
-			if !matches!(op, "resolve" | "reject") {
-				return Err(ApiError::invalid_request("\"op\" must be resolve or reject"));
-			}
-			let _ = args.get("reason").and_then(Value::as_str).ok_or_else(|| {
-				ApiError::invalid_request("\"reason\" must be a string")
-			})?;
-			return Ok(());
-		}
+		// No internal `{op}` form: resolution goes through the write
+		// tool's xd://resolve|reject devices directly, so an `op` key
+		// here is simply an unknown key rejected by the closed schema.
 		ensure_only_keys(args, &["ops", "paths"])?;
 		let _ = parse_ast_edit_ops(args)?;
 		let _ = parse_ast_edit_paths(args)?;
@@ -124,37 +240,10 @@ impl Tool for AstEditTool {
 			if is_cancelled(&ctx.cancel) {
 				return Err(ApiError::cancelled());
 			}
-			// Internal staged-op shape is only reachable via the write
-			// tool's xd:// dispatch (depth ≥ 1, where the outer write
-			// already passed policy/approval). A direct depth-0 call
-			// must not apply/reject staged edits behind that gate.
-			if ctx.depth == 0 && args.get("op").is_some() {
-				return Err(ApiError::invalid_request(
-					"\"op\" is internal: resolve staged edits via write xd://resolve",
-				));
-			}
-			// Staged-op routing (xd://resolve|reject via the write
-			// tool's generic dispatch): handled here over ast_state.
-			match args.get("op").and_then(Value::as_str) {
-				Some("resolve") => {
-					let reason = args.get("reason").and_then(Value::as_str).unwrap_or("");
-					return execute_ast_edit_resolve(ctx, reason).await;
-				},
-				Some("reject") => {
-					let reason = args.get("reason").and_then(Value::as_str).unwrap_or("");
-					return Ok(execute_ast_edit_reject(&ctx.ast_state, reason));
-				},
-				Some(other) => {
-					return Err(ApiError::invalid_request(format!(
-						"\"op\" must be resolve or reject, got {other:?}"
-					)));
-				},
-				None => {},
-			}
 			let ops = parse_ast_edit_ops(&args)?;
 			let paths = parse_ast_edit_paths(&args)?;
 			let preview = ctx.file_search.ast_edit_preview(&ops, &paths, ctx.cancel.clone()).await?;
-			Ok(stage_ast_edit(&ctx.ast_state, preview, ctx.limits.max_output_bytes))
+			Ok(stage_ast_edit(&ctx.staging_store, preview, ctx.limits.max_output_bytes))
 		})
 	}
 }
@@ -164,7 +253,7 @@ impl Tool for AstEditTool {
 /// crates/pi-agent/src/tools/ast_edit.rs:60-66,814-859 narrowed: no
 /// hashline tags). An unchanged preview stages nothing.
 fn stage_ast_edit(
-	state: &Mutex<Vec<StagedAstEdit>>,
+	store: &StagingStore,
 	preview: AstEditPreview,
 	max: usize,
 ) -> ToolExecution {
@@ -211,9 +300,9 @@ fn stage_ast_edit(
 		if !file_diff.is_empty() {
 			diff_parts.push(format!("{}\n{file_diff}", file.path));
 		}
-		staged_files.push(StagedAstEditFile {
+		staged_files.push(ByteEdit {
 			path: file.path.clone(),
-			before_hash: file.before_hash,
+			base_hash: file.before_hash,
 			before: file.before.clone(),
 			after: file.after.clone(),
 			replacements: file.replacements,
@@ -232,37 +321,79 @@ fn stage_ast_edit(
 			lines.push(format!("- {error}"));
 		}
 	}
-	state
-		.lock()
-		.unwrap_or_else(std::sync::PoisonError::into_inner)
-		.push(StagedAstEdit { label, files: staged_files });
+	let generation = store.stage(label, staged_files);
+	details["generation"] = json!(generation);
+	details["pending"] = json!(true);
 	let (content, truncated) = truncate_head(&lines.join("\n"), max);
 	ToolExecution::success(content, truncated).with_details(Some(details))
 }
 
-fn execute_ast_edit_reject(state: &Mutex<Vec<StagedAstEdit>>, reason: &str) -> ToolExecution {
-	// Legacy pending.rs reject: discard the newest staged preview;
-	// with nothing pending this succeeds (the requested end-state
-	// already holds) instead of erroring.
+/// Symmetric details shape for staged-batch resolution: resolve and
+/// reject both report the action taken, what applied/discarded, any
+/// failures, whether a batch remains pending, its label, the caller's
+/// reason, and the store generation captured when the call started.
+/// (`label` is `null` when nothing was staged.)
+fn staged_details(
+	action: &str,
+	applied: &[String],
+	failed: &[String],
+	retained: bool,
+	discarded: bool,
+	label: Option<&str>,
+	reason: &str,
+	generation: u64,
+) -> Value {
+	json!({
+		"action": action,
+		"applied": applied,
+		"failed": failed,
+		"retained": retained,
+		"pending": retained,
+		"discarded": discarded,
+		"label": label,
+		"reason": reason,
+		"generation": generation,
+	})
+}
+
+/// Discard the newest staged batch (legacy pending.rs reject): with
+/// nothing pending this succeeds (the requested end-state already
+/// holds) instead of erroring. Called directly by the write tool for
+/// `xd://reject`; the generation is captured atomically with the pop.
+pub(crate) fn execute_ast_edit_reject(store: &StagingStore, reason: &str) -> ToolExecution {
 	let reason = reason.trim();
-	let staged = state
-		.lock()
-		.unwrap_or_else(std::sync::PoisonError::into_inner)
-		.pop();
+	let (staged, generation) = store.take_newest();
 	let Some(staged) = staged else {
 		return ToolExecution::success(
 			"Nothing to reject; no pending action remains.".to_string(),
 			false,
 		)
-		.with_details(Some(json!({"discarded": false, "action": "discard", "reason": reason})));
+		.with_details(Some(staged_details(
+			"discard",
+			&[],
+			&[],
+			false,
+			false,
+			None,
+			reason,
+			generation,
+		)));
 	};
 	let content = if reason.is_empty() {
 		format!("Discarded: {}.", staged.label)
 	} else {
 		format!("Discarded: {}. Reason: {reason}", staged.label)
 	};
-	ToolExecution::success(content, false)
-		.with_details(Some(json!({"discarded": true, "label": staged.label})))
+	ToolExecution::success(content, false).with_details(Some(staged_details(
+		"discard",
+		&[],
+		&[],
+		false,
+		true,
+		Some(&staged.label),
+		reason,
+		generation,
+	)))
 }
 
 /// Outcome of re-verifying one staged file at resolve time.
@@ -288,18 +419,25 @@ fn classify_resolve_read(read: Result<BoundedFile, ApiError>, before_hash: u64) 
 	}
 }
 
-/// Apply the newest staged preview (legacy pending.rs resolve,
-/// crates/pi-agent/src/tools/pending.rs:267-295): each file's hash is
-/// re-verified immediately before that file is written (TOCTOU); a
-/// stale file is retained as failed while the others proceed. A
-/// failure mid-apply is reported as a partial apply (never a
-/// transaction) and the failed files stay pending for retry or a
-/// later reject.
-async fn execute_ast_edit_resolve(ctx: &ToolContext<'_>, reason: &str) -> Result<ToolExecution> {
-	let staged = {
-		let guard = ctx.ast_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-		guard.last().cloned()
-	};
+/// Apply the newest staged batch (D7 stop-on-stale; legacy
+/// pending.rs resolve, crates/pi-agent/src/tools/pending.rs:267-295):
+/// BEFORE any disk write, every batch file is re-read bounded and
+/// hash-checked against its preview-time `base_hash`. If any file is
+/// not fresh (stale, too large, or unreadable), ZERO files are
+/// written, the whole batch stays pending untouched, and the result
+/// is a real `Conflict` failure. Only an all-fresh batch is written;
+/// a write failure mid-apply then retains just the failed/unwritten
+/// remainder (applies are never transactions). Cancellation aborts
+/// with the staged state untouched; the store generation captured at
+/// start guards the finish so a batch staged/cleared meanwhile is
+/// never clobbered or resurrected. Called directly by the write tool
+/// for `xd://resolve`.
+pub(crate) async fn execute_ast_edit_resolve(
+	ctx: &ToolContext<'_>,
+	reason: &str,
+) -> Result<ToolExecution> {
+	let reason = reason.trim();
+	let (staged, started_generation) = ctx.staging_store.newest_with_generation();
 	let Some(staged) = staged else {
 		return Ok(ToolExecution {
 			ok: false,
@@ -308,41 +446,40 @@ async fn execute_ast_edit_resolve(ctx: &ToolContext<'_>, reason: &str) -> Result
 			truncated: false,
 			edit_context_before: None,
 			edit_context_after: None,
-			details: None,
+			details: Some(staged_details(
+				"apply",
+				&[],
+				&[],
+				false,
+				false,
+				None,
+				reason,
+				started_generation,
+			)),
 			duration_ms: None,
 		});
 	};
-	let mut applied: Vec<String> = Vec::new();
-	let mut diff_parts: Vec<String> = Vec::new();
-	let mut failed: Vec<String> = Vec::new();
-	let mut failed_files: Vec<StagedAstEditFile> = Vec::new();
+	// D7 pre-check: read and hash ALL batch files before the first
+	// write; collect every non-fresh file so the failure names them
+	// all, and write nothing if the list is non-empty.
+	let mut stale_failed: Vec<String> = Vec::new();
 	for file in &staged.files {
 		if is_cancelled(&ctx.cancel) {
 			return Err(ApiError::cancelled());
 		}
-		// Re-verify this file's hash immediately before writing it:
-		// a change since the preview makes only this file
-		// failed/retained; the rest still proceed. Cancellation is
-		// never reported as stale — it aborts the apply (the staged
-		// state is left untouched, so already-applied files read as
-		// stale on a later retry; applies are never transactions).
 		match classify_resolve_read(
 			ctx.workspace.read_whole_cancelled(&file.path, ctx.cancel.clone()).await,
-			file.before_hash,
+			file.before_hash(),
 		) {
 			ResolveRead::Fresh => {},
 			ResolveRead::Stale => {
-				failed.push(format!("{}: changed since preview (stale)", file.path));
-				failed_files.push(file.clone());
-				continue;
+				stale_failed.push(format!("{}: changed since preview (stale)", file.path));
 			},
 			ResolveRead::TooLarge(limit) => {
-				failed.push(format!(
+				stale_failed.push(format!(
 					"{}: too large to verify against preview (>{limit} bytes)",
 					file.path
 				));
-				failed_files.push(file.clone());
-				continue;
 			},
 			ResolveRead::Failed(error) => {
 				if error.code == ErrorCode::Cancelled || is_cancelled(&ctx.cancel) {
@@ -352,10 +489,47 @@ async fn execute_ast_edit_resolve(ctx: &ToolContext<'_>, reason: &str) -> Result
 						error
 					});
 				}
-				failed.push(format!("{}: unreadable since preview ({error})", file.path));
-				failed_files.push(file.clone());
-				continue;
+				stale_failed.push(format!("{}: unreadable since preview ({error})", file.path));
 			},
+		}
+	}
+	if !stale_failed.is_empty() {
+		let joined = stale_failed.join("; ");
+		let content = format!(
+			"Staged batch is stale \u{2014} no files were written: {joined}. The staged batch \
+			 remains pending; retry with xd://resolve or discard with xd://reject."
+		);
+		return Ok(ToolExecution {
+			ok: false,
+			content: Some(content),
+			error: Some(ApiError::conflict(format!(
+				"staged ast_edit batch is stale: {joined}"
+			))),
+			truncated: false,
+			edit_context_before: None,
+			edit_context_after: None,
+			details: Some(staged_details(
+				"apply",
+				&[],
+				&stale_failed,
+				true,
+				false,
+				Some(&staged.label),
+				reason,
+				started_generation,
+			)),
+			duration_ms: None,
+		});
+	}
+	// All fresh: write the batch. A write failure retains the failed
+	// file plus every not-yet-attempted file (applied files are done).
+	let mut applied: Vec<String> = Vec::new();
+	let mut diff_parts: Vec<String> = Vec::new();
+	let mut failed: Vec<String> = Vec::new();
+	let mut failed_files: Vec<ByteEdit> = Vec::new();
+	for (index, file) in staged.files.iter().enumerate() {
+		if is_cancelled(&ctx.cancel) {
+			return Err(ApiError::cancelled());
 		}
 		match ctx.workspace.write_text_cancelled(&file.path, &file.after, ctx.cancel.clone()).await {
 			Ok(()) => {
@@ -371,19 +545,13 @@ async fn execute_ast_edit_resolve(ctx: &ToolContext<'_>, reason: &str) -> Result
 				}
 				failed.push(format!("{}: {error}", file.path));
 				failed_files.push(file.clone());
+				failed_files.extend(staged.files[index + 1..].iter().cloned());
+				break;
 			},
 		}
 	}
-	{
-		let mut guard = ctx.ast_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-		if failed_files.is_empty() {
-			guard.pop();
-		} else if let Some(pending) = guard.last_mut() {
-			// Applied files are done; only the failed remainder stays staged.
-			pending.files = failed_files;
-		}
-	}
-	let reason = reason.trim();
+	let finish_applied = ctx.staging_store.finish_resolve(started_generation, failed_files.clone());
+	let retained = !failed_files.is_empty() && finish_applied;
 	let mut content = format!(
 		"Applied: {} ({} file{}). Reason: {reason}",
 		staged.label,
@@ -392,18 +560,28 @@ async fn execute_ast_edit_resolve(ctx: &ToolContext<'_>, reason: &str) -> Result
 	);
 	if !failed.is_empty() {
 		content.push_str(&format!(
-			"\nPartial apply — {} file(s) failed to write: {}. The failed files remain staged; retry with xd://resolve or discard with xd://reject.",
+			"\nPartial apply \u{2014} {} file(s) failed to write: {}. {}",
 			failed.len(),
-			failed.join("; ")
+			failed.join("; "),
+			if retained {
+				"The failed files remain staged; retry with xd://resolve or discard with \
+				 xd://reject."
+			} else {
+				"The staged batch changed during apply, so the failed files were not re-staged."
+			}
 		));
 	}
 	let ok = failed.is_empty();
-	let mut details = json!({
-		"applied": applied,
-		"failed": failed,
-		"retained": !ok,
-		"label": staged.label,
-	});
+	let mut details = staged_details(
+		"apply",
+		&applied,
+		&failed,
+		retained,
+		false,
+		Some(&staged.label),
+		reason,
+		started_generation,
+	);
 	if !diff_parts.is_empty() {
 		details["diff"] = json!(diff_parts.join("\n\n"));
 	}
@@ -482,11 +660,23 @@ pub(crate) fn parse_ast_edit_paths(args: &Value) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-	use super::{ResolveRead, classify_resolve_read};
+	use super::{
+		ByteEdit, ResolveRead, StagingStore, classify_resolve_read, execute_ast_edit_reject,
+	};
 	use crate::{
 		domain::{ApiError, ErrorCode},
 		ports::{BoundedFile, WHOLE_FILE_READ_LIMIT, stable_text_hash},
 	};
+
+	fn byte_edit(path: &str) -> ByteEdit {
+		ByteEdit {
+			path:         path.to_string(),
+			base_hash:    stable_text_hash("foo"),
+			before:       "foo".to_string(),
+			after:        "bar".to_string(),
+			replacements: 1,
+		}
+	}
 
 	#[test]
 	fn resolve_read_classifies_fresh_stale_and_too_large() {
@@ -520,5 +710,80 @@ mod tests {
 				panic!("cancelled read must classify as Failed")
 			},
 		}
+	}
+
+	#[test]
+	fn staging_store_caps_at_four_dropping_oldest() {
+		let store = StagingStore::new();
+		for index in 1..=5u64 {
+			let generation = store.stage(format!("b{index}"), vec![byte_edit("a.txt")]);
+			assert_eq!(generation, index, "stage stamps monotonic generation");
+			assert_eq!(store.generation(), index);
+		}
+		assert_eq!(store.len(), 4, "cap 4 retains only the newest four");
+		let labels: Vec<String> =
+			store.snapshot().iter().map(|batch| batch.label.clone()).collect();
+		assert_eq!(labels, ["b2", "b3", "b4", "b5"], "oldest batch evicted first");
+		let generations: Vec<u64> = store.snapshot().iter().map(|batch| batch.generation).collect();
+		assert_eq!(generations, [2, 3, 4, 5]);
+		// ByteEdit keeps the preview hash under both names.
+		let edit = byte_edit("a.txt");
+		assert_eq!(edit.before_hash(), edit.base_hash);
+	}
+
+	#[test]
+	fn staging_store_generation_bumps_and_finish_resolve_guards_superseded() {
+		let store = StagingStore::new();
+		assert_eq!(store.generation(), 0);
+		store.stage("one".to_string(), vec![byte_edit("a.txt")]);
+		assert_eq!(store.generation(), 1);
+		// A finish claiming a stale start generation must not mutate.
+		assert!(!store.finish_resolve(99, Vec::new()));
+		assert_eq!(store.len(), 1, "superseded finish leaves the newer batch alone");
+		assert_eq!(store.generation(), 1, "superseded finish does not bump");
+		// A matching finish with failures retains only the remainder.
+		assert!(store.finish_resolve(1, vec![byte_edit("b.txt")]));
+		assert_eq!(store.generation(), 2, "finish bumps generation");
+		assert_eq!(store.snapshot()[0].files[0].path, "b.txt");
+		// Take (reject) captures the pre-pop generation and bumps.
+		let (popped, captured) = store.take_newest();
+		assert_eq!(captured, 2);
+		assert_eq!(popped.expect("popped").label, "one");
+		assert_eq!(store.generation(), 3);
+		// Take on empty does not bump; clear always does (rewind guard).
+		let (none, captured_empty) = store.take_newest();
+		assert!(none.is_none());
+		assert_eq!(captured_empty, 3);
+		assert_eq!(store.generation(), 3);
+		store.clear();
+		assert_eq!(store.generation(), 4);
+		assert!(store.is_empty());
+	}
+
+	#[test]
+	fn reject_details_are_symmetric_and_clear_the_batch() {
+		let store = StagingStore::new();
+		store.stage("AST Edit: 1 replacement".to_string(), vec![byte_edit("a.txt")]);
+		let rejected = execute_ast_edit_reject(&store, "not now");
+		assert!(rejected.ok);
+		assert!(store.is_empty(), "reject discards the staged batch");
+		let details = rejected.details.expect("reject details");
+		for key in
+			["action", "applied", "failed", "retained", "pending", "discarded", "label", "reason", "generation"]
+		{
+			assert!(details.get(key).is_some(), "reject details carry {key}: {details}");
+		}
+		assert_eq!(details["action"], "discard");
+		assert_eq!(details["discarded"], true);
+		assert_eq!(details["pending"], false);
+		assert_eq!(details["label"], "AST Edit: 1 replacement");
+		assert_eq!(details["reason"], "not now");
+		// Empty reject: same keys, null label, discarded false.
+		let empty = execute_ast_edit_reject(&store, "again");
+		assert!(empty.ok, "empty reject succeeds: {empty:?}");
+		let details = empty.details.expect("empty reject details");
+		assert_eq!(details["discarded"], false);
+		assert_eq!(details["label"], serde_json::Value::Null);
+		assert_eq!(details["action"], "discard");
 	}
 }

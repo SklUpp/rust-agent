@@ -33,7 +33,10 @@ pub use web_search::WebSearchTool;
 pub use write::WriteTool;
 
 pub(crate) use ask::{format_ask_answers, parse_ask_questions};
-pub(crate) use ast_edit::{StagedAstEdit, parse_ast_edit_ops, parse_ast_edit_paths};
+pub(crate) use ast_edit::{
+	ByteEdit, StagedBatch, StagingStore, execute_ast_edit_reject, execute_ast_edit_resolve,
+	parse_ast_edit_ops, parse_ast_edit_paths,
+};
 pub(crate) use todo::execute_todo_with_state;
 
 use std::sync::{Arc, LazyLock};
@@ -73,11 +76,10 @@ pub fn shared_registry() -> &'static ToolRegistry {
 
 /// Resolve and validate one tool call exactly once: object-shape
 /// check, registry lookup, then the tool's own `validate` under
-/// `limits`. The internal `ast_edit` `op` form validates here too
-/// (its depth-0 rejection stays in the engine's
-/// test-only `validate_tool_arguments` wrapper over
-/// `prepare_depth0_call`); nested `xd://` invocations dispatch
-/// through this same seam.
+/// `limits`. There is no internal `ast_edit` `op` form: the write
+/// tool handles `xd://resolve`/`xd://reject` directly over the
+/// staging store, so an `op` arg fails `ast_edit`'s closed-schema
+/// validation here at every depth.
 pub(crate) fn prepare_call(
 	name: &str,
 	arguments: &Value,
@@ -178,9 +180,10 @@ mod tests {
 				.contains("unknown tool: no_such_tool")
 		);
 		assert!(prepare_call("read", &json!({}), limits).is_err(), "tool validate runs");
-		// The internal ast_edit op form validates here; depth-0
-		// rejection stays in the engine.
-		assert!(prepare_call("ast_edit", &json!({"op": "resolve", "reason": "r"}), limits).is_ok());
+		// No internal ast_edit op form: `op` is an unknown key under
+		// the closed ops/paths schema at every depth.
+		assert!(prepare_call("ast_edit", &json!({"op": "resolve", "reason": "r"}), limits).is_err());
+		assert!(prepare_call("ast_edit", &json!({"ops": [{"pat": "a", "out": "b"}], "paths": ["a.txt"]}), limits).is_ok());
 	}
 
 	#[tokio::test]

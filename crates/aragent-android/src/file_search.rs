@@ -76,6 +76,16 @@ const MAX_AST_FILE_BYTES: u64 = 4 * 1024 * 1024;
 /// this host bounds staged memory at 200 files x 4 MiB reads).
 const MAX_AST_EDIT_FILES: usize = 200;
 
+/// Failure classes of the strict ast_edit bounded read; each maps to
+/// a per-file parse-error entry in the preview (mirroring how an
+/// unreadable candidate is reported) rather than aborting the batch.
+#[derive(Debug, PartialEq, Eq)]
+enum StrictReadError {
+	TooLarge,
+	InvalidUtf8,
+	Unreadable,
+}
+
 /// Scan deadlines (OMP TS glob.ts 5 s, grep.ts 30 s); ast_grep follows grep.
 const GLOB_SCAN_TIMEOUT: Duration = Duration::from_secs(5);
 const GREP_SCAN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -124,6 +134,32 @@ impl WalkerFileSearch {
 		let mut bytes = Vec::new();
 		file.by_ref().take(cap_bytes).read_to_end(&mut bytes).ok()?;
 		Some(String::from_utf8_lossy(&bytes).into_owned())
+	}
+
+	/// Strict bounded read for ast_edit previews, mirroring the
+	/// workspace `read_whole` semantics (`BoundedFile`): at most
+	/// `cap_bytes` bytes are accepted (the file is probed with
+	/// `cap + 1` so an over-limit file is reported, never silently
+	/// truncated into a rewrite), and invalid UTF-8 is an error
+	/// instead of the lossy replacement `read_capped` produces for
+	/// grep/ast_grep display text. A preview must never stage a
+	/// rewrite computed from lossy or partial bytes.
+	fn read_capped_strict(
+		&self,
+		absolute: &Path,
+		cap_bytes: u64,
+	) -> std::result::Result<String, StrictReadError> {
+		let mut file = fs::File::open(absolute).map_err(|_| StrictReadError::Unreadable)?;
+		let mut bytes = Vec::new();
+		file
+			.by_ref()
+			.take(cap_bytes.saturating_add(1))
+			.read_to_end(&mut bytes)
+			.map_err(|_| StrictReadError::Unreadable)?;
+		if bytes.len() as u64 > cap_bytes {
+			return Err(StrictReadError::TooLarge);
+		}
+		String::from_utf8(bytes).map_err(|_| StrictReadError::InvalidUtf8)
 	}
 
 	/// Walk `base` (files and dirs for a glob pattern, files only without
@@ -721,7 +757,11 @@ impl WalkerFileSearch {
 			owned.extend(found);
 		}
 		// First-seen dedupe via a HashSet<&str> built once over `owned`
-		// (was an O(N^2) `Vec::contains` scan per candidate).
+		// (was an O(N^2) `Vec::contains` scan per candidate), then a
+		// deterministic path sort: `ast_candidates_sync` inherits
+		// `list_files_sync`'s newest-first mtime ranking (a glob UI
+		// ranking), which must not decide rewrite preview order or
+		// which files fall past the MAX_AST_EDIT_FILES cap.
 		let mut seen: HashSet<&str> = HashSet::new();
 		let mut candidates: Vec<&str> = Vec::new();
 		for file in &owned {
@@ -729,6 +769,7 @@ impl WalkerFileSearch {
 				candidates.push(file.as_str());
 			}
 		}
+		candidates.sort();
 		let deadline = Instant::now() + AST_SCAN_TIMEOUT;
 		let mut compiled: HashMap<&'static str, std::result::Result<Vec<CompiledRewrite>, String>> =
 			HashMap::new();
@@ -772,9 +813,25 @@ impl WalkerFileSearch {
 					continue;
 				},
 			};
-			let Some(source) = self.read_capped(&absolute, MAX_AST_FILE_BYTES) else {
-				parse_errors.push(format!("{display}: unreadable"));
-				continue;
+			// Strict bounded read (BoundedFile semantics): over-limit
+			// and invalid-UTF-8 candidates are per-file parse errors,
+			// never lossy/truncated rewrite input.
+			let source = match self.read_capped_strict(&absolute, MAX_AST_FILE_BYTES) {
+				Ok(source) => source,
+				Err(StrictReadError::TooLarge) => {
+					parse_errors.push(format!(
+						"{display}: too large to rewrite (>{MAX_AST_FILE_BYTES} bytes)"
+					));
+					continue;
+				},
+				Err(StrictReadError::InvalidUtf8) => {
+					parse_errors.push(format!("{display}: invalid UTF-8"));
+					continue;
+				},
+				Err(StrictReadError::Unreadable) => {
+					parse_errors.push(format!("{display}: unreadable"));
+					continue;
+				},
 			};
 			let ast = parse_source(&source, language);
 			if tree_has_parse_error(&ast) {
@@ -1368,6 +1425,97 @@ mod tests {
 		assert!(out.text.is_empty(), "empty text: {out:?}");
 		assert_eq!(out.total_matches, 0, "no matches: {out:?}");
 		assert_eq!(out.matches_returned, 0, "none returned: {out:?}");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn strict_read_enforces_cap_boundary_and_utf8() {
+		let dir = std::env::temp_dir()
+			.join(format!("aragent-file-search-test-{}", aragent_engine::unique_id("test")));
+		fs::create_dir_all(&dir).expect("dir");
+		let search = WalkerFileSearch::new(dir.clone()).expect("walker");
+		let exact = dir.join("exact.txt");
+		fs::write(&exact, "12345678").expect("exact file");
+		assert_eq!(
+			search.read_capped_strict(&exact, 8),
+			Ok("12345678".to_string()),
+			"exactly at cap is accepted"
+		);
+		let over = dir.join("over.txt");
+		fs::write(&over, "123456789").expect("over file");
+		assert_eq!(
+			search.read_capped_strict(&over, 8),
+			Err(StrictReadError::TooLarge),
+			"one byte over cap is TooLarge, never truncated"
+		);
+		let invalid = dir.join("invalid.txt");
+		fs::write(&invalid, [0xff_u8, b'a']).expect("invalid file");
+		assert_eq!(
+			search.read_capped_strict(&invalid, 8),
+			Err(StrictReadError::InvalidUtf8),
+			"invalid UTF-8 is an error, never lossy"
+		);
+		assert_eq!(
+			search.read_capped_strict(&dir.join("missing.txt"), 8),
+			Err(StrictReadError::Unreadable),
+			"missing file is unreadable"
+		);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn ast_edit_preview_strict_read_skips_invalid_and_oversized() {
+		let dir = std::env::temp_dir()
+			.join(format!("aragent-file-search-test-{}", aragent_engine::unique_id("test")));
+		fs::create_dir_all(&dir).expect("dir");
+		// Invalid UTF-8 candidate (would be lossy-replaced by read_capped).
+		let mut bad_bytes = vec![0xff_u8, 0xfe_u8];
+		bad_bytes.extend_from_slice(b"const a = foo(1);\n");
+		fs::write(dir.join("bad.ts"), bad_bytes).expect("bad file");
+		// Oversized candidate past the 4 MiB cap.
+		let big_unit = "const a = foo(1);\n";
+		let big = big_unit.repeat((4 * 1024 * 1024) / big_unit.len() + 1);
+		assert!(big.len() as u64 > MAX_AST_FILE_BYTES, "big fixture exceeds cap");
+		fs::write(dir.join("big.ts"), &big).expect("big file");
+		fs::write(dir.join("good.ts"), "const a = foo(1);\n").expect("good file");
+		let search = WalkerFileSearch::new(dir.clone()).expect("walker");
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let ops = vec![("foo(1)".to_string(), "bar(1)".to_string())];
+		let paths = vec!["bad.ts".to_string(), "big.ts".to_string(), "good.ts".to_string()];
+		let preview = search.ast_edit_preview(&ops, &paths, cancel).await.expect("preview");
+		let previewed: Vec<&str> = preview.files.iter().map(|f| f.path.as_str()).collect();
+		assert_eq!(previewed, ["good.ts"], "only the strictly-readable file previews: {preview:?}");
+		assert_eq!(preview.files[0].before, "const a = foo(1);\n", "before bytes verbatim");
+		assert!(
+			preview.parse_errors.iter().any(|e| e.contains("bad.ts") && e.contains("invalid UTF-8")),
+			"invalid UTF-8 reported per file: {:?}",
+			preview.parse_errors
+		);
+		assert!(
+			preview.parse_errors.iter().any(|e| e.contains("big.ts") && e.contains("too large")),
+			"oversized reported per file: {:?}",
+			preview.parse_errors
+		);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn ast_edit_preview_orders_candidates_by_path_not_mtime() {
+		let dir = std::env::temp_dir()
+			.join(format!("aragent-file-search-test-{}", aragent_engine::unique_id("test")));
+		fs::create_dir_all(&dir).expect("dir");
+		// Written a-then-b: list_files mtime ranking would surface b
+		// (newest) first; the preview must be deterministic by path.
+		fs::write(dir.join("a.ts"), "const a = foo(1);\n").expect("a file");
+		fs::write(dir.join("b.ts"), "const b = foo(1);\n").expect("b file");
+		let search = WalkerFileSearch::new(dir.clone()).expect("walker");
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let ops = vec![("foo(1)".to_string(), "bar(1)".to_string())];
+		// Reversed input paths as well: output order must be sorted.
+		let paths = vec!["b.ts".to_string(), "a.ts".to_string()];
+		let preview = search.ast_edit_preview(&ops, &paths, cancel).await.expect("preview");
+		let previewed: Vec<&str> = preview.files.iter().map(|f| f.path.as_str()).collect();
+		assert_eq!(previewed, ["a.ts", "b.ts"], "deterministic path order: {preview:?}");
 		let _ = fs::remove_dir_all(&dir);
 	}
 }

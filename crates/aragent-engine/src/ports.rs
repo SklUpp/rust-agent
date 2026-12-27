@@ -30,6 +30,10 @@ pub use history::{
 	todo_phases_from_events, tool_result_text,
 };
 pub use sanitize::{sanitize_history, sanitize_history_entries};
+/// Staged ast_edit batch types (D7): defined beside the ast_edit tool
+/// and re-exported here with the other port-adjacent types so hosts can
+/// name them at the crate root without reaching into `tools`.
+pub use crate::tools::{ByteEdit, StagedBatch, StagingStore};
 
 pub type CancelSignal = tokio::sync::watch::Receiver<bool>;
 pub type DeltaCallback = Arc<dyn Fn(ModelDelta) + Send + Sync>;
@@ -848,11 +852,11 @@ impl ToolLimits {
 /// Invocation context for one tool call: the ports a tool may use, its
 /// cancellation signal, and nesting state. Phase 2b adds the mutating
 /// tools' ports (`shell`, `ask`, `web_search`), the shared session
-/// tool state (`todo_state`, `ast_state` — the actor owns the single
-/// `Arc` for each and clones it into every context), and the nested
-/// invocation seam (`invoker`, `depth`, `parent_call_id` — the live
-/// approval fallback — and `cancel_slot`, kept for C1b-2). All fields
-/// are owned `Arc`s, so the lifetime is a phantom tie to the
+/// tool state (`todo_state`, `staging_store` — the actor owns the
+/// single `Arc` for each and clones it into every context), and the
+/// nested invocation seam (`invoker`, `depth`, `parent_call_id` — the
+/// live approval fallback — and `cancel_slot`, kept for C1b-2). All
+/// fields are owned `Arc`s, so the lifetime is a phantom tie to the
 /// executing future. [`ToolContext::new`] fills unavailable defaults;
 /// the engine overrides every field per call.
 #[derive(Clone)]
@@ -864,9 +868,13 @@ pub struct ToolContext<'a> {
 	pub web_search: Arc<dyn WebSearchPort>,
 	pub eval_kernel: Option<Arc<dyn EvalKernelPort>>,
 	pub todo_state: Arc<std::sync::Mutex<Vec<crate::todo::TodoPhase>>>,
-	pub ast_state: Arc<std::sync::Mutex<Vec<crate::tools::StagedAstEdit>>>,
+	/// Staged ast_edit preview batches awaiting `write xd://resolve` /
+	/// `xd://reject` (D7 [`crate::tools::StagingStore`]: cap 4,
+	/// generation-guarded, cleared on rewind alongside the hashline
+	/// registers below).
+	pub staging_store: Arc<crate::tools::StagingStore>,
 	/// Per-session hashline clipboard registers (`CUT … @name` →
-	/// `PUT … @name` across calls; actor-owned like `ast_state`,
+	/// `PUT … @name` across calls; actor-owned like `staging_store`,
 	/// cleared on `session.rewind` alongside it).
 	pub hashline_registers: Arc<std::sync::Mutex<std::collections::BTreeMap<String, Vec<String>>>>,
 	pub edit_settings: crate::edit_core::EditSettings,
@@ -897,7 +905,7 @@ impl<'a> ToolContext<'a> {
 			web_search: Arc::new(UnavailableWebSearchPort),
 			eval_kernel: None,
 			todo_state: Arc::new(std::sync::Mutex::new(Vec::new())),
-			ast_state: Arc::new(std::sync::Mutex::new(Vec::new())),
+			staging_store: Arc::new(crate::tools::StagingStore::new()),
 			hashline_registers: Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new())),
 			edit_settings: crate::edit_core::EditSettings::default(),
 			session_id: String::new(),

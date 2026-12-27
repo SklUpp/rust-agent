@@ -8,15 +8,19 @@ use crate::{
 	domain::{ApiError, Result},
 	edit_core::{hashline::strip_hashline_prefixes, text::DecodedText},
 	ports::{BoundedFile, Tool, ToolContext, ToolExecution, WHOLE_FILE_READ_LIMIT, is_cancelled},
+	tools::{execute_ast_edit_reject, execute_ast_edit_resolve},
 };
 
 /// `write` tool: atomic UTF-8 file write, plus generic `xd://` device
 /// dispatch (OMP `tools/write.ts`/`xdev.ts`): `path` `xd://<tool>`
 /// invokes `<tool>` through the context invoker with the JSON args
-/// object parsed from `content`; `xd://resolve`/`xd://reject` route
-/// to the `ast_edit` tool's staged-preview handling (the plain-text
-/// reason becomes its `reason` arg). Nested results fold into the
-/// outer `details["nested"]`.
+/// object parsed from `content`. The `xd://resolve`/`xd://reject`
+/// devices are NOT generic dispatch: they call the staged-batch
+/// helpers ([`execute_ast_edit_resolve`]/[`execute_ast_edit_reject`])
+/// directly over the context staging store, with the plain-text
+/// content as the reason — there is no internal `ast_edit {op}` call
+/// and no nested-invoker/policy round-trip. Nested generic results
+/// fold into the outer `details["nested"]`.
 pub struct WriteTool;
 
 impl Tool for WriteTool {
@@ -87,20 +91,18 @@ impl Tool for WriteTool {
 						"xd:// device requires a tool name (xd://<tool>)",
 					));
 				}
-				// Resolution devices: the staged ast_edit preview is
-				// applied/discarded by the ast_edit tool itself; the
-				// plain-text content is its reason.
-				if name.eq_ignore_ascii_case("resolve") || name.eq_ignore_ascii_case("reject") {
-					let op = if name.eq_ignore_ascii_case("resolve") {
-						"resolve"
-					} else {
-						"reject"
-					};
-					let inner = ctx
-						.invoker
-						.invoke("ast_edit", json!({"op": op, "reason": content}), ctx.clone())
-						.await?;
-					return Ok(wrap_nested(ctx, "ast_edit", inner));
+				// Resolution devices: apply/discard the newest staged
+				// ast_edit batch directly over the staging store; the
+				// plain-text content is the reason, verbatim (never
+				// hashline-stripped, never written to a file). Every
+				// `xd://` path returns through this device branch, so
+				// the stripped file-write path below is unreachable
+				// for device paths.
+				if name.eq_ignore_ascii_case("resolve") {
+					return execute_ast_edit_resolve(ctx, content).await;
+				}
+				if name.eq_ignore_ascii_case("reject") {
+					return Ok(execute_ast_edit_reject(&ctx.staging_store, content));
 				}
 				// Generic device dispatch (OMP parseDeviceArgs): content
 				// is the JSON args object for the named tool.
@@ -218,8 +220,9 @@ mod tests {
 		domain::ErrorCode,
 		ports::{
 			AstGrepOutput, FileSearch, GlobOutput, GrepOutput, GrepRequest, ToolLimits, Workspace,
-			slice_read_text,
+			slice_read_text, stable_text_hash,
 		},
+		tools::ByteEdit,
 	};
 
 	struct MemoryWorkspace {
@@ -377,16 +380,71 @@ mod tests {
 	#[tokio::test]
 	async fn xd_branch_content_is_never_stripped_or_written() {
 		let (ctx, workspace) = test_ctx(&[]);
-		// xd://resolve routes the content verbatim as the ast_edit
-		// reason through the invoker; the default test invoker is
-		// unavailable, which proves the branch was taken and no
-		// file was written.
-		let error = WriteTool
+		// xd://resolve on an empty staging store is handled directly
+		// (no invoker): it reports no staged preview with a real
+		// InvalidRequest code, and the device content is never
+		// hashline-stripped into a file write.
+		let result = WriteTool
 			.execute(&ctx, json!({"path": "xd://resolve", "content": "1|foo\n2|bar\n"}))
 			.await
-			.expect_err("no invoker in test ctx");
-		assert!(error.message.contains("ast_edit"), "{}", error.message);
+			.expect("xd resolve executes directly");
+		assert!(!result.ok, "empty resolve fails: {result:?}");
+		assert_eq!(
+			result.error.expect("error").code,
+			ErrorCode::InvalidRequest,
+			"empty resolve error code"
+		);
 		assert!(workspace.files.lock().expect("files lock").is_empty());
+	}
+
+	#[tokio::test]
+	async fn xd_resolve_and_reject_apply_directly_without_device_file() {
+		let (ctx, workspace) = test_ctx(&[("a.txt", "foo\n")]);
+		ctx.staging_store.stage(
+			"AST Edit: 1 replacement in 1 file".to_string(),
+			vec![ByteEdit {
+				path:         "a.txt".to_string(),
+				base_hash:    stable_text_hash("foo\n"),
+				before:       "foo\n".to_string(),
+				after:        "bar\n".to_string(),
+				replacements: 1,
+			}],
+		);
+		// Direct resolve: applies the staged batch, writes no
+		// `xd://resolve` file, and empties the store.
+		let resolved = WriteTool
+			.execute(&ctx, json!({"path": "xd://resolve", "content": "looks good"}))
+			.await
+			.expect("direct resolve executes");
+		assert!(resolved.ok, "direct resolve applies: {resolved:?}");
+		assert_eq!(file_text(&workspace, "a.txt").as_deref(), Some("bar\n"));
+		assert_eq!(file_text(&workspace, "xd://resolve"), None, "device path is never written");
+		assert!(ctx.staging_store.is_empty(), "applied batch leaves the store");
+		let details = resolved.details.expect("resolve details");
+		assert_eq!(details["action"], "apply");
+		assert_eq!(details["applied"], json!(["a.txt"]));
+		assert_eq!(details["pending"], false);
+		// Direct reject: verbatim prefixed reason, nothing written.
+		ctx.staging_store.stage(
+			"AST Edit: 1 replacement in 1 file".to_string(),
+			vec![ByteEdit {
+				path:         "a.txt".to_string(),
+				base_hash:    stable_text_hash("bar\n"),
+				before:       "bar\n".to_string(),
+				after:        "baz\n".to_string(),
+				replacements: 1,
+			}],
+		);
+		let rejected = WriteTool
+			.execute(&ctx, json!({"path": "xd://reject", "content": "1|not now"}))
+			.await
+			.expect("direct reject executes");
+		assert!(rejected.ok, "direct reject discards: {rejected:?}");
+		assert_eq!(file_text(&workspace, "a.txt").as_deref(), Some("bar\n"), "reject writes nothing");
+		assert_eq!(file_text(&workspace, "xd://reject"), None, "device path is never written");
+		assert!(ctx.staging_store.is_empty(), "rejected batch leaves the store");
+		let content = rejected.content.expect("reject content");
+		assert!(content.contains("1|not now"), "reason kept verbatim, not stripped: {content}");
 	}
 
 	#[tokio::test]
