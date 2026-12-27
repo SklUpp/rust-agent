@@ -34,6 +34,9 @@ use std::{
 	},
 };
 
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 const CHUNK_BYTES: usize = 64 * 1024;
 const MAX_TEMP_ATTEMPTS: usize = 64;
