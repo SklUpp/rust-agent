@@ -103,17 +103,19 @@ impl DecodedText {
 	/// 4-hex content tag (decision D1, the single tag algorithm):
 	/// OMP-compatible `xxh32(normalize, 0)` over the normalized text —
 	/// BOM stripped (by construction), trailing `[ \t\r]` trimmed per
-	/// line, lines joined with `\n`, and a terminal newline is not a
-	/// line — low 16 bits, uppercase (`[path#TAG]`). Stable across
-	/// EOL-style, BOM, and trailing-whitespace-only changes.
+	/// line, LF-joined with the terminal newline preserved when the
+	/// file has one — low 16 bits, uppercase (`[path#TAG]`). Stable
+	/// across EOL-style, BOM, and trailing-whitespace-only changes;
+	/// adding/removing a terminal newline changes the tag exactly as in
+	/// OMP `normalizeFileHashText`.
 	#[must_use]
 	pub(crate) fn content_tag(&self) -> String {
 		let mut normalized = String::new();
-		for (index, line) in self.lines.iter().enumerate() {
-			if index > 0 {
+		for (line, eol) in self.lines.iter().zip(self.eols.iter()) {
+			normalized.push_str(line.trim_end_matches([' ', '\t', '\r']));
+			if eol.is_some() {
 				normalized.push('\n');
 			}
-			normalized.push_str(line.trim_end_matches([' ', '\t', '\r']));
 		}
 		format!("{:04X}", xxhash_rust::xxh32::xxh32(normalized.as_bytes(), 0) & 0xffff)
 	}
@@ -250,12 +252,14 @@ mod tests {
 	fn content_tag_vectors_and_stability() {
 		// Pinned OMP-compatible vectors for the single D1 algorithm:
 		// xxh32(normalize, 0) over BOM-stripped lines with trailing
-		// [ \t\r] trimmed per line and LF joins (terminal newline is
-		// not a line), low 16 bits uppercase.
+		// [ \t\r] trimmed per line and LF-joined, preserving a terminal
+		// newline, low 16 bits uppercase.
 		assert_eq!(DecodedText::decode("").expect("d").content_tag(), "5D05");
 		assert_eq!(DecodedText::decode("\u{feff}").expect("d").content_tag(), "5D05");
 		assert_eq!(DecodedText::decode("a\nb\n").expect("d").content_tag(), "9A46");
-		assert_eq!(DecodedText::decode("a\nb").expect("d").content_tag(), "9A46");
+		// A terminal newline is normalized text in OMP hashing (legacy
+		// pi-agent vector: xxh32("a\nb") low16 = 6540).
+		assert_eq!(DecodedText::decode("a\nb").expect("d").content_tag(), "6540");
 		// CRLF vs LF, BOM, and trailing whitespace do not affect the tag.
 		assert_eq!(
 			DecodedText::decode("\u{feff}a\r\nb \t\r\n")
