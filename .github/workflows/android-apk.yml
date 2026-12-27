@@ -1035,7 +1035,7 @@ jobs:
 
   agent-apk:
     name: Build Aragent APK
-    needs: [agent-engine-tests, router-android, build-native-eval, build-native-git, android-unit-tests]
+    needs: [rust-host-tests, agent-engine-tests, license-audit, router-android, build-native-eval, build-native-git, android-unit-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -1199,7 +1199,7 @@ jobs:
             done
             (cd "$(dirname "$APK")" && sha256sum "$(basename "$APK")" > "$(basename "$APK").sha256")
           done
-          ls -lh "$RELEASE_APK"
+          ls -lh "$RELEASE_APK" && stat -c 'APK bytes: %s' "$RELEASE_APK"
       - name: Upload Aragent APK
         uses: actions/upload-artifact@v7
         with:

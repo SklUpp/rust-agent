@@ -279,7 +279,7 @@ domain: cross-platform
   (TooLarge на 5 MiB файле).
 - В плане: вердикты `RevPr21Android` APPROVE-WITH-NITS, `RevPr21CoreFix`
   APPROVE-WITH-NITS, `RevUiPr21Final` APPROVE; CI run `52041711703`
-  (после одного rerun флаки `daemon_broker_smoke`/`task_process_kill`);
+  (после одного rerun флаки `process_contracts::broker_owned_*`/`task_process_kill`);
   APK `~/apk/agent-7987624f/` проверен.
 
 ### Contract/doc sync

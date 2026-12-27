@@ -7,9 +7,9 @@ use std::{
 };
 
 use aragent_engine::{
-	ApiError, BoundedFile, ErrorCode, LineRange, ReadRangeSlice, ReadRangesResult, Result,
-	WHOLE_FILE_READ_LIMIT, Workspace, merge_line_ranges, slice_read_ranges, slice_read_text,
-	validate_read_range,
+	ApiError, BoundedFile, CancelSignal, ErrorCode, LineRange, ReadRangeSlice, ReadRangesResult,
+	Result, WHOLE_FILE_READ_LIMIT, Workspace, is_cancelled, merge_line_ranges, slice_read_ranges,
+	slice_read_text, validate_read_range, wait_cancelled,
 };
 use async_trait::async_trait;
 
@@ -154,7 +154,13 @@ impl AppPrivateWorkspace {
 		path: &str,
 		content: &str,
 		mode: Option<u32>,
+		external_cancel: Option<CancelSignal>,
 	) -> Result<()> {
+		if let Some(cancel) = &external_cancel
+			&& is_cancelled(cancel)
+		{
+			return Err(ApiError::cancelled());
+		}
 		let workspace = AppPrivateWorkspace {
 			contained:        self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
@@ -164,7 +170,41 @@ impl AppPrivateWorkspace {
 		let target = tokio::task::spawn_blocking(move || workspace.resolve_new_file(&path))
 			.await
 			.map_err(blocking_error)??;
-		write_atomic_with_mode(self.contained.root(), &target, content.as_bytes(), mode).await
+		write_atomic_with_mode(
+			self.contained.root(),
+			&target,
+			content.as_bytes(),
+			mode,
+			external_cancel,
+		)
+		.await
+	}
+
+	async fn edit_text_inner(
+		&self,
+		path: &str,
+		old: &str,
+		new: &str,
+		external_cancel: Option<CancelSignal>,
+	) -> Result<()> {
+		if let Some(cancel) = &external_cancel
+			&& is_cancelled(cancel)
+		{
+			return Err(ApiError::cancelled());
+		}
+		let workspace = AppPrivateWorkspace {
+			contained:        self.contained.clone(),
+			user_context_dir: self.user_context_dir.clone(),
+			tmp_dir_path:     self.tmp_dir_path.clone(),
+		};
+		let path = path.to_owned();
+		let old = old.to_owned();
+		let new = new.to_owned();
+		let (root, target, bytes) =
+			tokio::task::spawn_blocking(move || workspace.edit_text_sync(&path, &old, &new))
+				.await
+				.map_err(blocking_error)??;
+		write_atomic_with_mode(&root, &target, &bytes, None, external_cancel).await
 	}
 
 	fn resolve_new_file(&self, path: &str) -> Result<PathBuf> {
@@ -514,11 +554,20 @@ impl Workspace for AppPrivateWorkspace {
 	}
 
 	async fn write_text(&self, path: &str, content: &str) -> Result<()> {
-		// `resolve_new_file` does sync fs (parent canonicalization +
-		// symlink_metadata); keep it off the async runtime like the
-		// other sync bodies. `write_atomic` already spawn_blocking's
-		// its byte write; no lock is held across either await.
-		self.write_text_with_mode_bits(path, content, None).await
+		self
+			.write_text_with_mode_bits(path, content, None, None)
+			.await
+	}
+
+	async fn write_text_cancelled(
+		&self,
+		path: &str,
+		content: &str,
+		cancel: CancelSignal,
+	) -> Result<()> {
+		self
+			.write_text_with_mode_bits(path, content, None, Some(cancel))
+			.await
 	}
 
 	async fn file_mode(&self, path: &str) -> Result<Option<u32>> {
@@ -539,23 +588,23 @@ impl Workspace for AppPrivateWorkspace {
 		content: &str,
 		mode: Option<u32>,
 	) -> Result<()> {
-		self.write_text_with_mode_bits(path, content, mode).await
+		self
+			.write_text_with_mode_bits(path, content, mode, None)
+			.await
 	}
 
 	async fn edit_text(&self, path: &str, old: &str, new: &str) -> Result<()> {
-		let workspace = AppPrivateWorkspace {
-			contained:        self.contained.clone(),
-			user_context_dir: self.user_context_dir.clone(),
-			tmp_dir_path:     self.tmp_dir_path.clone(),
-		};
-		let path = path.to_owned();
-		let old = old.to_owned();
-		let new = new.to_owned();
-		let (root, target, bytes) =
-			tokio::task::spawn_blocking(move || workspace.edit_text_sync(&path, &old, &new))
-				.await
-				.map_err(blocking_error)??;
-		write_atomic(&root, &target, &bytes).await
+		self.edit_text_inner(path, old, new, None).await
+	}
+
+	async fn edit_text_cancelled(
+		&self,
+		path: &str,
+		old: &str,
+		new: &str,
+		cancel: CancelSignal,
+	) -> Result<()> {
+		self.edit_text_inner(path, old, new, Some(cancel)).await
 	}
 
 	/// Ordered least → most authoritative: user-level files from the host
@@ -820,6 +869,7 @@ async fn write_atomic_with_mode(
 	target: &Path,
 	bytes: &[u8],
 	mode_override: Option<u32>,
+	external_cancel: Option<CancelSignal>,
 ) -> Result<()> {
 	let parent = target
 		.parent()
@@ -868,10 +918,19 @@ async fn write_atomic_with_mode(
 	let cancelled = Arc::new(AtomicBool::new(false));
 	let gate = Arc::new(CommitGate::new());
 	let mut abort_guard = AbortGuard::new(cancelled.clone(), gate.clone());
+	let watcher = external_cancel.map(|mut watch| {
+		let cancelled = cancelled.clone();
+		let gate = gate.clone();
+		tokio::spawn(async move {
+			wait_cancelled(&mut watch).await;
+			cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+			gate.abort();
+		})
+	});
 	let bytes_vec = bytes.to_vec();
 	let target_clone = canonical_target.clone();
 
-	tokio::task::spawn_blocking(move || {
+	let blocking = tokio::task::spawn_blocking(move || {
 		atomic_write_sync(&target_clone, &bytes_vec, &AtomicWriteOptions {
 			mode:        mode_bits,
 			sync_dir:    DirSync::BestEffort,
@@ -879,17 +938,28 @@ async fn write_atomic_with_mode(
 			commit_gate: Some(&gate),
 		})
 	})
-	.await
-	.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
-	.map_err(io_error)?
-	.map_err(io_error)?;
+	.await;
+	if let Some(handle) = watcher {
+		handle.abort();
+	}
+	let result = blocking
+		.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+		.map_err(io_error)?;
+	if let Err(err) = result {
+		if cancelled.load(std::sync::atomic::Ordering::SeqCst)
+			&& err.kind() == std::io::ErrorKind::Interrupted
+		{
+			return Err(ApiError::cancelled());
+		}
+		return Err(io_error(err));
+	}
 
 	abort_guard.disarm();
 	Ok(())
 }
 
 async fn write_atomic(root: &Path, target: &Path, bytes: &[u8]) -> Result<()> {
-	write_atomic_with_mode(root, target, bytes, None).await
+	write_atomic_with_mode(root, target, bytes, None, None).await
 }
 
 fn blocking_error(error: tokio::task::JoinError) -> ApiError {

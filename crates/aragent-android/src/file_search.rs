@@ -123,11 +123,17 @@ impl WalkerFileSearch {
 	}
 
 	fn display_rel(&self, absolute: &Path) -> String {
+		if let Ok(rel) = absolute.strip_prefix(self.contained.root()) {
+			return rel.to_string_lossy().replace('\\', "/");
+		}
+		if let Ok(canonical) = fs::canonicalize(absolute)
+			&& let Ok(rel) = canonical.strip_prefix(self.contained.root())
+		{
+			return rel.to_string_lossy().replace('\\', "/");
+		}
 		absolute
-			.strip_prefix(self.contained.root())
-			.unwrap_or(absolute)
-			.to_string_lossy()
-			.replace('\\', "/")
+			.file_name()
+			.map_or_else(|| "<outside>".to_string(), |name| name.to_string_lossy().into_owned())
 	}
 
 	fn read_capped(&self, absolute: &Path, cap_bytes: u64) -> Option<String> {
@@ -227,7 +233,9 @@ impl WalkerFileSearch {
 					ApiError::internal(format!("walk interrupted: {message}"))
 				},
 				WalkError::InvalidData { path, message } => {
-					ApiError::internal(format!("walk error at {}: {message}", path.display()))
+					let display = self.display_rel(&path);
+					let where_str = if display.is_empty() { "." } else { &display };
+					ApiError::internal(format!("walk error at {where_str}: {message}"))
 				},
 			})?;
 		Ok(outcome.entries)
@@ -996,7 +1004,7 @@ impl WalkerFileSearch {
 		if base.is_file() {
 			return Err(ApiError::invalid_request(format!(
 				"Path is not a directory: {}",
-				base.display()
+				self.display_rel(&base)
 			)));
 		}
 		Ok((base, pattern, false))

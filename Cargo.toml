@@ -69,7 +69,7 @@ split-debuginfo = "off"
 # stripped at link time. `panic = "unwind"` is NOT negotiable here: `pi-shell`
 # turns uutils panics into failed commands via `catch_unwind` (see
 # [profile.release] above), and `abort` would take the whole app down instead.
-# `cargo build --profile android-apk --target aarch64-linux-android -p aragent-jni`.
+# `cargo build --profile android-apk --target aarch64-linux-android -p aragent-android`.
 [profile.android-apk]
 inherits = "release"
 opt-level = "z"
