@@ -12,12 +12,16 @@
 //! disabled, ambient `GIT_DIR`-family vars stripped, bounded output capture,
 //! and deadline + SIGTERM→SIGKILL termination via tokio.
 
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{
+	path::{Path, PathBuf},
+	process::Stdio,
+	time::Duration,
+};
 
 use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
 
-use super::GitRepo;
+use super::{GIT_BIN_ENV, GitRepo, resolve_git_bin};
 use crate::{
 	error::{Error, Result},
 	types::{CloneOptions, PushOptions},
@@ -69,6 +73,9 @@ impl CliOutput {
 /// Options for one fallback invocation.
 #[derive(Debug, Default)]
 pub(crate) struct RunOptions {
+	/// Resolved absolute git executable. `None` fails the invocation with
+	/// [`Error::Unavailable`]; a bare `git` is never spawned through `PATH`.
+	pub git_bin:   Option<PathBuf>,
 	/// Prefix `--no-optional-locks` and pin lock-free config for reads.
 	pub read_only: bool,
 	/// Deadline; [`COMMAND_TIMEOUT`] when unset.
@@ -77,6 +84,15 @@ pub(crate) struct RunOptions {
 	pub stdin:     Option<Vec<u8>>,
 	/// Cooperative cancellation: the child is terminated when triggered.
 	pub cancel:    Option<CancellationToken>,
+}
+
+fn missing_git_bin_error() -> Error {
+	Error::Unavailable {
+		feature: format!(
+			"no external `git` executable configured; pass an explicit path or set {GIT_BIN_ENV} to \
+			 an absolute executable"
+		),
+	}
 }
 
 /// Build the hardened argv prefix: short-lived config pins that stop a
@@ -139,8 +155,12 @@ fn is_utf8_locale(value: &str) -> bool {
 /// Run `git` asynchronously with bounded capture and a deadline.
 /// Non-zero exits are returned in [`CliOutput`], not raised.
 pub(crate) async fn run(cwd: &Path, args: &[String], options: &RunOptions) -> Result<CliOutput> {
+	let git_bin = options
+		.git_bin
+		.as_deref()
+		.ok_or_else(missing_git_bin_error)?;
 	let argv = hardened_args(args, options.read_only);
-	let mut cmd = tokio::process::Command::new("git");
+	let mut cmd = tokio::process::Command::new(git_bin);
 	cmd.args(&argv)
 		.current_dir(cwd)
 		.stdin(if options.stdin.is_some() {
@@ -210,9 +230,10 @@ pub(crate) async fn run_checked(
 
 /// Synchronous bounded runner for render paths (reftable ref reads). Enforces
 /// [`SYNC_TIMEOUT`] by polling so a stalled git cannot freeze rendering.
-pub(crate) fn run_sync(cwd: &Path, args: &[String]) -> Result<CliOutput> {
+pub(crate) fn run_sync(cwd: &Path, args: &[String], git_bin: Option<&Path>) -> Result<CliOutput> {
+	let git_bin = git_bin.ok_or_else(missing_git_bin_error)?;
 	let argv = hardened_args(args, true);
-	let mut cmd = std::process::Command::new("git");
+	let mut cmd = std::process::Command::new(git_bin);
 	cmd.args(&argv)
 		.current_dir(cwd)
 		.stdin(Stdio::null())
@@ -318,7 +339,8 @@ fn spawn_error(cwd: &Path, err: std::io::Error) -> Error {
 		// when the working directory actually exists.
 		if cwd.exists() {
 			return Error::Unavailable {
-				feature: "`git` CLI not found on PATH; this operation needs the external git binary"
+				feature: "configured `git` CLI executable was not found; this operation needs an \
+				          explicit external git binary"
 					.to_owned(),
 			};
 		}
@@ -436,6 +458,7 @@ impl GitRepo {
 			args.push(refspec.clone());
 		}
 		run_checked(self.root(), &args, &RunOptions {
+			git_bin: self.git_bin().map(Path::to_path_buf),
 			timeout: Some(NETWORK_TIMEOUT),
 			cancel,
 			..RunOptions::default()
@@ -455,6 +478,7 @@ impl GitRepo {
 	) -> Result<()> {
 		let args = vec!["fetch".to_owned(), remote.to_owned(), format!("+{source}:{target}")];
 		run_checked(self.root(), &args, &RunOptions {
+			git_bin: self.git_bin().map(Path::to_path_buf),
 			timeout: Some(timeout.unwrap_or(NETWORK_TIMEOUT)),
 			cancel,
 			..RunOptions::default()
@@ -475,6 +499,11 @@ pub async fn clone(
 	options: &CloneOptions,
 	cancel: Option<CancellationToken>,
 ) -> Result<()> {
+	validate_clone_options(options)?;
+	let git_bin = resolve_git_bin(None)?;
+	let Some(git_bin) = git_bin else {
+		return Err(missing_git_bin_error());
+	};
 	let absolute = std::path::absolute(target_dir)?;
 	let parent = absolute
 		.parent()
@@ -501,6 +530,7 @@ pub async fn clone(
 	args.push(absolute.to_string_lossy().into_owned());
 
 	let run_options = RunOptions {
+		git_bin: Some(git_bin.clone()),
 		timeout: Some(options.timeout.unwrap_or(NETWORK_TIMEOUT)),
 		cancel: cancel.clone(),
 		..RunOptions::default()
@@ -515,6 +545,7 @@ pub async fn clone(
 
 	if let Some(sha) = &options.sha {
 		let checkout = run_checked(&absolute, &["checkout".to_owned(), sha.clone()], &RunOptions {
+			git_bin: Some(git_bin),
 			cancel,
 			..RunOptions::default()
 		})
@@ -530,6 +561,153 @@ pub async fn clone(
 		}
 	}
 	Ok(())
+}
+
+/// Validate clone options before any filesystem or subprocess side effect.
+fn validate_clone_options(options: &CloneOptions) -> Result<()> {
+	if let Some(ref_name) = options.ref_name.as_deref() {
+		validate_clone_ref_name(ref_name)?;
+	}
+	if let Some(sha) = options.sha.as_deref() {
+		validate_clone_sha(sha)?;
+	}
+	Ok(())
+}
+
+/// Clone SHAs must be a full 40- or 64-character hex object id (never an
+/// option-looking argument).
+fn validate_clone_sha(sha: &str) -> Result<()> {
+	if sha.starts_with('-') {
+		return Err(Error::backend(
+			"git clone",
+			format!("refusing clone SHA starting with '-': {sha:?}"),
+		));
+	}
+	let valid =
+		(sha.len() == 40 || sha.len() == 64) && sha.bytes().all(|byte| byte.is_ascii_hexdigit());
+	if !valid {
+		return Err(Error::backend(
+			"git clone",
+			format!("invalid clone SHA (expected 40 or 64 hex characters): {sha:?}"),
+		));
+	}
+	Ok(())
+}
+
+/// Clone branch/tag names must not be empty, option-like, traversal-shaped,
+/// or contain whitespace/control characters.
+fn validate_clone_ref_name(name: &str) -> Result<()> {
+	let unsafe_ref = name.is_empty()
+		|| name.starts_with('-')
+		|| name.contains("..")
+		|| name.chars().any(|ch| ch.is_control() || ch.is_whitespace());
+	if unsafe_ref {
+		return Err(Error::backend("git clone", format!("unsafe clone ref name: {name:?}")));
+	}
+	Ok(())
+}
+
+#[cfg(test)]
+mod clone_validation_tests {
+	use super::*;
+
+	fn clone_options(ref_name: Option<&str>, sha: Option<&str>) -> CloneOptions {
+		CloneOptions {
+			ref_name: ref_name.map(str::to_owned),
+			sha: sha.map(str::to_owned),
+			..CloneOptions::default()
+		}
+	}
+
+	#[test]
+	fn clone_sha_requires_full_hex_and_rejects_option_like_values() {
+		for sha in ["a".repeat(40), "0123456789abcdef".repeat(4), "F".repeat(64)] {
+			assert!(
+				validate_clone_options(&clone_options(None, Some(&sha))).is_ok(),
+				"expected valid SHA: {sha}"
+			);
+		}
+		let invalid = [
+			String::new(),
+			"abc".to_owned(),
+			format!("-{}", "a".repeat(39)),
+			"g".repeat(40),
+			"a".repeat(39),
+			"a".repeat(41),
+			"a".repeat(63),
+			"a".repeat(65),
+			"--upload-pack=evil".to_owned(),
+		];
+		for sha in invalid {
+			assert!(
+				validate_clone_options(&clone_options(None, Some(&sha))).is_err(),
+				"expected invalid SHA: {sha:?}"
+			);
+		}
+	}
+
+	#[test]
+	fn clone_ref_name_rejects_unsafe_values() {
+		for name in [
+			"",
+			"-main",
+			"--upload-pack=evil",
+			"feature..main",
+			"branch name",
+			"branch\tname",
+			"branch\nname",
+			"branch\u{7f}name",
+		] {
+			assert!(
+				validate_clone_options(&clone_options(Some(name), None)).is_err(),
+				"expected unsafe ref name: {name:?}"
+			);
+		}
+		for name in ["main", "feature/foo", "release-1.2.3", "v1.0.0"] {
+			assert!(
+				validate_clone_options(&clone_options(Some(name), None)).is_ok(),
+				"expected safe ref name: {name}"
+			);
+		}
+	}
+
+	#[tokio::test]
+	async fn clone_rejects_invalid_options_before_creating_target() {
+		let temp = tempfile::tempdir().unwrap();
+		let target = temp.path().join("nested").join("repo");
+		let sha = "a".repeat(40);
+		let bad_ref = clone(
+			"https://example.invalid/repo.git",
+			&target,
+			&clone_options(Some("--upload-pack=evil"), Some(&sha)),
+			None,
+		)
+		.await
+		.expect_err("unsafe ref_name must be rejected");
+		let bad_sha = clone(
+			"https://example.invalid/repo.git",
+			&target,
+			&clone_options(Some("main"), Some("--upload-pack=evil")),
+			None,
+		)
+		.await
+		.expect_err("unsafe SHA must be rejected");
+		assert!(matches!(bad_ref, Error::Backend { .. }), "unexpected error: {bad_ref:?}");
+		assert!(matches!(bad_sha, Error::Backend { .. }), "unexpected error: {bad_sha:?}");
+		assert!(!target.exists());
+		assert!(!temp.path().join("nested").exists());
+	}
+
+	#[tokio::test]
+	async fn run_requires_a_resolved_git_bin() {
+		let err = run(Path::new("."), &["status".to_owned()], &RunOptions::default())
+			.await
+			.expect_err("missing git_bin must fail");
+		assert!(matches!(err, Error::Unavailable { .. }), "unexpected error: {err:?}");
+		let err = run_sync(Path::new("."), &["status".to_owned()], None)
+			.expect_err("missing git_bin must fail");
+		assert!(matches!(err, Error::Unavailable { .. }), "unexpected error: {err:?}");
+	}
 }
 
 #[cfg(all(test, unix))]

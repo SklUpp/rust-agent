@@ -124,6 +124,21 @@ impl Repo {
 		self.0.head_watch_target()
 	}
 
+	/// Capture the current working tree as a private checkpoint and return its
+	/// ref token (`refs/aragent/checkpoints/<session>/<turn_seq>`).
+	///
+	/// Only paths present in the repository index are captured; **untracked
+	/// files are NOT captured**. `HEAD` and the real index are left unchanged.
+	pub fn create_checkpoint(&self, session: &str, turn_seq: u64) -> Result<String> {
+		self.0.create_checkpoint(session, turn_seq)
+	}
+
+	/// Restore working-tree files from a checkpoint token without moving
+	/// `HEAD` or rewriting the real index. Untracked files are left untouched.
+	pub fn restore_checkpoint(&self, token: &str) -> Result<()> {
+		self.0.restore_checkpoint(token)
+	}
+
 	/// Access the underlying git handle.
 	pub const fn as_git(&self) -> &Arc<git::GitRepo> {
 		&self.0
@@ -134,7 +149,13 @@ impl Repo {
 ///
 /// Returns `Ok(None)` for directories outside any git repository.
 pub fn detect(dir: &Path) -> Result<Option<Repo>> {
-	Ok(git::GitRepo::discover(dir)?.map(|repo| Repo(Arc::new(repo))))
+	detect_with_git_bin(dir, None)
+}
+
+/// Like [`detect`], pinning an explicit absolute git executable for
+/// CLI-backed operations (network transfers and reftable fallback).
+pub fn detect_with_git_bin(dir: &Path, git_bin: Option<PathBuf>) -> Result<Option<Repo>> {
+	Ok(git::GitRepo::discover_with_git_bin(dir, git_bin)?.map(|repo| Repo(Arc::new(repo))))
 }
 
 #[cfg(test)]

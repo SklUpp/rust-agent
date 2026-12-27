@@ -16,6 +16,7 @@ mod open;
 mod patch;
 mod read;
 use std::{
+	ffi::OsStr,
 	path::{Path, PathBuf},
 	sync::OnceLock,
 };
@@ -29,12 +30,21 @@ use crate::{
 	types::{GitRepoInfo, LinkedWorktree},
 };
 
+/// Environment variable pinning the git executable used by CLI-backed
+/// operations. Must name an absolute executable path.
+pub const GIT_BIN_ENV: &str = "PI_GIT_BIN";
+
 /// An opened git repository.
 ///
 /// Construction is filesystem-only; the gitoxide handle is opened lazily on
 /// first object/index access and shared across threads.
 pub struct GitRepo {
 	info:           GitRepoInfo,
+	/// Absolute executable path used for CLI-backed operations. `None` when
+	/// neither an explicit pin nor the environment profile resolved one; such
+	/// operations fail with [`Error::Unavailable`] instead of spawning a bare
+	/// `git` through `PATH`.
+	git_bin:        Option<PathBuf>,
 	/// Lazily opened gitoxide repository. `None` until an operation needs
 	/// object database, index, or config access. Never populated for reftable
 	/// repositories (operations route through the CLI fallback instead).
@@ -45,6 +55,7 @@ impl std::fmt::Debug for GitRepo {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		f.debug_struct("GitRepo")
 			.field("info", &self.info)
+			.field("git_bin", &self.git_bin)
 			.finish_non_exhaustive()
 	}
 }
@@ -57,16 +68,38 @@ impl GitRepo {
 	/// historical wrapper, which treated that as "not a repo" rather than an
 	/// error).
 	pub fn discover(dir: &Path) -> Result<Option<Self>> {
+		Self::discover_with_git_bin(dir, None)
+	}
+
+	/// Like [`GitRepo::discover`], pinning an explicit git executable.
+	///
+	/// `git_bin` must be an absolute executable path; it overrides environment
+	/// profile resolution ([`GIT_BIN_ENV`], `$PREFIX/bin/git`, then absolute
+	/// host `PATH` entries). Pass `None` to resolve from that environment
+	/// profile. A bare `git` is never resolved at spawn time.
+	pub fn discover_with_git_bin(dir: &Path, git_bin: Option<PathBuf>) -> Result<Option<Self>> {
 		let Some(info) = discover_info(dir)? else {
 			return Ok(None);
 		};
-		Ok(Some(Self { info, gix: OnceLock::new() }))
+		let git_bin = resolve_git_bin(git_bin)?;
+		Ok(Some(Self { info, git_bin, gix: OnceLock::new() }))
 	}
 
 	/// Like [`GitRepo::discover`], but errors with [`Error::NotARepository`]
 	/// when `dir` is outside any repository.
 	pub fn require(dir: &Path) -> Result<Self> {
-		Self::discover(dir)?.ok_or_else(|| Error::NotARepository { path: dir.to_owned() })
+		Self::require_with_git_bin(dir, None)
+	}
+
+	/// Like [`GitRepo::require`], pinning an explicit git executable.
+	pub fn require_with_git_bin(dir: &Path, git_bin: Option<PathBuf>) -> Result<Self> {
+		Self::discover_with_git_bin(dir, git_bin)?
+			.ok_or_else(|| Error::NotARepository { path: dir.to_owned() })
+	}
+
+	/// Resolved absolute git executable for CLI-backed operations, if any.
+	pub fn git_bin(&self) -> Option<&Path> {
+		self.git_bin.as_deref()
 	}
 
 	/// Resolved repository metadata.
@@ -260,6 +293,93 @@ pub(crate) fn relative_prefix(root: &Path, dir: &Path) -> Option<String> {
 	Some(prefix)
 }
 
+/// Resolve the git executable to an absolute path without ever returning a
+/// bare `git` name.
+///
+/// Precedence: explicit `git_bin`, [`GIT_BIN_ENV`], `$PREFIX/bin/git`, then
+/// absolute entries of the platform environment profile's `PATH`. Explicit
+/// pins and environment pins must point at an existing executable; profile
+/// probing skips anything else.
+pub fn resolve_git_bin(explicit: Option<PathBuf>) -> Result<Option<PathBuf>> {
+	if let Some(path) = explicit {
+		return validate_configured_git_bin(path, "git_bin").map(Some);
+	}
+	let env_bin = std::env::var_os(GIT_BIN_ENV);
+	let profile = pi_sys::env::platform_env(pi_sys::utf8_env_vars());
+	let prefix = profile.get("PREFIX").map(|value| OsStr::new(value.as_str()));
+	let path_var = profile.get("PATH").map(|value| OsStr::new(value.as_str()));
+	resolve_git_bin_from(env_bin.as_deref(), prefix, path_var)
+}
+
+fn resolve_git_bin_from(
+	env_bin: Option<&OsStr>,
+	prefix: Option<&OsStr>,
+	path_var: Option<&OsStr>,
+) -> Result<Option<PathBuf>> {
+	if let Some(raw) = env_bin.filter(|value| !value.is_empty()) {
+		return validate_configured_git_bin(PathBuf::from(raw), GIT_BIN_ENV).map(Some);
+	}
+	if let Some(prefix) = prefix.filter(|value| !value.is_empty()) {
+		let candidate = Path::new(prefix).join("bin").join(git_executable_name());
+		if is_executable_file(&candidate) {
+			return Ok(Some(candidate));
+		}
+	}
+	let Some(path_var) = path_var else {
+		return Ok(None);
+	};
+	for dir in std::env::split_paths(path_var).filter(|dir| dir.is_absolute()) {
+		let candidate = dir.join(git_executable_name());
+		if is_executable_file(&candidate) {
+			return Ok(Some(candidate));
+		}
+	}
+	Ok(None)
+}
+
+fn validate_configured_git_bin(path: PathBuf, source: &str) -> Result<PathBuf> {
+	if path.as_os_str().is_empty() || !path.is_absolute() {
+		return Err(Error::backend(
+			"git binary",
+			format!("{source} must be an absolute path, got {}", path.display()),
+		));
+	}
+	if !is_executable_file(&path) {
+		return Err(Error::backend(
+			"git binary",
+			format!("{source} is not an executable file: {}", path.display()),
+		));
+	}
+	Ok(path)
+}
+
+#[cfg(windows)]
+const fn git_executable_name() -> &'static str {
+	"git.exe"
+}
+#[cfg(not(windows))]
+const fn git_executable_name() -> &'static str {
+	"git"
+}
+
+fn is_executable_file(path: &Path) -> bool {
+	let Ok(metadata) = std::fs::metadata(path) else {
+		return false;
+	};
+	if !metadata.is_file() {
+		return false;
+	}
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::PermissionsExt;
+		metadata.permissions().mode() & 0o111 != 0
+	}
+	#[cfg(not(unix))]
+	{
+		true
+	}
+}
+
 /// Whether a git config file selects the reftable ref storage.
 ///
 /// Minimal INI scan of `[extensions] refstorage`, honoring quoted values and
@@ -334,5 +454,44 @@ mod tests {
 		assert_eq!(parse_gitdir_pointer("gitdir:../relative"), Some("../relative"));
 		assert_eq!(parse_gitdir_pointer("not a pointer"), None);
 		assert_eq!(parse_gitdir_pointer("gitdir:   "), None);
+	}
+
+	#[test]
+	fn git_bin_resolution_requires_absolute_pins_and_absolute_profile_dirs() {
+		assert!(resolve_git_bin_from(Some(OsStr::new("git")), None, None).is_err());
+
+		let temp = tempfile::tempdir().unwrap();
+		let bin_dir = temp.path().join("bin");
+		std::fs::create_dir_all(&bin_dir).unwrap();
+		let fake = bin_dir.join(git_executable_name());
+		std::fs::write(&fake, b"#!/bin/sh\n").unwrap();
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+		}
+
+		let path_var = std::env::join_paths([bin_dir.as_path()]).unwrap();
+		assert_eq!(
+			resolve_git_bin_from(None, None, Some(path_var.as_os_str())).unwrap(),
+			Some(fake.clone())
+		);
+		assert_eq!(
+			resolve_git_bin_from(None, Some(temp.path().as_os_str()), None).unwrap(),
+			Some(fake.clone())
+		);
+		assert_eq!(
+			resolve_git_bin_from(Some(fake.as_os_str()), Some(temp.path().as_os_str()), None)
+				.unwrap(),
+			Some(fake.clone())
+		);
+
+		// Relative PATH entries are ignored rather than resolved against cwd.
+		let relative_only = std::env::join_paths([Path::new("bin")]).unwrap();
+		assert_eq!(
+			resolve_git_bin_from(None, None, Some(relative_only.as_os_str())).unwrap(),
+			None
+		);
+		assert_eq!(resolve_git_bin_from(None, None, None).unwrap(), None);
 	}
 }

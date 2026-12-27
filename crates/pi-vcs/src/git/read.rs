@@ -20,8 +20,8 @@ impl GitRepo {
 	/// Resolve the repository HEAD, preserving an unborn symbolic branch.
 	pub fn head(&self) -> Result<HeadState> {
 		if self.is_reftable() {
-			let symbolic = cli_try(self.root(), &["symbolic-ref", "HEAD"])?;
-			let commit = cli_try(self.root(), &["rev-parse", "--verify", "HEAD"])?;
+			let symbolic = cli_try(self, &["symbolic-ref", "HEAD"])?;
+			let commit = cli_try(self, &["rev-parse", "--verify", "HEAD"])?;
 			return Ok(match symbolic {
 				Some(ref_name) => HeadState::Ref {
 					branch: ref_name.strip_prefix("refs/heads/").map(str::to_owned),
@@ -80,7 +80,7 @@ impl GitRepo {
 			return self.head_sha();
 		}
 		if self.is_reftable() {
-			return cli_try(self.root(), &["rev-parse", "--verify", name]);
+			return cli_try(self, &["rev-parse", "--verify", name]);
 		}
 		if name.starts_with("refs/") {
 			return self
@@ -102,7 +102,7 @@ impl GitRepo {
 	/// List tags pointing at `rev`, peeled through annotated tags.
 	pub fn tags_at(&self, rev: &str) -> Result<Vec<String>> {
 		if self.is_reftable() {
-			return cli_lines(self.root(), &[
+			return cli_lines(self, &[
 				"for-each-ref",
 				"--points-at",
 				rev,
@@ -148,7 +148,7 @@ impl GitRepo {
 				args.push("-a");
 			}
 			args.push("--format=%(refname:short)");
-			return cli_lines(self.root(), &args);
+			return cli_lines(self, &args);
 		}
 		let repo = self.gix()?;
 		let refs = repo
@@ -238,7 +238,7 @@ impl GitRepo {
 				owned.push("--".to_owned());
 				owned.extend(options.pathspecs.iter().cloned());
 			}
-			return cli_text_owned(self.root(), &owned);
+			return cli_text_owned(self, &owned);
 		}
 		let repo = self.gix()?;
 		let untracked = match options.untracked {
@@ -390,7 +390,7 @@ impl GitRepo {
 	/// Read a scalar git config value.
 	pub fn config_get(&self, key: &str) -> Result<Option<String>> {
 		if self.is_reftable() {
-			return cli_try(self.root(), &["config", "--get", key]);
+			return cli_try(self, &["config", "--get", key]);
 		}
 		let repo = self.gix_fresh()?;
 		Ok(repo
@@ -402,7 +402,7 @@ impl GitRepo {
 	/// List configured remote names.
 	pub fn remote_list(&self) -> Result<Vec<String>> {
 		if self.is_reftable() {
-			return cli_lines(self.root(), &["remote"]);
+			return cli_lines(self, &["remote"]);
 		}
 		let repo = self.gix_fresh()?;
 		let mut names = BTreeSet::new();
@@ -426,7 +426,7 @@ impl GitRepo {
 	/// Return a remote's fetch URL.
 	pub fn remote_url(&self, name: &str) -> Result<Option<String>> {
 		if self.is_reftable() {
-			return cli_try(self.root(), &["remote", "get-url", name]);
+			return cli_try(self, &["remote", "get-url", name]);
 		}
 		let repo = self.gix_fresh()?;
 		let Some(remote) = repo.try_find_remote(name.as_bytes().as_bstr()) else {
@@ -441,7 +441,7 @@ impl GitRepo {
 	/// List the primary and linked worktrees.
 	pub fn worktrees(&self) -> Result<Vec<WorktreeEntry>> {
 		if self.is_reftable() {
-			return Ok(parse_worktree_cli(&cli_text(self.root(), &[
+			return Ok(parse_worktree_cli(&cli_text(self, &[
 				"worktree",
 				"list",
 				"--porcelain",
@@ -487,7 +487,7 @@ impl GitRepo {
 	/// Return recent commit subjects, newest first.
 	pub fn log_subjects(&self, count: usize) -> Result<Vec<String>> {
 		if self.is_reftable() {
-			return cli_lines(self.root(), &["log", &format!("-n{count}"), "--pretty=format:%s"]);
+			return cli_lines(self, &["log", &format!("-n{count}"), "--pretty=format:%s"]);
 		}
 		let repo = self.gix()?;
 		let mut out = Vec::new();
@@ -503,7 +503,7 @@ impl GitRepo {
 	/// Return recent commits as `<short-sha> <subject>` lines.
 	pub fn log_onelines(&self, count: usize) -> Result<Vec<String>> {
 		if self.is_reftable() {
-			return cli_lines(self.root(), &[
+			return cli_lines(self, &[
 				"log",
 				&format!("-{count}"),
 				"--oneline",
@@ -531,7 +531,7 @@ impl GitRepo {
 	/// List commits in `base..head`, oldest first.
 	pub fn rev_list_range(&self, base: &str, head: &str) -> Result<Vec<String>> {
 		if self.is_reftable() {
-			return cli_lines(self.root(), &["rev-list", "--reverse", &format!("{base}..{head}")]);
+			return cli_lines(self, &["rev-list", "--reverse", &format!("{base}..{head}")]);
 		}
 		let repo = self.gix()?;
 		let base_id = repo
@@ -563,7 +563,7 @@ impl GitRepo {
 	/// List commits touching `file`, newest first.
 	pub fn rev_list_touching(&self, rev: &str, file: &str, limit: usize) -> Result<Vec<String>> {
 		if self.is_reftable() {
-			return cli_lines(self.root(), &[
+			return cli_lines(self, &[
 				"rev-list",
 				&format!("--max-count={limit}"),
 				rev,
@@ -607,7 +607,7 @@ impl GitRepo {
 	/// Read commit identity, parent ids, author, date, and full message.
 	pub fn commit_details(&self, rev: &str) -> Result<CommitDetails> {
 		if self.is_reftable() {
-			let raw = cli_text(self.root(), &[
+			let raw = cli_text(self, &[
 				"show",
 				"-s",
 				"--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%B",
@@ -665,7 +665,7 @@ impl GitRepo {
 			if exclude_standard {
 				args.push("--exclude-standard");
 			}
-			return cli_lines(self.root(), &args);
+			return cli_lines(self, &args);
 		}
 		if !others {
 			let repo = self.gix()?;
@@ -727,7 +727,7 @@ impl GitRepo {
 				owned.push("--".to_owned());
 				owned.extend(paths.iter().cloned());
 			}
-			return Ok(cli_text_owned(self.root(), &owned)?
+			return Ok(cli_text_owned(self, &owned)?
 				.split('\0')
 				.filter(|s| !s.is_empty())
 				.map(str::to_owned)
@@ -780,7 +780,7 @@ impl GitRepo {
 	/// Read an object or `rev:path` blob, with an optional byte cap.
 	pub fn show_blob(&self, spec: &str, max_bytes: Option<usize>) -> Result<ShowResult> {
 		if self.is_reftable() {
-			let text = cli_text(self.root(), &["show", spec])?;
+			let text = cli_text(self, &["show", spec])?;
 			return Ok(cap_bytes(text.into_bytes(), max_bytes));
 		}
 		let repo = self.gix()?;
@@ -831,10 +831,10 @@ impl GitRepo {
 			return Ok(None);
 		}
 		if self.is_reftable() {
-			if let Some(target) = cli_try(self.root(), &["symbolic-ref", name])? {
+			if let Some(target) = cli_try(self, &["symbolic-ref", name])? {
 				return Ok(Some(format!("ref: {target}")));
 			}
-			return cli_try(self.root(), &["rev-parse", "--verify", name]);
+			return cli_try(self, &["rev-parse", "--verify", name]);
 		}
 		for dir in [&self.info().git_dir, &self.info().common_dir] {
 			if let Ok(value) = std::fs::read_to_string(dir.join(name))
@@ -958,23 +958,23 @@ fn set_worktree(
 		.or_insert((' ', code, None));
 }
 
-fn cli_try(cwd: &Path, args: &[&str]) -> Result<Option<String>> {
+fn cli_try(repo: &GitRepo, args: &[&str]) -> Result<Option<String>> {
 	let owned: Vec<_> = args.iter().map(|v| (*v).to_owned()).collect();
-	let out = super::cli::run_sync(cwd, &owned)?;
+	let out = super::cli::run_sync(repo.root(), &owned, repo.git_bin())?;
 	if out.exit_code != 0 {
 		return Ok(None);
 	}
 	Ok(nonempty(out.stdout.trim()))
 }
-fn cli_text(cwd: &Path, args: &[&str]) -> Result<String> {
+fn cli_text(repo: &GitRepo, args: &[&str]) -> Result<String> {
 	let owned: Vec<_> = args.iter().map(|v| (*v).to_owned()).collect();
-	cli_text_owned(cwd, &owned)
+	cli_text_owned(repo, &owned)
 }
-fn cli_text_owned(cwd: &Path, args: &[String]) -> Result<String> {
-	Ok(super::cli::run_sync(cwd, args)?.into_checked(args)?.stdout)
+fn cli_text_owned(repo: &GitRepo, args: &[String]) -> Result<String> {
+	Ok(super::cli::run_sync(repo.root(), args, repo.git_bin())?.into_checked(args)?.stdout)
 }
-fn cli_lines(cwd: &Path, args: &[&str]) -> Result<Vec<String>> {
-	Ok(cli_text(cwd, args)?
+fn cli_lines(repo: &GitRepo, args: &[&str]) -> Result<Vec<String>> {
+	Ok(cli_text(repo, args)?
 		.lines()
 		.filter(|s| !s.is_empty())
 		.map(str::to_owned)

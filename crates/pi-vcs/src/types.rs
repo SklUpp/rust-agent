@@ -290,8 +290,15 @@ pub struct PushOptions {
 #[derive(Debug, Clone, Default)]
 pub struct CloneOptions {
 	/// Branch or tag to clone (`--branch`).
+	///
+	/// Must be non-empty, must not start with `-`, must not contain `..`, and
+	/// must not contain whitespace or control characters; validated before any
+	/// subprocess or filesystem side effect.
 	pub ref_name: Option<String>,
 	/// Pin to a specific commit; forces a full (non-shallow) clone.
+	///
+	/// Must be exactly 40 or 64 hexadecimal characters and must not start with
+	/// `-`; validated before any subprocess or filesystem side effect.
 	pub sha:      Option<String>,
 	/// Network deadline override.
 	pub timeout:  Option<Duration>,

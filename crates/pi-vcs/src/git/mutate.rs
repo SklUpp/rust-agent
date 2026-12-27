@@ -26,6 +26,9 @@ const INDEX_WRITE: gix::index::write::Options = gix::index::write::Options {
 	skip_hash:  false,
 };
 
+/// Private ref namespace holding rewind checkpoint trees.
+const CHECKPOINT_REF_PREFIX: &str = "refs/aragent/checkpoints/";
+
 /// How long an exited hook's pipes get to reach EOF before the group is reaped
 /// and the commit reports a timeout. A descendant that escaped the process
 /// group can hold a pipe open indefinitely; the drain runs in this thread, so
@@ -380,6 +383,40 @@ impl GitRepo {
 		}
 		update_current_head(&repo, &self.info().head_path, id)?;
 		Ok(())
+	}
+
+	/// Capture the current working tree as a private checkpoint and return its
+	/// ref token (`refs/aragent/checkpoints/<session>/<turn_seq>`).
+	///
+	/// The tree is built from the tracked path set in the real index refreshed
+	/// with current worktree contents, so modified and deleted tracked files
+	/// are reflected. **Untracked (and ignored) files are NOT captured**, and
+	/// neither `HEAD` nor the real index is written; only blob/tree objects and
+	/// the private checkpoint ref are created.
+	pub fn create_checkpoint(&self, session: &str, turn_seq: u64) -> Result<String> {
+		let token = checkpoint_ref(session, turn_seq)?;
+		let repo = self.gix()?;
+		let tree = capture_worktree_tree(self, &repo)?;
+		write_checkpoint_ref(&self.info().common_dir, &token, tree)?;
+		Ok(token)
+	}
+
+	/// Restore working-tree files from a checkpoint token without moving
+	/// `HEAD` or rewriting the real index.
+	///
+	/// Tracked paths present in the checkpoint tree are materialized with
+	/// their recorded contents and modes, including paths deleted after the
+	/// checkpoint. Tracked paths that exist now but not in the checkpoint tree
+	/// are removed from the worktree only; untracked files are left untouched
+	/// and the real index keeps its bytes.
+	pub fn restore_checkpoint(&self, token: &str) -> Result<()> {
+		let repo = self.gix()?;
+		let tree = read_checkpoint_tree(self, &repo, token)?;
+		let target = repo
+			.index_from_tree(&tree)
+			.map_err(|err| Error::backend("git checkpoint", err))?;
+		remove_checkpoint_extras(self, &repo, &target)?;
+		restore_index_paths(self.root(), &repo, &target, &[])
 	}
 
 	/// Remove untracked files and directories according to ignore mode.
@@ -1175,6 +1212,152 @@ fn write_tree_node(repo: &gix::Repository, node: TreeNode) -> Result<gix::hash::
 		.map_err(|e| Error::backend("git write-tree", e))
 }
 
+fn checkpoint_ref(session: &str, turn_seq: u64) -> Result<String> {
+	validate_checkpoint_session(session)?;
+	Ok(format!("{CHECKPOINT_REF_PREFIX}{session}/{turn_seq}"))
+}
+
+/// Validate a session label as a single safe git ref path component.
+fn validate_checkpoint_session(session: &str) -> Result<()> {
+	let unsafe_char = |ch: char| {
+		ch.is_control()
+			|| ch.is_whitespace()
+			|| matches!(ch, '/' | '\\' | '~' | '^' | ':' | '?' | '*' | '[' | '@' | '{')
+	};
+	let invalid = session.is_empty()
+		|| session.starts_with(['-', '.'])
+		|| session.ends_with('.')
+		|| session.ends_with(".lock")
+		|| session.contains("..")
+		|| session.chars().any(unsafe_char);
+	if invalid {
+		return Err(Error::backend(
+			"git checkpoint",
+			format!("invalid checkpoint session label: {session:?}"),
+		));
+	}
+	Ok(())
+}
+
+fn validate_checkpoint_token(token: &str) -> Result<()> {
+	let invalid =
+		|| Error::backend("git checkpoint", format!("invalid checkpoint token: {token:?}"));
+	let Some(rest) = token.strip_prefix(CHECKPOINT_REF_PREFIX) else {
+		return Err(invalid());
+	};
+	let mut segments = rest.split('/');
+	let (Some(session), Some(turn_seq), None) = (segments.next(), segments.next(), segments.next())
+	else {
+		return Err(invalid());
+	};
+	validate_checkpoint_session(session)?;
+	let valid_seq = !turn_seq.is_empty() && turn_seq.bytes().all(|byte| byte.is_ascii_digit());
+	if !valid_seq {
+		return Err(invalid());
+	}
+	Ok(())
+}
+
+fn write_checkpoint_ref(common_dir: &Path, token: &str, tree: gix::hash::ObjectId) -> Result<()> {
+	let path = common_dir.join(token);
+	if let Some(parent) = path.parent() {
+		fs::create_dir_all(parent)?;
+	}
+	fs::write(path, format!("{}\n", tree.to_hex()))?;
+	Ok(())
+}
+
+fn read_checkpoint_tree(
+	owner: &GitRepo,
+	repo: &gix::Repository,
+	token: &str,
+) -> Result<gix::hash::ObjectId> {
+	validate_checkpoint_token(token)?;
+	let path = owner.info().common_dir.join(token);
+	let content = fs::read_to_string(&path).map_err(|err| {
+		Error::backend("git checkpoint", format!("checkpoint {token} is unavailable: {err}"))
+	})?;
+	let hex = content.trim();
+	if hex.is_empty() {
+		return Err(Error::backend("git checkpoint", format!("checkpoint {token} is empty")));
+	}
+	resolve_tree(repo, hex)
+}
+
+/// Build a tree from the tracked path set in the real index refreshed with
+/// current worktree contents. The real index file is only read.
+fn capture_worktree_tree(owner: &GitRepo, repo: &gix::Repository) -> Result<gix::hash::ObjectId> {
+	let mut index = repo
+		.index_or_load_from_head_or_empty()
+		.map_err(|err| Error::backend("git checkpoint", err))?
+		.into_owned();
+	let tracked: Vec<(String, gix::index::entry::Mode)> = index
+		.entries()
+		.iter()
+		.filter(|entry| entry.stage() == gix::index::entry::Stage::Unconflicted)
+		.map(|entry| (entry.path(&index).to_str_lossy().into_owned(), entry.mode))
+		.collect();
+	for (path, mode) in tracked {
+		// Gitlink entries record a submodule commit; there is no worktree blob.
+		if mode == gix::index::entry::Mode::COMMIT {
+			continue;
+		}
+		let full = owner.root().join(&path);
+		let present = fs::symlink_metadata(&full)
+			.is_ok_and(|meta| meta.file_type().is_file() || meta.file_type().is_symlink());
+		if present {
+			stage_one(repo, owner.root(), &mut index, &path)?;
+		} else {
+			index.remove_entries(|_, candidate, _| candidate == path.as_bytes().as_bstr());
+		}
+	}
+	index.sort_entries();
+	write_index_tree(repo, &index)
+}
+
+/// Remove worktree files for tracked paths absent from the checkpoint tree.
+/// Untracked paths are not in the real index and are never removed.
+fn remove_checkpoint_extras(
+	owner: &GitRepo,
+	repo: &gix::Repository,
+	target: &gix::index::File,
+) -> Result<()> {
+	let target_paths: BTreeSet<String> = target
+		.entries()
+		.iter()
+		.map(|entry| entry.path(target).to_str_lossy().into_owned())
+		.collect();
+	let current = repo
+		.index_or_load_from_head_or_empty()
+		.map_err(|err| Error::backend("git checkpoint", err))?
+		.into_owned();
+	let mut removals = Vec::new();
+	for entry in current.entries() {
+		if entry.stage() != gix::index::entry::Stage::Unconflicted
+			|| entry.mode == gix::index::entry::Mode::COMMIT
+		{
+			continue;
+		}
+		let path = entry.path(&current).to_str_lossy().into_owned();
+		if !target_paths.contains(&path) {
+			removals.push(path);
+		}
+	}
+	for path in removals {
+		reject_checkout_symlink_ancestors(owner.root(), &path)?;
+		let full = owner.root().join(&path);
+		match fs::symlink_metadata(&full) {
+			Ok(meta) if meta.file_type().is_file() || meta.file_type().is_symlink() => {
+				fs::remove_file(&full)?;
+			},
+			Ok(_) => {},
+			Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
+			Err(err) => return Err(err.into()),
+		}
+	}
+	Ok(())
+}
+
 fn resolve_checkout_target(
 	repo: &gix::Repository,
 	rev: &str,
@@ -1766,7 +1949,7 @@ fn tracked_worktree_dirty(repo: &GitRepo) -> Result<bool> {
 		.into_iter()
 		.map(str::to_owned)
 		.collect();
-	let output = super::cli::run_sync(repo.root(), &args)?.into_checked(&args)?;
+	let output = super::cli::run_sync(repo.root(), &args, repo.git_bin())?.into_checked(&args)?;
 	Ok(!output.stdout.trim().is_empty())
 }
 
@@ -2046,6 +2229,55 @@ mod tests {
 			repo.write_tree(Some(&alternate)).unwrap(),
 			git(temp.path(), &["rev-parse", "HEAD^{tree}"])
 		);
+	}
+
+	#[test]
+	fn checkpoint_round_trip_preserves_head_and_index() {
+		let (temp, repo) = fixture();
+		let head_before = git(temp.path(), &["rev-parse", "HEAD"]);
+		let index_path = repo.info().git_dir.join("index");
+		let index_before = fs::read(&index_path).unwrap();
+
+		fs::write(temp.path().join("a"), "checkpoint-a\n").unwrap();
+		fs::remove_file(temp.path().join("b")).unwrap();
+		fs::write(temp.path().join("untracked"), "keep me\n").unwrap();
+
+		let token = repo.create_checkpoint("session-1", 7).unwrap();
+		assert_eq!(token, "refs/aragent/checkpoints/session-1/7");
+		assert_eq!(git(temp.path(), &["cat-file", "-t", token.as_str()]), "tree");
+		let show_a = format!("{token}:a");
+		assert_eq!(git(temp.path(), &["show", show_a.as_str()]), "checkpoint-a");
+		assert_eq!(git(temp.path(), &["ls-tree", "--name-only", token.as_str()]), "a");
+		assert_eq!(git(temp.path(), &["rev-parse", "HEAD"]), head_before);
+		assert_eq!(fs::read(&index_path).unwrap(), index_before);
+
+		fs::write(temp.path().join("a"), "later-a\n").unwrap();
+		fs::write(temp.path().join("b"), "later-b\n").unwrap();
+		repo.restore_checkpoint(&token).unwrap();
+
+		assert_eq!(fs::read_to_string(temp.path().join("a")).unwrap(), "checkpoint-a\n");
+		assert!(!temp.path().join("b").exists());
+		assert_eq!(fs::read_to_string(temp.path().join("untracked")).unwrap(), "keep me\n");
+		assert_eq!(git(temp.path(), &["rev-parse", "HEAD"]), head_before);
+		assert_eq!(fs::read(&index_path).unwrap(), index_before);
+	}
+
+	#[test]
+	fn checkpoint_rejects_unsafe_sessions_and_tokens() {
+		let (_temp, repo) = fixture();
+		for session in ["", "../escape", "-session", "a/b", "a b", "a..b"] {
+			assert!(repo.create_checkpoint(session, 1).is_err(), "accepted {session:?}");
+		}
+		let valid = repo.create_checkpoint("ok", 1).unwrap();
+		assert!(repo.restore_checkpoint(&valid).is_ok());
+		for token in [
+			"refs/aragent/checkpoints/ok/1/extra",
+			"refs/aragent/checkpoints/ok/x",
+			"refs/aragent/checkpoints/../ok/1",
+			"HEAD",
+		] {
+			assert!(repo.restore_checkpoint(token).is_err(), "accepted {token:?}");
+		}
 	}
 
 	#[test]
