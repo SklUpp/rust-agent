@@ -754,6 +754,7 @@ mod tests {
 		vw.create("dst.txt", decoded("body\n"))
 			.await
 			.expect("create dest");
+		vw.load("src.txt").await.expect("load source");
 		vw.set_working("src.txt", None)
 			.expect("stage source delete");
 		vw.delete("other.txt").await.expect("stage other delete");

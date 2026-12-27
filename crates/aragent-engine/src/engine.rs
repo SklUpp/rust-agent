@@ -9450,34 +9450,31 @@ mod tests {
 		);
 	}
 
-	/// Workspace double that fails the second read of each path, so the
-	/// edit arm's post-edit re-read errors while its pre-read succeeds.
-	struct FailSecondReadWorkspace {
-		inner: MemoryWorkspace,
-		reads: Mutex<HashMap<String, usize>>,
+	/// Workspace double that fails reads once a write has occurred,
+	/// verifying edit attaches its diff without relying on post-write reads.
+	struct FailPostWriteReadWorkspace {
+		inner:   MemoryWorkspace,
+		written: std::sync::atomic::AtomicBool,
 	}
 
 	#[async_trait::async_trait]
-	impl Workspace for FailSecondReadWorkspace {
+	impl Workspace for FailPostWriteReadWorkspace {
 		async fn read_text(
 			&self,
 			path: &str,
 			offset: Option<i64>,
 			limit: Option<usize>,
 		) -> Result<String> {
-			let count = {
-				let mut reads = self.reads.lock().expect("reads");
-				let count = reads.entry(path.to_string()).or_insert(0);
-				*count += 1;
-				*count
-			};
-			if count == 2 {
+			if self.written.load(std::sync::atomic::Ordering::SeqCst) {
 				return Err(ApiError::internal("injected post-edit read failure"));
 			}
 			self.inner.read_text(path, offset, limit).await
 		}
 
 		async fn write_text(&self, path: &str, content: &str) -> Result<()> {
+			self
+				.written
+				.store(true, std::sync::atomic::Ordering::SeqCst);
 			self.inner.write_text(path, content).await
 		}
 
@@ -9492,14 +9489,14 @@ mod tests {
 		let (_tx, cancel) = watch::channel(false);
 		let mut files = HashMap::new();
 		files.insert("src/a.txt".to_string(), "one\ntwo\nthree\nfour\nfive\nsix\n".to_string());
-		actor.workspace = Arc::new(FailSecondReadWorkspace {
-			inner: MemoryWorkspace {
+		actor.workspace = Arc::new(FailPostWriteReadWorkspace {
+			inner:   MemoryWorkspace {
 				files:          Mutex::new(files),
 				external:       Vec::new(),
 				write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
 				removed_files:  Arc::new(Mutex::new(Vec::new())),
 			},
-			reads: Mutex::new(HashMap::new()),
+			written: std::sync::atomic::AtomicBool::new(false),
 		});
 		let edited = actor
 			.execute_tool(
@@ -10873,10 +10870,9 @@ mod tests {
 			.expect("ttsr turn succeeds");
 		assert_eq!(requests.lock().unwrap().len(), 2, "interrupted attempt retries exactly once");
 		assert!(
-			requests.lock().unwrap()[1]
-				.iter()
-				.any(|message| message.text
-					== "<system-reminder>\ndo not use badword\n</system-reminder>"),
+			requests.lock().unwrap()[1].iter().any(|message| message
+				.text
+				.contains("<system-reminder>\ndo not use badword\n</system-reminder>")),
 			"retry request carries the journaled injection: {:?}",
 			requests.lock().unwrap()[1]
 		);

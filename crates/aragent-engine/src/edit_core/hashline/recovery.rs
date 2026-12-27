@@ -132,15 +132,32 @@ fn validate_unique_context(
 	line_map: &HashMap<u32, u32>,
 ) -> bool {
 	let offset = mapped as i64 - line as i64;
-	if let Some(after) = neighbors.after {
-		if line_map.get(&after).copied() == Some((after as i64 + offset) as u32) {
-			return true;
+	let mut checked = false;
+	if let Some(before) = neighbors.before {
+		checked = true;
+		let Some(expected) = (before as i64)
+			.checked_add(offset)
+			.and_then(|v| u32::try_from(v).ok())
+		else {
+			return false;
+		};
+		if line_map.get(&before).copied() != Some(expected) {
+			return false;
 		}
 	}
-	match neighbors.before {
-		Some(before) => line_map.get(&before).copied() == Some((before as i64 + offset) as u32),
-		None => false,
+	if let Some(after) = neighbors.after {
+		checked = true;
+		let Some(expected) = (after as i64)
+			.checked_add(offset)
+			.and_then(|v| u32::try_from(v).ok())
+		else {
+			return false;
+		};
+		if line_map.get(&after).copied() != Some(expected) {
+			return false;
+		}
 	}
+	checked
 }
 
 fn validate_remapped_context(

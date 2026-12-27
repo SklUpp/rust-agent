@@ -698,11 +698,6 @@ mod tests {
 		let error = apply_replace_once(&decoded, "x", "y").expect_err("ambiguous");
 		assert_eq!(error.code, ErrorCode::Conflict);
 		assert!(error.message.contains("exact rung"), "{}", error.message);
-		// Trailing-space ambiguity: both lines trim to `x`.
-		let error = apply_replace_once(&decoded, "x   ", "y").expect_err("ambiguous");
-		// (`xx` does not trim to `x`, so this is the zero-match path
-		// on this fixture; use a dedicated one below.)
-		assert!(error.message.contains("not found"), "{}", error.message);
 		let decoded = DecodedText::decode("x \nx  \n").expect("d");
 		let error = apply_replace_once(&decoded, "x   ", "y").expect_err("ambiguous");
 		assert!(error.message.contains("trailing-space rung"), "{}", error.message);

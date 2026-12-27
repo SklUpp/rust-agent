@@ -1045,7 +1045,7 @@ const BASE85: &[u8; 85] =
 
 fn zlib_compress(data: &[u8]) -> Result<Vec<u8>> {
 	let mut writer =
-		gix::zlib::stream::deflate::Write::new(Vec::new(), gix::zlib::Compression::DEFAULT);
+		gix::zlib::stream::deflate::Write::new(Vec::new(), gix::zlib::Compression::BEST_SPEED);
 	writer
 		.write_all(data)
 		.and_then(|()| writer.flush())

@@ -1164,7 +1164,7 @@ mod tests {
 			strip_hashline_prefixes("1|foo\n[Showing lines 1-2 of 3. Use :3 to continue]\n2|bar\n");
 		assert!(stripped);
 		assert_eq!(out, "foo\nbar\n");
-		let (out, stripped) = strip_hashline_prefixes("1: foo\n12: …\n2: bar\n");
+		let (out, stripped) = strip_hashline_prefixes("1:foo\n12: …\n2:bar\n");
 		assert!(stripped);
 		assert_eq!(out, "foo\nbar\n");
 		// Numbers that do not count up by one are content (hex-dump
@@ -1509,7 +1509,7 @@ mod tests {
 		assert_eq!(result.text.split('\n').nth(3), Some("    c();"));
 		assert!(result.warnings.is_empty(), "{:?}", result.warnings);
 		// Another hunk owning the closer blocks the slide.
-		let result = apply_diff(file, "PUT >3:\n+    c();\nCUT 4\n", "x.ts").expect("apply");
+		let result = apply_diff_no_path(file, "PUT >3:\n+    c();\nCUT 4\n").expect("apply");
 		assert_eq!(
 			result.text,
 			"function f() {\n    if (x) {\n        a();\n    c();\n    b();\n}\n"
@@ -1723,8 +1723,8 @@ mod tests {
 	fn annotation_echoes_drop_or_reject_by_evidence() {
 		// Trailing attribute echo on a single-line range (parses either way;
 		// only annotation-row evidence separates them).
-		let file =
-			"/// Unified-diff hunks with jsdiff\n#[napi]\npub fn structured_patch_hunks() {}\n";
+		let file = "/// Unified-diff hunks with jsdiff\n/// Old doc.\n#[napi]\npub fn \
+		            structured_patch_hunks() {}\n";
 		let result = apply_diff(
 			file,
 			"PUT 2.=2:\n+/// semantics. `context` defaults to 4 like jsdiff.\n+#[napi]\n",

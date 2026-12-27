@@ -259,6 +259,9 @@ fn commit_failure_execution(
 			} else {
 				error.message.clone()
 			};
+			if is_move && dest_not_rolled_back {
+				content_sections.push(error_text.clone());
+			}
 			per_file.push(per_file_result(&f.path, f.kind, "", "", Some(error_text)));
 			failed.push(if is_move {
 				f.source_path.clone()

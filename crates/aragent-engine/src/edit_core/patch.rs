@@ -845,7 +845,7 @@ fn adjust_lines_indentation(
 			.collect()
 	});
 	let indent = indent_char_of(actual);
-	let mapped: Vec<String> = new_lines
+	new_lines
 		.iter()
 		.enumerate()
 		.map(|(index, line)| {
@@ -859,10 +859,9 @@ fn adjust_lines_indentation(
 			{
 				return apply_indent_delta(std::slice::from_ref(line), line_delta, indent)[0].clone();
 			}
-			line.clone()
+			apply_indent_delta(std::slice::from_ref(line), delta, indent)[0].clone()
 		})
-		.collect();
-	apply_indent_delta(&mapped, delta, indent)
+		.collect()
 }
 
 /// Apply hunks in file order (upstream

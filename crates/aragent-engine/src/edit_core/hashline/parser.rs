@@ -1149,6 +1149,13 @@ fn detect_contamination(text: &str) -> Option<String> {
 		));
 	}
 	if trimmed.starts_with("@@") {
+		if is_unified_diff_header(trimmed) {
+			return Some(
+				"unified-diff hunk header (`@@ -N,M +N,M @@`) is not valid in hashline. Use `PUT \
+				 N.=M:`, `CUT N.=M`, or `PUT <N:`/`PUT >N:` ops."
+					.to_string(),
+			);
+		}
 		let preview: String = trimmed.chars().take(48).collect();
 		return Some(format!(
 			"`@@`-bracketed hunk header {preview:?} is not valid in hashline. Drop the `@@ ... @@` \
