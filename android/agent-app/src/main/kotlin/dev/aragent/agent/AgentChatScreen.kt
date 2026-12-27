@@ -514,37 +514,8 @@ private fun ChatContent(
             }
         }
     }
-    // In-progress assistant tail renders in the bottom dock pinned
-    // above the composer (user QA round 2: in-feed placement showed
-    // streaming text over thinking/tool blocks). Dock tail-follow is
-    // fixed below; feed heights stay stable while running.
-    val streamingMessage = remember(state.timeline, state.running) {
-        if (state.running) {
-            // Single backward pass (the streaming bubble is the
-            // last streaming row): no filtered copy of every
-            // message on each delta.
-            state.timeline.lastOrNull { entry ->
-                entry is ChatTimelineItem.Message && entry.message.streaming
-            } as? ChatTimelineItem.Message
-        } else {
-            null
-        }
-    }
-    // streamingMessage is derived from timeline+running (its own
-    // remember keys above), so it needs no separate key here.
     val turnRows = remember(state.timeline, state.running, state.turnSummaries) {
-        // The streaming row drops out only once it carries plain
-        // text (the dock below the feed carries the text tail, so
-        // the row and its thinking block must not linger at the
-        // turn top); settled thinking/operations blocks of the
-        // active turn above it hide with it, so they cannot ride
-        // up against the top bar or collide with the dock as the
-        // dock grows. Thinking-only streaming and merged
-        // thinking-only rows stay visible, and finalized rows —
-        // with every hidden block back in chronological place —
-        // reappear at turn end.
         buildTimelineRows(state.timeline, state.running, state.turnSummaries)
-            .withoutStreamingTextRow(streamingMessage?.message?.id)
     }
     // Digest expansion hoisted here (flat rows): collapsed by
     // default, per session. [expandedDigestKeys] holds turnKeys
@@ -1389,18 +1360,6 @@ private fun ChatContent(
         val modelSupportsImages = currentModelOption == null ||
             currentModelOption.inputModalities.isEmpty() ||
             currentModelOption.inputModalities.any { it.equals("image", true) }
-        // Bottom streaming dock: directly above the composer,
-        // below every feed element (approval/ask and queued
-        // chips included), so the streaming tail stays visible
-        // even while scrolled up reading history (no follow
-        // gate; the dock itself no-ops on a blank tail). The feed
-        // is weight(1f), so dock growth (capped 320dp) shrinks
-        // the viewport smoothly instead of reflowing feed rows.
-        if (state.running) {
-            StreamingDock(
-                streamingText = streamingMessage?.message?.text.orEmpty(),
-            )
-        }
         ChatComposerCore(
             draft = state.input,
             streaming = state.running,
@@ -1460,55 +1419,6 @@ private fun ChatContent(
             },
         )
         statusBar()
-    }
-}
-/**
- * Bottom streaming dock (directly above the composer, below
- * the in-progress assistant tail as plain last-lines text. User QA:
- * the tail must stay pinned at the very bottom above the composer.
- * No status words here: work indication lives inside the feed blocks
- * and the bottom status bar.
- */
-@Composable
-private fun StreamingDock(
-    streamingText: String,
-) {
-    val tailText = remember(streamingText) { streamingTailLines(streamingText) }
-    if (tailText.isNotBlank()) {
-        val tailScroll = rememberScrollState()
-        // One collector for the dock lifetime (no per-token restart):
-        // pin to tail whenever maxValue grows; the scroll applies
-        // before draw, so tokens stream without slide-then-snap.
-        // maxValue is 0 before first layout — the flow emits again
-        // once layout settles (earlier one-shot raced it, user QA).
-        LaunchedEffect(tailScroll) {
-            snapshotFlow { tailScroll.maxValue }.collect { max ->
-                if (tailScroll.value != max) tailScroll.scrollTo(max)
-            }
-        }
-        // Content-sized, capped at 320dp (no reserved gap while short
-        // text streams): the dock grows with the tail and the feed's
-        // reverse layout absorbs the viewport shrink smoothly. Short
-        // text bottom-aligns via the Box alignment; overflow scrolls
-        // inside the capped viewport via the single tail collector.
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 320.dp)
-                .padding(horizontal = LocalAragentSpacingTokens.current.sm),
-            contentAlignment = Alignment.BottomStart,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(tailScroll),
-            ) {
-                Text(
-                    text = tailText,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-        }
     }
 }
 
@@ -1956,74 +1866,6 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, sessionKey: String = "", mo
         }
     }
 }
-
-
-/** Last [maxLines] logical lines of [text], joined with `\n` (dock tail).
- *  Scans backward from the end and stops after [maxLines] line
- *  breaks, so a delta on a long reply touches only the tail
- *  instead of splitting the whole growing text every time. Line
- *  semantics mirror `String.lines()` + join: `\n`, `\r\n`, and
- *  lone `\r` all break lines, and one trailing terminator is
- *  dropped (it produced the trailing empty line `lines()` drops). */
-internal fun streamingTailLines(text: String, maxLines: Int = 12): String {
-    if (text.isEmpty() || maxLines <= 0) return ""
-    var end = text.length
-    when (text[end - 1]) {
-        '\n' -> {
-            end--
-            if (end > 0 && text[end - 1] == '\r') end--
-        }
-        '\r' -> end--
-    }
-    var start = 0
-    var breaks = 0
-    var sawCr = false
-    var foundStart = false
-    var index = end - 1
-    while (index >= 0 && !foundStart) {
-        when (text[index]) {
-            '\n' -> {
-                breaks++
-                if (breaks == maxLines) {
-                    start = index + 1
-                    foundStart = true
-                } else if (index > 0 && text[index - 1] == '\r') {
-                    // CR of a CRLF inside the tail: normalize below,
-                    // and skip it so it is not counted as a lone break.
-                    sawCr = true
-                    index--
-                }
-            }
-            '\r' -> {
-                breaks++
-                if (breaks == maxLines) {
-                    start = index + 1
-                    foundStart = true
-                } else {
-                    sawCr = true
-                }
-            }
-            else -> Unit
-        }
-        index--
-    }
-    if (!sawCr) return text.substring(start, end)
-    // Normalize CRLF/lone CR to '\n' within the tail only.
-    val builder = StringBuilder(end - start)
-    var i = start
-    while (i < end) {
-        when (val c = text[i]) {
-            '\r' -> {
-                builder.append('\n')
-                if (i + 1 < end && text[i + 1] == '\n') i++
-            }
-            else -> builder.append(c)
-        }
-        i++
-    }
-    return builder.toString()
-}
-
 
 /** True when a working->idle transition after a long turn (>=30s) should
  *  play the completion haptic. */

@@ -405,20 +405,9 @@ fun AssistantMessageCard(
                     // block to end of text (MarkdownParser) and
                     // unclosed inline markers stay lossless, so
                     // formatting lands token by token instead of
-                    // reflowing at finalization. Compact agent-app
-                    // rows carrying thinking stay in-feed for the
-                    // thinking block only — the dock carries their
-                    // text, so suppress it here (no duplicate).
-                    // Gate mirrors ThinkingBlock (message.thinking
-                    // only; merged parts join into it, see
-                    // mergeThinkingMessages). Tradeoff: while the user
-                    // is scrolled up (dock hidden), that text is
-                    // invisible until jump-to-latest/finalization.
-                    val dockCarriesText = compact && message.streaming && message.thinking.isNotEmpty()
-                    if (!dockCarriesText) {
-                        Box(modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm)) {
-                            AssistantTextBlock(text = message.text)
-                        }
+                    // reflowing at finalization.
+                    Box(modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm)) {
+                        AssistantTextBlock(text = message.text)
                     }
                 }
 

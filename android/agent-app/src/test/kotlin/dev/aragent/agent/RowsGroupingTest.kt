@@ -251,138 +251,19 @@ class RowsGroupingTest {
     }
 
     @Test
-    fun streamingTextRowHiddenEvenWhenItHasThinking() {
-        val row = TimelineRow.Entry(
-            streamingAssistant("s1", text = "hello", thinking = "why"),
-            thinkingParts = listOf("why"),
-        )
-        assertTrue(row.isHiddenStreamingTextRow("s1"))
-        val rows = buildTimelineRows(
+    fun streamingAssistantRowStaysInFeedWithStableKey() {
+        val streamed = buildTimelineRows(
             listOf(user("u1"), streamingAssistant("s1", text = "hello", thinking = "why")),
             running = true,
         )
-        val visible = rows.withoutStreamingTextRow("s1")
-        assertEquals(listOf("u1"), visible.filterIsInstance<TimelineRow.Entry>().map { it.key })
-    }
-
-    @Test
-    fun thinkingOnlyStreamingRowStaysVisible() {
-        val rows = buildTimelineRows(
-            listOf(user("u1"), thinkingOnly("th1", "hmm", streaming = true)),
-            running = true,
-        )
-        val visible = rows.withoutStreamingTextRow("th1")
-        assertEquals(listOf("u1", "th1"), visible.filterIsInstance<TimelineRow.Entry>().map { it.key })
-    }
-
-    @Test
-    fun mergedThinkingOnlyEntryStaysVisibleWhileTailStreams() {
-        val rows = buildTimelineRows(
-            listOf(
-                user("u1"),
-                thinkingOnly("th1", "first part"),
-                thinkingOnly("th2", "second part", streaming = true),
-            ),
-            running = true,
-        )
-        // The merged entry is keyed by the first id and carries
-        // blank text, so filtering by the streaming tail id (th2)
-        // must not drop it.
-        val visible = rows.withoutStreamingTextRow("th2")
-        val thinkingRows = visible.filterIsInstance<TimelineRow.Entry>()
-            .filter { it.thinkingParts.isNotEmpty() }
-        assertEquals(1, thinkingRows.size)
-        assertEquals(listOf("first part", "second part"), thinkingRows[0].thinkingParts)
-    }
-
-    @Test
-    fun finalizedMessageStaysVisibleEvenWithThinking() {
-        val rows = buildTimelineRows(
-            listOf(user("u1"), streamingAssistant("s1", text = "done", thinking = "why", streaming = false)),
+        val streamEntry = streamed.filterIsInstance<TimelineRow.Entry>().last()
+        assertEquals("s1", streamEntry.key)
+        assertEquals("hello", (streamEntry.entry as ChatTimelineItem.Message).message.text)
+        val finalized = buildTimelineRows(
+            listOf(user("u1"), streamingAssistant("s1", text = "hello", thinking = "why", streaming = false)),
             running = false,
         )
-        assertEquals(
-            listOf("u1", "s1"),
-            rows.withoutStreamingTextRow("s1").filterIsInstance<TimelineRow.Entry>().map { it.key },
-        )
-        assertEquals(rows, rows.withoutStreamingTextRow(null))
-    }
-
-    @Test
-    fun streamingTextHidesActiveTurnThinkingAndDigestBlocks() {
-        val rows = buildTimelineRows(
-            listOf(
-                user("u1"),
-                thinkingOnly("th1", "hmm"),
-                tool("t1", "read"),
-                tool("t2", "grep"),
-                streamingAssistant("s1", text = "hello"),
-            ),
-            running = true,
-        )
-        val visible = rows.withoutStreamingTextRow("s1")
-        // The dock below the feed carries the text; the settled
-        // thinking entry and operations digest above it hide with
-        // the streaming row instead of lingering at the turn top.
-        assertEquals(listOf("u1"), visible.filterIsInstance<TimelineRow.Entry>().map { it.key })
-        assertTrue(headersOf(visible).isEmpty())
-        assertTrue(digestToolsOf(visible).isEmpty())
-    }
-
-    @Test
-    fun streamingTextKeepsPreviousTurnBlocksAndFinishedText() {
-        val rows = buildTimelineRows(
-            listOf(
-                user("u0"),
-                thinkingOnly("th0", "earlier"),
-                tool("pt1", "read"),
-                tool("pt2", "grep"),
-                assistant("a0"),
-                user("u1"),
-                assistant("a1"),
-                thinkingOnly("th1", "hmm"),
-                streamingAssistant("s1", text = "hello"),
-            ),
-            running = true,
-        )
-        val visible = rows.withoutStreamingTextRow("s1")
-        // Only the active turn's settled thinking block hides;
-        // finished text segments and every previous-turn block
-        // stay in their chronological positions.
-        assertEquals(
-            listOf("u0", "th0", "a0", "u1", "a1"),
-            visible.filterIsInstance<TimelineRow.Entry>().map { it.key },
-        )
-        assertEquals(1, headersOf(visible).size)
-        assertEquals(listOf("pt1", "pt2"), digestToolsOf(visible).map { it.tool.id })
-    }
-
-    @Test
-    fun streamingTextKeepsRunningToolVisible() {
-        val rows = buildTimelineRows(
-            listOf(
-                user("u1"),
-                tool("t1", "read", running = true),
-                streamingAssistant("s1", text = "hello"),
-            ),
-            running = true,
-        )
-        val visible = rows.withoutStreamingTextRow("s1")
-        assertEquals(
-            listOf("u1", "tool-t1"),
-            visible.filterIsInstance<TimelineRow.Entry>().map { it.key },
-        )
-    }
-
-    @Test
-    fun streamingTextAsFirstRowHidesOnlyItself() {
-        val rows = buildTimelineRows(
-            listOf(streamingAssistant("s1", text = "hello")),
-            running = true,
-        )
-        // No user entry and no preceding blocks: the scan for the
-        // turn start must not run off the front of the list.
-        assertTrue(rows.withoutStreamingTextRow("s1").isEmpty())
+        assertEquals("s1", finalized.filterIsInstance<TimelineRow.Entry>().last().key)
     }
 
     @Test

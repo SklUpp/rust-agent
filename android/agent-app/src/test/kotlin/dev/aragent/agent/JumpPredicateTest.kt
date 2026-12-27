@@ -83,39 +83,6 @@ class JumpPredicateTest {
     }
 
     @Test
-    fun streamingTailTrailingNewline() {
-        assertEquals("b\nc", streamingTailLines("a\nb\nc\n", maxLines = 2))
-        val many = (1..20).joinToString("\n") { "line$it" }
-        assertEquals((9..20).joinToString("\n") { "line$it" }, streamingTailLines(many + "\n"))
-    }
-
-    @Test
-    fun streamingTailKeepsLastLines() {
-        assertEquals("", streamingTailLines(""))
-        assertEquals("a\nb", streamingTailLines("a\nb"))
-        assertEquals("b\nc", streamingTailLines("a\nb\nc", maxLines = 2))
-        val many = (1..20).joinToString("\n") { "line$it" }
-        assertEquals((9..20).joinToString("\n") { "line$it" }, streamingTailLines(many))
-        assertEquals("", streamingTailLines("a\nb", maxLines = 0))
-    }
-
-    @Test
-    fun streamingTailHandlesCrAndCrlfLineEndings() {
-        assertEquals("a\nb", streamingTailLines("a\r\nb"))
-        assertEquals("a\nb", streamingTailLines("a\rb"))
-        assertEquals("b\nc", streamingTailLines("a\r\nb\r\nc\r\n", maxLines = 2))
-        assertEquals("", streamingTailLines("\r\n"))
-        assertEquals("y\nz", streamingTailLines("x\ry\nz", maxLines = 2))
-    }
-
-    @Test
-    fun streamingTailPreservesBlankLinesInTail() {
-        assertEquals("\nb", streamingTailLines("a\n\nb", maxLines = 2))
-        assertEquals("b", streamingTailLines("a\n\nb", maxLines = 1))
-        assertEquals("\n", streamingTailLines("\n\n"))
-    }
-
-    @Test
     fun scrimPeakFadesInOverFadeZone() {
         // Continuous peak: 0 at the bottom, smoothstep ramp to 1 over
         // the 48dp fade zone, 1 beyond it, 0 without items/fade zone.
