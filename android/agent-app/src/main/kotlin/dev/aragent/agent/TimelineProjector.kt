@@ -776,7 +776,6 @@ private fun isTodoToolEntry(entry: ChatTimelineItem): Boolean =
 private fun coalesceConsecutiveTodoTools(
     entries: List<ChatTimelineItem>,
 ): List<ChatTimelineItem> {
-    if (entries.size < 2) return entries
     val removed = BooleanArray(entries.size)
     val anchoredIdByKeptIndex = HashMap<Int, String>()
     var pendingTodoIndex = -1
@@ -802,14 +801,17 @@ private fun coalesceConsecutiveTodoTools(
             }
         }
     }
-    if (!anyRemoved) return entries
-    return entries.mapIndexedNotNull { index, entry ->
-        val anchoredId = anchoredIdByKeptIndex[index]
-        when {
-            removed[index] -> null
-            anchoredId != null && entry is ChatTimelineItem.Tool ->
-                entry.copy(tool = entry.tool.copy(id = anchoredId))
-            else -> entry
+    return if (!anyRemoved) {
+        entries
+    } else {
+        entries.mapIndexedNotNull { index, entry ->
+            val anchoredId = anchoredIdByKeptIndex[index]
+            when {
+                removed[index] -> null
+                anchoredId != null && entry is ChatTimelineItem.Tool ->
+                    entry.copy(tool = entry.tool.copy(id = anchoredId))
+                else -> entry
+            }
         }
     }
 }

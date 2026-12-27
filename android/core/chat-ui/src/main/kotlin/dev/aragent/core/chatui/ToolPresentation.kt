@@ -75,14 +75,30 @@ internal fun segmentStartTruncateKeepingExtension(
     fits: (String) -> Boolean,
 ): String {
     val segmented = segmentStartTruncate(path, fits)
-    if (fits(segmented)) return segmented
-    val hasDirs = path.contains('/')
-    val last = path.substringAfterLast('/')
-    val extensionLen = last.lastIndexOf('.').takeIf { it > 0 && it < last.length - 1 }
-        ?.let { last.length - it } ?: 0
-    val minChars = if (extensionLen > 0) extensionLen + 2 else 4
-    if (last.length <= minChars) return segmented
-    val prefix = if (hasDirs) "…/" else ""
+    var result = segmented
+    if (!fits(segmented)) {
+        val hasDirs = path.contains('/')
+        val last = path.substringAfterLast('/')
+        val extensionLen = last.lastIndexOf('.').takeIf { it > 0 && it < last.length - 1 }
+            ?.let { last.length - it } ?: 0
+        val minChars = if (extensionLen > 0) extensionLen + 2 else 4
+        if (last.length > minChars) {
+            val prefix = if (hasDirs) "…/" else ""
+            result = bestExtensionFit(segmented, last, prefix, minChars, fits)
+        }
+    }
+    return result
+}
+
+/** Largest `prefix + middleTruncate(last, n)` (n in minChars..last.length-1)
+ *  that still fits, binary-searched; [segmented] when none fits. */
+private fun bestExtensionFit(
+    segmented: String,
+    last: String,
+    prefix: String,
+    minChars: Int,
+    fits: (String) -> Boolean,
+): String {
     var low = minChars
     var high = last.length - 1
     var best = segmented
@@ -98,6 +114,7 @@ internal fun segmentStartTruncateKeepingExtension(
     }
     return best
 }
+
 /** Workspace root for display-relative paths in tool headers; "" = unknown. */
 val LocalWorkspaceRoot = compositionLocalOf { "" }
 
@@ -1789,16 +1806,22 @@ internal fun detailsDiffLines(root: JsonValue.Obj?): List<DiffLine>? {
     fun startsHunk(line: String?): Boolean =
         line != null && (line.startsWith("@@") || isNumberedDiffRow(line))
     fun isBarePathHeader(index: Int, line: String): Boolean {
-        if (line.isBlank() || line.startsWith("@@") || line == "…") return false
-        val first = line[0]
-        if (first == '+' || first == '-' || first == ' ') return false
+        val first = line.firstOrNull()
+        val prev = allLines.getOrNull(index - 1)
+        val next = allLines.getOrNull(index + 1)
         // A bare `<path>` line from apply_patch's aggregate diff opens a
         // file section (start of diff or after a blank separator) and is
         // immediately followed by that file's first hunk/numbered row.
-        val prev = allLines.getOrNull(index - 1)
-        if (!(index == 0 || prev.isNullOrBlank() || (prev != null && isFileHeader(prev)))) return false
-        val next = allLines.getOrNull(index + 1)
-        return startsHunk(next) || (next != null && isFileHeader(next))
+        val notBlankStart = line.isNotBlank() && !line.startsWith("@@") && line != "…"
+        val notDiffPrefixed = first != '+' && first != '-' && first != ' '
+        val atStartOrAfterBlank = index == 0 || prev.isNullOrBlank()
+        val afterFileHeader = prev != null && isFileHeader(prev)
+        val sectionStart = atStartOrAfterBlank || afterFileHeader
+        val followedByHunk = startsHunk(next)
+        val followedByHeader = next != null && isFileHeader(next)
+        val headerOk = notBlankStart && notDiffPrefixed
+        val positioned = sectionStart && (followedByHunk || followedByHeader)
+        return headerOk && positioned
     }
     val rawLines = allLines.filterIndexed { index, line ->
         when {

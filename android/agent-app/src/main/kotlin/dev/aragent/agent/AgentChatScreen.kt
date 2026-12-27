@@ -857,14 +857,19 @@ private fun ChatContent(
         }
         Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
             val todoItems = remember(state.timeline) { latestTodoItems(state.timeline) }
-            if (state.running && todoItems.any { it.status == "in_progress" || it.status == "pending" || it.status == "blocked" }) {
-                TodoFloatingBar(
-                    items = todoItems,
-                    sessionKey = state.sessionId.orEmpty(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = LocalAragentSpacingTokens.current.sm, top = LocalAragentSpacingTokens.current.sm, end = LocalAragentSpacingTokens.current.sm, bottom = LocalAragentSpacingTokens.current.xs),
-                )
+            if (state.running) {
+                val hasActiveTodo = todoItems.any {
+                    it.status == "in_progress" || it.status == "pending" || it.status == "blocked"
+                }
+                if (hasActiveTodo) {
+                    TodoFloatingBar(
+                        items = todoItems,
+                        sessionKey = state.sessionId.orEmpty(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = LocalAragentSpacingTokens.current.sm, top = LocalAragentSpacingTokens.current.sm, end = LocalAragentSpacingTokens.current.sm, bottom = LocalAragentSpacingTokens.current.xs),
+                    )
+                }
             }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             // No fold scroll-compensation host: flat rows anchor

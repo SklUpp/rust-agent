@@ -72,7 +72,7 @@ internal data class TurnDigest(
  * collapsed shows "N actions | <last tool>" ([TurnDigest.currentToolName]);
  * expanded shows "N actions" plus the files-changed segment only when
  * [filesChangedLabel] is non-null (filesChanged > 0). Optional
- * [processedFilesLabel] and [durationLabel] facts follow the summary
+ * [facts] (processed-files / duration labels) follow the summary
  * segments in both states, separated by " | ".
  */
 internal fun turnDigestHeaderText(
@@ -80,16 +80,14 @@ internal fun turnDigestHeaderText(
     actionsLabel: String,
     filesChangedLabel: String?,
     expanded: Boolean,
-    processedFilesLabel: String? = null,
-    durationLabel: String? = null,
+    facts: List<String?> = emptyList(),
 ): String {
     val actions = actionsLabel.takeIf { it.isNotBlank() }
-    val facts = listOfNotNull(processedFilesLabel, durationLabel)
-        .filter { it.isNotBlank() }
+    val factTexts = facts.filterNotNull().filter { it.isNotBlank() }
     return if (!expanded && digest.currentToolName.isNotBlank()) {
-        (listOfNotNull(actions, digest.currentToolName) + facts).joinToString(" | ")
+        (listOfNotNull(actions, digest.currentToolName) + factTexts).joinToString(" | ")
     } else {
-        (listOfNotNull(actions, filesChangedLabel) + facts).joinToString(" | ")
+        (listOfNotNull(actions, filesChangedLabel) + factTexts).joinToString(" | ")
     }
 }
 
@@ -489,8 +487,7 @@ fun TurnDigestHeaderRow(
                     pluralStringResource(R.plurals.turn_digest_files_changed, digest.changedFiles.size, digest.changedFiles.size)
                 },
                 expanded = expanded,
-                processedFilesLabel = processedFilesLabel,
-                durationLabel = durationLabel,
+                facts = listOf(processedFilesLabel, durationLabel),
             )
             // Status colors: failed rows red text only; running and
             // pending render normal/dim text — no warning/error fills.

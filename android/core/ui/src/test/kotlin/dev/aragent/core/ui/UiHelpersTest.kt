@@ -32,9 +32,9 @@ class UiHelpersTest {
             androidx.compose.ui.graphics.Color.Unspecified,
             androidx.compose.ui.graphics.Color.Unspecified,
         )
-        // Pill padding spaces inside each code span double the gaps
-        // around code tokens.
-        assertEquals("Use  bash  and  glob  now", rendered.text)
+        // Pill padding inside each code span: one U+2009 narrow space
+        // on each side, next to the source spaces around code tokens.
+        assertEquals("Use \u2009bash\u2009 and \u2009glob\u2009 now", rendered.text)
         assertTrue(
             rendered.spanStyles.any {
                 it.item.fontFamily == androidx.compose.ui.text.font.FontFamily.Monospace &&

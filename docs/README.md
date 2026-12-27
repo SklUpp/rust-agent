@@ -77,6 +77,8 @@ domain: meta
 | `status/scout-dossier-10-dirty-tree-quality.md` | досье Scout-10: снапшот дерева на `c12685db`, `args: Value` re-parsing якоря по 14 инструментам, flaky/`#[ignore]` тест-якоря |
 | `status/agent-registry.md` | реестр всех субагентов и ревьюеров проекта с коммитами и вердиктами |
 | `status/review-registry.md` | сводный реестр находок аудита по крейтам/модулям; обновляется при закрытии находки |
+| `status/cache-tokens-audit-2026-12-28.md` | аудит цепочки кэш-токенов CPA → host → engine → Kotlin → футер против OMP (HEAD `c2497468+`); находки D1–D8, B23 = OMP-паритет по `usage-row.ts` |
+| `status/ui-scroll-cards-audit-2026-12-28.md` | аудит чата: скролл/follow-машина, лента, карточки инструментов (HEAD `c2497468`); находки A1–A8, B9–B21 для UI-батча 2026-12-28 |
 
 ## Закрытые решения и исторические записи
 
