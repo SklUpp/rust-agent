@@ -25,6 +25,7 @@ const INDEX_WRITE: gix::index::write::Options = gix::index::write::Options {
 	extensions: gix::index::write::Extensions::None,
 	skip_hash:  false,
 };
+const INDEX_SHARED_PERMISSIONS: gix::fs::SharedPermissions = gix::fs::SharedPermissions::Umask;
 
 /// Private ref namespace holding rewind checkpoint trees.
 const CHECKPOINT_REF_PREFIX: &str = "refs/aragent/checkpoints/";
@@ -117,7 +118,7 @@ impl GitRepo {
 		}
 		index.sort_entries();
 		index
-			.write(INDEX_WRITE)
+			.write(INDEX_WRITE, INDEX_SHARED_PERMISSIONS)
 			.map_err(|err| Error::backend("git add", err))
 	}
 
@@ -132,7 +133,7 @@ impl GitRepo {
 			.into_owned();
 		copy_index_paths(&mut current, &head_index, files);
 		current
-			.write(INDEX_WRITE)
+			.write(INDEX_WRITE, INDEX_SHARED_PERMISSIONS)
 			.map_err(|err| Error::backend("git reset", err))
 	}
 
@@ -358,7 +359,7 @@ impl GitRepo {
 			let source_index = index_for_tree(&repo, Some(&source))?;
 			copy_index_paths(&mut index, &source_index, &options.files);
 			index
-				.write(INDEX_WRITE)
+				.write(INDEX_WRITE, INDEX_SHARED_PERMISSIONS)
 				.map_err(|e| Error::backend("git restore", e))?;
 		}
 		if restore_worktree {
@@ -467,7 +468,7 @@ impl GitRepo {
 			index.set_path(path);
 		}
 		index
-			.write(INDEX_WRITE)
+			.write(INDEX_WRITE, INDEX_SHARED_PERMISSIONS)
 			.map_err(|e| Error::backend("git read-tree", e))
 	}
 
@@ -1444,7 +1445,7 @@ fn checkout_tree(
 	)
 	.map_err(|e| Error::backend("git checkout", e))?;
 	target
-		.write(INDEX_WRITE)
+		.write(INDEX_WRITE, INDEX_SHARED_PERMISSIONS)
 		.map_err(|e| Error::backend("git checkout", e))
 }
 

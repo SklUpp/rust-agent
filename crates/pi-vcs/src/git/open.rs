@@ -31,7 +31,8 @@ impl GitRepo {
 		}
 		let opened = open_options()
 			.open(self.root())
-			.map_err(|err| Error::backend("git open", err))?;
+			.map_err(|err| Error::backend("git open", err))?
+			.into_sync();
 		// A concurrent open may have won the race; either handle is equivalent.
 		let repo = self.gix.get_or_init(move || opened);
 		Ok(repo.to_thread_local())
@@ -48,10 +49,9 @@ impl GitRepo {
 				operation: "open reftable repository in-process".to_string(),
 			});
 		}
-		Ok(open_options()
+		open_options()
 			.open(self.root())
-			.map_err(|err| Error::backend("git open", err))?
-			.to_thread_local())
+			.map_err(|err| Error::backend("git open", err))
 	}
 }
 
@@ -75,10 +75,11 @@ fn open_options() -> Options {
 				identity:        Permission::Allow,
 				objects:         Permission::Deny,
 				git_prefix:      Permission::Deny,
+				other:           Permission::Deny,
 				ssh_prefix:      Permission::Deny,
 			},
 			config:     permissions::Config::all(),
 			attributes: permissions::Attributes::all(),
 		})
-		.with(Trust::Full)
+		.with_trust(Trust::Full)
 }

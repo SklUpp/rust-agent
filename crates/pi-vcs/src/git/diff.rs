@@ -256,7 +256,7 @@ fn tree_changes(
 				source_location,
 				source_entry_mode,
 				source_id,
-				diff,
+				similarity,
 				entry_mode,
 				id,
 				location,
@@ -273,9 +273,7 @@ fn tree_changes(
 					new_id:       id,
 					old_mode:     Some(source_entry_mode),
 					new_mode:     Some(entry_mode),
-					similarity:   Some(
-						diff.map_or(100, |stats| (stats.similarity * 100.0).floor() as u8),
-					),
+					similarity:   Some(similarity.map_or(100, |score| score.percentage())),
 					worktree_new: false,
 				}
 			},
@@ -552,7 +550,7 @@ fn render_change(
 		.kind();
 	cache
 		.set_resource(
-			change.old_id,
+			Some(change.old_id),
 			old_kind,
 			change.old_path.as_bytes().as_bstr(),
 			gix::diff::blob::ResourceKind::OldOrSource,
@@ -561,7 +559,7 @@ fn render_change(
 		.map_err(|err| Error::backend("git diff", err))?;
 	cache
 		.set_resource(
-			change.new_id,
+			Some(change.new_id),
 			new_kind,
 			change.new_path.as_bytes().as_bstr(),
 			gix::diff::blob::ResourceKind::NewOrDestination,
@@ -606,16 +604,17 @@ fn render_change(
 			}
 			Ok(Rendered { text, added: None, removed: None })
 		},
-		gix::diff::blob::platform::prepare_diff::Operation::InternalDiff { algorithm } => {
+		gix::diff::blob::platform::prepare_diff::Operation::InternalDiff {
+			algorithm,
+			change: text_change,
+		} => {
 			// Tokenize with line terminators kept: git's xdiff treats the
 			// terminator as part of the line, so CRLF content diffs with
 			// literal `\r` bytes and a final line without a newline is a
 			// different line than the same text with one. The convenience
-			// `prepared.interned_input()` strips LF/CRLF and would lose both.
-			let input = gix::diff::blob::InternedInput::new(
-				prepared.old.intern_source(),
-				prepared.new.intern_source(),
-			);
+			// `TextChange::patch_input()` strips LF/CRLF and would lose both.
+			let (old_data, new_data) = text_change.patch_data();
+			let input = gix::diff::blob::InternedInput::new(old_data, new_data);
 			let diff = gix::diff::blob::diff_with_slider_heuristics(algorithm, &input);
 			let added = diff.count_additions();
 			let removed = diff.count_removals();
@@ -626,7 +625,6 @@ fn render_change(
 				text.push_str("+++ ");
 				push_new_path(&mut text, change);
 				text.push('\n');
-				let old_data = prepared.old.data.as_slice().unwrap_or_default();
 				let sink = GitHunks { out: &mut text, old_data };
 				gix::diff::blob::UnifiedDiff::new(
 					&diff,
@@ -641,6 +639,9 @@ fn render_change(
 		},
 		gix::diff::blob::platform::prepare_diff::Operation::ExternalCommand { .. } => {
 			Err(Error::backend("git diff", "external diff drivers cannot be rendered in-process"))
+		},
+		gix::diff::blob::platform::prepare_diff::Operation::NeitherExists => {
+			Ok(Rendered { text, added: None, removed: None })
 		},
 	}
 }
@@ -685,23 +686,22 @@ fn append_metadata(out: &mut String, change: &FileChange, similarity: Option<u8>
 fn compute_similarity(
 	prepared: &gix::diff::blob::platform::prepare_diff::Outcome<'_>,
 ) -> Option<u8> {
-	let gix::diff::blob::platform::prepare_diff::Operation::InternalDiff { algorithm } =
+	let gix::diff::blob::platform::prepare_diff::Operation::InternalDiff { algorithm, .. } =
 		prepared.operation
 	else {
 		return Some(50);
 	};
-	let input = gix::diff::blob::InternedInput::new(
-		prepared.old.intern_source(),
-		prepared.new.intern_source(),
-	);
+	let old_data = prepared.old.data.as_slice()?;
+	let new_data = prepared.new.data.as_slice()?;
+	let input = gix::diff::blob::InternedInput::new(old_data, new_data);
 	let diff = gix::diff::blob::Diff::compute(algorithm, &input);
 	let removed_bytes = diff
 		.hunks()
 		.flat_map(|hunk| &input.before[hunk.before.start as usize..hunk.before.end as usize])
 		.map(|token| input.interner[*token].len())
 		.sum::<usize>();
-	let old_len = prepared.old.data.as_slice()?.len();
-	let new_len = prepared.new.data.as_slice()?.len();
+	let old_len = old_data.len();
+	let new_len = new_data.len();
 	if old_len.max(new_len) == 0 {
 		return Some(100);
 	}
@@ -1039,7 +1039,7 @@ const BASE85: &[u8; 85] =
 	b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~";
 
 fn zlib_compress(data: &[u8]) -> Result<Vec<u8>> {
-	let mut writer = gix::features::zlib::stream::deflate::Write::new(Vec::new());
+	let mut writer = gix::zlib::stream::deflate::Write::new(Vec::new(), gix::zlib::Compression::DEFAULT);
 	writer
 		.write_all(data)
 		.and_then(|()| writer.flush())

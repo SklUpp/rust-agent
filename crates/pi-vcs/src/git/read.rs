@@ -1084,9 +1084,7 @@ fn parse_worktree_cli(raw: &str) -> Vec<WorktreeEntry> {
 	}
 	out
 }
-fn commit_subject(
-	commit: &gix::Commit<'_>,
-) -> std::result::Result<String, gix::object::commit::Error> {
+fn commit_subject(commit: &gix::Commit<'_>) -> gix::Result<String> {
 	Ok(commit
 		.message()?
 		.title
