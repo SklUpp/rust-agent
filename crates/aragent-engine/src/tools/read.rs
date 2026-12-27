@@ -527,7 +527,12 @@ impl ReadTool {
 			let (content, truncated) = truncate_head(&one.content, ctx.limits.max_output_bytes);
 			let emitted = emitted_whole_lines(&one.content, &content, truncated);
 			if let Some(snapshot) = one.snapshot.as_ref() {
-				let seen: Vec<u32> = one.iter().take(emitted).filter_map(|line| *line).collect();
+				let seen: Vec<u32> = one
+					.line_map
+					.iter()
+					.take(emitted)
+					.filter_map(|line| *line)
+					.collect();
 				record_read_snapshot(ctx, snapshot, &seen);
 			}
 			let notes: Vec<String> = one.note.into_iter().collect();
@@ -535,6 +540,7 @@ impl ReadTool {
 			return Ok(ToolExecution::success(content, truncated).with_details(Some(details)));
 		}
 		let notice = format!(
+			"Note: interpreted as {} paths: {}",
 			targets.len(),
 			targets
 				.iter()

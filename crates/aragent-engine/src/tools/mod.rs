@@ -34,7 +34,7 @@ pub use eval::EvalTool;
 pub use git::GitTool;
 pub use glob::GlobTool;
 pub use grep::GrepTool;
-pub use read::{ParsedTarget as ReadParsedTarget, ReadTool};
+pub use read::{ParsedTarget as ReadParsedTarget, ReadTool, TargetKind};
 use serde_json::Value;
 pub use think::ThinkTool;
 pub use todo::TodoTool;

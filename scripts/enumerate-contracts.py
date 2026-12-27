@@ -70,7 +70,7 @@ ARM_BODY_RE = re.compile(
     r'^[ \t]*"((?:[a-z][a-z0-9_]*\.)+[a-z][a-z0-9_]*)"\s*=>\s*(.+?)(?=^[ \t]*(?:"(?:[a-z][a-z0-9_]*\.)+[a-z][a-z0-9_]*"\s*=>|other\s*=>))',
     re.MULTILINE | re.DOTALL,
 )
-PARSE_PARAMS_RE = re.compile(r"parse_params::<(\w+)>")
+PARSE_PARAMS_RE = re.compile(r"parse_params::<(\w+)>|let\s+params:\s*(\w+)\s*=\s*parse_params\(")
 STRUCT_RE = re.compile(
     r"(?:#\[derive\([^\n]*Deserialize[^\n]*\)\]\s*(?:#\[[^\n]+\]\s*)*)pub\s+struct\s+(\w+)\s*\{(.*?)\n\}",
     re.DOTALL,
@@ -235,7 +235,7 @@ def ground_truth_method_schemas() -> dict[str, tuple[list[str], list[str]]]:
         if pm is None:
             out[method] = ([], [])
         else:
-            sname = pm.group(1)
+            sname = pm.group(1) or pm.group(2)
             if sname not in structs:
                 raise ExtractionError(f"missing Deserialize struct {sname} for {method}")
             out[method] = structs[sname]
@@ -354,6 +354,8 @@ def main(argv: list[str] | None = None) -> int:
     for m in methods:
         if m not in method_schemas:
             schema_errors.append(f"method {m}: missing schema extraction")
+        elif not method_schemas[m][0] and m not in {"session.list", "models.list"}:
+            schema_errors.append(f"method {m}: extracted 0 params fields")
     for t in tools:
         if t not in tool_schemas:
             schema_errors.append(f"tool {t}: missing schema() extraction")

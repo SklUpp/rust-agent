@@ -17,6 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
+	"gopkg.in/yaml.v3"
 )
 
 func freePort(t *testing.T) int {
@@ -1330,7 +1331,7 @@ oauth-excluded-models:
 }
 
 func TestRegistryOpenAIModelsIncludeMetadataPassthrough(t *testing.T) {
-	reg := registry.NewModelRegistry()
+	reg := registry.GetGlobalRegistry()
 	reg.RegisterClient("meta-client", "codex", []*registry.ModelInfo{
 		{
 			ID:                       "meta-reasoning-model",

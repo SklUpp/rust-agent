@@ -41,7 +41,7 @@ pub use crate::edit_core::hashline::snapshot::SnapshotStore;
 /// Staged ast_edit batch types (D7): defined beside the ast_edit tool
 /// and re-exported here with the other port-adjacent types so hosts can
 /// name them at the crate root without reaching into `tools`.
-pub use crate::tools::{ByteEdit, StagedBatch, StagingStore};
+pub use crate::tools::{ByteEdit, ReadParsedTarget, StagedBatch, StagingStore, TargetKind};
 
 /// Low-RAM default byte cap for one session's [`SnapshotStore`] (8 MiB).
 pub const DEFAULT_SNAPSHOT_CAP_BYTES: usize = 8 * 1024 * 1024;

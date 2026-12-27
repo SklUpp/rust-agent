@@ -920,6 +920,7 @@ fn read_windowed_tail(
 		if cancel.is_some_and(is_cancelled) {
 			return Err(ApiError::cancelled());
 		}
+		let index = next_index;
 		next_index += 1;
 		retained_bytes += bytes.len();
 		retained.push_back((index, bytes, overflow));

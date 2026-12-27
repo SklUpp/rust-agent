@@ -53,8 +53,8 @@ fn clone_bundle(bundle: &WorkspaceBundle) -> WorkspaceBundle {
 
 /// Build the four ports for one allowlisted root, in the bridge's
 /// established order: workspace first (creates the root + temp dir),
-/// then the shell adapter (whose stage-1 resolved `python3` is pinned
-/// for the eval kernel), then file search, then the kernel.
+/// then the shell adapter, then file search, then the kernel (whose
+/// bundled `libaragent_py.so` resolution is independent of the shell).
 fn build_bundle(
 	root: &Path,
 	user_context_dir: Option<PathBuf>,

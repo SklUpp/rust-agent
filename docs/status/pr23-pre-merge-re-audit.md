@@ -99,5 +99,5 @@ header = "[{display_path}#{tag}]"
 ## Требуемые правки доков/планов
 - **PR 2.3 checklist**: единый tag-алгоритм + BOM-решение + тест-векторы; stripHashlinePrefixes в WriteTool/EditEngine; schema-конфликт `{input}` vs `additionalProperties:false` (edit/write/apply_patch); rollback-панель из п.4 как acceptance.
 - **PR 2.4**: шов из п.1 (расщепление `before_tool_call`, ValidatedCall в параллель); не дублировать `retry_sleep`/compaction/fast-slot из п.5; RAII-guard для `compaction_in_flight` — с учётом Send-причины ручного bool (`compaction.rs:247-251`).
-- **PR 2.5 / Wave 4 radar**: `with_guest_mount` без продакшн-вызывающих; walker host-path leak в error-ветках; router `SupportedInputModalities`/`Thinking`; старый якорь `daemon_broker_smoke` заменён на `process_contracts::broker_owned_*` / `task_process_kill`.
+- **PR 2.5 / Wave 4 radar**: `with_guest_mount` без продакшн-вызывающих; старый якорь `daemon_broker_smoke` заменён на `process_contracts::broker_owned_*` / `task_process_kill`.
 - **Post-Wave-2 audit**: typed parse-once для ValidatedCall (п.2) как отдельный пункт, а не закрытый.
