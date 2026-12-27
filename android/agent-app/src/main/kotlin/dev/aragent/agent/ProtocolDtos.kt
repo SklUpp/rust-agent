@@ -40,7 +40,10 @@ data class SessionSummary(
     val archived: Boolean = false,
     @SerialName("fork_of") val forkOf: String? = null,
     @SerialName("last_turn_status") val lastTurnStatus: String? = null,
-    // Header-corrupt journal: listed from filename/file metadata so the session stays visible and deletable (OMP session-manager.ts:2948: a missing/empty/invalid file has no usable session, but is still enumerated by directory scan).
+    // Header-corrupt journal: listed from filename/file metadata so the session
+    // stays visible and deletable (OMP session-manager.ts:2948: a
+    // missing/empty/invalid file has no usable session, but is still enumerated
+    // by directory scan).
     val corrupt: Boolean = false
 )
 
