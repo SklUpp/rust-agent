@@ -155,7 +155,7 @@ fetch_source "$MBEDTLS_TARBALL" \
   "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-${GIT_MBEDTLS_VERSION}/${MBEDTLS_TARBALL}" \
   "$GIT_MBEDTLS_SHA256"
 fetch_source "$ZLIB_TARBALL" \
-  "https://zlib.net/${ZLIB_TARBALL}" "$GIT_ZLIB_SHA256"
+  "https://zlib.net/fossils/${ZLIB_TARBALL}" "$GIT_ZLIB_SHA256"
 fetch_source "$CA_TARBALL" \
   "https://curl.se/ca/${CA_TARBALL}" "$GIT_CA_BUNDLE_SHA256"
 

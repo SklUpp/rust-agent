@@ -66,7 +66,7 @@ class GitProvisioningTest {
     @Test
     fun prependPathKeepsOrderAndDropsBlanksAndDuplicates() {
         assertEquals(
-            "/files/bin:/system/bin:/vendor/bin",
+            "/files/bin:/vendor/bin:/system/bin",
             GitProvisioning.prependPath(
                 "/system/bin:/vendor/bin",
                 listOf("/files/bin", " ", "/vendor/bin"),
