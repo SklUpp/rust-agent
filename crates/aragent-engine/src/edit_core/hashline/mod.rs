@@ -328,7 +328,7 @@ pub(crate) fn assert_seen_lines(
 	};
 	let unseen: Vec<u32> = anchors
 		.into_iter()
-		.filter(|line| !seen.contains(line))
+		.filter(|line| !seen.contains(*line))
 		.collect();
 	if unseen.is_empty() {
 		return Ok(());

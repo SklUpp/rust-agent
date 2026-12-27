@@ -495,6 +495,11 @@ mod tests {
 			resolve_git_bin_from(None, None, Some(relative_only.as_os_str())).unwrap(),
 			None
 		);
+		// Relative PREFIX is ignored rather than resolved against cwd.
+		assert_eq!(
+			resolve_git_bin_from(None, Some(OsStr::new(".")), None).unwrap(),
+			None
+		);
 		assert_eq!(resolve_git_bin_from(None, None, None).unwrap(), None);
 	}
 }

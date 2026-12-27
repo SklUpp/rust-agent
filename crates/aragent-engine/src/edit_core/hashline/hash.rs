@@ -32,12 +32,11 @@ pub fn normalize_hash_text(text: &str) -> String {
 /// Shared by [`compute_file_hash`] (raw/disk text) and
 /// `DecodedText::content_tag` so both paths mint identical tags.
 pub fn compute_lines_hash<'a>(lines: impl IntoIterator<Item = (&'a str, bool)>) -> String {
-	use std::hash::Hasher as _;
 	let mut hasher = xxhash_rust::xxh32::Xxh32::new(0);
 	for (line, terminated) in lines {
-		hasher.write(trim_hash_line(line).as_bytes());
+		hasher.update(trim_hash_line(line).as_bytes());
 		if terminated {
-			hasher.write(b"\n");
+			hasher.update(b"\n");
 		}
 	}
 	let value = hasher.digest() & 0xffff;

@@ -11,7 +11,7 @@ use crate::domain::{
 use std::collections::HashMap;
 
 #[cfg(test)]
-use crate::domain::{Message, ModelUsage, TimelineItem};
+use crate::domain::{Message, TimelineItem};
 
 mod folds;
 mod history;
