@@ -1,3 +1,4 @@
-# Nested .patch files embed Go context lines (space + tab) by format; the
-# space-before-tab whitespace rule would flag the patch mechanics themselves.
-router-android/patches/**/*.patch whitespace=-space-before-tab
+# Nested .patch files embed Go context lines (space + tab) and blank
+# context lines (single space) by format; the space-before-tab and
+# trailing-space whitespace rules would flag the patch mechanics.
+router-android/patches/**/*.patch whitespace=-space-before-tab,-trailing-space

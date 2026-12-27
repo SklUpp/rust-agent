@@ -1,6 +1,6 @@
 --- orig/internal/registry/model_registry_metadata_test.go
 +++ new/internal/registry/model_registry_metadata_test.go
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,61 @@
 +package registry
 +
 +import (
@@ -14,12 +14,13 @@
 +	reg := newTestModelRegistry()
 +	reg.RegisterClient("meta-client", "codex", []*ModelInfo{
 +		{
-+			ID:                       "meta-reasoning-model",
-+			OwnedBy:                  "openai",
-+			ContextLength:            128000,
-+			MaxCompletionTokens:      16384,
-+			SupportedInputModalities: []string{"text", "image"},
-+			Thinking:                 &ThinkingSupport{Levels: []string{"low", "high"}},
++			ID:                        "meta-reasoning-model",
++			OwnedBy:                   "openai",
++			ContextLength:             128000,
++			MaxCompletionTokens:       16384,
++			SupportedInputModalities:  []string{"text", "image"},
++			SupportedOutputModalities: []string{"text"},
++			Thinking:                  &ThinkingSupport{Levels: []string{"low", "high"}},
 +		},
 +		{
 +			ID:               "meta-no-thinking-model",
@@ -48,6 +49,9 @@
 +	}
 +	if mods, ok := rm["input_modalities"].([]string); !ok || len(mods) != 2 || mods[0] != "text" || mods[1] != "image" {
 +		t.Fatalf("input_modalities = %#v, want [text image]", rm["input_modalities"])
++	}
++	if omods, ok := rm["output_modalities"].([]string); !ok || len(omods) != 1 || omods[0] != "text" {
++		t.Fatalf("output_modalities = %#v, want [text]", rm["output_modalities"])
 +	}
 +
 +	plain := byID["meta-no-thinking-model"]
