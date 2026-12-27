@@ -211,7 +211,7 @@ enum и error «mode not available» при выборе в настройках
 
 - Отдельный tool, не смешивать с `edit`; внутренней служебной формы
   `ast_edit {op}` больше нет: closed schema `{ops,paths}` отклоняет `op`
-  как неизвестный ключ (`ast_edit.rs:225-227`). Resolve/reject — прямой
+  как неизвестный ключ (`ast_edit.rs:231-233`). Resolve/reject — прямой
   диспетч write-инструмента по `xd://resolve|reject` над staging store,
   без nested-invoker/policy round-trip (`write.rs:21-23,113-116`).
 - Унифицировать details по §5: `files[]` с path/diff/op, `staged`,
@@ -220,9 +220,9 @@ enum и error «mode not available» при выборе в настройках
 - `continue-vs-stop` при ошибке в batch — **D7 реализован в PR 2.4:**
   stop-on-stale: resolve предпроверяет хэши всех файлов до первой записи;
   любой stale/too-large/unreadable → 0 write-записей, все причины
-  перечислены (`ast_edit.rs:462-520`); write-failure сохраняет только
-  failed + непопытные (`:522-553`); reject — симметричный JSON
-  (`:331-368`); staging cap 4 + монотонная generation (`:18,56-164`).
+  перечислены (`ast_edit.rs:468-526`); write-failure сохраняет только
+  failed + непопытные (`:528-559`); reject — симметричный JSON
+  (`:337-374`); staging cap 4 + монотонная generation (`:18,62-170`).
 
 ## 4. Все режимы и фазы реализации
 

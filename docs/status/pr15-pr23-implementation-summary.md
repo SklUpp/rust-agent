@@ -539,7 +539,7 @@ domain: cross-platform
 
 PR 2.4 implemented locally in `cb93ba5d..665ef4ecee`: TTSR wired
 (`engine.rs:1696-1712`, journal `ttsr_injection`), `{op}` removed
-(`ast_edit.rs:225-227` + direct `write xd://resolve|reject` dispatch
+(`ast_edit.rs:231-233` + direct `write xd://resolve|reject` dispatch
 `write.rs:113-116`), `StagingStore` cap 4/generation/D7 stop-on-stale;
 final review + exact-SHA CI pending. PR 2.5 still not started. Body
 above remains the dated PR 1.5→2.3 snapshot.

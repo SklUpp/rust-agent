@@ -185,13 +185,13 @@ Edit, formatter и merge используют один контракт верс
 - `ast_edit` staging (D7): `StagingStore` cap 4 (старейший
   вытесняется), монотонная `generation` бампится на
   stage/pop/clear/finish; `finish_resolve(started_generation,…)`
-  не воскрешает superseded batch (`ast_edit.rs:18,56-60,108-164,553`).
+  не воскрешает superseded batch (`ast_edit.rs:18,62-66,114-170,559`).
   Resolve предпроверяет хэши всех файлов до первой записи — любой
   stale/too-large/unreadable → 0 записей, все причины перечислены
-  (`ast_edit.rs:462-520`); write-failure сохраняет failed +
-  непопытные (`:522-553`); reject — симметричный JSON (`:331-368`).
+  (`ast_edit.rs:468-526`); write-failure сохраняет failed +
+  непопытные (`:528-559`); reject — симметричный JSON (`:337-374`).
   Внутренней формы `ast_edit {op}` нет (closed schema отклоняет `op`
-  как неизвестный ключ, `ast_edit.rs:225-227`); resolve/reject —
+  как неизвестный ключ, `ast_edit.rs:231-233`); resolve/reject —
   прямой диспетч write-инструмента (`write.rs:21-23,113-116`).
 - Compaction: single-flight RAII `CompactionGuard`
   (`compaction.rs:49-65,296`); вход суммаризатора обрезается с головы

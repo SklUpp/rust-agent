@@ -409,15 +409,15 @@ started.** All five items below landed in this range:
   original position between `Allow` segments; results are
    journaled via after-hooks/L0 in original `tool_calls` order.
 2. **`StagingStore` (D7) + removal of internal `ast_edit {op}` —
-   done.** Cap 4 with oldest eviction (`ast_edit.rs:18,120-122`),
+   done.** Cap 4 with oldest eviction (`ast_edit.rs:18,126-128`),
    monotonic `generation` bumped on stage/pop/clear/finish
-   (`ast_edit.rs:83-87,117,133,155,164`), `finish_resolve` stale-start
-   guard (`ast_edit.rs:138-157,553`). D7 stop-on-stale: recheck
+   (`ast_edit.rs:89-93,123,139,161,170`), `finish_resolve` stale-start
+   guard (`ast_edit.rs:144-163,559`). D7 stop-on-stale: recheck
    hashes of all batch files before the first write, 0 writes on any
-   stale/too-large/unreadable (`ast_edit.rs:462-520`); write failure
-   retains failed + unattempted only (`:522-553`); symmetric reject
-   JSON (`:331-368`). No internal `ast_edit {op}` form (closed schema
-   rejects `op`, `ast_edit.rs:225-227`); resolve/reject dispatch
+   stale/too-large/unreadable (`ast_edit.rs:468-526`); write failure
+   retains failed + unattempted only (`:528-559`); symmetric reject
+   JSON (`:337-374`). No internal `ast_edit {op}` form (closed schema
+   rejects `op`, `ast_edit.rs:231-233`); resolve/reject dispatch
    directly in the write tool (`write.rs:113-116`). Bounded strict
    UTF-8 preview read landed in `da99ce99`.
 3. **L3 Stream Rules (TTSR) — done (`cb93ba5d`).**

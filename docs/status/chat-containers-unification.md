@@ -423,7 +423,7 @@ Facts — приглушённые meta-токены в шапке после а
   stop-on-first, `appliedCount`/`failedIndex` details — `edit.rs:19-71,
   252-278`); `apply_patch` — multi-file add/update/delete/move с
   `perFileResults` (`apply_patch.rs:531`, тесты `:723,773`); `ast_edit`
-  staged (`ast_edit.rs:40-47,164-237,272-345`). UI multi-file layout
+  staged (`ast_edit.rs:46-53,170-243,278-351`). UI multi-file layout
   потребляет `files`/`perFileResults`, staged-полоса перенесена на
   контейнер (`171dadd7`), «Proposed» удалён.
 - **Решено (2026-12-27):** D6 — `apply_patch {input}` канонический +

@@ -373,15 +373,15 @@ old bullets as open):
   `d4891f424c8084902f83763f8907bff158ed03e3b444534db545eb0309752c35`.
 - Compaction manual `compaction_in_flight` reset → RAII `CompactionGuard`
   (`compaction.rs:49-65`, acquired `:296`; PR 2.4 `e53bcd05`).
-  Also closed in PR 2.4: 60 s summarizer cooldown, reasoning/attachment
+  Also verified closed: 60 s summarizer cooldown, reasoning/attachment
   metadata in summarizer input, `</conversation>` escaping,
   assistant-boundary cut fallback, pre-`models.list` fallback window.
 - `write.rs#wrap_nested` details duplication (2^d) → inner details merged
   at top level, second copy inside `details["nested"][0]` removed
   (`write.rs#wrap_nested`).
 - `ast_edit validate()` accepting internal `op` at depth 0 → closed schema
-  rejects `op` as unknown key (`ast_edit.rs:225-227`); `"No replacements
-  made"` is a plain success string, no `truncate_head` (`ast_edit.rs:272`).
+  rejects `op` as unknown key (`ast_edit.rs:231-233`); `"No replacements
+  made"` is a plain success string, no `truncate_head` (`ast_edit.rs:278`).
 
 Still open from the ledger (verified not covered): `context_build`
 Clock/date attachment, double arg parsing in `tools/*`, remaining
