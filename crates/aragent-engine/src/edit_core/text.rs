@@ -101,10 +101,10 @@ impl DecodedText {
 	}
 
 	/// 4-hex content tag (decision D1, the single tag algorithm):
-	/// FNV-1a 32 over the normalized text — BOM stripped (by
-	/// construction), trailing `[ \t\r]` trimmed per line, lines
-	/// joined with `\n`, and a terminal newline is not a line —
-	/// low 16 bits, uppercase (`[path#TAG]`). Stable across
+	/// OMP-compatible `xxh32(normalize, 0)` over the normalized text —
+	/// BOM stripped (by construction), trailing `[ \t\r]` trimmed per
+	/// line, lines joined with `\n`, and a terminal newline is not a
+	/// line — low 16 bits, uppercase (`[path#TAG]`). Stable across
 	/// EOL-style, BOM, and trailing-whitespace-only changes.
 	#[must_use]
 	pub(crate) fn content_tag(&self) -> String {
@@ -115,7 +115,7 @@ impl DecodedText {
 			}
 			normalized.push_str(line.trim_end_matches([' ', '\t', '\r']));
 		}
-		format!("{:04X}", fnv1a32(normalized.as_bytes()) & 0xffff)
+		format!("{:04X}", xxhash_rust::xxh32::xxh32(normalized.as_bytes(), 0) & 0xffff)
 	}
 
 	#[must_use]
@@ -188,17 +188,6 @@ impl DecodedText {
 	}
 }
 
-/// FNV-1a 32-bit (offset basis `0x811C9DC5`, prime `0x0100_0193`).
-#[must_use]
-pub(crate) fn fnv1a32(bytes: &[u8]) -> u32 {
-	let mut hash: u32 = 0x811c_9dc5;
-	for byte in bytes {
-		hash ^= u32::from(*byte);
-		hash = hash.wrapping_mul(0x0100_0193);
-	}
-	hash
-}
-
 /// Split an edit payload (`old`/`new` text) into LF-normalized
 /// lines. Returns the lines plus whether the payload ended with a
 /// newline; the empty trailing segment after a final newline is
@@ -259,32 +248,22 @@ mod tests {
 
 	#[test]
 	fn content_tag_vectors_and_stability() {
-		// Pinned vectors for the single D1 algorithm: FNV-1a 32
-		// over normalized lines (BOM stripped, trailing [ \t\r]
-		// trimmed per line, joined with \n; a terminal newline
-		// is not a line), low 16 bits, uppercase.
-		assert_eq!(DecodedText::decode("").expect("d").content_tag(), "9DC5");
-		assert_eq!(DecodedText::decode("hello").expect("d").content_tag(), "2CAB");
-		assert_eq!(DecodedText::decode("hello\n").expect("d").content_tag(), "2CAB");
-		assert_eq!(DecodedText::decode("a\n").expect("d").content_tag(), "292C");
+		// Pinned OMP-compatible vectors for the single D1 algorithm:
+		// xxh32(normalize, 0) over BOM-stripped lines with trailing
+		// [ \t\r] trimmed per line and LF joins (terminal newline is
+		// not a line), low 16 bits uppercase.
+		assert_eq!(DecodedText::decode("").expect("d").content_tag(), "5D05");
+		assert_eq!(DecodedText::decode("\u{feff}").expect("d").content_tag(), "5D05");
+		assert_eq!(DecodedText::decode("a\nb\n").expect("d").content_tag(), "9A46");
+		assert_eq!(DecodedText::decode("a\nb").expect("d").content_tag(), "9A46");
+		// CRLF vs LF, BOM, and trailing whitespace do not affect the tag.
 		assert_eq!(
-			DecodedText::decode("one\ntwo\nthree\n")
+			DecodedText::decode("\u{feff}a\r\nb \t\r\n")
 				.expect("d")
 				.content_tag(),
-			"0035"
+			"9A46"
 		);
-		assert_eq!(DecodedText::decode("one\ntwo\n").expect("d").content_tag(), "2487");
-		// CRLF vs LF and BOM do not affect the tag.
-		assert_eq!(DecodedText::decode("hello\r\n").expect("d").content_tag(), "2CAB");
-		assert_eq!(
-			DecodedText::decode("\u{feff}hello\n")
-				.expect("d")
-				.content_tag(),
-			"2CAB"
-		);
-		// Trailing-whitespace-only change does not affect the tag.
-		assert_eq!(DecodedText::decode("a  \n").expect("d").content_tag(), "292C");
-		assert_eq!(DecodedText::decode("a\t \r\n").expect("d").content_tag(), "292C");
+		assert_eq!(DecodedText::decode("a \nb\t\n").expect("d").content_tag(), "9A46");
 		// A real change does.
 		assert_ne!(
 			DecodedText::decode("hello\n").expect("d").content_tag(),

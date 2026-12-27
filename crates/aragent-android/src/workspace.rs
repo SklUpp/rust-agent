@@ -124,6 +124,43 @@ impl AppPrivateWorkspace {
 		Ok(canonical)
 	}
 
+	/// POSIX permission bits of an existing workspace file (used by
+	/// staging/rollback to restore a deleted or moved file's mode).
+	fn file_mode_sync(&self, path: &str) -> Result<Option<u32>> {
+		let target = self.resolve_existing(path)?;
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			Ok(Some(fs::metadata(&target).map_err(io_error)?.permissions().mode() & 0o7777))
+		}
+		#[cfg(not(unix))]
+		{
+			let _ = target;
+			Ok(None)
+		}
+	}
+
+	/// Shared async write path for normal writes (`mode = None`, derive
+	/// the mode from an existing file or shebang policy) and rollback
+	/// restores (`mode = Some(bits)`, preserve the exact POSIX mode).
+	async fn write_text_with_mode_bits(
+		&self,
+		path: &str,
+		content: &str,
+		mode: Option<u32>,
+	) -> Result<()> {
+		let workspace = AppPrivateWorkspace {
+			contained:        self.contained.clone(),
+			user_context_dir: self.user_context_dir.clone(),
+			tmp_dir_path:     self.tmp_dir_path.clone(),
+		};
+		let path = path.to_owned();
+		let target = tokio::task::spawn_blocking(move || workspace.resolve_new_file(&path))
+			.await
+			.map_err(blocking_error)??;
+		write_atomic_with_mode(self.contained.root(), &target, content.as_bytes(), mode).await
+	}
+
 	fn resolve_new_file(&self, path: &str) -> Result<PathBuf> {
 		let (parent, file_name) = self
 			.contained
@@ -472,16 +509,28 @@ impl Workspace for AppPrivateWorkspace {
 		// symlink_metadata); keep it off the async runtime like the
 		// other sync bodies. `write_atomic` already spawn_blocking's
 		// its byte write; no lock is held across either await.
+		self.write_text_with_mode_bits(path, content, None).await
+	}
+
+	async fn file_mode(&self, path: &str) -> Result<Option<u32>> {
 		let workspace = AppPrivateWorkspace {
 			contained: self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
 			tmp_dir_path: self.tmp_dir_path.clone(),
 		};
 		let path = path.to_owned();
-		let target = tokio::task::spawn_blocking(move || workspace.resolve_new_file(&path))
+		tokio::task::spawn_blocking(move || workspace.file_mode_sync(&path))
 			.await
-			.map_err(blocking_error)??;
-		write_atomic(self.contained.root(), &target, content.as_bytes()).await
+			.map_err(blocking_error)?
+	}
+
+	async fn write_text_with_mode(
+		&self,
+		path: &str,
+		content: &str,
+		mode: Option<u32>,
+	) -> Result<()> {
+		self.write_text_with_mode_bits(path, content, mode).await
 	}
 
 	async fn edit_text(&self, path: &str, old: &str, new: &str) -> Result<()> {
@@ -757,7 +806,12 @@ fn effective_mode(existing: Option<std::fs::Permissions>, bytes: &[u8]) -> Optio
 	}
 }
 
-async fn write_atomic_with_mode(root: &Path, target: &Path, bytes: &[u8]) -> Result<()> {
+async fn write_atomic_with_mode(
+	root: &Path,
+	target: &Path,
+	bytes: &[u8],
+	mode_override: Option<u32>,
+) -> Result<()> {
 	let parent = target
 		.parent()
 		.ok_or_else(|| ApiError::invalid_request("target has no parent directory"))?;
@@ -785,11 +839,22 @@ async fn write_atomic_with_mode(root: &Path, target: &Path, bytes: &[u8]) -> Res
 		Err(error) => return Err(io_error(error)),
 	}
 
-	let existing_permissions = tokio::fs::metadata(&canonical_target)
-		.await
-		.ok()
-		.map(|m| m.permissions());
-	let mode_bits = effective_mode(existing_permissions, bytes);
+	let mode_bits = if mode_override.is_some() {
+		#[cfg(unix)]
+		{
+			mode_override.map(|mode| mode & 0o7777)
+		}
+		#[cfg(not(unix))]
+		{
+			None
+		}
+	} else {
+		let existing_permissions = tokio::fs::metadata(&canonical_target)
+			.await
+			.ok()
+			.map(|m| m.permissions());
+		effective_mode(existing_permissions, bytes)
+	};
 
 	let cancelled = Arc::new(AtomicBool::new(false));
 	let gate = Arc::new(CommitGate::new());
@@ -819,7 +884,7 @@ async fn write_atomic_with_mode(root: &Path, target: &Path, bytes: &[u8]) -> Res
 }
 
 async fn write_atomic(root: &Path, target: &Path, bytes: &[u8]) -> Result<()> {
-	write_atomic_with_mode(root, target, bytes).await
+	write_atomic_with_mode(root, target, bytes, None).await
 }
 
 fn blocking_error(error: tokio::task::JoinError) -> ApiError {
@@ -1413,6 +1478,34 @@ mod tests {
 			.mode()
 			& 0o7777;
 		assert_eq!(full_mode, 0o4644, "setuid bit preserved across overwrite");
+		let _ = fs::remove_dir_all(root);
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn file_mode_and_write_text_with_mode_restore_exact_mode() {
+		use std::os::unix::fs::PermissionsExt;
+		let root = temp_root();
+		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
+		workspace
+			.write_text("keep.sh", "#!/bin/sh\necho hi\n")
+			.await
+			.expect("write keep");
+		fs::set_permissions(root.join("keep.sh"), fs::Permissions::from_mode(0o4755))
+			.expect("chmod");
+		let mode = workspace.file_mode("keep.sh").await.expect("mode");
+		assert_eq!(mode, Some(0o4755), "file_mode reads full 0o7777 bits");
+		fs::remove_file(root.join("keep.sh")).expect("remove keep");
+		workspace
+			.write_text_with_mode("keep.sh", "restored\n", mode)
+			.await
+			.expect("restore keep");
+		let restored = fs::metadata(root.join("keep.sh"))
+			.expect("meta")
+			.permissions()
+			.mode()
+			& 0o7777;
+		assert_eq!(restored, 0o4755, "explicit mode restored exactly");
 		let _ = fs::remove_dir_all(root);
 	}
 

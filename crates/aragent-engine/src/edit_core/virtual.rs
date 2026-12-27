@@ -40,6 +40,7 @@ pub(crate) enum Probe {
 struct StagedFile {
 	path:             String,
 	before:           Option<DecodedText>,
+	before_mode:      Option<u32>,
 	before_too_large: Option<usize>,
 	working:          Option<DecodedText>,
 	unloaded_exists:  bool,
@@ -127,9 +128,11 @@ impl<'a> VirtualWorkspace<'a> {
 			Ok(BoundedFile::Whole(text)) => {
 				let decoded = DecodedText::decode(&text)
 					.map_err(|error| ApiError::new(error.code, format!("{path}: {}", error.message)))?;
+				let before_mode = self.workspace.file_mode(path).await.ok().flatten();
 				StagedFile {
 					path:             path.to_string(),
 					before:           Some(decoded.clone()),
+					before_mode,
 					before_too_large: None,
 					working:          Some(decoded),
 					unloaded_exists:  false,
@@ -138,6 +141,7 @@ impl<'a> VirtualWorkspace<'a> {
 			Ok(BoundedFile::TooLarge { limit }) => StagedFile {
 				path:             path.to_string(),
 				before:           None,
+				before_mode:      None,
 				before_too_large: Some(limit),
 				working:          None,
 				unloaded_exists:  true,
@@ -145,6 +149,7 @@ impl<'a> VirtualWorkspace<'a> {
 			Err(error) if error.code == ErrorCode::NotFound => StagedFile {
 				path:             path.to_string(),
 				before:           None,
+				before_mode:      None,
 				before_too_large: None,
 				working:          None,
 				unloaded_exists:  false,
@@ -311,11 +316,15 @@ impl<'a> VirtualWorkspace<'a> {
 		for &index in committed.iter().rev() {
 			let path = self.staged[index].path.clone();
 			let before = self.staged[index].before.clone();
+			let before_mode = self.staged[index].before_mode;
 			let before_too_large = self.staged[index].before_too_large;
 			let restored = match &before {
 				Some(before) => {
 					let content = before.encode();
-					self.workspace.write_text(&path, &content).await.is_ok()
+					self.workspace
+						.write_text_with_mode(&path, &content, before_mode)
+						.await
+						.is_ok()
 				},
 				None if before_too_large.is_some() => false,
 				None => match self.workspace.remove_file(&path).await {
@@ -349,6 +358,7 @@ pub(crate) mod test_support {
 	/// successful writes — enough to drive every rollback path.
 	pub(crate) struct MemoryWorkspace {
 		pub files:           Mutex<HashMap<String, String>>,
+		modes:               Mutex<HashMap<String, u32>>,
 		too_large_paths:     Mutex<Vec<String>>,
 		fail_write_at:       Mutex<Option<usize>>,
 		fail_remove_at:      Mutex<Option<usize>>,
@@ -375,6 +385,9 @@ pub(crate) mod test_support {
 						.iter()
 						.map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
 						.collect(),
+				),
+				modes:               Mutex::new(
+					files.iter().map(|(k, _)| ((*k).to_owned(), 0o600)).collect(),
 				),
 				too_large_paths:     Mutex::new(Vec::new()),
 				fail_write_at:       Mutex::new(None),
@@ -409,6 +422,15 @@ pub(crate) mod test_support {
 		#[must_use]
 		pub(crate) fn file_text(&self, path: &str) -> Option<String> {
 			self.files.lock().expect("files lock").get(path).cloned()
+		}
+
+		pub(crate) fn set_mode(&self, path: &str, mode: u32) {
+			self.modes.lock().expect("modes lock").insert(path.to_string(), mode);
+		}
+
+		#[must_use]
+		pub(crate) fn mode_of(&self, path: &str) -> Option<u32> {
+			self.modes.lock().expect("modes lock").get(path).copied()
 		}
 
 		fn flip_cancel_if_due(&self, count: usize) {
@@ -455,6 +477,19 @@ pub(crate) mod test_support {
 		}
 
 		async fn write_text(&self, path: &str, content: &str) -> Result<()> {
+			self.write_text_with_mode(path, content, None).await
+		}
+
+		async fn file_mode(&self, path: &str) -> Result<Option<u32>> {
+			Ok(self.mode_of(path))
+		}
+
+		async fn write_text_with_mode(
+			&self,
+			path: &str,
+			content: &str,
+			mode: Option<u32>,
+		) -> Result<()> {
 			DecodedText::decode(content).map_err(|error| ApiError::new(error.code, error.message))?;
 			let mut count = self.write_count.lock().expect("write count");
 			*count += 1;
@@ -462,11 +497,17 @@ pub(crate) mod test_support {
 			if *self.fail_write_at.lock().expect("fail write lock") == Some(this_write) {
 				return Err(ApiError::internal("simulated write failure"));
 			}
-			self
+			let existed = self
 				.files
 				.lock()
 				.expect("files lock")
-				.insert(path.to_string(), content.to_string());
+				.insert(path.to_string(), content.to_string())
+				.is_some();
+			if let Some(mode) = mode {
+				self.modes.lock().expect("modes lock").insert(path.to_string(), mode);
+			} else if !existed {
+				self.modes.lock().expect("modes lock").insert(path.to_string(), 0o600);
+			}
 			drop(count);
 			self.flip_cancel_if_due(this_write);
 			Ok(())
@@ -489,7 +530,9 @@ pub(crate) mod test_support {
 				.expect("files lock")
 				.remove(rel)
 				.map(|_| ())
-				.ok_or_else(|| ApiError::new(ErrorCode::NotFound, "file not found"))
+				.ok_or_else(|| ApiError::new(ErrorCode::NotFound, "file not found"))?;
+			self.modes.lock().expect("modes lock").remove(rel);
+			Ok(())
 		}
 	}
 }
@@ -611,6 +654,53 @@ mod tests {
 		assert_eq!(workspace.file_text("c.txt").as_deref(), Some("c\n"));
 		assert_eq!(failure.report.not_rolled_back, ["big.txt"]);
 		assert_eq!(failure.report.rolled_back, ["a.txt"]);
+	}
+
+	#[tokio::test]
+	async fn move_rollback_restores_source_and_removes_destination() {
+		let workspace = Arc::new(MemoryWorkspace::new(&[
+			("src.txt", "body\n"),
+			("other.txt", "other\n"),
+		]));
+		workspace.set_mode("src.txt", 0o751);
+		// Commit order: writes first (destination), then removals
+		// (source, then other.txt fails). Rollback must restore the
+		// source bytes + mode and remove the created destination.
+		workspace.set_fail_remove_at(Some(2));
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		let mut vw = VirtualWorkspace::new(&*workspace, rx);
+		vw.create("dst.txt", decoded("body\n")).await.expect("create dest");
+		vw.set_working("src.txt", None).expect("stage source delete");
+		vw.delete("other.txt").await.expect("stage other delete");
+		let failure = vw.commit().await.expect_err("second removal fails");
+		assert_eq!(workspace.file_text("src.txt").as_deref(), Some("body\n"));
+		assert_eq!(workspace.mode_of("src.txt"), Some(0o751));
+		assert_eq!(workspace.file_text("dst.txt"), None);
+		assert_eq!(workspace.file_text("other.txt").as_deref(), Some("other\n"));
+		assert_eq!(failure.report.rolled_back, ["src.txt", "dst.txt"]);
+		assert!(failure.report.not_rolled_back.is_empty());
+		assert!(failure.report.applied.is_empty());
+	}
+
+	#[tokio::test]
+	async fn rollback_restores_deleted_file_mode() {
+		let workspace = Arc::new(MemoryWorkspace::new(&[
+			("del.txt", "body\n"),
+			("other.txt", "other\n"),
+		]));
+		workspace.set_mode("del.txt", 0o755);
+		// Removals commit del.txt first, then other.txt fails; rollback
+		// must recreate del.txt with its original POSIX mode.
+		workspace.set_fail_remove_at(Some(2));
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		let mut vw = VirtualWorkspace::new(&*workspace, rx);
+		vw.delete("del.txt").await.expect("stage delete");
+		vw.delete("other.txt").await.expect("stage delete");
+		let failure = vw.commit().await.expect_err("second removal fails");
+		assert_eq!(workspace.file_text("del.txt").as_deref(), Some("body\n"));
+		assert_eq!(workspace.mode_of("del.txt"), Some(0o755));
+		assert_eq!(failure.report.rolled_back, ["del.txt"]);
+		assert!(failure.report.not_rolled_back.is_empty());
 	}
 
 	#[tokio::test]

@@ -1,4 +1,4 @@
-//! Hashline v1 (edit-modes-design §6, decision D1 = FNV-1a):
+//! Hashline v1 (edit-modes-design §6, decision D1 = OMP-compatible xxh32):
 //! anchored sections `[PATH#TAG]` carrying `PUT` / `CUT` / `REM`
 //! / `MV` ops in original-file coordinates.
 //!

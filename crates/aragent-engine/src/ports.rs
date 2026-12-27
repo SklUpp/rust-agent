@@ -500,6 +500,27 @@ pub trait Workspace: Send + Sync {
 		Ok(BoundedFile::Whole(self.read_text(path, None, None).await?))
 	}
 	async fn write_text(&self, path: &str, content: &str) -> Result<()>;
+	/// POSIX permission bits (`mode & 0o7777`) of an existing file for
+	/// staging/rollback mode restoration. Hosts without POSIX modes
+	/// return `Ok(None)` (the default), and callers fall back to their
+	/// normal mode policy.
+	async fn file_mode(&self, _path: &str) -> Result<Option<u32>> {
+		Ok(None)
+	}
+	/// Write like [`write_text`](Workspace::write_text), but restore
+	/// `mode` exactly when `Some` (rollback of a deleted/moved/replaced
+	/// file) instead of deriving a fresh mode. Defaults to
+	/// `write_text`, so test doubles and non-POSIX hosts stay
+	/// unchanged.
+	async fn write_text_with_mode(
+		&self,
+		path: &str,
+		content: &str,
+		mode: Option<u32>,
+	) -> Result<()> {
+		let _ = mode;
+		self.write_text(path, content).await
+	}
 	/// Legacy host-side exact-one substring replace. New edit
 	/// flows go through `edit_core` (in-memory ladder + staged
 	/// commit) and do not call this; hosts keep it for existing
