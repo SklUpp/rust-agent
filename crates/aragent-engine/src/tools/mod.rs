@@ -101,8 +101,7 @@ mod tests {
 	use crate::args::{approval_prompt_text, summarize_tool};
 	use crate::domain::{ApiError, Result};
 	use crate::ports::{
-		CancelSignal, FileSearch, GrepRequest, Tool, ToolConcurrency, ToolContext, ToolLimits,
-		Workspace,
+		CancelSignal, FileSearch, GrepRequest, ToolConcurrency, ToolContext, ToolLimits, Workspace,
 	};
 	use std::sync::Arc;
 
@@ -164,13 +163,15 @@ mod tests {
 		let limits = ToolLimits::new(1024, 4096);
 		assert_eq!(
 			prepare_call("read", &json!("not-an-object"), limits)
-				.expect_err("non-object")
+				.err()
+				.expect("non-object")
 				.message,
 			"tool arguments must be an object"
 		);
 		assert!(
 			prepare_call("no_such_tool", &json!({}), limits)
-				.expect_err("unknown")
+				.err()
+				.expect("unknown")
 				.message
 				.contains("unknown tool: no_such_tool")
 		);
