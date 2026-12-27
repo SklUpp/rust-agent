@@ -50,6 +50,11 @@ tabs, Markdown trailing spaces preserved). Local ktlint uses
 > `cb93ba5d..665ef4ecee` (HookPipeline split, TTSR, StagingStore D7,
 > compaction guard/`fast_model`, hashline tails); final review +
 > exact-SHA CI pending, run-id не записан. Waves A–C ниже не менялись.
+> **PR 2.5 update (2026-12-27):** реализован `631e69ba..80c6350e`
+> (SnapshotStore+мингтинг, GitPort+`git` tool+checkpoint hook,
+> SessionMeta, native git ELF/D83, gix 0.91); все пакеты одобрены
+> ревью, exact-SHA CI pending на HEAD. Отложено внутри скоупа:
+> undo-лог вне Git, сетевые git-операции через ELF + Keystore-токены.
 
 - **UI alignment batch `e15c346c`**: flat tool bodies/straight rails,
   thinking italic/preview/height and streaming footer/context/todo

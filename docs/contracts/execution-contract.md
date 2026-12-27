@@ -136,9 +136,8 @@ Edit, formatter и merge используют один контракт верс
   Prepare failure returns `Err` without details. Payload BOM is
   stripped; body rows are stripped single-pass per OMP TS; seen-line
   guard (40 lines / 512 columns, PR 2.4 tails — row cap 80/wide
-  branches, см. ниже) is ported but `enforce_seen_lines=true`
-  returns an explicit fail-closed error until PR 2.5 snapshot-store
-  read-side wiring.
+  branches, см. ниже) is ported; `enforce_seen_lines=true` fails
+  closed for lines not recorded as seen (PR 2.5 minting wired).
 - `apply_patch`: success has `path`, `diff` (aggregate), `files`,
   `perFileResults` (same per-file shape), `applied`, `failed`. Prepare
   failure has `path`/`diff: ""`/`files`/`perFileResults` up to the failing
@@ -218,3 +217,4 @@ Edit, formatter и merge используют один контракт верс
 
 Нужен runnable smoke с fake backend для orchestration boundaries и настоящими subprocess для lifecycle, не source-text assertions: queued cancel; deny после ожидания; persistence failure до запуска; crash после эффекта до outcome; отдельные cwd/env; долгий процесс после ответа; stop ветви без stop соседа; stale edit и partial multi-file outcome; cross-runtime writer exclusion; dirty/non-Git snapshot integration. Проверки engines на Bionic и тяжёлые builds — CI, не телефон. Часть проверок выполнена CI legacy/Android-контуров (`android-apk.yml`, после консолидации 2026-12-27 единственный CI-workflow; `agent-ci.yml` удалён); живой Termux smoke набора целиком остаётся открытым.
 PR 2.4 (`cb93ba5d..665ef4ecee`) реализован локально; final review и exact-SHA CI pending, run-id не записан.
+PR 2.5 (`631e69ba..80c6350e`) реализован: `SnapshotStore` (instance cap 8 MiB/24 MiB по RAM-профилю, `LineIntervalSet`, единый xxh32 `content_tag`, сброс на rewind); мингтинг в `read` (только Hashline mode, заголовок `[path#TAG]`, sentinel `NO_FULL_LINE=0`, seen только по фактически выведенным строкам) и post-commit publish в `edit`/`apply_patch`/`write`/`ast_edit` (move сохраняет provenance через `relocate`); `GitPort` в `aragent-android` поверх `pi-vcs` (gix 0.91, сетевые транспорты выключены), read-only инструмент `git` (info|status|diff|log|show|files, Shared, bounded), checkpoint-хук на каждый ход (seq = user seq хода, состояние до хода, `refs/aragent/checkpoints/<session>/<seq>`, HEAD/index не трогаются; untracked не захватываются; unmerged index — отказ); `SessionMeta`/`SessionSummary` аддитивные поля `pinned`/`archived`/`fork_of`/`last_turn_status`; native bionic git ELF (D83): `scripts/build-native-git.sh` + CI job + `GitProvisioning` (dashed helpers, `PI_GIT_BIN`, cacert; mbedTLS по GPL-2.0-or-later). Отложено: undo-лог вне Git (rewind вне репо восстанавливает только журнал), сетевые git-операции через ELF и Keystore-токены для них. Все пакеты одобрены ревью; exact-SHA CI pending на HEAD.

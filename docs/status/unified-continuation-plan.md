@@ -12,9 +12,10 @@ domain: cross-platform
 Repository: `rust-agent`. Plan baseline: `HEAD 571bae1a` on `main`
 (PR 2.3 hashline port and its post-review fixes, `2229019d` chat UI
 polish/timeline/tool cards, `bbb1207f` router v8.1.38/token accounting,
-`c12685db` docs sync). PR 2.4 is implemented locally through
-`665ef4ecee` (`cb93ba5d..665ef4ecee`); final review and exact-SHA CI are
-pending (no run-id recorded). Local development reference for
+`c12685db` docs sync). PR 2.4 is review-approved through
+`665ef4ecee` (`cb93ba5d..665ef4ecee`, integration fixes included);
+PR 2.5 is implemented in `631e69ba..80c6350e` with all package
+reviews approved; exact-SHA CI pending on HEAD (run-id at closeout).
 `fastproot` is `~/tmp/fastproot` (never vendored here).
 
 This document is the authoritative continuation plan after the
@@ -395,9 +396,10 @@ Before writing any nontrivial subsystem (`> 150 LOC`), check:
 
 #### PR 2.4 — `HookPipeline` × Parallel, `StagingStore` (D7), L3 TTSR, `compaction.rs`, `edit_core` tails
 
-**Status: implemented locally in `cb93ba5d..665ef4ecee`; final review
-and exact-SHA CI pending (no run-id recorded yet); PR 2.5 not
-started.** All five items below landed in this range:
+**Status: review-approved in `cb93ba5d..665ef4ecee` (including
+integration fixes `35ad7f15be` and `665ef4ecee`); exact-SHA CI runs
+on combined HEAD — see Current execution state. All five items
+below landed in this range:**
 
 1. **`HookPipeline` × parallel `Shared` batches — done.**
    `hooks.rs` split into `run_before_mutators(call)` (`hooks.rs:333`)
@@ -447,6 +449,27 @@ started.** All five items below landed in this range:
    ported in PR 2.4.
 
 #### PR 2.5 — `SnapshotStore`, `GitPort` (`pi-vcs` + `gix >= 0.91.0`), native bionic `git` ELF (D83), `SessionMeta`
+
+**Status: implemented in `631e69ba..80c6350e`; all packages
+review-approved (WP-0/WP-1a/WP-1b/WP-2a/WP-2b/WP-3/WP-4/gix);
+exact-SHA CI pending on HEAD.** Landed: gix prerequisite
+(`b1543585`: 0.91.0, corrected features, network transports off);
+WP-0 seams + RAM profile (`GitPort` trait, `ToolContext.snapshots/
+git`, JNI `total_mem_mb`); WP-1a `SnapshotStore` core (instance cap,
+`LineIntervalSet`, unified xxh32 tag, `snapshot_key`); WP-1b
+minting (read `[path#TAG]` in Hashline mode only, `NO_FULL_LINE=0`
+sentinel, post-commit publish, move `relocate` provenance, 0-match
+fragment); WP-2a `pi-vcs` hardening (pinned `git_bin`, absolute
+`$PREFIX`, SHA/ref validation, checkpoint primitives, packed-refs
+restore, unmerged refusal); WP-2b `AndroidGitPort` + read-only
+`git` tool (15th tool) + per-turn checkpoint hook (seq = turn user
+seq, state-before-turn; restore failure logged); WP-3 `SessionMeta`/
+`SessionSummary` additive fields; WP-4 native git ELF build
+script/CI/provisioning (D83). **Deferred inside PR 2.5 scope:**
+undo-log outside Git (rewind outside a repo restores the journal
+only — fail-closed, no file undo); network git operations via the
+ELF (clone/fetch/push) and Keystore-token injection — provisioning
+exports paths only, never credentials; `find` tool (Wave 4, PR 4.2).
 
 1. **`SnapshotStore`:** passive cache with adaptive cap `8 MiB` on
    4 GB / `24 MiB` on 8+ GB RAM, shared `content_tag` with
@@ -648,8 +671,11 @@ algorithms over `SessionActor`.
 - Phase 0 Plan Sync: this document and the v19.8.14 SHA/status note
   in `docs/status/omp-hashline-reuse-decision.md` were committed as
   the plan-sync baseline (`571bae1a`).
-- PR 2.4: implemented locally `cb93ba5d..665ef4ecee` (hooks/TTSR/
-  StagingStore/compaction/hashline tails); **final review and
-  exact-SHA CI pending — run-id not recorded yet**. PR 2.5 not started.
-- Next step: complete PR 2.4 final review + exact-SHA CI (and APK
-  `.sha256` verification per section III), then start PR 2.5 below.
+- PR 2.4: review-approved `cb93ba5d..665ef4ecee` (hooks/TTSR/
+  StagingStore/compaction/hashline tails + integration fixes).
+- PR 2.5: implemented `631e69ba..80c6350e`; all package reviews
+  APPROVED (gix prerequisite `b1543585`); **exact-SHA CI pending on
+  HEAD — record run-id + APK `.sha256` here at closeout**. Undo-log
+  outside Git and network-git via ELF deferred (PR 2.5 status).
+- Next step: green exact-SHA CI + APK `.sha256` verification
+  (section III), then Post-Wave-2 Audit PR below.
