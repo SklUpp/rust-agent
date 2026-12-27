@@ -11,7 +11,7 @@ domain: cross-platform
 
 Finding sources: [review-registry.md](review-registry.md),
 [improvement-roadmap-vs-original.md](../architecture/improvement-roadmap-vs-original.md),
-[decomposition-optimization-plan.md](../architecture/decomposition-optimization-plan.md).
+`decomposition-optimization-plan.md` (архив вне git).
 Small/medium fixes run as stream 0 and must not overlap files with the packages below.
 
 **Статус исполнения (2026-12-26, HEAD `171dadd7` + docs):** Gate 0, Wave A
@@ -200,7 +200,7 @@ L11b legacy feature closure ── after D1; only UI/local domain helpers migrat
   1. Inventory: `LocalAragent*Tokens` vs `Aragent*Tokens`; `Components.kt`/`StatusComponents.kt` (colored backgrounds,
      hardcoded strings), `RouterScreen`, `ChatComposerCore`, `ChatMessageCards`/`TimelineComponents`, `TurnDigest` (manual
      stripe), `ModelPickerSheet`.
-  2. Introduce one token set (AMOLED ramp from `design-patterns.md`); migrate new screens to `Local*Tokens`; keep legacy
+  2. Introduce one token set (AMOLED ramp from `chat-containers-unification.md`); migrate new screens to `Local*Tokens`; keep legacy
      tokens only as a compatibility layer for `:app`.
   3. Replace colored backgrounds (`secondaryContainer`/`errorContainer`) in active screens with neutral surfaces +
      `LeftStripe` and semantic colors only for state/errors; localize hardcoded strings (`Details`, `Dismiss`, `All projects`).
@@ -258,7 +258,7 @@ options table with pros/cons before edits.
   boundaries; map against `AgentChatViewModel` and `AgentChatScreen` composables.
 - **L8 Compose stability research:** local measurement/audit of recomposition, `@Immutable`
   mutation sites, string discriminants, sync I/O in composition, debounce/scroll keys.
-- **L9 design-system research:** local token/component inventory and `design-patterns.md`
+- **L9 design-system research:** local token/component inventory and `chat-containers-unification.md`
   audit for legacy vs AMOLED/`LeftStripe` primitives; requires L8 decisions.
 - **L10 tool presentation research:** OMP TS tool renderers/summary/facts and JSON
   parsing primitives; map against `ToolPresentation.kt`, `ChatToolCards.kt`, `TurnDigest.kt`.

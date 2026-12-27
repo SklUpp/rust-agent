@@ -16,7 +16,7 @@ domain: core
 > (`6d960ad1`/`3610ec69`) все джобы агента живут в одном
 > `android-apk.yml` (`agent-apk`, `:agent-app:assembleRelease`), а
 > `agent-ci.yml` удалён; `docs-lint.yml` остаётся отдельным;
-> UI-контейнеры — `design-patterns.md` §18 и `chat-containers-unification.md`
+> UI-контейнеры — `status/chat-containers-unification.md`; старый `design-patterns.md` — архив вне git
 > (описание UI в §9 ниже — исторический v0). См. §14 и
 > `deferred-implementation-plan.md`.
 
@@ -1564,7 +1564,7 @@ python3 .github/scripts/check-docs.py
   APK ждёт 45-мин сборку CPython); `$ORIGIN`/symlink load-path
   интерпретатора требует on-device проверки (`python3 -c 'import sys'`).
 - Пакет декомпозиции/оптимизации (2026-12-23, по проекту
-  `decomposition-optimization-plan.md`): фаза 1 — move-only
+  `decomposition-optimization-plan.md`, архив вне git): фаза 1 — move-only
   извлечения (`todo.rs`/`diff.rs`/`context_build.rs`/`args.rs`,
   `ports/{sanitize,history,folds}.rs`, `ToolPresentation.kt` +
   первые JVM-тесты презентации, `RichContent` split); perf —

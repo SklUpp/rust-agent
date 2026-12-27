@@ -11,8 +11,8 @@ domain: android
 
 Нормативный + плановый документ по подтверждённым пользователем решениям
 2026-12-26 об устройстве тул-блоков чата и разрывам бэкенда, без которых
-часть фактов показать нельзя. Краткие нормы оформления продублированы в
-`docs/architecture/design-patterns.md` §18; инвентарь facts здесь — полный.
+часть фактов показать нельзя. Этот документ — норматив UI/контейнеров
+(старый `design-patterns.md` — архив вне git); инвентарь facts здесь — полный.
 
 **Цель vs Факт (обязательно читать так).** **Цель** — подтверждённые
 решения пользователя ниже; основная UI/бэкенд-реализация подтверждена
@@ -26,12 +26,32 @@ domain: android
 
 ## 1. Цель: нормы контейнеров (подтверждено 2026-12-26)
 
+**Решения QA 2026-12-27 (supersede при конфликте):**
+- **Write** — per-file full write, не edit: single — шапка `Write: <path>` +
+  ASCII-статистика, тело Output — обычный diff (`details.diff` от бэкенда,
+  иначе все строки как `Added`, cap `WRITE_DIFF_VISIBLE_LINES=40` + footer
+  «more lines»/viewer), без Input-контейнера с путём. Multi — шапка
+  `Write: N files` + общая статистика; раскрыто — на каждый файл Input с
+  путём и Output с diff. Служебные `Applied/rejected/reason` не выводятся.
+- **Read** — в шапке/фактах только счётчик файлов и диапазоны в body;
+  `notes` (`1 note`/`N notes`) удалены.
+- **Список actions**: одиночный инструмент остаётся standalone-карточкой
+  (без «1 actions»); 2+ — плоские строки `TurnDigestHeader` + `DigestTool`
+  в LazyColumn; в шапке нет пилюль времени; левая полоса одна непрерывная
+  4dp на всю группу (collapsed = высота шапки), цвет группы active/idle.
+- **Автоскролл**: `timelineDataRevision` учитывает только структурные
+  изменения (append/run/flags/summary), не длины streaming-текста; якорь
+  toggle считается по нижним кромкам в reverse-layout:
+  `S_item = S_first + itemBottom - firstBottom` (с размерами айтемов).
+- **Правило добавлений**: любые новые UI-элементы/тексты/поведение требуют
+  второго подтверждения пользователя понятным списком; QA-удаления можно
+  делать сразу. Новые планы приоритетнее прототипа и исполняются строго.
+
 **Reference-прототип (подтверждено 2026-12-26).** Визуальный и
 интерактивный ориентир для UI проекта — `docs/Chat Containers Interactive
-Prototype.html` (интерактивный HTML). Полный предыдущий вариант —
-`docs/Chat Containers Interactive Prototype (1).html` — сохранён как
-история; промежуточные `docs/status/container-visual-mockups.{html,svg}`
-— предыдущие итерации. UI следует прототипу как ориентиру, но не
+Prototype.html` (интерактивный HTML). История прототипа (`Chat Containers
+Interactive Prototype (1).html` и промежуточные mockups) — архив вне git.
+UI следует прототипу как ориентиру, но не
 копирует служебный хром самого прототипа:
 - НЕ переносить в приложение: переключатели темы/режимов «Одиночный:
   Без рамки + полоса / С рамкой 1dp» и «В списке: Вложенная линия /
@@ -179,8 +199,8 @@ Prototype.html` (интерактивный HTML). Полный предыдущ
 
 ### 1.4 Факты: компактный инвентарь (Цель)
 
-Facts — приглушённые meta-токены в шапке после аргументов (§3/§17
-design-patterns); пустые/default значения не рендерятся. База «Факт» —
+Facts — приглушённые meta-токены в шапке после аргументов (§1/§3 этого
+документа); пустые/default значения не рендерятся. База «Факт» —
 текущая реализация в `ToolPresentation.kt#factsPresentation` /
 `headerPartsPresentation`, если не оговорено иное.
 
@@ -194,7 +214,7 @@ design-patterns); пустые/default значения не рендерятс�
 | `ast_grep` | `<pat>` + `skip <N>` | Паттерн/путь в шапке; `skip N` в `factsPresentation` (0 скрыт) |
 | `ask` | Без `N`/`multi` facts; свёрнуто — первый вопрос с обрезкой; у вопросов с готовыми вариантами есть «Свой вариант…» (radio/checkbox + input, валидация, `✓ Свой вариант: <текст>` в read-only карточке); в шторке — опциональный `hint`, черновики сохраняются, пустой custom-текст блокирует отправку | Реализовано: `factsPresentation` `ask -> emptyList()`; «Свой вариант…» в шторке (`733cfea6`), read-only строка + локализация (`e9eeddbe`, `e6e46d37`, `ef5e8fc5`), бэкенд-формат `selected_options`+`custom_input` (`04c465c8`); `hint` парсится в `AskCoordinator.kt:161`, отображается в `AgentSheets.AskCard`, шторка с `skipPartiallyExpanded`+`imePadding`+saveable drafts (`e15c346c`); остаются reserved label/optionless/id-дубли в engine `ask.rs` |
 | `todo` | `done/total` (done = completed+skipped/abandoned+just-completed; in-progress и blocked только в total) и отдельно `N blocked` (например `9/10 1 blocked`); операция `op` не входит в компактную шапку | Реализовано: `todoHeaderProgress`/`todoBlockedSegment`, `op` не в шапке; тело-статус (`N in progress \| N pending \| N done`) одной строкой; тесты `ToolPresentationTest` (`e15c346c`) |
-| `read` | В шапке только `Read N files` (или `Read (N files)` по локали); output — `path:ranges` | Счётчик берётся из resolved `readTargets` (`171dadd7`), output — `path:ranges`; `detailsFactsOf` добавляет `1 note`/`N notes` при наличии notes — **открытый вопрос** к D-UI-5 (только счётчик) |
+| `read` | В шапке только `Read N files` (или `Read (N files)` по локали); output — `path:ranges` | Счётчик берётся из resolved `readTargets` (`171dadd7`), output — `path:ranges`; `notes` удалены из UI по QA 2026-12-27 |
 | `edit`/`ast_edit`/`write` (`apply_patch` — режим edit, в UI как `Edit` multi-file) | Путь/файлы; ASCII `+A/-R`; staged `ast_edit` — warning-полоса без жёлтой заливки и без «Proposed»; отдельной карточки `ApplyPatch` нет; multi-file секции файлов по умолчанию развёрнуты | Реализовано: путь + diff-статистика; staged rail/fill на контейнере (`171dadd7`), «Proposed» удалён, прямой warning-рельс без сырого `xd://resolve` текста (`e15c346c`); multi-file batch `edit.edits[]`/`apply_patch` `perFileResults` в бэкенде (`58c0cef6`, `147750e2`) и UI-layout потребляет `files`/`perFileResults`; `editFileExpanded` по умолчанию true; `apply_patch` Add-парсинг исправлен (`e15c346c`); `apply_patch` отдельной строкой не рендерится; naming `apply_patch` `{input}` отложен (`edit-modes-design.md` §10) |
 | прочие (generic) | `<Имя> <target>` (path/query/url/pattern/command; без двоеточия и `snake_case`, с `e15c346c`), иначе голое имя; bare scalar facts по whitelist, без `hidden`, без header-declared ключей, без raw JSON при непарсибельных args | Совпадает; заголовки нормализованы (`toolIdentity`, `Web search`), счётчики не обрезаются |
 
@@ -265,8 +285,7 @@ design-patterns); пустые/default значения не рендерятс�
   italic/preview/height и Ask hint/drafts/IME исправлены. **Остаётся/требует
   подтверждения:** P3-выравнивание полосы thinking внутри padding карточки
   vs digest у края ленты; reserved-метка «Custom answer…» и optionless-вопрос
-  в engine `ask.rs`, дубликаты question id; `N notes` в шапке read vs D-UI-5
-  (только счётчик); полное визуальное соответствие прототипу на устройстве;
+  в engine `ask.rs`, дубликаты question id; `N notes` в шапке read удалены (QA 2026-12-27); полное визуальное соответствие прототипу на устройстве;
   `apply_patch` `{input}` vs `{patch}` — отложено (`edit-modes-design.md` §10).
 - **Факт (2026-12-26, обновлено):** reference-прототип добавлен в репо —
   `docs/Chat Containers Interactive Prototype.html` (чинимый
@@ -297,7 +316,7 @@ design-patterns); пустые/default значения не рендерятс�
   failed contour/русской метки Ask добавлены. **Остаётся/открыто:**
   P3-выравнивание полосы thinking (внутри карточки с padding) и digest
   (у края ленты), reserved-метка «Custom answer…» и optionless-вопрос в
-  engine `ask.rs`, дубликаты question id, `N notes` vs D-UI-5,
+  engine `ask.rs`, дубликаты question id, `N notes` удалены (QA 2026-12-27),
   device visual QA. Diff-полосы больше не открытый вопрос: `diffAdded`/
   `diffRemoved` рисуют 3dp-рельсы + тинт 0.10f, `errorRail` — прямой
   красный рельс failed (`e15c346c`).
@@ -412,7 +431,7 @@ Future-работа по out-of-workspace absolute-path — отдельный �
    (c) edit batch `edits[]` + `apply_patch` `perFileResults` (`58c0cef6`,
    `147750e2`). UI-потребление details — `3fe7275f`/`171dadd7`.
 3. **Остаётся:** открытые пункты §2/§3.4 (P3 выравнивание полос,
-   engine ask residuals, `N notes` vs D-UI-5, device visual QA);
+   engine ask residuals, `N notes` удалены (QA 2026-12-27), device visual QA);
    read-эвристики §3.1 и решения §3.4 не блокируют закрытый UI-батч.
    Diff-полосы реализованы (`e15c346c`), `apply_patch` naming — отложено
    (`edit-modes-design.md` §10).
@@ -494,6 +513,7 @@ default-режим; ast_edit continue-vs-stop; bash `env`/concurrency.
 - Каждый пункт §1 подтверждён кодом + тестом (скриншот/CI — по
   процессу проекта); пункты §3 — закрыты срезами §4.2 с явным
   решением §3.4.
-- `docs/architecture/design-patterns.md` §18 и §1.4 здесь не
-  расходятся; при конфликте приоритет — этот документ по фактам
-  инвентаря и этот же §1 по нормам, design-patterns — по токенам/цвету.
+- Этот документ — единственный норматив контейнеров/фактов; старый
+  `docs/architecture/design-patterns.md` — архив вне git. При конфликте
+  приоритет у новых планов/прямых требований пользователя, затем у
+  `docs/Chat Containers Interactive Prototype.html` (стиль/UX-логика).

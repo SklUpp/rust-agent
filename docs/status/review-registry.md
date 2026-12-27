@@ -485,9 +485,9 @@ in `deferred-implementation-plan.md` §Risks/open decisions.
 
 ## Related chunk summaries
 
-- [engine-review-chunk-02bc.md](engine-review-chunk-02bc.md)
-- [engine-review-chunk-03.md](engine-review-chunk-03.md)
-- [ui-review-chunk-04.md](ui-review-chunk-04.md)
+- `engine-review-chunk-02bc.md` (архив вне git)
+- `engine-review-chunk-03.md` (архив вне git)
+- `ui-review-chunk-04.md` (архив вне git)
 
 ## Architecture and pattern findings (cross-cutting review notes, 2026-12-25)
 

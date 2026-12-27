@@ -391,6 +391,13 @@ every PR. Placeholder `.fp-*` names written as `.fp-rt-*`, `.fp-cfg-*`,
   - `f431a3a3` closes reviewer P3 nits.
   - CI run `52019281475` succeeded; APK verified at
     `~/apk/agent-f431a3a3/agent-app-release.apk` (`.sha256` OK).
-- **Next PR:** `PR 2.1` (`ValidatedCall`, `Workspace`, `guest_mount`,
-  `HookPipeline`) strictly before any later PR.
+- **PR 2.1 implemented locally** (`0b222df5` plan fold, `5b913e5f` guest
+  mount, `009e0a2c` bounded whole-file read, `df775049` hook pipeline,
+  `657ef056` actor/batch wiring, `5e8f65fe` cache-only usage fix) plus
+  the uncommitted PR 2.1/UI review fixes. Reviewer verdicts:
+  `RevPr21Android` APPROVE-WITH-NITS (nit fixed), `RevPr21CoreFix`
+  APPROVE-WITH-NITS (nits fixed), `RevUiPr21Final` APPROVE. Push/CI
+  pending; do not start PR 2.2 until this batch is pushed and CI is green.
+- **Next PR:** `PR 2.2` (typed `FileSearch` + shared `;` splitter)
+  strictly after PR 2.1 push/CI.
 - Local `fastproot` reference checkout: `~/tmp/fastproot` (not vendored).

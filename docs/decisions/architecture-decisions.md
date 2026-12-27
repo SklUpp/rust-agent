@@ -571,7 +571,7 @@ LSP не планируется. Нужны встроенные замены/с
 
 ### Согласование 2026-11-20: автономный tool-first профиль и модульное переиспользование
 
-Подробная матрица доноров, лицензий и привязка к срезам зафиксированы в [modular-reuse-blueprint.md](../architecture/modular-reuse-blueprint.md). Решения ниже уточняют и, где указано, заменяют предыдущие формулировки (статус: принято как целевой профиль, не утверждение о завершённой реализации):
+Подробная матрица доноров, лицензий и привязка к срезам зафиксированы в `modular-reuse-blueprint.md` (архив вне git). Решения ниже уточняют и, где указано, заменяют предыдущие формулировки (статус: принято как целевой профиль, не утверждение о завершённой реализации):
 
 - **Приоритет профиля:** `arag` развивается как автономный tool-first агент для Linux и Termux/Android без обрезания базовых возможностей (`bash`, файловые/AST тулы, `eval`, субагенты); облегчение бинарника и сборки достигается через Cargo features (на `36c0fe3` секций `[features]` в `pi-ast`/`pi-agent`/`aragent` ещё нет — вводятся отдельным шагом).
 - **Shell (`bash`) и `pi-builtins`:** сохраняются `vendor/brush-core`, `pi-shell` (включая `brush-parser` и MIT-минимайзер по алгоритмам `rtk`) и `pi-builtins` (69 `util.*` фич) как zero-fork слой для Android (экономия слотов Phantom Process Killer и изоляция `cwd` субагентов). Оптимизация `termux-slim` требует пометить `onig`/`jaq-*`/`grep-pcre2` как `optional = true` с `dep:*` в `util.*`, протянуть `default-features = false` через `pi-shell` и урезать набор фич `uucore`.
@@ -617,7 +617,7 @@ LSP не планируется. Нужны встроенные замены/с
 
 ### Уточнения 2026-12-08: временный разворот на Android APK-агент (принято)
 
-Согласована спецификация Android APK-агента (`docs/architecture/android-apk-agent-design.md`, в git с 2026-12-25) с фиксацией следующих решений (`1a, 2a, 3b, 4a`):
+Согласована спецификация Android APK-агента (`docs/architecture/android-apk-agent-design.md`, архив вне git) с фиксацией следующих решений (`1a, 2a, 3b, 4a`):
 
 - **Временный сдвиг приоритета (`D02`, `SCOPE_LATEST.yaml`, `1a`):** Android GUI/APK вынесен в текущий приоритет (`ANDROID-APK` / `e15`) перед закрытием универсального CLI `0.2.0` (`R12` / `e14`), при сохранении границ крейтов: `crates/pi-agent` и `crates/aragent` не получают Android/JNI-зависимостей, а `crates/aragent-jni` работает как тонкий адаптер поверх `RpcMode`/`RpcSession`/`ExtensionUiBridge`.
 - **Active APK target (`targetSdk = 28`) & встроенные runtimes (уточнено 2026-12-09 поверх `2a`):** активный профиль APK фиксирует `targetSdk = 28` + `jniLibs.useLegacyPackaging = true` + `requestLegacyExternalStorage = true` (профиль `targetSdk 34+` W^X отложен до пост-APK). Наряду с pure-Rust слоем (`brush-core`, `pi-builtins`, `gix`, `russh`, `snapcompact`), APK включает встроенные `eval`-рантаймы (PEP 738 CPython `3.14.11` `libaragent_py.so` + `python314.zip`, QuickJS-NG `v0.18.0` `libaragent_qjs.so` + `runner_qjs.js`) и out-of-process `pluginhost` C-шим (`plugin_shim_android_arm64`, 16 KB `PT_LOAD`); PCRE2 JIT в `pi-builtins/src/grep.rs` остаётся выключен на `target_os = "android"`.

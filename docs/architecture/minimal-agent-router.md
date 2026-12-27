@@ -15,7 +15,7 @@ domain: core
 > все схемы closed; после консолидации CI (`6d960ad1`/`3610ec69`)
 > единственный workflow `android-apk.yml` содержит `agent-apk` (не legacy-only),
 > `agent-ci.yml` удалён; `docs-lint.yml` остаётся отдельным;
-> UI-контейнеры — `design-patterns.md` §18; header журнала — v2
+> UI-контейнеры — `status/chat-containers-unification.md`; header журнала — v2
 > (`SESSION_HEADER_VERSION = 2`). Упоминания «13 tools»/старых UI-правил
 > ниже — исторический снимок v0 (пример header ниже обновлён на `"v":2`,
 > остальное тело — как в v0).
@@ -570,4 +570,4 @@ brush-shell выполняется с cwd в workspace; при отмене/time
 Связанные документы:
 слоистая архитектура (архив вне git: `docs/architecture/native-android-agent-architecture.md`),
 [решения D04/D50](../decisions/architecture-decisions.md),
-Android APK design (`docs/architecture/android-apk-agent-design.md`, в git с 2026-12-25).
+Android APK design (`docs/architecture/android-apk-agent-design.md`, архив вне git).

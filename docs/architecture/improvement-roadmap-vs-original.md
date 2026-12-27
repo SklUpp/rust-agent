@@ -197,5 +197,5 @@ orphan-stop блокирует следующий старт), `path:line` prove
 | Переписывание `path:line` в архиве | Замороженные свидетельства; braid exempt point-in-time записей | Только баннер при риске путаницы |
 
 Связанные документы:
-[проект декомпозиции](decomposition-optimization-plan.md),
+`проект декомпозиции` (архив вне git),
 [минимальная реализация](minimal-agent-router-implementation.md).

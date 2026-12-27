@@ -264,4 +264,4 @@ success_criteria:
 references:
   - "docs/status/implementation-plan.md"
   - "docs/decisions/architecture-decisions.md"
-  - "docs/architecture/modular-reuse-blueprint.md"
+  - "docs/status/unified-continuation-plan.md"
