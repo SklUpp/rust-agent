@@ -33,9 +33,9 @@ pub use web_search::WebSearchTool;
 pub use write::WriteTool;
 
 pub(crate) use ask::{format_ask_answers, parse_ask_questions};
+pub use ast_edit::{ByteEdit, StagedBatch, StagingStore};
 pub(crate) use ast_edit::{
-	ByteEdit, StagedBatch, StagingStore, execute_ast_edit_reject, execute_ast_edit_resolve,
-	parse_ast_edit_ops, parse_ast_edit_paths,
+	execute_ast_edit_reject, execute_ast_edit_resolve, parse_ast_edit_ops, parse_ast_edit_paths,
 };
 pub(crate) use todo::execute_todo_with_state;
 
