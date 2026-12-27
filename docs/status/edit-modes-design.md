@@ -423,7 +423,7 @@ first-call success/token cost; их не хардкодить в routing.
   head); расхождения `edit_variants` закрываются до паритета;
   seen-line wiring — PR 2.5 с явной fail-closed ошибкой до него.
   Статус реализации — полный порт landed (PR 2.3) + PR 2.4 tails; PR 2.4
-  final review/CI pending; детали —
+  final review/CI pending; детали — `status/omp-hashline-reuse-decision.md`, §6.
 
 Статус решений (D1/D6/D7 решены 2026-12-27; D2/D3/D4/D5 остаются
 открытыми):

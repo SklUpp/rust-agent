@@ -217,4 +217,4 @@ Edit, formatter и merge используют один контракт верс
 ## Proof до принятия реализации
 
 Нужен runnable smoke с fake backend для orchestration boundaries и настоящими subprocess для lifecycle, не source-text assertions: queued cancel; deny после ожидания; persistence failure до запуска; crash после эффекта до outcome; отдельные cwd/env; долгий процесс после ответа; stop ветви без stop соседа; stale edit и partial multi-file outcome; cross-runtime writer exclusion; dirty/non-Git snapshot integration. Проверки engines на Bionic и тяжёлые builds — CI, не телефон. Часть проверок выполнена CI legacy/Android-контуров (`android-apk.yml`, после консолидации 2026-12-27 единственный CI-workflow; `agent-ci.yml` удалён); живой Termux smoke набора целиком остаётся открытым.
-PR 2.4 (`cb93ba5d..36c4b859`) реализован локально; final review и exact-SHA CI pending, run-id не записан.
+PR 2.4 (`cb93ba5d..665ef4ecee`) реализован локально; final review и exact-SHA CI pending, run-id не записан.

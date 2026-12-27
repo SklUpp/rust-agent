@@ -20,7 +20,7 @@ domain: meta
 > `status/unified-continuation-plan.md`,
 > `status/omp-hashline-reuse-decision.md`, `status/edit-modes-design.md`
 > и `status/chat-containers-unification.md` §1. Статус D7 —
-> implemented in PR 2.4 range (`cb93ba5d..16ed5105`), final review/CI
+> implemented in PR 2.4 range (`cb93ba5d..665ef4ecee`), final review/CI
 > pending; прочие пункты указателя — в progress по своим записям выше;
 > код/CI подтверждают факт.
 

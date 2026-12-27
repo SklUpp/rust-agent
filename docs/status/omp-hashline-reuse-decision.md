@@ -79,7 +79,7 @@ update was rejected (non-fast-forward fork branch); use
 **Implementation status (2026-12-27): full port committed in main
 (`b2937a95`), post-review correctness fixes committed and pushed
 (`5becb880`, `571bae1a`); PR 2.4 tails landed locally in
-`cb93ba5d..16ed5105` (ROW_CAP=80/wide-unverified guards
+`cb93ba5d..665ef4ecee` (ROW_CAP=80/wide-unverified guards
 `mod.rs:220-251,310-320`, `numbers_count_up_by_one` write-strip gate
 `mod.rs:159-196`, metadata alignment `parser.rs:1065-1132`, landing-shift
 divergence comment `apply.rs:293-308` in `8c16c924`); PR 2.4 final
@@ -470,7 +470,7 @@ license issue.
 
 **Landed and pushed in `b2937a95` / `5becb880` / `571bae1a`;
 post-review fixes committed and pushed; PR 2.4 tails landed locally
-in `cb93ba5d..16ed5105`, PR 2.4 final re-review and exact-SHA CI
+in `cb93ba5d..665ef4ecee`, PR 2.4 final re-review and exact-SHA CI
 pending (2026-12-27).** The full donor port into `edit_core` (including the
 approved `pi-ast` dependency with the `core-grammars` feature model
 documented in §2.1, full TS clipboard/landing-shift parity with

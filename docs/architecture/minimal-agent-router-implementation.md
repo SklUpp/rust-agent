@@ -2795,7 +2795,7 @@ UI (chat-ui, этот батч + хвосты прошлого):
   `status/unified-continuation-plan.md`,
   `status/chat-containers-unification.md` §1, `status/pr15-pr23-implementation-summary.md`.
 - **2026-12-27 (PR 2.4 local).** Локально на `main` реализован диапазон
-  `cb93ba5d..16ed5105`: HookPipeline mutator/gate split, TTSR
+  `cb93ba5d..665ef4ecee`: HookPipeline mutator/gate split, TTSR
   `ttsr_injection`+step refund, `ErrorCode::ContextOverflow`,
   `StagingStore` cap-4/generation + D7 stop-on-stale + removal of
   `ast_edit {op}`, compaction RAII/`fast_model`/4096/halving×2,

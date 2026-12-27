@@ -47,7 +47,7 @@ tabs, Markdown trailing spaces preserved). Local ktlint uses
 > закрыты: D6 решён/реализован в PR 2.3; `notes` удалены из UI
 > (QA 2026-12-27).
 > **PR 2.4 update (2026-12-27):** реализован локально
-> `cb93ba5d..16ed5105` (HookPipeline split, TTSR, StagingStore D7,
+> `cb93ba5d..665ef4ecee` (HookPipeline split, TTSR, StagingStore D7,
 > compaction guard/`fast_model`, hashline tails); final review +
 > exact-SHA CI pending, run-id не записан. Waves A–C ниже не менялись.
 

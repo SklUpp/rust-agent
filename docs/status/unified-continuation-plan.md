@@ -13,7 +13,7 @@ Repository: `rust-agent`. Plan baseline: `HEAD 571bae1a` on `main`
 (PR 2.3 hashline port and its post-review fixes, `2229019d` chat UI
 polish/timeline/tool cards, `bbb1207f` router v8.1.38/token accounting,
 `c12685db` docs sync). PR 2.4 is implemented locally through
-`36c4b859` (`cb93ba5d..36c4b859`); final review and exact-SHA CI are
+`665ef4ecee` (`cb93ba5d..665ef4ecee`); final review and exact-SHA CI are
 pending (no run-id recorded). Local development reference for
 `fastproot` is `~/tmp/fastproot` (never vendored here).
 
@@ -395,7 +395,7 @@ Before writing any nontrivial subsystem (`> 150 LOC`), check:
 
 #### PR 2.4 — `HookPipeline` × Parallel, `StagingStore` (D7), L3 TTSR, `compaction.rs`, `edit_core` tails
 
-**Status: implemented locally in `cb93ba5d..36c4b859`; final review
+**Status: implemented locally in `cb93ba5d..665ef4ecee`; final review
 and exact-SHA CI pending (no run-id recorded yet); PR 2.5 not
 started.** All five items below landed in this range:
 
@@ -405,7 +405,8 @@ started.** All five items below landed in this range:
    `before_tool_call` = composition (`hooks.rs:365-368`). `turn_loop.rs`
    runs `Shared` sequences through a sequential pre-pass (L1 mutators
    → prepare → L2 gates → policy); `Allow` launches concurrently
-   (window 4), `Ask` stays sequential in the pre-pass; results are
+  (window 4), `Ask` is deferred and executed sequentially at its
+  original position between `Allow` segments; results are
    journaled via after-hooks/L0 in original `tool_calls` order.
 2. **`StagingStore` (D7) + removal of internal `ast_edit {op}` —
    done.** Cap 4 with oldest eviction (`ast_edit.rs:18,120-122`),
@@ -647,7 +648,7 @@ algorithms over `SessionActor`.
 - Phase 0 Plan Sync: this document and the v19.8.14 SHA/status note
   in `docs/status/omp-hashline-reuse-decision.md` were committed as
   the plan-sync baseline (`571bae1a`).
-- PR 2.4: implemented locally `cb93ba5d..36c4b859` (hooks/TTSR/
+- PR 2.4: implemented locally `cb93ba5d..665ef4ecee` (hooks/TTSR/
   StagingStore/compaction/hashline tails); **final review and
   exact-SHA CI pending — run-id not recorded yet**. PR 2.5 not started.
 - Next step: complete PR 2.4 final review + exact-SHA CI (and APK

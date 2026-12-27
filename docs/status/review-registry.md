@@ -373,6 +373,9 @@ old bullets as open):
   `d4891f424c8084902f83763f8907bff158ed03e3b444534db545eb0309752c35`.
 - Compaction manual `compaction_in_flight` reset → RAII `CompactionGuard`
   (`compaction.rs:49-65`, acquired `:296`; PR 2.4 `e53bcd05`).
+  Also closed in PR 2.4: 60 s summarizer cooldown, reasoning/attachment
+  metadata in summarizer input, `</conversation>` escaping,
+  assistant-boundary cut fallback, pre-`models.list` fallback window.
 - `write.rs#wrap_nested` details duplication (2^d) → inner details merged
   at top level, second copy inside `details["nested"][0]` removed
   (`write.rs#wrap_nested`).
@@ -398,7 +401,6 @@ in `deferred-implementation-plan.md` §Risks/open decisions.
 - `turn_loop.rs#DeltaCollector` — records `first_delta_at` before checking `!text.is_empty()` (false `ttft_ms`).
 - `turn_loop.rs#run_tool_batch` — `truncated`/`cancelled`/steer mid-batch branches write `ToolResult` without a preceding `ToolStarted`.
 - `turn_loop.rs` — no `ContextOverflow → force-compact → 1 retry` and no bounded continue for a text-only `finish_reason=length`; dead init of `attempt_started_at`.
-- `compaction.rs` — no cooldown after a summarizer error (hits the model every step); drops reasoning/attachments; does not escape `</conversation>`; trims only at `User`; does not trigger before `models.list`.
 - `context_build.rs` — `Date`/`Workspace` attached to the compaction summary instead of the first real user message; inserts the project-context header even with an empty file list; `SystemTime::now()` bypasses `Clock`.
 - `ports/folds.rs` — `result_call_ids`/`tool_index` not scoped to a turn: a repeated `call_id` hides `interrupted` and leaves `finished: false`; `synthetic: true` counted in `assistant_messages`/`last_model`; wrappers (`interrupted_turns` etc.) re-fold the entire `fold_open_session`.
 - `ports/history.rs` & `ports/sanitize.rs` — quadratic `evict_oldest_prompt_records` (>512); parallel `history`/`history_seqs` (desync permanently disables compaction); duplicate `is_todo` with `folds.rs`; unused `HashSet` import.
@@ -410,7 +412,6 @@ in `deferred-implementation-plan.md` §Risks/open decisions.
 - `lib.rs` — internal modules (`args`, `compaction`, `context_build`, `diff`, `todo`, `turn_loop`) exposed via `pub mod`.
 - `todo.rs` — `Done`/`Drop`/`Rm` without `task`/`phase` silently apply to every task in every phase.
 - `tools/eval.rs` — shell fallback runs `exit $__ec` and kills the persistent pi-shell; `schema()` documents timeout default 120 s while the actual default is 30 s.
-- `tools/write.rs#wrap_nested` — formats `error.code` via `Debug`; redundant `std::mem::take`.
 - `tools/bash.rs` — allows absolute/`..` cwd and packs it into the command string.
 - `tools/web_search.rs` — `description()` tells the model to read URLs with `read`, which cannot read URLs; `Exclusive` concurrency.
 - `tools/think.rs` — `Exclusive` concurrency instead of `Shared`.
