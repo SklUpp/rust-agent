@@ -21,7 +21,7 @@ use crate::{
 	policy::PolicyAction,
 	ports::{
 		CancelSignal, DeltaCallback, EventSink, ModelGateway, PromptRecord, ToolExecution,
-		ValidatedCall, add_usage, is_cancelled, tool_definitions, wait_cancelled,
+		ValidatedCall, add_usage, is_cancelled, wait_cancelled,
 	},
 	tools::shared_registry,
 };
@@ -522,6 +522,7 @@ impl SessionActor {
 			messages: Arc::clone(&self.history_messages),
 			first_user_override,
 			tools: std::borrow::Cow::Owned(definitions),
+			thinking_level: thinking_level.map(str::to_string),
 			max_output_tokens,
 		}
 	}
