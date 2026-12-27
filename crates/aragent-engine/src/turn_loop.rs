@@ -1003,7 +1003,10 @@ impl SessionActor {
 					}
 					let mut slot_index = 0;
 					while slot_index < slots.len() {
-						if (call_index + slot_index) > 0 && self.has_pending_steer() {
+						if (call_index + slot_index) > 0
+							&& !(cancelled || is_cancelled(cancel))
+							&& self.has_pending_steer()
+						{
 							for remaining in &mut slots[slot_index..] {
 								if !matches!(remaining.outcome, SlotOutcome::Done(_)) {
 									remaining.outcome = SlotOutcome::Done(ToolExecution {
