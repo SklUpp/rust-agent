@@ -445,6 +445,16 @@ sealed class AgentEvent {
         val usage: ModelUsage? = null,
         val context: ContextUsage? = null
     ) : AgentEvent()
+
+    @Serializable
+    @SerialName("ttsr_injection")
+    data class TtsrInjection(
+        @SerialName("session_id") val sessionId: String,
+        val seq: Long,
+        val ts: Long,
+        @SerialName("turn_id") val turnId: String,
+        val rules: List<String> = emptyList()
+    ) : AgentEvent()
 }
 
 @Serializable
@@ -464,7 +474,8 @@ enum class ErrorCode {
     CommandFailed,
     Corrupt,
     UnsupportedCapability,
-    MaxSteps
+    MaxSteps,
+    ContextOverflow
 }
 
 @Serializable

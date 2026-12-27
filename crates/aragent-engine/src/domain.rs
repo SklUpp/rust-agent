@@ -32,6 +32,7 @@ pub enum ErrorCode {
 	Corrupt,
 	UnsupportedCapability,
 	MaxSteps,
+	ContextOverflow,
 }
 
 impl ErrorCode {
@@ -54,6 +55,7 @@ impl ErrorCode {
 			Self::Corrupt => "Corrupt",
 			Self::UnsupportedCapability => "UnsupportedCapability",
 			Self::MaxSteps => "MaxSteps",
+			Self::ContextOverflow => "ContextOverflow",
 		}
 	}
 }
@@ -575,6 +577,20 @@ pub enum EventKind {
 		/// compaction request.
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		usage: Option<ModelUsage>,
+	},
+	/// Stream-rule (TTSR) injection delivered for `turn_id`
+	/// (PR 2.4): `rules` names the fired stream rules and
+	/// `injection` persists the injected text, so session folds on
+	/// reopen can materialize the `<system-reminder>` message from
+	/// the journal alone without in-memory rules. Both are omitted
+	/// when empty on the wire.
+	#[serde(rename = "ttsr_injection")]
+	TtsrInjection {
+		turn_id: TurnId,
+		#[serde(default, skip_serializing_if = "Vec::is_empty")]
+		rules: Vec<String>,
+		#[serde(default, skip_serializing_if = "String::is_empty")]
+		injection: String,
 	},
 }
 
@@ -1659,6 +1675,19 @@ pub enum AgentEvent {
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		context: Option<ContextUsage>,
 	},
+	/// Live mirror of a durable `ttsr_injection` journal event,
+	/// mirroring the [`Self::SessionRenamed`] shape. Like
+	/// `SessionRenamed`, its `seq` is NOT a replay watermark source
+	/// on the client (see `ProtocolEventDecoder.kt`).
+	#[serde(rename = "ttsr_injection")]
+	TtsrInjection {
+		session_id: String,
+		seq: u64,
+		ts: u64,
+		turn_id: TurnId,
+		#[serde(default, skip_serializing_if = "Vec::is_empty")]
+		rules: Vec<String>,
+	},
 }
 
 fn is_false(value: &bool) -> bool {
@@ -1905,6 +1934,63 @@ mod tests {
 		match parsed.kind {
 			EventKind::SessionRenamed { title } => assert_eq!(title, "New name"),
 			other => panic!("unexpected kind: {other:?}"),
+		}
+	}
+
+	#[test]
+	fn ttsr_injection_and_context_overflow_wire_shapes() {
+		assert_eq!(ErrorCode::ContextOverflow.as_str(), "ContextOverflow");
+		assert_eq!(
+			serde_json::to_value(ErrorCode::ContextOverflow).expect("serialize code"),
+			serde_json::json!("ContextOverflow")
+		);
+		let event = JournalEvent {
+			seq: 4,
+			event_id: "ev-4".to_string(),
+			ts: 43,
+			kind: EventKind::TtsrInjection {
+				turn_id: "t1".to_string(),
+				rules: vec!["probe-check".to_string()],
+				injection: "probe the endpoint".to_string(),
+			},
+		};
+		let value = serde_json::to_value(&event).expect("serialize event");
+		assert_eq!(value["type"], "ttsr_injection");
+		assert_eq!(value["turn_id"], "t1");
+		assert_eq!(value["rules"], serde_json::json!(["probe-check"]));
+		assert_eq!(value["injection"], "probe the endpoint");
+		let parsed: JournalEvent = serde_json::from_value(value).expect("parse event");
+		match parsed.kind {
+			EventKind::TtsrInjection { turn_id, rules, injection } => {
+				assert_eq!(turn_id, "t1");
+				assert_eq!(rules, vec!["probe-check".to_string()]);
+				assert_eq!(injection, "probe the endpoint");
+			},
+			other => panic!("unexpected kind: {other:?}"),
+		}
+		// Empty rules are omitted on the wire and default on parse.
+		let empty = AgentEvent::TtsrInjection {
+			session_id: "s1".to_string(),
+			seq: 4,
+			ts: 43,
+			turn_id: "t1".to_string(),
+			rules: Vec::new(),
+		};
+		let value = serde_json::to_value(&empty).expect("serialize live event");
+		assert_eq!(value["type"], "ttsr_injection");
+		assert!(value.get("rules").is_none());
+		let parsed: AgentEvent =
+			serde_json::from_value(serde_json::json!({
+				"type": "ttsr_injection",
+				"session_id": "s1",
+				"seq": 4,
+				"ts": 43,
+				"turn_id": "t1"
+			}))
+			.expect("parse live event");
+		match parsed {
+			AgentEvent::TtsrInjection { rules, .. } => assert!(rules.is_empty()),
+			other => panic!("unexpected event: {other:?}"),
 		}
 	}
 

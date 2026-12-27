@@ -83,11 +83,12 @@ internal fun AgentEvent.sessionIdOrNull(): String = when (this) {
     is AgentEvent.SessionRenamed -> sessionId
     is AgentEvent.SessionRewound -> sessionId
     is AgentEvent.ContextCompacted -> sessionId
+    is AgentEvent.TtsrInjection -> sessionId
 }
 
-/** Durable journal seq carried by the five watermarked live kinds;
- *  null for ephemeral events (including session.renamed, whose seq
- *  is not a replay watermark source). */
+/** Durable journal seq carried by exactly the five watermarked live kinds;
+ *  null for ephemeral events (including session.renamed and
+ *  ttsr_injection, whose seqs are not replay watermark sources). */
 internal fun AgentEvent.durableSeqOrNull(): Long? = when (this) {
     is AgentEvent.AssistantMessage -> seq
     is AgentEvent.UserMessage -> seq

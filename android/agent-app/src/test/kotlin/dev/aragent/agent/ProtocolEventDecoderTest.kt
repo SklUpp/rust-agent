@@ -34,6 +34,7 @@ class ProtocolEventDecoderTest {
             AgentEvent.ApprovalRequested("r1", "s1", "c1", "bash", "run"),
             AgentEvent.AskRequested("r2", "s1", "c2", emptyList()),
             AgentEvent.SessionRenamed("s1", 11, 220, "New"),
+            AgentEvent.TtsrInjection("s1", 13, 240, "t1", listOf("probe-check")),
             AgentEvent.SessionRewound("s1", targetSeq = 5),
         )
         ephemeral.forEach { assertNull(it.durableSeqOrNull()) }
@@ -102,6 +103,8 @@ class ProtocolEventDecoderTest {
             """{"type":"session.renamed","session_id":"s1","seq":11,"ts":220,"title":"New"}""" to AgentEvent.SessionRenamed::class,
             """{"type":"session.rewound","session_id":"s1","target_seq":5}""" to AgentEvent.SessionRewound::class,
             """{"type":"session.compacted","session_id":"s1","seq":12,"ts":230,"compacted_until_seq":8}""" to AgentEvent.ContextCompacted::class,
+            """{"type":"ttsr_injection","session_id":"s1","seq":13,"ts":240,"turn_id":"t1","rules":["probe-check"]}""" to AgentEvent.TtsrInjection::class,
+            """{"type":"ttsr_injection","session_id":"s1","seq":13,"ts":240,"turn_id":"t1"}""" to AgentEvent.TtsrInjection::class,
         )
         for ((raw, expected) in variants) {
             val decoded = decodeAgentEvent(obj(raw))

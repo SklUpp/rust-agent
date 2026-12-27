@@ -2739,6 +2739,12 @@ class AgentChatViewModel(
                     }
                 }
             }
+            is AgentEvent.TtsrInjection -> {
+                // Live mirror of a journaled TTSR injection: the
+                // <system-reminder> already entered the engine context;
+                // seq is not a watermark, so no timeline row or state
+                // change here (no invented UI).
+            }
         }
         return true
     }
