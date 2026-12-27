@@ -306,7 +306,9 @@ pub fn resolve_git_bin(explicit: Option<PathBuf>) -> Result<Option<PathBuf>> {
 	}
 	let env_bin = std::env::var_os(GIT_BIN_ENV);
 	let profile = pi_sys::env::platform_env(pi_sys::utf8_env_vars());
-	let prefix = profile.get("PREFIX").map(|value| OsStr::new(value.as_str()));
+	let prefix = profile
+		.get("PREFIX")
+		.map(|value| OsStr::new(value.as_str()));
 	let path_var = profile.get("PATH").map(|value| OsStr::new(value.as_str()));
 	resolve_git_bin_from(env_bin.as_deref(), prefix, path_var)
 }
@@ -484,22 +486,15 @@ mod tests {
 			Some(fake.clone())
 		);
 		assert_eq!(
-			resolve_git_bin_from(Some(fake.as_os_str()), Some(temp.path().as_os_str()), None)
-				.unwrap(),
+			resolve_git_bin_from(Some(fake.as_os_str()), Some(temp.path().as_os_str()), None).unwrap(),
 			Some(fake.clone())
 		);
 
 		// Relative PATH entries are ignored rather than resolved against cwd.
 		let relative_only = std::env::join_paths([Path::new("bin")]).unwrap();
-		assert_eq!(
-			resolve_git_bin_from(None, None, Some(relative_only.as_os_str())).unwrap(),
-			None
-		);
+		assert_eq!(resolve_git_bin_from(None, None, Some(relative_only.as_os_str())).unwrap(), None);
 		// Relative PREFIX is ignored rather than resolved against cwd.
-		assert_eq!(
-			resolve_git_bin_from(None, Some(OsStr::new(".")), None).unwrap(),
-			None
-		);
+		assert_eq!(resolve_git_bin_from(None, Some(OsStr::new(".")), None).unwrap(), None);
 		assert_eq!(resolve_git_bin_from(None, None, None).unwrap(), None);
 	}
 }

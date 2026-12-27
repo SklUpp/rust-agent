@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use crate::{
-	domain::{civil_from_days, now_ms, Message, MessageRole},
+	domain::{Message, MessageRole, civil_from_days, now_ms},
 	engine::{EngineConfig, SessionActor},
-	ports::{CancelSignal, Workspace, COMPACTION_SUMMARY_PREFIX, COMPACTION_SUMMARY_UNAVAILABLE},
+	ports::{COMPACTION_SUMMARY_PREFIX, COMPACTION_SUMMARY_UNAVAILABLE, CancelSignal, Workspace},
 };
 /// Context-file assembly caps (minimal-adapter decisions, no TS equivalent
 /// bound exists upstream; these only guard prompt size): at most 8 files,
@@ -192,7 +192,9 @@ impl SessionActor {
 				let contained = !mine.is_empty()
 					&& paragraphs.iter().skip(index + 1).any(|later| {
 						later.len() >= mine.len()
-							&& later.windows(mine.len()).any(|window| window == mine.as_slice())
+							&& later
+								.windows(mine.len())
+								.any(|window| window == mine.as_slice())
 					});
 				if !contained {
 					kept.push((path, content));
@@ -231,7 +233,10 @@ impl SessionActor {
 		if !blocks.is_empty() || !files.is_empty() || append.is_some() {
 			let mut block = format!("## Workspace\n- workspace: {}", workspace_name);
 			if !files.is_empty() {
-				block.push_str("\n\nThe following project context files are part of the workspace instructions and MUST be followed:");
+				block.push_str(
+					"\n\nThe following project context files are part of the workspace instructions \
+					 and MUST be followed:",
+				);
 			}
 			if !model.trim().is_empty() {
 				block.push_str(&format!("\n- Model: {}", model.trim()));

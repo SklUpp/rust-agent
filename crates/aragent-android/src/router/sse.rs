@@ -2,8 +2,8 @@
 //!
 //! Adapted from `crates/pi-agent/src/provider.rs` (`parse_sse_line`,
 //! `sse_stream`, the OpenAI stream schema types and `StreamAssembler`) so the
-//! router adapter reuses the proven provider transport parser instead of keeping
-//! a second hand-written one. The error type, response limits and final
+//! router adapter reuses the proven provider transport parser instead of
+//! keeping a second hand-written one. The error type, response limits and final
 //! `ModelResponse` return shape are adapted to `aragent-engine`.
 
 use std::pin::Pin;
@@ -22,36 +22,36 @@ pub(crate) const MAX_SSE_ACCUMULATED_BYTES: usize = 4 * 1024 * 1024;
 /// Delta chunk emitted by streaming completions.
 #[derive(Debug, Clone)]
 pub(crate) struct StreamChunk {
-	pub content: Option<String>,
-	pub reasoning: Option<String>,
-	pub refusal: Option<String>,
+	pub content:          Option<String>,
+	pub reasoning:        Option<String>,
+	pub refusal:          Option<String>,
 	pub tool_call_deltas: Vec<ToolCallDelta>,
-	pub usage: Option<ModelUsage>,
-	pub is_done: bool,
-	pub stop_reason: Option<StopReason>,
-	pub finish_reason: Option<String>,
-	pub error_message: Option<String>,
+	pub usage:            Option<ModelUsage>,
+	pub is_done:          bool,
+	pub stop_reason:      Option<StopReason>,
+	pub finish_reason:    Option<String>,
+	pub error_message:    Option<String>,
 	/// In-band provider error carried by a frame that also carried
 	/// choices/usage. The accumulator applies the frame's
 	/// content/usage/tool deltas first (OMP
 	/// `openai-completions.ts:1159+` processes the delta before the
 	/// error throw at `:1395+`) and only then raises this.
-	pub embedded_error: Option<ApiError>,
+	pub embedded_error:   Option<ApiError>,
 }
 
 /// Incremental delta for a tool call.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ToolCallDelta {
 	/// Explicit provider `tool_calls[].index`, when present.
-	pub index: Option<usize>,
+	pub index:            Option<usize>,
 	/// Array offset for a multi-entry `tool_calls` delta whose entries omit
 	/// `index`, so sibling calls stay isolated.
-	pub fallback_index: Option<usize>,
-	pub id: Option<String>,
-	pub name: Option<String>,
+	pub fallback_index:   Option<usize>,
+	pub id:               Option<String>,
+	pub name:             Option<String>,
 	/// String-form argument fragment (OpenAI contract), concatenated by
 	/// the accumulator exactly as streamed.
-	pub arguments_delta: Option<String>,
+	pub arguments_delta:  Option<String>,
 	/// Non-string argument fragment (MiniMax-style hosts stream a formed
 	/// JSON value instead of a string fragment). Mutually exclusive with
 	/// `arguments_delta` per slot: object fragments deep-merge in the
@@ -87,8 +87,8 @@ mod tests {
 	use std::sync::Arc;
 
 	use aragent_engine::{DeltaCallback, ErrorCode, ModelDelta};
-	use serde_json::json;
 	use futures::StreamExt;
+	use serde_json::json;
 
 	use super::*;
 
@@ -247,23 +247,20 @@ mod tests {
 			)
 			.expect("second tool chunk");
 		let recorded = deltas.lock().expect("deltas");
-		assert_eq!(
-			*recorded,
-			vec![
-				ModelDelta::ToolArguments {
-					slot: 0,
-					id: Some("call-1".to_string()),
-					name: Some("write".to_string()),
-					arguments_delta: "{\"path\":\"a\",\"content\":\"he".to_string(),
-				},
-				ModelDelta::ToolArguments {
-					slot: 0,
-					id: Some("call-1".to_string()),
-					name: Some("write".to_string()),
-					arguments_delta: "llo\"}".to_string(),
-				},
-			]
-		);
+		assert_eq!(*recorded, vec![
+			ModelDelta::ToolArguments {
+				slot:            0,
+				id:              Some("call-1".to_string()),
+				name:            Some("write".to_string()),
+				arguments_delta: "{\"path\":\"a\",\"content\":\"he".to_string(),
+			},
+			ModelDelta::ToolArguments {
+				slot:            0,
+				id:              Some("call-1".to_string()),
+				name:            Some("write".to_string()),
+				arguments_delta: "llo\"}".to_string(),
+			},
+		]);
 	}
 
 	#[test]
@@ -361,9 +358,16 @@ mod tests {
 		// identical to the unsplit stream.
 		let record = "data: {\"choices\":[{\"delta\":{\"content\":\"héllo→\"}}]}\n\ndata: [DONE]\n\n";
 		let bytes = record.as_bytes();
-		let mid_e = bytes.iter().position(|byte| *byte == 0xC3).expect("é lead byte") + 1;
-		let mid_arrow =
-			bytes.iter().position(|byte| *byte == 0xE2).expect("→ lead byte") + 1;
+		let mid_e = bytes
+			.iter()
+			.position(|byte| *byte == 0xc3)
+			.expect("é lead byte")
+			+ 1;
+		let mid_arrow = bytes
+			.iter()
+			.position(|byte| *byte == 0xe2)
+			.expect("→ lead byte")
+			+ 1;
 		let split_chunks = vec![
 			Ok::<_, ApiError>(bytes[..mid_e].to_vec()),
 			Ok(bytes[mid_e..mid_arrow].to_vec()),
@@ -384,10 +388,7 @@ mod tests {
 		let split = contents(split_chunks).await;
 		let unsplit = contents(unsplit_chunks).await;
 		assert_eq!(split, unsplit, "split feeds must yield identical events");
-		assert_eq!(
-			split,
-			vec![(Some("héllo→".to_string()), false), (None, true)]
-		);
+		assert_eq!(split, vec![(Some("héllo→".to_string()), false), (None, true)]);
 	}
 
 	#[tokio::test]
@@ -396,9 +397,7 @@ mod tests {
 		// after a `data:` line must not clear the buffer before the
 		// pending line range is sliced from it.
 		let chunks = vec![
-			Ok::<_, ApiError>(
-				br#"data: {"choices":[{"delta":{"content":"hi"}}]}"#.to_vec(),
-			),
+			Ok::<_, ApiError>(br#"data: {"choices":[{"delta":{"content":"hi"}}]}"#.to_vec()),
 			Ok(b"\n".to_vec()),
 			Ok(b"\n".to_vec()),
 			Ok(b"data: [DONE]\n".to_vec()),
@@ -852,10 +851,10 @@ mod tests {
 			})
 		);
 		let deltas = deltas.lock().expect("deltas").clone();
-		assert_eq!(
-			deltas,
-			vec![ModelDelta::Reasoning("plan".to_string()), ModelDelta::Text("answer".to_string()),]
-		);
+		assert_eq!(deltas, vec![
+			ModelDelta::Reasoning("plan".to_string()),
+			ModelDelta::Text("answer".to_string()),
+		]);
 	}
 
 	#[test]
@@ -878,7 +877,9 @@ mod tests {
 				&delta,
 			)
 			.expect("output frame");
-		accumulator.push(parse("data: [DONE]"), &delta).expect("done");
+		accumulator
+			.push(parse("data: [DONE]"), &delta)
+			.expect("done");
 		let response = accumulator.finish().expect("response");
 		assert_eq!(
 			response.usage,
@@ -902,17 +903,14 @@ mod tests {
 			"cache_creation_input_tokens": 3,
 		})))
 		.expect("anthropic usage");
-		assert_eq!(
-			anthropic,
-			ModelUsage {
-				input_tokens: Some(8),
-				output_tokens: Some(2),
-				cache_read_tokens: Some(9),
-				cache_write_tokens: Some(3),
-				reasoning_tokens: None,
-				..Default::default()
-			}
-		);
+		assert_eq!(anthropic, ModelUsage {
+			input_tokens: Some(8),
+			output_tokens: Some(2),
+			cache_read_tokens: Some(9),
+			cache_write_tokens: Some(3),
+			reasoning_tokens: None,
+			..Default::default()
+		});
 		let aliases = parse_usage(Some(&json!({
 			"input_tokens": 4,
 			"output_tokens": 5,
@@ -920,17 +918,14 @@ mod tests {
 			"cache_write_tokens": 6,
 		})))
 		.expect("alias usage");
-		assert_eq!(
-			aliases,
-			ModelUsage {
-				input_tokens: Some(4),
-				output_tokens: Some(5),
-				cache_read_tokens: Some(8),
-				cache_write_tokens: Some(6),
-				reasoning_tokens: None,
-				..Default::default()
-			}
-		);
+		assert_eq!(aliases, ModelUsage {
+			input_tokens: Some(4),
+			output_tokens: Some(5),
+			cache_read_tokens: Some(8),
+			cache_write_tokens: Some(6),
+			reasoning_tokens: None,
+			..Default::default()
+		});
 		let top_cached = parse_usage(Some(&json!({
 			"prompt_tokens": 20,
 			"completion_tokens": 2,
@@ -938,17 +933,14 @@ mod tests {
 			"cache_creation_input_tokens": 3,
 		})))
 		.expect("top-level cached usage");
-		assert_eq!(
-			top_cached,
-			ModelUsage {
-				input_tokens: Some(12),
-				output_tokens: Some(2),
-				cache_read_tokens: Some(5),
-				cache_write_tokens: Some(3),
-				reasoning_tokens: None,
-				..Default::default()
-			}
-		);
+		assert_eq!(top_cached, ModelUsage {
+			input_tokens: Some(12),
+			output_tokens: Some(2),
+			cache_read_tokens: Some(5),
+			cache_write_tokens: Some(3),
+			reasoning_tokens: None,
+			..Default::default()
+		});
 		let reasoning = parse_usage(Some(&json!({
 			"input_tokens": 4,
 			"output_tokens": 9,
@@ -1261,17 +1253,14 @@ mod tests {
 		let chunk = parse_completion_json(body).expect("chunk");
 		assert_eq!(chunk.reasoning.as_deref(), Some("think"));
 		let usage = chunk.usage.clone().expect("usage");
-		assert_eq!(
-			usage,
-			ModelUsage {
-				input_tokens: Some(8),
-				output_tokens: Some(7),
-				cache_read_tokens: Some(2),
-				cache_write_tokens: Some(1),
-				reasoning_tokens: None,
-				..Default::default()
-			}
-		);
+		assert_eq!(usage, ModelUsage {
+			input_tokens: Some(8),
+			output_tokens: Some(7),
+			cache_read_tokens: Some(2),
+			cache_write_tokens: Some(1),
+			reasoning_tokens: None,
+			..Default::default()
+		});
 		let delta = delta_sink();
 		let mut accumulator = StreamAccumulator::default();
 		accumulator.push(chunk, &delta).expect("push");
@@ -1375,16 +1364,27 @@ mod tests {
 	#[test]
 	fn embedded_error_types_map_to_retryable_codes() {
 		let cases = [
-			(r#"data: {"error":{"type":"SERVICE_UNAVAILABLE","message":"down"}}"#, ErrorCode::Unavailable),
+			(
+				r#"data: {"error":{"type":"SERVICE_UNAVAILABLE","message":"down"}}"#,
+				ErrorCode::Unavailable,
+			),
 			(r#"data: {"error":{"type":"INTERNAL","message":"oops"}}"#, ErrorCode::Unavailable),
 			(r#"data: {"error":{"code":"internal_error","message":"oops"}}"#, ErrorCode::Unavailable),
-			(r#"data: {"error":{"type":"TOO_MANY_REQUESTS","message":"slow down"}}"#, ErrorCode::RateLimited),
+			(
+				r#"data: {"error":{"type":"TOO_MANY_REQUESTS","message":"slow down"}}"#,
+				ErrorCode::RateLimited,
+			),
 			(r#"data: {"error":{"code":429,"message":"slow down"}}"#, ErrorCode::RateLimited),
 			(r#"data: {"error":{"type":"REQUEST_TIMEOUT","message":"late"}}"#, ErrorCode::Timeout),
-			(r#"data: {"error":{"type":"invalid_request_error","message":"bad"}}"#, ErrorCode::Protocol),
+			(
+				r#"data: {"error":{"type":"invalid_request_error","message":"bad"}}"#,
+				ErrorCode::Protocol,
+			),
 		];
 		for (line, expected) in cases {
-			let err = parse_sse_line(line).expect("some").expect_err("error frame");
+			let err = parse_sse_line(line)
+				.expect("some")
+				.expect_err("error frame");
 			assert_eq!(err.code, expected, "{line}");
 		}
 		let retryable = parse_sse_line(
@@ -1421,13 +1421,17 @@ mod tests {
 				&delta,
 			)
 			.expect_err("embedded error");
-		let usage = err.details.as_ref().expect("details").get("usage").expect("usage detail");
+		let usage = err
+			.details
+			.as_ref()
+			.expect("details")
+			.get("usage")
+			.expect("usage detail");
 		assert_eq!(usage["input_tokens"], 50);
 		assert_eq!(usage["output_tokens"], 5);
 		assert_eq!(usage["cache_read_tokens"], 40);
 		assert_eq!(usage["cache_write_tokens"], 10);
 	}
-
 
 	#[test]
 	fn embedded_error_with_choices_applies_content_before_raising() {
@@ -1438,10 +1442,9 @@ mod tests {
 		);
 		let err = accumulator.push(chunk, &delta).expect_err("embedded error");
 		assert_eq!(err.code, ErrorCode::Unavailable);
-		assert_eq!(
-			deltas.lock().expect("deltas").clone(),
-			vec![ModelDelta::Text("kept".to_string())]
-		);
+		assert_eq!(deltas.lock().expect("deltas").clone(), vec![ModelDelta::Text(
+			"kept".to_string()
+		)]);
 	}
 
 	#[test]
@@ -1510,14 +1513,11 @@ mod tests {
 		}
 		let response = accumulator.finish().expect("response");
 		assert_eq!(response.reasoning, "plan more");
-		assert_eq!(
-			deltas.lock().expect("deltas").clone(),
-			vec![
-				ModelDelta::Reasoning("plan".to_string()),
-				ModelDelta::Reasoning(" more".to_string()),
-				ModelDelta::Text("answer".to_string()),
-			]
-		);
+		assert_eq!(deltas.lock().expect("deltas").clone(), vec![
+			ModelDelta::Reasoning("plan".to_string()),
+			ModelDelta::Reasoning(" more".to_string()),
+			ModelDelta::Text("answer".to_string()),
+		]);
 	}
 
 	#[test]
@@ -1533,12 +1533,18 @@ mod tests {
 		reasoning_only
 			.push(parse(r#"data: {"choices":[{"delta":{"reasoning_content":"thinking"}}]}"#), &delta)
 			.expect("reasoning");
-		reasoning_only.push(parse("data: [DONE]"), &delta).expect("done");
-		let response = reasoning_only.finish().expect("DONE-only reasoning-only is benign");
+		reasoning_only
+			.push(parse("data: [DONE]"), &delta)
+			.expect("done");
+		let response = reasoning_only
+			.finish()
+			.expect("DONE-only reasoning-only is benign");
 		assert_eq!(response.reasoning, "thinking");
 
 		// Without DONE, an empty accumulation still errors.
-		let err = StreamAccumulator::default().finish().expect_err("no terminal event");
+		let err = StreamAccumulator::default()
+			.finish()
+			.expect_err("no terminal event");
 		assert_eq!(err.code, ErrorCode::Protocol);
 	}
 

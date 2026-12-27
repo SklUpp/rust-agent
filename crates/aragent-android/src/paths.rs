@@ -3,9 +3,9 @@
 //! One implementation of the lexical check -> realpath -> recheck sequence
 //! (OMP TS `contained-path.ts`), parameterized by the two axes the legacy
 //! adapters differed on:
-//! - [`AbsPath`]: how a leading `/` is treated (`Reject` for the workspace
-//!   file APIs, `StripLeadingSlash` for file search, which accepts
-//!   absolute-looking args as workspace-relative).
+//! - [`AbsPath`]: how a leading `/` is treated (`Reject` for the workspace file
+//!   APIs, `StripLeadingSlash` for file search, which accepts absolute-looking
+//!   args as workspace-relative).
 //! - [`Missing`]: whether a nonexistent tail is an error (`Fail`) or is
 //!   returned joined under the deepest existing contained ancestor (`Ok`,
 //!   file-search semantics; callers word their own not-found error).
@@ -325,8 +325,7 @@ impl ContainedRoot {
 				},
 				Err(error)
 					if error.kind() == io::ErrorKind::NotFound
-						|| (error.kind() == io::ErrorKind::NotADirectory
-							&& missing == Missing::Ok) =>
+						|| (error.kind() == io::ErrorKind::NotADirectory && missing == Missing::Ok) =>
 				{
 					if ancestor == self.root {
 						return Err(ContainError::NotFound);
@@ -360,9 +359,10 @@ pub(crate) fn set_dir_mode(path: &Path) {
 
 #[cfg(test)]
 mod tests {
+	use aragent_engine::{FileSearch as _, Workspace as _};
+
 	use super::*;
 	use crate::{file_search::WalkerFileSearch, workspace::AppPrivateWorkspace};
-	use aragent_engine::{FileSearch as _, Workspace as _};
 
 	fn temp_root() -> PathBuf {
 		std::env::temp_dir().join(format!("aragent-paths-{}", aragent_engine::unique_id("t")))
@@ -743,7 +743,10 @@ mod tests {
 			contained
 				.relative("plain.txt/x", AbsPath::Reject, Missing::Ok)
 				.expect("ok-mode tail"),
-			root.canonicalize().expect("canonical root").join("plain.txt/x")
+			root
+				.canonicalize()
+				.expect("canonical root")
+				.join("plain.txt/x")
 		);
 		let _ = fs::remove_dir_all(&root);
 	}

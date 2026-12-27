@@ -319,8 +319,13 @@ fn index_changes(
 			&index,
 			pathspec.as_mut(),
 			gix::status::tree_index::TrackRenames::AsConfigured,
-			|change: gix::diff::index::ChangeRef<'_, '_>, _, _| -> Result<_> {
-				out.push(index_change(repo, change.into_owned())?);
+			|change: gix::diff::index::ChangeRef<'_, '_>,
+			 _,
+			 _|
+			 -> gix::Result<gix::diff::index::Action> {
+				let converted = index_change(repo, change.into_owned())
+					.map_err(|err| gix::Error::from(gix::Exn::from(err)))?;
+				out.push(converted);
 				Ok(std::ops::ControlFlow::Continue(()))
 			},
 		)
@@ -1039,7 +1044,8 @@ const BASE85: &[u8; 85] =
 	b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~";
 
 fn zlib_compress(data: &[u8]) -> Result<Vec<u8>> {
-	let mut writer = gix::zlib::stream::deflate::Write::new(Vec::new(), gix::zlib::Compression::DEFAULT);
+	let mut writer =
+		gix::zlib::stream::deflate::Write::new(Vec::new(), gix::zlib::Compression::DEFAULT);
 	writer
 		.write_all(data)
 		.and_then(|()| writer.flush())

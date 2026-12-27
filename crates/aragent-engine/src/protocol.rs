@@ -11,9 +11,9 @@ pub const PROTOCOL_VERSION: u32 = 1;
 #[serde(deny_unknown_fields)]
 pub struct CommandEnvelope {
 	#[serde(default)]
-	pub v: Option<u32>,
+	pub v:      Option<u32>,
 	#[serde(default)]
-	pub id: String,
+	pub id:     String,
 	pub method: String,
 	#[serde(default)]
 	pub params: Value,
@@ -21,13 +21,13 @@ pub struct CommandEnvelope {
 
 #[derive(Debug, Serialize)]
 struct WireResponse<'a> {
-	v: u32,
-	id: &'a str,
-	ok: bool,
+	v:      u32,
+	id:     &'a str,
+	ok:     bool,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	result: Option<Value>,
 	#[serde(skip_serializing_if = "Option::is_none")]
-	error: Option<&'a ApiError>,
+	error:  Option<&'a ApiError>,
 }
 
 /// Parse one command frame and validate its envelope version.
@@ -80,8 +80,8 @@ pub fn result_value<T: Serialize>(result: T) -> Result<Value> {
 
 #[derive(Debug, Serialize)]
 struct WireEvent<'a> {
-	v: u32,
-	kind: &'static str,
+	v:     u32,
+	kind:  &'static str,
 	#[serde(flatten)]
 	event: &'a AgentEvent,
 }
@@ -128,7 +128,7 @@ pub struct SessionDeleteParams {
 #[serde(deny_unknown_fields)]
 pub struct SessionRenameParams {
 	pub session_id: String,
-	pub title: String,
+	pub title:      String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -136,7 +136,7 @@ pub struct SessionRenameParams {
 pub struct SessionForkParams {
 	pub session_id: String,
 	#[serde(default)]
-	pub at_seq: Option<u64>,
+	pub at_seq:     Option<u64>,
 }
 
 /// `session.rewind`: truncate this session's journal before the user
@@ -145,7 +145,7 @@ pub struct SessionForkParams {
 #[serde(deny_unknown_fields)]
 pub struct SessionRewindParams {
 	pub session_id: String,
-	pub seq: u64,
+	pub seq:        u64,
 }
 
 /// `session.status`: read-only liveness probe for the active
@@ -160,16 +160,16 @@ pub struct SessionStatusParams {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TurnPromptParams {
-	pub session_id: String,
-	pub prompt_id: String,
-	pub text: String,
-	pub model: String,
+	pub session_id:        String,
+	pub prompt_id:         String,
+	pub text:              String,
+	pub model:             String,
 	/// Additive: absent on legacy frames, decodes to empty.
 	#[serde(default)]
-	pub attachments: Vec<Attachment>,
+	pub attachments:       Vec<Attachment>,
 	/// Additive: absent on legacy frames, decodes to `None`.
 	#[serde(default)]
-	pub thinking_level: Option<String>,
+	pub thinking_level:    Option<String>,
 	/// Additive: absent on legacy frames, decodes to `None`.
 	#[serde(default)]
 	pub max_output_tokens: Option<u64>,
@@ -199,14 +199,14 @@ pub struct QueueListParams {
 pub struct QueueDropParams {
 	#[serde(default)]
 	pub session_id: Option<String>,
-	pub prompt_id: String,
+	pub prompt_id:  String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalRespondParams {
 	pub request_id: String,
-	pub allow: bool,
+	pub allow:      bool,
 }
 
 /// `ask.respond`: answer one `ask.requested` prompt. `answers` carries one
@@ -217,9 +217,9 @@ pub struct ApprovalRespondParams {
 pub struct AskRespondParams {
 	pub request_id: String,
 	#[serde(default)]
-	pub answers: Vec<crate::domain::AskAnswer>,
+	pub answers:    Vec<crate::domain::AskAnswer>,
 	#[serde(default)]
-	pub cancelled: bool,
+	pub cancelled:  bool,
 }
 
 /// Typed RPC results (C2). One struct per method response; field order
@@ -246,14 +246,14 @@ pub struct SessionDeleteResult {
 #[derive(Debug, Serialize)]
 pub struct SessionRenameResult {
 	pub session_id: String,
-	pub title: String,
+	pub title:      String,
 }
 
 #[derive(Debug, Serialize)]
 pub struct SessionRewindResult {
 	pub session_id: String,
-	pub seq: u64,
-	pub text: String,
+	pub seq:        u64,
+	pub text:       String,
 }
 
 /// `session.status` result. `turn_id` is double-optional to keep the
@@ -265,7 +265,7 @@ pub struct SessionStatusResult {
 	pub running: bool,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub turn_id: Option<Option<String>>,
-	pub active: bool,
+	pub active:  bool,
 	pub matched: bool,
 }
 
@@ -273,16 +273,16 @@ pub struct SessionStatusResult {
 pub struct TurnPromptResult {
 	pub turn_id: String,
 	#[serde(skip_serializing_if = "Option::is_none")]
-	pub seq: Option<u64>,
+	pub seq:     Option<u64>,
 }
 
 /// One `queue.list` entry. `attachments` is omitted when empty, like
 /// the hand-built view it replaces.
 #[derive(Debug, Serialize)]
 pub struct QueueEntryResult {
-	pub prompt_id: String,
-	pub text: String,
-	pub turn_id: String,
+	pub prompt_id:   String,
+	pub text:        String,
+	pub turn_id:     String,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub attachments: Vec<Attachment>,
 }
@@ -295,7 +295,7 @@ pub struct QueueListResult {
 #[derive(Debug, Serialize)]
 pub struct QueueDropResult {
 	pub prompt_id: String,
-	pub dropped: bool,
+	pub dropped:   bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -425,13 +425,13 @@ mod tests {
 
 		let event = AgentEvent::AssistantMessage {
 			session_id: "s-1".to_string(),
-			seq: 2,
-			ts: 1234,
-			turn_id: "t-1".to_string(),
-			text: "answer".to_string(),
+			seq:        2,
+			ts:         1234,
+			turn_id:    "t-1".to_string(),
+			text:       "answer".to_string(),
 			tool_calls: Vec::new(),
-			reasoning: "thinking".to_string(),
-			usage: Some(ModelUsage {
+			reasoning:  "thinking".to_string(),
+			usage:      Some(ModelUsage {
 				input_tokens: Some(10),
 				output_tokens: Some(5),
 				cache_read_tokens: Some(2),
@@ -439,8 +439,12 @@ mod tests {
 				reasoning_tokens: None,
 				..Default::default()
 			}),
-			model: Some("m-1".to_string()),
-			context: Some(ContextUsage { used_tokens: 12, window: Some(1000), percent: Some(1) }),
+			model:      Some("m-1".to_string()),
+			context:    Some(ContextUsage {
+				used_tokens: 12,
+				window:      Some(1000),
+				percent:     Some(1),
+			}),
 		};
 		let value: Value = serde_json::from_str(&encode_event(&event)).expect("parse event");
 		assert_eq!(value["type"], "assistant.message");
@@ -454,15 +458,15 @@ mod tests {
 
 		let minimal = AgentEvent::AssistantMessage {
 			session_id: "s-1".to_string(),
-			seq: 2,
-			ts: 1234,
-			turn_id: "t-1".to_string(),
-			text: "answer".to_string(),
+			seq:        2,
+			ts:         1234,
+			turn_id:    "t-1".to_string(),
+			text:       "answer".to_string(),
 			tool_calls: Vec::new(),
-			reasoning: String::new(),
-			usage: None,
-			model: None,
-			context: None,
+			reasoning:  String::new(),
+			usage:      None,
+			model:      None,
+			context:    None,
 		};
 		let value: Value = serde_json::from_str(&encode_event(&minimal)).expect("parse event");
 		assert!(value.get("reasoning").is_none());
@@ -471,26 +475,26 @@ mod tests {
 
 		let delta = AgentEvent::AssistantReasoningDelta {
 			session_id: "s-1".into(),
-			turn_id: "t-1".into(),
-			text: "plan".to_string(),
+			turn_id:    "t-1".into(),
+			text:       "plan".to_string(),
 		};
 		let value: Value = serde_json::from_str(&encode_event(&delta)).expect("parse event");
 		assert_eq!(value["type"], "assistant.reasoning_delta");
 		assert_eq!(value["text"], "plan");
 
 		let tool = AgentEvent::ToolResult {
-			session_id: "s-1".to_string(),
-			seq: 3,
-			ts: 1235,
-			call_id: "call-1".to_string(),
-			ok: true,
-			content: None,
-			error: None,
-			truncated: false,
+			session_id:          "s-1".to_string(),
+			seq:                 3,
+			ts:                  1235,
+			call_id:             "call-1".to_string(),
+			ok:                  true,
+			content:             None,
+			error:               None,
+			truncated:           false,
 			edit_context_before: None,
-			edit_context_after: None,
-			details: Some(serde_json::json!({"phases": [{"name": "P"}]})),
-			duration_ms: Some(7),
+			edit_context_after:  None,
+			details:             Some(serde_json::json!({"phases": [{"name": "P"}]})),
+			duration_ms:         Some(7),
 		};
 		let value: Value = serde_json::from_str(&encode_event(&tool)).expect("parse event");
 		assert_eq!(value["type"], "tool.result");
@@ -499,12 +503,12 @@ mod tests {
 		assert_eq!(value["duration_ms"], 7);
 
 		let started = AgentEvent::ToolStarted {
-			session_id: "s-1".to_string(),
-			call_id: "call-9".to_string(),
-			name: "bash".to_string(),
-			arguments: serde_json::json!({"command": "ls"}),
+			session_id:   "s-1".to_string(),
+			call_id:      "call-9".to_string(),
+			name:         "bash".to_string(),
+			arguments:    serde_json::json!({"command": "ls"}),
 			args_summary: "bash ls".to_string(),
-			ts: Some(999),
+			ts:           Some(999),
 		};
 		let value: Value = serde_json::from_str(&encode_event(&started)).expect("parse event");
 		assert_eq!(value["type"], "tool.started");
@@ -514,8 +518,8 @@ mod tests {
 
 		let update = AgentEvent::ToolUpdate {
 			session_id: "s-1".to_string(),
-			call_id: "call-9".to_string(),
-			text: "partial".to_string(),
+			call_id:    "call-9".to_string(),
+			text:       "partial".to_string(),
 		};
 		let value: Value = serde_json::from_str(&encode_event(&update)).expect("parse event");
 		assert_eq!(value["type"], "tool.update");
@@ -524,12 +528,12 @@ mod tests {
 		assert_eq!(value["text"], "partial");
 
 		let args_delta = AgentEvent::ToolArgumentsDelta {
-			session_id: "s-1".into(),
-			turn_id: "t-1".into(),
-			slot: 2,
-			attempt: 1,
-			call_id: "call-3".to_string(),
-			name: "write".to_string(),
+			session_id:      "s-1".into(),
+			turn_id:         "t-1".into(),
+			slot:            2,
+			attempt:         1,
+			call_id:         "call-3".to_string(),
+			name:            "write".to_string(),
 			arguments_delta: "{\"content\":\"he".to_string(),
 		};
 		let value: Value = serde_json::from_str(&encode_event(&args_delta)).expect("parse event");
@@ -542,12 +546,12 @@ mod tests {
 		assert_eq!(value["arguments_delta"], "{\"content\":\"he");
 		// Absent identity renders as absent (no fabricated empty keys).
 		let bare = AgentEvent::ToolArgumentsDelta {
-			session_id: "s-1".into(),
-			turn_id: "t-1".into(),
-			slot: 0,
-			attempt: 0,
-			call_id: String::new(),
-			name: String::new(),
+			session_id:      "s-1".into(),
+			turn_id:         "t-1".into(),
+			slot:            0,
+			attempt:         0,
+			call_id:         String::new(),
+			name:            String::new(),
 			arguments_delta: "{".to_string(),
 		};
 		let value: Value = serde_json::from_str(&encode_event(&bare)).expect("parse event");
@@ -557,12 +561,12 @@ mod tests {
 		assert!(value.get("name").is_none());
 
 		let user = AgentEvent::UserMessage {
-			session_id: "s-1".to_string(),
-			seq: 1,
-			ts: 1230,
-			turn_id: "t-1".to_string(),
-			text: "hello".to_string(),
-			prompt_id: Some("p-1".to_string()),
+			session_id:  "s-1".to_string(),
+			seq:         1,
+			ts:          1230,
+			turn_id:     "t-1".to_string(),
+			text:        "hello".to_string(),
+			prompt_id:   Some("p-1".to_string()),
 			attachments: Vec::new(),
 		};
 		let value: Value = serde_json::from_str(&encode_event(&user)).expect("parse event");
@@ -574,12 +578,12 @@ mod tests {
 
 		let finished = AgentEvent::TurnFinished {
 			session_id: "s-1".to_string(),
-			seq: 4,
-			ts: 1236,
-			turn_id: "t-1".to_string(),
-			status: TurnStatus::Completed,
-			error: None,
-			reason: None,
+			seq:        4,
+			ts:         1236,
+			turn_id:    "t-1".to_string(),
+			status:     TurnStatus::Completed,
+			error:      None,
+			reason:     None,
 		};
 		let value: Value = serde_json::from_str(&encode_event(&finished)).expect("parse event");
 		assert_eq!(value["type"], "turn.finished");
@@ -658,7 +662,7 @@ mod tests {
 			encode(
 				result_value(SessionRenameResult {
 					session_id: "s1".to_string(),
-					title: "T".to_string(),
+					title:      "T".to_string(),
 				})
 				.expect("rename")
 			),
@@ -668,8 +672,8 @@ mod tests {
 			encode(
 				result_value(SessionRewindResult {
 					session_id: "s1".to_string(),
-					seq: 7,
-					text: "draft".to_string(),
+					seq:        7,
+					text:       "draft".to_string(),
 				})
 				.expect("rewind")
 			),
@@ -682,7 +686,7 @@ mod tests {
 				result_value(SessionStatusResult {
 					running: false,
 					turn_id: None,
-					active: false,
+					active:  false,
 					matched: false,
 				})
 				.expect("status no-active")
@@ -694,7 +698,7 @@ mod tests {
 				result_value(SessionStatusResult {
 					running: false,
 					turn_id: Some(None),
-					active: true,
+					active:  true,
 					matched: true,
 				})
 				.expect("status idle")
@@ -706,7 +710,7 @@ mod tests {
 				result_value(SessionStatusResult {
 					running: true,
 					turn_id: Some(Some("t1".to_string())),
-					active: true,
+					active:  true,
 					matched: true,
 				})
 				.expect("status running")
@@ -718,7 +722,7 @@ mod tests {
 				result_value(SessionStatusResult {
 					running: false,
 					turn_id: None,
-					active: false,
+					active:  false,
 					matched: true,
 				})
 				.expect("status unanswered")
@@ -743,9 +747,9 @@ mod tests {
 			encode(
 				result_value(QueueListResult {
 					queue: vec![QueueEntryResult {
-						prompt_id: "p1".to_string(),
-						text: "hi".to_string(),
-						turn_id: "t1".to_string(),
+						prompt_id:   "p1".to_string(),
+						text:        "hi".to_string(),
+						turn_id:     "t1".to_string(),
 						attachments: Vec::new(),
 					}],
 				})

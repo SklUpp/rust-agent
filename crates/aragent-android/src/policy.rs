@@ -11,7 +11,7 @@ use serde_json::Value;
 /// closed.
 pub struct BashAwarePolicy {
 	inner: ToolPolicy,
-	bash: BashPolicy,
+	bash:  BashPolicy,
 }
 
 impl BashAwarePolicy {
@@ -289,9 +289,9 @@ fn scan_string(
 	// misread as nested strings. Fields nested in a spec
 	// (`{x:{width}}`) get a fresh expr state.
 	struct FieldState {
-		in_spec: bool,
+		in_spec:       bool,
 		bracket_depth: usize,
-		inner_braces: usize,
+		inner_braces:  usize,
 	}
 	let mut field_stack: Vec<FieldState> = Vec::new();
 	while i < chars.len() {
@@ -526,11 +526,19 @@ fn scan_string(
 					// A real replacement field makes the whole
 					// string dynamic, never a static literal.
 					resolved = false;
-					field_stack.push(FieldState { in_spec: false, bracket_depth: 0, inner_braces: 0 });
+					field_stack.push(FieldState {
+						in_spec:       false,
+						bracket_depth: 0,
+						inner_braces:  0,
+					});
 				} else if top_in_spec {
 					// Nested replacement field in a spec: fresh expr state.
 					resolved = false;
-					field_stack.push(FieldState { in_spec: false, bracket_depth: 0, inner_braces: 0 });
+					field_stack.push(FieldState {
+						in_spec:       false,
+						bracket_depth: 0,
+						inner_braces:  0,
+					});
 				} else if let Some(top) = field_stack.last_mut() {
 					// Dict/set brace inside the expr, not a field.
 					top.inner_braces += 1;
@@ -1092,11 +1100,21 @@ mod tests {
 	#[test]
 	fn read_write_edit_unchanged() {
 		let mut config = PolicyConfig::default();
-		config.overrides.insert("write".to_string(), PolicyAction::Ask);
-		config.overrides.insert("edit".to_string(), PolicyAction::Deny);
-		config.overrides.insert("bash".to_string(), PolicyAction::Ask);
-		config.overrides.insert("grep".to_string(), PolicyAction::Ask);
-		config.overrides.insert("ast_grep".to_string(), PolicyAction::Deny);
+		config
+			.overrides
+			.insert("write".to_string(), PolicyAction::Ask);
+		config
+			.overrides
+			.insert("edit".to_string(), PolicyAction::Deny);
+		config
+			.overrides
+			.insert("bash".to_string(), PolicyAction::Ask);
+		config
+			.overrides
+			.insert("grep".to_string(), PolicyAction::Ask);
+		config
+			.overrides
+			.insert("ast_grep".to_string(), PolicyAction::Deny);
 		let policy = policy(config);
 		assert_eq!(policy.evaluate("read", &json!({ "path": "a.txt" })), PolicyAction::Allow);
 		assert_eq!(
@@ -1478,15 +1496,42 @@ mod tests {
 		// N13: a nested same-quote format string inside a field is
 		// scanned recursively, not opaquely to the next same quote.
 		let code = concat!(
-			"x = f\"", "{", "f\"", "{", " \"{\" ", "}", "\"", "}", "\"", "; os.system(\"id\")"
+			"x = f\"",
+			"{",
+			"f\"",
+			"{",
+			" \"{\" ",
+			"}",
+			"\"",
+			"}",
+			"\"",
+			"; os.system(\"id\")"
 		);
 		assert_eq!(eval(code), PolicyAction::Ask, "tokens: {:?}", tokenize(code));
 		let deny_code = concat!(
-			"x = f\"", "{", "f\"", "{", " \"{\" ", "}", "\"", "}", "\"", "; shutil.rmtree(\"/\")"
+			"x = f\"",
+			"{",
+			"f\"",
+			"{",
+			" \"{\" ",
+			"}",
+			"\"",
+			"}",
+			"\"",
+			"; shutil.rmtree(\"/\")"
 		);
 		assert_eq!(eval(deny_code), PolicyAction::Deny);
 		let rf_code = concat!(
-			"x = f\"", "{", "rf\"", "{", " \"{\" ", "}", "\"", "}", "\"", "; os.system(\"id\")"
+			"x = f\"",
+			"{",
+			"rf\"",
+			"{",
+			" \"{\" ",
+			"}",
+			"\"",
+			"}",
+			"\"",
+			"; os.system(\"id\")"
 		);
 		assert_eq!(eval(rf_code), PolicyAction::Ask);
 		// Regression: a nested plain string in the field stays opaque.

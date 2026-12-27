@@ -18,7 +18,7 @@ pub const MAX_DISPLAY_TEXT_BYTES: usize = 8000;
 
 #[derive(Debug, Clone, Default)]
 pub struct RenderedDisplay {
-	pub text: String,
+	pub text:    String,
 	pub outputs: Vec<EvalDisplayOutput>,
 }
 
@@ -37,12 +37,13 @@ fn html_to_markdown(html: &str) -> String {
 /// Best-effort conversion: scripts/styles dropped, links kept as
 /// `[text](href)`, tags stripped.
 fn fallback_html_to_markdown(html: &str) -> String {
-	static SCRIPT: LazyLock<Regex> =
-		LazyLock::new(|| Regex::new(r"(?is)<(?:script|style)[^>]*>.*?</(?:script|style)>").expect("script regex"));
-	static LINK: LazyLock<Regex> =
-		LazyLock::new(|| Regex::new(r#"(?is)<a\s[^>]*href=["']([^"']*)["'][^>]*>(.*?)</a>"#).expect("link regex"));
-	static TAG: LazyLock<Regex> =
-		LazyLock::new(|| Regex::new(r"(?s)<[^>]+>").expect("tag regex"));
+	static SCRIPT: LazyLock<Regex> = LazyLock::new(|| {
+		Regex::new(r"(?is)<(?:script|style)[^>]*>.*?</(?:script|style)>").expect("script regex")
+	});
+	static LINK: LazyLock<Regex> = LazyLock::new(|| {
+		Regex::new(r#"(?is)<a\s[^>]*href=["']([^"']*)["'][^>]*>(.*?)</a>"#).expect("link regex")
+	});
+	static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<[^>]+>").expect("tag regex"));
 	let without_scripts = SCRIPT.replace_all(html, "");
 	let mut text = LINK.replace_all(&without_scripts, "[$2]($1)").into_owned();
 	text = TAG.replace_all(&text, "").into_owned();
@@ -53,7 +54,8 @@ fn fallback_html_to_markdown(html: &str) -> String {
 		.replace("&quot;", "\"")
 		.replace("&#39;", "'")
 		.replace("&amp;", "&");
-	text.lines()
+	text
+		.lines()
 		.map(str::trim_end)
 		.collect::<Vec<_>>()
 		.join("\n")
@@ -78,13 +80,13 @@ pub fn render_display_bundle(bundle: &Map<String, Value>) -> RenderedDisplay {
 
 	if let Some(data) = data.get("image/png").and_then(Value::as_str) {
 		outputs.push(EvalDisplayOutput::Image {
-			data: data.to_string(),
+			data:      data.to_string(),
 			mime_type: "image/png".to_string(),
 		});
 	}
 	if let Some(data) = data.get("image/jpeg").and_then(Value::as_str) {
 		outputs.push(EvalDisplayOutput::Image {
-			data: data.to_string(),
+			data:      data.to_string(),
 			mime_type: "image/jpeg".to_string(),
 		});
 	}
@@ -105,7 +107,11 @@ pub fn render_display_bundle(bundle: &Map<String, Value>) -> RenderedDisplay {
 			outputs.push(EvalDisplayOutput::Markdown { text: Some(markdown.clone()) });
 		}
 		return RenderedDisplay {
-			text: if markdown.is_empty() { String::new() } else { normalize_display_text(&markdown) },
+			text: if markdown.is_empty() {
+				String::new()
+			} else {
+				normalize_display_text(&markdown)
+			},
 			outputs,
 		};
 	}
@@ -155,7 +161,13 @@ pub fn image_dimensions(data_base64: &str) -> Option<(u32, u32)> {
 			let length = usize::from(u16::from_be_bytes([bytes[index + 2], bytes[index + 3]]));
 			let is_sof = matches!(
 				bytes[index + 1],
-				0xc0 | 0xc1 | 0xc2 | 0xc3 | 0xc5 | 0xc6 | 0xc7 | 0xc9 | 0xca | 0xcb | 0xcd | 0xce | 0xcf
+				0xc0
+					| 0xc1 | 0xc2
+					| 0xc3 | 0xc5
+					| 0xc6 | 0xc7
+					| 0xc9 | 0xca
+					| 0xcb | 0xcd
+					| 0xce | 0xcf
 			);
 			if is_sof && index + 9 <= bytes.len() {
 				let height = u32::from(u16::from_be_bytes([bytes[index + 5], bytes[index + 6]]));
@@ -179,35 +191,31 @@ pub fn dimension_note(index: usize, mime_type: &str, data: &str) -> Option<Strin
 
 #[cfg(test)]
 mod tests {
-	use super::*;
 	use serde_json::json;
+
+	use super::*;
 
 	#[test]
 	fn status_bundle_bypasses_text() {
 		let mut bundle = Map::new();
-		bundle.insert(
-			"application/x-omp-status".to_string(),
-			json!({"op": "read", "path": "a.txt"}),
-		);
+		bundle.insert("application/x-omp-status".to_string(), json!({"op": "read", "path": "a.txt"}));
 		let rendered = render_display_bundle(&bundle);
 		assert_eq!(rendered.text, "");
 		assert_eq!(rendered.outputs.len(), 1);
-		let EvalDisplayOutput::Status(event) = &rendered.outputs[0] else { panic!("status") };
+		let EvalDisplayOutput::Status(event) = &rendered.outputs[0] else {
+			panic!("status")
+		};
 		assert_eq!(event.op, "read");
 		assert_eq!(event.fields.get("path").and_then(Value::as_str), Some("a.txt"));
 	}
 
 	#[test]
 	fn html_fallback_strips_markup_and_scripts() {
-		let text =
-			fallback_html_to_markdown("<p>a &amp; b</p><script>x()</script>");
+		let text = fallback_html_to_markdown("<p>a &amp; b</p><script>x()</script>");
 		assert_eq!(text, "a & b");
 		let rendered = render_display_bundle(&{
 			let mut bundle = Map::new();
-			bundle.insert(
-				"text/html".to_string(),
-				json!("<h1>Title</h1><script>alert(1)</script>"),
-			);
+			bundle.insert("text/html".to_string(), json!("<h1>Title</h1><script>alert(1)</script>"));
 			bundle
 		});
 		assert!(rendered.text.contains("Title"), "{}", rendered.text);
@@ -222,8 +230,18 @@ mod tests {
 		bundle.insert("application/json".to_string(), json!({"a": 1}));
 		let rendered = render_display_bundle(&bundle);
 		assert_eq!(rendered.text, "# title\n");
-		assert!(rendered.outputs.iter().any(|output| matches!(output, EvalDisplayOutput::Json(_))));
-		assert!(rendered.outputs.iter().any(|output| matches!(output, EvalDisplayOutput::Markdown { .. })));
+		assert!(
+			rendered
+				.outputs
+				.iter()
+				.any(|output| matches!(output, EvalDisplayOutput::Json(_)))
+		);
+		assert!(
+			rendered
+				.outputs
+				.iter()
+				.any(|output| matches!(output, EvalDisplayOutput::Markdown { .. }))
+		);
 	}
 
 	#[test]

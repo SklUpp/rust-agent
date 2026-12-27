@@ -356,6 +356,7 @@ tar -xJf "$CACHE_DIR/$GIT_TARBALL" -C "$GIT_SRC" --strip-components=1
       NO_OPENSSL=YesPlease \
       NO_RUST=YesPlease \
       NO_INSTALL_HARDLINKS=YesPlease \
+      CSPRNG_METHOD=arc4random \
       git git-remote-http
 )
 

@@ -24,6 +24,8 @@
 //!   [`DirSync::Required`] propagates them (blob legacy: the rename has landed,
 //!   so a racing-put caller tolerates an already-existing target).
 
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::{
 	fs,
 	io::{self, Write},
@@ -33,9 +35,6 @@ use std::{
 		atomic::{AtomicBool, AtomicU64, Ordering},
 	},
 };
-
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 const CHUNK_BYTES: usize = 64 * 1024;

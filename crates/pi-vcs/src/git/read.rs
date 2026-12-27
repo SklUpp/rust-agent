@@ -441,11 +441,7 @@ impl GitRepo {
 	/// List the primary and linked worktrees.
 	pub fn worktrees(&self) -> Result<Vec<WorktreeEntry>> {
 		if self.is_reftable() {
-			return Ok(parse_worktree_cli(&cli_text(self, &[
-				"worktree",
-				"list",
-				"--porcelain",
-			])?));
+			return Ok(parse_worktree_cli(&cli_text(self, &["worktree", "list", "--porcelain"])?));
 		}
 		let primary_root = self
 			.info()
@@ -503,12 +499,7 @@ impl GitRepo {
 	/// Return recent commits as `<short-sha> <subject>` lines.
 	pub fn log_onelines(&self, count: usize) -> Result<Vec<String>> {
 		if self.is_reftable() {
-			return cli_lines(self, &[
-				"log",
-				&format!("-{count}"),
-				"--oneline",
-				"--no-decorate",
-			]);
+			return cli_lines(self, &["log", &format!("-{count}"), "--oneline", "--no-decorate"]);
 		}
 		let mut out = Vec::new();
 		let repo = self.gix()?;
@@ -563,13 +554,7 @@ impl GitRepo {
 	/// List commits touching `file`, newest first.
 	pub fn rev_list_touching(&self, rev: &str, file: &str, limit: usize) -> Result<Vec<String>> {
 		if self.is_reftable() {
-			return cli_lines(self, &[
-				"rev-list",
-				&format!("--max-count={limit}"),
-				rev,
-				"--",
-				file,
-			]);
+			return cli_lines(self, &["rev-list", &format!("--max-count={limit}"), rev, "--", file]);
 		}
 		let mut out = Vec::new();
 		let repo = self.gix()?;
@@ -607,12 +592,8 @@ impl GitRepo {
 	/// Read commit identity, parent ids, author, date, and full message.
 	pub fn commit_details(&self, rev: &str) -> Result<CommitDetails> {
 		if self.is_reftable() {
-			let raw = cli_text(self, &[
-				"show",
-				"-s",
-				"--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%B",
-				rev,
-			])?;
+			let raw =
+				cli_text(self, &["show", "-s", "--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%B", rev])?;
 			return Ok(parse_commit_details(&raw));
 		}
 		let repo = self.gix()?;
@@ -971,7 +952,9 @@ fn cli_text(repo: &GitRepo, args: &[&str]) -> Result<String> {
 	cli_text_owned(repo, &owned)
 }
 fn cli_text_owned(repo: &GitRepo, args: &[String]) -> Result<String> {
-	Ok(super::cli::run_sync(repo.root(), args, repo.git_bin())?.into_checked(args)?.stdout)
+	Ok(super::cli::run_sync(repo.root(), args, repo.git_bin())?
+		.into_checked(args)?
+		.stdout)
 }
 fn cli_lines(repo: &GitRepo, args: &[&str]) -> Result<Vec<String>> {
 	Ok(cli_text(repo, args)?

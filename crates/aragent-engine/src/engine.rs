@@ -890,7 +890,7 @@ impl SessionActor {
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.clear();
 		self.snapshots.clear();
-		self.restore_rewind_checkpoint(seq).await;
+		Self::restore_rewind_checkpoint(&*self.git, &self.session_id, seq).await;
 		self.emit(AgentEvent::SessionRewound {
 			session_id: self.session_id.clone(),
 			target_seq: seq,
@@ -908,18 +908,18 @@ impl SessionActor {
 	/// non-repo workspaces, reftable repos, hosts without git, or a
 	/// backend failure leave the turn running without a checkpoint
 	/// (absence must never fail the turn).
-	async fn create_turn_checkpoint(&self, user_seq: u64) {
-		let checkpoint = CheckpointRef::new(self.session_id.clone(), user_seq);
-		let _ = self.git.create_checkpoint(&checkpoint).await;
+	async fn create_turn_checkpoint(git: &dyn GitPort, session_id: &str, user_seq: u64) {
+		let checkpoint = CheckpointRef::new(session_id.to_owned(), user_seq);
+		let _ = git.create_checkpoint(&checkpoint).await;
 	}
 
 	/// Best-effort rewind checkpoint hook: restore the workspace to the
 	/// checkpoint recorded for the rewound turn. The journal truncation
 	/// already committed, so a restore failure is logged (engine
 	/// `eprintln!` idiom) and never turns rewind into an error.
-	async fn restore_rewind_checkpoint(&self, seq: u64) {
-		let checkpoint = CheckpointRef::new(self.session_id.clone(), seq);
-		if let Err(error) = self.git.restore_checkpoint(&checkpoint).await {
+	async fn restore_rewind_checkpoint(git: &dyn GitPort, session_id: &str, seq: u64) {
+		let checkpoint = CheckpointRef::new(session_id.to_owned(), seq);
+		if let Err(error) = git.restore_checkpoint(&checkpoint).await {
 			eprintln!("[rewind] checkpoint restore failed for seq {seq}: {error}");
 		}
 	}
@@ -1659,7 +1659,7 @@ impl SessionActor {
 		shared_records: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
 	) -> Result<()> {
 		let mut state = TurnState::new(self.config.max_steps.max(1));
-		self.create_turn_checkpoint(user_seq).await;
+		Self::create_turn_checkpoint(&*self.git, &self.session_id, user_seq).await;
 		self.hooks.on_turn_start(&TurnStartEvent {
 			session_id: &self.session_id,
 			turn_id,

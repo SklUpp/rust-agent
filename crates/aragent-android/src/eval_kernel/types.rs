@@ -22,19 +22,17 @@ impl EvalLanguage {
 	pub fn display_name(self) -> &'static str {
 		"Python"
 	}
-
 }
 
 /// Status event emitted by a prelude helper.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EvalStatusEvent {
-	pub op: String,
+	pub op:     String,
 	#[serde(flatten)]
 	pub fields: Map<String, Value>,
 }
 
 impl EvalStatusEvent {
-
 	/// Build from the `application/x-omp-status` bundle value.
 	pub fn from_bundle(value: &Value) -> Option<Self> {
 		let object = value.as_object()?;
@@ -43,7 +41,6 @@ impl EvalStatusEvent {
 		fields.remove("op");
 		Some(Self { op, fields })
 	}
-
 }
 
 /// Rich output captured from a kernel MIME bundle.
@@ -60,25 +57,25 @@ pub enum EvalDisplayOutput {
 #[serde(rename_all = "camelCase")]
 pub struct KernelFrame {
 	#[serde(rename = "type")]
-	pub kind: String,
+	pub kind:            String,
 	#[serde(default)]
-	pub id: Option<String>,
+	pub id:              Option<String>,
 	#[serde(default)]
-	pub data: Option<String>,
+	pub data:            Option<String>,
 	#[serde(default)]
-	pub bundle: Option<Map<String, Value>>,
+	pub bundle:          Option<Map<String, Value>>,
 	#[serde(default)]
-	pub ename: Option<String>,
+	pub ename:           Option<String>,
 	#[serde(default)]
-	pub evalue: Option<String>,
+	pub evalue:          Option<String>,
 	#[serde(default)]
-	pub traceback: Option<Vec<String>>,
+	pub traceback:       Option<Vec<String>>,
 	#[serde(default)]
-	pub status: Option<String>,
+	pub status:          Option<String>,
 	#[serde(default)]
 	pub execution_count: Option<i64>,
 	#[serde(default)]
-	pub cancelled: Option<bool>,
+	pub cancelled:       Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,36 +86,36 @@ pub enum KernelStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KernelError {
-	pub name: String,
-	pub value: String,
+	pub name:      String,
+	pub value:     String,
 	pub traceback: Vec<String>,
 }
 
 /// One settled kernel execution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KernelExecuteResult {
-	pub status: KernelStatus,
-	pub error: Option<KernelError>,
-	pub cancelled: bool,
-	pub timed_out: bool,
+	pub status:        KernelStatus,
+	pub error:         Option<KernelError>,
+	pub cancelled:     bool,
+	pub timed_out:     bool,
 	pub kernel_killed: bool,
 }
 
 /// Callbacks for a single execution.
 pub struct KernelExecuteOptions<'a> {
 	/// Caller-chosen id; frames carry it back for routing.
-	pub run_id: String,
+	pub run_id:        String,
 	/// Working directory applied before this request.
-	pub cwd: &'a std::path::Path,
+	pub cwd:           &'a std::path::Path,
 	/// Managed runtime environment applied per request.
-	pub env: &'a std::collections::HashMap<String, String>,
-	pub silent: bool,
+	pub env:           &'a std::collections::HashMap<String, String>,
+	pub silent:        bool,
 	pub store_history: bool,
-	pub cancellation: tokio_util::sync::CancellationToken,
+	pub cancellation:  tokio_util::sync::CancellationToken,
 	/// Streamed plain output (stdout + stderr + rich text).
-	pub on_chunk: Option<Box<dyn FnMut(&str) + Send + Sync + 'a>>,
+	pub on_chunk:      Option<Box<dyn FnMut(&str) + Send + Sync + 'a>>,
 	/// Rich display items in arrival order.
-	pub on_display: Option<Box<dyn FnMut(EvalDisplayOutput) + Send + Sync + 'a>>,
+	pub on_display:    Option<Box<dyn FnMut(EvalDisplayOutput) + Send + Sync + 'a>>,
 }
 
 /// Why an eval call failed before or instead of producing a cell.
@@ -141,8 +138,7 @@ mod tests {
 		assert_eq!(EvalLanguage::Py.token(), "py");
 		assert_eq!(EvalLanguage::Py.display_name(), "Python");
 		assert_eq!(serde_json::to_value(EvalLanguage::Py).unwrap(), "py");
-		let parsed: EvalLanguage =
-			serde_json::from_value(Value::String("py".to_string())).unwrap();
+		let parsed: EvalLanguage = serde_json::from_value(Value::String("py".to_string())).unwrap();
 		assert_eq!(parsed, EvalLanguage::Py);
 	}
 }

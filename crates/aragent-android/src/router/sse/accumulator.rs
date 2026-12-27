@@ -9,28 +9,30 @@ use aragent_engine::{
 };
 use serde_json::{Value, json};
 
-use super::usage::{attach_usage_to_error, has_usage, is_benign_empty_stop};
-use super::{MAX_SSE_ACCUMULATED_BYTES, StopReason, StreamChunk, ToolCallDelta};
+use super::{
+	MAX_SSE_ACCUMULATED_BYTES, StopReason, StreamChunk, ToolCallDelta,
+	usage::{attach_usage_to_error, has_usage, is_benign_empty_stop},
+};
 
 #[derive(Debug, Default)]
 struct ToolCallAccumulator {
-	stream_index: Option<usize>,
-	fallback_index: Option<usize>,
-	id: String,
-	name: String,
-	arguments: String,
+	stream_index:    Option<usize>,
+	fallback_index:  Option<usize>,
+	id:              String,
+	name:            String,
+	arguments:       String,
 	/// Deep-merged object-form argument fragments (OMP
 	/// `openai-completions.ts:389+` `mergeStreamingArgumentObjects`):
 	/// serialized once by `finish()`, never re-concatenated per chunk.
-	object_args: Option<Value>,
+	object_args:     Option<Value>,
 	/// True once a string-form fragment landed on this slot; mixing
 	/// string fragments with object fragments on one slot is Protocol.
 	has_string_args: bool,
 	/// Identity bytes already charged against the accumulated-size cap,
 	/// so repeated id/name deltas for one slot are charged once, not
 	/// once per delta.
-	charged_id: usize,
-	charged_name: usize,
+	charged_id:      usize,
+	charged_name:    usize,
 }
 
 fn id_compatible(current: &str, incoming: Option<&str>) -> bool {
@@ -175,16 +177,16 @@ fn merge_usage(slot: &mut Option<ModelUsage>, incoming: ModelUsage) {
 /// is a protocol error with finish-reason diagnostics.
 #[derive(Debug, Default)]
 pub(crate) struct StreamAccumulator {
-	text: String,
-	reasoning: String,
-	usage: Option<ModelUsage>,
-	tool_calls: Vec<ToolCallAccumulator>,
-	last_slot: Option<usize>,
+	text:          String,
+	reasoning:     String,
+	usage:         Option<ModelUsage>,
+	tool_calls:    Vec<ToolCallAccumulator>,
+	last_slot:     Option<usize>,
 	had_reasoning: bool,
-	had_refusal: bool,
+	had_refusal:   bool,
 	finish_reason: Option<String>,
-	done_seen: bool,
-	accumulated: usize,
+	done_seen:     bool,
+	accumulated:   usize,
 }
 
 impl StreamAccumulator {
@@ -304,7 +306,10 @@ impl StreamAccumulator {
 				let current_args_complete = complete_tool_call(call);
 				(name_conflict, current_args_complete)
 			};
-			if name_conflict && current_args_complete && (delta.arguments_delta.is_some() || delta.arguments_object.is_some()) {
+			if name_conflict
+				&& current_args_complete
+				&& (delta.arguments_delta.is_some() || delta.arguments_object.is_some())
+			{
 				return self.new_slot(None, None);
 			}
 			return slot;
@@ -327,7 +332,10 @@ impl StreamAccumulator {
 					"tool call arguments mix string and object fragments",
 				));
 			}
-			if delta.arguments_delta.as_deref().is_some_and(|text| !text.is_empty())
+			if delta
+				.arguments_delta
+				.as_deref()
+				.is_some_and(|text| !text.is_empty())
 				&& entry.object_args.is_some()
 			{
 				return Err(ApiError::new(
@@ -341,7 +349,11 @@ impl StreamAccumulator {
 			entry.charged_id = entry.id.len();
 			charged += entry.name.len().saturating_sub(entry.charged_name);
 			entry.charged_name = entry.name.len();
-			if let Some(arguments) = delta.arguments_delta.as_ref().filter(|text| !text.is_empty()) {
+			if let Some(arguments) = delta
+				.arguments_delta
+				.as_ref()
+				.filter(|text| !text.is_empty())
+			{
 				entry.has_string_args = true;
 				entry.arguments.push_str(arguments);
 				charged += arguments.len();
@@ -363,10 +375,10 @@ impl StreamAccumulator {
 	pub(crate) fn finish_reason_seen(&self) -> bool {
 		self.finish_reason.is_some()
 	}
+
 	pub(crate) fn usage_snapshot(&self) -> Option<ModelUsage> {
 		self.usage.clone()
 	}
-
 
 	/// Fold one parsed chunk into the accumulated response.
 	///
@@ -442,14 +454,15 @@ impl StreamAccumulator {
 			// new suffix is emitted/charged); otherwise it is a plain
 			// delta and appends (OMP `openai-completions.ts:980-1002`
 			// `appendThinkingDelta` cumulative handling).
-			let suffix: String = if !self.reasoning.is_empty() && reasoning.starts_with(self.reasoning.as_str()) {
-				let suffix = reasoning[self.reasoning.len()..].to_string();
-				self.reasoning = reasoning;
-				suffix
-			} else {
-				self.reasoning.push_str(&reasoning);
-				reasoning
-			};
+			let suffix: String =
+				if !self.reasoning.is_empty() && reasoning.starts_with(self.reasoning.as_str()) {
+					let suffix = reasoning[self.reasoning.len()..].to_string();
+					self.reasoning = reasoning;
+					suffix
+				} else {
+					self.reasoning.push_str(&reasoning);
+					reasoning
+				};
 			if !suffix.is_empty() {
 				self.add_accumulated(suffix.len())?;
 				self.had_reasoning = true;
@@ -562,8 +575,7 @@ impl StreamAccumulator {
 			// to stop): an empty/reasoning-only body then flows to the
 			// engine's empty-stop handling instead of dying here as a
 			// non-retryable Protocol error.
-			if is_benign_empty_stop(self.done_seen, self.finish_reason.as_deref())
-				&& !self.had_refusal
+			if is_benign_empty_stop(self.done_seen, self.finish_reason.as_deref()) && !self.had_refusal
 			{
 				return Ok(ModelResponse {
 					text: self.text,
@@ -587,7 +599,8 @@ impl StreamAccumulator {
 				format!("provider refused to complete the response{suffix}")
 			} else if limit_stop {
 				format!(
-					"router returned an empty response{suffix}: output token limit reached before content"
+					"router returned an empty response{suffix}: output token limit reached before \
+					 content"
 				)
 			} else {
 				format!("router returned an empty response{suffix}")

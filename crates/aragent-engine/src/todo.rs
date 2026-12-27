@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
+
 use crate::domain::{ApiError, Result};
 
 /// Phase name used by a flat `items` init when no `phase` is given
@@ -20,14 +21,14 @@ pub(crate) enum TodoStatus {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TodoItem {
 	pub(crate) content: String,
-	pub(crate) status: TodoStatus,
+	pub(crate) status:  TodoStatus,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub(crate) blocker: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TodoPhase {
-	pub(crate) name: String,
+	pub(crate) name:  String,
 	pub(crate) tasks: Vec<TodoItem>,
 }
 
@@ -63,7 +64,7 @@ impl TodoOp {
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub(crate) struct TodoCompletionTransition {
-	pub(crate) phase: String,
+	pub(crate) phase:   String,
 	pub(crate) content: String,
 }
 
@@ -75,11 +76,11 @@ pub(crate) struct TodoInitListEntry {
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 pub(crate) struct TodoParams {
-	pub(crate) op: Option<TodoOp>,
-	pub(crate) list: Option<Vec<TodoInitListEntry>>,
-	pub(crate) task: Option<String>,
-	pub(crate) phase: Option<String>,
-	pub(crate) items: Option<Vec<String>>,
+	pub(crate) op:     Option<TodoOp>,
+	pub(crate) list:   Option<Vec<TodoInitListEntry>>,
+	pub(crate) task:   Option<String>,
+	pub(crate) phase:  Option<String>,
+	pub(crate) items:  Option<Vec<String>>,
 	pub(crate) reason: Option<String>,
 }
 
@@ -114,7 +115,8 @@ fn resolve_todo_task(
 		None => {
 			if is_todo_task_id(content) {
 				errors.push(format!(
-					"Task \"{content}\" not found. Tasks are referenced by content, not by IDs — pass the task's full text from the previous result."
+					"Task \"{content}\" not found. Tasks are referenced by content, not by IDs — pass \
+					 the task's full text from the previous result."
 				));
 			} else {
 				let total_tasks: usize = phases.iter().map(|phase| phase.tasks.len()).sum();
@@ -215,7 +217,7 @@ fn init_todo_phases(params: &TodoParams, errors: &mut Vec<String>) -> Vec<TodoPh
 	list
 		.into_iter()
 		.map(|entry| TodoPhase {
-			name: entry.phase,
+			name:  entry.phase,
 			tasks: entry
 				.items
 				.into_iter()
@@ -256,7 +258,7 @@ fn append_todo_items(phases: &mut Vec<TodoPhase>, params: &TodoParams, errors: &
 	for content in items {
 		phases[phase_index].tasks.push(TodoItem {
 			content: content.clone(),
-			status: TodoStatus::Pending,
+			status:  TodoStatus::Pending,
 			blocker: None,
 		});
 	}
@@ -414,7 +416,7 @@ pub(crate) fn todo_completion_transitions(
 			match previous_statuses.get(&(phase.name.as_str(), task.content.as_str())) {
 				Some(status) if *status != TodoStatus::Completed => {
 					transitions.push(TodoCompletionTransition {
-						phase: phase.name.clone(),
+						phase:   phase.name.clone(),
 						content: task.content.clone(),
 					})
 				},
@@ -425,7 +427,11 @@ pub(crate) fn todo_completion_transitions(
 	transitions
 }
 
-pub(crate) fn format_todo_summary(phases: &[TodoPhase], errors: &[String], read_only: bool) -> String {
+pub(crate) fn format_todo_summary(
+	phases: &[TodoPhase],
+	errors: &[String],
+	read_only: bool,
+) -> String {
 	let task_count: usize = phases.iter().map(|phase| phase.tasks.len()).sum();
 	if task_count == 0 {
 		if !errors.is_empty() {
@@ -513,7 +519,9 @@ pub(crate) fn format_todo_summary(phases: &[TodoPhase], errors: &[String], read_
 		current_done,
 		current.tasks.len(),
 		if worked_ahead {
-			" — earliest phase with open tasks; the in-progress pointer auto-advances to the earliest open task on each completion, so it can sit behind out-of-order work (nothing was un-completed)."
+			" — earliest phase with open tasks; the in-progress pointer auto-advances to the earliest \
+			 open task on each completion, so it can sit behind out-of-order work (nothing was \
+			 un-completed)."
 		} else {
 			"."
 		}
@@ -595,12 +603,16 @@ pub(crate) fn resolve_todo_params(raw: &Value, has_existing_phases: bool) -> Res
 		Ok(mut params) => {
 			if params.op.is_none() {
 				if raw.get("op").is_some() {
-					return Err(ApiError::invalid_request("Invalid todo arguments: \"op\" must be a valid operation"));
+					return Err(ApiError::invalid_request(
+						"Invalid todo arguments: \"op\" must be a valid operation",
+					));
 				}
 				match infer_todo_op(raw, has_existing_phases) {
 					Some(op) => params.op = Some(op),
 					None => {
-						return Err(ApiError::invalid_request("Invalid todo arguments: missing \"op\" parameter"));
+						return Err(ApiError::invalid_request(
+							"Invalid todo arguments: missing \"op\" parameter",
+						));
 					},
 				}
 			}
@@ -623,7 +635,10 @@ pub(crate) fn resolve_todo_params(raw: &Value, has_existing_phases: bool) -> Res
 	}
 }
 
-pub(crate) fn apply_todo_params(previous: &[TodoPhase], params: &TodoParams) -> (Vec<TodoPhase>, Vec<String>) {
+pub(crate) fn apply_todo_params(
+	previous: &[TodoPhase],
+	params: &TodoParams,
+) -> (Vec<TodoPhase>, Vec<String>) {
 	let mut phases = previous.to_vec();
 	let mut errors = Vec::new();
 	apply_todo_entry(&mut phases, params, &mut errors);
@@ -640,10 +655,10 @@ mod tests {
 	}
 
 	fn fixture() -> Vec<TodoPhase> {
-		vec![
-			TodoPhase { name: "P1".to_string(), tasks: vec![item("a"), item("b")] },
-			TodoPhase { name: "P2".to_string(), tasks: vec![item("c")] },
-		]
+		vec![TodoPhase { name: "P1".to_string(), tasks: vec![item("a"), item("b")] }, TodoPhase {
+			name:  "P2".to_string(),
+			tasks: vec![item("c")],
+		}]
 	}
 
 	fn op_params(op: TodoOp) -> TodoParams {

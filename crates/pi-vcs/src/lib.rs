@@ -1,10 +1,10 @@
 //! In-process version control for the coding agent.
 //!
 //! Wraps gitoxide behind a small repository handle. The git binary survives
-//! only where an in-process implementation cannot reach parity: credential-bound
-//! network transfers (push/fetch/clone reuse the user's ssh config and
-//! credential helpers) and reftable repositories (no library implementation of
-//! reftable exists yet).
+//! only where an in-process implementation cannot reach parity:
+//! credential-bound network transfers (push/fetch/clone reuse the user's ssh
+//! config and credential helpers) and reftable repositories (no library
+//! implementation of reftable exists yet).
 //!
 //! Discovery ([`GitRepo::discover`]) is a pure filesystem walk, cheap enough to
 //! call from synchronous render paths.

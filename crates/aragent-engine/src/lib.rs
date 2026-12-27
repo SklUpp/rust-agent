@@ -3,7 +3,10 @@
 //! This crate contains only domain types, ports, the session actor/engine and
 //! the JSON protocol types. It does not know Android, JNI, HTTP, SQLite or the
 //! legacy `aragent`/`pi-agent` crates.
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, reason = "tests assert on known-good fixtures"))]
+#![cfg_attr(
+	test,
+	allow(clippy::unwrap_used, clippy::expect_used, reason = "tests assert on known-good fixtures")
+)]
 
 // Internal modules are crate-private; the public surface is the root
 // re-exports below plus `protocol` (the one module path external

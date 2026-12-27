@@ -5,8 +5,9 @@
 //! 1. Install ring as the default crypto provider.
 //! 2. Preconfigure a rustls client with Mozilla's `webpki-roots` trust anchors,
 //!    preserving name constraints (e.g. TUBITAK .tr) and maintaining strict
-//!    certificate and hostname verification on standalone Android (Termux/bionic)
-//!    without JVM / JNI dependencies and on headless Unix without host CA stores.
+//!    certificate and hostname verification on standalone Android
+//!    (Termux/bionic) without JVM / JNI dependencies and on headless Unix
+//!    without host CA stores.
 
 use std::sync::LazyLock;
 
@@ -36,7 +37,8 @@ static SHARED_TLS_CONFIG: LazyLock<rustls::ClientConfig> = LazyLock::new(|| {
 	config
 });
 
-/// Returns clone of preconfigured rustls client config with Mozilla WebPKI trust anchors.
+/// Returns clone of preconfigured rustls client config with Mozilla WebPKI
+/// trust anchors.
 #[must_use]
 pub(crate) fn shared_rustls_config() -> rustls::ClientConfig {
 	SHARED_TLS_CONFIG.clone()
@@ -58,7 +60,9 @@ pub(crate) fn http_client_builder() -> reqwest::ClientBuilder {
 /// (connect vs per-request).
 #[must_use]
 pub(crate) fn loopback_client_builder() -> reqwest::ClientBuilder {
-	http_client_builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+	http_client_builder()
+		.no_proxy()
+		.redirect(reqwest::redirect::Policy::none())
 }
 
 #[cfg(test)]

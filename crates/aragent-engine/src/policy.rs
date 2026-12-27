@@ -30,7 +30,7 @@ pub enum PolicyAction {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct PolicyConfig {
-	pub default: PolicyAction,
+	pub default:   PolicyAction,
 	pub overrides: HashMap<String, PolicyAction>,
 }
 
@@ -87,7 +87,8 @@ impl ToolPolicy {
 	/// value does not affect the live policy.
 	#[must_use]
 	pub fn config(&self) -> PolicyConfig {
-		self.config
+		self
+			.config
 			.read()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.clone()
@@ -95,7 +96,8 @@ impl ToolPolicy {
 
 	/// Pin one tool's action, overriding `default` until removed.
 	pub fn set_override(&self, tool: impl Into<String>, action: PolicyAction) {
-		self.config
+		self
+			.config
 			.write()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.overrides
@@ -105,7 +107,8 @@ impl ToolPolicy {
 	/// Drop one tool's override, returning it to the `default`
 	/// action (or the unknown-tool deny when no default applies).
 	pub fn remove_override(&self, tool: &str) -> Option<PolicyAction> {
-		self.config
+		self
+			.config
 			.write()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.overrides
@@ -114,7 +117,10 @@ impl ToolPolicy {
 
 	/// Replace the whole matrix atomically.
 	pub fn replace_config(&self, config: PolicyConfig) {
-		*self.config.write().unwrap_or_else(std::sync::PoisonError::into_inner) = config;
+		*self
+			.config
+			.write()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = config;
 	}
 }
 
@@ -123,7 +129,10 @@ impl Policy for ToolPolicy {
 		// Snapshot under the read lock; the guard is dropped at the
 		// end of this statement-expression scope (never held across
 		// an await — `evaluate` is synchronous).
-		let config = self.config.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+		let config = self
+			.config
+			.read()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
 		config.action_for(tool)
 	}
 }
@@ -162,7 +171,7 @@ mod tests {
 		assert_eq!(allow_default.evaluate("read", &json!({})), PolicyAction::Allow);
 
 		let deny_default = ToolPolicy::new(PolicyConfig {
-			default: PolicyAction::Deny,
+			default:   PolicyAction::Deny,
 			overrides: HashMap::from([("read".to_string(), PolicyAction::Allow)]),
 		});
 		assert_eq!(deny_default.evaluate("read", &json!({})), PolicyAction::Allow);
@@ -174,8 +183,7 @@ mod tests {
 			PolicyAction::Deny
 		);
 		assert_eq!(
-			ToolPolicy::new(config_with("custom", PolicyAction::Allow))
-				.evaluate("custom", &json!({})),
+			ToolPolicy::new(config_with("custom", PolicyAction::Allow)).evaluate("custom", &json!({})),
 			PolicyAction::Allow
 		);
 	}
@@ -193,13 +201,13 @@ mod tests {
 
 		// The snapshot is owned: mutating it must not leak back.
 		let mut snapshot = policy.config();
-		snapshot.overrides.insert("read".to_string(), PolicyAction::Deny);
+		snapshot
+			.overrides
+			.insert("read".to_string(), PolicyAction::Deny);
 		assert_eq!(policy.evaluate("read", &json!({})), PolicyAction::Allow);
 
-		policy.replace_config(PolicyConfig {
-			default: PolicyAction::Deny,
-			overrides: HashMap::new(),
-		});
+		policy
+			.replace_config(PolicyConfig { default: PolicyAction::Deny, overrides: HashMap::new() });
 		assert_eq!(policy.evaluate("read", &json!({})), PolicyAction::Deny);
 		assert_eq!(policy.config().default, PolicyAction::Deny);
 	}
@@ -212,8 +220,7 @@ mod tests {
 		assert_eq!(value["overrides"]["bash"], "ask");
 
 		let parsed: PolicyConfig =
-			serde_json::from_str(r#"{"default":"deny","overrides":{"read":"allow"}}"#)
-				.expect("parse");
+			serde_json::from_str(r#"{"default":"deny","overrides":{"read":"allow"}}"#).expect("parse");
 		assert_eq!(parsed.default, PolicyAction::Deny);
 		assert_eq!(parsed.overrides["read"], PolicyAction::Allow);
 

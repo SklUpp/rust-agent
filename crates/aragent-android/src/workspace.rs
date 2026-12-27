@@ -6,17 +6,18 @@ use std::{
 	sync::{Arc, atomic::AtomicBool},
 };
 
-use crate::{
-	atomic_write::{AbortGuard, AtomicWriteOptions, CommitGate, DirSync, atomic_write_sync},
-	io_error,
-	paths::{AbsPath, ContainError, ContainedRoot, set_dir_mode},
-};
 use aragent_engine::{
 	ApiError, BoundedFile, ErrorCode, LineRange, ReadRangeSlice, ReadRangesResult, Result,
 	WHOLE_FILE_READ_LIMIT, Workspace, merge_line_ranges, slice_read_ranges, slice_read_text,
 	validate_read_range,
 };
 use async_trait::async_trait;
+
+use crate::{
+	atomic_write::{AbortGuard, AtomicWriteOptions, CommitGate, DirSync, atomic_write_sync},
+	io_error,
+	paths::{AbsPath, ContainError, ContainedRoot, set_dir_mode},
+};
 
 const MAX_READ_BYTES: u64 = WHOLE_FILE_READ_LIMIT as u64;
 const FILE_MODE: u32 = 0o600;
@@ -41,7 +42,7 @@ const ANCESTOR_CONTEXT_NAMES: [&str; 3] = ["AGENTS.md", "CLAUDE.md", "GEMINI.md"
 const USER_CONTEXT_NAMES: [&str; 2] = ["RULES.md", "AGENTS.md"];
 
 pub struct AppPrivateWorkspace {
-	contained: ContainedRoot,
+	contained:        ContainedRoot,
 	/// Host support/config dir for user-level context files (bridge passes
 	/// the sessions dir's parent, Kotlin `configDir`); `None` disables
 	/// user-level harvesting.
@@ -49,7 +50,7 @@ pub struct AppPrivateWorkspace {
 	/// `<root>/.aragent-tmp`, created at construction (mirrors the
 	/// shell adapter's precreation so `TMPDIR` and the `eval` temp
 	/// cell share one dir).
-	tmp_dir_path: PathBuf,
+	tmp_dir_path:     PathBuf,
 }
 
 impl AppPrivateWorkspace {
@@ -131,7 +132,12 @@ impl AppPrivateWorkspace {
 		#[cfg(unix)]
 		{
 			use std::os::unix::fs::PermissionsExt;
-			Ok(Some(fs::metadata(&target).map_err(io_error)?.permissions().mode() & 0o7777))
+			Ok(Some(
+				fs::metadata(&target)
+					.map_err(io_error)?
+					.permissions()
+					.mode() & 0o7777,
+			))
 		}
 		#[cfg(not(unix))]
 		{
@@ -217,6 +223,7 @@ impl AppPrivateWorkspace {
 			Err(error) => Err(io_error(error)),
 		}
 	}
+
 	fn external_context_files_sync(&self) -> Vec<(String, String)> {
 		let mut seen: HashSet<PathBuf> = HashSet::new();
 		let mut out: Vec<(String, String)> = Vec::new();
@@ -247,6 +254,7 @@ impl AppPrivateWorkspace {
 		}
 		out
 	}
+
 	fn edit_text_sync(
 		&self,
 		path: &str,
@@ -303,6 +311,7 @@ impl AppPrivateWorkspace {
 		};
 		Ok((self.contained.root().to_path_buf(), target, out.into_bytes()))
 	}
+
 	fn read_text_sync(
 		&self,
 		path: &str,
@@ -452,9 +461,9 @@ impl Workspace for AppPrivateWorkspace {
 
 	async fn remove_file(&self, rel: &str) -> Result<()> {
 		let workspace = AppPrivateWorkspace {
-			contained: self.contained.clone(),
+			contained:        self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
-			tmp_dir_path: self.tmp_dir_path.clone(),
+			tmp_dir_path:     self.tmp_dir_path.clone(),
 		};
 		let rel = rel.to_owned();
 		tokio::task::spawn_blocking(move || workspace.remove_file_sync(&rel))
@@ -469,9 +478,9 @@ impl Workspace for AppPrivateWorkspace {
 		limit: Option<usize>,
 	) -> Result<String> {
 		let workspace = AppPrivateWorkspace {
-			contained: self.contained.clone(),
+			contained:        self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
-			tmp_dir_path: self.tmp_dir_path.clone(),
+			tmp_dir_path:     self.tmp_dir_path.clone(),
 		};
 		let path = path.to_owned();
 		tokio::task::spawn_blocking(move || workspace.read_text_sync(&path, offset, limit))
@@ -481,9 +490,9 @@ impl Workspace for AppPrivateWorkspace {
 
 	async fn read_ranges(&self, path: &str, ranges: &[LineRange]) -> Result<ReadRangesResult> {
 		let workspace = AppPrivateWorkspace {
-			contained: self.contained.clone(),
+			contained:        self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
-			tmp_dir_path: self.tmp_dir_path.clone(),
+			tmp_dir_path:     self.tmp_dir_path.clone(),
 		};
 		let path = path.to_owned();
 		let ranges = ranges.to_vec();
@@ -514,9 +523,9 @@ impl Workspace for AppPrivateWorkspace {
 
 	async fn file_mode(&self, path: &str) -> Result<Option<u32>> {
 		let workspace = AppPrivateWorkspace {
-			contained: self.contained.clone(),
+			contained:        self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
-			tmp_dir_path: self.tmp_dir_path.clone(),
+			tmp_dir_path:     self.tmp_dir_path.clone(),
 		};
 		let path = path.to_owned();
 		tokio::task::spawn_blocking(move || workspace.file_mode_sync(&path))
@@ -535,9 +544,9 @@ impl Workspace for AppPrivateWorkspace {
 
 	async fn edit_text(&self, path: &str, old: &str, new: &str) -> Result<()> {
 		let workspace = AppPrivateWorkspace {
-			contained: self.contained.clone(),
+			contained:        self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
-			tmp_dir_path: self.tmp_dir_path.clone(),
+			tmp_dir_path:     self.tmp_dir_path.clone(),
 		};
 		let path = path.to_owned();
 		let old = old.to_owned();
@@ -558,9 +567,9 @@ impl Workspace for AppPrivateWorkspace {
 	/// `discover_agents_md` (crates/aragent/src/prompts.rs:572-601).
 	async fn external_context_files(&self) -> Vec<(String, String)> {
 		let workspace = AppPrivateWorkspace {
-			contained: self.contained.clone(),
+			contained:        self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
-			tmp_dir_path: self.tmp_dir_path.clone(),
+			tmp_dir_path:     self.tmp_dir_path.clone(),
 		};
 		tokio::task::spawn_blocking(move || workspace.external_context_files_sync())
 			.await
@@ -863,16 +872,12 @@ async fn write_atomic_with_mode(
 	let target_clone = canonical_target.clone();
 
 	tokio::task::spawn_blocking(move || {
-		atomic_write_sync(
-			&target_clone,
-			&bytes_vec,
-			&AtomicWriteOptions {
-				mode: mode_bits,
-				sync_dir: DirSync::BestEffort,
-				cancelled: &cancelled,
-				commit_gate: Some(&gate),
-			},
-		)
+		atomic_write_sync(&target_clone, &bytes_vec, &AtomicWriteOptions {
+			mode:        mode_bits,
+			sync_dir:    DirSync::BestEffort,
+			cancelled:   &cancelled,
+			commit_gate: Some(&gate),
+		})
 	})
 	.await
 	.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
@@ -1158,12 +1163,14 @@ mod tests {
 			(
 				Some(5),
 				None,
-				"Line 5 is beyond end of file (4 lines total). Use :1 to read from the start, or :4 to read the last line.",
+				"Line 5 is beyond end of file (4 lines total). Use :1 to read from the start, or :4 \
+				 to read the last line.",
 			),
 			(
 				Some(20),
 				None,
-				"Line 20 is beyond end of file (4 lines total). Use :1 to read from the start, or :4 to read the last line.",
+				"Line 20 is beyond end of file (4 lines total). Use :1 to read from the start, or :4 \
+				 to read the last line.",
 			),
 		] {
 			let actual = workspace
@@ -1491,8 +1498,7 @@ mod tests {
 			.write_text("keep.sh", "#!/bin/sh\necho hi\n")
 			.await
 			.expect("write keep");
-		fs::set_permissions(root.join("keep.sh"), fs::Permissions::from_mode(0o4755))
-			.expect("chmod");
+		fs::set_permissions(root.join("keep.sh"), fs::Permissions::from_mode(0o4755)).expect("chmod");
 		let mode = workspace.file_mode("keep.sh").await.expect("mode");
 		assert_eq!(mode, Some(0o4755), "file_mode reads full 0o7777 bits");
 		fs::remove_file(root.join("keep.sh")).expect("remove keep");
@@ -1516,14 +1522,11 @@ mod tests {
 		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
 		fs::write(root.join("a.txt"), "one\ntwo\nthree\nfour\n").expect("write");
 		let result = workspace
-			.read_ranges(
-				"a.txt",
-				&[
-					LineRange { start: 3, end: Some(4) },
-					LineRange { start: 1, end: Some(1) },
-					LineRange { start: 99, end: Some(100) },
-				],
-			)
+			.read_ranges("a.txt", &[
+				LineRange { start: 3, end: Some(4) },
+				LineRange { start: 1, end: Some(1) },
+				LineRange { start: 99, end: Some(100) },
+			])
 			.await
 			.expect("ranges");
 		assert_eq!(result.total_lines, 4);
@@ -1552,16 +1555,13 @@ mod tests {
 		assert!(text.len() as u64 > MAX_READ_BYTES);
 		fs::write(root.join("big.txt"), text).expect("write");
 		let result = workspace
-			.read_ranges(
-				"big.txt",
-				&[
-					// Deliberately unsorted: merged ascending, then
-					// streamed in one forward pass.
-					LineRange { start: 1_100_002, end: Some(1_100_002) },
-					LineRange { start: 2, end: Some(3) },
-					LineRange { start: 1_100_000, end: Some(1_100_000) },
-				],
-			)
+			.read_ranges("big.txt", &[
+				// Deliberately unsorted: merged ascending, then
+				// streamed in one forward pass.
+				LineRange { start: 1_100_002, end: Some(1_100_002) },
+				LineRange { start: 2, end: Some(3) },
+				LineRange { start: 1_100_000, end: Some(1_100_000) },
+			])
 			.await
 			.expect("ranges");
 		assert_eq!(result.total_lines, 1_100_000);

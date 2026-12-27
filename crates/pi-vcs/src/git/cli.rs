@@ -288,11 +288,7 @@ pub(crate) fn run_sync(cwd: &Path, args: &[String], git_bin: Option<&Path>) -> R
 	let stdout = join_reader(stdout_reader)?;
 	let stderr = join_reader(stderr_reader)?;
 	let status = status?;
-	Ok(CliOutput {
-		exit_code: status.code().unwrap_or(-1),
-		stdout,
-		stderr,
-	})
+	Ok(CliOutput { exit_code: status.code().unwrap_or(-1), stdout, stderr })
 }
 
 /// Read a synchronous pipe to completion with the same cap/truncation contract
@@ -730,8 +726,7 @@ mod tests {
 			.as_nanos();
 		let marker =
 			std::env::temp_dir().join(format!("omp-git-terminate-{}-{nanos}", std::process::id()));
-		let script =
-			format!("trap '' TERM; sleep 30 & echo $! > '{}'; exit 0", marker.display());
+		let script = format!("trap '' TERM; sleep 30 & echo $! > '{}'; exit 0", marker.display());
 		let mut cmd = tokio::process::Command::new("sh");
 		cmd.arg("-c")
 			.arg(&script)

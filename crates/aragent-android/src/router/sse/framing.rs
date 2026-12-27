@@ -12,8 +12,8 @@ use serde_json::{Map, Value, json};
 use super::{
 	ChunkStream, MAX_SSE_ACCUMULATED_BYTES, MAX_SSE_LINE_BYTES, StopReason, StreamChunk,
 	ToolCallDelta,
+	usage::{integral_count, parse_usage},
 };
-use super::usage::{integral_count, parse_usage};
 
 pub(super) fn empty_chunk(is_done: bool) -> StreamChunk {
 	StreamChunk {
@@ -161,14 +161,21 @@ fn with_json_body_detail(mut error: ApiError, body: &[u8]) -> ApiError {
 /// `turn-recovery.ts:1872-1877` parses both spellings off the wire).
 fn embedded_retry_after_ms(error: &Value) -> Option<u64> {
 	let object = error.as_object()?;
-	if let Some(ms) = ["retry_after_ms", "retryAfterMs"].into_iter().find_map(|key| object.get(key)).and_then(integral_count) {
+	if let Some(ms) = ["retry_after_ms", "retryAfterMs"]
+		.into_iter()
+		.find_map(|key| object.get(key))
+		.and_then(integral_count)
+	{
 		return Some(ms);
 	}
-	let seconds = ["retry_after", "retryAfter"].into_iter().find_map(|key| object.get(key)).and_then(|value| match value {
-		Value::Number(number) => number.as_f64(),
-		Value::String(text) => text.trim().parse::<f64>().ok(),
-		_ => None,
-	})?;
+	let seconds = ["retry_after", "retryAfter"]
+		.into_iter()
+		.find_map(|key| object.get(key))
+		.and_then(|value| match value {
+			Value::Number(number) => number.as_f64(),
+			Value::String(text) => text.trim().parse::<f64>().ok(),
+			_ => None,
+		})?;
 	(seconds.is_finite() && seconds >= 0.0).then(|| (seconds * 1000.0) as u64)
 }
 
@@ -188,10 +195,17 @@ fn embedded_error_code(object: &Map<String, Value>) -> ErrorCode {
 		})
 		.collect();
 	for token in &tokens {
-		if token == "429" || token.contains("rate_limit") || token.contains("ratelimit") || token.contains("too_many") {
+		if token == "429"
+			|| token.contains("rate_limit")
+			|| token.contains("ratelimit")
+			|| token.contains("too_many")
+		{
 			return ErrorCode::RateLimited;
 		}
-		if matches!(token.as_str(), "408" | "504") || token.contains("timeout") || token.contains("timed_out") {
+		if matches!(token.as_str(), "408" | "504")
+			|| token.contains("timeout")
+			|| token.contains("timed_out")
+		{
 			return ErrorCode::Timeout;
 		}
 		if matches!(token.as_str(), "500" | "502" | "503" | "529")
@@ -217,7 +231,8 @@ fn embedded_error(object: &Map<String, Value>) -> Option<ApiError> {
 	if let Some(error) = object.get("error").filter(|value| !value.is_null()) {
 		let message =
 			describe_error(error).unwrap_or_else(|| "provider returned an error".to_string());
-		let mut api_error = ApiError::new(embedded_error_code(error.as_object().unwrap_or(object)), message);
+		let mut api_error =
+			ApiError::new(embedded_error_code(error.as_object().unwrap_or(object)), message);
 		api_error.retry_after_ms = embedded_retry_after_ms(error);
 		return Some(api_error);
 	}
@@ -300,14 +315,21 @@ fn parse_tool_call_deltas(value: Option<&Value>, streaming: bool) -> Result<Vec<
 			Some(parts) => parts,
 			None => arguments_fragment(call.get("arguments")),
 		};
-		deltas.push(ToolCallDelta { index, fallback_index, id, name, arguments_delta, arguments_object });
+		deltas.push(ToolCallDelta {
+			index,
+			fallback_index,
+			id,
+			name,
+			arguments_delta,
+			arguments_object,
+		});
 	}
 	Ok(deltas)
 }
 struct ParsedMessageFields {
-	content: Option<String>,
-	reasoning: Option<String>,
-	refusal: Option<String>,
+	content:          Option<String>,
+	reasoning:        Option<String>,
+	refusal:          Option<String>,
 	tool_call_deltas: Vec<ToolCallDelta>,
 }
 
@@ -316,9 +338,9 @@ fn parse_message_fields(
 	streaming: bool,
 ) -> Result<ParsedMessageFields> {
 	Ok(ParsedMessageFields {
-		content: extract_content(object.get("content")),
-		reasoning: first_reasoning_text(object),
-		refusal: extract_refusal(object.get("refusal")),
+		content:          extract_content(object.get("content")),
+		reasoning:        first_reasoning_text(object),
+		refusal:          extract_refusal(object.get("refusal")),
 		tool_call_deltas: parse_tool_call_deltas(object.get("tool_calls"), streaming)?,
 	})
 }
@@ -347,9 +369,9 @@ fn parse_choice(choice: &Map<String, Value>, streaming: bool) -> Result<StreamCh
 	let payload = match delta.or(message) {
 		Some(payload) => parse_message_fields(payload, streaming)?,
 		None => ParsedMessageFields {
-			content: None,
-			reasoning: None,
-			refusal: None,
+			content:          None,
+			reasoning:        None,
+			refusal:          None,
 			tool_call_deltas: Vec::new(),
 		},
 	};
@@ -455,8 +477,8 @@ fn parse_sse_data(data: &str) -> Option<Result<StreamChunk>> {
 				// Fall back to `choices[0].usage` when the top-level usage
 				// is absent (vLLM-style hosts; OMP
 				// `openai-completions.ts:1134-1140`).
-				chunk.usage = parse_usage(object.get("usage"))
-					.or_else(|| parse_usage(choice.get("usage")));
+				chunk.usage =
+					parse_usage(object.get("usage")).or_else(|| parse_usage(choice.get("usage")));
 				chunk
 			},
 			Err(error) => return Some(Err(error)),
@@ -482,7 +504,9 @@ fn parse_sse_data(data: &str) -> Option<Result<StreamChunk>> {
 /// for direct `data:` lines and tests.
 pub(crate) fn parse_sse_line(line: &str) -> Option<Result<StreamChunk>> {
 	let trimmed = line.trim();
-	trimmed.strip_prefix("data:").and_then(|data| parse_sse_data(data.trim()))
+	trimmed
+		.strip_prefix("data:")
+		.and_then(|data| parse_sse_data(data.trim()))
 }
 
 /// Parse a non-streaming OpenAI chat-completion JSON body (or an in-band error
@@ -526,7 +550,6 @@ pub(crate) fn parse_completion_json(body: &[u8]) -> Result<StreamChunk> {
 	Ok(chunk)
 }
 
-
 /// A body whose first meaningful byte is `{` or `[` is a non-SSE JSON
 /// response (some routers ignore `stream: true`), not an SSE record.
 fn line_looks_like_json(line: &[u8]) -> bool {
@@ -555,27 +578,27 @@ where
 	B: AsRef<[u8]> + Send + 'static,
 {
 	struct State<S> {
-		body: S,
-		buf: Vec<u8>,
+		body:          S,
+		buf:           Vec<u8>,
 		/// Start offset of the next unconsumed line in `buf`.
-		start: usize,
-		pending: VecDeque<StreamChunk>,
-		done: bool,
+		start:         usize,
+		pending:       VecDeque<StreamChunk>,
+		done:          bool,
 		/// Last terminal reason seen, used to close an EOF without `[DONE]`.
-		stop_reason: Option<StopReason>,
+		stop_reason:   Option<StopReason>,
 		finish_reason: Option<String>,
 		error_message: Option<String>,
 		/// True once any non-empty SSE transcript line has been seen.
-		seen_line: bool,
+		seen_line:     bool,
 		/// In non-SSE JSON mode `buf` itself accumulates the body, so
 		/// the first-line detection adopts the buffer in place
 		/// instead of copying it into a second `Vec`.
-		json_mode: bool,
+		json_mode:     bool,
 		/// Joined `data:` payloads of the event currently being
 		/// framed (successive lines joined with `\n`, dispatched on
 		/// the blank line — OMP `utils/stream.ts:340-365`). Reusable:
 		/// cleared (capacity retained) after each dispatch.
-		event_data: String,
+		event_data:    String,
 		/// True once any `data:` line has been appended to the
 		/// current event; distinguishes an empty-payload event
 		/// (`data:` alone) from no event, which the former
@@ -784,8 +807,7 @@ where
 					// (never lossy).
 					let (action, non_whitespace) = {
 						let line_bytes = &st.buf[line_start..line_end];
-						let non_whitespace =
-							line_bytes.iter().any(|byte| !byte.is_ascii_whitespace());
+						let non_whitespace = line_bytes.iter().any(|byte| !byte.is_ascii_whitespace());
 						let action = match std::str::from_utf8(line_bytes) {
 							Err(_) => LineAction::InvalidUtf8,
 							Ok(text) => {
@@ -793,9 +815,7 @@ where
 								if content.trim().is_empty() {
 									LineAction::Blank
 								} else if let Some(range) = data_value_range(content) {
-									LineAction::Data(
-										line_start + range.start..line_start + range.end,
-									)
+									LineAction::Data(line_start + range.start..line_start + range.end)
 								} else {
 									LineAction::Ignore
 								}
@@ -806,10 +826,7 @@ where
 					if matches!(action, LineAction::InvalidUtf8) {
 						st.done = true;
 						return Some((
-							Err(ApiError::new(
-								ErrorCode::Protocol,
-								"router SSE line is not UTF-8",
-							)),
+							Err(ApiError::new(ErrorCode::Protocol, "router SSE line is not UTF-8")),
 							st,
 						));
 					}
@@ -840,8 +857,8 @@ where
 							// `range` lies inside the line validated above,
 							// at char boundaries derived from `&str`
 							// suffixes, so re-slicing cannot fail.
-							let value = std::str::from_utf8(&st.buf[range])
-								.expect("data range validated above");
+							let value =
+								std::str::from_utf8(&st.buf[range]).expect("data range validated above");
 							push_event_data(&mut st.event_data, &mut st.event_started, value);
 						},
 						LineAction::Ignore | LineAction::InvalidUtf8 => {},
@@ -914,8 +931,7 @@ where
 											let content = text.strip_suffix('\r').unwrap_or(text);
 											match data_value_range(content) {
 												Some(range) => TailAction::Data(
-													tail_start + range.start
-														..tail_start + range.end,
+													tail_start + range.start..tail_start + range.end,
 												),
 												None => TailAction::Ignore,
 											}
@@ -1004,7 +1020,10 @@ mod parser_tests {
 	}
 
 	fn frame_error(data: &str) -> String {
-		parse_sse_data(data).expect("frame").expect_err("error").message
+		parse_sse_data(data)
+			.expect("frame")
+			.expect_err("error")
+			.message
 	}
 
 	#[test]
@@ -1028,10 +1047,7 @@ mod parser_tests {
 			parsed.tool_call_deltas[0].arguments_object,
 			Some(json!({"path": "a", "nested": {"x": 1}}))
 		);
-		assert_eq!(
-			parsed.tool_call_deltas[1].arguments_object,
-			Some(json!({"command": "ls"}))
-		);
+		assert_eq!(parsed.tool_call_deltas[1].arguments_object, Some(json!({"command": "ls"})));
 		// Empty string-form function arguments fall back to call-level.
 		let parsed = chunk(
 			r#"{"choices":[{"delta":{"tool_calls":[{"id":"c1","function":{"name":"read","arguments":""},"arguments":"{}"}]}}]}"#,
@@ -1060,13 +1076,17 @@ mod parser_tests {
 
 	#[test]
 	fn missing_delta_and_finish_reason_chunks() {
-		assert_eq!(chunk(r#"{"choices":[{"finish_reason":"stop"}]}"#).stop_reason, Some(StopReason::Stop));
+		assert_eq!(
+			chunk(r#"{"choices":[{"finish_reason":"stop"}]}"#).stop_reason,
+			Some(StopReason::Stop)
+		);
 		assert_eq!(
 			chunk(r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#).stop_reason,
 			Some(StopReason::ToolUse)
 		);
 		assert_eq!(
-			chunk(r#"{"choices":[{"delta":null,"message":null,"finish_reason":"length"}]}"#).stop_reason,
+			chunk(r#"{"choices":[{"delta":null,"message":null,"finish_reason":"length"}]}"#)
+				.stop_reason,
 			Some(StopReason::Length)
 		);
 		// Empty-string finish folds to the unknown-reason error branch.
@@ -1075,14 +1095,29 @@ mod parser_tests {
 			Some(StopReason::Error)
 		);
 		// Non-string finish folds like `as_str`: no reason.
-		assert_eq!(chunk(r#"{"choices":[{"delta":{"content":"x"},"finish_reason":3}]}"#).stop_reason, None);
+		assert_eq!(
+			chunk(r#"{"choices":[{"delta":{"content":"x"},"finish_reason":3}]}"#).stop_reason,
+			None
+		);
 	}
 
 	#[test]
 	fn usage_only_null_choices_and_skipped_frames() {
-		assert!(chunk(r#"{"usage":{"prompt_tokens":3,"completion_tokens":2}}"#).usage.is_some());
-		assert!(chunk(r#"{"choices":null,"usage":{"prompt_tokens":3,"completion_tokens":2}}"#).usage.is_some());
-		assert!(chunk(r#"{"choices":null,"usage":{"total_tokens":3}}"#).usage.is_none());
+		assert!(
+			chunk(r#"{"usage":{"prompt_tokens":3,"completion_tokens":2}}"#)
+				.usage
+				.is_some()
+		);
+		assert!(
+			chunk(r#"{"choices":null,"usage":{"prompt_tokens":3,"completion_tokens":2}}"#)
+				.usage
+				.is_some()
+		);
+		assert!(
+			chunk(r#"{"choices":null,"usage":{"total_tokens":3}}"#)
+				.usage
+				.is_none()
+		);
 		assert!(parse_sse_data("{}").is_none(), "empty ping is skipped");
 		assert!(parse_sse_data(r#"{"unexpected":true}"#).is_none(), "unknown frame is skipped");
 		let parsed = chunk(r#"{"choices":[]}"#);
@@ -1092,7 +1127,9 @@ mod parser_tests {
 
 	#[test]
 	fn embedded_error_frames() {
-		assert!(frame_error(r#"{"error":{"message":"boom","type":"server_error"}}"#).contains("boom"));
+		assert!(
+			frame_error(r#"{"error":{"message":"boom","type":"server_error"}}"#).contains("boom")
+		);
 		// Error plus choices: content parses, error rides along.
 		let parsed = chunk(r#"{"error":{"message":"boom"},"choices":[{"delta":{"content":"hi"}}]}"#);
 		assert_eq!(parsed.content.as_deref(), Some("hi"));
@@ -1104,7 +1141,9 @@ mod parser_tests {
 	fn structural_frames_keep_exact_errors() {
 		// Non-object choice after the primary is never inspected.
 		assert_eq!(
-			chunk(r#"{"choices":[{"index":0,"delta":{"content":"hi"}},7]}"#).content.as_deref(),
+			chunk(r#"{"choices":[{"index":0,"delta":{"content":"hi"}},7]}"#)
+				.content
+				.as_deref(),
 			Some("hi")
 		);
 		assert_eq!(frame_error(r#"[{"delta":1}]"#), "router SSE frame must be a JSON object");
@@ -1140,20 +1179,23 @@ mod parser_tests {
 		)
 		.expect("chunk");
 		assert_eq!(chunk.content.as_deref(), Some("a"));
+		assert_eq!(chunk.tool_call_deltas[0].arguments_object, Some(json!({"p": 1})));
 		assert_eq!(
-			chunk.tool_call_deltas[0].arguments_object,
-			Some(json!({"p": 1}))
-		);
-		assert_eq!(
-			parse_completion_json(br#"{"choices":null}"#).expect_err("error").message,
+			parse_completion_json(br#"{"choices":null}"#)
+				.expect_err("error")
+				.message,
 			"router choices must be an array"
 		);
 		assert_eq!(
-			parse_completion_json(br#"{"choices":[]}"#).expect_err("error").message,
+			parse_completion_json(br#"{"choices":[]}"#)
+				.expect_err("error")
+				.message,
 			"router returned a completion without choices"
 		);
 		assert_eq!(
-			parse_completion_json(br#"{"message":"upstream error"}"#).expect_err("error").message,
+			parse_completion_json(br#"{"message":"upstream error"}"#)
+				.expect_err("error")
+				.message,
 			"provider error: upstream error"
 		);
 		assert!(
@@ -1163,8 +1205,10 @@ mod parser_tests {
 				.contains("boom")
 		);
 		// Numeric message content is dropped, not an error.
-		let chunk = parse_completion_json(br#"{"choices":[{"message":{"content":9},"finish_reason":"stop"}]}"#)
-			.expect("chunk");
+		let chunk = parse_completion_json(
+			br#"{"choices":[{"message":{"content":9},"finish_reason":"stop"}]}"#,
+		)
+		.expect("chunk");
 		assert_eq!(chunk.content, None);
 		assert!(chunk.is_done);
 	}

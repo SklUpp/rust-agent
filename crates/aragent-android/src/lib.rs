@@ -4,9 +4,9 @@
 	allow(clippy::unwrap_used, clippy::expect_used, reason = "tests assert on known-good fixtures")
 )]
 
-pub(crate) mod atomic_write;
 pub mod approval;
 pub mod ask;
+pub(crate) mod atomic_write;
 pub mod bridge;
 pub mod eval_kernel;
 pub mod file_search;

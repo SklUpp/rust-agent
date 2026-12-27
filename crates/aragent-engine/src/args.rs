@@ -134,12 +134,12 @@ pub(crate) fn required_present_str<'a>(args: &'a Value, key: &str) -> Result<&'a
 pub(crate) fn resolve_patch_input(args: &Value) -> Result<&str> {
 	ensure_only_keys(args, &["input", "patch"])?;
 	match (args.get("input"), args.get("patch")) {
-		(Some(_), Some(_)) => Err(ApiError::invalid_request(
-			"provide either input or patch, not both",
-		)),
-		(None, None) => Err(ApiError::invalid_request(
-			"provide either input or patch with the patch envelope",
-		)),
+		(Some(_), Some(_)) => {
+			Err(ApiError::invalid_request("provide either input or patch, not both"))
+		},
+		(None, None) => {
+			Err(ApiError::invalid_request("provide either input or patch with the patch envelope"))
+		},
 		(Some(value), None) => value
 			.as_str()
 			.ok_or_else(|| ApiError::invalid_request("missing string argument: input")),
@@ -157,9 +157,7 @@ pub(crate) fn optional_usize(args: &Value, key: &str) -> Result<Option<usize>> {
 				usize::try_from(number)
 					.map(Some)
 					.map_err(|_| ApiError::invalid_request(format!("{key} is out of range")))
-			} else if let Some(number) =
-				value.as_f64().filter(|n| n.is_finite() && *n >= 0.0)
-			{
+			} else if let Some(number) = value.as_f64().filter(|n| n.is_finite() && *n >= 0.0) {
 				// Providers sometimes emit integral floats (10.0); OMP floors.
 				let floored = number.floor();
 				if floored > usize::MAX as f64 {
@@ -168,9 +166,7 @@ pub(crate) fn optional_usize(args: &Value, key: &str) -> Result<Option<usize>> {
 					Ok(Some(floored as usize))
 				}
 			} else {
-				Err(ApiError::invalid_request(format!(
-					"{key} must be a non-negative integer"
-				)))
+				Err(ApiError::invalid_request(format!("{key} must be a non-negative integer")))
 			}
 		},
 	}
@@ -343,7 +339,8 @@ pub(crate) fn truncate_head(text: &str, max: usize) -> (String, bool) {
 		shown_lines = 1;
 	}
 	out.push_str(&format!(
-		"\n… [truncated: showing {shown_lines} of {total_lines} lines ({total_bytes} bytes); use offset/limit or a narrower path]"
+		"\n… [truncated: showing {shown_lines} of {total_lines} lines ({total_bytes} bytes); use \
+		 offset/limit or a narrower path]"
 	));
 	(out, true)
 }
@@ -358,7 +355,10 @@ mod truncate_head_tests {
 		assert_eq!(text, "a\nb");
 		assert!(!truncated);
 
-		let many = (0..100).map(|i| format!("line{i}")).collect::<Vec<_>>().join("\n");
+		let many = (0..100)
+			.map(|i| format!("line{i}"))
+			.collect::<Vec<_>>()
+			.join("\n");
 		let (text, truncated) = truncate_head(&many, 50);
 		assert!(truncated);
 		assert!(text.starts_with("line0\n"), "head kept: {text:.60}");

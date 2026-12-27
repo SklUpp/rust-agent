@@ -7,8 +7,6 @@ use std::{
 	},
 };
 
-use crate::io_error;
-use crate::paths::{ContainError, ContainedRoot};
 use aragent_engine::{
 	ApiError, CancelSignal, ErrorCode, Result, Shell, ShellOutput, ShellProgressCallback,
 	is_cancelled, wait_cancelled,
@@ -19,9 +17,15 @@ use pi_shell::{
 	cancel::{AbortReason, CancelToken},
 };
 
+use crate::{
+	io_error,
+	paths::{ContainError, ContainedRoot},
+};
+
 const MIN_TIMEOUT_MS: u64 = 1;
 
-/// Thin persistent-shell adapter over `pi_shell::Shell` (brush from OMP/Aragent).
+/// Thin persistent-shell adapter over `pi_shell::Shell` (brush from
+/// OMP/Aragent).
 ///
 /// One instance owns one persistent session for one workspace: `cd`, exported
 /// variables, and shell functions survive between calls. Ambient environment is
@@ -31,15 +35,15 @@ const MIN_TIMEOUT_MS: u64 = 1;
 /// — see `PythonProvisioning` in the agent app), so API keys and other host
 /// secrets never leak into the shell.
 pub struct PiShellAdapter {
-	shell: Arc<pi_shell::Shell>,
-	contained: ContainedRoot,
-	timeout_ms: u32,
+	shell:            Arc<pi_shell::Shell>,
+	contained:        ContainedRoot,
+	timeout_ms:       u32,
 	max_output_bytes: usize,
-	initialized: AtomicBool,
+	initialized:      AtomicBool,
 	/// Absolute `python3` resolved once at construction from the host
 	/// process environment (see `resolve_python3`); `None` falls back
 	/// to legacy PATH resolution in the shell.
-	python3_path: Option<PathBuf>,
+	python3_path:     Option<PathBuf>,
 }
 
 impl PiShellAdapter {
@@ -66,9 +70,9 @@ impl PiShellAdapter {
 		}
 
 		let shell = pi_shell::Shell::new(Some(ShellOptions {
-			session_env: Some(session_env),
+			session_env:   Some(session_env),
 			snapshot_path: None,
-			minimizer: None,
+			minimizer:     None,
 		}));
 		let timeout_ms = u32::try_from(timeout_ms.max(MIN_TIMEOUT_MS)).unwrap_or(u32::MAX);
 		Ok(Self {
@@ -282,9 +286,9 @@ impl Shell for PiShellAdapter {
 		});
 
 		let options = ShellRunOptions {
-			command: command.to_string(),
-			cwd: pin_cwd,
-			env: None,
+			command:    command.to_string(),
+			cwd:        pin_cwd,
+			env:        None,
 			timeout_ms: Some(timeout_ms),
 		};
 		let outcome = self.shell.run(options, Some(tx), cancel_token).await;
@@ -342,7 +346,7 @@ impl Shell for PiShellAdapter {
 const BOUNDED_TEXT_CHUNK_BYTES: usize = 8 * 1024;
 
 struct TextChunk {
-	text: String,
+	text:  String,
 	start: usize,
 }
 
@@ -369,10 +373,10 @@ impl TextChunk {
 /// deque of bounded UTF-8 chunks so continuous pushes never shift the whole
 /// retained tail.
 struct BoundedText {
-	chunks: VecDeque<TextChunk>,
-	len: usize,
+	chunks:  VecDeque<TextChunk>,
+	len:     usize,
 	dropped: usize,
-	cap: usize,
+	cap:     usize,
 }
 
 impl BoundedText {
@@ -522,9 +526,11 @@ fn floor_char_boundary(text: &str, mut index: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-	use super::*;
 	use std::time::Duration;
+
 	use tokio::sync::{oneshot, watch};
+
+	use super::*;
 
 	fn temp_workspace() -> PathBuf {
 		std::env::temp_dir().join(format!("aragent-shell-{}", aragent_engine::unique_id("t")))

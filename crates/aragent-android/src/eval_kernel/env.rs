@@ -90,8 +90,7 @@ const PY_PREFIXES: &[&str] = &["LC_", "XDG_", "PI_"];
 /// `SECRET_PATTERN` rejects secret-shaped names even under an allow
 /// prefix, and finally allow prefixes admit version-manager layout variables.
 pub fn filter_env(env: &HashMap<String, String>) -> HashMap<String, String> {
-	let allow: HashSet<&str> =
-		COMMON_ALLOW.iter().chain(PY_ALLOW).copied().collect();
+	let allow: HashSet<&str> = COMMON_ALLOW.iter().chain(PY_ALLOW).copied().collect();
 	let deny: HashSet<&str> = SHARED_DENY.iter().copied().collect();
 	let regex = secret_regex();
 
@@ -121,7 +120,9 @@ pub fn filter_env(env: &HashMap<String, String>) -> HashMap<String, String> {
 /// filter; API keys and other host secrets never cross.
 pub fn kernel_env(workspace: &Path, tmp_dir: &Path) -> HashMap<String, String> {
 	let host_env: HashMap<String, String> = std::env::vars_os()
-		.map(|(key, value)| (key.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()))
+		.map(|(key, value)| {
+			(key.to_string_lossy().into_owned(), value.to_string_lossy().into_owned())
+		})
 		.collect();
 	let mut env = filter_env(&host_env);
 	env.insert("HOME".to_string(), workspace.to_string_lossy().into_owned());
@@ -134,9 +135,9 @@ pub fn kernel_env(workspace: &Path, tmp_dir: &Path) -> HashMap<String, String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterpreterRuntime {
 	pub program: PathBuf,
-	pub env: HashMap<String, String>,
+	pub env:     HashMap<String, String>,
 	/// Label used in prerequisite errors.
-	pub label: String,
+	pub label:   String,
 }
 
 impl InterpreterRuntime {
@@ -151,7 +152,10 @@ mod tests {
 	use super::*;
 
 	fn env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
-		pairs.iter().map(|(key, value)| ((*key).to_string(), (*value).to_string())).collect()
+		pairs
+			.iter()
+			.map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+			.collect()
 	}
 
 	#[test]
