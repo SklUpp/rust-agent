@@ -60,6 +60,8 @@ class AgentService : Service() {
                     .onFailure { Log.e(TAG, "pre-init shutdown failed", it) }
                 runCatching { PythonProvisioning.provision(this@AgentService.applicationContext) }
                     .onFailure { Log.e(TAG, "bundled Python provisioning failed", it) }
+                runCatching { GitProvisioning.provision(this@AgentService.applicationContext) }
+                    .onFailure { Log.e(TAG, "bundled git provisioning failed", it) }
                 val result = runCatching {
                     val totalMemMb = runCatching { deviceTotalMemMb(applicationContext) }.getOrDefault(0L)
                     AgentNative.initRuntime(sessionsDir, workspaceDir, routerUrl, apiKey, totalMemMb)

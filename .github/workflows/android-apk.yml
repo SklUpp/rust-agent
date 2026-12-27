@@ -465,6 +465,78 @@ jobs:
           name: android-python-stdlib
           path: android/agent-app/src/main/assets/python314.zip
           if-no-files-found: error
+
+  build-native-git:
+    name: Build native bionic git (D83)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Load shared toolchain versions
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r key value || [ -n "$key" ]; do
+            case "$key" in ''|'#'*) continue ;; esac
+            value="${value%$'\r'}"
+            value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
+            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+          done < .github/versions.env
+      - name: Install NDK ${{ env.NDK_VERSION }}
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+      - name: Cache native git sources
+        uses: actions/cache@v6
+        with:
+          path: .cache/native-git
+          key: ${{ runner.os }}-native-git-${{ env.GIT_VERSION }}-${{ env.GIT_CURL_VERSION }}-${{ env.GIT_MBEDTLS_VERSION }}-${{ env.GIT_ZLIB_VERSION }}-${{ env.GIT_CA_BUNDLE_DATE }}-v1
+      - name: Build native git ELFs and CA bundle
+        env:
+          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          ./scripts/build-native-git.sh
+      - name: Assert 16 KB alignment and bionic-only NEEDED
+        env:
+          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          READELF="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          JNI="android/agent-app/src/main/jniLibs/arm64-v8a"
+          test -s "$JNI/libaragent_git.so"
+          test -s "$JNI/libaragent_git_https.so"
+          test -s android/agent-app/src/main/assets/cacert.pem
+          .github/scripts/check-16kb-elf.sh "$READELF" \
+            "$JNI/libaragent_git.so" "$JNI/libaragent_git_https.so"
+          allowed=" libc.so libdl.so libm.so liblog.so "
+          for elf in "$JNI/libaragent_git.so" "$JNI/libaragent_git_https.so"; do
+            needed="$("$READELF" -d "$elf" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')"
+            test -n "$needed" || { echo "FAIL: $elf has no NEEDED entries"; exit 1; }
+            while IFS= read -r lib; do
+              [ -n "$lib" ] || continue
+              case "$allowed" in
+                *" $lib "*) ;;
+                *) echo "FAIL: $elf needs non-bionic library $lib"; exit 1 ;;
+              esac
+            done <<<"$needed"
+            echo "OK: $elf NEEDED is bionic-only"
+          done
+      - name: Upload native git libraries
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-native-git
+          path: |
+            android/agent-app/src/main/jniLibs/arm64-v8a/libaragent_git.so
+            android/agent-app/src/main/jniLibs/arm64-v8a/libaragent_git_https.so
+          if-no-files-found: error
+      - name: Upload Git CA bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-git-cacert
+          path: android/agent-app/src/main/assets/cacert.pem
+          if-no-files-found: error
+
   license-audit:
     name: License policy and APK notices (D83)
     runs-on: ubuntu-24.04
@@ -522,6 +594,37 @@ jobs:
             -o target/about/quickjs-ng-LICENSE.txt
           test -s target/about/python-LICENSE.txt
           test -s target/about/quickjs-ng-LICENSE.txt
+      - name: Fetch bundled native git licenses
+        run: |
+          set -euo pipefail
+          mkdir -p target/about
+          curl_tag="curl-$(printf '%s' "$GIT_CURL_VERSION" | tr . _)"
+          curl -fsSL --retry 3 --retry-delay 5 \
+            "https://raw.githubusercontent.com/git/git/v${GIT_VERSION}/COPYING" \
+            -o target/about/git-COPYING.txt
+          curl -fsSL --retry 3 --retry-delay 5 \
+            "https://raw.githubusercontent.com/curl/curl/${curl_tag}/COPYING" \
+            -o target/about/curl-COPYING.txt
+          curl -fsSL --retry 3 --retry-delay 5 \
+            "https://raw.githubusercontent.com/Mbed-TLS/mbedtls/mbedtls-${GIT_MBEDTLS_VERSION}/LICENSE" \
+            -o target/about/mbedtls-LICENSE.txt
+          curl -fsSL --retry 3 --retry-delay 5 \
+            "https://raw.githubusercontent.com/madler/zlib/v${GIT_ZLIB_VERSION}/LICENSE" \
+            -o target/about/zlib-LICENSE.txt
+          curl -fsSL --retry 3 --retry-delay 5 \
+            "https://curl.se/ca/cacert-${GIT_CA_BUNDLE_DATE}.pem" \
+            -o target/about/cacert.pem
+          curl -fsSL --retry 3 --retry-delay 5 \
+            https://www.mozilla.org/media/MPL/2.0/index.txt \
+            -o target/about/mpl-2.0.txt
+          test -s target/about/git-COPYING.txt
+          test -s target/about/curl-COPYING.txt
+          test -s target/about/mbedtls-LICENSE.txt
+          test -s target/about/zlib-LICENSE.txt
+          test -s target/about/cacert.pem
+          test -s target/about/mpl-2.0.txt
+          printf '%s  %s\n' "$GIT_CA_BUNDLE_SHA256" target/about/cacert.pem \
+            | sha256sum -c -
       - name: Prepare patched CLIProxyAPI source
         run: ./router-android/scripts/prepare-cpa.sh
       - name: Verify Go modules and collect manifest
@@ -567,12 +670,19 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           import json
+          import os
           from pathlib import Path
 
           data = json.loads(Path("target/about/licenses.json").read_text(encoding="utf-8"))
           out = Path("THIRD-PARTY-NOTICES.apk.txt")
           overview = data.get("overview", [])
           licenses = data.get("licenses", [])
+
+          git_version = os.environ["GIT_VERSION"]
+          git_curl_version = os.environ["GIT_CURL_VERSION"]
+          git_mbedtls_version = os.environ["GIT_MBEDTLS_VERSION"]
+          git_zlib_version = os.environ["GIT_ZLIB_VERSION"]
+          git_ca_bundle_date = os.environ["GIT_CA_BUNDLE_DATE"]
 
           lines = []
 
@@ -618,6 +728,38 @@ jobs:
 
           rule("Bundled QuickJS-NG v0.18.0: MIT (target/about/quickjs-ng-LICENSE.txt)")
           lines.append(read("target/about/quickjs-ng-LICENSE.txt"))
+
+          rule(
+              f"Bundled native git {git_version}: GPL-2.0 "
+              "(separate executable; scripts/build-native-git.sh)"
+          )
+          lines.append(read("target/about/git-COPYING.txt"))
+
+          rule(f"Bundled libcurl {git_curl_version}: curl License (target/about/curl-COPYING.txt)")
+          lines.append(read("target/about/curl-COPYING.txt"))
+
+          rule(
+              f"Bundled Mbed TLS {git_mbedtls_version}: Apache-2.0 "
+              "(dual Apache-2.0 OR GPL-2.0-or-later; Apache-2.0 selected)"
+          )
+          lines.append(read("target/about/mbedtls-LICENSE.txt"))
+
+          rule(f"Bundled zlib {git_zlib_version}: Zlib (target/about/zlib-LICENSE.txt)")
+          lines.append(read("target/about/zlib-LICENSE.txt"))
+
+          ca_bundle_header = []
+          for ca_line in read("target/about/cacert.pem").splitlines():
+              if ca_line.startswith("##"):
+                  ca_bundle_header.append(ca_line.removeprefix("##").lstrip())
+              elif ca_bundle_header:
+                  break
+          rule(
+              f"Bundled CA bundle (curl.se cacert-{git_ca_bundle_date}, MPL-2.0): "
+              "Mozilla CA root certificates"
+          )
+          lines.append("\n".join(ca_bundle_header))
+          lines.append("")
+          lines.append(read("target/about/mpl-2.0.txt"))
 
           # `go list -deps -json .` emits a stream of package objects, not an
           # array; every linked module appears as `.Module`, so dedupe by Path.
@@ -798,6 +940,16 @@ jobs:
           grep -q 'Bundled CPython 3.14.11 for Android: PSF-2.0' THIRD-PARTY-NOTICES.apk.txt
           grep -qi 'Python Software Foundation' THIRD-PARTY-NOTICES.apk.txt
           grep -q 'Bundled QuickJS-NG v0.18.0: MIT' THIRD-PARTY-NOTICES.apk.txt
+          grep -q "Bundled native git ${GIT_VERSION}: GPL-2.0" THIRD-PARTY-NOTICES.apk.txt
+          grep -q 'GNU GENERAL PUBLIC LICENSE' THIRD-PARTY-NOTICES.apk.txt
+          grep -q "Bundled libcurl ${GIT_CURL_VERSION}: curl License" THIRD-PARTY-NOTICES.apk.txt
+          grep -q 'COPYRIGHT AND PERMISSION NOTICE' THIRD-PARTY-NOTICES.apk.txt
+          grep -q "Bundled Mbed TLS ${GIT_MBEDTLS_VERSION}: Apache-2.0" THIRD-PARTY-NOTICES.apk.txt
+          grep -q 'Apache License' THIRD-PARTY-NOTICES.apk.txt
+          grep -q "Bundled zlib ${GIT_ZLIB_VERSION}: Zlib" THIRD-PARTY-NOTICES.apk.txt
+          grep -q 'Jean-loup Gailly' THIRD-PARTY-NOTICES.apk.txt
+          grep -q "Bundled CA bundle (curl.se cacert-${GIT_CA_BUNDLE_DATE}, MPL-2.0)" THIRD-PARTY-NOTICES.apk.txt
+          grep -q 'Mozilla Public License Version 2.0' THIRD-PARTY-NOTICES.apk.txt
       - name: Upload APK third-party notices
         uses: actions/upload-artifact@v7
         with:
@@ -883,7 +1035,7 @@ jobs:
 
   agent-apk:
     name: Build Aragent APK
-    needs: [agent-engine-tests, router-android, build-native-eval, android-unit-tests]
+    needs: [agent-engine-tests, router-android, build-native-eval, build-native-git, android-unit-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -980,6 +1132,16 @@ jobs:
         with:
           name: android-python-stdlib
           path: native-eval-libs/python-stdlib
+      - name: Download native git libraries
+        uses: actions/download-artifact@v8
+        with:
+          name: android-native-git
+          path: native-git-libs
+      - name: Download Git CA bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: android-git-cacert
+          path: native-git-libs/cacert
       - name: Assemble release APK
         run: |
           set -euo pipefail
@@ -995,10 +1157,20 @@ jobs:
             -exec cp -f {} "$jnilibs/" \;
           test -s "$jnilibs/libaragent_py.so"
           test -s "$jnilibs/libpython3.14.so"
+          # Native bionic git (D83): separate executable + HTTPS helper, plus
+          # the pinned CA bundle extracted by GitProvisioning.
+          cp native-git-libs/libaragent_git.so "$jnilibs/libaragent_git.so"
+          cp native-git-libs/libaragent_git_https.so "$jnilibs/libaragent_git_https.so"
+          test -s "$jnilibs/libaragent_git.so"
+          test -s "$jnilibs/libaragent_git_https.so"
           mkdir -p android/agent-app/src/main/assets
           cp native-eval-libs/python-stdlib/python314.zip \
             android/agent-app/src/main/assets/python314.zip
+          cp native-git-libs/cacert/cacert.pem \
+            android/agent-app/src/main/assets/cacert.pem
+          test -s android/agent-app/src/main/assets/cacert.pem
           chmod 0755 "$jnilibs/libaragent_py.so" "$jnilibs/libaragent_qjs.so"
+          chmod 0755 "$jnilibs/libaragent_git.so" "$jnilibs/libaragent_git_https.so"
           chmod 0755 "$jnilibs/libaragent_android.so" "$jnilibs/librouter.so"
           chmod +x android/gradlew
           cd android
@@ -1017,7 +1189,10 @@ jobs:
               lib/arm64-v8a/libaragent_py.so \
               lib/arm64-v8a/libaragent_qjs.so \
               lib/arm64-v8a/libpython3.14.so \
+              lib/arm64-v8a/libaragent_git.so \
+              lib/arm64-v8a/libaragent_git_https.so \
               assets/python314.zip \
+              assets/cacert.pem \
               classes.dex; do
               grep -qF "$entry" <<<"$listing" \
                 || { echo "FAIL: $APK missing $entry"; exit 1; }
