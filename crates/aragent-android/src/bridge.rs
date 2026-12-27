@@ -66,7 +66,7 @@ enum Admission {
 }
 
 struct EventQueueState {
-	queue: VecDeque<String>,
+	queue:  VecDeque<String>,
 	closed: bool,
 }
 
@@ -138,7 +138,7 @@ impl EventQueue {
 }
 
 struct ChannelSink {
-	queue: Arc<EventQueue>,
+	queue:   Arc<EventQueue>,
 	/// Events dropped because the bounded queue was at the caller's
 	/// watermark, awaiting exactly one `bridge.overflow` marker at
 	/// the next drain that reaches an empty queue (see
@@ -221,7 +221,7 @@ fn parcel_cost(event: &str) -> usize {
 
 /// One capped drain of the event channel.
 pub struct EventBatch {
-	pub events: Vec<String>,
+	pub events:   Vec<String>,
 	/// True when more events remain queued after this batch; the caller
 	/// should drain again immediately instead of sleeping.
 	pub has_more: bool,
@@ -230,11 +230,11 @@ pub struct EventBatch {
 /// Shared event queue plus a one-event lookahead, so the batch cap can stop
 /// *before* an event that would overflow it without dropping it.
 struct EventDrain {
-	queue: Arc<EventQueue>,
-	pending: Option<String>,
+	queue:            Arc<EventQueue>,
+	pending:          Option<String>,
 	cap_parcel_bytes: usize,
 	/// Overflow drops counted by the sink (`ChannelSink::dropped`).
-	dropped: Arc<AtomicU64>,
+	dropped:          Arc<AtomicU64>,
 	/// Overflow marker held behind every queued real event; drained
 	/// only once the queue is empty (see `next_event`).
 	overflow_pending: Option<String>,
@@ -298,8 +298,7 @@ impl EventDrain {
 				let marker = overflow_marker(dropped);
 				let cost = parcel_cost(&marker);
 				if self.pending.is_none()
-					&& (events.is_empty()
-						|| parcel_bytes.saturating_add(cost) <= self.cap_parcel_bytes)
+					&& (events.is_empty() || parcel_bytes.saturating_add(cost) <= self.cap_parcel_bytes)
 				{
 					parcel_bytes = parcel_bytes.saturating_add(cost);
 					events.push(marker);
@@ -333,14 +332,15 @@ mod ram_profile_tests {
 
 #[cfg(test)]
 mod event_batch_tests {
-	use super::{
-		Admission, CONTROL_EVENT_RESERVE, EVENT_CHANNEL_CAP, EventBatch, EventDrain, EventQueue,
-		MAX_EVENT_BATCH_PARCEL_BYTES, NORMAL_EVENT_LIMIT,
-	};
 	use std::sync::{
 		Arc,
 		atomic::{AtomicU64, Ordering},
 		mpsc,
+	};
+
+	use super::{
+		Admission, CONTROL_EVENT_RESERVE, EVENT_CHANNEL_CAP, EventBatch, EventDrain, EventQueue,
+		MAX_EVENT_BATCH_PARCEL_BYTES, NORMAL_EVENT_LIMIT,
 	};
 
 	fn drain_with(payloads: Vec<String>, cap: usize) -> EventDrain {
@@ -440,11 +440,11 @@ mod event_batch_tests {
 		aragent_engine::AgentEvent::ApprovalRequested {
 			request_id: "r1".to_string(),
 			session_id: "s".to_string(),
-			call_id: "c1".to_string(),
-			tool: "bash".to_string(),
-			summary: "run".to_string(),
-			arguments: Default::default(),
-			ts: None,
+			call_id:    "c1".to_string(),
+			tool:       "bash".to_string(),
+			summary:    "run".to_string(),
+			arguments:  Default::default(),
+			ts:         None,
 		}
 	}
 
@@ -452,21 +452,21 @@ mod event_batch_tests {
 		aragent_engine::AgentEvent::AskRequested {
 			request_id: "r2".to_string(),
 			session_id: "s".to_string(),
-			call_id: "c2".to_string(),
-			questions: Vec::new(),
-			ts: None,
+			call_id:    "c2".to_string(),
+			questions:  Vec::new(),
+			ts:         None,
 		}
 	}
 
 	fn turn_finished_event() -> aragent_engine::AgentEvent {
 		aragent_engine::AgentEvent::TurnFinished {
 			session_id: "s".to_string(),
-			seq: 9,
-			ts: 123,
-			turn_id: "t1".to_string(),
-			status: aragent_engine::TurnStatus::Completed,
-			error: None,
-			reason: None,
+			seq:        9,
+			ts:         123,
+			turn_id:    "t1".to_string(),
+			status:     aragent_engine::TurnStatus::Completed,
+			error:      None,
+			reason:     None,
 		}
 	}
 
@@ -478,8 +478,9 @@ mod event_batch_tests {
 
 	#[test]
 	fn emit_past_normal_watermark_drops_and_counts_without_blocking() {
-		use aragent_engine::EventSink as _;
 		use std::time::Duration;
+
+		use aragent_engine::EventSink as _;
 
 		let queue = Arc::new(EventQueue::new());
 		fill_normal_watermark(&queue);
@@ -490,7 +491,7 @@ mod event_batch_tests {
 			for _ in 0..6 {
 				sink.emit(aragent_engine::AgentEvent::TurnStarted {
 					session_id: "s".to_string(),
-					turn_id: "t".to_string(),
+					turn_id:    "t".to_string(),
 				});
 			}
 			let _ = done_tx.send(());
@@ -519,7 +520,7 @@ mod event_batch_tests {
 		// Ordinary events still count drops while the reserve is in use.
 		sink.emit(aragent_engine::AgentEvent::TurnStarted {
 			session_id: "s".to_string(),
-			turn_id: "t".to_string(),
+			turn_id:    "t".to_string(),
 		});
 		assert_eq!(dropped.load(Ordering::SeqCst), 1);
 
@@ -551,12 +552,12 @@ mod event_batch_tests {
 		let sink = super::ChannelSink { queue: Arc::clone(&queue), dropped };
 		sink.emit(aragent_engine::AgentEvent::TurnStarted {
 			session_id: "s".to_string(),
-			turn_id: "t1".to_string(),
+			turn_id:    "t1".to_string(),
 		});
 		sink.emit(turn_finished_event());
 		sink.emit(aragent_engine::AgentEvent::TurnStarted {
 			session_id: "s".to_string(),
-			turn_id: "t2".to_string(),
+			turn_id:    "t2".to_string(),
 		});
 		let first = queue.pop_front().expect("turn.started queued");
 		let finished = queue.pop_front().expect("turn.finished queued");
@@ -584,7 +585,7 @@ mod event_batch_tests {
 		assert!(queue.pop_front().is_some(), "drain one event frees a slot");
 		sink.emit(aragent_engine::AgentEvent::TurnStarted {
 			session_id: "s".to_string(),
-			turn_id: "t".to_string(),
+			turn_id:    "t".to_string(),
 		});
 		assert_eq!(dropped.load(Ordering::SeqCst), 2, "ordinary emit still reserve-guarded");
 		sink.emit(turn_finished_event());
@@ -602,7 +603,7 @@ mod event_batch_tests {
 		queue.close();
 		sink.emit(aragent_engine::AgentEvent::TurnStarted {
 			session_id: "s".to_string(),
-			turn_id: "t".to_string(),
+			turn_id:    "t".to_string(),
 		});
 		sink.emit(approval_event());
 		assert_eq!(dropped.load(Ordering::SeqCst), 0, "shutdown drops are not overflow drops");
@@ -619,11 +620,7 @@ mod event_batch_tests {
 		let batch = drain.drain_batch();
 		assert_eq!(batch.events.len(), 2);
 		assert_eq!(batch.events[0], "x");
-		assert!(
-			batch.events[1].contains(r#""type":"bridge.overflow""#),
-			"{}",
-			batch.events[1]
-		);
+		assert!(batch.events[1].contains(r#""type":"bridge.overflow""#), "{}", batch.events[1]);
 		assert!(batch.events[1].contains(r#""dropped":3"#), "{}", batch.events[1]);
 		assert!(!batch.has_more);
 		let again = drain.drain_batch();
@@ -693,27 +690,31 @@ struct HostRamProfile {
 }
 
 impl HostRamProfile {
-	const LOW: Self = Self {
-		snapshot_cap_bytes:    aragent_engine::DEFAULT_SNAPSHOT_CAP_BYTES,
-		max_cached_workspaces: LOW_RAM_MAX_CACHED_WORKSPACES,
-	};
 	const HIGH: Self = Self {
 		snapshot_cap_bytes:    HIGH_RAM_SNAPSHOT_CAP_BYTES,
 		max_cached_workspaces: HIGH_RAM_MAX_CACHED_WORKSPACES,
 	};
+	const LOW: Self = Self {
+		snapshot_cap_bytes:    aragent_engine::DEFAULT_SNAPSHOT_CAP_BYTES,
+		max_cached_workspaces: LOW_RAM_MAX_CACHED_WORKSPACES,
+	};
 
 	fn from_total_mem_mb(total_mem_mb: u64) -> Self {
-		if total_mem_mb >= HIGH_RAM_THRESHOLD_MB { Self::HIGH } else { Self::LOW }
+		if total_mem_mb >= HIGH_RAM_THRESHOLD_MB {
+			Self::HIGH
+		} else {
+			Self::LOW
+		}
 	}
 }
 
 /// Testable host boundary with no Android dependencies.
 pub struct Bridge {
-	runtime: tokio::runtime::Runtime,
-	host: Arc<AppHost>,
+	runtime:  tokio::runtime::Runtime,
+	host:     Arc<AppHost>,
 	approval: Arc<ApprovalQueue>,
-	ask: Arc<AskQueue>,
-	events: Mutex<EventDrain>,
+	ask:      Arc<AskQueue>,
+	events:   Mutex<EventDrain>,
 }
 
 impl Bridge {

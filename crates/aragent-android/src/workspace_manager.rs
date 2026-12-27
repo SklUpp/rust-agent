@@ -29,8 +29,8 @@ use aragent_engine::{
 use async_trait::async_trait;
 
 use crate::{
-	eval_kernel::AndroidEvalKernel, file_search::WalkerFileSearch, io_error,
-	paths::ContainedRoot, shell::PiShellAdapter, workspace::AppPrivateWorkspace,
+	eval_kernel::AndroidEvalKernel, file_search::WalkerFileSearch, io_error, paths::ContainedRoot,
+	shell::PiShellAdapter, workspace::AppPrivateWorkspace,
 };
 
 /// Shell timeout the bridge has always used for the seeded workspace
@@ -44,11 +44,11 @@ fn unsupported_workspace() -> ApiError {
 fn clone_bundle(bundle: &WorkspaceBundle) -> WorkspaceBundle {
 	WorkspaceBundle {
 		workspace_id: bundle.workspace_id.clone(),
-		workspace: Arc::clone(&bundle.workspace),
-		shell: Arc::clone(&bundle.shell),
-		file_search: Arc::clone(&bundle.file_search),
-		eval_kernel: bundle.eval_kernel.clone(),
-		git: Arc::clone(&bundle.git),
+		workspace:    Arc::clone(&bundle.workspace),
+		shell:        Arc::clone(&bundle.shell),
+		file_search:  Arc::clone(&bundle.file_search),
+		eval_kernel:  bundle.eval_kernel.clone(),
+		git:          Arc::clone(&bundle.git),
 	}
 }
 
@@ -67,11 +67,8 @@ fn build_bundle(
 		.root()
 		.map(|path| path.to_string_lossy().into_owned())
 		.unwrap_or_else(|| root.to_string_lossy().into_owned());
-	let shell_adapter = Arc::new(PiShellAdapter::new(
-		root.to_path_buf(),
-		SHELL_TIMEOUT_MS,
-		max_output_bytes,
-	)?);
+	let shell_adapter =
+		Arc::new(PiShellAdapter::new(root.to_path_buf(), SHELL_TIMEOUT_MS, max_output_bytes)?);
 	let eval_python = shell_adapter.resolved_python().map(Path::to_path_buf);
 	let shell: Arc<dyn Shell> = shell_adapter;
 	let file_search: Arc<dyn FileSearch> = Arc::new(WalkerFileSearch::new(root.to_path_buf())?);
@@ -93,7 +90,10 @@ fn canonical_registered_root(root: &Path) -> Result<PathBuf> {
 		return Err(unsupported_workspace());
 	}
 	std::fs::create_dir_all(root).map_err(io_error)?;
-	Ok(ContainedRoot::new(root).map_err(io_error)?.root().to_path_buf())
+	Ok(ContainedRoot::new(root)
+		.map_err(io_error)?
+		.root()
+		.to_path_buf())
 }
 
 struct CacheEntry {
@@ -106,7 +106,7 @@ struct CacheState {
 	entries: Vec<CacheEntry>,
 	/// The workspace of the single active session: always the MRU
 	/// entry, and never chosen for eviction.
-	active: Option<String>,
+	active:  Option<String>,
 }
 
 /// [`WorkspaceResolver`] over the Android adapters. Construct with
@@ -114,14 +114,14 @@ struct CacheState {
 /// [`WorkspaceManager::with_roots`] (several registered roots; the
 /// first is the default for `""`/`"default"` creates).
 pub struct WorkspaceManager {
-	roots: Vec<PathBuf>,
-	user_context_dir: Option<PathBuf>,
-	max_output_bytes: usize,
+	roots:                 Vec<PathBuf>,
+	user_context_dir:      Option<PathBuf>,
+	max_output_bytes:      usize,
 	/// Host-profile cache cap (2 low-RAM, 4 high-RAM). Each bundle pins
 	/// a shell session and (lazily) an eval-kernel registry; the active
 	/// workspace is never evicted.
 	max_cached_workspaces: usize,
-	cache: Mutex<CacheState>,
+	cache:                 Mutex<CacheState>,
 }
 
 impl WorkspaceManager {
@@ -131,7 +131,12 @@ impl WorkspaceManager {
 		max_output_bytes: usize,
 		max_cached_workspaces: usize,
 	) -> Result<Self> {
-		Self::with_roots(vec![initial_root], user_context_dir, max_output_bytes, max_cached_workspaces)
+		Self::with_roots(
+			vec![initial_root],
+			user_context_dir,
+			max_output_bytes,
+			max_cached_workspaces,
+		)
 	}
 
 	pub fn with_roots(
@@ -166,7 +171,11 @@ impl WorkspaceManager {
 	/// cache is empty, so eviction disposal cannot arise here; later
 	/// calls are cache hits.
 	pub fn initial_bundle(&self) -> Result<WorkspaceBundle> {
-		let root = self.roots.first().cloned().ok_or_else(unsupported_workspace)?;
+		let root = self
+			.roots
+			.first()
+			.cloned()
+			.ok_or_else(unsupported_workspace)?;
 		let (bundle, _evicted) = self.bundle_for_root(&root)?;
 		Ok(bundle)
 	}
@@ -178,13 +187,16 @@ impl WorkspaceManager {
 	/// beyond the read-only canonicalize.
 	fn root_for(&self, requested: &str) -> Result<PathBuf> {
 		if requested.is_empty() || requested == "default" {
-			return self.roots.first().cloned().ok_or_else(unsupported_workspace);
+			return self
+				.roots
+				.first()
+				.cloned()
+				.ok_or_else(unsupported_workspace);
 		}
 		if requested.contains('\0') || !Path::new(requested).is_absolute() {
 			return Err(unsupported_workspace());
 		}
-		let canonical =
-			std::fs::canonicalize(requested).map_err(|_| unsupported_workspace())?;
+		let canonical = std::fs::canonicalize(requested).map_err(|_| unsupported_workspace())?;
 		if self.roots.contains(&canonical) {
 			Ok(canonical)
 		} else {
@@ -201,7 +213,11 @@ impl WorkspaceManager {
 		let root_id = root.to_string_lossy().into_owned();
 		{
 			let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
-			if let Some(pos) = cache.entries.iter().position(|e| e.bundle.workspace_id == root_id) {
+			if let Some(pos) = cache
+				.entries
+				.iter()
+				.position(|e| e.bundle.workspace_id == root_id)
+			{
 				let entry = cache.entries.remove(pos);
 				let bundle = clone_bundle(&entry.bundle);
 				cache.entries.push(entry);
@@ -212,8 +228,10 @@ impl WorkspaceManager {
 		let built = build_bundle(root, self.user_context_dir.clone(), self.max_output_bytes)?;
 		let mut evicted = Vec::new();
 		let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
-		if let Some(pos) =
-			cache.entries.iter().position(|e| e.bundle.workspace_id == built.workspace_id)
+		if let Some(pos) = cache
+			.entries
+			.iter()
+			.position(|e| e.bundle.workspace_id == built.workspace_id)
 		{
 			let entry = cache.entries.remove(pos);
 			let bundle = clone_bundle(&entry.bundle);
@@ -223,7 +241,9 @@ impl WorkspaceManager {
 			return Ok((bundle, evicted));
 		}
 		cache.active = Some(built.workspace_id.clone());
-		cache.entries.push(CacheEntry { bundle: clone_bundle(&built) });
+		cache
+			.entries
+			.push(CacheEntry { bundle: clone_bundle(&built) });
 		while cache.entries.len() > self.max_cached_workspaces {
 			let active = cache.active.clone();
 			let Some(pos) = cache
@@ -326,7 +346,10 @@ mod tests {
 		let root = base.join("proj");
 		std::fs::create_dir_all(&root).expect("root");
 		let manager = manager_with_roots(&[root.clone()]);
-		let canonical = std::fs::canonicalize(&root).expect("canonical").to_string_lossy().into_owned();
+		let canonical = std::fs::canonicalize(&root)
+			.expect("canonical")
+			.to_string_lossy()
+			.into_owned();
 
 		for requested in ["", "default"] {
 			let bundle = manager.resolve(requested).await.expect("default resolve");
@@ -350,10 +373,16 @@ mod tests {
 		std::fs::create_dir_all(&root).expect("root");
 		std::fs::create_dir_all(&outside).expect("outside");
 		let manager = manager_with_roots(&[root.clone()]);
-		let canonical = std::fs::canonicalize(&root).expect("canonical").to_string_lossy().into_owned();
+		let canonical = std::fs::canonicalize(&root)
+			.expect("canonical")
+			.to_string_lossy()
+			.into_owned();
 
 		// A non-canonical spelling of the allowlisted root resolves to it.
-		let bundle = manager.resolve(&format!("{canonical}/./")).await.expect("dotted root");
+		let bundle = manager
+			.resolve(&format!("{canonical}/./"))
+			.await
+			.expect("dotted root");
 		assert_eq!(bundle.workspace_id, canonical);
 
 		// Strict allowlist: existing but unregistered dirs, subdirs of a
@@ -408,7 +437,12 @@ mod tests {
 		let manager = manager_with_roots(&roots);
 		let ids: Vec<String> = roots
 			.iter()
-			.map(|r| std::fs::canonicalize(r).expect("canonical").to_string_lossy().into_owned())
+			.map(|r| {
+				std::fs::canonicalize(r)
+					.expect("canonical")
+					.to_string_lossy()
+					.into_owned()
+			})
 			.collect();
 
 		for id in &ids[..4] {
@@ -443,7 +477,12 @@ mod tests {
 		let manager = manager_with_cap(&roots, 2);
 		let ids: Vec<String> = roots
 			.iter()
-			.map(|r| std::fs::canonicalize(r).expect("canonical").to_string_lossy().into_owned())
+			.map(|r| {
+				std::fs::canonicalize(r)
+					.expect("canonical")
+					.to_string_lossy()
+					.into_owned()
+			})
 			.collect();
 		for id in &ids[..3] {
 			manager.resolve(id).await.expect("resolve");
@@ -460,12 +499,21 @@ mod tests {
 			std::fs::create_dir_all(root).expect("root");
 		}
 		let manager = manager_with_roots(&roots);
-		let first = manager.resolve(&roots[0].to_string_lossy()).await.expect("first");
+		let first = manager
+			.resolve(&roots[0].to_string_lossy())
+			.await
+			.expect("first");
 		for root in &roots[1..] {
-			manager.resolve(&root.to_string_lossy()).await.expect("resolve");
+			manager
+				.resolve(&root.to_string_lossy())
+				.await
+				.expect("resolve");
 		}
 		assert!(!cached_ids(&manager).contains(&first.workspace_id), "ws0 evicted");
-		let rebuilt = manager.resolve(&roots[0].to_string_lossy()).await.expect("rebuild");
+		let rebuilt = manager
+			.resolve(&roots[0].to_string_lossy())
+			.await
+			.expect("rebuild");
 		assert_eq!(rebuilt.workspace_id, first.workspace_id);
 		assert!(
 			!Arc::ptr_eq(&first.workspace, &rebuilt.workspace),
@@ -483,7 +531,10 @@ mod tests {
 		}
 		let manager = manager_with_roots(&roots);
 		for root in &roots {
-			manager.resolve(&root.to_string_lossy()).await.expect("resolve");
+			manager
+				.resolve(&root.to_string_lossy())
+				.await
+				.expect("resolve");
 		}
 		// Unknown-session disposal completes without disturbing the cache.
 		manager.dispose_session("s-unknown").await;
@@ -493,7 +544,10 @@ mod tests {
 		assert!(cached_ids(&manager).is_empty(), "dispose_all drains the cache");
 		// Disposal is idempotent, and a later resolve rebuilds cleanly.
 		manager.dispose_all().await;
-		manager.resolve(&roots[0].to_string_lossy()).await.expect("resolve after dispose");
+		manager
+			.resolve(&roots[0].to_string_lossy())
+			.await
+			.expect("resolve after dispose");
 		assert_eq!(cached_ids(&manager).len(), 1);
 		let _ = std::fs::remove_dir_all(&base);
 	}

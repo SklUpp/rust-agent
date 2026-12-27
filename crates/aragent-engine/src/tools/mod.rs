@@ -17,9 +17,15 @@ mod todo;
 mod web_search;
 mod write;
 
+use std::sync::{Arc, LazyLock};
+
 pub use apply_patch::ApplyPatchTool;
 pub use ask::AskTool;
-pub use ast_edit::AstEditTool;
+pub(crate) use ask::{format_ask_answers, parse_ask_questions};
+pub use ast_edit::{AstEditTool, ByteEdit, StagedBatch, StagingStore};
+pub(crate) use ast_edit::{
+	execute_ast_edit_reject, execute_ast_edit_resolve, parse_ast_edit_ops, parse_ast_edit_paths,
+};
 pub use ast_grep::AstGrepTool;
 pub use bash::BashTool;
 pub use edit::EditTool;
@@ -27,20 +33,12 @@ pub use eval::EvalTool;
 pub use glob::GlobTool;
 pub use grep::GrepTool;
 pub use read::ReadTool;
+use serde_json::Value;
 pub use think::ThinkTool;
 pub use todo::TodoTool;
+pub(crate) use todo::execute_todo_with_state;
 pub use web_search::WebSearchTool;
 pub use write::WriteTool;
-
-pub(crate) use ask::{format_ask_answers, parse_ask_questions};
-pub use ast_edit::{ByteEdit, StagedBatch, StagingStore};
-pub(crate) use ast_edit::{
-	execute_ast_edit_reject, execute_ast_edit_resolve, parse_ast_edit_ops, parse_ast_edit_paths,
-};
-pub(crate) use todo::execute_todo_with_state;
-
-use std::sync::{Arc, LazyLock};
-use serde_json::Value;
 
 use crate::{
 	domain::{ApiError, Result},
@@ -97,16 +95,19 @@ pub(crate) fn prepare_call(
 
 #[cfg(test)]
 mod tests {
+	use std::sync::Arc;
+
 	use serde_json::{Value, json};
 
 	use super::{default_registry, prepare_call};
-	use crate::args::{approval_prompt_text, summarize_tool};
-	use crate::domain::{ApiError, Result};
-	use crate::ports::{
-		AstGrepOutput, CancelSignal, FileSearch, GlobOutput, GrepOutput, GrepRequest,
-		ToolConcurrency, ToolContext, ToolLimits, Workspace,
+	use crate::{
+		args::{approval_prompt_text, summarize_tool},
+		domain::{ApiError, Result},
+		ports::{
+			AstGrepOutput, CancelSignal, FileSearch, GlobOutput, GrepOutput, GrepRequest,
+			ToolConcurrency, ToolContext, ToolLimits, Workspace,
+		},
 	};
-	use std::sync::Arc;
 
 	struct StubWorkspace;
 
@@ -146,7 +147,11 @@ mod tests {
 			Ok(GlobOutput::default())
 		}
 
-		async fn grep_text(&self, _request: &GrepRequest, _cancel: CancelSignal) -> Result<GrepOutput> {
+		async fn grep_text(
+			&self,
+			_request: &GrepRequest,
+			_cancel: CancelSignal,
+		) -> Result<GrepOutput> {
 			Ok(GrepOutput::default())
 		}
 
@@ -183,7 +188,14 @@ mod tests {
 		// No internal ast_edit op form: `op` is an unknown key under
 		// the closed ops/paths schema at every depth.
 		assert!(prepare_call("ast_edit", &json!({"op": "resolve", "reason": "r"}), limits).is_err());
-		assert!(prepare_call("ast_edit", &json!({"ops": [{"pat": "a", "out": "b"}], "paths": ["a.txt"]}), limits).is_ok());
+		assert!(
+			prepare_call(
+				"ast_edit",
+				&json!({"ops": [{"pat": "a", "out": "b"}], "paths": ["a.txt"]}),
+				limits
+			)
+			.is_ok()
+		);
 	}
 
 	#[tokio::test]
@@ -212,25 +224,22 @@ mod tests {
 		let definitions = registry.definitions();
 		assert_eq!(definitions.len(), 14, "14 builtin definitions");
 		let names: Vec<&str> = definitions.iter().map(|d| d.name.as_str()).collect();
-		assert_eq!(
-			names,
-			[
-				"read",
-				"write",
-				"edit",
-				"apply_patch",
-				"bash",
-				"glob",
-				"grep",
-				"ast_grep",
-				"todo",
-				"think",
-				"web_search",
-				"ask",
-				"ast_edit",
-				"eval",
-			]
-		);
+		assert_eq!(names, [
+			"read",
+			"write",
+			"edit",
+			"apply_patch",
+			"bash",
+			"glob",
+			"grep",
+			"ast_grep",
+			"todo",
+			"think",
+			"web_search",
+			"ask",
+			"ast_edit",
+			"eval",
+		]);
 
 		for definition in &definitions {
 			assert!(closed(&definition.parameters), "{} schema must be closed", definition.name);

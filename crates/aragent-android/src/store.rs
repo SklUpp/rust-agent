@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::{
 	collections::HashSet,
 	fs::{self, File, OpenOptions},
@@ -6,25 +8,21 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
-
 use aragent_engine::{
 	ApiError, ErrorCode, JournalEvent, OpenedSession, Result, SessionHeader, SessionLog,
 	SessionSummary, validate_session_id,
 };
+pub(crate) use aragent_engine::{EventKind, SessionWriter, unique_id};
 use async_trait::async_trait;
 
 pub(crate) use crate::io_error;
-pub(crate) use aragent_engine::{EventKind, SessionWriter, unique_id};
 
 mod blob;
 mod journal;
 mod meta;
 
-pub(crate) use journal::{JsonlSessionWriter, ReadOnlyWriter, read_journal};
-
 pub(crate) use blob::BlobStore;
+pub(crate) use journal::{JsonlSessionWriter, ReadOnlyWriter, read_journal};
 pub(crate) use meta::{
 	SessionMeta, corrupt_summary, load_meta_parts, meta_from_events, meta_path_for, read_meta,
 	write_meta,
@@ -81,6 +79,7 @@ impl JsonlSessionStore {
 		set_file_mode(&lock_path);
 		Ok(file)
 	}
+
 	fn list_sync(&self) -> Result<Vec<SessionSummary>> {
 		let entries = fs::read_dir(&self.sessions_dir).map_err(io_error)?;
 		let mut sessions = Vec::new();
@@ -136,6 +135,7 @@ impl JsonlSessionStore {
 		});
 		Ok(sessions)
 	}
+
 	fn open_writer_sync(&self, session_id: &str) -> Result<OpenedSession> {
 		let path = self.session_path(session_id)?;
 		if !path.exists() {
@@ -166,7 +166,8 @@ impl JsonlSessionStore {
 				return Err(ApiError::new(
 					ErrorCode::Corrupt,
 					format!(
-						"session journal header is corrupt and cannot be recovered ({}) — open read-only unavailable; delete the session from the session list if unwanted",
+						"session journal header is corrupt and cannot be recovered ({}) — open \
+						 read-only unavailable; delete the session from the session list if unwanted",
 						error.message
 					),
 				));
@@ -210,6 +211,7 @@ impl JsonlSessionStore {
 		let _ = write_meta(&meta_path, &writer.meta);
 		Ok(OpenedSession { header, events, writer: Box::new(writer), corrupt: false })
 	}
+
 	fn create_sync(&self, session_id: &str, workspace: &str) -> Result<SessionHeader> {
 		let path = self.session_path(session_id)?;
 		let header = SessionHeader::new(session_id, workspace);
@@ -289,7 +291,12 @@ impl JsonlSessionStore {
 		if !source_path.exists() {
 			return Err(ApiError::new(ErrorCode::NotFound, "session not found"));
 		}
-		// Snapshot copy without the writer lock: forking the active (even running) session is allowed because fork never mutates the source (legacy fork settles writes, copies, then switches: crates/aragent/src/rpc/session.rs:1828-1830,1900). read_journal drops a torn final line left by a concurrent append (partial-tail recovery in parse_journal), so the copy is a consistent prefix.
+		// Snapshot copy without the writer lock: forking the active (even running)
+		// session is allowed because fork never mutates the source (legacy fork settles
+		// writes, copies, then switches:
+		// crates/aragent/src/rpc/session.rs:1828-1830,1900). read_journal drops a torn
+		// final line left by a concurrent append (partial-tail recovery in
+		// parse_journal), so the copy is a consistent prefix.
 		let parsed = read_journal(&source_path, source_session_id)?;
 		if parsed.corrupt {
 			return Err(ApiError::new(
@@ -320,7 +327,8 @@ impl JsonlSessionStore {
 			}
 		}
 		let last_seq = prefix.last().map_or(0, |event| event.seq);
-		// Forked header: fresh id and timestamp, parent provenance (adapted from legacy fork header rewrite: crates/aragent/src/session.rs:5507-5512, kept in place).
+		// Forked header: fresh id and timestamp, parent provenance (adapted from legacy
+		// fork header rewrite: crates/aragent/src/session.rs:5507-5512, kept in place).
 		let header = SessionHeader::forked(
 			new_session_id,
 			parsed.header.workspace.clone(),
@@ -528,8 +536,9 @@ pub(crate) fn set_file_mode(path: &Path) {
 
 #[cfg(test)]
 mod tests {
-	use super::*;
 	use aragent_engine::encode_base64;
+
+	use super::*;
 
 	fn temp_dir(name: &str) -> PathBuf {
 		let dir = std::env::temp_dir().join(format!("{name}-{}", unique_id("test")));
@@ -569,9 +578,9 @@ mod tests {
 			.writer
 			.append(EventKind::TurnFinished {
 				turn_id: "t-one".to_string(),
-				data: aragent_engine::TurnFinishedData {
+				data:    aragent_engine::TurnFinishedData {
 					status: aragent_engine::TurnStatus::Completed,
-					error: None,
+					error:  None,
 					reason: None,
 				},
 			})
@@ -601,7 +610,8 @@ mod tests {
 				.expect("event json")
 		};
 		let mut journal = String::from(
-			"{\"type\":\"session.header\",\"v\":1,\"session_id\":\"bad\",\"created_at\":7,\"workspace\":\"default\"}\n",
+			"{\"type\":\"session.header\",\"v\":1,\"session_id\":\"bad\",\"created_at\":7,\"\
+			 workspace\":\"default\"}\n",
 		);
 		journal.push_str(&event_line(1, 11, user("v1 hello")));
 		journal.push('\n');
@@ -828,13 +838,13 @@ mod tests {
 	fn assistant(text: &str, model: Option<&str>) -> EventKind {
 		EventKind::AssistantMessage {
 			turn_id: "t-1".to_string(),
-			data: aragent_engine::AssistantMessageData {
-				text: text.to_string(),
+			data:    aragent_engine::AssistantMessageData {
+				text:       text.to_string(),
 				tool_calls: Vec::new(),
-				reasoning: String::new(),
-				usage: None,
-				model: model.map(str::to_string),
-				synthetic: false,
+				reasoning:  String::new(),
+				usage:      None,
+				model:      model.map(str::to_string),
+				synthetic:  false,
 			},
 		}
 	}
@@ -842,9 +852,9 @@ mod tests {
 	fn user(text: &str) -> EventKind {
 		EventKind::UserMessage {
 			turn_id: "t-1".to_string(),
-			data: aragent_engine::UserMessageData {
-				text: text.to_string(),
-				prompt_id: None,
+			data:    aragent_engine::UserMessageData {
+				text:        text.to_string(),
+				prompt_id:   None,
 				attachments: Vec::new(),
 			},
 		}
@@ -1032,10 +1042,10 @@ mod tests {
 		opened.writer.append(user("first")).await.expect("user");
 		drop(opened);
 		let gap_line = serde_json::to_string(&JournalEvent {
-			seq: 3,
+			seq:      3,
 			event_id: "ev-3".to_string(),
-			ts: 42,
-			kind: user("gap"),
+			ts:       42,
+			kind:     user("gap"),
 		})
 		.expect("gap event");
 		let mut file = OpenOptions::new()
@@ -1084,16 +1094,17 @@ mod tests {
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
 		let header = |id: &str, created_at: u64| {
 			format!(
-				"{{\"type\":\"session.header\",\"v\":2,\"session_id\":\"{id}\",\"created_at\":{created_at},\"workspace\":\"default\"}}\n"
+				"{{\"type\":\"session.header\",\"v\":2,\"session_id\":\"{id}\",\"created_at\":\
+				 {created_at},\"workspace\":\"default\"}}\n"
 			)
 		};
 		fs::write(dir.join("s-old-empty.jsonl"), header("s-old-empty", 100)).expect("old empty");
 		fs::write(dir.join("s-new-empty.jsonl"), header("s-new-empty", 200)).expect("new empty");
 		let active_event = serde_json::to_string(&JournalEvent {
-			seq: 1,
+			seq:      1,
 			event_id: "ev-1".to_string(),
-			ts: 150,
-			kind: user("active"),
+			ts:       150,
+			kind:     user("active"),
 		})
 		.expect("event");
 		fs::write(dir.join("s-active.jsonl"), format!("{}{active_event}\n", header("s-active", 50)))
@@ -1148,9 +1159,9 @@ mod tests {
 			.writer
 			.append(EventKind::TurnFinished {
 				turn_id: "t-1".to_string(),
-				data: aragent_engine::TurnFinishedData {
+				data:    aragent_engine::TurnFinishedData {
 					status: aragent_engine::TurnStatus::Completed,
-					error: None,
+					error:  None,
 					reason: None,
 				},
 			})
@@ -1230,7 +1241,8 @@ mod tests {
 		store.create("s-live", "default").await.expect("create");
 		let mut opened = store.open_writer("s-live").await.expect("open");
 		opened.writer.append(user("hello")).await.expect("user");
-		// Writer is still open (active session): snapshot fork must not take the lock or fail.
+		// Writer is still open (active session): snapshot fork must not take the lock
+		// or fail.
 		let header = store
 			.fork("s-live", "s-live-fork", None)
 			.await
@@ -1348,9 +1360,12 @@ mod tests {
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
 		let path = dir.join("s-legacy.jsonl");
 		let journal = concat!(
-			"{\"type\":\"session.header\",\"v\":2,\"session_id\":\"s-legacy\",\"created_at\":7,\"workspace\":\"default\"}\n",
-			"{\"seq\":1,\"event_id\":\"ev-1\",\"ts\":11,\"type\":\"user.message\",\"turn_id\":\"t-1\",\"data\":{\"text\":\"legacy hello\"}}\n",
-			"{\"seq\":2,\"event_id\":\"ev-2\",\"ts\":12,\"type\":\"assistant.message\",\"turn_id\":\"t-1\",\"data\":{\"text\":\"hi\"}}\n",
+			"{\"type\":\"session.header\",\"v\":2,\"session_id\":\"s-legacy\",\"created_at\":7,\"\
+			 workspace\":\"default\"}\n",
+			"{\"seq\":1,\"event_id\":\"ev-1\",\"ts\":11,\"type\":\"user.message\",\"turn_id\":\"t-1\"\
+			 ,\"data\":{\"text\":\"legacy hello\"}}\n",
+			"{\"seq\":2,\"event_id\":\"ev-2\",\"ts\":12,\"type\":\"assistant.message\",\"turn_id\":\"\
+			 t-1\",\"data\":{\"text\":\"hi\"}}\n",
 		);
 		fs::write(&path, journal).expect("write legacy");
 		let sessions = store.list().await.expect("list");
@@ -1421,9 +1436,9 @@ mod tests {
 			.writer
 			.append(EventKind::TurnFinished {
 				turn_id: "t-1".to_string(),
-				data: aragent_engine::TurnFinishedData {
+				data:    aragent_engine::TurnFinishedData {
 					status: aragent_engine::TurnStatus::Completed,
-					error: None,
+					error:  None,
 					reason: None,
 				},
 			})
@@ -1466,9 +1481,9 @@ mod tests {
 			.writer
 			.append(EventKind::TurnFinished {
 				turn_id: "t-2".to_string(),
-				data: aragent_engine::TurnFinishedData {
+				data:    aragent_engine::TurnFinishedData {
 					status: aragent_engine::TurnStatus::Failed,
-					error: None,
+					error:  None,
 					reason: None,
 				},
 			})
@@ -1515,9 +1530,9 @@ mod tests {
 			.writer
 			.append(EventKind::TurnFinished {
 				turn_id: "t-1".to_string(),
-				data: aragent_engine::TurnFinishedData {
+				data:    aragent_engine::TurnFinishedData {
 					status: aragent_engine::TurnStatus::Cancelled,
-					error: None,
+					error:  None,
 					reason: None,
 				},
 			})
@@ -1571,13 +1586,13 @@ mod tests {
 			.writer
 			.append(EventKind::UserMessage {
 				turn_id: "t-blob".to_string(),
-				data: aragent_engine::UserMessageData {
-					text: "with attachment".to_string(),
-					prompt_id: None,
+				data:    aragent_engine::UserMessageData {
+					text:        "with attachment".to_string(),
+					prompt_id:   None,
 					attachments: vec![aragent_engine::Attachment {
-						kind: "image".to_string(),
-						mime: "image/png".to_string(),
-						name: None,
+						kind:        "image".to_string(),
+						mime:        "image/png".to_string(),
+						name:        None,
 						data_base64: encoded.clone().into(),
 					}],
 				},
@@ -1660,13 +1675,13 @@ mod tests {
 			.writer
 			.append(EventKind::UserMessage {
 				turn_id: "t-blob".to_string(),
-				data: aragent_engine::UserMessageData {
-					text: "first with attachment".to_string(),
-					prompt_id: Some("p-1".to_string()),
+				data:    aragent_engine::UserMessageData {
+					text:        "first with attachment".to_string(),
+					prompt_id:   Some("p-1".to_string()),
 					attachments: vec![aragent_engine::Attachment {
-						kind: "image".to_string(),
-						mime: "image/png".to_string(),
-						name: None,
+						kind:        "image".to_string(),
+						mime:        "image/png".to_string(),
+						name:        None,
 						data_base64: encoded.clone().into(),
 					}],
 				},
@@ -1717,17 +1732,17 @@ mod tests {
 			.writer
 			.append(EventKind::AssistantMessage {
 				turn_id: "t-1".to_string(),
-				data: aragent_engine::AssistantMessageData {
-					text: String::new(),
+				data:    aragent_engine::AssistantMessageData {
+					text:       String::new(),
 					tool_calls: vec![aragent_engine::ToolCall {
-						id: "call-1".to_string(),
-						name: "inspect".to_string(),
+						id:        "call-1".to_string(),
+						name:      "inspect".to_string(),
 						arguments: arguments.clone(),
 					}],
-					reasoning: String::new(),
-					usage: None,
-					model: Some("m".to_string()),
-					synthetic: false,
+					reasoning:  String::new(),
+					usage:      None,
+					model:      Some("m".to_string()),
+					synthetic:  false,
 				},
 			})
 			.await
@@ -1765,17 +1780,17 @@ mod tests {
 			.writer
 			.append(EventKind::ToolResult {
 				turn_id: "t-1".to_string(),
-				data: aragent_engine::ToolResultData {
-					call_id: "call-1".to_string(),
-					name: Some("probe".to_string()),
-					ok: true,
-					content: None,
-					error: None,
-					truncated: false,
+				data:    aragent_engine::ToolResultData {
+					call_id:             "call-1".to_string(),
+					name:                Some("probe".to_string()),
+					ok:                  true,
+					content:             None,
+					error:               None,
+					truncated:           false,
 					edit_context_before: None,
-					edit_context_after: None,
-					details: Some(serde_json::json!({"readings": readings})),
-					duration_ms: None,
+					edit_context_after:  None,
+					details:             Some(serde_json::json!({"readings": readings})),
+					duration_ms:         None,
 				},
 			})
 			.await
@@ -1837,17 +1852,17 @@ mod tests {
 			.writer
 			.append(EventKind::AssistantMessage {
 				turn_id: "t-1".to_string(),
-				data: aragent_engine::AssistantMessageData {
-					text: String::new(),
+				data:    aragent_engine::AssistantMessageData {
+					text:       String::new(),
 					tool_calls: vec![aragent_engine::ToolCall {
-						id: "call-1".to_string(),
-						name: "inspect".to_string(),
+						id:        "call-1".to_string(),
+						name:      "inspect".to_string(),
 						arguments: arguments.clone(),
 					}],
-					reasoning: String::new(),
-					usage: None,
-					model: Some("m".to_string()),
-					synthetic: false,
+					reasoning:  String::new(),
+					usage:      None,
+					model:      Some("m".to_string()),
+					synthetic:  false,
 				},
 			})
 			.await
@@ -1885,9 +1900,9 @@ mod tests {
 			.writer
 			.append(EventKind::UserMessage {
 				turn_id: "t-1".to_string(),
-				data: aragent_engine::UserMessageData {
-					text: "first".to_string(),
-					prompt_id: None,
+				data:    aragent_engine::UserMessageData {
+					text:        "first".to_string(),
+					prompt_id:   None,
 					attachments: Vec::new(),
 				},
 			})
@@ -1902,8 +1917,8 @@ mod tests {
 		// instead of writing an over-bound or unparsable line.
 		let tool_calls = vec![
 			aragent_engine::ToolCall {
-				id: String::new(),
-				name: String::new(),
+				id:        String::new(),
+				name:      String::new(),
 				arguments: serde_json::json!({}),
 			};
 			1_000_000
@@ -1912,7 +1927,7 @@ mod tests {
 			.writer
 			.append(EventKind::AssistantMessage {
 				turn_id: "t-1".to_string(),
-				data: aragent_engine::AssistantMessageData {
+				data:    aragent_engine::AssistantMessageData {
 					text: String::new(),
 					tool_calls,
 					reasoning: String::new(),
@@ -1934,9 +1949,9 @@ mod tests {
 			.writer
 			.append(EventKind::UserMessage {
 				turn_id: "t-1".to_string(),
-				data: aragent_engine::UserMessageData {
-					text: "second".to_string(),
-					prompt_id: None,
+				data:    aragent_engine::UserMessageData {
+					text:        "second".to_string(),
+					prompt_id:   None,
 					attachments: Vec::new(),
 				},
 			})
@@ -1957,13 +1972,13 @@ mod tests {
 			.writer
 			.append(EventKind::UserMessage {
 				turn_id: "t-blob".to_string(),
-				data: aragent_engine::UserMessageData {
-					text: "with attachment".to_string(),
-					prompt_id: None,
+				data:    aragent_engine::UserMessageData {
+					text:        "with attachment".to_string(),
+					prompt_id:   None,
 					attachments: vec![aragent_engine::Attachment {
-						kind: "image".to_string(),
-						mime: "image/png".to_string(),
-						name: None,
+						kind:        "image".to_string(),
+						mime:        "image/png".to_string(),
+						name:        None,
 						data_base64: encoded.into(),
 					}],
 				},

@@ -24,7 +24,12 @@ impl Tool for TodoTool {
 	}
 
 	fn description(&self) -> &str {
-		"Track multi-step work with a phased todo list. One operation per call: init|start|done|rm|drop|block|unblock|append|view. Call init first with list=[{phase,items}]; deep tasks are split into phases, not one flat list. Keep exactly one task in_progress and mark tasks done as you finish them; block only when external input is required. Tasks are addressed by exact content, never by IDs, so keep task content and phase names stable."
+		"Track multi-step work with a phased todo list. One operation per call: \
+		 init|start|done|rm|drop|block|unblock|append|view. Call init first with \
+		 list=[{phase,items}]; deep tasks are split into phases, not one flat list. Keep exactly one \
+		 task in_progress and mark tasks done as you finish them; block only when external input is \
+		 required. Tasks are addressed by exact content, never by IDs, so keep task content and \
+		 phase names stable."
 	}
 
 	fn schema(&self) -> Value {
@@ -116,9 +121,7 @@ fn validate_todo_args(args: &Value) -> Result<()> {
 			.ok_or_else(|| ApiError::invalid_request("\"items\" must be an array of strings"))?;
 		// OMP todo.ts:83-86: a stray empty `items` on an op that
 		// ignores it (e.g. `view`) must not hard-reject.
-		if items.is_empty()
-			&& args.get("op").and_then(Value::as_str) != Some("view")
-		{
+		if items.is_empty() && args.get("op").and_then(Value::as_str) != Some("view") {
 			return Err(ApiError::invalid_request("\"items\" must contain at least one item"));
 		}
 		if items.iter().any(|item| !item.is_string()) {
@@ -137,13 +140,9 @@ fn validate_todo_args(args: &Value) -> Result<()> {
 			let entry_items = entry
 				.get("items")
 				.and_then(Value::as_array)
-				.ok_or_else(|| {
-					ApiError::invalid_request("\"items\" must be an array of strings")
-				})?;
+				.ok_or_else(|| ApiError::invalid_request("\"items\" must be an array of strings"))?;
 			if entry_items.is_empty() {
-				return Err(ApiError::invalid_request(
-					"\"items\" must contain at least one item",
-				));
+				return Err(ApiError::invalid_request("\"items\" must contain at least one item"));
 			}
 			if entry_items.iter().any(|item| !item.is_string()) {
 				return Err(ApiError::invalid_request("\"items\" must be an array of strings"));
@@ -166,7 +165,9 @@ pub(crate) fn execute_todo_with_state(
 	state: &Mutex<Vec<TodoPhase>>,
 	args: &Value,
 ) -> ToolExecution {
-	let mut guard = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+	let mut guard = state
+		.lock()
+		.unwrap_or_else(std::sync::PoisonError::into_inner);
 	let previous = guard.clone();
 	let params = match resolve_todo_params(args, !previous.is_empty()) {
 		Ok(params) => params,
@@ -175,14 +176,14 @@ pub(crate) fn execute_todo_with_state(
 			let details = json!({"op": args.get("op").and_then(Value::as_str).unwrap_or("view"), "phases": previous, "storage": "session", "error": message});
 			let content = serde_json::to_string(&details).unwrap_or_default();
 			return ToolExecution {
-				ok: false,
-				content: Some(content),
-				error: Some(error),
-				truncated: false,
+				ok:                  false,
+				content:             Some(content),
+				error:               Some(error),
+				truncated:           false,
 				edit_context_before: None,
-				edit_context_after: None,
-				details: Some(details),
-				duration_ms: None,
+				edit_context_after:  None,
+				details:             Some(details),
+				duration_ms:         None,
 			};
 		},
 	};
@@ -213,17 +214,17 @@ pub(crate) fn execute_todo_with_state(
 	let content = serde_json::to_string(&details).unwrap_or_default();
 	if failed {
 		ToolExecution {
-			ok: false,
-			content: Some(content),
-			error: Some(ApiError::invalid_request(format!(
+			ok:                  false,
+			content:             Some(content),
+			error:               Some(ApiError::invalid_request(format!(
 				"todo operation failed: {}",
 				errors.join("; ")
 			))),
-			truncated: false,
+			truncated:           false,
 			edit_context_before: None,
-			edit_context_after: None,
-			details: Some(details),
-			duration_ms: None,
+			edit_context_after:  None,
+			details:             Some(details),
+			duration_ms:         None,
 		}
 	} else {
 		ToolExecution::success(content, false).with_details(Some(details))

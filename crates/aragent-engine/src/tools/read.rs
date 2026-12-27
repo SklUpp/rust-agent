@@ -30,12 +30,11 @@ use crate::{
 /// - `path:N+K` — `K` lines from `N` (`limit=K`, requires `K>=1`)
 /// - `path:N..M` / `path:N..` — `..` aliases `-`
 /// - `path:L...` — an optional `L` prefix on either number
-/// - `path:R1,R2,...` — a comma-separated range list, sorted and
-///   merged; more than one surviving range renders `{line}|{text}`
-///   numbered blocks via `Workspace::read_ranges`, with past-EOF
-///   ranges reported as `[Range ... is beyond end of file ...]`
-///   notices (OMP TS `read.ts:976`), never silently dropped. A list
-///   merging to one range keeps the exact D3 window semantics.
+/// - `path:R1,R2,...` — a comma-separated range list, sorted and merged; more
+///   than one surviving range renders `{line}|{text}` numbered blocks via
+///   `Workspace::read_ranges`, with past-EOF ranges reported as `[Range ... is
+///   beyond end of file ...]` notices (OMP TS `read.ts:976`), never silently
+///   dropped. A list merging to one range keeps the exact D3 window semantics.
 ///
 /// A semicolon-delimited path list (`a.txt;b.txt:1-2;c.txt`) reads
 /// each part in order through the same single-target helper: the
@@ -73,7 +72,7 @@ enum TargetKind {
 #[derive(Debug, Clone, PartialEq)]
 struct ParsedTarget {
 	/// The part as passed (trimmed, escapes resolved), for notes.
-	raw: String,
+	raw:  String,
 	/// Workspace-relative path with any selector stripped.
 	path: String,
 	kind: TargetKind,
@@ -119,9 +118,9 @@ impl ParsedTarget {
 #[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 struct ReadArgs {
-	path: String,
+	path:   String,
 	offset: Option<i64>,
-	limit: Option<usize>,
+	limit:  Option<usize>,
 }
 
 fn selector_number(digits: &str) -> Result<usize> {
@@ -144,7 +143,7 @@ fn range_to_window(path: &str, raw: &str, range: &LineRange) -> ParsedTarget {
 	let offset = i64::try_from(range.start).unwrap_or(i64::MAX);
 	let limit = range.end.map(|end| end - range.start + 1);
 	ParsedTarget {
-		raw: raw.to_owned(),
+		raw:  raw.to_owned(),
 		path: path.to_owned(),
 		kind: TargetKind::Window { offset: Some(offset), limit },
 	}
@@ -170,7 +169,7 @@ fn split_read_target(raw: &str) -> Result<Option<ParsedTarget>> {
 			let count = selector_line(tail)?;
 			let clamped = i64::try_from(count).unwrap_or(i64::MAX);
 			return Ok(Some(ParsedTarget {
-				raw: raw.to_owned(),
+				raw:  raw.to_owned(),
 				path: base.to_owned(),
 				kind: TargetKind::Window { offset: Some(-clamped), limit: None },
 			}));
@@ -183,7 +182,7 @@ fn split_read_target(raw: &str) -> Result<Option<ParsedTarget>> {
 		return Ok(Some(range_to_window(base, raw, &ranges[0])));
 	}
 	Ok(Some(ParsedTarget {
-		raw: raw.to_owned(),
+		raw:  raw.to_owned(),
 		path: base.to_owned(),
 		kind: TargetKind::Ranges(ranges),
 	}))
@@ -202,14 +201,15 @@ fn split_read_selector(raw: &str) -> Result<Option<ReadArgs>> {
 			Ok(Some(ReadArgs { path: target.path, offset, limit }))
 		},
 		TargetKind::Ranges(_) => Err(ApiError::invalid_request(
-			"read path selector contains multiple ranges, which a single offset/limit window cannot represent",
+			"read path selector contains multiple ranges, which a single offset/limit window cannot \
+			 represent",
 		)),
 	}
 }
 
 fn literal_target(raw: &str) -> ParsedTarget {
 	ParsedTarget {
-		raw: raw.to_owned(),
+		raw:  raw.to_owned(),
 		path: raw.to_owned(),
 		kind: TargetKind::Window { offset: None, limit: None },
 	}
@@ -247,7 +247,7 @@ fn parse_read_request(args: &Value) -> Result<Vec<ParsedTarget>> {
 	}
 	validate_read_range(offset, limit)?;
 	Ok(vec![ParsedTarget {
-		raw: single.clone(),
+		raw:  single.clone(),
 		path: single.clone(),
 		kind: TargetKind::Window { offset, limit },
 	}])
@@ -264,7 +264,7 @@ fn read_details(display_targets: &[String], notes: &[String]) -> Value {
 struct OneRead {
 	content: String,
 	display: String,
-	note: Option<String>,
+	note:    Option<String>,
 }
 
 async fn read_one(ctx: &ToolContext<'_>, target: &ParsedTarget) -> Result<OneRead> {
@@ -431,12 +431,18 @@ impl Tool for ReadTool {
 
 #[cfg(test)]
 mod tests {
-	use super::*;
-	use crate::domain::ErrorCode;
-	use crate::ports::{AstGrepOutput, FileSearch, GlobOutput, GrepOutput, GrepRequest, ToolLimits, Workspace, slice_read_text};
+	use std::{collections::HashMap, sync::Arc};
+
 	use async_trait::async_trait;
-	use std::collections::HashMap;
-	use std::sync::Arc;
+
+	use super::*;
+	use crate::{
+		domain::ErrorCode,
+		ports::{
+			AstGrepOutput, FileSearch, GlobOutput, GrepOutput, GrepRequest, ToolLimits, Workspace,
+			slice_read_text,
+		},
+	};
 
 	fn valid(args: Value) -> bool {
 		ReadTool.validate(&args, 0).is_ok()
@@ -611,10 +617,10 @@ mod tests {
 		assert_eq!(target.path, "a.txt");
 		assert_eq!(
 			target.kind,
-			TargetKind::Ranges(vec![
-				LineRange { start: 1, end: Some(3) },
-				LineRange { start: 5, end: Some(6) },
-			])
+			TargetKind::Ranges(vec![LineRange { start: 1, end: Some(3) }, LineRange {
+				start: 5,
+				end:   Some(6),
+			},])
 		);
 		assert_eq!(target.display_spec(), "a.txt:1-3,5-6");
 		// A list merging to one range keeps D3 window semantics.

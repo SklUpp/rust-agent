@@ -918,7 +918,9 @@ mod tests {
 			.expect_err("path mismatch");
 		assert_eq!(error.code, ErrorCode::InvalidRequest);
 		assert!(
-			error.message.contains("does not match hashline section path a.txt"),
+			error
+				.message
+				.contains("does not match hashline section path a.txt"),
 			"{}",
 			error.message
 		);

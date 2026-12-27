@@ -39,7 +39,10 @@ impl Tool for BashTool {
 	}
 
 	fn description(&self) -> &str {
-		"Run a shell command in the workspace with output limits. `cwd` runs the command in that directory (absolute, or relative to the workspace root) inside a subshell, leaving the persistent shell cwd unchanged. `pty`/`async` are not supported by this host and are rejected when true."
+		"Run a shell command in the workspace with output limits. `cwd` runs the command in that \
+		 directory (absolute, or relative to the workspace root) inside a subshell, leaving the \
+		 persistent shell cwd unchanged. `pty`/`async` are not supported by this host and are \
+		 rejected when true."
 	}
 
 	fn schema(&self) -> Value {
@@ -206,15 +209,17 @@ impl Tool for BashTool {
 
 #[cfg(test)]
 mod tests {
+	use std::{
+		path::{Path, PathBuf},
+		sync::Arc,
+	};
+
+	use async_trait::async_trait;
+
 	use super::*;
 	use crate::ports::{
 		AstGrepOutput, CancelSignal, FileSearch, GlobOutput, GrepOutput, GrepRequest, Shell,
 		ShellOutput, ToolLimits, Workspace,
-	};
-	use async_trait::async_trait;
-	use std::{
-		path::{Path, PathBuf},
-		sync::Arc,
 	};
 
 	struct FakeWorkspace {
@@ -261,7 +266,11 @@ mod tests {
 			Ok(GlobOutput::default())
 		}
 
-		async fn grep_text(&self, _request: &GrepRequest, _cancel: CancelSignal) -> Result<GrepOutput> {
+		async fn grep_text(
+			&self,
+			_request: &GrepRequest,
+			_cancel: CancelSignal,
+		) -> Result<GrepOutput> {
 			Ok(GrepOutput::default())
 		}
 

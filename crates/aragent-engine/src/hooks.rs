@@ -11,9 +11,9 @@
 //!   `matcher_digest`/`matcher_entries`, firing at most once per rule per
 //!   session by default, or again after `repeat_gap` completed turns
 //!   (`Some(gap)`; `on_turn_end` advances the per-session completed-turn
-//!   counter and does not forget fired rules) — in-memory only, scoped to
-//!   this pipeline instance (limits reset when the pipeline is dropped or
-//!   via [`HookPipeline::reset_session`], which integration calls on
+//!   counter and does not forget fired rules) — in-memory only, scoped to this
+//!   pipeline instance (limits reset when the pipeline is dropped or via
+//!   [`HookPipeline::reset_session`], which integration calls on
 //!   rewind/compaction). Per-session state is bounded: at most the 64 most
 //!   recently inserted sessions are retained. PR 2.4 wires the durable
 //!   `ttsr_injection` journaling into `turn_loop.rs`; this module does not
@@ -211,9 +211,7 @@ impl SessionStreamState {
 		match (rule.repeat_gap, self.last_fired.get(&rule.name)) {
 			(_, None) => true,
 			(None, Some(_)) => false,
-			(Some(gap), Some(&last)) => {
-				self.turn_count.saturating_sub(last) >= u64::from(gap.max(1))
-			},
+			(Some(gap), Some(&last)) => self.turn_count.saturating_sub(last) >= u64::from(gap.max(1)),
 		}
 	}
 }
@@ -304,7 +302,8 @@ impl HookPipeline {
 		// (`reset_session` clears them on rewind/compaction). Skip
 		// the state entirely when no stream rules are registered.
 		if !self.stream_rules.is_empty() {
-			self.fired_stream_rules
+			self
+				.fired_stream_rules
 				.lock()
 				.unwrap_or_else(PoisonError::into_inner)
 				.record_turn_end(event.session_id);
@@ -436,7 +435,8 @@ impl HookPipeline {
 	/// sessions are unaffected. Integration calls this on rewind and
 	/// after compaction.
 	pub fn reset_session(&self, session_id: &str) {
-		self.fired_stream_rules
+		self
+			.fired_stream_rules
 			.lock()
 			.unwrap_or_else(PoisonError::into_inner)
 			.reset_session(session_id);
@@ -885,11 +885,17 @@ mod tests {
 
 		assert_eq!(pipeline.check_stream_rules("s1", "t1", Some("d1"), &entries), both);
 		// Same turn again: consumed.
-		assert!(pipeline.check_stream_rules("s1", "t1", Some("d1"), &entries).is_empty());
+		assert!(
+			pipeline
+				.check_stream_rules("s1", "t1", Some("d1"), &entries)
+				.is_empty()
+		);
 		for (ended_turn, probing_turn) in [("t1", "t2"), ("t2", "t3"), ("t3", "t4")] {
 			end_turn(&pipeline, "s1", ended_turn);
 			assert!(
-				pipeline.check_stream_rules("s1", probing_turn, Some("d1"), &entries).is_empty(),
+				pipeline
+					.check_stream_rules("s1", probing_turn, Some("d1"), &entries)
+					.is_empty(),
 				"once rule must not refire on {probing_turn}"
 			);
 		}
@@ -957,14 +963,30 @@ mod tests {
 
 		assert_eq!(pipeline.check_stream_rules("s1", "t1", None, &entries), fired);
 		// Same turn: at most once per turn.
-		assert!(pipeline.check_stream_rules("s1", "t1", None, &entries).is_empty());
+		assert!(
+			pipeline
+				.check_stream_rules("s1", "t1", None, &entries)
+				.is_empty()
+		);
 		end_turn(&pipeline, "s1", "t1");
-		assert!(pipeline.check_stream_rules("s1", "t2", None, &entries).is_empty());
+		assert!(
+			pipeline
+				.check_stream_rules("s1", "t2", None, &entries)
+				.is_empty()
+		);
 		end_turn(&pipeline, "s1", "t2");
-		assert!(pipeline.check_stream_rules("s1", "t3", None, &entries).is_empty());
+		assert!(
+			pipeline
+				.check_stream_rules("s1", "t3", None, &entries)
+				.is_empty()
+		);
 		end_turn(&pipeline, "s1", "t3");
 		assert_eq!(pipeline.check_stream_rules("s1", "t4", None, &entries), fired);
-		assert!(pipeline.check_stream_rules("s1", "t4", None, &entries).is_empty());
+		assert!(
+			pipeline
+				.check_stream_rules("s1", "t4", None, &entries)
+				.is_empty()
+		);
 	}
 
 	#[test]
@@ -983,10 +1005,18 @@ mod tests {
 		// Only s1's turns complete: s1 refires after its gap while s2
 		// (no completed turns since firing) stays suppressed.
 		end_turn(&pipeline, "s1", "t1");
-		assert!(pipeline.check_stream_rules("s1", "t2", None, &entries).is_empty());
+		assert!(
+			pipeline
+				.check_stream_rules("s1", "t2", None, &entries)
+				.is_empty()
+		);
 		end_turn(&pipeline, "s1", "t2");
 		assert_eq!(pipeline.check_stream_rules("s1", "t3", None, &entries), fired);
-		assert!(pipeline.check_stream_rules("s2", "t2", None, &entries).is_empty());
+		assert!(
+			pipeline
+				.check_stream_rules("s2", "t2", None, &entries)
+				.is_empty()
+		);
 	}
 
 	#[test]
@@ -1004,13 +1034,21 @@ mod tests {
 		assert_eq!(pipeline.check_stream_rules("s2", "t1", None, &entries), both);
 		// `reset_buffer` is a documented no-op here: repeat state stays.
 		pipeline.reset_buffer();
-		assert!(pipeline.check_stream_rules("s1", "t1", None, &entries).is_empty());
+		assert!(
+			pipeline
+				.check_stream_rules("s1", "t1", None, &entries)
+				.is_empty()
+		);
 		// Resetting an unknown session is harmless.
 		pipeline.reset_session("s9");
 		pipeline.reset_session("s1");
 		assert_eq!(pipeline.check_stream_rules("s1", "t1", None, &entries), both);
 		// s2's fired record is untouched by s1's reset.
-		assert!(pipeline.check_stream_rules("s2", "t1", None, &entries).is_empty());
+		assert!(
+			pipeline
+				.check_stream_rules("s2", "t1", None, &entries)
+				.is_empty()
+		);
 	}
 
 	#[test]
@@ -1030,13 +1068,14 @@ mod tests {
 		}
 		let newest = format!("s{MAX_STREAM_SESSIONS}");
 		assert!(
-			pipeline.check_stream_rules(&newest, "t1", None, &entries).is_empty(),
+			pipeline
+				.check_stream_rules(&newest, "t1", None, &entries)
+				.is_empty(),
 			"newest session stays consumed"
 		);
 		// The oldest session was evicted by the cap, so it refires.
-		assert_eq!(
-			pipeline.check_stream_rules("s0", "t1", None, &entries),
-			vec![stream_match("entries-rule")]
-		);
+		assert_eq!(pipeline.check_stream_rules("s0", "t1", None, &entries), vec![stream_match(
+			"entries-rule"
+		)]);
 	}
 }

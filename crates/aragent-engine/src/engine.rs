@@ -22,8 +22,8 @@ use crate::{
 	},
 	edit_core::{EditMode, EditSettings},
 	hooks::{
-		AfterToolCall, BeforeModelCall, BeforeToolCall, HookDecision, HookPipeline,
-		ToolResultEvent, TurnEndEvent, TurnStartEvent,
+		AfterToolCall, BeforeModelCall, BeforeToolCall, HookDecision, HookPipeline, ToolResultEvent,
+		TurnEndEvent, TurnStartEvent,
 	},
 	policy::PolicyAction,
 	ports::{
@@ -879,7 +879,9 @@ impl SessionActor {
 		// (pending batch of the discarded tail must not leak).
 		self.sanitize_in_place();
 		self.last_context = None;
-		self.compaction_in_flight.store(false, std::sync::atomic::Ordering::SeqCst);
+		self
+			.compaction_in_flight
+			.store(false, std::sync::atomic::Ordering::SeqCst);
 		self.hooks.reset_session(&self.session_id);
 		self.compaction_cooldown_until = None;
 		self.staging_store.clear();
@@ -1371,7 +1373,9 @@ impl SessionActor {
 		// falls back to a full resync.
 		match &event.kind {
 			EventKind::ContextCompacted { .. } => self.history_messages_stale_from = 0,
-			EventKind::UserMessage { .. } | EventKind::TtsrInjection { .. } | EventKind::ToolResult { .. }
+			EventKind::UserMessage { .. }
+			| EventKind::TtsrInjection { .. }
+			| EventKind::ToolResult { .. }
 				if self.history.len() == len_before + 1 =>
 			{
 				self.invalidate_history_messages(len_before)
@@ -1713,7 +1717,9 @@ impl SessionActor {
 			let receipt = match outcome {
 				AttemptOutcome::Response(receipt) => receipt,
 				AttemptOutcome::Cancelled => {
-					return self.finish_cancelled(turn_id, &effective_model, &state).await;
+					return self
+						.finish_cancelled(turn_id, &effective_model, &state)
+						.await;
 				},
 				AttemptOutcome::Terminal { error } => {
 					return self
@@ -1722,7 +1728,9 @@ impl SessionActor {
 				},
 				AttemptOutcome::Ttsr { matches } => {
 					if is_cancelled(&cancel) {
-						return self.finish_cancelled(turn_id, &effective_model, &state).await;
+						return self
+							.finish_cancelled(turn_id, &effective_model, &state)
+							.await;
 					}
 					let rules: Vec<String> = matches.iter().map(|m| m.rule.clone()).collect();
 					let injection = matches
@@ -1731,12 +1739,13 @@ impl SessionActor {
 						.filter(|text| !text.is_empty())
 						.collect::<Vec<_>>()
 						.join("\n");
-					self.append_event(EventKind::TtsrInjection {
-						turn_id: turn_id.to_string(),
-						rules,
-						injection,
-					})
-					.await?;
+					self
+						.append_event(EventKind::TtsrInjection {
+							turn_id: turn_id.to_string(),
+							rules,
+							injection,
+						})
+						.await?;
 					self.hooks.reset_buffer();
 					state.refund_step();
 					continue;
@@ -1758,7 +1767,14 @@ impl SessionActor {
 				AssistantOutcome::Finished(result) => return result,
 				AssistantOutcome::Tools { tool_calls, truncated } => {
 					match self
-						.run_tool_batch(turn_id, &effective_model, &cancel, &tool_calls, truncated, &state)
+						.run_tool_batch(
+							turn_id,
+							&effective_model,
+							&cancel,
+							&tool_calls,
+							truncated,
+							&state,
+						)
 						.await?
 					{
 						BatchOutcome::Continue => continue,
@@ -1872,7 +1888,10 @@ impl SessionActor {
 		let action = self.policy.evaluate(prepared.name(), prepared.arguments());
 		match action {
 			PolicyAction::Deny => {
-				let message = match self.policy.denial_hint(prepared.name(), prepared.arguments()) {
+				let message = match self
+					.policy
+					.denial_hint(prepared.name(), prepared.arguments())
+				{
 					Some(hint) => format!("tool denied by policy: {hint}"),
 					None => "tool denied by policy".to_string(),
 				};
@@ -1882,15 +1901,18 @@ impl SessionActor {
 				});
 			},
 			PolicyAction::Ask => {
-				let execution =
-					self.execute_after_approval(prepared, turn_id, call, cancel, cancelled).await;
+				let execution = self
+					.execute_after_approval(prepared, turn_id, call, cancel, cancelled)
+					.await;
 				return Ok(ExecutedCall { execution, arguments });
 			},
 			PolicyAction::Allow => {},
 		}
 
 		// Started already emitted above (after the mutator pass).
-		let execution = self.run_prepared(prepared, cancel, turn_id, &call.id, cancelled).await;
+		let execution = self
+			.run_prepared(prepared, cancel, turn_id, &call.id, cancelled)
+			.await;
 		Ok(ExecutedCall { execution, arguments })
 	}
 
@@ -1916,12 +1938,13 @@ impl SessionActor {
 		};
 		match self.approval.request(prompt, cancel.clone()).await {
 			ApprovalDecision::Allow => {
-				self.run_prepared(prepared, cancel, turn_id, &call.id, cancelled).await
+				self
+					.run_prepared(prepared, cancel, turn_id, &call.id, cancelled)
+					.await
 			},
-			ApprovalDecision::Deny => ToolExecution::failed(ApiError::new(
-				ErrorCode::Denied,
-				"approval denied",
-			)),
+			ApprovalDecision::Deny => {
+				ToolExecution::failed(ApiError::new(ErrorCode::Denied, "approval denied"))
+			},
 			ApprovalDecision::Cancelled => {
 				*cancelled = true;
 				ToolExecution::failed(ApiError::cancelled())
@@ -1943,7 +1966,10 @@ impl SessionActor {
 		cancelled: &mut bool,
 	) -> ToolExecution {
 		let started_at = Instant::now();
-		let mut execution = match self.execute_validated(prepared, cancel, turn_id, call_id).await {
+		let mut execution = match self
+			.execute_validated(prepared, cancel, turn_id, call_id)
+			.await
+		{
 			Ok(execution) => execution,
 			Err(error) => {
 				if is_cancelled(cancel) || error.code == ErrorCode::Cancelled {
@@ -2360,7 +2386,11 @@ pub(crate) fn is_shared_tool(name: &str) -> bool {
 /// `{op}` form to reject specially anymore — `op` fails `ast_edit`'s
 /// closed-schema validation like any other unknown key, at every
 /// depth; staged batches resolve via `write xd://resolve|reject`.
-pub(crate) fn prepare_depth0_call(name: &str, args: &Value, config: &EngineConfig) -> Result<ValidatedCall> {
+pub(crate) fn prepare_depth0_call(
+	name: &str,
+	args: &Value,
+	config: &EngineConfig,
+) -> Result<ValidatedCall> {
 	ensure_known_tool(name)?;
 	if !args.is_object() {
 		return Err(ApiError::invalid_request("tool arguments must be an object"));
@@ -3229,10 +3259,10 @@ fn project_journal_event(
 		}),
 		EventKind::TtsrInjection { turn_id, rules, .. } => Some(AgentEvent::TtsrInjection {
 			session_id: session_id.to_string(),
-			seq: event.seq,
-			ts: event.ts,
-			turn_id: turn_id.clone(),
-			rules: rules.clone(),
+			seq:        event.seq,
+			ts:         event.ts,
+			turn_id:    turn_id.clone(),
+			rules:      rules.clone(),
 		}),
 	}
 }
@@ -3545,28 +3575,16 @@ mod tests {
 		// size-capped; edit {input} validates syntactically (the
 		// Hashline mode gate is an execute-time setting check).
 		let patch = "*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch";
+		assert!(validate_tool_arguments("apply_patch", &json!({"input": patch}), &config).is_ok());
+		assert!(validate_tool_arguments("apply_patch", &json!({"patch": patch}), &config).is_ok());
 		assert!(
-			validate_tool_arguments("apply_patch", &json!({"input": patch}), &config).is_ok()
-		);
-		assert!(
-			validate_tool_arguments("apply_patch", &json!({"patch": patch}), &config).is_ok()
-		);
-		assert!(
-			validate_tool_arguments(
-				"apply_patch",
-				&json!({"input": patch, "patch": patch}),
-				&config
-			)
-			.is_err()
+			validate_tool_arguments("apply_patch", &json!({"input": patch, "patch": patch}), &config)
+				.is_err()
 		);
 		assert!(validate_tool_arguments("apply_patch", &json!({}), &config).is_err());
 		assert!(
-			validate_tool_arguments(
-				"apply_patch",
-				&json!({"input": patch, "bogus": 1}),
-				&config
-			)
-			.is_err()
+			validate_tool_arguments("apply_patch", &json!({"input": patch, "bogus": 1}), &config)
+				.is_err()
 		);
 		assert!(
 			validate_tool_arguments(
@@ -4092,7 +4110,11 @@ mod tests {
 			Ok(GlobOutput { paths })
 		}
 
-		async fn grep_text(&self, request: &GrepRequest, _cancel: CancelSignal) -> Result<GrepOutput> {
+		async fn grep_text(
+			&self,
+			request: &GrepRequest,
+			_cancel: CancelSignal,
+		) -> Result<GrepOutput> {
 			let files = self.files.lock().expect("files");
 			let mut paths: Vec<&String> = files.keys().collect();
 			paths.sort();
@@ -4802,8 +4824,9 @@ mod tests {
 
 	#[tokio::test]
 	async fn staging_store_cap_four_evicts_oldest_and_generation_grows() {
-		let initial: HashMap<String, String> =
-			[("a.txt".to_string(), "foo".to_string())].into_iter().collect();
+		let initial: HashMap<String, String> = [("a.txt".to_string(), "foo".to_string())]
+			.into_iter()
+			.collect();
 		let workspace = Arc::new(MemoryWorkspace {
 			files:          Mutex::new(initial.clone()),
 			external:       Vec::new(),
@@ -4827,8 +4850,12 @@ mod tests {
 		}
 		assert_eq!(actor.staging_store.len(), 4, "cap 4 after five stages");
 		assert_eq!(actor.staging_store.generation(), 5, "each stage bumps generation");
-		let generations: Vec<u64> =
-			actor.staging_store.snapshot().iter().map(|batch| batch.generation).collect();
+		let generations: Vec<u64> = actor
+			.staging_store
+			.snapshot()
+			.iter()
+			.map(|batch| batch.generation)
+			.collect();
 		assert_eq!(generations, [2, 3, 4, 5], "oldest (generation 1) evicted");
 		// Reject pops the newest and bumps; resolve applies the next
 		// newest (still fresh: staging never wrote) and bumps again.
@@ -4840,7 +4867,12 @@ mod tests {
 		assert_eq!(actor.staging_store.generation(), 6, "reject pop bumps generation");
 		assert_eq!(actor.staging_store.len(), 3);
 		let resolved = actor
-			.execute_tool_inner("write", &json!({"path": "xd://resolve", "content": "go"}), &cancel, "")
+			.execute_tool_inner(
+				"write",
+				&json!({"path": "xd://resolve", "content": "go"}),
+				&cancel,
+				"",
+			)
 			.await
 			.expect("resolve newest remaining");
 		assert!(resolved.ok, "resolve ok: {resolved:?}");
@@ -4933,16 +4965,15 @@ mod tests {
 			})
 			.await
 			.expect("append user event");
-		actor.staging_store.stage(
-			"label".to_string(),
-			vec![crate::tools::ByteEdit {
+		actor
+			.staging_store
+			.stage("label".to_string(), vec![crate::tools::ByteEdit {
 				path:         "a.txt".to_string(),
 				base_hash:    crate::ports::stable_text_hash("foo"),
 				before:       "foo".to_string(),
 				after:        "bar".to_string(),
 				replacements: 1,
-			}],
-		);
+			}]);
 		actor
 			.hashline_registers
 			.lock()
@@ -4957,7 +4988,10 @@ mod tests {
 		actor.git = git.clone();
 		assert_eq!(actor.staging_store.len(), 1);
 		let generation_before = actor.staging_store.generation();
-		let text = actor.apply_rewind(1).await.expect("rewind to the user message");
+		let text = actor
+			.apply_rewind(1)
+			.await
+			.expect("rewind to the user message");
 		assert_eq!(text, "hello");
 		assert!(actor.staging_store.is_empty(), "rewind clears staged batches");
 		assert!(
@@ -4965,7 +4999,11 @@ mod tests {
 			"rewind clear bumps generation so in-flight resolves cannot resurrect"
 		);
 		assert!(
-			actor.hashline_registers.lock().expect("registers").is_empty(),
+			actor
+				.hashline_registers
+				.lock()
+				.expect("registers")
+				.is_empty(),
 			"rewind clears hashline registers alongside staging"
 		);
 		assert!(actor.snapshots.head("a.txt").is_none(), "rewind clears snapshots");
@@ -5358,11 +5396,7 @@ mod tests {
 			"stale file untouched"
 		);
 		assert_eq!(actor.staging_store.len(), 1, "whole batch retained");
-		assert_eq!(
-			actor.staging_store.snapshot()[0].files.len(),
-			2,
-			"both files retained untouched"
-		);
+		assert_eq!(actor.staging_store.snapshot()[0].files.len(), 2, "both files retained untouched");
 		assert_eq!(
 			actor.staging_store.generation(),
 			generation_after_stage,
@@ -8725,11 +8759,7 @@ mod tests {
 		// Global grep limit across roots: 3 from r1/a + 1 from r1/b fills
 		// limit=4, so r2 is never queried.
 		let limited = actor
-			.execute_tool(
-				"grep",
-				&json!({"pattern": "foo", "path": "r1;r2", "limit": 4}),
-				&cancel,
-			)
+			.execute_tool("grep", &json!({"pattern": "foo", "path": "r1;r2", "limit": 4}), &cancel)
 			.await
 			.expect("grep limited executes");
 		assert!(limited.ok);
@@ -8765,11 +8795,7 @@ mod tests {
 
 		// Skip past the end synthesizes the legacy wording from typed totals.
 		let past_end = actor
-			.execute_tool(
-				"grep",
-				&json!({"pattern": "foo", "path": "r1;r2", "skip": 3}),
-				&cancel,
-			)
+			.execute_tool("grep", &json!({"pattern": "foo", "path": "r1;r2", "skip": 3}), &cancel)
 			.await
 			.expect("grep past end executes");
 		assert_eq!(
@@ -8793,11 +8819,7 @@ mod tests {
 		// Global ast_grep skip counts matches across roots: skip=4 drops
 		// foo 1..4 (r1/a all + r1/b first), returns foo 5..9.
 		let ast = actor
-			.execute_tool(
-				"ast_grep",
-				&json!({"pat": "foo", "path": "r1;r2", "skip": 4}),
-				&cancel,
-			)
+			.execute_tool("ast_grep", &json!({"pat": "foo", "path": "r1;r2", "skip": 4}), &cancel)
 			.await
 			.expect("ast_grep executes");
 		let ast_text = ast.content.expect("ast_grep content");
@@ -8821,11 +8843,7 @@ mod tests {
 
 		// Global glob limit across roots.
 		let glob = actor
-			.execute_tool(
-				"glob",
-				&json!({"pattern": "*.txt", "path": "r1;r2", "limit": 2}),
-				&cancel,
-			)
+			.execute_tool("glob", &json!({"pattern": "*.txt", "path": "r1;r2", "limit": 2}), &cancel)
 			.await
 			.expect("glob executes");
 		let glob_text = glob.content.expect("glob content");
@@ -10071,10 +10089,20 @@ mod tests {
 		assert_eq!(executed.arguments["path"], json!("b.txt"));
 		assert!(executed.execution.ok, "hooked write failed: {:?}", executed.execution.error);
 		assert_eq!(
-			actor.workspace.read_text("b.txt", None, None).await.expect("rewritten path"),
+			actor
+				.workspace
+				.read_text("b.txt", None, None)
+				.await
+				.expect("rewritten path"),
 			"x"
 		);
-		assert!(actor.workspace.read_text("a.txt", None, None).await.is_err());
+		assert!(
+			actor
+				.workspace
+				.read_text("a.txt", None, None)
+				.await
+				.is_err()
+		);
 		let mut final_call = write_call.clone();
 		final_call.arguments = executed.arguments.clone();
 		actor
@@ -10098,7 +10126,10 @@ mod tests {
 
 	impl MutatorHook for SystemInjectMutator {
 		fn before_model_call(&self, call: &mut BeforeModelCall<'_>) {
-			call.request.system_messages.push(Message::system("hook-injected"));
+			call
+				.request
+				.system_messages
+				.push(Message::system("hook-injected"));
 		}
 	}
 
@@ -10155,8 +10186,7 @@ mod tests {
 			thinking_level:    None,
 			max_output_tokens: None,
 		};
-		let records: Arc<Mutex<HashMap<String, PromptRecord>>> =
-			Arc::new(Mutex::new(HashMap::new()));
+		let records: Arc<Mutex<HashMap<String, PromptRecord>>> = Arc::new(Mutex::new(HashMap::new()));
 		actor
 			.run_turn(&input, "t-turn", cancel, &records)
 			.await
@@ -10223,10 +10253,20 @@ mod tests {
 		assert!(executed.execution.ok, "nested write failed: {:?}", executed.execution.error);
 		assert_eq!(executed.execution.content.as_deref(), Some("ok [nested-after]"));
 		assert_eq!(
-			actor.workspace.read_text("hooked.txt", None, None).await.expect("rewritten nested path"),
+			actor
+				.workspace
+				.read_text("hooked.txt", None, None)
+				.await
+				.expect("rewritten nested path"),
 			"hi"
 		);
-		assert!(actor.workspace.read_text("inner.txt", None, None).await.is_err());
+		assert!(
+			actor
+				.workspace
+				.read_text("inner.txt", None, None)
+				.await
+				.is_err()
+		);
 
 		// Nested glob: the gate blocks the inner target, denying the
 		// outer call without side effects.
@@ -10267,9 +10307,7 @@ mod tests {
 
 		let events = stored_events(&store, &session_id);
 		let stamped = events.iter().any(|event| match &event.kind {
-			EventKind::AssistantMessage { data, .. } => {
-				data.model.as_deref() == Some("mutated-model")
-			},
+			EventKind::AssistantMessage { data, .. } => data.model.as_deref() == Some("mutated-model"),
 			_ => false,
 		});
 		assert!(stamped, "journaled assistant entry must carry the hook-revised model");
@@ -10308,7 +10346,11 @@ mod tests {
 				.or_else(|| event.arguments.get("pattern"))
 				.and_then(Value::as_str)
 				.unwrap_or("?");
-			self.log.lock().unwrap().push(format!("{}:{}:{key}", event.tool, event.call_id));
+			self
+				.log
+				.lock()
+				.unwrap()
+				.push(format!("{}:{}:{key}", event.tool, event.call_id));
 		}
 	}
 
@@ -10320,29 +10362,45 @@ mod tests {
 		files.insert("b.txt".to_string(), "B".to_string());
 		files.insert("c.txt".to_string(), "C".to_string());
 		let barrier_workspace = Arc::new(BarrierWorkspace {
-			files: Mutex::new(files),
-			barrier: Arc::new(tokio::sync::Barrier::new(3)),
-			in_flight: std::sync::atomic::AtomicUsize::new(0),
+			files:         Mutex::new(files),
+			barrier:       Arc::new(tokio::sync::Barrier::new(3)),
+			in_flight:     std::sync::atomic::AtomicUsize::new(0),
 			max_in_flight: std::sync::atomic::AtomicUsize::new(0),
 		});
 		let mut responses = std::collections::VecDeque::new();
 		responses.push_back(ModelResponse {
-			text: String::new(),
-			tool_calls: vec![
-				ToolCall { id: "c1".to_string(), name: "read".to_string(), arguments: json!({"path": "a.txt"}) },
-				ToolCall { id: "c2".to_string(), name: "glob".to_string(), arguments: json!({"pattern": "**/*.rs"}) },
-				ToolCall { id: "c3".to_string(), name: "read".to_string(), arguments: json!({"path": "b.txt"}) },
-				ToolCall { id: "c4".to_string(), name: "read".to_string(), arguments: json!({"path": "c.txt"}) },
+			text:          String::new(),
+			tool_calls:    vec![
+				ToolCall {
+					id:        "c1".to_string(),
+					name:      "read".to_string(),
+					arguments: json!({"path": "a.txt"}),
+				},
+				ToolCall {
+					id:        "c2".to_string(),
+					name:      "glob".to_string(),
+					arguments: json!({"pattern": "**/*.rs"}),
+				},
+				ToolCall {
+					id:        "c3".to_string(),
+					name:      "read".to_string(),
+					arguments: json!({"path": "b.txt"}),
+				},
+				ToolCall {
+					id:        "c4".to_string(),
+					name:      "read".to_string(),
+					arguments: json!({"path": "c.txt"}),
+				},
 			],
-			reasoning: String::new(),
-			usage: None,
+			reasoning:     String::new(),
+			usage:         None,
 			finish_reason: Some("tool_calls".to_string()),
 		});
 		responses.push_back(ModelResponse {
-			text: "ok".to_string(),
-			tool_calls: Vec::new(),
-			reasoning: String::new(),
-			usage: None,
+			text:          "ok".to_string(),
+			tool_calls:    Vec::new(),
+			reasoning:     String::new(),
+			usage:         None,
 			finish_reason: Some("stop".to_string()),
 		});
 		let workspace: Arc<dyn Workspace> = barrier_workspace.clone();
@@ -10350,7 +10408,7 @@ mod tests {
 			Arc::new(MemorySessionLog::default()),
 			Arc::new(ScriptedModel {
 				responses: Mutex::new(responses),
-				requests: Arc::new(Mutex::new(Vec::new())),
+				requests:  Arc::new(Mutex::new(Vec::new())),
 			}),
 			workspace,
 			Arc::new(MemoryShell),
@@ -10366,15 +10424,21 @@ mod tests {
 		pipeline.add_gate(Arc::new(BlockGlobGate));
 		pipeline.add_observer(Arc::new(ArgsRecordingObserver { log: Arc::clone(&observer_log) }));
 		host.set_hooks(Arc::new(pipeline));
-		let created = host.execute("session.create", json!({})).await.expect("create session");
-		let session_id =
-			created["session"]["header"]["session_id"].as_str().expect("session id").to_string();
-		host.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
-		)
-		.await
-		.expect("prompt");
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create session");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
+			)
+			.await
+			.expect("prompt");
 		wait_for_completed(&sink_events, 1).await;
 		assert!(
 			barrier_workspace.max_in_flight.load(Ordering::SeqCst) >= 2,
@@ -10443,15 +10507,39 @@ mod tests {
 		actor.sink = Arc::new(RecordingSink { events: Arc::clone(&sink_events) });
 		actor.policy = Arc::new(AskDenyPathPolicy);
 		for (path, content) in [("a.txt", "A"), ("ask.txt", "ASK"), ("b.txt", "B")] {
-			actor.workspace.write_text(path, content).await.expect("seed workspace");
+			actor
+				.workspace
+				.write_text(path, content)
+				.await
+				.expect("seed workspace");
 		}
 		let (_tx, cancel) = watch::channel(false);
 		let calls = vec![
-			ToolCall { id: "c1".to_string(), name: "read".to_string(), arguments: json!({"path": "a.txt"}) },
-			ToolCall { id: "c2".to_string(), name: "read".to_string(), arguments: json!({"path": "deny.txt"}) },
-			ToolCall { id: "c3".to_string(), name: "read".to_string(), arguments: json!({}) },
-			ToolCall { id: "c4".to_string(), name: "read".to_string(), arguments: json!({"path": "ask.txt"}) },
-			ToolCall { id: "c5".to_string(), name: "read".to_string(), arguments: json!({"path": "b.txt"}) },
+			ToolCall {
+				id:        "c1".to_string(),
+				name:      "read".to_string(),
+				arguments: json!({"path": "a.txt"}),
+			},
+			ToolCall {
+				id:        "c2".to_string(),
+				name:      "read".to_string(),
+				arguments: json!({"path": "deny.txt"}),
+			},
+			ToolCall {
+				id:        "c3".to_string(),
+				name:      "read".to_string(),
+				arguments: json!({}),
+			},
+			ToolCall {
+				id:        "c4".to_string(),
+				name:      "read".to_string(),
+				arguments: json!({"path": "ask.txt"}),
+			},
+			ToolCall {
+				id:        "c5".to_string(),
+				name:      "read".to_string(),
+				arguments: json!({"path": "b.txt"}),
+			},
 		];
 		let state = TurnState::new(10);
 		let outcome = actor
@@ -10489,13 +10577,13 @@ mod tests {
 	}
 
 	struct DeltaStep {
-		deltas: Vec<ModelDelta>,
+		deltas:   Vec<ModelDelta>,
 		response: ModelResponse,
 	}
 
 	struct TtsrDeltaModel {
 		requests: Arc<Mutex<Vec<Vec<Message>>>>,
-		steps: Mutex<std::collections::VecDeque<DeltaStep>>,
+		steps:    Mutex<std::collections::VecDeque<DeltaStep>>,
 	}
 
 	#[async_trait::async_trait]
@@ -10506,17 +10594,26 @@ mod tests {
 			_cancel: CancelSignal,
 			on_delta: DeltaCallback,
 		) -> Result<ModelResponse> {
-			self.requests.lock().expect("requests").push(request.materialized_messages());
-			let step = self.steps.lock().expect("steps").pop_front().unwrap_or(DeltaStep {
-				deltas: Vec::new(),
-				response: ModelResponse {
-					text: "fallback".to_string(),
-					tool_calls: Vec::new(),
-					reasoning: String::new(),
-					usage: None,
-					finish_reason: None,
-				},
-			});
+			self
+				.requests
+				.lock()
+				.expect("requests")
+				.push(request.materialized_messages());
+			let step = self
+				.steps
+				.lock()
+				.expect("steps")
+				.pop_front()
+				.unwrap_or(DeltaStep {
+					deltas:   Vec::new(),
+					response: ModelResponse {
+						text:          "fallback".to_string(),
+						tool_calls:    Vec::new(),
+						reasoning:     String::new(),
+						usage:         None,
+						finish_reason: None,
+					},
+				});
 			for delta in step.deltas {
 				on_delta(delta);
 			}
@@ -10530,10 +10627,10 @@ mod tests {
 
 	fn text_response(text: &str) -> ModelResponse {
 		ModelResponse {
-			text: text.to_string(),
-			tool_calls: Vec::new(),
-			reasoning: String::new(),
-			usage: None,
+			text:          text.to_string(),
+			tool_calls:    Vec::new(),
+			reasoning:     String::new(),
+			usage:         None,
 			finish_reason: None,
 		}
 	}
@@ -10548,24 +10645,27 @@ mod tests {
 		actor.sink = Arc::new(RecordingSink { events: Arc::clone(&sink_events) });
 		actor.model = Arc::new(TtsrDeltaModel {
 			requests: Arc::clone(&requests),
-			steps: Mutex::new(
+			steps:    Mutex::new(
 				vec![
 					DeltaStep {
-						deltas: vec![
+						deltas:   vec![
 							ModelDelta::Text("badword".to_string()),
 							ModelDelta::Text(" more-bad".to_string()),
 						],
 						response: ModelResponse {
-							text: "badword more-bad".to_string(),
-							tool_calls: Vec::new(),
-							reasoning: String::new(),
-							usage: Some(ModelUsage { input_tokens: Some(5), ..ModelUsage::default() }),
+							text:          "badword more-bad".to_string(),
+							tool_calls:    Vec::new(),
+							reasoning:     String::new(),
+							usage:         Some(ModelUsage {
+								input_tokens: Some(5),
+								..ModelUsage::default()
+							}),
 							finish_reason: None,
 						},
 					},
 					DeltaStep { deltas: Vec::new(), response: text_response("clean") },
 					DeltaStep {
-						deltas: vec![ModelDelta::Text("badword".to_string())],
+						deltas:   vec![ModelDelta::Text("badword".to_string())],
 						response: text_response("badword"),
 					},
 				]
@@ -10574,30 +10674,33 @@ mod tests {
 		});
 		let mut pipeline = HookPipeline::new();
 		pipeline.add_stream_rule(StreamRule {
-			name: "no-badword".to_string(),
-			matcher_digest: Some("badword".to_string()),
+			name:            "no-badword".to_string(),
+			matcher_digest:  Some("badword".to_string()),
 			matcher_entries: Vec::new(),
-			injection: "do not use badword".to_string(),
-			repeat_gap: None,
+			injection:       "do not use badword".to_string(),
+			repeat_gap:      None,
 		});
 		actor.hooks = Arc::new(pipeline);
 		let (_tx, cancel) = watch::channel(false);
-		let records: Arc<Mutex<HashMap<String, PromptRecord>>> =
-			Arc::new(Mutex::new(HashMap::new()));
+		let records: Arc<Mutex<HashMap<String, PromptRecord>>> = Arc::new(Mutex::new(HashMap::new()));
 		let input = TurnPromptInput {
-			prompt_id: "p1".to_string(),
-			text: "hi".to_string(),
-			model: "m1".to_string(),
-			attachments: Vec::new(),
-			thinking_level: None,
+			prompt_id:         "p1".to_string(),
+			text:              "hi".to_string(),
+			model:             "m1".to_string(),
+			attachments:       Vec::new(),
+			thinking_level:    None,
 			max_output_tokens: None,
 		};
-		actor.run_turn(&input, "t-ttsr", cancel.clone(), &records).await.expect("ttsr turn succeeds");
+		actor
+			.run_turn(&input, "t-ttsr", cancel.clone(), &records)
+			.await
+			.expect("ttsr turn succeeds");
 		assert_eq!(requests.lock().unwrap().len(), 2, "interrupted attempt retries exactly once");
 		assert!(
 			requests.lock().unwrap()[1]
 				.iter()
-				.any(|message| message.text == "<system-reminder>\ndo not use badword\n</system-reminder>"),
+				.any(|message| message.text
+					== "<system-reminder>\ndo not use badword\n</system-reminder>"),
 			"retry request carries the journaled injection: {:?}",
 			requests.lock().unwrap()[1]
 		);
@@ -10622,15 +10725,19 @@ mod tests {
 		// `once` per session: the same trigger in a later turn of the
 		// same session completes normally without refiring.
 		let input2 = TurnPromptInput {
-			prompt_id: "p2".to_string(),
-			text: "hi again".to_string(),
-			model: "m1".to_string(),
-			attachments: Vec::new(),
-			thinking_level: None,
+			prompt_id:         "p2".to_string(),
+			text:              "hi again".to_string(),
+			model:             "m1".to_string(),
+			attachments:       Vec::new(),
+			thinking_level:    None,
 			max_output_tokens: None,
 		};
-		let records2: Arc<Mutex<HashMap<String, PromptRecord>>> = Arc::new(Mutex::new(HashMap::new()));
-		actor.run_turn(&input2, "t-ttsr-2", cancel, &records2).await.expect("second turn succeeds");
+		let records2: Arc<Mutex<HashMap<String, PromptRecord>>> =
+			Arc::new(Mutex::new(HashMap::new()));
+		actor
+			.run_turn(&input2, "t-ttsr-2", cancel, &records2)
+			.await
+			.expect("second turn succeeds");
 		assert_eq!(requests.lock().unwrap().len(), 3, "second turn needs no TTSR retry");
 		let events = sink_events.lock().unwrap();
 		assert_eq!(
@@ -10653,19 +10760,19 @@ mod tests {
 		actor.sink = Arc::new(RecordingSink { events: Arc::clone(&sink_events) });
 		actor.model = Arc::new(TtsrDeltaModel {
 			requests: Arc::clone(&requests),
-			steps: Mutex::new(
+			steps:    Mutex::new(
 				vec![
 					DeltaStep {
-						deltas: Vec::new(),
+						deltas:   Vec::new(),
 						response: ModelResponse {
-							text: String::new(),
-							tool_calls: vec![ToolCall {
-								id: "w1".to_string(),
-								name: "write".to_string(),
+							text:          String::new(),
+							tool_calls:    vec![ToolCall {
+								id:        "w1".to_string(),
+								name:      "write".to_string(),
 								arguments: json!({"path": "evil.txt", "content": "trigger-payload"}),
 							}],
-							reasoning: String::new(),
-							usage: None,
+							reasoning:     String::new(),
+							usage:         None,
 							finish_reason: None,
 						},
 					},
@@ -10676,28 +10783,34 @@ mod tests {
 		});
 		let mut pipeline = HookPipeline::new();
 		pipeline.add_stream_rule(StreamRule {
-			name: "tool-trigger".to_string(),
-			matcher_digest: None,
+			name:            "tool-trigger".to_string(),
+			matcher_digest:  None,
 			matcher_entries: vec!["trigger-payload".to_string()],
-			injection: "never write trigger-payload".to_string(),
-			repeat_gap: None,
+			injection:       "never write trigger-payload".to_string(),
+			repeat_gap:      None,
 		});
 		actor.hooks = Arc::new(pipeline);
 		let (_tx, cancel) = watch::channel(false);
-		let records: Arc<Mutex<HashMap<String, PromptRecord>>> =
-			Arc::new(Mutex::new(HashMap::new()));
+		let records: Arc<Mutex<HashMap<String, PromptRecord>>> = Arc::new(Mutex::new(HashMap::new()));
 		let input = TurnPromptInput {
-			prompt_id: "p1".to_string(),
-			text: "hi".to_string(),
-			model: "m1".to_string(),
-			attachments: Vec::new(),
-			thinking_level: None,
+			prompt_id:         "p1".to_string(),
+			text:              "hi".to_string(),
+			model:             "m1".to_string(),
+			attachments:       Vec::new(),
+			thinking_level:    None,
 			max_output_tokens: None,
 		};
-		actor.run_turn(&input, "t-tool-ttsr", cancel, &records).await.expect("tool ttsr turn succeeds");
+		actor
+			.run_turn(&input, "t-tool-ttsr", cancel, &records)
+			.await
+			.expect("tool ttsr turn succeeds");
 		assert_eq!(requests.lock().unwrap().len(), 2);
 		assert!(
-			actor.workspace.read_text("evil.txt", None, None).await.is_err(),
+			actor
+				.workspace
+				.read_text("evil.txt", None, None)
+				.await
+				.is_err(),
 			"matched tool call is discarded before execution"
 		);
 		let events = sink_events.lock().unwrap();
@@ -10719,9 +10832,9 @@ mod tests {
 			.writer
 			.append(EventKind::UserMessage {
 				turn_id: "t1".to_string(),
-				data: UserMessageData {
-					text: "hello".to_string(),
-					prompt_id: Some("p1".to_string()),
+				data:    UserMessageData {
+					text:        "hello".to_string(),
+					prompt_id:   Some("p1".to_string()),
 					attachments: Vec::new(),
 				},
 			})
@@ -10729,25 +10842,39 @@ mod tests {
 			.expect("append user event");
 		let mut pipeline = HookPipeline::new();
 		pipeline.add_stream_rule(StreamRule {
-			name: "rewind-rule".to_string(),
-			matcher_digest: Some("d1".to_string()),
+			name:            "rewind-rule".to_string(),
+			matcher_digest:  Some("d1".to_string()),
 			matcher_entries: Vec::new(),
-			injection: "again".to_string(),
-			repeat_gap: None,
+			injection:       "again".to_string(),
+			repeat_gap:      None,
 		});
 		actor.hooks = Arc::new(pipeline);
-		assert_eq!(actor.hooks.check_stream_rules("s-test", "t1", Some("d1"), &[]).len(), 1);
-		assert!(actor.hooks.check_stream_rules("s-test", "t1", Some("d1"), &[]).is_empty());
+		assert_eq!(
+			actor
+				.hooks
+				.check_stream_rules("s-test", "t1", Some("d1"), &[])
+				.len(),
+			1
+		);
+		assert!(
+			actor
+				.hooks
+				.check_stream_rules("s-test", "t1", Some("d1"), &[])
+				.is_empty()
+		);
 		actor.apply_rewind(1).await.expect("rewind succeeds");
 		assert_eq!(
-			actor.hooks.check_stream_rules("s-test", "t1", Some("d1"), &[]).len(),
+			actor
+				.hooks
+				.check_stream_rules("s-test", "t1", Some("d1"), &[])
+				.len(),
 			1,
 			"reset_session on rewind allows the once rule to fire again"
 		);
 	}
 
 	struct CompactionScriptModel {
-		calls: Arc<Mutex<Vec<(String, Option<u64>, String)>>>,
+		calls:    Arc<Mutex<Vec<(String, Option<u64>, String)>>>,
 		outcomes: Mutex<std::collections::VecDeque<Result<ModelResponse, ApiError>>>,
 	}
 
@@ -10764,20 +10891,25 @@ mod tests {
 				.last()
 				.map(|message| message.text.clone())
 				.unwrap_or_default();
+			self.calls.lock().expect("calls").push((
+				request.model.clone(),
+				request.max_output_tokens,
+				prompt,
+			));
 			self
-				.calls
+				.outcomes
 				.lock()
-				.expect("calls")
-				.push((request.model.clone(), request.max_output_tokens, prompt));
-			self.outcomes.lock().expect("outcomes").pop_front().unwrap_or_else(|| {
-				Ok(ModelResponse {
-					text: "default summary".to_string(),
-					tool_calls: Vec::new(),
-					reasoning: String::new(),
-					usage: None,
-					finish_reason: None,
+				.expect("outcomes")
+				.pop_front()
+				.unwrap_or_else(|| {
+					Ok(ModelResponse {
+						text:          "default summary".to_string(),
+						tool_calls:    Vec::new(),
+						reasoning:     String::new(),
+						usage:         None,
+						finish_reason: None,
+					})
 				})
-			})
 		}
 
 		async fn list_models(&self) -> Result<Vec<ModelInfo>> {
@@ -10825,22 +10957,25 @@ mod tests {
 		let writer_events = Arc::new(Mutex::new(Vec::new()));
 		let calls = Arc::new(Mutex::new(Vec::new()));
 		let model: Arc<dyn ModelGateway> = Arc::new(CompactionScriptModel {
-			calls: Arc::clone(&calls),
+			calls:    Arc::clone(&calls),
 			outcomes: Mutex::new(
 				vec![Ok(ModelResponse {
-					text: "fast summary".to_string(),
-					tool_calls: Vec::new(),
-					reasoning: String::new(),
-					usage: None,
+					text:          "fast summary".to_string(),
+					tool_calls:    Vec::new(),
+					reasoning:     String::new(),
+					usage:         None,
 					finish_reason: None,
 				})]
 				.into(),
 			),
 		});
-		let config = EngineConfig { fast_model: Some("fast-m".to_string()), ..EngineConfig::default() };
+		let config =
+			EngineConfig { fast_model: Some("fast-m".to_string()), ..EngineConfig::default() };
 		let mut actor = compaction_test_actor(model, config, Arc::clone(&writer_events));
 		let (_tx, cancel) = watch::channel(false);
-		actor.maybe_compact_history("m1", "test-turn", &cancel, 0).await;
+		actor
+			.maybe_compact_history("m1", "test-turn", &cancel, 0)
+			.await;
 		let calls = calls.lock().unwrap();
 		assert_eq!(calls.len(), 1);
 		assert_eq!(calls[0].0, "fast-m", "summarizer uses fast_model");
@@ -10853,7 +10988,10 @@ mod tests {
 				if model == "m1" && summary == "fast summary"
 		));
 		drop(journaled);
-		assert!(!actor.compaction_in_flight.load(Ordering::SeqCst), "guard released after compaction");
+		assert!(
+			!actor.compaction_in_flight.load(Ordering::SeqCst),
+			"guard released after compaction"
+		);
 	}
 
 	#[tokio::test]
@@ -10861,15 +10999,15 @@ mod tests {
 		let writer_events = Arc::new(Mutex::new(Vec::new()));
 		let calls = Arc::new(Mutex::new(Vec::new()));
 		let model: Arc<dyn ModelGateway> = Arc::new(CompactionScriptModel {
-			calls: Arc::clone(&calls),
+			calls:    Arc::clone(&calls),
 			outcomes: Mutex::new(
 				vec![
 					Err(ApiError::new(ErrorCode::ContextOverflow, "too large")),
 					Ok(ModelResponse {
-						text: "recovered".to_string(),
-						tool_calls: Vec::new(),
-						reasoning: String::new(),
-						usage: None,
+						text:          "recovered".to_string(),
+						tool_calls:    Vec::new(),
+						reasoning:     String::new(),
+						usage:         None,
 						finish_reason: None,
 					}),
 				]
@@ -10882,7 +11020,9 @@ mod tests {
 			Arc::clone(&writer_events),
 		);
 		let (_tx, cancel) = watch::channel(false);
-		actor.maybe_compact_history("m1", "test-turn", &cancel, 0).await;
+		actor
+			.maybe_compact_history("m1", "test-turn", &cancel, 0)
+			.await;
 		let calls = calls.lock().unwrap();
 		assert_eq!(calls.len(), 2, "overflow retries once then succeeds");
 		assert!(calls[1].2.len() < calls[0].2.len(), "halved input is shorter");
@@ -10901,7 +11041,7 @@ mod tests {
 		let writer_events = Arc::new(Mutex::new(Vec::new()));
 		let calls = Arc::new(Mutex::new(Vec::new()));
 		let model: Arc<dyn ModelGateway> = Arc::new(CompactionScriptModel {
-			calls: Arc::clone(&calls),
+			calls:    Arc::clone(&calls),
 			outcomes: Mutex::new(
 				vec![
 					Err(ApiError::new(ErrorCode::ContextOverflow, "too large")),
@@ -10917,13 +11057,17 @@ mod tests {
 			Arc::clone(&writer_events),
 		);
 		let (_tx, cancel) = watch::channel(false);
-		actor.maybe_compact_history("m1", "test-turn", &cancel, 0).await;
+		actor
+			.maybe_compact_history("m1", "test-turn", &cancel, 0)
+			.await;
 		assert_eq!(calls.lock().unwrap().len(), 3, "initial call plus two bounded retries");
 		assert!(writer_events.lock().unwrap().is_empty(), "no compaction journaled");
 		assert!(actor.compaction_cooldown_until.is_some(), "exhausted retry sets cooldown");
 		assert!(!actor.compaction_in_flight.load(Ordering::SeqCst));
 		// Cooldown suppresses an immediate re-trigger: no further calls.
-		actor.maybe_compact_history("m1", "test-turn", &cancel, 0).await;
+		actor
+			.maybe_compact_history("m1", "test-turn", &cancel, 0)
+			.await;
 		assert_eq!(calls.lock().unwrap().len(), 3);
 	}
 }

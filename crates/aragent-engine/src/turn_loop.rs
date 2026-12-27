@@ -43,10 +43,10 @@ fn retry_sleep(attempt: u32, retry_after: Duration, jitter_ms: u64) -> Duration 
 /// `run_turn`: step and empty-stop counters plus billed usage/reasoning
 /// from failed or empty attempts awaiting a journal fold.
 pub(crate) struct TurnState {
-	steps: usize,
-	max_steps: usize,
-	empty_stops: usize,
-	pending_usage: Option<ModelUsage>,
+	steps:             usize,
+	max_steps:         usize,
+	empty_stops:       usize,
+	pending_usage:     Option<ModelUsage>,
 	pending_reasoning: String,
 }
 
@@ -71,9 +71,9 @@ impl TurnState {
 /// Successful stream result plus the per-attempt collector snapshot the
 /// post-response paths read (reasoning fallback, TTFT stamp).
 pub(crate) struct ResponseReceipt {
-	response: ModelResponse,
-	attempt_reasoning: String,
-	first_delta_at: Option<Instant>,
+	response:           ModelResponse,
+	attempt_reasoning:  String,
+	first_delta_at:     Option<Instant>,
 	attempt_started_at: Instant,
 }
 
@@ -104,19 +104,19 @@ pub(crate) enum BatchOutcome {
 /// `on_delta` callback writes and the retry loop reads. Extracted from
 /// the inline closure previously built inside `run_turn`.
 struct DeltaCollector {
-	sink: Arc<dyn EventSink>,
-	hooks: Arc<HookPipeline>,
-	session_id: Arc<str>,
-	turn_id: Arc<str>,
+	sink:              Arc<dyn EventSink>,
+	hooks:             Arc<HookPipeline>,
+	session_id:        Arc<str>,
+	turn_id:           Arc<str>,
 	attempt_reasoning: Arc<Mutex<String>>,
-	attempt_text: Arc<Mutex<String>>,
+	attempt_text:      Arc<Mutex<String>>,
 	attempt_tool_args: Arc<Mutex<HashMap<usize, String>>>,
-	ttsr_matches: Arc<Mutex<Vec<StreamRuleMatch>>>,
-	ttsr_fired: Arc<AtomicBool>,
-	child_cancel: Arc<watch::Sender<bool>>,
-	stream_attempt: Arc<AtomicU32>,
-	attempt_emitted: Arc<AtomicBool>,
-	first_delta_at: Arc<Mutex<Option<Instant>>>,
+	ttsr_matches:      Arc<Mutex<Vec<StreamRuleMatch>>>,
+	ttsr_fired:        Arc<AtomicBool>,
+	child_cancel:      Arc<watch::Sender<bool>>,
+	stream_attempt:    Arc<AtomicU32>,
+	attempt_emitted:   Arc<AtomicBool>,
+	first_delta_at:    Arc<Mutex<Option<Instant>>>,
 }
 
 /// Records freshly fired stream-rule matches for this attempt:
@@ -131,7 +131,10 @@ fn note_stream_matches(
 	if new_matches.is_empty() {
 		return false;
 	}
-	matches.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(new_matches);
+	matches
+		.lock()
+		.unwrap_or_else(std::sync::PoisonError::into_inner)
+		.extend(new_matches);
 	fired.store(true, Ordering::Relaxed);
 	let _ = child_cancel.send(true);
 	true
@@ -172,12 +175,18 @@ impl DeltaCollector {
 
 	fn run_check(&self, digest: Option<&str>, entries: &[String]) -> bool {
 		let new_matches =
-			self.hooks.check_stream_rules(&self.session_id, &self.turn_id, digest, entries);
+			self
+				.hooks
+				.check_stream_rules(&self.session_id, &self.turn_id, digest, entries);
 		note_stream_matches(&self.ttsr_matches, &self.ttsr_fired, &self.child_cancel, new_matches)
 	}
 
 	fn matches_snapshot(&self) -> Vec<StreamRuleMatch> {
-		self.ttsr_matches.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+		self
+			.ttsr_matches
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clone()
 	}
 
 	/// Final-response TTSR projection: checks the response text and
@@ -190,8 +199,11 @@ impl DeltaCollector {
 			let entries = vec![response.text.clone()];
 			self.run_check(Some(&response.text), &entries);
 		}
-		let reasoning =
-			if response.reasoning.trim().is_empty() { self.reasoning_snapshot() } else { response.reasoning.clone() };
+		let reasoning = if response.reasoning.trim().is_empty() {
+			self.reasoning_snapshot()
+		} else {
+			response.reasoning.clone()
+		};
 		if !reasoning.is_empty() {
 			let entries = vec![reasoning.clone()];
 			self.run_check(Some(&reasoning), &entries);
@@ -248,12 +260,8 @@ impl DeltaCollector {
 			// before anything is emitted for this delta.
 			let check_buffer = |buffer: &str| -> bool {
 				let entries = vec![buffer.to_string()];
-				let new_matches = hooks.check_stream_rules(
-					&session_id,
-					&turn_id,
-					Some(buffer),
-					&entries,
-				);
+				let new_matches =
+					hooks.check_stream_rules(&session_id, &turn_id, Some(buffer), &entries);
 				note_stream_matches(&ttsr_matches, &ttsr_fired, &child_cancel, new_matches)
 			};
 			match delta {
@@ -337,20 +345,31 @@ impl DeltaCollector {
 		// and the child cancel all restart, and `reset_buffer` clears
 		// any transient stream-buffer state in the pipeline (a
 		// documented no-op today; per-session repeat state survives).
-		self.attempt_reasoning
+		self
+			.attempt_reasoning
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.clear();
-		self.attempt_text.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
-		self.attempt_tool_args
+		self
+			.attempt_text
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.clear();
-		self.ttsr_matches.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+		self
+			.attempt_tool_args
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clear();
+		self
+			.ttsr_matches
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clear();
 		self.ttsr_fired.store(false, Ordering::Relaxed);
 		let _ = self.child_cancel.send(false);
 		self.hooks.reset_buffer();
-		*self.first_delta_at
+		*self
+			.first_delta_at
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 		self.attempt_emitted.store(false, Ordering::Relaxed);
@@ -358,14 +377,16 @@ impl DeltaCollector {
 	}
 
 	fn reasoning_snapshot(&self) -> String {
-		self.attempt_reasoning
+		self
+			.attempt_reasoning
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.clone()
 	}
 
 	fn first_delta(&self) -> Option<Instant> {
-		*self.first_delta_at
+		*self
+			.first_delta_at
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 	}
@@ -388,14 +409,16 @@ impl SessionActor {
 		model: &str,
 		state: &TurnState,
 	) -> Result<()> {
-		self.journal_pending_attempt_usage(
-			turn_id,
-			model,
-			&state.pending_usage,
-			&state.pending_reasoning,
-		)
-		.await?;
-		self.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
+		self
+			.journal_pending_attempt_usage(
+				turn_id,
+				model,
+				&state.pending_usage,
+				&state.pending_reasoning,
+			)
+			.await?;
+		self
+			.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
 			.await
 	}
 
@@ -409,14 +432,17 @@ impl SessionActor {
 		error: Option<ApiError>,
 		reason: Option<String>,
 	) -> Result<()> {
-		self.journal_pending_attempt_usage(
-			turn_id,
-			model,
-			&state.pending_usage,
-			&state.pending_reasoning,
-		)
-		.await?;
-		self.finish_turn(turn_id, TurnStatus::Failed, error, reason).await
+		self
+			.journal_pending_attempt_usage(
+				turn_id,
+				model,
+				&state.pending_usage,
+				&state.pending_reasoning,
+			)
+			.await?;
+		self
+			.finish_turn(turn_id, TurnStatus::Failed, error, reason)
+			.await
 	}
 
 	/// Loop-top step boundary: cancel/max-steps guards, step increment,
@@ -437,14 +463,9 @@ impl SessionActor {
 		}
 		if state.steps >= state.max_steps {
 			return Ok(Some(
-				self.finish_failed_pending(
-					turn_id,
-					model,
-					state,
-					None,
-					Some("max_steps".to_string()),
-				)
-				.await,
+				self
+					.finish_failed_pending(turn_id, model, state, None, Some("max_steps".to_string()))
+					.await,
 			));
 		}
 		state.steps += 1;
@@ -459,7 +480,9 @@ impl SessionActor {
 		// Compaction boundary: previous step's tool batch is done and
 		// the last assistant usage may have crossed the threshold —
 		// never mid-tool-execution. Cheap no-op below threshold.
-		self.maybe_compact_history(model, turn_id, cancel, system_tokens).await;
+		self
+			.maybe_compact_history(model, turn_id, cancel, system_tokens)
+			.await;
 		if is_cancelled(cancel) {
 			return Ok(Some(self.finish_cancelled(turn_id, model, state).await));
 		}
@@ -524,8 +547,7 @@ impl SessionActor {
 		// actor-borrowed may live across the stream await. The
 		// request shares the actor's `Arc` history snapshot
 		// instead, so it is `Send` outright.
-		let collector =
-			DeltaCollector::new(sink, hooks, Arc::from(session_id), Arc::from(turn_id));
+		let collector = DeltaCollector::new(sink, hooks, Arc::from(session_id), Arc::from(turn_id));
 		let on_delta = collector.callback();
 		let mut attempt = 0u32;
 		let mut attempt_started_at = Instant::now();
@@ -542,8 +564,9 @@ impl SessionActor {
 				wait_cancelled(&mut outer_cancel).await;
 				let _ = child_sender.send(true);
 			});
-			let stream_result =
-				model.stream(request.clone(), child_receiver, on_delta.clone()).await;
+			let stream_result = model
+				.stream(request.clone(), child_receiver, on_delta.clone())
+				.await;
 			forwarder.abort();
 			match stream_result {
 				Ok(response) => {
@@ -657,12 +680,8 @@ impl SessionActor {
 		shared_records: &Arc<Mutex<HashMap<String, PromptRecord>>>,
 		system_tokens: u64,
 	) -> Result<AssistantOutcome> {
-		let ResponseReceipt {
-			mut response,
-			attempt_reasoning,
-			first_delta_at,
-			attempt_started_at,
-		} = receipt;
+		let ResponseReceipt { mut response, attempt_reasoning, first_delta_at, attempt_started_at } =
+			receipt;
 		if is_cancelled(cancel) {
 			if let Some(usage) = &response.usage {
 				add_usage(&mut state.pending_usage, usage);
@@ -674,9 +693,7 @@ impl SessionActor {
 					attempt_reasoning.clone()
 				};
 			}
-			return Ok(AssistantOutcome::Finished(
-				self.finish_cancelled(turn_id, model, state).await,
-			));
+			return Ok(AssistantOutcome::Finished(self.finish_cancelled(turn_id, model, state).await));
 		}
 		let truncated = response.finish_reason.as_deref().is_some_and(|reason| {
 			reason.eq_ignore_ascii_case("length") || reason.eq_ignore_ascii_case("max_tokens")
@@ -698,16 +715,16 @@ impl SessionActor {
 		}
 
 		let mut assistant_data = AssistantMessageData {
-			text: response.text,
+			text:       response.text,
 			tool_calls: response.tool_calls,
-			reasoning: if response.reasoning.trim().is_empty() {
+			reasoning:  if response.reasoning.trim().is_empty() {
 				attempt_reasoning
 			} else {
 				response.reasoning
 			},
-			usage: response.usage,
-			model: Some(model.to_string()),
-			synthetic: false,
+			usage:      response.usage,
+			model:      Some(model.to_string()),
+			synthetic:  false,
 		};
 		// Actionable = visible text or tool calls (OMP TS
 		// `turn-recovery.ts:666-674`): reasoning alone is an empty
@@ -736,17 +753,19 @@ impl SessionActor {
 				));
 			}
 			return Ok(AssistantOutcome::Finished(
-				self.finish_failed_pending(
-					turn_id,
-					model,
-					state,
-					Some(ApiError::new(
-						ErrorCode::Protocol,
-						"provider returned an empty response (no text or tool calls) 3 times; giving up",
-					)),
-					Some("empty_stop".to_string()),
-				)
-				.await,
+				self
+					.finish_failed_pending(
+						turn_id,
+						model,
+						state,
+						Some(ApiError::new(
+							ErrorCode::Protocol,
+							"provider returned an empty response (no text or tool calls) 3 times; giving \
+							 up",
+						)),
+						Some("empty_stop".to_string()),
+					)
+					.await,
 			));
 		}
 		// Fold billed usage from earlier empty attempts into this
@@ -759,20 +778,23 @@ impl SessionActor {
 		}
 		state.pending_reasoning.clear();
 		state.empty_stops = 0;
-		self.append_event_with_context(
-			EventKind::AssistantMessage {
-				turn_id: turn_id.to_string(),
-				data: assistant_data.clone(),
-			},
-			response_usage,
-		)
-		.await?;
+		self
+			.append_event_with_context(
+				EventKind::AssistantMessage {
+					turn_id: turn_id.to_string(),
+					data:    assistant_data.clone(),
+				},
+				response_usage,
+			)
+			.await?;
 
 		if assistant_data.tool_calls.is_empty() {
 			// Post-assistant compaction check (last usage just
 			// journaled): runs before turn.finished so a crossing
 			// compacts this turn, not the next one.
-			self.maybe_compact_history(model, turn_id, cancel, system_tokens).await;
+			self
+				.maybe_compact_history(model, turn_id, cancel, system_tokens)
+				.await;
 			// Stop boundary (OMP TS `agent-loop.ts:1455-1458,1478-1483`):
 			// steering forces another turn in the same run; without a
 			// steer the turn completes. A late steer landing after this
@@ -787,7 +809,9 @@ impl SessionActor {
 				));
 			}
 			return Ok(AssistantOutcome::Finished(
-				self.finish_turn(turn_id, TurnStatus::Completed, None, None).await,
+				self
+					.finish_turn(turn_id, TurnStatus::Completed, None, None)
+					.await,
 			));
 		}
 		Ok(AssistantOutcome::Tools { tool_calls: assistant_data.tool_calls, truncated })
@@ -810,14 +834,16 @@ impl SessionActor {
 			// OMP parity: a length-truncated response may carry partial
 			// tool calls — never execute them; journal skipped results
 			// with guidance and let the model continue with smaller pieces.
-			let guidance = "tool call skipped: response truncated (finish_reason=length); do not re-emit the same large payload — split it into smaller pieces";
+			let guidance = "tool call skipped: response truncated (finish_reason=length); do not \
+			                re-emit the same large payload — split it into smaller pieces";
 			for call in tool_calls {
-				self.append_tool_result(
-					turn_id,
-					call,
-					&ToolExecution::failed(ApiError::invalid_request(guidance)),
-				)
-				.await?;
+				self
+					.append_tool_result(
+						turn_id,
+						call,
+						&ToolExecution::failed(ApiError::invalid_request(guidance)),
+					)
+					.await?;
 			}
 			return Ok(BatchOutcome::Continue);
 		}
@@ -828,7 +854,8 @@ impl SessionActor {
 			let call = &tool_calls[call_index];
 			if cancelled || is_cancelled(cancel) {
 				cancelled = true;
-				self.append_tool_result(turn_id, call, &ToolExecution::failed(ApiError::cancelled()))
+				self
+					.append_tool_result(turn_id, call, &ToolExecution::failed(ApiError::cancelled()))
 					.await?;
 				call_index += 1;
 				continue;
@@ -842,19 +869,22 @@ impl SessionActor {
 			// boundary as usual. The running tool is never aborted
 			// for a steer.
 			if call_index > 0 && self.has_pending_steer() {
-				let guidance = "tool call skipped: new user message arrived before this call ran; remaining tools in this batch were not executed";
+				let guidance = "tool call skipped: new user message arrived before this call ran; \
+				                remaining tools in this batch were not executed";
 				for remaining in &tool_calls[call_index..] {
 					let execution = ToolExecution {
-						ok: false,
-						content: Some(guidance.to_string()),
-						error: Some(ApiError::invalid_request(guidance)),
-						truncated: false,
+						ok:                  false,
+						content:             Some(guidance.to_string()),
+						error:               Some(ApiError::invalid_request(guidance)),
+						truncated:           false,
 						edit_context_before: None,
-						edit_context_after: None,
-						details: None,
-						duration_ms: None,
+						edit_context_after:  None,
+						details:             None,
+						duration_ms:         None,
 					};
-					self.append_tool_result(turn_id, remaining, &execution).await?;
+					self
+						.append_tool_result(turn_id, remaining, &execution)
+						.await?;
 				}
 				break;
 			}
@@ -890,35 +920,34 @@ impl SessionActor {
 					}
 					struct Slot {
 						final_call: ToolCall,
-						outcome: SlotOutcome,
+						outcome:    SlotOutcome,
 					}
-					let steer_guidance = "tool call skipped: new user message arrived before this call ran; remaining tools in this batch were not executed";
+					let steer_guidance = "tool call skipped: new user message arrived before this call \
+					                      ran; remaining tools in this batch were not executed";
 					let mut slots: Vec<Slot> = Vec::new();
 					for (offset, run_call) in tool_calls[call_index..run_end].iter().enumerate() {
 						if cancelled || is_cancelled(cancel) {
 							cancelled = true;
 							slots.push(Slot {
 								final_call: run_call.clone(),
-								outcome: SlotOutcome::Done(ToolExecution::failed(
-									ApiError::cancelled(),
-								)),
+								outcome:    SlotOutcome::Done(ToolExecution::failed(ApiError::cancelled())),
 							});
 							continue;
 						}
 						if (call_index + offset > 0) && self.has_pending_steer() {
 							let execution = ToolExecution {
-								ok: false,
-								content: Some(steer_guidance.to_string()),
-								error: Some(ApiError::invalid_request(steer_guidance)),
-								truncated: false,
+								ok:                  false,
+								content:             Some(steer_guidance.to_string()),
+								error:               Some(ApiError::invalid_request(steer_guidance)),
+								truncated:           false,
 								edit_context_before: None,
-								edit_context_after: None,
-								details: None,
-								duration_ms: None,
+								edit_context_after:  None,
+								details:             None,
+								duration_ms:         None,
 							};
 							slots.push(Slot {
 								final_call: run_call.clone(),
-								outcome: SlotOutcome::Done(execution),
+								outcome:    SlotOutcome::Done(execution),
 							});
 							continue;
 						}
@@ -933,17 +962,17 @@ impl SessionActor {
 							});
 						}
 						let final_call = ToolCall {
-							id: run_call.id.clone(),
-							name: run_call.name.clone(),
+							id:        run_call.id.clone(),
+							name:      run_call.name.clone(),
 							arguments: arguments.clone(),
 						};
 						self.emit(AgentEvent::ToolStarted {
-							session_id: self.session_id.clone(),
-							call_id: run_call.id.clone(),
-							name: run_call.name.clone(),
-							arguments: arguments.clone(),
+							session_id:   self.session_id.clone(),
+							call_id:      run_call.id.clone(),
+							name:         run_call.name.clone(),
+							arguments:    arguments.clone(),
 							args_summary: summarize_tool(&run_call.name, &arguments),
-							ts: Some(now_ms()),
+							ts:           Some(now_ms()),
 						});
 						if run_call.id.trim().is_empty() {
 							slots.push(Slot {
@@ -987,17 +1016,19 @@ impl SessionActor {
 						let outcome = match self.policy.evaluate(prepared.name(), prepared.arguments()) {
 							PolicyAction::Allow => SlotOutcome::Launch(prepared),
 							PolicyAction::Deny => {
-								let message =
-									match self.policy.denial_hint(prepared.name(), prepared.arguments()) {
-										Some(hint) => format!("tool denied by policy: {hint}"),
-										None => "tool denied by policy".to_string(),
-									};
+								let message = match self
+									.policy
+									.denial_hint(prepared.name(), prepared.arguments())
+								{
+									Some(hint) => format!("tool denied by policy: {hint}"),
+									None => "tool denied by policy".to_string(),
+								};
 								SlotOutcome::Done(ToolExecution::failed(ApiError::new(
 									ErrorCode::Denied,
 									message,
 								)))
 							},
-						PolicyAction::Ask => SlotOutcome::Approval(prepared),
+							PolicyAction::Ask => SlotOutcome::Approval(prepared),
 						};
 						slots.push(Slot { final_call, outcome });
 					}
@@ -1010,16 +1041,14 @@ impl SessionActor {
 							for remaining in &mut slots[slot_index..] {
 								if !matches!(remaining.outcome, SlotOutcome::Done(_)) {
 									remaining.outcome = SlotOutcome::Done(ToolExecution {
-										ok:                    false,
-										content:               Some(steer_guidance.to_string()),
-										error:                 Some(ApiError::invalid_request(
-											steer_guidance,
-										)),
-										truncated:             false,
-										edit_context_before:   None,
-										edit_context_after:    None,
-										details:               None,
-										duration_ms:           None,
+										ok:                  false,
+										content:             Some(steer_guidance.to_string()),
+										error:               Some(ApiError::invalid_request(steer_guidance)),
+										truncated:           false,
+										edit_context_before: None,
+										edit_context_after:  None,
+										details:             None,
+										duration_ms:         None,
 									});
 								}
 							}
@@ -1035,14 +1064,15 @@ impl SessionActor {
 								let execution = if cancelled || is_cancelled(cancel) {
 									ToolExecution::failed(ApiError::cancelled())
 								} else {
-									self.execute_after_approval(
-										prepared,
-										turn_id,
-										&final_call,
-										cancel,
-										&mut cancelled,
-									)
-									.await
+									self
+										.execute_after_approval(
+											prepared,
+											turn_id,
+											&final_call,
+											cancel,
+											&mut cancelled,
+										)
+										.await
 								};
 								if execution
 									.error
@@ -1065,15 +1095,10 @@ impl SessionActor {
 								if matches!(slots[slot_index].outcome, SlotOutcome::Launch(_)) {
 									let replaced = std::mem::replace(
 										&mut slots[slot_index].outcome,
-										SlotOutcome::Done(ToolExecution::failed(
-											ApiError::cancelled(),
-										)),
+										SlotOutcome::Done(ToolExecution::failed(ApiError::cancelled())),
 									);
 									if let SlotOutcome::Launch(prepared) = replaced {
-										launch.push((
-											slots[slot_index].final_call.id.clone(),
-											prepared,
-										));
+										launch.push((slots[slot_index].final_call.id.clone(), prepared));
 										launch_slots.push(slot_index);
 									}
 								}
@@ -1114,29 +1139,33 @@ impl SessionActor {
 						{
 							cancelled = true;
 						}
-						self.append_tool_result(turn_id, &slot.final_call, execution).await?;
+						self
+							.append_tool_result(turn_id, &slot.final_call, execution)
+							.await?;
 					}
 					call_index = run_end;
 					continue;
 				}
 			}
 
-			let executed = self.execute_call(turn_id, call, cancel, &mut cancelled).await?;
+			let executed = self
+				.execute_call(turn_id, call, cancel, &mut cancelled)
+				.await?;
 			// Journal the final (post-mutator) call so after-tool
 			// hooks and observers see the arguments that ran.
 			let final_call = ToolCall {
-				id: call.id.clone(),
-				name: call.name.clone(),
+				id:        call.id.clone(),
+				name:      call.name.clone(),
 				arguments: executed.arguments,
 			};
-			self.append_tool_result(turn_id, &final_call, &executed.execution).await?;
+			self
+				.append_tool_result(turn_id, &final_call, &executed.execution)
+				.await?;
 			call_index += 1;
 		}
 
 		if cancelled || is_cancelled(cancel) {
-			return Ok(BatchOutcome::Finished(
-				self.finish_cancelled(turn_id, model, state).await,
-			));
+			return Ok(BatchOutcome::Finished(self.finish_cancelled(turn_id, model, state).await));
 		}
 		Ok(BatchOutcome::Continue)
 	}
@@ -1171,9 +1200,9 @@ mod tests {
 		on_delta(ModelDelta::Text(String::new()));
 		on_delta(ModelDelta::Reasoning(String::new()));
 		on_delta(ModelDelta::ToolArguments {
-			slot: 0,
-			id: None,
-			name: None,
+			slot:            0,
+			id:              None,
+			name:            None,
 			arguments_delta: String::new(),
 		});
 		assert!(collector.first_delta().is_none(), "empty deltas must not stamp TTFT");

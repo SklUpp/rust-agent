@@ -8,9 +8,7 @@ use crate::{
 		split_path_list, truncate_head,
 	},
 	domain::{ApiError, Result},
-	ports::{
-		AstGrepOutput, Tool, ToolConcurrency, ToolContext, ToolExecution, is_cancelled,
-	},
+	ports::{AstGrepOutput, Tool, ToolConcurrency, ToolContext, ToolExecution, is_cancelled},
 };
 
 const DEFAULT_AST_LIMIT: usize = 50;
@@ -24,10 +22,7 @@ fn parse_error_diagnostics(out: &AstGrepOutput, skip: usize) -> Option<String> {
 	let mut message = if out.total_matches == 0 {
 		"No matches found".to_string()
 	} else {
-		format!(
-			"No more results ({} matches total; skip={skip} is past the end)",
-			out.total_matches
-		)
+		format!("No more results ({} matches total; skip={skip} is past the end)", out.total_matches)
 	};
 	if !out.parse_errors.is_empty() {
 		message.push_str("\nParse issues:");
@@ -188,7 +183,7 @@ mod tests {
 	#[test]
 	fn parse_errors_survive_mixed_roots() {
 		let out = AstGrepOutput {
-			parse_errors:       vec!["bad.rs: parse error".to_string()],
+			parse_errors: vec!["bad.rs: parse error".to_string()],
 			parse_errors_total: 2,
 			..AstGrepOutput::default()
 		};
@@ -206,15 +201,16 @@ mod tests {
 	#[test]
 	fn skipped_matches_with_parse_errors_use_past_end_wording() {
 		let out = AstGrepOutput {
-			total_matches:      3,
-			parse_errors:       vec!["bad.rs: parse error".to_string()],
+			total_matches: 3,
+			parse_errors: vec!["bad.rs: parse error".to_string()],
 			parse_errors_total: 1,
 			..AstGrepOutput::default()
 		};
 		assert_eq!(
 			parse_error_diagnostics(&out, 3).as_deref(),
 			Some(
-				"No more results (3 matches total; skip=3 is past the end)\nParse issues:\n- bad.rs: parse error"
+				"No more results (3 matches total; skip=3 is past the end)\nParse issues:\n- bad.rs: \
+				 parse error"
 			)
 		);
 	}

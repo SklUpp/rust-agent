@@ -24,7 +24,10 @@ impl Tool for WebSearchTool {
 	}
 
 	fn description(&self) -> &str {
-		"Web search: current information beyond the knowledge cutoff. Prefer primary sources and link cited sources in the final response. No tool in this host fetches arbitrary URLs (`read` reads workspace files only), so do not use search results as a substitute for opening a known URL."
+		"Web search: current information beyond the knowledge cutoff. Prefer primary sources and \
+		 link cited sources in the final response. No tool in this host fetches arbitrary URLs \
+		 (`read` reads workspace files only), so do not use search results as a substitute for \
+		 opening a known URL."
 	}
 
 	fn schema(&self) -> Value {
@@ -52,16 +55,21 @@ impl Tool for WebSearchTool {
 	}
 
 	fn validate(&self, args: &Value, max_text_bytes: usize) -> Result<()> {
-		ensure_only_keys(args, &["query", "recency", "limit", "max_tokens", "num_search_results", "temperature"])?;
+		ensure_only_keys(args, &[
+			"query",
+			"recency",
+			"limit",
+			"max_tokens",
+			"num_search_results",
+			"temperature",
+		])?;
 		let query = required_nonempty_str(args, "query")?;
 		if query.len() > max_text_bytes {
 			return Err(ApiError::invalid_request("search query exceeds maximum size"));
 		}
 		if let Some(recency) = optional_str(args, "recency")? {
 			if !matches!(recency, "day" | "week" | "month" | "year") {
-				return Err(ApiError::invalid_request(
-					"recency must be one of day, week, month, year",
-				));
+				return Err(ApiError::invalid_request("recency must be one of day, week, month, year"));
 			}
 		}
 		let _ = optional_usize(args, "limit")?;
@@ -99,8 +107,7 @@ impl Tool for WebSearchTool {
 					}
 				})
 				.unwrap_or(DEFAULT_WEB_SEARCH_LIMIT);
-			let request =
-				WebSearchRequest { query: query.clone(), recency: recency.clone(), limit };
+			let request = WebSearchRequest { query: query.clone(), recency: recency.clone(), limit };
 			let text = ctx.web_search.search(&request, ctx.cancel.clone()).await?;
 			// Completed search keeps its real result even if cancel
 			// landed while it ran (entry check above stays).

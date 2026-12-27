@@ -1,4 +1,11 @@
-use std::{future::Future, marker::PhantomData, path::{Path, PathBuf}, pin::Pin, sync::{Arc, LazyLock}};
+use std::{
+	collections::HashMap,
+	future::Future,
+	marker::PhantomData,
+	path::{Path, PathBuf},
+	pin::Pin,
+	sync::{Arc, LazyLock},
+};
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -7,9 +14,6 @@ use crate::domain::{
 	ApiError, ErrorCode, EventKind, JournalEvent, ModelDelta, ModelInfo, ModelRequest,
 	ModelResponse, Result, SessionHeader, SessionSummary,
 };
-
-use std::collections::HashMap;
-
 #[cfg(test)]
 use crate::domain::{Message, TimelineItem};
 
@@ -30,13 +34,14 @@ pub use history::{
 	todo_phases_from_events, tool_result_text,
 };
 pub use sanitize::{sanitize_history, sanitize_history_entries};
+
+/// Session snapshot store (hashline read-side provenance): owned by the
+/// actor, shared through [`ToolContext::snapshots`], cleared on rewind.
+pub use crate::edit_core::hashline::snapshot::SnapshotStore;
 /// Staged ast_edit batch types (D7): defined beside the ast_edit tool
 /// and re-exported here with the other port-adjacent types so hosts can
 /// name them at the crate root without reaching into `tools`.
 pub use crate::tools::{ByteEdit, StagedBatch, StagingStore};
-/// Session snapshot store (hashline read-side provenance): owned by the
-/// actor, shared through [`ToolContext::snapshots`], cleared on rewind.
-pub use crate::edit_core::hashline::snapshot::SnapshotStore;
 
 /// Low-RAM default byte cap for one session's [`SnapshotStore`] (8 MiB).
 pub const DEFAULT_SNAPSHOT_CAP_BYTES: usize = 8 * 1024 * 1024;
@@ -66,20 +71,22 @@ pub trait EventSink: Send + Sync {
 }
 
 pub struct OpenedSession {
-	pub header: SessionHeader,
-	pub events: Vec<JournalEvent>,
-	pub writer: Box<dyn SessionWriter>,
+	pub header:  SessionHeader,
+	pub events:  Vec<JournalEvent>,
+	pub writer:  Box<dyn SessionWriter>,
 	pub corrupt: bool,
 }
 
 /// Outcome of truncating a journal before one user message (`session.rewind`):
 /// the kept prefix plus the rewound message itself (its text goes back to the
 /// composer draft, like OMP TS tree navigation handing a user target's text
-/// back as an editor draft: ~/omp-work/packages/coding-agent/src/modes/controllers/selector-controller.ts:1475-1491).
+/// back as an editor draft:
+/// ~/omp-work/packages/coding-agent/src/modes/controllers/selector-controller.
+/// ts:1475-1491).
 #[derive(Debug, Clone)]
 pub struct RewoundJournal {
-	pub events: Vec<JournalEvent>,
-	pub text: String,
+	pub events:    Vec<JournalEvent>,
+	pub text:      String,
 	pub prompt_id: Option<String>,
 }
 
@@ -140,11 +147,12 @@ pub trait SessionLog: Send + Sync {
 		new_session_id: &str,
 		at_seq: Option<u64>,
 	) -> Result<SessionHeader>;
-	/// Rewinds an inactive session in place (see `SessionWriter::truncate_before`).
-	/// The default opens the writer briefly; corrupt journals surface the
-	/// read-only writer's `Corrupt` rejection, so a corrupt session is never
-	/// truncated. The active session rewinds through its actor instead
-	/// (the actor owns the writer and must cancel any running turn first).
+	/// Rewinds an inactive session in place (see
+	/// `SessionWriter::truncate_before`). The default opens the writer briefly;
+	/// corrupt journals surface the read-only writer's `Corrupt` rejection, so
+	/// a corrupt session is never truncated. The active session rewinds through
+	/// its actor instead (the actor owns the writer and must cancel any running
+	/// turn first).
 	async fn rewind(&self, session_id: &str, seq: u64) -> Result<RewoundJournal> {
 		let mut opened = self.open_writer(session_id).await?;
 		opened.writer.truncate_before(seq).await
@@ -223,7 +231,8 @@ pub fn slice_read_text(text: &str, offset: Option<i64>, limit: Option<usize>) ->
 			format!("Line {line_no} is beyond end of file (0 lines total). The file is empty.")
 		} else {
 			format!(
-				"Line {line_no} is beyond end of file ({total} lines total). Use :1 to read from the start, or :{total} to read the last line."
+				"Line {line_no} is beyond end of file ({total} lines total). Use :1 to read from the \
+				 start, or :{total} to read the last line."
 			)
 		});
 	}
@@ -248,7 +257,7 @@ pub fn slice_read_text(text: &str, offset: Option<i64>, limit: Option<usize>) ->
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LineRange {
 	pub start: usize,
-	pub end: Option<usize>,
+	pub end:   Option<usize>,
 }
 
 impl LineRange {
@@ -405,7 +414,7 @@ pub fn parse_line_ranges(selector: &str) -> Result<Option<Vec<LineRange>>> {
 /// The raw text sliced out for one (merged) range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadRangeSlice {
-	pub range: LineRange,
+	pub range:   LineRange,
 	pub content: String,
 }
 
@@ -416,7 +425,7 @@ pub struct ReadRangeSlice {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadRangesResult {
 	pub total_lines: usize,
-	pub slices: Vec<ReadRangeSlice>,
+	pub slices:      Vec<ReadRangeSlice>,
 }
 
 impl ReadRangesResult {
@@ -452,12 +461,7 @@ pub fn slice_read_ranges(text: &str, ranges: &[LineRange]) -> Result<ReadRangesR
 			Some(end) => end.saturating_sub(range.start).saturating_add(1),
 			None => usize::MAX,
 		};
-		let content: String = segments
-			.iter()
-			.skip(skip)
-			.take(take)
-			.copied()
-			.collect();
+		let content: String = segments.iter().skip(skip).take(take).copied().collect();
 		slices.push(ReadRangeSlice { range, content });
 	}
 	Ok(ReadRangesResult { total_lines, slices })
@@ -668,14 +672,14 @@ pub trait Workspace: Send + Sync {
 /// MAX_GREP_MATCHES = 100: crates/pi-agent/src/tools/mod.rs:116-122).
 #[derive(Debug, Clone)]
 pub struct GrepRequest {
-	pub pattern: String,
-	pub sub_path: Option<String>,
+	pub pattern:        String,
+	pub sub_path:       Option<String>,
 	pub case_sensitive: bool,
-	pub multiline: bool,
-	pub context: usize,
-	pub limit: usize,
-	pub skip: usize,
-	pub gitignore: bool,
+	pub multiline:      bool,
+	pub context:        usize,
+	pub limit:          usize,
+	pub skip:           usize,
+	pub gitignore:      bool,
 }
 
 /// Typed result of one [`FileSearch::grep_text`] root scan. `text` is
@@ -686,15 +690,15 @@ pub struct GrepRequest {
 /// drives engine-side global file-skip accounting across roots).
 #[derive(Debug, Clone, Default)]
 pub struct GrepOutput {
-	pub text: String,
-	pub matches: usize,
-	pub matching_files: usize,
-	pub files_searched: usize,
+	pub text:               String,
+	pub matches:            usize,
+	pub matching_files:     usize,
+	pub files_searched:     usize,
 	pub skipped_unreadable: usize,
-	pub oversized_files: usize,
-	pub capped_files: usize,
-	pub limit_reached: bool,
-	pub output_truncated: bool,
+	pub oversized_files:    usize,
+	pub capped_files:       usize,
+	pub limit_reached:      bool,
+	pub output_truncated:   bool,
 }
 
 /// Typed result of one [`FileSearch::ast_grep_text`] root scan.
@@ -702,13 +706,13 @@ pub struct GrepOutput {
 /// when no matches were returned.
 #[derive(Debug, Clone, Default)]
 pub struct AstGrepOutput {
-	pub text: String,
-	pub total_matches: usize,
-	pub matches_returned: usize,
-	pub files_searched: usize,
-	pub parse_errors: Vec<String>,
+	pub text:               String,
+	pub total_matches:      usize,
+	pub matches_returned:   usize,
+	pub files_searched:     usize,
+	pub parse_errors:       Vec<String>,
 	pub parse_errors_total: usize,
-	pub limit_reached: bool,
+	pub limit_reached:      bool,
 }
 
 /// Typed result of one [`FileSearch::list_files`] root scan.
@@ -867,40 +871,40 @@ impl ToolLimits {
 /// the engine overrides every field per call.
 #[derive(Clone)]
 pub struct ToolContext<'a> {
-	pub workspace: Arc<dyn Workspace>,
-	pub file_search: Arc<dyn FileSearch>,
-	pub shell: Arc<dyn Shell>,
-	pub ask: Arc<dyn AskPort>,
-	pub web_search: Arc<dyn WebSearchPort>,
-	pub eval_kernel: Option<Arc<dyn EvalKernelPort>>,
+	pub workspace:          Arc<dyn Workspace>,
+	pub file_search:        Arc<dyn FileSearch>,
+	pub shell:              Arc<dyn Shell>,
+	pub ask:                Arc<dyn AskPort>,
+	pub web_search:         Arc<dyn WebSearchPort>,
+	pub eval_kernel:        Option<Arc<dyn EvalKernelPort>>,
 	/// Session-scoped read-side snapshot store (hashline `seen_lines`
 	/// provenance; owned by the actor, cleared on rewind, byte cap from
 	/// `EngineConfig::snapshot_cap_bytes`).
-	pub snapshots: Arc<SnapshotStore>,
+	pub snapshots:          Arc<SnapshotStore>,
 	/// Workspace-rooted git seam (default [`UnavailableGitPort`]); the
 	/// actor clones the bundle's port into every context.
-	pub git: Arc<dyn GitPort>,
-	pub todo_state: Arc<std::sync::Mutex<Vec<crate::todo::TodoPhase>>>,
+	pub git:                Arc<dyn GitPort>,
+	pub todo_state:         Arc<std::sync::Mutex<Vec<crate::todo::TodoPhase>>>,
 	/// Staged ast_edit preview batches awaiting `write xd://resolve` /
 	/// `xd://reject` (D7 [`crate::tools::StagingStore`]: cap 4,
 	/// generation-guarded, cleared on rewind alongside the hashline
 	/// registers below).
-	pub staging_store: Arc<crate::tools::StagingStore>,
+	pub staging_store:      Arc<crate::tools::StagingStore>,
 	/// Per-session hashline clipboard registers (`CUT … @name` →
 	/// `PUT … @name` across calls; actor-owned like `staging_store`,
 	/// cleared on `session.rewind` alongside it).
 	pub hashline_registers: Arc<std::sync::Mutex<std::collections::BTreeMap<String, Vec<String>>>>,
-	pub edit_settings: crate::edit_core::EditSettings,
-	pub session_id: String,
-	pub call_id: Option<String>,
-	pub cancel_slot: Option<Arc<std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>>>,
-	pub cancel: CancelSignal,
-	pub progress: ToolProgress,
-	pub invoker: Arc<dyn ToolInvoker>,
-	pub depth: u32,
-	pub parent_call_id: Option<String>,
-	pub limits: ToolLimits,
-	_marker: PhantomData<&'a ()>,
+	pub edit_settings:      crate::edit_core::EditSettings,
+	pub session_id:         String,
+	pub call_id:            Option<String>,
+	pub cancel_slot:        Option<Arc<std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>>>,
+	pub cancel:             CancelSignal,
+	pub progress:           ToolProgress,
+	pub invoker:            Arc<dyn ToolInvoker>,
+	pub depth:              u32,
+	pub parent_call_id:     Option<String>,
+	pub limits:             ToolLimits,
+	_marker:                PhantomData<&'a ()>,
 }
 
 impl<'a> ToolContext<'a> {
@@ -984,9 +988,7 @@ impl ToolInvoker for NoopToolInvoker {
 		_args: Value,
 		_ctx: ToolContext<'a>,
 	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
-		Box::pin(async move {
-			Err(api_error_unavailable_nested(name))
-		})
+		Box::pin(async move { Err(api_error_unavailable_nested(name)) })
 	}
 }
 
@@ -1002,18 +1004,18 @@ fn api_error_unavailable_nested(name: &str) -> ApiError {
 /// implementations and the engine share one shape.
 #[derive(Debug, Clone)]
 pub struct ToolExecution {
-	pub ok: bool,
-	pub content: Option<String>,
-	pub error: Option<ApiError>,
-	pub truncated: bool,
+	pub ok:                  bool,
+	pub content:             Option<String>,
+	pub error:               Option<ApiError>,
+	pub truncated:           bool,
 	pub edit_context_before: Option<String>,
-	pub edit_context_after: Option<String>,
-	pub details: Option<Value>,
+	pub edit_context_after:  Option<String>,
+	pub details:             Option<Value>,
 	/// Engine-measured `tool.execute` duration in ms, stamped by the
 	/// engine after execution; tools leave it `None`. Results that
 	/// never dispatched keep `None`; Err paths record dispatch elapsed
 	/// (~0 when cancellation lands before dispatch).
-	pub duration_ms: Option<u64>,
+	pub duration_ms:         Option<u64>,
 }
 
 impl ToolExecution {
@@ -1047,14 +1049,14 @@ impl ToolExecution {
 	#[must_use]
 	pub fn failed(error: ApiError) -> Self {
 		Self {
-			ok: false,
-			content: None,
-			error: Some(error),
-			truncated: false,
+			ok:                  false,
+			content:             None,
+			error:               Some(error),
+			truncated:           false,
 			edit_context_before: None,
-			edit_context_after: None,
-			duration_ms: None,
-			details: None,
+			edit_context_after:  None,
+			duration_ms:         None,
+			details:             None,
 		}
 	}
 }
@@ -1108,9 +1110,9 @@ pub trait Tool: Send + Sync {
 	/// Model-facing definition derived from this tool's schema.
 	fn definition(&self) -> crate::domain::ToolDefinition {
 		crate::domain::ToolDefinition {
-			name: self.name().to_string(),
+			name:        self.name().to_string(),
 			description: self.description().to_string(),
-			parameters: self.schema(),
+			parameters:  self.schema(),
 		}
 	}
 }
@@ -1200,10 +1202,10 @@ impl ToolRegistry {
 /// compares hashes before writing anything.
 #[derive(Debug, Clone)]
 pub struct AstEditFilePreview {
-	pub path: String,
-	pub before_hash: u64,
-	pub before: String,
-	pub after: String,
+	pub path:         String,
+	pub before_hash:  u64,
+	pub before:       String,
+	pub after:        String,
 	pub replacements: u32,
 }
 
@@ -1211,9 +1213,9 @@ pub struct AstEditFilePreview {
 /// legacy `compute_edits` in crates/pi-agent/src/tools/ast_edit.rs:511).
 #[derive(Debug, Clone, Default)]
 pub struct AstEditPreview {
-	pub files: Vec<AstEditFilePreview>,
+	pub files:          Vec<AstEditFilePreview>,
 	pub files_searched: usize,
-	pub parse_errors: Vec<String>,
+	pub parse_errors:   Vec<String>,
 }
 
 /// Stable content hash for the ast_edit byte gate (FNV-1a 64 over the UTF-8
@@ -1236,8 +1238,8 @@ pub fn stable_text_hash(text: &str) -> u64 {
 /// failure carrying that partial output instead of dropping it.
 #[derive(Debug, Clone)]
 pub struct ShellOutput {
-	pub stdout: String,
-	pub stderr: String,
+	pub stdout:    String,
+	pub stderr:    String,
 	pub exit_code: Option<i32>,
 	pub truncated: bool,
 	pub timed_out: bool,
@@ -1297,13 +1299,13 @@ pub trait Shell: Send + Sync {
 /// `timeout_ms == 0` disables the cell deadline.
 #[derive(Debug, Clone)]
 pub struct EvalKernelRequest {
-	pub code: String,
-	pub session_id: String,
-	pub reset: bool,
-	pub timeout_ms: u64,
-	pub cwd: PathBuf,
+	pub code:             String,
+	pub session_id:       String,
+	pub reset:            bool,
+	pub timeout_ms:       u64,
+	pub cwd:              PathBuf,
 	pub max_output_bytes: usize,
-	pub cancel: CancelSignal,
+	pub cancel:           CancelSignal,
 }
 
 /// Settled kernel cell: combined stdout/stderr text plus the exit shape
@@ -1313,11 +1315,11 @@ pub struct EvalKernelRequest {
 /// partial output collected before cancellation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvalKernelOutcome {
-	pub output: String,
-	pub exit_code: Option<i32>,
-	pub timed_out: bool,
-	pub cancelled: bool,
-	pub truncated: bool,
+	pub output:     String,
+	pub exit_code:  Option<i32>,
+	pub timed_out:  bool,
+	pub cancelled:  bool,
+	pub truncated:  bool,
 	pub persistent: bool,
 }
 
@@ -1392,11 +1394,11 @@ pub struct RepoInfo {
 /// area (staged / unstaged / untracked) with counts mirroring lengths.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RepoStatus {
-	pub staged:         u32,
-	pub unstaged:       u32,
-	pub untracked:      u32,
-	pub staged_files:   Vec<String>,
-	pub unstaged_files: Vec<String>,
+	pub staged:          u32,
+	pub unstaged:        u32,
+	pub untracked:       u32,
+	pub staged_files:    Vec<String>,
+	pub unstaged_files:  Vec<String>,
 	pub untracked_files: Vec<String>,
 }
 
@@ -1531,11 +1533,11 @@ impl GitPort for UnavailableGitPort {
 /// paths) and repository seam, not just the file/shell ports.
 pub struct WorkspaceBundle {
 	pub workspace_id: String,
-	pub workspace: Arc<dyn Workspace>,
-	pub shell: Arc<dyn Shell>,
-	pub file_search: Arc<dyn FileSearch>,
-	pub eval_kernel: Option<Arc<dyn EvalKernelPort>>,
-	pub git: Arc<dyn GitPort>,
+	pub workspace:    Arc<dyn Workspace>,
+	pub shell:        Arc<dyn Shell>,
+	pub file_search:  Arc<dyn FileSearch>,
+	pub eval_kernel:  Option<Arc<dyn EvalKernelPort>>,
+	pub git:          Arc<dyn GitPort>,
 }
 
 /// Resolves a workspace bundle for `session.create` / `session.open` and
@@ -1603,10 +1605,10 @@ pub trait ModelGateway: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct ApprovalPrompt {
 	pub session_id: String,
-	pub call_id: String,
-	pub tool: String,
-	pub summary: String,
-	pub arguments: Value,
+	pub call_id:    String,
+	pub tool:       String,
+	pub summary:    String,
+	pub arguments:  Value,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1631,8 +1633,8 @@ pub trait ApprovalPort: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct AskPrompt {
 	pub session_id: String,
-	pub call_id: String,
-	pub questions: Vec<crate::domain::AskQuestion>,
+	pub call_id:    String,
+	pub questions:  Vec<crate::domain::AskQuestion>,
 }
 
 /// Outcome of one `ask` round-trip. `Cancelled` covers user dismissal,
@@ -1684,9 +1686,9 @@ impl AskPort for UnavailableAskPort {
 /// only `query`/`recency`/`limit` reach this adapter).
 #[derive(Debug, Clone)]
 pub struct WebSearchRequest {
-	pub query: String,
+	pub query:   String,
 	pub recency: Option<String>,
-	pub limit: usize,
+	pub limit:   usize,
 }
 
 /// Host web-search port: runs one search and returns LLM-formatted text
@@ -1753,46 +1755,34 @@ mod tests {
 	#[test]
 	fn detects_unfinished_turns_in_order() {
 		let events = vec![
-			event(
-				1,
-				EventKind::UserMessage {
-					turn_id: "t1".to_string(),
-					data: UserMessageData {
-						text: "a".to_string(),
-						prompt_id: None,
-						attachments: Vec::new(),
-					},
+			event(1, EventKind::UserMessage {
+				turn_id: "t1".to_string(),
+				data:    UserMessageData {
+					text:        "a".to_string(),
+					prompt_id:   None,
+					attachments: Vec::new(),
 				},
-			),
-			event(
-				2,
-				EventKind::TurnFinished {
-					turn_id: "t1".to_string(),
-					data: TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+			}),
+			event(2, EventKind::TurnFinished {
+				turn_id: "t1".to_string(),
+				data:    TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+			}),
+			event(3, EventKind::UserMessage {
+				turn_id: "t2".to_string(),
+				data:    UserMessageData {
+					text:        "b".to_string(),
+					prompt_id:   None,
+					attachments: Vec::new(),
 				},
-			),
-			event(
-				3,
-				EventKind::UserMessage {
-					turn_id: "t2".to_string(),
-					data: UserMessageData {
-						text: "b".to_string(),
-						prompt_id: None,
-						attachments: Vec::new(),
-					},
+			}),
+			event(4, EventKind::UserMessage {
+				turn_id: "t3".to_string(),
+				data:    UserMessageData {
+					text:        "c".to_string(),
+					prompt_id:   None,
+					attachments: Vec::new(),
 				},
-			),
-			event(
-				4,
-				EventKind::UserMessage {
-					turn_id: "t3".to_string(),
-					data: UserMessageData {
-						text: "c".to_string(),
-						prompt_id: None,
-						attachments: Vec::new(),
-					},
-				},
-			),
+			}),
 		];
 		assert_eq!(interrupted_turns(&events), vec!["t2".to_string(), "t3".to_string()]);
 	}
@@ -1800,25 +1790,19 @@ mod tests {
 	#[test]
 	fn history_ignores_session_renamed() {
 		let events = vec![
-			event(
-				1,
-				EventKind::UserMessage {
-					turn_id: "t1".to_string(),
-					data: UserMessageData {
-						text: "hello".to_string(),
-						prompt_id: None,
-						attachments: Vec::new(),
-					},
+			event(1, EventKind::UserMessage {
+				turn_id: "t1".to_string(),
+				data:    UserMessageData {
+					text:        "hello".to_string(),
+					prompt_id:   None,
+					attachments: Vec::new(),
 				},
-			),
+			}),
 			event(2, EventKind::SessionRenamed { title: "Pretty name".to_string() }),
-			event(
-				3,
-				EventKind::TurnFinished {
-					turn_id: "t1".to_string(),
-					data: TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
-				},
-			),
+			event(3, EventKind::TurnFinished {
+				turn_id: "t1".to_string(),
+				data:    TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+			}),
 		];
 		let history = history_from_events(&events);
 		assert_eq!(history.len(), 1);
@@ -1830,92 +1814,74 @@ mod tests {
 		use crate::domain::{AssistantMessageData, MessageRole, ToolCall, ToolResultData};
 
 		let call = ToolCall {
-			id: "c1".to_string(),
-			name: "read".to_string(),
+			id:        "c1".to_string(),
+			name:      "read".to_string(),
 			arguments: serde_json::json!({}),
 		};
 		let events = vec![
-			event(
-				1,
-				EventKind::UserMessage {
-					turn_id: "t1".to_string(),
-					data: UserMessageData {
-						text: "hello".to_string(),
-						prompt_id: Some("p1".to_string()),
-						attachments: Vec::new(),
-					},
+			event(1, EventKind::UserMessage {
+				turn_id: "t1".to_string(),
+				data:    UserMessageData {
+					text:        "hello".to_string(),
+					prompt_id:   Some("p1".to_string()),
+					attachments: Vec::new(),
 				},
-			),
-			event(
-				2,
-				EventKind::AssistantMessage {
-					turn_id: "t1".to_string(),
-					data: AssistantMessageData {
-						text: "answer".to_string(),
-						tool_calls: vec![call],
-						reasoning: "thinking".to_string(),
-						usage: None,
-						model: None,
-						synthetic: false,
-					},
+			}),
+			event(2, EventKind::AssistantMessage {
+				turn_id: "t1".to_string(),
+				data:    AssistantMessageData {
+					text:       "answer".to_string(),
+					tool_calls: vec![call],
+					reasoning:  "thinking".to_string(),
+					usage:      None,
+					model:      None,
+					synthetic:  false,
 				},
-			),
-			event(
-				3,
-				EventKind::ToolResult {
-					turn_id: "t1".to_string(),
-					data: ToolResultData {
-						call_id: "c1".to_string(),
-						name: None,
-						ok: true,
-						content: Some("file content".to_string()),
-						error: None,
-						truncated: false,
-						edit_context_before: None,
-						edit_context_after: None,
-						details: None,
-						duration_ms: None,
-					},
+			}),
+			event(3, EventKind::ToolResult {
+				turn_id: "t1".to_string(),
+				data:    ToolResultData {
+					call_id:             "c1".to_string(),
+					name:                None,
+					ok:                  true,
+					content:             Some("file content".to_string()),
+					error:               None,
+					truncated:           false,
+					edit_context_before: None,
+					edit_context_after:  None,
+					details:             None,
+					duration_ms:         None,
 				},
-			),
-			event(
-				4,
-				EventKind::ToolResult {
-					turn_id: "t1".to_string(),
-					data: ToolResultData {
-						call_id: "c2".to_string(),
-						name: None,
-						ok: false,
-						content: Some("boom".to_string()),
-						error: None,
-						truncated: false,
-						edit_context_before: None,
-						edit_context_after: None,
-						details: None,
-						duration_ms: None,
-					},
+			}),
+			event(4, EventKind::ToolResult {
+				turn_id: "t1".to_string(),
+				data:    ToolResultData {
+					call_id:             "c2".to_string(),
+					name:                None,
+					ok:                  false,
+					content:             Some("boom".to_string()),
+					error:               None,
+					truncated:           false,
+					edit_context_before: None,
+					edit_context_after:  None,
+					details:             None,
+					duration_ms:         None,
 				},
-			),
-			event(
-				5,
-				EventKind::TurnFinished {
-					turn_id: "t1".to_string(),
-					data: TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
-				},
-			),
+			}),
+			event(5, EventKind::TurnFinished {
+				turn_id: "t1".to_string(),
+				data:    TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+			}),
 			event(6, EventKind::SessionRenamed { title: "Pretty name".to_string() }),
 			// Repeat prompt_id: fold is last-wins on replay.
-			event(
-				7,
-				EventKind::UserMessage {
-					turn_id: "t2".to_string(),
-					data: UserMessageData {
-						text: "hello v2".to_string(),
-						prompt_id: Some("p1".to_string()),
-						attachments: Vec::new(),
-					},
+			event(7, EventKind::UserMessage {
+				turn_id: "t2".to_string(),
+				data:    UserMessageData {
+					text:        "hello v2".to_string(),
+					prompt_id:   Some("p1".to_string()),
+					attachments: Vec::new(),
 				},
-			),
+			}),
 		];
 
 		let snapshot = history_snapshot_from_events(&events);
@@ -1939,7 +1905,11 @@ mod tests {
 		// Linear prev-entry parent chain over the folded seqs.
 		assert_eq!(snapshot.seqs(), vec![1, 2, 3, 4, 7]);
 		assert_eq!(
-			snapshot.entries.iter().map(|entry| entry.parent_seq).collect::<Vec<_>>(),
+			snapshot
+				.entries
+				.iter()
+				.map(|entry| entry.parent_seq)
+				.collect::<Vec<_>>(),
 			vec![None, Some(1), Some(2), Some(3), Some(4)]
 		);
 		// Rewind folds the kept prefix through this same snapshot:
@@ -1948,7 +1918,11 @@ mod tests {
 		let prefix = history_snapshot_from_events(&events[..5]);
 		assert_eq!(prefix.seqs(), vec![1, 2, 3, 4]);
 		assert_eq!(
-			prefix.entries.iter().map(|entry| entry.parent_seq).collect::<Vec<_>>(),
+			prefix
+				.entries
+				.iter()
+				.map(|entry| entry.parent_seq)
+				.collect::<Vec<_>>(),
 			vec![None, Some(1), Some(2), Some(3)]
 		);
 		assert_eq!(snapshot.prompt_records.len(), 1);
@@ -1964,7 +1938,10 @@ mod tests {
 			apply_history_event(&mut live_entries, &mut prompt_records, event);
 		}
 		assert_eq!(
-			live_entries.iter().map(|entry| entry.seq).collect::<Vec<_>>(),
+			live_entries
+				.iter()
+				.map(|entry| entry.seq)
+				.collect::<Vec<_>>(),
 			snapshot.seqs()
 		);
 		assert_eq!(prompt_records, snapshot.prompt_records);
@@ -1985,53 +1962,44 @@ mod tests {
 		use crate::domain::{AssistantMessageData, ModelUsage};
 
 		let events = vec![
-			event(
-				1,
-				EventKind::UserMessage {
-					turn_id: "t1".to_string(),
-					data: UserMessageData {
-						text: "ask".to_string(),
-						prompt_id: None,
-						attachments: Vec::new(),
-					},
+			event(1, EventKind::UserMessage {
+				turn_id: "t1".to_string(),
+				data:    UserMessageData {
+					text:        "ask".to_string(),
+					prompt_id:   None,
+					attachments: Vec::new(),
 				},
-			),
-			event(
-				2,
-				EventKind::AssistantMessage {
-					turn_id: "t1".to_string(),
-					data: AssistantMessageData {
-						text: String::new(),
-						tool_calls: Vec::new(),
-						reasoning: "thinking".to_string(),
-						usage: Some(ModelUsage {
-							input_tokens: Some(10),
-							output_tokens: Some(5),
-							..Default::default()
-						}),
-						model: Some("m1".to_string()),
-						synthetic: true,
-					},
+			}),
+			event(2, EventKind::AssistantMessage {
+				turn_id: "t1".to_string(),
+				data:    AssistantMessageData {
+					text:       String::new(),
+					tool_calls: Vec::new(),
+					reasoning:  "thinking".to_string(),
+					usage:      Some(ModelUsage {
+						input_tokens: Some(10),
+						output_tokens: Some(5),
+						..Default::default()
+					}),
+					model:      Some("m1".to_string()),
+					synthetic:  true,
 				},
-			),
-			event(
-				3,
-				EventKind::AssistantMessage {
-					turn_id: "t2".to_string(),
-					data: AssistantMessageData {
-						text: "answer".to_string(),
-						tool_calls: Vec::new(),
-						reasoning: String::new(),
-						usage: Some(ModelUsage {
-							input_tokens: Some(3),
-							output_tokens: Some(2),
-							..Default::default()
-						}),
-						model: Some("m1".to_string()),
-						synthetic: false,
-					},
+			}),
+			event(3, EventKind::AssistantMessage {
+				turn_id: "t2".to_string(),
+				data:    AssistantMessageData {
+					text:       "answer".to_string(),
+					tool_calls: Vec::new(),
+					reasoning:  String::new(),
+					usage:      Some(ModelUsage {
+						input_tokens: Some(3),
+						output_tokens: Some(2),
+						..Default::default()
+					}),
+					model:      Some("m1".to_string()),
+					synthetic:  false,
 				},
-			),
+			}),
 		];
 		let snapshot = history_snapshot_from_events(&events);
 		assert_eq!(snapshot.entries.len(), 2, "synthetic row not replayed: {:?}", snapshot.entries);
@@ -2051,46 +2019,37 @@ mod tests {
 	fn compaction_usage_folds_into_turn_and_session() {
 		use crate::domain::{AssistantMessageData, ModelUsage};
 		let events = vec![
-			event(
-				1,
-				EventKind::UserMessage {
-					turn_id: "t1".to_string(),
-					data: UserMessageData {
-						text: "ask".to_string(),
-						prompt_id: None,
-						attachments: Vec::new(),
-					},
+			event(1, EventKind::UserMessage {
+				turn_id: "t1".to_string(),
+				data:    UserMessageData {
+					text:        "ask".to_string(),
+					prompt_id:   None,
+					attachments: Vec::new(),
 				},
-			),
-			event(
-				2,
-				EventKind::AssistantMessage {
-					turn_id: "t1".to_string(),
-					data: AssistantMessageData {
-						text: "answer".to_string(),
-						tool_calls: Vec::new(),
-						reasoning: String::new(),
-						usage: Some(ModelUsage { input_tokens: Some(3), ..Default::default() }),
-						model: Some("m1".to_string()),
-						synthetic: false,
-					},
+			}),
+			event(2, EventKind::AssistantMessage {
+				turn_id: "t1".to_string(),
+				data:    AssistantMessageData {
+					text:       "answer".to_string(),
+					tool_calls: Vec::new(),
+					reasoning:  String::new(),
+					usage:      Some(ModelUsage { input_tokens: Some(3), ..Default::default() }),
+					model:      Some("m1".to_string()),
+					synthetic:  false,
 				},
-			),
-			event(
-				3,
-				EventKind::ContextCompacted {
-					summary: "summary".to_string(),
-					compacted_until_seq: 2,
-					tokens_before: 900,
-					tokens_after: 120,
-					model: Some("m1".to_string()),
-					usage: Some(ModelUsage {
-						input_tokens: Some(7),
-						output_tokens: Some(2),
-						..Default::default()
-					}),
-				},
-			),
+			}),
+			event(3, EventKind::ContextCompacted {
+				summary:             "summary".to_string(),
+				compacted_until_seq: 2,
+				tokens_before:       900,
+				tokens_after:        120,
+				model:               Some("m1".to_string()),
+				usage:               Some(ModelUsage {
+					input_tokens: Some(7),
+					output_tokens: Some(2),
+					..Default::default()
+				}),
+			}),
 		];
 		let turns = turn_summaries(&events);
 		assert_eq!(turns.len(), 1);
@@ -2105,67 +2064,52 @@ mod tests {
 	fn compaction_fold_drops_prefix_keeps_tail_and_records() {
 		use crate::domain::{AssistantMessageData, MessageRole};
 		let events = vec![
-			event(
-				1,
-				EventKind::UserMessage {
-					turn_id: "t1".to_string(),
-					data: UserMessageData {
-						text: "first ask".to_string(),
-						prompt_id: Some("p1".to_string()),
-						attachments: Vec::new(),
-					},
+			event(1, EventKind::UserMessage {
+				turn_id: "t1".to_string(),
+				data:    UserMessageData {
+					text:        "first ask".to_string(),
+					prompt_id:   Some("p1".to_string()),
+					attachments: Vec::new(),
 				},
-			),
-			event(
-				2,
-				EventKind::AssistantMessage {
-					turn_id: "t1".to_string(),
-					data: AssistantMessageData {
-						text: "first answer".to_string(),
-						tool_calls: Vec::new(),
-						reasoning: String::new(),
-						usage: None,
-						model: None,
-						synthetic: false,
-					},
+			}),
+			event(2, EventKind::AssistantMessage {
+				turn_id: "t1".to_string(),
+				data:    AssistantMessageData {
+					text:       "first answer".to_string(),
+					tool_calls: Vec::new(),
+					reasoning:  String::new(),
+					usage:      None,
+					model:      None,
+					synthetic:  false,
 				},
-			),
-			event(
-				3,
-				EventKind::UserMessage {
-					turn_id: "t2".to_string(),
-					data: UserMessageData {
-						text: "second ask".to_string(),
-						prompt_id: None,
-						attachments: Vec::new(),
-					},
+			}),
+			event(3, EventKind::UserMessage {
+				turn_id: "t2".to_string(),
+				data:    UserMessageData {
+					text:        "second ask".to_string(),
+					prompt_id:   None,
+					attachments: Vec::new(),
 				},
-			),
-			event(
-				4,
-				EventKind::ContextCompacted {
-					summary: "goals: ship it".to_string(),
-					compacted_until_seq: 2,
-					tokens_before: 900,
-					tokens_after: 120,
-					model: Some("m1".to_string()),
-					usage: None,
+			}),
+			event(4, EventKind::ContextCompacted {
+				summary:             "goals: ship it".to_string(),
+				compacted_until_seq: 2,
+				tokens_before:       900,
+				tokens_after:        120,
+				model:               Some("m1".to_string()),
+				usage:               None,
+			}),
+			event(5, EventKind::AssistantMessage {
+				turn_id: "t2".to_string(),
+				data:    AssistantMessageData {
+					text:       "second answer".to_string(),
+					tool_calls: Vec::new(),
+					reasoning:  String::new(),
+					usage:      None,
+					model:      None,
+					synthetic:  false,
 				},
-			),
-			event(
-				5,
-				EventKind::AssistantMessage {
-					turn_id: "t2".to_string(),
-					data: AssistantMessageData {
-						text: "second answer".to_string(),
-						tool_calls: Vec::new(),
-						reasoning: String::new(),
-						usage: None,
-						model: None,
-						synthetic: false,
-					},
-				},
-			),
+			}),
 		];
 		let snapshot = history_snapshot_from_events(&events);
 		assert_eq!(snapshot.entries.len(), 3);
@@ -2198,7 +2142,9 @@ mod tests {
 		// Timeline carries the divider row; stats count the compaction.
 		let timeline = project_timeline(&events);
 		assert!(matches!(
-			timeline.iter().find(|item| matches!(item, TimelineItem::Compaction { .. })),
+			timeline
+				.iter()
+				.find(|item| matches!(item, TimelineItem::Compaction { .. })),
 			Some(TimelineItem::Compaction { seq: 4, tokens_before: 900, tokens_after: 120, .. })
 		));
 		assert_eq!(session_stats(&events).compactions, 1);
@@ -2208,17 +2154,14 @@ mod tests {
 	fn prompt_records_evict_oldest_journaled_beyond_bound() {
 		let events: Vec<JournalEvent> = (1..=600u64)
 			.map(|seq| {
-				event(
-					seq,
-					EventKind::UserMessage {
-						turn_id: format!("t{seq}"),
-						data: UserMessageData {
-							text: format!("ask {seq}"),
-							prompt_id: Some(format!("p{seq}")),
-							attachments: Vec::new(),
-						},
+				event(seq, EventKind::UserMessage {
+					turn_id: format!("t{seq}"),
+					data:    UserMessageData {
+						text:        format!("ask {seq}"),
+						prompt_id:   Some(format!("p{seq}")),
+						attachments: Vec::new(),
 					},
-				)
+				})
 			})
 			.collect();
 		let snapshot = history_snapshot_from_events(&events);
@@ -2229,15 +2172,12 @@ mod tests {
 		assert_eq!(snapshot.prompt_records["p600"].seq, Some(600));
 		// Queued (seq-None) records are never evicted by the bound.
 		let mut records = snapshot.prompt_records;
-		records.insert(
-			"queued".to_string(),
-			PromptRecord {
-				text: "later".to_string(),
-				turn_id: "tq".to_string(),
-				seq: None,
-				attachments: Vec::new(),
-			},
-		);
+		records.insert("queued".to_string(), PromptRecord {
+			text:        "later".to_string(),
+			turn_id:     "tq".to_string(),
+			seq:         None,
+			attachments: Vec::new(),
+		});
 		evict_oldest_prompt_records(&mut records);
 		assert!(records.contains_key("queued"));
 		assert_eq!(records.values().filter(|r| r.seq.is_some()).count(), MAX_PROMPT_RECORDS);
@@ -2247,46 +2187,37 @@ mod tests {
 	fn second_compaction_fold_drops_first_summary() {
 		use crate::domain::{AssistantMessageData, MessageRole};
 		let user = |seq: u64, turn: &str, text: &str, prompt_id: Option<&str>| {
-			event(
-				seq,
-				EventKind::UserMessage {
-					turn_id: turn.to_string(),
-					data: UserMessageData {
-						text: text.to_string(),
-						prompt_id: prompt_id.map(str::to_string),
-						attachments: Vec::new(),
-					},
+			event(seq, EventKind::UserMessage {
+				turn_id: turn.to_string(),
+				data:    UserMessageData {
+					text:        text.to_string(),
+					prompt_id:   prompt_id.map(str::to_string),
+					attachments: Vec::new(),
 				},
-			)
+			})
 		};
 		let assistant = |seq: u64, turn: &str, text: &str| {
-			event(
-				seq,
-				EventKind::AssistantMessage {
-					turn_id: turn.to_string(),
-					data: AssistantMessageData {
-						text: text.to_string(),
-						tool_calls: Vec::new(),
-						reasoning: String::new(),
-						usage: None,
-						model: None,
-						synthetic: false,
-					},
+			event(seq, EventKind::AssistantMessage {
+				turn_id: turn.to_string(),
+				data:    AssistantMessageData {
+					text:       text.to_string(),
+					tool_calls: Vec::new(),
+					reasoning:  String::new(),
+					usage:      None,
+					model:      None,
+					synthetic:  false,
 				},
-			)
+			})
 		};
 		let compacted = |seq: u64, summary: &str, until: u64| {
-			event(
-				seq,
-				EventKind::ContextCompacted {
-					summary: summary.to_string(),
-					compacted_until_seq: until,
-					tokens_before: 900,
-					tokens_after: 120,
-					model: Some("m1".to_string()),
-					usage: None,
-				},
-			)
+			event(seq, EventKind::ContextCompacted {
+				summary:             summary.to_string(),
+				compacted_until_seq: until,
+				tokens_before:       900,
+				tokens_after:        120,
+				model:               Some("m1".to_string()),
+				usage:               None,
+			})
 		};
 		let events = vec![
 			user(1, "t1", "first ask", Some("p1")),
@@ -2314,8 +2245,8 @@ mod tests {
 		use crate::domain::{MessageRole, ToolCall};
 
 		let call = ToolCall {
-			id: "c1".to_string(),
-			name: "read".to_string(),
+			id:        "c1".to_string(),
+			name:      "read".to_string(),
 			arguments: serde_json::json!({}),
 		};
 		let history = vec![
@@ -2346,8 +2277,8 @@ mod tests {
 		use crate::domain::{MessageRole, ToolCall};
 
 		let call = |id: &str| ToolCall {
-			id: id.to_string(),
-			name: "read".to_string(),
+			id:        id.to_string(),
+			name:      "read".to_string(),
 			arguments: serde_json::json!({}),
 		};
 		let history = vec![
@@ -2391,8 +2322,8 @@ mod tests {
 		use crate::domain::ToolCall;
 
 		let call = |id: &str| ToolCall {
-			id: id.to_string(),
-			name: "read".to_string(),
+			id:        id.to_string(),
+			name:      "read".to_string(),
 			arguments: serde_json::json!({}),
 		};
 		let pair = |id: &str, result: &str| {
@@ -2437,16 +2368,16 @@ mod tests {
 		// (40 text + 40 reasoning) / 4 + 1 = 21.
 		assert_eq!(estimate_message_tokens(&message), 21);
 		message.attachments.push(Attachment {
-			kind: "image".to_string(),
-			mime: "image/png".to_string(),
-			name: None,
+			kind:        "image".to_string(),
+			mime:        "image/png".to_string(),
+			name:        None,
 			data_base64: "AAAA".into(),
 		});
 		assert_eq!(estimate_message_tokens(&message), 21 + 1200);
 		message.attachments.push(Attachment {
-			kind: "file".to_string(),
-			mime: "text/plain".to_string(),
-			name: Some("a.txt".to_string()),
+			kind:        "file".to_string(),
+			mime:        "text/plain".to_string(),
+			name:        Some("a.txt".to_string()),
 			data_base64: "MDEyMzQ1Njc4OWFiY2RlZg==".into(),
 		});
 		// 16 decoded bytes / 4 = 4 tokens.
@@ -2458,17 +2389,13 @@ mod tests {
 		use crate::domain::{HistoryEntry, ToolCall};
 
 		let call = ToolCall {
-			id: "c1".to_string(),
-			name: "read".to_string(),
+			id:        "c1".to_string(),
+			name:      "read".to_string(),
 			arguments: serde_json::json!({}),
 		};
 		let entries = vec![
 			HistoryEntry::new(1, None, Message::user("hi".to_string())),
-			HistoryEntry::new(
-				2,
-				Some(1),
-				Message::assistant(String::new(), vec![call]),
-			),
+			HistoryEntry::new(2, Some(1), Message::assistant(String::new(), vec![call])),
 			// Orphan result (no contiguous window): dropped, and its
 			// seq leaves with it; survivors keep their parents.
 			HistoryEntry::new(3, Some(2), Message::tool("zz".to_string(), "orphan".to_string())),
@@ -2496,28 +2423,22 @@ mod tests {
 		use crate::domain::MessageRole;
 
 		let events = vec![
-			event(
-				1,
-				EventKind::UserMessage {
-					turn_id: "t1".to_string(),
-					data: UserMessageData {
-						text: "first ask".to_string(),
-						prompt_id: None,
-						attachments: Vec::new(),
-					},
+			event(1, EventKind::UserMessage {
+				turn_id: "t1".to_string(),
+				data:    UserMessageData {
+					text:        "first ask".to_string(),
+					prompt_id:   None,
+					attachments: Vec::new(),
 				},
-			),
-			event(
-				2,
-				EventKind::ContextCompacted {
-					summary: String::new(),
-					compacted_until_seq: 1,
-					tokens_before: 10,
-					tokens_after: 0,
-					model: None,
-					usage: None,
-				},
-			),
+			}),
+			event(2, EventKind::ContextCompacted {
+				summary:             String::new(),
+				compacted_until_seq: 1,
+				tokens_before:       10,
+				tokens_after:        0,
+				model:               None,
+				usage:               None,
+			}),
 		];
 		let snapshot = history_snapshot_from_events(&events);
 		assert_eq!(snapshot.entries.len(), 1);
@@ -2535,25 +2456,22 @@ mod tests {
 		let names: Vec<&str> = definitions.iter().map(|tool| tool.name.as_str()).collect();
 		// Exact names in registry order (single order source:
 		// `crate::tools::default_registry`).
-		assert_eq!(
-			names,
-			[
-				"read",
-				"write",
-				"edit",
-				"apply_patch",
-				"bash",
-				"glob",
-				"grep",
-				"ast_grep",
-				"todo",
-				"think",
-				"web_search",
-				"ask",
-				"ast_edit",
-				"eval",
-			]
-		);
+		assert_eq!(names, [
+			"read",
+			"write",
+			"edit",
+			"apply_patch",
+			"bash",
+			"glob",
+			"grep",
+			"ast_grep",
+			"todo",
+			"think",
+			"web_search",
+			"ask",
+			"ast_edit",
+			"eval",
+		]);
 		for expected in &names {
 			assert!(ensure_known_tool(expected).is_ok(), "tool must be known: {expected}");
 		}
@@ -2565,105 +2483,87 @@ mod tests {
 		use crate::domain::{AssistantMessageData, ModelUsage, ToolResultData};
 
 		let events = vec![
-			event(
-				1,
-				EventKind::UserMessage {
-					turn_id: "t1".to_string(),
-					data: UserMessageData {
-						text: "a".to_string(),
-						prompt_id: None,
-						attachments: Vec::new(),
-					},
+			event(1, EventKind::UserMessage {
+				turn_id: "t1".to_string(),
+				data:    UserMessageData {
+					text:        "a".to_string(),
+					prompt_id:   None,
+					attachments: Vec::new(),
 				},
-			),
-			event(
-				2,
-				EventKind::AssistantMessage {
-					turn_id: "t1".to_string(),
-					data: AssistantMessageData {
-						text: "ok".to_string(),
-						tool_calls: vec![crate::domain::ToolCall {
-							id: "c1".to_string(),
-							name: "read".to_string(),
-							arguments: serde_json::json!({"path": "a.txt"}),
-						}],
-						reasoning: String::new(),
-						usage: Some(ModelUsage {
-							input_tokens: Some(10),
-							output_tokens: Some(5),
-							cache_read_tokens: Some(2),
-							cache_write_tokens: Some(1),
-							reasoning_tokens: None,
-							ttft_ms: Some(120),
-							duration_ms: Some(800),
-							cost: Some(0.25),
-							premium_requests: Some(1),
-						}),
-						model: Some("m1".to_string()),
-						synthetic: false,
-					},
+			}),
+			event(2, EventKind::AssistantMessage {
+				turn_id: "t1".to_string(),
+				data:    AssistantMessageData {
+					text:       "ok".to_string(),
+					tool_calls: vec![crate::domain::ToolCall {
+						id:        "c1".to_string(),
+						name:      "read".to_string(),
+						arguments: serde_json::json!({"path": "a.txt"}),
+					}],
+					reasoning:  String::new(),
+					usage:      Some(ModelUsage {
+						input_tokens:       Some(10),
+						output_tokens:      Some(5),
+						cache_read_tokens:  Some(2),
+						cache_write_tokens: Some(1),
+						reasoning_tokens:   None,
+						ttft_ms:            Some(120),
+						duration_ms:        Some(800),
+						cost:               Some(0.25),
+						premium_requests:   Some(1),
+					}),
+					model:      Some("m1".to_string()),
+					synthetic:  false,
 				},
-			),
-			event(
-				3,
-				EventKind::ToolResult {
-					turn_id: "t1".to_string(),
-					data: ToolResultData {
-						call_id: "c1".to_string(),
-						name: None,
-						ok: false,
-						content: Some("boom".to_string()),
-						error: None,
-						truncated: false,
-						edit_context_before: None,
-						edit_context_after: None,
-						details: None,
-						duration_ms: None,
-					},
+			}),
+			event(3, EventKind::ToolResult {
+				turn_id: "t1".to_string(),
+				data:    ToolResultData {
+					call_id:             "c1".to_string(),
+					name:                None,
+					ok:                  false,
+					content:             Some("boom".to_string()),
+					error:               None,
+					truncated:           false,
+					edit_context_before: None,
+					edit_context_after:  None,
+					details:             None,
+					duration_ms:         None,
 				},
-			),
-			event(
-				4,
-				EventKind::TurnFinished {
-					turn_id: "t1".to_string(),
-					data: TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+			}),
+			event(4, EventKind::TurnFinished {
+				turn_id: "t1".to_string(),
+				data:    TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+			}),
+			event(5, EventKind::UserMessage {
+				turn_id: "t2".to_string(),
+				data:    UserMessageData {
+					text:        "b".to_string(),
+					prompt_id:   None,
+					attachments: Vec::new(),
 				},
-			),
-			event(
-				5,
-				EventKind::UserMessage {
-					turn_id: "t2".to_string(),
-					data: UserMessageData {
-						text: "b".to_string(),
-						prompt_id: None,
-						attachments: Vec::new(),
-					},
+			}),
+			event(6, EventKind::AssistantMessage {
+				turn_id: "t2".to_string(),
+				data:    AssistantMessageData {
+					text:       "partial".to_string(),
+					tool_calls: vec![],
+					reasoning:  String::new(),
+					usage:      Some(ModelUsage {
+						input_tokens:       Some(3),
+						output_tokens:      None,
+						cache_read_tokens:  None,
+						cache_write_tokens: None,
+						reasoning_tokens:   None,
+						ttft_ms:            Some(50),
+						duration_ms:        Some(200),
+						cost:               Some(0.1),
+						premium_requests:   None,
+					}),
+					model:      None,
+					synthetic:  false,
 				},
-			),
-			event(
-				6,
-				EventKind::AssistantMessage {
-					turn_id: "t2".to_string(),
-					data: AssistantMessageData {
-						text: "partial".to_string(),
-						tool_calls: vec![],
-						reasoning: String::new(),
-						usage: Some(ModelUsage {
-							input_tokens: Some(3),
-							output_tokens: None,
-							cache_read_tokens: None,
-							cache_write_tokens: None,
-							reasoning_tokens: None,
-							ttft_ms: Some(50),
-							duration_ms: Some(200),
-							cost: Some(0.1),
-							premium_requests: None,
-						}),
-						model: None,
-						synthetic: false,
-					},
-				},
-			),
+			}),
 		];
 		let turns = turn_summaries(&events);
 		assert_eq!(turns.len(), 2);
@@ -2708,67 +2608,55 @@ mod tests {
 		use crate::domain::{AssistantMessageData, ToolCall, ToolResultData};
 
 		let events = vec![
-			event(
-				1,
-				EventKind::UserMessage {
-					turn_id: "t1".to_string(),
-					data: UserMessageData {
-						text: "a".to_string(),
-						prompt_id: None,
-						attachments: Vec::new(),
-					},
+			event(1, EventKind::UserMessage {
+				turn_id: "t1".to_string(),
+				data:    UserMessageData {
+					text:        "a".to_string(),
+					prompt_id:   None,
+					attachments: Vec::new(),
 				},
-			),
-			event(
-				2,
-				EventKind::AssistantMessage {
-					turn_id: "t1".to_string(),
-					data: AssistantMessageData {
-						text: String::new(),
-						tool_calls: vec![
-							ToolCall {
-								id: "c1".to_string(),
-								name: "read".to_string(),
-								arguments: serde_json::json!({"path": "a.txt"}),
-							},
-							ToolCall {
-								id: "c2".to_string(),
-								name: "bash".to_string(),
-								arguments: serde_json::json!({"command": "ls"}),
-							},
-						],
-						reasoning: "plan".to_string(),
-						usage: None,
-						model: None,
-						synthetic: false,
-					},
+			}),
+			event(2, EventKind::AssistantMessage {
+				turn_id: "t1".to_string(),
+				data:    AssistantMessageData {
+					text:       String::new(),
+					tool_calls: vec![
+						ToolCall {
+							id:        "c1".to_string(),
+							name:      "read".to_string(),
+							arguments: serde_json::json!({"path": "a.txt"}),
+						},
+						ToolCall {
+							id:        "c2".to_string(),
+							name:      "bash".to_string(),
+							arguments: serde_json::json!({"command": "ls"}),
+						},
+					],
+					reasoning:  "plan".to_string(),
+					usage:      None,
+					model:      None,
+					synthetic:  false,
 				},
-			),
-			event(
-				3,
-				EventKind::ToolResult {
-					turn_id: "t1".to_string(),
-					data: ToolResultData {
-						call_id: "c1".to_string(),
-						name: None,
-						ok: true,
-						content: Some("file body".to_string()),
-						error: None,
-						truncated: false,
-						edit_context_before: None,
-						edit_context_after: None,
-						details: None,
-						duration_ms: None,
-					},
+			}),
+			event(3, EventKind::ToolResult {
+				turn_id: "t1".to_string(),
+				data:    ToolResultData {
+					call_id:             "c1".to_string(),
+					name:                None,
+					ok:                  true,
+					content:             Some("file body".to_string()),
+					error:               None,
+					truncated:           false,
+					edit_context_before: None,
+					edit_context_after:  None,
+					details:             None,
+					duration_ms:         None,
 				},
-			),
-			event(
-				4,
-				EventKind::TurnFinished {
-					turn_id: "t1".to_string(),
-					data: TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
-				},
-			),
+			}),
+			event(4, EventKind::TurnFinished {
+				turn_id: "t1".to_string(),
+				data:    TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+			}),
 		];
 		let items = project_timeline(&events);
 		assert_eq!(items.len(), 5);
@@ -2801,31 +2689,29 @@ mod tests {
 
 		// Fork cut at seq 2: assistant tool call with no durable result.
 		let events = vec![
-			event(
-				1,
-				EventKind::UserMessage {
-					turn_id: "t1".to_string(),
-					data: UserMessageData { text: "ask".to_string(), prompt_id: None, attachments: Vec::new() },
+			event(1, EventKind::UserMessage {
+				turn_id: "t1".to_string(),
+				data:    UserMessageData {
+					text:        "ask".to_string(),
+					prompt_id:   None,
+					attachments: Vec::new(),
 				},
-			),
-			event(
-				2,
-				EventKind::AssistantMessage {
-					turn_id: "t1".to_string(),
-					data: AssistantMessageData {
-						text: String::new(),
-						tool_calls: vec![ToolCall {
-							id: "c1".to_string(),
-							name: "read".to_string(),
-							arguments: serde_json::json!({"path": "a.txt"}),
-						}],
-						reasoning: String::new(),
-						usage: None,
-						model: None,
-						synthetic: false,
-					},
+			}),
+			event(2, EventKind::AssistantMessage {
+				turn_id: "t1".to_string(),
+				data:    AssistantMessageData {
+					text:       String::new(),
+					tool_calls: vec![ToolCall {
+						id:        "c1".to_string(),
+						name:      "read".to_string(),
+						arguments: serde_json::json!({"path": "a.txt"}),
+					}],
+					reasoning:  String::new(),
+					usage:      None,
+					model:      None,
+					synthetic:  false,
 				},
-			),
+			}),
 		];
 		// Plain folds: unresolved tool row, boundary turn not completed.
 		let plain_items = project_timeline(&events);
@@ -2852,13 +2738,10 @@ mod tests {
 		// A completed boundary turn is untouched by the forked fold.
 		let finished_events = vec![
 			events[0].clone(),
-			event(
-				2,
-				EventKind::TurnFinished {
-					turn_id: "t1".to_string(),
-					data: TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
-				},
-			),
+			event(2, EventKind::TurnFinished {
+				turn_id: "t1".to_string(),
+				data:    TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+			}),
 		];
 		let finished_turns = turn_summaries_forked(&finished_events, 2);
 		assert_eq!(finished_turns[0].status, "completed");
@@ -2874,24 +2757,21 @@ mod tests {
 			ok: bool,
 			details: Option<serde_json::Value>,
 		) -> JournalEvent {
-			event(
-				seq,
-				EventKind::ToolResult {
-					turn_id: "t1".to_string(),
-					data: ToolResultData {
-						call_id: format!("c{seq}"),
-						name: name.map(str::to_string),
-						ok,
-						content: None,
-						error: None,
-						truncated: false,
-						edit_context_before: None,
-						edit_context_after: None,
-						details,
-						duration_ms: None,
-					},
+			event(seq, EventKind::ToolResult {
+				turn_id: "t1".to_string(),
+				data:    ToolResultData {
+					call_id: format!("c{seq}"),
+					name: name.map(str::to_string),
+					ok,
+					content: None,
+					error: None,
+					truncated: false,
+					edit_context_before: None,
+					edit_context_after: None,
+					details,
+					duration_ms: None,
 				},
-			)
+			})
 		}
 
 		let events = vec![
@@ -2946,13 +2826,10 @@ mod tests {
 		let parsed = parse_line_ranges("20-30,1-5,4-10,11-12")
 			.expect("parse")
 			.expect("selector");
-		assert_eq!(
-			parsed,
-			vec![
-				LineRange { start: 1, end: Some(12) },
-				LineRange { start: 20, end: Some(30) },
-			]
-		);
+		assert_eq!(parsed, vec![LineRange { start: 1, end: Some(12) }, LineRange {
+			start: 20,
+			end:   Some(30),
+		},]);
 		// An open-ended range absorbs everything after it.
 		let open = parse_line_ranges("9-10,3-,5-6")
 			.expect("parse")
@@ -2992,14 +2869,11 @@ mod tests {
 		assert_eq!(result.slices[1].content, "c\nd\n");
 		assert_eq!(result.slices[2].content, "");
 		assert_eq!(result.content(), "a\nc\nd\n");
-		assert_eq!(
-			result.ranges(),
-			vec![
-				LineRange { start: 1, end: Some(1) },
-				LineRange { start: 3, end: Some(4) },
-				LineRange { start: 99, end: Some(100) },
-			]
-		);
+		assert_eq!(result.ranges(), vec![
+			LineRange { start: 1, end: Some(1) },
+			LineRange { start: 3, end: Some(4) },
+			LineRange { start: 99, end: Some(100) },
+		]);
 	}
 
 	struct CancelProbeWorkspace;

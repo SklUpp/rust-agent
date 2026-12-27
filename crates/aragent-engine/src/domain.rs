@@ -62,9 +62,9 @@ impl ErrorCode {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiError {
-	pub code: ErrorCode,
-	pub message: String,
-	pub details: Option<Value>,
+	pub code:           ErrorCode,
+	pub message:        String,
+	pub details:        Option<Value>,
 	/// Server-asked retry delay (`Retry-After`, OMP
 	/// `turn-recovery.ts:2086-2091` + `openai-completions.ts` error
 	/// mapping): the loop raises its exponential backoff to this when
@@ -129,16 +129,16 @@ pub enum MessageRole {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ToolCall {
-	pub id: String,
-	pub name: String,
+	pub id:        String,
+	pub name:      String,
 	pub arguments: Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolDefinition {
-	pub name: String,
+	pub name:        String,
 	pub description: String,
-	pub parameters: Value,
+	pub parameters:  Value,
 }
 /// One user-prompt attachment (OMP TS `ImageContent` adapted to the
 /// minimal text+parts message model, `packages/ai/src/types.ts:759-782`):
@@ -160,10 +160,10 @@ fn arc_str_is_empty(s: &Arc<str>) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Attachment {
-	pub kind: String,
-	pub mime: String,
+	pub kind:        String,
+	pub mime:        String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub name: Option<String>,
+	pub name:        Option<String>,
 	#[serde(default, skip_serializing_if = "arc_str_is_empty")]
 	pub data_base64: Arc<str>,
 }
@@ -179,16 +179,15 @@ impl Attachment {
 	/// Errors name the violated bound so the UI can surface them verbatim;
 	/// nothing is silently dropped or truncated.
 	pub fn validate(&self) -> Result<()> {
-		let is_image_mime = matches!(
-			self.mime.as_str(),
-			"image/png" | "image/jpeg" | "image/webp" | "image/gif"
-		);
+		let is_image_mime =
+			matches!(self.mime.as_str(), "image/png" | "image/jpeg" | "image/webp" | "image/gif");
 		let is_text_mime = self.mime.starts_with("text/") || self.mime == "application/json";
 		match self.kind.as_str() {
 			"image" if is_image_mime => {},
 			"image" => {
 				return Err(ApiError::invalid_request(format!(
-					"unsupported image mime '{}': expected image/png, image/jpeg, image/webp or image/gif",
+					"unsupported image mime '{}': expected image/png, image/jpeg, image/webp or \
+					 image/gif",
 					self.mime
 				)));
 			},
@@ -261,49 +260,49 @@ pub fn encode_base64(bytes: &[u8]) -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Message {
-	pub role: MessageRole,
-	pub text: String,
+	pub role:         MessageRole,
+	pub text:         String,
 	/// Provider reasoning/thinking for assistant messages, replayed on
 	/// the next request (OMP TS preserves thinking blocks in history,
 	/// `session-context.ts:505-546`). Empty for non-assistant roles and
 	/// for providers that report none; serde default keeps pre-field
 	/// journals deserializable.
 	#[serde(default, skip_serializing_if = "String::is_empty")]
-	pub reasoning: String,
+	pub reasoning:    String,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
-	pub attachments: Vec<Attachment>,
+	pub attachments:  Vec<Attachment>,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
-	pub tool_calls: Vec<ToolCall>,
+	pub tool_calls:   Vec<ToolCall>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub tool_call_id: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub name: Option<String>,
+	pub name:         Option<String>,
 }
 
 impl Message {
 	#[must_use]
 	pub fn system(text: impl Into<String>) -> Self {
 		Self {
-			role: MessageRole::System,
-			text: text.into(),
-			reasoning: String::new(),
-			attachments: Vec::new(),
-			tool_calls: Vec::new(),
+			role:         MessageRole::System,
+			text:         text.into(),
+			reasoning:    String::new(),
+			attachments:  Vec::new(),
+			tool_calls:   Vec::new(),
 			tool_call_id: None,
-			name: None,
+			name:         None,
 		}
 	}
 
 	#[must_use]
 	pub fn user(text: impl Into<String>) -> Self {
 		Self {
-			role: MessageRole::User,
-			text: text.into(),
-			reasoning: String::new(),
-			attachments: Vec::new(),
-			tool_calls: Vec::new(),
+			role:         MessageRole::User,
+			text:         text.into(),
+			reasoning:    String::new(),
+			attachments:  Vec::new(),
+			tool_calls:   Vec::new(),
 			tool_call_id: None,
-			name: None,
+			name:         None,
 		}
 	}
 
@@ -350,13 +349,13 @@ impl Message {
 	#[must_use]
 	pub fn tool(call_id: impl Into<String>, text: impl Into<String>) -> Self {
 		Self {
-			role: MessageRole::Tool,
-			text: text.into(),
-			reasoning: String::new(),
-			attachments: Vec::new(),
-			tool_calls: Vec::new(),
+			role:         MessageRole::Tool,
+			text:         text.into(),
+			reasoning:    String::new(),
+			attachments:  Vec::new(),
+			tool_calls:   Vec::new(),
 			tool_call_id: Some(call_id.into()),
-			name: None,
+			name:         None,
 		}
 	}
 }
@@ -370,9 +369,9 @@ impl Message {
 /// only: never serialized (journal events stay the wire shape).
 #[derive(Debug, Clone)]
 pub struct HistoryEntry {
-	pub seq: u64,
+	pub seq:        u64,
 	pub parent_seq: Option<u64>,
-	pub message: Message,
+	pub message:    Message,
 }
 
 impl HistoryEntry {
@@ -390,28 +389,28 @@ pub const SESSION_HEADER_VERSION: u32 = 2;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionHeader {
 	#[serde(rename = "type")]
-	pub kind: String,
-	pub v: u32,
-	pub session_id: String,
-	pub created_at: u64,
-	pub workspace: String,
+	pub kind:              String,
+	pub v:                 u32,
+	pub session_id:        String,
+	pub created_at:        u64,
+	pub workspace:         String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub parent_session_id: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub forked_from_seq: Option<u64>,
+	pub forked_from_seq:   Option<u64>,
 }
 
 impl SessionHeader {
 	#[must_use]
 	pub fn new(session_id: impl Into<String>, workspace: impl Into<String>) -> Self {
 		Self {
-			kind: "session.header".to_string(),
-			v: SESSION_HEADER_VERSION,
-			session_id: session_id.into(),
-			created_at: now_ms(),
-			workspace: workspace.into(),
+			kind:              "session.header".to_string(),
+			v:                 SESSION_HEADER_VERSION,
+			session_id:        session_id.into(),
+			created_at:        now_ms(),
+			workspace:         workspace.into(),
 			parent_session_id: None,
-			forked_from_seq: None,
+			forked_from_seq:   None,
 		}
 	}
 
@@ -444,78 +443,78 @@ impl SessionHeader {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserMessageData {
-	pub text: String,
+	pub text:        String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub prompt_id: Option<String>,
+	pub prompt_id:   Option<String>,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub attachments: Vec<Attachment>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AssistantMessageData {
-	pub text: String,
+	pub text:       String,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub tool_calls: Vec<ToolCall>,
 	#[serde(default, skip_serializing_if = "String::is_empty")]
-	pub reasoning: String,
+	pub reasoning:  String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub usage: Option<ModelUsage>,
+	pub usage:      Option<ModelUsage>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub model: Option<String>,
+	pub model:      Option<String>,
 	#[serde(default, skip_serializing_if = "is_false")]
-	pub synthetic: bool,
+	pub synthetic:  bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolResultData {
-	pub call_id: String,
+	pub call_id:             String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub name: Option<String>,
-	pub ok: bool,
+	pub name:                Option<String>,
+	pub ok:                  bool,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub content: Option<String>,
+	pub content:             Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub error: Option<ApiError>,
+	pub error:               Option<ApiError>,
 	#[serde(default, skip_serializing_if = "is_false")]
-	pub truncated: bool,
+	pub truncated:           bool,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub edit_context_before: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub edit_context_after: Option<String>,
+	pub edit_context_after:  Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub details: Option<Value>,
+	pub details:             Option<Value>,
 	/// Engine-measured wall-clock duration of `tool.execute` in ms.
 	/// `None` on legacy journals (field absent) and on results that
 	/// never dispatched (denied, skipped). Err paths record dispatch
 	/// elapsed, which is ~0 when cancellation lands before dispatch.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub duration_ms: Option<u64>,
+	pub duration_ms:         Option<u64>,
 }
 /// One selectable answer in an `ask` question (OMP TS
 /// `~/omp-work/packages/coding-agent/src/tools/ask.ts:54-67` OptionItem;
 /// legacy `crates/pi-agent/src/tools/ask.rs:50-58`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskOption {
-	pub label: String,
+	pub label:       String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub description: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub preview: Option<String>,
+	pub preview:     Option<String>,
 }
 
 /// One normalized `ask` question handed to the interactive surface
 /// (legacy `crates/pi-agent/src/tools/ask.rs:60-73`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskQuestion {
-	pub id: String,
-	pub question: String,
+	pub id:          String,
+	pub question:    String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub header: Option<String>,
+	pub header:      Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub hint: Option<String>,
-	pub options: Vec<AskOption>,
+	pub hint:        Option<String>,
+	pub options:     Vec<AskOption>,
 	#[serde(default, skip_serializing_if = "is_false")]
-	pub multi: bool,
+	pub multi:       bool,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub recommended: Option<i64>,
 }
@@ -525,19 +524,18 @@ pub struct AskQuestion {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AskAnswer {
-	pub id: String,
+	pub id:               String,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub selected_options: Vec<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub custom_input: Option<String>,
+	pub custom_input:     Option<String>,
 }
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnFinishedData {
 	pub status: TurnStatus,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub error: Option<ApiError>,
+	pub error:  Option<ApiError>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub reason: Option<String>,
 }
@@ -563,20 +561,20 @@ pub enum EventKind {
 	/// (chars/4) of summary + kept tail, never provider-reported.
 	#[serde(rename = "session.compacted")]
 	ContextCompacted {
-		summary: String,
+		summary:             String,
 		compacted_until_seq: u64,
 		#[serde(default, skip_serializing_if = "is_zero_u64")]
-		tokens_before: u64,
+		tokens_before:       u64,
 		#[serde(default, skip_serializing_if = "is_zero_u64")]
-		tokens_after: u64,
+		tokens_after:        u64,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		model: Option<String>,
+		model:               Option<String>,
 		/// Provider usage billed for the summarization call itself.
 		/// `None` on legacy journals written before this field existed;
 		/// folds count it when present so cumulative stats include the
 		/// compaction request.
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		usage: Option<ModelUsage>,
+		usage:               Option<ModelUsage>,
 	},
 	/// Stream-rule (TTSR) injection delivered for `turn_id`
 	/// (PR 2.4): `rules` names the fired stream rules and
@@ -586,9 +584,9 @@ pub enum EventKind {
 	/// when empty on the wire.
 	#[serde(rename = "ttsr_injection")]
 	TtsrInjection {
-		turn_id: TurnId,
+		turn_id:   TurnId,
 		#[serde(default, skip_serializing_if = "Vec::is_empty")]
-		rules: Vec<String>,
+		rules:     Vec<String>,
 		#[serde(default, skip_serializing_if = "String::is_empty")]
 		injection: String,
 	},
@@ -596,39 +594,42 @@ pub enum EventKind {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JournalEvent {
-	pub seq: u64,
+	pub seq:      u64,
 	pub event_id: String,
-	pub ts: u64,
+	pub ts:       u64,
 	#[serde(flatten)]
-	pub kind: EventKind,
+	pub kind:     EventKind,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSummary {
-	pub id: String,
-	pub created_at: u64,
-	pub workspace: String,
+	pub id:               String,
+	pub created_at:       u64,
+	pub workspace:        String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub title: Option<String>,
+	pub title:            Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub last_activity_at: Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub file_size_bytes: Option<u64>,
+	pub file_size_bytes:  Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub message_count: Option<u64>,
+	pub message_count:    Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub model: Option<String>,
+	pub model:            Option<String>,
 	#[serde(default, skip_serializing_if = "is_false")]
-	pub pinned: bool,
+	pub pinned:           bool,
 	#[serde(default, skip_serializing_if = "is_false")]
-	pub archived: bool,
+	pub archived:         bool,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub fork_of: Option<String>,
+	pub fork_of:          Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub last_turn_status: Option<String>,
-	/// Header-corrupt journal: listed from filename/file metadata so the session stays visible and deletable (OMP session-manager.ts:2948: a missing/empty/invalid file has no usable session, but is still enumerated by directory scan).
+	/// Header-corrupt journal: listed from filename/file metadata so the session
+	/// stays visible and deletable (OMP session-manager.ts:2948: a
+	/// missing/empty/invalid file has no usable session, but is still enumerated
+	/// by directory scan).
 	#[serde(default, skip_serializing_if = "is_false")]
-	pub corrupt: bool,
+	pub corrupt:          bool,
 }
 
 /// Estimated Binder parcel budget for one `session.open`/`session.fork`
@@ -652,20 +653,20 @@ const SNAPSHOT_ELISION_MAX_ROUNDS: usize = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSnapshot {
-	pub header: SessionHeader,
+	pub header:            SessionHeader,
 	pub interrupted_calls: Vec<String>,
 	#[serde(default)]
 	pub interrupted_turns: Vec<TurnId>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub context: Option<ContextUsage>,
+	pub context:           Option<ContextUsage>,
 	#[serde(default)]
-	pub turns: Vec<TurnSummary>,
+	pub turns:             Vec<TurnSummary>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub stats: Option<SessionStats>,
+	pub stats:             Option<SessionStats>,
 	#[serde(default)]
-	pub timeline: Vec<TimelineItem>,
+	pub timeline:          Vec<TimelineItem>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub last_model: Option<String>,
+	pub last_model:        Option<String>,
 	/// Replay watermark folded from the raw journal events
 	/// (pre-projection max `seq`/`ts`): timeline rows alone undercount
 	/// both — a merged tool row keeps its call-site `seq`/`ts`
@@ -673,11 +674,11 @@ pub struct SessionSnapshot {
 	/// row at all — so clients seeding replay dedup from the timeline
 	/// could double-apply the tail. `None` on an empty journal.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub last_seq: Option<u64>,
+	pub last_seq:          Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub last_event_ts: Option<u64>,
+	pub last_event_ts:     Option<u64>,
 	#[serde(default)]
-	pub corrupt: bool,
+	pub corrupt:           bool,
 }
 
 impl SessionSnapshot {
@@ -724,8 +725,7 @@ impl SessionSnapshot {
 			if cost <= SNAPSHOT_PARCEL_BUDGET_BYTES {
 				break;
 			}
-			let TimelineItem::Message { attachments, .. } = &mut self.timeline[item_index]
-			else {
+			let TimelineItem::Message { attachments, .. } = &mut self.timeline[item_index] else {
 				continue;
 			};
 			let Some(attachment) = attachments.get_mut(attachment_index) else {
@@ -738,7 +738,12 @@ impl SessionSnapshot {
 		let mut rounds = 0usize;
 		while cost > SNAPSHOT_PARCEL_BUDGET_BYTES && rounds < SNAPSHOT_ELISION_MAX_ROUNDS {
 			rounds += 1;
-			let target = self.timeline.iter().map(tool_timeline_max_len).max().unwrap_or(0);
+			let target = self
+				.timeline
+				.iter()
+				.map(tool_timeline_max_len)
+				.max()
+				.unwrap_or(0);
 			if target <= SNAPSHOT_TRUNCATION_MARKER.len() {
 				break;
 			}
@@ -755,7 +760,12 @@ impl SessionSnapshot {
 		let mut rounds = 0usize;
 		while cost > SNAPSHOT_PARCEL_BUDGET_BYTES && rounds < SNAPSHOT_ELISION_MAX_ROUNDS {
 			rounds += 1;
-			let target = self.timeline.iter().map(timeline_string_max_len).max().unwrap_or(0);
+			let target = self
+				.timeline
+				.iter()
+				.map(timeline_string_max_len)
+				.max()
+				.unwrap_or(0);
 			if target <= SNAPSHOT_TRUNCATION_MARKER.len() {
 				break;
 			}
@@ -793,8 +803,11 @@ impl SessionSnapshot {
 				if exact <= SNAPSHOT_PARCEL_BUDGET_BYTES {
 					break;
 				}
-				let row_costs: Vec<usize> =
-					self.timeline.iter().map(timeline_item_parcel_cost).collect();
+				let row_costs: Vec<usize> = self
+					.timeline
+					.iter()
+					.map(timeline_item_parcel_cost)
+					.collect();
 				let drop_count = oldest_drop_count(exact, &row_costs);
 				if drop_count == 0 {
 					break;
@@ -808,8 +821,7 @@ impl SessionSnapshot {
 				if exact <= SNAPSHOT_PARCEL_BUDGET_BYTES {
 					break;
 				}
-				let turn_costs: Vec<usize> =
-					self.turns.iter().map(turn_summary_parcel_cost).collect();
+				let turn_costs: Vec<usize> = self.turns.iter().map(turn_summary_parcel_cost).collect();
 				let drop_count = oldest_drop_count(exact, &turn_costs);
 				if drop_count == 0 {
 					break;
@@ -861,7 +873,11 @@ fn json_serialized_utf16_units(text: &str) -> usize {
 /// accounting in `elide_to_parcel_budget` stays consistent.
 pub(crate) fn snapshot_parcel_cost(snapshot: &SessionSnapshot) -> Option<usize> {
 	let json = serde_json::to_string(snapshot).ok()?;
-	Some(json_serialized_utf16_units(&json).saturating_mul(2).saturating_add(4))
+	Some(
+		json_serialized_utf16_units(&json)
+			.saturating_mul(2)
+			.saturating_add(4),
+	)
 }
 
 /// Parcel-cost contribution of one array element serialized
@@ -871,13 +887,17 @@ pub(crate) fn snapshot_parcel_cost(snapshot: &SessionSnapshot) -> Option<usize> 
 /// budget on their own — the caller's exact re-check still applies.
 fn timeline_item_parcel_cost(item: &TimelineItem) -> usize {
 	serde_json::to_string(item).map_or(0, |json| {
-		json_serialized_utf16_units(&json).saturating_mul(2).saturating_add(2)
+		json_serialized_utf16_units(&json)
+			.saturating_mul(2)
+			.saturating_add(2)
 	})
 }
 
 fn turn_summary_parcel_cost(summary: &TurnSummary) -> usize {
 	serde_json::to_string(summary).map_or(0, |json| {
-		json_serialized_utf16_units(&json).saturating_mul(2).saturating_add(2)
+		json_serialized_utf16_units(&json)
+			.saturating_mul(2)
+			.saturating_add(2)
 	})
 }
 
@@ -1127,187 +1147,195 @@ fn timeline_truncate_largest(item: &mut TimelineItem, target: usize) -> usize {
 	}
 }
 
-/// Per-turn rollup folded from the journal by the engine (`ports::turn_summaries`),
-/// so every UI renders identical turn footers instead of re-deriving them.
+/// Per-turn rollup folded from the journal by the engine
+/// (`ports::turn_summaries`), so every UI renders identical turn footers
+/// instead of re-deriving them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TurnSummary {
-	pub turn_id: String,
-	pub started_at: u64,
+	pub turn_id:     String,
+	pub started_at:  u64,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub finished_at: Option<u64>,
 	/// `completed` | `failed` | `cancelled` | `interrupted` | `open`.
-	pub status: String,
+	pub status:      String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub usage: Option<ModelUsage>,
-	pub seq_start: u64,
+	pub usage:       Option<ModelUsage>,
+	pub seq_start:   u64,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub seq_end: Option<u64>,
-	pub tool_calls: u64,
+	pub seq_end:     Option<u64>,
+	pub tool_calls:  u64,
 	pub tool_errors: u64,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub model: Option<String>,
+	pub model:       Option<String>,
 }
 
 /// Whole-session counters folded from the journal (`ports::session_stats`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SessionStats {
-	pub turns: u64,
-	pub user_messages: u64,
+	pub turns:              u64,
+	pub user_messages:      u64,
 	pub assistant_messages: u64,
-	pub tool_results: u64,
-	pub tool_errors: u64,
+	pub tool_results:       u64,
+	pub tool_errors:        u64,
 	#[serde(default)]
-	pub tool_calls: u64,
+	pub tool_calls:         u64,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub tokens_in: Option<u64>,
+	pub tokens_in:          Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub tokens_out: Option<u64>,
+	pub tokens_out:         Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub cache_read_tokens: Option<u64>,
+	pub cache_read_tokens:  Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub cache_write_tokens: Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub reasoning_tokens: Option<u64>,
+	pub reasoning_tokens:   Option<u64>,
 	/// Input + output + cache-read + cache-write across the session
 	/// (OMP TS session-stats `totalTokens` = Σ `usage.totalTokens`,
 	/// omp-work/packages/coding-agent/src/session/session-stats.ts:96-119).
 	/// Reasoning is a subset of output and never added separately.
 	/// The status-line surface keeps its own formula (in+out+W).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub total_tokens: Option<u64>,
+	pub total_tokens:       Option<u64>,
 	/// Provider-reported cost summed over requests that reported one;
 	/// `None` when no provider reported cost (never priced locally).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub cost: Option<f64>,
+	pub cost:               Option<f64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub premium_requests: Option<u64>,
+	pub premium_requests:   Option<u64>,
 	/// First measured time-to-first-token of the session's first request.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub ttft_ms: Option<u64>,
+	pub ttft_ms:            Option<u64>,
 	/// Sum of per-request stream durations (successful attempts only).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub duration_ms: Option<u64>,
+	pub duration_ms:        Option<u64>,
 	/// Number of durable `session.compacted` events folded so far.
 	#[serde(default)]
-	pub compactions: u64,
+	pub compactions:        u64,
 }
 
-/// One display row of the folded timeline projection (`ports::project_timeline`).
-/// Tool rows are created at their call site and merged with the result in place;
-/// `finished: false` marks a call with no durable result yet.
+/// One display row of the folded timeline projection
+/// (`ports::project_timeline`). Tool rows are created at their call site and
+/// merged with the result in place; `finished: false` marks a call with no
+/// durable result yet.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum TimelineItem {
 	#[serde(rename = "message")]
 	Message {
-		seq: u64,
-		ts: u64,
-		turn_id: String,
-		role: String,
-		text: String,
+		seq:         u64,
+		ts:          u64,
+		turn_id:     String,
+		role:        String,
+		text:        String,
 		#[serde(default, skip_serializing_if = "String::is_empty")]
-		thinking: String,
+		thinking:    String,
 		#[serde(default, skip_serializing_if = "Vec::is_empty")]
-		tool_calls: Vec<ToolCall>,
+		tool_calls:  Vec<ToolCall>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		usage: Option<ModelUsage>,
+		usage:       Option<ModelUsage>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		model: Option<String>,
+		model:       Option<String>,
 		#[serde(default, skip_serializing_if = "Vec::is_empty")]
 		attachments: Vec<Attachment>,
 	},
 	#[serde(rename = "tool")]
 	Tool {
-		seq: u64,
-		ts: u64,
-		turn_id: String,
-		call_id: String,
-		name: String,
+		seq:                 u64,
+		ts:                  u64,
+		turn_id:             String,
+		call_id:             String,
+		name:                String,
 		#[serde(default)]
-		arguments: Value,
+		arguments:           Value,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		content: Option<String>,
+		content:             Option<String>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		error: Option<ApiError>,
-		ok: bool,
+		error:               Option<ApiError>,
+		ok:                  bool,
 		#[serde(default)]
-		truncated: bool,
+		truncated:           bool,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		details: Option<Value>,
+		details:             Option<Value>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		edit_context_before: Option<String>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		edit_context_after: Option<String>,
-		finished: bool,
+		edit_context_after:  Option<String>,
+		finished:            bool,
 		/// `ts` of the merging `ToolResult` event (`ts` above stays the
 		/// call-site ts); absent only on live in-flight rows with no
 		/// durable result. Interrupted replay rows carry it (= call ts)
 		/// while `finished` stays false.
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		finished_at: Option<u64>,
+		finished_at:         Option<u64>,
 		/// Engine-measured `tool.execute` duration carried from the
 		/// merging `ToolResult`; absent on legacy journals and while no
 		/// durable result exists.
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		duration_ms: Option<u64>,
+		duration_ms:         Option<u64>,
 	},
 	#[serde(rename = "notice")]
 	Notice {
-		seq: u64,
-		ts: u64,
+		seq:     u64,
+		ts:      u64,
 		turn_id: String,
-		status: String,
+		status:  String,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		error: Option<ApiError>,
+		error:   Option<ApiError>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		reason: Option<String>,
+		reason:  Option<String>,
 	},
 	/// Slim divider for a durable `session.compacted` event (OMP TS
 	/// compaction summary divider,
-	/// ~/omp-work/packages/coding-agent/src/modes/components/compaction-summary-message.ts:93-163,
-	/// minus method/frames): summary text rides along for an expandable
-	/// row; absent/empty renders as a counts-only note.
+	/// ~/omp-work/packages/coding-agent/src/modes/components/
+	/// compaction-summary-message.ts:93-163, minus method/frames): summary text
+	/// rides along for an expandable row; absent/empty renders as a counts-only
+	/// note.
 	#[serde(rename = "compaction")]
 	Compaction {
-		seq: u64,
-		ts: u64,
+		seq:           u64,
+		ts:            u64,
 		#[serde(default, skip_serializing_if = "String::is_empty")]
-		summary: String,
+		summary:       String,
 		#[serde(default, skip_serializing_if = "is_zero_u64")]
 		tokens_before: u64,
 		#[serde(default, skip_serializing_if = "is_zero_u64")]
-		tokens_after: u64,
+		tokens_after:  u64,
 	},
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModelInfo {
-	pub id: String,
+	pub id:                String,
 	#[serde(default, skip_serializing_if = "Option::is_none", alias = "context_length")]
-	pub context_window: Option<u64>,
+	pub context_window:    Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none", alias = "max_tokens")]
 	pub max_output_tokens: Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub display_name: Option<String>,
+	pub display_name:      Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub owned_by: Option<String>,
+	pub owned_by:          Option<String>,
 	/// Reasoning capability when upstream declares it (legacy catalog
 	/// `reasoning`, crates/aragent/src/catalog.rs:51; OMP TS
 	/// config/model-registry.ts:2768). Tri-state: `None` = undeclared,
 	/// so absence renders as absence instead of a fabricated `false`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub reasoning: Option<bool>,
+	pub reasoning:         Option<bool>,
 	/// Input modalities when declared (`input` on the wire; legacy
 	/// catalog `input`, crates/aragent/src/catalog.rs:39; OMP TS
 	/// config/model-registry.ts:2770). `input_modalities`/`modalities`
 	/// accepted as aliases for upstream dialects.
-	#[serde(default, skip_serializing_if = "Option::is_none", alias = "input_modalities", alias = "modalities")]
-	pub input: Option<Vec<String>>,
+	#[serde(
+		default,
+		skip_serializing_if = "Option::is_none",
+		alias = "input_modalities",
+		alias = "modalities"
+	)]
+	pub input:             Option<Vec<String>>,
 	/// Normalized per-token cost rates when declared (legacy catalog
 	/// `cost`, crates/aragent/src/catalog.rs:58; OMP TS
 	/// config/model-registry.ts:2772). `None` = undeclared.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub cost: Option<ModelCost>,
+	pub cost:              Option<ModelCost>,
 }
 
 impl ModelInfo {
@@ -1318,7 +1346,8 @@ impl ModelInfo {
 	/// fallback instead of reading a fabricated `false` here.
 	#[must_use]
 	pub fn supports_images(&self) -> bool {
-		self.input
+		self
+			.input
 			.as_ref()
 			.is_some_and(|modalities| modalities.iter().any(|m| m.eq_ignore_ascii_case("image")))
 	}
@@ -1329,11 +1358,11 @@ impl ModelInfo {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ModelCost {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub input: Option<f64>,
+	pub input:       Option<f64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub output: Option<f64>,
+	pub output:      Option<f64>,
 	#[serde(default, skip_serializing_if = "Option::is_none", alias = "cacheRead")]
-	pub cache_read: Option<f64>,
+	pub cache_read:  Option<f64>,
 	#[serde(default, skip_serializing_if = "Option::is_none", alias = "cacheWrite")]
 	pub cache_write: Option<f64>,
 }
@@ -1369,10 +1398,17 @@ impl<'a> ModelRequest<'a> {
 	/// first-user override substituted at its index.
 	pub fn iter_messages(&self) -> impl Iterator<Item = &Message> {
 		let override_ref = self.first_user_override.as_ref();
-		let history = self.messages.iter().enumerate().map(move |(index, message)| match override_ref {
-			Some((override_index, override_message)) if *override_index == index => override_message,
-			_ => message,
-		});
+		let history =
+			self
+				.messages
+				.iter()
+				.enumerate()
+				.map(move |(index, message)| match override_ref {
+					Some((override_index, override_message)) if *override_index == index => {
+						override_message
+					},
+					_ => message,
+				});
 		self.system_messages.iter().chain(history)
 	}
 
@@ -1386,35 +1422,35 @@ impl<'a> ModelRequest<'a> {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ModelUsage {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub input_tokens: Option<u64>,
+	pub input_tokens:       Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub output_tokens: Option<u64>,
+	pub output_tokens:      Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub cache_read_tokens: Option<u64>,
+	pub cache_read_tokens:  Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub cache_write_tokens: Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub reasoning_tokens: Option<u64>,
+	pub reasoning_tokens:   Option<u64>,
 	/// Engine-measured time from stream start to the first delta of this
 	/// request (milliseconds); `None` when no delta arrived (e.g. a
 	/// non-streaming response) or timing was not measured.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub ttft_ms: Option<u64>,
+	pub ttft_ms:            Option<u64>,
 	/// Engine-measured duration of this request's successful stream
 	/// attempt, in milliseconds. Turn/session folds sum these so footer
 	/// throughput divides by model time, not tool/idle wall-clock.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub duration_ms: Option<u64>,
+	pub duration_ms:        Option<u64>,
 	/// Provider-reported total cost for this request, when the provider
 	/// itself reports one in its usage payload. The router model listing
 	/// carries no pricing, so this stays `None` unless reported — it is
 	/// never derived from a local price table.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub cost: Option<f64>,
+	pub cost:               Option<f64>,
 	/// Provider-reported premium-request count for this request, when
 	/// reported; `None` otherwise (no local source exists to derive it).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub premium_requests: Option<u64>,
+	pub premium_requests:   Option<u64>,
 }
 
 impl ModelUsage {
@@ -1439,9 +1475,9 @@ impl ModelUsage {
 pub struct ContextUsage {
 	pub used_tokens: u64,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub window: Option<u64>,
+	pub window:      Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub percent: Option<u32>,
+	pub percent:     Option<u32>,
 }
 
 impl ContextUsage {
@@ -1474,19 +1510,19 @@ pub enum ModelDelta {
 	/// TS streaming tool previews (`__partialJson` stash,
 	/// ~/omp-work/.../modes/components/tool-execution.ts:130-149).
 	ToolArguments {
-		slot: usize,
-		id: Option<String>,
-		name: Option<String>,
+		slot:            usize,
+		id:              Option<String>,
+		name:            Option<String>,
 		arguments_delta: String,
 	},
 }
 
 #[derive(Debug, Clone)]
 pub struct ModelResponse {
-	pub text: String,
-	pub tool_calls: Vec<ToolCall>,
-	pub reasoning: String,
-	pub usage: Option<ModelUsage>,
+	pub text:          String,
+	pub tool_calls:    Vec<ToolCall>,
+	pub reasoning:     String,
+	pub usage:         Option<ModelUsage>,
 	pub finish_reason: Option<String>,
 }
 
@@ -1502,44 +1538,44 @@ pub enum AgentEvent {
 	#[serde(rename = "assistant.message")]
 	AssistantMessage {
 		session_id: String,
-		seq: u64,
-		ts: u64,
-		turn_id: TurnId,
-		text: String,
+		seq:        u64,
+		ts:         u64,
+		turn_id:    TurnId,
+		text:       String,
 		#[serde(default, skip_serializing_if = "Vec::is_empty")]
 		tool_calls: Vec<ToolCall>,
 		#[serde(default, skip_serializing_if = "String::is_empty")]
-		reasoning: String,
+		reasoning:  String,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		usage: Option<ModelUsage>,
+		usage:      Option<ModelUsage>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		model: Option<String>,
+		model:      Option<String>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		context: Option<ContextUsage>,
+		context:    Option<ContextUsage>,
 	},
 	#[serde(rename = "user.message")]
 	UserMessage {
-		session_id: String,
-		seq: u64,
-		ts: u64,
-		turn_id: String,
-		text: String,
+		session_id:  String,
+		seq:         u64,
+		ts:          u64,
+		turn_id:     String,
+		text:        String,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		prompt_id: Option<String>,
+		prompt_id:   Option<String>,
 		#[serde(default, skip_serializing_if = "Vec::is_empty")]
 		attachments: Vec<Attachment>,
 	},
 	#[serde(rename = "tool.started")]
 	ToolStarted {
-		session_id: String,
-		call_id: String,
-		name: String,
+		session_id:   String,
+		call_id:      String,
+		name:         String,
 		#[serde(default)]
-		arguments: Value,
+		arguments:    Value,
 		#[serde(default, skip_serializing_if = "String::is_empty")]
 		args_summary: String,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		ts: Option<u64>,
+		ts:           Option<u64>,
 	},
 	/// Incremental output chunk from a still-running tool (bash via the
 	/// `Shell::exec_with_progress` port): delta semantics like
@@ -1564,57 +1600,57 @@ pub enum AgentEvent {
 	/// (~/omp-work/.../modes/components/tool-execution.ts:108-118,130-149).
 	#[serde(rename = "tool.arguments_delta")]
 	ToolArgumentsDelta {
-		session_id: Arc<str>,
-		turn_id: Arc<str>,
+		session_id:      Arc<str>,
+		turn_id:         Arc<str>,
 		/// Provider ordinal of this call within the streamed response;
 		/// stable across chunks of one attempt. Pairs with `attempt`
 		/// to key pre-id fragments.
 		#[serde(default, skip_serializing_if = "is_zero_usize")]
-		slot: usize,
+		slot:            usize,
 		/// Provider retry attempt that produced the chunk (0 = first);
 		/// a retried stream reuses slots, so previews must not append
 		/// across attempts.
 		#[serde(default, skip_serializing_if = "is_zero_u32")]
-		attempt: u32,
+		attempt:         u32,
 		#[serde(default, skip_serializing_if = "String::is_empty")]
-		call_id: String,
+		call_id:         String,
 		#[serde(default, skip_serializing_if = "String::is_empty")]
-		name: String,
+		name:            String,
 		arguments_delta: String,
 	},
 	#[serde(rename = "tool.result")]
 	ToolResult {
-		session_id: String,
-		seq: u64,
-		ts: u64,
-		call_id: String,
-		ok: bool,
+		session_id:          String,
+		seq:                 u64,
+		ts:                  u64,
+		call_id:             String,
+		ok:                  bool,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		content: Option<String>,
+		content:             Option<String>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		error: Option<ApiError>,
+		error:               Option<ApiError>,
 		#[serde(default, skip_serializing_if = "is_false")]
-		truncated: bool,
+		truncated:           bool,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		edit_context_before: Option<String>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		edit_context_after: Option<String>,
+		edit_context_after:  Option<String>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		details: Option<Value>,
+		details:             Option<Value>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		duration_ms: Option<u64>,
+		duration_ms:         Option<u64>,
 	},
 	#[serde(rename = "approval.requested")]
 	ApprovalRequested {
 		request_id: String,
 		session_id: String,
-		call_id: String,
-		tool: String,
-		summary: String,
+		call_id:    String,
+		tool:       String,
+		summary:    String,
 		#[serde(default)]
-		arguments: Value,
+		arguments:  Value,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		ts: Option<u64>,
+		ts:         Option<u64>,
 	},
 	/// Ephemeral interactive `ask` prompt (OMP TS `ask.ts` dialog; legacy
 	/// `AskChannel`, crates/pi-agent/src/tools/ask.rs:103-106): the tool is
@@ -1625,22 +1661,22 @@ pub enum AgentEvent {
 	AskRequested {
 		request_id: String,
 		session_id: String,
-		call_id: String,
-		questions: Vec<AskQuestion>,
+		call_id:    String,
+		questions:  Vec<AskQuestion>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		ts: Option<u64>,
+		ts:         Option<u64>,
 	},
 	#[serde(rename = "turn.finished")]
 	TurnFinished {
 		session_id: String,
-		seq: u64,
-		ts: u64,
-		turn_id: TurnId,
-		status: TurnStatus,
+		seq:        u64,
+		ts:         u64,
+		turn_id:    TurnId,
+		status:     TurnStatus,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		error: Option<ApiError>,
+		error:      Option<ApiError>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		reason: Option<String>,
+		reason:     Option<String>,
 	},
 	#[serde(rename = "session.renamed")]
 	SessionRenamed { session_id: String, seq: u64, ts: u64, title: String },
@@ -1656,32 +1692,32 @@ pub enum AgentEvent {
 		session_id: String,
 		target_seq: u64,
 		#[serde(default, skip_serializing_if = "String::is_empty")]
-		text: String,
+		text:       String,
 	},
 	/// Live mirror of a durable `session.compacted` journal event.
 	#[serde(rename = "session.compacted")]
 	ContextCompacted {
-		session_id: String,
-		seq: u64,
-		ts: u64,
+		session_id:          String,
+		seq:                 u64,
+		ts:                  u64,
 		#[serde(default, skip_serializing_if = "String::is_empty")]
-		summary: String,
+		summary:             String,
 		compacted_until_seq: u64,
 		#[serde(default, skip_serializing_if = "is_zero_u64")]
-		tokens_before: u64,
+		tokens_before:       u64,
 		#[serde(default, skip_serializing_if = "is_zero_u64")]
-		tokens_after: u64,
+		tokens_after:        u64,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		model: Option<String>,
+		model:               Option<String>,
 		/// Provider usage billed for the summarization call (mirrors the
 		/// durable event field; absent on legacy journals).
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		usage: Option<ModelUsage>,
+		usage:               Option<ModelUsage>,
 		/// Compacted context load (summary+tail estimate vs window),
 		/// mirroring `AssistantMessage.context` so live UIs drop their
 		/// percent immediately instead of on the next reply.
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		context: Option<ContextUsage>,
+		context:             Option<ContextUsage>,
 	},
 	/// Live mirror of a durable `ttsr_injection` journal event,
 	/// mirroring the [`Self::SessionRenamed`] shape. Like
@@ -1690,11 +1726,11 @@ pub enum AgentEvent {
 	#[serde(rename = "ttsr_injection")]
 	TtsrInjection {
 		session_id: String,
-		seq: u64,
-		ts: u64,
-		turn_id: TurnId,
+		seq:        u64,
+		ts:         u64,
+		turn_id:    TurnId,
 		#[serde(default, skip_serializing_if = "Vec::is_empty")]
-		rules: Vec<String>,
+		rules:      Vec<String>,
 	},
 }
 
@@ -1825,10 +1861,10 @@ mod tests {
 	#[test]
 	fn assistant_message_data_serializes_reasoning_and_usage_additively() {
 		let data = AssistantMessageData {
-			text: "hi".to_string(),
+			text:       "hi".to_string(),
 			tool_calls: Vec::new(),
-			reasoning: "think".to_string(),
-			usage: Some(ModelUsage {
+			reasoning:  "think".to_string(),
+			usage:      Some(ModelUsage {
 				input_tokens: Some(10),
 				output_tokens: Some(5),
 				cache_read_tokens: Some(2),
@@ -1836,8 +1872,8 @@ mod tests {
 				reasoning_tokens: None,
 				..Default::default()
 			}),
-			model: Some("m-1".to_string()),
-			synthetic: false,
+			model:      Some("m-1".to_string()),
+			synthetic:  false,
 		};
 		let value = serde_json::to_value(&data).expect("serialize");
 		assert_eq!(value["text"], "hi");
@@ -1861,12 +1897,12 @@ mod tests {
 		assert!(!minimal.synthetic, "legacy rows default to non-synthetic");
 
 		let empty = AssistantMessageData {
-			text: "legacy".to_string(),
+			text:       "legacy".to_string(),
 			tool_calls: Vec::new(),
-			reasoning: String::new(),
-			usage: None,
-			model: None,
-			synthetic: true,
+			reasoning:  String::new(),
+			usage:      None,
+			model:      None,
+			synthetic:  true,
 		};
 		let value = serde_json::to_value(&empty).expect("serialize");
 		assert!(value.get("reasoning").is_none());
@@ -1938,10 +1974,10 @@ mod tests {
 	#[test]
 	fn session_renamed_event_round_trips() {
 		let event = JournalEvent {
-			seq: 3,
+			seq:      3,
 			event_id: "ev-3".to_string(),
-			ts: 42,
-			kind: EventKind::SessionRenamed { title: "New name".to_string() },
+			ts:       42,
+			kind:     EventKind::SessionRenamed { title: "New name".to_string() },
 		};
 		let value = serde_json::to_value(&event).expect("serialize event");
 		assert_eq!(value["type"], "session.renamed");
@@ -1961,12 +1997,12 @@ mod tests {
 			serde_json::json!("ContextOverflow")
 		);
 		let event = JournalEvent {
-			seq: 4,
+			seq:      4,
 			event_id: "ev-4".to_string(),
-			ts: 43,
-			kind: EventKind::TtsrInjection {
-				turn_id: "t1".to_string(),
-				rules: vec!["probe-check".to_string()],
+			ts:       43,
+			kind:     EventKind::TtsrInjection {
+				turn_id:   "t1".to_string(),
+				rules:     vec!["probe-check".to_string()],
 				injection: "probe the endpoint".to_string(),
 			},
 		};
@@ -1987,23 +2023,22 @@ mod tests {
 		// Empty rules are omitted on the wire and default on parse.
 		let empty = AgentEvent::TtsrInjection {
 			session_id: "s1".to_string(),
-			seq: 4,
-			ts: 43,
-			turn_id: "t1".to_string(),
-			rules: Vec::new(),
+			seq:        4,
+			ts:         43,
+			turn_id:    "t1".to_string(),
+			rules:      Vec::new(),
 		};
 		let value = serde_json::to_value(&empty).expect("serialize live event");
 		assert_eq!(value["type"], "ttsr_injection");
 		assert!(value.get("rules").is_none());
-		let parsed: AgentEvent =
-			serde_json::from_value(serde_json::json!({
-				"type": "ttsr_injection",
-				"session_id": "s1",
-				"seq": 4,
-				"ts": 43,
-				"turn_id": "t1"
-			}))
-			.expect("parse live event");
+		let parsed: AgentEvent = serde_json::from_value(serde_json::json!({
+			"type": "ttsr_injection",
+			"session_id": "s1",
+			"seq": 4,
+			"ts": 43,
+			"turn_id": "t1"
+		}))
+		.expect("parse live event");
 		match parsed {
 			AgentEvent::TtsrInjection { rules, .. } => assert!(rules.is_empty()),
 			other => panic!("unexpected event: {other:?}"),
@@ -2042,9 +2077,9 @@ mod tests {
 	#[test]
 	fn attachment_validation_bounds_and_allowlist() {
 		let image = Attachment {
-			kind: "image".to_string(),
-			mime: "image/png".to_string(),
-			name: Some("cat.png".to_string()),
+			kind:        "image".to_string(),
+			mime:        "image/png".to_string(),
+			name:        Some("cat.png".to_string()),
 			data_base64: "aGVsbG8=".into(),
 		};
 		assert!(image.validate().is_ok());
@@ -2060,9 +2095,9 @@ mod tests {
 		let bad_b64 = Attachment { data_base64: "not*base64".into(), ..image.clone() };
 		assert!(bad_b64.validate().is_err());
 		let text_file = Attachment {
-			kind: "file".to_string(),
-			mime: "text/plain".to_string(),
-			name: Some("notes.txt".to_string()),
+			kind:        "file".to_string(),
+			mime:        "text/plain".to_string(),
+			name:        Some("notes.txt".to_string()),
 			data_base64: "aGVsbG8=".into(),
 		};
 		assert!(text_file.validate().is_ok());
@@ -2077,7 +2112,11 @@ mod tests {
 
 	#[test]
 	fn user_message_without_attachments_serializes_legacy_shape() {
-		let data = UserMessageData { text: "hi".to_string(), prompt_id: None, attachments: Vec::new() };
+		let data = UserMessageData {
+			text:        "hi".to_string(),
+			prompt_id:   None,
+			attachments: Vec::new(),
+		};
 		let encoded = serde_json::to_string(&data).expect("encode");
 		assert_eq!(encoded, r#"{"text":"hi"}"#);
 		let decoded: UserMessageData =
@@ -2144,9 +2183,9 @@ mod tests {
 	#[test]
 	fn small_snapshot_is_byte_identical_after_elision() {
 		let attachment = Attachment {
-			kind: "image".to_string(),
-			mime: "image/png".to_string(),
-			name: Some("tiny.png".to_string()),
+			kind:        "image".to_string(),
+			mime:        "image/png".to_string(),
+			name:        Some("tiny.png".to_string()),
 			data_base64: "aGVsbG8=".into(),
 		};
 		let mut snapshot = snapshot_with_timeline(vec![message_item("hello", vec![attachment])]);
@@ -2158,31 +2197,31 @@ mod tests {
 	#[test]
 	fn snapshot_elision_caps_oversized_attachment_and_tool_content() {
 		let big_attachment = Attachment {
-			kind: "image".to_string(),
-			mime: "image/png".to_string(),
-			name: Some("big.png".to_string()),
+			kind:        "image".to_string(),
+			mime:        "image/png".to_string(),
+			name:        Some("big.png".to_string()),
 			data_base64: "A".repeat(2 * 1024 * 1024).into(),
 		};
 		let tool_content = "x".repeat(600 * 1024);
 		let mut snapshot = snapshot_with_timeline(vec![
 			message_item("with attachment", vec![big_attachment]),
 			TimelineItem::Tool {
-				seq: 2,
-				ts: 0,
-				turn_id: "t-1".to_string(),
-				call_id: "c-1".to_string(),
-				name: "read".to_string(),
-				arguments: serde_json::json!({"path": "note.txt"}),
-				content: Some(tool_content),
-				error: None,
-				ok: true,
-				truncated: false,
-				details: Some(serde_json::json!({"blob": "y".repeat(300 * 1024)})),
+				seq:                 2,
+				ts:                  0,
+				turn_id:             "t-1".to_string(),
+				call_id:             "c-1".to_string(),
+				name:                "read".to_string(),
+				arguments:           serde_json::json!({"path": "note.txt"}),
+				content:             Some(tool_content),
+				error:               None,
+				ok:                  true,
+				truncated:           false,
+				details:             Some(serde_json::json!({"blob": "y".repeat(300 * 1024)})),
 				edit_context_before: None,
-				edit_context_after: None,
-				finished: true,
-				finished_at: None,
-				duration_ms: None,
+				edit_context_after:  None,
+				finished:            true,
+				finished_at:         None,
+				duration_ms:         None,
 			},
 		]);
 		snapshot.elide_to_parcel_budget();
@@ -2211,15 +2250,15 @@ mod tests {
 	#[test]
 	fn snapshot_elision_drops_only_the_largest_attachments_first() {
 		let largest = Attachment {
-			kind: "image".to_string(),
-			mime: "image/png".to_string(),
-			name: None,
+			kind:        "image".to_string(),
+			mime:        "image/png".to_string(),
+			name:        None,
 			data_base64: "A".repeat(400 * 1024).into(),
 		};
 		let small = Attachment {
-			kind: "file".to_string(),
-			mime: "text/plain".to_string(),
-			name: Some("small.txt".to_string()),
+			kind:        "file".to_string(),
+			mime:        "text/plain".to_string(),
+			name:        Some("small.txt".to_string()),
 			data_base64: "aGVsbG8=".into(),
 		};
 		let mut snapshot = snapshot_with_timeline(vec![message_item("hi", vec![largest, small])]);
@@ -2243,9 +2282,8 @@ mod tests {
 
 	#[test]
 	fn snapshot_elision_drops_oldest_rows_for_long_sessions() {
-		let mut snapshot = snapshot_with_timeline(
-			(0..3000).map(|seq| sequenced_message(seq, "hi")).collect(),
-		);
+		let mut snapshot =
+			snapshot_with_timeline((0..3000).map(|seq| sequenced_message(seq, "hi")).collect());
 		snapshot.interrupted_calls = vec!["call-x".to_string()];
 		snapshot.last_seq = Some(2999);
 		snapshot.last_event_ts = Some(2999);
@@ -2309,9 +2347,8 @@ mod tests {
 
 	#[test]
 	fn snapshot_elision_bounds_combined_rows_and_turns() {
-		let mut snapshot = snapshot_with_timeline(
-			(0..3000).map(|seq| sequenced_message(seq, "hi")).collect(),
-		);
+		let mut snapshot =
+			snapshot_with_timeline((0..3000).map(|seq| sequenced_message(seq, "hi")).collect());
 		snapshot.turns = (0..3000).map(sequenced_turn).collect();
 		snapshot.last_seq = Some(2999);
 		snapshot.stats = Some(SessionStats { turns: 3000, ..Default::default() });
@@ -2336,22 +2373,22 @@ mod tests {
 	#[test]
 	fn snapshot_elision_bounds_single_oversized_tool_arguments_row() {
 		let row = TimelineItem::Tool {
-			seq: 7,
-			ts: 70,
-			turn_id: "t-7".to_string(),
-			call_id: "c-7".to_string(),
-			name: "write".to_string(),
-			arguments: serde_json::json!({"path": "f.txt", "content": "x".repeat(600_000)}),
-			content: None,
-			error: None,
-			ok: false,
-			truncated: false,
-			details: None,
+			seq:                 7,
+			ts:                  70,
+			turn_id:             "t-7".to_string(),
+			call_id:             "c-7".to_string(),
+			name:                "write".to_string(),
+			arguments:           serde_json::json!({"path": "f.txt", "content": "x".repeat(600_000)}),
+			content:             None,
+			error:               None,
+			ok:                  false,
+			truncated:           false,
+			details:             None,
 			edit_context_before: None,
-			edit_context_after: None,
-			finished: false,
-			finished_at: None,
-			duration_ms: None,
+			edit_context_after:  None,
+			finished:            false,
+			finished_at:         None,
+			duration_ms:         None,
 		};
 		let mut snapshot = snapshot_with_timeline(vec![row]);
 		assert!(
@@ -2365,7 +2402,9 @@ mod tests {
 		match &snapshot.timeline[0] {
 			TimelineItem::Tool { arguments, .. } => {
 				assert!(
-					arguments.to_string().contains("truncated for snapshot budget"),
+					arguments
+						.to_string()
+						.contains("truncated for snapshot budget"),
 					"arguments elided in place"
 				);
 			},
@@ -2375,8 +2414,11 @@ mod tests {
 
 	#[test]
 	fn moderate_snapshot_is_byte_identical_after_elision() {
-		let mut snapshot =
-			snapshot_with_timeline((0..100).map(|seq| sequenced_message(seq, "hello")).collect());
+		let mut snapshot = snapshot_with_timeline(
+			(0..100)
+				.map(|seq| sequenced_message(seq, "hello"))
+				.collect(),
+		);
 		snapshot.turns = (0..100).map(sequenced_turn).collect();
 		snapshot.last_seq = Some(99);
 		snapshot.stats = Some(SessionStats { turns: 100, ..Default::default() });
@@ -2446,16 +2488,16 @@ mod tests {
 	fn timing_fields_round_trip_and_absent_when_none() {
 		// Durable journal payload carries the measured duration.
 		let data = ToolResultData {
-			call_id: "c1".to_string(),
-			name: Some("read".to_string()),
-			ok: true,
-			content: Some("body".to_string()),
-			error: None,
-			truncated: false,
+			call_id:             "c1".to_string(),
+			name:                Some("read".to_string()),
+			ok:                  true,
+			content:             Some("body".to_string()),
+			error:               None,
+			truncated:           false,
 			edit_context_before: None,
-			edit_context_after: None,
-			details: None,
-			duration_ms: Some(123),
+			edit_context_after:  None,
+			details:             None,
+			duration_ms:         Some(123),
 		};
 		let value: serde_json::Value =
 			serde_json::from_str(&serde_json::to_string(&data).expect("encode")).expect("parse");
@@ -2465,22 +2507,22 @@ mod tests {
 
 		// Snapshot timeline row carries duration + finished_at together.
 		let row = TimelineItem::Tool {
-			seq: 2,
-			ts: 1000,
-			turn_id: "t-1".to_string(),
-			call_id: "c1".to_string(),
-			name: "read".to_string(),
-			arguments: serde_json::json!({"path": "a.txt"}),
-			content: Some("body".to_string()),
-			error: None,
-			ok: true,
-			truncated: false,
-			details: None,
+			seq:                 2,
+			ts:                  1000,
+			turn_id:             "t-1".to_string(),
+			call_id:             "c1".to_string(),
+			name:                "read".to_string(),
+			arguments:           serde_json::json!({"path": "a.txt"}),
+			content:             Some("body".to_string()),
+			error:               None,
+			ok:                  true,
+			truncated:           false,
+			details:             None,
 			edit_context_before: None,
-			edit_context_after: None,
-			finished: true,
-			finished_at: Some(1123),
-			duration_ms: Some(123),
+			edit_context_after:  None,
+			finished:            true,
+			finished_at:         Some(1123),
+			duration_ms:         Some(123),
 		};
 		let encoded = serde_json::to_string(&row).expect("encode row");
 		let value: serde_json::Value = serde_json::from_str(&encoded).expect("parse row");
@@ -2488,36 +2530,37 @@ mod tests {
 		assert_eq!(value["duration_ms"], 123);
 		assert_eq!(value["finished_at"], 1123);
 		let back: TimelineItem = serde_json::from_value(value).expect("decode row");
-		assert!(matches!(
-			&back,
-			TimelineItem::Tool { finished_at: Some(1123), duration_ms: Some(123), .. }
-		));
+		assert!(matches!(&back, TimelineItem::Tool {
+			finished_at: Some(1123),
+			duration_ms: Some(123),
+			..
+		}));
 
 		// Live prompt/start events carry `ts` under the `type` tag.
 		let events = [
 			AgentEvent::ToolStarted {
-				session_id: "s".to_string(),
-				call_id: "c1".to_string(),
-				name: "read".to_string(),
-				arguments: serde_json::Value::Null,
+				session_id:   "s".to_string(),
+				call_id:      "c1".to_string(),
+				name:         "read".to_string(),
+				arguments:    serde_json::Value::Null,
 				args_summary: String::new(),
-				ts: Some(42),
+				ts:           Some(42),
 			},
 			AgentEvent::ApprovalRequested {
 				request_id: "r1".to_string(),
 				session_id: "s".to_string(),
-				call_id: "c1".to_string(),
-				tool: "read".to_string(),
-				summary: "ok?".to_string(),
-				arguments: serde_json::Value::Null,
-				ts: Some(42),
+				call_id:    "c1".to_string(),
+				tool:       "read".to_string(),
+				summary:    "ok?".to_string(),
+				arguments:  serde_json::Value::Null,
+				ts:         Some(42),
 			},
 			AgentEvent::AskRequested {
 				request_id: "r2".to_string(),
 				session_id: "s".to_string(),
-				call_id: "c1".to_string(),
-				questions: Vec::new(),
-				ts: Some(42),
+				call_id:    "c1".to_string(),
+				questions:  Vec::new(),
+				ts:         Some(42),
 			},
 		];
 		for event in &events {
@@ -2536,12 +2579,12 @@ mod tests {
 
 		// `None` renders as absent on the wire (no fabricated keys).
 		let bare = AgentEvent::ToolStarted {
-			session_id: "s".to_string(),
-			call_id: "c1".to_string(),
-			name: "read".to_string(),
-			arguments: serde_json::Value::Null,
+			session_id:   "s".to_string(),
+			call_id:      "c1".to_string(),
+			name:         "read".to_string(),
+			arguments:    serde_json::Value::Null,
 			args_summary: String::new(),
-			ts: None,
+			ts:           None,
 		};
 		let value: serde_json::Value =
 			serde_json::from_str(&serde_json::to_string(&bare).expect("encode")).expect("parse");

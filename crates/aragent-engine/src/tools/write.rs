@@ -49,7 +49,10 @@ impl Tool for WriteTool {
 	}
 
 	fn matcher_digest(&self, args: &Value) -> Option<String> {
-		args.get("content").and_then(Value::as_str).map(str::to_string)
+		args
+			.get("content")
+			.and_then(Value::as_str)
+			.map(str::to_string)
 	}
 
 	fn matcher_entries(&self, args: &Value) -> Vec<String> {
@@ -411,16 +414,14 @@ mod tests {
 	#[tokio::test]
 	async fn xd_resolve_and_reject_apply_directly_without_device_file() {
 		let (ctx, workspace) = test_ctx(&[("a.txt", "foo\n")]);
-		ctx.staging_store.stage(
-			"AST Edit: 1 replacement in 1 file".to_string(),
-			vec![ByteEdit {
+		ctx.staging_store
+			.stage("AST Edit: 1 replacement in 1 file".to_string(), vec![ByteEdit {
 				path:         "a.txt".to_string(),
 				base_hash:    stable_text_hash("foo\n"),
 				before:       "foo\n".to_string(),
 				after:        "bar\n".to_string(),
 				replacements: 1,
-			}],
-		);
+			}]);
 		// Direct resolve: applies the staged batch, writes no
 		// `xd://resolve` file, and empties the store.
 		let resolved = WriteTool
@@ -436,16 +437,14 @@ mod tests {
 		assert_eq!(details["applied"], json!(["a.txt"]));
 		assert_eq!(details["pending"], false);
 		// Direct reject: verbatim prefixed reason, nothing written.
-		ctx.staging_store.stage(
-			"AST Edit: 1 replacement in 1 file".to_string(),
-			vec![ByteEdit {
+		ctx.staging_store
+			.stage("AST Edit: 1 replacement in 1 file".to_string(), vec![ByteEdit {
 				path:         "a.txt".to_string(),
 				base_hash:    stable_text_hash("bar\n"),
 				before:       "bar\n".to_string(),
 				after:        "baz\n".to_string(),
 				replacements: 1,
-			}],
-		);
+			}]);
 		let rejected = WriteTool
 			.execute(&ctx, json!({"path": "xd://reject", "content": "1|not now"}))
 			.await

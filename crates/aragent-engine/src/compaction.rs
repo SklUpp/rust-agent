@@ -26,7 +26,13 @@ const MAX_COMPACTION_INPUT_CHARS: usize = 256 * 1024;
 /// `prompts/compaction-summary.md` + `SUMMARIZATION_SYSTEM_PROMPT`,
 /// compaction.ts:847-930 `generateSummary`, narrowed to one call with a
 /// structured goals/decisions/files/next-steps shape).
-const COMPACTION_SYSTEM_PROMPT: &str = "You summarize coding-agent conversations so the agent can continue with only your summary plus recent messages. Be faithful: never invent goals, decisions, files, or results that are not in the conversation. Write a compact structured summary with exactly these sections:\n## Goals\n## Decisions\n## Files and commands\n## Current state\n## Next steps\nInclude concrete file paths, identifiers, and error messages where they matter. Omit pleasantries and verbatim tool output unless a specific value must be preserved.";
+const COMPACTION_SYSTEM_PROMPT: &str =
+	"You summarize coding-agent conversations so the agent can continue with only your summary \
+	 plus recent messages. Be faithful: never invent goals, decisions, files, or results that are \
+	 not in the conversation. Write a compact structured summary with exactly these sections:\n## \
+	 Goals\n## Decisions\n## Files and commands\n## Current state\n## Next steps\nInclude concrete \
+	 file paths, identifiers, and error messages where they matter. Omit pleasantries and verbatim \
+	 tool output unless a specific value must be preserved.";
 /// Fallback model window used only until a real one is known (the
 /// gateway's learned windows or `models.list`): 128k is the legacy
 /// `DEFAULT_CONTEXT_FALLBACK` (`crates/aragent/src/catalog.rs`), so a
@@ -114,11 +120,13 @@ fn build_compaction_user_prompt(previous_summary: Option<&str>, conversation: &s
 	if let Some(previous) = previous_summary {
 		let previous = previous.replace("</previous-summary>", "<\\/previous-summary>");
 		user_prompt.push_str(&format!(
-			"<previous-summary>\n{previous}\n</previous-summary>\n\nUpdate that summary with the new conversation below: merge, do not nest headings.\n\n"
+			"<previous-summary>\n{previous}\n</previous-summary>\n\nUpdate that summary with the new \
+			 conversation below: merge, do not nest headings.\n\n"
 		));
 	}
 	user_prompt.push_str(&format!(
-		"<conversation>\n{conversation}\n</conversation>\n\nWrite the structured summary now (Goals / Decisions / Files and commands / Current state / Next steps)."
+		"<conversation>\n{conversation}\n</conversation>\n\nWrite the structured summary now (Goals \
+		 / Decisions / Files and commands / Current state / Next steps)."
 	));
 	user_prompt
 }
@@ -163,12 +171,12 @@ impl SessionActor {
 	/// (compaction.ts:504-563). The dropped prefix is
 	/// summarized with one dedicated model call through the existing
 	/// gateway port; success journals one `session.compacted` event
-/// (the fold then replaces the prefix with the framed summary),
-/// failure/cancel/empty keeps the original history untouched and
-/// journals no summary event — but billed usage (error details on
-/// failure, response usage on empty) is still journaled as a
-/// synthetic assistant row for `turn_id`, so session folds count
-/// tokens the provider charged for the summarizer call.
+	/// (the fold then replaces the prefix with the framed summary),
+	/// failure/cancel/empty keeps the original history untouched and
+	/// journals no summary event — but billed usage (error details on
+	/// failure, response usage on empty) is still journaled as a
+	/// synthetic assistant row for `turn_id`, so session folds count
+	/// tokens the provider charged for the summarizer call.
 	/// Single-flight via `compaction_in_flight`, set around the
 	/// awaited summarize+journal call and reset unconditionally after
 	/// it; after a summarizer error/empty reply a cooldown deadline
@@ -286,15 +294,12 @@ impl SessionActor {
 				chunks.push(format!("[tool call] {} {}\n", call.name, call.arguments));
 			}
 		}
-		let (conversation, _truncated) =
-			truncate_from_head(&chunks, MAX_COMPACTION_INPUT_CHARS);
+		let (conversation, _truncated) = truncate_from_head(&chunks, MAX_COMPACTION_INPUT_CHARS);
 		let tokens_before = ctx.used_tokens;
 		// Single-flight RAII guard: held across the awaited
 		// summarize+journal call; its `Drop` resets the flag on every
 		// return path (no manual reset to forget).
-		let Some(_guard) =
-			CompactionGuard::acquire(Arc::clone(&self.compaction_in_flight))
-		else {
+		let Some(_guard) = CompactionGuard::acquire(Arc::clone(&self.compaction_in_flight)) else {
 			return;
 		};
 		self
@@ -341,8 +346,7 @@ impl SessionActor {
 		let mut conversation = conversation;
 		let mut retries_left = COMPACTION_OVERFLOW_RETRIES;
 		let (summary, compaction_usage) = loop {
-			let user_prompt =
-				build_compaction_user_prompt(previous_summary.as_deref(), &conversation);
+			let user_prompt = build_compaction_user_prompt(previous_summary.as_deref(), &conversation);
 			let request = ModelRequest {
 				model:               summarizer_model.clone(),
 				system_messages:     Vec::new(),
@@ -359,23 +363,16 @@ impl SessionActor {
 				Ok(response) => break (response.text.trim().to_string(), response.usage),
 				Err(error) if error.code == ErrorCode::ContextOverflow && retries_left > 0 => {
 					retries_left -= 1;
-					conversation =
-						tail_suffix(&conversation, conversation.len() / 2).to_string();
+					conversation = tail_suffix(&conversation, conversation.len() / 2).to_string();
 					continue;
 				},
 				Err(error) => {
 					if let Some(usage) = Self::usage_from_error_details(&error) {
 						let _ = self
-							.journal_pending_attempt_usage(
-								turn_id,
-								&summarizer_model,
-								&Some(usage),
-								"",
-							)
+							.journal_pending_attempt_usage(turn_id, &summarizer_model, &Some(usage), "")
 							.await;
 					}
-					self.compaction_cooldown_until =
-						Some(Instant::now() + COMPACTION_ERROR_COOLDOWN);
+					self.compaction_cooldown_until = Some(Instant::now() + COMPACTION_ERROR_COOLDOWN);
 					return;
 				},
 			}

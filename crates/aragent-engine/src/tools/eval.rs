@@ -4,9 +4,9 @@ use serde_json::{Value, json};
 
 use crate::{
 	args::{
-		command_timeout_notice, combine_output, ensure_only_keys, eval_timeout_duration, optional_bool,
-		optional_str, optional_usize, required_nonempty_str, required_str, shell_single_quote,
-		truncate_text,
+		combine_output, command_timeout_notice, ensure_only_keys, eval_timeout_duration,
+		optional_bool, optional_str, optional_usize, required_nonempty_str, required_str,
+		shell_single_quote, truncate_text,
 	},
 	domain::{ApiError, ErrorCode, Result, unique_id},
 	ports::{
@@ -29,7 +29,10 @@ impl Tool for EvalTool {
 	}
 
 	fn description(&self) -> &str {
-		"Execute one python3 cell and return its stdout/stderr. By default each call is stateless (fresh kernel, no persistence); when the host enables session mode the cell runs in a retained kernel for this session and variables persist across calls. Only language py is available in this host."
+		"Execute one python3 cell and return its stdout/stderr. By default each call is stateless \
+		 (fresh kernel, no persistence); when the host enables session mode the cell runs in a \
+		 retained kernel for this session and variables persist across calls. Only language py is \
+		 available in this host."
 	}
 
 	fn schema(&self) -> Value {
@@ -231,14 +234,14 @@ fn cancelled_execution_from_parts(
 		details["persistent"] = json!(true);
 	}
 	ToolExecution {
-		ok: false,
-		content: Some(content),
-		error: Some(ApiError::cancelled()),
-		truncated: truncated || truncated_flag,
+		ok:                  false,
+		content:             Some(content),
+		error:               Some(ApiError::cancelled()),
+		truncated:           truncated || truncated_flag,
 		edit_context_before: None,
-		edit_context_after: None,
-		details: Some(details),
-		duration_ms: None,
+		edit_context_after:  None,
+		details:             Some(details),
+		duration_ms:         None,
 	}
 }
 
@@ -297,39 +300,39 @@ fn execution_from_output(
 		details["timed_out"] = json!(true);
 	}
 	let mut execution = ToolExecution {
-		ok: true,
-		content: Some(content),
-		error: None,
-		truncated: truncated || truncated_flag,
+		ok:                  true,
+		content:             Some(content),
+		error:               None,
+		truncated:           truncated || truncated_flag,
 		edit_context_before: None,
-		edit_context_after: None,
-		details: Some(details),
-		duration_ms: None,
+		edit_context_after:  None,
+		details:             Some(details),
+		duration_ms:         None,
 	};
 	if timed_out {
 		execution.ok = false;
 		execution.error = Some(ApiError::new(ErrorCode::Timeout, "eval timed out"));
 	} else if exit_code != Some(0) {
 		execution.ok = false;
-		execution.error = Some(ApiError::new(
-			ErrorCode::CommandFailed,
-			format!("eval exited with {exit_code:?}"),
-		));
+		execution.error =
+			Some(ApiError::new(ErrorCode::CommandFailed, format!("eval exited with {exit_code:?}")));
 	}
 	execution
 }
 
 #[cfg(test)]
 mod tests {
+	use std::{
+		path::{Path, PathBuf},
+		sync::{Arc, Mutex},
+	};
+
+	use async_trait::async_trait;
+
 	use super::*;
 	use crate::ports::{
 		AstGrepOutput, CancelSignal, EvalKernelOutcome, EvalKernelPort, FileSearch, GlobOutput,
 		GrepOutput, GrepRequest, Shell, ShellOutput, ToolLimits, Workspace,
-	};
-	use async_trait::async_trait;
-	use std::{
-		path::{Path, PathBuf},
-		sync::{Arc, Mutex},
 	};
 
 	struct FakeWorkspace {
@@ -376,7 +379,11 @@ mod tests {
 			Ok(GlobOutput::default())
 		}
 
-		async fn grep_text(&self, _request: &GrepRequest, _cancel: CancelSignal) -> Result<GrepOutput> {
+		async fn grep_text(
+			&self,
+			_request: &GrepRequest,
+			_cancel: CancelSignal,
+		) -> Result<GrepOutput> {
 			Ok(GrepOutput::default())
 		}
 
@@ -394,27 +401,27 @@ mod tests {
 
 	#[derive(Debug, Clone)]
 	struct Recorded {
-		code: String,
+		code:       String,
 		session_id: String,
-		reset: bool,
+		reset:      bool,
 		timeout_ms: u64,
-		cwd: PathBuf,
+		cwd:        PathBuf,
 	}
 
 	struct FakePort {
 		recorded: Arc<Mutex<Vec<Recorded>>>,
-		respond: Result<EvalKernelOutcome, (ErrorCode, String)>,
+		respond:  Result<EvalKernelOutcome, (ErrorCode, String)>,
 	}
 
 	#[async_trait]
 	impl EvalKernelPort for FakePort {
 		async fn eval_python(&self, request: EvalKernelRequest) -> Result<EvalKernelOutcome> {
 			self.recorded.lock().expect("recorded").push(Recorded {
-				code: request.code.clone(),
+				code:       request.code.clone(),
 				session_id: request.session_id.clone(),
-				reset: request.reset,
+				reset:      request.reset,
 				timeout_ms: request.timeout_ms,
-				cwd: request.cwd.clone(),
+				cwd:        request.cwd.clone(),
 			});
 			match &self.respond {
 				Ok(outcome) => Ok(outcome.clone()),
@@ -454,14 +461,11 @@ mod tests {
 		let recorded = Arc::new(Mutex::new(Vec::new()));
 		let port: Arc<dyn EvalKernelPort> = Arc::new(FakePort {
 			recorded: Arc::clone(&recorded),
-			respond: Ok(outcome("42\n", Some(0), false)),
+			respond:  Ok(outcome("42\n", Some(0), false)),
 		});
 		let (ctx, _cancel_tx) = test_ctx(Some(port));
 		let execution = EvalTool
-			.execute(
-				&ctx,
-				json!({"language": "py", "code": "print(42)", "reset": true, "timeout": 7}),
-			)
+			.execute(&ctx, json!({"language": "py", "code": "print(42)", "reset": true, "timeout": 7}))
 			.await
 			.expect("kernel execution");
 		assert!(execution.ok);
@@ -483,7 +487,7 @@ mod tests {
 	async fn port_error_exit_and_persistent_details() {
 		let port: Arc<dyn EvalKernelPort> = Arc::new(FakePort {
 			recorded: Arc::new(Mutex::new(Vec::new())),
-			respond: Ok(outcome("boom\n", Some(1), true)),
+			respond:  Ok(outcome("boom\n", Some(1), true)),
 		});
 		let (ctx, _cancel_tx) = test_ctx(Some(port));
 		let execution = EvalTool
@@ -491,14 +495,8 @@ mod tests {
 			.await
 			.expect("kernel execution");
 		assert!(!execution.ok);
-		assert_eq!(
-			execution.error.expect("error").code,
-			ErrorCode::CommandFailed
-		);
-		assert_eq!(
-			execution.content.as_deref(),
-			Some("boom\n\n\nCommand exited with code 1")
-		);
+		assert_eq!(execution.error.expect("error").code, ErrorCode::CommandFailed);
+		assert_eq!(execution.content.as_deref(), Some("boom\n\n\nCommand exited with code 1"));
 		let details = execution.details.expect("details");
 		assert_eq!(details["stateless"], false);
 		assert_eq!(details["persistent"], true);
@@ -510,10 +508,8 @@ mod tests {
 		let mut cancelled = outcome("partial line\n", None, true);
 		cancelled.cancelled = true;
 		cancelled.truncated = true;
-		let port: Arc<dyn EvalKernelPort> = Arc::new(FakePort {
-			recorded: Arc::new(Mutex::new(Vec::new())),
-			respond: Ok(cancelled),
-		});
+		let port: Arc<dyn EvalKernelPort> =
+			Arc::new(FakePort { recorded: Arc::new(Mutex::new(Vec::new())), respond: Ok(cancelled) });
 		let (ctx, _cancel_tx) = test_ctx(Some(port));
 		let execution = EvalTool
 			.execute(&ctx, json!({"language": "py", "code": "print('partial line')"}))
@@ -521,10 +517,7 @@ mod tests {
 			.expect("cancelled execution");
 		assert!(!execution.ok);
 		assert_eq!(execution.error.expect("error").code, ErrorCode::Cancelled);
-		assert_eq!(
-			execution.content.as_deref(),
-			Some("partial line\n[Command cancelled]")
-		);
+		assert_eq!(execution.content.as_deref(), Some("partial line\n[Command cancelled]"));
 		assert!(execution.truncated);
 		let details = execution.details.expect("details");
 		assert_eq!(details["cancelled"], true);
@@ -547,7 +540,10 @@ mod tests {
 	async fn not_found_port_falls_back_to_shell() {
 		let port: Arc<dyn EvalKernelPort> = Arc::new(FakePort {
 			recorded: Arc::new(Mutex::new(Vec::new())),
-			respond: Err((ErrorCode::NotFound, "bundled python3 unavailable in this build".to_string())),
+			respond:  Err((
+				ErrorCode::NotFound,
+				"bundled python3 unavailable in this build".to_string(),
+			)),
 		});
 		let (ctx, _cancel_tx) = test_ctx(Some(port));
 		let error = EvalTool
@@ -561,7 +557,7 @@ mod tests {
 	async fn other_port_errors_propagate() {
 		let port: Arc<dyn EvalKernelPort> = Arc::new(FakePort {
 			recorded: Arc::new(Mutex::new(Vec::new())),
-			respond: Err((ErrorCode::Internal, "kernel boom".to_string())),
+			respond:  Err((ErrorCode::Internal, "kernel boom".to_string())),
 		});
 		let (ctx, _cancel_tx) = test_ctx(Some(port));
 		let error = EvalTool
@@ -574,8 +570,8 @@ mod tests {
 	#[test]
 	fn cancelled_shell_preserves_partial_output() {
 		let output = ShellOutput {
-			stdout: "partial line\n".to_string(),
-			stderr: String::new(),
+			stdout:    "partial line\n".to_string(),
+			stderr:    String::new(),
 			exit_code: None,
 			truncated: true,
 			timed_out: false,
@@ -584,17 +580,14 @@ mod tests {
 		let execution = cancelled_execution(&output, 4096, true);
 		assert!(!execution.ok);
 		assert_eq!(execution.error.expect("error").code, ErrorCode::Cancelled);
-		assert_eq!(
-			execution.content.as_deref(),
-			Some("partial line\n[Command cancelled]")
-		);
+		assert_eq!(execution.content.as_deref(), Some("partial line\n[Command cancelled]"));
 		assert!(execution.truncated);
 		let details = execution.details.expect("details");
 		assert_eq!(details["cancelled"], true);
 
 		let empty = ShellOutput {
-			stdout: String::new(),
-			stderr: String::new(),
+			stdout:    String::new(),
+			stderr:    String::new(),
 			exit_code: None,
 			truncated: false,
 			timed_out: false,
@@ -606,14 +599,18 @@ mod tests {
 
 	#[test]
 	fn output_builder_timeout_and_empty_rules() {
-		let execution =
-			execution_from_output(String::new(), None, true, false, Duration::from_secs(5), 4096, true);
+		let execution = execution_from_output(
+			String::new(),
+			None,
+			true,
+			false,
+			Duration::from_secs(5),
+			4096,
+			true,
+		);
 		assert!(!execution.ok);
 		assert_eq!(execution.error.expect("error").code, ErrorCode::Timeout);
-		assert_eq!(
-			execution.content.as_deref(),
-			Some("[Command timed out after 5 seconds]")
-		);
+		assert_eq!(execution.content.as_deref(), Some("[Command timed out after 5 seconds]"));
 		let details = execution.details.expect("details");
 		assert_eq!(details["timed_out"], true);
 		assert!(details.get("exit_code").is_none());
@@ -623,15 +620,8 @@ mod tests {
 		assert!(execution.ok);
 		assert_eq!(execution.content.as_deref(), Some("(no output)"));
 
-		let execution = execution_from_output(
-			String::new(),
-			Some(127),
-			false,
-			false,
-			Duration::ZERO,
-			4096,
-			true,
-		);
+		let execution =
+			execution_from_output(String::new(), Some(127), false, false, Duration::ZERO, 4096, true);
 		assert_eq!(
 			execution.content.as_deref(),
 			Some("Command exited with code 127\nbundled python3 unavailable in this build")
@@ -650,10 +640,14 @@ mod tests {
 			_timeout: Option<Duration>,
 			_cancel: CancelSignal,
 		) -> Result<ShellOutput> {
-			self.commands.lock().expect("commands").push(command.to_string());
+			self
+				.commands
+				.lock()
+				.expect("commands")
+				.push(command.to_string());
 			Ok(ShellOutput {
-				stdout: "boom\n".to_string(),
-				stderr: String::new(),
+				stdout:    "boom\n".to_string(),
+				stderr:    String::new(),
 				exit_code: Some(3),
 				truncated: false,
 				timed_out: false,

@@ -3,20 +3,20 @@
 //!
 //! The bodies are adaptations of the legacy tools:
 //! - glob: `GlobTool` in crates/pi-agent/src/tools/mod.rs:4001 (schema
-//!   :4004-4014; walker request slope :4160-4190; newest-first ranking by
-//!   mtime with the bounded heap, here a full collect + sort + truncate
-//!   because the walker `collect` API already materializes entries).
+//!   :4004-4014; walker request slope :4160-4190; newest-first ranking by mtime
+//!   with the bounded heap, here a full collect + sort + truncate because the
+//!   walker `collect` API already materializes entries).
 //! - grep: `GrepTool` in crates/pi-agent/src/tools/mod.rs:4372 (schema
 //!   :4377-4392; defaults :4410-4450; candidate walk + sorted candidates
-//!   :4540-4650; match rendering :4650-4800). Caps are the legacy constants
-//!   at :116-122. No PCRE2 (`pi-grep-pattern` is deliberately not used):
-//!   patterns compile with the plain `regex` crate exactly like legacy
-//!   `RegexBuilder` usage at :4420-4432; lookaround patterns fail as
-//!   invalid-regex errors instead of matching.
+//!   :4540-4650; match rendering :4650-4800). Caps are the legacy constants at
+//!   :116-122. No PCRE2 (`pi-grep-pattern` is deliberately not used): patterns
+//!   compile with the plain `regex` crate exactly like legacy `RegexBuilder`
+//!   usage at :4420-4432; lookaround patterns fail as invalid-regex errors
+//!   instead of matching.
 //! - ast_grep: plain path of `run_ast_grep` in
-//!   crates/pi-agent/src/tools/ast_grep.rs (schema there; match loop and
-//!   dedupe `collect_deduped_matches`; `*LINE|text` rendering in
-//!   `render_matches` without hashline tags). The snapshot sink is disabled
+//!   crates/pi-agent/src/tools/ast_grep.rs (schema there; match loop and dedupe
+//!   `collect_deduped_matches`; `*LINE|text` rendering in `render_matches`
+//!   without hashline tags). The snapshot sink is disabled
 //!   (`AstGrepTool::new()` plain path): no hashline tags, no display frames.
 //!   Grouped directory output is simplified to one `path:` header per file
 //!   instead of the legacy path-tree folding.
@@ -36,8 +36,6 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use crate::paths::{AbsPath, ContainError, ContainedRoot};
-
 use aragent_engine::{
 	ApiError, AstEditFilePreview, AstEditPreview, AstGrepOutput, CancelSignal, ErrorCode,
 	FileSearch, GlobOutput, GrepOutput, GrepRequest, Result, stable_text_hash,
@@ -53,6 +51,8 @@ use pi_walker::{
 	WalkError, WalkFilter, WalkOrder, WalkRequest,
 };
 
+use crate::paths::{AbsPath, ContainError, ContainedRoot};
+
 /// Legacy caps (crates/pi-agent/src/tools/mod.rs:116-122).
 const MAX_GREP_FILES: usize = 2000;
 const MAX_GREP_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -62,7 +62,8 @@ const MAX_GREP_MATCHES: usize = 100;
 const MAX_GREP_MATCHES_PER_FILE: usize = 20;
 const MAX_GREP_OUTPUT_BYTES: usize = 32 * 1024;
 const MAX_GREP_LINE_CHARS: usize = 200;
-/// Legacy grep context clamp (crates/pi-agent/src/tools/mod.rs:4415 `.min(20)`).
+/// Legacy grep context clamp (crates/pi-agent/src/tools/mod.rs:4415
+/// `.min(20)`).
 const MAX_GREP_CONTEXT: usize = 20;
 /// Legacy ast_grep parse-error cap (crates/pi-agent/src/tools/ast_grep.rs
 /// MAX_PARSE_ERRORS); the match window limit arrives per call.
@@ -257,6 +258,7 @@ impl WalkerFileSearch {
 		};
 		(normalized_base_fix(base), Some(segments[index..].join("/")))
 	}
+
 	fn list_files_sync(
 		&self,
 		pattern: Option<&str>,
@@ -332,6 +334,7 @@ impl WalkerFileSearch {
 		}
 		Ok(GlobOutput { paths })
 	}
+
 	fn grep_text_sync(&self, request: &GrepRequest, cancel: CancelSignal) -> Result<GrepOutput> {
 		let deadline = Instant::now() + GREP_SCAN_TIMEOUT;
 		let regex = regex::RegexBuilder::new(&request.pattern)
@@ -564,6 +567,7 @@ impl WalkerFileSearch {
 			output_truncated,
 		})
 	}
+
 	fn ast_grep_text_sync(
 		&self,
 		pat: &str,
@@ -636,13 +640,13 @@ impl WalkerFileSearch {
 			let mut seen: HashSet<AstMatchKey> = HashSet::new();
 			for matched in collect_deduped_ast_matches(&ast, patterns.as_slice()) {
 				let key = AstMatchKey {
-					path: display.clone(),
-					start_line: matched.line,
+					path:         display.clone(),
+					start_line:   matched.line,
 					start_column: matched.column,
-					end_line: matched.end_line,
-					end_column: matched.end_column,
-					byte_start: matched.byte_start,
-					byte_end: matched.byte_end,
+					end_line:     matched.end_line,
+					end_column:   matched.end_column,
+					byte_start:   matched.byte_start,
+					byte_end:     matched.byte_end,
 				};
 				if !seen.insert(key.clone()) {
 					continue;
@@ -739,6 +743,7 @@ impl WalkerFileSearch {
 			limit_reached,
 		})
 	}
+
 	/// Dry-run structural rewrite (legacy `compute_edits`,
 	/// crates/pi-agent/src/tools/ast_edit.rs:511-747 narrowed): candidates
 	/// resolve through the same `ast_candidates` walk as ast_grep, rules
@@ -819,9 +824,8 @@ impl WalkerFileSearch {
 			let source = match self.read_capped_strict(&absolute, MAX_AST_FILE_BYTES) {
 				Ok(source) => source,
 				Err(StrictReadError::TooLarge) => {
-					parse_errors.push(format!(
-						"{display}: too large to rewrite (>{MAX_AST_FILE_BYTES} bytes)"
-					));
+					parse_errors
+						.push(format!("{display}: too large to rewrite (>{MAX_AST_FILE_BYTES} bytes)"));
 					continue;
 				},
 				Err(StrictReadError::InvalidUtf8) => {
@@ -858,6 +862,7 @@ impl WalkerFileSearch {
 		parse_errors.truncate(MAX_PARSE_ERRORS);
 		Ok(AstEditPreview { files, files_searched, parse_errors })
 	}
+
 	/// ast_grep candidates through `list_files`: a plain file target is a
 	/// single candidate; dirs/globs list files (hidden included, legacy
 	/// ast walk), language filtering happens in the caller.
@@ -1000,17 +1005,17 @@ impl WalkerFileSearch {
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 struct AstMatchKey {
-	path: String,
-	start_line: usize,
+	path:         String,
+	start_line:   usize,
 	start_column: usize,
-	end_line: usize,
-	end_column: usize,
-	byte_start: usize,
-	byte_end: usize,
+	end_line:     usize,
+	end_column:   usize,
+	byte_start:   usize,
+	byte_end:     usize,
 }
 
 struct RetainedAstMatch {
-	key: AstMatchKey,
+	key:  AstMatchKey,
 	text: String,
 	meta: BTreeMap<String, String>,
 }
@@ -1383,14 +1388,14 @@ mod tests {
 		let search = WalkerFileSearch::new(dir.clone()).expect("walker");
 		let (_tx, cancel) = tokio::sync::watch::channel(false);
 		let request = |skip: usize| GrepRequest {
-			pattern:        "needle".to_string(),
-			sub_path:       Some("a.txt".to_string()),
+			pattern: "needle".to_string(),
+			sub_path: Some("a.txt".to_string()),
 			case_sensitive: true,
-			multiline:      false,
-			context:        0,
-			limit:          10,
+			multiline: false,
+			context: 0,
+			limit: 10,
 			skip,
-			gitignore:      true,
+			gitignore: true,
 		};
 		let skipped = search
 			.grep_text(&request(1), cancel)
@@ -1482,17 +1487,26 @@ mod tests {
 		let (_tx, cancel) = tokio::sync::watch::channel(false);
 		let ops = vec![("foo(1)".to_string(), "bar(1)".to_string())];
 		let paths = vec!["bad.ts".to_string(), "big.ts".to_string(), "good.ts".to_string()];
-		let preview = search.ast_edit_preview(&ops, &paths, cancel).await.expect("preview");
+		let preview = search
+			.ast_edit_preview(&ops, &paths, cancel)
+			.await
+			.expect("preview");
 		let previewed: Vec<&str> = preview.files.iter().map(|f| f.path.as_str()).collect();
 		assert_eq!(previewed, ["good.ts"], "only the strictly-readable file previews: {preview:?}");
 		assert_eq!(preview.files[0].before, "const a = foo(1);\n", "before bytes verbatim");
 		assert!(
-			preview.parse_errors.iter().any(|e| e.contains("bad.ts") && e.contains("invalid UTF-8")),
+			preview
+				.parse_errors
+				.iter()
+				.any(|e| e.contains("bad.ts") && e.contains("invalid UTF-8")),
 			"invalid UTF-8 reported per file: {:?}",
 			preview.parse_errors
 		);
 		assert!(
-			preview.parse_errors.iter().any(|e| e.contains("big.ts") && e.contains("too large")),
+			preview
+				.parse_errors
+				.iter()
+				.any(|e| e.contains("big.ts") && e.contains("too large")),
 			"oversized reported per file: {:?}",
 			preview.parse_errors
 		);
@@ -1513,7 +1527,10 @@ mod tests {
 		let ops = vec![("foo(1)".to_string(), "bar(1)".to_string())];
 		// Reversed input paths as well: output order must be sorted.
 		let paths = vec!["b.ts".to_string(), "a.ts".to_string()];
-		let preview = search.ast_edit_preview(&ops, &paths, cancel).await.expect("preview");
+		let preview = search
+			.ast_edit_preview(&ops, &paths, cancel)
+			.await
+			.expect("preview");
 		let previewed: Vec<&str> = preview.files.iter().map(|f| f.path.as_str()).collect();
 		assert_eq!(previewed, ["a.ts", "b.ts"], "deterministic path order: {preview:?}");
 		let _ = fs::remove_dir_all(&dir);

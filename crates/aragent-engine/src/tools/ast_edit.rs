@@ -7,8 +7,7 @@ use crate::{
 	diff::{diff_lines_from_ops, diff_ops, numbered_diff, numbered_diff_from_ops},
 	domain::{ApiError, ErrorCode, Result},
 	ports::{
-		AstEditPreview, BoundedFile, Tool, ToolContext, ToolExecution, is_cancelled,
-		stable_text_hash,
+		AstEditPreview, BoundedFile, Tool, ToolContext, ToolExecution, is_cancelled, stable_text_hash,
 	},
 };
 
@@ -28,10 +27,10 @@ const MAX_AST_EDIT_PATHS: usize = 64;
 /// see [`crate::ports::stable_text_hash`]) gating the apply.
 #[derive(Debug, Clone)]
 pub struct ByteEdit {
-	pub path: String,
-	pub base_hash: u64,
-	pub before: String,
-	pub after: String,
+	pub path:         String,
+	pub base_hash:    u64,
+	pub before:       String,
+	pub after:        String,
 	pub replacements: u32,
 }
 
@@ -47,8 +46,8 @@ impl ByteEdit {
 /// crates/pi-agent/src/tools/pending.rs): newest applies first.
 #[derive(Debug, Clone)]
 pub struct StagedBatch {
-	pub label: String,
-	pub files: Vec<ByteEdit>,
+	pub label:      String,
+	pub files:      Vec<ByteEdit>,
 	/// Store generation assigned when this batch was staged.
 	pub generation: u64,
 }
@@ -83,7 +82,10 @@ impl StagingStore {
 	}
 
 	fn lock(&self) -> std::sync::MutexGuard<'_, StagingInner> {
-		self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+		self
+			.inner
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
 	}
 
 	/// Current monotonic generation (bumped on stage/pop/clear/finish).
@@ -184,7 +186,9 @@ impl Tool for AstEditTool {
 	}
 
 	fn description(&self) -> &str {
-		"Perform AST-aware structural rewrites. Always returns a staged preview (files are NOT modified); apply it by writing a one-sentence reason to xd://resolve with the write tool, discard with xd://reject."
+		"Perform AST-aware structural rewrites. Always returns a staged preview (files are NOT \
+		 modified); apply it by writing a one-sentence reason to xd://resolve with the write tool, \
+		 discard with xd://reject."
 	}
 
 	fn schema(&self) -> Value {
@@ -250,7 +254,10 @@ impl Tool for AstEditTool {
 			}
 			let ops = parse_ast_edit_ops(&args)?;
 			let paths = parse_ast_edit_paths(&args)?;
-			let preview = ctx.file_search.ast_edit_preview(&ops, &paths, ctx.cancel.clone()).await?;
+			let preview = ctx
+				.file_search
+				.ast_edit_preview(&ops, &paths, ctx.cancel.clone())
+				.await?;
 			Ok(stage_ast_edit(&ctx.staging_store, preview, ctx.limits.max_output_bytes))
 		})
 	}
@@ -260,11 +267,7 @@ impl Tool for AstEditTool {
 /// (legacy preview_pending_notice + plain-line rendering,
 /// crates/pi-agent/src/tools/ast_edit.rs:60-66,814-859 narrowed: no
 /// hashline tags). An unchanged preview stages nothing.
-fn stage_ast_edit(
-	store: &StagingStore,
-	preview: AstEditPreview,
-	max: usize,
-) -> ToolExecution {
+fn stage_ast_edit(store: &StagingStore, preview: AstEditPreview, max: usize) -> ToolExecution {
 	let total_replacements: u32 = preview.files.iter().map(|f| f.replacements).sum();
 	let mut details = json!({
 		"applied": false,
@@ -288,7 +291,9 @@ fn stage_ast_edit(
 		if preview.files.len() == 1 { "" } else { "s" },
 	);
 	let mut lines = vec![
-		"Staged as a proposal — files NOT modified yet. To apply: write a one-sentence reason to xd://resolve. To discard: write to xd://reject.".to_string(),
+		"Staged as a proposal — files NOT modified yet. To apply: write a one-sentence reason to \
+		 xd://resolve. To discard: write to xd://reject."
+			.to_string(),
 		String::new(),
 		label.clone(),
 	];
@@ -309,10 +314,10 @@ fn stage_ast_edit(
 			diff_parts.push(format!("{}\n{file_diff}", file.path));
 		}
 		staged_files.push(ByteEdit {
-			path: file.path.clone(),
-			base_hash: file.before_hash,
-			before: file.before.clone(),
-			after: file.after.clone(),
+			path:         file.path.clone(),
+			base_hash:    file.before_hash,
+			before:       file.before.clone(),
+			after:        file.after.clone(),
 			replacements: file.replacements,
 		});
 	}
@@ -448,13 +453,13 @@ pub(crate) async fn execute_ast_edit_resolve(
 	let (staged, started_generation) = ctx.staging_store.newest_with_generation();
 	let Some(staged) = staged else {
 		return Ok(ToolExecution {
-			ok: false,
-			content: Some("No staged ast_edit preview to apply.".to_string()),
-			error: Some(ApiError::invalid_request("no staged ast_edit preview")),
-			truncated: false,
+			ok:                  false,
+			content:             Some("No staged ast_edit preview to apply.".to_string()),
+			error:               Some(ApiError::invalid_request("no staged ast_edit preview")),
+			truncated:           false,
 			edit_context_before: None,
-			edit_context_after: None,
-			details: Some(staged_details(
+			edit_context_after:  None,
+			details:             Some(staged_details(
 				"apply",
 				&[],
 				&[],
@@ -464,7 +469,7 @@ pub(crate) async fn execute_ast_edit_resolve(
 				reason,
 				started_generation,
 			)),
-			duration_ms: None,
+			duration_ms:         None,
 		});
 	};
 	// D7 pre-check: read and hash ALL batch files before the first
@@ -476,7 +481,9 @@ pub(crate) async fn execute_ast_edit_resolve(
 			return Err(ApiError::cancelled());
 		}
 		match classify_resolve_read(
-			ctx.workspace.read_whole_cancelled(&file.path, ctx.cancel.clone()).await,
+			ctx.workspace
+				.read_whole_cancelled(&file.path, ctx.cancel.clone())
+				.await,
 			file.before_hash(),
 		) {
 			ResolveRead::Fresh => {},
@@ -508,15 +515,15 @@ pub(crate) async fn execute_ast_edit_resolve(
 			 remains pending; retry with xd://resolve or discard with xd://reject."
 		);
 		return Ok(ToolExecution {
-			ok: false,
-			content: Some(content),
-			error: Some(ApiError::conflict(format!(
+			ok:                  false,
+			content:             Some(content),
+			error:               Some(ApiError::conflict(format!(
 				"staged ast_edit batch is stale: {joined}"
 			))),
-			truncated: false,
+			truncated:           false,
 			edit_context_before: None,
-			edit_context_after: None,
-			details: Some(staged_details(
+			edit_context_after:  None,
+			details:             Some(staged_details(
 				"apply",
 				&[],
 				&stale_failed,
@@ -526,7 +533,7 @@ pub(crate) async fn execute_ast_edit_resolve(
 				reason,
 				started_generation,
 			)),
-			duration_ms: None,
+			duration_ms:         None,
 		});
 	}
 	// All fresh: write the batch. A write failure retains the failed
@@ -539,7 +546,11 @@ pub(crate) async fn execute_ast_edit_resolve(
 		if is_cancelled(&ctx.cancel) {
 			return Err(ApiError::cancelled());
 		}
-		match ctx.workspace.write_text_cancelled(&file.path, &file.after, ctx.cancel.clone()).await {
+		match ctx
+			.workspace
+			.write_text_cancelled(&file.path, &file.after, ctx.cancel.clone())
+			.await
+		{
 			Ok(()) => {
 				applied.push(file.path.clone());
 				let (file_diff, _) = numbered_diff(&file.before, &file.after);
@@ -558,7 +569,9 @@ pub(crate) async fn execute_ast_edit_resolve(
 			},
 		}
 	}
-	let finish_applied = ctx.staging_store.finish_resolve(started_generation, failed_files.clone());
+	let finish_applied = ctx
+		.staging_store
+		.finish_resolve(started_generation, failed_files.clone());
 	let retained = !failed_files.is_empty() && finish_applied;
 	let mut content = format!(
 		"Applied: {} ({} file{}). Reason: {reason}",
@@ -572,8 +585,7 @@ pub(crate) async fn execute_ast_edit_resolve(
 			failed.len(),
 			failed.join("; "),
 			if retained {
-				"The failed files remain staged; retry with xd://resolve or discard with \
-				 xd://reject."
+				"The failed files remain staged; retry with xd://resolve or discard with xd://reject."
 			} else {
 				"The staged batch changed during apply, so the failed files were not re-staged."
 			}
@@ -659,7 +671,9 @@ pub(crate) fn parse_ast_edit_paths(args: &Value) -> Result<Vec<String>> {
 			.as_str()
 			.ok_or_else(|| ApiError::invalid_request(format!("`paths[{index}]` must be a string")))?;
 		if path.trim().is_empty() {
-			return Err(ApiError::invalid_request(format!("`paths[{index}]` must be a non-empty path")));
+			return Err(ApiError::invalid_request(format!(
+				"`paths[{index}]` must be a non-empty path"
+			)));
 		}
 		paths.push(path.to_string());
 	}
@@ -729,10 +743,17 @@ mod tests {
 			assert_eq!(store.generation(), index);
 		}
 		assert_eq!(store.len(), 4, "cap 4 retains only the newest four");
-		let labels: Vec<String> =
-			store.snapshot().iter().map(|batch| batch.label.clone()).collect();
+		let labels: Vec<String> = store
+			.snapshot()
+			.iter()
+			.map(|batch| batch.label.clone())
+			.collect();
 		assert_eq!(labels, ["b2", "b3", "b4", "b5"], "oldest batch evicted first");
-		let generations: Vec<u64> = store.snapshot().iter().map(|batch| batch.generation).collect();
+		let generations: Vec<u64> = store
+			.snapshot()
+			.iter()
+			.map(|batch| batch.generation)
+			.collect();
 		assert_eq!(generations, [2, 3, 4, 5]);
 		// ByteEdit keeps the preview hash under both names.
 		let edit = byte_edit("a.txt");
@@ -776,9 +797,17 @@ mod tests {
 		assert!(rejected.ok);
 		assert!(store.is_empty(), "reject discards the staged batch");
 		let details = rejected.details.expect("reject details");
-		for key in
-			["action", "applied", "failed", "retained", "pending", "discarded", "label", "reason", "generation"]
-		{
+		for key in [
+			"action",
+			"applied",
+			"failed",
+			"retained",
+			"pending",
+			"discarded",
+			"label",
+			"reason",
+			"generation",
+		] {
 			assert!(details.get(key).is_some(), "reject details carry {key}: {details}");
 		}
 		assert_eq!(details["action"], "discard");

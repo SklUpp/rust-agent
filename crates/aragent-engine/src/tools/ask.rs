@@ -3,9 +3,7 @@ use std::{future::Future, pin::Pin};
 use serde_json::{Value, json};
 
 use crate::{
-	args::{
-		ensure_only_keys, optional_bool, optional_str, required_nonempty_str, truncate_text,
-	},
+	args::{ensure_only_keys, optional_bool, optional_str, required_nonempty_str, truncate_text},
 	domain::{ApiError, AskAnswer, AskOption, AskQuestion, Result},
 	ports::{AskOutcome, AskPrompt, Tool, ToolContext, ToolExecution, is_cancelled},
 };
@@ -25,7 +23,11 @@ impl Tool for AskTool {
 	}
 
 	fn description(&self) -> &str {
-		"Ask the user for clarification/input during task execution. Default to action and exhaust repo sources before asking; ask only when options have materially different tradeoffs the user must decide. Provide 2-5 concise distinct options per question; do not include an Other option (the UI adds free text). Use questions for related questions, not one at a time."
+		"Ask the user for clarification/input during task execution. Default to action and exhaust \
+		 repo sources before asking; ask only when options have materially different tradeoffs the \
+		 user must decide. Provide 2-5 concise distinct options per question; do not include an \
+		 Other option (the UI adds free text). Use questions for related questions, not one at a \
+		 time."
 	}
 
 	fn schema(&self) -> Value {
@@ -107,8 +109,8 @@ impl Tool for AskTool {
 			let questions = parse_ask_questions(&args)?;
 			let prompt = AskPrompt {
 				session_id: ctx.session_id.clone(),
-				call_id: ctx.call_id.clone().unwrap_or_default(),
-				questions: questions.clone(),
+				call_id:    ctx.call_id.clone().unwrap_or_default(),
+				questions:  questions.clone(),
 			};
 			match ctx.ask.ask(prompt, ctx.cancel.clone()).await {
 				AskOutcome::Cancelled => {
@@ -126,14 +128,14 @@ impl Tool for AskTool {
 						let _ = cancel.send(true);
 					}
 					Ok(ToolExecution {
-						ok: false,
-						content: Some("(cancelled)".to_string()),
-						error: Some(ApiError::cancelled()),
-						truncated: false,
+						ok:                  false,
+						content:             Some("(cancelled)".to_string()),
+						error:               Some(ApiError::cancelled()),
+						truncated:           false,
 						edit_context_before: None,
-						edit_context_after: None,
-						details: Some(json!({"cancelled": true})),
-						duration_ms: None,
+						edit_context_after:  None,
+						details:             Some(json!({"cancelled": true})),
+						duration_ms:         None,
 					})
 				},
 				AskOutcome::Answered(answers) => {
@@ -240,10 +242,10 @@ pub(crate) fn parse_ask_questions(args: &Value) -> Result<Vec<AskQuestion>> {
 					.as_f64()
 					.filter(|n| n.is_finite() && n.fract() == 0.0)
 					.map(|n| n as i64)
-					.ok_or_else(|| {
-						ApiError::invalid_request("recommended must be an integer index")
-					})?;
-				(0..(options.len() as i64)).contains(&index).then_some(index)
+					.ok_or_else(|| ApiError::invalid_request("recommended must be an integer index"))?;
+				(0..(options.len() as i64))
+					.contains(&index)
+					.then_some(index)
 			},
 		};
 		questions.push(AskQuestion { id, question, header, hint, options, multi, recommended });
@@ -329,8 +331,7 @@ mod tests {
 
 	#[test]
 	fn recommended_within_options_is_kept() {
-		let parsed =
-			parse_ask_questions(&args_with_recommended(json!(1))).expect("valid question");
+		let parsed = parse_ask_questions(&args_with_recommended(json!(1))).expect("valid question");
 		assert_eq!(parsed[0].recommended, Some(1));
 	}
 
@@ -401,9 +402,9 @@ mod tests {
 
 	fn answer(id: &str, selected: &[&str], custom: Option<&str>) -> AskAnswer {
 		AskAnswer {
-			id: id.to_string(),
+			id:               id.to_string(),
 			selected_options: selected.iter().map(|label| label.to_string()).collect(),
-			custom_input: custom.map(str::to_string),
+			custom_input:     custom.map(str::to_string),
 		}
 	}
 
@@ -437,7 +438,9 @@ mod tests {
 		];
 		assert_eq!(
 			format_ask_answers(&questions, &answers),
-			"User answers:\nboth_multi: [a, b]; custom: \"extra\"\npicked: b\nnone_multi: []\nnone_single: (cancelled)\ncustom_only: \"free text\"\nboth_single: a; custom: \"also mine\""
+			"User answers:\nboth_multi: [a, b]; custom: \"extra\"\npicked: b\nnone_multi: \
+			 []\nnone_single: (cancelled)\ncustom_only: \"free text\"\nboth_single: a; custom: \
+			 \"also mine\""
 		);
 	}
 

@@ -12,8 +12,7 @@ use jni::{
 };
 use serde_json::json;
 
-use crate::Bridge;
-use crate::log::log_error;
+use crate::{Bridge, log::log_error};
 
 static BRIDGE: Mutex<Option<Arc<Bridge>>> = Mutex::new(None);
 

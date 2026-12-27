@@ -65,16 +65,16 @@ fn turn_index(
 		None => {
 			index_by_id.insert(turn_id.to_string(), turns.len());
 			turns.push(TurnSummary {
-				turn_id: turn_id.to_string(),
-				started_at: event.ts,
+				turn_id:     turn_id.to_string(),
+				started_at:  event.ts,
 				finished_at: None,
-				status: "open".to_string(),
-				usage: None,
-				seq_start: event.seq,
-				seq_end: None,
-				tool_calls: 0,
+				status:      "open".to_string(),
+				usage:       None,
+				seq_start:   event.seq,
+				seq_end:     None,
+				tool_calls:  0,
 				tool_errors: 0,
-				model: None,
+				model:       None,
 			});
 			turns.len() - 1
 		},
@@ -90,23 +90,23 @@ fn turn_index(
 /// marker, first-seen order wins — are unchanged.
 #[derive(Debug, Clone, Default)]
 pub struct OpenSessionFold {
-	pub history: HistorySnapshot,
+	pub history:           HistorySnapshot,
 	pub interrupted_calls: Vec<String>,
 	pub interrupted_turns: Vec<String>,
-	pub turns: Vec<TurnSummary>,
-	pub timeline: Vec<TimelineItem>,
-	pub stats: SessionStats,
+	pub turns:             Vec<TurnSummary>,
+	pub timeline:          Vec<TimelineItem>,
+	pub stats:             SessionStats,
 	/// Raw `phases` arrays from the last successful todo tool result
 	/// (see `history::todo_phases_from_events`); the engine deserializes.
-	pub todo_phases: Vec<Value>,
-	pub last_model: Option<String>,
+	pub todo_phases:       Vec<Value>,
+	pub last_model:        Option<String>,
 	/// `(max seq, max ts)` over the raw events (see [`journal_watermark`]).
 	pub journal_watermark: (Option<u64>, Option<u64>),
 	/// Last non-synthetic assistant usage with token counts:
 	/// `(usage, model, seq)`.
-	pub last_usage: Option<(ModelUsage, Option<String>, u64)>,
+	pub last_usage:        Option<(ModelUsage, Option<String>, u64)>,
 	/// Last compaction: `(seq, tokens_after, model)`.
-	pub last_compaction: Option<(u64, u64, Option<String>)>,
+	pub last_compaction:   Option<(u64, u64, Option<String>)>,
 }
 
 /// Single-pass open fold. `fork_boundary` is the session header's
@@ -165,15 +165,15 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 				let index = turn_index(&mut turns, &mut index_by_id, turn_id, event);
 				turns[index].seq_end = Some(event.seq);
 				timeline.push(TimelineItem::Message {
-					seq: event.seq,
-					ts: event.ts,
-					turn_id: turn_id.clone(),
-					role: "user".to_string(),
-					text: data.text.clone(),
-					thinking: String::new(),
-					tool_calls: Vec::new(),
-					usage: None,
-					model: None,
+					seq:         event.seq,
+					ts:          event.ts,
+					turn_id:     turn_id.clone(),
+					role:        "user".to_string(),
+					text:        data.text.clone(),
+					thinking:    String::new(),
+					tool_calls:  Vec::new(),
+					usage:       None,
+					model:       None,
 					attachments: data.attachments.clone(),
 				});
 			},
@@ -214,36 +214,36 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 				// unaffected); they also project no tool rows/index.
 				if !data.synthetic {
 					timeline.push(TimelineItem::Message {
-						seq: event.seq,
-						ts: event.ts,
-						turn_id: turn_id.clone(),
-						role: "assistant".to_string(),
-						text: data.text.clone(),
-						thinking: data.reasoning.clone(),
-						tool_calls: data.tool_calls.clone(),
-						usage: data.usage.clone(),
-						model: data.model.clone(),
+						seq:         event.seq,
+						ts:          event.ts,
+						turn_id:     turn_id.clone(),
+						role:        "assistant".to_string(),
+						text:        data.text.clone(),
+						thinking:    data.reasoning.clone(),
+						tool_calls:  data.tool_calls.clone(),
+						usage:       data.usage.clone(),
+						model:       data.model.clone(),
 						attachments: Vec::new(),
 					});
 					for call in &data.tool_calls {
 						tool_index.insert((turn_id.to_string(), call.id.clone()), timeline.len());
 						timeline.push(TimelineItem::Tool {
-							seq: event.seq,
-							ts: event.ts,
-							turn_id: turn_id.clone(),
-							call_id: call.id.clone(),
-							name: call.name.clone(),
-							arguments: call.arguments.clone(),
-							content: None,
-							error: None,
-							ok: true,
-							truncated: false,
-							details: None,
+							seq:                 event.seq,
+							ts:                  event.ts,
+							turn_id:             turn_id.clone(),
+							call_id:             call.id.clone(),
+							name:                call.name.clone(),
+							arguments:           call.arguments.clone(),
+							content:             None,
+							error:               None,
+							ok:                  true,
+							truncated:           false,
+							details:             None,
 							edit_context_before: None,
-							edit_context_after: None,
-							finished: false,
-							finished_at: None,
-							duration_ms: None,
+							edit_context_after:  None,
+							finished:            false,
+							finished_at:         None,
+							duration_ms:         None,
 						});
 					}
 					if let Some(usage) = &data.usage
@@ -271,7 +271,10 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 				if !data.ok {
 					turns[index].tool_errors += 1;
 				}
-				match tool_index.get(&(turn_id.to_string(), data.call_id.clone())).copied() {
+				match tool_index
+					.get(&(turn_id.to_string(), data.call_id.clone()))
+					.copied()
+				{
 					Some(index) => {
 						if let TimelineItem::Tool {
 							content,
@@ -302,22 +305,22 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 					None => {
 						tool_index.insert((turn_id.to_string(), data.call_id.clone()), timeline.len());
 						timeline.push(TimelineItem::Tool {
-							seq: event.seq,
-							ts: event.ts,
-							turn_id: turn_id.clone(),
-							call_id: data.call_id.clone(),
-							name: String::new(),
-							arguments: Value::Null,
-							content: data.content.clone(),
-							error: data.error.clone(),
-							ok: data.ok,
-							truncated: data.truncated,
-							details: data.details.clone(),
+							seq:                 event.seq,
+							ts:                  event.ts,
+							turn_id:             turn_id.clone(),
+							call_id:             data.call_id.clone(),
+							name:                String::new(),
+							arguments:           Value::Null,
+							content:             data.content.clone(),
+							error:               data.error.clone(),
+							ok:                  data.ok,
+							truncated:           data.truncated,
+							details:             data.details.clone(),
 							edit_context_before: data.edit_context_before.clone(),
-							edit_context_after: data.edit_context_after.clone(),
-							finished: true,
-							finished_at: Some(event.ts),
-							duration_ms: data.duration_ms,
+							edit_context_after:  data.edit_context_after.clone(),
+							finished:            true,
+							finished_at:         Some(event.ts),
+							duration_ms:         data.duration_ms,
 						});
 					},
 				}
@@ -354,26 +357,21 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 					.to_string();
 				}
 				timeline.push(TimelineItem::Notice {
-					seq: event.seq,
-					ts: event.ts,
+					seq:     event.seq,
+					ts:      event.ts,
 					turn_id: turn_id.clone(),
-					status: match data.status {
+					status:  match data.status {
 						TurnStatus::Completed => "completed",
 						TurnStatus::Cancelled => "cancelled",
 						TurnStatus::Failed => "failed",
 					}
 					.to_string(),
-					error: data.error.clone(),
-					reason: data.reason.clone(),
+					error:   data.error.clone(),
+					reason:  data.reason.clone(),
 				});
 			},
 			EventKind::ContextCompacted {
-				summary,
-				tokens_before,
-				tokens_after,
-				model,
-				usage,
-				..
+				summary, tokens_before, tokens_after, model, usage, ..
 			} => {
 				// Compaction carries no turn_id: its summarization call was
 				// made on behalf of the most recent (in-flight) turn, so
@@ -390,11 +388,11 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 					}
 				}
 				timeline.push(TimelineItem::Compaction {
-					seq: event.seq,
-					ts: event.ts,
-					summary: summary.clone(),
+					seq:           event.seq,
+					ts:            event.ts,
+					summary:       summary.clone(),
 					tokens_before: *tokens_before,
-					tokens_after: *tokens_after,
+					tokens_after:  *tokens_after,
 				});
 				last_compaction = Some((event.seq, *tokens_after, model.clone()));
 			},
@@ -410,15 +408,15 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 					let index = turn_index(&mut turns, &mut index_by_id, turn_id, event);
 					turns[index].seq_end = Some(event.seq);
 					timeline.push(TimelineItem::Message {
-						seq: event.seq,
-						ts: event.ts,
-						turn_id: turn_id.clone(),
-						role: "user".to_string(),
-						text: format!("<system-reminder>\n{injection}\n</system-reminder>"),
-						thinking: String::new(),
-						tool_calls: Vec::new(),
-						usage: None,
-						model: None,
+						seq:         event.seq,
+						ts:          event.ts,
+						turn_id:     turn_id.clone(),
+						role:        "user".to_string(),
+						text:        format!("<system-reminder>\n{injection}\n</system-reminder>"),
+						thinking:    String::new(),
+						tool_calls:  Vec::new(),
+						usage:       None,
+						model:       None,
 						attachments: Vec::new(),
 					});
 				}
@@ -438,8 +436,10 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 		.filter(|key| !result_calls.contains(*key))
 		.cloned()
 		.collect();
-	let mut interrupted_calls: Vec<String> =
-		interrupted_pairs.iter().map(|(_, call_id)| call_id.clone()).collect();
+	let mut interrupted_calls: Vec<String> = interrupted_pairs
+		.iter()
+		.map(|(_, call_id)| call_id.clone())
+		.collect();
 	for summary in &mut turns {
 		if summary.status == "open"
 			&& seen_user_turns.contains(summary.turn_id.as_str())
@@ -461,15 +461,17 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 		}
 	}
 	if let Some(boundary) = fork_boundary {
-		interrupted_pairs
-			.retain(|key| call_seq.get(key).is_none_or(|seq| *seq > boundary));
-		interrupted_calls =
-			interrupted_pairs.iter().map(|(_, call_id)| call_id.clone()).collect();
-		interrupted_turns
-			.retain(|id| user_seq.get(id.as_str()).is_none_or(|seq| *seq > boundary));
+		interrupted_pairs.retain(|key| call_seq.get(key).is_none_or(|seq| *seq > boundary));
+		interrupted_calls = interrupted_pairs
+			.iter()
+			.map(|(_, call_id)| call_id.clone())
+			.collect();
+		interrupted_turns.retain(|id| user_seq.get(id.as_str()).is_none_or(|seq| *seq > boundary));
 		for summary in &mut turns {
 			if summary.status == "open"
-				&& user_seq.get(summary.turn_id.as_str()).is_none_or(|seq| *seq <= boundary)
+				&& user_seq
+					.get(summary.turn_id.as_str())
+					.is_none_or(|seq| *seq <= boundary)
 			{
 				summary.status = "interrupted".to_string();
 			}
@@ -509,7 +511,9 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 		]
 		.into_iter()
 		.fold(None, |acc: Option<u64>, value| {
-			value.map(|value| acc.unwrap_or(0).saturating_add(value)).or(acc)
+			value
+				.map(|value| acc.unwrap_or(0).saturating_add(value))
+				.or(acc)
 		});
 		stats.total_tokens = total_tokens;
 		stats.cost = total.cost;
@@ -621,8 +625,8 @@ pub fn project_timeline_forked(events: &[JournalEvent], boundary: u64) -> Vec<Ti
 mod tests {
 	use super::*;
 	use crate::domain::{
-		AssistantMessageData, MessageRole, ToolCall, ToolResultData, TurnFinishedData,
-		TurnStatus, UserMessageData,
+		AssistantMessageData, MessageRole, ToolCall, ToolResultData, TurnFinishedData, TurnStatus,
+		UserMessageData,
 	};
 
 	fn usage(input: u64) -> ModelUsage {
@@ -630,18 +634,14 @@ mod tests {
 	}
 
 	fn user(seq: u64, turn_id: &str) -> JournalEvent {
-		event(
-			seq,
-			seq * 100,
-			EventKind::UserMessage {
-				turn_id: turn_id.to_string(),
-				data: UserMessageData {
-					text: format!("u{seq}"),
-					prompt_id: None,
-					attachments: Vec::new(),
-				},
+		event(seq, seq * 100, EventKind::UserMessage {
+			turn_id: turn_id.to_string(),
+			data:    UserMessageData {
+				text:        format!("u{seq}"),
+				prompt_id:   None,
+				attachments: Vec::new(),
 			},
-		)
+		})
 	}
 
 	fn assistant(
@@ -652,28 +652,24 @@ mod tests {
 		calls: &[&str],
 		synthetic: bool,
 	) -> JournalEvent {
-		event(
-			seq,
-			seq * 100,
-			EventKind::AssistantMessage {
-				turn_id: turn_id.to_string(),
-				data: AssistantMessageData {
-					text: format!("a{seq}"),
-					tool_calls: calls
-						.iter()
-						.map(|id| ToolCall {
-							id: (*id).to_string(),
-							name: "probe".to_string(),
-							arguments: Value::Null,
-						})
-						.collect(),
-					reasoning: String::new(),
-					usage: (input > 0).then(|| usage(input)),
-					model: (!model.is_empty()).then(|| model.to_string()),
-					synthetic,
-				},
+		event(seq, seq * 100, EventKind::AssistantMessage {
+			turn_id: turn_id.to_string(),
+			data:    AssistantMessageData {
+				text: format!("a{seq}"),
+				tool_calls: calls
+					.iter()
+					.map(|id| ToolCall {
+						id:        (*id).to_string(),
+						name:      "probe".to_string(),
+						arguments: Value::Null,
+					})
+					.collect(),
+				reasoning: String::new(),
+				usage: (input > 0).then(|| usage(input)),
+				model: (!model.is_empty()).then(|| model.to_string()),
+				synthetic,
 			},
-		)
+		})
 	}
 
 	fn tool_result(
@@ -683,44 +679,33 @@ mod tests {
 		name: Option<&str>,
 		details: Option<Value>,
 	) -> JournalEvent {
-		event(
-			seq,
-			seq * 100,
-			EventKind::ToolResult {
-				turn_id: turn_id.to_string(),
-				data: ToolResultData {
-					call_id: call_id.to_string(),
-					name: name.map(str::to_string),
-					ok: true,
-					content: Some("done".to_string()),
-					error: None,
-					truncated: false,
-					edit_context_before: None,
-					edit_context_after: None,
-					details,
-					duration_ms: None,
-				},
+		event(seq, seq * 100, EventKind::ToolResult {
+			turn_id: turn_id.to_string(),
+			data:    ToolResultData {
+				call_id: call_id.to_string(),
+				name: name.map(str::to_string),
+				ok: true,
+				content: Some("done".to_string()),
+				error: None,
+				truncated: false,
+				edit_context_before: None,
+				edit_context_after: None,
+				details,
+				duration_ms: None,
 			},
-		)
+		})
 	}
 
 	fn finished(seq: u64, turn_id: &str) -> JournalEvent {
-		event(
-			seq,
-			seq * 100,
-			EventKind::TurnFinished {
-				turn_id: turn_id.to_string(),
-				data: TurnFinishedData {
-					status: TurnStatus::Completed,
-					error: None,
-					reason: None,
-				},
-			},
-		)
+		event(seq, seq * 100, EventKind::TurnFinished {
+			turn_id: turn_id.to_string(),
+			data:    TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+		})
 	}
 
 	fn timeline_kinds(fold: &OpenSessionFold) -> Vec<String> {
-		fold.timeline
+		fold
+			.timeline
 			.iter()
 			.map(|item| match item {
 				TimelineItem::Message { role, .. } => format!("message:{role}"),
@@ -776,7 +761,12 @@ mod tests {
 		// Parent chain skips the non-message seqs (5 finished, 8
 		// synthetic): entry parents point at the previous entry seq.
 		assert_eq!(
-			fold.history.entries.iter().map(|entry| entry.parent_seq).collect::<Vec<_>>(),
+			fold
+				.history
+				.entries
+				.iter()
+				.map(|entry| entry.parent_seq)
+				.collect::<Vec<_>>(),
 			vec![None, Some(1), Some(2), Some(3), Some(4), Some(6)]
 		);
 		assert_eq!(fold.interrupted_turns, vec!["t2".to_string()]);
@@ -792,19 +782,16 @@ mod tests {
 		assert_eq!(fold.turns[1].seq_end, Some(8));
 		assert_eq!(fold.turns[1].model.as_deref(), Some("m-synth"));
 		assert_eq!(fold.turns[1].usage.as_ref().and_then(|u| u.input_tokens), Some(129));
-		assert_eq!(
-			timeline_kinds(&fold),
-			vec![
-				"message:user",
-				"message:assistant",
-				"tool:c1:true",
-				"message:assistant",
-				"notice:completed",
-				"message:user",
-				"message:assistant",
-				"tool:c2:false",
-			]
-		);
+		assert_eq!(timeline_kinds(&fold), vec![
+			"message:user",
+			"message:assistant",
+			"tool:c1:true",
+			"message:assistant",
+			"notice:completed",
+			"message:user",
+			"message:assistant",
+			"tool:c2:false",
+		]);
 		// Merged tool row keeps its call-site seq/ts.
 		assert_eq!(row_seq_ts(&fold.timeline[2]), (2, 200));
 		assert_eq!(fold.stats.turns, 2);
@@ -817,10 +804,13 @@ mod tests {
 		assert_eq!(fold.stats.compactions, 0);
 		assert_eq!(fold.last_model.as_deref(), Some("m2"));
 		assert_eq!(
-			fold.last_usage.as_ref().map(|(_, model, seq)| (model.as_deref(), *seq)),
+			fold
+				.last_usage
+				.as_ref()
+				.map(|(_, model, seq)| (model.as_deref(), *seq)),
 			Some((Some("m2"), 7))
 		);
-		assert_eq!(fold.last_usage.as_ref().and_then(|(u, _, _)| u.input_tokens), Some(30));
+		assert_eq!(fold.last_usage.as_ref().and_then(|(u, ..)| u.input_tokens), Some(30));
 		assert_eq!(fold.last_compaction, None);
 		assert_eq!(fold.journal_watermark, (Some(8), Some(800)));
 	}
@@ -840,7 +830,11 @@ mod tests {
 		// t0 has no user event: still `open` without a boundary, folded
 		// to `interrupted` by the fork rule (missing user seq).
 		assert_eq!(
-			fold.turns.iter().map(|turn| turn.status.as_str()).collect::<Vec<_>>(),
+			fold
+				.turns
+				.iter()
+				.map(|turn| turn.status.as_str())
+				.collect::<Vec<_>>(),
 			vec!["interrupted", "interrupted", "interrupted"]
 		);
 		let tools: Vec<(String, bool, bool, Option<u64>)> = fold
@@ -853,18 +847,19 @@ mod tests {
 				_ => None,
 			})
 			.collect();
-		assert_eq!(
-			tools,
-			vec![
-				("c0".to_string(), true, false, Some(100)),
-				("c1".to_string(), true, false, Some(300)),
-				("c2".to_string(), false, true, Some(500)),
-			]
-		);
+		assert_eq!(tools, vec![
+			("c0".to_string(), true, false, Some(100)),
+			("c1".to_string(), true, false, Some(300)),
+			("c2".to_string(), false, true, Some(500)),
+		]);
 		let plain = fold_open_session(&events, None);
 		assert_eq!(plain.turns[0].status, "open");
 		assert_eq!(plain.interrupted_turns, vec!["t1".to_string(), "t2".to_string()]);
-		assert_eq!(plain.interrupted_calls, vec!["c0".to_string(), "c1".to_string(), "c2".to_string()]);
+		assert_eq!(plain.interrupted_calls, vec![
+			"c0".to_string(),
+			"c1".to_string(),
+			"c2".to_string()
+		]);
 	}
 
 	#[test]
@@ -879,35 +874,38 @@ mod tests {
 				Some("todo"),
 				Some(serde_json::json!({"op": "init", "phases": [{"name": "P", "items": []}]})),
 			),
-			event(
-				4,
-				400,
-				EventKind::ContextCompacted {
-					summary: "sum".to_string(),
-					compacted_until_seq: 1,
-					tokens_before: 50,
-					tokens_after: 7,
-					model: Some("m-compact".to_string()),
-					usage: Some(usage(5)),
-				},
-			),
+			event(4, 400, EventKind::ContextCompacted {
+				summary:             "sum".to_string(),
+				compacted_until_seq: 1,
+				tokens_before:       50,
+				tokens_after:        7,
+				model:               Some("m-compact".to_string()),
+				usage:               Some(usage(5)),
+			}),
 		];
 		let fold = fold_open_session(&events, None);
 		// Summary heads the kept tail; seqs are no longer ascending.
 		assert_eq!(fold.history.seqs(), vec![4, 2, 3]);
 		assert_eq!(fold.history.entries.len(), 3);
 		assert_eq!(fold.history.entries[0].message.role, MessageRole::User);
-		assert!(fold.history.entries[0].message.text.contains("<summary>\nsum\n</summary>"));
+		assert!(
+			fold.history.entries[0]
+				.message
+				.text
+				.contains("<summary>\nsum\n</summary>")
+		);
 		assert_eq!(fold.history.entries[0].parent_seq, Some(1));
 		assert_eq!(fold.turns.len(), 1);
 		assert_eq!(fold.turns[0].status, "interrupted");
 		assert_eq!(fold.turns[0].seq_end, Some(3), "compaction does not extend the turn");
 		assert_eq!(fold.turns[0].usage.as_ref().and_then(|u| u.input_tokens), Some(15));
 		assert_eq!(fold.turns[0].model.as_deref(), Some("m-compact"));
-		assert_eq!(
-			timeline_kinds(&fold),
-			vec!["message:user", "message:assistant", "tool:c9:true", "compaction:sum"]
-		);
+		assert_eq!(timeline_kinds(&fold), vec![
+			"message:user",
+			"message:assistant",
+			"tool:c9:true",
+			"compaction:sum"
+		]);
 		assert_eq!(fold.stats.compactions, 1);
 		assert_eq!(fold.stats.tokens_in, Some(15));
 		assert_eq!(fold.todo_phases, vec![serde_json::json!({"name": "P", "items": []})]);
@@ -937,71 +935,55 @@ mod tests {
 	#[test]
 	fn watermark_covers_merged_tool_result_and_synthetic_tail() {
 		let events = vec![
-			event(
-				1,
-				100,
-				EventKind::UserMessage {
-					turn_id: "t1".to_string(),
-					data: UserMessageData {
-						text: "hi".to_string(),
-						prompt_id: None,
-						attachments: Vec::new(),
-					},
+			event(1, 100, EventKind::UserMessage {
+				turn_id: "t1".to_string(),
+				data:    UserMessageData {
+					text:        "hi".to_string(),
+					prompt_id:   None,
+					attachments: Vec::new(),
 				},
-			),
-			event(
-				2,
-				200,
-				EventKind::AssistantMessage {
-					turn_id: "t1".to_string(),
-					data: AssistantMessageData {
-						text: String::new(),
-						tool_calls: vec![ToolCall {
-							id: "call-1".to_string(),
-							name: "probe".to_string(),
-							arguments: Value::Null,
-						}],
-						reasoning: String::new(),
-						usage: None,
-						model: Some("m".to_string()),
-						synthetic: false,
-					},
+			}),
+			event(2, 200, EventKind::AssistantMessage {
+				turn_id: "t1".to_string(),
+				data:    AssistantMessageData {
+					text:       String::new(),
+					tool_calls: vec![ToolCall {
+						id:        "call-1".to_string(),
+						name:      "probe".to_string(),
+						arguments: Value::Null,
+					}],
+					reasoning:  String::new(),
+					usage:      None,
+					model:      Some("m".to_string()),
+					synthetic:  false,
 				},
-			),
-			event(
-				3,
-				300,
-				EventKind::ToolResult {
-					turn_id: "t1".to_string(),
-					data: ToolResultData {
-						call_id: "call-1".to_string(),
-						name: Some("probe".to_string()),
-						ok: true,
-						content: Some("done".to_string()),
-						error: None,
-						truncated: false,
-						edit_context_before: None,
-						edit_context_after: None,
-						details: None,
-						duration_ms: None,
-					},
+			}),
+			event(3, 300, EventKind::ToolResult {
+				turn_id: "t1".to_string(),
+				data:    ToolResultData {
+					call_id:             "call-1".to_string(),
+					name:                Some("probe".to_string()),
+					ok:                  true,
+					content:             Some("done".to_string()),
+					error:               None,
+					truncated:           false,
+					edit_context_before: None,
+					edit_context_after:  None,
+					details:             None,
+					duration_ms:         None,
 				},
-			),
-			event(
-				4,
-				400,
-				EventKind::AssistantMessage {
-					turn_id: "t1".to_string(),
-					data: AssistantMessageData {
-						text: String::new(),
-						tool_calls: Vec::new(),
-						reasoning: String::new(),
-						usage: None,
-						model: None,
-						synthetic: true,
-					},
+			}),
+			event(4, 400, EventKind::AssistantMessage {
+				turn_id: "t1".to_string(),
+				data:    AssistantMessageData {
+					text:       String::new(),
+					tool_calls: Vec::new(),
+					reasoning:  String::new(),
+					usage:      None,
+					model:      None,
+					synthetic:  true,
 				},
-			),
+			}),
 		];
 		// The timeline alone undercounts: the merged tool row keeps
 		// call-site seq/ts (2/200, result only in `finished_at`) and
@@ -1068,42 +1050,35 @@ mod tests {
 				_ => None,
 			})
 			.collect();
-		assert_eq!(
-			tools,
-			vec![
-				("c1".to_string(), true, Some(300)),
-				("c1".to_string(), false, Some(500)),
-			]
-		);
+		assert_eq!(tools, vec![
+			("c1".to_string(), true, Some(300)),
+			("c1".to_string(), false, Some(500)),
+		]);
 	}
 
 	#[test]
 	fn ttsr_injection_materializes_reminder_in_history_and_timeline() {
 		let events = vec![
 			user(1, "t1"),
-			event(
-				2,
-				200,
-				EventKind::TtsrInjection {
-					turn_id: "t1".to_string(),
-					rules: vec!["no-badword".to_string()],
-					injection: "do not use badword".to_string(),
-				},
-			),
+			event(2, 200, EventKind::TtsrInjection {
+				turn_id:   "t1".to_string(),
+				rules:     vec!["no-badword".to_string()],
+				injection: "do not use badword".to_string(),
+			}),
 			assistant(3, "t1", "m1", 0, &[], false),
-			event(
-				4,
-				400,
-				EventKind::TtsrInjection {
-					turn_id: "t1".to_string(),
-					rules: Vec::new(),
-					injection: String::new(),
-				},
-			),
+			event(4, 400, EventKind::TtsrInjection {
+				turn_id:   "t1".to_string(),
+				rules:     Vec::new(),
+				injection: String::new(),
+			}),
 		];
 		let fold = fold_open_session(&events, None);
-		let texts: Vec<&str> =
-			fold.history.entries.iter().map(|entry| entry.message.text.as_str()).collect();
+		let texts: Vec<&str> = fold
+			.history
+			.entries
+			.iter()
+			.map(|entry| entry.message.text.as_str())
+			.collect();
 		assert_eq!(texts, vec![
 			"u1",
 			"<system-reminder>\ndo not use badword\n</system-reminder>",

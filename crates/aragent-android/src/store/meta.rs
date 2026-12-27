@@ -268,8 +268,9 @@ pub(crate) fn load_meta_parts(
 		meta.fork_of = header.parent_session_id.clone();
 	}
 	if oversized {
-		meta.last_turn_status =
-			cached.as_ref().and_then(|meta| meta.last_turn_status.clone());
+		meta.last_turn_status = cached
+			.as_ref()
+			.and_then(|meta| meta.last_turn_status.clone());
 	}
 	if !oversized {
 		let _ = write_meta(&meta_path, &meta);
@@ -367,8 +368,8 @@ mod tests {
 		let mut meta = SessionMeta::empty(0);
 		meta.apply(
 			&EventKind::TtsrInjection {
-				turn_id: "t-1".to_string(),
-				rules: vec!["no-badword".to_string()],
+				turn_id:   "t-1".to_string(),
+				rules:     vec!["no-badword".to_string()],
 				injection: "do not use badword".to_string(),
 			},
 			9,

@@ -7,9 +7,9 @@ use crate::domain::{EventKind, HistoryEntry, JournalEvent, Message};
 /// Idempotency record for one user prompt, keyed by `prompt_id`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptRecord {
-	pub text: String,
-	pub turn_id: String,
-	pub seq: Option<u64>,
+	pub text:        String,
+	pub turn_id:     String,
+	pub seq:         Option<u64>,
 	pub attachments: Vec<crate::domain::Attachment>,
 }
 
@@ -53,9 +53,10 @@ pub fn evict_oldest_prompt_records(records: &mut HashMap<String, PromptRecord>) 
 pub fn is_todo_tool_result(data: &crate::domain::ToolResultData) -> bool {
 	data.name.as_deref() == Some("todo")
 		|| (data.name.is_none()
-			&& data.details.as_ref().is_some_and(|details| {
-				details.get("phases").is_some() && details.get("op").is_some()
-			}))
+			&& data
+				.details
+				.as_ref()
+				.is_some_and(|details| details.get("phases").is_some() && details.get("op").is_some()))
 }
 
 /// Pure journal-to-actor-state projection: history plus the prompt
@@ -65,7 +66,7 @@ pub fn is_todo_tool_result(data: &crate::domain::ToolResultData) -> bool {
 /// `session.compacted` event's seq at the head.
 #[derive(Debug, Clone, Default)]
 pub struct HistorySnapshot {
-	pub entries: Vec<HistoryEntry>,
+	pub entries:        Vec<HistoryEntry>,
 	pub prompt_records: HashMap<String, PromptRecord>,
 }
 
@@ -158,15 +159,12 @@ pub fn apply_history_event(
 				Message::user_with_attachments(data.text.clone(), data.attachments.clone()),
 			);
 			if let Some(prompt_id) = &data.prompt_id {
-				prompt_records.insert(
-					prompt_id.clone(),
-					PromptRecord {
-						text: data.text.clone(),
-						turn_id: turn_id.clone(),
-						attachments: data.attachments.clone(),
-						seq: Some(event.seq),
-					},
-				);
+				prompt_records.insert(prompt_id.clone(), PromptRecord {
+					text:        data.text.clone(),
+					turn_id:     turn_id.clone(),
+					attachments: data.attachments.clone(),
+					seq:         Some(event.seq),
+				});
 				evict_oldest_prompt_records(prompt_records);
 			}
 		},
@@ -221,10 +219,8 @@ pub fn apply_history_event(
 			} else {
 				compaction_summary_message(summary)
 			};
-			entries.insert(
-				0,
-				HistoryEntry::new(event.seq, Some(*compacted_until_seq), summary_message),
-			);
+			entries
+				.insert(0, HistoryEntry::new(event.seq, Some(*compacted_until_seq), summary_message));
 		},
 		EventKind::TurnFinished { .. } => {},
 		EventKind::TtsrInjection { injection, .. } => {
@@ -236,7 +232,8 @@ pub fn apply_history_event(
 				);
 			}
 		},
-		// Non-message journal kinds are folded out of history (cf. omp2 fold ignoring unknown kinds, ~/tmp/omp2-blyzer/crates/session/src/fold.rs:23-36).
+		// Non-message journal kinds are folded out of history (cf. omp2 fold ignoring unknown kinds,
+		// ~/tmp/omp2-blyzer/crates/session/src/fold.rs:23-36).
 		EventKind::SessionRenamed { .. } => {},
 	}
 }
@@ -275,8 +272,8 @@ pub fn todo_phases_from_events(events: &[JournalEvent]) -> Vec<Value> {
 			}
 			if is_todo_tool_result(data) {
 				if let Some(array) = data
-						.details
-						.as_ref()
+					.details
+					.as_ref()
 					.and_then(|details| details.get("phases"))
 					.and_then(Value::as_array)
 				{
@@ -302,4 +299,3 @@ pub fn tool_result_text(data: &crate::domain::ToolResultData) -> String {
 		(None, None) => "Tool failed".to_string(),
 	}
 }
-

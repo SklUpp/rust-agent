@@ -31,16 +31,14 @@ fn zero_match_diagnostics(out: &GrepOutput) -> Option<String> {
 	}
 	let mut message = if out.limit_reached {
 		format!(
-			"Search limit reached ({GREP_SCAN_FILE_LIMIT} files scanned); scan truncated, more matching files may exist beyond this window"
+			"Search limit reached ({GREP_SCAN_FILE_LIMIT} files scanned); scan truncated, more \
+			 matching files may exist beyond this window"
 		)
 	} else {
 		"No matches found".to_string()
 	};
 	if out.skipped_unreadable > 0 {
-		message.push_str(&format!(
-			"\n[{} file(s) skipped: unreadable]",
-			out.skipped_unreadable
-		));
+		message.push_str(&format!("\n[{} file(s) skipped: unreadable]", out.skipped_unreadable));
 	}
 	if out.oversized_files > 0 {
 		message.push_str(&format!(
@@ -78,12 +76,11 @@ fn empty_result_text(
 ) -> String {
 	let mut message = if any_limit_reached {
 		format!(
-			"Search limit reached ({GREP_SCAN_FILE_LIMIT} files scanned); scan truncated, more matching files may exist beyond this window"
+			"Search limit reached ({GREP_SCAN_FILE_LIMIT} files scanned); scan truncated, more \
+			 matching files may exist beyond this window"
 		)
 	} else if total_matching_files > 0 && skip >= total_matching_files {
-		format!(
-			"No more results ({total_matching_files} files total; skip={skip} is past the end)"
-		)
+		format!("No more results ({total_matching_files} files total; skip={skip} is past the end)")
 	} else {
 		"No matches found".to_string()
 	};
@@ -162,10 +159,16 @@ impl Tool for GrepTool {
 	}
 
 	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {
-		ensure_only_keys(
-			args,
-			&["pattern", "path", "case", "multiline", "context", "limit", "skip", "gitignore"],
-		)?;
+		ensure_only_keys(args, &[
+			"pattern",
+			"path",
+			"case",
+			"multiline",
+			"context",
+			"limit",
+			"skip",
+			"gitignore",
+		])?;
 		let _ = required_present_str(args, "pattern")?;
 		let _ = optional_str(args, "path")?;
 		let _ = optional_bool(args, "case")?;
@@ -269,9 +272,7 @@ impl Tool for GrepTool {
 
 #[cfg(test)]
 mod tests {
-	use super::{
-		compose_grep_text, empty_result_text, push_root_section, zero_match_diagnostics,
-	};
+	use super::{compose_grep_text, empty_result_text, push_root_section, zero_match_diagnostics};
 	use crate::ports::GrepOutput;
 
 	#[test]
@@ -287,9 +288,9 @@ mod tests {
 	#[test]
 	fn zero_match_limit_warning_keeps_precedence_and_trailers() {
 		let out = GrepOutput {
-			limit_reached:        true,
-			skipped_unreadable:   1,
-			oversized_files:      2,
+			limit_reached: true,
+			skipped_unreadable: 1,
+			oversized_files: 2,
 			..GrepOutput::default()
 		};
 		let text = zero_match_diagnostics(&out).expect("diagnostic");
@@ -302,54 +303,48 @@ mod tests {
 			text.contains("[searched first 4 MiB of oversized file; 2 file(s)]"),
 			"oversized: {text}"
 		);
-		assert!(
-			empty_result_text(3, 0, 0, true, 3).starts_with(
-				"Search limit reached (2000 files scanned); scan truncated, more matching files \
-				 may exist beyond this window"
-			)
-		);
+		assert!(empty_result_text(3, 0, 0, true, 3).starts_with(
+			"Search limit reached (2000 files scanned); scan truncated, more matching files may \
+			 exist beyond this window"
+		));
 	}
 
 	#[test]
 	fn mixed_roots_keep_zero_match_diagnostics() {
 		let mut sections = vec!["a.txt:1: hit".to_string()];
 		let mut deferred = Vec::new();
-		push_root_section(
-			&mut sections,
-			&mut deferred,
-			GrepOutput {
-				limit_reached: true,
-				..GrepOutput::default()
-			},
-		);
-		push_root_section(
-			&mut sections,
-			&mut deferred,
-			GrepOutput {
-				skipped_unreadable: 2,
-				..GrepOutput::default()
-			},
-		);
+		push_root_section(&mut sections, &mut deferred, GrepOutput {
+			limit_reached: true,
+			..GrepOutput::default()
+		});
+		push_root_section(&mut sections, &mut deferred, GrepOutput {
+			skipped_unreadable: 2,
+			..GrepOutput::default()
+		});
 		let text = compose_grep_text(sections, deferred, 1, 2, 0, true, 0);
 		let sections: Vec<&str> = text.split('\n').collect();
-		assert!(sections.iter().any(|line| line.starts_with("Search limit reached")));
-		assert!(sections.iter().any(|line| line.contains("2 file(s) skipped: unreadable")));
+		assert!(
+			sections
+				.iter()
+				.any(|line| line.starts_with("Search limit reached"))
+		);
+		assert!(
+			sections
+				.iter()
+				.any(|line| line.contains("2 file(s) skipped: unreadable"))
+		);
 	}
 
 	#[test]
 	fn all_zero_root_with_trailers_keeps_skip_past_end_priority() {
 		let mut sections = Vec::new();
 		let mut deferred = Vec::new();
-		push_root_section(
-			&mut sections,
-			&mut deferred,
-			GrepOutput {
-				matching_files:      1,
-				skipped_unreadable:  1,
-				oversized_files:     1,
-				..GrepOutput::default()
-			},
-		);
+		push_root_section(&mut sections, &mut deferred, GrepOutput {
+			matching_files: 1,
+			skipped_unreadable: 1,
+			oversized_files: 1,
+			..GrepOutput::default()
+		});
 		let text = compose_grep_text(sections, deferred, 1, 1, 1, false, 1);
 		assert!(
 			text.starts_with("No more results (1 files total; skip=1 is past the end)"),
@@ -370,10 +365,7 @@ mod tests {
 			"{limit}"
 		);
 		let past_end = empty_result_text(3, 0, 0, false, 3);
-		assert_eq!(
-			past_end,
-			"No more results (3 files total; skip=3 is past the end)"
-		);
+		assert_eq!(past_end, "No more results (3 files total; skip=3 is past the end)");
 		assert_eq!(empty_result_text(0, 0, 0, false, 0), "No matches found");
 	}
 }

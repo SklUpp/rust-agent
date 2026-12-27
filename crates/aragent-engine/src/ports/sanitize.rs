@@ -7,17 +7,16 @@ use crate::domain::{HistoryEntry, Message, MessageRole};
 /// cannot produce but replay can carry (OMP TS
 /// `transform-messages.ts:855-875,986,1000-1063` drops orphan results
 /// and dedups ids/items likewise):
-/// - a `Tool` message is kept only inside the contiguous window right
-///   after its assistant, matched to the first still-unmatched call
-///   with that id; orphan and duplicate results are dropped;
+/// - a `Tool` message is kept only inside the contiguous window right after its
+///   assistant, matched to the first still-unmatched call with that id; orphan
+///   and duplicate results are dropped;
 /// - missing results are synthesized (`interrupted before execution`);
-/// - tool-call ids repeat across a whole history (providers reuse
-///   slots), so the n-th occurrence of an id is rewritten `id#n` on
-///   both the call and its paired result, bumping `n` past any id
-///   present literally in the history or already generated;
-/// - a blank assistant with no calls is dropped unless it carries
-///   reasoning (reasoning-only replies replay, cf.
-///   `transform-messages.ts:972-976`).
+/// - tool-call ids repeat across a whole history (providers reuse slots), so
+///   the n-th occurrence of an id is rewritten `id#n` on both the call and its
+///   paired result, bumping `n` past any id present literally in the history or
+///   already generated;
+/// - a blank assistant with no calls is dropped unless it carries reasoning
+///   (reasoning-only replies replay, cf. `transform-messages.ts:972-976`).
 #[must_use]
 pub fn sanitize_history(history: &[Message]) -> Vec<Message> {
 	sanitize_history_indexed(history)
@@ -43,11 +42,7 @@ pub fn sanitize_history_entries(entries: &[HistoryEntry]) -> Vec<HistoryEntry> {
 		.map(|(message, source, synthetic)| {
 			let source_entry = &entries[source];
 			if synthetic {
-				HistoryEntry::new(
-					source_entry.seq,
-					Some(source_entry.seq),
-					message,
-				)
+				HistoryEntry::new(source_entry.seq, Some(source_entry.seq), message)
 			} else {
 				HistoryEntry::new(source_entry.seq, source_entry.parent_seq, message)
 			}
@@ -114,15 +109,12 @@ fn sanitize_history_indexed(history: &[Message]) -> Vec<(Message, usize, bool)> 
 				cursor += 1;
 			}
 			for (_, replay_id) in pending {
-					out.push((
-						Message::tool(
-							replay_id,
-							"interrupted before execution; not retried".to_string(),
-						),
-						index,
-						true,
-					));
-				}
+				out.push((
+					Message::tool(replay_id, "interrupted before execution; not retried".to_string()),
+					index,
+					true,
+				));
+			}
 			index = cursor;
 		} else if message.role == MessageRole::Tool {
 			// Outside any assistant's contiguous tool window: orphan.
