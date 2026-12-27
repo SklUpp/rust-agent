@@ -1014,10 +1014,7 @@ mod tests {
 		assert_eq!(head.seen_lines, None, "post-commit publication has no seen lines");
 		let chain_ctx = hashline_ctx(&base, true);
 		let second = EditTool
-			.execute(
-				&chain_ctx,
-				json!({"input": format!("[a.txt#{new_tag}]\nPUT 2.=2:\n+TWO\n")}),
-			)
+			.execute(&chain_ctx, json!({"input": format!("[a.txt#{new_tag}]\nPUT 2.=2:\n+TWO\n")}))
 			.await
 			.expect("chained edit");
 		assert!(second.ok, "error: {:?}", second.error);

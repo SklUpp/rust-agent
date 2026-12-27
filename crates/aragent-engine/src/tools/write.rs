@@ -436,7 +436,10 @@ mod tests {
 		assert_eq!(file_text(&workspace, "a.txt").as_deref(), Some("bar\n"));
 		assert_eq!(file_text(&workspace, "xd://resolve"), None, "device path is never written");
 		assert!(ctx.staging_store.is_empty(), "applied batch leaves the store");
-		let head = ctx.snapshots.head("a.txt").expect("ast_edit resolve snapshot");
+		let head = ctx
+			.snapshots
+			.head("a.txt")
+			.expect("ast_edit resolve snapshot");
 		assert_eq!(head.raw_bytes(), Some(b"bar\n".as_slice()));
 		assert_eq!(head.text, "bar\n");
 		let details = resolved.details.expect("resolve details");

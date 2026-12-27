@@ -437,8 +437,12 @@ mod tests {
 	#[tokio::test]
 	async fn add_update_delete_move_across_files_succeed() {
 		let (ctx, workspace) = full_ctx();
-		ctx.snapshots.record("src/gone.txt", "bye\n", None).expect("seed gone");
-		ctx.snapshots.record("src/old.rs", "fn main() {}\n", None).expect("seed old");
+		ctx.snapshots
+			.record("src/gone.txt", "bye\n", None)
+			.expect("seed gone");
+		ctx.snapshots
+			.record("src/old.rs", "fn main() {}\n", None)
+			.expect("seed old");
 		let result = run(&ctx, FULL_PATCH).await;
 		assert!(result.ok, "error: {:?}", result.error);
 		assert_eq!(file_text(&workspace, "src/new.txt").as_deref(), Some("hello\nworld\n"));
@@ -450,15 +454,24 @@ mod tests {
 			Some("fn main() { println!(\"hi\"); }\n")
 		);
 		assert_eq!(
-			ctx.snapshots.head("src/new.txt").expect("add snapshot").raw_bytes(),
+			ctx.snapshots
+				.head("src/new.txt")
+				.expect("add snapshot")
+				.raw_bytes(),
 			Some(b"hello\nworld\n".as_slice())
 		);
 		assert_eq!(
-			ctx.snapshots.head("src/edit.rs").expect("update snapshot").raw_bytes(),
+			ctx.snapshots
+				.head("src/edit.rs")
+				.expect("update snapshot")
+				.raw_bytes(),
 			Some(b"let a = 1;\nlet b = 3;\n".as_slice())
 		);
 		assert_eq!(
-			ctx.snapshots.head("src/main.rs").expect("move snapshot").raw_bytes(),
+			ctx.snapshots
+				.head("src/main.rs")
+				.expect("move snapshot")
+				.raw_bytes(),
 			Some(b"fn main() { println!(\"hi\"); }\n".as_slice())
 		);
 		assert!(ctx.snapshots.head("src/gone.txt").is_none(), "delete drops snapshot");

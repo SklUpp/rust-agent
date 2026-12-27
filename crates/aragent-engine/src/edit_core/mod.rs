@@ -248,11 +248,7 @@ impl<'a> EditEngine<'a> {
 }
 
 /// Drop any retained snapshot versions for a committed path.
-pub(crate) fn invalidate_snapshot(
-	store: &SnapshotStore,
-	root: Option<&Path>,
-	path: &str,
-) {
+pub(crate) fn invalidate_snapshot(store: &SnapshotStore, root: Option<&Path>, path: &str) {
 	store.invalidate(&hashline::snapshot::snapshot_key(root, path));
 }
 
@@ -260,12 +256,7 @@ pub(crate) fn invalidate_snapshot(
 /// its exact raw bytes, so a chained hashline tag keeps raw provenance
 /// without a re-read. The old history is dropped first; no seen-line
 /// provenance is recorded for the freshly written version.
-pub(crate) fn publish_snapshot(
-	store: &SnapshotStore,
-	root: Option<&Path>,
-	path: &str,
-	raw: &str,
-) {
+pub(crate) fn publish_snapshot(store: &SnapshotStore, root: Option<&Path>, path: &str, raw: &str) {
 	let key = hashline::snapshot::snapshot_key(root, path);
 	let normalized = text::DecodedText::decode(raw)
 		.map(|decoded| decoded.to_lf_string())
