@@ -45,6 +45,14 @@ domain: core
 | `ast_edit` | `{ops:[{pat,out}], paths:[...]}`; служебный `op` только через `write xd://resolve` | Staged preview, не изменяет файл до resolve; `op` не должен рекламироваться модели |
 | `read` | `{path, offset?, limit?}` + inline селекторы (`path:N-M`, `;`-список) | Для hashline пока не отдаёт `[path#TAG]` и не пишет snapshot |
 
+**Target-vs-fact (2026-12-27):** таблица §2 описывает факт PR 2.3 v1
+(`bd3870a9` + follow-ups `d444a7206f`/`c9a759b8c5`, review/push
+pending); полный порт hashline OMP TS 18.1.5 (Option B, block ops
+через `pi-ast`, clipboard per-session, recovery, upstream vectors) —
+цель in progress, не landed; детали в §6/§8 и
+`omp-hashline-reuse-decision.md`. `edit_core/hashline.rs` v1 заменяется
+полным портом; `PUT >0` удаляется (`<1` head).
+
 `edit` сейчас не имеет алиасов `old_string`/`new_string`/`replace_all`
 (это отдельная фаза A, не PR 2.3); **PR 2.3 реализован в `bd3870a9`**
 (плюс follow-up `xxh32`/mode-restore): `apply_patch {input}`
@@ -144,6 +152,54 @@ domain: core
 См. §6. Схема `{ "input": "<hashline payload>" }`; payload — секции
 `[PATH#TAG]` с ops `PUT`/`CUT`/`REM`/`MV` и gap-вставками.
 
+**Статус (2026-12-27, Reuse-First Gate, ревизия того же дня —
+авторитетно):** полный порт донорной логики в `edit_core`
+(Option B, `status/omp-hashline-reuse-decision.md`). Власть донора —
+свежий OMP TypeScript `@oh-my-pi/hashline` 18.1.5
+(`~/tmp/omp-ts-hashline-18.1.5/package/src` + тесты
+`~/omp-work/packages/hashline/test/`); `~/tmp/omp2-blyzer` —
+только refinement cross-check, официальный `v19.8.14`
+(`b5d5c078…`, `~/tmp/omp-ts-19.8.14`) — Rust-rewrite reference
+(`packages/hashline` там удалён); in-tree `crates/pi-agent` —
+вторичный референс (прежний выбор первичного донора superseded).
+Scope — вся донорная логика: payload BOM strip, body-row
+`stripHashlinePrefixes` (single-pass), shallow/lenient parser,
+seen-line guard 40/512, block ops, recovery remap, clipboard
+(named registers живут per session), stale-tag diagnostics,
+upstream test vectors; v1 `PUT >0` удаляется (нет в OMP TS,
+используется `<1` head per TS); расхождения `edit_variants`
+(fuzzy/parser/CAS) закрываются до паритета, не остаются молчаливыми
+пробелами. Block ops — реальный `pi_ast::block::block_range_at`:
+одобрена зависимость `pi-ast` (workspace, pure MIT) в
+`aragent-engine`, без stub/fail-close; зависимость от crate
+`omp-edit` отклонена.
+
+**Принятые детали parity (2026-12-27):**
+- `pi-ast` features: `aragent-engine` — `core-grammars` (12 языков,
+  как `pi-agent`); `aragent-android` — `android-grammars` (core +
+  Kotlin/Java = 14 языков в APK через feature unification); `full-grammars`
+  (~54 языка) — только explicit opt-in для desktop `arag`, не default
+  движка/APK. Недоступный язык проверяется `SupportLang::is_available()`
+  и деградирует по donor unresolved path, без panic.
+- Clipboard — точно по OMP TS: named `@name` персистентны per-session
+  (engine-owned), anonymous `lines` batch-local; `fork`/commit только
+  named; `CUT` захватывает строки до delete; пустой named gap — warning
+  + no-op, пустой named span — ошибка, пустой anonymous — ошибка;
+  несколько unlabeled `CUT` до unlabeled `PUT` — ambiguous error; имя
+  1–64 `[A-Za-z0-9_-]`; colon на register `PUT` запрещён; block
+  `CUT`/`PUT` через `N*`; warnings пробрасываются. `session.rewind`
+  сбрасывает session-state (как `ast_pending`/`todo_phases`).
+- Landing-shift — полный TS parity с warnings: `repairReplacementIndentation`
+  + `repairAfterInsertLandings` (outward, inward для block-insert,
+  opener-escape с syntax probe через `pi-ast`; учитывать
+  `targetedLines`, сравнимость indent, pure-closer depth-neutral,
+  tabs/spaces не сдвигаются, blank пропускаются). Pure-text подмножество
+  без warnings не считается достаточным.
+- `PUT >0` отклоняется: в OMP TS строки 1-based, `scanLineNumber`
+  требует первую цифру 1–9, head — `PUT <1:` → `{kind:"bof"}`
+  (работает и для пустого файла), tail — `PUT >$:`. Сохраняем rejection
+  test, удаляем v1 test.
+
 ### 3.6 `edit` mode `sloppy`
 
 Схема `{ "input": "<sloppy payload>" }`; толерантный диалект для
@@ -171,7 +227,7 @@ enum и error «mode not available» при выборе в настройках
 | `replace_batch` | `{path, edits:[{old,new}]}` | есть как legacy; не рекламировать в replace prompt | A (совместимость) |
 | `apply_patch` | `{input}` (envelope V4A) + permanent `patch` alias | D6 решён/реализован (PR 2.3) | A |
 | `patch` (JSON hunks) | `{path, edits:[{op?, rename?, diff?}]}` | нет | C |
-| `hashline` | `{input}` (`[PATH#TAG]`, PUT/CUT/gap/REM/MV) | реализован v1 (PR 2.3), mode-gated; SnapshotStore — PR 2.5 | B |
+| `hashline` | `{input}` (`[PATH#TAG]`, PUT/CUT/gap/REM/MV) | v1 закоммичен (PR 2.3), mode-gated; полный порт OMP TS 18.1.5 (Option B: payload BOM, single-pass `stripHashlinePrefixes`, lenient parser, block ops через одобренный `pi-ast` с реальным `block_range_at`, recovery, clipboard per session, stale-tag diagnostics; v1 `PUT >0` удалён в пользу `<1` head) — **in progress, review pending, not landed**; SnapshotStore read-side wiring и `enforce_seen_lines` (явная fail-closed ошибка до wiring) — PR 2.5 | B |
 | `sloppy` | `{input}` | нет | D |
 | `write` (whole-file) | `{path, content}` | есть отдельный tool | — |
 | `ast_edit` | `{ops, paths}` staged | есть отдельный tool | — |
@@ -196,10 +252,21 @@ enum и error «mode not available» при выборе в настройках
 5. Документировать контракт `Workspace::edit_text` (exact-one, BOM/CRLF)
    в `ports.rs`; fuzzy — только в фазе C.
 
-### Фаза B — hashline v1
+### Фаза B — hashline (полный порт OMP TS)
 
-См. §6. Обязательно вместе с read-side тегами/snapshot store; без этого
-hashline не включать.
+См. §6. Полный порт донорной логики (Option B,
+`status/omp-hashline-reuse-decision.md`): payload BOM strip,
+single-pass body-row `stripHashlinePrefixes`, lenient parser,
+block ops через одобренную зависимость `pi-ast` (реальный
+`pi_ast::block::block_range_at`), recovery remap, clipboard
+(named registers per session), seen-line guard 40/512,
+stale-tag diagnostics, upstream test vectors; v1 `PUT >0`
+убирается (`<1` head per TS); расхождения `edit_variants`
+закрываются до паритета. Read-side теги/snapshot store и
+`enforce_seen_lines` wiring остаются PR 2.5 (до него
+`enforce_seen_lines=true` — явная fail-closed ошибка, guard не
+деградирует молча). Статус: реализация in progress, review
+pending — not landed.
 
 ### Фаза C — patch JSON + fuzzy replace
 
@@ -265,13 +332,26 @@ EditDetails {
   `ToolPresentation.kt` (`^\[([^#\]]+)#([^\]]+)\]\s*$`); это
   единственная реализация тега для EditEngine/read/SnapshotStore
   (PR 2.5).
-- **Ops v1:** `PUT N.=M:` (+ `+` строки), `PUT <N:`/`>N:`/`>$:`,
-  `CUT N.=M`, `REM`, `MV DEST`. Отложено: `N*`/`>N*` (нет tree-sitter
-  resolver в engine), `@name` registers/clipboard, recovery-remap и
-  boundary-repair.
+- **Ops:** `PUT N.=M:` (+ `+` строки), `PUT <N:`/`>N:`/`>$:`,
+  `CUT N.=M`, `REM`, `MV DEST` — плюс полный объём донора:
+  block ops (`N*`/`>N*`, cut/paste after block) через реальный
+  `pi_ast::block::block_range_at` (одобрена зависимость `pi-ast`
+  в `aragent-engine`; stub/fail-close запрещён), clipboard
+  `@name` (named registers живут per session), recovery remap
+  (активация со snapshot store, PR 2.5), boundary-repair /
+  landing-shift в объёме донора. Парсер — shallow/lenient per TS;
+  payload BOM срезается; body-row `stripHashlinePrefixes` —
+  single-pass на PUT-строках. **v1 `PUT >0` не сохраняется**
+  (нет в OMP TS; head — `<1` per TS). Расхождения порта
+  `edit_variants` (fuzzy/parser/CAS) закрываются до паритета
+  с донором, молчаливых пробелов не остаётся.
 - **Проверка:** tag обязателен; live tag == tag → apply к live; иначе
-  v1 — строгий reject с сообщением expected/actual и re-read (без
-  remap). Seen-lines — только если `enforce_seen_lines=true`.
+  до snapshot store (PR 2.5) — строгий reject с expected/actual и
+  re-read; recovery remap активируется с PR 2.5 (логика портируется
+  в полном объёме). Seen-lines — только если
+  `enforce_seen_lines=true` (guard 40 строк / колонка 512, wiring —
+  PR 2.5); до wiring это явная ошибка `Unavailable` (fail closed,
+  без silent degradation).
 - **Применение (PR 2.3):** prepare-all секций в памяти → commit
   последовательно; ошибка/отмена в commit-фазе запускает compensating
   rollback в обратном порядке. Rollback-записи/удаления идут с
@@ -282,7 +362,7 @@ EditDetails {
   порта сохраняет test doubles); отчёт честно различает `rolledBack` /
   частичный откат / неоткатанные файлы. no-op секция — ошибка.
   `REM + другие ops` — ошибка.
-- **Read-side:** Фаза A — успешный `read` пишет snapshot
+- **Read-side (PR 2.5, ещё не подключено):** Фаза A — успешный `read` пишет snapshot
   `(path, tag, fullText, seenLines)`; Фаза B — добавляет строку
   `[path#TAG]` в read (по одной на multi-target) и сохраняет
   `{line}|{text}`; mutating tools пишут post-snapshot. Snapshot store на
@@ -331,6 +411,13 @@ first-call success/token cost; их не хардкодить в routing.
   `ApplyPatch:` там нет). Как режим edit `apply_patch` скрыт от глаз и
   виден только в настройках (`edit.mode`); бэкенд сохраняет отдельное
   tool-имя (D-EDIT-3).
+- **D-EDIT-6 (2026-12-27): hashline — полный порт OMP TS (Option B).**
+  Власть донора — свежий `@oh-my-pi/hashline` 18.1.5; block ops на
+  реальном `pi-ast` (`block_range_at`); v1 `PUT >0` удалён (`<1`
+  head); расхождения `edit_variants` закрываются до паритета;
+  seen-line wiring — PR 2.5 с явной fail-closed ошибкой до него.
+  Статус реализации — in progress, not landed; детали —
+  `status/omp-hashline-reuse-decision.md`, §6.
 
 Статус решений (D1/D6/D7 решены 2026-12-27; D2/D3/D4/D5 остаются
 открытыми):

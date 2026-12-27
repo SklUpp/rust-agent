@@ -3,7 +3,7 @@ title: "Consolidated audit and research handoff (2026-12-25)"
 kind: status
 status: active
 date: 2026-12-25
-updated: 2026-12-25
+updated: 2026-12-26
 domain: cross-platform
 ---
 
@@ -183,7 +183,9 @@ in Russian.
   mismatch vs idle; tighten liveness to post-`applyEvents` accepted events.
 - **OMP TS research (double pass each):** upstream
   `https://github.com/can1357/oh-my-pi` pinned at
-  `3766207235cff9469925705895436938820722e6` (2026-12-25). Every scout
+  `3766207235cff9469925705895436938820722e6` (2026-12-25; historical
+  audit pin; official `v19.8.14` tag is `b5d5c078…`, see
+  `omp-hashline-reuse-decision.md`). Every scout
   independently re-fetched and re-verified its area in pass 2. Local
   `~/omp-work` is `8cff3d483ccfa4255595e89eed3664e3761f5422`,
   branch `feat/rust-agent-termux-bionic` (2026-12-09): **historical only**,

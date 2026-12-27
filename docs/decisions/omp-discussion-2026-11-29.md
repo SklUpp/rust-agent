@@ -3,11 +3,24 @@ title: "Сравнение arag и OMP: решения и продолжение
 kind: decision
 status: active
 date: 2026-11-29
-updated: 2026-12-23
+updated: 2026-12-27
 domain: meta
 ---
 
 # Сравнение arag и OMP: решения и продолжение обсуждения
+
+> **Дополнение 2026-12-27 (указатель на действующие решения):**
+> Reuse-First Gate (Waves 2–4, >150 LOC) и финальное решение по
+> hashline/edit_core (Option B — полный порт свежего OMP TS
+> `@oh-my-pi/hashline` 18.1.5; `omp2` — cross-check; официальный OMP
+> 19.8.14 — Rust reference; block ops через одобренный `pi-ast`;
+> per-session clipboard; v1 `PUT >0` удалён; seen-line fail-closed до
+> PR 2.5), D6 (`apply_patch {input}` + `patch` алиас), D7 (stop-on-stale
+> в PR 2.4) и UI polish 2026-12-27 — см.
+> `status/unified-continuation-plan.md`,
+> `status/omp-hashline-reuse-decision.md`, `status/edit-modes-design.md`
+> и `status/chat-containers-unification.md` §1. Статус — in progress,
+> не landed; код/CI подтверждают факт.
 
 Дата: 2026-11-29. Это запись обсуждения, **не описание уже реализованного поведения и не утверждённый план реализации**. Решения пользователя могут противоречить текущему коду и прежним проектным документам; перед реализацией нужно сопоставить их, указать последствия и согласовать изменения. Приоритет здесь имеют решения пользователя, а не рекомендации помощника. Пункты, обозначенные «пока», предварительные.
 

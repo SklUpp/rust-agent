@@ -37,6 +37,15 @@ tabs, Markdown trailing spaces preserved). Local ktlint uses
 
 ## Current status (2026-12-27, pushed through `76021cbe`; CI green)
 
+> **Update 2026-12-27 (later):** локальные коммиты PR 2.3 v1
+> (`bd3870a9`, `d444a7206f`, `c9a759b8c5`) присутствуют на `main`,
+> review/push pending. Полный порт hashline OMP TS 18.1.5 (Option B,
+> `pi-ast`) и UI polish — in progress, не landed. См.
+> `omp-hashline-reuse-decision.md`, `unified-continuation-plan.md`.
+> Пункты «Open/deferred» про `apply_patch {input}/{patch}` и `N notes`
+> закрыты: D6 решён/реализован в PR 2.3; `notes` удалены из UI
+> (QA 2026-12-27).
+
 - **UI alignment batch `e15c346c`**: flat tool bodies/straight rails,
   thinking italic/preview/height and streaming footer/context/todo
   status fixes, Ask hint/drafts/IME and ModelPicker insets, diff
@@ -97,12 +106,12 @@ tabs, Markdown trailing spaces preserved). Local ktlint uses
 - **Resolved L10b choices**: glob `hidden` default **true** kept and schema
   clarified (`glob.rs`), eval timeout already 30, minimal content-facet
   migration approved, `formatTokens` dedup done, `formatSizeKb` left as-is.
-- **Open/deferred decisions**: diff stripe tokens (`diffAdded`/`diffRemoved`/
-  `errorRail`/`rail` unused; add stripes vs delete tokens — deferred);
-  legacy `feature/chat` tool-row migration (deferred); `apply_patch`
-  `{input}` vs `{patch}` variants/anchors in `edit-modes-design.md` §10
-  (deferred); `N notes` read header vs D-UI-5; C4b multi-process boundary
-  and RouterCredentials migration validation; L11b/C1b-2c.
+- **Open/deferred decisions**: legacy `feature/chat` tool-row migration
+  (deferred); C4b multi-process boundary and RouterCredentials migration
+  validation; L11b/C1b-2c. **Closed (2026-12-27):** diff stripe tokens
+  used since `e15c346c` (`diffAdded`/`diffRemoved` 3dp rails + tint,
+  `errorRail` red); D6 `apply_patch {input}` + `patch` alias decided and
+  landed in PR 2.3; `N notes` removed from read header per QA.
 
 ## Batch status (historical 2026-12-26, HEAD `242c61b7` + docs)
 
@@ -902,13 +911,14 @@ Verified state:
 - **Resolved 2026-12-26:** L10b remainder implemented (`bbe346d8`):
   glob `hidden` default true kept, eval timeout already 30, minimal
   content-facet migration, `formatTokens` dedup, dynamic diff gutter;
-  C4b approved DataStore 1.3.0; diff stripe tokens deferred (unused
-  `diffAdded`/`diffRemoved`/`errorRail`/`rail`; `DiffLinesView` has no left
-  bars per QA comment) — decide add stripes vs delete tokens later.
-- **Open/deferred decisions:** `apply_patch` `{input}` vs `{patch}`
-  (variants/anchors in `edit-modes-design.md` §10, deferred); legacy
-  `feature/chat` tool-row migration (deferred); `N notes` read header vs
-  D-UI-5; C4b multi-process/credentials migration QA; L11b and C1b-2c.
+  C4b approved DataStore 1.3.0. Diff stripe tokens were later wired in
+  `e15c346c` (`diffAdded`/`diffRemoved` 3dp rails + tint, `errorRail`
+  red rail; see `chat-containers:306`) — the earlier "unused/deferred"
+  note is superseded.
+- **Open/deferred decisions:** legacy `feature/chat` tool-row migration
+  (deferred); C4b multi-process/credentials migration QA; L11b and
+  C1b-2c. **Closed (2026-12-27):** D6 `apply_patch` `{input}` + `patch`
+  alias decided/implemented in PR 2.3; `N notes` removed from read header.
 - **Dependency approvals:** DataStore `1.3.0` approved for C4b; Navigation
   Compose and any new crates still require explicit approval; `similar` edge
   approved for C1b-2b; `pi-ast` tokenizer migration not required under D2=A;

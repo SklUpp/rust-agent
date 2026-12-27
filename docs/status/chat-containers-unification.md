@@ -27,12 +27,14 @@ domain: android
 ## 1. Цель: нормы контейнеров (подтверждено 2026-12-26)
 
 **Решения QA 2026-12-27 (supersede при конфликте):**
-- **Write** — per-file full write, не edit: single — шапка `Write: <path>` +
-  ASCII-статистика, тело Output — обычный diff (`details.diff` от бэкенда,
-  иначе все строки как `Added`, cap `WRITE_DIFF_VISIBLE_LINES=40` + footer
-  «more lines»/viewer), без Input-контейнера с путём. Multi — шапка
-  `Write: N files` + общая статистика; раскрыто — на каждый файл Input с
-  путём и Output с diff. Служебные `Applied/rejected/reason` не выводятся.
+- **Write** — per-file full write, не edit. **Цель с 2026-12-27
+  (supersedes diff-вариант ниже):** шапка без trailing colon —
+  `Write <path>` (single) / `Write N files` (multi); тело — обычный
+  (plain) контент файла, **никогда не diff**, после пути — число
+  записанных строк; без Input-контейнера с путём у single. Multi:
+  раскрыто — на каждый файл Input с путём и plain Output. Служебные
+  `Applied/rejected/reason` не выводятся. *(Исторический вариант того же
+  дня: `Write: <path>` + diff-тело с `WRITE_DIFF_VISIBLE_LINES=40`.)*
 - **Read** — в шапке/фактах только счётчик файлов и диапазоны в body;
   `notes` (`1 note`/`N notes`) удалены.
 - **Список actions**: одиночный инструмент остаётся standalone-карточкой
@@ -46,6 +48,24 @@ domain: android
 - **Правило добавлений**: любые новые UI-элементы/тексты/поведение требуют
   второго подтверждения пользователя понятным списком; QA-удаления можно
   делать сразу. Новые планы приоритетнее прототипа и исполняются строго.
+
+**UI polish 2026-12-27 (supersede при конфликте со значениями §1.0–1.5 и §5 ниже; статус — код внесён в worktree одним агентским проходом + исправления ревью, тесты/CI/device QA не закрыты, landed не утверждается):**
+- **Контейнеры Output/Diff:** `RoundedCornerShape(8.dp)` на всех четырёх углах (прежний bottom-only radius superseded) + симметричный padding: 10dp горизонтально, 8dp вертикально. `BlockMaxHeight=300dp` (прежний default 280dp superseded). Левый body-рейл короче за счёт вертикального inset.
+- **Viewer:** `[↗]` — для Read всегда (external-open), для прочих — при overflow; badge backdrop (`surfaceContainerHighest`). Короткий Read viewer не прячет (прежний overflow-only гейт для Read superseded).
+- **Статус-бар:** кастомная wave-dot анимация (3 точки/синус/collapse) удалена; Working — стандартный MD3 `CircularProgressIndicator` (16dp, stroke 2dp, цвет статуса); Ready — статичная приглушённая точка 8dp; Paused/Stopped/Unreachable — прежние иконки. Слот индикатора 24×18dp, без наложения на model text (прежний `StatusWaveDotIndicator`/`statusWaveDots` superseded). Высота статус-бара/кликабельной зоны модели увеличена (`ChatStatusBarMinHeight=40dp`, touch 36dp), чтобы модель не «плохо кликалась».
+- **Model picker:** top-overscroll guard в `ModelPickerSheet` (неосторожный скролл вверх у уже открытого верха списка не должен скрывать/закрывать sheet моделей); тест `ModelPickerLogicTest`.
+- **Streaming-лента:** убрать блок над стримящимся обычным текстом (think/actions), перенести streaming-индикатор/блок под строящиеся элементы (список операций, thinking), чтобы текст не подлезал под верхний блок и в конце стрима не дёргался/не перефокусировался на самый низ; статус — изменения в worktree, требуется device/APK-проверка.
+- **APK-QA (отдельный чеклист, 2026-12-27):** проверить на реальном APK: footer-badge/спиннер статус-бара не перекрывает `deepseek-v4.1-flash`; FAB `[↓ N]` не перекрывает содержимое/текст; нижний `contentPadding` учитывает footprint FAB (`xl + touchTarget` = 72dp, FAB bottom inset `xl`) и не даёт последней строке срезаться о композер; проверить streaming end-of-stream без прыжка; model picker top overscroll guard; статус-бар/модель tap target.
+- **Шапки и имена:** без trailing colon — `Write path`, `AstEdit path`, прочие; `xd://resolve` → `xd resolve <path>` (applied paths), `xd://reject` → `xd reject` без target/status. Display names унифицированы sentence case: `Web search`, `AST grep`, `AST edit` и т.д. (PascalCase-имена superseded); `APPLY_PATCH` → `Apply patch`; fallback `readPathHint` не утекает `xd://` в collapsed input.
+- **Write:** plain-контент + число записанных строк после пути (`writeLineCountOf` считает только `Added`/content-строки), никогда не diff; обычный write и xd-resolve (applied paths) исключены из diff-ветки; multi-write — gap Input↔Output 6dp.
+- **Staged `ast_edit`:** staged chip в шапке; дублирующий серый/жёлтый output-рейл отсутствует; chip сохраняется и в per-file `EditPathRow`.
+- **Output без оранжевой левой полосы:** только стандартные зелёный/красный diff; компактный gutter `+N`/`-N` без `|`.
+- **Выравнивание:** two-column continuation для grep/AstGrep; segment-based ellipsis пути по `/`.
+- **Типографика:** mono 11.5–12sp, line height 16.5sp; Thinking — курсив, приглушённый (muted), title weight Medium вместо SemiBold.
+- **Шапка/facts:** facts после аргументов (speed-before-command убран); sync-иконка не перекрывает model text в футере; уменьшен избыточный нижний padding шапки при сохранённой touch target; single-file AstEdit stats без дублей.
+- **Input/Markdown:** expanded Input wrap на всю ширину (без `maxLines=1`); Markdown prose — Normal-weight body (`bodyLarge/bodyMedium/bodySmall` pin Normal), inline code — padded pills (фон + внутренние пробелы + lineHeight; скругление через `InlineTextContent` не выбрано из-за переноса/копирования).
+- **Лента:** стабильный bottom `contentPadding` (без state-dependent осцилляций), FAB не перекрывает контент; gap input↔output 6dp.
+- **Исполнение:** все UI-фиксы — одним проходом агентом (без отдельного подтверждения по пунктам; правило «второго подтверждения» QA-блока на этот утверждённый пользователем список не распространяется). `UiPolishBatch` закрыл 9 находок `RevUiPolish` + 4 пункта Commit B; `ktlint`/XML parse/`git diff --check -- android/` — exit 0; unit/Compose tests на Termux не запускались, нужна CI/device-проверка.
 
 **Reference-прототип (подтверждено 2026-12-26).** Визуальный и
 интерактивный ориентир для UI проекта — `docs/Chat Containers Interactive
@@ -85,7 +105,7 @@ UI следует прототипу как ориентиру, но не
   Строгое следование эскизу не самоцель: структура должна оставаться
   единой и не разваливаться от особых случаев.
 - **Факт (2026-12-26, `171dadd7`):** `core/ui/BlockContainers.kt` и
-  `Tokens.kt` (`blockMaxHeight = 280.dp`, `LocalBlockMaxHeight`) добавлены
+  `Tokens.kt` (`blockMaxHeight = 280.dp`, `LocalBlockMaxHeight`) добавлены (факт на 2026-12-26; цель с 2026-12-27 — `BlockMaxHeight=300dp`, см. polish-блок §1)
   и интегрированы: тул-/thinking-карточки в `core/chat-ui` переведены на
   `BlockSlot`/`ScrollableBlockBody`/`UnifiedBlockCard`
   (`BlockStack` использовался при интеграции `9fea897f`/`dbf52471`, позже
@@ -106,13 +126,15 @@ UI следует прототипу как ориентиру, но не
   с ellipsis (`OneLinePreviewText`), длинные аргументы шапки — clip.
 - **Развёрнуто**: input уходит под шапку на всю ширину, текст
   переносится (wrap) и скроллится вертикально, высота ограничена
-  `LocalBlockMaxHeight` (default 280dp; проводка `AgentChatScreen(blockMaxHeight)`).
+  `LocalBlockMaxHeight` (цель с 2026-12-27: `BlockMaxHeight=300dp`, ранее default 280dp — superseded; проводка `AgentChatScreen(blockMaxHeight)`).
 - **Горизонтального скролла внутри тул-контейнеров нет** (отменяет
   прежнее «тела bash/eval — горизонтальный скролл без переноса»).
-- Viewer `[↗]` показывается **только при реальном переполнении/обрезке**
-  (`blockViewerShouldShow`: `hasViewerAction && (scrollMaxValue > 0 || truncated)`),
-  тач-цель 48dp; короткие однострочные блоки его не резервируют и не раздувают
-  высоту. Полный текст открывается также тапом по телу; `FullScreenDialog`.
+- Viewer `[↗]`: **цель с 2026-12-27** — показывается для **Read всегда**
+  (external-open прочитанных файлов) и при переполнении/обрезке для
+  прочих инструментов (`blockViewerShouldShow`: `hasViewerAction &&
+  (scrollMaxValue > 0 || truncated)`), с badge backdrop; тач-цель 48dp.
+  Прежний гейт «только overflow» (факт `e15c346c`) для Read superseded.
+  Полный текст открывается также тапом по телу; `FullScreenDialog`.
 - В карточке **нет stop/status-текста** (ни «остановлено», ни статусная
   строка хода): stop живёт только в композере.
 - Статусы тоном/рельсом: **pending — приглушён** (dim),
@@ -127,6 +149,8 @@ UI следует прототипу как ориентиру, но не
   (`containerFill`/`leadingRailColor`), старый `StagedDiffContainer`
   удалён; полоса идёт по ведущему краю всего diff-контейнера (RTL-aware)
   и не скроллится вместе с содержимым.
+  **Superseded (2026-12-27):** staged `ast_edit` выделяется staged chip
+  в шапке; дублирующий серый/жёлтый output-рейл убран (см. D-UI-11).
 
 ### 1.2 Правила по инструментам
 
@@ -135,8 +159,9 @@ UI следует прототипу как ориентиру, но не
   `path:ranges`: `path:130-150,200-210` (без пробелов после запятых,
   без диапазона — только путь; путь как передан агентом, относительный),
   перенос по ширине, без горизонтального скролла.
-- **edit**: single — путь в нераскрываемом контейнере с обрезкой начала
-  `…` (имя файла сохраняется целиком, если помещается), справа через
+- **edit**: single — путь в нераскрываемом контейнере; обрезка —
+  segment-based по `/` (целые сегменты заменяются `…`, имя файла
+  сохраняется целиком, если помещается), справа через
   общую границу ASCII-статистика `+A/-R` (без скобок, slash) и кнопка
   раскрытия diff; развёрнуто — output-контейнер diff с реальными
   номерами строк файла (номер один раз слева, продолжения перенесённой
@@ -167,7 +192,7 @@ UI следует прототипу как ориентиру, но не
   контейнер содержит первую строку агентского thinking-текста с
   обрезкой с ellipsis (`OneLinePreviewText`, `e15c346c`) в той же строке
   шапки. При раскрытии этот контейнер уходит под шапку на всю ширину,
-  показывает весь thinking (курсив) с переносом/выравниванием по ширине,
+  показывает весь thinking (курсив, приглушённый muted) с переносом/выравниванием по ширине,
   ограничением высоты `LocalBlockMaxHeight` и вертикальным скроллом.
   Заголовок из текста thinking не генерируется; раскрытие и сворачивание —
   тапом и кнопкой-шевроном; viewer для thinking не показывается.
@@ -215,7 +240,7 @@ Facts — приглушённые meta-токены в шапке после а
 | `ask` | Без `N`/`multi` facts; свёрнуто — первый вопрос с обрезкой; у вопросов с готовыми вариантами есть «Свой вариант…» (radio/checkbox + input, валидация, `✓ Свой вариант: <текст>` в read-only карточке); в шторке — опциональный `hint`, черновики сохраняются, пустой custom-текст блокирует отправку | Реализовано: `factsPresentation` `ask -> emptyList()`; «Свой вариант…» в шторке (`733cfea6`), read-only строка + локализация (`e9eeddbe`, `e6e46d37`, `ef5e8fc5`), бэкенд-формат `selected_options`+`custom_input` (`04c465c8`); `hint` парсится в `AskCoordinator.kt:161`, отображается в `AgentSheets.AskCard`, шторка с `skipPartiallyExpanded`+`imePadding`+saveable drafts (`e15c346c`); остаются reserved label/optionless/id-дубли в engine `ask.rs` |
 | `todo` | `done/total` (done = completed+skipped/abandoned+just-completed; in-progress и blocked только в total) и отдельно `N blocked` (например `9/10 1 blocked`); операция `op` не входит в компактную шапку | Реализовано: `todoHeaderProgress`/`todoBlockedSegment`, `op` не в шапке; тело-статус (`N in progress \| N pending \| N done`) одной строкой; тесты `ToolPresentationTest` (`e15c346c`) |
 | `read` | В шапке только `Read N files` (или `Read (N files)` по локали); output — `path:ranges` | Счётчик берётся из resolved `readTargets` (`171dadd7`), output — `path:ranges`; `notes` удалены из UI по QA 2026-12-27 |
-| `edit`/`ast_edit`/`write` (`apply_patch` — режим edit, в UI как `Edit` multi-file) | Путь/файлы; ASCII `+A/-R`; staged `ast_edit` — warning-полоса без жёлтой заливки и без «Proposed»; отдельной карточки `ApplyPatch` нет; multi-file секции файлов по умолчанию развёрнуты | Реализовано: путь + diff-статистика; staged rail/fill на контейнере (`171dadd7`), «Proposed» удалён, прямой warning-рельс без сырого `xd://resolve` текста (`e15c346c`); multi-file batch `edit.edits[]`/`apply_patch` `perFileResults` в бэкенде (`58c0cef6`, `147750e2`) и UI-layout потребляет `files`/`perFileResults`; `editFileExpanded` по умолчанию true; `apply_patch` Add-парсинг исправлен (`e15c346c`); `apply_patch` отдельной строкой не рендерится; naming `apply_patch` `{input}` отложен (`edit-modes-design.md` §10) |
+| `edit`/`ast_edit`/`write` (`apply_patch` — режим edit, в UI как `Edit` multi-file) | Путь/файлы; ASCII `+A/-R`; staged `ast_edit` (цель 2026-12-27) — staged-чип в шапке вместо warning-полосы/output-рейла; отдельной карточки `ApplyPatch` нет; D6 `apply_patch {input}` + постоянный `patch` алиас решён и реализован в PR 2.3; multi-file секции файлов по умолчанию развёрнуты | Реализовано: путь + diff-статистика; staged rail/fill на контейнере (`171dadd7`), «Proposed» удалён, прямой warning-рельс без сырого `xd://resolve` текста (`e15c346c`); multi-file batch `edit.edits[]`/`apply_patch` `perFileResults` в бэкенде (`58c0cef6`, `147750e2`) и UI-layout потребляет `files`/`perFileResults`; `editFileExpanded` по умолчанию true; `apply_patch` Add-парсинг исправлен (`e15c346c`); `apply_patch` отдельной строкой не рендерится; D6 naming `apply_patch` `{input}` + `patch` алиас решён/реализован в PR 2.3 (`edit-modes-design.md` §10); staged chip и polish 2026-12-27 — цель, in progress |
 | прочие (generic) | `<Имя> <target>` (path/query/url/pattern/command; без двоеточия и `snake_case`, с `e15c346c`), иначе голое имя; bare scalar facts по whitelist, без `hidden`, без header-declared ключей, без raw JSON при непарсибельных args | Совпадает; заголовки нормализованы (`toolIdentity`, `Web search`), счётчики не обрезаются |
 
 ### 1.5 Вертикальные полосы и настраиваемые цвета
@@ -236,6 +261,9 @@ Facts — приглушённые meta-токены в шапке после а
   staged `ast_edit` — warning-полоса на собственном контейнере без
   жёлтой заливки; текста «Proposed» нет; `error`-полоса слева у
   вложенного блока и красный контур при failed/interrupted.
+  **Superseded (2026-12-27):** staged `ast_edit` — chip в шапке без
+  output-рейла; оранжевой левой полосы в output нет, только
+  стандартные green/red diff (D-UI-11).
 - **Цвета полос настраиваемые (settings-ready):** в прототипе это
   CSS-переменные `--stripe-*` (dark/light); в Compose — токен-палитра
   `AragentStripeColors` + `LocalAragentStripeColors`, прокинутая через
@@ -286,7 +314,7 @@ Facts — приглушённые meta-токены в шапке после а
   подтверждения:** P3-выравнивание полосы thinking внутри padding карточки
   vs digest у края ленты; reserved-метка «Custom answer…» и optionless-вопрос
   в engine `ask.rs`, дубликаты question id; `N notes` в шапке read удалены (QA 2026-12-27); полное визуальное соответствие прототипу на устройстве;
-  `apply_patch` `{input}` vs `{patch}` — отложено (`edit-modes-design.md` §10).
+  D6 решён: `apply_patch {input}` + постоянный `patch` алиас (ровно один ключ) реализован в PR 2.3 (`edit-modes-design.md` §10).
 - **Факт (2026-12-26, обновлено):** reference-прототип добавлен в репо —
   `docs/Chat Containers Interactive Prototype.html` (чинимый
   интерактивный HTML; старый вариант `(1).html` рядом как история);
@@ -320,6 +348,12 @@ Facts — приглушённые meta-токены в шапке после а
   device visual QA. Diff-полосы больше не открытый вопрос: `diffAdded`/
   `diffRemoved` рисуют 3dp-рельсы + тинт 0.10f, `errorRail` — прямой
   красный рельс failed (`e15c346c`).
+- **Цель (2026-12-27, UI polish):** нормы polish-блока §1/D-UI-11
+  supersede значения выше при конфликте (300dp вместо 280dp, viewer для
+  Read всегда, staged chip вместо output-рейла, plain write без diff,
+  шапки без двоеточия и т.д.). Реализация — в рабочем дереве одним
+  агентским проходом; review/CI/device QA pending, landed не
+  утверждается.
 
 ## 3. Факт: бэкенд-исследование (OMP TS vs текущий код)
 
@@ -392,10 +426,10 @@ Facts — приглушённые meta-токены в шапке после а
   staged (`ast_edit.rs:40-47,164-237,272-345`). UI multi-file layout
   потребляет `files`/`perFileResults`, staged-полоса перенесена на
   контейнер (`171dadd7`), «Proposed» удалён.
-- **Следующий шаг (не выбран):** naming `apply_patch` `{input}` vs
-  `{patch}` — отложенное решение, варианты/якоря —
-  `docs/status/edit-modes-design.md` §10; JSON `patch`-режим и
-  `hashline` — фазы C/B проекта `edit-modes-design.md`.
+- **Решено (2026-12-27):** D6 — `apply_patch {input}` канонический +
+  постоянный `patch` алиас (ровно один ключ), реализовано в PR 2.3;
+  full hashline port — Option B по OMP TS 18.1.5 (in progress, см.
+  `edit-modes-design.md` и `omp-hashline-reuse-decision.md`).
 
 ### 3.4 Открытые решения бэкенда (не выбраны здесь)
 
@@ -405,11 +439,11 @@ Facts — приглушённые meta-токены в шапке после а
   дефолт порта; `think`/`web_search` уже `Shared`);
   `timedOut-warning` отклонён (timeout = error, как в OMP).
 - **edit**: naming `old/new` vs OMP `old_string/new_string`; какой режим
-  default; `apply_patch` `{input}`/`{patch}` (отложено, §10
-  `edit-modes-design.md`); JSON `patch`/`hashline` в будущих фазах.
-- **ast_edit**: continue-vs-stop при ошибке в batch (сейчас staged-resolve
-  продолжает по независимым файлам, OMP multi-file edit останавливается
-  на первой ошибке; решение отдельно).
+  default; D6 решён (`apply_patch {input}` + `patch` алиас, PR 2.3);
+  hashline — полный порт OMP TS 18.1.5 (Option B, in progress).
+- **ast_edit**: D7 — stop-on-stale/fail-fast в PR 2.4 (stale fan-out
+  над N файлами даёт 0 write records); текущий staged-resolve
+  продолжает по независимым файлам до PR 2.4.
 
 ### 3.5 Вне workspace: абсолютные пути (future)
 
@@ -433,8 +467,16 @@ Future-работа по out-of-workspace absolute-path — отдельный �
 3. **Остаётся:** открытые пункты §2/§3.4 (P3 выравнивание полос,
    engine ask residuals, `N notes` удалены (QA 2026-12-27), device visual QA);
    read-эвристики §3.1 и решения §3.4 не блокируют закрытый UI-батч.
-   Diff-полосы реализованы (`e15c346c`), `apply_patch` naming — отложено
-   (`edit-modes-design.md` §10).
+   Diff-полосы реализованы (`e15c346c`); D6 `apply_patch` naming решён
+   и реализован в PR 2.3 (`{input}` + `patch` алиас,
+   `edit-modes-design.md` §10).
+4. **UI polish (2026-12-27) — следующий срез, одним проходом:** нормы
+   polish-блока §1 / D-UI-11 (контейнеры 8dp/300dp, viewer Read+overflow
+   с badge backdrop, шапки без двоеточия, unified display names, staged
+   chip, plain write, compact gutter, типографика/Markdown, стабильный
+   contentPadding/FAB, gap 6dp, dedupe AstEdit stats). Исполняется
+   агентом одним батчем; статус — in progress, не считать DONE до
+   review/CI/device QA.
 
 ## 5. Реестр всех решений по этой задаче
 
@@ -445,23 +487,31 @@ Future-работа по out-of-workspace absolute-path — отдельный �
 - **D-UI-2:** input/output — связанные контейнеры (transparent /
   `surfaceContainerHigh`, общая граница 1dp); свёрнуто — одна строка с
   clip без ellipsis; развёрнуто — под шапкой на всю ширину, wrap +
-  вертикальный скролл до `LocalBlockMaxHeight` (default 280dp, проводка
+  вертикальный скролл до `LocalBlockMaxHeight` (default 280dp — superseded 2026-12-27, цель `BlockMaxHeight=300dp`; проводка
   в `AgentChatScreen`, позже из настроек); в тул-контейнерах
   горизонтального скролла нет. **Уточнение (`e15c346c`, Wave 1):**
   тул-карточки переведены на плоскую модель (`UnifiedBlockCard(bordered =
   false)`, прямой левый рельс 2dp, прозрачные output-слоты); свёрнутое
   превью — ellipsis (`OneLinePreviewText`); `BlockStack` удалён.
+  **Superseded (2026-12-27):** default высоты — `BlockMaxHeight=300dp`;
+  Output/Diff-контейнеры — `RoundedCornerShape(8.dp)` на всех четырёх
+  углах + симметричный padding 10dp×8dp (D-UI-11).
 - **D-UI-3:** viewer — всегда в углу развёрнутого блока, 48dp,
   `FullScreenDialog`; stop-кнопка — только в композере, в карточке её и
   статусных подписей нет. **Уточнение (`e15c346c`):** viewer показывается
   только при переполнении/обрезке (`blockViewerShouldShow`), короткие
   однострочные блоки его не показывают.
+  **Superseded (2026-12-27):** viewer показывается для Read всегда
+  (external-open) и при overflow для прочих, с badge backdrop;
+  overflow-only гейт `e15c346c` для Read больше не действует (D-UI-11).
 - **D-UI-4:** статусы — pending dim, running/success обычные,
   failed/interrupted/benign-skip красный контур; «Proposed» убран,
   staged `ast_edit` diff-контейнеры — warning-полоса (3px, цвет
   `AragentStripeColors.staged`) на нейтральном фоне, без жёлтой заливки.
   **Уточнение (`e15c346c`):** в плоской модели failed — прямой красный
   левый рельс + красный title/icon вместо полного контура/карточки.
+  **Superseded (2026-12-27):** staged `ast_edit` — staged chip в шапке,
+  без дублирующего серого/жёлтого output-рейла (см. D-UI-11).
 - **D-UI-5:** read — в шапке только счётчик файлов, output —
   `path:ranges`; edit — single/multi layout §1.2, ASCII `+A/-R`;
   ask — без N/multi facts, raw output + нумерованные ответы без
@@ -486,7 +536,10 @@ Future-работа по out-of-workspace absolute-path — отдельный �
   скрытый режим edit в настройках (см. `edit-modes-design.md` D-EDIT-5).
 - **D-UI-9:** вертикальные полосы — по §1.5 (thinking серый active/idle,
   actions list синий idle/active, diff add/del в собственном
-  diff-контейнере, staged warning-полоса, error rail). Цвета полос
+  diff-контейнере, error rail). **Amended 2026-12-27 (superseded by
+  D-UI-11):** staged `ast_edit` — чип в шапке без серого/жёлтого
+  output-рейла; оранжевая полоса в output убрана (только стандартные
+  зелёный/красный diff). Цвета полос
   настраиваемые: `AragentStripeColors`/`LocalAragentStripeColors`,
   `AragentTheme(stripeColors = …)` и `AgentChatScreen(stripeColors = …)`
   — settings-ready (будущие settings прокидывают override; семантические
@@ -495,6 +548,21 @@ Future-работа по out-of-workspace absolute-path — отдельный �
   вариантами: radio/checkbox + input в шторке, валидация блокирует
   отправку при пустом выбранном custom, в read-only карточке — строка
   `✓ Свой вариант: <текст>`; q3 — свободный текст.
+- **D-UI-11 (2026-12-27, UI polish; supersede при конфликте с
+  D-UI-2/D-UI-3/D-UI-4/D-UI-5):** все нормы polish-блока §1 —
+  контейнеры `RoundedCornerShape(8.dp)` на всех углах + padding
+  10dp×8dp, `BlockMaxHeight=300dp`, укороченный левый рейл, viewer
+  Read-всегда + overflow с badge backdrop, шапки без двоеточия,
+  unified display names, `xd resolve`/`xd reject`, staged chip без
+  output-рейла, plain write без diff, без оранжевой полосы
+  (green/red only), compact gutter без `|`, two-column
+  grep/AstGrep continuation, segment-based `/` ellipsis, mono
+  11.5–12sp/16.5sp, Thinking italic muted, facts после аргументов,
+  без sync-overlap в футере, expanded Input без `maxLines=1`,
+  Markdown prose non-bold + rounded inline-code pills, стабильный
+  bottom `contentPadding` + FAB не перекрывает контент, gap 6dp,
+  уменьшенный нижний padding шапки, dedupe AstEdit stats. Все фиксы —
+  одним агентским проходом; статус in progress (не DONE до review/CI).
 - **D-BE-1:** read: multi-range + `;`-пути + `displayReadTargets` сейчас;
   comma/whitespace tiers и unique-suffix recovery — отложены (§3.1).
 - **D-BE-2:** bash: details exit/timeout реализуются; timeout = error и
@@ -506,7 +574,8 @@ Future-работа по out-of-workspace absolute-path — отдельный �
   workspace с абсолютными путями — отдельно позже.
 
 Открытые (не выбраны): comma/whitespace/suffix для read; edit naming и
-default-режим; ast_edit continue-vs-stop; bash `env`/concurrency.
+default-режим; bash `env`/concurrency. (D6 naming `apply_patch` и
+ast_edit stop-on-stale D7 решены; см. D-UI-11 и `edit-modes-design.md`.)
 
 ## 6. Приёмка
 

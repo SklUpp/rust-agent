@@ -9,6 +9,14 @@ domain: core
 
 # Дорожная карта улучшений vs оригинала
 
+> **Superseded (2026-12-27, user decision):** пункты про hashline
+> «только если sloppy не хватит» и YAGNI-reject hashline целиком ниже
+> устарели: принят полный порт OMP TS `@oh-my-pi/hashline` 18.1.5 в
+> `edit_core` (Option B, block ops через одобренный `pi-ast`;
+> `status/omp-hashline-reuse-decision.md`, in progress/not landed).
+> Отдельный wire-инструмент `apply_patch` + постоянный `patch` алиас
+> (D6) решён и реализован в PR 2.3, не «reject».
+
 Исследование 2026-12-23: дельты нашего стека против OMP TS
 (`~/omp-work/packages`) и легаси, по шести областям. Каждый пункт
 просеян через YAGNI (нет потребителя — reject с триггером

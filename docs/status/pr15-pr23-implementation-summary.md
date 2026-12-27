@@ -7,7 +7,7 @@ updated: 2026-12-27
 domain: cross-platform
 ---
 
-# Сводка реализации: PR 1.5 → PR 2.3 (landed), Waves 1.5–2
+# Сводка реализации: PR 1.5 → PR 2.3 (v1 local commits landed; review/push pending; full port not landed), Waves 1.5–2
 
 > **Обновление после завершения ImplPr23Engine2 (2026-12-27).**
 > Базовый аудит ниже снят на `7247eb86`; текущее состояние `main`:
@@ -17,6 +17,20 @@ domain: cross-platform
 > → `fc3235fdbd` (terminal-newline hash fix) → `a6053eae3c` (vector docs).
 > Review/push PR 2.3 pending. См. также `pr23-pre-merge-re-audit.md` и
 > `edit-modes-design.md`.
+>
+> **Post-summary update (2026-12-27, before merge):** the self-written
+> hashline v1 described below is superseded by the Reuse-First Gate
+> decision `omp-hashline-reuse-decision.md` — full port of fresh OMP TS
+> `@oh-my-pi/hashline` 18.1.5 into `edit_core` (payload BOM strip,
+> single-pass `stripHashlinePrefixes`, lenient parser, 40-line/512-column
+> seen-line guard, block ops via the approved `pi-ast` dependency,
+> recovery remap, per-session clipboard registers, stale-tag diagnostics,
+> upstream vectors); v1 `PUT >0` is removed in favor of TS `<1` head.
+> `edit_variants` fuzzy/parser/CAS port closes donor divergences. PR 2.3
+> review findings (P1 EOF append, P2 replace no-op/indent, P2 move
+> failure attribution) are being fixed. UI polish decisions are in
+> `chat-containers-unification.md` §1 / `unified-continuation-plan.md`.
+> Implementation in progress; not landed/committed/pushed.
 
 - Baseline: `bd8e259ec6` (Wave 0–1 closeout)
 - HEAD baseline аудита: `7247eb86` (на момент первой редакции,

@@ -19,6 +19,12 @@ domain: core
 > UI-контейнеры — `status/chat-containers-unification.md`; старый `design-patterns.md` — архив вне git
 > (описание UI в §9 ниже — исторический v0). См. §14 и
 > `deferred-implementation-plan.md`.
+> **UI/редактор (2026-12-27, цель):** лимит Output/Thinking-превью —
+> `BlockMaxHeight=300dp` (в исторических пунктах §7/§9 ниже ещё
+> упоминается 280dp — superseded); Output/Diff — радиус 8dp на всех
+> углах; hashline в `edit_core` — полный порт OMP TS 18.1.5 (Option B,
+> `pi-ast` для block ops; `status/omp-hashline-reuse-decision.md`,
+> `status/edit-modes-design.md`).
 
 Документ описывает, как реализован v0 из
 [минимального агента](minimal-agent-router.md), не удаляя, не перемещая и не ломая
@@ -460,7 +466,7 @@ fork/rewind`, `turn.prompt/cancel`, `approval.respond`, `ask.respond`, `queue.li
   для `edit` заголовок `edit:<path> [diff]` (fallback `edit [diff]`, путь также из legacy
   hashline/patch payloads). Секции ввода/вывода динамические до предела: в свёрнутом виде
   каждая занимает высоту контента до равной capped-высоты (56dp; при превышении обеими —
-  50/50), в развёрнутом — до 280dp, разделены только divider без текстовых labels; пустая
+  50/50), в развёрнутом — до 280dp (историческое v0; цель 2026-12-27 — 300dp, см. шапку), разделены только divider без текстовых labels; пустая
   секция не рендерится (нет висячего divider). Результат `ok` у `write`/`edit` не показывается
   (и не копируется) как служебный статус; `Details`, видимых copy-кнопок и структурированных
   Args/Changes/Code/Output подписей нет. Тап по блоку разворачивает полные verbatim секции с
@@ -489,7 +495,7 @@ fork/rewind`, `turn.prompt/cancel`, `approval.respond`, `ask.respond`, `queue.li
   anchored `DropdownMenu` с **Copy**, **Quote** (optional `onQuote`), **Fork from message** и
   **Roll back to here**; Copy/Quote работают локально, Fork/Roll back — реализованные
   backend-команды (`session.fork`/`session.rewind`; rewind с подтверждением усекает журнал).
-  (свёрнут до 64dp / развёрнут до 280dp, внутренний `verticalScroll`, автоскролл к последнему
+  (свёрнут до 64dp / развёрнут до 280dp — историческое v0, цель 300dp; внутренний `verticalScroll`, автоскролл к последнему
   reasoning при стриме) и не рисует пустые tool-call-only assistant сообщения. В `agent-app`
   время и токены вынесены в `ChatTurnFooter`: один footer на turn после завершения активного
   turn (время старта + длительность, агрегированные in/out/cache read/write, `—` при
@@ -2750,6 +2756,40 @@ UI (chat-ui, этот батч + хвосты прошлого):
   `52000308009`); APK `~/apk/agent-76021cbe/agent-app-release.apk`
   (55,008,601 B, sha256
   `d4891f424c8084902f83763f8907bff158ed03e3b444534db545eb0309752c35`).
+
+- **2026-12-27 (PR 2.3 local + решения до merge).** Локально на `main`:
+  `atomic_write` (`2cf4825d`/`7247eb86`), PR 2.3 engine v1
+  (`bd3870a9`), OMP-compatible xxh32 + rollback POSIX mode
+  (`d444a7206f`), UI hashline test (`c9a759b8c5`), docs sync
+  (`38cd293c87`, `fc3235fdbd`, `a6053eae3c`); review/push pending.
+  Reuse-First Gate применён и зафиксирован как постоянное правило
+  Waves 2–4 (>150 LOC): перед нетривиальной подсистемой проверять
+  готовый Rust-крейт/модуль OMP и чистые алгоритмы `crates/pi-agent`,
+  MIT/совместимый донор вендорить/портировать с тестами, с нуля — только
+  по доказанной несовместимости с явным согласованием. Решение по
+  hashline — Option B, полный порт OMP TS `@oh-my-pi/hashline` 18.1.5
+  (`omp2` — refinement cross-check; официальный OMP `v19.8.14`
+  `b5d5c078…` — Rust-rewrite reference) в `edit_core`: payload BOM
+  strip, single-pass `stripHashlinePrefixes`, lenient parser, 40-line/
+  512-column seen-line guard, block ops через одобренную зависимость
+  `pi-ast` (`pi_ast::block::block_range_at`), recovery remap,
+  per-session clipboard-регистры, stale-tag diagnostics, upstream
+  vectors; v1 `PUT >0` удалён (`<1` head); `enforce_seen_lines=true`
+  fail-closed явной ошибкой до PR 2.5; `edit_variants` — до паритета с
+  донором; атрибуция — root LICENSE (три держателя MIT) + per-file
+  headers + `THIRD-PARTY-NOTICES.txt`. UI polish 2026-12-27 (все четыре
+  угла Output/Diff 8dp + padding 10×8dp, `BlockMaxHeight=300dp`, Read
+  viewer всегда + overflow для остальных с badge backdrop, заголовки без
+  двоеточия, `xd resolve`/`xd reject`, unified display names, plain
+  write + line count, staged chip вместо output-рейла, без оранжевой
+  полосы, compact gutter `+N`/`-N`, two-column grep/AstGrep, segment
+  ellipsis, mono 11.5–12sp/16.5sp, Thinking italic muted, facts после
+  args, dedupe AstEdit stats, sync-icon без overlap, Markdown prose
+  non-bold + inline-code pills, expanded Input wrap, gap 6dp,
+  стабильный contentPadding/FAB) — in progress одним агентским
+  проходом, не landed. Детали: `status/omp-hashline-reuse-decision.md`,
+  `status/unified-continuation-plan.md`,
+  `status/chat-containers-unification.md` §1, `status/pr15-pr23-implementation-summary.md`.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

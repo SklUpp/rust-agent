@@ -68,7 +68,10 @@ domain: core
   скролл в тул-контейнерах, горизонтальный скролл — только у
   специальных блоков ответов агента), «Акценты карточек по смыслу:
   running = primary…» действует только вне §18 (pending — dim,
-  failed/interrupted/benign-skip — красный контур, без stop/status-текста
-  в карточке). Остальные правила этого файла (токены/типографика/
-  форматтеры, backend, usage-семантика, reductor/saver, review-before-push)
-  действуют без изменений; история выше не переписывается.
+  failed/interrupted/benign-skip — прямой красный рельс + красный
+  title/icon в flat-модели, без stop/status-текста в карточке; прежний
+  «красный контур» superseded; см. polish-блок §1/D-UI-11 в
+  `chat-containers-unification.md`). Остальные правила этого файла
+  (токены/типографика/форматтеры, backend, usage-семантика,
+  reductor/saver, review-before-push) действуют без изменений; история
+  выше не переписывается.

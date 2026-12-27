@@ -14,6 +14,13 @@ Finding sources: [review-registry.md](review-registry.md),
 `decomposition-optimization-plan.md` (архив вне git).
 Small/medium fixes run as stream 0 and must not overlap files with the packages below.
 
+**Статус (2026-12-27, указатель):** PR 2.3 v1 приземлён локально
+(`bd3870a9`/`d444a7206f`/`c9a759b8c5`), review/push pending; полный
+порт hashline OMP TS 18.1.5 (Option B, `pi-ast`) и UI polish 2026-12-27
+— in progress, не landed. См. `omp-hashline-reuse-decision.md`,
+`unified-continuation-plan.md`, `chat-containers-unification.md` §1.
+Утверждения ниже на 2026-12-26 — исторический снимок плана.
+
 **Статус исполнения (2026-12-26, HEAD `171dadd7` + docs):** Gate 0, Wave A
 (A0–A7), B1/B2/B3, C1a–C1d, C2/C3/C4/C5/C6/C7 Slice A и C8/L11a (включая
 аудит `eval_kernel` dead helpers) закрыты и записаны в

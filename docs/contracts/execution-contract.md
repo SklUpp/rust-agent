@@ -11,7 +11,7 @@ domain: runtime
 
 Статус (2026-12-27): историческая основа (D23/D26/D29/D38/D39/D44/D47/D59/D67/D68/D76/D80–D82; исследования execution/shared-fs от 2026-11-06) сохранена как справочная. Для активного Android-контура rust-agent раздел «Протокол движка и встроенные инструменты (фактическая поверхность)» ниже — действующий контракт, подтверждаемый кодом и `scripts/enumerate-contracts.py --check`; legacy-реализация заморожена. Формулировки «предложение на согласование» относятся только к историческим частям, не к фактическим таблицам активного контура.
 
-**Целевой слой 2026-11-29:** при запуске/восстановлении работа автоматически не начинается и не продолжается; восстанавливается только сохранённое состояние (запросы, сообщения, tool calls, результаты). Отсутствующие данные не выдумываются; специальный пользовательский статус «исход неизвестен» не вводится; уже выполненные инструменты не запускаются повторно. Низкоуровневые `StoreError`/MCP/process `UnknownOutcome` — отдельные факты слоёв, не тождественные целевому восстановлению (`agent-omp-discussion-2026-11-29.md:100-101`). Пункты контракта ниже, ссылающиеся на D47, исторические; контракт не считать действующим target без отдельного согласования.
+**Целевой слой 2026-11-29:** при запуске/восстановлении работа автоматически не начинается и не продолжается; восстанавливается только сохранённое состояние (запросы, сообщения, tool calls, результаты). Отсутствующие данные не выдумываются; специальный пользовательский статус «исход неизвестен» не вводится; уже выполненные инструменты не запускаются повторно. Низкоуровневые `StoreError`/MCP/process `UnknownOutcome` — отдельные факты слоёв, не тождественные целевому восстановлению (`omp-discussion-2026-11-29.md:100-101`). Пункты контракта ниже, ссылающиеся на D47, исторические; контракт не считать действующим target без отдельного согласования.
 
 ## Назначение
 
@@ -51,7 +51,7 @@ Bashkit может выполнить встроенный участок, но 
 
 Writer ownership координируется между runtime-процессами, не только mutex одного процесса. Каноническая идентичность workspace должна переживать aliases; механизм lease/recovery не выбран. Неизолированный read других проектов разрешён, write — нет без соответствующего владения. Внешние редакторы могут менять файлы независимо: lease не даёт право затирать такие изменения.
 
-Edit, formatter и merge используют один контракт версии и записи. Hashline 16-bit tag не служит строгим version token. Проверка версии до staging не является атомарным compare-and-swap. Multi-file операция не обещает транзакцию: preflight плюс результат каждой записи, частичный эффект явно сообщается.
+Edit, formatter и merge используют один контракт версии и записи. Hashline 16-bit tag не служит строгим version token. В `VirtualWorkspace` commit перечитывает целевую версию непосредственно перед заменой (expected-bytes compare-and-swap на уровне файла); это не даёт транзакции на весь multi-file набор. Multi-file операция не обещает атомарность: prepare-all + последовательный commit с compensating rollback; частичный эффект (включая `rolledBack`/`notRolledBack`) явно сообщается.
 
 Изолированная задача использует snapshot фактических файлов, не обязательный HEAD/index. Integration использует base/current target/worker result, проверяет версию target перед применением и ограничивает recompute. Неразрешённый конфликт сохраняет варианты и владельца ожидания, не делает ours/theirs автоматически. Правки конфликта не становятся новой базой без явного контракта recheck.
 
@@ -104,7 +104,7 @@ Edit, formatter и merge используют один контракт верс
 |---|---|
 | `read` | Чтение UTF-8 файла внутри workspace |
 | `write` | Атомарная запись UTF-8 файла внутри workspace; перед записью (кроме `xd://`-ветки) снимает скопированные моделью hashline-префиксы `N|`/`N:` |
-| `edit` | Замена ровно одного вхождения старого текста в файле (или batch `edits[]`, prepare-all + compensating rollback); в режиме `EditMode::Hashline` принимает mode-gated `{input}` hashline v1 (`xxh32` tag, PUT/CUT/REM/MV), в остальных режимах `{input}` отклоняется; строго одна форма входа, closed schema |
+| `edit` | Замена ровно одного вхождения старого текста в файле (или batch `edits[]`, prepare-all + compensating rollback); в режиме `EditMode::Hashline` принимает mode-gated `{input}` hashline (полный порт OMP TS 18.1.5: `xxh32` tag, PUT/CUT/block/REM/MV, clipboard-регистры per-session, recovery, body-prefix stripping; `PUT >0` удалён, head — `<1`), в остальных режимах `{input}` отклоняется; строго одна форма входа, closed schema |
 | `apply_patch` | Вариация `edit` для multi-file патча (не отдельная система; в UI — `Edit` multi-file); канонический `{input}` + постоянный алиас `{patch}` (D6: ровно один ключ, оба даже равные — ошибка), envelope V4A (`*** Begin Patch`/Add/Update/Delete/Move/`*** End Patch`), prepare-all + compensating rollback |
 | `bash` | Shell-команда в workspace с лимитами вывода |
 | `glob` | Поиск файлов по glob-паттерну; `details.count`/`details.limit`, глобальный лимит по всем корням (`;`-список) |
@@ -126,11 +126,18 @@ Edit, formatter и merge используют один контракт верс
   commit failure has the batch details plus optional `rolledBack`/
   `notRolledBack`. Single replace prepare failure returns `Err` without
   details.
-- `edit` hashline (`{input}`, only in `EditMode::Hashline`): success has
-  `path`, `diff`, `perFileResults`, `applied`, `failed`, `mode: "hashline"`;
-  commit failure keeps that shape plus `rolledBack`/`notRolledBack`;
-  per-file entry is `{path, diff, op, isError, errorText}` with optional
-  `firstChangedLine`. Prepare failure returns `Err` without details.
+- `edit` hashline (`{input}`, only in `EditMode::Hashline`; full port of
+  fresh OMP TS `@oh-my-pi/hashline` 18.1.5 per
+  `status/omp-hashline-reuse-decision.md`, block ops via approved pure
+  workspace dep `pi-ast`): success has `path`, `diff`, `perFileResults`,
+  `applied`, `failed`, `mode: "hashline"`; commit failure keeps that
+  shape plus `rolledBack`/`notRolledBack`; per-file entry is `{path,
+  diff, op, isError, errorText}` with optional `firstChangedLine`.
+  Prepare failure returns `Err` without details. Payload BOM is
+  stripped; body rows are stripped single-pass per OMP TS; seen-line
+  guard (40 lines / 512 columns) is ported but `enforce_seen_lines=true`
+  returns an explicit fail-closed error until PR 2.5 snapshot-store
+  read-side wiring.
 - `apply_patch`: success has `path`, `diff` (aggregate), `files`,
   `perFileResults` (same per-file shape), `applied`, `failed`. Prepare
   failure has `path`/`diff: ""`/`files`/`perFileResults` up to the failing

@@ -21,12 +21,12 @@ closeout. Local reference checkout for `fastproot` development is
    current one is closed.
 2. Before each PR, verify the actual code of the touched files in the
    repository; do not rely on memory or old signatures.
-3. **CI is the first compiler:** locally in Termux run only light checks
-   (`rustfmt --check`, `ktlint`, `py_compile`,
-   `scripts/gen-protocol-dto.py --check`,
+3. **CI is the first compiler:** no local `cargo`/`gradle`/`kotlinc`
+   builds on Termux. Locally run only light checks (nightly
+   `rustfmt` parse/`--check`, `ktlint`, python XML check,
+   `py_compile`, `scripts/gen-protocol-dto.py --check`,
    `scripts/enumerate-contracts.py --check`,
-   `.github/scripts/check-docs.py`, `git diff --check`). Do not run local
-   heavy `cargo`/`gradlew`/`kotlinc` builds.
+   `.github/scripts/check-docs.py`, `git diff --check`).
 4. **Review before push:** double pass (first compile/API/contracts,
    explicitly verifying platform `#[cfg(unix)]`/`#[cfg(target_os = "android")]`
    imports and feature gates; then behavior/edges/security); fixes are
@@ -49,6 +49,25 @@ closeout. Local reference checkout for `fastproot` development is
    the app.
 8. Do not re-ask fixed product decisions below. Stop and ask the user
    **only** on a real blocker or code conflict.
+9. **Reuse-First Gate (Waves 2–4) — mandatory, permanent:** for every
+   subsystem larger than ~150 LOC — including `edit`/diff,
+   HTML→Markdown, compaction, the MCP client, SQLite/FTS memory, the
+   NDJSON Python bridge, and skills/frontmatter:
+   1. Check first for a reusable donor: fresh OMP TypeScript
+      sources (hashline authority: `@oh-my-pi/hashline` 18.1.5) and
+      pure algorithms already in-tree in `crates/pi-agent`
+      (secondary reference; official 19.8.14 Rust-rewrite checkout
+      where relevant).
+   2. If a donor is MIT-licensed or otherwise
+      dependency/license-compatible, vendor or port the module
+      together with its tests, adapting only our port (our seams,
+      crate boundaries, and error shapes) — do not re-invent the
+      algorithm.
+   3. Write from scratch only when there is no donor, or a donor is
+      proven incompatible (license, dependency closure, seam, or
+      platform cost), **and** the user explicitly agrees before
+      coding starts. Record the check, the donor accepted/rejected,
+      and the reason in the plan/status before implementation.
 
 ## Fixed product and architectural decisions (do not change)
 
@@ -62,6 +81,44 @@ closeout. Local reference checkout for `fastproot` development is
   FNV-1a to OMP parity), `enforce_seen_lines = false`; `openCodeKey` from
   `RouterScreen` into the OpenCode Go CPA plugin; `AskQuestion.hint` in the
   schema.
+- **UI polish target (2026-12-27, supersedes conflicting UI details in
+  `status/chat-containers-unification.md`; all in one pass):**
+  Output/Diff containers use `RoundedCornerShape(8.dp)` on all four
+  corners with symmetric padding (10dp horizontal, 8dp vertical);
+  `BlockMaxHeight=300dp`; shorter expandable-tool body rail via
+  vertical inset; no orange left stripe in output (standard green/red
+  diff only); staged `ast_edit` is a header chip (`+N/-M` on neutral
+  surface with warning stripe), no duplicate gray/yellow output rail;
+  normal `write` shows plain content and written line count after the
+  file path, never a diff; tool headers have no trailing colon; display
+  names are unified (`Web search`, `AST grep`, `AST edit`, etc.);
+  `xd://resolve`/`xd://reject` display as `xd resolve`/`xd reject`
+  according to the call (resolve shows applied paths, reject shows no
+  target/status); facts follow arguments (Bash duration after command);
+  single-file `ast_edit` stats are not duplicated; viewer `[↗]` shows
+  for Read external-open and on overflow for other tools, with a
+  compact backdrop badge; expanded Input wraps full width (no
+  `maxLines=1`); 6dp gap between Input and Output; reduced header
+  bottom padding while keeping a 48dp touch target; Thinking title and
+  preview italic and muted; Markdown prose body is not bold and
+  inline-code uses padded rounded pills; compact diff gutter (`+N`/`-N`
+  without `|`), two-column grep/AstGrep continuation alignment,
+  segment-based `/` path ellipsis, mono 11.5–12sp/16.5sp; footer sync
+  icon in its own slot (no overlap on model text); stable bottom
+  content padding (no state-dependent oscillation) and a jump-to-latest
+  FAB that never covers content. Additional 2026-12-27 decisions
+  (same UI batch, in progress): status-bar height/model tap target
+  enlarged (`ChatStatusBarMinHeight=40dp`, touch 36dp); custom wave-dot
+  status animation replaced by standard MD3
+  `CircularProgressIndicator` (16dp, 2dp stroke) while Working/static
+  ready dot; model-picker top overscroll guard (a thoughtless upward
+  scroll at list top must not dismiss/hide the models sheet); streaming
+  timeline removes the block above streaming text and moves the
+  streaming indicator below the building elements (action list/thinking)
+  so streaming text is not pushed under the top block and does not
+  jump/re-focus to the bottom at end-of-stream; FAB overlap needs
+  dedicated APK QA. Implementation in progress via UI agent;
+  `chat-containers-unification.md` is the normative detail record.
 - **Crate boundaries (violation = PR rejection):**
   - `aragent-engine` — 100% portable core: **zero** dependencies on
     Android, JNI, HTTP/`reqwest`, SQLite, `fastproot`, or legacy
@@ -93,6 +150,19 @@ closeout. Local reference checkout for `fastproot` development is
     `Hashline` (`[path#TAG]` + `N:` + `SnapshotStore`,
     `enforce_seen_lines = false` by default). `WriteTool` must strip
     copied hashline prefixes (`stripHashlinePrefixes`).
+  - **Hashline reuse (2026-12-27, Option B full port):** port all
+    donor edge cases/logic from fresh OMP TS 18.1.5 into `edit_core`
+    (payload BOM strip, single-pass body-row `stripHashlinePrefixes`,
+    lenient parser, 40-line/512-column seen-line guard, block ops via
+    approved `pi-ast` dependency with real
+    `pi_ast::block::block_range_at`, recovery remap, per-session
+    clipboard registers, stale-tag diagnostics, upstream test
+    vectors; v1 `PUT >0` removed for `<1` head; `edit_variants`
+    divergences closed to parity). `omp-edit` dependency rejected.
+    Seen-line wiring is PR 2.5; until then `enforce_seen_lines=true`
+    is an explicit fail-closed error. Status: in progress, review
+    pending — not landed. Record:
+    `docs/status/omp-hashline-reuse-decision.md`.
 - **Unified layered hook system (`HookPipeline` in `aragent-engine`):**
   - **L0 Observer** (`on_turn_start`, `on_turn_end`, `on_tool_result`);
     **L1 Mutator** (`before_model_call`, `before_tool_call -> args`,
@@ -126,6 +196,31 @@ closeout. Local reference checkout for `fastproot` development is
   and skills; smooth
   Markdown/code streaming with auto-scroll detachment, diff/artifact
   viewer, context/cost indicator, session/project export.
+- **Chat UI polish (user decisions 2026-12-27; target, implementation
+  in progress in one agent-executed pass — not asserted landed):**
+  Output/Diff containers use `RoundedCornerShape(8.dp)` on all four
+  corners with symmetric padding (10dp horizontal, 8dp vertical) and
+  `BlockMaxHeight = 300dp`; left body rail shorter via vertical inset;
+  viewer `[↗]` shows for Read (external open) and on overflow for other
+  tools, with badge backdrop; no trailing colon in Write/AstEdit/other
+  headers (`Write path`, `xd resolve path`/`xd reject`); unified
+  display names (`Web search`, `AST grep`, `AST edit`, ...);
+  `xd://resolve` shows applied paths, `xd://reject` no target/status;
+  staged `ast_edit` uses a staged chip in the header with no duplicate
+  gray/yellow output rail; normal write shows plain content + written
+  line count after the path, never a diff; no orange left stripe in
+  output (standard green/red diff only); compact diff gutter
+  (`+N`/`-N` without `|`); two-column grep/AstGrep continuation
+  alignment; segment-based `/` path ellipsis; mono 11.5-12sp/16.5sp;
+  Thinking italic muted; facts after args (no speed-before-command);
+  no sync-icon overlap on footer model text; expanded Input wraps
+  full width (no `maxLines = 1`); Markdown prose non-bold body with
+  padded rounded inline-code pills; stable bottom `contentPadding`
+  (no state-dependent oscillation) and FAB not covering content;
+  6dp input-output gap; reduced excess header bottom padding with
+  touch target retained; single-file AstEdit stats deduped. Normative
+  detail: `docs/status/chat-containers-unification.md` §1
+  (2026-12-27 polish block supersedes conflicting older values).
 - **Background, network, and Android:**
   - Persistent FGS notification + `PARTIAL_WAKE_LOCK` (with safety timeout
     and guaranteed release) + interactive `ApprovalRequested`
@@ -300,6 +395,73 @@ every PR. Placeholder `.fp-*` names written as `.fp-rt-*`, `.fp-cfg-*`,
     Hashline `ToolPresentationTest` patch re-applied and exercised in CI
     (unstaged copy was removed from `main` on 2026-12-27 to keep the tree
     clean; patch saved at `~/tmp/pr23-hashline-toolpresentation-test.patch`).
+  - **OMP hashline reuse decision (2026-12-27, Reuse-First Gate;
+    revised same day — authoritative): Option B, full port.**
+    Port clean hashline sources + tests into `edit_core`,
+    adapting only our port; do not depend on or vendor `omp-edit`
+    as-is (Option A rejected: `omp-ast`/`omp-walker`/`omp-core`
+    closure with ~55 tree-sitter grammars, sync
+    `FileSource`/`EditWriter` vs async
+    `Workspace`/`BoundedFile` seam mismatch).
+    **Donor authority is fresh OMP TypeScript:** verify logic
+    against `@oh-my-pi/hashline` 18.1.5 sources in
+    `~/tmp/omp-ts-hashline-18.1.5/package/src` and the upstream
+    test suite in `~/omp-work/packages/hashline/test/`.
+    `~/tmp/omp2-blyzer` (`c2ebfb06`) is a refinement cross-check
+    only; official OMP `v19.8.14` tag commit `b5d5c078…`
+    (`3766207235…` was a mis-cited catalog-PR merge) is available
+    via `~/tmp/omp-ts-19.8.14` as a Rust-rewrite reference
+    (`packages/hashline` removed there). Official fresh upstream
+    `main` `a5437f9f…` (2026-12-27) is checked out at
+    `~/tmp/omp-ts-upstream`; refresh diff shows `hashline/**`
+    byte-identical to 19.8.14 (only `sloppy` changed), and npm
+    `@oh-my-pi/hashline` latest remains 18.1.5. Pure in-tree
+    `crates/pi-agent` algorithms are a secondary reference only
+    (earlier primary-donor choice superseded; `crates/pi-agent`
+    stays frozen and must not become an `aragent-engine`
+    dependency). **Full port scope (all donor edge cases/logic):**
+    payload BOM strip; body-row `stripHashlinePrefixes`
+    single-pass semantics; shallow/lenient parser; 40-line /
+    512-column seen-line guard; block ops; recovery remap;
+    clipboard (named registers persist per session); stale-tag
+    diagnostics; upstream test vectors. Self-written v1
+    `PUT >0` is removed (not in OMP TS; use `<1` head per TS).
+    `edit_variants` fuzzy/parser/CAS divergences from the donor
+    are closed to parity, not kept as silent gaps. **Block ops:**
+    user approved adding the `pi-ast` workspace dependency to
+    `aragent-engine` (pure MIT, already in repo, no legacy runtime
+    deps); `block.rs` uses real `pi_ast::block::block_range_at` —
+    no stub/fail-closed block resolution. **`pi-ast` features
+    (documented 2026-12-27):** `aragent-engine` uses
+    `default-features = false, features = ["core-grammars"]` (12
+    languages, same as `pi-agent`); `aragent-android` additively
+    enables `android-grammars` (core + Kotlin/Java = 14 in APK);
+    `full-grammars` (~54 langs) is desktop `arag` opt-in only, not
+    default engine/APK; `SupportLang::is_available()` guards
+    compiled-out variants (donor unresolved degradation, no panic).
+    **Clipboard:** exact OMP TS semantics — named `@name` registers
+    persist across edit batches per session (engine-owned),
+    anonymous `lines` batch-local, fork/commit only named, empty
+    named gap warns/no-op, empty named span errors, anonymous empty
+    errors, multiple unlabeled CUTs before paste ambiguous, name
+    `[A-Za-z0-9_-]` 1–64 chars, colon on register PUT rejected,
+    block CUT/PUT via `N*`, warnings surfaced. **Landing shift:**
+    full TS parity with warnings surfaced — `repairReplacementIndentation`
+    + `repairAfterInsertLandings` (outward after-insert, inward for
+    block-lowered inserts, opener-escape via approved `pi-ast`
+    syntax probe, respect `targetedLines`, comparable indent only,
+    pure-closer depth-neutral, tabs/spaces incompatible, blanks
+    skipped); no silent pure-text subset. **Seen-lines:**
+    snapshot-store read-side wiring is PR 2.5; until then
+    `enforce_seen_lines=true` returns an explicit error
+    (fail closed, no silent degradation). Attribution: root
+    `LICENSE` three-holder MIT (Mario Zechner, Can Bölük,
+    Stencil Labs) — not the src slice's Stencil-only `LICENSE`;
+    per-file headers in ported `edit_core` files + explicit
+    `THIRD-PARTY-NOTICES.txt` entry with the port.
+    **Status: full port in progress, review pending — not landed**
+    (committed v1 above is not the full port). Full record:
+    `docs/status/omp-hashline-reuse-decision.md`.
 - **PR 2.4 (`StagingStore` D7 + `compaction.rs` + Retry/Stream Rules):**
   - `StagingStore` (`StagedBatch`, `generation`, cap 4, strict
     stop-on-stale D7 before the first write, symmetric JSON `reject`, real
@@ -470,6 +632,8 @@ every PR. Placeholder `.fp-*` names written as `.fp-rt-*`, `.fp-cfg-*`,
   - Export session (Markdown/JSONL) and project (tar/zip).
 
 ## Mandatory gates after every PR
+> Gates run in CI (CI is the first compiler); locally on Termux only
+> the light checks of rule 3 — no local cargo/gradle/kotlinc builds.
 
 1. `cargo fmt --check` and `cargo clippy --workspace --all-targets`
    (including Android features).
@@ -537,4 +701,90 @@ every PR. Placeholder `.fp-*` names written as `.fp-rt-*`, `.fp-cfg-*`,
     workspace dependency) + original POSIX mode restore on rollback via
     `Workspace::file_mode`/`write_text_with_mode` with tests.
   - `c9a759b8c5`: chat-ui hashline `edit` presentation regression test.
+  - Reuse-First Gate applied (2026-12-27, revised same day): PR 2.3
+    hashline proceeds by **Option B full port** into `edit_core` —
+    fresh OMP TS 18.1.5 (`~/tmp/omp-ts-hashline-18.1.5/package/src` +
+    `~/omp-work/packages/hashline/test/`) is the donor authority,
+    `~/tmp/omp2-blyzer` cross-check only, official 19.8.14 via
+    `~/tmp/omp-ts-19.8.14` Rust-rewrite reference; `omp-edit`
+    dependency rejected. Full scope: payload BOM strip, single-pass
+    `stripHashlinePrefixes`, lenient parser, block ops via approved
+    `pi-ast` dependency (real `pi_ast::block::block_range_at`, no
+    stub), recovery remap, per-session clipboard, stale-tag
+    diagnostics, upstream vectors; v1 `PUT >0` removed (`<1` head);
+    `edit_variants` divergences closed to parity. Seen-line wiring
+    remains PR 2.5 (explicit fail-closed error until then).
+    Attribution: root three-holder MIT `LICENSE` + per-file headers
+    + `THIRD-PARTY-NOTICES.txt` entry with the port. **Status: full
+    port in progress in the working tree, review pending — not
+    landed** (the committed v1 items above are not the full port).
 - Local `fastproot` reference checkout: `~/tmp/fastproot` (not vendored).
+
+## 2026-12-27 worktree batch (uncommitted; review/CI pending)
+
+This is a status snapshot of uncommitted worktree changes on top of
+`main` HEAD `6980bb0c` (PR 2.3 v1 commits). Nothing in this section
+is claimed committed, pushed, landed, built or device-verified.
+
+- **OMP upstream refresh:** official `can1357/oh-my-pi` `main`
+  `a5437f9f4403f4ea4347352bea1a2b22e7a82cd5` fetched to
+  `~/tmp/omp-ts-upstream` (partial clone, `--no-checkout`); official
+  tag `v19.8.14` is commit `b5d5c0788df0edc83b960a1765eae2158de9b53e`
+  (fetched to `~/tmp/omp-ts-19.8.14`; previous `3766207235…` was a
+  mis-cited catalog-PR merge). Diff `v19.8.14..main` inside edit
+  changes only `modes/sloppy/{apply.rs,tests}`; all 16
+  `modes/hashline/**` files are byte-identical. TS `@oh-my-pi/hashline`
+  npm latest remains 18.1.5; 18.0.9→18.1.5 TS `src/` is logic-identical
+  (only package metadata/tooling changed). `edit_variants` Rust
+  sources (`text.rs`, `fuzzy.rs`, `modes/{replace,patch,apply_patch}.rs`)
+  are also byte-identical between v19.8.14 and main. Full evidence:
+  `~/tmp/scout-omp-ts-version-diff-2026-12-27.md`.
+- **PR 2.3 full hashline port + edit_variants parity (in progress):**
+  self-written `edit_core/hashline.rs` replaced by 11-file
+  `edit_core/hashline/**` + `fixtures/parity.json` (33 cases) and
+  harness; `pi-ast` approved dependency (`core-grammars`),
+  single-pass prefix stripping, read-elision banner handling,
+  clipboard per-session + post-commit timing, boundary repair,
+  landing-shift warnings, recovery, block ops via
+  `pi_ast::block::block_range_at`, `PUT >0` rejected (`<1` head),
+  seen-lines fail-closed until PR 2.5; `edit_variants` updated to
+  upstream placement/parser/indent semantics. Detailed status and
+  skipped cases: `status/omp-hashline-reuse-decision.md` §6.
+  Independent review pending (a fresh reviewer was dispatched; no
+  verdict recorded); no cargo/gradle builds locally.
+- **CPA v8.1.38 + router token/model refresh (in progress):**
+  CLIProxyAPI requirement bumped `v8.1.17` → `v8.1.38` with go.sum
+  and `prepare-cpa.sh` updated; all 6 Android patches apply cleanly;
+  `moego` indirect bumped `alpha.5` → `alpha.6`. Scout report
+  (`~/tmp/scout-cpa-update-2026-12-27.md`) verified no patch content
+  change needed; `convertModelToMap("openai")` still does not emit
+  `cost`/`thinking`/`reasoning`/`modalities` (PR 4.1 dependency).
+  Router worktree fixes model refresh/retry and SSE token usage
+  normalization; independent review returned CHANGES with 2 open P2
+  findings (see `status/router-cpa-update-2026-12-27.md`). Needs Go
+  tidy/plugin rebuild/android compile+smoke and reviewer re-check.
+- **UI polish + streaming/model-picker/status-bar fixes (in progress):**
+  UI agent applied the D-UI-11 checklist plus review fixes; a second
+  delta adds MD3 status spinner, model-picker top-overscroll guard,
+  taller status bar/model tap target, streaming block ordering and
+  end-of-stream scroll stability. Ktlint/diff-check on touched files
+  reported clean at last check; Android unit tests, Compose UI tests
+  and device/APK QA remain CI/device work. APK QA checklist in
+  `status/chat-containers-unification.md`.
+- **Subagent portability research (no code):** recommendation B —
+  pull forward only an `ArtifactStore` port + read-only `TaskTool`
+  core after Wave 2, keep full PR 4.7 after 4.1–4.6; port only small
+  pure OMP algorithms, reject wholesale `pi-agent`/Bun supervisor
+  closures. Details: `status/subagent-portability-analysis.md`.
+- **File/language icons research (no code):** OMP TS uses text-glyph
+  language mapping; recommended Option A — OMP detection semantics
+  (special names/case/final extension/default/directory) plus a
+  vendored generated subset of MIT Material Icon Theme (pin version,
+  MIT notice; avoid vscode-icons CC BY-SA artwork). Details:
+  `status/file-icons-research.md`.
+- **Local checks for this batch:** `python3 .github/scripts/
+  check-docs.py`, `git diff --check`, nightly `rustfmt --check`/parse
+  on touched Rust files, `ktlint` on touched Kotlin files, JSON
+  fixture/schema validation, XML resource parse. No local
+  cargo/gradle/kotlinc/Go build tests; CI remains the first compiler
+  and no APK was downloaded/verified for this batch.
