@@ -518,6 +518,16 @@ exports paths only, never credentials; `find` tool (Wave 4, PR 4.2).
 
 #### Post-Wave-2 Audit PR (immediately after PR 2.5)
 
+**Status: CLOSED (`9e2a0891..848abaec`, incl. review fixes `18f5427c`,
+CI fixes `33fd0e00`, `output_modalities` passthrough `848abaec`).**
+Fresh reviewer `RevPostWave2`: REQUEST-CHANGES → fixes → APPROVE-WITH-NITS.
+Verified on green CI run `52158757306` (`848abaec`, all 10 jobs success;
+detekt gated via `.github/detekt-baseline.xml`), APK
+`~/apk/agent-848abaec/agent-app-release.apk` (62,849,700 bytes, sha256
+`9584ce3b182df6c9c861dec87eadecac29bd6c0fb88158a405fb47480f59da43`).
+Device-pending (not code): CPA live smoke (`model(level)`/`usage`) and
+PSS measurement on a 4 GB device — do not touch GOMEMLIMIT before PSS.
+
 - Convert `ValidatedCall` (`ports.rs:1079-1126`) to typed `ParsedArgs`
   (remove duplicate `Value` parsing in
   `write`/`edit`/`apply_patch`/`bash`/`read`/`ast_edit`/`ask`) and
@@ -674,11 +684,22 @@ algorithms over `SessionActor`.
 - Phase 0 Plan Sync: this document and the v19.8.14 SHA/status note
   in `docs/status/omp-hashline-reuse-decision.md` were committed as
   the plan-sync baseline (`571bae1a`).
-- PR 2.4: review-approved `cb93ba5d..665ef4ecee` (hooks/TTSR/
-  StagingStore/compaction/hashline tails + integration fixes).
-- PR 2.5: implemented `631e69ba..80c6350e`; all package reviews
-  APPROVED (gix prerequisite `b1543585`); **exact-SHA CI pending on
-  HEAD — record run-id + APK `.sha256` here at closeout**. Undo-log
-  outside Git and network-git via ELF deferred (PR 2.5 status).
-- Next step: green exact-SHA CI + APK `.sha256` verification
-  (section III), then Post-Wave-2 Audit PR below.
+- PR 2.4: CLOSED `cb93ba5d..665ef4ecee` (hooks/TTSR/StagingStore/
+  compaction/hashline tails + integration fixes); verified on combined
+  green CI `52121037351` (`32801670`).
+- PR 2.5: CLOSED `631e69ba..80c6350e` + CI/CSPRNG fixes
+  `8c00d5d3..32801670`; verified on green CI `52121037351` (`32801670`,
+  APK sha256 `573d95a97bfc9f5389634e02132130f4c69139be5d9c1e155ed493f584ec81ff`).
+  Undo-log outside Git and network-git via ELF deferred (PR 2.5 status).
+- Post-Wave-2 Audit PR: CLOSED `9e2a0891..848abaec`; verified on green
+  CI `52158757306` (`848abaec`, APK `~/apk/agent-848abaec/`, sha256
+  `9584ce3b182df6c9c861dec87eadecac29bd6c0fb88158a405fb47480f59da43`).
+  Typed `ParsedArgs`, argument-aware policy, ask hardening, per-actor
+  registry, leak redaction, cancel propagation, minimizer, eval
+  decoupling, CPA 0006/0007 metadata, enumerate-contracts schema check,
+  gating lints (detekt baseline), flake hardening. Device-pending:
+  CPA live smoke + 4 GB PSS measurement.
+- Next step: PR 4.0 (Phase 2, early slice 4.7a) — `ArtifactStore` +
+  `OutputSink`, then `AgentRole` + read-only `TaskTool`; Reuse-First
+  Gate (OMP `tools/streaming-output.ts`, `pi-agent` `agent_output`/
+  `internal_urls_artifact`) before writing code.
