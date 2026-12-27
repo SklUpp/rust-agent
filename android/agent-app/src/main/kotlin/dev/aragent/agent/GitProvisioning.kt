@@ -66,8 +66,18 @@ internal object GitProvisioning {
         val httpsTarget = File(nativeDir, GIT_HTTPS_NAME).absolutePath
         return listOf(
             SymlinkSpec(File(binDir, "git").absolutePath, gitTarget),
+            SymlinkSpec(File(binDir, "git-upload-pack").absolutePath, gitTarget),
+            SymlinkSpec(File(binDir, "git-receive-pack").absolutePath, gitTarget),
+            SymlinkSpec(File(binDir, "git-pack-objects").absolutePath, gitTarget),
+            SymlinkSpec(File(binDir, "git-index-pack").absolutePath, gitTarget),
+            SymlinkSpec(File(binDir, "git-unpack-objects").absolutePath, gitTarget),
             SymlinkSpec(File(libexecDir, "git-remote-http").absolutePath, httpsTarget),
             SymlinkSpec(File(libexecDir, "git-remote-https").absolutePath, httpsTarget),
+            SymlinkSpec(File(libexecDir, "git-upload-pack").absolutePath, gitTarget),
+            SymlinkSpec(File(libexecDir, "git-receive-pack").absolutePath, gitTarget),
+            SymlinkSpec(File(libexecDir, "git-pack-objects").absolutePath, gitTarget),
+            SymlinkSpec(File(libexecDir, "git-index-pack").absolutePath, gitTarget),
+            SymlinkSpec(File(libexecDir, "git-unpack-objects").absolutePath, gitTarget),
         )
     }
 
@@ -203,7 +213,6 @@ internal object GitProvisioning {
             return false
         }
         val installed = runCatching {
-            caBundle.delete()
             if (!staging.renameTo(caBundle)) {
                 staging.copyTo(caBundle, overwrite = true)
                 staging.delete()

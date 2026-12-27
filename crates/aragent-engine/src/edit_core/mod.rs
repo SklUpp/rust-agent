@@ -280,10 +280,20 @@ pub(crate) fn publish_prepared_files(
 		match file.kind {
 			"delete" => invalidate_snapshot(store, root, &file.source_path),
 			"move" => {
-				if file.path != file.source_path {
-					invalidate_snapshot(store, root, &file.source_path);
+				let source_key = hashline::snapshot::snapshot_key(root, &file.source_path);
+				let dest_key = hashline::snapshot::snapshot_key(root, &file.path);
+				if dest_key != source_key {
+					store.relocate(&source_key, &dest_key);
+					let normalized = text::DecodedText::decode(&file.after)
+						.map(|decoded| decoded.to_lf_string())
+						.unwrap_or_else(|_| {
+							let (_, body) = hashline::hash::strip_bom(&file.after);
+							hashline::hash::normalize_to_lf(body)
+						});
+					store.record_with_raw(&dest_key, file.after.as_bytes(), &normalized, None);
+				} else {
+					publish_snapshot(store, root, &file.path, &file.after);
 				}
-				publish_snapshot(store, root, &file.path, &file.after);
 			},
 			_ => publish_snapshot(store, root, &file.path, &file.after),
 		}

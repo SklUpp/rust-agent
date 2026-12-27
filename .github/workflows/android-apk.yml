@@ -739,8 +739,8 @@ jobs:
           lines.append(read("target/about/curl-COPYING.txt"))
 
           rule(
-              f"Bundled Mbed TLS {git_mbedtls_version}: Apache-2.0 "
-              "(dual Apache-2.0 OR GPL-2.0-or-later; Apache-2.0 selected)"
+              f"Bundled Mbed TLS {git_mbedtls_version}: GPL-2.0-or-later "
+              "(dual Apache-2.0 OR GPL-2.0-or-later; GPL-2.0-or-later selected for GPLv2-only git)"
           )
           lines.append(read("target/about/mbedtls-LICENSE.txt"))
 
@@ -944,7 +944,7 @@ jobs:
           grep -q 'GNU GENERAL PUBLIC LICENSE' THIRD-PARTY-NOTICES.apk.txt
           grep -q "Bundled libcurl ${GIT_CURL_VERSION}: curl License" THIRD-PARTY-NOTICES.apk.txt
           grep -q 'COPYRIGHT AND PERMISSION NOTICE' THIRD-PARTY-NOTICES.apk.txt
-          grep -q "Bundled Mbed TLS ${GIT_MBEDTLS_VERSION}: Apache-2.0" THIRD-PARTY-NOTICES.apk.txt
+          grep -q "Bundled Mbed TLS ${GIT_MBEDTLS_VERSION}: GPL-2.0-or-later" THIRD-PARTY-NOTICES.apk.txt
           grep -q 'Apache License' THIRD-PARTY-NOTICES.apk.txt
           grep -q "Bundled zlib ${GIT_ZLIB_VERSION}: Zlib" THIRD-PARTY-NOTICES.apk.txt
           grep -q 'Jean-loup Gailly' THIRD-PARTY-NOTICES.apk.txt

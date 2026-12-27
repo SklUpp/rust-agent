@@ -364,6 +364,15 @@ fn emitted_whole_lines(full: &str, truncated_out: &str, truncated: bool) -> usiz
 }
 
 fn record_read_snapshot(ctx: &ToolContext<'_>, snapshot: &PendingSnapshot, seen: &[u32]) {
+	// `0` is the donor NO_FULL_LINE sentinel: provenance present but no
+	// source line fully displayed. Recording `Some(&[])` would collapse
+	// to `None`, which the seen guard treats as unrestricted.
+	let sentinel = [0u32];
+	let seen = if seen.is_empty() && !snapshot.normalized.is_empty() {
+		&sentinel
+	} else {
+		seen
+	};
 	ctx.snapshots.record_with_raw(
 		&snapshot.key,
 		snapshot.raw.as_bytes(),
@@ -1092,8 +1101,9 @@ mod tests {
 		let b_snapshot = ctx.snapshots.head("b.txt").expect("b snapshot");
 		assert_eq!(b_snapshot.raw_bytes(), Some(b"alpha\nbeta\n".as_slice()));
 		assert_eq!(
-			b_snapshot.seen_lines, None,
-			"only b's header was emitted, so no source line is seen"
+			b_snapshot.seen_lines.expect("seen").ranges(),
+			&[(0, 0)],
+			"only b's header was emitted: NO_FULL_LINE sentinel, no source line seen"
 		);
 	}
 

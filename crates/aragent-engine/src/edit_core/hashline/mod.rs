@@ -10,13 +10,11 @@
 //! Block-anchor resolution and the syntax probe run through `pi-ast`
 //! with core grammars (languages without a compiled grammar degrade
 //! via the donor unresolved paths; see `block` and `syntax`).
-//! Seen-line enforcement fails closed (`ErrorCode::Unavailable`)
-//! until the PR 2.5 read-side snapshot store is wired through
-//! `EditEngine`/`ToolContext` — the pure guard
-//! ([`assert_seen_lines`]) and recovery remap
-//! ([`recovery::try_recover`]) are already wired against an
-//! `Option<&SnapshotStore>` seam, and `enforce_seen_lines` stays
-//! opt-in (`false` by default). Named clipboard registers persist
+//! Seen-line enforcement is wired through the session snapshot
+//! store (`ToolContext`/`EditEngine`, PR 2.5 WP-1b): reads mint
+//! provenance, edits fail closed (`ErrorCode::Unavailable`) for
+//! unrecorded lines when `enforce_seen_lines` is on (opt-in,
+//! `false` by default). Named clipboard registers persist
 //! per session (`ToolContext` map, cleared on rewind); the
 //! anonymous register is batch-local. Written text preserves the
 //! file's BOM and detected dominant line ending (donor behavior); a

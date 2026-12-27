@@ -4,6 +4,9 @@
 .env.*
 *.key
 *.pem
+/android/agent-app/src/main/jniLibs/arm64-v8a/libaragent_git.so
+/android/agent-app/src/main/jniLibs/arm64-v8a/libaragent_git_https.so
+/.cache/native-git/
 credentials.json
 .graphtrail/
 .codegraph/

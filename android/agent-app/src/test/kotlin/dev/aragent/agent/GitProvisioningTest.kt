@@ -27,12 +27,22 @@ class GitProvisioningTest {
         val files = "/data/user/0/dev.aragent.agent/files"
         val nativeLib = "/data/app/dev.aragent.agent/lib/arm64"
         val links = GitProvisioning.symlinks(files, nativeLib)
-        assertEquals(3, links.size)
+        assertEquals(13, links.size)
         assertEquals(
             mapOf(
                 "$files/bin/git" to "$nativeLib/libaragent_git.so",
+                "$files/bin/git-upload-pack" to "$nativeLib/libaragent_git.so",
+                "$files/bin/git-receive-pack" to "$nativeLib/libaragent_git.so",
+                "$files/bin/git-pack-objects" to "$nativeLib/libaragent_git.so",
+                "$files/bin/git-index-pack" to "$nativeLib/libaragent_git.so",
+                "$files/bin/git-unpack-objects" to "$nativeLib/libaragent_git.so",
                 "$files/libexec/git-core/git-remote-http" to "$nativeLib/libaragent_git_https.so",
                 "$files/libexec/git-core/git-remote-https" to "$nativeLib/libaragent_git_https.so",
+                "$files/libexec/git-core/git-upload-pack" to "$nativeLib/libaragent_git.so",
+                "$files/libexec/git-core/git-receive-pack" to "$nativeLib/libaragent_git.so",
+                "$files/libexec/git-core/git-pack-objects" to "$nativeLib/libaragent_git.so",
+                "$files/libexec/git-core/git-index-pack" to "$nativeLib/libaragent_git.so",
+                "$files/libexec/git-core/git-unpack-objects" to "$nativeLib/libaragent_git.so",
             ),
             links.associate { it.linkPath to it.targetPath },
         )

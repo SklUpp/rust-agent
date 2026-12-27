@@ -11,8 +11,9 @@
 #    or the Rust/Go components. Version and SHA-256 pins live in
 #    .github/versions.env; the build is reproducible (fixed NDK API/compiler,
 #    -ffile-prefix-map, --build-id=none, SOURCE_DATE_EPOCH=0).
-#  - libcurl is statically linked against mbedTLS (Apache-2.0 selected from
-#    its dual Apache-2.0 OR GPL-2.0-or-later license) and zlib (Zlib), so the
+#  - libcurl is statically linked against mbedTLS (GPL-2.0-or-later selected
+#    from its dual Apache-2.0 OR GPL-2.0-or-later license, for compatibility
+#    with GPLv2-only git) and zlib (Zlib), so the
 #    shipped ELFs need only bionic system libraries (no third-party .so).
 #  - Both ELFs use -Wl,-z,max-page-size=16384 for Android 15+ 16 KB pages.
 #  - HTTPS trust comes from the pinned Mozilla CA bundle extracted as
@@ -158,7 +159,7 @@ fetch_source "$ZLIB_TARBALL" \
 fetch_source "$CA_TARBALL" \
   "https://curl.se/ca/${CA_TARBALL}" "$GIT_CA_BUNDLE_SHA256"
 
-# --- mbedTLS (Apache-2.0 selected from dual Apache-2.0 OR GPL-2.0-or-later) --
+# --- mbedTLS (GPL-2.0-or-later selected from dual license; see header) ------
 MBEDTLS_SRC="$WORK_ROOT/mbedtls-src"
 MBEDTLS_BUILD="$WORK_ROOT/mbedtls-build"
 mkdir -p "$MBEDTLS_SRC"
@@ -355,6 +356,16 @@ cp -f "$GIT_SRC/git-remote-http" "$JNI_OUT/libaragent_git_https.so"
 "$STRIP" --strip-unneeded \
   "$JNI_OUT/libaragent_git.so" "$JNI_OUT/libaragent_git_https.so"
 chmod 0755 "$JNI_OUT/libaragent_git.so" "$JNI_OUT/libaragent_git_https.so"
+READELF="$TOOLCHAIN/llvm-readelf"
+for elf in "$JNI_OUT/libaragent_git.so" "$JNI_OUT/libaragent_git_https.so"; do
+  needed="$("$READELF" -d "$elf" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')"
+  while IFS= read -r lib; do
+    case " libc.so libdl.so libm.so liblog.so " in
+      *" $lib "*) ;;
+      *) echo "build-native-git: FAIL non-bionic NEEDED $lib in $elf" >&2; exit 1 ;;
+    esac
+  done <<<"$needed"
+done
 
 cp -f "$CACHE_DIR/$CA_TARBALL" "$ASSETS_OUT/cacert.pem"
 chmod 0644 "$ASSETS_OUT/cacert.pem"
