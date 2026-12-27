@@ -24,8 +24,9 @@ pub const SNAPSHOT_MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PATHS: usize = 256;
 /// Full-file versions retained per path (oldest dropped first).
 const MAX_VERSIONS_PER_PATH: usize = 4;
-/// Default global ceiling on retained text + raw bytes across all paths.
-const DEFAULT_MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+/// Default global ceiling on retained text + raw bytes across all paths
+/// (low-RAM profile; hosts raise it via [`SnapshotStore::with_capacity`]).
+const DEFAULT_MAX_TOTAL_BYTES: usize = 8 * 1024 * 1024;
 
 /// Sorted, disjoint, non-adjacent inclusive intervals of 1-indexed lines.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -224,7 +225,7 @@ pub struct SnapshotStore {
 }
 
 impl SnapshotStore {
-	/// Default store bounded by the 64 MiB total retained-byte cap.
+	/// Default store bounded by the 8 MiB low-profile total cap.
 	pub fn new() -> Self {
 		Self::default()
 	}
