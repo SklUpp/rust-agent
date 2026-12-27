@@ -272,13 +272,14 @@ every PR. Placeholder `.fp-*` names written as `.fp-rt-*`, `.fp-cfg-*`,
   - **Hashline tag single source:** `tag = format!("{:04X}", xxh32(normalize(text), 0) & 0xFFFF)`
     per D1 (OMP-compatible, seed 0; `xxhash-rust` already a workspace
     dependency); `normalize` strips BOM before hashing (matches legacy
-    `strip_bom` + `compute_file_hash`), splits on `\n` (terminal newline
-    is not a line) and trims trailing `[ \t\r]` per line; header format
-    `[path#TAG]` must match `READ_SNAPSHOT_HEADER_REGEX`
-    (`^\[([^#\]]+)#([^\]]+)\]\s*$`) and be the one implementation reused
-    by read/SnapshotStore in PR 2.5. Pinned vectors: `""` → `5D05`,
-    `"a\nb\n"` → `9A46` (same for CRLF/trailing spaces/BOM); include
-    stale tag test.
+    `strip_bom` + OMP `normalizeFileHashText`), trims trailing `[ \t\r]`
+    per line, normalizes EOL to `\n`, and preserves a terminal newline
+    in the hashed text (it changes the tag like in OMP, even though it is
+    not an addressable line); header format `[path#TAG]` must match
+    `READ_SNAPSHOT_HEADER_REGEX` (`^\[([^#\]]+)#([^\]]+)\]\s*$`) and be
+    the one implementation reused by read/SnapshotStore in PR 2.5.
+    Pinned vectors: `""` → `5D05`, `"a\nb\n"` → `9A46`, `"a\nb"` → `6540`
+    (same for CRLF/trailing spaces/BOM); include stale tag test.
   - **Schema conflict guard:** `EditMode` is explicit (from settings);
     Hashline `{input}` is accepted by `edit` only when mode == Hashline
     and explicitly rejected otherwise — no auto-routing/fallback.

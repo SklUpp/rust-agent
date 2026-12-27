@@ -254,10 +254,13 @@ EditDetails {
   (D1 решён 2026-12-27: OMP-compatible `xxh32`, seed 0, low 16 bits;
   `xxhash-rust` уже в workspace и подключён к `aragent-engine` — новый
   crate не добавляется). `normalize` = BOM stripped before hashing
-  (matches legacy `strip_bom` + `compute_file_hash`), split `\n`
-  (terminal newline не строка), trim trailing `[ \t\r]` на каждой
-  строке. Pinned vectors: `""` → `5D05`, `"a\nb\n"` → `9A46` (same
-  for `a\r\nb\r\n`, trailing spaces/tabs, BOM). Формат заголовка
+  (matches legacy `strip_bom` + OMP snapshot normalized text), trailing
+  `[ \t\r]` trimmed перед каждой `\n`/EOF, EOL приведены к `\n`;
+  terminal newline сохраняется в хешируемом тексте (меняет tag, как в
+  OMP `normalizeFileHashText`), хотя и не является адресуемой строкой.
+  Pinned vectors: `""` → `5D05`, `"a\nb\n"` → `9A46`, `"a\nb"` → `6540`
+  (same for `a\r\nb\r\n`, trailing spaces/tabs, BOM; `"a\nb"` отличается
+  от `"a\nb\n"`). Формат заголовка
   `[path#TAG]` соответствует `READ_SNAPSHOT_HEADER_REGEX` в
   `ToolPresentation.kt` (`^\[([^#\]]+)#([^\]]+)\]\s*$`); это
   единственная реализация тега для EditEngine/read/SnapshotStore

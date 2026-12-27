@@ -380,7 +380,9 @@ domain: cross-platform
 - `d444a7206f`: content tag переведён на OMP-compatible
   `xxh32(normalize(text), 0) & 0xFFFF` (BOM stripped before hashing;
   `xxhash-rust` уже был в workspace), pinned vectors `""` → `5D05`,
-  `"a\nb\n"` → `9A46`; rollback восстанавливает точные POSIX-биты
+  `"a\nb\n"` → `9A46`, `"a\nb"` → `6540` (terminal newline preserved in
+  hashed text per OMP `normalizeFileHashText`); rollback восстанавливает
+  точные POSIX-биты
   `0o7777` через `Workspace::file_mode` / `write_text_with_mode` (тесты
   move/delete rollback в `edit_core/virtual.rs` и host test в
   `aragent-android/src/workspace.rs`).
