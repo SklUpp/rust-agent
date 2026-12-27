@@ -1048,9 +1048,12 @@ fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>> {
 			// Optional capability/cost metadata (OMP TS
 			// config/model-registry.ts:2768-2772): absent upstream
 			// stays absent here and renders as no badge downstream.
-			let reasoning = flag(get("reasoning")).or_else(|| flag(nested(capabilities, "reasoning")));
+			let reasoning = flag(get("reasoning"))
+				.or_else(|| flag(nested(capabilities, "reasoning")))
+				.or_else(|| get("thinking").filter(|v| v.is_object()).map(|_| true));
 			let mut input = modalities(get("input"))
 				.or_else(|| modalities(get("input_modalities")))
+				.or_else(|| modalities(get("supportedInputModalities")))
 				.or_else(|| modalities(get("modalities")))
 				.or_else(|| modalities(nested(capabilities, "input")));
 			if input.is_none() && flag(nested(capabilities, "vision")) == Some(true) {
@@ -1530,7 +1533,8 @@ mod tests {
 				{"id":"a","reasoning":true,"input":["text","image"],"cost":{"input":1.5,"output":6,"cacheRead":0.3,"cacheWrite":2}},
 				{"id":"b","reasoning":"false","input_modalities":"text,image","pricing":{"prompt":"0.000003","completion":"0.000015","image":"-1"}},
 				{"id":"c","capabilities":{"vision":true,"reasoning":true}},
-				{"id":"d","reasoning":"yes","input":[],"cost":{"input":-2,"output":"junk"}}
+				{"id":"d","reasoning":"yes","input":[],"cost":{"input":-2,"output":"junk"}},
+				{"id":"e","thinking":{"levels":["low","high"]},"supportedInputModalities":["text","image"]}
 			]}"#,
 		)
 		.expect("models");
@@ -1562,6 +1566,12 @@ mod tests {
 		assert_eq!(models[3].reasoning, None);
 		assert_eq!(models[3].input, None);
 		assert_eq!(models[3].cost, None);
+
+		assert_eq!(models[4].reasoning, Some(true));
+		assert_eq!(
+			models[4].input.as_deref(),
+			Some(["text".to_string(), "image".to_string()].as_slice())
+		);
 	}
 
 	#[test]

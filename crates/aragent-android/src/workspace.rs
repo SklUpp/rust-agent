@@ -81,7 +81,7 @@ impl AppPrivateWorkspace {
 		if !canonical.is_file() || !seen.insert(canonical.clone()) {
 			return;
 		}
-		let Ok(content) = read_bounded(&canonical, "context file is too large to read") else {
+		let Ok(content) = read_bounded(&canonical, "context file is too large to read", None) else {
 			return;
 		};
 		if !content.trim().is_empty() {
@@ -305,7 +305,7 @@ impl AppPrivateWorkspace {
 			return Err(ApiError::invalid_request("old text must not be empty"));
 		}
 		let target = self.resolve_existing(path)?;
-		let text = read_bounded(&target, "file is too large to edit")?;
+		let text = read_bounded(&target, "file is too large to read", None)?;
 		// OMP parity (edit/modes/replace.ts): search in LF-normalized space,
 		// restore the file's dominant ending and BOM on write.
 		let (bom, body) = match text.strip_prefix('\u{feff}') {
@@ -357,7 +357,11 @@ impl AppPrivateWorkspace {
 		path: &str,
 		offset: Option<i64>,
 		limit: Option<usize>,
+		cancel: Option<&CancelSignal>,
 	) -> Result<String> {
+		if cancel.is_some_and(is_cancelled) {
+			return Err(ApiError::cancelled());
+		}
 		// Strict 1-based window (0 / negative+limit / limit 0 error);
 		// validated here so direct trait callers cannot smuggle an
 		// invalid window past the read tool's own validation.
@@ -372,7 +376,7 @@ impl AppPrivateWorkspace {
 			return match offset {
 				Some(value) if value < 0 => {
 					let tail = usize::try_from(value.unsigned_abs()).unwrap_or(usize::MAX);
-					read_windowed_tail(&target, tail)
+					read_windowed_tail(&target, tail, cancel)
 				},
 				_ => {
 					let skip = offset.map_or(0, |value| {
@@ -380,20 +384,33 @@ impl AppPrivateWorkspace {
 							.unwrap_or(usize::MAX)
 							.saturating_sub(1)
 					});
-					read_windowed(&target, skip, limit)
+					read_windowed(&target, skip, limit, cancel)
 				},
 			};
 		}
-		let text = read_bounded(&target, "file is too large to read")?;
+		let text = read_bounded(&target, "file is too large to read", cancel)?;
 		slice_read_text(&text, offset, limit)
 	}
 
-	fn read_whole_sync(&self, path: &str) -> Result<BoundedFile> {
+	fn read_whole_sync(&self, path: &str, cancel: Option<&CancelSignal>) -> Result<BoundedFile> {
+		if cancel.is_some_and(is_cancelled) {
+			return Err(ApiError::cancelled());
+		}
 		let target = self.resolve_existing(path)?;
 		let file = fs::File::open(&target).map_err(io_error)?;
 		let mut reader = file.take(MAX_READ_BYTES + 1);
 		let mut bytes = Vec::new();
-		reader.read_to_end(&mut bytes).map_err(io_error)?;
+		let mut buf = [0u8; 64 * 1024];
+		loop {
+			if cancel.is_some_and(is_cancelled) {
+				return Err(ApiError::cancelled());
+			}
+			let n = reader.read(&mut buf).map_err(io_error)?;
+			if n == 0 {
+				break;
+			}
+			bytes.extend_from_slice(&buf[..n]);
+		}
 		if bytes.len() as u64 > MAX_READ_BYTES {
 			return Ok(BoundedFile::TooLarge { limit: WHOLE_FILE_READ_LIMIT });
 		}
@@ -402,20 +419,21 @@ impl AppPrivateWorkspace {
 			.map(BoundedFile::Whole)
 	}
 
-	fn read_ranges_sync(&self, path: &str, ranges: &[LineRange]) -> Result<ReadRangesResult> {
+	fn read_ranges_sync(
+		&self,
+		path: &str,
+		ranges: &[LineRange],
+		cancel: Option<&CancelSignal>,
+	) -> Result<ReadRangesResult> {
+		if cancel.is_some_and(is_cancelled) {
+			return Err(ApiError::cancelled());
+		}
 		let merged = merge_line_ranges(ranges)?;
 		let target = self.resolve_existing(path)?;
 		if fs::metadata(&target).map_or(0, |meta| meta.len()) <= MAX_READ_BYTES {
-			let text = read_bounded(&target, "file is too large to read")?;
+			let text = read_bounded(&target, "file is too large to read", cancel)?;
 			return slice_read_ranges(&text, &merged);
 		}
-		// Past the whole-file cap the bounded read would stop at the
-		// cap (plus its marker), so stream all merged ranges in ONE
-		// forward pass over a shared reader (ranges are ascending and
-		// disjoint): skip lines between ranges discarding them,
-		// collect each range bounded by the cap like `read_windowed`
-		// (truncation marker included), then scan to EOF once for
-		// `total_lines` — never O(ranges × file), never whole-file.
 		let cap = MAX_READ_BYTES as usize;
 		let file = fs::File::open(&target).map_err(io_error)?;
 		let mut reader = BufReader::new(file);
@@ -424,6 +442,9 @@ impl AppPrivateWorkspace {
 		let mut slices = Vec::with_capacity(merged.len());
 		for range in merged {
 			while !eof && line_no < range.start {
+				if cancel.is_some_and(is_cancelled) {
+					return Err(ApiError::cancelled());
+				}
 				match next_line_bounded(&mut reader, 0).map_err(io_error)? {
 					Some(_) => line_no += 1,
 					None => eof = true,
@@ -439,6 +460,9 @@ impl AppPrivateWorkspace {
 			let mut emitted = 0usize;
 			let mut truncated = false;
 			while emitted < take && !eof {
+				if cancel.is_some_and(is_cancelled) {
+					return Err(ApiError::cancelled());
+				}
 				let budget = cap.saturating_sub(collected);
 				if budget == 0 {
 					truncated = true;
@@ -480,6 +504,9 @@ impl AppPrivateWorkspace {
 			slices.push(ReadRangeSlice { range, content });
 		}
 		while !eof {
+			if cancel.is_some_and(is_cancelled) {
+				return Err(ApiError::cancelled());
+			}
 			match next_line_bounded(&mut reader, 0).map_err(io_error)? {
 				Some(_) => line_no += 1,
 				None => eof = true,
@@ -497,6 +524,10 @@ impl Workspace for AppPrivateWorkspace {
 
 	fn temp_dir(&self) -> Option<&Path> {
 		Some(&self.tmp_dir_path)
+	}
+
+	fn guest_mount(&self) -> Option<&str> {
+		self.contained.guest_mount()
 	}
 
 	async fn remove_file(&self, rel: &str) -> Result<()> {
@@ -523,9 +554,36 @@ impl Workspace for AppPrivateWorkspace {
 			tmp_dir_path:     self.tmp_dir_path.clone(),
 		};
 		let path = path.to_owned();
-		tokio::task::spawn_blocking(move || workspace.read_text_sync(&path, offset, limit))
+		tokio::task::spawn_blocking(move || workspace.read_text_sync(&path, offset, limit, None))
 			.await
 			.map_err(blocking_error)?
+	}
+
+	async fn read_text_cancelled(
+		&self,
+		path: &str,
+		offset: Option<i64>,
+		limit: Option<usize>,
+		cancel: CancelSignal,
+	) -> Result<String> {
+		if is_cancelled(&cancel) {
+			return Err(ApiError::cancelled());
+		}
+		let workspace = AppPrivateWorkspace {
+			contained:        self.contained.clone(),
+			user_context_dir: self.user_context_dir.clone(),
+			tmp_dir_path:     self.tmp_dir_path.clone(),
+		};
+		let path = path.to_owned();
+		let mut wait_cancel = cancel.clone();
+		let mut handle = tokio::task::spawn_blocking(move || {
+			workspace.read_text_sync(&path, offset, limit, Some(&cancel))
+		});
+		tokio::select! {
+			biased;
+			_ = wait_cancelled(&mut wait_cancel) => Err(ApiError::cancelled()),
+			joined = &mut handle => joined.map_err(blocking_error)?,
+		}
 	}
 
 	async fn read_ranges(&self, path: &str, ranges: &[LineRange]) -> Result<ReadRangesResult> {
@@ -536,9 +594,36 @@ impl Workspace for AppPrivateWorkspace {
 		};
 		let path = path.to_owned();
 		let ranges = ranges.to_vec();
-		tokio::task::spawn_blocking(move || workspace.read_ranges_sync(&path, &ranges))
+		tokio::task::spawn_blocking(move || workspace.read_ranges_sync(&path, &ranges, None))
 			.await
 			.map_err(blocking_error)?
+	}
+
+	async fn read_ranges_cancelled(
+		&self,
+		path: &str,
+		ranges: &[LineRange],
+		cancel: CancelSignal,
+	) -> Result<ReadRangesResult> {
+		if is_cancelled(&cancel) {
+			return Err(ApiError::cancelled());
+		}
+		let workspace = AppPrivateWorkspace {
+			contained:        self.contained.clone(),
+			user_context_dir: self.user_context_dir.clone(),
+			tmp_dir_path:     self.tmp_dir_path.clone(),
+		};
+		let path = path.to_owned();
+		let ranges = ranges.to_vec();
+		let mut wait_cancel = cancel.clone();
+		let mut handle = tokio::task::spawn_blocking(move || {
+			workspace.read_ranges_sync(&path, &ranges, Some(&cancel))
+		});
+		tokio::select! {
+			biased;
+			_ = wait_cancelled(&mut wait_cancel) => Err(ApiError::cancelled()),
+			joined = &mut handle => joined.map_err(blocking_error)?,
+		}
 	}
 
 	async fn read_whole(&self, path: &str) -> Result<BoundedFile> {
@@ -548,9 +633,29 @@ impl Workspace for AppPrivateWorkspace {
 			tmp_dir_path:     self.tmp_dir_path.clone(),
 		};
 		let path = path.to_owned();
-		tokio::task::spawn_blocking(move || workspace.read_whole_sync(&path))
+		tokio::task::spawn_blocking(move || workspace.read_whole_sync(&path, None))
 			.await
 			.map_err(blocking_error)?
+	}
+
+	async fn read_whole_cancelled(&self, path: &str, cancel: CancelSignal) -> Result<BoundedFile> {
+		if is_cancelled(&cancel) {
+			return Err(ApiError::cancelled());
+		}
+		let workspace = AppPrivateWorkspace {
+			contained:        self.contained.clone(),
+			user_context_dir: self.user_context_dir.clone(),
+			tmp_dir_path:     self.tmp_dir_path.clone(),
+		};
+		let path = path.to_owned();
+		let mut wait_cancel = cancel.clone();
+		let mut handle =
+			tokio::task::spawn_blocking(move || workspace.read_whole_sync(&path, Some(&cancel)));
+		tokio::select! {
+			biased;
+			_ = wait_cancelled(&mut wait_cancel) => Err(ApiError::cancelled()),
+			joined = &mut handle => joined.map_err(blocking_error)?,
+		}
 	}
 
 	async fn write_text(&self, path: &str, content: &str) -> Result<()> {
@@ -628,17 +733,28 @@ impl Workspace for AppPrivateWorkspace {
 
 /// Read a file with a hard cap of `MAX_READ_BYTES`, rejecting files that grow
 /// past the cap instead of reading them unboundedly into memory.
-fn read_bounded(target: &Path, too_large_message: &str) -> Result<String> {
+fn read_bounded(
+	target: &Path,
+	too_large_message: &str,
+	cancel: Option<&CancelSignal>,
+) -> Result<String> {
 	let file = fs::File::open(target).map_err(io_error)?;
 	let mut reader = file.take(MAX_READ_BYTES + 1);
 	let mut bytes = Vec::new();
-	reader.read_to_end(&mut bytes).map_err(|error| {
-		if error.kind() == std::io::ErrorKind::InvalidData {
-			ApiError::invalid_request("file is not valid UTF-8")
-		} else {
-			io_error(error)
+	let mut buf = [0u8; 64 * 1024];
+	loop {
+		if cancel.is_some_and(is_cancelled) {
+			return Err(ApiError::cancelled());
 		}
-	})?;
+		match reader.read(&mut buf) {
+			Ok(0) => break,
+			Ok(n) => bytes.extend_from_slice(&buf[..n]),
+			Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+				return Err(ApiError::invalid_request("file is not valid UTF-8"));
+			},
+			Err(error) => return Err(io_error(error)),
+		}
+	}
 	if bytes.len() as u64 > MAX_READ_BYTES {
 		return Err(ApiError::invalid_request(too_large_message));
 	}
@@ -699,11 +815,19 @@ fn next_line_bounded(
 /// an oversized line is discarded by chunk. Invalid UTF-8 inside the
 /// collected window is an error; bytes past the window are never
 /// materialized.
-fn read_windowed(target: &Path, skip: usize, limit: Option<usize>) -> Result<String> {
+fn read_windowed(
+	target: &Path,
+	skip: usize,
+	limit: Option<usize>,
+	cancel: Option<&CancelSignal>,
+) -> Result<String> {
 	let cap = MAX_READ_BYTES as usize;
 	let file = fs::File::open(target).map_err(io_error)?;
 	let mut reader = BufReader::new(file);
 	for _ in 0..skip {
+		if cancel.is_some_and(is_cancelled) {
+			return Err(ApiError::cancelled());
+		}
 		if next_line_bounded(&mut reader, 0)
 			.map_err(io_error)?
 			.is_none()
@@ -719,6 +843,9 @@ fn read_windowed(target: &Path, skip: usize, limit: Option<usize>) -> Result<Str
 	let mut at_eof = false;
 	let mut truncated = false;
 	loop {
+		if cancel.is_some_and(is_cancelled) {
+			return Err(ApiError::cancelled());
+		}
 		if limit.is_some_and(|limit| emitted >= limit) {
 			break;
 		}
@@ -776,26 +903,23 @@ fn read_windowed(target: &Path, skip: usize, limit: Option<usize>) -> Result<Str
 /// Invalid UTF-8 inside a retained line is an error; bytes evicted
 /// before the tail window are never validated, matching
 /// [`read_windowed`]'s past-window rule.
-fn read_windowed_tail(target: &Path, count: usize) -> Result<String> {
+fn read_windowed_tail(
+	target: &Path,
+	count: usize,
+	cancel: Option<&CancelSignal>,
+) -> Result<String> {
 	use std::collections::VecDeque;
 	let cap = MAX_READ_BYTES as usize;
 	let file = fs::File::open(target).map_err(io_error)?;
 	let mut reader = BufReader::new(file);
 	let mut retained: VecDeque<(usize, Vec<u8>, bool)> = VecDeque::new();
 	let mut retained_bytes = 0usize;
-	// Track 0-based line indices: the marker is due only when a line
-	// evicted by the byte cap (not the line count) lies inside the
-	// final requested tail window. That window is known only at EOF
-	// (its start is `total - count`), so record the highest index
-	// cap-evicted; at EOF it is in-window iff `index >= total - count`.
-	// Indices are monotonic, so the highest subsumes earlier ones.
-	// A line pushed out by the count bound falls outside the final
-	// tail — no marker from it, even if it was oversized. Truncation
-	// of the surviving lines is judged from their overflow flags.
 	let mut next_index = 0usize;
 	let mut last_cap_evicted: Option<usize> = None;
 	while let Some((bytes, overflow)) = next_line_bounded(&mut reader, cap).map_err(io_error)? {
-		let index = next_index;
+		if cancel.is_some_and(is_cancelled) {
+			return Err(ApiError::cancelled());
+		}
 		next_index += 1;
 		retained_bytes += bytes.len();
 		retained.push_back((index, bytes, overflow));
@@ -1654,6 +1778,36 @@ mod tests {
 			.expect_err("pre-cancelled write must abort");
 		assert_eq!(err.code, ErrorCode::Cancelled);
 		assert!(!root.join("aborted.txt").exists());
+		let _ = fs::remove_dir_all(&root);
+	}
+
+	#[tokio::test]
+	async fn read_cancelled_variants_honor_pre_cancelled_signal() {
+		let root = temp_root();
+		fs::create_dir_all(&root).expect("root");
+		fs::write(root.join("sample.txt"), "one\ntwo\n").expect("sample");
+		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
+		let (tx, cancel) = tokio::sync::watch::channel(true);
+		drop(tx);
+		let err = workspace
+			.read_text_cancelled("sample.txt", None, None, cancel.clone())
+			.await
+			.expect_err("read_text_cancelled");
+		assert_eq!(err.code, ErrorCode::Cancelled);
+		let err = workspace
+			.read_ranges_cancelled(
+				"sample.txt",
+				&[LineRange { start: 1, end: Some(1) }],
+				cancel.clone(),
+			)
+			.await
+			.expect_err("read_ranges_cancelled");
+		assert_eq!(err.code, ErrorCode::Cancelled);
+		let err = workspace
+			.read_whole_cancelled("sample.txt", cancel)
+			.await
+			.expect_err("read_whole_cancelled");
+		assert_eq!(err.code, ErrorCode::Cancelled);
 		let _ = fs::remove_dir_all(&root);
 	}
 }

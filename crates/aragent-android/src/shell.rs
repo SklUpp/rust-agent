@@ -142,6 +142,27 @@ fn python_search_dirs(path_var: &std::ffi::OsStr) -> Vec<PathBuf> {
 /// exports, and cwd cannot hijack it). On Termux layouts this finds
 /// `$PREFIX/bin/python3` in PATH when no bundled Python is pinned.
 /// `None` keeps the legacy bare-`python3` fallback (exit-127 hint).
+fn resolve_bundled_python3_from(
+	pythonhome: Option<&Path>,
+	path_var: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+	if let Some(home) = pythonhome.filter(|home| !home.as_os_str().is_empty()) {
+		for candidate in [home.join("bin/python3"), home.join("../bin/python3")] {
+			if is_executable_file(&candidate) {
+				return Some(candidate);
+			}
+		}
+	}
+	let path_var = path_var?;
+	for dir in python_search_dirs(path_var) {
+		let candidate = dir.join("libaragent_py.so");
+		if is_executable_file(&candidate) {
+			return Some(candidate);
+		}
+	}
+	None
+}
+
 fn resolve_python3_from(
 	pythonhome: Option<&Path>,
 	path_var: Option<&std::ffi::OsStr>,
@@ -160,6 +181,13 @@ fn resolve_python3_from(
 		}
 	}
 	None
+}
+
+pub(crate) fn resolve_bundled_python3() -> Option<PathBuf> {
+	resolve_bundled_python3_from(
+		std::env::var_os("PYTHONHOME").as_deref().map(Path::new),
+		std::env::var_os("PATH").as_deref(),
+	)
 }
 
 pub(crate) fn resolve_python3() -> Option<PathBuf> {
@@ -858,10 +886,10 @@ mod tests {
 		let _ = std::fs::remove_dir_all(workspace);
 	}
 
-	fn fake_python3(dir: &Path, executable: bool) -> PathBuf {
+	fn fake_bin(dir: &Path, name: &str, executable: bool) -> PathBuf {
 		std::fs::create_dir_all(dir).expect("mkdir");
-		let candidate = dir.join("python3");
-		std::fs::write(&candidate, "#!/bin/sh\n").expect("fake python3");
+		let candidate = dir.join(name);
+		std::fs::write(&candidate, "#!/bin/sh\n").expect("fake bin");
 		#[cfg(unix)]
 		{
 			use std::os::unix::fs::PermissionsExt;
@@ -876,18 +904,30 @@ mod tests {
 	fn resolved_python_prefers_pythonhome_then_first_executable_on_host_path() {
 		let base = temp_workspace();
 		let home_bin = base.join("home/bin");
-		let bundled = fake_python3(&home_bin, true);
-		let path_first = fake_python3(&base.join("path1"), false);
-		let path_second = fake_python3(&base.join("path2"), true);
-		let path_third = fake_python3(&base.join("path3"), true);
-		let host_path =
-			std::env::join_paths([base.join("path1"), base.join("path2"), base.join("path3")])
-				.expect("join path");
+		let bundled = fake_bin(&home_bin, "python3", true);
+		let path_first = fake_bin(&base.join("path1"), "python3", false);
+		let path_second = fake_bin(&base.join("path2"), "python3", true);
+		let path_third = fake_bin(&base.join("path3"), "python3", true);
+		let lib_bin = fake_bin(&base.join("native"), "libaragent_py.so", true);
+		let host_path = std::env::join_paths([
+			base.join("path1"),
+			base.join("path2"),
+			base.join("path3"),
+			base.join("native"),
+		])
+		.expect("join path");
 		// PYTHONHOME (host-provisioned bundled Python) wins over PATH.
 		assert_eq!(
 			resolve_python3_from(Some(&base.join("home")), Some(host_path.as_os_str())),
 			Some(bundled.clone())
 		);
+		assert_eq!(
+			resolve_bundled_python3_from(Some(&base.join("home")), Some(host_path.as_os_str())),
+			Some(bundled.clone())
+		);
+		// Bundled helper skips plain PATH python3 and falls back only to
+		// libaragent_py.so.
+		assert_eq!(resolve_bundled_python3_from(None, Some(host_path.as_os_str())), Some(lib_bin));
 		// Without it: first *executable* PATH hit (non-executable skipped).
 		assert!(path_first.is_file());
 		assert_eq!(

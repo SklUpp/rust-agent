@@ -66,13 +66,12 @@ fn build_bundle(
 		.root()
 		.map(|path| path.to_string_lossy().into_owned())
 		.unwrap_or_else(|| root.to_string_lossy().into_owned());
-	let shell_adapter =
+	let shell: Arc<dyn Shell> =
 		Arc::new(PiShellAdapter::new(root.to_path_buf(), SHELL_TIMEOUT_MS, max_output_bytes)?);
-	let eval_python = shell_adapter.resolved_python().map(Path::to_path_buf);
-	let shell: Arc<dyn Shell> = shell_adapter;
 	let file_search: Arc<dyn FileSearch> = Arc::new(WalkerFileSearch::new(root.to_path_buf())?);
-	let eval_kernel: Option<Arc<dyn aragent_engine::EvalKernelPort>> =
-		Some(Arc::new(AndroidEvalKernel::new(eval_python, root.to_path_buf())));
+	let eval_kernel: Option<Arc<dyn aragent_engine::EvalKernelPort>> = Some(Arc::new(
+		AndroidEvalKernel::new(crate::shell::resolve_bundled_python3(), root.to_path_buf()),
+	));
 	let git: Arc<dyn aragent_engine::GitPort> = Arc::new(AndroidGitPort::new(root.to_path_buf()));
 	Ok(WorkspaceBundle { workspace_id, workspace, shell, file_search, eval_kernel, git })
 }

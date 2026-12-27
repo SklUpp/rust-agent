@@ -7,10 +7,11 @@
 //! `reset`. `ARAGENT_EVAL_SESSION=0/false/no/off` selects per-call
 //! mode (fresh kernel per cell, always shut down, no state persists).
 //!
-//! The interpreter is the stage-1 host-pinned `resolved_python3` handed in
-//! by the bridge (never probed through the shared shell). A missing
-//! interpreter surfaces as `ErrorCode::NotFound`, which the engine's eval
-//! tool treats as "fall back to the legacy shell path".
+//! The interpreter is resolved from the app-private bundled Python
+//! (`PYTHONHOME` / `libaragent_py.so`, never probed through the shared
+//! shell adapter). A missing interpreter surfaces as
+//! `ErrorCode::NotFound`, which the engine's eval tool treats as
+//! "fall back to the legacy shell path" unless guest isolation forbids it.
 
 use std::{
 	collections::HashMap,

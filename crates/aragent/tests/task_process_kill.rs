@@ -30,10 +30,8 @@ fn temp_dir(label: &str) -> PathBuf {
 		.duration_since(UNIX_EPOCH)
 		.map(|duration| duration.as_nanos())
 		.unwrap_or_default();
-	let dir = std::env::temp_dir().join(format!(
-		"omp-task-kill-{label}-{}-{nanos}",
-		std::process::id()
-	));
+	let dir =
+		std::env::temp_dir().join(format!("omp-task-kill-{label}-{}-{nanos}", std::process::id()));
 	std::fs::create_dir_all(&dir).expect("create temp dir");
 	dir
 }
@@ -59,10 +57,10 @@ fn header(id: &str, cwd: &Path) -> SessionHeader {
 /// Minimal OpenAI-compatible SSE endpoint. In blocking mode it records the
 /// request and never answers, so the test can kill a real in-flight turn.
 struct MockProvider {
-	port: u16,
+	port:     u16,
 	requests: Arc<Mutex<Vec<String>>>,
-	stop: Arc<AtomicBool>,
-	handle: Option<std::thread::JoinHandle<()>>,
+	stop:     Arc<AtomicBool>,
+	handle:   Option<std::thread::JoinHandle<()>>,
 }
 
 impl MockProvider {
@@ -93,15 +91,15 @@ impl MockProvider {
 									break;
 								}
 								raw.extend_from_slice(&buffer[..read]);
-								if let Some(split) =
-									raw.windows(4).position(|window| window == b"\r\n\r\n")
+								if let Some(split) = raw.windows(4).position(|window| window == b"\r\n\r\n")
 								{
 									let head = String::from_utf8_lossy(&raw[..split]).to_string();
 									let length = head
 										.lines()
 										.find_map(|line| {
 											let (name, value) = line.split_once(':')?;
-											name.eq_ignore_ascii_case("content-length")
+											name
+												.eq_ignore_ascii_case("content-length")
 												.then(|| value.trim().parse::<usize>().ok())?
 										})
 										.unwrap_or(0);
@@ -124,7 +122,8 @@ impl MockProvider {
 									"data: [DONE]\n\n"
 								);
 								let response = format!(
-									"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+									"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: \
+									 {}\r\nConnection: close\r\n\r\n{}",
 									payload.len(),
 									payload
 								);
@@ -181,7 +180,9 @@ fn write_config(agent_dir: &Path, port: u16) {
 	);
 	std::fs::write(agent_dir.join("config.yml"), config).expect("config.yml");
 	let models = format!(
-		"providers:\n  mock:\n    baseUrl: \"http://127.0.0.1:{port}/v1\"\n    api: openai-completions\n    apiKey: test-key\n    models:\n      - id: mock-model\n        contextWindow: 128000\n"
+		"providers:\n  mock:\n    baseUrl: \"http://127.0.0.1:{port}/v1\"\n    api: \
+		 openai-completions\n    apiKey: test-key\n    models:\n      - id: mock-model\n        \
+		 contextWindow: 128000\n"
 	);
 	std::fs::write(agent_dir.join("models.yml"), models).expect("models.yml");
 }
@@ -251,9 +252,8 @@ fn sigkill_during_turn_replays_peer_message_exactly_once() {
 
 	let (delivery_id, branch_id);
 	{
-		let root = Arc::new(
-			DurableSession::create(&db, header(id, &dir)).expect("create root session"),
-		);
+		let root =
+			Arc::new(DurableSession::create(&db, header(id, &dir)).expect("create root session"));
 		let factory = root.durable_child_factory();
 		delivery_id = factory
 			.enqueue_peer_delivery(None, "peer-a", "msg-1", &text)
@@ -347,9 +347,8 @@ fn sigkill_after_admission_abandons_once_and_does_not_reexecute() {
 	let task_id;
 
 	{
-		let root = Arc::new(
-			DurableSession::create(&db, header(id, &dir)).expect("create root session"),
-		);
+		let root =
+			Arc::new(DurableSession::create(&db, header(id, &dir)).expect("create root session"));
 		let store = SqliteStore::open_read_only(&db).expect("read store");
 		let generation = store
 			.session_producer_generation(id)
@@ -380,17 +379,15 @@ fn sigkill_after_admission_abandons_once_and_does_not_reexecute() {
 	let mut child = spawn_arag(&agent_dir, &sessions_dir, id);
 	let deadline = Instant::now() + Duration::from_secs(60);
 	loop {
-		let abandoned = {
-			let store = SqliteStore::open_read_only(&db).expect("read store");
-			let row = store
-				.task_admission(&task_id)
-				.expect("admission")
-				.expect("present");
-			row.state == "abandoned"
-				&& store
-					.open_task_admissions(id)
-					.expect("open admissions")
-					.is_empty()
+		let abandoned = match SqliteStore::open_read_only(&db) {
+			Ok(store) => {
+				let row = store.task_admission(&task_id).ok().flatten();
+				let open = store.open_task_admissions(id).ok();
+				row.is_some_and(|r| r.state == "abandoned")
+					&& open.is_some_and(|entries| entries.is_empty())
+			},
+			Err(err) if err.is_busy() => false,
+			Err(err) => panic!("read store: {err}"),
 		};
 		if abandoned {
 			break;
@@ -401,6 +398,9 @@ fn sigkill_after_admission_abandons_once_and_does_not_reexecute() {
 		assert!(Instant::now() < deadline, "recovery did not abandon the admission");
 		std::thread::sleep(Duration::from_millis(20));
 	}
+	// Wait until the resumed run reaches the blocking provider request before
+	// SIGKILL so SQLite startup writes have settled and no in-flight lock races.
+	blocking.wait_requests(1);
 	child.kill().expect("SIGKILL arag");
 	let _ = child.wait();
 

@@ -115,12 +115,13 @@ impl Tool for ApplyPatchTool {
 	}
 
 	fn validate(&self, args: &Value, max_text_bytes: usize) -> Result<()> {
-		let patch = resolve_patch_input(args)?;
-		if patch.len() > max_text_bytes {
-			return Err(ApiError::invalid_request("patch exceeds maximum size"));
-		}
-		let _ = parse_patch(patch)?;
+		let _ = Self::parse_patch_arg(args, max_text_bytes)?;
 		Ok(())
+	}
+
+	fn prepare(&self, args: &Value, max_text_bytes: usize) -> Result<crate::ports::ParsedArgs> {
+		let patch = Self::parse_patch_arg(args, max_text_bytes)?;
+		Ok(crate::ports::ParsedArgs::ApplyPatch { patch })
 	}
 
 	fn execute<'a>(
@@ -129,33 +130,57 @@ impl Tool for ApplyPatchTool {
 		args: Value,
 	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
 		Box::pin(async move {
-			if is_cancelled(&ctx.cancel) {
-				return Err(ApiError::cancelled());
-			}
-			let patch = resolve_patch_input(&args)?.to_string();
-			if patch.len() > ctx.limits.max_text_bytes {
-				return Err(ApiError::invalid_request("patch exceeds maximum size"));
-			}
-			let sections = parse_patch(&patch)?;
-			let total = sections.len();
-			let mut engine =
-				EditEngine::new(ctx.workspace.as_ref(), ctx.cancel.clone(), ctx.edit_settings);
-			let prepared = match engine.prepare_patch(&sections).await {
-				Ok(prepared) => prepared,
-				Err(failure) => {
-					return Ok(prepare_failure_execution(&sections, failure.index, &failure.error));
-				},
-			};
-			match engine.commit().await {
-				Ok(_report) => {
-					publish_prepared_files(ctx.snapshots.as_ref(), ctx.workspace.root(), &prepared);
-					Ok(success_execution(&prepared))
-				},
-				Err(commit_failure) => {
-					Ok(commit_failure_execution(&sections, &prepared, &commit_failure))
-				},
-			}
+			let patch = Self::parse_patch_arg(&args, ctx.limits.max_text_bytes)?;
+			self.execute_patch_text(ctx, &patch).await
 		})
+	}
+
+	fn execute_parsed<'a>(
+		&'a self,
+		ctx: &'a ToolContext<'a>,
+		parsed: crate::ports::ParsedArgs,
+		_raw_args: Value,
+	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
+		Box::pin(async move {
+			let crate::ports::ParsedArgs::ApplyPatch { patch } = parsed else {
+				return Err(ApiError::internal("mismatched parsed arguments for apply_patch"));
+			};
+			self.execute_patch_text(ctx, &patch).await
+		})
+	}
+}
+
+impl ApplyPatchTool {
+	fn parse_patch_arg(args: &Value, max_text_bytes: usize) -> Result<String> {
+		let patch = resolve_patch_input(args)?;
+		if patch.len() > max_text_bytes {
+			return Err(ApiError::invalid_request("patch exceeds maximum size"));
+		}
+		let _ = parse_patch(patch)?;
+		Ok(patch.to_string())
+	}
+
+	async fn execute_patch_text(&self, ctx: &ToolContext<'_>, patch: &str) -> Result<ToolExecution> {
+		if is_cancelled(&ctx.cancel) {
+			return Err(ApiError::cancelled());
+		}
+		let sections = parse_patch(patch)?;
+		let total = sections.len();
+		let mut engine =
+			EditEngine::new(ctx.workspace.as_ref(), ctx.cancel.clone(), ctx.edit_settings);
+		let prepared = match engine.prepare_patch(&sections).await {
+			Ok(prepared) => prepared,
+			Err(failure) => {
+				return Ok(prepare_failure_execution(&sections, failure.index, &failure.error));
+			},
+		};
+		match engine.commit().await {
+			Ok(_report) => {
+				publish_prepared_files(ctx.snapshots.as_ref(), ctx.workspace.root(), &prepared);
+				Ok(success_execution(&prepared))
+			},
+			Err(commit_failure) => Ok(commit_failure_execution(&sections, &prepared, &commit_failure)),
+		}
 	}
 }
 

@@ -63,24 +63,13 @@ impl Tool for WriteTool {
 	}
 
 	fn validate(&self, args: &Value, max_text_bytes: usize) -> Result<()> {
-		ensure_only_keys(args, &["path", "content"])?;
-		let path = required_nonempty_str(args, "path")?;
-		let content = required_str(args, "content")?;
-		if content.len() > max_text_bytes {
-			return Err(ApiError::invalid_request("file content exceeds maximum size"));
-		}
-		// The xd:// branches own their content verbatim (JSON or
-		// a plain-text reason); the file-write path rejects NUL
-		// in the text that would actually be written.
-		let device = path.trim();
-		let is_device = device
-			.get(..5)
-			.is_some_and(|prefix| prefix.eq_ignore_ascii_case("xd://"));
-		if !is_device {
-			let (stripped, _) = strip_hashline_prefixes(content);
-			DecodedText::decode(&stripped)?;
-		}
+		let _ = Self::parse_write_args(args, max_text_bytes)?;
 		Ok(())
+	}
+
+	fn prepare(&self, args: &Value, max_text_bytes: usize) -> Result<crate::ports::ParsedArgs> {
+		let (path, content, device_name) = Self::parse_write_args(args, max_text_bytes)?;
+		Ok(crate::ports::ParsedArgs::Write { path, content, device_name })
 	}
 
 	fn execute<'a>(
@@ -89,90 +78,138 @@ impl Tool for WriteTool {
 		args: Value,
 	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
 		Box::pin(async move {
-			if is_cancelled(&ctx.cancel) {
-				return Err(ApiError::cancelled());
-			}
-			let path = required_nonempty_str(&args, "path")?;
-			let content = required_str(&args, "content")?;
-			let device = path.trim();
-			let device_name = device
-				.get(..5)
-				.filter(|prefix| prefix.eq_ignore_ascii_case("xd://"))
-				.map(|_| device[5..].trim());
-			if let Some(name) = device_name {
-				if name.is_empty() {
-					return Err(ApiError::invalid_request(
-						"xd:// device requires a tool name (xd://<tool>)",
-					));
-				}
-				// Resolution devices: apply/discard the newest staged
-				// ast_edit batch directly over the staging store; the
-				// plain-text content is the reason, verbatim (never
-				// hashline-stripped, never written to a file). Every
-				// `xd://` path returns through this device branch, so
-				// the stripped file-write path below is unreachable
-				// for device paths.
-				if name.eq_ignore_ascii_case("resolve") {
-					return execute_ast_edit_resolve(ctx, content).await;
-				}
-				if name.eq_ignore_ascii_case("reject") {
-					return Ok(execute_ast_edit_reject(&ctx.staging_store, content));
-				}
-				// Generic device dispatch (OMP parseDeviceArgs): content
-				// is the JSON args object for the named tool.
-				let parsed: Value = serde_json::from_str(content).map_err(|error| {
-					ApiError::invalid_request(format!(
-						"xd://{name} expects a JSON args object as content ({error})"
-					))
-				})?;
-				if !parsed.is_object() {
-					return Err(ApiError::invalid_request(format!(
-						"xd://{name} content must be a JSON object"
-					)));
-				}
-				let inner = ctx.invoker.invoke(name, parsed, ctx.clone()).await?;
-				return Ok(wrap_nested(ctx, name, inner));
-			}
-			// File-write path only (the xd:// branches above own
-			// their content verbatim): strip hashline display
-			// prefixes a model copied from read output, then
-			// write, diff, and size-gate the stripped text.
-			let (stripped, was_stripped) = strip_hashline_prefixes(content);
-			let content: &str = if was_stripped { &stripped } else { content };
-			DecodedText::decode(content)?;
-			// Overwrite diff (mirror of the edit tool): pre-read the
-			// current content so the result can carry a numbered
-			// diff. A too-large or unreadable existing file skips
-			// the diff instead of diffing a truncated read, and so
-			// does an oversized new payload (both sides must fit the
-			// whole-file read bound for a diff to be built).
-			let pre_write = match ctx
-				.workspace
-				.read_whole_cancelled(path, ctx.cancel.clone())
+			let (path, content, device_name) =
+				Self::parse_write_args(&args, ctx.limits.max_text_bytes)?;
+			self
+				.execute_parsed_args(ctx, &path, &content, device_name.as_deref())
 				.await
+		})
+	}
+
+	fn execute_parsed<'a>(
+		&'a self,
+		ctx: &'a ToolContext<'a>,
+		parsed: crate::ports::ParsedArgs,
+		_raw_args: Value,
+	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
+		Box::pin(async move {
+			let crate::ports::ParsedArgs::Write { path, content, device_name } = parsed else {
+				return Err(ApiError::internal("mismatched parsed arguments for write"));
+			};
+			self
+				.execute_parsed_args(ctx, &path, &content, device_name.as_deref())
+				.await
+		})
+	}
+}
+
+impl WriteTool {
+	fn parse_write_args(
+		args: &Value,
+		max_text_bytes: usize,
+	) -> Result<(String, String, Option<String>)> {
+		ensure_only_keys(args, &["path", "content"])?;
+		let path = required_nonempty_str(args, "path")?;
+		let content = required_str(args, "content")?;
+		if content.len() > max_text_bytes {
+			return Err(ApiError::invalid_request("file content exceeds maximum size"));
+		}
+		let device = path.trim();
+		let device_name = device
+			.get(..5)
+			.filter(|prefix| prefix.eq_ignore_ascii_case("xd://"))
+			.map(|_| device[5..].trim().to_string());
+		if let Some(name) = &device_name {
+			if name.is_empty() {
+				return Err(ApiError::invalid_request(
+					"xd:// device requires a tool name (xd://<tool>)",
+				));
+			}
+		} else {
+			let (stripped, _) = strip_hashline_prefixes(content);
+			DecodedText::decode(&stripped)?;
+		}
+		Ok((path.to_string(), content.to_string(), device_name))
+	}
+
+	async fn execute_parsed_args(
+		&self,
+		ctx: &ToolContext<'_>,
+		path: &str,
+		content: &str,
+		device_name: Option<&str>,
+	) -> Result<ToolExecution> {
+		if is_cancelled(&ctx.cancel) {
+			return Err(ApiError::cancelled());
+		}
+		if let Some(name) = device_name {
+			// Resolution devices: apply/discard the newest staged
+			// ast_edit batch directly over the staging store; the
+			// plain-text content is the reason, verbatim (never
+			// hashline-stripped, never written to a file). Every
+			// `xd://` path returns through this device branch, so
+			// the stripped file-write path below is unreachable
+			// for device paths.
+			if name.eq_ignore_ascii_case("resolve") {
+				return execute_ast_edit_resolve(ctx, content).await;
+			}
+			if name.eq_ignore_ascii_case("reject") {
+				return Ok(execute_ast_edit_reject(&ctx.staging_store, content));
+			}
+			// Generic device dispatch (OMP parseDeviceArgs): content
+			// is the JSON args object for the named tool.
+			let parsed: Value = serde_json::from_str(content).map_err(|error| {
+				ApiError::invalid_request(format!(
+					"xd://{name} expects a JSON args object as content ({error})"
+				))
+			})?;
+			if !parsed.is_object() {
+				return Err(ApiError::invalid_request(format!(
+					"xd://{name} content must be a JSON object"
+				)));
+			}
+			let inner = ctx.invoker.invoke(name, parsed, ctx.clone()).await?;
+			return Ok(wrap_nested(ctx, name, inner));
+		}
+		// File-write path only (the xd:// branches above own
+		// their content verbatim): strip hashline display
+		// prefixes a model copied from read output, then
+		// write, diff, and size-gate the stripped text.
+		let (stripped, was_stripped) = strip_hashline_prefixes(content);
+		let content: &str = if was_stripped { &stripped } else { content };
+		DecodedText::decode(content)?;
+		// Overwrite diff (mirror of the edit tool): pre-read the
+		// current content so the result can carry a numbered
+		// diff. A too-large or unreadable existing file skips
+		// the diff instead of diffing a truncated read, and so
+		// does an oversized new payload (both sides must fit the
+		// whole-file read bound for a diff to be built).
+		let pre_write = match ctx
+			.workspace
+			.read_whole_cancelled(path, ctx.cancel.clone())
+			.await
+		{
+			Ok(BoundedFile::Whole(text))
+				if should_build_write_diff(text.len(), content.len(), WHOLE_FILE_READ_LIMIT) =>
 			{
-				Ok(BoundedFile::Whole(text))
-					if should_build_write_diff(text.len(), content.len(), WHOLE_FILE_READ_LIMIT) =>
-				{
-					Some(text)
-				},
-				_ => None,
-			};
-			ctx.workspace
-				.write_text_cancelled(path, content, ctx.cancel.clone())
-				.await?;
-			publish_snapshot(ctx.snapshots.as_ref(), ctx.workspace.root(), path, content);
-			let ok_content = if was_stripped {
-				"ok\nNote: auto-stripped hashline display prefixes from content before writing."
-					.to_string()
-			} else {
-				"ok".to_string()
-			};
-			Ok(match pre_write {
-				Some(pre_write) => ToolExecution::success(ok_content, false)
-					.with_details(Some(details_with_diff(path, &pre_write, content))),
-				None => ToolExecution::success(ok_content, false),
-			})
+				Some(text)
+			},
+			_ => None,
+		};
+		ctx.workspace
+			.write_text_cancelled(path, content, ctx.cancel.clone())
+			.await?;
+		publish_snapshot(ctx.snapshots.as_ref(), ctx.workspace.root(), path, content);
+		let ok_content = if was_stripped {
+			"ok\nNote: auto-stripped hashline display prefixes from content before writing."
+				.to_string()
+		} else {
+			"ok".to_string()
+		};
+		Ok(match pre_write {
+			Some(pre_write) => ToolExecution::success(ok_content, false)
+				.with_details(Some(details_with_diff(path, &pre_write, content))),
+			None => ToolExecution::success(ok_content, false),
 		})
 	}
 }

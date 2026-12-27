@@ -34,7 +34,7 @@ pub use eval::EvalTool;
 pub use git::GitTool;
 pub use glob::GlobTool;
 pub use grep::GrepTool;
-pub use read::ReadTool;
+pub use read::{ParsedTarget as ReadParsedTarget, ReadTool};
 use serde_json::Value;
 pub use think::ThinkTool;
 pub use todo::TodoTool;
@@ -93,8 +93,8 @@ pub(crate) fn prepare_call_with(
 	let tool = registry
 		.by_name(name)
 		.ok_or_else(|| ApiError::invalid_request(format!("unknown tool: {name}")))?;
-	tool.validate(arguments, limits.max_text_bytes)?;
-	Ok(ValidatedCall::new(tool, arguments.clone(), limits))
+	let parsed = tool.prepare(arguments, limits.max_text_bytes)?;
+	Ok(ValidatedCall::new(tool, arguments.clone(), parsed, limits))
 }
 
 pub(crate) fn prepare_call(
@@ -213,6 +213,15 @@ mod tests {
 	#[tokio::test]
 	async fn validated_call_executes_with_prepared_arguments() {
 		let limits = ToolLimits::new(1024, 4096);
+		let call = prepare_call("bash", &json!({"command": "echo hi", "timeout": 12}), limits)
+			.expect("prepare bash");
+		assert_eq!(call.name(), "bash");
+		assert_eq!(call.arguments(), &json!({"command": "echo hi", "timeout": 12}));
+		assert!(matches!(
+			call.parsed(),
+			crate::ports::ParsedArgs::Bash { command, requested_timeout: Some(12), .. }
+			if command == "echo hi"
+		));
 		let call = prepare_call("think", &json!({"thoughts": "hi"}), limits).expect("prepare think");
 		assert_eq!(call.name(), "think");
 		assert_eq!(call.arguments(), &json!({"thoughts": "hi"}));

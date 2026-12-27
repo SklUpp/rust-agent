@@ -235,13 +235,17 @@ impl Tool for AstEditTool {
 	}
 
 	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {
-		// No internal `{op}` form: resolution goes through the write
-		// tool's xd://resolve|reject devices directly, so an `op` key
-		// here is simply an unknown key rejected by the closed schema.
 		ensure_only_keys(args, &["ops", "paths"])?;
 		let _ = parse_ast_edit_ops(args)?;
 		let _ = parse_ast_edit_paths(args)?;
 		Ok(())
+	}
+
+	fn prepare(&self, args: &Value, _max_text_bytes: usize) -> Result<crate::ports::ParsedArgs> {
+		ensure_only_keys(args, &["ops", "paths"])?;
+		let ops = parse_ast_edit_ops(args)?;
+		let paths = parse_ast_edit_paths(args)?;
+		Ok(crate::ports::ParsedArgs::AstEdit { ops, paths })
 	}
 
 	fn execute<'a>(
@@ -250,17 +254,42 @@ impl Tool for AstEditTool {
 		args: Value,
 	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
 		Box::pin(async move {
-			if is_cancelled(&ctx.cancel) {
-				return Err(ApiError::cancelled());
-			}
 			let ops = parse_ast_edit_ops(&args)?;
 			let paths = parse_ast_edit_paths(&args)?;
-			let preview = ctx
-				.file_search
-				.ast_edit_preview(&ops, &paths, ctx.cancel.clone())
-				.await?;
-			Ok(stage_ast_edit(&ctx.staging_store, preview, ctx.limits.max_output_bytes))
+			self.execute_parsed_args(ctx, ops, paths).await
 		})
+	}
+
+	fn execute_parsed<'a>(
+		&'a self,
+		ctx: &'a ToolContext<'a>,
+		parsed: crate::ports::ParsedArgs,
+		_raw_args: Value,
+	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
+		Box::pin(async move {
+			let crate::ports::ParsedArgs::AstEdit { ops, paths } = parsed else {
+				return Err(ApiError::internal("mismatched parsed arguments for ast_edit"));
+			};
+			self.execute_parsed_args(ctx, ops, paths).await
+		})
+	}
+}
+
+impl AstEditTool {
+	async fn execute_parsed_args(
+		&self,
+		ctx: &ToolContext<'_>,
+		ops: Vec<(String, String)>,
+		paths: Vec<String>,
+	) -> Result<ToolExecution> {
+		if is_cancelled(&ctx.cancel) {
+			return Err(ApiError::cancelled());
+		}
+		let preview = ctx
+			.file_search
+			.ast_edit_preview(&ops, &paths, ctx.cancel.clone())
+			.await?;
+		Ok(stage_ast_edit(&ctx.staging_store, preview, ctx.limits.max_output_bytes))
 	}
 }
 

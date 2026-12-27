@@ -132,18 +132,16 @@ jobs:
       - name: Install rustfmt and clippy
         run: rustup component add rustfmt clippy --toolchain "$RUST_TOOLCHAIN"
       - name: Check Rust formatting
-        continue-on-error: true
         run: cargo fmt -p aragent-engine -p aragent-android -- --check
       - name: Run clippy (deny groups only)
-        continue-on-error: true
         run: cargo clippy --locked -p aragent-engine -p aragent-android --all-targets
 
   kotlin-lint:
     name: Kotlin format and lint
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # Report-only first rollout, matching rust-lint: findings do not gate the
-    # APK yet, but every push produces ktlint/detekt feedback.
+    # Gating since 32801670: ktlint/detekt passed on the green run, so
+    # findings now fail the run instead of being report-only.
     steps:
       - uses: actions/checkout@v7
         with:
@@ -172,12 +170,10 @@ jobs:
             -o .cache/kotlin-lint/detekt-cli.jar \
             https://github.com/detekt/detekt/releases/download/v1.23.8/detekt-cli-1.23.8-all.jar
           echo "2ce2ff952e150baf28a29cda70a363b0340b3e81a55f43e51ec5edffc3d066c1  .cache/kotlin-lint/detekt-cli.jar" | sha256sum -c -
-      - name: Run ktlint (report only)
-        continue-on-error: true
+      - name: Run ktlint
         run: |
           java -jar .cache/kotlin-lint/ktlint.jar "android/**/*.kt" "!**/build/**"
-      - name: Run detekt (report only)
-        continue-on-error: true
+      - name: Run detekt
         run: |
           java -jar .cache/kotlin-lint/detekt-cli.jar \
             --build-upon-default-config \
@@ -1014,8 +1010,7 @@ jobs:
             :core:router-ui:testDebugUnitTest \
             :core:ui:testDebugUnitTest \
             :core:json:testDebugUnitTest
-      - name: Run Android lint (report only)
-        continue-on-error: true
+      - name: Run Android lint
         run: |
           set -euo pipefail
           cd android

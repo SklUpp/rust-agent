@@ -9,8 +9,9 @@ use crate::{
 };
 
 /// Option labels the ask UI owns itself (OMP TS ask.ts:18-25; legacy
-/// crates/pi-agent/src/tools/ask.rs:18-25).
-const RESERVED_ASK_LABELS: [&str; 3] = ["Other (type your own)", "Chat about this", "Next →"];
+/// crates/pi-agent/src/tools/ask.rs:18-25, plus the Android UI custom option).
+const RESERVED_ASK_LABELS: [&str; 4] =
+	["Other (type your own)", "Chat about this", "Next →", "Custom answer…"];
 
 /// `ask` tool: exclusive interactive round-trip (OMP ask.ts; legacy
 /// crates/pi-agent/src/tools/ask.rs:408-518 narrowed to
@@ -89,11 +90,13 @@ impl Tool for AskTool {
 
 	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {
 		ensure_only_keys(args, &["questions"])?;
-		// Full shape/reserved-label validation lives in
-		// parse_ask_questions, shared with execution so the two
-		// cannot drift.
 		let _ = parse_ask_questions(args)?;
 		Ok(())
+	}
+
+	fn prepare(&self, args: &Value, _max_text_bytes: usize) -> Result<crate::ports::ParsedArgs> {
+		ensure_only_keys(args, &["questions"])?;
+		Ok(crate::ports::ParsedArgs::Ask { questions: parse_ask_questions(args)? })
 	}
 
 	fn execute<'a>(
@@ -102,70 +105,92 @@ impl Tool for AskTool {
 		args: Value,
 	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
 		Box::pin(async move {
-			if is_cancelled(&ctx.cancel) {
-				return Err(ApiError::cancelled());
-			}
-			let max = ctx.limits.max_output_bytes;
 			let questions = parse_ask_questions(&args)?;
-			let prompt = AskPrompt {
-				session_id: ctx.session_id.clone(),
-				call_id:    ctx.call_id.clone().unwrap_or_default(),
-				questions:  questions.clone(),
+			self.execute_questions(ctx, questions).await
+		})
+	}
+
+	fn execute_parsed<'a>(
+		&'a self,
+		ctx: &'a ToolContext<'a>,
+		parsed: crate::ports::ParsedArgs,
+		_raw_args: Value,
+	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
+		Box::pin(async move {
+			let crate::ports::ParsedArgs::Ask { questions } = parsed else {
+				return Err(ApiError::internal("mismatched parsed arguments for ask"));
 			};
-			match ctx.ask.ask(prompt, ctx.cancel.clone()).await {
-				AskOutcome::Cancelled => {
-					// Dismissed/unavailable ask aborts the turn (OMP
-					// TS `ask.ts` `context.abort()`): signal the
-					// running turn's cancel watch via the slot so the
-					// batch ends instead of executing remaining tools.
-					// No-op outside a live turn (direct test calls).
-					if let Some(slot) = &ctx.cancel_slot
-						&& let Some(cancel) = slot
-							.lock()
-							.unwrap_or_else(std::sync::PoisonError::into_inner)
-							.as_ref()
-					{
-						let _ = cancel.send(true);
-					}
-					Ok(ToolExecution {
-						ok:                  false,
-						content:             Some("(cancelled)".to_string()),
-						error:               Some(ApiError::cancelled()),
-						truncated:           false,
-						edit_context_before: None,
-						edit_context_after:  None,
-						details:             Some(json!({"cancelled": true})),
-						duration_ms:         None,
-					})
-				},
-				AskOutcome::Answered(answers) => {
-					if answers.len() != questions.len()
-						|| answers.iter().zip(&questions).any(|(a, q)| a.id != q.id)
-					{
-						return Err(ApiError::internal(
-							"ask dialog returned answers that do not match the requested questions",
-						));
-					}
-					let content = format_ask_answers(&questions, &answers);
-					let details = json!({
-						"questions": serde_json::to_value(&questions).unwrap_or(Value::Null),
-						"answers": serde_json::to_value(&answers).unwrap_or(Value::Null),
-					});
-					let (content, truncated) = truncate_text(&content, max);
-					Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
-				},
-			}
+			self.execute_questions(ctx, questions).await
 		})
 	}
 }
 
+impl AskTool {
+	async fn execute_questions(
+		&self,
+		ctx: &ToolContext<'_>,
+		questions: Vec<AskQuestion>,
+	) -> Result<ToolExecution> {
+		if is_cancelled(&ctx.cancel) {
+			return Err(ApiError::cancelled());
+		}
+		let max = ctx.limits.max_output_bytes;
+		let prompt = AskPrompt {
+			session_id: ctx.session_id.clone(),
+			call_id:    ctx.call_id.clone().unwrap_or_default(),
+			questions:  questions.clone(),
+		};
+		match ctx.ask.ask(prompt, ctx.cancel.clone()).await {
+			AskOutcome::Cancelled => {
+				// Dismissed/unavailable ask aborts the turn (OMP
+				// TS `ask.ts` `context.abort()`): signal the
+				// running turn's cancel watch via the slot so the
+				// batch ends instead of executing remaining tools.
+				// No-op outside a live turn (direct test calls).
+				if let Some(slot) = &ctx.cancel_slot
+					&& let Some(cancel) = slot
+						.lock()
+						.unwrap_or_else(std::sync::PoisonError::into_inner)
+						.as_ref()
+				{
+					let _ = cancel.send(true);
+				}
+				Ok(ToolExecution {
+					ok:                  false,
+					content:             Some("(cancelled)".to_string()),
+					error:               Some(ApiError::cancelled()),
+					truncated:           false,
+					edit_context_before: None,
+					edit_context_after:  None,
+					details:             Some(json!({"cancelled": true})),
+					duration_ms:         None,
+				})
+			},
+			AskOutcome::Answered(answers) => {
+				if answers.len() != questions.len()
+					|| answers.iter().zip(&questions).any(|(a, q)| a.id != q.id)
+				{
+					return Err(ApiError::internal(
+						"ask dialog returned answers that do not match the requested questions",
+					));
+				}
+				let content = format_ask_answers(&questions, &answers);
+				let details = json!({
+					"questions": serde_json::to_value(&questions).unwrap_or(Value::Null),
+					"answers": serde_json::to_value(&answers).unwrap_or(Value::Null),
+				});
+				let (content, truncated) = truncate_text(&content, max);
+				Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
+			},
+		}
+	}
+}
 /// Parse + normalize `ask` arguments (OMP TS ask.ts schema narrowing;
 /// legacy parse_questions/normalize_questions,
-/// crates/pi-agent/src/tools/ask.rs:176-222): at least one question and
-/// at least one option each, with no upper caps; reserved runtime labels
-/// and duplicate option labels are rejected, blank ids/questions/labels
-/// are rejected. Duplicate question ids are allowed (the UI keys answers
-/// positionally).
+/// crates/pi-agent/src/tools/ask.rs:176-222): at least one question,
+/// duplicate question ids rejected (the UI maps selections/customs by
+/// question id), empty `options` allowed for free-text questions,
+/// reserved runtime labels and duplicate option labels rejected.
 pub(crate) fn parse_ask_questions(args: &Value) -> Result<Vec<AskQuestion>> {
 	let raw = args
 		.get("questions")
@@ -174,6 +199,7 @@ pub(crate) fn parse_ask_questions(args: &Value) -> Result<Vec<AskQuestion>> {
 	if raw.is_empty() {
 		return Err(ApiError::invalid_request("questions must contain at least one entry"));
 	}
+	let mut seen_ids: Vec<String> = Vec::new();
 	let mut questions = Vec::with_capacity(raw.len());
 	for (index, entry) in raw.iter().enumerate() {
 		ensure_only_keys(entry, &[
@@ -186,6 +212,10 @@ pub(crate) fn parse_ask_questions(args: &Value) -> Result<Vec<AskQuestion>> {
 			"recommended",
 		])?;
 		let id = required_nonempty_str(entry, "id")?.trim().to_string();
+		if seen_ids.contains(&id) {
+			return Err(ApiError::invalid_request(format!("duplicate question id \"{id}\"")));
+		}
+		seen_ids.push(id.clone());
 		let question = required_nonempty_str(entry, "question")?.to_string();
 		let header = optional_str(entry, "header")?
 			.map(str::trim)
@@ -201,11 +231,6 @@ pub(crate) fn parse_ask_questions(args: &Value) -> Result<Vec<AskQuestion>> {
 			.ok_or_else(|| {
 				ApiError::invalid_request(format!("questions[{index}].options must be an array"))
 			})?;
-		if raw_options.is_empty() {
-			return Err(ApiError::invalid_request(format!(
-				"questions[{index}].options must contain at least one entry"
-			)));
-		}
 		let mut seen_labels: Vec<String> = Vec::new();
 		let mut options = Vec::with_capacity(raw_options.len());
 		for option in raw_options {
@@ -478,5 +503,35 @@ mod tests {
 			format_ask_answers(&questions, &answers),
 			"User selected: a, b\nUser provided custom input: mine"
 		);
+	}
+
+	#[test]
+	fn rejects_duplicate_question_ids_and_reserved_custom_answer_and_allows_optionless() {
+		let dup = json!({
+			"questions": [
+				{"id": "q1", "question": "a?", "options": [{"label": "x"}]},
+				{"id": "q1", "question": "b?", "options": [{"label": "y"}]}
+			]
+		});
+		let err = parse_ask_questions(&dup).expect_err("duplicate question id must fail");
+		assert!(err.message.contains("duplicate question id"), "{}", err.message);
+
+		let reserved = json!({
+			"questions": [
+				{"id": "q1", "question": "a?", "options": [{"label": "Custom answer…"}]}
+			]
+		});
+		let err = parse_ask_questions(&reserved).expect_err("Custom answer… is reserved");
+		assert!(err.message.contains("reserved by the runtime"), "{}", err.message);
+
+		let optionless = json!({
+			"questions": [
+				{"id": "q1", "question": "Enter API URL?", "options": []}
+			]
+		});
+		let parsed = parse_ask_questions(&optionless).expect("optionless free-text question allowed");
+		assert_eq!(parsed.len(), 1);
+		assert!(parsed[0].options.is_empty());
+		assert_eq!(parsed[0].recommended, None);
 	}
 }

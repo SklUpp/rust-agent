@@ -198,6 +198,17 @@ impl Tool for EditTool {
 		Ok(())
 	}
 
+	fn prepare(&self, args: &Value, max_text_bytes: usize) -> Result<crate::ports::ParsedArgs> {
+		match parse_form(args, max_text_bytes)? {
+			EditForm::Replace { path, entries, is_batch } => {
+				Ok(crate::ports::ParsedArgs::EditReplace { path, entries, is_batch })
+			},
+			EditForm::Hashline { input, path } => {
+				Ok(crate::ports::ParsedArgs::EditHashline { input, path })
+			},
+		}
+	}
+
 	fn execute<'a>(
 		&'a self,
 		ctx: &'a ToolContext<'a>,
@@ -214,6 +225,28 @@ impl Tool for EditTool {
 				EditForm::Hashline { input, path } => {
 					execute_hashline(ctx, &input, path.as_deref()).await
 				},
+			}
+		})
+	}
+
+	fn execute_parsed<'a>(
+		&'a self,
+		ctx: &'a ToolContext<'a>,
+		parsed: crate::ports::ParsedArgs,
+		_raw_args: Value,
+	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
+		Box::pin(async move {
+			if is_cancelled(&ctx.cancel) {
+				return Err(ApiError::cancelled());
+			}
+			match parsed {
+				crate::ports::ParsedArgs::EditReplace { path, entries, is_batch } => {
+					execute_replace(ctx, &path, &entries, is_batch).await
+				},
+				crate::ports::ParsedArgs::EditHashline { input, path } => {
+					execute_hashline(ctx, &input, path.as_deref()).await
+				},
+				_ => Err(ApiError::internal("mismatched parsed arguments for edit")),
 			}
 		})
 	}

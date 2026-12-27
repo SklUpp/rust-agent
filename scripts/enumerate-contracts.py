@@ -56,6 +56,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ENGINE_RS = ROOT / "crates" / "aragent-engine" / "src" / "engine.rs"
+PROTOCOL_RS = ROOT / "crates" / "aragent-engine" / "src" / "protocol.rs"
 TOOLS_MOD_RS = ROOT / "crates" / "aragent-engine" / "src" / "tools" / "mod.rs"
 TOOLS_DIR = TOOLS_MOD_RS.parent
 CONTRACTS_DIR = ROOT / "docs" / "contracts"
@@ -65,6 +66,20 @@ ARM_RE = re.compile(
 )
 MATCH_RE = re.compile(r"match\s+method\s*\{")
 OTHER_ARM_RE = re.compile(r"^[ \t]*other\s*=>", re.MULTILINE)
+ARM_BODY_RE = re.compile(
+    r'^[ \t]*"((?:[a-z][a-z0-9_]*\.)+[a-z][a-z0-9_]*)"\s*=>\s*(.+?)(?=^[ \t]*(?:"(?:[a-z][a-z0-9_]*\.)+[a-z][a-z0-9_]*"\s*=>|other\s*=>))',
+    re.MULTILINE | re.DOTALL,
+)
+PARSE_PARAMS_RE = re.compile(r"parse_params::<(\w+)>")
+STRUCT_RE = re.compile(
+    r"(?:#\[derive\([^\n]*Deserialize[^\n]*\)\]\s*(?:#\[[^\n]+\]\s*)*)pub\s+struct\s+(\w+)\s*\{(.*?)\n\}",
+    re.DOTALL,
+)
+FIELD_RE = re.compile(r"^[ \t]*pub\s+([a-z_][a-z0-9_]*)\s*:\s*([^,\n]+)", re.MULTILINE)
+SCHEMA_FN_RE = re.compile(r"fn\s+schema\(&self\)\s*->\s*Value\s*\{")
+PROP_SECTION_RE = re.compile(r'"properties"\s*:\s*\{')
+PROP_KEY_RE = re.compile(r'^[ \t]*"([a-zA-Z_][a-zA-Z0-9_]*)"\s*:\s*(?:\{|json!)', re.MULTILINE)
+REQ_TOP_RE = re.compile(r'^\t\t\t"required"\s*:\s*\[([^\]]*)\]', re.MULTILINE)
 REGISTRY_RE = re.compile(r"Arc::new\((\w+Tool)\)")
 IMPL_TOOL_RE = re.compile(r"impl\s+(?:crate::ports::|crate::)?Tool\s+for\s+(\w+)")
 FN_NAME_RE = re.compile(r'fn\s+name\(&self\)[^/{]*\{\s*"([^"]+)"', re.DOTALL)
@@ -73,7 +88,6 @@ FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
 DOTTED_RE = re.compile(r"\b([a-z][a-z0-9_]*\.[a-z][a-z0-9_]*)\b")
 TOKEN_RE = re.compile(r"[a-z][a-z0-9_]*")
 SINGLE_TOKEN_RE = re.compile(r"^[a-z][a-z0-9_]*$")
-
 # File-name suffixes that look dotted but are never protocol methods.
 FILE_SUFFIXES = {
     "rs", "md", "py", "toml", "yml", "yaml", "json", "txt", "lock",
@@ -156,6 +170,111 @@ def ground_truth_tools() -> list[str]:
     return list(dict.fromkeys(tools))
 
 
+def _brace_block(text: str, open_brace_idx: int) -> str:
+    depth = 0
+    in_str = False
+    escape = False
+    for i in range(open_brace_idx, len(text)):
+        ch = text[i]
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_brace_idx + 1 : i]
+    raise ExtractionError("unterminated `{` block")
+
+
+def ground_truth_method_schemas() -> dict[str, tuple[list[str], list[str]]]:
+    """Map method -> (all_fields, required_fields) from engine.rs + protocol.rs."""
+    engine_text = ENGINE_RS.read_text(encoding="utf-8")
+    match = MATCH_RE.search(engine_text)
+    stop = OTHER_ARM_RE.search(engine_text, match.end()) if match else None
+    if match is None or stop is None:
+        raise ExtractionError("dispatch match bounds missing")
+    dispatch_slice = engine_text[match.start() : stop.end()]
+
+    proto_text = PROTOCOL_RS.read_text(encoding="utf-8")
+    structs: dict[str, tuple[list[str], list[str]]] = {}
+    for sm in STRUCT_RE.finditer(proto_text):
+        sname, body = sm.group(1), sm.group(2)
+        all_fields: list[str] = []
+        req_fields: list[str] = []
+        lines = body.splitlines()
+        has_default = False
+        for line in lines:
+            stripped = line.strip()
+            if stripped.startswith("#[serde(") and "default" in stripped:
+                has_default = True
+                continue
+            if stripped.startswith("#[") or stripped.startswith("//") or not stripped:
+                continue
+            fm = FIELD_RE.match(line)
+            if fm:
+                fname, ftype = fm.group(1), fm.group(2).strip()
+                all_fields.append(fname)
+                if not has_default and not ftype.startswith("Option<"):
+                    req_fields.append(fname)
+            has_default = False
+        structs[sname] = (all_fields, req_fields)
+
+    out: dict[str, tuple[list[str], list[str]]] = {}
+    for am in ARM_BODY_RE.finditer(dispatch_slice):
+        method, body = am.group(1), am.group(2)
+        pm = PARSE_PARAMS_RE.search(body)
+        if pm is None:
+            out[method] = ([], [])
+        else:
+            sname = pm.group(1)
+            if sname not in structs:
+                raise ExtractionError(f"missing Deserialize struct {sname} for {method}")
+            out[method] = structs[sname]
+    return out
+
+
+def ground_truth_tool_schemas() -> dict[str, tuple[list[str], list[str]]]:
+    """Map tool wire name -> (top-level property keys, required keys) from fn schema()."""
+    out: dict[str, tuple[list[str], list[str]]] = {}
+    for path in sorted(TOOLS_DIR.glob("*.rs")):
+        if path == TOOLS_MOD_RS:
+            continue
+        text = path.read_text(encoding="utf-8")
+        for impl in IMPL_TOOL_RE.finditer(text):
+            name_m = FN_NAME_RE.search(text, impl.end())
+            schema_m = SCHEMA_FN_RE.search(text, impl.end())
+            if name_m is None or schema_m is None:
+                continue
+            wire = name_m.group(1)
+            schema_body = _brace_block(text, schema_m.end() - 1)
+            pm = PROP_SECTION_RE.search(schema_body)
+            if pm is None:
+                raise ExtractionError(f"no `properties` in schema() for tool {wire}")
+            props_body = _brace_block(schema_body, pm.end() - 1)
+            # Only top-level property keys (indentation 4 tabs in rustfmt).
+            props = []
+            for line in props_body.splitlines():
+                km = PROP_KEY_RE.match(line)
+                if km and line.startswith("\t\t\t\t\"") and not line.startswith("\t\t\t\t\t"):
+                    props.append(km.group(1))
+            req_m = REQ_TOP_RE.search(schema_body)
+            req = re.findall(r'"([^"]+)"', req_m.group(1)) if req_m else []
+            for r in req:
+                if r not in props:
+                    raise ExtractionError(
+                        f"required key {r!r} missing from properties of tool {wire}"
+                    )
+            out[wire] = (props, req)
+    return out
 def documented_names(
     methods: list[str], tools: list[str]
 ) -> tuple[set[str], set[str], set[str]]:
@@ -215,6 +334,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         methods = ground_truth_methods()
         tools = ground_truth_tools()
+        method_schemas = ground_truth_method_schemas()
+        tool_schemas = ground_truth_tool_schemas()
     except ExtractionError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
@@ -229,10 +350,29 @@ def main(argv: list[str] | None = None) -> int:
     undocumented_tools = [t for t in tools if t not in doc_tools]
     absent_methods = sorted(doc_methods - set(methods))
     absent_tools = sorted(tool_candidates - set(tools))
-    drift = undocumented_methods + undocumented_tools + absent_methods + absent_tools
+    schema_errors: list[str] = []
+    for m in methods:
+        if m not in method_schemas:
+            schema_errors.append(f"method {m}: missing schema extraction")
+    for t in tools:
+        if t not in tool_schemas:
+            schema_errors.append(f"tool {t}: missing schema() extraction")
+        else:
+            props, req = tool_schemas[t]
+            if not props and t not in {"think"}:
+                schema_errors.append(f"tool {t}: extracted 0 top-level properties")
+    drift = (
+        undocumented_methods
+        + undocumented_tools
+        + absent_methods
+        + absent_tools
+        + schema_errors
+    )
 
     print(f"protocol methods (engine.rs dispatch): {len(methods)}")
     print(f"builtin tools (default_registry order): {len(tools)}")
+    print(f"method schemas verified: {len(method_schemas)}/{len(methods)}")
+    print(f"tool schemas verified: {len(tool_schemas)}/{len(tools)}")
     print(
         "contract docs scanned: "
         + ", ".join(p.relative_to(ROOT).as_posix() for p in doc_files)
@@ -253,13 +393,14 @@ def main(argv: list[str] | None = None) -> int:
             absent_methods)
     section("documented-but-absent tools (table first-cell, not in registry)",
             absent_tools)
+    section("schema invariant errors (methods/tools params & required fields)",
+            schema_errors)
 
     if drift:
-        print(f"result: DRIFT ({len(drift)} name(s))")
+        print(f"result: DRIFT ({len(drift)} item(s))")
         return 1 if args.check else 0
     print("result: OK (no drift)")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

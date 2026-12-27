@@ -547,6 +547,11 @@ pub trait Workspace: Send + Sync {
 	fn root(&self) -> Option<&Path> {
 		None
 	}
+	/// Guest POSIX mount root when an isolated guest filesystem maps this
+	/// workspace (for example `/workspace`). `None` outside guest isolation.
+	fn guest_mount(&self) -> Option<&str> {
+		None
+	}
 	/// Host temp directory for short-lived tool files (the `eval` cell):
 	/// absolute under [`Workspace::root`] on filesystem hosts, or a
 	/// workspace-relative path on in-memory ones. `None` keeps callers on
@@ -1101,11 +1106,33 @@ pub trait Tool: Send + Sync {
 	}
 
 	fn validate(&self, args: &Value, max_text_bytes: usize) -> Result<()>;
+
+	/// Parse and validate `args` once, returning a typed payload that
+	/// travels with [`ValidatedCall`] so execution and policy evaluation
+	/// do not re-parse raw `Value` JSON. Default wraps the raw `Value`.
+	fn prepare(&self, args: &Value, max_text_bytes: usize) -> Result<ParsedArgs> {
+		self.validate(args, max_text_bytes)?;
+		Ok(ParsedArgs::Raw(args.clone()))
+	}
+
 	fn execute<'a>(
 		&'a self,
 		ctx: &'a ToolContext<'a>,
 		args: Value,
 	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>>;
+
+	/// Execute from a pre-validated [`ParsedArgs`]. Default forwards
+	/// the raw JSON value; tools returning typed [`ParsedArgs`] override
+	/// this to consume the parsed form directly.
+	fn execute_parsed<'a>(
+		&'a self,
+		ctx: &'a ToolContext<'a>,
+		parsed: ParsedArgs,
+		raw_args: Value,
+	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
+		let _ = parsed;
+		self.execute(ctx, raw_args)
+	}
 
 	/// Model-facing definition derived from this tool's schema.
 	fn definition(&self) -> crate::domain::ToolDefinition {
@@ -1117,25 +1144,74 @@ pub trait Tool: Send + Sync {
 	}
 }
 
+/// Typed, already-validated argument payload carried inside [`ValidatedCall`].
+#[derive(Debug, Clone)]
+pub enum ParsedArgs {
+	Bash {
+		command:           String,
+		cwd:               Option<String>,
+		requested_timeout: Option<usize>,
+	},
+	Eval {
+		code:       String,
+		timeout_ms: u64,
+		reset:      bool,
+	},
+	Write {
+		path:        String,
+		content:     String,
+		device_name: Option<String>,
+	},
+	EditReplace {
+		path:     String,
+		entries:  Vec<(String, String)>,
+		is_batch: bool,
+	},
+	EditHashline {
+		input: String,
+		path:  Option<String>,
+	},
+	ApplyPatch {
+		patch: String,
+	},
+	AstEdit {
+		ops:   Vec<(String, String)>,
+		paths: Vec<String>,
+	},
+	Ask {
+		questions: Vec<crate::domain::AskQuestion>,
+	},
+	Read {
+		targets: Vec<crate::tools::ReadParsedTarget>,
+	},
+	Raw(Value),
+}
+
 /// One tool call that has passed validation exactly once (object
-/// shape, registry lookup, and the tool's own `validate` — see
+/// shape, registry lookup, and the tool's own `prepare` — see
 /// `crate::tools::prepare_call`): the resolved tool, its
-/// concurrency class, the caps it was validated under, and its
-/// arguments travel together so dispatch never re-validates or
-/// re-resolves by name.
+/// concurrency class, the caps it was validated under, its typed
+/// parsed arguments, and raw JSON travel together so dispatch and
+/// policy never re-parse or re-resolve by name.
 pub struct ValidatedCall {
 	tool:        Arc<dyn Tool>,
 	name:        String,
 	arguments:   Value,
+	parsed:      ParsedArgs,
 	limits:      ToolLimits,
 	concurrency: ToolConcurrency,
 }
 
 impl ValidatedCall {
-	pub(crate) fn new(tool: Arc<dyn Tool>, arguments: Value, limits: ToolLimits) -> Self {
+	pub(crate) fn new(
+		tool: Arc<dyn Tool>,
+		arguments: Value,
+		parsed: ParsedArgs,
+		limits: ToolLimits,
+	) -> Self {
 		let name = tool.name().to_string();
 		let concurrency = tool.concurrency();
-		Self { tool, name, arguments, limits, concurrency }
+		Self { tool, name, arguments, parsed, limits, concurrency }
 	}
 
 	#[must_use]
@@ -1146,6 +1222,11 @@ impl ValidatedCall {
 	#[must_use]
 	pub fn arguments(&self) -> &Value {
 		&self.arguments
+	}
+
+	#[must_use]
+	pub fn parsed(&self) -> &ParsedArgs {
+		&self.parsed
 	}
 
 	#[must_use]
@@ -1162,7 +1243,9 @@ impl ValidatedCall {
 		&'a self,
 		ctx: &'a ToolContext<'a>,
 	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
-		self.tool.execute(ctx, self.arguments.clone())
+		self
+			.tool
+			.execute_parsed(ctx, self.parsed.clone(), self.arguments.clone())
 	}
 }
 
@@ -1716,6 +1799,19 @@ impl WebSearchPort for UnavailableWebSearchPort {
 
 pub trait Policy: Send + Sync {
 	fn evaluate(&self, tool: &str, args: &Value) -> crate::policy::PolicyAction;
+
+	/// Evaluate policy using the pre-parsed typed arguments produced during
+	/// `Tool::prepare`. Default delegates to [`Policy::evaluate`] with raw
+	/// JSON so existing implementations remain compatible; security-sensitive
+	/// hosts override this to inspect the typed payload directly.
+	fn evaluate_parsed(
+		&self,
+		tool: &str,
+		_parsed: &ParsedArgs,
+		raw_args: &Value,
+	) -> crate::policy::PolicyAction {
+		self.evaluate(tool, raw_args)
+	}
 
 	/// Optional model-facing guidance appended to a `Deny` error.
 	fn denial_hint(&self, _tool: &str, _args: &Value) -> Option<&'static str> {

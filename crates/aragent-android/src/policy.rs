@@ -1,7 +1,7 @@
 //! Shell-aware policy wrapper combining the aragent-engine approval matrix with
 //! `pi_shell::policy::BashPolicy` destructive-command checks.
 
-use aragent_engine::{Policy, PolicyAction, ToolPolicy};
+use aragent_engine::{ParsedArgs, Policy, PolicyAction, ToolPolicy};
 use pi_shell::policy::{BashPolicy, PolicyDecision};
 use serde_json::Value;
 
@@ -20,30 +20,10 @@ impl BashAwarePolicy {
 		Self { inner, bash: BashPolicy::default() }
 	}
 
-	/// Vet one `eval` cell (py only — the only language this host
-	/// wires). Deny tier (never overridden, YOLO included): `rm -rf`
-	/// of a root-ish target outside literals and `rmtree`/`os.remove`/
-	/// `os.unlink`/`Path.unlink` of a root-ish literal. Eval code is
-	/// pure Python (Q4): IPython magics are not translated and are
-	/// not a policy tier. Prompt tier:
-	/// subprocess spawning (`os.system`, `subprocess.*`, …) and
-	/// dynamic `eval`/`exec`/`compile`/`__import__`/deletion
-	/// arguments — raised to `Ask` unless the matrix already denies
-	/// (the eval matrix default is `Allow`, so deferring to it would
-	/// make this tier toothless). Everything else follows the matrix.
-	fn evaluate_eval(&self, args: &Value) -> PolicyAction {
-		let Some(code) = args.get("code").and_then(Value::as_str) else {
-			return PolicyAction::Deny;
-		};
+	fn evaluate_eval_code(&self, code: &str, inner: PolicyAction) -> PolicyAction {
 		if code.trim().is_empty() {
 			return PolicyAction::Deny;
 		}
-		if let Some(language) = args.get("language") {
-			if language.as_str() != Some("py") {
-				return PolicyAction::Deny;
-			}
-		}
-		let inner = self.inner.evaluate("eval", args);
 		let toks = normalize_paren_callees(tokenize(code));
 		let (deny, prompt) = scan_eval_tokens(&toks);
 		if deny {
@@ -58,14 +38,36 @@ impl BashAwarePolicy {
 		}
 		inner
 	}
+
+	fn evaluate_eval(&self, args: &Value) -> PolicyAction {
+		let Some(code) = args.get("code").and_then(Value::as_str) else {
+			return PolicyAction::Deny;
+		};
+		if let Some(language) = args.get("language")
+			&& language.as_str() != Some("py")
+		{
+			return PolicyAction::Deny;
+		}
+		let inner = self.inner.evaluate("eval", args);
+		self.evaluate_eval_code(code, inner)
+	}
+
+	fn evaluate_bash_command(&self, command: &str, inner: PolicyAction) -> PolicyAction {
+		if command.trim().is_empty() {
+			return PolicyAction::Deny;
+		}
+		match self.bash.evaluate(command).decision {
+			// Hard deny can never be overridden by the matrix (yolo included).
+			PolicyDecision::Forbidden => PolicyAction::Deny,
+			// Prompt tier defers to the matrix: default config is Allow
+			// (yolo), an explicit Ask config still prompts.
+			PolicyDecision::Prompt | PolicyDecision::Allow => inner,
+		}
+	}
 }
 
 impl Policy for BashAwarePolicy {
 	fn evaluate(&self, tool: &str, args: &Value) -> PolicyAction {
-		// `eval` cells are vetted like `bash` (android-side impl, engine
-		// matrix tier unchanged): destructive patterns hard-deny,
-		// subprocess/dynamic-exec patterns prompt, malformed args
-		// fail closed.
 		if tool == "eval" {
 			return self.evaluate_eval(args);
 		}
@@ -75,16 +77,21 @@ impl Policy for BashAwarePolicy {
 		let Some(command) = args.get("command").and_then(Value::as_str) else {
 			return PolicyAction::Deny;
 		};
-		if command.trim().is_empty() {
-			return PolicyAction::Deny;
-		}
 		let inner = self.inner.evaluate(tool, args);
-		match self.bash.evaluate(command).decision {
-			// Hard deny can never be overridden by the matrix (yolo included).
-			PolicyDecision::Forbidden => PolicyAction::Deny,
-			// Prompt tier defers to the matrix: default config is Allow
-			// (yolo), an explicit Ask config still prompts.
-			PolicyDecision::Prompt | PolicyDecision::Allow => inner,
+		self.evaluate_bash_command(command, inner)
+	}
+
+	fn evaluate_parsed(&self, tool: &str, parsed: &ParsedArgs, raw_args: &Value) -> PolicyAction {
+		match (tool, parsed) {
+			("eval", ParsedArgs::Eval { code, .. }) => {
+				let inner = self.inner.evaluate("eval", raw_args);
+				self.evaluate_eval_code(code, inner)
+			},
+			("bash", ParsedArgs::Bash { command, .. }) => {
+				let inner = self.inner.evaluate("bash", raw_args);
+				self.evaluate_bash_command(command, inner)
+			},
+			_ => self.evaluate(tool, raw_args),
 		}
 	}
 }
@@ -1551,5 +1558,22 @@ mod tests {
 			policy.evaluate("eval", &json!({ "language": "js", "code": "print(1)" })),
 			PolicyAction::Deny
 		);
+	}
+
+	#[test]
+	fn evaluate_parsed_enforces_typed_eval_and_bash_policies() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let parsed_eval = ParsedArgs::Eval {
+			code:       "shutil.rmtree(\"/\")".to_string(),
+			timeout_ms: 5_000,
+			reset:      false,
+		};
+		assert_eq!(policy.evaluate_parsed("eval", &parsed_eval, &json!({})), PolicyAction::Deny);
+		let parsed_bash = ParsedArgs::Bash {
+			command:           "rm -rf /".to_string(),
+			cwd:               None,
+			requested_timeout: None,
+		};
+		assert_eq!(policy.evaluate_parsed("bash", &parsed_bash, &json!({})), PolicyAction::Deny);
 	}
 }

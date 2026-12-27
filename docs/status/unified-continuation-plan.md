@@ -12,10 +12,10 @@ domain: cross-platform
 Repository: `rust-agent`. Plan baseline: `HEAD 571bae1a` on `main`
 (PR 2.3 hashline port and its post-review fixes, `2229019d` chat UI
 polish/timeline/tool cards, `bbb1207f` router v8.1.38/token accounting,
-`c12685db` docs sync). PR 2.4 is review-approved through
-`665ef4ecee` (`cb93ba5d..665ef4ecee`, integration fixes included);
-PR 2.5 is implemented in `631e69ba..80c6350e` with all package
-reviews approved; exact-SHA CI pending on HEAD (run-id at closeout).
+`c12685db` docs sync). PR 2.4 (`cb93ba5d..665ef4ecee`) and PR 2.5
+(`631e69ba..80c6350e`) are closed and verified against green CI run
+`52121037351` (`32801670`) with APK `~/apk/agent-32801670/agent-app-release.apk`
+(62,832,640 bytes, sha256 `573d95a97bfc9f5389634e02132130f4c69139be5d9c1e155ed493f584ec81ff`).
 `fastproot` is `~/tmp/fastproot` (never vendored here).
 
 This document is the authoritative continuation plan after the
@@ -396,10 +396,11 @@ Before writing any nontrivial subsystem (`> 150 LOC`), check:
 
 #### PR 2.4 — `HookPipeline` × Parallel, `StagingStore` (D7), L3 TTSR, `compaction.rs`, `edit_core` tails
 
-**Status: review-approved in `cb93ba5d..665ef4ecee` (including
-integration fixes `35ad7f15be` and `665ef4ecee`); exact-SHA CI runs
-on combined HEAD — see Current execution state. All five items
-below landed in this range:**
+**Status: CLOSED (`cb93ba5d..665ef4ecee`, integration fixes `35ad7f15be`
+and `665ef4ecee`).** Verified on combined green CI `52121037351`
+(`32801670`, APK `~/apk/agent-32801670/agent-app-release.apk`, sha256
+`573d95a97bfc9f5389634e02132130f4c69139be5d9c1e155ed493f584ec81ff`).
+All five items landed:
 
 1. **`HookPipeline` × parallel `Shared` batches — done.**
    `hooks.rs` split into `run_before_mutators(call)` (`hooks.rs:333`)
@@ -450,10 +451,12 @@ below landed in this range:**
 
 #### PR 2.5 — `SnapshotStore`, `GitPort` (`pi-vcs` + `gix >= 0.91.0`), native bionic `git` ELF (D83), `SessionMeta`
 
-**Status: implemented in `631e69ba..80c6350e`; all packages
-review-approved (WP-0/WP-1a/WP-1b/WP-2a/WP-2b/WP-3/WP-4/gix);
-exact-SHA CI pending on HEAD.** Landed: gix prerequisite
-(`b1543585`: 0.91.0, corrected features, network transports off);
+**Status: CLOSED (`631e69ba..80c6350e` + CI/CSPRNG fixes `8c00d5d3`..`32801670`).**
+All packages review-approved (WP-0/WP-1a/WP-1b/WP-2a/WP-2b/WP-3/WP-4/gix);
+verified on green CI `52121037351` (`32801670`, APK
+`~/apk/agent-32801670/agent-app-release.apk`, sha256
+`573d95a97bfc9f5389634e02132130f4c69139be5d9c1e155ed493f584ec81ff`).
+Landed: gix prerequisite (`b1543585`: 0.91.0, corrected features, network transports off);
 WP-0 seams + RAM profile (`GitPort` trait, `ToolContext.snapshots/
 git`, JNI `total_mem_mb`); WP-1a `SnapshotStore` core (instance cap,
 `LineIntervalSet`, unified xxh32 tag, `snapshot_key`); WP-1b

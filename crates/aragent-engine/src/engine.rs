@@ -1907,7 +1907,10 @@ impl SessionActor {
 				return Ok(ExecutedCall { execution: ToolExecution::failed(error), arguments });
 			},
 		};
-		let action = self.policy.evaluate(prepared.name(), prepared.arguments());
+		let action =
+			self
+				.policy
+				.evaluate_parsed(prepared.name(), prepared.parsed(), prepared.arguments());
 		match action {
 			PolicyAction::Deny => {
 				let message = match self
@@ -2275,7 +2278,10 @@ impl ToolInvoker for ActorToolInvoker {
 				}
 			}
 			let prepared = prepare_call(name, &args, ctx.limits)?;
-			match self.policy.evaluate(name, prepared.arguments()) {
+			match self
+				.policy
+				.evaluate_parsed(name, prepared.parsed(), prepared.arguments())
+			{
 				PolicyAction::Deny => {
 					let message = match self.policy.denial_hint(name, prepared.arguments()) {
 						Some(hint) => format!("tool denied by policy: {hint}"),
@@ -5323,22 +5329,26 @@ mod tests {
 	}
 
 	#[test]
-	fn ask_parse_allows_uncapped_counts_and_duplicate_ids() {
-		let question = |options: usize| {
+	fn ask_parse_allows_uncapped_counts_and_rejects_duplicate_ids() {
+		let question = |index: usize, options: usize| {
 			json!({
-				"id": "dup",
+				"id": format!("q{index}"),
 				"question": "which?",
-				"options": (0..options).map(|index| json!({"label": format!("opt{index}")})).collect::<Vec<_>>()
+				"options": (0..options).map(|opt| json!({"label": format!("opt{opt}")})).collect::<Vec<_>>()
 			})
 		};
-		let args = json!({"questions": (0..9).map(|_| question(9)).collect::<Vec<_>>()});
-		let parsed = parse_ask_questions(&args).expect("9 questions x 9 options, duplicate ids");
+		let args = json!({"questions": (0..9).map(|index| question(index, 9)).collect::<Vec<_>>()});
+		let parsed = parse_ask_questions(&args).expect("9 questions x 9 options, distinct ids");
 		assert_eq!(parsed.len(), 9);
 		assert_eq!(parsed[0].options.len(), 9);
-		assert!(parsed.iter().all(|entry| entry.id == "dup"), "duplicate ids kept: {parsed:?}");
+		let dup_args = json!({
+			"questions": [question(0, 1), question(0, 1)]
+		});
+		assert!(parse_ask_questions(&dup_args).is_err(), "duplicate question ids rejected");
 		assert!(parse_ask_questions(&json!({"questions": []})).is_err(), "zero questions rejected");
 		let no_options = json!({"questions": [{"id": "a", "question": "q?", "options": []}]});
-		assert!(parse_ask_questions(&no_options).is_err(), "zero options rejected");
+		let parsed_free = parse_ask_questions(&no_options).expect("optionless free-text allowed");
+		assert!(parsed_free[0].options.is_empty());
 	}
 
 	#[test]

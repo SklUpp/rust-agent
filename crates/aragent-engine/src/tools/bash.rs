@@ -65,15 +65,13 @@ impl Tool for BashTool {
 	}
 
 	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {
-		ensure_only_keys(args, &["command", "timeout", "cwd", "pty", "async"])?;
-		let _ = required_nonempty_str(args, "command")?;
-		let _ = optional_usize(args, "timeout")?;
-		if let Some(cwd) = optional_str(args, "cwd")?
-			&& cwd.trim().is_empty()
-		{
-			return Err(ApiError::invalid_request("bash cwd must not be empty"));
-		}
-		ensure_bash_pty_async_supported(args)
+		let _ = Self::parse_bash_args(args)?;
+		Ok(())
+	}
+
+	fn prepare(&self, args: &Value, _max_text_bytes: usize) -> Result<crate::ports::ParsedArgs> {
+		let (command, cwd, requested_timeout) = Self::parse_bash_args(args)?;
+		Ok(crate::ports::ParsedArgs::Bash { command, cwd, requested_timeout })
 	}
 
 	fn execute<'a>(
@@ -82,128 +80,156 @@ impl Tool for BashTool {
 		args: Value,
 	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
 		Box::pin(async move {
-			if is_cancelled(&ctx.cancel) {
-				return Err(ApiError::cancelled());
-			}
-			let max = ctx.limits.max_output_bytes;
-			let command = required_nonempty_str(&args, "command")?;
-			// OMP parity: `cwd` scopes this command to that directory
-			// without touching the persistent shell's cwd; it travels
-			// as the typed `Shell` port argument and the host shell
-			// adapter validates containment against the workspace
-			// root. `pty`/`async` true values are rejected explicitly,
-			// not silently ignored.
-			ensure_bash_pty_async_supported(&args)?;
-			let cwd = optional_str(&args, "cwd")?;
-			if cwd.is_some_and(|value| value.trim().is_empty()) {
-				return Err(ApiError::invalid_request("bash cwd must not be empty"));
-			}
-			// OMP parity: model-settable timeout in seconds, clamped
-			// 1..=3600; 0 disables; absent = host default.
-			let requested_timeout = optional_usize(&args, "timeout")?;
-			let timeout = requested_timeout.map(|seconds| {
-				if seconds == 0 {
-					std::time::Duration::ZERO
-				} else {
-					std::time::Duration::from_secs(u64::try_from(seconds.min(3600)).unwrap_or(3600))
-				}
-			});
-			let progress = ctx.progress.callback();
-			let started = Instant::now();
-			let output = ctx
-				.shell
-				.exec_with_progress(command, cwd, timeout, ctx.cancel.clone(), progress)
-				.await;
-			let output = output?;
-			let wall_time_ms = started.elapsed().as_millis();
-			// Completed output keeps its real result even if cancel
-			// landed while the command ran (entry check above stays).
-			let combined = combine_output(&output);
-			let (mut content, truncated) = truncate_text(&combined, max);
-			if content.is_empty() && !output.cancelled {
-				content = "(no output)".to_string();
-			}
-			// OMP bash.ts append rules: the body always gains
-			// `\n\nCommand exited with code {n}` on nonzero exit;
-			// timeouts gain the bracketed seconds line. A missing
-			// exit status appends nothing here; it is surfaced via
-			// the error message below instead. Cancelled runs keep
-			// their drained partial output and gain only the
-			// bracketed notice (empty partial -> notice alone, no
-			// `(no output)` filler).
-			if output.cancelled {
-				append_notice(&mut content, "[Command cancelled]");
-			} else if output.timed_out {
-				content.push_str("\n\n");
-				content.push_str(&command_timeout_notice(timeout));
-			} else if let Some(code) = output.exit_code {
-				if code != 0 {
-					content.push_str(&format!("\n\nCommand exited with code {code}"));
-				}
-			}
-			// OMP parity (bash.ts `details`): `exitCode` only on
-			// nonzero exit, `timedOut` only when timed out, and the
-			// timeout fields mirror the clamp above (`0` disables;
-			// a clamped request also records what was asked for).
-			// Nonzero exit and timeout stay non-benign failures
-			// (`ok = false` below) — never a benign skip — so hosts
-			// must surface them. Absent `timeout` leaves the host
-			// default in charge, so no `timeoutSeconds` is claimed.
-			let mut details = json!({
-				"wallTimeMs": u64::try_from(wall_time_ms).unwrap_or(u64::MAX),
-			});
-			if let Some(code) = output.exit_code.filter(|code| *code != 0) {
-				details["exitCode"] = json!(code);
-			}
-			if output.timed_out {
-				details["timedOut"] = json!(true);
-			}
-			if output.cancelled {
-				details["cancelled"] = json!(true);
-			}
-			match requested_timeout {
-				Some(0) => {
-					details["timeoutDisabled"] = json!(true);
-				},
-				Some(requested) => {
-					let effective = requested.min(3600);
-					details["timeoutSeconds"] = json!(effective);
-					if requested != effective {
-						details["requestedTimeoutSeconds"] = json!(requested);
-					}
-				},
-				None => {},
-			}
-			let mut execution = ToolExecution {
-				ok: true,
-				content: Some(content),
-				error: None,
-				truncated,
-				edit_context_before: None,
-				edit_context_after: None,
-				details: Some(details),
-				duration_ms: None,
-			};
-			execution.truncated = execution.truncated || output.truncated;
-			if output.cancelled {
-				execution.ok = false;
-				execution.error = Some(ApiError::cancelled());
-			} else if output.timed_out {
-				execution.ok = false;
-				execution.error = Some(ApiError::new(ErrorCode::Timeout, "command timed out"));
-			} else if output.exit_code.is_none() {
-				execution.ok = false;
-				execution.error =
-					Some(ApiError::new(ErrorCode::CommandFailed, "Command failed: missing exit status"));
-			} else if output.exit_code != Some(0) {
-				execution.ok = false;
-				execution.error = Some(ApiError::new(
-					ErrorCode::CommandFailed,
-					format!("command exited with {:?}", output.exit_code),
-				));
-			}
-			Ok(execution)
+			let (command, cwd, requested_timeout) = Self::parse_bash_args(&args)?;
+			self
+				.execute_parsed_args(ctx, &command, cwd.as_deref(), requested_timeout)
+				.await
 		})
+	}
+
+	fn execute_parsed<'a>(
+		&'a self,
+		ctx: &'a ToolContext<'a>,
+		parsed: crate::ports::ParsedArgs,
+		_raw_args: Value,
+	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
+		Box::pin(async move {
+			let crate::ports::ParsedArgs::Bash { command, cwd, requested_timeout } = parsed else {
+				return Err(ApiError::internal("mismatched parsed arguments for bash"));
+			};
+			self
+				.execute_parsed_args(ctx, &command, cwd.as_deref(), requested_timeout)
+				.await
+		})
+	}
+}
+
+impl BashTool {
+	fn parse_bash_args(args: &Value) -> Result<(String, Option<String>, Option<usize>)> {
+		ensure_only_keys(args, &["command", "timeout", "cwd", "pty", "async"])?;
+		let command = required_nonempty_str(args, "command")?.to_string();
+		let requested_timeout = optional_usize(args, "timeout")?;
+		let cwd = optional_str(args, "cwd")?.map(str::to_string);
+		if cwd.as_deref().is_some_and(|value| value.trim().is_empty()) {
+			return Err(ApiError::invalid_request("bash cwd must not be empty"));
+		}
+		ensure_bash_pty_async_supported(args)?;
+		Ok((command, cwd, requested_timeout))
+	}
+
+	async fn execute_parsed_args(
+		&self,
+		ctx: &ToolContext<'_>,
+		command: &str,
+		cwd: Option<&str>,
+		requested_timeout: Option<usize>,
+	) -> Result<ToolExecution> {
+		if is_cancelled(&ctx.cancel) {
+			return Err(ApiError::cancelled());
+		}
+		let max = ctx.limits.max_output_bytes;
+		let timeout = requested_timeout.map(|seconds| {
+			if seconds == 0 {
+				std::time::Duration::ZERO
+			} else {
+				std::time::Duration::from_secs(u64::try_from(seconds.min(3600)).unwrap_or(3600))
+			}
+		});
+		let progress = ctx.progress.callback();
+		let started = Instant::now();
+		let output = ctx
+			.shell
+			.exec_with_progress(command, cwd, timeout, ctx.cancel.clone(), progress)
+			.await;
+		let output = output?;
+		let wall_time_ms = started.elapsed().as_millis();
+		// Completed output keeps its real result even if cancel
+		// landed while the command ran (entry check above stays).
+		let combined = combine_output(&output);
+		let (mut content, truncated) = truncate_text(&combined, max);
+		if content.is_empty() && !output.cancelled {
+			content = "(no output)".to_string();
+		}
+		// OMP bash.ts append rules: the body always gains
+		// `\n\nCommand exited with code {n}` on nonzero exit;
+		// timeouts gain the bracketed seconds line. A missing
+		// exit status appends nothing here; it is surfaced via
+		// the error message below instead. Cancelled runs keep
+		// their drained partial output and gain only the
+		// bracketed notice (empty partial -> notice alone, no
+		// `(no output)` filler).
+		if output.cancelled {
+			append_notice(&mut content, "[Command cancelled]");
+		} else if output.timed_out {
+			content.push_str("\n\n");
+			content.push_str(&command_timeout_notice(timeout));
+		} else if let Some(code) = output.exit_code {
+			if code != 0 {
+				content.push_str(&format!("\n\nCommand exited with code {code}"));
+			}
+		}
+		// OMP parity (bash.ts `details`): `exitCode` only on
+		// nonzero exit, `timedOut` only when timed out, and the
+		// timeout fields mirror the clamp above (`0` disables;
+		// a clamped request also records what was asked for).
+		// Nonzero exit and timeout stay non-benign failures
+		// (`ok = false` below) — never a benign skip — so hosts
+		// must surface them. Absent `timeout` leaves the host
+		// default in charge, so no `timeoutSeconds` is claimed.
+		let mut details = json!({
+			"wallTimeMs": u64::try_from(wall_time_ms).unwrap_or(u64::MAX),
+		});
+		if let Some(code) = output.exit_code.filter(|code| *code != 0) {
+			details["exitCode"] = json!(code);
+		}
+		if output.timed_out {
+			details["timedOut"] = json!(true);
+		}
+		if output.cancelled {
+			details["cancelled"] = json!(true);
+		}
+		match requested_timeout {
+			Some(0) => {
+				details["timeoutDisabled"] = json!(true);
+			},
+			Some(requested) => {
+				let effective = requested.min(3600);
+				details["timeoutSeconds"] = json!(effective);
+				if requested != effective {
+					details["requestedTimeoutSeconds"] = json!(requested);
+				}
+			},
+			None => {},
+		}
+		let mut execution = ToolExecution {
+			ok: true,
+			content: Some(content),
+			error: None,
+			truncated,
+			edit_context_before: None,
+			edit_context_after: None,
+			details: Some(details),
+			duration_ms: None,
+		};
+		execution.truncated = execution.truncated || output.truncated;
+		if output.cancelled {
+			execution.ok = false;
+			execution.error = Some(ApiError::cancelled());
+		} else if output.timed_out {
+			execution.ok = false;
+			execution.error = Some(ApiError::new(ErrorCode::Timeout, "command timed out"));
+		} else if output.exit_code.is_none() {
+			execution.ok = false;
+			execution.error =
+				Some(ApiError::new(ErrorCode::CommandFailed, "Command failed: missing exit status"));
+		} else if output.exit_code != Some(0) {
+			execution.ok = false;
+			execution.error = Some(ApiError::new(
+				ErrorCode::CommandFailed,
+				format!("command exited with {:?}", output.exit_code),
+			));
+		}
+		Ok(execution)
 	}
 }
 

@@ -70,18 +70,18 @@ use crate::{
 pub struct ReadTool;
 
 #[derive(Debug, Clone, PartialEq)]
-enum TargetKind {
+pub enum TargetKind {
 	Window { offset: Option<i64>, limit: Option<usize> },
 	Ranges(Vec<LineRange>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct ParsedTarget {
+pub struct ParsedTarget {
 	/// The part as passed (trimmed, escapes resolved), for notes.
-	raw:  String,
+	pub(crate) raw:  String,
 	/// Workspace-relative path with any selector stripped.
-	path: String,
-	kind: TargetKind,
+	pub(crate) path: String,
+	pub(crate) kind: TargetKind,
 }
 
 impl ParsedTarget {
@@ -483,108 +483,129 @@ impl Tool for ReadTool {
 		Ok(())
 	}
 
+	fn prepare(&self, args: &Value, _max_text_bytes: usize) -> Result<crate::ports::ParsedArgs> {
+		Ok(crate::ports::ParsedArgs::Read { targets: parse_read_request(args)? })
+	}
+
 	fn execute<'a>(
 		&'a self,
 		ctx: &'a ToolContext<'a>,
 		args: Value,
 	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
 		Box::pin(async move {
+			let targets = parse_read_request(&args)?;
+			self.execute_targets(ctx, targets).await
+		})
+	}
+
+	fn execute_parsed<'a>(
+		&'a self,
+		ctx: &'a ToolContext<'a>,
+		parsed: crate::ports::ParsedArgs,
+		_raw_args: Value,
+	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
+		Box::pin(async move {
+			let crate::ports::ParsedArgs::Read { targets } = parsed else {
+				return Err(ApiError::internal("mismatched parsed arguments for read"));
+			};
+			self.execute_targets(ctx, targets).await
+		})
+	}
+}
+
+impl ReadTool {
+	async fn execute_targets(
+		&self,
+		ctx: &ToolContext<'_>,
+		targets: Vec<ParsedTarget>,
+	) -> Result<ToolExecution> {
+		if is_cancelled(&ctx.cancel) {
+			return Err(ApiError::cancelled());
+		}
+		if targets.len() == 1 {
+			let one = read_one(ctx, &targets[0]).await?;
+			let (content, truncated) = truncate_head(&one.content, ctx.limits.max_output_bytes);
+			let emitted = emitted_whole_lines(&one.content, &content, truncated);
+			if let Some(snapshot) = one.snapshot.as_ref() {
+				let seen: Vec<u32> = one.iter().take(emitted).filter_map(|line| *line).collect();
+				record_read_snapshot(ctx, snapshot, &seen);
+			}
+			let notes: Vec<String> = one.note.into_iter().collect();
+			let details = read_details(std::slice::from_ref(&one.display), &notes);
+			return Ok(ToolExecution::success(content, truncated).with_details(Some(details)));
+		}
+		let notice = format!(
+			targets.len(),
+			targets
+				.iter()
+				.map(|target| target.raw.as_str())
+				.collect::<Vec<_>>()
+				.join(", ")
+		);
+		let mut notes = vec![notice.clone()];
+		let mut pieces = vec![MultiPiece { content: notice, line_map: vec![None], snapshot: None }];
+		let mut displays: Vec<String> = Vec::with_capacity(targets.len());
+		let mut first_error: Option<ApiError> = None;
+		for target in &targets {
 			if is_cancelled(&ctx.cancel) {
 				return Err(ApiError::cancelled());
 			}
-			let targets = parse_read_request(&args)?;
-			if targets.len() == 1 {
-				let one = read_one(ctx, &targets[0]).await?;
-				let (content, truncated) = truncate_head(&one.content, ctx.limits.max_output_bytes);
-				if let Some(snapshot) = one.snapshot.as_ref() {
-					let emitted = emitted_whole_lines(&one.content, &content, truncated);
-					let seen: Vec<u32> = one
-						.line_map
-						.iter()
-						.take(emitted)
-						.filter_map(|line| *line)
-						.collect();
-					record_read_snapshot(ctx, snapshot, &seen);
-				}
-				let notes: Vec<String> = one.note.into_iter().collect();
-				let details = read_details(std::slice::from_ref(&one.display), &notes);
-				return Ok(ToolExecution::success(content, truncated).with_details(Some(details)));
+			match read_one(ctx, target).await {
+				Ok(one) => {
+					if let Some(note) = &one.note {
+						notes.push(note.clone());
+					}
+					pieces.push(MultiPiece {
+						content:  one.content,
+						line_map: one.line_map,
+						snapshot: one.snapshot,
+					});
+					displays.push(one.display);
+				},
+				Err(error) => {
+					let message = format!("Could not read {}: {}", target.raw, error.message);
+					notes.push(message.clone());
+					pieces.push(MultiPiece {
+						content:  format!("[{message}]"),
+						line_map: vec![None],
+						snapshot: None,
+					});
+					displays.push(target.display_spec());
+					if first_error.is_none() {
+						first_error = Some(error);
+					}
+				},
 			}
-			let notice = format!(
-				"Note: interpreted as {} paths: {}",
-				targets.len(),
-				targets
+		}
+		let contents: Vec<&str> = pieces.iter().map(|piece| piece.content.as_str()).collect();
+		let full = contents.join("\n\n");
+		let (content, truncated) = truncate_head(&full, ctx.limits.max_output_bytes);
+		let total_emitted = emitted_whole_lines(&full, &content, truncated);
+		let mut cursor = 0usize;
+		for (index, piece) in pieces.iter().enumerate() {
+			if let Some(snapshot) = piece.snapshot.as_ref() {
+				let start_line = full[..cursor].bytes().filter(|byte| *byte == b'\n').count();
+				let within = total_emitted
+					.saturating_sub(start_line)
+					.min(piece.line_map.len());
+				let seen: Vec<u32> = piece.line_map[..within]
 					.iter()
-					.map(|target| target.raw.as_str())
-					.collect::<Vec<_>>()
-					.join(", ")
-			);
-			let mut notes = vec![notice.clone()];
-			let mut pieces =
-				vec![MultiPiece { content: notice, line_map: vec![None], snapshot: None }];
-			let mut displays: Vec<String> = Vec::with_capacity(targets.len());
-			let mut first_error: Option<ApiError> = None;
-			for target in &targets {
-				if is_cancelled(&ctx.cancel) {
-					return Err(ApiError::cancelled());
-				}
-				match read_one(ctx, target).await {
-					Ok(one) => {
-						if let Some(note) = &one.note {
-							notes.push(note.clone());
-						}
-						pieces.push(MultiPiece {
-							content:  one.content,
-							line_map: one.line_map,
-							snapshot: one.snapshot,
-						});
-						displays.push(one.display);
-					},
-					Err(error) => {
-						let message = format!("Could not read {}: {}", target.raw, error.message);
-						notes.push(message.clone());
-						pieces.push(MultiPiece {
-							content:  format!("[{message}]"),
-							line_map: vec![None],
-							snapshot: None,
-						});
-						displays.push(target.display_spec());
-						if first_error.is_none() {
-							first_error = Some(error);
-						}
-					},
-				}
+					.filter_map(|line| *line)
+					.collect();
+				record_read_snapshot(ctx, snapshot, &seen);
 			}
-			let contents: Vec<&str> = pieces.iter().map(|piece| piece.content.as_str()).collect();
-			let full = contents.join("\n\n");
-			let (content, truncated) = truncate_head(&full, ctx.limits.max_output_bytes);
-			let total_emitted = emitted_whole_lines(&full, &content, truncated);
-			let mut cursor = 0usize;
-			for (index, piece) in pieces.iter().enumerate() {
-				if let Some(snapshot) = piece.snapshot.as_ref() {
-					let start_line = full[..cursor].bytes().filter(|byte| *byte == b'\n').count();
-					let within = total_emitted
-						.saturating_sub(start_line)
-						.min(piece.line_map.len());
-					let seen: Vec<u32> = piece.line_map[..within]
-						.iter()
-						.filter_map(|line| *line)
-						.collect();
-					record_read_snapshot(ctx, snapshot, &seen);
-				}
-				cursor += piece.content.len();
-				if index + 1 < pieces.len() {
-					cursor += 2;
-				}
+			cursor += piece.content.len();
+			if index + 1 < pieces.len() {
+				cursor += 2;
 			}
-			let details = read_details(&displays, &notes);
-			let mut execution = ToolExecution::success(content, truncated).with_details(Some(details));
-			if let Some(error) = first_error {
-				execution.ok = false;
-				execution.error = Some(error);
-			}
-			Ok(execution)
-		})
+		}
+		let details = read_details(&displays, &notes);
+		let mut execution = ToolExecution::success(content, truncated).with_details(Some(details));
+		if let Some(error) = first_error {
+			execution.ok = false;
+			execution.error = Some(error);
+		}
+		Ok(execution)
 	}
 }
 

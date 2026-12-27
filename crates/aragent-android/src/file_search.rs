@@ -95,11 +95,20 @@ const AST_SCAN_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct WalkerFileSearch {
 	contained: ContainedRoot,
 }
-
 impl WalkerFileSearch {
+	fn sanitize_error_text(&self, raw: &str) -> String {
+		let root = self.contained.root().to_string_lossy();
+		let trimmed = root.trim_end_matches('/');
+		if trimmed.is_empty() {
+			return raw.to_string();
+		}
+		let with_slash = format!("{trimmed}/");
+		raw.replace(&with_slash, "").replace(trimmed, ".")
+	}
+
 	pub fn new(root: PathBuf) -> Result<Self> {
-		let contained = ContainedRoot::new(&root)
-			.map_err(|error| ApiError::internal(format!("workspace root unavailable: {error}")))?;
+		let contained =
+			ContainedRoot::new(&root).map_err(|_| ApiError::internal("workspace root unavailable"))?;
 		Ok(Self { contained })
 	}
 
@@ -118,7 +127,10 @@ impl WalkerFileSearch {
 					ErrorCode::NotFound,
 					format!("Path not found: {}", sub.unwrap_or_default()),
 				),
-				ContainError::Io(error) => ApiError::internal(format!("cannot resolve path: {error}")),
+				ContainError::Io(error) => ApiError::internal(format!(
+					"cannot resolve path: {}",
+					self.sanitize_error_text(&error.to_string())
+				)),
 			})
 	}
 
@@ -229,13 +241,17 @@ impl WalkerFileSearch {
 				WalkError::Interrupted(message) if message == "timeout" => {
 					ApiError::new(ErrorCode::Timeout, "search scan timed out")
 				},
-				WalkError::Interrupted(message) => {
-					ApiError::internal(format!("walk interrupted: {message}"))
-				},
+				WalkError::Interrupted(message) => ApiError::internal(format!(
+					"walk interrupted: {}",
+					self.sanitize_error_text(&message)
+				)),
 				WalkError::InvalidData { path, message } => {
 					let display = self.display_rel(&path);
 					let where_str = if display.is_empty() { "." } else { &display };
-					ApiError::internal(format!("walk error at {where_str}: {message}"))
+					ApiError::internal(format!(
+						"walk error at {where_str}: {}",
+						self.sanitize_error_text(&message)
+					))
 				},
 			})?;
 		Ok(outcome.entries)
@@ -615,7 +631,8 @@ impl WalkerFileSearch {
 			let language = match resolve_language(None, &absolute) {
 				Ok(language) => language,
 				Err(error) => {
-					parse_errors.push(format!("{display}: {error}"));
+					parse_errors
+						.push(format!("{display}: {}", self.sanitize_error_text(&error.to_string())));
 					continue;
 				},
 			};
@@ -806,7 +823,8 @@ impl WalkerFileSearch {
 			let language = match resolve_language(None, &absolute) {
 				Ok(language) => language,
 				Err(error) => {
-					parse_errors.push(format!("{display}: {error}"));
+					parse_errors
+						.push(format!("{display}: {}", self.sanitize_error_text(&error.to_string())));
 					continue;
 				},
 			};
@@ -1596,5 +1614,9 @@ mod tests {
 		assert!(!err.message.contains("/definitely/outside"), "leaked outside: {}", err.message);
 		assert!(!err.message.contains(&canonical_str), "leaked canonical: {}", err.message);
 		let _ = fs::remove_dir_all(&dir);
+		let leaked = format!("open failed at {canonical_str}/src/lib.rs");
+		let sanitized = search.sanitize_error_text(&leaked);
+		assert!(!sanitized.contains(&canonical_str), "sanitize_error_text leaked: {sanitized}");
+		assert_eq!(sanitized, "open failed at src/lib.rs");
 	}
 }

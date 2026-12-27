@@ -71,24 +71,14 @@ pub fn detect_line_ending(content: &str) -> LineEnding {
 	}
 }
 
-/// Normalize every line ending to LF.
+/// Normalize every CRLF to LF. A lone CR stays content (progress-bar
+/// logs): grep, `wc -l`, and editors count lines the same way. Matches
+/// upstream OMP `crates/edit/src/text.rs::normalize_to_lf`.
 pub fn normalize_to_lf(text: &str) -> String {
-	if !text.contains('\r') {
+	if !text.contains("\r\n") {
 		return text.to_string();
 	}
-	let mut out = String::with_capacity(text.len());
-	let mut chars = text.chars().peekable();
-	while let Some(ch) = chars.next() {
-		if ch == '\r' {
-			if chars.peek() == Some(&'\n') {
-				chars.next();
-			}
-			out.push('\n');
-		} else {
-			out.push(ch);
-		}
-	}
-	out
+	text.replace("\r\n", "\n")
 }
 
 /// Re-encode LF text with the requested line ending.
@@ -123,7 +113,7 @@ mod tests {
 	fn line_endings_round_trip() {
 		assert_eq!(detect_line_ending("a\r\nb\n"), LineEnding::Crlf);
 		assert_eq!(detect_line_ending("a\nb\r\n"), LineEnding::Lf);
-		assert_eq!(normalize_to_lf("a\r\nb\rc\n"), "a\nb\nc\n");
+		assert_eq!(normalize_to_lf("a\r\nb\rc\n"), "a\nb\rc\n");
 		assert_eq!(restore_line_endings("a\nb\n", LineEnding::Crlf), "a\r\nb\r\n");
 	}
 
@@ -144,12 +134,13 @@ mod tests {
 	fn normalize_to_lf_covers_crlf_cr_lf_empty_and_trailing_newline() {
 		assert_eq!(normalize_to_lf(""), "");
 		assert_eq!(normalize_to_lf("a\r\nb\r\n"), "a\nb\n");
-		assert_eq!(normalize_to_lf("a\rb\r"), "a\nb\n");
+		// Lone CR is content, not a line ending (OMP parity).
+		assert_eq!(normalize_to_lf("a\rb\r"), "a\rb\r");
 		assert_eq!(normalize_to_lf("a\nb\n"), "a\nb\n");
-		assert_eq!(normalize_to_lf("a\r\nb\rc\nd"), "a\nb\nc\nd");
+		assert_eq!(normalize_to_lf("a\r\nb\rc\nd"), "a\nb\rc\nd");
 		assert_eq!(normalize_to_lf("a\nb"), "a\nb");
 		assert_eq!(normalize_to_lf("\n"), "\n");
 		assert_eq!(normalize_to_lf("\r\n"), "\n");
-		assert_eq!(normalize_to_lf("\r"), "\n");
+		assert_eq!(normalize_to_lf("\r"), "\r");
 	}
 }

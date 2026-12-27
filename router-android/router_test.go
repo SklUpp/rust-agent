@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
-	"gopkg.in/yaml.v3"
 )
 
 func freePort(t *testing.T) int {
@@ -1326,5 +1326,57 @@ oauth-excluded-models:
 	}
 	if len(loaded.APIKeys) != 2 || loaded.APIKeys[0] != "test-api-key" || loaded.APIKeys[1] != "user-extra-key" {
 		t.Fatalf("api-keys = %+v, want [test-api-key user-extra-key]", loaded.APIKeys)
+	}
+}
+
+func TestRegistryOpenAIModelsIncludeMetadataPassthrough(t *testing.T) {
+	reg := registry.NewModelRegistry()
+	reg.RegisterClient("meta-client", "codex", []*registry.ModelInfo{
+		{
+			ID:                       "meta-reasoning-model",
+			OwnedBy:                  "openai",
+			ContextLength:            128000,
+			MaxCompletionTokens:      16384,
+			SupportedInputModalities: []string{"text", "image"},
+			Thinking:                 &registry.ThinkingSupport{Levels: []string{"low", "high"}},
+		},
+		{
+			ID:               "meta-no-thinking-model",
+			OwnedBy:          "openai",
+			ExplicitThinking: true,
+		},
+	})
+	t.Cleanup(func() {
+		reg.UnregisterClient("meta-client")
+	})
+
+	models := reg.GetAvailableModels("openai")
+	byID := make(map[string]map[string]any, len(models))
+	for _, m := range models {
+		if id, ok := m["id"].(string); ok {
+			byID[id] = m
+		}
+	}
+
+	rm := byID["meta-reasoning-model"]
+	if rm == nil {
+		t.Fatalf("meta-reasoning-model missing from GetAvailableModels(\"openai\")")
+	}
+	if got, ok := rm["reasoning"].(bool); !ok || !got {
+		t.Fatalf("reasoning = %#v, want true", rm["reasoning"])
+	}
+	if rm["thinking"] == nil {
+		t.Fatalf("thinking missing from GetAvailableModels(\"openai\")")
+	}
+	if mods, ok := rm["input_modalities"].([]string); !ok || len(mods) != 2 || mods[0] != "text" || mods[1] != "image" {
+		t.Fatalf("input_modalities = %#v, want [text image]", rm["input_modalities"])
+	}
+
+	plain := byID["meta-no-thinking-model"]
+	if plain == nil {
+		t.Fatalf("meta-no-thinking-model missing")
+	}
+	if got, ok := plain["reasoning"].(bool); !ok || got {
+		t.Fatalf("explicit non-thinking reasoning = %#v, want false", plain["reasoning"])
 	}
 }

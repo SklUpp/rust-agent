@@ -55,6 +55,47 @@ impl Tool for EvalTool {
 	}
 
 	fn validate(&self, args: &Value, max_text_bytes: usize) -> Result<()> {
+		let _ = Self::parse_eval_args(args, max_text_bytes)?;
+		Ok(())
+	}
+
+	fn prepare(&self, args: &Value, max_text_bytes: usize) -> Result<crate::ports::ParsedArgs> {
+		let (code, timeout_ms, reset) = Self::parse_eval_args(args, max_text_bytes)?;
+		Ok(crate::ports::ParsedArgs::Eval { code, timeout_ms, reset })
+	}
+
+	fn execute<'a>(
+		&'a self,
+		ctx: &'a ToolContext<'a>,
+		args: Value,
+	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
+		Box::pin(async move {
+			let (code, timeout_ms, reset) = Self::parse_eval_args(&args, ctx.limits.max_text_bytes)?;
+			self
+				.execute_parsed_args(ctx, &code, timeout_ms, reset)
+				.await
+		})
+	}
+
+	fn execute_parsed<'a>(
+		&'a self,
+		ctx: &'a ToolContext<'a>,
+		parsed: crate::ports::ParsedArgs,
+		_raw_args: Value,
+	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
+		Box::pin(async move {
+			let crate::ports::ParsedArgs::Eval { code, timeout_ms, reset } = parsed else {
+				return Err(ApiError::internal("mismatched parsed arguments for eval"));
+			};
+			self
+				.execute_parsed_args(ctx, &code, timeout_ms, reset)
+				.await
+		})
+	}
+}
+
+impl EvalTool {
+	fn parse_eval_args(args: &Value, max_text_bytes: usize) -> Result<(String, u64, bool)> {
 		ensure_only_keys(args, &["language", "code", "title", "timeout", "reset"])?;
 		let language = required_nonempty_str(args, "language")?;
 		if language != "py" {
@@ -67,128 +108,132 @@ impl Tool for EvalTool {
 			return Err(ApiError::invalid_request("eval code exceeds maximum size"));
 		}
 		let _ = optional_str(args, "title")?;
-		let _ = optional_usize(args, "timeout")?;
-		let _ = optional_bool(args, "reset")?;
-		Ok(())
+		let timeout = eval_timeout_duration(args)?;
+		let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+		let reset = optional_bool(args, "reset")?.unwrap_or(false);
+		Ok((code.to_string(), timeout_ms, reset))
 	}
 
-	fn execute<'a>(
-		&'a self,
-		ctx: &'a ToolContext<'a>,
-		args: Value,
-	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
-		Box::pin(async move {
-			if is_cancelled(&ctx.cancel) {
-				return Err(ApiError::cancelled());
-			}
-			let max = ctx.limits.max_output_bytes;
-			let code = required_str(&args, "code")?;
-			// OMP parity (eval.ts:97): timeout 0 disables the cell
-			// deadline (Duration::ZERO = no deadline in the shell port).
-			let timeout = eval_timeout_duration(&args)?;
-			let file_name = format!("eval-{}.py", unique_id("e"));
-			let root = ctx.workspace.root().map(PathBuf::from);
-			let reset = optional_bool(&args, "reset")?.unwrap_or(false);
-			if let Some(port) = &ctx.eval_kernel {
-				let request = EvalKernelRequest {
-					code: code.to_string(),
-					session_id: ctx.session_id.clone(),
-					reset,
-					timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
-					cwd: root.clone().unwrap_or_default(),
-					max_output_bytes: max,
-					cancel: ctx.cancel.clone(),
-				};
-				match port.eval_python(request).await {
-					Ok(outcome) => {
-						if outcome.cancelled {
-							return Ok(cancelled_execution_from_outcome(&outcome, max));
-						}
-						return Ok(execution_from_output(
-							outcome.output,
-							outcome.exit_code,
-							outcome.timed_out,
-							outcome.truncated,
-							timeout,
-							max,
-							!outcome.persistent,
-						));
-					},
-					// No resolved interpreter on the host: keep the legacy
-					// shell path (with its exit-127 hint) byte-identical.
-					Err(error) if error.code == ErrorCode::NotFound => {},
-					Err(error) => return Err(error),
-				}
-			}
-			// Temp cells live under the workspace temp dir when the host
-			// exposes one: strip the root prefix to get the
-			// workspace-relative path `write_text`/`remove_file` take,
-			// or use a relative temp dir as-is. Hosts with no temp dir
-			// (or an absolute one unrelated to the root) keep the
-			// legacy root-relative cell path.
-			let rel: String = ctx
-				.workspace
-				.temp_dir()
-				.and_then(|temp_dir| {
-					if let Some(root) = root.as_deref() {
-						temp_dir
-							.strip_prefix(root)
-							.ok()
-							.filter(|relative| !relative.as_os_str().is_empty())
-							.map(|relative| relative.join(&file_name))
-					} else if temp_dir.is_relative() {
-						Some(temp_dir.join(&file_name))
-					} else {
-						None
+	async fn execute_parsed_args(
+		&self,
+		ctx: &ToolContext<'_>,
+		code: &str,
+		timeout_ms: u64,
+		reset: bool,
+	) -> Result<ToolExecution> {
+		if is_cancelled(&ctx.cancel) {
+			return Err(ApiError::cancelled());
+		}
+		let max = ctx.limits.max_output_bytes;
+		let timeout = Duration::from_millis(timeout_ms);
+		let file_name = format!("eval-{}.py", unique_id("e"));
+		let root = ctx.workspace.root().map(PathBuf::from);
+		let guest_mount_active = ctx.workspace.guest_mount().is_some();
+		if let Some(port) = &ctx.eval_kernel {
+			let request = EvalKernelRequest {
+				code: code.to_string(),
+				session_id: ctx.session_id.clone(),
+				reset,
+				timeout_ms,
+				cwd: root.clone().unwrap_or_default(),
+				max_output_bytes: max,
+				cancel: ctx.cancel.clone(),
+			};
+			match port.eval_python(request).await {
+				Ok(outcome) => {
+					if outcome.cancelled {
+						return Ok(cancelled_execution_from_outcome(&outcome, max));
 					}
-				})
-				.map(|path| path.to_string_lossy().into_owned())
-				.unwrap_or_else(|| file_name.clone());
-			ctx.workspace
-				.write_text_cancelled(&rel, code, ctx.cancel.clone())
-				.await?;
-			// The shared shell's cwd drifts after `cd`, so run the
-			// cell by absolute path when the workspace exposes its
-			// root. Cleanup is host-side via `remove_file` below (not
-			// shell `rm`): it runs even when python3 is missing/fails
-			// and does not depend on a fresh cancellation token.
-			let target = root
-				.as_ref()
-				.map(|root| root.join(&rel).to_string_lossy().into_owned())
-				.unwrap_or_else(|| rel.clone());
-			let quoted = shell_single_quote(&target);
-			// Pinned absolute interpreter when the host resolved one;
-			// otherwise `command python3` (bypasses shell functions,
-			// still PATH-resolved) rather than a bare name a
-			// session-defined function could shadow.
-			let interpreter = ctx
-				.shell
-				.python3_path()
-				.map(|path| shell_single_quote(&path.to_string_lossy()))
-				.unwrap_or_else(|| "command python3".to_string());
-			// No `exit` wrapper: the shell is persistent (pi-shell),
-			// and the shell port already reports this command's exit
-			// code as the last command status.
-			let command = format!("{interpreter} -u {quoted}");
-			let outcome = ctx
-				.shell
-				.exec(&command, Some(timeout), ctx.cancel.clone())
-				.await;
-			let _ = ctx.workspace.remove_file(&rel).await;
-			let output = outcome?;
-			if output.cancelled {
-				return Ok(cancelled_execution(&output, max, true));
+					return Ok(execution_from_output(
+						outcome.output,
+						outcome.exit_code,
+						outcome.timed_out,
+						outcome.truncated,
+						timeout,
+						max,
+						!outcome.persistent,
+					));
+				},
+				// No resolved interpreter on the host: keep the legacy
+				// shell path (with its exit-127 hint) when not guest-mounted;
+				// under active guest isolation, never fall back to the shell.
+				Err(error) if error.code == ErrorCode::NotFound && !guest_mount_active => {},
+				Err(error) => return Err(error),
 			}
-			Ok(execution_from_output(
-				combine_output(&output),
-				output.exit_code,
-				output.timed_out,
-				output.truncated,
-				timeout,
-				max,
-				true,
-			))
-		})
+		} else if guest_mount_active {
+			return Err(ApiError::new(
+				ErrorCode::Unavailable,
+				"eval kernel is required when guest_mount is active",
+			));
+		}
+		// Temp cells live under the workspace temp dir when the host
+		// exposes one: strip the root prefix to get the
+		// workspace-relative path `write_text`/`remove_file` take,
+		// or use a relative temp dir as-is. Hosts with no temp dir
+		// (or an absolute one unrelated to the root) keep the
+		// legacy root-relative cell path.
+		let rel: String = ctx
+			.workspace
+			.temp_dir()
+			.and_then(|temp_dir| {
+				if let Some(root) = root.as_deref() {
+					temp_dir
+						.strip_prefix(root)
+						.ok()
+						.filter(|relative| !relative.as_os_str().is_empty())
+						.map(|relative| relative.join(&file_name))
+				} else if temp_dir.is_relative() {
+					Some(temp_dir.join(&file_name))
+				} else {
+					None
+				}
+			})
+			.map(|path| path.to_string_lossy().into_owned())
+			.unwrap_or_else(|| file_name.clone());
+		ctx.workspace
+			.write_text_cancelled(&rel, code, ctx.cancel.clone())
+			.await?;
+		// The shared shell's cwd drifts after `cd`, so run the
+		// cell by absolute path when the workspace exposes its
+		// root. Cleanup is host-side via `remove_file` below (not
+		// shell `rm`): it runs even when python3 is missing/fails
+		// and does not depend on a fresh cancellation token.
+		let target = root
+			.as_ref()
+			.map(|root| root.join(&rel).to_string_lossy().into_owned())
+			.unwrap_or_else(|| rel.clone());
+		let quoted = shell_single_quote(&target);
+		// Pinned absolute interpreter when the host resolved one;
+		// otherwise `command python3` (bypasses shell functions,
+		// still PATH-resolved) rather than a bare name a
+		// session-defined function could shadow.
+		let interpreter = ctx
+			.shell
+			.python3_path()
+			.map(|path| shell_single_quote(&path.to_string_lossy()))
+			.unwrap_or_else(|| "command python3".to_string());
+		// No `exit` wrapper: the shell is persistent (pi-shell),
+		// and the shell port already reports this command's exit
+		// code as the last command status.
+		let command = format!("{interpreter} -u {quoted}");
+		let outcome = ctx
+			.shell
+			.exec(&command, Some(timeout), ctx.cancel.clone())
+			.await;
+		let _ = ctx.workspace.remove_file(&rel).await;
+		let output = outcome?;
+		if output.cancelled {
+			return Ok(cancelled_execution(&output, max, true));
+		}
+		Ok(execution_from_output(
+			combine_output(&output),
+			output.exit_code,
+			output.timed_out,
+			output.truncated,
+			timeout,
+			max,
+			true,
+		))
 	}
 }
 
@@ -336,7 +381,8 @@ mod tests {
 	};
 
 	struct FakeWorkspace {
-		root: Option<PathBuf>,
+		root:        Option<PathBuf>,
+		guest_mount: Option<String>,
 	}
 
 	#[async_trait]
@@ -360,6 +406,10 @@ mod tests {
 
 		fn root(&self) -> Option<&Path> {
 			self.root.as_deref()
+		}
+
+		fn guest_mount(&self) -> Option<&str> {
+			self.guest_mount.as_deref()
 		}
 	}
 
@@ -435,7 +485,7 @@ mod tests {
 	) -> (ToolContext<'static>, tokio::sync::watch::Sender<bool>) {
 		let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
 		let mut ctx = ToolContext::new(
-			Arc::new(FakeWorkspace { root: Some(PathBuf::from("/ws")) }),
+			Arc::new(FakeWorkspace { root: Some(PathBuf::from("/ws")), guest_mount: None }),
 			Arc::new(FakeFileSearch),
 			cancel_rx,
 			ToolLimits::new(4096, 1_048_576),
@@ -551,6 +601,38 @@ mod tests {
 			.await
 			.expect_err("falls back to shell");
 		assert_eq!(error.code, ErrorCode::Unavailable);
+	}
+
+	#[tokio::test]
+	async fn guest_mount_forbids_shell_fallback_when_kernel_unavailable() {
+		let port: Arc<dyn EvalKernelPort> = Arc::new(FakePort {
+			recorded: Arc::new(Mutex::new(Vec::new())),
+			respond:  Err((
+				ErrorCode::NotFound,
+				"bundled python3 unavailable in this build".to_string(),
+			)),
+		});
+		let (mut ctx, _cancel_tx) = test_ctx(Some(port));
+		ctx.workspace = Arc::new(FakeWorkspace {
+			root:        Some(PathBuf::from("/ws")),
+			guest_mount: Some("/workspace".to_string()),
+		});
+		let err = EvalTool
+			.execute(&ctx, json!({"language": "py", "code": "print(1)"}))
+			.await
+			.expect_err("guest_mount must forbid shell fallback");
+		assert_eq!(err.code, ErrorCode::NotFound);
+
+		let (mut ctx_no_port, _) = test_ctx(None);
+		ctx_no_port.workspace = Arc::new(FakeWorkspace {
+			root:        Some(PathBuf::from("/ws")),
+			guest_mount: Some("/workspace".to_string()),
+		});
+		let err = EvalTool
+			.execute(&ctx_no_port, json!({"language": "py", "code": "print(1)"}))
+			.await
+			.expect_err("guest_mount without eval kernel must fail");
+		assert_eq!(err.code, ErrorCode::Unavailable);
 	}
 
 	#[tokio::test]

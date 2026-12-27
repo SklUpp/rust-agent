@@ -1014,7 +1014,11 @@ impl SessionActor {
 							});
 							continue;
 						}
-						let outcome = match self.policy.evaluate(prepared.name(), prepared.arguments()) {
+						let outcome = match self.policy.evaluate_parsed(
+							prepared.name(),
+							prepared.parsed(),
+							prepared.arguments(),
+						) {
 							PolicyAction::Allow => SlotOutcome::Launch(prepared),
 							PolicyAction::Deny => {
 								let message = match self

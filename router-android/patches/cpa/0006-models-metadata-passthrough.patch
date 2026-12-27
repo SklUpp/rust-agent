@@ -37,9 +37,9 @@
 +			filteredModel["max_context_length"] = maxContextLength
 +		}
 +
-+		// Add model metadata fields if they exist (reasoning/input/cost):
++		// Add model metadata fields if they exist (thinking/reasoning/input/cost):
 +		// the Android picker badges consume them when the registry sends them.
-+		for _, key := range []string{"reasoning", "input", "input_modalities", "modalities", "cost", "pricing", "capabilities"} {
++		for _, key := range []string{"thinking", "reasoning", "input", "input_modalities", "modalities", "cost", "pricing", "capabilities"} {
 +			if value, exists := model[key]; exists {
 +				filteredModel[key] = value
 +			}
@@ -47,4 +47,22 @@
 +
  		filteredModels[i] = filteredModel
  	}
+
+--- orig/internal/registry/model_registry.go
++++ new/internal/registry/model_registry.go
+@@ -2400,6 +2400,15 @@
+ 		if len(model.SupportedParameters) > 0 {
+ 			result["supported_parameters"] = append([]string(nil), model.SupportedParameters...)
+ 		}
++		if len(model.SupportedInputModalities) > 0 {
++			result["input_modalities"] = append([]string(nil), model.SupportedInputModalities...)
++		}
++		if model.Thinking != nil {
++			result["thinking"] = model.Thinking
++			result["reasoning"] = true
++		} else if model.ExplicitThinking {
++			result["reasoning"] = false
++		}
+ 		return result
  
+ 	case "claude":
