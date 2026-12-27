@@ -1003,6 +1003,25 @@ impl SessionActor {
 					}
 					let mut slot_index = 0;
 					while slot_index < slots.len() {
+						if (call_index + slot_index) > 0 && self.has_pending_steer() {
+							for remaining in &mut slots[slot_index..] {
+								if !matches!(remaining.outcome, SlotOutcome::Done(_)) {
+									remaining.outcome = SlotOutcome::Done(ToolExecution {
+										ok:                    false,
+										content:               Some(steer_guidance.to_string()),
+										error:                 Some(ApiError::invalid_request(
+											steer_guidance,
+										)),
+										truncated:             false,
+										edit_context_before:   None,
+										edit_context_after:    None,
+										details:               None,
+										duration_ms:           None,
+									});
+								}
+							}
+							break;
+						}
 						if matches!(slots[slot_index].outcome, SlotOutcome::Approval(_)) {
 							let final_call = slots[slot_index].final_call.clone();
 							let replaced = std::mem::replace(
@@ -1035,23 +1054,27 @@ impl SessionActor {
 							continue;
 						}
 						if matches!(slots[slot_index].outcome, SlotOutcome::Launch(_)) {
-							let start = slot_index;
-							while slot_index < slots.len()
-								&& matches!(slots[slot_index].outcome, SlotOutcome::Launch(_))
-							{
-								slot_index += 1;
-							}
 							let mut launch: Vec<(String, ValidatedCall)> = Vec::new();
 							let mut launch_slots: Vec<usize> = Vec::new();
-							for index in start..slot_index {
-								let replaced = std::mem::replace(
-									&mut slots[index].outcome,
-									SlotOutcome::Done(ToolExecution::failed(ApiError::cancelled())),
-								);
-								if let SlotOutcome::Launch(prepared) = replaced {
-									launch.push((slots[index].final_call.id.clone(), prepared));
-									launch_slots.push(index);
+							while slot_index < slots.len()
+								&& !matches!(slots[slot_index].outcome, SlotOutcome::Approval(_))
+							{
+								if matches!(slots[slot_index].outcome, SlotOutcome::Launch(_)) {
+									let replaced = std::mem::replace(
+										&mut slots[slot_index].outcome,
+										SlotOutcome::Done(ToolExecution::failed(
+											ApiError::cancelled(),
+										)),
+									);
+									if let SlotOutcome::Launch(prepared) = replaced {
+										launch.push((
+											slots[slot_index].final_call.id.clone(),
+											prepared,
+										));
+										launch_slots.push(slot_index);
+									}
 								}
+								slot_index += 1;
 							}
 							if !launch.is_empty() {
 								let launched = if cancelled || is_cancelled(cancel) {
