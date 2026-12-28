@@ -79,6 +79,11 @@ domain: meta
 | `status/scout-vfs-integration.md` | досье ScoutVfsIntegration (полностью, без обрезки): порты после 2.4/2.5, `VirtualWorkspace`, intake `path/sub_path`, in-tree URL-роутер, upstream `crates/vfs` + internal-urls/`:`-коллизии; итог интеграции VFS |
 | `status/scout-app-server-distribution.md` | досье ScoutAppServerDist (полностью): инвентарь модулей, шов prompt→engine→UI, misplacement-таблица (header/facts, footer fold, digest, error mapping), порядок перераспределения backend↔UI |
 | `status/scout-project-completeness.md` | досье ScoutCompleteness (полностью): полнота подсистем done/partial/absent, тест-постура, drift D1–D9, карта расширения E1–E12 (ArtifactStore, typed facts, VFS, error codes, web_fetch/find, MCP, device harness) |
+| `status/scout-prd-diff-2026-12-28.md` | Scout 1/5 (полностью): дифф-аудит PR-D пакетов 1–9 против мокапа на HEAD `542b14e6` — DONE/PARTIAL/NOT-DONE по пакетам, stale-комментарии, реально оставшиеся хвосты |
+| `status/scout-tool-details-matrix.md` | Scout 2/5 (полностью): матрица `ToolResult.details` всех 15 тулов — engine `with_details` ключи/типы/условия ↔ UI-читатели, unread keys, ключи без писателя, риски typed DTO |
+| `status/scout-prl-logs.md` | Scout 3/5 (полностью): PR-L Rust NDJSON subscriber + panic dumps против Kotlin redaction-контракта, сборка логов UI/`:server`/`:router` в `DiagnosticsExporter` |
+| `status/scout-poll-drain-overflow.md` | Scout 4/5 (полностью): цикл poll/drain в `AgentChatViewModel` + `bridge.overflow` — стейт-машина, гонки потери событий и двойного счёта при ресинке снапшота |
+| `status/scout-qjs-hooks.md` | Scout 5/5 (полностью): цепочка qjs CI→APK→JNI→eval (точки обрыва) и `HookPipeline` L0–L3 против Security Gate перед PR 4.4 |
 | `status/pack-1-engine.md` | handoff-пак 1: `aragent-engine` (ports/protocol/domain/turn loop/tools/edit core) |
 | `status/pack-2-adapters.md` | handoff-пак 2: Android L3-адаптеры, JNI, store, eval kernel, router |
 | `status/pack-3-android-ui.md` | handoff-пак 3: Android UI (консолидированный): agent-app, core/ui, chat-ui, router-ui |
