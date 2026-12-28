@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
+import dev.aragent.core.ui.MetaDivider
 import dev.aragent.core.ui.formatChatTime
 import dev.aragent.core.ui.formatCost
 import dev.aragent.core.ui.formatDuration
@@ -135,13 +136,9 @@ fun ChatTurnFooter(
     // Duration ALWAYS sits next to the turn start time (user QA),
     // regardless of assistant presence; it is never part of the
     // metrics row (whose segments never ellipsize — neither may it).
-    val timeLabel = buildString {
-        append(time ?: "")
-        durationMs?.takeIf { it > 0L }?.let { elapsed ->
-            if (isNotEmpty()) append(" · ")
-            append(formatDuration(elapsed))
-        }
-    }
+    // The two text segments are separated by MetaDivider, not a dot.
+    val durationLabel = durationMs?.takeIf { it > 0L }?.let(::formatDuration)
+    val timeLabel = listOfNotNull(time, durationLabel).joinToString(" ")
     val showMetrics = summary.hasAssistant
     val showOutcome = summary.outcome != ChatTurnOutcome.Completed
     if (timeLabel.isEmpty() && !showMetrics && !showOutcome) return
@@ -193,19 +190,35 @@ fun ChatTurnFooter(
                     )
                 }
                 if (timeLabel.isNotEmpty()) {
-                    // No pill background (§8): plain `HH:mm · duration`
-                    // text; it ellipsizes under pressure and semantics
-                    // carry the full label.
-                    Text(
-                        text = timeLabel,
-                        style = MaterialTheme.typography.labelSmall.tnum,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    // No pill background (§8): plain `HH:mm | duration`
+                    // segments; semantics carry the full label.
+                    Row(
                         modifier = Modifier
                             .weight(1f)
-                            .semantics { contentDescription = timeLabel },
-                    )
+                            .semantics(mergeDescendants = true) { contentDescription = timeLabel },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (!time.isNullOrEmpty()) {
+                            Text(
+                                text = time,
+                                style = MaterialTheme.typography.labelSmall.tnum,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (!time.isNullOrEmpty() && durationLabel != null) {
+                            MetaDivider()
+                        }
+                        if (durationLabel != null) {
+                            Text(
+                                text = durationLabel,
+                                style = MaterialTheme.typography.labelSmall.tnum,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
             }
             if (showMetrics) {
@@ -342,7 +355,7 @@ private fun TurnMetricsRow(
                 Row(
                     modifier = Modifier.horizontalScroll(metricsScrollState),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(spacing.dense),
+                    horizontalArrangement = Arrangement.spacedBy(spacing.sm),
                 ) {
                     collapsedSegments.forEach { segment ->
                         Row(
@@ -377,7 +390,7 @@ private fun TurnMetricsRow(
         }
         if (showDetails && detailSegments.isNotEmpty()) {
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(spacing.dense, Alignment.End),
+                horizontalArrangement = Arrangement.spacedBy(spacing.sm, Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(spacing.xxs),
             ) {
                 detailSegments.forEach { segment ->

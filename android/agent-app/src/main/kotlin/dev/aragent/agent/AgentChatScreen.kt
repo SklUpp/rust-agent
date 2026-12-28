@@ -150,12 +150,16 @@ private const val JUMP_TO_LATEST_ANIMATION_MS = 120
 private const val JUMP_TO_LATEST_SCALE = 0.88f
 
 @Composable
+@Suppress("LongMethod", "CyclomaticComplexMethod", "FunctionNaming")
 fun AgentChatScreen(
     viewModel: AgentChatViewModel,
     blockMaxHeight: Dp = AragentDimens.Default.blockMaxHeight,
     /** Overrides the theme's vertical-stripe palette; null keeps the
      *  [AragentTheme] default. Future settings pass their values here. */
     stripeColors: AragentStripeColors? = null,
+    /** Appearance theme mode owned by the activity (persisted pref). */
+    themeMode: String = "system",
+    onThemeModeChange: (String) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var modelPickerOpen by rememberSaveable { mutableStateOf(false) }
@@ -266,6 +270,8 @@ fun AgentChatScreen(
             AgentSidebar(
                 state = state,
                 canMutateSession = canMutateSession,
+                themeMode = themeMode,
+                onThemeModeChange = onThemeModeChange,
                 onSessions = {
                     scope.launch {
                         drawerState.close()

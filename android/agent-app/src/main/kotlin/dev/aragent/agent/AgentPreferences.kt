@@ -124,11 +124,52 @@ internal class AgentPreferences(
         }
     }
 
+    /** Persisted appearance theme mode (`system`/`dark`/`graphite`/
+     *  `light`/`dynamic`); `system` when unset or unreadable. */
+    suspend fun themeMode(): String =
+        try {
+            lastSessionStore.data.first()[KEY_THEME_MODE]?.takeIf { it.isNotBlank() } ?: "system"
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: IOException) {
+            DiagLog.w(
+                "preferences",
+                "theme_mode_read_failed",
+                "theme mode read failed",
+                mapOf("err" to error.javaClass.simpleName, "msg" to error.message.orEmpty()),
+                error,
+            )
+            "system"
+        }
+
+    suspend fun setThemeMode(mode: String) {
+        try {
+            lastSessionStore.edit { preferences ->
+                if (mode == "system") {
+                    preferences.remove(KEY_THEME_MODE)
+                } else {
+                    preferences[KEY_THEME_MODE] = mode
+                }
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: IOException) {
+            DiagLog.w(
+                "preferences",
+                "theme_mode_persist_failed",
+                "theme mode persist failed",
+                mapOf("err" to error.javaClass.simpleName, "msg" to error.message.orEmpty()),
+                error,
+            )
+        }
+    }
+
     companion object {
         internal const val PREFS_LAST_SESSION = "agent_last_session"
         internal const val PREFS_ROUTER_KEYS = "agent_router_keys"
 
         private val KEY_LAST_SESSION = stringPreferencesKey("last_session_id")
         private val KEY_VERBOSE_UNTIL = longPreferencesKey("verbose_until_epoch_ms")
+        private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
     }
 }

@@ -467,7 +467,7 @@ private fun ModelPickerRow(
     val subtitle = buildList {
         if (model.provider.isNotBlank()) add(model.provider)
         addAll(badges)
-    }.joinToString(" · ")
+    }.joinToString(" ")
     ListRowItem(
         title = model.headline,
         subtitle = subtitle,

@@ -808,6 +808,16 @@ jobs:
 
           rule("Bundled QuickJS-NG v0.18.0: MIT (target/about/quickjs-ng-LICENSE.txt)")
           lines.append(read("target/about/quickjs-ng-LICENSE.txt"))
+          lines.append("")
+          rule("Bundled fonts Inter 4.1: SIL Open Font License 1.1")
+          lines.append(read("android/core/ui/LICENSES/Inter-OFL.txt"))
+          lines.append("")
+          rule("Bundled fonts JetBrains Mono v2.304: SIL Open Font License 1.1")
+          lines.append(read("android/core/ui/LICENSES/JetBrainsMono-OFL.txt"))
+          lines.append("")
+          rule("File icons Material Icon Theme 5.41.0: MIT")
+          lines.append(read("android/core/ui/LICENSES/MaterialIconTheme-MIT.txt"))
+          lines.append("")
 
           rule(
               f"Bundled native git {git_version}: GPL-2.0 "
@@ -1020,6 +1030,13 @@ jobs:
           grep -q 'Bundled CPython 3.14.11 for Android: PSF-2.0' THIRD-PARTY-NOTICES.apk.txt
           grep -qi 'Python Software Foundation' THIRD-PARTY-NOTICES.apk.txt
           grep -q 'Bundled QuickJS-NG v0.18.0: MIT' THIRD-PARTY-NOTICES.apk.txt
+          grep -q 'Bundled fonts Inter 4.1: SIL Open Font License 1.1' THIRD-PARTY-NOTICES.apk.txt
+          grep -q 'SIL Open Font License' THIRD-PARTY-NOTICES.apk.txt
+          grep -q 'Copyright (c) 2016 The Inter Project Authors' THIRD-PARTY-NOTICES.apk.txt
+          grep -q 'Bundled fonts JetBrains Mono v2.304: SIL Open Font License 1.1' THIRD-PARTY-NOTICES.apk.txt
+          grep -q 'Bundled fonts JetBrains Mono' THIRD-PARTY-NOTICES.apk.txt
+          grep -q 'File icons Material Icon Theme 5.41.0: MIT' THIRD-PARTY-NOTICES.apk.txt
+          grep -q 'Copyright (c) 2025 Material Extensions' THIRD-PARTY-NOTICES.apk.txt
           grep -q "Bundled native git ${GIT_VERSION}: GPL-2.0" THIRD-PARTY-NOTICES.apk.txt
           grep -q 'GNU GENERAL PUBLIC LICENSE' THIRD-PARTY-NOTICES.apk.txt
           grep -q "Bundled libcurl ${GIT_CURL_VERSION}: curl License" THIRD-PARTY-NOTICES.apk.txt

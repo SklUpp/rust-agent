@@ -245,8 +245,13 @@ class ChatUiMachinesTest {
         assertTrue(live.isRunning)
         assertEquals("Edit", live.currentToolName)
         assertEquals(
-            "3 actions | Edit",
-            turnDigestHeaderText(live, actionsLabel = "3 actions", filesChangedLabel = "1 file changed", expanded = false),
+            listOf("3 actions", "Edit"),
+            turnDigestHeaderSegments(
+                live,
+                actionsLabel = "3 actions",
+                filesChangedLabel = "1 file changed",
+                expanded = false,
+            ),
         )
         val done = summarizeTurnDigest(listOf(run("1", "read", false), run("2", "glob", false)))
         assertFalse(done.isRunning)
@@ -271,7 +276,10 @@ class ChatUiMachinesTest {
         val noFiles = summarizeTurnDigest(listOf(done("1", "read"), done("2", "bash")))
         assertEquals(2, noFiles.toolCount)
         assertTrue(noFiles.changedFiles.isEmpty())
-        assertEquals("2 actions", turnDigestHeaderText(noFiles, actionsLabel = "2 actions", filesChangedLabel = null, expanded = true))
+        assertEquals(
+            listOf("2 actions"),
+            turnDigestHeaderSegments(noFiles, actionsLabel = "2 actions", filesChangedLabel = null, expanded = true),
+        )
         val withFiles = summarizeTurnDigest(
             listOf(
                 done("1", "edit", """{"path":"src/Foo.kt","oldText":"a","newText":"b"}"""),
@@ -280,8 +288,13 @@ class ChatUiMachinesTest {
         )
         assertEquals(listOf("src/Foo.kt"), withFiles.changedFiles)
         assertEquals(
-            "2 actions | 1 file changed",
-            turnDigestHeaderText(withFiles, actionsLabel = "2 actions", filesChangedLabel = "1 file changed", expanded = true),
+            listOf("2 actions", "1 file changed"),
+            turnDigestHeaderSegments(
+                withFiles,
+                actionsLabel = "2 actions",
+                filesChangedLabel = "1 file changed",
+                expanded = true,
+            ),
         )
     }
 

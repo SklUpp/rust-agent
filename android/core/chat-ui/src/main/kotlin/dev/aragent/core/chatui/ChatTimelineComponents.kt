@@ -3,6 +3,7 @@ package dev.aragent.core.chatui
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
@@ -182,6 +183,7 @@ fun UserMessageBubble(
                 .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(LocalAragentColors.current.userMessageBg, RoundedCornerShape(20.dp))
+                .border(1.dp, LocalAragentColors.current.userMessageBorder, RoundedCornerShape(20.dp))
                 .combinedClickable(
                     onClick = { if (textExpanded || textOverflow) textExpanded = !textExpanded },
                     onLongClick = {

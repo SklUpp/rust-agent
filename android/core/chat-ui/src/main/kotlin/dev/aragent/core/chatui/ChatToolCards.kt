@@ -98,6 +98,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -113,8 +114,10 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import dev.aragent.core.ui.AragentAlpha
+import dev.aragent.core.ui.BlockOutputShape
 import dev.aragent.core.ui.BlockRole
 import dev.aragent.core.ui.BlockSlot
+import dev.aragent.core.ui.FileIcons
 import dev.aragent.core.ui.LocalBlockMaxHeight
 import dev.aragent.core.ui.verticalStripeRail
 import dev.aragent.core.ui.ScrollableBlockBody
@@ -382,13 +385,14 @@ internal fun askSlotStatus(running: Boolean, failed: Boolean): String = when {
 }
 
 /** Bash slot-3 text (§6): settled duration only (`131ms`),
- *  `×1 · 131ms` on failure; no duration fact → no slot text. */
+ *  `×1   131ms` on failure (three-space air, no dot join); no duration
+ *  fact → no slot text. */
 internal fun bashCardSlotText(factsLines: List<String>, failed: Boolean): String? {
     val duration = factsLines.firstOrNull(::isDurationFact) ?: return null
     val parts = ArrayList<String>()
     if (failed) parts += "×1"
     parts += duration
-    return parts.joinToString(" · ")
+    return parts.joinToString("   ")
 }
 
 /** Eval slot-3 text (§6): only non-default facts (language/reset,
@@ -406,10 +410,42 @@ internal fun evalCardSlotText(factsLines: List<String>, failed: Boolean): String
 }
 
 /** Standalone fold ellipsis row (`DiffLine("…", Context, null)` from
- *  ast_edit section diffs): renders aligned at the code column like
- *  hunk/fold rows, and carries no line number. */
+ *  ast_edit section diffs): renders as a 1dp hairline aligned at the
+ *  code column like hunk/fold rows, and carries no line number. */
 internal fun isDiffEllipsisRow(line: DiffLine): Boolean =
     line.kind == DiffKind.Context && line.number == null && line.text == "…"
+
+/** Drops a leading shell/REPL pseudo-prompt (`$ `, `>>> `) from command
+ *  text rendered in CodeOutput cards; other text passes through. */
+internal fun stripCommandPseudoPrompt(text: String): String = when {
+    text.startsWith("$ ") -> text.removePrefix("$ ")
+    text.startsWith(">>> ") -> text.removePrefix(">>> ")
+    else -> text
+}
+
+/** Display domain of a web-search source URL (scheme, path, query and
+ *  port stripped); falls back to the trimmed URL when no host parses. */
+internal fun webSourceDomain(url: String): String {
+    val trimmed = url.trim()
+    // Scheme-less input containing '@' (e.g. "a@b" fragments) is not a
+    // host: keep the original text rather than inventing a domain.
+    val authority = trimmed
+        .substringAfter("://", missingDelimiterValue = trimmed)
+        .substringBefore('/')
+        .substringBefore('?')
+        .substringBefore('#')
+        .substringAfterLast('@')
+    val host = if (authority.startsWith("[")) {
+        authority.substringBefore(']') + "]"
+    } else {
+        authority.substringBefore(':')
+    }
+    return when {
+        trimmed.isEmpty() -> ""
+        !trimmed.contains("://") && trimmed.contains('@') -> trimmed
+        else -> host.lowercase().ifBlank { trimmed }
+    }
+}
 
 /** Two-stroke angle glyph: two adjacent sides, no third side. Drawn as
  *  the collapsed apex-down shape and rotated 150ms via graphicsLayer
@@ -1159,7 +1195,20 @@ internal fun StartTruncatingPathText(path: String, modifier: Modifier = Modifier
     }
 }
 
-/** Edit file-head row (prototype `.file-head`): start-truncated
+/** 14dp file-type icon for a path (Material Icon Theme MIT drawable,
+ *  explicit SVG colors so tint stays Unspecified). */
+@Composable
+private fun filePathIcon(path: String, modifier: Modifier = Modifier) {
+    if (path.isBlank()) return
+    Icon(
+        painter = painterResource(FileIcons.drawableForPath(path)),
+        contentDescription = null,
+        tint = Color.Unspecified,
+        modifier = modifier.size(LocalAragentDimensTokens.current.iconSm),
+    )
+}
+
+/** Edit file-head row (prototype `.file-head`): file icon + start-truncated
  *  path left, diff stats right. No chevron of its own — the
  *  card header chevron is the only toggle. */
 @Composable
@@ -1174,6 +1223,7 @@ internal fun EditPathRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
     ) {
+        filePathIcon(path)
         StartTruncatingPathText(path = path, modifier = Modifier.weight(1f))
         DiffStatsText(stats = stats, staged = staged)
     }
@@ -1306,8 +1356,11 @@ fun ToolExecutionCard(
             presentation.targetLine.substringBefore("; ").substringBefore(" (+").trim()
         }
     }
+    val isCommandOutput = spec.commandMode != ToolCommandMode.None
     val collapsedText = collapsedContainerText(canonicalToolName, presentation)
+        .let { if (isCommandOutput) stripCommandPseudoPrompt(it) else it }
     val expandedText = expandedInputText(canonicalToolName, presentation)
+        .let { if (isCommandOutput) stripCommandPseudoPrompt(it) else it }
     val hasGenericInput = !isRead && !isTodo && !isEditFamily && !isAsk
     // Write/eval code renders verbatim mono (never the proportional
     // markdown path); think renders plain italic text.
@@ -1411,6 +1464,7 @@ fun ToolExecutionCard(
     val readTargetLines = presentation.readTargets.ifEmpty {
         listOfNotNull(presentation.readBodyLine.takeIf { it.isNotBlank() })
     }
+    val webSources = presentation.sources
     val readErrorLines = remember(presentation.primaryText, readTargetLines) {
         val targetSet = readTargetLines.toSet()
         presentation.primaryText.lines()
@@ -1472,6 +1526,7 @@ fun ToolExecutionCard(
         presentation.grepGroups.isNotEmpty() -> true
         isRead -> readTargetLines.isNotEmpty() || readErrorLines.isNotEmpty() || presentation.primaryText.isNotBlank()
         isSingleWrite -> writeContent != null
+        webSources.isNotEmpty() -> true
         presentation.primaryText.isNotEmpty() -> true
         preDiffText != null -> true
         else -> false
@@ -1494,6 +1549,7 @@ fun ToolExecutionCard(
             horizontalArrangement = Arrangement.spacedBy(spacing.sm),
         ) {
             if (singleWritePath.isNotBlank()) {
+                filePathIcon(singleWritePath)
                 StartTruncatingPathText(
                     path = singleWritePath,
                     modifier = Modifier.weight(1f),
@@ -1530,6 +1586,22 @@ fun ToolExecutionCard(
         collapsedText.isNotBlank() -> ({
             if (canonicalToolName == "write") {
                 StartTruncatingPathText(path = collapsedText)
+            } else if (canonicalToolName == "glob") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                ) {
+                    filePathIcon(
+                        presentation.targetLine
+                            .substringAfter(" in ", missingDelimiterValue = presentation.targetLine)
+                            .ifBlank { collapsedText },
+                    )
+                    OneLinePreviewText(
+                        text = collapsedText,
+                        color = containerColor,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             } else {
                 OneLinePreviewText(text = collapsedText, color = containerColor)
             }
@@ -1555,7 +1627,13 @@ fun ToolExecutionCard(
                         verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
                     ) {
                         BlockSlot(role = BlockRole.Input) {
-                            StartTruncatingPathText(path = file.path)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
+                            ) {
+                                filePathIcon(file.path)
+                                StartTruncatingPathText(path = file.path, modifier = Modifier.weight(1f))
+                            }
                         }
                         if (file.content.isNotEmpty()) {
                             OutputBlockSlot(
@@ -1631,22 +1709,29 @@ fun ToolExecutionCard(
                     }
                 }
                 failed -> {
-                    OutputBlockSlot(truncated = tool.truncated,
-                        followTail = tool.running,
-                        initialScrollToBottom = tool.running,
-                        softFollow = tool.running,
-                        previewOnly = previewLong,
-                        onPreviewClick = { showOutputFull = true },
-                        viewerContentDescription = viewerDescription,
-                        onViewerClick = { showOutputFull = true },
-                        stateKey = tool.id,
-                    ) {
-                        Text(
-                            text = errorText.ifEmpty { " " },
-                            style = AragentMono.label,
-                            color = syntax.error,
-                            softWrap = true,
-                            modifier = Modifier.fillMaxWidth(),
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        OutputBlockSlot(truncated = tool.truncated,
+                            followTail = tool.running,
+                            initialScrollToBottom = tool.running,
+                            softFollow = tool.running,
+                            previewOnly = previewLong,
+                            onPreviewClick = { showOutputFull = true },
+                            viewerContentDescription = viewerDescription,
+                            onViewerClick = { showOutputFull = true },
+                            stateKey = tool.id,
+                        ) {
+                            Text(
+                                text = errorText.ifEmpty { " " },
+                                style = AragentMono.label,
+                                color = syntax.error,
+                                softWrap = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .border(1.dp, LocalStatusColors.current.error, BlockOutputShape),
                         )
                     }
                 }
@@ -1781,13 +1866,20 @@ fun ToolExecutionCard(
                         Column(modifier = Modifier.fillMaxWidth()) {
                             readTargetLines.forEach { line ->
                                 val length = readTargetLength(line)
-                                Text(
-                                    text = if (length != null) "$line ${lineCountLabel(length)}" else line,
-                                    style = AragentMono.label,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    softWrap = true,
+                                Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                )
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
+                                ) {
+                                    filePathIcon(line)
+                                    Text(
+                                        text = if (length != null) "$line ${lineCountLabel(length)}" else line,
+                                        style = AragentMono.label,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        softWrap = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                             }
                             readErrorLines.forEach { line ->
                                 Text(
@@ -1870,6 +1962,64 @@ fun ToolExecutionCard(
                             softWrap = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                    }
+                }
+                webSources.isNotEmpty() -> {
+                    OutputBlockSlot(truncated = tool.truncated,
+                        softFollow = tool.running,
+                        viewerContentDescription = viewerDescription,
+                        onViewerClick = { showOutputFull = true },
+                        stateKey = tool.id,
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(spacing.sm),
+                        ) {
+                            webSources.forEach { source ->
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(spacing.xxs),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                                    ) {
+                                        val title = source.title.ifBlank { source.url }
+                                        if (title.isNotBlank()) {
+                                            Text(
+                                                text = title,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                        val domain = webSourceDomain(source.url)
+                                        if (domain.isNotBlank()) {
+                                            Text(
+                                                text = domain,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = syntax.meta,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    if (source.snippet.isNotBlank()) {
+                                        Text(
+                                            text = source.snippet,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 presentation.primaryText.isNotEmpty() -> {
@@ -1962,20 +2112,34 @@ fun ToolExecutionCard(
                         }
                     }
                     isRead && readTargetLines.size == 1 -> {
-                        StartTruncatingPathText(
-                            path = readTargetLines.single(),
+                        val path = readTargetLines.single()
+                        Row(
                             modifier = Modifier.weight(1f),
-                        )
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                        ) {
+                            filePathIcon(path)
+                            StartTruncatingPathText(
+                                path = path,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                     isRead && readTargetLines.isNotEmpty() -> {
-                        Text(
-                            text = "[doc] ${readTargetLines.size}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            softWrap = false,
-                            overflow = TextOverflow.Clip,
-                            maxLines = 1,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                        ) {
+                            filePathIcon(readTargetLines.first())
+                            Text(
+                                text = "[doc] ${readTargetLines.size}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                softWrap = false,
+                                overflow = TextOverflow.Clip,
+                                maxLines = 1,
+                            )
+                        }
                     }
                     isSingleWrite -> {
                         if (!expanded) {
@@ -1988,6 +2152,7 @@ fun ToolExecutionCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(spacing.sm),
                         ) {
+                            filePathIcon(presentation.writeFiles.firstOrNull()?.path.orEmpty())
                             Text(
                                 text = "[doc] ${presentation.writeFiles.size}",
                                 style = MaterialTheme.typography.labelMedium,
@@ -1997,13 +2162,6 @@ fun ToolExecutionCard(
                                 maxLines = 1,
                             )
                             if (writeLineCount > 0) {
-                                Text(
-                                    text = "·",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    softWrap = false,
-                                    maxLines = 1,
-                                )
                                 Text(
                                     text = lineCountLabel(writeLineCount),
                                     style = MaterialTheme.typography.labelMedium,
@@ -2016,32 +2174,20 @@ fun ToolExecutionCard(
                         }
                     }
                     useMultiEdit -> {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-                        ) {
-                            Text(
-                                text = "[doc] ${presentation.editFiles.size}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                softWrap = false,
-                                overflow = TextOverflow.Clip,
-                                maxLines = 1,
-                            )
-                        }
+                        Text(
+                            text = "[doc] ${presentation.editFiles.size}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            softWrap = false,
+                            overflow = TextOverflow.Clip,
+                            maxLines = 1,
+                        )
                         if (astEditHeaderStatsVisible(
                                 isAstEdit = canonicalToolName == "ast_edit",
                                 editFileCount = presentation.editFiles.size,
                                 expanded = expanded,
                             )
                         ) {
-                            Text(
-                                text = "·",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                softWrap = false,
-                                maxLines = 1,
-                            )
                             DiffStatsText(
                                 stats = multiStats,
                                 staged = showsStagedDiffChip(presentation.isStaged, multiStats),
@@ -2892,22 +3038,24 @@ private fun DiffLinesView(
                             }
                         }
                     } else if (isDiffEllipsisRow(line)) {
-                        // Standalone fold ellipsis aligns at the code
-                        // column (sign + gutter spacer), like hunk
-                        // headers and fold gaps, not in a code cell
-                        // with a sign/number.
+                        // Standalone fold marker: a 1dp hairline across
+                        // the code column (sign + gutter blank), like
+                        // hunk headers and fold gaps.
                         Row(
                             modifier = Modifier
                                 .then(if (softWrap) Modifier.fillMaxWidth() else Modifier)
-                                .padding(horizontal = spacing.sm),
+                                .padding(horizontal = spacing.sm, vertical = spacing.dense),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(modifier = Modifier.width(codeColumnStart))
-                            Text(
-                                text = line.text,
-                                style = AragentMono.label,
-                                color = syntax.meta,
-                                softWrap = softWrap,
-                                modifier = if (softWrap) Modifier.weight(1f) else Modifier,
+                            HorizontalDivider(
+                                modifier = if (softWrap) {
+                                    Modifier.weight(1f)
+                                } else {
+                                    Modifier.width(spacing.xxl)
+                                },
+                                thickness = 1.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant,
                             )
                         }
                     } else {

@@ -18,9 +18,6 @@ private const val COLLAPSED_INPUT_MAX_CHARS = 52
 /** Grep header limit: the engine default `limit` and the `N+` cap agree. */
 private const val GREP_HEADER_LIMIT_CAP = 100
 
-/** AST grep header `N+` cap when `limitReached` details are absent. */
-private const val AST_GREP_HEADER_LIMIT = 50
-
 /** Eval duration facts (slot 3 + fallback) show only above this wall time. */
 private const val EVAL_DURATION_FACT_MIN_MS = 200L
 
@@ -500,6 +497,14 @@ internal fun stripStagedAstEditInstructionLines(text: String): String {
     return kept.dropWhile { it.isBlank() }.dropLastWhile { it.isBlank() }.joinToString("\n")
 }
 
+/** One structured `web_search` source from engine `details.sources`. */
+@Immutable
+internal data class WebSource(
+    val title: String,
+    val url: String,
+    val snippet: String = "",
+)
+
 @Immutable
 internal data class ToolPresentation(
     val header: String,
@@ -580,6 +585,9 @@ internal data class ToolPresentation(
      *  no task state is countable from details/body. */
     val todoCounts: TodoCounts? = null,
     val images: List<ToolImageBlock> = emptyList(),
+    /** Structured web_search sources from engine `details.sources` (see
+     *  [webSourcesOf]); empty when absent, malformed, or non-web_search. */
+    val sources: List<WebSource> = emptyList(),
     /** Grep matches grouped by file (expanded view); empty for non-grep
      *  tools or unparseable output. */
     val grepGroups: List<GrepFileGroup> = emptyList(),
@@ -1055,6 +1063,7 @@ internal fun buildToolPresentation(
     val displayName = xdDevice?.let { xdDeviceDisplayName(it) } ?: toolDisplayName(toolName)
     val grepParsed = if (toolName == "grep") grepGroupsOf(outputText) else null
     val astGrepParsed = if (toolName == "ast_grep") astGrepGroupsOf(outputText) else null
+    val webSources = if (toolName == "web_search") webSourcesOf(detailsRoot) else emptyList()
     // Header match count is a grep-only segment; ast_grep stays a
     // single `pattern in path` token (its count lives in the body).
     val grepMatchCountForHeader = grepParsed?.groups?.sumOf { it.matches.size } ?: 0
@@ -1133,6 +1142,7 @@ internal fun buildToolPresentation(
         todoCounts = todoCounts,
         todoBeforeDoneTitles = todoBeforeDoneTitles,
         images = toolImagesFromDetails(detailsRoot),
+        sources = webSources,
         grepGroups = grepParsed?.groups ?: astGrepParsed?.groups ?: emptyList(),
         // ast_grep groups reuse the grep slots; its query is a pattern
         // (regex fragment), never a literal highlight query.
@@ -1373,17 +1383,23 @@ internal fun headerPartsPresentation(
                 },
             )
             val limit = intArg("limit", GREP_HEADER_LIMIT_CAP).coerceIn(1, GREP_HEADER_LIMIT_CAP)
-            val limitReached = detailsRoot?.boolFieldOf("limitReached", "limit_reached", "truncated") == true ||
-                (grepMatchCount > 0 && grepMatchCount >= limit)
-            val effectiveCount = detailsRoot?.longFieldOf("matches", "match_count", "matchCount")
-                ?.toInt()?.takeIf { it >= 0 } ?: grepMatchCount
+            val limitReached = detailsRoot?.boolFieldOf(
+                "limitReached", "limit_reached", "outputTruncated", "output_truncated", "truncated",
+            ) == true || (grepMatchCount > 0 && grepMatchCount >= limit)
+            val effectiveCount = detailsRoot?.longFieldOf(
+                "matches", "match_count", "matchCount", "totalMatches", "total_matches",
+            )?.toInt()?.takeIf { it >= 0 } ?: grepMatchCount
+            // Skipped count comes from engine details only; the old
+            // trailer regex was fragile and is gone.
+            val skipped = detailsRoot?.longFieldOf("skippedUnreadable", "skipped_unreadable")
+                ?.toInt()?.takeIf { it > 0 }
             val showCount = effectiveCount > 0 || grepMatchCount > 0 ||
                 outputText.contains("No matches found", ignoreCase = true)
             val countText = if (showCount) "$effectiveCount${if (limitReached) "+" else ""}" else null
             namedTokens(
                 head.map { HeaderToken(it, HeaderTokenKind.Value) } + listOfNotNull(
                     countText?.let { HeaderToken(it, HeaderTokenKind.Meta) },
-                    grepSkippedCount(outputText).takeIf { it > 0 }?.let { HeaderToken(grepSkippedLabel(it), HeaderTokenKind.Meta) },
+                    skipped?.let { HeaderToken(grepSkippedLabel(it), HeaderTokenKind.Meta) },
                 ),
             )
         }
@@ -1394,18 +1410,11 @@ internal fun headerPartsPresentation(
                 pattern != null && path != null -> "$pattern in $path"
                 else -> pattern ?: path
             }
-            val limitReached = detailsRoot?.boolFieldOf("limitReached", "limit_reached", "truncated") == true ||
-                (grepMatchCount > 0 && grepMatchCount >= AST_GREP_HEADER_LIMIT)
-            val effectiveCount = detailsRoot?.longFieldOf("matches", "match_count", "matchCount")
-                ?.toInt()?.takeIf { it >= 0 } ?: grepMatchCount
-            val showCount = effectiveCount > 0 || grepMatchCount > 0 ||
-                outputText.contains("No matches found", ignoreCase = true)
-            val countText = if (showCount) "$effectiveCount${if (limitReached) "+" else ""}" else null
+            // Frozen PR-L/PR-D QA decision: ast_grep header stays ONE
+            // pattern-in-path token; engine details totalMatches/
+            // matchesReturned/limitReached never add a count segment here.
             namedTokens(
-                listOfNotNull(
-                    combined?.let { HeaderToken(it, HeaderTokenKind.Value) },
-                    countText?.let { HeaderToken(it, HeaderTokenKind.Meta) },
-                ),
+                listOfNotNull(combined?.let { HeaderToken(it, HeaderTokenKind.Value) }),
             )
         }
         "bash", "shell" -> named(
@@ -1438,13 +1447,14 @@ internal fun headerPartsPresentation(
         "think" -> HeaderParts(displayName)
         "web_search" -> {
             val failed = tool.isError || toolDetailsFailed(tool)
-            val detailSources = detailsRoot
-                ?.longFieldOf("sources", "sourceCount", "source_count")
+            val detailCount = detailsRoot
+                ?.longFieldOf("count", "sourceCount", "source_count")
                 ?.toInt()?.takeIf { it >= 0 }
-            val sources = detailSources ?: webSearchSourceCount(outputText)
+                ?: detailsRoot?.arrayFieldOf("sources")?.size?.takeIf { it >= 0 }
+            val sources = detailCount ?: webSearchSourceCount(outputText)
             val result = when {
                 failed -> "×"
-                detailSources != null -> detailSources.toString()
+                detailCount != null -> detailCount.toString()
                 outputText.isBlank() -> null
                 else -> sources.toString()
             }
@@ -1468,32 +1478,6 @@ internal fun headerPartsPresentation(
             named(listOfNotNull(target))
         }
     }
-}
-
-/** Skipped count shown in the grep header. Typed details totals ship with
- *  grep/ast_grep results; this parser remains for legacy/raw text output and
- *  derives the count from trailer lines — `[N file(s) skipped: unreadable]`,
- *  the pi-agent parenthetical `No matches found (N file(s) skipped: …)`,
- *  and `Skipped missing paths: a, b`. A truncated match window
- *  (`[Search limit reached…]`) carries no numeric total, so it contributes
- *  nothing; 0 = segment omitted. */
-internal fun grepSkippedCount(outputText: String): Int {
-    var skipped = 0
-    for (line in grepGroupsOf(outputText).trailer) {
-        val filesMatch = GREP_SKIPPED_COUNT_REGEX.find(line)
-        if (filesMatch != null) {
-            skipped += filesMatch.groupValues[1].toIntOrNull() ?: 0
-            continue
-        }
-        val trimmed = line.trim()
-        if (trimmed.startsWith("Skipped missing paths:")) {
-            val rest = trimmed.removePrefix("Skipped missing paths:").trim()
-            if (rest.isNotEmpty()) {
-                skipped += rest.split(",").count { it.isNotBlank() }
-            }
-        }
-    }
-    return skipped
 }
 
 /** Visual diff for an `ast_edit` card: the embedded `-N:text`/`+N:text`
@@ -2145,7 +2129,6 @@ private data class TodoPhaseView(val name: String, val tasks: List<TodoTaskView>
 
 /** Header of the raw-engine `Remaining items (7):` summary section. */
 private val WHITESPACE_RUN_REGEX = Regex("\\s+")
-private val GREP_SKIPPED_COUNT_REGEX = Regex("""[\[(](\d+) file\(s\) skipped""")
 private val TODO_TRAILING_STATUS_REGEX =
     Regex("""\s*\[(completed|in_progress|pending|blocked)\]\s*(\([^)]*\))?\s*$""")
 private val TODO_TRAILING_PAREN_REGEX =
@@ -2880,6 +2863,28 @@ private val WEB_SEARCH_SOURCE_LINE_REGEX = Regex("""^\[\d+\]\s""")
 internal fun webSearchSourceCount(text: String): Int =
     text.lineSequence().count { WEB_SEARCH_SOURCE_LINE_REGEX.containsMatchIn(it.trim()) }
 
+/** Structured `web_search` sources from engine `details.sources`:
+ *  `[{title, url, snippet}]`. Entries without a non-blank string `url`
+ *  are dropped (malformed shapes skip, never throw); missing `title`
+ *  falls back to the URL and missing `snippet` to "". */
+internal fun webSourcesOf(root: JsonValue.Obj?): List<WebSource> {
+    val items = root?.arrayFieldOf("sources") ?: return emptyList()
+    return items.mapNotNull { item ->
+        val entry = item as? JsonValue.Obj ?: return@mapNotNull null
+        val url = entry.stringFieldOf("url")?.trim().orEmpty()
+        if (url.isEmpty()) return@mapNotNull null
+        // Only http(s) sources render (non-clickable text rows); any
+        // other scheme is dropped so it can never reach a UriHandler.
+        val lowerUrl = url.lowercase()
+        if (!lowerUrl.startsWith("http://") && !lowerUrl.startsWith("https://")) {
+            return@mapNotNull null
+        }
+        val title = entry.stringFieldOf("title")?.trim()?.takeIf { it.isNotEmpty() } ?: url
+        val snippet = entry.stringFieldOf("snippet")?.trim().orEmpty()
+        WebSource(title = title, url = url, snippet = snippet)
+    }
+}
+
 /** Highlightable grep query: the literal `pattern` arg when it contains
  *  no regex syntax, so substring spans match the visible text exactly. */
 internal fun grepQueryOf(args: Map<String, JsonValue>?, tool: ToolRun): String? {
@@ -3153,6 +3158,9 @@ private fun factsPresentation(
  *  order) — the single normalization point for details shapes. */
 private fun JsonValue.Obj.fieldOf(vararg keys: String): JsonValue? =
     keys.firstNotNullOfOrNull { entries[it] }
+
+private fun JsonValue.Obj.stringFieldOf(vararg keys: String): String? =
+    (fieldOf(*keys) as? JsonValue.Str)?.value
 
 private fun JsonValue.Obj.boolFieldOf(vararg keys: String): Boolean? = when (val value = fieldOf(*keys)) {
     is JsonValue.Scalar -> value.value.trim().lowercase().toBooleanStrictOrNull()

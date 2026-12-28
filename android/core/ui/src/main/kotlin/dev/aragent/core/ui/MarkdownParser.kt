@@ -213,3 +213,65 @@ private fun endsWithUnescapedPipe(value: String): Boolean {
 
 private fun fitMarkdownTableRow(cells: List<String>, columnCount: Int): List<String> =
     List(columnCount) { index -> cells.getOrElse(index) { "" } }
+
+/** Inline Markdown link `[label](url)` parsed by [parseMarkdownLinkAt]. */
+data class MarkdownLink(val label: String, val url: String, val nextIndex: Int)
+
+/**
+ * Parse a `[label](url)` link starting at [start] (which must point at `[`).
+ * Returns null when no well-formed link starts there: the label must be
+ * non-empty and single-line, the destination non-empty without whitespace.
+ * Inline markup in the label is returned verbatim for the renderer.
+ */
+fun parseMarkdownLinkAt(text: String, start: Int): MarkdownLink? {
+    val closeLabel = if (start in text.indices && text[start] == '[') {
+        findLinkLabelEnd(text, start + 1)
+    } else {
+        -1
+    }
+    val closeUrl = if (
+        closeLabel >= 0 &&
+        closeLabel + 1 < text.length &&
+        text[closeLabel + 1] == '('
+    ) {
+        text.indexOf(')', closeLabel + 2)
+    } else {
+        -1
+    }
+    val label = if (closeLabel >= 0) text.substring(start + 1, closeLabel) else ""
+    val url = if (closeUrl > closeLabel) text.substring(closeLabel + 2, closeUrl).trim() else ""
+    val boundsValid = closeLabel >= 0 && closeUrl > closeLabel
+    val contentValid = label.isNotBlank() && url.isNotEmpty() && url.none { it.isWhitespace() }
+    return if (boundsValid && contentValid) {
+        MarkdownLink(label = label, url = url, nextIndex = closeUrl + 1)
+    } else {
+        null
+    }
+}
+
+private const val LINK_LABEL_INVALID = -2
+
+/** Index of the `]` closing a link label starting at [labelStart], or -1
+ *  when the label is unterminated, spans lines, or runs past the text end. */
+private fun findLinkLabelEnd(text: String, labelStart: Int): Int {
+    var index = labelStart
+    var depth = 0
+    var end = -1
+    while (index < text.length && end == -1) {
+        when (text[index]) {
+            '\\' -> index++
+            '[' -> depth++
+            ']' -> if (depth == 0) end = index else depth--
+            '\n', '\r' -> end = LINK_LABEL_INVALID
+        }
+        index++
+    }
+    return if (end == LINK_LABEL_INVALID) -1 else end
+}
+
+/** Only absolute `http://` and `https://` links are clickable in chat. */
+fun isClickableMarkdownUrl(url: String): Boolean {
+    val lower = url.lowercase()
+    return (lower.startsWith("http://") && url.length > "http://".length) ||
+        (lower.startsWith("https://") && url.length > "https://".length)
+}

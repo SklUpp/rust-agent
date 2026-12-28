@@ -22,7 +22,8 @@
 use std::time::Duration;
 
 use aragent_engine::{
-	ApiError, CancelSignal, ErrorCode, Result, WebSearchPort, WebSearchRequest, wait_cancelled,
+	ApiError, CancelSignal, ErrorCode, Result, WebSearchPort, WebSearchRequest, WebSearchResponse,
+	WebSearchSource, wait_cancelled,
 };
 use async_trait::async_trait;
 use reqwest::header;
@@ -132,6 +133,14 @@ impl GatewayWebSearch {
 #[async_trait]
 impl WebSearchPort for GatewayWebSearch {
 	async fn search(&self, request: &WebSearchRequest, cancel: CancelSignal) -> Result<String> {
+		Ok(self.search_sources(request, cancel).await?.text)
+	}
+
+	async fn search_sources(
+		&self,
+		request: &WebSearchRequest,
+		cancel: CancelSignal,
+	) -> Result<WebSearchResponse> {
 		let mut payload = json!({
 			"query": request.query,
 			"max_results": request.limit,
@@ -240,7 +249,7 @@ impl GatewayWebSearch {
 		&self,
 		request: &WebSearchRequest,
 		cancel: CancelSignal,
-	) -> Result<String> {
+	) -> Result<WebSearchResponse> {
 		let mut url = reqwest::Url::parse(&self.ddg_base_url)
 			.map_err(|_| ApiError::internal("DuckDuckGo search URL is invalid".to_string()))?;
 		url.query_pairs_mut().append_pair("q", &request.query);
@@ -332,6 +341,22 @@ struct FormattedSource {
 	snippet: Option<String>,
 }
 
+/// Pair the formatted LLM text with bounded structured sources.
+fn finish_response(text: String, sources: Vec<FormattedSource>) -> WebSearchResponse {
+	let sources = sources
+		.into_iter()
+		.map(|source| WebSearchSource {
+			title:   source.title,
+			url:     source.url,
+			snippet: source
+				.snippet
+				.map(|snippet| truncate_chars(&snippet, SNIPPET_MAX_CHARS))
+				.unwrap_or_default(),
+		})
+		.collect();
+	WebSearchResponse { text, sources }
+}
+
 /// Numbered `[i] title / url / snippet(240)` blocks — the shared
 /// LLM shape for gateway and DuckDuckGo sources alike.
 fn format_sources(sources: &[FormattedSource]) -> String {
@@ -353,7 +378,7 @@ fn format_sources(sources: &[FormattedSource]) -> String {
 /// `result__snippet` bodies) into the shared source-block format.
 /// Redirect `uddg=` hrefs are unwrapped; only http(s) URLs with a
 /// host survive. A page with no renderable result is Unavailable.
-fn parse_duckduckgo_html(html: &str, limit: usize) -> Result<String> {
+fn parse_duckduckgo_html(html: &str, limit: usize) -> Result<WebSearchResponse> {
 	let limit = limit.max(1);
 	let mut sources: Vec<FormattedSource> = Vec::new();
 	let mut rest = html;
@@ -410,7 +435,8 @@ fn parse_duckduckgo_html(html: &str, limit: usize) -> Result<String> {
 			"DuckDuckGo search returned no renderable results".to_string(),
 		));
 	}
-	Ok(format_sources(&sources))
+	let text = format_sources(&sources);
+	Ok(finish_response(text, sources))
 }
 
 fn extract_href(tag: &str) -> Option<String> {
@@ -648,7 +674,11 @@ fn gateway_answer(value: Option<&Value>) -> Option<String> {
 /// Map the unified gateway envelope onto LLM text (legacy
 /// `map_gateway_response`, narrowed: no age computation, titles/snippets
 /// only). Errors are scrubbed of `api_key` before returning.
-pub(crate) fn map_and_format(payload: &Value, limit: usize, api_key: &str) -> Result<String> {
+pub(crate) fn map_and_format(
+	payload: &Value,
+	limit: usize,
+	api_key: &str,
+) -> Result<WebSearchResponse> {
 	let results: &[Value] = match payload.get("results") {
 		None | Some(Value::Null) => &[],
 		Some(Value::Array(items)) => items.as_slice(),
@@ -735,7 +765,8 @@ pub(crate) fn map_and_format(payload: &Value, limit: usize, api_key: &str) -> Re
 		}
 		parts.push(format_sources(&sources));
 	}
-	Ok(parts.join("\n"))
+	let text = parts.join("\n");
+	Ok(finish_response(text, sources))
 }
 
 #[cfg(test)]
@@ -752,13 +783,20 @@ mod tests {
 				{"title": "no url dropped"}
 			]
 		});
-		let text = map_and_format(&payload, 10, "").expect("formatted");
+		let response = map_and_format(&payload, 10, "").expect("formatted");
+		let text = response.text;
 		assert!(text.contains("Rust is a language."), "{text}");
 		assert!(text.contains("[1] Rust\n    https://rust-lang.org"), "{text}");
 		assert!(text.contains("[2] https://example.com/no-title"), "{text}");
 		assert!(!text.contains("no url dropped"), "{text}");
 		// Snippet capped at 240 chars.
 		assert!(!text.contains(&"s".repeat(241)), "snippet must be capped");
+		assert_eq!(response.sources.len(), 2);
+		assert_eq!(response.sources[0].title, "Rust");
+		assert_eq!(response.sources[0].url, "https://rust-lang.org");
+		assert_eq!(response.sources[0].snippet.chars().count(), SNIPPET_MAX_CHARS);
+		assert_eq!(response.sources[1].title, "https://example.com/no-title");
+		assert_eq!(response.sources[1].snippet, "");
 	}
 
 	#[test]
@@ -840,7 +878,8 @@ mod tests {
 
 	#[test]
 	fn duckduckgo_parser_unwraps_redirects_decodes_and_caps() {
-		let text = parse_duckduckgo_html(DDG_FIXTURE, 10).expect("parsed");
+		let response = parse_duckduckgo_html(DDG_FIXTURE, 10).expect("parsed");
+		let text = response.text;
 		assert!(
 			text.contains("[1] Rust & borrow checker\n    https://www.rust-lang.org/learn"),
 			"{text}"
@@ -850,8 +889,14 @@ mod tests {
 		assert!(text.contains("A direct snippet — dash."), "{text}");
 		assert!(!text.contains("Bad scheme"), "{text}");
 		assert!(!text.contains("uddg"), "{text}");
+		assert_eq!(response.sources.len(), 2);
+		assert_eq!(response.sources[0].title, "Rust & borrow checker");
+		assert_eq!(response.sources[0].url, "https://www.rust-lang.org/learn");
+		assert_eq!(response.sources[0].snippet, "Learn what the borrow checker <guarantees>.");
+		assert_eq!(response.sources[1].url, "https://example.com/direct");
 		let capped = parse_duckduckgo_html(DDG_FIXTURE, 1).expect("parsed");
-		assert!(!capped.contains("[2]"), "{capped}");
+		assert!(!capped.text.contains("[2]"), "{}", capped.text);
+		assert_eq!(capped.sources.len(), 1);
 		let error = parse_duckduckgo_html("<p>no results</p>", 5).expect_err("no results");
 		assert_eq!(error.code, ErrorCode::Unavailable);
 	}
@@ -863,11 +908,14 @@ mod tests {
 <a class="result__a" href="https://second.example/y">Second</a>
 <a class="result__snippet" href="https://second.example/y">Second snippet</a>
 "##;
-		let text = parse_duckduckgo_html(html, 10).expect("parsed");
+		let response = parse_duckduckgo_html(html, 10).expect("parsed");
+		let text = response.text;
 		let first = text.split("[2]").next().expect("first block");
 		assert!(!first.contains("Second snippet"), "{text}");
 		assert!(text.contains("[2] Second\n    https://second.example/y"), "{text}");
 		assert!(text.contains("Second snippet"), "{text}");
+		assert_eq!(response.sources.len(), 2);
+		assert_eq!(response.sources[1].snippet, "Second snippet");
 	}
 
 	#[tokio::test]

@@ -26,6 +26,67 @@ class UiHelpersTest {
     }
 
     @Test
+    fun parseMarkdownLinkAtExtractsLabelAndHttpUrl() {
+        val single = "[Rust docs](https://doc.rust-lang.org/std/)"
+        val link = parseMarkdownLinkAt(single, 0)
+        assertEquals(MarkdownLink("Rust docs", "https://doc.rust-lang.org/std/", single.length), link)
+        val nested = parseMarkdownLinkAt("see [a [b]](http://example.com) end", 4)
+        assertEquals("a [b]", nested?.label)
+        assertEquals("http://example.com", nested?.url)
+        assertEquals(31, nested?.nextIndex)
+        // Malformed or non-link brackets yield null.
+        assertEquals(null, parseMarkdownLinkAt("plain text", 0))
+        assertEquals(null, parseMarkdownLinkAt("[](https://example.com)", 0))
+        assertEquals(null, parseMarkdownLinkAt("[label] (https://example.com)", 0))
+        assertEquals(null, parseMarkdownLinkAt("[label](not a url)", 0))
+        assertEquals(null, parseMarkdownLinkAt("[label](url", 0))
+        assertEquals(null, parseMarkdownLinkAt("[label\n](url)", 0))
+    }
+
+    @Test
+    fun clickableMarkdownUrlAllowsOnlyAbsoluteHttpSchemes() {
+        assertTrue(isClickableMarkdownUrl("http://example.com"))
+        assertTrue(isClickableMarkdownUrl("https://example.com/path?q=1"))
+        assertTrue(isClickableMarkdownUrl("HTTPS://EXAMPLE.COM"))
+        assertTrue(!isClickableMarkdownUrl("javascript:alert(1)"))
+        assertTrue(!isClickableMarkdownUrl("ftp://example.com"))
+        assertTrue(!isClickableMarkdownUrl("/relative/path"))
+        assertTrue(!isClickableMarkdownUrl("http://"))
+        assertTrue(!isClickableMarkdownUrl("https://"))
+    }
+
+    @Test
+    fun inlineMarkdownRendersHttpLinkOnlyAndKeepsOtherSchemesPlain() {
+        val linkColor = androidx.compose.ui.graphics.Color(0xFF8AB4F8)
+        val rendered = renderInlineMarkdown(
+            "see [docs](https://example.com/a) and [bad](javascript:alert(1))",
+            androidx.compose.ui.graphics.Color.Unspecified,
+            androidx.compose.ui.graphics.Color.Unspecified,
+            linkColor = linkColor,
+        )
+        assertEquals("see docs and bad", rendered.text)
+        val links = rendered.getLinkAnnotations(0, rendered.length)
+        assertEquals(1, links.size)
+        val link = links.single()
+        assertEquals("docs", rendered.text.substring(link.start, link.end))
+        assertEquals("https://example.com/a", (link.item as androidx.compose.ui.text.LinkAnnotation.Url).url)
+        assertTrue(
+            rendered.spanStyles.any {
+                it.item.color == linkColor &&
+                    it.item.textDecoration == androidx.compose.ui.text.style.TextDecoration.Underline
+            },
+        )
+        // Plain non-http scheme carries no annotation at all.
+        val unspecified = androidx.compose.ui.graphics.Color.Unspecified
+        val plain = renderInlineMarkdown("only [bad](javascript:alert(1))", unspecified, unspecified)
+        assertEquals("only bad", plain.text)
+        assertTrue(plain.getLinkAnnotations(0, plain.length).isEmpty())
+        // Inline code and tables keep their own rendering paths.
+        val code = renderInlineMarkdown("`[x](https://example.com)`", unspecified, unspecified)
+        assertTrue(code.getLinkAnnotations(0, code.length).isEmpty())
+    }
+
+    @Test
     fun inlineMarkdownParsesCodeInsideBold() {
         val rendered = renderInlineMarkdown(
             "Use **`bash`** and `glob` now",

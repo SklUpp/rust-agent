@@ -1077,13 +1077,89 @@ class ToolPresentationTest {
     }
 
     @Test
-    fun grepSkippedCountCountsTrailerLinesOnly() {
-        // A skipped-shaped match content line is not a trailer: no count.
-        assertEquals(0, grepSkippedCount("src/A.kt:1: [3 file(s) skipped: unreadable]"))
-        assertEquals(2, grepSkippedCount("src/A.kt:1: hit\n[2 file(s) skipped: unreadable]"))
-        assertEquals(2, grepSkippedCount("No matches found (2 file(s) skipped: unreadable)"))
-        assertEquals(2, grepSkippedCount("Skipped missing paths: a.kt, b.kt"))
-        assertEquals(0, grepSkippedCount("[Search limit reached, more matches available]"))
+    fun grepSkippedSegmentComesFromDetailsNotOutputText() {
+        // Details-derived skipped count renders even with empty output.
+        val fromDetails = presentation(
+            "grep",
+            """{"pattern":"foo","path":"src"}""",
+            output = "",
+            detailsJson = """{"matches":2,"matchingFiles":1,"skippedUnreadable":3}""",
+        )
+        assertEquals(listOf("foo in src", "2", "3 skipped"), fromDetails.headerSegments)
+        // Output trailers no longer produce a skipped segment on their own.
+        val outputOnly = presentation(
+            "grep",
+            """{"pattern":"foo","path":"src"}""",
+            output = "src/A.kt:1: hit\n[2 file(s) skipped: unreadable]\nSkipped missing paths: a.kt, b.kt",
+        )
+        assertFalse(outputOnly.headerSegments.any { it.endsWith("skipped") })
+        // Zero/absent details field stays omitted.
+        val zero = presentation(
+            "grep",
+            """{"pattern":"foo"}""",
+            detailsJson = """{"matches":1,"skippedUnreadable":0}""",
+        )
+        assertEquals(listOf("foo", "1"), zero.headerSegments)
+    }
+
+    @Test
+    fun grepHeaderReadsTotalMatchesAndOutputTruncatedAliases() {
+        val p = presentation(
+            "grep",
+            """{"pattern":"foo","path":"src"}""",
+            detailsJson = """{"totalMatches":7,"limitReached":false,"outputTruncated":true}""",
+        )
+        assertEquals(listOf("foo in src", "7+"), p.headerSegments)
+    }
+
+    @Test
+    fun astGrepHeaderStaysOneTokenEvenWithDetailsCounts() {
+        val p = presentation(
+            "ast_grep",
+            """{"pat":"x","path":"src"}""",
+            output = "*1|hit",
+            detailsJson = """{"totalMatches":12,"matchesReturned":5,"limitReached":true}""",
+        )
+        assertEquals(listOf("x in src"), p.headerSegments)
+        assertEquals("AST grep x in src", p.header)
+    }
+
+    @Test
+    fun webSearchSourcesParseFromDetailsAndSkipMalformedEntries() {
+        val p = presentation(
+            "web_search",
+            """{"query":"rust"}""",
+            output = "[1] Rust\n    https://rust-lang.org",
+            detailsJson = """
+                {"count":2,"sources":[
+                    {"title":"Rust","url":"https://rust-lang.org","snippet":"A language"},
+                    {"url":"https://example.com/no-title"},
+                    {"title":"missing url"},
+                    {"title":"  ","url":"  https://trimmed.example  ","snippet":"  "},
+                    "not-an-object"
+                ]}
+            """.trimIndent(),
+        )
+        assertEquals(
+            listOf(
+                WebSource("Rust", "https://rust-lang.org", "A language"),
+                WebSource("https://example.com/no-title", "https://example.com/no-title", ""),
+                WebSource("https://trimmed.example", "https://trimmed.example", ""),
+            ),
+            p.sources,
+        )
+        assertEquals(listOf("rust", "2"), p.headerSegments)
+        // Absent or non-array details.sources → empty list and text fallback.
+        val none = presentation("web_search", """{"query":"rust"}""", output = "[1] Rust")
+        assertEquals(emptyList<WebSource>(), none.sources)
+        assertEquals(listOf("rust", "1"), none.headerSegments)
+        // Header count falls back to the structured array length.
+        val arrayOnly = presentation(
+            "web_search",
+            """{"query":"rust"}""",
+            detailsJson = """{"sources":[{"title":"A","url":"https://a.example","snippet":"s"}]}""",
+        )
+        assertEquals(listOf("rust", "1"), arrayOnly.headerSegments)
     }
 
     @Test
@@ -1097,9 +1173,14 @@ class ToolPresentationTest {
             "[grep timeout: returning partial results]",
             "Skipped missing paths: a.kt, b.kt",
         ).joinToString("\n")
-        val p = presentation("grep", """{"pattern":"foo","path":"src"}""", output = output)
-        // Header still surfaces the skipped count derived from the raw trailer
-        // (2 unreadable + 2 missing paths).
+        val p = presentation(
+            "grep",
+            """{"pattern":"foo","path":"src"}""",
+            output = output,
+            detailsJson = """{"matches":1,"matchingFiles":1,"skippedUnreadable":4}""",
+        )
+        // Header surfaces the skipped count from engine details (never the
+        // comment lines or output trailers).
         assertEquals(listOf("foo in src", "1", "4 skipped"), p.headerSegments)
         assertEquals(emptyList<String>(), p.grepTrailer)
         assertEquals("└─ src/a.kt\n   1: foo", p.primaryText)
@@ -1214,12 +1295,13 @@ class ToolPresentationTest {
         assertEquals(listOf("a in b in src"), withPath.headerSegments)
         val dotPath = presentation("grep", """{"pattern":"foo","path":"."}""")
         assertEquals(listOf("foo"), dotPath.headerSegments)
-        // Skipped segment from the trailer skipped-files count; match
-        // count stays a pipe segment after the combined head.
+        // Skipped segment from engine details; match count stays a
+        // separate slot after the combined head.
         val skipped = presentation(
             "grep",
             """{"pattern":"foo","path":"src"}""",
-            output = "src/a.kt:1: foo\n[2 file(s) skipped: unreadable]",
+            output = "src/a.kt:1: foo",
+            detailsJson = """{"matches":1,"skippedUnreadable":2}""",
         )
         assertEquals(listOf("foo in src", "1", "2 skipped"), skipped.headerSegments)
         assertEquals("Grep foo in src 1 2 skipped", skipped.header)

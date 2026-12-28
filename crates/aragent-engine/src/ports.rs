@@ -1774,6 +1774,23 @@ pub struct WebSearchRequest {
 	pub limit:   usize,
 }
 
+/// One structured web-search result returned by a [`WebSearchPort`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebSearchSource {
+	pub title:   String,
+	pub url:     String,
+	pub snippet: String,
+}
+
+/// Outcome of one structured web-search call: the LLM-formatted text
+/// (answer + numbered sources, legacy `format_for_llm` shape) plus any
+/// structured sources the backend returned (empty when unavailable).
+#[derive(Debug, Clone, Default)]
+pub struct WebSearchResponse {
+	pub text:    String,
+	pub sources: Vec<WebSearchSource>,
+}
+
 /// Host web-search port: runs one search and returns LLM-formatted text
 /// (answer + numbered sources, legacy `format_for_llm` shape). The engine
 /// owns argument validation, timeouts are the adapter's, and output is
@@ -1782,6 +1799,18 @@ pub struct WebSearchRequest {
 #[async_trait]
 pub trait WebSearchPort: Send + Sync {
 	async fn search(&self, request: &WebSearchRequest, cancel: CancelSignal) -> Result<String>;
+
+	/// Structured variant returning source metadata alongside the text.
+	/// The default delegates to [`WebSearchPort::search`] with no
+	/// structured sources so text-only hosts keep working unchanged.
+	async fn search_sources(
+		&self,
+		request: &WebSearchRequest,
+		cancel: CancelSignal,
+	) -> Result<WebSearchResponse> {
+		let text = self.search(request, cancel).await?;
+		Ok(WebSearchResponse { text, sources: Vec::new() })
+	}
 }
 
 /// Default `WebSearchPort` for hosts with no search gateway configured.

@@ -252,7 +252,7 @@ class ToolCardQaTest {
     @Test
     fun bashSlotShowsDurationAndFailureCountOnly() {
         assertEquals("131ms", bashCardSlotText(listOf("131ms", "pty"), failed = false))
-        assertEquals("×1 · 131ms", bashCardSlotText(listOf("exit 1", "timed out", "131ms"), failed = true))
+        assertEquals("×1   131ms", bashCardSlotText(listOf("exit 1", "timed out", "131ms"), failed = true))
         assertEquals(null, bashCardSlotText(listOf("exit 1"), failed = true))
         assertTrue(isDurationFact("2.3s"))
         assertTrue(isDurationFact("2m3s"))
@@ -402,6 +402,22 @@ class ToolCardQaTest {
     }
 
     @Test
+    fun commandPseudoPromptsAreStrippedAtRenderBoundary() {
+        assertEquals("ls -la", stripCommandPseudoPrompt("$ ls -la"))
+        assertEquals("print(1)", stripCommandPseudoPrompt(">>> print(1)"))
+        assertEquals("echo ok", stripCommandPseudoPrompt("echo ok"))
+    }
+
+    @Test
+    fun webSourceDomainStripsSchemePathPortAndUserInfo() {
+        assertEquals("example.com", webSourceDomain("https://example.com/a/b?q=1"))
+        assertEquals("docs.rs", webSourceDomain("http://docs.rs:8080/x"))
+        assertEquals("example.org", webSourceDomain("https://user@example.org/#top"))
+        assertEquals("plain.local", webSourceDomain("plain.local/path"))
+        assertEquals("", webSourceDomain("  "))
+    }
+
+    @Test
     fun digestFailedCountLabelAppendsFailedTotal() {
         val ok = ToolRun(id = "1", name = "read", args = "{}", running = false)
         val bad = ToolRun(id = "2", name = "bash", args = "{}", running = false, isError = true)
@@ -410,8 +426,8 @@ class ToolCardQaTest {
         assertEquals(null, digestFailedCountLabel(listOf(ok)))
         val digest = summarizeTurnDigest(listOf(ok, bad))
         assertEquals(
-            "2 actions | 1 file changed | 5ms | ×1",
-            turnDigestHeaderText(
+            listOf("2 actions", "1 file changed", "5ms", "×1"),
+            turnDigestHeaderSegments(
                 digest = digest,
                 actionsLabel = "2 actions",
                 filesChangedLabel = "1 file changed",

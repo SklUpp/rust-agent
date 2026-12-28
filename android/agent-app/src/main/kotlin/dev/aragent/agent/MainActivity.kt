@@ -4,6 +4,9 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import dev.aragent.core.diagnostics.DiagLog
@@ -19,15 +22,34 @@ class MainActivity : ComponentActivity() {
         ]
     }
 
+    private var themeMode by mutableStateOf("system")
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         FrameMetricsMonitor.attach(this)
         restoreVerboseLogs()
+        restoreThemeMode()
         enableEdgeToEdge()
         setContent {
-            AragentTheme {
-                AgentChatScreen(viewModel)
+            AragentTheme(themeMode = themeMode) {
+                AgentChatScreen(
+                    viewModel,
+                    themeMode = themeMode,
+                    onThemeModeChange = { mode ->
+                        themeMode = mode
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            AgentPreferences(applicationContext).setThemeMode(mode)
+                        }
+                    },
+                )
             }
+        }
+    }
+
+    /** Restores the persisted appearance theme mode across restarts. */
+    private fun restoreThemeMode() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            themeMode = AgentPreferences(applicationContext).themeMode()
         }
     }
 

@@ -84,6 +84,8 @@ domain: meta
 | `status/pack-6-donor.md` | handoff-пак 6: карта доноров для Reuse-First (OMP TS upstream + legacy-доноры в репозитории) |
 | `status/master-plan-pr-l-pr-d-2026-12-28.md` | мастер-план 2026-12-28 дословно: Этап 0 sync → PR-L (Logging & Diagnostics) → PR-D (Visual Design System & Polish) |
 | `status/master-plan-pr-l-pr-d-delta-2026-12-28.md` | дельта мастер-плана PR-L/PR-D с unified-планом: закрытое на HEAD, новое, устаревшие якоря |
+| `status/pr-d-hybrid-monochrome-mockup.html` | мокап дизайн-системы (приоритет 1): поведение/паттерны, не значения; токены L0–L4, 3 темы, слот-шапки, FullTextDialog-вкладки |
+| `status/pr-d-interface-rules.md` | правила интерфейса агента (приоритет 2): монохром, плотность, значки/разделители, лента/ход, единый шаблон вывода, полный просмотр, оболочка/листы, платформа |
 | `status/pr-d-assets-sourcing.md` | ассеты PR-D: Inter v4.1 / JetBrains Mono v2.304 / Material Icon Theme 5.41.0 — URL, пины, маппинг иконок, решения по умолчанию |
 | `status/agent-registry.md` | реестр всех субагентов и ревьюеров проекта с коммитами и вердиктами |
 | `status/review-registry.md` | сводный реестр находок аудита по крейтам/модулям; обновляется при закрытии находки |

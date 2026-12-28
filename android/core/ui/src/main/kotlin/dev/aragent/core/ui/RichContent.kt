@@ -1,3 +1,5 @@
+@file:Suppress("TooManyFunctions")
+
 package dev.aragent.core.ui
 
 import androidx.compose.foundation.background
@@ -35,11 +37,16 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -78,6 +85,7 @@ fun MarkdownText(
     // Inline-code tokens: neutral container tone + onSurface text (no tinted fill).
     val inlineCodeBg = MaterialTheme.colorScheme.surfaceContainerHigh
     val inlineCodeFg = MaterialTheme.colorScheme.onSurface
+    val linkColor = MaterialTheme.colorScheme.primary
     // Direct fontWeight overrides below bypass MaterialTheme.typography, so
     // compensate them here for the system bold-font adjustment (theme styles
     // are already normalized by AragentTheme; do not normalize those twice).
@@ -105,7 +113,13 @@ fun MarkdownText(
                         ),
                     ) {
                         Text(
-                            text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, fontWeightAdjustment),
+                            text = rememberInlineMarkdown(
+                                block.text,
+                                inlineCodeBg,
+                                inlineCodeFg,
+                                fontWeightAdjustment,
+                                linkColor,
+                            ),
                             style = style,
                         )
                     }
@@ -123,7 +137,13 @@ fun MarkdownText(
                         )
                         MaybeSelectableContainer(selectable = selectable, modifier = Modifier.weight(1f)) {
                             Text(
-                                text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, fontWeightAdjustment),
+                                text = rememberInlineMarkdown(
+                                    block.text,
+                                    inlineCodeBg,
+                                    inlineCodeFg,
+                                    fontWeightAdjustment,
+                                    linkColor,
+                                ),
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                         }
@@ -132,7 +152,13 @@ fun MarkdownText(
                 is MarkdownBlock.Paragraph -> {
                     MaybeSelectableContainer(selectable = selectable) {
                         Text(
-                            text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, fontWeightAdjustment),
+                            text = rememberInlineMarkdown(
+                                block.text,
+                                inlineCodeBg,
+                                inlineCodeFg,
+                                fontWeightAdjustment,
+                                linkColor,
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
@@ -160,7 +186,13 @@ fun MarkdownText(
                             )
                             MaybeSelectableContainer(selectable = selectable) {
                                 Text(
-                                    text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, fontWeightAdjustment),
+                                    text = rememberInlineMarkdown(
+                                        block.text,
+                                        inlineCodeBg,
+                                        inlineCodeFg,
+                                        fontWeightAdjustment,
+                                        linkColor,
+                                    ),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs),
@@ -318,6 +350,7 @@ private fun MarkdownTableRow(
 ) {
     val dividerColor = borderColor.copy(alpha = AragentAlpha.alpha60)
     val fontWeightAdjustment = systemFontWeightAdjustment()
+    val linkColor = MaterialTheme.colorScheme.primary
     Row(
         modifier = Modifier
             .then(if (isHeader) Modifier.background(headerColor) else Modifier)
@@ -348,6 +381,7 @@ private fun MarkdownTableRow(
                         inlineCodeBg,
                         inlineCodeFg,
                         fontWeightAdjustment,
+                        linkColor,
                     ),
                     style = if (isHeader) {
                         MaterialTheme.typography.labelMedium
@@ -364,20 +398,34 @@ private fun MarkdownTableRow(
 @Composable
 private fun rememberInlineMarkdown(
     text: String,
-    codeBg: androidx.compose.ui.graphics.Color,
-    codeFg: androidx.compose.ui.graphics.Color,
+    codeBg: Color,
+    codeFg: Color,
     fontWeightAdjustment: Int = 0,
-): AnnotatedString = remember(text, codeBg, codeFg, fontWeightAdjustment) {
-    renderInlineMarkdownCached(text, codeBg, codeFg, fontWeightAdjustment)
+    linkColor: Color = Color.Unspecified,
+): AnnotatedString = remember(text, codeBg, codeFg, fontWeightAdjustment, linkColor) {
+    renderInlineMarkdownCached(text, codeBg, codeFg, fontWeightAdjustment, linkColor)
 }
+
+private data class InlineMarkdownStyle(
+    val codeBg: Color,
+    val codeFg: Color,
+    val fontWeightAdjustment: Int,
+    val linkColor: Color,
+)
 
 internal fun renderInlineMarkdown(
     text: String,
-    codeBg: androidx.compose.ui.graphics.Color,
-    codeFg: androidx.compose.ui.graphics.Color,
+    codeBg: Color,
+    codeFg: Color,
     fontWeightAdjustment: Int = 0,
+    linkColor: Color = Color.Unspecified,
 ): AnnotatedString = buildAnnotatedString {
-    appendInlineSegment(text, codeBg, codeFg, bold = false, italic = false, fontWeightAdjustment = fontWeightAdjustment)
+    appendInlineSegment(
+        text,
+        InlineMarkdownStyle(codeBg, codeFg, fontWeightAdjustment, linkColor),
+        bold = false,
+        italic = false,
+    )
 }
 
 /** Recursive inline pass: bold/italic segments re-parse nested inline
@@ -385,97 +433,146 @@ internal fun renderInlineMarkdown(
  *  code previously rendered literal backticks. */
 private fun AnnotatedString.Builder.appendInlineSegment(
     text: String,
-    codeBg: androidx.compose.ui.graphics.Color,
-    codeFg: androidx.compose.ui.graphics.Color,
+    style: InlineMarkdownStyle,
     bold: Boolean,
     italic: Boolean,
-    fontWeightAdjustment: Int = 0,
 ) {
     var i = 0
     while (i < text.length) {
-        when {
-            text.startsWith("**", i) -> {
-                val end = text.indexOf("**", i + 2)
-                if (end > i + 2) {
-                    withStyle(
-                        SpanStyle(
-                            fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
-                            fontStyle = if (italic) FontStyle.Italic else null,
-                        ),
-                    ) {
-                        appendInlineSegment(
-                            text.substring(i + 2, end),
-                            codeBg,
-                            codeFg,
-                            bold = true,
-                            italic = italic,
-                            fontWeightAdjustment = fontWeightAdjustment,
-                        )
-                    }
-                    i = end + 2
-                } else {
-                    append("**")
-                    i += 2
-                }
-            }
-            text[i] == '`' -> {
-                val end = text.indexOf('`', i + 1)
-                if (end > i + 1) {
-                    withStyle(
-                        SpanStyle(
-                            fontFamily = AragentMono.label.fontFamily,
-                            fontSize = AragentMono.label.fontSize,
-                            background = codeBg,
-                            color = codeFg,
-                        ),
-                    ) {
-                        // Narrow spaces inside the span give the pill its
-                        // horizontal padding without widening gaps before
-                        // punctuation (SpanStyle backgrounds have no
-                        // padding/rounding).
-                        append('\u2009')
-                        append(text.substring(i + 1, end))
-                        append('\u2009')
-                    }
-                    i = end + 1
-                } else {
-                    append('`')
-                    i += 1
-                }
-            }
-            text[i] == '*' && i + 1 < text.length && text[i + 1] != ' ' -> {
-                val end = text.indexOf('*', i + 1)
-                if (end > i + 1) {
-                    withStyle(
-                        SpanStyle(
-                            fontStyle = FontStyle.Italic,
-                            fontWeight = if (bold) {
-                                normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment)
-                            } else {
-                                null
-                            },
-                        ),
-                    ) {
-                        appendInlineSegment(
-                            text.substring(i + 1, end),
-                            codeBg,
-                            codeFg,
-                            bold = bold,
-                            italic = true,
-                            fontWeightAdjustment = fontWeightAdjustment,
-                        )
-                    }
-                    i = end + 1
-                } else {
-                    append('*')
-                    i += 1
-                }
-            }
+        i = when {
+            text.startsWith("**", i) -> appendBoldSegment(text, i, style, italic)
+            text[i] == '`' -> appendInlineCodeSpan(text, i, style)
+            text[i] == '*' && i + 1 < text.length && text[i + 1] != ' ' ->
+                appendItalicSegment(text, i, style, bold)
+            text[i] == '[' -> appendLinkOrBracket(text, i, style, bold, italic)
             else -> {
                 append(text[i])
-                i += 1
+                i + 1
             }
         }
+    }
+}
+
+private fun AnnotatedString.Builder.appendBoldSegment(
+    text: String,
+    start: Int,
+    style: InlineMarkdownStyle,
+    italic: Boolean,
+): Int {
+    val end = text.indexOf("**", start + 2)
+    if (end <= start + 2) {
+        append("**")
+        return start + 2
+    }
+    val boldWeight = normalizedFontWeight(FontWeight.SemiBold, style.fontWeightAdjustment)
+    withStyle(
+        SpanStyle(
+            fontWeight = boldWeight,
+            fontStyle = if (italic) FontStyle.Italic else null,
+        ),
+    ) {
+        appendInlineSegment(text.substring(start + 2, end), style, bold = true, italic = italic)
+    }
+    return end + 2
+}
+
+private fun AnnotatedString.Builder.appendInlineCodeSpan(
+    text: String,
+    start: Int,
+    style: InlineMarkdownStyle,
+): Int {
+    val end = text.indexOf('`', start + 1)
+    if (end <= start + 1) {
+        append('`')
+        return start + 1
+    }
+    withStyle(
+        SpanStyle(
+            fontFamily = AragentMono.label.fontFamily,
+            fontSize = AragentMono.label.fontSize,
+            background = style.codeBg,
+            color = style.codeFg,
+        ),
+    ) {
+        // Narrow spaces inside the span give the pill its horizontal
+        // padding without widening gaps before punctuation (SpanStyle
+        // backgrounds have no padding/rounding).
+        append('\u2009')
+        append(text.substring(start + 1, end))
+        append('\u2009')
+    }
+    return end + 1
+}
+
+private fun AnnotatedString.Builder.appendItalicSegment(
+    text: String,
+    start: Int,
+    style: InlineMarkdownStyle,
+    bold: Boolean,
+): Int {
+    val end = text.indexOf('*', start + 1)
+    if (end <= start + 1) {
+        append('*')
+        return start + 1
+    }
+    withStyle(
+        SpanStyle(
+            fontStyle = FontStyle.Italic,
+            fontWeight = if (bold) {
+                normalizedFontWeight(FontWeight.SemiBold, style.fontWeightAdjustment)
+            } else {
+                null
+            },
+        ),
+    ) {
+        appendInlineSegment(text.substring(start + 1, end), style, bold = bold, italic = true)
+    }
+    return end + 1
+}
+
+private fun AnnotatedString.Builder.appendLinkOrBracket(
+    text: String,
+    start: Int,
+    style: InlineMarkdownStyle,
+    bold: Boolean,
+    italic: Boolean,
+): Int {
+    val link = parseMarkdownLinkAt(text, start)
+    return if (link != null) {
+        appendMarkdownLink(link, style, bold, italic)
+        link.nextIndex
+    } else {
+        append('[')
+        start + 1
+    }
+}
+
+/** Append a Markdown link label: absolute http(s) destinations become a
+ *  [LinkAnnotation.Url] (opened through the LocalUriHandler by Text) with
+ *  the primary/underline link style; every other scheme or relative URL
+ *  renders its label as plain text with no annotation. */
+private fun AnnotatedString.Builder.appendMarkdownLink(
+    link: MarkdownLink,
+    style: InlineMarkdownStyle,
+    bold: Boolean,
+    italic: Boolean,
+) {
+    if (isClickableMarkdownUrl(link.url)) {
+        withLink(
+            LinkAnnotation.Url(
+                url = link.url,
+                styles = TextLinkStyles(
+                    style = SpanStyle(
+                        color = style.linkColor,
+                        textDecoration = TextDecoration.Underline,
+                    ),
+                ),
+            ),
+        ) {
+            appendInlineSegment(link.label, style, bold, italic)
+        }
+    } else {
+        appendInlineSegment(link.label, style, bold, italic)
     }
 }
 
@@ -486,9 +583,21 @@ fun CodeBlockCard(
     modifier: Modifier = Modifier,
     selectable: Boolean = true,
 ) {
-    // Language label is intentionally not rendered (prototype reserves the
-    // left side for future language icons); header keeps Wrap + Copy at end.
+    // Compact language label sits top-start; Wrap + Copy stay top-end.
     val spacing = LocalAragentSpacingTokens.current
+    val colorScheme = MaterialTheme.colorScheme
+    val highlightPalette = remember(colorScheme) {
+        CodeHighlightPalette(
+            keyword = colorScheme.primary,
+            string = colorScheme.tertiary,
+            comment = colorScheme.onSurfaceVariant,
+            number = colorScheme.secondary,
+        )
+    }
+    val highlightedCode = remember(code, language, highlightPalette) {
+        CodeHighlight.highlight(code, language, highlightPalette)
+    }
+    val languageLabel = language.trim().takeIf { it.isNotEmpty() }
     var wrapped by rememberSaveable { mutableStateOf(false) }
     var actionsHeightPx by remember { mutableIntStateOf(0) }
     val actionsHeight = with(LocalDensity.current) { actionsHeightPx.toDp() }
@@ -518,12 +627,25 @@ fun CodeBlockCard(
                         ),
                 ) {
                     Text(
-                        text = code,
+                        text = highlightedCode,
                         style = AragentMono.bodyStyle(),
                         color = MaterialTheme.colorScheme.onSurface,
                         softWrap = wrapped,
                     )
                 }
+            }
+            if (languageLabel != null) {
+                Text(
+                    text = languageLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = AragentMono.label.fontFamily,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = spacing.sm, top = spacing.xs, end = spacing.xl),
+                )
             }
             // Floating overlay actions at the top-right inside the
             // body (viewer-button pattern): no header strip.

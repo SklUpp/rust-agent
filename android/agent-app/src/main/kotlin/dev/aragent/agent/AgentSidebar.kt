@@ -1,15 +1,20 @@
 package dev.aragent.agent
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -32,13 +37,15 @@ import dev.aragent.core.ui.systemFontWeightAdjustment
  * refreshed from the model picker sheet.
  */
 @Composable
-@Suppress("FunctionNaming")
+@Suppress("FunctionNaming", "LongParameterList", "LongMethod")
 internal fun AgentSidebar(
     state: AgentChatUiState,
     canMutateSession: Boolean,
     onSessions: () -> Unit,
     onProviders: () -> Unit,
     onDiagnostics: () -> Unit,
+    themeMode: String = "system",
+    onThemeModeChange: (String) -> Unit = {},
 ) {
     ModalDrawerSheet(modifier = Modifier.widthIn(max = 320.dp)) {
         Column(
@@ -90,6 +97,76 @@ internal fun AgentSidebar(
                 icon = AragentIcons.Outlined.Info,
                 enabled = true,
                 onClick = onDiagnostics,
+            )
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.sm),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha60),
+            )
+            Text(
+                text = stringResource(R.string.appearance_title),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(
+                    horizontal = LocalAragentSpacingTokens.current.lg,
+                    vertical = LocalAragentSpacingTokens.current.xs,
+                ),
+            )
+            ThemeModeRow(
+                label = stringResource(R.string.theme_system),
+                selected = themeMode == "system",
+                onClick = { onThemeModeChange("system") },
+            )
+            ThemeModeRow(
+                label = stringResource(R.string.theme_dark),
+                selected = themeMode == "dark",
+                onClick = { onThemeModeChange("dark") },
+            )
+            ThemeModeRow(
+                label = stringResource(R.string.theme_graphite),
+                selected = themeMode == "graphite",
+                onClick = { onThemeModeChange("graphite") },
+            )
+            ThemeModeRow(
+                label = stringResource(R.string.theme_light),
+                selected = themeMode == "light",
+                onClick = { onThemeModeChange("light") },
+            )
+            ThemeModeRow(
+                label = stringResource(R.string.theme_dynamic),
+                selected = themeMode == "dynamic",
+                onClick = { onThemeModeChange("dynamic") },
+            )
+        }
+    }
+}
+
+@Composable
+@Suppress("FunctionNaming")
+private fun ThemeModeRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    val spacing = LocalAragentSpacingTokens.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = spacing.lg, vertical = spacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (selected) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
+        if (selected) {
+            Icon(
+                imageVector = AragentIcons.Outlined.Check,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(spacing.lg),
             )
         }
     }

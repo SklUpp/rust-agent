@@ -32,6 +32,8 @@ import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalStatusColors
+import dev.aragent.core.ui.MetaDivider
+import dev.aragent.core.ui.tnum
 import dev.aragent.core.ui.modelDisplayName
 import dev.aragent.core.ui.normalizedFontWeight
 import dev.aragent.core.ui.systemFontWeightAdjustment
@@ -70,6 +72,12 @@ internal val ChatStatusBarTouchMinHeight = 36.dp
 /** Fixed width of the status-indicator slot: the indicator owns this
  *  space and never overlays the model chip text. */
 internal val ChatStatusBarIndicatorSlotWidth = 24.dp
+
+/** Context-usage threshold where the status-bar percent turns warning. */
+internal const val CHAT_STATUS_CONTEXT_WARNING_PERCENT = 65
+
+/** Context-usage threshold where the status-bar percent turns error. */
+internal const val CHAT_STATUS_CONTEXT_ERROR_PERCENT = 85
 
 /**
  * One-line under-composer status bar.
@@ -137,7 +145,6 @@ fun ChatStatusBar(
     }
     val modelDescription = stringResource(R.string.chat_status_model_description, model)
     val sessionInfoDescription = stringResource(R.string.chat_status_session_info_description, topLabel)
-    val separatorColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
     val fontWeightAdjustment = systemFontWeightAdjustment()
 
     val working = statusKind == ChatStatusKind.Working
@@ -212,7 +219,7 @@ fun ChatStatusBar(
                     modifier = Modifier.widthIn(max = 200.dp),
                 )
             }
-            StatusSeparator(color = separatorColor)
+            MetaDivider()
         }
         Box(
                 modifier = Modifier
@@ -238,29 +245,24 @@ fun ChatStatusBar(
             )
         }
         if (contextPercent != null) {
-            StatusSeparator(color = separatorColor)
+            MetaDivider()
+            val contextColor = when {
+                contextPercent >= CHAT_STATUS_CONTEXT_ERROR_PERCENT -> statusColors.error
+                contextPercent >= CHAT_STATUS_CONTEXT_WARNING_PERCENT -> statusColors.warning
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
             Text(
                 text = if (contextUsageUnderOnePercent(contextPercent, contextUsedTokens)) {
                     stringResource(R.string.chat_status_context_under_one_percent)
                 } else {
                     stringResource(R.string.chat_status_context, contextPercent.coerceAtLeast(0))
                 },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelSmall.tnum,
+                color = contextColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         trailing()
     }
-}
-
-@Composable
-private fun StatusSeparator(color: androidx.compose.ui.graphics.Color) {
-    Text(
-        text = "|",
-        style = MaterialTheme.typography.labelSmall,
-        color = color,
-        maxLines = 1,
-    )
 }

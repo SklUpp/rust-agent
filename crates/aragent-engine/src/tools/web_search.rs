@@ -108,7 +108,11 @@ impl Tool for WebSearchTool {
 				})
 				.unwrap_or(DEFAULT_WEB_SEARCH_LIMIT);
 			let request = WebSearchRequest { query: query.clone(), recency: recency.clone(), limit };
-			let text = ctx.web_search.search(&request, ctx.cancel.clone()).await?;
+			let response = ctx
+				.web_search
+				.search_sources(&request, ctx.cancel.clone())
+				.await?;
+			let text = response.text;
 			// Completed search keeps its real result even if cancel
 			// landed while it ran (entry check above stays).
 			let (content, truncated) = truncate_head(&text, max);
@@ -116,7 +120,136 @@ impl Tool for WebSearchTool {
 			if let Some(recency) = recency {
 				details["recency"] = json!(recency);
 			}
+			if !response.sources.is_empty() {
+				details["count"] = json!(response.sources.len());
+				details["sources"] = json!(
+					response
+						.sources
+						.into_iter()
+						.map(|source| json!({
+							"title": source.title,
+							"url": source.url,
+							"snippet": source.snippet,
+						}))
+						.collect::<Vec<_>>()
+				);
+			}
 			Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
 		})
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::sync::Arc;
+
+	use serde_json::json;
+
+	use super::*;
+	use crate::{
+		edit_core::r#virtual::test_support::MemoryWorkspace,
+		ports::{
+			AstGrepOutput, CancelSignal, FileSearch, GlobOutput, GrepOutput, GrepRequest, ToolLimits,
+			WebSearchPort, WebSearchResponse, WebSearchSource,
+		},
+	};
+
+	struct FakeFileSearch;
+
+	#[async_trait::async_trait]
+	impl FileSearch for FakeFileSearch {
+		async fn list_files(
+			&self,
+			_pattern: Option<&str>,
+			_sub_path: Option<&str>,
+			_hidden: bool,
+			_gitignore: bool,
+			_limit: usize,
+			_cancel: CancelSignal,
+		) -> Result<GlobOutput> {
+			Ok(GlobOutput::default())
+		}
+
+		async fn grep_text(
+			&self,
+			_request: &GrepRequest,
+			_cancel: CancelSignal,
+		) -> Result<GrepOutput> {
+			Ok(GrepOutput::default())
+		}
+
+		async fn ast_grep_text(
+			&self,
+			_pat: &str,
+			_sub_path: Option<&str>,
+			_skip: usize,
+			_limit: usize,
+			_cancel: CancelSignal,
+		) -> Result<AstGrepOutput> {
+			Ok(AstGrepOutput::default())
+		}
+	}
+
+	struct SourcedSearch(Vec<WebSearchSource>);
+
+	#[async_trait::async_trait]
+	impl WebSearchPort for SourcedSearch {
+		async fn search(&self, _request: &WebSearchRequest, _cancel: CancelSignal) -> Result<String> {
+			Ok("formatted text".to_string())
+		}
+
+		async fn search_sources(
+			&self,
+			_request: &WebSearchRequest,
+			_cancel: CancelSignal,
+		) -> Result<WebSearchResponse> {
+			Ok(WebSearchResponse { text: "formatted text".to_string(), sources: self.0.clone() })
+		}
+	}
+
+	fn test_ctx(web_search: Arc<dyn WebSearchPort>) -> ToolContext<'static> {
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		std::mem::forget(_tx);
+		let workspace = Arc::new(MemoryWorkspace::default());
+		let mut ctx = ToolContext::new(
+			workspace,
+			Arc::new(FakeFileSearch),
+			rx,
+			ToolLimits::new(64 * 1024, 1_000_000),
+		);
+		ctx.web_search = web_search;
+		ctx
+	}
+
+	#[tokio::test]
+	async fn details_include_sources_and_count_when_backend_returns_them() {
+		let ctx = test_ctx(Arc::new(SourcedSearch(vec![WebSearchSource {
+			title:   "Rust".to_string(),
+			url:     "https://rust-lang.org".to_string(),
+			snippet: "A language".to_string(),
+		}])));
+		let result = WebSearchTool
+			.execute(&ctx, json!({"query": "rust"}))
+			.await
+			.expect("search executes");
+		assert!(result.ok);
+		let details = result.details.expect("details");
+		assert_eq!(details["count"], json!(1));
+		assert_eq!(details["sources"][0]["title"], json!("Rust"));
+		assert_eq!(details["sources"][0]["url"], json!("https://rust-lang.org"));
+		assert_eq!(details["sources"][0]["snippet"], json!("A language"));
+	}
+
+	#[tokio::test]
+	async fn details_omit_sources_when_backend_has_none() {
+		let ctx = test_ctx(Arc::new(SourcedSearch(Vec::new())));
+		let result = WebSearchTool
+			.execute(&ctx, json!({"query": "rust"}))
+			.await
+			.expect("search executes");
+		let details = result.details.expect("details");
+		assert!(details.get("sources").is_none());
+		assert!(details.get("count").is_none());
+		assert_eq!(details["query"], json!("rust"));
 	}
 }

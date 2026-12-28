@@ -6,6 +6,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
@@ -25,6 +26,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -37,6 +39,7 @@ import dev.aragent.core.ui.ExpandableChevronVariant
 import dev.aragent.core.ui.ExpandableSection
 import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.LocalAragentStripeColors
+import dev.aragent.core.ui.MetaDivider
 import dev.aragent.core.ui.normalizedFontWeight
 import dev.aragent.core.ui.rememberStripePulse
 import dev.aragent.core.ui.systemFontWeightAdjustment
@@ -72,26 +75,27 @@ internal data class TurnDigest(
 )
 
 /**
- * Digest header text from already-pluralized resource segments:
- * collapsed shows "N actions | <last tool>" ([TurnDigest.currentToolName]);
+ * Digest header segments from already-pluralized resource segments:
+ * collapsed shows "N actions", <last tool> ([TurnDigest.currentToolName]);
  * expanded shows "N actions" plus the files-changed segment only when
  * [filesChangedLabel] is non-null (filesChanged > 0). Optional
  * [facts] (processed-files / duration labels) follow the summary
- * segments in both states, separated by " | ".
+ * segments in both states. The composable renders MetaDivider between
+ * adjacent segments (no dot/pipe joins).
  */
-internal fun turnDigestHeaderText(
+internal fun turnDigestHeaderSegments(
     digest: TurnDigest,
     actionsLabel: String,
     filesChangedLabel: String?,
     expanded: Boolean,
     facts: List<String?> = emptyList(),
-): String {
+): List<String> {
     val actions = actionsLabel.takeIf { it.isNotBlank() }
     val factTexts = facts.filterNotNull().filter { it.isNotBlank() }
     return if (!expanded && digest.currentToolName.isNotBlank()) {
-        (listOfNotNull(actions, digest.currentToolName) + factTexts).joinToString(" | ")
+        listOfNotNull(actions, digest.currentToolName) + factTexts
     } else {
-        (listOfNotNull(actions, filesChangedLabel) + factTexts).joinToString(" | ")
+        listOfNotNull(actions, filesChangedLabel) + factTexts
     }
 }
 
@@ -410,8 +414,9 @@ private fun Modifier.digestGroupStripe(
 
 /**
  * Digest header row for a run of 2+ tools: summary text
- * (collapsed "N actions | <last tool>", expanded
- * "N actions | <files changed>"), processed-files and duration
+ * (collapsed "N actions" + last-tool segment, expanded
+ * "N actions" + files-changed segment, joined by MetaDivider),
+ * processed-files and duration
  * facts, and chevron. Failed runs use the error stripe color;
  * running/active state uses the active stripe color.
  * Flat LazyColumn item (key `digest-header-<turnKey>`); the
@@ -486,7 +491,7 @@ fun TurnDigestHeaderRow(
             }
             val durationLabel = digest.durationMs?.let { formatDuration(it) }
             val failedLabel = remember(tools) { digestFailedCountLabel(tools) }
-            val headerText = turnDigestHeaderText(
+            val headerSegments = turnDigestHeaderSegments(
                 digest = digest,
                 actionsLabel = pluralStringResource(R.plurals.turn_digest_actions_count, digest.toolCount, digest.toolCount),
                 filesChangedLabel = if (expanded || digest.changedFiles.isEmpty()) {
@@ -508,17 +513,24 @@ fun TurnDigestHeaderRow(
                     MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
             }
-            // Weighted text owns the flexible width (ellipsizes);
+            // Weighted segments own the flexible width (ellipsize);
             // the chevron sits at the far end (prototype
             // margin-left:auto), always visible.
-            Box(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = headerText,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = digestSemiBold),
-                    color = digestNameColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                headerSegments.forEachIndexed { index, segment ->
+                    if (index > 0) MetaDivider()
+                    Text(
+                        text = segment,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = digestSemiBold),
+                        color = digestNameColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        softWrap = false,
+                    )
+                }
             }
             ChevronGlyph(expanded = expanded)
         }
