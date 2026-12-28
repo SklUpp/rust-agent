@@ -554,6 +554,7 @@ fun TurnDigestHeaderRow(
  *  (Cards+Cleanup: Folder/Clock). Extracted to keep
  *  [TurnDigestHeaderRow] under the complexity gate. */
 @Composable
+@Suppress("FunctionNaming")
 private fun DigestHeaderSegmentsRow(
     segments: List<DigestHeaderSegment>,
     color: Color,

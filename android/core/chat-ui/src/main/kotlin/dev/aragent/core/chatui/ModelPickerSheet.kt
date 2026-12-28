@@ -443,6 +443,35 @@ fun ModelPickerSheet(
     }
 }
 
+/** Leading modality vectors for a model row (Cards+Cleanup):
+ *  reasoning -> Psychology, vision -> Image; empty when metadata
+ *  is absent. Extracted to keep [ModelPickerRow] under the length gate. */
+@Composable
+private fun ModelModalityIcons(model: ChatModelOption) {
+    if (model.reasoning != true && !model.supportsVision) return
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
+        modifier = Modifier.padding(end = LocalAragentSpacingTokens.current.xs),
+    ) {
+        if (model.reasoning == true) {
+            Icon(
+                imageVector = AragentIcons.Outlined.Psychology,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+            )
+        }
+        if (model.supportsVision) {
+            Icon(
+                imageVector = AragentIcons.Outlined.Image,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+            )
+        }
+    }
+}
+
 @Composable
 private fun ModelPickerRow(
     model: ChatModelOption,
@@ -471,31 +500,7 @@ private fun ModelPickerRow(
         selected = selected,
         selectable = true,
         onClick = onSelect,
-        leading = {
-            if (model.reasoning == true || model.supportsVision) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
-                    modifier = Modifier.padding(end = LocalAragentSpacingTokens.current.xs),
-                ) {
-                    if (model.reasoning == true) {
-                        Icon(
-                            imageVector = AragentIcons.Outlined.Psychology,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                        )
-                    }
-                    if (model.supportsVision) {
-                        Icon(
-                            imageVector = AragentIcons.Outlined.Image,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                        )
-                    }
-                }
-            }
-        },
+        leading = { ModelModalityIcons(model) },
         trailing = {
             if (selected) {
                 Icon(

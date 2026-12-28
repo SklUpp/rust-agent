@@ -282,7 +282,7 @@ private fun TurnMetricsRow(
     // folded in — no separate write segment, so displayed parts never
     // double-count); cache reads stay OUT of the turn total (they
     // re-read the context each request) and remain only on the
-    // per-message footer. In/out use text arrows (↑/↓); clock/bolt are
+    // per-message footer. In/out use vector arrows; clock/bolt are
     // vectors. In/out render only when prompt usage is known
     // (tokensIn or cacheWrite reported).
     val promptTokens = messagePromptTokens(summary.tokensIn, summary.cacheWrite)
