@@ -398,6 +398,21 @@ impl HookPipeline {
 		matcher_digest: Option<&str>,
 		matcher_entries: &[String],
 	) -> Vec<StreamRuleMatch> {
+		self.check_with(session_id, turn_id, |rule| {
+			stream_rule_matches(rule, matcher_digest, matcher_entries)
+		})
+	}
+
+	/// Shared core of [`Self::check_stream_rules`] and
+	/// [`Self::check_buffer`]: eligibility gating, fire recording and
+	/// the match log live here; the per-rule match test is injected
+	/// so the streaming path compares slices without allocating.
+	fn check_with(
+		&self,
+		session_id: &str,
+		turn_id: &str,
+		matches_rule: impl Fn(&StreamRule) -> bool,
+	) -> Vec<StreamRuleMatch> {
 		if self.stream_rules.is_empty() {
 			return Vec::new();
 		}
@@ -407,7 +422,7 @@ impl HookPipeline {
 			.unwrap_or_else(PoisonError::into_inner);
 		let mut matches = Vec::new();
 		for rule in &self.stream_rules {
-			if !stream_rule_matches(rule, matcher_digest, matcher_entries) {
+			if !matches_rule(rule) {
 				continue;
 			}
 			// Sessions with no state yet have never fired: eligible
@@ -457,6 +472,29 @@ impl HookPipeline {
 			.lock()
 			.unwrap_or_else(PoisonError::into_inner)
 			.reset_session(session_id);
+	}
+}
+
+/// Slice form of [`HookPipeline::check_stream_rules`] for the streaming
+/// hot path (Wave 2, audit A7): the accumulated buffer acts as both
+/// digest and sole entry, compared against rule digests/entries by
+/// equality — the same semantics as the `&[String]` form without
+/// cloning the whole buffer (and allocating a one-element `Vec`) on
+/// every token. Eligibility/repeat gating identical.
+impl HookPipeline {
+	pub fn check_buffer(
+		&self,
+		session_id: &str,
+		turn_id: &str,
+		buffer: &str,
+	) -> Vec<StreamRuleMatch> {
+		self.check_with(session_id, turn_id, |rule| {
+			rule.matcher_digest.as_deref() == Some(buffer)
+				|| rule
+					.matcher_entries
+					.iter()
+					.any(|configured| configured == buffer)
+		})
 	}
 }
 

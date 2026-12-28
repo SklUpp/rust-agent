@@ -257,24 +257,22 @@ impl DeltaCollector {
 				}
 			}
 			// L3 check on the accumulated buffer (digest + sole entry)
-			// before anything is emitted for this delta.
-			let check_buffer = |buffer: &str| -> bool {
-				let entries = vec![buffer.to_string()];
-				let new_matches =
-					hooks.check_stream_rules(&session_id, &turn_id, Some(buffer), &entries);
-				note_stream_matches(&ttsr_matches, &ttsr_fired, &child_cancel, new_matches)
-			};
+			// before anything is emitted for this delta. Wave 2 (A7):
+			// the check runs on the borrowed buffer under the same
+			// lock — no whole-buffer clone and no entries allocation
+			// per token.
 			match delta {
 				ModelDelta::Text(text) => {
 					if !text.is_empty() {
-						let buffer = {
+						let fired = {
 							let mut slot = attempt_text
 								.lock()
 								.unwrap_or_else(std::sync::PoisonError::into_inner);
 							slot.push_str(&text);
-							slot.clone()
+							let new_matches = hooks.check_buffer(&session_id, &turn_id, &slot);
+							note_stream_matches(&ttsr_matches, &ttsr_fired, &child_cancel, new_matches)
 						};
-						if check_buffer(&buffer) {
+						if fired {
 							return;
 						}
 						attempt_emitted.store(true, Ordering::Relaxed);
@@ -287,14 +285,15 @@ impl DeltaCollector {
 				},
 				ModelDelta::Reasoning(text) => {
 					if !text.is_empty() {
-						let buffer = {
+						let fired = {
 							let mut slot = attempt_reasoning
 								.lock()
 								.unwrap_or_else(std::sync::PoisonError::into_inner);
 							slot.push_str(&text);
-							slot.clone()
+							let new_matches = hooks.check_buffer(&session_id, &turn_id, &slot);
+							note_stream_matches(&ttsr_matches, &ttsr_fired, &child_cancel, new_matches)
 						};
-						if check_buffer(&buffer) {
+						if fired {
 							return;
 						}
 						attempt_emitted.store(true, Ordering::Relaxed);
@@ -311,15 +310,16 @@ impl DeltaCollector {
 						|| name.as_ref().is_some_and(|value| !value.is_empty())
 					{
 						if !arguments_delta.is_empty() {
-							let buffer = {
+							let fired = {
 								let mut map = attempt_tool_args
 									.lock()
 									.unwrap_or_else(std::sync::PoisonError::into_inner);
 								let entry = map.entry(slot).or_default();
 								entry.push_str(&arguments_delta);
-								entry.clone()
+								let new_matches = hooks.check_buffer(&session_id, &turn_id, entry);
+								note_stream_matches(&ttsr_matches, &ttsr_fired, &child_cancel, new_matches)
 							};
-							if check_buffer(&buffer) {
+							if fired {
 								return;
 							}
 						}
