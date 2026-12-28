@@ -39,6 +39,7 @@ domain: meta
 | Файл | Роль |
 |---|---|
 | `status/unified-continuation-plan.md` | мастер-план PR 2.4 → Core → внешние треки: границы, Reuse-First Gate, зафиксированные решения, фазы и гейты (forward-план; владеет родительский агент) |
+| `status/architecture-audit-2026-12-29.md` | аудит 7 блоков @ `67bd6665`: 3-проц. IPC (18 стадий стрима), изоляция engine PASS, Tokio/FFI, подпроцессы/VCS, RAM/SQLite/Go, UI-горячий путь, сборка/D83; реестр P0/P1/P2 и порядок рефакторинга до PR 4.x |
 | `decisions/architecture-decisions.md` | действующие цели, исторические решения, факты и отложенные вопросы D01–D83, D97 |
 | `decisions/omp-discussion-2026-11-29.md` | журнал целевых решений пользователя по `arag`/OMP; при расхождении со старыми целевыми пунктами действует журнал |
 | `architecture/minimal-agent-router-implementation.md` | нормативная спецификация текущего стека (engine/android, JNI, UI) и живой журнал отступлений §14 |
