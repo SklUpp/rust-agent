@@ -73,20 +73,17 @@ private fun MaybeSelectableContainer(
     }
 }
 
+/**
+ * Wave 2 (audit A13): parsing long markdown on the Main thread
+ * janked the first frame of a big tool output. Short texts parse
+ * synchronously (no visible delay); long ones parse on
+ * Dispatchers.Default behind a plain-text fallback, then swap to
+ * rich blocks. Null while the background parse is still running.
+ * The LRU/stable-prefix caches make the background parse cheap on
+ * later shows.
+ */
 @Composable
-fun MarkdownText(
-    text: String,
-    modifier: Modifier = Modifier,
-    blockLimit: Int = Int.MAX_VALUE,
-    selectable: Boolean = true,
-    onTruncated: (Boolean) -> Unit = {},
-) {
-    // Wave 2 (audit A13): parsing long markdown on the Main thread
-    // janked the first frame of a big tool output. Short texts parse
-    // synchronously (no visible delay); long ones parse on
-    // Dispatchers.Default behind a plain-text fallback, then swap to
-    // rich blocks. The LRU/stable-prefix caches make the background
-    // parse cheap on later shows.
+private fun rememberMarkdownBlocks(text: String): List<MarkdownBlock>? {
     val syncBlocks = remember(text) {
         if (text.length <= MAX_SYNC_MARKDOWN_CHARS) parseMarkdownBlocksCached(text) else null
     }
@@ -95,7 +92,18 @@ fun MarkdownText(
             value = withContext(Dispatchers.Default) { parseMarkdownBlocksCached(text) }
         }
     }
-    val blocks = asyncBlocks
+    return asyncBlocks
+}
+
+@Composable
+fun MarkdownText(
+    text: String,
+    modifier: Modifier = Modifier,
+    blockLimit: Int = Int.MAX_VALUE,
+    selectable: Boolean = true,
+    onTruncated: (Boolean) -> Unit = {},
+) {
+    val blocks = rememberMarkdownBlocks(text)
     if (blocks == null) {
         Text(text = text, modifier = modifier, style = MaterialTheme.typography.bodyMedium)
         return
