@@ -1182,7 +1182,13 @@ impl SessionActor {
 										count = launch.len(),
 									);
 									let (ctx, _buffer) = self.make_tool_context(cancel, None, turn_id);
-									Self::execute_read_only_run_concurrent(ctx, launch, cancel).await
+									Self::execute_read_only_run_concurrent(
+										ctx,
+										launch,
+										cancel,
+										self.config.max_concurrent_read_only_tools,
+									)
+									.await
 								};
 								for (index, execution) in launch_slots.into_iter().zip(launched) {
 									slots[index].outcome = SlotOutcome::Done(execution);

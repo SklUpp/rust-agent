@@ -425,6 +425,9 @@ mod ram_profile_tests {
 		assert_eq!(HostRamProfile::LOW.max_blocking_threads, 16);
 		assert_eq!(HostRamProfile::HIGH.worker_threads, 4);
 		assert_eq!(HostRamProfile::HIGH.max_blocking_threads, 32);
+		// Wave 2 A11: adaptive read-only concurrency window per tier.
+		assert_eq!(HostRamProfile::LOW.read_only_window, 2);
+		assert_eq!(HostRamProfile::HIGH.read_only_window, 4);
 	}
 }
 
@@ -844,6 +847,9 @@ const LOW_WORKER_THREADS: usize = 2;
 const LOW_MAX_BLOCKING_THREADS: usize = 16;
 const HIGH_WORKER_THREADS: usize = 4;
 const HIGH_MAX_BLOCKING_THREADS: usize = 32;
+/// Wave 2 (audit A11): read-only tool concurrency window per tier.
+const LOW_READ_ONLY_WINDOW: usize = 2;
+const HIGH_READ_ONLY_WINDOW: usize = 4;
 
 /// Host footprint tier derived from device total RAM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -852,6 +858,7 @@ struct HostRamProfile {
 	max_cached_workspaces: usize,
 	worker_threads:        usize,
 	max_blocking_threads:  usize,
+	read_only_window:      usize,
 }
 
 impl HostRamProfile {
@@ -860,12 +867,14 @@ impl HostRamProfile {
 		max_cached_workspaces: HIGH_RAM_MAX_CACHED_WORKSPACES,
 		worker_threads:        HIGH_WORKER_THREADS,
 		max_blocking_threads:  HIGH_MAX_BLOCKING_THREADS,
+		read_only_window:      HIGH_READ_ONLY_WINDOW,
 	};
 	const LOW: Self = Self {
 		snapshot_cap_bytes:    aragent_engine::DEFAULT_SNAPSHOT_CAP_BYTES,
 		max_cached_workspaces: LOW_RAM_MAX_CACHED_WORKSPACES,
 		worker_threads:        LOW_WORKER_THREADS,
 		max_blocking_threads:  LOW_MAX_BLOCKING_THREADS,
+		read_only_window:      LOW_READ_ONLY_WINDOW,
 	};
 
 	fn from_total_mem_mb(total_mem_mb: u64) -> Self {
@@ -897,6 +906,7 @@ impl Bridge {
 		let profile = HostRamProfile::from_total_mem_mb(total_mem_mb);
 		let mut config = EngineConfig::default();
 		config.snapshot_cap_bytes = profile.snapshot_cap_bytes;
+		config.max_concurrent_read_only_tools = profile.read_only_window;
 		let queue = Arc::new(EventQueue::new());
 		let dropped = Arc::new(AtomicU64::new(0));
 		let durable_dropped = Arc::new(AtomicU64::new(0));

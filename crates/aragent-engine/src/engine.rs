@@ -58,21 +58,21 @@ use crate::{
 /// Tunables shared by the engine and host adapters.
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
-	pub max_steps:                     usize,
-	pub stream_retries:                u32,
-	pub max_output_bytes:              usize,
-	pub max_text_bytes:                usize,
-	pub default_workspace:             String,
-	pub system_prompt:                 String,
-	pub append_system_prompt:          Option<String>,
-	pub context_files:                 bool,
+	pub max_steps: usize,
+	pub stream_retries: u32,
+	pub max_output_bytes: usize,
+	pub max_text_bytes: usize,
+	pub default_workspace: String,
+	pub system_prompt: String,
+	pub append_system_prompt: Option<String>,
+	pub context_files: bool,
 	/// Context percent (last assistant usage vs model window) at or above
 	/// which history is compacted. 85% mirrors OMP TS
 	/// `effectiveReserveTokens` = max(15%·window, 16384)
 	/// (~/omp-work/packages/agent/src/compaction/compaction.ts:307-308;
 	/// prompt-token accounting `calculatePromptTokens` at :256-260):
 	/// compact when the prompt would leave less than the 15% reserve.
-	pub compaction_threshold_percent:  u32,
+	pub compaction_threshold_percent: u32,
 	/// Estimated tokens of recent history kept verbatim across a
 	/// compaction (OMP TS default `keepRecentTokens: 20000`,
 	/// compaction.ts:214). Clamped to a quarter of the model window at
@@ -82,42 +82,46 @@ pub struct EngineConfig {
 	/// model when set (cheaper/faster summarizer); `None` (default)
 	/// falls back to the current turn model. Empty strings also fall
 	/// back, so a blank host setting never invents a model id.
-	pub fast_model:                    Option<String>,
+	pub fast_model: Option<String>,
 	/// Edit mode for the `edit` tool (`Replace` by default; see
 	/// `edit_core::EditMode`). Explicit setting only: the engine
 	/// never routes modes by model and never falls back silently.
-	pub edit_mode:                     EditMode,
+	pub edit_mode: EditMode,
 	/// Require hashline edits to target lines recorded as seen
 	/// in the session's [`crate::ports::SnapshotStore`] (recorded
 	/// by the read/edit tools). Default `false`; when `true`,
 	/// hashline editing fails closed for unrecorded lines.
-	pub enforce_seen_lines:            bool,
+	pub enforce_seen_lines: bool,
 	/// Byte cap for the session's hashline snapshot store (default
 	/// [`DEFAULT_SNAPSHOT_CAP_BYTES`] = 8 MiB, the low-RAM profile;
 	/// hosts on 8+ GB devices raise this to 24 MiB).
-	pub snapshot_cap_bytes:            usize,
+	pub snapshot_cap_bytes: usize,
+	/// Max consecutive read-only tool calls in flight in one shared
+	/// run (Wave 2 A11): hosts pick by footprint tier (2 on low-RAM
+	/// devices, 4 on high-RAM). Clamped to 1..=8 at use.
+	pub max_concurrent_read_only_tools: usize,
 }
 
 impl Default for EngineConfig {
 	fn default() -> Self {
 		Self {
-			max_steps:                     50,
-			stream_retries:                2,
-			max_output_bytes:              262_144,
-			max_text_bytes:                1_048_576,
-			default_workspace:             "default".to_string(),
-			system_prompt:                 "You are a coding agent. Use the provided tools to \
-			                                inspect and modify files inside the workspace; never \
-			                                invent tool results."
+			max_steps: 50,
+			stream_retries: 2,
+			max_output_bytes: 262_144,
+			max_text_bytes: 1_048_576,
+			default_workspace: "default".to_string(),
+			system_prompt: "You are a coding agent. Use the provided tools to inspect and modify \
+			                files inside the workspace; never invent tool results."
 				.to_string(),
-			append_system_prompt:          None,
-			context_files:                 true,
-			compaction_threshold_percent:  COMPACTION_THRESHOLD_PERCENT,
+			append_system_prompt: None,
+			context_files: true,
+			compaction_threshold_percent: COMPACTION_THRESHOLD_PERCENT,
 			compaction_keep_recent_tokens: COMPACTION_KEEP_RECENT_TOKENS,
-			edit_mode:                     EditMode::Replace,
-			enforce_seen_lines:            false,
-			snapshot_cap_bytes:            DEFAULT_SNAPSHOT_CAP_BYTES,
-			fast_model:                    None,
+			edit_mode: EditMode::Replace,
+			enforce_seen_lines: false,
+			snapshot_cap_bytes: DEFAULT_SNAPSHOT_CAP_BYTES,
+			max_concurrent_read_only_tools: MAX_CONCURRENT_READ_ONLY_TOOLS,
+			fast_model: None,
 		}
 	}
 }
@@ -2132,14 +2136,16 @@ impl SessionActor {
 		ctx_template: ToolContext<'static>,
 		calls: Vec<(String, ValidatedCall)>,
 		cancel: &CancelSignal,
+		window: usize,
 	) -> Vec<ToolExecution> {
+		let window = window.clamp(1, 8);
 		let total = calls.len();
 		let mut results: Vec<Option<ToolExecution>> = (0..total).map(|_| None).collect();
 		let mut pending: std::collections::VecDeque<(String, ValidatedCall)> = calls.into();
 		let mut join_set = tokio::task::JoinSet::new();
 		let mut next_index = 0usize;
 		while next_index < total || !join_set.is_empty() {
-			while next_index < total && join_set.len() < MAX_CONCURRENT_READ_ONLY_TOOLS {
+			while next_index < total && join_set.len() < window {
 				let index = next_index;
 				next_index += 1;
 				let Some((call_id, prepared)) = pending.pop_front() else {
@@ -9933,7 +9939,13 @@ mod tests {
 		];
 		let call_count = calls.len();
 		let (ctx, _buffer) = actor.make_tool_context(&cancel, None, "t-test");
-		let executions = SessionActor::execute_read_only_run_concurrent(ctx, calls, &cancel).await;
+		let executions = SessionActor::execute_read_only_run_concurrent(
+			ctx,
+			calls,
+			&cancel,
+			actor.config.max_concurrent_read_only_tools,
+		)
+		.await;
 		assert_eq!(executions.len(), call_count);
 		assert!(
 			executions
