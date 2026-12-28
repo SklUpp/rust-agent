@@ -18,8 +18,9 @@ private const val COLLAPSED_INPUT_MAX_CHARS = 52
 /** Grep header limit: the engine default `limit` and the `N+` cap agree. */
 private const val GREP_HEADER_LIMIT_CAP = 100
 
-/** Eval duration facts (slot 3 + fallback) show only above this wall time. */
-private const val EVAL_DURATION_FACT_MIN_MS = 200L
+/** Eval duration facts (slot 3 + fallback) show above this wall time;
+ *  package 3 keeps every positive duration (12ms shown like the mockup). */
+private const val EVAL_DURATION_FACT_MIN_MS = 0L
 
 /**
  * Middle-truncate [text] to at most [maxChars]: head ~60% + `…` + tail ~40%

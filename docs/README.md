@@ -76,6 +76,7 @@ domain: meta
 | `status/scout-dossier-8-omp-reuse-mcp-subagents.md` | досье Scout-8: Rust reuse (MCP rmcp, skills, memory, hooks, ArtifactStore), OMP TTSR/Task/Hub/yield, eval `@tool` и streaming-output |
 | `status/scout-dossier-9-agent-app-ui-lifecycle.md` | досье Scout-9: agent-app UI и lifecycle (`durableSeqOrNull`, `AgentService`/FGS, VM→RPC seam, composer/picker, `:router` bridge) |
 | `status/scout-dossier-10-dirty-tree-quality.md` | досье Scout-10: снапшот дерева на `c12685db`, `args: Value` re-parsing якоря по 14 инструментам, flaky/`#[ignore]` тест-якоря |
+| `status/scout-vfs-integration.md` | досье ScoutVfsIntegration (полностью, без обрезки): порты после 2.4/2.5, `VirtualWorkspace`, intake `path/sub_path`, in-tree URL-роутер, upstream `crates/vfs` + internal-urls/`:`-коллизии; итог интеграции VFS |
 | `status/pack-1-engine.md` | handoff-пак 1: `aragent-engine` (ports/protocol/domain/turn loop/tools/edit core) |
 | `status/pack-2-adapters.md` | handoff-пак 2: Android L3-адаптеры, JNI, store, eval kernel, router |
 | `status/pack-3-android-ui.md` | handoff-пак 3: Android UI (консолидированный): agent-app, core/ui, chat-ui, router-ui |

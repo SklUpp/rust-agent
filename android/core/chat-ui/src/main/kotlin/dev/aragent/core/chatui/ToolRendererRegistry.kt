@@ -15,7 +15,20 @@ internal enum class ToolCardArchetype {
 
 /** Card icon facet: mapped to a concrete `ImageVector` only by
  *  [toolIconFor] in ChatToolCards, so this file stays Compose-free. */
-internal enum class ToolIconKind { Terminal, Description, Edit, Todo, Search, Code, Chat, Build }
+internal enum class ToolIconKind {
+    Terminal,
+    Description,
+    Edit,
+    Todo,
+    Search,
+    Code,
+    Chat,
+    Build,
+    Folder,
+    Globe,
+    Branch,
+    Help,
+}
 
 /** Expanded-body branch facet selected by name in ExpandedToolPreview;
  *  data-driven branches (error text, details diff, grep groups) keep
@@ -146,6 +159,14 @@ internal object ToolRendererRegistry {
         isListBody = true,
         showHeaderValueTokens = true,
     )
+    private val globSpec = ToolSpec(
+        iconKind = ToolIconKind.Folder,
+        archetype = ToolCardArchetype.FilePreview,
+        digestBucket = ToolDigestBucket.SearchContext,
+        splitInJoiner = true,
+        isListBody = true,
+        showHeaderValueTokens = true,
+    )
     private val grepSpec = ToolSpec(
         iconKind = ToolIconKind.Search,
         archetype = ToolCardArchetype.FilePreview,
@@ -168,7 +189,7 @@ internal object ToolRendererRegistry {
         showExpandedTarget = false,
     )
     private val askSpec = ToolSpec(
-        iconKind = ToolIconKind.Chat,
+        iconKind = ToolIconKind.Help,
         archetype = ToolCardArchetype.StructuredCard,
         bodyKind = ToolBodyKind.Ask,
         blankHeader = true,
@@ -181,7 +202,7 @@ internal object ToolRendererRegistry {
         archetype = ToolCardArchetype.FilePreview,
         showHeaderValueTokens = true,
     )
-    private val searchSpec = ToolSpec(iconKind = ToolIconKind.Search, archetype = ToolCardArchetype.FilePreview)
+    private val searchSpec = ToolSpec(iconKind = ToolIconKind.Globe, archetype = ToolCardArchetype.FilePreview)
     private val thinkSpec = ToolSpec(
         iconKind = ToolIconKind.Edit,
         archetype = ToolCardArchetype.StructuredCard,
@@ -202,7 +223,7 @@ internal object ToolRendererRegistry {
         "apply_patch" to editSpec,
         "ast_edit" to astEditSpec,
         "ast_grep" to searchListSpec,
-        "glob" to searchListSpec,
+        "glob" to globSpec,
         "grep" to grepSpec,
         "eval" to evalSpec,
         "todo" to todoSpec,

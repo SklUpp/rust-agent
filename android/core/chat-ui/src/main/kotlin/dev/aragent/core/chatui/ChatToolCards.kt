@@ -670,6 +670,9 @@ internal fun fullTextTabs(
     }
 }
 
+/** Length of the ` in ` joiner (space + word + space) for italic preview spans. */
+private const val IN_JOINER_LEN = 4
+
 private const val PAIR_INPUT_LABEL = "Input"
 private const val PAIR_OUTPUT_LABEL = "Output"
 
@@ -712,7 +715,7 @@ private fun FullTextDialog(
     val activeLines = tabs?.getOrNull(activeTab)?.lines
     val copyText = activeLines?.joinToString("\n") ?: text
     val lineNumberWidth = LocalAragentDimensTokens.current.iconLg * 2
-    val pairLines: Pair<List<String>, List<String>>? = if (stackedPair && pair != null) {
+    val pairLines: Pair<List<String>?, List<String>?>? = if (stackedPair && pair != null) {
         pair.first.takeIf { it.isNotEmpty() } to pair.second.takeIf { it.isNotEmpty() }
     } else {
         null
@@ -1343,8 +1346,22 @@ internal fun OneLinePreviewText(
     modifier: Modifier = Modifier,
     style: TextStyle = AragentMono.label,
 ) {
+    val annotated = remember(text) {
+        buildAnnotatedString {
+            val inIndex = text.indexOf(" in ")
+            if (inIndex < 0) {
+                append(text)
+            } else {
+                append(text.substring(0, inIndex + 1))
+                withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                    append("in")
+                }
+                append(text.substring(inIndex + IN_JOINER_LEN))
+            }
+        }
+    }
     Text(
-        text = text,
+        text = annotated,
         style = style,
         color = color,
         softWrap = false,
@@ -1747,7 +1764,7 @@ fun ToolExecutionCard(
     val containerColor = if (statusKind == ToolStatusKind.Pending) {
         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
     } else {
-        syntax.value
+        MaterialTheme.colorScheme.onSurface
     }
     val titleColor = when {
         statusKind == ToolStatusKind.Pending ->
@@ -2472,7 +2489,7 @@ fun ToolExecutionCard(
             titleColor = titleColor,
             factsText = factsText,
             factsIcon = if (canonicalToolName == "grep") AragentIcons.Outlined.MatchRing else null,
-            factsColor = syntax.meta,
+            factsColor = MaterialTheme.colorScheme.onSurface,
             headerExternalAction = if (expanded) {
                 { showOutputFull = true }
             } else {
@@ -3676,9 +3693,10 @@ fun ApprovalArgsPreview(
 }
 
 
+@Suppress("CyclomaticComplexMethod")
 internal fun toolIconFor(name: String): ImageVector =
     when {
-        name.equals("git", ignoreCase = true) -> AragentIcons.Outlined.AccountTree
+        name.equals("git", ignoreCase = true) -> AragentIcons.Outlined.GitBranch
         else -> when (ToolRendererRegistry.specFor(name).iconKind) {
             ToolIconKind.Terminal -> AragentIcons.Outlined.Terminal
             ToolIconKind.Description -> AragentIcons.Outlined.Description
@@ -3687,6 +3705,10 @@ internal fun toolIconFor(name: String): ImageVector =
             ToolIconKind.Search -> Icons.Outlined.Search
             ToolIconKind.Code -> AragentIcons.Outlined.Code
             ToolIconKind.Chat -> AragentIcons.AutoMirrored.Outlined.Chat
+            ToolIconKind.Folder -> AragentIcons.Outlined.Folder
+            ToolIconKind.Globe -> AragentIcons.Outlined.Language
+            ToolIconKind.Branch -> AragentIcons.Outlined.GitBranch
+            ToolIconKind.Help -> AragentIcons.Outlined.HelpOutline
             ToolIconKind.Build -> Icons.Outlined.Build
         }
     }

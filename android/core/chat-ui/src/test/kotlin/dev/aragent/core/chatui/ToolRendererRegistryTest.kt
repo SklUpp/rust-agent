@@ -58,7 +58,7 @@ class ToolRendererRegistryTest {
         assertTrue(spec("write").payloadWrap)
         assertFalse(spec("edit").payloadWrap)
 
-        for (name in listOf("glob", "ast_grep")) {
+        for (name in listOf("ast_grep")) {
             assertEquals(ToolIconKind.Search, spec(name).iconKind)
             assertEquals(ToolCardArchetype.FilePreview, spec(name).archetype)
             assertEquals(ToolDigestBucket.SearchContext, spec(name).digestBucket)
@@ -66,6 +66,12 @@ class ToolRendererRegistryTest {
             assertTrue(spec(name).isListBody)
             assertTrue(spec(name).showHeaderValueTokens)
         }
+        assertEquals(ToolIconKind.Folder, spec("glob").iconKind)
+        assertEquals(ToolCardArchetype.FilePreview, spec("glob").archetype)
+        assertEquals(ToolDigestBucket.SearchContext, spec("glob").digestBucket)
+        assertTrue(spec("glob").splitInJoiner)
+        assertTrue(spec("glob").isListBody)
+        assertTrue(spec("glob").showHeaderValueTokens)
         assertEquals(ToolDigestBucket.Grep, spec("grep").digestBucket)
         assertEquals(ToolIconKind.Search, spec("grep").iconKind)
         assertTrue(spec("grep").splitInJoiner)
@@ -87,7 +93,7 @@ class ToolRendererRegistryTest {
         assertFalse(todo.showExpandedTarget)
 
         val ask = spec("ask")
-        assertEquals(ToolIconKind.Chat, ask.iconKind)
+        assertEquals(ToolIconKind.Help, ask.iconKind)
         assertEquals(ToolCardArchetype.StructuredCard, ask.archetype)
         assertTrue(ask.blankHeader)
         assertFalse(ask.payloadMarkdown)
@@ -96,7 +102,7 @@ class ToolRendererRegistryTest {
         assertEquals(ToolBodyKind.Ask, ask.bodyKind)
         assertFalse(ask.showHeaderValueTokens)
 
-        assertEquals(ToolIconKind.Search, spec("web_search").iconKind)
+        assertEquals(ToolIconKind.Globe, spec("web_search").iconKind)
         assertEquals(ToolCardArchetype.FilePreview, spec("web_search").archetype)
         assertFalse(spec("web_search").showHeaderValueTokens)
         assertEquals(ToolDigestBucket.None, spec("web_search").digestBucket)
@@ -116,9 +122,11 @@ class ToolRendererRegistryTest {
         assertEquals(AragentIcons.Outlined.EditNote, toolIconFor("write"))
         assertEquals(AragentIcons.Outlined.TodoChecklist, toolIconFor("todo"))
         assertEquals(Icons.Outlined.Search, toolIconFor("grep"))
-        assertEquals(Icons.Outlined.Search, toolIconFor("web_search"))
+        assertEquals(AragentIcons.Outlined.Folder, toolIconFor("glob"))
+        assertEquals(AragentIcons.Outlined.GitBranch, toolIconFor("git"))
         assertEquals(AragentIcons.Outlined.Code, toolIconFor("eval"))
-        assertEquals(AragentIcons.AutoMirrored.Outlined.Chat, toolIconFor("ask"))
+        assertEquals(AragentIcons.Outlined.HelpOutline, toolIconFor("ask"))
+        assertEquals(AragentIcons.Outlined.Language, toolIconFor("web_search"))
         assertEquals(AragentIcons.Outlined.EditNote, toolIconFor("think"))
         assertEquals(Icons.Outlined.Build, toolIconFor("find"))
         assertEquals(Icons.Outlined.Build, toolIconFor("custom_tool"))

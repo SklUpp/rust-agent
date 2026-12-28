@@ -609,6 +609,73 @@ object AragentIcons {
             }
         }
 
+        /** Git branch glyph for git tool headers (mockup): fork with
+         *  two nodes on the left spine and one on the right. */
+        val GitBranch: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.GitBranch") {
+                moveTo(BRANCH_LEFT_X, EDGE)
+                verticalLineToRelative(BRANCH_SPINE_LEN)
+                moveTo(BRANCH_RIGHT_X, BRANCH_RIGHT_TOP)
+                verticalLineToRelative(EDGE)
+                curveToRelative(
+                    0.0f,
+                    BRANCH_CURVE_DY,
+                    BRANCH_CURVE_DX_NEG,
+                    BRANCH_CURVE_DY,
+                )
+                horizontalLineToRelative(BRANCH_ARM_LEN_NEG)
+                moveTo(BRANCH_LEFT_X, EDGE)
+                curveToRelative(
+                    0.0f,
+                    BRANCH_NODE_DY_NEG,
+                    BRANCH_NODE_DX,
+                    BRANCH_NODE_DY_NEG,
+                )
+                curveToRelative(
+                    BRANCH_NODE_DX,
+                    0.0f,
+                    BRANCH_NODE_DX2,
+                    BRANCH_NODE_DY,
+                )
+                curveToRelative(
+                    0.0f,
+                    BRANCH_NODE_DY,
+                    BRANCH_NODE_DX,
+                    BRANCH_NODE_DY2,
+                )
+                curveTo(
+                    BRANCH_LEFT_X,
+                    BRANCH_NODE_Y,
+                    BRANCH_NODE_X,
+                    BRANCH_NODE_Y2,
+                    BRANCH_NODE_X,
+                    BRANCH_NODE_Y2,
+                )
+                moveTo(BRANCH_RIGHT_X, BRANCH_RIGHT_TOP)
+                curveToRelative(
+                    0.0f,
+                    BRANCH_NODE_DY_NEG,
+                    BRANCH_NODE_DX,
+                    BRANCH_NODE_DY_NEG,
+                )
+                curveToRelative(
+                    BRANCH_NODE_DX,
+                    0.0f,
+                    BRANCH_NODE_DX2,
+                    BRANCH_NODE_DY,
+                )
+                curveTo(
+                    BRANCH_RIGHT_X,
+                    BRANCH_NODE_Y,
+                    BRANCH_NODE_X_R,
+                    BRANCH_NODE_Y2,
+                    BRANCH_NODE_X_R,
+                    BRANCH_NODE_Y2,
+                )
+                close()
+            }
+        }
+
         /** Grep match counter glyph (mockup/rules): ring with a filled
          *  center dot, before the match count in the facts slot. */
         val MatchRing: ImageVector by lazy {
@@ -631,6 +698,64 @@ object AragentIcons {
                 curveTo(CENTER - DOT_RADIUS, dotFarKappa, dotFarKappa, CENTER - DOT_RADIUS, CENTER, CENTER - DOT_RADIUS)
                 curveTo(dotKappa, CENTER - DOT_RADIUS, dotEdge, dotFarKappa, dotEdge, CENTER)
                 close()
+            }
+        }
+
+        /** Globe outline for web-search headers (mockup): outer ring,
+         *  equator, and the meridian bulging [GLOBE_MERIDIAN_OFFSET]
+         *  sideways from the center line. */
+        val Language: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.Language") {
+                moveTo(CENTER, EDGE)
+                curveTo(RING_KAPPA_EDGE, EDGE, RING_EDGE, RING_KAPPA_CENTER, RING_EDGE, CENTER)
+                curveTo(RING_EDGE, RING_KAPPA_EDGE_FAR, RING_KAPPA_EDGE, RING_EDGE, CENTER, RING_EDGE)
+                curveTo(RING_KAPPA_EDGE_FAR, RING_EDGE, EDGE, RING_KAPPA_EDGE, EDGE, CENTER)
+                curveTo(EDGE, RING_KAPPA_CENTER, RING_KAPPA_EDGE, EDGE, CENTER, EDGE)
+                close()
+                moveTo(EDGE, CENTER)
+                horizontalLineToRelative(VIEWPORT_SPAN)
+                moveTo(CENTER, EDGE)
+                curveToRelative(
+                    GLOBE_MERIDIAN_OFFSET,
+                    GLOBE_MERIDIAN_STEP,
+                    GLOBE_MERIDIAN_OFFSET,
+                    GLOBE_MERIDIAN_TOP,
+                    GLOBE_MERIDIAN_OFFSET,
+                )
+                curveToRelative(
+                    GLOBE_MERIDIAN_STEP_NEG,
+                    GLOBE_MERIDIAN_TOP,
+                    GLOBE_MERIDIAN_OFFSET_NEG,
+                    GLOBE_MERIDIAN_STEP_NEG,
+                    GLOBE_MERIDIAN_OFFSET_NEG,
+                )
+                curveToRelative(
+                    GLOBE_MERIDIAN_OFFSET_NEG,
+                    GLOBE_MERIDIAN_STEP,
+                    GLOBE_MERIDIAN_OFFSET_NEG,
+                    GLOBE_MERIDIAN_TOP,
+                    GLOBE_MERIDIAN_OFFSET_NEG,
+                )
+                close()
+            }
+        }
+
+        /** Help-circle outline for ask headers (mockup): ring plus the
+         *  question hook and dot below the center. */
+        val HelpOutline: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.HelpOutline") {
+                moveTo(CENTER, EDGE)
+                curveTo(RING_KAPPA_EDGE, EDGE, RING_EDGE, RING_KAPPA_CENTER, RING_EDGE, CENTER)
+                curveTo(RING_EDGE, RING_KAPPA_EDGE_FAR, RING_KAPPA_EDGE, RING_EDGE, CENTER, RING_EDGE)
+                curveTo(RING_KAPPA_EDGE_FAR, RING_EDGE, EDGE, RING_KAPPA_EDGE, EDGE, CENTER)
+                curveTo(EDGE, RING_KAPPA_CENTER, RING_KAPPA_EDGE, EDGE, CENTER, EDGE)
+                close()
+                moveTo(HELP_HOOK_START_X, HELP_HOOK_START_Y)
+                curveToRelative(0.0f, HELP_HOOK_DY1, HELP_HOOK_DX1, HELP_HOOK_DY2)
+                curveToRelative(HELP_HOOK_DX2, 0.0f, HELP_HOOK_DY3, HELP_HOOK_DX3)
+                curveToRelative(0.0f, HELP_HOOK_DY4, HELP_HOOK_DX4, HELP_HOOK_DY5)
+                moveTo(CENTER, HELP_DOT_Y)
+                lineTo(CENTER, HELP_DOT_Y_EPS)
             }
         }
 
@@ -1613,3 +1738,123 @@ private const val DOT_RADIUS = 3.0f
 
 /** Bezier kappa for approximating a circle arc (4 * (sqrt(2) - 1) / 3). */
 private const val KAPPA = 0.5523f
+
+/** Ring edge offset from the viewport center (12 - 9) for the 24-unit icons. */
+private const val RING_EDGE = 21.0f
+
+/** Near ring edge (12 - 9) on the kappa side. */
+private const val EDGE = 3.0f
+
+/** Inside ring kappa point (CENTER + 9 * KAPPA approx) for the ring path. */
+private const val RING_KAPPA_EDGE = 16.97f
+
+/** Center kappa point for the ring path. */
+private const val RING_KAPPA_CENTER = 16.97f
+
+/** Far inside ring kappa point. */
+private const val RING_KAPPA_EDGE_FAR = 7.03f
+
+/** Full width span of the 24-unit viewport icon (21 - 3). */
+private const val VIEWPORT_SPAN = 18.0f
+
+/** Horizontal bulge of the globe meridian from the center line. */
+private const val GLOBE_MERIDIAN_OFFSET = 2.34f
+
+/** Negative meridian bulge. */
+private const val GLOBE_MERIDIAN_OFFSET_NEG = -2.34f
+
+/** Vertical step of the meridian bezier control points. */
+private const val GLOBE_MERIDIAN_STEP = 2.68f
+
+/** Negative meridian step. */
+private const val GLOBE_MERIDIAN_STEP_NEG = -2.68f
+
+/** Vertical extent of the meridian control points. */
+private const val GLOBE_MERIDIAN_TOP = 5.86f
+
+/** X start of the help hook arc. */
+private const val HELP_HOOK_START_X = 9.09f
+
+/** Y start of the help hook arc. */
+private const val HELP_HOOK_START_Y = 9.0f
+
+/** First vertical control offset of the help hook. */
+private const val HELP_HOOK_DY1 = -1.66f
+
+/** First horizontal control offset of the help hook. */
+private const val HELP_HOOK_DX1 = 1.34f
+
+/** Second vertical control offset of the help hook. */
+private const val HELP_HOOK_DY2 = -3.0f
+
+/** Horizontal extent first segment of the help hook. */
+private const val HELP_HOOK_DX2 = 1.65f
+
+/** Vertical control third segment of the help hook. */
+private const val HELP_HOOK_DY3 = 1.34f
+
+/** Horizontal control third segment. */
+private const val HELP_HOOK_DX3 = 3.0f
+
+/** Vertical extent third segment. */
+private const val HELP_HOOK_DY4 = 2.0f
+
+/** Horizontal control fourth segment. */
+private const val HELP_HOOK_DX4 = -3.0f
+
+/** Vertical control fourth segment. */
+private const val HELP_HOOK_DY5 = 3.0f
+
+/** Y of the help dot below center. */
+private const val HELP_DOT_Y = 16.5f
+
+/** Y epsilon for the help dot stroke. */
+private const val HELP_DOT_Y_EPS = 16.51f
+
+/** Left spine x of the git branch fork. */
+private const val BRANCH_LEFT_X = 6.0f
+
+/** Right spine x of the git branch fork. */
+private const val BRANCH_RIGHT_X = 18.0f
+
+/** Top y of the right branch spine. */
+private const val BRANCH_RIGHT_TOP = 6.0f
+
+/** Length of the left branch spine. */
+private const val BRANCH_SPINE_LEN = 12.0f
+
+/** Vertical control of the branch arm curve. */
+private const val BRANCH_CURVE_DY = 2.76f
+
+/** Negative horizontal control of the branch arm curve. */
+private const val BRANCH_CURVE_DX_NEG = -2.24f
+
+/** Negative arm run of the branch fork. */
+private const val BRANCH_ARM_LEN_NEG = -7.0f
+
+/** Node arc negative vertical control. */
+private const val BRANCH_NODE_DY_NEG = -1.1f
+
+/** Node arc horizontal control. */
+private const val BRANCH_NODE_DX = 0.9f
+
+/** Node arc second horizontal control. */
+private const val BRANCH_NODE_DX2 = 1.1f
+
+/** Node arc vertical control. */
+private const val BRANCH_NODE_DY = 0.9f
+
+/** Node arc second vertical extent. */
+private const val BRANCH_NODE_DY2 = 2.0f
+
+/** Node bottom y of the branch glyph. */
+private const val BRANCH_NODE_Y = 7.1f
+
+/** Node x/ey of the left node arc end. */
+private const val BRANCH_NODE_X = 6.9f
+
+/** Node x of the right node arc end. */
+private const val BRANCH_NODE_X_R = 18.9f
+
+/** Node end y of the branch glyph. */
+private const val BRANCH_NODE_Y2 = 8.0f
