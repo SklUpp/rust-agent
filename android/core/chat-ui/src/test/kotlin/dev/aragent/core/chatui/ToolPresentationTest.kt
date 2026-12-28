@@ -1491,9 +1491,9 @@ class ToolPresentationTest {
             collapsedInput = "x.kt",
             targetLine = "x.kt",
             outputText = "",
-            readLineCount = 13,
         )
-        assertEquals(listOf("x.kt", "13L"), read.segments)
+        // Package 4: single read carries no NL meta segment.
+        assertEquals(listOf("x.kt"), read.segments)
         val grep = headerPartsPresentation(
             toolName = "grep",
             displayName = "Grep",
