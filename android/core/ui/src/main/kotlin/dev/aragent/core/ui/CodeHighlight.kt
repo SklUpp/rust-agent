@@ -11,8 +11,8 @@ import androidx.compose.ui.text.withStyle
 /**
  * Four-colour syntax palette for [CodeHighlight]. Callers pass colours
  * derived from the active `ColorScheme` (e.g. keyword = primary, string =
- * tertiary, comment = onSurfaceVariant, number = secondary) so AMOLED,
- * Graphite and Light themes all stay legible; [CodeHighlight.DefaultPalette]
+ * tertiary, comment = onSurfaceVariant, number = secondary) so AMOLED
+ * and Light themes all stay legible; [CodeHighlight.DefaultPalette]
  * holds the PR-D accent defaults for standalone callers/tests.
  */
 data class CodeHighlightPalette(

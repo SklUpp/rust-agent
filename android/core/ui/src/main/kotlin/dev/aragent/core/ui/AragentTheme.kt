@@ -2,14 +2,11 @@ package dev.aragent.core.ui
 
 import android.os.Build
 import android.provider.Settings
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -125,16 +122,6 @@ private val LightStatusColors = StatusColors(
     error = Color(0xFFCF222E),
 )
 
-// Graphite derives from the dark semantic palette; only the container tones
-// are tuned to sit on the #0D0F14 canvas (semantic accents share the plan
-// values: #89D281 / #E4C00F / #8AB4F8 / #FC3A4B).
-@Suppress("MagicNumber")
-private val GraphiteStatusColors = DarkStatusColors.copy(
-    successContainer = Color(0xFF142118),
-    warningContainer = Color(0xFF2A2408),
-    infoContainer = Color(0xFF15233A),
-)
-
 @Suppress("MagicNumber")
 private val DarkStripeColors = AragentStripeColors(
     thinkingActive = Color(0xFFF5F5F5),
@@ -159,15 +146,6 @@ private val LightStripeColors = AragentStripeColors(
     staged = Color(0xFF8A6500),
     errorRail = Color(0xFFB3261E),
     rail = Color(0xFFC8C8C8),
-)
-
-@Suppress("MagicNumber")
-private val GraphiteStripeColors = DarkStripeColors.copy(
-    thinkingActive = Color(0xFFF2F2F2),
-    thinkingIdle = Color(0xFF454545),
-    listActive = Color(0xFFF2F2F2),
-    listIdle = Color(0xFF454545),
-    rail = Color(0xFF2A303D),
 )
 
 @Suppress("MagicNumber")
@@ -226,20 +204,6 @@ private val LightExtended = AragentExtendedColors(
     statusLineGitDirty = Color(0xFF9A5B00),
     statusLineContext = Color(0xFF4A5059),
     statusLineSpend = Color(0xFF4A5059),
-)
-
-// Graphite shares the dark text ramp; only the surfaces tied directly to the
-// canvas and block striping move to the #0D0F14 ladder (#111318 blocks,
-// #1E222B/#2A303D hairlines, #151E2E user landmark).
-@Suppress("MagicNumber")
-private val GraphiteExtended = DarkExtended.copy(
-    muted = Color(0xFF737373),
-    disabled = Color(0xFF525252),
-    errSurface = Color(0xFF211316),
-    selectionBg = Color(0xFF142236),
-    mdCodeBlockBorder = Color(0xFF2A303D),
-    mdQuoteBorder = Color(0xFF2A303D),
-    statusLineBg = Color(0xFF0F1116),
 )
 
 val LocalStatusColors = staticCompositionLocalOf { DarkStatusColors }
@@ -422,8 +386,7 @@ private fun Typography.withNormalizedFontWeights(adjustment: Int): Typography {
 }
 
 /**
- * Static brand schemes reproduce the upstream agent palette; "dynamic" opts into
- * wallpaper colours on Android 12+ instead of replacing the brand by default.
+ * Static brand schemes reproduce the upstream agent palette.
  */
 @Suppress("MagicNumber")
 private val BrandDarkColors = darkColorScheme(
@@ -462,31 +425,14 @@ private val BrandDarkColors = darkColorScheme(
     surfaceContainer = Color(0xFF17171C),
     surfaceContainerHigh = Color(0xFF212128),
     surfaceContainerHighest = Color(0xFF2C2C36),
-    outline = Color(0xFF343442),
-    outlineVariant = Color(0xFF24242E),
+    // Shell+Tokens (owner): mockup alpha dividers — outline is
+    // white .12 over any surface, variant white .26 (meta).
+    outline = Color(0xFFFFFFFF).copy(alpha = 0.12f),
+    outlineVariant = Color(0xFFFFFFFF).copy(alpha = 0.26f),
     inverseSurface = Color(0xFFF2F2F2),
     inverseOnSurface = Color(0xFF0B0B0B),
     inversePrimary = Color(0xFF28518A),
     scrim = Color(0xFF000000),
-)
-
-// Graphite dark mode (mockup L0..L4): same brand/accent roles as AMOLED;
-// canvas #0D0F12, L1 #15171C, L2 #1E2128, L3 #282C35, L4 #343945.
-@Suppress("MagicNumber")
-private val GraphiteColors = BrandDarkColors.copy(
-    background = Color(0xFF0D0F12),
-    onBackground = Color(0xFFF2F2F2),
-    surface = Color(0xFF0D0F12),
-    onSurface = Color(0xFFF2F2F2),
-    surfaceVariant = Color(0xFF1E2128),
-    onSurfaceVariant = Color(0xFFA6A6A6),
-    surfaceContainerLowest = Color(0xFF15171C),
-    surfaceContainerLow = Color(0xFF1E2128),
-    surfaceContainer = Color(0xFF1E222B),
-    surfaceContainerHigh = Color(0xFF282C35),
-    surfaceContainerHighest = Color(0xFF343945),
-    outline = Color(0xFF454E5E),
-    outlineVariant = Color(0xFF303642),
 )
 
 // Light scheme (mockup inversion of AMOLED): L1 #F2F2F2, L2 #E8E8E8,
@@ -518,11 +464,11 @@ private val BrandLightColors = lightColorScheme(
     onSurfaceVariant = Color(0xFF5C5C5C),
     surfaceContainerLowest = Color(0xFFF2F2F2),
     surfaceContainerLow = Color(0xFFE8E8E8),
-    surfaceContainer = Color(0xFFF5F5F5),
+    surfaceContainer = Color(0xFFE8E8E8),
     surfaceContainerHigh = Color(0xFFDEDEDE),
     surfaceContainerHighest = Color(0xFFD3D3D3),
-    outline = Color(0xFFABABAB),
-    outlineVariant = Color(0xFFC9C9C9),
+    outline = Color(0xFF000000).copy(alpha = 0.12f),
+    outlineVariant = Color(0xFF000000).copy(alpha = 0.26f),
     inverseSurface = Color(0xFF2A2D33),
     inverseOnSurface = Color(0xFFF2F2F2),
     inversePrimary = Color(0xFF9ECFC8),
@@ -595,9 +541,9 @@ private val AragentShapes = Shapes(
 )
 
 /**
- * Theme modes: `system`, `light`, `dark` (AMOLED) and `graphite` (dark
- * #0D0F14 canvas) use the brand palettes; `dynamic` uses wallpaper colours on
- * Android 12+ and falls back to the brand scheme elsewhere.
+ * Theme modes (owner): only `dark` (AMOLED, default) and `light` exist;
+ * any other persisted value (`system`/`graphite`/`dynamic` from older
+ * builds) normalizes to AMOLED.
  *
  * [toolSyntaxColors] optionally overrides the tool-card syntax palette
  * (see [ToolSyntaxColors]); `null` derives it from the active scheme.
@@ -613,42 +559,16 @@ private val AragentShapes = Shapes(
  */
 @Composable
 fun AragentTheme(
-    themeMode: String = "system",
+    themeMode: String = "dark",
     toolSyntaxColors: ToolSyntaxColors? = null,
     stripeColors: AragentStripeColors? = null,
     content: @Composable () -> Unit,
 ) {
-    val graphite = themeMode == "graphite"
-    val dark = when (themeMode) {
-        "dark", "graphite" -> true
-        "light" -> false
-        else -> isSystemInDarkTheme()
-    }
-    val context = LocalContext.current
-    val colors = when {
-        graphite -> GraphiteColors
-        themeMode == "dynamic" && Build.VERSION.SDK_INT >= 31 && dark ->
-            dynamicDarkColorScheme(context)
-        themeMode == "dynamic" && Build.VERSION.SDK_INT >= 31 ->
-            dynamicLightColorScheme(context)
-        dark -> BrandDarkColors
-        else -> BrandLightColors
-    }
-    val statusColors = when {
-        graphite -> GraphiteStatusColors
-        dark -> DarkStatusColors
-        else -> LightStatusColors
-    }
-    val extended = when {
-        graphite -> GraphiteExtended
-        dark -> DarkExtended
-        else -> LightExtended
-    }
-    val providedStripeColors = stripeColors ?: when {
-        graphite -> GraphiteStripeColors
-        dark -> DarkStripeColors
-        else -> LightStripeColors
-    }
+    val dark = themeMode != "light"
+    val colors = if (dark) BrandDarkColors else BrandLightColors
+    val statusColors = if (dark) DarkStatusColors else LightStatusColors
+    val extended = if (dark) DarkExtended else LightExtended
+    val providedStripeColors = stripeColors ?: if (dark) DarkStripeColors else LightStripeColors
     val providedToolSyntaxColors = toolSyntaxColors ?: ToolSyntaxColors.from(colors, statusColors)
     // System bold-font (Android 12+) must not flatten the type scale: theme
     // styles declare adjustment-compensated weights so the platform-added

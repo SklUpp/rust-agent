@@ -124,11 +124,12 @@ internal class AgentPreferences(
         }
     }
 
-    /** Persisted appearance theme mode (`system`/`dark`/`graphite`/
-     *  `light`/`dynamic`); `system` when unset or unreadable. */
+    /** Persisted appearance theme mode: only `dark` (AMOLED) and
+     *  `light` exist (owner); legacy values normalize to `dark`. */
     suspend fun themeMode(): String =
         try {
-            lastSessionStore.data.first()[KEY_THEME_MODE]?.takeIf { it.isNotBlank() } ?: "system"
+            val stored = lastSessionStore.data.first()[KEY_THEME_MODE]
+            if (stored == "light") "light" else "dark"
         } catch (error: CancellationException) {
             throw error
         } catch (error: IOException) {
@@ -139,17 +140,13 @@ internal class AgentPreferences(
                 mapOf("err" to error.javaClass.simpleName, "msg" to error.message.orEmpty()),
                 error,
             )
-            "system"
+            "dark"
         }
 
     suspend fun setThemeMode(mode: String) {
         try {
             lastSessionStore.edit { preferences ->
-                if (mode == "system") {
-                    preferences.remove(KEY_THEME_MODE)
-                } else {
-                    preferences[KEY_THEME_MODE] = mode
-                }
+                preferences[KEY_THEME_MODE] = if (mode == "light") "light" else "dark"
             }
         } catch (error: CancellationException) {
             throw error

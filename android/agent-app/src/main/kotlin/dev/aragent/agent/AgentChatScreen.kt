@@ -158,7 +158,7 @@ fun AgentChatScreen(
      *  [AragentTheme] default. Future settings pass their values here. */
     stripeColors: AragentStripeColors? = null,
     /** Appearance theme mode owned by the activity (persisted pref). */
-    themeMode: String = "system",
+    themeMode: String = "dark",
     onThemeModeChange: (String) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()

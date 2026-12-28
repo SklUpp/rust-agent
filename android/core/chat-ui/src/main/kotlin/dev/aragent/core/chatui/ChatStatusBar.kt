@@ -225,25 +225,8 @@ fun ChatStatusBar(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )
-        if (contextPercent != null) {
-            MetaDivider()
-            val contextColor = when {
-                contextPercent >= CHAT_STATUS_CONTEXT_ERROR_PERCENT -> statusColors.error
-                contextPercent >= CHAT_STATUS_CONTEXT_WARNING_PERCENT -> statusColors.warning
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            }
-            Text(
-                text = if (contextUsageUnderOnePercent(contextPercent, contextUsedTokens)) {
-                    stringResource(R.string.chat_status_context_under_one_percent)
-                } else {
-                    stringResource(R.string.chat_status_context, contextPercent.coerceAtLeast(0))
-                },
-                style = MaterialTheme.typography.labelSmall.tnum,
-                color = contextColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        // Shell+Tokens (owner): ctx pill moved to TopBar; the bar
+        // keeps model+Auto and the trailing diagnostics affordance.
         trailing()
     }
 }

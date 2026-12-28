@@ -22,7 +22,7 @@ class MainActivity : ComponentActivity() {
         ]
     }
 
-    private var themeMode by mutableStateOf("system")
+    private var themeMode by mutableStateOf("dark")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

@@ -44,7 +44,7 @@ internal fun AgentSidebar(
     onSessions: () -> Unit,
     onProviders: () -> Unit,
     onDiagnostics: () -> Unit,
-    themeMode: String = "system",
+    themeMode: String = "dark",
     onThemeModeChange: (String) -> Unit = {},
 ) {
     ModalDrawerSheet(modifier = Modifier.widthIn(max = 320.dp)) {
@@ -112,29 +112,14 @@ internal fun AgentSidebar(
                 ),
             )
             ThemeModeRow(
-                label = stringResource(R.string.theme_system),
-                selected = themeMode == "system",
-                onClick = { onThemeModeChange("system") },
-            )
-            ThemeModeRow(
                 label = stringResource(R.string.theme_dark),
-                selected = themeMode == "dark",
+                selected = themeMode != "light",
                 onClick = { onThemeModeChange("dark") },
-            )
-            ThemeModeRow(
-                label = stringResource(R.string.theme_graphite),
-                selected = themeMode == "graphite",
-                onClick = { onThemeModeChange("graphite") },
             )
             ThemeModeRow(
                 label = stringResource(R.string.theme_light),
                 selected = themeMode == "light",
                 onClick = { onThemeModeChange("light") },
-            )
-            ThemeModeRow(
-                label = stringResource(R.string.theme_dynamic),
-                selected = themeMode == "dynamic",
-                onClick = { onThemeModeChange("dynamic") },
             )
         }
     }

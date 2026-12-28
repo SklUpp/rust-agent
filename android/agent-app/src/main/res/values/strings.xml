@@ -182,11 +182,8 @@
 
     <string name="diagnostics_title">Diagnostics</string>
     <string name="appearance_title">Appearance</string>
-    <string name="theme_system">System</string>
     <string name="theme_dark">AMOLED</string>
-    <string name="theme_graphite">Graphite</string>
     <string name="theme_light">Light</string>
-    <string name="theme_dynamic">Dynamic</string>
     <string name="diagnostics_verbose">Detailed logs (30 min)</string>
     <string name="diagnostics_verbose_remaining">%1$d min remaining</string>
     <string name="diagnostics_size_format">%1$s / 20 MB</string>
