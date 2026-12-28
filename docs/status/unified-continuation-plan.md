@@ -773,5 +773,25 @@ algorithms over `SessionActor`.
   muted/disabled). Зелёный CI `52347005336` (все джобы), APK
   `~/apk/agent-650a861d/agent-app-release.apk` (63,903,540 bytes,
   sha256 `32e9345e93e4284c5c89f6246d4073711ac402bb5c4545a4140394be6a8222f4`,
-  `sha256sum -c` OK). Scout-досье: `scout-vfs-integration.md`,
+  `  sha256sum -c` OK). Scout-досье: `scout-vfs-integration.md`,
   `scout-app-server-distribution.md`, `scout-project-completeness.md`.
+- Блоки 1–3 мастер-очереди (Poll/drain F1/F2/F8 + PR-L логи;
+  Shell+Tokens, Cards+Cleanup; контракт): CLOSED на HEAD
+  (`3652188a..563e54af`). Решения владельца: темы только
+  AMOLED+Light (Graphite/System/Dynamic удалены, legacy-
+  значения нормализуются в AMOLED); outline alpha из мокапа
+  (.12/.26); диагностика — в боковом меню, не в статус-баре;
+  ctx-pill — в TopBar (65% amber / 85% red). Контракт: typed
+  `bridge.overflow` (strip-first сохранён, F1/F2/F8 целы),
+  типизированные `details` (Option+skip_serializing_if,
+  applied/failed раздельно, без deny_unknown_fields; git и
+  write-xd отложены как json! с обоснованием), non-object
+  details не дропаются в TimelineProjector, TurnSummary
+  авторитетен в движке (backend verbatim при status != "open",
+  локальный fallback только для legacy). Ревьюеры:
+  `AcceptableWildfowl` PASS-WITH-NITS (срез C), `FreshPuma`
+  PASS-WITH-NITS (срез A), `SpatialLemming` PASS-WITH-NITS
+  (срез B); все P3-находки применены. Следующий шаг — Блок 4
+  (ArtifactStore + InternalUrlRouter, затем web_fetch/find/
+  skills/memory/settings.catalog) изолированными агентами;
+  PR 4.4 (qjs + hooks.json) остаётся на стопе до Security Gate.

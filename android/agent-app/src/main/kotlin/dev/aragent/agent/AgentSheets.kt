@@ -741,7 +741,7 @@ internal fun AskCard(
                 // flag reset must not leave the tab on a neighbor.
                 val offsets = questionOffsets
                 if (offsets.size == ask.questions.size) {
-                    val current = offsets.indexOfLast { questionListState.value + 8 >= it }.coerceAtLeast(0)
+                    val current = offsets.indexOfLast { questionListState.value + ASK_TAB_SYNC_SLACK_PX >= it }.coerceAtLeast(0)
                     // Keep the tapped tab when the column could not
                     // scroll far enough (short trailing question).
                     if (current != activeQuestionIndex &&
