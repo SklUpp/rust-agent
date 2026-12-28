@@ -121,6 +121,8 @@ class ProtocolEventDecoderTest {
         val bridge = overflow as AgentEvent.BridgeOverflow
         assertEquals(3L, bridge.dropped)
         assertEquals(123L, bridge.ts)
+        // A fieldless overflow marker fails strict decode (fields required).
+        assertNull(decodeAgentEvent(obj("""{"type":"bridge.overflow"}""")))
     }
 
     @Test
