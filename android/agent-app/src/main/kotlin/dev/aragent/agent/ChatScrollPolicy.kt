@@ -43,19 +43,22 @@ internal fun resolveFollowState(
     interacting: Boolean = false,
     stickEnter: Boolean = false,
     previous: FollowState = FollowState.PINNED_FOLLOW,
-): FollowState {
-    if (explicitPin) return FollowState.PINNED_FOLLOW
-    if (interacting) return FollowState.USER_INTERACTING
-    if (current == FollowState.USER_INTERACTING) {
+): FollowState = when {
+    explicitPin -> FollowState.PINNED_FOLLOW
+    interacting -> FollowState.USER_INTERACTING
+    current == FollowState.USER_INTERACTING -> {
         val restored = previous.takeIf { it != FollowState.USER_INTERACTING }
             ?: FollowState.PINNED_FOLLOW
-        if (restored == FollowState.PINNED_FOLLOW) return FollowState.PINNED_FOLLOW
-        return if (atEnd || stickEnter) FollowState.PINNED_FOLLOW else restored
+        if (restored == FollowState.PINNED_FOLLOW || atEnd || stickEnter) {
+            FollowState.PINNED_FOLLOW
+        } else {
+            restored
+        }
     }
-    if (current == FollowState.PINNED_FOLLOW) {
-        return if (gestureUp) FollowState.USER_INSPECTING else FollowState.PINNED_FOLLOW
+    current == FollowState.PINNED_FOLLOW -> {
+        if (gestureUp) FollowState.USER_INSPECTING else FollowState.PINNED_FOLLOW
     }
-    return if (atEnd || stickEnter) FollowState.PINNED_FOLLOW else FollowState.USER_INSPECTING
+    else -> if (atEnd || stickEnter) FollowState.PINNED_FOLLOW else FollowState.USER_INSPECTING
 }
 
 /** One layout snapshot for the follow machine and jump-pill decisions
@@ -130,11 +133,11 @@ internal fun shouldShowJumpToLatest(
     totalItemsCount: Int,
     isScrollInProgress: Boolean = false,
     previouslyShown: Boolean = false,
-): Boolean {
-    if (totalItemsCount <= 0 || thresholdPx <= 0f) return false
-    if (followState == FollowState.PINNED_FOLLOW) return false
-    if (isScrollInProgress) return previouslyShown
-    return distanceFromEndPx > thresholdPx
+): Boolean = when {
+    totalItemsCount <= 0 || thresholdPx <= 0f -> false
+    followState == FollowState.PINNED_FOLLOW -> false
+    isScrollInProgress -> previouslyShown
+    else -> distanceFromEndPx > thresholdPx
 }
 
 /**

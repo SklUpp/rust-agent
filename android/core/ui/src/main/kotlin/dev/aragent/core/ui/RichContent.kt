@@ -44,11 +44,29 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
+/** Wraps [content] in a [SelectionContainer] when [selectable], else
+ *  renders it bare. The chat feed passes selectable=false where a
+ *  whole-card long-press owns the gesture (message menu), so text
+ *  selection does not race the menu; selection stays in the sheet. */
+@Composable
+private fun MaybeSelectableContainer(
+    selectable: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    if (selectable) {
+        SelectionContainer(modifier = modifier, content = content)
+    } else {
+        Box(modifier = modifier) { content() }
+    }
+}
+
 @Composable
 fun MarkdownText(
     text: String,
     modifier: Modifier = Modifier,
     blockLimit: Int = Int.MAX_VALUE,
+    selectable: Boolean = true,
     onTruncated: (Boolean) -> Unit = {},
 ) {
     val blocks = remember(text) { parseMarkdownBlocksCached(text) }
@@ -80,7 +98,8 @@ fun MarkdownText(
                         2 -> MaterialTheme.typography.titleMedium
                         else -> MaterialTheme.typography.titleSmall
                     }
-                    SelectionContainer(
+                    MaybeSelectableContainer(
+                        selectable = selectable,
                         modifier = Modifier.padding(
                             top = if (index > 0) LocalAragentSpacingTokens.current.sm else 0.dp,
                         ),
@@ -102,7 +121,7 @@ fun MarkdownText(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
                         )
-                        SelectionContainer(modifier = Modifier.weight(1f)) {
+                        MaybeSelectableContainer(selectable = selectable, modifier = Modifier.weight(1f)) {
                             Text(
                                 text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, fontWeightAdjustment),
                                 style = MaterialTheme.typography.bodyMedium,
@@ -111,7 +130,7 @@ fun MarkdownText(
                     }
                 }
                 is MarkdownBlock.Paragraph -> {
-                    SelectionContainer {
+                    MaybeSelectableContainer(selectable = selectable) {
                         Text(
                             text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, fontWeightAdjustment),
                             style = MaterialTheme.typography.bodyMedium,
@@ -122,6 +141,7 @@ fun MarkdownText(
                     CodeBlockCard(
                         code = block.code,
                         language = block.language,
+                        selectable = selectable,
                     )
                 }
                 is MarkdownBlock.Blockquote -> {
@@ -138,7 +158,7 @@ fun MarkdownText(
                                 verticalInset = 0.dp,
                                 rounded = false,
                             )
-                            SelectionContainer {
+                            MaybeSelectableContainer(selectable = selectable) {
                                 Text(
                                     text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, fontWeightAdjustment),
                                     style = MaterialTheme.typography.bodyMedium,
@@ -154,6 +174,7 @@ fun MarkdownText(
                         table = block,
                         inlineCodeBg = inlineCodeBg,
                         inlineCodeFg = inlineCodeFg,
+                        selectable = selectable,
                     )
                 }
                 MarkdownBlock.Divider -> {
@@ -172,6 +193,7 @@ private fun TableBlock(
     table: MarkdownBlock.Table,
     inlineCodeBg: androidx.compose.ui.graphics.Color,
     inlineCodeFg: androidx.compose.ui.graphics.Color,
+    selectable: Boolean = true,
 ) {
     val borderColor = MaterialTheme.colorScheme.outlineVariant
     val headerColor = MaterialTheme.colorScheme.surfaceContainerHighest
@@ -217,7 +239,7 @@ private fun TableBlock(
                 }
             }
             HorizontalDivider(color = borderColor.copy(alpha = AragentAlpha.alpha60))
-            SelectionContainer {
+            MaybeSelectableContainer(selectable = selectable) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -462,6 +484,7 @@ fun CodeBlockCard(
     code: String,
     language: String = "",
     modifier: Modifier = Modifier,
+    selectable: Boolean = true,
 ) {
     // Language label is intentionally not rendered (prototype reserves the
     // left side for future language icons); header keeps Wrap + Copy at end.
@@ -476,7 +499,7 @@ fun CodeBlockCard(
         modifier = modifier.fillMaxWidth(),
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
-            SelectionContainer {
+            MaybeSelectableContainer(selectable = selectable) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()

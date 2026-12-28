@@ -1,5 +1,18 @@
 package dev.aragent.core.chatui
 
+/**
+ * Card archetype from the Chat UI Design System (§6): every tool maps to
+ * exactly one of the five body archetypes (`ToolSpec.archetype`), so new
+ * tools are described by spec data rather than new renderer branches.
+ */
+internal enum class ToolCardArchetype {
+    CodeOutput,
+    FilePreview,
+    DiffCard,
+    MatchList,
+    StructuredCard,
+}
+
 /** Card icon facet: mapped to a concrete `ImageVector` only by
  *  [toolIconFor] in ChatToolCards, so this file stays Compose-free. */
 internal enum class ToolIconKind { Terminal, Description, Edit, Todo, Search, Code, Chat, Build }
@@ -20,6 +33,7 @@ internal enum class ToolFailureTarget { Collapsed, RawArgs, Todo }
  *  keeps its own per-tool `when`s (Slice A migrates classification only). */
 internal data class ToolSpec(
     val iconKind: ToolIconKind,
+    val archetype: ToolCardArchetype,
     val bodyKind: ToolBodyKind = ToolBodyKind.Standard,
     val commandMode: ToolCommandMode = ToolCommandMode.None,
     val digestBucket: ToolDigestBucket = ToolDigestBucket.None,
@@ -51,7 +65,38 @@ internal data class ToolSpec(
             (!running && failureTarget == ToolFailureTarget.Collapsed)
 }
 
-/** Pure exact-name (lowercased, full name) classification table,
+/**
+ * ## Contract: ToolDetails (Rust → Kotlin), chat-ui-design-system §7
+ *
+ * The engine producer MUST emit these fields in `details` where
+ * applicable (camelCase or snake_case aliases are normalized by
+ * `ToolPresentation`):
+ *
+ * ```json
+ * {
+ *   "files": ["..."],
+ *   "count": 0,
+ *   "count_unit": "matches",
+ *   "truncated": false,
+ *   "duration_ms": 0,
+ *   "exit_code": 0,
+ *   "staged": false,
+ *   "summary_badge": "optional short slot-3 text"
+ * }
+ * ```
+ *
+ * Semantics: `count` without `count_unit` is not rendered;
+ * `truncated=true` → slot 3 shows `N+`; `duration_ms` formats through the
+ * shared duration formatter (`131ms`, `2.3s`); `summary_badge` is the
+ * only channel for custom slot-3 text and Presentation never invents one
+ * from raw output. Duplicate coalescing lives in Presentation/projector,
+ * never in renderers. A new tool is done only with: (1) an archetype in
+ * this registry, (2) ToolDetails fields per this contract or an explicit
+ * refusal, (3) slot 2/3 per §6, (4) presentation tests
+ * (collapsed/expanded/running/error), (5) an icon from `AragentIcons`,
+ * (6) zero new `if (canonical == ...)` branches in ChatToolCards.
+ */
+/* Pure exact-name (lowercased, full name) classification table,
  *  with the shared [toolIdentity] normalization applied first:
  *  xd:// resolution devices (`xd://resolve`/`xd://reject` as name
  *  or as a `write` path arg) dispatch as `write` — or
@@ -59,37 +104,43 @@ internal data class ToolSpec(
  *  xd:// name keeps its full name and misses every row, taking
  *  [fallback] exactly like any unknown tool. */
 internal object ToolRendererRegistry {
-    val fallback = ToolSpec(iconKind = ToolIconKind.Build)
+    val fallback = ToolSpec(iconKind = ToolIconKind.Build, archetype = ToolCardArchetype.StructuredCard)
 
     private val shellSpec = ToolSpec(
         iconKind = ToolIconKind.Terminal,
+        archetype = ToolCardArchetype.CodeOutput,
         commandMode = ToolCommandMode.Shell,
         digestBucket = ToolDigestBucket.Shell,
         showExpandedTarget = false,
     )
     private val readSpec = ToolSpec(
         iconKind = ToolIconKind.Description,
+        archetype = ToolCardArchetype.FilePreview,
         bodyKind = ToolBodyKind.Read,
         digestBucket = ToolDigestBucket.Read,
         showExpandedTarget = false,
     )
     private val editSpec = ToolSpec(
         iconKind = ToolIconKind.Edit,
+        archetype = ToolCardArchetype.DiffCard,
         bodyKind = ToolBodyKind.DiffEdit,
         digestBucket = ToolDigestBucket.Changed,
     )
     private val writeSpec = ToolSpec(
         iconKind = ToolIconKind.Edit,
+        archetype = ToolCardArchetype.DiffCard,
         digestBucket = ToolDigestBucket.Changed,
         payloadWrap = true,
     )
     private val astEditSpec = ToolSpec(
         iconKind = ToolIconKind.Edit,
+        archetype = ToolCardArchetype.DiffCard,
         bodyKind = ToolBodyKind.AstEdit,
         digestBucket = ToolDigestBucket.Changed,
     )
     private val searchListSpec = ToolSpec(
         iconKind = ToolIconKind.Search,
+        archetype = ToolCardArchetype.FilePreview,
         digestBucket = ToolDigestBucket.SearchContext,
         splitInJoiner = true,
         isListBody = true,
@@ -97,24 +148,28 @@ internal object ToolRendererRegistry {
     )
     private val grepSpec = ToolSpec(
         iconKind = ToolIconKind.Search,
+        archetype = ToolCardArchetype.FilePreview,
         digestBucket = ToolDigestBucket.Grep,
         splitInJoiner = true,
         showHeaderValueTokens = true,
     )
     private val evalSpec = ToolSpec(
         iconKind = ToolIconKind.Code,
+        archetype = ToolCardArchetype.CodeOutput,
         commandMode = ToolCommandMode.Eval,
         digestBucket = ToolDigestBucket.Eval,
         failureTarget = ToolFailureTarget.RawArgs,
     )
     private val todoSpec = ToolSpec(
         iconKind = ToolIconKind.Todo,
+        archetype = ToolCardArchetype.StructuredCard,
         bodyKind = ToolBodyKind.Todo,
         failureTarget = ToolFailureTarget.Todo,
         showExpandedTarget = false,
     )
     private val askSpec = ToolSpec(
         iconKind = ToolIconKind.Chat,
+        archetype = ToolCardArchetype.StructuredCard,
         bodyKind = ToolBodyKind.Ask,
         blankHeader = true,
         payloadMarkdown = false,
@@ -123,15 +178,18 @@ internal object ToolRendererRegistry {
     )
     private val webFetchSpec = ToolSpec(
         iconKind = ToolIconKind.Build,
+        archetype = ToolCardArchetype.FilePreview,
         showHeaderValueTokens = true,
     )
-    private val searchSpec = ToolSpec(iconKind = ToolIconKind.Search)
+    private val searchSpec = ToolSpec(iconKind = ToolIconKind.Search, archetype = ToolCardArchetype.FilePreview)
     private val thinkSpec = ToolSpec(
-        iconKind = ToolIconKind.Build,
+        iconKind = ToolIconKind.Edit,
+        archetype = ToolCardArchetype.StructuredCard,
         titleItalic = true,
     )
     private val findSpec = ToolSpec(
         iconKind = ToolIconKind.Build,
+        archetype = ToolCardArchetype.MatchList,
         isListBody = true,
     )
 
@@ -154,6 +212,10 @@ internal object ToolRendererRegistry {
         "think" to thinkSpec,
         "find" to findSpec,
     )
+
+    /** Canonical tool names with explicit registry specs (completeness
+     *  test surface for §6 archetype coverage). */
+    internal val canonicalNames: Set<String> get() = specs.keys
 
     fun specFor(name: String): ToolSpec = specFor(name, args = null)
 

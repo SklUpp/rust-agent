@@ -1,6 +1,7 @@
 package dev.aragent.core.ui
 
 import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -13,6 +14,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -194,6 +196,27 @@ private val LightExtended = AragentExtendedColors(
 val LocalStatusColors = staticCompositionLocalOf { DarkStatusColors }
 val LocalAragentColors = staticCompositionLocalOf { DarkExtended }
 val LocalAragentStripeColors = staticCompositionLocalOf { DarkStripeColors }
+
+/**
+ * System Reduce Motion flag (`Settings.Global.ANIMATOR_DURATION_SCALE == 0f`).
+ * Public so `:core:chat-ui` surfaces share the same motion gate; any read
+ * failure falls back to motion enabled (`false`).
+ */
+@Composable
+fun rememberReduceMotion(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        try {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ) == 0f
+        } catch (_: Exception) {
+            false
+        }
+    }
+}
 
 /** Named alpha steps for token colours; replaces ad-hoc `copy(alpha = …)` literals. */
 object AragentAlpha {

@@ -86,6 +86,16 @@
     <string name="tool_copy_changes">Copy changes</string>
     <string name="tool_copy_output">Copy output</string>
     <string name="tool_copy_input">Copy input</string>
+    <string name="tool_menu_open_full">Open full text</string>
+    <string name="full_text_copy">Copy text</string>
+    <string name="digest_collapse_group">Collapse (%1$d)</string>
+    <string name="message_copy_text">Copy text</string>
+    <string name="message_copy_markdown">Copy Markdown</string>
+    <string name="message_quote">Quote</string>
+    <string name="message_select_fragment">Select fragment</string>
+    <string name="message_select_close">Close selection</string>
+    <string name="message_rewind_here">Rewind here</string>
+    <string name="message_branch_here">Branch from here</string>
     <string name="tool_output_truncated">Output truncated</string>
     <string name="tool_copy_value">Copy value</string>
     <string name="tool_details">Details</string>
@@ -137,7 +147,7 @@
     <string name="tool_details_failed_at">failed @%1$d</string>
     <string name="tool_details_applied_count">applied %1$d</string>
     <string name="tool_details_failed_count">failed %1$d</string>
-    <string name="tool_header_limit">lim %1$d</string>
+
     <plurals name="tool_details_notes"><item quantity="one">%1$d note</item><item quantity="other">%1$d notes</item></plurals>
     <plurals name="tool_details_parse_errors"><item quantity="one">%1$d parse error</item><item quantity="other">%1$d parse errors</item></plurals>
     <plurals name="tool_details_replacements"><item quantity="one">%1$d replacement</item><item quantity="other">%1$d replacements</item></plurals>

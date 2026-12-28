@@ -338,10 +338,10 @@ class ToolPresentationTest {
     @Test
     fun xdToolDisplayNameHumanizesLastSegment() {
         // Resolution devices display as the actual call
-        // (`xd resolve` / `xd reject`): no literal xd:// or
+        // (`Apply AST` / `Discard AST`): no literal xd:// or
         // inherited Write/ApplyPatch label, no trailing colon.
-        assertEquals("xd resolve", toolDisplayName("xd://resolve"))
-        assertEquals("xd reject", toolDisplayName("xd://reject"))
+        assertEquals("Apply AST", toolDisplayName("xd://resolve"))
+        assertEquals("Discard AST", toolDisplayName("xd://reject"))
         assertEquals("Do thing", toolDisplayName("xd://demo_tools/do_thing"))
         assertEquals("Read", toolDisplayName("read"))
         assertEquals("Web search", toolDisplayName("web_search"))
@@ -354,8 +354,8 @@ class ToolPresentationTest {
         assertFalse(toolDisplayName("apply_patch").contains("_"))
         assertFalse(toolDisplayName("apply_patch").endsWith(":"))
         val p = presentation("xd://resolve", """{"path":"demo_tools.py"}""")
-        assertEquals("xd resolve", p.headerName)
-        assertEquals("xd resolve demo_tools.py", p.header)
+        assertEquals("Apply AST", p.headerName)
+        assertEquals("Apply AST demo_tools.py", p.header)
         assertFalse(p.header.contains("xd://"))
         assertFalse(p.collapsedInput.contains("xd://"))
     }
@@ -410,7 +410,7 @@ class ToolPresentationTest {
         // Eval language occupies the collapsed header segment (below),
         // so neither language nor title is repeated as a fact.
         assertEquals(
-            listOf("py"),
+            emptyList<String>(),
             presentation("eval", """{"language":"py","code":"x","title":"true"}""").factsLines,
         )
         assertEquals(
@@ -422,10 +422,10 @@ class ToolPresentationTest {
     @Test
     fun evalHeaderShowsLanguageNotTitle() {
         val titled = presentation("eval", """{"language":"py","code":"x","title":"Run checks"}""")
-        assertEquals("py", titled.collapsedInput)
-        assertEquals("py", titled.targetLine)
-        assertEquals(listOf("py"), titled.headerSegments)
-        assertEquals(listOf("py"), titled.factsLines)
+        assertEquals("", titled.collapsedInput)
+        assertEquals("", titled.targetLine)
+        assertEquals(emptyList<String>(), titled.headerSegments)
+        assertEquals(emptyList<String>(), titled.factsLines)
         assertEquals(
             setOf("language"),
             headerDeclaredArgKeys(
@@ -439,10 +439,10 @@ class ToolPresentationTest {
     @Test
     fun evalHeaderFallsBackToLanguageWithoutTitle() {
         val untitled = presentation("eval", """{"language":"py","code":"x"}""")
-        assertEquals("py", untitled.collapsedInput)
-        assertEquals("py", untitled.targetLine)
+        assertEquals("", untitled.collapsedInput)
+        assertEquals("", untitled.targetLine)
         val blankTitle = presentation("eval", """{"language":"py","code":"x","title":"   "}""")
-        assertEquals("py", blankTitle.collapsedInput)
+        assertEquals("", blankTitle.collapsedInput)
         // Blank collapsed input declares nothing; the language header
         // segment declares the language arg.
         assertEquals(
@@ -505,7 +505,7 @@ class ToolPresentationTest {
             """{"pattern":"foo","path":"src","case":true,"multiline":true,"context":2,"skip":0,"limit":50,"gitignore":false}""",
         )
         assertEquals(
-            listOf("!gi", "ctx 2", "≣", "lim 50"),
+            listOf("!gi", "ctx 2", "≣"),
             p.factsLines,
         )
         // case:true is the engine default (omitted); case:false is a fact.
@@ -519,11 +519,11 @@ class ToolPresentationTest {
     fun factsGlobAndAstGrepShowNonDefaultsOnlyPathLivesInTarget() {
         // `hidden` is suppressed entirely (jargon to users), true or false.
         assertEquals(
-            listOf("lim 5"),
+            emptyList<String>(),
             presentation("glob", """{"pattern":"*.kt","path":"src","hidden":true,"limit":5}""").factsLines,
         )
         assertEquals(
-            listOf("lim 5"),
+            emptyList<String>(),
             presentation("glob", """{"pattern":"*.kt","hidden":false,"limit":5}""").factsLines,
         )
         assertEquals(
@@ -551,7 +551,7 @@ class ToolPresentationTest {
             presentation("bash", """{"command":"ls","timeout":300}""").factsLines,
         )
         assertEquals(
-            listOf("⏱ 30s", "pty"),
+            listOf("pty"),
             presentation("bash", """{"command":"ls","timeout":30,"pty":true,"async":false}""").factsLines,
         )
     }
@@ -562,19 +562,19 @@ class ToolPresentationTest {
             "eval",
             """{"language":"py","code":"print(1)","title":"Cell","timeout":30,"reset":true}""",
         )
-        assertEquals(listOf("py", "reset"), p.factsLines)
-        assertEquals("py", p.collapsedInput)
+        assertEquals(listOf("↺"), p.factsLines)
+        assertEquals("", p.collapsedInput)
     }
 
     @Test
     fun factsWebSearchDedupesLimitAliasAndOmitsDefault() {
         assertEquals(
-            listOf("⏱ w", "lim 5"),
+            listOf("⏱ w"),
             presentation("web_search", """{"query":"q","recency":"week","limit":5,"num_search_results":9}""").factsLines,
         )
-        // Fallback alias renders as the single effective limit.
+        // Limit is never a slot-3 fact (neither alias).
         assertEquals(
-            listOf("lim 7"),
+            emptyList<String>(),
             presentation("web_search", """{"query":"q","num_search_results":7}""").factsLines,
         )
         assertEquals(
@@ -648,9 +648,9 @@ class ToolPresentationTest {
             """{"command":"ls","timeout":9999}""",
             detailsJson = """{"timeoutSeconds":3600,"requestedTimeoutSeconds":9999,"wallTimeMs":500}""",
         )
-        assertEquals(listOf("⏱ 3600s", "req 9999s", "500ms"), p.detailsFacts)
-        // Args timeout token (requested) is superseded by details (effective).
-        assertEquals(listOf("⏱ 3600s", "req 9999s", "500ms"), p.factsLines)
+        assertEquals(listOf("500ms"), p.detailsFacts)
+        // Timeout facts are suppressed; duration stays.
+        assertEquals(listOf("500ms"), p.factsLines)
     }
 
     @Test
@@ -660,7 +660,7 @@ class ToolPresentationTest {
             """{"command":"ls"}""",
             detailsJson = """{"timeoutDisabled":true,"exitCode":0}""",
         )
-        assertEquals(listOf("⏱ off"), disabled.detailsFacts)
+        assertEquals(emptyList<String>(), disabled.detailsFacts)
         val defaults = presentation(
             "bash",
             """{"command":"ls"}""",
@@ -677,13 +677,19 @@ class ToolPresentationTest {
             """{"language":"py","code":"x"}""",
             detailsJson = """{"exit_code":1,"timed_out":true,"stateless":false}""",
         )
-        assertEquals(listOf("exit 1", "timed out", "persistent"), p.detailsFacts)
+        assertEquals(emptyList<String>(), p.detailsFacts)
         val camel = presentation(
             "eval",
             """{"language":"py","code":"x"}""",
             detailsJson = """{"exitCode":4,"timedOut":true,"cancelled":true,"persistent":true}""",
         )
-        assertEquals(listOf("exit 4", "timed out", "cancelled", "persistent"), camel.detailsFacts)
+        assertEquals(emptyList<String>(), camel.detailsFacts)
+        val timed = presentation(
+            "eval",
+            """{"language":"py","code":"x"}""",
+            detailsJson = """{"wallTimeMs":1500}""",
+        )
+        assertEquals(listOf("1.5s"), timed.detailsFacts)
         // Default stateless / zero exit render nothing.
         val plain = presentation(
             "eval",
@@ -782,7 +788,7 @@ class ToolPresentationTest {
             replacements = { count -> "замен: $count" },
         )
         assertEquals(
-            listOf("выход 2", "время вышло", "отменено!", "⏱ 60 с!", "запрош 90 с"),
+            listOf("выход 2", "время вышло", "отменено!"),
             detailsFactsOf(
                 "bash",
                 """{"exitCode":2,"timedOut":true,"cancelled":true,"timeoutSeconds":60,"requestedTimeoutSeconds":90}""",
@@ -790,11 +796,11 @@ class ToolPresentationTest {
             ),
         )
         assertEquals(
-            listOf("⏱ выкл!"),
+            emptyList<String>(),
             detailsFactsOf("bash", """{"timeoutDisabled":true}""", labels),
         )
         assertEquals(
-            listOf("выход 1", "время вышло", "отменено!", "постоянный!"),
+            emptyList<String>(),
             detailsFactsOf(
                 "eval",
                 """{"exitCode":1,"timedOut":true,"cancelled":true,"persistent":true}""",
@@ -827,7 +833,7 @@ class ToolPresentationTest {
             factsLabels = labels,
         )
         assertEquals(
-            listOf("выход 2", "время вышло", "отменено!", "⏱ 60 с!", "запрош 90 с"),
+            listOf("выход 2", "время вышло", "отменено!"),
             p.detailsFacts,
         )
         assertTrue(p.factsLines.none { it.startsWith("exit ") || it == "timed out" || it == "cancelled" })
@@ -888,15 +894,14 @@ class ToolPresentationTest {
     }
 
     @Test
-    fun limitFactUsesInjectedLocalizedLabel() {
+    fun globLimitFactIsNeverRendered() {
         val p = buildToolPresentation(
             ToolRun(
                 id = "g1", name = "glob", running = false,
                 args = """{"pattern":"*.kt","limit":5}""",
             ),
-            limitLabel = { count -> "лимит $count" },
         )
-        assertEquals(listOf("лимит 5"), p.factsLines)
+        assertEquals(emptyList<String>(), p.factsLines)
     }
 
     @Test
@@ -1095,7 +1100,7 @@ class ToolPresentationTest {
         val p = presentation("grep", """{"pattern":"foo","path":"src"}""", output = output)
         // Header still surfaces the skipped count derived from the raw trailer
         // (2 unreadable + 2 missing paths).
-        assertEquals(listOf("foo in src", "1 match", "4 skipped"), p.headerSegments)
+        assertEquals(listOf("foo in src", "1", "4 skipped"), p.headerSegments)
         assertEquals(emptyList<String>(), p.grepTrailer)
         assertEquals("└─ src/a.kt\n   1: foo", p.primaryText)
         // No-match variants: technical notices only -> empty body.
@@ -1216,8 +1221,8 @@ class ToolPresentationTest {
             """{"pattern":"foo","path":"src"}""",
             output = "src/a.kt:1: foo\n[2 file(s) skipped: unreadable]",
         )
-        assertEquals(listOf("foo in src", "1 match", "2 skipped"), skipped.headerSegments)
-        assertEquals("Grep foo in src 1 match 2 skipped", skipped.header)
+        assertEquals(listOf("foo in src", "1", "2 skipped"), skipped.headerSegments)
+        assertEquals("Grep foo in src 1 2 skipped", skipped.header)
     }
 
     @Test
@@ -1404,9 +1409,9 @@ class ToolPresentationTest {
             collapsedInput = "x.kt",
             targetLine = "x.kt",
             outputText = "",
-            readFilesLabel = { count -> "$count файлов" },
+            readLineCount = 13,
         )
-        assertEquals(listOf("(1 файлов)"), read.segments)
+        assertEquals(listOf("x.kt", "13L"), read.segments)
         val grep = headerPartsPresentation(
             toolName = "grep",
             displayName = "Grep",
@@ -1416,9 +1421,8 @@ class ToolPresentationTest {
             targetLine = "",
             outputText = "",
             grepMatchCount = 3,
-            grepMatchesLabel = { count -> "$count совпадений" },
         )
-        assertEquals(listOf("3 совпадений"), grep.segments)
+        assertEquals(listOf("3"), grep.segments)
     }
 
     @Test
@@ -1804,18 +1808,18 @@ class ToolPresentationTest {
         assertEquals(listOf("src/Foo.kt"), edit.headerSegments)
         assertEquals(" ", edit.headerFirstJoiner)
         assertEquals("Edit src/Foo.kt +1/-1", edit.header)
-        // read: header carries only the file count (no path)
+        // read single: path + line count; multi: [doc] N
         val read1 = presentation("read", """{"path":"src/Foo.kt"}""", output = "content")
         assertEquals("Read", read1.headerName)
-        assertEquals(listOf("(1 file)"), read1.headerSegments)
-        assertEquals("Read (1 file)", read1.header)
+        assertEquals(listOf("src/Foo.kt", "1L"), read1.headerSegments)
+        assertEquals("Read src/Foo.kt 1L", read1.header)
         val read2 = presentation("read", """{"files":["a.kt","b.kt"]}""", output = "content")
-        assertEquals(listOf("(2 files)"), read2.headerSegments)
-        // glob segments with and without matched count
+        assertEquals(listOf("[doc] 2"), read2.headerSegments)
+        // glob: target in slot 2, count in slot 3
         val glob = presentation("glob", """{"pattern":"*.kt","path":"src"}""", output = "a.kt\nb.kt\n")
         assertEquals("Glob", glob.headerName)
-        assertEquals(listOf("*.kt", "2", "src"), glob.headerSegments)
-        assertEquals("Glob *.kt 2 src", glob.header)
+        assertEquals(listOf("*.kt in src", "2"), glob.headerSegments)
+        assertEquals("Glob *.kt in src 2", glob.header)
         val globNoCount = presentation("glob", """{"pattern":"*.kt"}""")
         assertEquals(listOf("*.kt"), globNoCount.headerSegments)
         // bash, no pipe
@@ -1831,12 +1835,17 @@ class ToolPresentationTest {
         val astGrep = presentation("ast_grep", """{"pat":"x","path":"src"}""")
         assertEquals("AST grep", astGrep.headerName)
         assertEquals(listOf("x in src"), astGrep.headerSegments)
-        // eval language only (generated title never reaches the header)
-        assertEquals(listOf("py"), presentation("eval", """{"language":"py","title":"Run checks","code":"x"}""").headerSegments)
-        assertEquals(listOf("py"), presentation("eval", """{"language":"py","code":"x"}""").headerSegments)
-        // think name only; web_search query
+        // eval: default py is hidden; non-default language lives in slot 3 facts
+        assertEquals(
+            emptyList<String>(),
+            presentation("eval", """{"language":"py","title":"Run checks","code":"x"}""").headerSegments,
+        )
+        assertEquals(emptyList<String>(), presentation("eval", """{"language":"py","code":"x"}""").headerSegments)
+        assertEquals(emptyList<String>(), presentation("eval", """{"language":"js","code":"x"}""").headerSegments)
+        assertEquals(listOf("js"), presentation("eval", """{"language":"js","code":"x"}""").factsLines)
+        // Note name only; web_search query
         val think = presentation("think", """{"thoughts":"hi"}""", output = "hi")
-        assertEquals("Think", think.headerName)
+        assertEquals("Note", think.headerName)
         assertEquals(emptyList<String>(), think.headerSegments)
         assertEquals(listOf("kotlin coroutines"), presentation("web_search", """{"query":"kotlin coroutines"}""").headerSegments)
         // todo current item

@@ -73,24 +73,21 @@ class BlockContainersTest {
     }
 
     @Test
-    fun viewerPaddingReservesShrunkBadgeOnlyWithViewer() {
+    fun viewerBadgeIs14IconIn26BadgeInside48TouchTarget() {
+        assertEquals(14.dp, AragentDimensTokens.iconSm)
+        assertEquals(6.dp, BlockViewerBadgePadding)
         val badge = blockViewerBadgeSize(AragentDimensTokens.iconSm, BlockViewerBadgePadding)
-        assertEquals(22.dp, badge)
-        val touchSize = AragentDimensTokens.touchTarget
-        assertEquals(
-            (touchSize - badge) / 2 + badge + BlockViewerBadgeGap,
-            blockViewerEndPadding(
-                hasViewer = true, badgeSize = badge,
-                gap = BlockViewerBadgeGap, touchSize = touchSize,
-            ),
-        )
-        assertEquals(
-            0.dp,
-            blockViewerEndPadding(
-                hasViewer = false, badgeSize = badge,
-                gap = BlockViewerBadgeGap, touchSize = touchSize,
-            ),
-        )
+        assertEquals(26.dp, badge)
+        assertEquals(48.dp, AragentDimensTokens.touchTarget)
+        assertTrue(badge < AragentDimensTokens.touchTarget)
+    }
+
+    @Test
+    fun previewHeightUsesTwelveLinesThenFallbacks() {
+        assertEquals(12 * 20f * 1f, blockPreviewHeightDp(20f, 14f, 1f).value, 0.001f)
+        assertEquals(12 * 20f * 1.25f, blockPreviewHeightDp(20f, 14f, 1.25f).value, 0.001f)
+        assertEquals(12 * 14f * 1.35f, blockPreviewHeightDp(0f, 14f, 1f).value, 0.001f)
+        assertEquals(180.dp, blockPreviewHeightDp(0f, 0f, 1f))
     }
 
     @Test

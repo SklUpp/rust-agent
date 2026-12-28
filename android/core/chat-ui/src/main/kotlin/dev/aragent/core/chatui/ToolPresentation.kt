@@ -15,6 +15,15 @@ import kotlinx.serialization.json.JsonPrimitive
 /** Char budget for the single collapsed input line (variant A). */
 private const val COLLAPSED_INPUT_MAX_CHARS = 52
 
+/** Grep header limit: the engine default `limit` and the `N+` cap agree. */
+private const val GREP_HEADER_LIMIT_CAP = 100
+
+/** AST grep header `N+` cap when `limitReached` details are absent. */
+private const val AST_GREP_HEADER_LIMIT = 50
+
+/** Eval duration facts (slot 3 + fallback) show only above this wall time. */
+private const val EVAL_DURATION_FACT_MIN_MS = 200L
+
 /**
  * Middle-truncate [text] to at most [maxChars]: head ~60% + `…` + tail ~40%
  * (OMP middle-truncation principle, edit/renderer.ts:243-256). For
@@ -516,6 +525,9 @@ internal data class ToolPresentation(
      *  `files`/`paths`/`path` (see [readTargetsOf]); empty for
      *  non-read tools. Header count and expanded list read this. */
     val readTargets: List<String> = emptyList(),
+    /** Content line count for a single-file read (slot-3 `NL` label);
+     *  null for multi-file reads, non-read tools, or empty output. */
+    val readLineCount: Int? = null,
     /** Per-file edit rows for multi-file edits / ast_edit (see
      *  [editFilesOf]); empty for single-file edits and other tools,
      *  where the card synthesizes one row from [collapsedInput]. */
@@ -625,12 +637,38 @@ internal fun xdDeviceOfPath(path: String?): XdDevice? = when (path?.trim()?.lowe
     else -> null
 }
 
-/** Display label for an xd resolution device, matching the actual
- *  call (`xd resolve` applies with applied paths as target;
- *  `xd reject` shows no target/status). */
+/** Display label for an xd resolution device (§6): `xd://resolve`
+ *  renders as `Apply AST`, `xd://reject` as `Discard AST`, matching
+ *  the actual call semantics rather than the raw device path. */
 internal fun xdDeviceDisplayName(device: XdDevice): String = when (device) {
-    XdDevice.Resolve -> "xd resolve"
-    XdDevice.Reject -> "xd reject"
+    XdDevice.Resolve -> "Apply AST"
+    XdDevice.Reject -> "Discard AST"
+}
+
+/** Whether an eval language is the default Python runner (`py`/`python`,
+ *  case-insensitive); default languages are never rendered as facts or
+ *  header segments (§6). */
+internal fun isDefaultEvalLanguage(language: String?): Boolean =
+    language?.trim()?.lowercase() in setOf("py", "python")
+
+/** Compact line-count label (`13L`). */
+internal fun lineCountLabel(count: Int): String = "${count}L"
+
+/** Copy-output noise filter: drops a leading `ok` line and the
+ *  leading `Note:` notice block (engine notices before real content),
+ *  trimming outer blank lines. `Note:` lines inside real content
+ *  (file/code text) are preserved. */
+internal fun stripOutputNoise(text: String): String {
+    val lines = text.split('\n')
+    var start = 0
+    while (start < lines.size && lines[start].isBlank()) start++
+    if (start < lines.size && lines[start].trim().equals("ok", ignoreCase = true)) start++
+    while (start < lines.size && lines[start].trimStart().startsWith("Note:")) start++
+    return lines
+        .subList(start, lines.size)
+        .dropWhile { it.isBlank() }
+        .dropLastWhile { it.isBlank() }
+        .joinToString("\n")
 }
 
 /**
@@ -742,12 +780,9 @@ internal fun xdCollapsedInput(
 
 internal fun buildToolPresentation(
     tool: ToolRun,
-    readFilesLabel: (Int) -> String = { count -> if (count == 1) "1 file" else "$count files" },
-    grepMatchesLabel: (Int) -> String = { count -> if (count == 1) "1 match" else "$count matches" },
     grepSkippedLabel: (Int) -> String = { count -> "$count skipped" },
     customAnswerLabel: (String) -> String = { text -> "✓ Custom answer: $text" },
     factsLabels: DetailsFactsLabels = DetailsFactsLabels.Default,
-    limitLabel: (Int) -> String = { count -> "lim $count" },
 ): ToolPresentation {
     val args = parseToolArgs(tool.args)
     // Details JSON is parsed exactly once here; every projection
@@ -966,6 +1001,11 @@ internal fun buildToolPresentation(
     } else {
         emptyList()
     }
+    val readLineCount = if (toolName == "read" && readTargets.size <= 1 && outputText.isNotBlank()) {
+        splitVerbatimLines(singleDiffPrimaryText).size.takeIf { it > 0 }
+    } else {
+        null
+    }
     val editFiles = editFilesOf(tool, args, allDiffLines, detailsRoot)
     val writeFiles = parsedWriteFiles.ifEmpty {
         if (toolName == "write" && xdDevice != XdDevice.Reject) {
@@ -987,14 +1027,16 @@ internal fun buildToolPresentation(
     } else {
         ""
     }
-    val detFacts = detailsFactsOf(toolName, detailsRoot, factsLabels, args)
+    val detFacts = detailsFactsOf(toolName, detailsRoot, factsLabels, args).let { facts ->
+        val fallback = toolDurationFallbackFact(toolName, tool.durationMs, facts)
+        if (fallback == null) facts else facts + fallback
+    }
     val factsLines = mergeFacts(
         factsPresentation(
             toolName = toolName,
             args = args,
             collapsedInput = collapsedInput,
             detailsRoot = detailsRoot,
-            limitLabel = limitLabel,
         ),
         detFacts,
     )
@@ -1005,20 +1047,26 @@ internal fun buildToolPresentation(
     val displayName = xdDevice?.let { xdDeviceDisplayName(it) } ?: toolDisplayName(toolName)
     val grepParsed = if (toolName == "grep") grepGroupsOf(outputText) else null
     val astGrepParsed = if (toolName == "ast_grep") astGrepGroupsOf(outputText) else null
-    val headerParts = headerPartsPresentation(
-        toolName = toolName,
-        displayName = displayName,
-        args = args,
-        tool = tool,
-        collapsedInput = collapsedInput,
-        targetLine = targetLine,
-        outputText = outputText,
-        grepMatchCount = grepParsed?.groups?.sumOf { it.matches.size } ?: 0,
-        readFilesLabel = readFilesLabel,
-        grepMatchesLabel = grepMatchesLabel,
-        grepSkippedLabel = grepSkippedLabel,
-        readTargets = readTargets,
-        writeFiles = writeFiles,
+    val grepMatchCountForHeader = grepParsed?.groups?.sumOf { it.matches.size }
+        ?: astGrepParsed?.groups?.sumOf { it.matches.size }
+        ?: 0
+    val headerParts = applyDetailsSummaryBadge(
+        headerPartsPresentation(
+            toolName = toolName,
+            displayName = displayName,
+            args = args,
+            tool = tool,
+            collapsedInput = collapsedInput,
+            targetLine = targetLine,
+            outputText = outputText,
+            grepMatchCount = grepMatchCountForHeader,
+            grepSkippedLabel = grepSkippedLabel,
+            readTargets = readTargets,
+            writeFiles = writeFiles,
+            detailsRoot = detailsRoot,
+            readLineCount = readLineCount,
+        ),
+        detailsRoot,
     )
     val diffSuffix = formatDiffStatsSuffix(allDiffLines)
     val header = renderHeaderPlain(headerParts.name, headerParts.segments, headerParts.firstJoiner) +
@@ -1058,6 +1106,7 @@ internal fun buildToolPresentation(
         fullCommand = fullCommand,
         readBodyLine = readBodyLine,
         readTargets = readTargets,
+        readLineCount = readLineCount,
         editFiles = editFiles,
         writeFiles = writeFiles,
         askAnswers = askAnswers,
@@ -1118,6 +1167,9 @@ internal fun toolDisplayName(toolName: String): String {
         return when (lowered) {
             "ast_grep" -> "AST grep"
             "ast_edit" -> "AST edit"
+            "think" -> "Note"
+            "xd-resolve" -> "Apply AST"
+            "xd-reject" -> "Discard AST"
             else -> lowered.replace('_', ' ').replaceFirstChar { it.uppercase() }
         }
     }
@@ -1158,6 +1210,25 @@ internal data class HeaderParts(
         segments.mapIndexed { index, text -> HeaderToken(text, kinds.getOrElse(index) { HeaderTokenKind.Value }) }
 }
 
+/** §7 ToolDetails `summary_badge`: the only custom slot-3 result channel;
+ *  replaces the last Meta segment (or appends when none exists). */
+private fun applyDetailsSummaryBadge(parts: HeaderParts, detailsRoot: JsonValue.Obj?): HeaderParts {
+    val badge = (detailsRoot?.entries?.get("summary_badge") ?: detailsRoot?.entries?.get("summaryBadge"))
+        ?.let { (it as? JsonValue.Str)?.value?.trim() }
+        ?.takeIf { it.isNotEmpty() }
+        ?: return parts
+    val tokens = parts.tokens()
+    val metaIndex = tokens.indexOfLast { it.kind == HeaderTokenKind.Meta }
+    val updated = if (metaIndex >= 0) {
+        tokens.mapIndexed { index, token ->
+            if (index == metaIndex) HeaderToken(badge, HeaderTokenKind.Meta) else token
+        }
+    } else {
+        tokens + HeaderToken(badge, HeaderTokenKind.Meta)
+    }
+    return parts.copy(segments = updated.map { it.text }, kinds = updated.map { it.kind })
+}
+
 /** Plain rendering of header parts (no diff suffix, no facts): segments
  *  separated by single spaces (OMP grammar, no pipe joiner). */
 internal fun renderHeaderPlain(name: String, segments: List<String>, firstJoiner: String): String =
@@ -1176,12 +1247,17 @@ internal fun headerPartsPresentation(
     targetLine: String,
     outputText: String,
     grepMatchCount: Int = 0,
-    readFilesLabel: (Int) -> String = { count -> if (count == 1) "1 file" else "$count files" },
-    grepMatchesLabel: (Int) -> String = { count -> if (count == 1) "1 match" else "$count matches" },
     grepSkippedLabel: (Int) -> String = { count -> "$count skipped" },
     readTargets: List<String> = emptyList(),
     writeFiles: List<WriteFileDisplay> = emptyList(),
+    detailsRoot: JsonValue.Obj? = null,
+    readLineCount: Int? = null,
 ): HeaderParts {
+    fun intArg(key: String, default: Int): Int = when (val value = args?.get(key)) {
+        is JsonValue.Scalar -> value.value.trim().toIntOrNull() ?: default
+        is JsonValue.Str -> value.value.trim().toIntOrNull() ?: default
+        else -> default
+    }
     fun named(segments: List<String>, firstJoiner: String = " "): HeaderParts =
         if (segments.isEmpty()) HeaderParts(displayName) else HeaderParts(displayName, segments, firstJoiner)
     fun namedTokens(tokens: List<HeaderToken>): HeaderParts =
@@ -1217,7 +1293,7 @@ internal fun headerPartsPresentation(
             when {
                 files.size > 1 -> HeaderParts(
                     displayName,
-                    listOf(readFilesLabel(files.size)),
+                    listOf("[doc] ${files.size}"),
                     " ",
                     listOf(HeaderTokenKind.Meta),
                 )
@@ -1236,19 +1312,42 @@ internal fun headerPartsPresentation(
                 ?: (args?.get("files") as? JsonValue.Arr)?.items?.size
                 ?: (args?.get("paths") as? JsonValue.Arr)?.items?.size
             val count = files ?: if (collapsedInput.isNotBlank() || targetLine.isNotBlank()) 1 else 0
-            if (count > 0) {
-                namedTokens(listOf(HeaderToken("(${readFilesLabel(count)})", HeaderTokenKind.Meta)))
-            } else {
-                HeaderParts(displayName)
+            when {
+                count > 1 -> HeaderParts(displayName, listOf("[doc] $count"), " ", listOf(HeaderTokenKind.Meta))
+                count == 1 -> {
+                    val target = blank(readTargets.firstOrNull())
+                        ?: blank(collapsedInput)
+                        ?: blank(targetLine.substringBefore("; "))
+                    namedTokens(
+                        listOfNotNull(
+                            target?.let { HeaderToken(it, HeaderTokenKind.Value) },
+                            readLineCount?.takeIf { it > 0 }?.let {
+                                HeaderToken(lineCountLabel(it), HeaderTokenKind.Meta)
+                            },
+                        ),
+                    )
+                }
+                else -> HeaderParts(displayName)
             }
         }
         "glob" -> {
             val count = splitVerbatimLines(outputText).count { it.isNotBlank() && it.trim() != "No files found matching pattern" }
+            val limit = intArg("limit", 200).coerceIn(1, 200)
+            val atLimit = count > 0 && count >= limit
+            val pattern = blank(verbatimStringArg(args, "pattern")) ?: blank(collapsedInput)
+            val path = relPath(verbatimStringArg(args, "path", "file_path", "file", "filename"))
+            val target = when {
+                path != null && pattern != null && pattern != "**/*" -> "$pattern in $path"
+                path != null -> path
+                pattern != null && pattern != "**/*" -> pattern
+                else -> null
+            }
             namedTokens(
                 listOfNotNull(
-                    (blank(verbatimStringArg(args, "pattern")) ?: blank(collapsedInput))?.let { HeaderToken(it, HeaderTokenKind.Value) },
-                    count.takeIf { it > 0 }?.toString()?.let { HeaderToken(it, HeaderTokenKind.Meta) },
-                    relPath(verbatimStringArg(args, "path", "file_path", "file", "filename"))?.let { HeaderToken(it, HeaderTokenKind.Value) },
+                    target?.let { HeaderToken(it, HeaderTokenKind.Value) },
+                    count.takeIf { it > 0 }?.let {
+                        HeaderToken("$it${if (atLimit) "+" else ""}", HeaderTokenKind.Meta)
+                    },
                 ),
             )
         }
@@ -1265,9 +1364,17 @@ internal fun headerPartsPresentation(
                     else -> pattern ?: path
                 },
             )
+            val limit = intArg("limit", GREP_HEADER_LIMIT_CAP).coerceIn(1, GREP_HEADER_LIMIT_CAP)
+            val limitReached = detailsRoot?.boolFieldOf("limitReached", "limit_reached", "truncated") == true ||
+                (grepMatchCount > 0 && grepMatchCount >= limit)
+            val effectiveCount = detailsRoot?.longFieldOf("matches", "match_count", "matchCount")
+                ?.toInt()?.takeIf { it >= 0 } ?: grepMatchCount
+            val showCount = effectiveCount > 0 || grepMatchCount > 0 ||
+                outputText.contains("No matches found", ignoreCase = true)
+            val countText = if (showCount) "$effectiveCount${if (limitReached) "+" else ""}" else null
             namedTokens(
                 head.map { HeaderToken(it, HeaderTokenKind.Value) } + listOfNotNull(
-                    grepMatchCount.takeIf { it > 0 }?.let { HeaderToken(grepMatchesLabel(it), HeaderTokenKind.Meta) },
+                    countText?.let { HeaderToken(it, HeaderTokenKind.Meta) },
                     grepSkippedCount(outputText).takeIf { it > 0 }?.let { HeaderToken(grepSkippedLabel(it), HeaderTokenKind.Meta) },
                 ),
             )
@@ -1279,24 +1386,68 @@ internal fun headerPartsPresentation(
                 pattern != null && path != null -> "$pattern in $path"
                 else -> pattern ?: path
             }
-            namedTokens(listOfNotNull(combined?.let { HeaderToken(it, HeaderTokenKind.Value) }))
+            val limitReached = detailsRoot?.boolFieldOf("limitReached", "limit_reached", "truncated") == true ||
+                (grepMatchCount > 0 && grepMatchCount >= AST_GREP_HEADER_LIMIT)
+            val effectiveCount = detailsRoot?.longFieldOf("matches", "match_count", "matchCount")
+                ?.toInt()?.takeIf { it >= 0 } ?: grepMatchCount
+            val showCount = effectiveCount > 0 || grepMatchCount > 0 ||
+                outputText.contains("No matches found", ignoreCase = true)
+            val countText = if (showCount) "$effectiveCount${if (limitReached) "+" else ""}" else null
+            namedTokens(
+                listOfNotNull(
+                    combined?.let { HeaderToken(it, HeaderTokenKind.Value) },
+                    countText?.let { HeaderToken(it, HeaderTokenKind.Meta) },
+                ),
+            )
         }
         "bash", "shell" -> named(
             listOfNotNull(blank(collapsedInput)?.let { "$ $it" }),
         )
-        "eval" -> named(
-            listOfNotNull(
-                blank(verbatimStringArg(args, "language"))
-                    ?: blank(collapsedInput),
-            ),
-        )
+        "eval" -> HeaderParts(displayName)
+        "git" -> {
+            val op = blank(verbatimStringArg(args, "op")) ?: blank(collapsedInput)
+            val failed = tool.isError || toolDetailsFailed(tool)
+            val fromFiles = (detailsRoot?.entries?.get("files") as? JsonValue.Arr)?.items?.size
+            val changedFiles = fromFiles
+                ?: detailsRoot?.longFieldOf("changedFiles", "changed_files", "count")
+                    ?.toInt()?.takeIf { it >= 0 }
+                ?: 0
+            val result = when {
+                failed -> "×"
+                changedFiles > 0 -> changedFiles.toString()
+                else -> "✓"
+            }
+            namedTokens(
+                listOfNotNull(
+                    op?.let { HeaderToken(it, HeaderTokenKind.Value) },
+                    HeaderToken(result, HeaderTokenKind.Meta),
+                ),
+            )
+        }
         // Header shows only `Todo` + numeric progress (see
         // [todoHeaderProgress]); the current item lives in the body.
         "todo" -> HeaderParts(displayName)
         "think" -> HeaderParts(displayName)
-        "web_search" -> named(
-            listOfNotNull(blank(verbatimStringArg(args, "query")) ?: blank(collapsedInput)),
-        )
+        "web_search" -> {
+            val failed = tool.isError || toolDetailsFailed(tool)
+            val detailSources = detailsRoot
+                ?.longFieldOf("sources", "sourceCount", "source_count")
+                ?.toInt()?.takeIf { it >= 0 }
+            val sources = detailSources ?: webSearchSourceCount(outputText)
+            val result = when {
+                failed -> "×"
+                detailSources != null -> detailSources.toString()
+                outputText.isBlank() -> null
+                else -> sources.toString()
+            }
+            namedTokens(
+                listOfNotNull(
+                    (blank(verbatimStringArg(args, "query")) ?: blank(collapsedInput))
+                        ?.let { HeaderToken(it, HeaderTokenKind.Value) },
+                    result?.let { HeaderToken(it, HeaderTokenKind.Meta) },
+                ),
+            )
+        }
         "web_fetch" -> named(
             listOfNotNull(
                 blank(verbatimStringArg(args, "url", "query")) ?: blank(collapsedInput),
@@ -1907,9 +2058,11 @@ private fun collapsedInputLine(
         "web_search" -> verbatimStringArg(args, "query")
             ?: partialStringField(tool.args, "query")
             ?: partialStringField(tool.argsPreview, "query")
-        "eval" -> verbatimStringArg(args, "language")?.trim()?.takeIf { it.isNotEmpty() }
-            ?: partialStringField(tool.args, "language")?.trim()?.takeIf { it.isNotEmpty() }
-            ?: partialStringField(tool.argsPreview, "language")?.trim()?.takeIf { it.isNotEmpty() }
+        "eval" -> (
+            verbatimStringArg(args, "language")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: partialStringField(tool.args, "language")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: partialStringField(tool.argsPreview, "language")?.trim()?.takeIf { it.isNotEmpty() }
+            )?.takeIf { !isDefaultEvalLanguage(it) }
         "ask" -> toolTargetSummary(toolName, args)
             ?: partialStringField(tool.args, "question")
             ?: partialStringField(tool.argsPreview, "question")
@@ -2713,6 +2866,12 @@ internal fun shouldHideGrepGroupHeader(groupCount: Int, file: String, searchPath
 private fun normalizeGrepPath(path: String): String =
     path.trim().removePrefix("./").trimEnd('/')
 
+private val WEB_SEARCH_SOURCE_LINE_REGEX = Regex("""^\[\d+\]\s""")
+
+/** Number of source blocks (`[N] Title`) in web_search output; 0 when none. */
+internal fun webSearchSourceCount(text: String): Int =
+    text.lineSequence().count { WEB_SEARCH_SOURCE_LINE_REGEX.containsMatchIn(it.trim()) }
+
 /** Highlightable grep query: the literal `pattern` arg when it contains
  *  no regex syntax, so substring spans match the visible text exactly. */
 internal fun grepQueryOf(args: Map<String, JsonValue>?, tool: ToolRun): String? {
@@ -2887,20 +3046,22 @@ private fun factsPresentation(
     args: Map<String, JsonValue>?,
     collapsedInput: String,
     detailsRoot: JsonValue.Obj?,
-    limitLabel: (Int) -> String = { count -> "lim $count" },
 ): List<String> {
     // Todo header facts: bare op (except the default `init`) plus the
     // aggregate `done/total` progress from details — present even when
     // args are unparseable, since the collapsed input carries nothing.
-    if (toolName == "todo") {
-        val op = when (val value = args?.get("op")) {
-            is JsonValue.Str -> value.value
-            is JsonValue.Scalar -> value.value
-            else -> null
-        }?.trim()?.takeIf { it.isNotEmpty() && !it.equals("init", ignoreCase = true) }
-        return listOfNotNull(op, todoProgressLabel(detailsRoot))
+    if (toolName == "todo" || args.isNullOrEmpty()) {
+        return if (toolName == "todo") {
+            val op = when (val value = args?.get("op")) {
+                is JsonValue.Str -> value.value
+                is JsonValue.Scalar -> value.value
+                else -> null
+            }?.trim()?.takeIf { it.isNotEmpty() && !it.equals("init", ignoreCase = true) }
+            listOfNotNull(op, todoProgressLabel(detailsRoot))
+        } else {
+            emptyList()
+        }
     }
-    if (args.isNullOrEmpty()) return emptyList()
     fun scalarText(key: String): String? = when (val value = args[key]) {
         is JsonValue.Str -> value.value
         is JsonValue.Scalar -> value.value
@@ -2924,7 +3085,6 @@ private fun factsPresentation(
     }
     fun factIf(key: String, keep: (String) -> Boolean): String? =
         if (scalarText(key)?.trim()?.lowercase()?.let(keep) == true) fact(key) else null
-    fun limitFact(raw: String): String = raw.toIntOrNull()?.let(limitLabel) ?: "lim $raw"
     return when (toolName) {
         // Read header carries only the bracketed file count; offset/
         // limit range digits belong to the body lines (user QA).
@@ -2935,10 +3095,8 @@ private fun factsPresentation(
             scalarText("skip")?.trim()?.takeIf { it.isNotEmpty() && it != "0" }?.let { "skip $it" },
             scalarText("context")?.trim()?.takeIf { it.isNotEmpty() && it != "0" }?.let { "ctx $it" },
             factIf("multiline") { it == "true" }?.let { "≣" },
-            scalarText("limit")?.trim()?.takeIf { it.isNotEmpty() }?.let { limitFact(it) },
         )
         "glob" -> listOfNotNull(
-            scalarText("limit")?.trim()?.takeIf { it.isNotEmpty() }?.let { limitFact(it) },
             factIf("gitignore") { it == "false" }?.let { "!gi" },
         )
         "ast_grep" -> listOfNotNull(
@@ -2946,14 +3104,12 @@ private fun factsPresentation(
         )
         // cwd moves to the dim `cd <dir> &&` header prefix (commandCwd).
         "bash", "shell" -> listOfNotNull(
-            factIf("timeout") { it.trim() != "300" }?.let { "⏱ $it" },
             factIf("pty") { it == "true" },
             factIf("async") { it == "true" },
         )
         "eval" -> listOfNotNull(
-            scalarText("language")?.trim()?.takeIf { it.isNotEmpty() },
-            factIf("timeout") { it.trim() != "30" }?.let { "⏱ $it" },
-            factIf("reset") { it == "true" },
+            scalarText("language")?.trim()?.takeIf { it.isNotEmpty() && !isDefaultEvalLanguage(it) },
+            factIf("reset") { it == "true" }?.let { "↺" },
         )
         "web_search" -> listOfNotNull(
             scalarText("recency")?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
@@ -2967,11 +3123,10 @@ private fun factsPresentation(
                 }
                 "⏱ $short"
             },
-            // Alias dedupe: effective limit only, prefer limit, never both.
-            (if (args.containsKey("limit")) "limit" else "num_search_results")
-                .takeIf { args.containsKey(it) }
-                ?.takeIf { scalarText(it)?.trim() != "10" }
-                ?.let { alias -> limitFact(inlineValue(args.getValue(alias)).trim()) },
+        )
+        "git" -> listOfNotNull(
+            scalarText("rev")?.trim()?.takeIf { it.isNotEmpty() },
+            scalarText("path")?.trim()?.takeIf { it.isNotEmpty() },
         )
         // Ask carries no N/multi facts; the first question is the
         // collapsed facts container itself.
@@ -3106,6 +3261,25 @@ internal fun detailsFailureOf(toolName: String, root: JsonValue.Obj?): Boolean {
 internal fun toolDetailsFailed(tool: ToolRun): Boolean =
     detailsFailureOf(tool.name, tool.detailsJson)
 
+/** Duration facts emitted by [formatDuration] (`131ms`, `1.2s`, `2m3s`). */
+internal fun isDurationFact(fact: String): Boolean =
+    Regex("""^\d+(\.\d+)?(ms|s|m\d*s?|h\d*m?|d\d*h?)$""").matches(fact)
+
+private fun toolDurationFallbackFact(
+    toolName: String,
+    durationMs: Long?,
+    existingFacts: List<String>,
+): String? {
+    val duration = durationMs?.takeIf { it > 0L } ?: return null
+    val shown = formatDuration(duration)
+    return when {
+        existingFacts.any { it == shown || isDurationFact(it) } -> null
+        toolName == "bash" || toolName == "shell" -> shown
+        toolName == "eval" && duration > EVAL_DURATION_FACT_MIN_MS -> shown
+        else -> null
+    }
+}
+
 /**
  * Compact header facts projected from engine `details` only, via
  * [parseToolJsonObject] (camel/snake normalized once in the helpers
@@ -3116,15 +3290,10 @@ internal fun toolDetailsFailed(tool: ToolRun): Boolean =
  * nothing — never parsed from output text, never invented:
  * - bash/shell: nonzero `exitCode`/`exit_code` (`exit N`), true
  *   `timedOut`/`timed_out` (`timed out`), true `cancelled`
- *   (`cancelled`), `timeoutDisabled`/`timeout_disabled`
- *   (`⏱ off`) else non-default `timeoutSeconds`/`timeout_seconds`
- *   (`⏱ Ns`, bash default 300 omitted) plus `requestedTimeoutSeconds`
- *   when it differs (`req Ns`), and `wallTimeMs`/`wall_time_ms`
- *   as a compact duration.
- * - eval: nonzero `exit_code`/`exitCode`, true `timed_out`/`timedOut`,
- *   true `cancelled`, and persistent state (`persistent` true, or
- *   `stateless` false with no `persistent` field) as `persistent`;
- *   plain `stateless: true` is the default and renders nothing.
+ *   (`cancelled`), and `wallTimeMs`/`wall_time_ms`/`durationMs`/
+ *   `duration_ms` as a compact duration. Timeout fields are
+ *   intentionally hidden from the slot (§6).
+ * - eval: wall duration above 200ms only (`formatDuration`).
  * - edit (batch): `failedIndex`/`failed_index` (`failed @N`,
  *   1-based).
  * - apply_patch / resolve / write: nonempty `failed` array
@@ -3170,26 +3339,12 @@ internal fun detailsFactsOf(
             exitFact()
             timedOutFact()
             cancelledFact()
-            if (root.boolFieldOf("timeoutDisabled", "timeout_disabled") == true) {
-                facts += labels.timeoutOff
-            } else {
-                val effective = root.longFieldOf("timeoutSeconds", "timeout_seconds")
-                val requested = root.longFieldOf("requestedTimeoutSeconds", "requested_timeout_seconds")
-                if (effective != null && effective != 300L) facts += labels.timeoutSeconds(effective)
-                if (requested != null && requested != effective) facts += labels.requestedSeconds(requested)
-            }
-            val wall = root.longFieldOf("wallTimeMs", "wall_time_ms")
-            if (wall != null && wall > 0L) facts += formatDuration(wall)
+            val duration = root.longFieldOf("wallTimeMs", "wall_time_ms", "durationMs", "duration_ms")
+            if (duration != null && duration > 0L) facts += formatDuration(duration)
         }
         "eval" -> {
-            exitFact()
-            timedOutFact()
-            cancelledFact()
-            val persistent = root.boolFieldOf("persistent")
-            val stateless = root.boolFieldOf("stateless")
-            if (persistent == true || (persistent == null && stateless == false)) {
-                facts += labels.persistent
-            }
+            val duration = root.longFieldOf("wallTimeMs", "wall_time_ms", "durationMs", "duration_ms")
+            if (duration != null && duration > EVAL_DURATION_FACT_MIN_MS) facts += formatDuration(duration)
         }
         "read" -> Unit
         "edit" -> {
@@ -3241,6 +3396,7 @@ internal fun headerDeclaredArgKeys(
         "todo", "think" -> emptySet()
         "bash", "shell" -> setOf("command", "cmd")
         "web_search" -> setOf("query")
+        "git" -> setOf("op")
         "eval" -> if ((args["language"] as? JsonValue.Str)?.value?.isNotBlank() == true) {
             setOf("language")
         } else {

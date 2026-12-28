@@ -122,6 +122,10 @@ class ChatScrollPolicyTest {
                 previous = FollowState.USER_INSPECTING,
             ),
         )
+    }
+
+    @Test
+    fun interactingRestoreRepinsAtEndOrStickEnter() {
         // Restoring inspection still re-pins if the list meanwhile
         // reached the end or entered the stick band.
         assertEquals(

@@ -58,7 +58,7 @@ class ChatUiMachinesTest {
             output = "content",
             running = false,
         )
-        assertEquals("Read (1 file)", buildToolPresentation(tool).header)
+        assertEquals("Read src/Foo.kt 1L", buildToolPresentation(tool).header)
     }
 
     @Test
@@ -261,7 +261,7 @@ class ChatUiMachinesTest {
                 ),
             ),
         )
-        assertEquals("xd resolve", xd.currentToolName)
+        assertEquals("Apply AST", xd.currentToolName)
     }
 
     @Test

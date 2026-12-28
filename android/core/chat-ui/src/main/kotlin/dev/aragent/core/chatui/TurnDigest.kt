@@ -1,5 +1,6 @@
 package dev.aragent.core.chatui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +12,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.LayoutDirection
 import dev.aragent.core.ui.LocalAragentDimensTokens
@@ -35,6 +37,7 @@ import dev.aragent.core.ui.ExpandableSection
 import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.LocalAragentStripeColors
 import dev.aragent.core.ui.normalizedFontWeight
+import dev.aragent.core.ui.rememberStripePulse
 import dev.aragent.core.ui.systemFontWeightAdjustment
 
 /**
@@ -152,30 +155,21 @@ internal fun digestExpandedAfterChildChange(
 internal fun summarizeTurnDigest(
     tools: List<ToolRun>,
     durationMs: Long? = null,
-    readFilesLabel: (Int) -> String = { count -> if (count == 1) "1 file" else "$count files" },
-    grepMatchesLabel: (Int) -> String = { count -> if (count == 1) "1 match" else "$count matches" },
     grepSkippedLabel: (Int) -> String = { count -> "$count skipped" },
     factsLabels: DetailsFactsLabels = DetailsFactsLabels.Default,
-    limitLabel: (Int) -> String = { count -> "lim $count" },
 ): TurnDigest = summarizeTurnDigestWithPresentations(
     tools = tools,
     durationMs = durationMs,
-    readFilesLabel = readFilesLabel,
-    grepMatchesLabel = grepMatchesLabel,
     grepSkippedLabel = grepSkippedLabel,
     factsLabels = factsLabels,
-    limitLabel = limitLabel,
 ).digest
 
 internal fun summarizeTurnDigestWithPresentations(
     tools: List<ToolRun>,
     durationMs: Long? = null,
-    readFilesLabel: (Int) -> String = { count -> if (count == 1) "1 file" else "$count files" },
-    grepMatchesLabel: (Int) -> String = { count -> if (count == 1) "1 match" else "$count matches" },
     grepSkippedLabel: (Int) -> String = { count -> "$count skipped" },
     customAnswerLabel: (String) -> String = { text -> "✓ Custom answer: $text" },
     factsLabels: DetailsFactsLabels = DetailsFactsLabels.Default,
-    limitLabel: (Int) -> String = { count -> "lim $count" },
 ): TurnDigestResult {
     var reads = 0
     var searches = 0
@@ -210,12 +204,9 @@ internal fun summarizeTurnDigestWithPresentations(
         val presentation = if (spec.needsPresentationForDigest(tool.running)) {
             buildToolPresentation(
                 tool,
-                readFilesLabel = readFilesLabel,
-                grepMatchesLabel = grepMatchesLabel,
                 grepSkippedLabel = grepSkippedLabel,
                 customAnswerLabel = customAnswerLabel,
                 factsLabels = factsLabels,
-                limitLabel = limitLabel,
             )
         } else {
             null
@@ -238,23 +229,16 @@ internal fun summarizeTurnDigestWithPresentations(
         }
         if (presentation != null && spec.digestBucket == ToolDigestBucket.Read) {
             val readPath = presentation.targetLine.ifBlank { presentation.collapsedInput }.trim()
-            if (readPath.isNotEmpty()) studiedFiles += readPath
+            readPath.takeIf { it.isNotEmpty() }?.let { studiedFiles += it }
         }
         if (presentation != null && spec.digestBucket == ToolDigestBucket.Grep) {
-            presentation.grepGroups.forEach { group ->
-                val file = group.file.trim()
-                if (file.isNotEmpty()) studiedFiles += file
-            }
+            studiedFiles += presentation.grepGroups.map { it.file.trim() }.filter { it.isNotEmpty() }
         }
-        if (spec.digestBucket == ToolDigestBucket.Shell) {
-            if (!tool.running) {
-                if ((tool.isError || detailsFailed) && !benignSkip) bashFail++ else if (!benignSkip) bashOk++
-            }
+        if (spec.digestBucket == ToolDigestBucket.Shell && !tool.running) {
+            if ((tool.isError || detailsFailed) && !benignSkip) bashFail++ else if (!benignSkip) bashOk++
         }
-        if (spec.digestBucket == ToolDigestBucket.Eval) {
-            if (!tool.running) {
-                if ((tool.isError || detailsFailed) && !benignSkip) codeFail++ else if (!benignSkip) codeOk++
-            }
+        if (spec.digestBucket == ToolDigestBucket.Eval && !tool.running) {
+            if ((tool.isError || detailsFailed) && !benignSkip) codeFail++ else if (!benignSkip) codeOk++
         }
         if (!tool.running) {
             tool.durationMs?.takeIf { it > 0L }?.let {
@@ -262,25 +246,23 @@ internal fun summarizeTurnDigestWithPresentations(
                 durationSumMs += it
             }
         }
+        // A failure counts as fixed only when the SAME tool on the
+        // SAME target later succeeds (an unrelated success after an
+        // intentional probe failure is not a fix).
+        val failureTarget = when (spec.failureTarget) {
+            ToolFailureTarget.RawArgs -> tool.args
+            ToolFailureTarget.Todo -> todoFailureTarget(tool)
+            ToolFailureTarget.Collapsed -> presentation?.collapsedInput.orEmpty()
+        }
+        val failureKey = name + "|" + failureTarget
         if (!tool.running) {
-            // A failure counts as fixed only when the SAME tool on the
-            // SAME target later succeeds (an unrelated success after an
-            // intentional probe failure is not a fix).
-            val failureTarget = when (spec.failureTarget) {
-                ToolFailureTarget.RawArgs -> tool.args
-                ToolFailureTarget.Todo -> todoFailureTarget(tool)
-                ToolFailureTarget.Collapsed -> presentation?.collapsedInput.orEmpty()
-            }
-            val failureKey = name + "|" + failureTarget
-            if ((tool.isError || detailsFailed) && !benignSkip) {
-                pendingFailureIds.getOrPut(failureKey) { ArrayList() } += tool.id
-            } else {
-                val pending = pendingFailureIds[failureKey]
-                if (!pending.isNullOrEmpty()) {
-                    fixedErrorIds += pending.removeAt(pending.lastIndex)
-                    errorsFixed++
-                }
-            }
+            errorsFixed += accumulateFailureFix(
+                tool = tool,
+                failureKey = failureKey,
+                failedNow = (tool.isError || detailsFailed) && !benignSkip,
+                pendingFailureIds = pendingFailureIds,
+                fixedErrorIds = fixedErrorIds,
+            )
         }
     }
     return TurnDigestResult(
@@ -311,6 +293,37 @@ internal fun summarizeTurnDigestWithPresentations(
     )
 }
 
+/**
+ * Records one tool outcome into the failure-fix ledger: a failure
+ * queues its id under [failureKey]; a later success on the same key
+ * pops the most recent queued failure as fixed. Returns 1 when this
+ * tool fixed a queued failure, else 0.
+ */
+private fun accumulateFailureFix(
+    tool: ToolRun,
+    failureKey: String,
+    failedNow: Boolean,
+    pendingFailureIds: MutableMap<String, MutableList<String>>,
+    fixedErrorIds: MutableSet<String>,
+): Int = if (failedNow) {
+    pendingFailureIds.getOrPut(failureKey) { ArrayList() } += tool.id
+    0
+} else {
+    val pending = pendingFailureIds[failureKey]
+    if (pending.isNullOrEmpty()) {
+        0
+    } else {
+        fixedErrorIds += pending.removeAt(pending.lastIndex)
+        1
+    }
+}
+
+/** Failed-tool count label for the digest header (`×N`), null when no
+ *  tool in the group failed (§8). Ordering in the header facts places
+ *  it last. */
+internal fun digestFailedCountLabel(tools: List<ToolRun>): String? =
+    tools.count { toolStatusKind(it) == ToolStatusKind.Failed }.takeIf { it > 0 }?.let { "×$it" }
+
 /** Turn-duration pill label: null while running (the live exec pill
  *  ticks; a second ticking pill would flicker). Pure helper kept
  *  for its tests; the header renders duration as a plain text fact,
@@ -323,12 +336,9 @@ internal fun turnPillLabelOf(digest: TurnDigest): String? =
  *  own. Resources join the remember keys so a locale change
  *  rebuilds instead of serving stale plurals. */
 private data class DigestLabels(
-    val readFilesLabel: (Int) -> String,
-    val grepMatchesLabel: (Int) -> String,
     val grepSkippedLabel: (Int) -> String,
     val customAnswerLabel: (String) -> String,
     val factsLabels: DetailsFactsLabels,
-    val limitLabel: (Int) -> String,
 )
 
 @Composable
@@ -338,12 +348,9 @@ private fun rememberDigestLabels(): DigestLabels {
     val factsLabels = rememberDetailsFactsLabels()
     return remember(resources, customAnswerPrefix, factsLabels) {
         DigestLabels(
-            readFilesLabel = { count -> resources.getQuantityString(R.plurals.tool_read_files_count, count, count) },
-            grepMatchesLabel = { count -> resources.getQuantityString(R.plurals.tool_grep_matches_count, count, count) },
             grepSkippedLabel = { count -> resources.getQuantityString(R.plurals.tool_grep_skipped_count, count, count) },
             customAnswerLabel = { text -> "$customAnswerPrefix $text" },
             factsLabels = factsLabels,
-            limitLabel = { count -> resources.getString(R.string.tool_header_limit, count) },
         )
     }
 }
@@ -358,7 +365,9 @@ private fun rememberDigestLabels(): DigestLabels {
  */
 @Composable
 private fun Modifier.digestGroupStripe(
-    color: Color,
+    activeColor: Color,
+    idleColor: Color,
+    active: Boolean,
     extendTop: Boolean,
     extendBottom: Boolean,
     roundTop: Boolean,
@@ -369,6 +378,7 @@ private fun Modifier.digestGroupStripe(
     val spacingPx = with(LocalDensity.current) {
         LocalAragentSpacingTokens.current.md.toPx()
     }
+    val pulse = rememberStripePulse(active)
     return drawBehind {
         val widthPx = stripeWidth.toPx().coerceAtMost(size.width)
         if (widthPx <= 0f || size.height <= 0f) return@drawBehind
@@ -392,7 +402,8 @@ private fun Modifier.digestGroupStripe(
             if (tl > 0f) arcTo(Rect(x, top, x + 2f * tl, top + 2f * tl), 180f, 90f, false)
             close()
         }
-        drawPath(path, color)
+        val color = lerp(idleColor, activeColor, pulse.idleBlend.value)
+        drawPath(path, color.copy(alpha = color.alpha * pulse.alpha.value))
     }
 }
 
@@ -419,12 +430,9 @@ fun TurnDigestHeaderRow(
     val digest = remember(tools, labels) {
         summarizeTurnDigestWithPresentations(
             tools = tools,
-            readFilesLabel = labels.readFilesLabel,
-            grepMatchesLabel = labels.grepMatchesLabel,
             grepSkippedLabel = labels.grepSkippedLabel,
             customAnswerLabel = labels.customAnswerLabel,
             factsLabels = labels.factsLabels,
-            limitLabel = labels.limitLabel,
         )
     }.digest
     val digestKind = remember(tools) { aggregateToolStatusKind(tools) }
@@ -439,16 +447,17 @@ fun TurnDigestHeaderRow(
     // continuous segment per flat row (extended across the gaps, see
     // [digestGroupStripe]) so header and tools read as one list.
     val stripeColors = LocalAragentStripeColors.current
-    val stripeColor = when (digestKind) {
-        ToolStatusKind.Failed -> stripeColors.errorRail
-        ToolStatusKind.Running -> stripeColors.listActive
-        else -> stripeColors.listIdle
-    }
+    // Outer group stripe is one color family (§8): active while any tool
+    // runs, idle otherwise; failures show only via the ×N fact / red title
+    // and the expanded tool's internal 2dp error rail.
+    val activeStripe = tools.any { it.running }
     Box(
         modifier = modifier
             .fillMaxWidth()
             .digestGroupStripe(
-                color = stripeColor,
+                activeColor = stripeColors.listActive,
+                idleColor = stripeColors.listIdle,
+                active = activeStripe,
                 extendTop = false,
                 extendBottom = expanded,
                 roundTop = true,
@@ -475,6 +484,7 @@ fun TurnDigestHeaderRow(
                 null
             }
             val durationLabel = digest.durationMs?.let { formatDuration(it) }
+            val failedLabel = remember(tools) { digestFailedCountLabel(tools) }
             val headerText = turnDigestHeaderText(
                 digest = digest,
                 actionsLabel = pluralStringResource(R.plurals.turn_digest_actions_count, digest.toolCount, digest.toolCount),
@@ -487,7 +497,7 @@ fun TurnDigestHeaderRow(
                     pluralStringResource(R.plurals.turn_digest_files_changed, digest.changedFiles.size, digest.changedFiles.size)
                 },
                 expanded = expanded,
-                facts = listOf(processedFilesLabel, durationLabel),
+                facts = listOf(processedFilesLabel, durationLabel, failedLabel),
             )
             // Status colors: failed rows red text only; running and
             // pending render normal/dim text — no warning/error fills.
@@ -542,6 +552,10 @@ fun StandaloneToolCard(
     }
 }
 
+/** Expanded groups with at least this many tools show the compact
+ *  `Collapse (N)` footer row after the last tool. */
+private const val DIGEST_COLLAPSE_MIN_TOOL_COUNT = 8
+
 /**
  * Single tool card of a digest run as its own flat LazyColumn item
  * (key `tool-<id>`): the existing [ToolExecutionCard] path with the
@@ -559,27 +573,23 @@ fun DigestToolRow(
     /** Whole-group active state (any tool in the run running):
      *  the group stripe takes this single color for every row. */
     groupRunning: Boolean,
-    isLastInGroup: Boolean,
+    isLastInGroup: Boolean = false,
     modifier: Modifier = Modifier,
+    /** Whole-group size; ≥8 rows in an expanded group render the compact
+     *  `Collapse (N)` row after the last tool. */
+    groupToolCount: Int = 0,
+    onCollapseGroup: () -> Unit = {},
 ) {
     val labels = rememberDigestLabels()
     val presentations = remember(tool, labels) {
         summarizeTurnDigestWithPresentations(
             tools = listOf(tool),
-            readFilesLabel = labels.readFilesLabel,
-            grepMatchesLabel = labels.grepMatchesLabel,
             grepSkippedLabel = labels.grepSkippedLabel,
             customAnswerLabel = labels.customAnswerLabel,
             factsLabels = labels.factsLabels,
-            limitLabel = labels.limitLabel,
         ).presentations
     }
     val stripeColors = LocalAragentStripeColors.current
-    val stripeColor = when {
-        groupRunning -> stripeColors.listActive
-        toolStatusKind(tool) == ToolStatusKind.Failed -> stripeColors.errorRail
-        else -> stripeColors.listIdle
-    }
     CompositionLocalProvider(
         LocalToolPresentations provides presentations,
         LocalInActionsList provides true,
@@ -590,7 +600,9 @@ fun DigestToolRow(
             modifier = modifier
                 .fillMaxWidth()
                 .digestGroupStripe(
-                    color = stripeColor,
+                    activeColor = stripeColors.listActive,
+                    idleColor = stripeColors.listIdle,
+                    active = groupRunning,
                     extendTop = true,
                     extendBottom = !isLastInGroup,
                     roundTop = false,
@@ -598,15 +610,34 @@ fun DigestToolRow(
                 )
                 .padding(start = LocalAragentSpacingTokens.current.md, end = LocalAragentSpacingTokens.current.sm),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = LocalAragentSpacingTokens.current.sm),
-            ) {
-                ToolExecutionCard(
-                    tool = tool,
-                    showTimestamp = false,
-                )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+                ) {
+                    ToolExecutionCard(
+                        tool = tool,
+                        showTimestamp = false,
+                    )
+                }
+                if (isLastInGroup && groupToolCount >= DIGEST_COLLAPSE_MIN_TOOL_COUNT) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onCollapseGroup)
+                            .padding(
+                                horizontal = LocalAragentSpacingTokens.current.sm,
+                                vertical = LocalAragentSpacingTokens.current.xs,
+                            ),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.digest_collapse_group, groupToolCount),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
     }

@@ -54,7 +54,7 @@ class ToolDetailsProjectionTest {
             ),
         )
         assertEquals(listOf("tmp.txt:130-150", "missing.txt"), p.readTargets)
-        assertEquals("Read (2 files)", p.header)
+        assertEquals("Read [doc] 2", p.header)
     }
 
     @Test
@@ -100,17 +100,16 @@ class ToolDetailsProjectionTest {
     fun detailsFactsBashTimeoutRequestedOnlyDefaultEffectiveAndEqual() {
         // Requested equal to effective renders no "req" token.
         assertEquals(
-            listOf("⏱ 3600s"),
+            emptyList<String>(),
             detailsFactsOf("bash", """{"timeoutSeconds":3600,"requestedTimeoutSeconds":3600}"""),
         )
-        // Requested without an effective value still surfaces on its own.
+        // Requested timeout is never a slot-3 fact.
         assertEquals(
-            listOf("req 9999s"),
+            emptyList<String>(),
             detailsFactsOf("bash", """{"requestedTimeoutSeconds":9999}"""),
         )
-        // Default (300s) effective is omitted; a differing request remains.
         assertEquals(
-            listOf("req 9999s"),
+            emptyList<String>(),
             detailsFactsOf("bash", """{"timeoutSeconds":300,"requestedTimeoutSeconds":9999}"""),
         )
     }
@@ -118,23 +117,22 @@ class ToolDetailsProjectionTest {
     @Test
     fun detailsFactsBashTimeoutSnakeAliasesAndDisabledSuppression() {
         assertEquals(
-            listOf("⏱ 60s", "req 120s", "250ms"),
+            listOf("250ms"),
             detailsFactsOf(
                 "bash",
                 """{"timeout_seconds":60,"requested_timeout_seconds":120,"wall_time_ms":250}""",
             ),
         )
-        // Disabled (snake) suppresses both effective and requested tokens.
+        // Timeout fields (including disabled) never render as facts.
         assertEquals(
-            listOf("⏱ off"),
+            emptyList<String>(),
             detailsFactsOf(
                 "bash",
                 """{"timeout_disabled":true,"timeout_seconds":3600,"requested_timeout_seconds":9}""",
             ),
         )
-        // Explicit false is not disabled: the effective timeout renders.
         assertEquals(
-            listOf("⏱ 60s"),
+            emptyList<String>(),
             detailsFactsOf("bash", """{"timeoutDisabled":false,"timeoutSeconds":60}"""),
         )
     }
@@ -143,7 +141,7 @@ class ToolDetailsProjectionTest {
     fun detailsFactsStringEncodedNumbersAndTruncatedJson() {
         // longFieldOf accepts string-encoded numbers (Str branch).
         assertEquals(
-            listOf("exit 3", "⏱ 60s"),
+            listOf("exit 3"),
             detailsFactsOf("bash", """{"exitCode":"3","timeoutSeconds":"60"}"""),
         )
         // Truncated details parse to null and project nothing.

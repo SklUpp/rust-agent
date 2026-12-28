@@ -71,15 +71,18 @@ data class ChatTurnSummary(
     val outcome: ChatTurnOutcome = ChatTurnOutcome.Completed,
 )
 
+/** Backend-reported turn cache-read value, straight from the summary
+ *  (never locally summed); null when absent or non-positive. */
+internal fun turnFooterCacheRead(summary: ChatTurnSummary): Long? =
+    summary.cacheRead?.takeIf { it > 0L }
+
 /**
- * Pure collapsed-footer segment keys: in/out once usage is known, plus
- * the throughput rate when computable. No cache segment on the turn
- * footer (OMP parity, `TurnUsageSummary`: cache reads re-read the
- * context each request, so they stay out of turn totals; per-request
- * cache reads remain on the per-message footer). Duration is NOT a
- * metric segment anymore — it lives in the left time label next to the
- * turn start time (user QA: turn time must sit next to the time, and
- * the rate must never be ellipsized behind `...`).
+ * Pure collapsed-footer segment keys: in/out once usage is known,
+ * `cache` when the backend reported a positive turn cache-read, plus
+ * the throughput rate when computable. Duration is NOT a metric
+ * segment anymore — it lives in the left time label next to the turn
+ * start time (user QA: turn time must sit next to the time, and the
+ * rate must never be ellipsized behind `...`).
  */
 internal fun turnFooterCollapsedSegmentKeys(
     summary: ChatTurnSummary,
@@ -89,6 +92,9 @@ internal fun turnFooterCollapsedSegmentKeys(
         if (messagePromptTokens(summary.tokensIn, summary.cacheWrite) != null) {
             add("in")
             add("out")
+        }
+        if (turnFooterCacheRead(summary) != null) {
+            add("cache")
         }
         val requestDurationMs = summary.requestDurationMs
         val tokensOut = summary.tokensOut
@@ -132,7 +138,7 @@ fun ChatTurnFooter(
     val timeLabel = buildString {
         append(time ?: "")
         durationMs?.takeIf { it > 0L }?.let { elapsed ->
-            if (isNotEmpty()) append(" | ")
+            if (isNotEmpty()) append(" · ")
             append(formatDuration(elapsed))
         }
     }
@@ -187,26 +193,19 @@ fun ChatTurnFooter(
                     )
                 }
                 if (timeLabel.isNotEmpty()) {
-                    if (durationMs != null && durationMs > 0L) {
-                        // One pill carries current time + execution
-                        // duration (user QA: the separate duration pill
-                        // read as disconnected from the time). Intrinsic
-                        // width; text is its own TalkBack node.
-                        TimePill(label = timeLabel)
-                    } else {
-                        // No duration: plain time text ellipsizes under
-                        // pressure; semantics carry the full time text.
-                        Text(
-                            text = time ?: "",
-                            style = MaterialTheme.typography.labelSmall.tnum,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .weight(1f)
-                                .semantics { contentDescription = time ?: "" },
-                        )
-                    }
+                    // No pill background (§8): plain `HH:mm · duration`
+                    // text; it ellipsizes under pressure and semantics
+                    // carry the full label.
+                    Text(
+                        text = timeLabel,
+                        style = MaterialTheme.typography.labelSmall.tnum,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics { contentDescription = timeLabel },
+                    )
                 }
             }
             if (showMetrics) {
@@ -252,15 +251,27 @@ private fun TurnMetricsRow(
     promptTokens?.let { prompt ->
         segments += TurnMetricSegment(
             null,
-            "↑ " + formatTokens(prompt),
+            "↑" + formatTokens(prompt),
             stringResource(R.string.chat_metrics_in, formatTokens(prompt)),
             key = "in",
         )
         segments += TurnMetricSegment(
             null,
-            "↓ " + (summary.tokensOut?.let { formatTokens(it) } ?: placeholder),
+            "↓" + (summary.tokensOut?.let { formatTokens(it) } ?: placeholder),
             stringResource(R.string.chat_metrics_out, summary.tokensOut?.let { formatTokens(it) } ?: placeholder),
             key = "out",
+        )
+    }
+    // Cache reads come straight from the backend turn summary (no local
+    // summing, no word "cache"/"кэш" in the label): a 12dp mono icon plus
+    // the formatted value right after ↓ (§8).
+    turnFooterCacheRead(summary)?.let { cacheRead ->
+        val formatted = formatTokens(cacheRead)
+        segments += TurnMetricSegment(
+            AragentIcons.Outlined.FloppyDisk,
+            formatted,
+            stringResource(R.string.chat_metrics_cache_read, formatted),
+            key = "cache",
         )
     }
     // Duration lives in the left time label now (see ChatTurnFooter);
@@ -339,11 +350,16 @@ private fun TurnMetricsRow(
                             horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
                         ) {
                             if (segment.icon != null) {
+                                val iconSize = if (segment.key == "cache") {
+                                    12.dp
+                                } else {
+                                    LocalAragentDimensTokens.current.iconSm
+                                }
                                 Icon(
                                     imageVector = segment.icon,
                                     contentDescription = null,
                                     tint = tint,
-                                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                                    modifier = Modifier.size(iconSize),
                                 )
                             }
                             Text(

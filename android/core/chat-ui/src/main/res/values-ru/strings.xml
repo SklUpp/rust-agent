@@ -85,7 +85,17 @@
     <string name="tool_copied">Скопировано</string>
     <string name="tool_copy_changes">Копировать изменения</string>
     <string name="tool_copy_output">Копировать вывод</string>
-    <string name="tool_copy_input">Копировать вход</string>
+    <string name="tool_copy_input">Копировать ввод</string>
+    <string name="tool_menu_open_full">Открыть целиком</string>
+    <string name="full_text_copy">Копировать текст</string>
+    <string name="digest_collapse_group">Свернуть (%1$d)</string>
+    <string name="message_copy_text">Копировать текст</string>
+    <string name="message_copy_markdown">Копировать Markdown</string>
+    <string name="message_quote">Цитировать</string>
+    <string name="message_select_fragment">Выделить фрагмент</string>
+    <string name="message_select_close">Закрыть выделение</string>
+    <string name="message_rewind_here">Перемотать сюда</string>
+    <string name="message_branch_here">Ответвить</string>
     <string name="tool_output_truncated">Вывод обрезан</string>
     <string name="tool_copy_value">Копировать значение</string>
     <string name="tool_details">Детали</string>
@@ -137,7 +147,6 @@
     <string name="tool_details_failed_at">ошибка @%1$d</string>
     <string name="tool_details_applied_count">применено %1$d</string>
     <string name="tool_details_failed_count">не удалось %1$d</string>
-    <string name="tool_header_limit">лимит %1$d</string>
     <plurals name="tool_details_notes"><item quantity="one">%1$d заметка</item><item quantity="few">%1$d заметки</item><item quantity="many">%1$d заметок</item><item quantity="other">%1$d заметки</item></plurals>
     <plurals name="tool_details_parse_errors"><item quantity="one">%1$d ошибка разбора</item><item quantity="few">%1$d ошибки разбора</item><item quantity="many">%1$d ошибок разбора</item><item quantity="other">%1$d ошибки разбора</item></plurals>
     <plurals name="tool_details_replacements"><item quantity="one">%1$d замена</item><item quantity="few">%1$d замены</item><item quantity="many">%1$d замен</item><item quantity="other">%1$d замены</item></plurals>

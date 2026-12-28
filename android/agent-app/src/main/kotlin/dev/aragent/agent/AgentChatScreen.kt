@@ -139,6 +139,12 @@ import dev.aragent.core.ui.normalizedFontWeight
 import dev.aragent.core.ui.systemFontWeightAdjustment
 import androidx.compose.ui.unit.Dp
 
+/** Jump-to-latest pill fade/scale duration (§4: explicit 120ms). */
+private const val JUMP_TO_LATEST_ANIMATION_MS = 120
+
+/** Jump-to-latest pill initial/target scale (§4). */
+private const val JUMP_TO_LATEST_SCALE = 0.88f
+
 @Composable
 fun AgentChatScreen(
     viewModel: AgentChatViewModel,
@@ -1047,6 +1053,12 @@ private fun ChatContent(
                             groupRunning = digestHeadByKey[row.turnKey]?.tools?.any { it.running }
                                 ?: row.tool.running,
                             isLastInGroup = digestHeadByKey[row.turnKey]?.tools?.lastOrNull()?.id == row.tool.id,
+                            groupToolCount = digestHeadByKey[row.turnKey]?.tools?.size ?: 0,
+                            onCollapseGroup = {
+                                expandedDigestKeys = expandedDigestKeys - row.turnKey
+                                val groupToolIds = digestHeadByKey[row.turnKey]?.tools?.map { it.id }.orEmpty()
+                                openToolIds = openToolIds - groupToolIds.toSet()
+                            },
                             onExpansionChange = { toolId, open ->
                                 // Mount reports (wasOpen == open) only
                                 // sync the set; a real toggle arms nothing.
@@ -1089,8 +1101,10 @@ private fun ChatContent(
             }
             AnimatedVisibility(
                 visible = showJumpToLatest && turnRows.isNotEmpty(),
-                enter = fadeIn(tween(120)) + scaleIn(tween(120), initialScale = 0.88f),
-                exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.88f),
+                enter = fadeIn(tween(JUMP_TO_LATEST_ANIMATION_MS)) +
+                    scaleIn(tween(JUMP_TO_LATEST_ANIMATION_MS), initialScale = JUMP_TO_LATEST_SCALE),
+                exit = fadeOut(tween(JUMP_TO_LATEST_ANIMATION_MS)) +
+                    scaleOut(tween(JUMP_TO_LATEST_ANIMATION_MS), targetScale = JUMP_TO_LATEST_SCALE),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 8.dp),
@@ -1319,23 +1333,6 @@ private fun ChatContent(
                 )
             }
         }
-        if (state.queuedPrompts.isNotEmpty()) {
-            Column(
-                modifier = Modifier.padding(
-                    horizontal = LocalAragentSpacingTokens.current.sm,
-                    vertical = LocalAragentSpacingTokens.current.xs,
-                ),
-                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
-            ) {
-                state.queuedPrompts.forEach { queued ->
-                    QueuedPromptChip(
-                        text = queued.text,
-                        steering = state.running,
-                        onRemove = { viewModel.dropQueuedPrompt(queued.promptId) },
-                    )
-                }
-            }
-        }
         val currentModelOption = state.modelOptions.firstOrNull {
             it.modelId == state.model || it.label == state.model || "${it.provider}/${it.modelId}" == state.model
         }
@@ -1349,13 +1346,29 @@ private fun ChatContent(
             sendEnabled = state.model.isNotBlank() && !state.sessionInfo.corrupt && !state.sessionBusy,
             placeholder = placeholder,
             onDraftChange = viewModel::updateInput,
-            onSend = {
-                // Own-message send pins explicitly; the optimistic row's
-                // growth is tracked by the synchronous pin effect (no
-                // animated scroll target on send).
-                followState = resolveFollowState(followState, explicitPin = true)
-                previousFollowState = FollowState.PINNED_FOLLOW
-                viewModel.sendMessage()
+            onSend = { text ->
+                // Own-message send pins explicitly, but only once the
+                // send is accepted: a rejected send (disconnected,
+                // busy, corrupt, empty) must not yank the viewport
+                // away from the user's reading position. The composer
+                // cleared the draft optimistically, so restore the
+                // text into VM state first: sendMessage() reads
+                // state.input.
+                val sendable = state.connected && state.sessionId != null && state.model.isNotBlank()
+                val notBlocked = !state.sessionInfo.corrupt && !state.sessionBusy
+                val hasContent = text.isNotBlank() || state.pendingAttachments.isNotEmpty()
+                val accepted = sendable && notBlocked && hasContent
+                if (accepted) {
+                    followState = resolveFollowState(followState, explicitPin = true)
+                    previousFollowState = FollowState.PINNED_FOLLOW
+                    viewModel.updateInput(text)
+                    viewModel.sendMessage()
+                }
+                accepted
+            },
+            queuedPrompts = state.queuedPrompts.map { it.text },
+            onDropQueued = { index ->
+                state.queuedPrompts.getOrNull(index)?.let { viewModel.dropQueuedPrompt(it.promptId) }
             },
             onAbort = viewModel::cancelTurn,
             aborting = state.cancelling,
@@ -1475,48 +1488,6 @@ private fun PendingAttachmentStrip(
                         )
                     }
                 }
-            }
-        }
-    }
-}
-
-/** Compact chip for one not-yet-journaled queued prompt (steer sent
- * while a turn runs): text plus a remove X that drops it via
- * `queue.drop` and restores its text to the draft. */
-@Composable
-private fun QueuedPromptChip(text: String, steering: Boolean, onRemove: () -> Unit) {
-    Surface(
-        shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = LocalAragentSpacingTokens.current.md, end = LocalAragentSpacingTokens.current.xs),
-        ) {
-            Text(
-                text = stringResource(if (steering) R.string.queued_steering_label else R.string.queued_label),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(end = LocalAragentSpacingTokens.current.xs),
-            )
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            IconButton(
-                onClick = onRemove,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Close,
-                    contentDescription = stringResource(R.string.queued_remove_description),
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                )
             }
         }
     }

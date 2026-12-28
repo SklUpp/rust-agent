@@ -1,6 +1,13 @@
 package dev.aragent.core.ui
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -13,36 +20,45 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalTextStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
+import kotlinx.coroutines.flow.collect
 import kotlin.math.abs
 
 /** Semantic role of one block slot: input is the prompt/tool
@@ -76,28 +92,41 @@ internal fun scrollFadeEdges(scrollValuePx: Int, scrollMaxPx: Int): Pair<Boolean
 internal fun blockRoleUsesContainerFill(role: BlockRole): Boolean =
     role == BlockRole.Output
 
-/** Padding inside the visual viewer badge around its icon. */
-internal val BlockViewerBadgePadding = 4.dp
-
-/** Gap between the visual viewer badge and the content end. */
-internal val BlockViewerBadgeGap = 6.dp
+/** Padding inside the visual viewer badge around its icon (14dp icon in a
+ *  26dp visual badge). */
+internal val BlockViewerBadgePadding = 6.dp
 
 /** Visual viewer badge edge: icon plus symmetric horizontal padding. */
 internal fun blockViewerBadgeSize(iconSize: Dp, padding: Dp): Dp =
     iconSize + padding * 2
 
-/** End inset reserving the visual viewer badge and its gap so body text
- *  never sits under the overlay badge; zero when there is no viewer.
- *  The badge is centered in the touch box, so its near edge sits
- *  `(touchSize - badgeSize) / 2` in from the right edge: reserve that
- *  centering inset plus the badge plus the gap. */
-internal fun blockViewerEndPadding(hasViewer: Boolean, badgeSize: Dp, gap: Dp, touchSize: Dp): Dp =
-    if (hasViewer) (touchSize - badgeSize) / 2 + badgeSize + gap else 0.dp
+/** Preview line cap for completed long tool outputs (§5). */
+internal const val BLOCK_PREVIEW_LINE_COUNT = 12
+
+/** Line-height estimate factor for the preview height fallback (§5). */
+internal const val BLOCK_PREVIEW_LINE_HEIGHT_FACTOR = 1.35f
+
+/** Fallback preview height when the ambient text style declares no usable
+ *  line height / font size (§5: compact 10–12 line preview). */
+internal val BlockPreviewFallbackHeight: Dp = 180.dp
+
+/** Compact preview height from the ambient text style: 12 lines of
+ *  [lineHeightSp] (font-scale adjusted), else 12 lines of
+ *  `fontSizeSp * 1.35`, else [BlockPreviewFallbackHeight]. Pure/testable. */
+internal fun blockPreviewHeightDp(lineHeightSp: Float, fontSizeSp: Float, fontScale: Float): Dp {
+    val line = lineHeightSp * fontScale * BLOCK_PREVIEW_LINE_COUNT
+    val font = fontSizeSp * fontScale * BLOCK_PREVIEW_LINE_HEIGHT_FACTOR * BLOCK_PREVIEW_LINE_COUNT
+    return when {
+        line > 0f -> line.dp
+        font > 0f -> font.dp
+        else -> BlockPreviewFallbackHeight
+    }
+}
 
 /** Whether the full-screen viewer affordance shows for a scrollable body:
  *  only when the content actually overflows ([scrollMaxValue] > 0) or the
- *  caller knows it was truncated. Short/single-line bodies hide the button
- *  and reserve no end padding. Pure so the gate stays unit-testable. */
+ *  caller knows it was truncated. Short/single-line bodies hide the button.
+ *  Pure so the gate stays unit-testable. */
 internal fun blockViewerShouldShow(
     hasViewerAction: Boolean,
     scrollMaxValue: Int,
@@ -160,6 +189,72 @@ fun Modifier.verticalStripeRail(
     )
 }
 
+/** Animated pulse state for a transcript stripe: [alpha] pulses 0.45↔1.0
+ *  while active (1200ms reverse), held at 1 otherwise; [idleBlend] fades
+ *  active→idle color over 180ms on deactivation. Reduce Motion keeps both
+ *  static (no infinite transition, zero-duration fade). */
+class StripePulse internal constructor(
+    val alpha: State<Float>,
+    val idleBlend: State<Float>,
+)
+
+@Composable
+fun rememberStripePulse(active: Boolean): StripePulse {
+    val reduceMotion = rememberReduceMotion()
+    val alpha: State<Float> = if (active && !reduceMotion) {
+        val transition = rememberInfiniteTransition(label = "stripe-pulse")
+        transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "stripe-pulse-alpha",
+        )
+    } else {
+        remember { mutableFloatStateOf(1f) }
+    }
+    val idleBlend = animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = tween(durationMillis = if (reduceMotion) 0 else 180),
+        label = "stripe-idle-fade",
+    )
+    return StripePulse(alpha = alpha, idleBlend = idleBlend)
+}
+
+/** Stripe rail variant whose draw phase pulses alpha while [active]
+ *  (0.45↔1.0, 1200ms reverse) and fades [activeColor]→[idleColor] over
+ *  180ms when active ends; geometry matches [verticalStripeRail]. Both
+ *  animated states are read only inside the draw lambda, so the rail
+ *  invalidates drawing without recomposing content. */
+@Composable
+fun Modifier.pulsingVerticalStripeRail(
+    activeColor: Color,
+    idleColor: Color,
+    active: Boolean,
+    width: Dp = LocalAragentDimensTokens.current.stripeRailWidth,
+    cornerRadius: Dp = LocalAragentDimensTokens.current.stripeRailCornerRadius,
+    verticalInset: Dp = 0.dp,
+): Modifier {
+    val pulse = rememberStripePulse(active)
+    return drawBehind {
+        val stripeWidthPx = stripeRailWidthPx(size.width, width.toPx())
+        if (stripeWidthPx <= 0f || size.height <= 0f) return@drawBehind
+        val insetPx = verticalInset.toPx().coerceIn(0f, size.height / 2f)
+        val railHeight = size.height - insetPx * 2f
+        if (railHeight <= 0f) return@drawBehind
+        val radiusPx = cornerRadius.toPx().coerceIn(0f, stripeWidthPx / 2f)
+        val blended = lerp(idleColor, activeColor, pulse.idleBlend.value)
+        drawRoundRect(
+            color = blended.copy(alpha = blended.alpha * pulse.alpha.value),
+            topLeft = Offset(stripeRailXPx(size.width, stripeWidthPx, layoutDirection), insetPx),
+            size = Size(width = stripeWidthPx, height = railHeight),
+            cornerRadius = CornerRadius(radiusPx, radiusPx),
+        )
+    }
+}
+
 /** One section of a flat block: fills the width, applies
  *  [contentPadding], and paints `surfaceContainerHigh` for
  *  [BlockRole.Output] (transparent otherwise). Output/Diff fills use
@@ -206,15 +301,20 @@ fun BlockSlot(
  *
  * When [expanded] is false nothing is emitted (callers normally gate with
  * their own fold visibility; staying safe when the flag reaches here).
- * When [onViewerClick] is non-null the [BlockViewerButton] renders as a
- * top-end overlay only when the content actually overflows (see
- * [blockViewerShouldShow]); the content then gains end padding equal to
- * the touch target so text does not sit under it. A non-consuming final-pass
- * tap observer opens the same viewer when the overflowing body is tapped
- * (child-consumed taps and drag/selection gestures still win). Overflowing
- * edges get a soft fade in [fadeColor] (see
- * [scrollFadeEdges]) so lines clipped at the cap boundary do not cut
- * mid-glyph; the fade overlay draws only and never consumes touches.
+ *  When [onViewerClick] is non-null the [BlockViewerButton] renders as a
+ *  pure top-end overlay only when the content actually overflows (see
+ *  [blockViewerShouldShow]); the body content keeps its full width (no
+ *  end padding reserved). A non-consuming final-pass tap observer opens
+ *  the same viewer when the overflowing body is tapped (child-consumed
+ *  taps and drag/selection gestures still win). Overflowing edges get a
+ *  soft fade in [fadeColor] (see [scrollFadeEdges]) so lines clipped at
+ *  the cap boundary do not cut mid-glyph; the fade overlay draws only and
+ *  never consumes touches.
+ *
+ *  [softFollow] keeps the inner scroll pinned to the bottom while content
+ *  grows (user scrolls up disable it; scrolling back to the end re-enables
+ *  it). [previewOnly] shows a compact 12-line clipped preview with a
+ *  bottom draw-fade and an optional tap-to-open action instead of scrolling.
  */
 @Composable
 fun ScrollableBlockBody(
@@ -229,15 +329,77 @@ fun ScrollableBlockBody(
     viewerContentDescription: String? = null,
     onViewerClick: (() -> Unit)? = null,
     fadeColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    softFollow: Boolean = false,
+    previewOnly: Boolean = false,
+    onPreviewClick: (() -> Unit)? = null,
+    stateKey: Any? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (!expanded) return
-    val scrollState = rememberScrollState()
     val density = LocalDensity.current
+    val viewerClick = onViewerClick
+    if (previewOnly) {
+        val textStyle = LocalTextStyle.current
+        val previewHeight = remember(textStyle.lineHeight, textStyle.fontSize, density) {
+            val lineHeight = textStyle.lineHeight.takeIf { it.isSpecified }?.value ?: 0f
+            val fontSize = textStyle.fontSize.takeIf { it.isSpecified }?.value ?: 0f
+            blockPreviewHeightDp(
+                lineHeightSp = lineHeight,
+                fontSizeSp = fontSize,
+                fontScale = density.fontScale,
+            )
+        }
+        val showViewer = blockViewerShouldShow(
+            hasViewerAction = viewerClick != null,
+            scrollMaxValue = 0,
+            truncated = truncated || previewOnly,
+            forceShow = forceViewer,
+        )
+        Box(modifier = modifier) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = previewHeight)
+                    .clipToBounds()
+                    .drawWithContent {
+                        drawContent()
+                        val fadePx = BlockFadeHeight.toPx().coerceAtMost(size.height)
+                        if (fadePx > 0f && size.height > 0f) {
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, fadeColor),
+                                    startY = size.height - fadePx,
+                                    endY = size.height,
+                                ),
+                                topLeft = Offset(0f, size.height - fadePx),
+                                size = Size(size.width, fadePx),
+                            )
+                        }
+                    }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = onPreviewClick != null,
+                    ) { onPreviewClick?.invoke() },
+            ) {
+                Column(modifier = Modifier.fillMaxWidth(), content = content)
+            }
+            if (showViewer && viewerClick != null) {
+                BlockViewerButton(
+                    onClick = viewerClick,
+                    modifier = Modifier.align(Alignment.TopEnd),
+                    contentDescription = viewerContentDescription,
+                )
+            }
+        }
+        return
+    }
+    val scrollState = remember(stateKey) { ScrollState(0) }
     val scrollGate = remember(density) {
         ThresholdScrollGate(with(density) { BlockScrollParentThreshold.toPx() })
     }
-    var initialPositionApplied by remember { mutableStateOf(false) }
+    var initialPositionApplied by remember(stateKey) { mutableStateOf(false) }
+    val softFollowEnabled = remember(stateKey) { mutableStateOf(true) }
     LaunchedEffect(scrollState.maxValue, followTail, initialScrollToBottom) {
         val shouldFollow = followTail || (initialScrollToBottom && !initialPositionApplied)
         if (shouldFollow) {
@@ -247,14 +409,33 @@ fun ScrollableBlockBody(
             if (scrollState.maxValue > 0) initialPositionApplied = true
         }
     }
-    val iconSize = LocalAragentDimensTokens.current.iconSm
-    val badgeSize = blockViewerBadgeSize(iconSize, BlockViewerBadgePadding)
+    LaunchedEffect(scrollState, softFollow, stateKey) {
+        if (!softFollow) return@LaunchedEffect
+        softFollowEnabled.value = true
+        var lastValue = scrollState.value
+        var lastMax = -1
+        snapshotFlow {
+            Triple(scrollState.value, scrollState.maxValue, scrollState.isScrollInProgress)
+        }.collect { (value, max, scrolling) ->
+            if (scrolling && value < lastValue) {
+                softFollowEnabled.value = false
+            } else if (max > 0 && value >= max) {
+                softFollowEnabled.value = true
+            }
+            if (max > lastMax && max > 0 && softFollowEnabled.value) {
+                scrollState.scrollTo(max)
+                lastValue = max
+            } else {
+                lastValue = value
+            }
+            lastMax = max
+        }
+    }
     val scrollModifier = if (nestedScrollGate) {
         Modifier.nestedScroll(rememberThresholdScrollConnection(scrollGate))
     } else {
         Modifier
     }
-    val viewerClick = onViewerClick
     val showViewer = blockViewerShouldShow(
         hasViewerAction = viewerClick != null,
         scrollMaxValue = scrollState.maxValue,
@@ -283,14 +464,6 @@ fun ScrollableBlockBody(
                     } else {
                         Modifier
                     },
-                )
-                .padding(
-                    end = blockViewerEndPadding(
-                        hasViewer = showViewer,
-                        badgeSize = badgeSize,
-                        gap = BlockViewerBadgeGap,
-                        touchSize = LocalAragentDimensTokens.current.touchTarget,
-                    ),
                 ),
             content = content,
         )

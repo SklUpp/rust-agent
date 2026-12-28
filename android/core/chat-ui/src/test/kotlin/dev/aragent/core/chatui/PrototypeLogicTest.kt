@@ -200,17 +200,16 @@ class PrototypeLogicTest {
                 // Running shell: the digest gate builds no presentation.
                 tool("2", "bash", """{"command":"sleep 5"}""", running = true),
             ),
-            readFilesLabel = { count -> "files:$count" },
         )
         assertEquals(3, result.digest.toolCount)
         assertEquals(setOf("1", "4"), result.presentations.keys)
         // The reused presentation equals what the card would build
-        // standalone with the same labels, so the card never re-parses.
+        // standalone, so the card never re-parses.
         assertEquals(
-            buildToolPresentation(edit, readFilesLabel = { count -> "files:$count" }),
+            buildToolPresentation(edit),
             result.presentations.getValue("4"),
         )
-        assertTrue(result.presentations.getValue("1").header.contains("files:1"))
+        assertTrue(result.presentations.getValue("1").header.contains("src/A.kt"))
     }
 
     // ---- grep grouping + highlight ----

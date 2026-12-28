@@ -56,8 +56,8 @@ class ToolCardQaTest {
             output = "Successfully wrote 6 bytes to a.kt",
         )
         assertEquals("Write", p.headerName)
-        assertEquals(listOf("2 files"), p.headerSegments)
-        assertEquals("Write 2 files", p.header)
+        assertEquals(listOf("[doc] 2"), p.headerSegments)
+        assertEquals("Write [doc] 2", p.header)
         assertEquals("", p.collapsedInput)
         assertEquals(listOf("a.kt", "b.kt"), p.writeFiles.map { it.path })
         assertEquals(listOf("x\ny", "z"), p.writeFiles.map { it.content })
@@ -72,8 +72,8 @@ class ToolCardQaTest {
             output = "Applied: edit",
             detailsJson = """{"applied":["src/main.rs"],"failed":[],"diff":"-1|old\n+1|new"}""",
         )
-        assertEquals("xd resolve", single.headerName)
-        assertEquals("xd resolve src/main.rs +1/-1", single.header)
+        assertEquals("Apply AST", single.headerName)
+        assertEquals("Apply AST src/main.rs +1/-1", single.header)
         assertEquals("src/main.rs", single.collapsedInput)
         assertEquals("src/main.rs", single.writeFiles.single().path)
         assertEquals(listOf("old", "new"), single.diffLines.orEmpty().map { it.text })
@@ -84,7 +84,7 @@ class ToolCardQaTest {
             output = "Applied: edit",
             detailsJson = """{"applied":["a.kt","b.kt"],"failed":[]}""",
         )
-        assertEquals("xd resolve 2 files", multi.header)
+        assertEquals("Apply AST [doc] 2", multi.header)
         assertEquals("", multi.collapsedInput)
         assertEquals(listOf("a.kt", "b.kt"), multi.writeFiles.map { it.path })
     }
@@ -146,8 +146,8 @@ class ToolCardQaTest {
             output = "a\nb",
             detailsJson = """{"notes":["heads up"]}""",
         )
-        assertEquals(listOf("(1 file)"), p.headerSegments)
-        assertEquals("Read (1 file)", p.header)
+        assertEquals(listOf("src/Foo.kt", "2L"), p.headerSegments)
+        assertEquals("Read src/Foo.kt 2L", p.header)
         assertEquals(emptyList<String>(), p.detailsFacts)
         assertEquals(emptyList<String>(), p.factsLines)
     }
@@ -183,8 +183,8 @@ class ToolCardQaTest {
 
     @Test
     fun xdResolveRejectNamingHasNoServiceProse() {
-        assertEquals("xd resolve", toolDisplayName("xd://resolve"))
-        assertEquals("xd reject", toolDisplayName("xd://reject"))
+        assertEquals("Apply AST", toolDisplayName("xd://resolve"))
+        assertEquals("Discard AST", toolDisplayName("xd://reject"))
 
         val reject = presentation(
             "write",
@@ -192,8 +192,8 @@ class ToolCardQaTest {
             output = "Discarded: AST Edit: 1 replacement. Reason: wrong callsites",
             detailsJson = """{"discarded":true}""",
         )
-        assertEquals("xd reject", reject.headerName)
-        assertEquals("xd reject", reject.header)
+        assertEquals("Discard AST", reject.headerName)
+        assertEquals("Discard AST", reject.header)
         assertEquals("", reject.collapsedInput)
         assertEquals("", reject.primaryText)
         assertFalse(reject.header.contains("rejected"))
@@ -204,7 +204,7 @@ class ToolCardQaTest {
             output = "Applied: AST Edit: 1 replacement. Reason: looks good",
             detailsJson = """{"applied":["src/main.rs"],"failed":[]}""",
         )
-        assertEquals("xd resolve", resolve.headerName)
+        assertEquals("Apply AST", resolve.headerName)
         assertEquals("src/main.rs", resolve.collapsedInput)
         assertEquals("", resolve.primaryText)
         assertTrue(resolve.detailsFacts.none { it.contains("applied") })
@@ -245,5 +245,177 @@ class ToolCardQaTest {
         assertFalse(astEditHeaderStatsVisible(isAstEdit = true, editFileCount = 1, expanded = true))
         assertTrue(astEditHeaderStatsVisible(isAstEdit = true, editFileCount = 3, expanded = true))
         assertTrue(astEditHeaderStatsVisible(isAstEdit = false, editFileCount = 1, expanded = true))
+    }
+
+    // ---- §6 per-tool slot 3 + §9 helpers ----
+
+    @Test
+    fun bashSlotShowsDurationAndFailureCountOnly() {
+        assertEquals("131ms", bashCardSlotText(listOf("131ms", "pty"), failed = false))
+        assertEquals("×1 · 131ms", bashCardSlotText(listOf("exit 1", "timed out", "131ms"), failed = true))
+        assertEquals(null, bashCardSlotText(listOf("exit 1"), failed = true))
+        assertTrue(isDurationFact("2.3s"))
+        assertTrue(isDurationFact("2m3s"))
+        assertFalse(isDurationFact("exit 1"))
+    }
+
+    @Test
+    fun evalSlotHidesPythonAndPersistent() {
+        assertEquals(null, evalCardSlotText(emptyList(), failed = false))
+        assertEquals("↺", evalCardSlotText(listOf("↺"), failed = false))
+        assertEquals("js 1.5s", evalCardSlotText(listOf("js", "1.5s"), failed = false))
+        assertEquals("× 1.5s", evalCardSlotText(listOf("exit 1", "persistent", "1.5s"), failed = true))
+        assertEquals("…", askSlotStatus(running = true, failed = false))
+        assertEquals("×", askSlotStatus(running = false, failed = true))
+        assertEquals("✓", askSlotStatus(running = false, failed = false))
+    }
+
+    @Test
+    fun gitSlotsPutOpSecondAndResultThird() {
+        val changed = presentation(
+            "git",
+            """{"op":"status"}""",
+            detailsJson = """{"files":["a.kt","b.kt"]}""",
+        )
+        assertEquals(listOf("status", "2"), changed.headerSegments)
+        val clean = presentation("git", """{"op":"status"}""")
+        assertEquals(listOf("status", "✓"), clean.headerSegments)
+        val failed = presentation("git", """{"op":"status"}""", isError = true)
+        assertEquals(listOf("status", "×"), failed.headerSegments)
+        val extra = presentation("git", """{"op":"diff","rev":"HEAD~1","path":"src"}""")
+        assertEquals(listOf("diff", "✓"), extra.headerSegments)
+        assertEquals(listOf("HEAD~1", "src"), extra.factsLines)
+    }
+
+    @Test
+    fun globAndGrepSlotCountsNeverSayLimit() {
+        val globDefault = presentation(
+            "glob",
+            """{"pattern":"**/*","path":"src","limit":50}""",
+            output = "a.kt\nb.kt\n",
+        )
+        assertEquals(listOf("src", "2"), globDefault.headerSegments)
+        val globAtLimit = presentation(
+            "glob",
+            """{"pattern":"*.kt","path":"src","limit":2}""",
+            output = "a.kt\nb.kt\n",
+        )
+        assertEquals(listOf("*.kt in src", "2+"), globAtLimit.headerSegments)
+        val grep = presentation(
+            "grep",
+            """{"pattern":"foo","path":"src","limit":2}""",
+            output = "src/a.kt:1:foo\nsrc/a.kt:2:foo\n",
+        )
+        assertEquals(listOf("foo in src", "2+"), grep.headerSegments)
+        val noMatches = presentation("grep", """{"pattern":"foo","path":"src"}""", output = "No matches found")
+        assertEquals(listOf("foo in src", "0"), noMatches.headerSegments)
+        val ast = presentation("ast_grep", """{"pat":"x","path":"src"}""", output = "*1|hit")
+        assertEquals(listOf("x in src", "1"), ast.headerSegments)
+        for (segments in listOf(globDefault, globAtLimit, grep, noMatches, ast).map { it.headerSegments }) {
+            assertTrue(
+                segments.none {
+                    it.contains("limit", ignoreCase = true) || it.contains("лимит", ignoreCase = true)
+                },
+            )
+        }
+    }
+
+    @Test
+    fun readMultiUsesDocCountAndSingleUsesLineCount() {
+        val single = presentation("read", """{"path":"src/Foo.kt"}""", output = "a\nb\nc")
+        assertEquals(listOf("src/Foo.kt", "3L"), single.headerSegments)
+        val multi = presentation(
+            "read",
+            """{"files":["a.kt","b.kt"]}""",
+            output = "Note: interpreted as 2 paths: a.kt, b.kt\n\n[a.kt#t]\nx\n\n[b.kt#t]\ny\nz",
+        )
+        assertEquals(listOf("[doc] 2"), multi.headerSegments)
+        assertEquals(null, multi.readLineCount)
+    }
+
+    @Test
+    fun stripOutputNoiseDropsOkAndNoteLines() {
+        assertEquals("hello\n  Note: x\nworld", stripOutputNoise("\nok\nNote: interpreted as 2 paths\nhello\n  Note: x\nworld\n"))
+        assertEquals("kept", stripOutputNoise("kept"))
+        assertEquals("", stripOutputNoise("ok\nNote: only noise"))
+    }
+
+    @Test
+    fun fullTextSplitterHandlesSeparatorsAndSnapshotHeaders() {
+        val separated = splitFullTextSections(
+            "Note: interpreted as 2 paths: a.kt, b.kt\n\n" +
+                "── a.kt ──\nline1\nline2\n\n── b.kt ──\nx\n",
+        )
+        assertEquals(
+            listOf("a.kt" to listOf("line1", "line2"), "b.kt" to listOf("x")),
+            separated,
+        )
+        val snapshots = splitFullTextSections(
+            "Note: interpreted as 2 paths: a.kt, b.kt\n\n[a.kt#t]\nline1\nline2\n\n[b.kt#t]\nx\n",
+        )
+        assertEquals(
+            listOf("a.kt" to listOf("line1", "line2"), "b.kt" to listOf("x")),
+            snapshots,
+        )
+        assertEquals(listOf(null to listOf("plain", "text")), splitFullTextSections("plain\ntext\n"))
+        assertEquals(emptyList<Pair<String?, List<String>>>(), splitFullTextSections("   \n"))
+    }
+
+    @Test
+    fun todoBodyHidesZeroCountersAndEmptyPhases() {
+        val counts = TodoCounts(active = 1, upcoming = 0, done = 2, blocked = 0)
+        assertEquals(listOf(TodoMetaKind.Active, TodoMetaKind.Done), todoVisibleMetaKinds(counts))
+        assertEquals(emptyList<TodoMetaKind>(), todoVisibleMetaKinds(TodoCounts(0, 0, 0)))
+        val lines = listOf(
+            "I. Empty phase",
+            "II. Work",
+            "- [ ] task",
+        )
+        assertEquals(listOf("II. Work", "- [ ] task"), visibleTodoBodyLines(lines, emptySet()))
+    }
+
+    @Test
+    fun detailsSummaryBadgeIsOnlyCustomSlotText() {
+        val p = presentation(
+            "custom_tool",
+            """{"path":"src/Foo.kt"}""",
+            detailsJson = """{"summary_badge":"42"}""",
+        )
+        assertEquals(listOf("src/Foo.kt", "42"), p.headerSegments)
+        assertEquals("Custom tool src/Foo.kt 42", p.header)
+        val countNoUnit = presentation(
+            "custom_tool",
+            """{"path":"src/Foo.kt"}""",
+            detailsJson = """{"count":7}""",
+        )
+        assertFalse(countNoUnit.headerSegments.contains("7"))
+    }
+
+    @Test
+    fun astGrepPreviewTrailerDropsMetaLines() {
+        assertEquals(
+            listOf("Result limit reached", "Parse issues:"),
+            previewGrepTrailer(listOf("  meta: kind=structural", "Result limit reached", "Parse issues:")),
+        )
+    }
+
+    @Test
+    fun digestFailedCountLabelAppendsFailedTotal() {
+        val ok = ToolRun(id = "1", name = "read", args = "{}", running = false)
+        val bad = ToolRun(id = "2", name = "bash", args = "{}", running = false, isError = true)
+        assertEquals("×1", digestFailedCountLabel(listOf(ok, bad)))
+        assertEquals("×2", digestFailedCountLabel(listOf(bad, bad)))
+        assertEquals(null, digestFailedCountLabel(listOf(ok)))
+        val digest = summarizeTurnDigest(listOf(ok, bad))
+        assertEquals(
+            "2 actions | 1 file changed | 5ms | ×1",
+            turnDigestHeaderText(
+                digest = digest,
+                actionsLabel = "2 actions",
+                filesChangedLabel = "1 file changed",
+                expanded = true,
+                facts = listOf("5ms", digestFailedCountLabel(listOf(ok, bad))),
+            ),
+        )
     }
 }

@@ -66,9 +66,6 @@
     <string name="live_status_thinking">Размышление…</string>
     <string name="composer_placeholder_no_model">Выберите модель для отправки</string>
     <string name="composer_placeholder_message">Сообщение</string>
-    <string name="queued_remove_description">Удалить сообщение из очереди</string>
-    <string name="queued_steering_label">Корректировка</string>
-    <string name="queued_label">В очереди</string>
     <string name="approval_details_label">Детали</string>
     <string name="attachment_remove_description">Удалить вложение</string>
     <string name="message_actions_title">Действия с сообщением</string>

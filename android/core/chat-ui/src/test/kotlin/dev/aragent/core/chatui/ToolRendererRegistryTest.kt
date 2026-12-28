@@ -30,6 +30,7 @@ class ToolRendererRegistryTest {
         val shell = spec("bash")
         assertEquals(shell, spec("shell"))
         assertEquals(ToolIconKind.Terminal, shell.iconKind)
+        assertEquals(ToolCardArchetype.CodeOutput, shell.archetype)
         assertEquals(ToolCommandMode.Shell, shell.commandMode)
         assertEquals(ToolDigestBucket.Shell, shell.digestBucket)
         assertFalse(shell.showExpandedTarget)
@@ -37,11 +38,16 @@ class ToolRendererRegistryTest {
 
         val read = spec("read")
         assertEquals(ToolIconKind.Description, read.iconKind)
+        assertEquals(ToolCardArchetype.FilePreview, read.archetype)
         assertEquals(ToolBodyKind.Read, read.bodyKind)
         assertEquals(ToolDigestBucket.Read, read.digestBucket)
         assertFalse(read.showExpandedTarget)
 
         assertEquals(ToolIconKind.Edit, spec("edit").iconKind)
+        assertEquals(ToolCardArchetype.DiffCard, spec("edit").archetype)
+        assertEquals(ToolCardArchetype.DiffCard, spec("apply_patch").archetype)
+        assertEquals(ToolCardArchetype.DiffCard, spec("write").archetype)
+        assertEquals(ToolCardArchetype.DiffCard, spec("ast_edit").archetype)
         assertEquals(ToolBodyKind.DiffEdit, spec("edit").bodyKind)
         assertEquals(ToolBodyKind.DiffEdit, spec("apply_patch").bodyKind)
         assertEquals(ToolDigestBucket.Changed, spec("edit").digestBucket)
@@ -54,6 +60,7 @@ class ToolRendererRegistryTest {
 
         for (name in listOf("glob", "ast_grep")) {
             assertEquals(ToolIconKind.Search, spec(name).iconKind)
+            assertEquals(ToolCardArchetype.FilePreview, spec(name).archetype)
             assertEquals(ToolDigestBucket.SearchContext, spec(name).digestBucket)
             assertTrue(spec(name).splitInJoiner)
             assertTrue(spec(name).isListBody)
@@ -67,18 +74,21 @@ class ToolRendererRegistryTest {
 
         val eval = spec("eval")
         assertEquals(ToolIconKind.Code, eval.iconKind)
+        assertEquals(ToolCardArchetype.CodeOutput, eval.archetype)
         assertEquals(ToolCommandMode.Eval, eval.commandMode)
         assertEquals(ToolDigestBucket.Eval, eval.digestBucket)
         assertEquals(ToolFailureTarget.RawArgs, eval.failureTarget)
 
         val todo = spec("todo")
         assertEquals(ToolIconKind.Todo, todo.iconKind)
+        assertEquals(ToolCardArchetype.StructuredCard, todo.archetype)
         assertEquals(ToolBodyKind.Todo, todo.bodyKind)
         assertEquals(ToolFailureTarget.Todo, todo.failureTarget)
         assertFalse(todo.showExpandedTarget)
 
         val ask = spec("ask")
         assertEquals(ToolIconKind.Chat, ask.iconKind)
+        assertEquals(ToolCardArchetype.StructuredCard, ask.archetype)
         assertTrue(ask.blankHeader)
         assertFalse(ask.payloadMarkdown)
         assertTrue(ask.uncappedBody)
@@ -87,11 +97,14 @@ class ToolRendererRegistryTest {
         assertFalse(ask.showHeaderValueTokens)
 
         assertEquals(ToolIconKind.Search, spec("web_search").iconKind)
+        assertEquals(ToolCardArchetype.FilePreview, spec("web_search").archetype)
         assertFalse(spec("web_search").showHeaderValueTokens)
         assertEquals(ToolDigestBucket.None, spec("web_search").digestBucket)
         assertTrue(spec("think").titleItalic)
-        assertEquals(ToolIconKind.Build, spec("think").iconKind)
+        assertEquals(ToolIconKind.Edit, spec("think").iconKind)
+        assertEquals(ToolCardArchetype.StructuredCard, spec("think").archetype)
         assertEquals(ToolIconKind.Build, spec("find").iconKind)
+        assertEquals(ToolCardArchetype.MatchList, spec("find").archetype)
         assertTrue(spec("find").isListBody)
         assertEquals(ToolDigestBucket.None, spec("find").digestBucket)
     }
@@ -106,7 +119,7 @@ class ToolRendererRegistryTest {
         assertEquals(Icons.Outlined.Search, toolIconFor("web_search"))
         assertEquals(AragentIcons.Outlined.Code, toolIconFor("eval"))
         assertEquals(AragentIcons.AutoMirrored.Outlined.Chat, toolIconFor("ask"))
-        assertEquals(AragentIcons.Outlined.Psychology, toolIconFor("think"))
+        assertEquals(AragentIcons.Outlined.EditNote, toolIconFor("think"))
         assertEquals(Icons.Outlined.Build, toolIconFor("find"))
         assertEquals(Icons.Outlined.Build, toolIconFor("custom_tool"))
     }
@@ -144,7 +157,11 @@ class ToolRendererRegistryTest {
         // showHeaderValueTokens (legacy header-value display).
         val webFetch = spec("web_fetch")
         assertNotEquals(fallback, webFetch)
-        assertEquals(fallback.copy(showHeaderValueTokens = true), webFetch)
+        assertEquals(
+            fallback.copy(showHeaderValueTokens = true, archetype = ToolCardArchetype.FilePreview),
+            webFetch,
+        )
+        assertEquals(ToolCardArchetype.FilePreview, webFetch.archetype)
         assertEquals(ToolIconKind.Build, webFetch.iconKind)
         assertEquals(ToolBodyKind.Standard, webFetch.bodyKind)
         assertEquals(ToolCommandMode.None, webFetch.commandMode)

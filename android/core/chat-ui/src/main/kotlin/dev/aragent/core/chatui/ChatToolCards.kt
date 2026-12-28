@@ -2,7 +2,12 @@ package dev.aragent.core.chatui
 
 import android.graphics.BitmapFactory
 import android.util.Base64
+import android.widget.Toast
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.Image
@@ -13,6 +18,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -86,8 +93,11 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -115,7 +125,7 @@ import dev.aragent.core.ui.tnum
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.AragentCopyButton
-import dev.aragent.core.ui.rememberClipboardCopy
+
 import dev.aragent.core.ui.FullScreenDialog
 import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.AragentMenuItem
@@ -125,6 +135,7 @@ import dev.aragent.core.ui.LocalToolSyntaxColors
 import dev.aragent.core.ui.ToolSyntaxColors
 import androidx.compose.foundation.layout.BoxWithConstraints
 import dev.aragent.core.ui.normalizedFontWeight
+import dev.aragent.core.ui.rememberReduceMotion
 import dev.aragent.core.ui.systemFontWeightAdjustment
 import dev.aragent.core.ui.LocalAragentStripeColors
 import androidx.compose.ui.res.pluralStringResource
@@ -352,21 +363,87 @@ internal fun collapsedEditFilesAfter(
 internal fun isGrepMetaLine(line: String): Boolean =
     line.trimStart().startsWith("meta:")
 
+/** Inline grep preview trailer: drops ast_grep `meta:` lines (they stay
+ *  in the full-text dialog only, §6). */
+internal fun previewGrepTrailer(trailer: List<String>): List<String> =
+    trailer.filterNot(::isGrepMetaLine)
+
+/** Compact preview threshold for completed long tool outputs (§5). */
+internal const val LONG_OUTPUT_PREVIEW_LINES = 12
+
+internal fun isLongOutputPreview(text: String): Boolean =
+    text.lineSequence().count() > LONG_OUTPUT_PREVIEW_LINES
+
+/** Ask slot-3 status: running `…`, failed `×`, otherwise `✓` (§6). */
+internal fun askSlotStatus(running: Boolean, failed: Boolean): String = when {
+    running -> "…"
+    failed -> "×"
+    else -> "✓"
+}
+
+private val BASH_HIDDEN_FACTS = setOf("timed out", "cancelled")
+
+private fun isBashHiddenFact(fact: String): Boolean =
+    fact.startsWith("exit ") || fact.startsWith("⏱") ||
+        fact.startsWith("req ") || fact in BASH_HIDDEN_FACTS
+
+/** Bash slot-3 text (§6): settled duration (`131ms`), `×1 · 131ms` on
+ *  failure; default/verbose timeout facts and exit prose stay hidden.
+ *  Non-timing flags (`pty`, `async`) still show after the duration. */
+internal fun bashCardSlotText(factsLines: List<String>, failed: Boolean): String? {
+    val duration = factsLines.firstOrNull(::isDurationFact)
+    val extras = factsLines.filterNot { isDurationFact(it) || isBashHiddenFact(it) }
+    val parts = ArrayList<String>()
+    if (failed) parts += "×1"
+    duration?.let { parts += it }
+    if (!failed) parts += extras
+    return parts.joinToString(if (failed) " · " else " ").takeIf { it.isNotBlank() }
+}
+
+/** Eval slot-3 text (§6): only non-default facts (language/reset,
+ *  duration above 200ms) plus `×` on failure; default `py` and
+ *  persistence/exit prose stay hidden. */
+internal fun evalCardSlotText(factsLines: List<String>, failed: Boolean): String? {
+    val parts = ArrayList<String>()
+    if (failed) parts += "×"
+    parts += factsLines.filter { fact ->
+        fact.isNotBlank() &&
+            !fact.startsWith("exit ") &&
+            fact !in setOf("timed out", "cancelled", "persistent")
+    }
+    return parts.joinToString(" ").takeIf { it.isNotBlank() }
+}
+
 /** Standalone fold ellipsis row (`DiffLine("…", Context, null)` from
  *  ast_edit section diffs): renders aligned at the code column like
  *  hunk/fold rows, and carries no line number. */
 internal fun isDiffEllipsisRow(line: DiffLine): Boolean =
     line.kind == DiffKind.Context && line.number == null && line.text == "…"
 
-/** Two-stroke angle glyph: two adjacent sides, no third side; apex down
- *  when collapsed, up when expanded (user rule, 2026-12-24). */
+/** Two-stroke angle glyph: two adjacent sides, no third side. Drawn as
+ *  the collapsed apex-down shape and rotated 150ms via graphicsLayer
+ *  (0° collapsed / 180° expanded, §4); rotation is disabled under
+ *  Reduce Motion. */
 @Composable
 fun ChevronGlyph(expanded: Boolean, modifier: Modifier = Modifier) {
     val color = MaterialTheme.colorScheme.onSurfaceVariant
-    Canvas(modifier = modifier.size(LocalAragentDimensTokens.current.iconSm)) {
+    val reduceMotion = rememberReduceMotion()
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(
+            durationMillis = if (reduceMotion) 0 else 150,
+            easing = FastOutSlowInEasing,
+        ),
+        label = "chevron-rotation",
+    )
+    Canvas(
+        modifier = modifier
+            .size(LocalAragentDimensTokens.current.iconSm)
+            .graphicsLayer { rotationZ = rotation },
+    ) {
         val stroke = 1.5.dp.toPx()
-        val apexY = if (expanded) size.height * 0.35f else size.height * 0.65f
-        val armY = if (expanded) size.height * 0.7f else size.height * 0.3f
+        val apexY = size.height * 0.65f
+        val armY = size.height * 0.3f
         val left = Offset(size.width * 0.15f, armY)
         val right = Offset(size.width * 0.85f, armY)
         val apex = Offset(size.width / 2f, apexY)
@@ -430,29 +507,232 @@ private fun TruncatedFooter(label: String, onOpen: () -> Unit) {
     }
 }
 
-/** External full-screen view of complete untruncated content. */
+private val NOTE_INTERPRETED_PATHS_REGEX = Regex("""^Note: interpreted as \d+ paths:\s*(.*)$""")
+private val NOTE_INTERPRETED_COUNT_REGEX = Regex("""^Note: interpreted as (\d+) paths:""")
+private val FULL_TEXT_SECTION_SEPARATOR_REGEX = Regex("""^─{2,}\s*(.*?)\s*─{2,}$""")
+private val SNAPSHOT_LINE_REGEX = Regex("""^\[([^#\]]+)#[^\]]+\]$""")
+
+private fun readTargetBasePath(target: String): String {
+    val trimmed = target.trim()
+    val colon = trimmed.lastIndexOf(':')
+    if (colon <= 0) return trimmed
+    val suffix = trimmed.substring(colon + 1)
+    val selector = suffix.isNotEmpty() && (suffix[0].isDigit() || suffix[0] == '-' || suffix[0] == '.')
+    return if (selector) trimmed.substring(0, colon) else trimmed
+}
+
+private fun trimBlankEdges(lines: List<String>): List<String> {
+    var start = 0
+    var end = lines.size
+    while (start < end && lines[start].isBlank()) start++
+    while (end > start && lines[end - 1].isBlank()) end--
+    return lines.subList(start, end)
+}
+
+private data class ReadFullBody(val notePaths: List<String>, val lines: List<String>)
+
+private fun stripReadInterpretedNote(text: String): ReadFullBody {
+    var lines = text.split('\n')
+    if (lines.isNotEmpty() && lines.last().isEmpty()) lines = lines.dropLast(1)
+    var firstIndex = 0
+    while (firstIndex < lines.size && lines[firstIndex].isBlank()) firstIndex++
+    val noteMatch = lines.getOrNull(firstIndex)?.trim()?.let { NOTE_INTERPRETED_PATHS_REGEX.matchEntire(it) }
+    val paths = noteMatch?.groupValues?.get(1)
+        ?.split(',')
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        .orEmpty()
+    if (noteMatch != null) {
+        lines = lines.drop(firstIndex + 1)
+        while (lines.isNotEmpty() && lines.first().isBlank()) lines = lines.drop(1)
+    }
+    return ReadFullBody(paths, lines)
+}
+
+private fun splitSectionsBy(
+    lines: List<String>,
+    headerFor: (String) -> String?,
+): List<Pair<String?, List<String>>> {
+    val out = ArrayList<Pair<String?, List<String>>>()
+    var title: String? = null
+    var body = ArrayList<String>()
+    fun flush() {
+        val trimmed = trimBlankEdges(body)
+        if (title != null || trimmed.isNotEmpty()) out += title to trimmed
+        body = ArrayList()
+    }
+    for (line in lines) {
+        val header = headerFor(line)
+        if (header != null) {
+            flush()
+            title = header
+        } else {
+            body += line
+        }
+    }
+    flush()
+    return out
+}
+
+/** Split multi-file Read full text into `(section path, lines)` pairs.
+ *  Strips a leading `Note: interpreted as N paths: ...` notice (without
+ *  indexing it as content), splits on explicit `── path ──` separators
+ *  when present, else on bare path / `[path#tag]` snapshot header lines
+ *  matching the paths listed by the Note, else returns one untitled
+ *  section. Pure; unit-tested. */
+internal fun splitFullTextSections(text: String): List<Pair<String?, List<String>>> {
+    val body = stripReadInterpretedNote(text)
+    val separatorSections = if (body.lines.any { FULL_TEXT_SECTION_SEPARATOR_REGEX.matches(it.trim()) }) {
+        splitSectionsBy(body.lines) { line ->
+            FULL_TEXT_SECTION_SEPARATOR_REGEX.matchEntire(line.trim())?.groupValues?.get(1)?.trim()
+        }
+    } else {
+        emptyList()
+    }
+    val headerSections = if (separatorSections.isEmpty() && body.notePaths.isNotEmpty()) {
+        val targets = body.notePaths.map { raw -> raw to readTargetBasePath(raw) }
+        splitSectionsBy(body.lines) { line ->
+            val trimmed = line.trim()
+            val candidate = SNAPSHOT_LINE_REGEX.matchEntire(trimmed)?.groupValues?.get(1)?.trim() ?: trimmed
+            targets.firstOrNull { it.first == candidate || it.second == candidate }?.first
+        }.takeIf { sections -> sections.any { it.first != null } }.orEmpty()
+    } else {
+        emptyList()
+    }
+    val sections = separatorSections.ifEmpty { headerSections }
+    val single = trimBlankEdges(body.lines)
+    return when {
+        sections.isNotEmpty() -> sections
+        single.isEmpty() -> emptyList()
+        else -> listOf(null to single)
+    }
+}
+
+/** External full-screen view of complete untruncated content: virtualized
+ *  LazyColumn rows (never one Text over a huge payload), Copy and wrap
+ *  toggle in the header, optional multi-file sections with `── path ──`
+ *  separators and line numbers (§9). */
 @Composable
-private fun FullTextDialog(title: String, text: String, markdown: Boolean, onDismiss: () -> Unit) {
+private fun FullTextDialog(
+    title: String,
+    text: String,
+    markdown: Boolean,
+    multiFile: Boolean = false,
+    onDismiss: () -> Unit,
+) {
+    var wrap by rememberSaveable { mutableStateOf(true) }
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
+    val copiedLabel = stringResource(R.string.tool_copied)
+    val sections = remember(text, multiFile) {
+        if (multiFile) splitFullTextSections(text) else listOf(null to splitVerbatimLines(text))
+    }
+    val lineNumberWidth = LocalAragentDimensTokens.current.iconLg * 2
     FullScreenDialog(
         title = title,
         closeDescription = stringResource(R.string.tool_close_full_view),
         onDismiss = onDismiss,
-    ) {
-        Box(
-            modifier = Modifier.weight(1f).fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(LocalAragentSpacingTokens.current.lg),
-        ) {
-            if (markdown) {
-                MarkdownText(text = text, modifier = Modifier.fillMaxWidth())
-            } else {
-                SelectionContainer {
-                    Text(
-                        text = text.ifEmpty { " " },
-                        style = AragentMono.body,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        softWrap = true,
+        headerActions = {
+            IconButton(
+                onClick = {
+                    clipboard.setText(AnnotatedString(text))
+                    haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                    Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+            ) {
+                Icon(
+                    imageVector = AragentIcons.Outlined.ContentCopy,
+                    contentDescription = stringResource(R.string.full_text_copy),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                )
+            }
+            if (!markdown) {
+                IconButton(
+                    onClick = { wrap = !wrap },
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                ) {
+                    Icon(
+                        imageVector = AragentIcons.Outlined.SwapHorizontal,
+                        contentDescription = stringResource(R.string.diff_wrap_toggle),
+                        tint = if (wrap) {
+                            LocalStatusColors.current.warning
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                     )
+                }
+            }
+        },
+    ) {
+        if (markdown) {
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(LocalAragentSpacingTokens.current.lg),
+            ) {
+                MarkdownText(text = text, modifier = Modifier.fillMaxWidth())
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth()
+                    .padding(LocalAragentSpacingTokens.current.lg),
+            ) {
+                sections.forEachIndexed { sectionIndex, section ->
+                    val (title, lines) = section
+                    if (title != null) {
+                        item(key = "h-$sectionIndex") {
+                            Text(
+                                text = "── $title ──",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                softWrap = false,
+                                modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.xs),
+                            )
+                        }
+                    }
+                    itemsIndexed(
+                        items = lines,
+                        key = { index, _ -> "l-$sectionIndex-$index" },
+                    ) { index, line ->
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            if (multiFile) {
+                                Text(
+                                    text = (index + 1).toString(),
+                                    style = AragentMono.body,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                        alpha = AragentAlpha.alpha60,
+                                    ),
+                                    softWrap = false,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier
+                                        .width(lineNumberWidth)
+                                        .padding(end = LocalAragentSpacingTokens.current.sm),
+                                )
+                            }
+                            if (wrap) {
+                                Text(
+                                    text = line.ifEmpty { " " },
+                                    style = AragentMono.body,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    softWrap = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            } else {
+                                Box(modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                                    Text(
+                                        text = line.ifEmpty { " " },
+                                        style = AragentMono.body,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -507,7 +787,7 @@ internal fun UnifiedBlockCard(
     val dimens = LocalAragentDimensTokens.current
     val expandDescription = expandStateDescription
         ?: stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
-    // Expanded input folds (with LazyList scroll compensation via
+    // Expanded input folds (instant height + 100ms alpha fade via
     // FoldVisibility) when it differs from the collapsed preview;
     // identical collapsed/expanded rows (edit path row) stay put.
     val foldInput = expandedInput != null && expandedInput !== collapsedInput
@@ -689,6 +969,10 @@ internal fun TextBlockBody(
     initialScrollToBottom: Boolean = false,
     viewerContentDescription: String? = null,
     onViewerClick: (() -> Unit)? = null,
+    softFollow: Boolean = false,
+    previewOnly: Boolean = false,
+    onPreviewClick: (() -> Unit)? = null,
+    stateKey: Any? = null,
 ) {
     if (text.isEmpty()) return
     ScrollableBlockBody(
@@ -700,6 +984,10 @@ internal fun TextBlockBody(
         viewerContentDescription = viewerContentDescription,
         onViewerClick = onViewerClick,
         fadeColor = MaterialTheme.colorScheme.background,
+        softFollow = softFollow,
+        previewOnly = previewOnly,
+        onPreviewClick = onPreviewClick,
+        stateKey = stateKey,
     ) {
         if (markdown) {
             MarkdownText(text = text, modifier = Modifier.fillMaxWidth())
@@ -735,6 +1023,10 @@ internal fun OutputBlockSlot(
     viewerContentDescription: String? = null,
     onViewerClick: (() -> Unit)? = null,
     truncated: Boolean = false,
+    softFollow: Boolean = false,
+    previewOnly: Boolean = false,
+    onPreviewClick: (() -> Unit)? = null,
+    stateKey: Any? = null,
     content: @Composable () -> Unit,
 ) {
     val spacing = LocalAragentSpacingTokens.current
@@ -762,6 +1054,10 @@ internal fun OutputBlockSlot(
             viewerContentDescription = viewerContentDescription,
             onViewerClick = onViewerClick,
             fadeColor = fadeColor,
+            softFollow = softFollow,
+            previewOnly = previewOnly,
+            onPreviewClick = onPreviewClick,
+            stateKey = stateKey,
         ) {
             content()
         }
@@ -947,12 +1243,9 @@ fun ToolExecutionCard(
     ) {
         providedPresentation ?: buildToolPresentation(
             tool,
-            readFilesLabel = { count -> resources.getQuantityString(R.plurals.tool_read_files_count, count, count) },
-            grepMatchesLabel = { count -> resources.getQuantityString(R.plurals.tool_grep_matches_count, count, count) },
             grepSkippedLabel = { count -> resources.getQuantityString(R.plurals.tool_grep_skipped_count, count, count) },
             customAnswerLabel = { text -> "$customAnswerPrefix $text" },
             factsLabels = factsLabels,
-            limitLabel = { count -> resources.getString(R.string.tool_header_limit, count) },
         )
     }
     val failed = tool.isError || presentation.detailsFailed
@@ -971,7 +1264,16 @@ fun ToolExecutionCard(
     val syntax = LocalToolSyntaxColors.current
     val stripeColors = LocalAragentStripeColors.current
     val spacing = LocalAragentSpacingTokens.current
-    val copyText = rememberClipboardCopy()
+    val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val copiedLabel = stringResource(R.string.tool_copied)
+    fun copyText(text: String, onDone: () -> Unit) {
+        clipboard.setText(AnnotatedString(text))
+        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+        Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
+        onDone()
+    }
     val spec = ToolRendererRegistry.specFor(canonicalToolName)
     val displayName = presentation.headerName.removeSuffix(":")
         .ifBlank { toolDisplayName(canonicalToolName) }
@@ -1015,7 +1317,7 @@ fun ToolExecutionCard(
     }
     val collapsedText = collapsedContainerText(canonicalToolName, presentation)
     val expandedText = expandedInputText(canonicalToolName, presentation)
-    val hasGenericInput = !isRead && !isTodo && !isEditFamily
+    val hasGenericInput = !isRead && !isTodo && !isEditFamily && !isAsk
     // Write/eval code renders verbatim mono (never the proportional
     // markdown path); think renders plain italic text.
     val inputMarkdown = payloadUsesMarkdown(
@@ -1048,7 +1350,8 @@ fun ToolExecutionCard(
     // slot after the title): counters stay fixed-width in the header
     // row while the weighted collapsed preview absorbs the remaining
     // width and ellipsizes at the slot edge.
-    val headerMetaText = if (isRead || isTodo || isEditFamily) {
+    val suppressHeaderMeta = isRead || isTodo || isEditFamily || isWriteCard
+    val headerMetaText = if (suppressHeaderMeta) {
         null
     } else {
         val parts = ArrayList<String>()
@@ -1059,9 +1362,9 @@ fun ToolExecutionCard(
             when (token.kind) {
                 HeaderTokenKind.Meta -> token.text.takeIf { it.isNotBlank() }?.let { parts += it }
                 HeaderTokenKind.Value -> {
-                    if (spec.showHeaderValueTokens &&
+                    val showToken = spec.showHeaderValueTokens &&
                         token.text.isNotBlank() && token.text !in collapsedText
-                    ) {
+                    if (showToken) {
                         parts += token.text
                     }
                 }
@@ -1075,8 +1378,18 @@ fun ToolExecutionCard(
     // still surface here. Todo progress stays headerExtra-only.
     val factsText = when {
         isTodo -> null
-        isRead || isEditFamily -> presentation.detailsFacts
-            .joinToString(" ").takeIf { it.isNotBlank() }
+        isAsk -> askSlotStatus(running = tool.running, failed = failed)
+        isRead -> presentation.readLineCount?.let(::lineCountLabel)
+        isEditFamily -> presentation.detailsFacts.joinToString(" ").takeIf { it.isNotBlank() }
+        isWriteCard -> if (isSingleWrite && presentation.xdDevice == null) {
+            writeLineCount.takeIf { it > 0 }?.let(::lineCountLabel)
+        } else {
+            null
+        }
+        spec.commandMode == ToolCommandMode.Shell ->
+            bashCardSlotText(presentation.factsLines, failed)
+        spec.commandMode == ToolCommandMode.Eval ->
+            evalCardSlotText(presentation.factsLines, failed)
         else -> {
             val facts = presentation.factsLines.joinToString(" ").takeIf { it.isNotBlank() }
             listOfNotNull(headerMetaText, facts).joinToString(" ").takeIf { it.isNotBlank() }
@@ -1116,6 +1429,12 @@ fun ToolExecutionCard(
             }
             .distinct()
     }
+    val readSections = remember(presentation.primaryText, readTargetLines) {
+        if (readTargetLines.size > 1) splitFullTextSections(presentation.primaryText) else emptyList()
+    }
+    fun readTargetLength(target: String): Int? = readSections.firstOrNull { (title, _) ->
+        title == target || (title != null && readTargetBasePath(title) == readTargetBasePath(target))
+    }?.second?.size
     val grepFullText = remember(presentation.grepGroups, presentation.grepTrailer) {
         buildString {
             presentation.grepGroups.forEach { group ->
@@ -1131,6 +1450,26 @@ fun ToolExecutionCard(
         presentation.grepGroups.isNotEmpty() -> grepFullText
         else -> presentation.primaryText.ifBlank { presentation.outputText }
     }
+    val previewLong = remember(outputFullText, tool.running) {
+        !tool.running && isLongOutputPreview(outputFullText)
+    }
+    val menuInputText = remember(tool.args, presentation.inputText) {
+        presentation.inputText.ifBlank { tool.args }
+    }
+    val menuOutputText = remember(
+        tool.running,
+        tool.partialOutput,
+        tool.output,
+        outputFullText,
+    ) {
+        stripOutputNoise(
+            if (tool.running && tool.partialOutput.isNotEmpty()) {
+                tool.partialOutput
+            } else {
+                tool.output.ifBlank { outputFullText }
+            },
+        )
+    }
     val hasOutput = (when {
         isAsk -> presentation.primaryText.isNotBlank()
         failed -> errorText.isNotBlank()
@@ -1140,7 +1479,7 @@ fun ToolExecutionCard(
         // incl. xd resolve applied paths / non-expandable).
         !isWriteCard && !presentation.diffLines.isNullOrEmpty() -> true
         presentation.grepGroups.isNotEmpty() -> true
-        isRead -> readTargetLines.isNotEmpty() || readErrorLines.isNotEmpty()
+        isRead -> readTargetLines.isNotEmpty() || readErrorLines.isNotEmpty() || presentation.primaryText.isNotBlank()
         isSingleWrite -> writeContent != null
         presentation.primaryText.isNotEmpty() -> true
         preDiffText != null -> true
@@ -1169,19 +1508,27 @@ fun ToolExecutionCard(
                     modifier = Modifier.weight(1f),
                 )
             }
-            if (writeLineCount > 0) {
-                Text(
-                    text = pluralStringResource(
-                        R.plurals.tool_write_lines_count,
-                        writeLineCount,
-                        writeLineCount,
-                    ),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    softWrap = false,
-                    overflow = TextOverflow.Clip,
-                    maxLines = 1,
-                )
+            if (presentation.xdDevice != null) {
+                when {
+                    failed -> Text(
+                        text = "×",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        softWrap = false,
+                        maxLines = 1,
+                    )
+                    overallStats.added > 0 || overallStats.removed > 0 -> DiffStatsText(
+                        stats = overallStats,
+                        staged = showsStagedDiffChip(presentation.isStaged, overallStats),
+                    )
+                    else -> Text(
+                        text = "✓",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        softWrap = false,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }
@@ -1199,6 +1546,7 @@ fun ToolExecutionCard(
         else -> null
     }
     val expandedInputContent: (@Composable () -> Unit)? = when {
+        isAsk -> ({})
         useMultiEdit -> null
         isEditFamily -> editPathRow
         isWriteMulti -> ({
@@ -1223,8 +1571,12 @@ fun ToolExecutionCard(
                                 truncated = tool.truncated,
                                 followTail = tool.running,
                                 initialScrollToBottom = tool.running,
+                                softFollow = tool.running,
+                                previewOnly = !tool.running && isLongOutputPreview(file.content),
+                                onPreviewClick = { writeFullContent = file.content },
                                 viewerContentDescription = viewerDescription,
                                 onViewerClick = { writeFullContent = file.content },
+                                stateKey = "${tool.id}:${file.path}",
                             ) {
                                 Text(
                                     text = file.content,
@@ -1248,8 +1600,10 @@ fun ToolExecutionCard(
                 fontStyle = if (spec.titleItalic) FontStyle.Italic else FontStyle.Normal,
                 followTail = tool.running,
                 initialScrollToBottom = tool.running,
+                softFollow = tool.running,
                 viewerContentDescription = viewerDescription,
                 onViewerClick = { showInputFull = true },
+                stateKey = tool.id,
             )
         })
         else -> null
@@ -1261,8 +1615,10 @@ fun ToolExecutionCard(
             when {
                 isAsk -> {
                     OutputBlockSlot(truncated = tool.truncated,
+                        softFollow = tool.running,
                         viewerContentDescription = viewerDescription,
                         onViewerClick = { showOutputFull = true },
+                        stateKey = tool.id,
                     ) {
                         Text(
                             text = buildAnnotatedString {
@@ -1287,8 +1643,12 @@ fun ToolExecutionCard(
                     OutputBlockSlot(truncated = tool.truncated,
                         followTail = tool.running,
                         initialScrollToBottom = tool.running,
+                        softFollow = tool.running,
+                        previewOnly = previewLong,
+                        onPreviewClick = { showOutputFull = true },
                         viewerContentDescription = viewerDescription,
                         onViewerClick = { showOutputFull = true },
+                        stateKey = tool.id,
                     ) {
                         Text(
                             text = errorText.ifEmpty { " " },
@@ -1301,7 +1661,7 @@ fun ToolExecutionCard(
                 }
                 useMultiEdit -> {
                     if (preDiffText != null) {
-                        OutputBlockSlot(truncated = tool.truncated) {
+                        OutputBlockSlot(truncated = tool.truncated, softFollow = tool.running) {
                             Text(
                                 text = preDiffText,
                                 style = AragentMono.label,
@@ -1341,6 +1701,7 @@ fun ToolExecutionCard(
                             }
                             if (!fileLines.isNullOrEmpty()) {
                                 OutputBlockSlot(truncated = tool.truncated,
+                                    softFollow = tool.running,
                                     viewerContentDescription = viewerDescription,
                                     onViewerClick = { diffDialogPath = file.path },
                                 ) {
@@ -1357,7 +1718,7 @@ fun ToolExecutionCard(
                 }
                 !isWriteCard && !presentation.diffLines.isNullOrEmpty() -> {
                     if (preDiffText != null) {
-                        OutputBlockSlot(truncated = tool.truncated) {
+                        OutputBlockSlot(truncated = tool.truncated, softFollow = tool.running) {
                             Text(
                                 text = preDiffText,
                                 style = AragentMono.label,
@@ -1369,6 +1730,7 @@ fun ToolExecutionCard(
                     }
                     val diffLines = presentation.diffLines.orEmpty()
                     OutputBlockSlot(truncated = tool.truncated,
+                        softFollow = tool.running,
                         viewerContentDescription = viewerDescription,
                         onViewerClick = { diffDialogPath = singleEditPath },
                     ) {
@@ -1387,13 +1749,17 @@ fun ToolExecutionCard(
                 }
                 presentation.grepGroups.isNotEmpty() -> {
                     OutputBlockSlot(truncated = tool.truncated,
+                        softFollow = tool.running,
+                        previewOnly = previewLong,
+                        onPreviewClick = { showOutputFull = true },
                         viewerContentDescription = viewerDescription,
                         onViewerClick = { showOutputFull = true },
+                        stateKey = tool.id,
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             GrepGroupsView(
                                 groups = presentation.grepGroups,
-                                trailer = presentation.grepTrailer,
+                                trailer = previewGrepTrailer(presentation.grepTrailer),
                                 query = presentation.grepQuery,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 searchPath = presentation.grepPath,
@@ -1413,16 +1779,53 @@ fun ToolExecutionCard(
                         }
                     }
                 }
-                isRead -> {
+                isRead && readTargetLines.size > 1 -> {
                     OutputBlockSlot(truncated = tool.truncated,
                         forceViewer = true,
+                        softFollow = tool.running,
+                        stateKey = tool.id,
                         viewerContentDescription = viewerDescription,
                         onViewerClick = { showReadFull = true },
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             readTargetLines.forEach { line ->
+                                val length = readTargetLength(line)
+                                Text(
+                                    text = if (length != null) "$line ${lineCountLabel(length)}" else line,
+                                    style = AragentMono.label,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    softWrap = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            readErrorLines.forEach { line ->
                                 Text(
                                     text = line,
+                                    style = AragentMono.label,
+                                    color = MaterialTheme.colorScheme.error,
+                                    softWrap = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = LocalAragentSpacingTokens.current.xs),
+                                )
+                            }
+                        }
+                    }
+                }
+                isRead -> {
+                    val readBodyText = presentation.primaryText
+                    OutputBlockSlot(truncated = tool.truncated,
+                        softFollow = tool.running,
+                        previewOnly = previewLong,
+                        onPreviewClick = { showReadFull = true },
+                        stateKey = tool.id,
+                        viewerContentDescription = viewerDescription,
+                        onViewerClick = { showReadFull = true },
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            if (readBodyText.isNotBlank()) {
+                                Text(
+                                    text = readBodyText,
                                     style = AragentMono.label,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     softWrap = true,
@@ -1447,6 +1850,7 @@ fun ToolExecutionCard(
                     OutputBlockSlot(truncated = tool.truncated,
                         viewerContentDescription = viewerDescription,
                         onViewerClick = { showOutputFull = true },
+                        stateKey = tool.id,
                     ) {
                         TodoBodyView(
                             presentation = presentation,
@@ -1457,11 +1861,16 @@ fun ToolExecutionCard(
                 }
                 isSingleWrite && writeContent != null -> {
                     val content = writeContent
+                    val writePreviewLong = !tool.running && isLongOutputPreview(content)
                     OutputBlockSlot(truncated = tool.truncated,
                         followTail = tool.running,
                         initialScrollToBottom = tool.running,
+                        softFollow = tool.running,
+                        previewOnly = writePreviewLong,
+                        onPreviewClick = { writeFullContent = content },
                         viewerContentDescription = viewerDescription,
                         onViewerClick = { writeFullContent = content },
+                        stateKey = tool.id,
                     ) {
                         Text(
                             text = content,
@@ -1476,8 +1885,12 @@ fun ToolExecutionCard(
                     OutputBlockSlot(truncated = tool.truncated,
                         followTail = tool.running,
                         initialScrollToBottom = tool.running,
+                        softFollow = tool.running,
+                        previewOnly = previewLong,
+                        onPreviewClick = { showOutputFull = true },
                         viewerContentDescription = viewerDescription,
                         onViewerClick = { showOutputFull = true },
+                        stateKey = tool.id,
                     ) {
                         Text(
                             text = presentation.primaryText,
@@ -1522,7 +1935,10 @@ fun ToolExecutionCard(
                 expanded = next
             },
             title = headerTitle,
-            onLongClick = { menuExpanded = true },
+            onLongClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                menuExpanded = true
+            },
             headerIcon = toolIconFor(canonicalToolName),
             headerIconTint = titleColor,
             titleItalic = spec.titleItalic,
@@ -1532,6 +1948,28 @@ fun ToolExecutionCard(
             headerExtraWeighted = isWriteCard && !(isSingleWrite && expanded),
             headerExtra = {
                 when {
+                    presentation.xdDevice != null && !isSingleWrite -> {
+                        when {
+                            failed -> Text(
+                                text = "×",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                softWrap = false,
+                                maxLines = 1,
+                            )
+                            overallStats.added > 0 || overallStats.removed > 0 -> DiffStatsText(
+                                stats = overallStats,
+                                staged = showsStagedDiffChip(presentation.isStaged, overallStats),
+                            )
+                            else -> Text(
+                                text = "✓",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                softWrap = false,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                     isRead && readTargetLines.size == 1 -> {
                         StartTruncatingPathText(
                             path = readTargetLines.single(),
@@ -1540,11 +1978,7 @@ fun ToolExecutionCard(
                     }
                     isRead && readTargetLines.isNotEmpty() -> {
                         Text(
-                            text = pluralStringResource(
-                                R.plurals.tool_read_files_count,
-                                readTargetLines.size,
-                                readTargetLines.size,
-                            ),
+                            text = "[doc] ${readTargetLines.size}",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             softWrap = false,
@@ -1564,11 +1998,7 @@ fun ToolExecutionCard(
                             horizontalArrangement = Arrangement.spacedBy(spacing.sm),
                         ) {
                             Text(
-                                text = pluralStringResource(
-                                    R.plurals.tool_read_files_count,
-                                    presentation.writeFiles.size,
-                                    presentation.writeFiles.size,
-                                ),
+                                text = "[doc] ${presentation.writeFiles.size}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 softWrap = false,
@@ -1577,11 +2007,14 @@ fun ToolExecutionCard(
                             )
                             if (writeLineCount > 0) {
                                 Text(
-                                    text = pluralStringResource(
-                                        R.plurals.tool_write_lines_count,
-                                        writeLineCount,
-                                        writeLineCount,
-                                    ),
+                                    text = "·",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    softWrap = false,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = lineCountLabel(writeLineCount),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     softWrap = false,
@@ -1592,20 +2025,32 @@ fun ToolExecutionCard(
                         }
                     }
                     useMultiEdit -> {
-                        Text(
-                            text = stringResource(R.string.tool_edit_modified_count, presentation.editFiles.size),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            softWrap = false,
-                            overflow = TextOverflow.Clip,
-                            maxLines = 1,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                        ) {
+                            Text(
+                                text = "[doc] ${presentation.editFiles.size}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                softWrap = false,
+                                overflow = TextOverflow.Clip,
+                                maxLines = 1,
+                            )
+                        }
                         if (astEditHeaderStatsVisible(
                                 isAstEdit = canonicalToolName == "ast_edit",
                                 editFileCount = presentation.editFiles.size,
                                 expanded = expanded,
                             )
                         ) {
+                            Text(
+                                text = "·",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                softWrap = false,
+                                maxLines = 1,
+                            )
                             DiffStatsText(
                                 stats = multiStats,
                                 staged = showsStagedDiffChip(presentation.isStaged, multiStats),
@@ -1643,21 +2088,28 @@ fun ToolExecutionCard(
             AragentMenuItem(
                 text = stringResource(R.string.tool_copy_input),
                 textStyle = MaterialTheme.typography.labelLarge,
-                onClick = {
-                    copyText(presentation.inputText) { menuExpanded = false }
-                },
-                enabled = presentation.inputText.isNotEmpty(),
+                onClick = { copyText(menuInputText) { menuExpanded = false } },
+                enabled = menuInputText.isNotEmpty(),
                 modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
             )
             AragentMenuItem(
                 text = stringResource(R.string.tool_copy_output),
                 textStyle = MaterialTheme.typography.labelLarge,
-                onClick = {
-                    copyText(presentation.outputText) { menuExpanded = false }
-                },
-                enabled = presentation.outputText.isNotEmpty(),
+                onClick = { copyText(menuOutputText) { menuExpanded = false } },
+                enabled = menuOutputText.isNotEmpty(),
                 modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
             )
+            if (outputFullText.isNotBlank()) {
+                AragentMenuItem(
+                    text = stringResource(R.string.tool_menu_open_full),
+                    textStyle = MaterialTheme.typography.labelLarge,
+                    onClick = {
+                        menuExpanded = false
+                        showOutputFull = true
+                    },
+                    modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+                )
+            }
         }
         if (showInputFull && expandedText.isNotBlank()) {
             FullTextDialog(title = inputTitle, text = expandedText, markdown = inputMarkdown) { showInputFull = false }
@@ -1669,26 +2121,27 @@ fun ToolExecutionCard(
             FullTextDialog(title = outputTitle, text = outputFullText, markdown = false) { showOutputFull = false }
         }
         if (showReadFull) {
-            FullScreenDialog(
-                title = readTargetLines.firstOrNull().orEmpty(),
-                closeDescription = stringResource(R.string.read_close),
-                onDismiss = { showReadFull = false },
-            ) {
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(LocalAragentSpacingTokens.current.md),
-                ) {
-                    SelectionContainer {
-                        Text(
-                            text = presentation.primaryText.ifEmpty { " " },
-                            style = AragentMono.body,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            softWrap = true,
-                        )
-                    }
-                }
+            val sectionCount = readSections.count { it.first != null }
+            val notePathCount = NOTE_INTERPRETED_COUNT_REGEX
+                .find(presentation.primaryText.trimStart())?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            val readFileCount = maxOf(readTargetLines.size, sectionCount, notePathCount)
+            val multiRead = readFileCount > 1 ||
+                presentation.primaryText.startsWith("Note: interpreted as")
+            val readDialogTitle = if (multiRead) {
+                pluralStringResource(
+                    R.plurals.tool_read_files_count,
+                    readFileCount,
+                    readFileCount,
+                )
+            } else {
+                readTargetLines.firstOrNull().orEmpty()
             }
+            FullTextDialog(
+                title = readDialogTitle,
+                text = presentation.primaryText,
+                markdown = false,
+                multiFile = multiRead,
+            ) { showReadFull = false }
         }
         val dialogLines = diffDialogPath?.let { path ->
             presentation.editFiles.firstOrNull { it.path == path }?.diffLines ?: presentation.diffLines
@@ -1738,277 +2191,99 @@ fun ToolExecutionCard(
 }
 
 
-/** Shared fold duration for card bodies and the turn digest: one
- *  spec (duration + easing) drives the alpha fraction and the height
- *  together, so both stay in sync. 220ms reads smooth without feeling
- *  slow (user QA: the former 120ms was jerky). */
-internal const val FOLD_DURATION_MS = 220
+/** Fade-in duration for expanded fold content (§4). */
+private const val FOLD_FADE_DURATION_MS = 100
 
-/** Scroll hook for folds hosted inside a reverse-layout (bottom-anchored)
- *  scrolling list. [compensate] receives the signed pixel delta the host
- *  must scroll by (positive = forward: in a reverse layout that moves
- *  content DOWN). [roomBelow] answers how many free viewport pixels exist
- *  below a root Y position (the fold's collapsed bottom): expansion
- *  compensation is budgeted to that space, and a fold sitting at the very
- *  bottom of the viewport gets none at all so its body stays visible
- *  (the list's own bottom anchor) instead of growing out of view.
- *  Absent (null) outside a list: folds still animate, without
- *  compensation. */
-interface FoldScrollCompensation {
-    /** Applies the signed pixel delta and returns the signed amount the
-     *  list actually consumed (dispatchRawDelta can clamp at scroll
-     *  boundaries and early frames). */
-    fun compensate(deltaPx: Int): Int
-    fun roomBelow(foldBottomRootY: Int): Int
-}
+/** EaseOutCubic control-point anchors for the fold fade (§4). */
+private const val FOLD_FADE_EASING_X1 = 0.33f
+private const val FOLD_FADE_EASING_X2 = 0.68f
 
-val LocalFoldScrollCompensation = staticCompositionLocalOf<FoldScrollCompensation?> { null }
+private val FoldFadeEasing = CubicBezierEasing(FOLD_FADE_EASING_X1, 1f, FOLD_FADE_EASING_X2, 1f)
 
-/** Refund callbacks of folds nested inside one fold: when an outer body
- *  is hidden or disposed, nested folds must give back scroll compensation
- *  they still hold, otherwise the list stays offset after the subtree. */
-private class FoldRefundGroup {
-    class Entry(val take: () -> Int, val refund: () -> Unit)
-
-    private val entries = mutableListOf<Entry>()
-
-    fun add(entry: Entry) {
-        entries += entry
-    }
-
-    fun remove(entry: Entry) {
-        entries -= entry
-    }
-
-    /** Takes (and zeroes) the outstanding compensation of every nested
-     *  fold without touching the list, so an outer collapse can refund it
-     *  smoothly within its own animation frames. */
-    fun takeAll(): Int {
-        var total = 0
-        entries.toList().forEach { total += it.take() }
-        return total
-    }
-
-    fun refundAll() {
-        entries.toList().forEach { it.refund() }
-    }
-
-    companion object {
-        fun entry(take: () -> Int, refund: () -> Unit): Entry = Entry(take, refund)
-    }
-}
-
-private val LocalFoldRefundGroup = compositionLocalOf<FoldRefundGroup?> { null }
-
-/** Minimum free viewport space below a fold's collapsed bottom before its
- *  expansion is scroll-compensated: less than one comfortable row means
- *  the body would be almost entirely below the viewport edge, so the
- *  list's bottom anchor (header moves up, body stays visible) is better. */
-private val FOLD_MIN_COMPENSATION_ROOM = 48.dp
-
-/** Shared expand/collapse fold for card bodies: the top edge stays
- *  fixed and the body grows **downward**.  Replaces AnimatedVisibility:
- *  its clip height is driven from the same [fraction] state the alpha
- *  (see [foldContentAlpha]) reads in draw phase.  Every animation frame
- *  updates the fraction and the host scroll in the same frame callback
- *  with the delta of the ACTUAL displayed height, so the header never
- *  travels with the layout anchor (a reverse-layout chat list anchors
- *  the bottom, which made the fold grow upward and look jerky), content
- *  resizing mid-animation cannot desync the scroll, and expansion stops
- *  compensating once the fold's bottom reaches the viewport edge.
- *  Content stays mounted through the exit animation and is dropped
- *  after the collapse settles.  Tween (not spring) so the fold settles
- *  exactly at its target with no residual-pixel snap on removal. */
+/** Shared expand/collapse fold for card bodies: height changes instantly
+ *  on toggle (no height tween, no scroll compensation, §1/§4); expanded
+ *  content fades in 100ms EaseOutCubic via a draw-phase graphicsLayer
+ *  alpha, skipped under Reduce Motion. The node is emitted only while
+ *  visible so the collapsed card ends right below its header. */
 @Composable
 internal fun FoldVisibility(
     visible: Boolean,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val compensation = LocalFoldScrollCompensation.current
-    val parentRefundGroup = LocalFoldRefundGroup.current
-    val childRefundGroup = remember { FoldRefundGroup() }
-    val minCompensationRoomPx = with(LocalDensity.current) {
-        FOLD_MIN_COMPENSATION_ROOM.roundToPx()
-    }
-    val fraction = remember { mutableFloatStateOf(if (visible) 1f else 0f) }
-    var keepComposed by remember { mutableStateOf(false) }
-    var contentHeight by remember { mutableIntStateOf(0) }
-    // [0] = fold node bottom in root coordinates, updated every layout
-    // (plain array: read from the animation effect only, no snapshot).
-    val foldBottomRootY = remember { intArrayOf(0) }
-    // Cumulative scroll compensation actually consumed for the current
-    // expansion; collapse only gives back what the list took. Saved across
-    // Lazy item recycling: an expanded fold scrolled out of the viewport
-    // and back must still refund its share on collapse, and generic
-    // composition disposal must NOT shift the feed while the user scrolls.
-    var compensatedPx by rememberSaveable { mutableStateOf(0) }
-
-    // Takes this fold's outstanding compensation plus every nested fold's
-    // (zeroing them) so an outer collapse can animate the whole refund.
-    val takeSubtreeOutstanding: () -> Int = {
-        var total = childRefundGroup.takeAll()
-        val own = compensatedPx
-        compensatedPx = 0
-        total += own
-        total
-    }
-
-    // Gives back compensation held by this fold and every fold nested in
-    // its body; idempotent so both an ancestor refund and settle call it.
-    val refundSubtree: () -> Unit = {
-        childRefundGroup.refundAll()
-        val outstanding = compensatedPx
-        val host = compensation
-        if (outstanding > 0 && host != null) {
-            val consumed = host.compensate(-outstanding)
-            compensatedPx = (outstanding + consumed).coerceAtLeast(0)
-        }
-    }
-    DisposableEffect(parentRefundGroup, compensation) {
-        val entry = parentRefundGroup?.let {
-            FoldRefundGroup.entry(takeSubtreeOutstanding, refundSubtree).also(it::add)
-        }
-        onDispose {
-            if (entry != null) parentRefundGroup?.remove(entry)
-        }
-    }
-
-    LaunchedEffect(visible) {
-        val target = if (visible) 1f else 0f
-        if (visible) keepComposed = true
-        val start = fraction.floatValue
-        if (start == target) {
-            if (!visible) {
-                refundSubtree()
-                compensatedPx = 0
-                keepComposed = false
-            }
-            return@LaunchedEffect
-        }
-        if (!visible && contentHeight == 0) {
-            // Nothing measured to animate away from (empty fold restored
-            // as expanded): close instantly and drop the body, refunding
-            // both this fold and any nested compensation first.
-            fraction.floatValue = 0f
-            refundSubtree()
-            compensatedPx = 0
-            keepComposed = false
-            return@LaunchedEffect
-        }
-        if (contentHeight == 0) {
-            // First expansion: wait for the freshly composed body to be
-            // measured once so height and scroll move together per frame.
-            snapshotFlow { contentHeight }.first { it > 0 }
-        }
-        if (!visible) {
-            // Nested folds inside the body are still composed while this
-            // fold animates shut: take their outstanding compensation into
-            // this collapse budget so the whole refund is smooth framewise
-            // instead of a settle-time jump.
-            compensatedPx += childRefundGroup.takeAll()
-        }
-        // Expansion budget from the collapsed position: the current node
-        // bottom minus compensation already applied is where the collapsed
-        // fold bottom sits in root coordinates.
-        val maxCompensationPx = if (visible) {
-            compensation?.roomBelow(foldBottomRootY[0] - compensatedPx) ?: Int.MAX_VALUE
+    if (!visible) return
+    val reduceMotion = rememberReduceMotion()
+    val alpha = remember { Animatable(if (reduceMotion) 1f else 0f) }
+    LaunchedEffect(Unit) {
+        if (reduceMotion) {
+            alpha.snapTo(1f)
         } else {
-            Int.MAX_VALUE
-        }
-        val compensateExpand = visible && compensation != null &&
-            maxCompensationPx >= minCompensationRoomPx
-        val durationNanos = FOLD_DURATION_MS * 1_000_000L
-        var startNanos = -1L
-        var lastFraction = start
-        var displayedBefore = (contentHeight * start).roundToInt()
-        while (true) {
-            val settled = withFrameNanos { now ->
-                if (startNanos < 0L) startNanos = now
-                val t = ((now - startNanos).toFloat() / durationNanos).coerceIn(0f, 1f)
-                val value = start + (target - start) * FastOutSlowInEasing.transform(t)
-                if (value != lastFraction) {
-                    lastFraction = value
-                    fraction.floatValue = value
-                    val displayedNow = (contentHeight * value).roundToInt()
-                    val deltaPx = displayedNow - displayedBefore
-                    displayedBefore = displayedNow
-                    if (deltaPx != 0 && compensation != null) {
-                        if (deltaPx > 0) {
-                            if (compensateExpand) {
-                                val px = minOf(
-                                    deltaPx,
-                                    (maxCompensationPx - compensatedPx).coerceAtLeast(0),
-                                )
-                                if (px > 0) {
-                                    val consumed = compensation.compensate(px)
-                                    if (consumed > 0) compensatedPx += consumed
-                                }
-                            }
-                        } else {
-                            val px = maxOf(deltaPx, -compensatedPx)
-                            if (px < 0) {
-                                val consumed = compensation.compensate(px)
-                                if (consumed < 0) {
-                                    compensatedPx = (compensatedPx + consumed).coerceAtLeast(0)
-                                }
-                            }
-                        }
-                    }
-                }
-                t >= 1f
-            }
-            if (settled) break
-        }
-        fraction.floatValue = target
-        if (!visible) {
-            // Nested folds are about to leave composition: give back any
-            // compensation they still hold while the body is hidden.
-            refundSubtree()
-            compensatedPx = 0
-            keepComposed = false
+            alpha.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = FOLD_FADE_DURATION_MS,
+                    easing = FoldFadeEasing,
+                ),
+            )
         }
     }
-
-    // The node is always emitted (empty when collapsed) so a parent
-    // Column's spacing stays constant; dropping it would shift the rows
-    // below by the inter-child gap on every toggle.
-    CompositionLocalProvider(LocalFoldRefundGroup provides childRefundGroup) {
-        Layout(
-            modifier = modifier
-                .onGloballyPositioned {
-                    foldBottomRootY[0] = it.boundsInRoot().bottom.roundToInt()
-                }
-                .clipToBounds(),
-            content = {
-                if (visible || keepComposed) {
-                    Box(
-                        modifier = Modifier
-                            .onSizeChanged { contentHeight = it.height }
-                            .graphicsLayer { alpha = foldContentAlpha(fraction.floatValue) },
-                    ) {
-                        content()
-                    }
-                }
-            },
-        ) { measurables, constraints ->
-            val placeable = measurables.firstOrNull()?.measure(constraints)
-            val fullHeight = placeable?.height ?: 0
-            val height = (fullHeight * fraction.floatValue).roundToInt().coerceIn(0, fullHeight)
-            layout(placeable?.width ?: constraints.maxWidth, height) {
-                placeable?.place(0, 0)
-            }
-        }
+    Box(modifier = modifier.graphicsLayer { this.alpha = alpha.value }) {
+        content()
     }
 }
 
+/** Visible todo body meta counters: zero-count items are hidden (§6). */
+internal enum class TodoMetaKind { Active, Blocked, Upcoming, Done }
 
+internal fun todoVisibleMetaKinds(counts: TodoCounts?): List<TodoMetaKind> {
+    if (counts == null) return emptyList()
+    return buildList {
+        if (counts.active > 0) add(TodoMetaKind.Active)
+        if (counts.blocked > 0) add(TodoMetaKind.Blocked)
+        if (counts.upcoming > 0) add(TodoMetaKind.Upcoming)
+        if (counts.done > 0) add(TodoMetaKind.Done)
+    }
+}
+
+private fun isTodoPhaseHeaderLine(line: String, beforeDoneTitles: Set<String>): Boolean =
+    line.isNotBlank() &&
+        !isTodoErrorLine(line) &&
+        todoLineDepth(line, beforeDoneTitles) == 0 &&
+        todoLineState(line, beforeDoneTitles) == TodoLineState.Normal
+
+/** Todo body lines with phases that have no visible task rows dropped
+ *  (§6: empty phases hide). Pure; unit-tested. */
+internal fun visibleTodoBodyLines(
+    lines: List<String>,
+    beforeDoneTitles: Set<String>,
+): List<String> {
+    val out = ArrayList<String>(lines.size)
+    var index = 0
+    while (index < lines.size) {
+        if (!isTodoPhaseHeaderLine(lines[index], beforeDoneTitles)) {
+            out += lines[index]
+            index++
+            continue
+        }
+        var end = index + 1
+        while (end < lines.size && !isTodoPhaseHeaderLine(lines[end], beforeDoneTitles)) end++
+        val hasTask = (index + 1 until end).any { i ->
+            lines[i].isNotBlank() && todoLineState(lines[i], beforeDoneTitles) != TodoLineState.Normal
+        }
+        if (hasTask) {
+            for (i in index until end) out += lines[i]
+        }
+        index = end
+    }
+    return out
+}
 
 /** Todo expanded body: counter line (active/upcoming/done with 14dp
  *  icons) over the task lines. Tree glyphs are gone; structure comes
  *  from a 16dp (`lg` token) indent per depth level plus the kept
  *  roman phase numbers and status glyphs. Line colors/decoration keep
- *  the prior todo state semantics. */
+ *  the prior todo state semantics. Zero-count counters and phases with
+ *  no visible tasks are hidden. */
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
 private fun TodoBodyView(
@@ -2020,89 +2295,100 @@ private fun TodoBodyView(
     val dimmedColor = MaterialTheme.colorScheme.onSurfaceVariant
     val successColor = LocalStatusColors.current.success
     val workspaceRoot = LocalWorkspaceRoot.current
-    val allLines = remember(presentation.primaryText) { splitVerbatimLines(withoutTodoRemainingItemsSection(presentation.primaryText)) }
+    val allLines = remember(presentation.primaryText, presentation.todoBeforeDoneTitles) {
+        visibleTodoBodyLines(
+            lines = splitVerbatimLines(withoutTodoRemainingItemsSection(presentation.primaryText)),
+            beforeDoneTitles = presentation.todoBeforeDoneTitles,
+        )
+    }
     val visibleLines = visibleVerbatimLines(allLines, keepTail = true, cap = TOOL_INLINE_LINE_CAP)
     var showFull by remember(presentation.primaryText) { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxWidth()) {
-        // Top counter: icons + numbers only, no status words.
+        // Top counter: icons + numbers only, no status words; zero-count
+        // items are omitted entirely.
         presentation.todoCounts?.let { counts ->
-            FlowRow(
-                modifier = Modifier.fillMaxWidth().padding(bottom = spacing.xs),
-                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-                verticalArrangement = Arrangement.spacedBy(spacing.xxs),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
+            val kinds = todoVisibleMetaKinds(counts)
+            if (kinds.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = spacing.xs),
+                    horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(spacing.xxs),
                 ) {
-                    Icon(
-                        imageVector = AragentIcons.Outlined.Bolt,
-                        contentDescription = null,
-                        tint = LocalStatusColors.current.warning,
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                    )
-                    Text(
-                        text = counts.active.toString(),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        softWrap = false,
-                        maxLines = 1,
-                        overflow = TextOverflow.Clip,
-                    )
-                }
-                if (counts.blocked > 0) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
-                    ) {
-                        TodoStatusIcon(status = "blocked")
-                        Text(
-                            text = counts.blocked.toString(),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.error,
-                            softWrap = false,
-                            maxLines = 1,
-                            overflow = TextOverflow.Clip,
-                        )
+                    kinds.forEach { kind ->
+                        when (kind) {
+                            TodoMetaKind.Active -> Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
+                            ) {
+                                Icon(
+                                    imageVector = AragentIcons.Outlined.Bolt,
+                                    contentDescription = null,
+                                    tint = LocalStatusColors.current.warning,
+                                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                                )
+                                Text(
+                                    text = counts.active.toString(),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    softWrap = false,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Clip,
+                                )
+                            }
+                            TodoMetaKind.Blocked -> Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
+                            ) {
+                                TodoStatusIcon(status = "blocked")
+                                Text(
+                                    text = counts.blocked.toString(),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.error,
+                                    softWrap = false,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Clip,
+                                )
+                            }
+                            TodoMetaKind.Upcoming -> Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
+                            ) {
+                                Icon(
+                                    imageVector = AragentIcons.Outlined.Clock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                                )
+                                Text(
+                                    text = counts.upcoming.toString(),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    softWrap = false,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Clip,
+                                )
+                            }
+                            TodoMetaKind.Done -> Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
+                            ) {
+                                Icon(
+                                    imageVector = AragentIcons.Outlined.Check,
+                                    contentDescription = null,
+                                    tint = successColor,
+                                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                                )
+                                Text(
+                                    text = counts.done.toString(),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    softWrap = false,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Clip,
+                                )
+                            }
+                        }
                     }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
-                ) {
-                    Icon(
-                        imageVector = AragentIcons.Outlined.Clock,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                    )
-                    Text(
-                        text = counts.upcoming.toString(),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        softWrap = false,
-                        maxLines = 1,
-                        overflow = TextOverflow.Clip,
-                    )
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
-                ) {
-                    Icon(
-                        imageVector = AragentIcons.Outlined.Check,
-                        contentDescription = null,
-                        tint = successColor,
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                    )
-                    Text(
-                        text = counts.done.toString(),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        softWrap = false,
-                        maxLines = 1,
-                        overflow = TextOverflow.Clip,
-                    )
                 }
             }
         }
@@ -2848,15 +3134,9 @@ fun ApprovalArgsPreview(
 
 
 internal fun toolIconFor(name: String): ImageVector =
-    // `think` shares the ThinkingBlock psychology glyph so the Think
-    // tool card and inline thinking read as one family.
-    if (name.equals("think", ignoreCase = true)) {
-        AragentIcons.Outlined.Psychology
-    } else if (name.equals("git", ignoreCase = true)) {
-        // Existing branch-shaped glyph for the read-only git tool.
-        AragentIcons.Outlined.AccountTree
-    } else {
-        when (ToolRendererRegistry.specFor(name).iconKind) {
+    when {
+        name.equals("git", ignoreCase = true) -> AragentIcons.Outlined.AccountTree
+        else -> when (ToolRendererRegistry.specFor(name).iconKind) {
             ToolIconKind.Terminal -> AragentIcons.Outlined.Terminal
             ToolIconKind.Description -> AragentIcons.Outlined.Description
             ToolIconKind.Edit -> AragentIcons.Outlined.EditNote
