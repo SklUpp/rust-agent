@@ -56,6 +56,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LoadingRow
 import dev.aragent.core.ui.ListRowItem
 import dev.aragent.core.ui.LocalAragentDimensTokens
@@ -456,17 +457,13 @@ private fun ModelPickerRow(
     val contextBadge = model.contextWindow?.takeIf { it > 0L }?.let {
         stringResource(R.string.model_badge_context, formatTokens(it))
     }
-    val badges = buildList {
-        if (model.reasoning == true) add("◆")
-        if (model.supportsVision) add(visionBadge)
-        contextBadge?.let { add(it) }
-    }
     val favoriteDescription = stringResource(
         if (favorite) R.string.model_favorite_remove else R.string.model_favorite_add,
     )
     val subtitle = buildList {
         if (model.provider.isNotBlank()) add(model.provider)
-        addAll(badges)
+        if (model.supportsVision) add(visionBadge)
+        contextBadge?.let { add(it) }
     }.joinToString(" ")
     ListRowItem(
         title = model.headline,
@@ -474,6 +471,31 @@ private fun ModelPickerRow(
         selected = selected,
         selectable = true,
         onClick = onSelect,
+        leading = {
+            if (model.reasoning == true || model.supportsVision) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
+                    modifier = Modifier.padding(end = LocalAragentSpacingTokens.current.xs),
+                ) {
+                    if (model.reasoning == true) {
+                        Icon(
+                            imageVector = AragentIcons.Outlined.Psychology,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                        )
+                    }
+                    if (model.supportsVision) {
+                        Icon(
+                            imageVector = AragentIcons.Outlined.Image,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                        )
+                    }
+                }
+            }
+        },
         trailing = {
             if (selected) {
                 Icon(

@@ -382,7 +382,9 @@ internal fun FoldedAskRow(
                     )
                 }
             }
-            WaitingAgeTag(ask.requestedAtMs)
+            // Cards+Cleanup (owner/package 8): no waiting-age tag on
+            // the folded Ask row in the timeline (sheet card is clean
+            // already; approval rows keep their tag).
             Icon(
                 imageVector = AragentIcons.Outlined.ExpandMore,
                 contentDescription = null,
