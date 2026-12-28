@@ -817,5 +817,13 @@ algorithms over `SessionActor`.
   `request()` TTL-семантика: oversized ответ не рвёт соединение
   (как drainEvents). Единая `parcel_cost` уже делегирует в
   engine (`json_string_utf16_units` ×2 +4) для events и snapshot.
-  Остаток Волны 1: немедленный resync-сигнал при durable-дропе,
-  coalescing дельт, single-parse JNI→VM путь.
+  Durable-дроп: второй счётчик в sink (durable-инкремент строго
+  перед общим, SeqCst), `BridgeOverflow.durable_dropped`
+  (пропускается при 0, DTO перегенерирован); маркер с
+  `durable_dropped > 0` идёт головой следующего батча, poll-цикл
+  ресинкает снимок до применения бэклога (те же гейты, что у
+  pending-overflow; провал оставляет pending-метку). Остаток
+  Волны 1: coalescing дельт, single-parse JNI→VM путь. CI-
+  зелёный прогон `52396531981` на `4110a889`, APK
+  `~/apk/agent-4110a889/agent-app-release.apk` (64,666,788 bytes,
+  sha256 `fc1ff26c...081cc`, `sha256sum -c` OK).
