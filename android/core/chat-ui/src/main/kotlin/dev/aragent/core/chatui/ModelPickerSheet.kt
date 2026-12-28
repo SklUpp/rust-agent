@@ -479,7 +479,7 @@ private fun ModelPickerRow(
                 Icon(
                     imageVector = Icons.Outlined.CheckCircle,
                     contentDescription = stringResource(R.string.active),
-                    tint = LocalStatusColors.current.success,
+                    tint = MaterialTheme.colorScheme.onSurface,
                 )
             }
             IconButton(
@@ -492,11 +492,7 @@ private fun ModelPickerRow(
                     imageVector = if (favorite) Icons.Filled.Star else Icons.Outlined.Star,
                     contentDescription = null,
                     modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
-                    tint = if (favorite) {
-                        LocalStatusColors.current.warning
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         },

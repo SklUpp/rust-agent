@@ -228,7 +228,7 @@ private fun TableBlock(
     selectable: Boolean = true,
 ) {
     val borderColor = MaterialTheme.colorScheme.outlineVariant
-    val headerColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    val headerColor = MaterialTheme.colorScheme.surfaceContainerLow
     val columnWidths = remember(table) {
         table.header.indices.map { column ->
             val longest = (
@@ -243,8 +243,8 @@ private fun TableBlock(
     val expandLabel = stringResource(R.string.table_expand_details)
 
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        shape = RoundedCornerShape(6.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column {
@@ -603,10 +603,61 @@ fun CodeBlockCard(
     val actionsHeight = with(LocalDensity.current) { actionsHeightPx.toDp() }
     val contentTopPadding = if (actionsHeightPx > 0) actionsHeight + spacing.xs else spacing.sm
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        shape = RoundedCornerShape(6.dp),
         modifier = modifier.fillMaxWidth(),
     ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+        // Package 8 (mockup): L2 header strip 28dp — language left,
+        // Wrap/Copy actions right; body below on L1.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(28.dp)
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .padding(horizontal = spacing.sm),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (languageLabel != null) {
+                    Text(
+                        text = languageLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = AragentMono.label.fontFamily,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+                TextButton(
+                    onClick = { wrapped = !wrapped },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = if (wrapped) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    ),
+                ) {
+                    Text(
+                        text = stringResource(R.string.code_wrap),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+                AragentCopyButton(
+                    text = code,
+                    variant = AragentCopyButtonVariant.Text,
+                    contentDescription = stringResource(R.string.copy_code),
+                    labelStyle = MaterialTheme.typography.labelSmall,
+                )
+            }
+        }
         Box(modifier = Modifier.fillMaxWidth()) {
             MaybeSelectableContainer(selectable = selectable) {
                 Box(
@@ -634,51 +685,7 @@ fun CodeBlockCard(
                     )
                 }
             }
-            if (languageLabel != null) {
-                Text(
-                    text = languageLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = AragentMono.label.fontFamily,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(start = spacing.sm, top = spacing.xs, end = spacing.xl),
-                )
-            }
-            // Floating overlay actions at the top-right inside the
-            // body (viewer-button pattern): no header strip.
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .onSizeChanged { actionsHeightPx = it.height }
-                    .padding(top = spacing.xxs, end = spacing.xxs),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End,
-            ) {
-                TextButton(
-                    onClick = { wrapped = !wrapped },
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = if (wrapped) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    ),
-                ) {
-                    Text(
-                        text = stringResource(R.string.code_wrap),
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
-                AragentCopyButton(
-                    text = code,
-                    variant = AragentCopyButtonVariant.Text,
-                    contentDescription = stringResource(R.string.copy_code),
-                    labelStyle = MaterialTheme.typography.labelSmall,
-                )
-            }
+        }
         }
     }
 }
