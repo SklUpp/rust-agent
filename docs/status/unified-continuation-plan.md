@@ -16,6 +16,14 @@ polish/timeline/tool cards, `bbb1207f` router v8.1.38/token accounting,
 (`631e69ba..80c6350e`) are closed and verified against green CI run
 `52121037351` (`32801670`) with APK `~/apk/agent-32801670/agent-app-release.apk`
 (62,832,640 bytes, sha256 `573d95a97bfc9f5389634e02132130f4c69139be5d9c1e155ed493f584ec81ff`).
+CI optimization + chat-ui QA alignment landed and verified on green
+run `52253693488` (`7784ba4b`, all 18 jobs): fail-fast
+`kotlin-compile` gate, per-module `android-unit-tests` matrix,
+separate `android-lint`, split Python/QuickJS native jobs, split
+rust-host legs, NDK + prepared-CPA caches; APK
+`~/apk/agent-7784ba4b/agent-app-release.apk` (62,876,280 bytes,
+sha256 `6456af4154c3e17bf895a67db9efc2070e6690e2894a7c919a039321ede72c2e`,
+verified `OK` via `sha256sum -c`).
 `fastproot` is `~/tmp/fastproot` (never vendored here).
 
 This document is the authoritative continuation plan after the
