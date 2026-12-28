@@ -41,6 +41,7 @@ domain: meta
 | `status/unified-continuation-plan.md` | мастер-план PR 2.4 → Core → внешние треки: границы, Reuse-First Gate, зафиксированные решения, фазы и гейты (forward-план; владеет родительский агент) |
 | `status/architecture-audit-2026-12-29-part1.md` | аудит 7 блоков @ `67bd6665`, часть 1: снимок/LOC, изоляция engine PASS, карта модулей, послойные факты §§1–3 (IPC 18 стадий, Tokio/FFI, подпроцессы/VCS, RAM/SQLite/Go, UI, сборка/D83) |
 | `status/architecture-audit-2026-12-29-part2.md` | аудит, часть 2: перекрёстные конфликты §4, реестр проблем P0–P2 §5, карта тестов и порядок рефакторинга §6 |
+| `status/go-router-ram-measurement-a3.md` | A3: процедура замера RAM Go-роутера (`dumpsys meminfo` + `GODEBUG=gctrace=1`) и пороги решения по GOMEMLIMIT; лимит не меняется до данных |
 | `decisions/architecture-decisions.md` | действующие цели, исторические решения, факты и отложенные вопросы D01–D83, D97 |
 | `decisions/omp-discussion-2026-11-29.md` | журнал целевых решений пользователя по `arag`/OMP; при расхождении со старыми целевыми пунктами действует журнал |
 | `architecture/minimal-agent-router-implementation.md` | нормативная спецификация текущего стека (engine/android, JNI, UI) и живой журнал отступлений §14 |
