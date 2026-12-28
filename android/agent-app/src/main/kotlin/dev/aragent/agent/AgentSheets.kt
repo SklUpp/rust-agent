@@ -724,7 +724,7 @@ internal fun AskCard(
                 if (syncingFromScroll.value) return@collect
                 val offsets = questionOffsets
                 if (offsets.size != ask.questions.size) return@collect
-                val current = offsets.indexOfLast { scrollPx + 8 >= it }.coerceAtLeast(0)
+                val current = offsets.indexOfLast { scrollPx + ASK_TAB_SYNC_SLACK_PX >= it }.coerceAtLeast(0)
                 if (current != activeQuestionIndex) activeQuestionIndex = current
             }
     }
@@ -737,6 +737,19 @@ internal fun AskCard(
                 questionListState.animateScrollTo(target ?: index * ASK_QUESTION_SCROLL_STEP_PX)
             } finally {
                 syncingFromScroll.value = false
+                // Re-sync once: a scroll emission landing exactly on
+                // flag reset must not leave the tab on a neighbor.
+                val offsets = questionOffsets
+                if (offsets.size == ask.questions.size) {
+                    val current = offsets.indexOfLast { questionListState.value + 8 >= it }.coerceAtLeast(0)
+                    // Keep the tapped tab when the column could not
+                    // scroll far enough (short trailing question).
+                    if (current != activeQuestionIndex &&
+                        offsets[activeQuestionIndex].let { questionListState.value + ASK_TAB_SYNC_SLACK_PX >= it }
+                    ) {
+                        activeQuestionIndex = current
+                    }
+                }
             }
         }
     }
@@ -2113,3 +2126,6 @@ private data class TimelineCounts(
 
 /** Approximate px step between ask questions used by numbered-tab jumps. */
 private const val ASK_QUESTION_SCROLL_STEP_PX = 240
+
+/** Slack (px) when matching scroll position to a question-tab offset. */
+private const val ASK_TAB_SYNC_SLACK_PX = 8

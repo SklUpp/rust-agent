@@ -267,9 +267,6 @@ class ToolCardQaTest {
         assertEquals("↺", evalCardSlotText(listOf("↺"), failed = false))
         assertEquals("js 1.5s", evalCardSlotText(listOf("js", "1.5s"), failed = false))
         assertEquals("× 1.5s", evalCardSlotText(listOf("exit 1", "persistent", "1.5s"), failed = true))
-        assertEquals("…", askSlotStatus(running = true, failed = false))
-        assertEquals("×", askSlotStatus(running = false, failed = true))
-        assertEquals("✓", askSlotStatus(running = false, failed = false))
     }
 
     @Test

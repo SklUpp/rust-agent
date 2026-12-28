@@ -360,10 +360,6 @@ internal const val LONG_OUTPUT_PREVIEW_LINES = 12
 internal fun isLongOutputPreview(text: String): Boolean =
     text.lineSequence().count() > LONG_OUTPUT_PREVIEW_LINES
 
-/** Ask slot-3 status: empty per mockup (Cards+Cleanup package 4) —
- *  the resolved card shows question/options only, no status glyph. */
-internal fun askSlotStatus(running: Boolean, failed: Boolean): String = ""
-
 /** Bash slot-3 text (§6): settled duration only (`131ms`),
  *  `×1   131ms` on failure (three-space air, no dot join); no duration
  *  fact → no slot text. */
@@ -1818,7 +1814,8 @@ fun ToolExecutionCard(
     // still surface here. Todo progress stays headerExtra-only.
     val factsText = when {
         isTodo -> null
-        isAsk -> askSlotStatus(running = tool.running, failed = failed).takeIf { it.isNotBlank() }
+        // Cards+Cleanup (package 4): Ask slot3 empty per mockup.
+        isAsk -> null
         isRead -> null
         isEditFamily -> presentation.detailsFacts.joinToString(" ").takeIf { it.isNotBlank() }
         isWriteCard -> if (isSingleWrite && presentation.xdDevice == null) {

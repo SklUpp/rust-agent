@@ -447,6 +447,7 @@ fun ModelPickerSheet(
  *  reasoning -> Psychology, vision -> Image; empty when metadata
  *  is absent. Extracted to keep [ModelPickerRow] under the length gate. */
 @Composable
+@Suppress("FunctionNaming")
 private fun ModelModalityIcons(model: ChatModelOption) {
     if (model.reasoning != true && !model.supportsVision) return
     Row(
