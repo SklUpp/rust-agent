@@ -242,7 +242,22 @@ internal data class EditFileDisplay(
     val path: String,
     val stats: DiffStats,
     val diffLines: List<DiffLine>? = null,
+    /** Per-file engine warnings (`perFileResults[].warnings`); empty = none. */
+    val warnings: List<String> = emptyList(),
 )
+
+/** Unified warnings channel (owner plan): semantic wire fields stay
+ *  numeric/textual in the engine; this is the single visual projection.
+ *  [badgeCount] drives slot-3 `⚠ N` (0 = hidden), [lines] the
+ *  `.out-warn` footer, [isTruncated] the boolean-limit case. */
+@Immutable
+internal data class ToolWarnings(
+    val badgeCount: Int = 0,
+    val lines: List<String> = emptyList(),
+    val isTruncated: Boolean = false,
+) {
+    val isEmpty: Boolean get() = badgeCount <= 0 && lines.isEmpty() && !isTruncated
+}
 
 /** Verbatim first logical line of [text] ("" for blank text); a
  *  trailing `\r` is dropped, everything else kept as-is. */
@@ -567,6 +582,8 @@ internal data class ToolPresentation(
      *  [detailsFactsOf]); also merged into [factsLines]. Empty when
      *  no projected field is present — never parsed from output. */
     val detailsFacts: List<String> = emptyList(),
+    /** Unified warnings projection (see [buildToolWarnings]). */
+    val warnings: ToolWarnings = ToolWarnings(),
     /** Scalar non-default metadata facts shown as header segments after
      *  the collapsed input (`key: value` segments); empty = none. */
     val factsLines: List<String> = emptyList(),
@@ -1134,6 +1151,7 @@ internal fun buildToolPresentation(
         askAnswers = askAnswers,
         askRawOutput = askRawOutput,
         detailsFacts = detFacts,
+        warnings = buildToolWarnings(toolName, detailsRoot),
         factsLines = factsLines,
         headerName = headerParts.name,
         headerSegments = headerParts.segments,
@@ -3336,6 +3354,82 @@ internal fun detailsFactsOf(
     args: Map<String, JsonValue>? = null,
 ): List<String> = detailsFactsOf(toolName, parseToolJsonObject(detailsJson), labels, args)
 
+/** Unified warnings projection from engine `details` (owner plan):
+ *  numeric fields stay numeric logic here; textual notes/warnings/
+ *  parseErrors become footer lines. Unknown tools -> empty. */
+@Suppress("LongMethod", "CyclomaticComplexMethod")
+internal fun buildToolWarnings(toolName: String, root: JsonValue.Obj?): ToolWarnings {
+    if (root == null) return ToolWarnings()
+    fun stringsOf(key: String): List<String> =
+        (root.entries[key] as? JsonValue.Arr)?.items
+            ?.mapNotNull { (it as? JsonValue.Str)?.value?.takeIf { s -> s.isNotBlank() } }
+            .orEmpty()
+    fun longOf(key: String): Long = root.longFieldOf(key) ?: 0L
+    return when (toolName) {
+        "read" -> {
+            val notes = stringsOf("notes")
+            ToolWarnings(badgeCount = notes.size, lines = notes)
+        }
+        "edit", "apply_patch" -> {
+            val perFile = (root.entries["perFileResults"] as? JsonValue.Arr)?.items.orEmpty()
+            var total = 0
+            val lines = ArrayList<String>()
+            for (item in perFile) {
+                val obj = item as? JsonValue.Obj ?: continue
+                val w = (obj.entries["warnings"] as? JsonValue.Arr)?.items
+                    ?.mapNotNull { (it as? JsonValue.Str)?.value?.takeIf { s -> s.isNotBlank() } }
+                    .orEmpty()
+                total += w.size
+                lines += w
+            }
+            val rootWarnings = stringsOf("warnings")
+            total += rootWarnings.size
+            lines += rootWarnings
+            ToolWarnings(badgeCount = total, lines = lines)
+        }
+        "glob" -> {
+            val count = longOf("count")
+            val limit = longOf("limit")
+            val truncated = limit > 0 && count >= limit
+            ToolWarnings(
+                isTruncated = truncated,
+                lines = if (truncated) listOf("limit reached ($count)") else emptyList(),
+            )
+        }
+        "grep" -> {
+            val skipped = longOf("skippedUnreadable") + longOf("oversizedFiles") + longOf("cappedFiles")
+            val truncated = root.anyBoolFieldOf("limitReached", "outputTruncated")
+            ToolWarnings(
+                badgeCount = skipped.toInt().coerceAtLeast(0),
+                lines = buildList {
+                    if (longOf("skippedUnreadable") > 0) add("${longOf("skippedUnreadable")} skipped")
+                    if (longOf("oversizedFiles") > 0) add("${longOf("oversizedFiles")} oversized")
+                    if (longOf("cappedFiles") > 0) add("${longOf("cappedFiles")} capped")
+                    if (truncated) add("truncated")
+                },
+                isTruncated = truncated,
+            )
+        }
+        "ast_grep" -> {
+            val parseErrors = longOf("parseErrorsTotal")
+            val truncated = root.anyBoolFieldOf("limitReached")
+            ToolWarnings(
+                badgeCount = parseErrors.toInt().coerceAtLeast(0),
+                lines = buildList {
+                    if (parseErrors > 0) add("$parseErrors parse errors")
+                    if (truncated) add("truncated")
+                },
+                isTruncated = truncated,
+            )
+        }
+        "ast_edit" -> {
+            val errors = stringsOf("parseErrors")
+            ToolWarnings(badgeCount = errors.size, lines = errors)
+        }
+        else -> ToolWarnings()
+    }
+}
+
 /** Root-taking overload for [detailsFactsOf] (parse-once). */
 internal fun detailsFactsOf(
     toolName: String,
@@ -3724,6 +3818,9 @@ internal fun editFilesOf(
                         .firstNotNullOfOrNull { key ->
                             (item.entries[key] as? JsonValue.Str)?.value?.takeIf { it.isNotBlank() }
                         }
+                    val fileWarnings = (item.entries["warnings"] as? JsonValue.Arr)?.items
+                        ?.mapNotNull { (it as? JsonValue.Str)?.value?.takeIf { w -> w.isNotBlank() } }
+                        .orEmpty()
                     var lines = diffText?.let { diffLinesOfText(it) }?.takeIf { it.isNotEmpty() }
                     if (lines == null) {
                         val changes = (item.entries["changes"] as? JsonValue.Arr)?.items
@@ -3766,7 +3863,7 @@ internal fun editFilesOf(
                             .firstNotNullOfOrNull { key -> scalarInt(item.entries[key]) } ?: 0
                         DiffStats(added = added.coerceAtLeast(0), removed = removed.coerceAtLeast(0))
                     }
-                    out += EditFileDisplay(path = path, stats = stats, diffLines = lines)
+                    out += EditFileDisplay(path = path, stats = stats, diffLines = lines, warnings = fileWarnings)
                 }
                 else -> Unit
             }

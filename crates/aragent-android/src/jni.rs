@@ -213,7 +213,7 @@ pub extern "system" fn Java_dev_aragent_agent_AgentNative_nativeSetVerbose<'loca
 	on: jni::sys::jboolean,
 ) {
 	respond_void(&mut env, || {
-		crate::log::set_verbose(on != 0);
+		crate::log::set_verbose(on);
 	});
 }
 

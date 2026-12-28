@@ -364,14 +364,35 @@ internal fun collapsedEditFilesAfter(
     expanded: Boolean,
 ): Set<String> = if (expanded) current - path else current + path
 
-/** Glob truncation warn line (mockup `.out-warn`): shown under the path
- *  stream when the engine reported truncation/skipped files. */
-internal fun globWarnLine(presentation: ToolPresentation): String? {
-    val text = presentation.primaryText
-    val truncated = presentation.detailsFailed ||
-        text.contains("truncated", ignoreCase = true)
-    val shown = splitVerbatimLines(text).count { it.isNotBlank() }
-    return if (truncated && shown > 0) "⚠ truncated — showing $shown" else null
+/** Unified `.out-warn` footer text lines (owner plan): at most 2
+ *  visible lines plus a `+N` remainder suffix. */
+@Suppress("ReturnCount")
+internal fun warnFooterLines(warnings: ToolWarnings): List<String> {
+    if (warnings.lines.isEmpty()) return emptyList()
+    val visible = warnings.lines.take(2)
+    if (warnings.lines.size <= 2) return visible
+    return visible.dropLast(1) + (visible.last() + " +" + (warnings.lines.size - 2))
+}
+
+@Composable
+@Suppress("FunctionNaming")
+internal fun OutputWarnFooter(warnings: ToolWarnings) {
+    val lines = warnFooterLines(warnings)
+    if (lines.isEmpty() && !warnings.isTruncated) return
+    Column(modifier = Modifier.fillMaxWidth()) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Text(
+            text = if (lines.isEmpty()) "truncated" else lines.joinToString("\n"),
+            style = MaterialTheme.typography.labelSmall,
+            color = LocalAragentColors.current.muted,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            softWrap = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = LocalAragentSpacingTokens.current.xs),
+        )
+    }
 }
 
 internal fun isGrepMetaLine(line: String): Boolean =
@@ -1168,6 +1189,7 @@ internal fun UnifiedBlockCard(
     factsText: String? = null,
     factsIcon: ImageVector? = null,
     factsColor: Color? = null,
+    warningBadge: Int = 0,
     headerExternalAction: (() -> Unit)? = null,
     expandStateDescription: String? = null,
     collapsedInput: (@Composable () -> Unit)? = null,
@@ -1260,6 +1282,15 @@ internal fun UnifiedBlockCard(
                         modifier = Modifier.size(dimens.iconSm),
                     )
                 }
+            }
+            if (warningBadge > 0) {
+                Text(
+                    text = "⚠ $warningBadge",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    softWrap = false,
+                    maxLines = 1,
+                )
             }
             if (!factsText.isNullOrBlank()) {
                 if (factsIcon != null) {
@@ -2097,7 +2128,17 @@ fun ToolExecutionCard(
     val expandedOutputContent: (@Composable () -> Unit)? = if (!hasOutput) {
         ({
             OutputBlockSlot(truncated = tool.truncated, failed = failed, softFollow = tool.running) {
-                Text(
+                // Owner plan: empty body + warnings renders warnings
+                // directly, no "No output" placeholder + divider.
+                if (presentation.warnings.lines.isNotEmpty() && !tool.running) {
+                    Text(
+                        text = presentation.warnings.lines.joinToString("\n"),
+                        style = AragentMono.label,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        softWrap = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else Text(
                     text = stringResource(
                         when {
                             isAskBodyCancelled(tool) -> R.string.tool_no_output_cancelled
@@ -2505,18 +2546,7 @@ fun ToolExecutionCard(
                                 softWrap = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            globWarnLine(presentation)?.let { warn ->
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                                Text(
-                                    text = warn,
-                                    style = AragentMono.label.copy(fontStyle = FontStyle.Italic),
-                                    color = LocalStatusColors.current.warning,
-                                    softWrap = true,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = LocalAragentSpacingTokens.current.xs),
-                                )
-                            }
+                            OutputWarnFooter(presentation.warnings)
                         }
                     }
                 }
@@ -2566,6 +2596,7 @@ fun ToolExecutionCard(
             factsText = factsText,
             factsIcon = if (canonicalToolName == "grep") AragentIcons.Outlined.MatchRing else null,
             factsColor = MaterialTheme.colorScheme.onSurface,
+            warningBadge = presentation.warnings.badgeCount,
             headerExternalAction = if (expanded) {
                 { showOutputFull = true }
             } else {

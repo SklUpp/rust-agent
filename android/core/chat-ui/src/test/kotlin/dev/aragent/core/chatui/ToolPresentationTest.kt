@@ -1113,6 +1113,42 @@ class ToolPresentationTest {
     }
 
     @Test
+    fun buildToolWarningsCoversSources() {
+        val read = buildToolWarnings("read", parseToolJsonObject("""{"notes":["a","b"]}"""))
+        assertEquals(2, read.badgeCount)
+        assertEquals(listOf("a", "b"), read.lines)
+
+        val glob = buildToolWarnings("glob", parseToolJsonObject("""{"count":200,"limit":200}"""))
+        assertTrue(glob.isTruncated)
+
+        val grep = buildToolWarnings(
+            "grep",
+            parseToolJsonObject("""{"skippedUnreadable":2,"oversizedFiles":1,"limitReached":true}"""),
+        )
+        assertEquals(3, grep.badgeCount)
+        assertTrue(grep.isTruncated)
+
+        val ast = buildToolWarnings(
+            "ast_grep",
+            parseToolJsonObject("""{"parseErrorsTotal":4,"limitReached":true}"""),
+        )
+        assertEquals(4, ast.badgeCount)
+
+        val edit = buildToolWarnings(
+            "edit",
+            parseToolJsonObject("""{"perFileResults":[{"path":"a","warnings":["w1"]},{"path":"b"}]}"""),
+        )
+        assertEquals(1, edit.badgeCount)
+        assertEquals(listOf("w1"), edit.lines)
+    }
+
+    @Test
+    fun warnFooterLinesCapsAtTwoPlusRemainder() {
+        val w = ToolWarnings(badgeCount = 5, lines = listOf("1", "2", "3", "4", "5"))
+        assertEquals(listOf("1", "2 +3"), warnFooterLines(w))
+        assertEquals(listOf("1"), warnFooterLines(ToolWarnings(lines = listOf("1"))))
+    }
+
     fun astGrepHeaderStaysOneTokenEvenWithDetailsCounts() {
         // Package 4 (owner): frozen QA rule thawed — limitReached joins
         // slot3 as a Meta token (label word dropped -> "0").
