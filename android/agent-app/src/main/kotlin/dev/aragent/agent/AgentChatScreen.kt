@@ -1099,15 +1099,14 @@ private fun ChatContent(
                         ),
                 )
             }
+            Column(modifier = Modifier.align(Alignment.BottomCenter)) {
             AnimatedVisibility(
                 visible = showJumpToLatest && turnRows.isNotEmpty(),
                 enter = fadeIn(tween(JUMP_TO_LATEST_ANIMATION_MS)) +
                     scaleIn(tween(JUMP_TO_LATEST_ANIMATION_MS), initialScale = JUMP_TO_LATEST_SCALE),
                 exit = fadeOut(tween(JUMP_TO_LATEST_ANIMATION_MS)) +
                     scaleOut(tween(JUMP_TO_LATEST_ANIMATION_MS), targetScale = JUMP_TO_LATEST_SCALE),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 8.dp),
+                modifier = Modifier.padding(bottom = 8.dp),
             ) {
                 SmallFloatingActionButton(
                     onClick = {
@@ -1131,6 +1130,7 @@ private fun ChatContent(
                         contentDescription = stringResource(SharedR.string.jump_to_latest),
                     )
                 }
+            }
             }
         }
         }
