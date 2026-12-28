@@ -26,9 +26,9 @@ impl Tool for WebSearchTool {
 
 	fn description(&self) -> &str {
 		"Web search: current information beyond the knowledge cutoff. Prefer primary sources and \
-		 link cited sources in the final response. No tool in this host fetches arbitrary URLs \
-		 (`read` reads workspace files only), so do not use search results as a substitute for \
-		 opening a known URL."
+		 link cited sources in the final response. Use `web_fetch` to open a known URL directly (or \
+		 `read` for workspace files), and do not treat search snippets as a substitute for the \
+		 source page."
 	}
 
 	fn schema(&self) -> Value {

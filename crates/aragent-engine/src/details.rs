@@ -167,6 +167,50 @@ pub(crate) struct WebSearchDetails {
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct WebFetchDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) url:          Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "finalUrl")]
+	pub(crate) final_url:    Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "contentType")]
+	pub(crate) content_type: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) status:       Option<u16>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) raw:          Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) ranges:       Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) truncated:    Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) notes:        Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct FindDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) query:      Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) scope:      Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) pattern:    Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) path:       Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) candidates: Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) scanned:    Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) boosted:    Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) count:      Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) results:    Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) truncated:  Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct ReadDetails {
 	#[serde(default, skip_serializing_if = "Option::is_none", rename = "displayReadTargets")]
 	pub(crate) display_read_targets: Option<Vec<String>>,

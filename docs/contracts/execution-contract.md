@@ -3,7 +3,7 @@ title: "Исполнение: контракт runtime (активная пов�
 kind: contract
 status: active
 date: 2026-11-06
-updated: 2026-12-27
+updated: 2026-12-29
 domain: runtime
 ---
 
@@ -113,6 +113,8 @@ Edit, formatter и merge используют один контракт верс
 | `todo` | Phased todo-список многошаговой работы |
 | `think` | Приватный scratchpad модели; в чате показывается компактной карточкой `Think` (иконка psychology), не смешивается с thinking-блоком агента |
 | `web_search` | Веб-поиск актуальной информации |
+| `web_fetch` | Загрузка http(s)-URL в процессе хоста: HTML→markdown (fallback-конвертер `eval_kernel/output.rs`, без новой зависимости), ручной redirect-loop (cap 5), post-DNS SSRF-проверка каждого hop (loopback/private/link-local/multicast/unspecified/CGNAT/metadata/IPv4-mapped IPv6), тело ≤4 MiB; URL-селекторы строк `:N`/`:N-M`/`:N+K`/`:N-`/`:-N`/списки/`:raw`/`:raw:N-M`, превью 300 строк по умолчанию; `details`: `url`, `finalUrl`, `contentType`, `status`, `raw`, `ranges`, `truncated` |
+| `find` | Ранжированный поиск по файлам/содержимому: `FileSearch::list_files` (gitignore уважается) + `GitPort::files_for_scope` (`git_scope`: all/tracked/changed/staged/diff:<rev>/recent:<N>, default `all`), лексический скоринг + ограниченный RepoMap boost (`pi_ast::map::RepoMapBuilder`, ≤16 source-файлов/≤128 символов); `semantic`-слот отложен (нет embedding-порта/исполнителя в `pi_ast`); `pattern`/`path`/`limit` (1–50, default 20)/`hidden`; `details`: `query`, `scope`, `candidates`, `scanned`, `boosted`, `count`, `results`, `truncated` |
 | `ask` | Запрос уточнения или ввода у пользователя в ходе задачи |
 | `ast_edit` | AST-переписывание; closed schema `{ops,paths}` (внутренней формы `{op}` нет: неизвестный ключ отклоняется); staging — `StagingStore` cap 4, монотонная generation, stop-on-stale (resolve предпроверяет хэши всех файлов до первой записи); применение/отброс — только прямой диспетч `write xd://resolve|reject` без nested-invoker/policy round-trip |
 | `eval` | Python-ячейка (session-mode по умолчанию; stateless fallback остаётся в контракте хоста); stdout/stderr, IPython-магики удалены |

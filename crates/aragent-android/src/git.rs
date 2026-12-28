@@ -12,13 +12,14 @@
 //! by its contract; consumers (`git` tool) render only relative/guest fields.
 
 use std::{
+	collections::BTreeSet,
 	path::{Component, Path, PathBuf},
 	sync::{Arc, OnceLock},
 };
 
 use aragent_engine::{
-	ApiError, CheckpointRef, ErrorCode, GitCommit, GitDiffRequest, GitLogRequest, GitPort,
-	HeadState, RepoInfo, RepoStatus, Result,
+	ApiError, CheckpointRef, ErrorCode, GitCommit, GitDiffRequest, GitFileScope, GitLogRequest,
+	GitPort, HeadState, RepoInfo, RepoStatus, Result,
 };
 use async_trait::async_trait;
 use pi_vcs::{DiffOptions, Error as VcsError, HeadState as VcsHeadState, Repo};
@@ -30,6 +31,9 @@ const ARAGENT_GIT_BIN_ENV: &str = "ARAGENT_GIT_BIN";
 /// Hard cap for one `read_blob` (mirrors the workspace whole-file read cap);
 /// larger blobs fail instead of silently truncating raw bytes.
 const MAX_BLOB_BYTES: usize = 4 * 1024 * 1024;
+
+/// Upper bound for `find`'s `recent:<N>` scope.
+const MAX_RECENT_SCOPE_COMMITS: usize = 100;
 
 struct Inner {
 	root:    PathBuf,
@@ -187,7 +191,7 @@ impl AndroidGitPort {
 	fn tracked_and_changed_files_sync(&self) -> Result<Vec<String>> {
 		let repo = self.require_repo()?;
 		let status = status_for_repo(&repo)?;
-		let mut files: std::collections::BTreeSet<String> = repo
+		let mut files: BTreeSet<String> = repo
 			.ls_files(false, false)
 			.map_err(map_vcs_error)?
 			.into_iter()
@@ -195,6 +199,71 @@ impl AndroidGitPort {
 		files.extend(status.staged_files);
 		files.extend(status.unstaged_files);
 		files.extend(status.untracked_files);
+		Ok(files.into_iter().collect())
+	}
+
+	fn files_for_scope_sync(&self, scope: &GitFileScope) -> Result<Vec<String>> {
+		let repo = self.require_repo()?;
+		let mut files: BTreeSet<String> = BTreeSet::new();
+		match scope {
+			GitFileScope::Tracked => {
+				files.extend(repo.ls_files(false, false).map_err(map_vcs_error)?);
+			},
+			GitFileScope::Changed => {
+				let status = status_for_repo(&repo)?;
+				files.extend(status.staged_files);
+				files.extend(status.unstaged_files);
+				files.extend(status.untracked_files);
+			},
+			GitFileScope::Staged => {
+				files.extend(
+					repo
+						.changed_files(&DiffOptions { cached: true, ..DiffOptions::default() })
+						.map_err(map_vcs_error)?,
+				);
+			},
+			GitFileScope::Diff { rev } => {
+				validate_rev(rev)?;
+				files.extend(
+					repo
+						.changed_files(&DiffOptions { base: Some(rev.clone()), ..DiffOptions::default() })
+						.map_err(map_vcs_error)?,
+				);
+			},
+			GitFileScope::Recent { count } => {
+				let count = (*count).clamp(1, MAX_RECENT_SCOPE_COMMITS);
+				if repo.head_id().map_err(map_vcs_error)?.is_none() {
+					return Ok(Vec::new());
+				}
+				for line in repo.log_onelines(count).map_err(map_vcs_error)? {
+					let Some(sha) = line.split_whitespace().next() else {
+						continue;
+					};
+					let details = repo.commit_details(sha).map_err(map_vcs_error)?;
+					match details.parents.first() {
+						Some(parent) => {
+							files.extend(
+								repo
+									.changed_files(&DiffOptions {
+										base: Some(parent.clone()),
+										head: Some(details.sha.clone()),
+										..DiffOptions::default()
+									})
+									.map_err(map_vcs_error)?,
+							);
+						},
+						None => {
+							files.extend(
+								repo
+									.as_git()
+									.ls_tree(&details.sha, &[])
+									.map_err(map_vcs_error)?,
+							);
+						},
+					}
+				}
+			},
+		}
 		Ok(files.into_iter().collect())
 	}
 
@@ -250,6 +319,13 @@ impl GitPort for AndroidGitPort {
 	async fn tracked_and_changed_files(&self) -> Result<Vec<String>> {
 		self
 			.run_blocking(|port| port.tracked_and_changed_files_sync())
+			.await
+	}
+
+	async fn files_for_scope(&self, scope: &GitFileScope) -> Result<Vec<String>> {
+		let scope = scope.clone();
+		self
+			.run_blocking(move |port| port.files_for_scope_sync(&scope))
 			.await
 	}
 

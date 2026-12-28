@@ -1,4 +1,4 @@
-//! Migrated tools (Phases 2a/2b): all 15 builtin tools as
+//! Migrated tools (Phases 2a/2b): all 17 builtin tools as
 //! [`crate::ports::Tool`] impls over the port traits. Per-call state
 //! (todo phases, staged ast_edit previews) arrives via the shared
 //! `Arc<Mutex<…>>` handles on `ToolContext`.
@@ -9,12 +9,14 @@ mod ast_grep;
 mod bash;
 mod edit;
 mod eval;
+mod find;
 mod git;
 mod glob;
 mod grep;
 mod read;
 mod think;
 mod todo;
+mod web_fetch;
 mod web_search;
 mod write;
 
@@ -31,6 +33,7 @@ pub use ast_grep::AstGrepTool;
 pub use bash::BashTool;
 pub use edit::EditTool;
 pub use eval::EvalTool;
+pub use find::FindTool;
 pub use git::GitTool;
 pub use glob::GlobTool;
 pub use grep::GrepTool;
@@ -39,6 +42,7 @@ use serde_json::Value;
 pub use think::ThinkTool;
 pub use todo::TodoTool;
 pub(crate) use todo::execute_todo_with_state;
+pub use web_fetch::WebFetchTool;
 pub use web_search::WebSearchTool;
 pub use write::WriteTool;
 
@@ -65,6 +69,8 @@ pub fn default_registry() -> ToolRegistry {
 		Arc::new(AstEditTool),
 		Arc::new(EvalTool),
 		Arc::new(GitTool),
+		Arc::new(WebFetchTool),
+		Arc::new(FindTool),
 	])
 }
 
@@ -240,10 +246,10 @@ mod tests {
 	}
 
 	#[test]
-	fn all_fifteen_schemas_closed_and_reject_unknown_args() {
+	fn all_seventeen_schemas_closed_and_reject_unknown_args() {
 		let registry = default_registry();
 		let definitions = registry.definitions();
-		assert_eq!(definitions.len(), 15, "15 builtin definitions");
+		assert_eq!(definitions.len(), 17, "17 builtin definitions");
 		let names: Vec<&str> = definitions.iter().map(|d| d.name.as_str()).collect();
 		assert_eq!(names, [
 			"read",
@@ -261,6 +267,8 @@ mod tests {
 			"ast_edit",
 			"eval",
 			"git",
+			"web_fetch",
+			"find",
 		]);
 
 		for definition in &definitions {
@@ -297,7 +305,7 @@ mod tests {
 
 		// Every tool rejects an unknown top-level key, naming it and
 		// the accepted keys, on top of otherwise-valid minimal args.
-		let minimal: [(&str, Value); 15] = [
+		let minimal: [(&str, Value); 17] = [
 			("read", json!({"path": "a.txt"})),
 			("write", json!({"path": "a.txt", "content": "x"})),
 			("edit", json!({"path": "a.txt", "old": "a", "new": "b"})),
@@ -319,6 +327,8 @@ mod tests {
 			("ast_edit", json!({"ops": [{"pat": "a", "out": "b"}], "paths": ["a.txt"]})),
 			("eval", json!({"language": "py", "code": "print(1)"})),
 			("git", json!({"op": "info"})),
+			("web_fetch", json!({"url": "https://example.com/a"})),
+			("find", json!({"query": "needle"})),
 		];
 		for (name, valid) in minimal {
 			let tool = registry.by_name(name).expect("tool");
@@ -344,7 +354,7 @@ mod tests {
 	fn summarize_matches_former_name_switch() {
 		// Byte-identical to the args.rs name-match this replaces,
 		// including missing/non-string fallbacks, per tool.
-		let cases: [(&str, Value, &str); 22] = [
+		let cases: [(&str, Value, &str); 24] = [
 			("read", json!({"path": "a.txt"}), "read a.txt"),
 			("write", json!({"path": "a.txt"}), "write a.txt"),
 			("edit", json!({"path": "a.txt"}), "edit a.txt"),
@@ -363,6 +373,8 @@ mod tests {
 			("todo", json!({"op": 1}), "todo view"),
 			("think", json!({"thoughts": "hmm"}), "think"),
 			("web_search", json!({"query": "rust"}), "web_search rust"),
+			("web_fetch", json!({"url": "https://example.com/a"}), "web_fetch https://example.com/a"),
+			("find", json!({"query": "needle"}), "find needle"),
 			(
 				"ask",
 				json!({"questions": [{"question": "Which?"}, {"question": "When?"}]}),

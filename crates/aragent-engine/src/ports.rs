@@ -886,6 +886,7 @@ pub struct ToolContext<'a> {
 	pub shell:              Arc<dyn Shell>,
 	pub ask:                Arc<dyn AskPort>,
 	pub web_search:         Arc<dyn WebSearchPort>,
+	pub web_fetch:          Arc<dyn WebFetchPort>,
 	pub eval_kernel:        Option<Arc<dyn EvalKernelPort>>,
 	/// Session-scoped read-side snapshot store (hashline `seen_lines`
 	/// provenance; owned by the actor, cleared on rewind, byte cap from
@@ -936,6 +937,7 @@ impl<'a> ToolContext<'a> {
 			shell: Arc::new(UnavailableShell),
 			ask: Arc::new(UnavailableAskPort),
 			web_search: Arc::new(UnavailableWebSearchPort),
+			web_fetch: Arc::new(UnavailableWebFetchPort),
 			eval_kernel: None,
 			snapshots: Arc::new(SnapshotStore::with_capacity(DEFAULT_SNAPSHOT_CAP_BYTES)),
 			git: Arc::new(UnavailableGitPort),
@@ -1557,6 +1559,23 @@ fn git_unavailable<T>() -> Result<T> {
 	Err(ApiError::new(ErrorCode::Unavailable, "git is not configured in this host"))
 }
 
+/// File universe selected by a `find` call's `git_scope`
+/// (`tracked`, `changed`, `staged`, `diff:<rev>`, `recent:<N>`; the
+/// default `all` scope needs no git query and stays walker-only).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitFileScope {
+	/// Paths present in the index (`git ls-files`).
+	Tracked,
+	/// Staged + unstaged + untracked working-tree paths.
+	Changed,
+	/// Index-vs-HEAD paths (`git diff --cached`).
+	Staged,
+	/// Paths changed between `rev` and the working tree (`git diff <rev>`).
+	Diff { rev: String },
+	/// Paths touched by the last `count` commits.
+	Recent { count: usize },
+}
+
 /// Engine-facing git seam rooted at one workspace. Hosts implement it
 /// over `pi-vcs`/gix; every value crossing the seam is a plain engine
 /// type (no gix types in the engine).
@@ -1575,6 +1594,12 @@ pub trait GitPort: Send + Sync {
 	async fn read_blob(&self, rev: &str, path: &str) -> Result<Vec<u8>>;
 	/// Tracked files plus current changed/untracked files (relative paths).
 	async fn tracked_and_changed_files(&self) -> Result<Vec<String>>;
+	/// Files selected by one [`GitFileScope`] (relative paths). Default
+	/// reports [`ErrorCode::Unavailable`], so hosts without scoped git
+	/// keep compiling unchanged.
+	async fn files_for_scope(&self, _scope: &GitFileScope) -> Result<Vec<String>> {
+		git_unavailable()
+	}
 	/// Write the current worktree tree into the private checkpoint ref
 	/// without touching `HEAD` or the index.
 	async fn create_checkpoint(&self, checkpoint: &CheckpointRef) -> Result<()>;
@@ -1622,6 +1647,11 @@ impl GitPort for UnavailableGitPort {
 	}
 }
 
+/// Everything one workspace needs to run a session actor: the canonical
+/// `workspace_id` written into the session header, plus the host ports
+/// rooted at that workspace. `eval_kernel` and `git` are per-workspace
+/// so a session switch also switches the kernel (and its user-context
+/// paths) and repository seam, not just the file/shell ports.
 /// Full-content cap for one artifact read: larger artifacts stay addressable
 /// through bounded line ranges (`artifact://<id>:1-3000`).
 pub const MAX_INLINE_ARTIFACT_BYTES: u64 = 8 * 1024 * 1024;
@@ -1950,6 +1980,59 @@ impl WebSearchPort for UnavailableWebSearchPort {
 		Err(ApiError::new(
 			ErrorCode::Unavailable,
 			"web_search is not configured in this host (no search gateway)",
+		))
+	}
+}
+
+/// Parameters for one `web_fetch` call: the selector-free URL, the parsed
+/// 1-based line ranges (`:N`, `:N-M`, `:N+K`, `:N-`, lists; tails resolved by
+/// the engine), and whether `:raw` was requested (the adapter returns the
+/// decoded body without HTML conversion).
+#[derive(Debug, Clone)]
+pub struct WebFetchRequest {
+	pub url:    String,
+	pub ranges: Vec<LineRange>,
+	pub raw:    bool,
+}
+
+/// Outcome of one [`WebFetchPort::fetch`] call: the body text (markdown for
+/// HTML unless `raw`), the post-redirect final URL, the primary content type
+/// and the final HTTP status.
+#[derive(Debug, Clone, Default)]
+pub struct WebFetchResponse {
+	pub text:         String,
+	pub final_url:    String,
+	pub content_type: String,
+	pub status:       u16,
+}
+
+/// Host URL-fetch port: fetches one http(s) URL with SSRF protection and a
+/// bounded body, returning text (HTML converted to markdown unless raw).
+/// The engine owns argument/selector validation, line slicing, output
+/// header rendering and truncation. Endpoint/SSRF policy never comes from
+/// tool arguments.
+#[async_trait]
+pub trait WebFetchPort: Send + Sync {
+	async fn fetch(
+		&self,
+		request: &WebFetchRequest,
+		cancel: CancelSignal,
+	) -> Result<WebFetchResponse>;
+}
+
+/// Default `WebFetchPort` for hosts with no outbound fetch adapter.
+pub struct UnavailableWebFetchPort;
+
+#[async_trait]
+impl WebFetchPort for UnavailableWebFetchPort {
+	async fn fetch(
+		&self,
+		_request: &WebFetchRequest,
+		_cancel: CancelSignal,
+	) -> Result<WebFetchResponse> {
+		Err(ApiError::new(
+			ErrorCode::Unavailable,
+			"web_fetch is not configured in this host (no URL fetch adapter)",
 		))
 	}
 }

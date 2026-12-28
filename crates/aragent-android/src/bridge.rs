@@ -9,7 +9,7 @@ use std::{
 
 use aragent_engine::{
 	AgentEvent, ApiError, AppHost, ApprovalPort, AskPort, EngineConfig, EventSink, FileSearch,
-	ModelGateway, Policy, Result, SessionLog, Shell, WebSearchPort, Workspace, now_ms,
+	ModelGateway, Policy, Result, SessionLog, Shell, WebFetchPort, WebSearchPort, Workspace, now_ms,
 	protocol::{encode_error, encode_event, encode_response, parse_command, parse_id_only},
 };
 
@@ -19,6 +19,7 @@ use crate::{
 	policy::BashAwarePolicy,
 	router::{RouterConfig, RouterModelGateway},
 	store::JsonlSessionStore,
+	web_fetch::GatewayWebFetch,
 	web_search::GatewayWebSearch,
 	workspace_manager::WorkspaceManager,
 };
@@ -789,6 +790,9 @@ impl Bridge {
 		// credentials. Built from clones before the router consumes them.
 		let web_search: Arc<dyn WebSearchPort> =
 			Arc::new(GatewayWebSearch::new(router_url.clone(), router_api_key.clone())?);
+		// URL fetch has no gateway/credential dependency: it builds its TLS
+		// client per hop inside the adapter with SSRF validation.
+		let web_fetch: Arc<dyn WebFetchPort> = Arc::new(GatewayWebFetch::new());
 		let router: Arc<dyn ModelGateway> =
 			Arc::new(RouterModelGateway::new(RouterConfig::new(router_url, router_api_key)?)?);
 		let policy: Arc<dyn Policy> = Arc::new(BashAwarePolicy::new(
@@ -808,6 +812,7 @@ impl Bridge {
 			approval_port,
 			ask_port,
 			web_search,
+			web_fetch,
 			sink.clone(),
 			config,
 		);

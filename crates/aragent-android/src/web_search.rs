@@ -574,7 +574,7 @@ fn clean_html_text(html: &str) -> String {
 		.join(" ")
 }
 
-async fn read_bounded_body(
+pub(crate) async fn read_bounded_body(
 	mut response: reqwest::Response,
 	api_key: &str,
 	source: &str,
@@ -611,7 +611,7 @@ async fn read_bounded_body(
 /// characters and whitespace into single spaces so a gateway body
 /// cannot forge log/error structure (mirrors the router's
 /// `sanitize_error_detail`, which is private there).
-fn sanitize_error_detail(text: &str, secret: &str) -> Option<String> {
+pub(crate) fn sanitize_error_detail(text: &str, secret: &str) -> Option<String> {
 	let text = crate::router::redact_text(secret, text);
 	let mut collapsed = String::new();
 	let mut pending_space = false;

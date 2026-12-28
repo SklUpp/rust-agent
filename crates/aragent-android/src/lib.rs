@@ -18,6 +18,7 @@ pub mod policy;
 pub mod router;
 pub mod shell;
 pub mod store;
+pub mod web_fetch;
 pub mod web_search;
 pub mod workspace;
 pub mod workspace_manager;

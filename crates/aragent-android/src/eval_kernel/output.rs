@@ -30,7 +30,7 @@ fn normalize_display_text(text: &str) -> String {
 	}
 }
 
-fn html_to_markdown(html: &str) -> String {
+pub(crate) fn html_to_markdown(html: &str) -> String {
 	fallback_html_to_markdown(html)
 }
 

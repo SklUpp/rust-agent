@@ -33,9 +33,9 @@ use crate::{
 		MAX_NESTED_DEPTH, ModelGateway, OpenedSession, Policy, PromptRecord, SessionLog,
 		SessionWriter, Shell, ShellProgressCallback, SnapshotStore, ToolConcurrency, ToolContext,
 		ToolExecution, ToolInvoker, ToolLimits, ToolProgress, UnavailableArtifactStore,
-		UnavailableAskPort, UnavailableGitPort, UnavailableWebSearchPort, ValidatedCall,
-		WebSearchPort, WebSearchRequest, Workspace, WorkspaceBundle, WorkspaceResolver,
-		apply_history_event, ensure_known_tool, evict_oldest_prompt_records,
+		UnavailableAskPort, UnavailableGitPort, UnavailableWebFetchPort, UnavailableWebSearchPort,
+		ValidatedCall, WebFetchPort, WebSearchPort, WebSearchRequest, Workspace, WorkspaceBundle,
+		WorkspaceResolver, apply_history_event, ensure_known_tool, evict_oldest_prompt_records,
 		history_snapshot_from_events, is_cancelled, sanitize_history_entries, stable_text_hash,
 		todo_phases_from_events, wait_cancelled,
 	},
@@ -471,6 +471,12 @@ pub(crate) struct SessionActor {
 	pub(crate) registry: Arc<crate::ports::ToolRegistry>,
 	ask: Arc<dyn AskPort>,
 	web_search: Arc<dyn WebSearchPort>,
+	web_fetch: Arc<dyn WebFetchPort>,
+	/// Session-scoped spilled-output store (defaults to
+	/// [`UnavailableArtifactStore`]; `session.open` replaces it).
+	artifact_store: Arc<dyn ArtifactStore>,
+	/// Internal URL router (defaults to empty; `session.open` replaces it).
+	internal_urls: Arc<InternalUrlRouter>,
 	eval_kernel: Option<Arc<dyn EvalKernelPort>>,
 	/// Per-session hashline snapshot store (read-side provenance; byte
 	/// cap from `EngineConfig::snapshot_cap_bytes`; cleared on rewind).
@@ -478,11 +484,6 @@ pub(crate) struct SessionActor {
 	/// Workspace-rooted git seam (defaults to [`UnavailableGitPort`];
 	/// `session.open` replaces it with the bundle's port).
 	git: Arc<dyn GitPort>,
-	/// Session-scoped spilled-output store (defaults to
-	/// [`UnavailableArtifactStore`]; `session.open` replaces it).
-	artifact_store: Arc<dyn ArtifactStore>,
-	/// Internal URL router (defaults to empty; `session.open` replaces it).
-	internal_urls: Arc<InternalUrlRouter>,
 	/// Staged ast_edit preview batches awaiting write xd://resolve|reject
 	/// (session-scoped like the legacy PendingStore; newest applies first —
 	/// legacy `crates/pi-agent/src/tools/pending.rs:267,291-295`). Owned
@@ -595,11 +596,12 @@ impl SessionActor {
 			registry: Arc::new(crate::tools::default_registry()),
 			ask: Arc::new(UnavailableAskPort),
 			web_search: Arc::new(UnavailableWebSearchPort),
+			web_fetch: Arc::new(UnavailableWebFetchPort),
+			artifact_store: Arc::new(UnavailableArtifactStore),
+			internal_urls: Arc::new(InternalUrlRouter::new()),
 			eval_kernel: None,
 			snapshots,
 			git: Arc::new(UnavailableGitPort),
-			artifact_store: Arc::new(UnavailableArtifactStore),
-			internal_urls: Arc::new(InternalUrlRouter::new()),
 			staging_store: Arc::new(StagingStore::new()),
 			hashline_registers: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
 			sink,
@@ -2204,11 +2206,12 @@ impl SessionActor {
 		ctx.shell = Arc::clone(&self.shell);
 		ctx.ask = Arc::clone(&self.ask);
 		ctx.web_search = Arc::clone(&self.web_search);
+		ctx.web_fetch = Arc::clone(&self.web_fetch);
+		ctx.artifact_store = Arc::clone(&self.artifact_store);
+		ctx.internal_urls = Arc::clone(&self.internal_urls);
 		ctx.eval_kernel = self.eval_kernel.clone();
 		ctx.snapshots = Arc::clone(&self.snapshots);
 		ctx.git = Arc::clone(&self.git);
-		ctx.artifact_store = Arc::clone(&self.artifact_store);
-		ctx.internal_urls = Arc::clone(&self.internal_urls);
 		ctx.todo_state = Arc::clone(&self.todo_phases);
 		ctx.staging_store = Arc::clone(&self.staging_store);
 		ctx.hashline_registers = Arc::clone(&self.hashline_registers);
@@ -2593,10 +2596,11 @@ pub struct AppHost {
 	approval:           Arc<dyn ApprovalPort>,
 	ask:                Arc<dyn AskPort>,
 	web_search:         Arc<dyn WebSearchPort>,
-	eval_kernel:        Mutex<Option<Arc<dyn EvalKernelPort>>>,
-	git:                Mutex<Option<Arc<dyn GitPort>>>,
+	web_fetch:          Arc<dyn WebFetchPort>,
 	artifact_store:     Mutex<Option<Arc<dyn ArtifactStore>>>,
 	internal_urls:      Mutex<Option<Arc<InternalUrlRouter>>>,
+	eval_kernel:        Mutex<Option<Arc<dyn EvalKernelPort>>>,
+	git:                Mutex<Option<Arc<dyn GitPort>>>,
 	workspace_resolver: Mutex<Option<Arc<dyn WorkspaceResolver>>>,
 	sink:               Arc<dyn EventSink>,
 	config:             EngineConfig,
@@ -2630,14 +2634,15 @@ impl AppHost {
 			approval,
 			Arc::new(UnavailableAskPort),
 			Arc::new(UnavailableWebSearchPort),
+			Arc::new(UnavailableWebFetchPort),
 			sink,
 			config,
 		)
 	}
 
-	/// `new` plus the slice-2 interactive/search ports. Hosts with no ask
-	/// surface or no search gateway keep the unavailable defaults from
-	/// `new` (ask reports cancelled, web_search reports unavailable).
+	/// `new` plus the slice-2 interactive/search/fetch ports. Hosts with no
+	/// ask surface or no search/fetch adapter keep the unavailable defaults
+	/// from `new` (ask reports cancelled, web_search/web_fetch unavailable).
 	#[allow(clippy::too_many_arguments, reason = "explicit port injection for tests and hosts")]
 	pub fn new_with_extra(
 		store: Arc<dyn SessionLog>,
@@ -2649,6 +2654,7 @@ impl AppHost {
 		approval: Arc<dyn ApprovalPort>,
 		ask: Arc<dyn AskPort>,
 		web_search: Arc<dyn WebSearchPort>,
+		web_fetch: Arc<dyn WebFetchPort>,
 		sink: Arc<dyn EventSink>,
 		config: EngineConfig,
 	) -> Arc<Self> {
@@ -2662,6 +2668,7 @@ impl AppHost {
 			approval,
 			ask,
 			web_search,
+			web_fetch,
 			eval_kernel: Mutex::new(None),
 			git: Mutex::new(None),
 			artifact_store: Mutex::new(None),
@@ -3416,10 +3423,11 @@ impl AppHost {
 		);
 		actor.ask = self.ask.clone();
 		actor.web_search = self.web_search.clone();
-		actor.eval_kernel = eval_kernel;
-		actor.git = git;
+		actor.web_fetch = self.web_fetch.clone();
 		actor.artifact_store = artifact_store;
 		actor.internal_urls = internal_urls;
+		actor.eval_kernel = eval_kernel;
+		actor.git = git;
 		actor.hooks = self.hooks_snapshot();
 		actor
 			.rewind_tracker
