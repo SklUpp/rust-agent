@@ -465,7 +465,10 @@ class ToolCardQaTest {
                 actionsLabel = "2 actions",
                 filesChangedLabel = "1 file changed",
                 expanded = true,
-                facts = listOf(DigestHeaderSegment("5ms"), digestFailedCountLabel(listOf(ok, bad))?.let { DigestHeaderSegment(it) }),
+                facts = listOf(
+                    DigestHeaderSegment("5ms"),
+                    digestFailedCountLabel(listOf(ok, bad))?.let { DigestHeaderSegment(it) },
+                ),
             ),
         )
     }

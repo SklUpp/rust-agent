@@ -538,31 +538,50 @@ fun TurnDigestHeaderRow(
             // Weighted segments own the flexible width (ellipsize);
             // the chevron sits at the far end (prototype
             // margin-left:auto), always visible.
-            Row(
+            DigestHeaderSegmentsRow(
+                segments = headerSegments,
+                color = digestNameColor,
+                semiBold = digestSemiBold,
                 modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                headerSegments.forEachIndexed { index, segment ->
-                    if (index > 0) MetaDivider()
-                    if (segment.icon != null) {
-                        Icon(
-                            imageVector = segment.icon,
-                            contentDescription = null,
-                            tint = digestNameColor,
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                        )
-                    }
-                    Text(
-                        text = segment.text,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = digestSemiBold),
-                        color = digestNameColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        softWrap = false,
-                    )
-                }
-            }
+            )
             ChevronGlyph(expanded = expanded)
+        }
+    }
+}
+
+/** Segment strip of the digest header: MetaDivider-joined segments;
+ *  icon-bearing facts render their vector before the text
+ *  (Cards+Cleanup: Folder/Clock). Extracted to keep
+ *  [TurnDigestHeaderRow] under the complexity gate. */
+@Composable
+private fun DigestHeaderSegmentsRow(
+    segments: List<DigestHeaderSegment>,
+    color: Color,
+    semiBold: FontWeight,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        segments.forEachIndexed { index, segment ->
+            if (index > 0) MetaDivider()
+            if (segment.icon != null) {
+                Icon(
+                    imageVector = segment.icon,
+                    contentDescription = null,
+                    tint = color,
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                )
+            }
+            Text(
+                text = segment.text,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = semiBold),
+                color = color,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                softWrap = false,
+            )
         }
     }
 }
