@@ -106,6 +106,9 @@
     <string name="tool_more_args">+%1$d ещё</string>
     <string name="tool_no_output">Нет вывода</string>
     <string name="tool_no_output_running">Работает…</string>
+    <string name="tool_no_output_grep">Совпадений не найдено</string>
+    <string name="tool_no_output_read">Чтение файла…</string>
+    <string name="tool_no_output_cancelled">Остановлено пользователем</string>
     <string name="tool_output">Вывод</string>
     <string name="tool_input">Ввод</string>
     <string name="tool_close_full_view">Закрыть</string>

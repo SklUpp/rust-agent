@@ -106,6 +106,9 @@
     <string name="tool_more_args">+%1$d more</string>
     <string name="tool_no_output">No output</string>
     <string name="tool_no_output_running">Working…</string>
+    <string name="tool_no_output_grep">No matches found</string>
+    <string name="tool_no_output_read">Reading file…</string>
+    <string name="tool_no_output_cancelled">Stopped by user</string>
     <string name="tool_output">Output</string>
     <string name="tool_input">Input</string>
     <string name="tool_close_full_view">Close</string>

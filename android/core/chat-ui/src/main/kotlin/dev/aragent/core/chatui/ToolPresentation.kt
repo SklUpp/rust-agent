@@ -384,8 +384,13 @@ internal fun startTruncatePath(text: String, maxChars: Int): String {
     return "…" + text.takeLast(maxChars - 1)
 }
 
-/** Numbered ask answers (`1. <answer>`, …); blank answers drop and
- *  the remainder re-numbers from 1. No label text is added. */
+/** Selected ask option texts (bare, unnumbered) for card tone rendering. */
+internal fun askSelectedOptionTexts(presentation: ToolPresentation): Set<String> =
+    presentation.askAnswers
+        .map { it.substringAfter(". ", missingDelimiterValue = it).trim() }
+        .filter { it.isNotEmpty() }
+        .toSet()
+
 internal fun formatAskAnswers(answers: List<String>): List<String> =
     answers.map { it.trim() }.filter { it.isNotEmpty() }
         .mapIndexed { index, answer -> "${index + 1}. $answer" }
@@ -1082,7 +1087,6 @@ internal fun buildToolPresentation(
             readTargets = readTargets,
             writeFiles = writeFiles,
             detailsRoot = detailsRoot,
-            readLineCount = readLineCount,
         ),
         detailsRoot,
     )
@@ -1257,6 +1261,7 @@ internal fun renderHeaderPlain(name: String, segments: List<String>, firstJoiner
         name + firstJoiner + segments.joinToString(" ")
     }
 
+@Suppress("LongParameterList")
 internal fun headerPartsPresentation(
     toolName: String,
     displayName: String,
@@ -1270,7 +1275,6 @@ internal fun headerPartsPresentation(
     readTargets: List<String> = emptyList(),
     writeFiles: List<WriteFileDisplay> = emptyList(),
     detailsRoot: JsonValue.Obj? = null,
-    readLineCount: Int? = null,
 ): HeaderParts {
     fun intArg(key: String, default: Int): Int = when (val value = args?.get(key)) {
         is JsonValue.Scalar -> value.value.trim().toIntOrNull() ?: default
@@ -1334,15 +1338,12 @@ internal fun headerPartsPresentation(
             when {
                 count > 1 -> HeaderParts(displayName, listOf("[doc] $count"), " ", listOf(HeaderTokenKind.Meta))
                 count == 1 -> {
-                    val target = (blank(readTargets.firstOrNull())
+                    val target = blank(readTargets.firstOrNull())
                         ?: blank(collapsedInput)
-                        ?: blank(targetLine.substringBefore("; ")))?.let { stripReadRangeSuffix(it) }
+                        ?: blank(targetLine.substringBefore("; "))
                     namedTokens(
                         listOfNotNull(
                             target?.let { HeaderToken(it, HeaderTokenKind.Value) },
-                            readLineCount?.takeIf { it > 0 }?.let {
-                                HeaderToken(lineCountLabel(it), HeaderTokenKind.Meta)
-                            },
                         ),
                     )
                 }
@@ -1423,22 +1424,13 @@ internal fun headerPartsPresentation(
         )
         "eval" -> HeaderParts(displayName)
         "git" -> {
+            // Package 4 (owner): slot3 stays empty; failure renders like
+            // every other tool (red name/icon + settled duration from
+            // the generic facts path), never a ✓/count/×1 segment here.
             val op = blank(verbatimStringArg(args, "op")) ?: blank(collapsedInput)
-            val failed = tool.isError || toolDetailsFailed(tool)
-            val fromFiles = (detailsRoot?.entries?.get("files") as? JsonValue.Arr)?.items?.size
-            val changedFiles = fromFiles
-                ?: detailsRoot?.longFieldOf("changedFiles", "changed_files", "count")
-                    ?.toInt()?.takeIf { it >= 0 }
-                ?: 0
-            val result = when {
-                failed -> "×"
-                changedFiles > 0 -> changedFiles.toString()
-                else -> "✓"
-            }
             namedTokens(
                 listOfNotNull(
                     op?.let { HeaderToken(it, HeaderTokenKind.Value) },
-                    HeaderToken(result, HeaderTokenKind.Meta),
                 ),
             )
         }

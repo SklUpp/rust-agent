@@ -1814,7 +1814,7 @@ fun ToolExecutionCard(
     val factsText = when {
         isTodo -> null
         isAsk -> askSlotStatus(running = tool.running, failed = failed)
-        isRead -> presentation.readLineCount?.let(::lineCountLabel)
+        isRead -> null
         isEditFamily -> presentation.detailsFacts.joinToString(" ").takeIf { it.isNotBlank() }
         isWriteCard -> if (isSingleWrite && presentation.xdDevice == null) {
             writeLineCount.takeIf { it > 0 }?.let(::lineCountLabel)
@@ -2073,7 +2073,14 @@ fun ToolExecutionCard(
             OutputBlockSlot(truncated = tool.truncated, softFollow = tool.running) {
                 Text(
                     text = stringResource(
-                        if (tool.running) R.string.tool_no_output_running else R.string.tool_no_output,
+                        when {
+                            isAskBodyCancelled(tool) -> R.string.tool_no_output_cancelled
+                            tool.running && isRead -> R.string.tool_no_output_read
+                            tool.running -> R.string.tool_no_output_running
+                            canonicalToolName == "grep" ||
+                                canonicalToolName == "ast_grep" -> R.string.tool_no_output_grep
+                            else -> R.string.tool_no_output
+                        },
                     ),
                     style = AragentMono.label.copy(fontStyle = FontStyle.Italic),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2092,23 +2099,51 @@ fun ToolExecutionCard(
                         onViewerClick = { showOutputFull = true },
                         stateKey = tool.id,
                     ) {
-                        Text(
-                            text = buildAnnotatedString {
-                                presentation.primaryText.lines()
-                                    .forEachIndexed { index, line ->
-                                        if (index > 0) append("\n")
-                                        if (line in askHintSet) {
-                                            withStyle(SpanStyle(color = syntax.meta)) { append(line) }
-                                        } else {
-                                            append(line)
-                                        }
-                                    }
-                            },
-                            style = AragentMono.label,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            softWrap = true,
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                        )
+                            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                        ) {
+                            val selected = askSelectedOptionTexts(presentation)
+                            presentation.primaryText.lines()
+                                .filter { it.isNotBlank() }
+                                .forEach { line ->
+                                    val isSelected = line.trim().trimStart('✓', '○', '-', '•', ' ').trim() in selected
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(
+                                                if (isSelected) {
+                                                    val padH = LocalAragentSpacingTokens.current.sm
+                                                    val padV = LocalAragentSpacingTokens.current.xxs
+                                                    Modifier
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                                        .padding(horizontal = padH, vertical = padV)
+                                                } else {
+                                                    Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm)
+                                                },
+                                            ),
+                                    ) {
+                                        Text(
+                                            text = line,
+                                            style = AragentMono.label.copy(
+                                                fontWeight = if (isSelected) {
+                                                    FontWeight.SemiBold
+                                                } else {
+                                                    FontWeight.Normal
+                                                },
+                                                color = if (line in askHintSet) {
+                                                    syntax.meta
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                },
+                                            ),
+                                            softWrap = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+                        }
                     }
                 }
                 failed -> {
@@ -2383,37 +2418,21 @@ fun ToolExecutionCard(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(spacing.xxs),
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-                                    ) {
-                                        val title = source.title.ifBlank { source.url }
-                                        if (title.isNotBlank()) {
-                                            Text(
-                                                text = title,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                        }
-                                        val domain = webSourceDomain(source.url)
-                                        if (domain.isNotBlank()) {
-                                            Text(
-                                                text = domain,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = syntax.meta,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                    if (source.snippet.isNotBlank()) {
+                                    val title = source.title.ifBlank { source.url }
+                                    if (title.isNotBlank() && title != source.url) {
                                         Text(
-                                            text = source.snippet,
-                                            style = MaterialTheme.typography.labelSmall,
+                                            text = title,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                    if (source.url.isNotBlank()) {
+                                        Text(
+                                            text = source.url,
+                                            style = AragentMono.label,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -3126,46 +3145,28 @@ private fun GrepGroupsView(
  *  the todo tool-card body. */
 @Composable
 fun TodoStatusIcon(status: String, modifier: Modifier = Modifier) {
+    // Package 4 (owner): compact text marks like the mockup —
+    // ✓ done (green), ○ pending/active, ! blocked, — abandoned.
     val colors = MaterialTheme.colorScheme
-    val (icon, tint) = when (status) {
-        "completed" -> AragentIcons.Outlined.CheckBoxChecked to LocalStatusColors.current.success
-        "in_progress" -> AragentIcons.Outlined.CheckBoxOutline to colors.onSurface
-        "blocked" -> AragentIcons.Outlined.CheckBoxOutline to colors.error
-        "abandoned" -> AragentIcons.Outlined.CheckBoxOutline to colors.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
-        else -> AragentIcons.Outlined.CheckBoxOutline to colors.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75)
+    val (mark, tint) = when (status) {
+        "completed" -> "✓" to LocalStatusColors.current.success
+        "blocked" -> "!" to colors.error
+        "abandoned" -> "—" to colors.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
+        else -> "○" to if (status == "in_progress") {
+            colors.onSurface
+        } else {
+            colors.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75)
+        }
     }
-    val iconSize = LocalAragentDimensTokens.current.iconSm
     val bold = normalizedFontWeight(FontWeight.Bold, systemFontWeightAdjustment())
-    Box(modifier = modifier.size(iconSize)) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(iconSize),
-        )
-        if (status == "in_progress") {
-            // Filled center dot inside the hollow square: in-progress
-            // reads at a glance, distinct from pending (empty) and
-            // completed (green check).
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(5.dp)
-                    .background(tint, CircleShape),
-            )
-        }
-        if (status == "blocked") {
-            // Error `!` inside the square frame (empty checkbox alone
-            // carried no blocked signal).
-            Text(
-                text = "!",
-                color = tint,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = bold,
-                modifier = Modifier.align(Alignment.Center),
-            )
-        }
-    }
+    Text(
+        text = mark,
+        color = tint,
+        style = MaterialTheme.typography.labelMedium.copy(fontWeight = bold),
+        softWrap = false,
+        maxLines = 1,
+        modifier = modifier,
+    )
 }
 
 /** One `details.images` entry (host shape: base64 `data` + `mimeType`;

@@ -272,18 +272,19 @@ class ToolCardQaTest {
 
     @Test
     fun gitSlotsPutOpSecondAndResultThird() {
+        // Package 4 (owner): git slot3 stays empty — no ✓/count/× segment.
         val changed = presentation(
             "git",
             """{"op":"status"}""",
             detailsJson = """{"files":["a.kt","b.kt"]}""",
         )
-        assertEquals(listOf("status", "2"), changed.headerSegments)
+        assertEquals(listOf("status"), changed.headerSegments)
         val clean = presentation("git", """{"op":"status"}""")
-        assertEquals(listOf("status", "✓"), clean.headerSegments)
+        assertEquals(listOf("status"), clean.headerSegments)
         val failed = presentation("git", """{"op":"status"}""", isError = true)
-        assertEquals(listOf("status", "×"), failed.headerSegments)
+        assertEquals(listOf("status"), failed.headerSegments)
         val extra = presentation("git", """{"op":"diff","rev":"HEAD~1","path":"src"}""")
-        assertEquals(listOf("diff", "✓"), extra.headerSegments)
+        assertEquals(listOf("diff"), extra.headerSegments)
         assertEquals(listOf("HEAD~1", "src"), extra.factsLines)
     }
 
@@ -353,7 +354,9 @@ class ToolCardQaTest {
     @Test
     fun readMultiUsesDocCountAndSingleUsesLineCount() {
         val single = presentation("read", """{"path":"src/Foo.kt"}""", output = "a\nb\nc")
-        assertEquals(listOf("src/Foo.kt", "3L"), single.headerSegments)
+        // Package 4: single read carries no NL meta segment; the range
+        // (when the args carry offset/limit) rides the target itself.
+        assertEquals(listOf("src/Foo.kt"), single.headerSegments)
         val multi = presentation(
             "read",
             """{"files":["a.kt","b.kt"]}""",

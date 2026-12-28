@@ -751,9 +751,8 @@ object AragentIcons {
                 curveTo(EDGE, RING_KAPPA_CENTER, RING_KAPPA_EDGE, EDGE, CENTER, EDGE)
                 close()
                 moveTo(HELP_HOOK_START_X, HELP_HOOK_START_Y)
-                curveToRelative(0.0f, HELP_HOOK_DY1, HELP_HOOK_DX1, HELP_HOOK_DY2)
-                curveToRelative(HELP_HOOK_DX2, 0.0f, HELP_HOOK_DY3, HELP_HOOK_DX3)
-                curveToRelative(0.0f, HELP_HOOK_DY4, HELP_HOOK_DX4, HELP_HOOK_DY5)
+                curveToRelative(0.0f, HELP_HOOK_DY1, HELP_HOOK_DX1, HELP_HOOK_DY2, HELP_HOOK_DX3, HELP_HOOK_DY3)
+                curveToRelative(HELP_HOOK_DX2, 0.0f, HELP_HOOK_DY3, HELP_HOOK_DX3, HELP_HOOK_DY4, HELP_HOOK_DY5)
                 moveTo(CENTER, HELP_DOT_Y)
                 lineTo(CENTER, HELP_DOT_Y_EPS)
             }
@@ -1798,9 +1797,6 @@ private const val HELP_HOOK_DX3 = 3.0f
 
 /** Vertical extent third segment. */
 private const val HELP_HOOK_DY4 = 2.0f
-
-/** Horizontal control fourth segment. */
-private const val HELP_HOOK_DX4 = -3.0f
 
 /** Vertical control fourth segment. */
 private const val HELP_HOOK_DY5 = 3.0f
