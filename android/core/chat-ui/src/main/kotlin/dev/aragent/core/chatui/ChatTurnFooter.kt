@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -44,6 +45,7 @@ import dev.aragent.core.ui.tnum
 import dev.aragent.core.ui.normalizedFontWeight
 import dev.aragent.core.ui.systemFontWeightAdjustment
 import dev.aragent.core.ui.AragentAlpha
+import kotlinx.coroutines.delay
 enum class ChatTurnOutcome {
     Completed,
     Cancelled,
@@ -134,8 +136,21 @@ fun ChatTurnFooter(
         }
         formatChatTime(shownAt)
     }
+    // Live duration for running turns (Cards+Cleanup): a 1s tick
+    // recomposes only this footer line, never the whole timeline.
+    var liveNowMs by remember(startedAt, summary.outcome) { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(startedAt, summary.outcome) {
+        if (startedAt != null && finishedAt == null) {
+            while (true) {
+                delay(1000L)
+                liveNowMs = System.currentTimeMillis()
+            }
+        }
+    }
     val durationMs = if (startedAt != null && finishedAt != null) {
         finishedAt - startedAt
+    } else if (startedAt != null) {
+        (liveNowMs - startedAt).coerceAtLeast(0L)
     } else {
         null
     }

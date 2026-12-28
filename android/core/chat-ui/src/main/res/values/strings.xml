@@ -152,7 +152,5 @@
     <string name="tool_details_applied_count">applied %1$d</string>
     <string name="tool_details_failed_count">failed %1$d</string>
 
-    <plurals name="tool_details_notes"><item quantity="one">%1$d note</item><item quantity="other">%1$d notes</item></plurals>
-    <plurals name="tool_details_parse_errors"><item quantity="one">%1$d parse error</item><item quantity="other">%1$d parse errors</item></plurals>
     <plurals name="tool_details_replacements"><item quantity="one">%1$d replacement</item><item quantity="other">%1$d replacements</item></plurals>
 </resources>

@@ -3218,12 +3218,9 @@ internal data class DetailsFactsLabels(
     val timeoutSeconds: (Long) -> String = { seconds -> "⏱ ${seconds}s" },
     val requestedSeconds: (Long) -> String = { seconds -> "req ${seconds}s" },
     val persistent: String = "persistent",
-    val notes: (Int) -> String = { count -> if (count == 1) "1 note" else "$count notes" },
     val failedAt: (Long) -> String = { index -> "failed @$index" },
     val appliedCount: (Long) -> String = { count -> "applied $count" },
     val failedCount: (Long) -> String = { count -> "failed $count" },
-    val parseErrors: (Long) -> String =
-        { count -> if (count == 1L) "1 parse error" else "$count parse errors" },
     val replacements: (Long) -> String =
         { count -> if (count == 1L) "1 replacement" else "$count replacements" },
 ) {
@@ -3249,13 +3246,9 @@ internal fun rememberDetailsFactsLabels(): DetailsFactsLabels {
             timeoutSeconds = { seconds -> resources.getString(R.string.tool_details_timeout_seconds, seconds) },
             requestedSeconds = { seconds -> resources.getString(R.string.tool_details_requested_seconds, seconds) },
             persistent = resources.getString(R.string.tool_details_persistent),
-            notes = { count -> resources.getQuantityString(R.plurals.tool_details_notes, count, count) },
             failedAt = { index -> resources.getString(R.string.tool_details_failed_at, index) },
             appliedCount = { count -> resources.getString(R.string.tool_details_applied_count, count) },
             failedCount = { count -> resources.getString(R.string.tool_details_failed_count, count) },
-            parseErrors = { count ->
-                resources.getQuantityString(R.plurals.tool_details_parse_errors, count.toInt(), count.toInt())
-            },
             replacements = { count ->
                 resources.getQuantityString(R.plurals.tool_details_replacements, count.toInt(), count.toInt())
             },

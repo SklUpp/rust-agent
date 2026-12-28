@@ -2234,11 +2234,8 @@ fun ToolExecutionCard(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
-                        Box(
-                            modifier = Modifier
-                                .matchParentSize()
-                                .border(1.dp, LocalStatusColors.current.error, BlockOutputShape),
-                        )
+                        // Cards+Cleanup (owner): no extra 1dp error frame —
+                        // the errSurface fill and red text carry the failure.
                     }
                 }
                 useMultiEdit -> {
