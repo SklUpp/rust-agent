@@ -14,7 +14,7 @@
 use std::{
 	collections::BTreeSet,
 	path::{Component, Path, PathBuf},
-	sync::{Arc, OnceLock},
+	sync::{Arc, Mutex, OnceLock},
 };
 
 use aragent_engine::{
@@ -43,6 +43,15 @@ struct Inner {
 	/// Discovered repository, cached once found. A miss is re-probed on each
 	/// call so a later `git init` in the workspace is picked up.
 	repo:    OnceLock<Repo>,
+	/// Wave 2 (audit A11): serializes every repository operation for
+	/// this workspace root. Concurrent tool calls share one port (and
+	/// one gix/CLI process pool), so without it parallel checkpoints,
+	/// restores and status reads raced each other — including on
+	/// `index.lock`, which only one git process may hold. Held only
+	/// inside `spawn_blocking` tasks, never across an await point.
+	/// Read-only CLI calls already pass `--no-optional-locks` in
+	/// pi-vcs (`cli.rs`), so the mutex is the missing half.
+	op_lock: Mutex<()>,
 }
 
 /// [`GitPort`] rooted at one workspace directory. Cheap to clone: clones
@@ -54,7 +63,27 @@ pub struct AndroidGitPort {
 
 impl AndroidGitPort {
 	pub fn new(root: PathBuf) -> Self {
-		Self { inner: Arc::new(Inner { root, git_bin: configured_git_bin(), repo: OnceLock::new() }) }
+		Self {
+			inner: Arc::new(Inner {
+				root,
+				git_bin: configured_git_bin(),
+				repo: OnceLock::new(),
+				op_lock: Mutex::new(()),
+			}),
+		}
+	}
+
+	/// Serializes one repository operation (Wave 2 A11). Callers are the
+	/// synchronous `*_sync` bodies running on `spawn_blocking`, so a
+	/// plain mutex never blocks a Tokio worker. Poison is recovered:
+	/// a panicked operation must not wedge the port forever.
+	fn with_op_lock<T>(&self, op: impl FnOnce() -> Result<T>) -> Result<T> {
+		let _guard = self
+			.inner
+			.op_lock
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		op()
 	}
 
 	fn find_repo(&self) -> Result<Option<Repo>> {
@@ -81,7 +110,9 @@ impl AndroidGitPort {
 		F: FnOnce(AndroidGitPort) -> Result<T> + Send + 'static,
 	{
 		let port = self.clone();
-		tokio::task::spawn_blocking(move || task(port))
+		// Wave 2 (A11): the per-repo lock is taken inside the blocking
+		// task so every GitPort call funnels through it exactly once.
+		tokio::task::spawn_blocking(move || port.with_op_lock(|| task(port.clone())))
 			.await
 			.map_err(|_| ApiError::internal("git worker task failed"))?
 	}
