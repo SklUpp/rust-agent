@@ -70,11 +70,12 @@ class UiHelpersTest {
         val link = links.single()
         assertEquals("docs", rendered.text.substring(link.start, link.end))
         assertEquals("https://example.com/a", (link.item as androidx.compose.ui.text.LinkAnnotation.Url).url)
-        assertTrue(
-            rendered.spanStyles.any {
-                it.item.color == linkColor &&
-                    it.item.textDecoration == androidx.compose.ui.text.style.TextDecoration.Underline
-            },
+        val linkStyle = (link.item as androidx.compose.ui.text.LinkAnnotation.Url)
+            .styles?.style
+        assertEquals(linkColor, linkStyle?.color)
+        assertEquals(
+            androidx.compose.ui.text.style.TextDecoration.Underline,
+            linkStyle?.textDecoration,
         )
         // Plain non-http scheme carries no annotation at all.
         val unspecified = androidx.compose.ui.graphics.Color.Unspecified

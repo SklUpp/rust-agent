@@ -71,9 +71,6 @@ data class AragentStripeColors(
  */
 @Immutable
 data class AragentExtendedColors(
-    val userMessageBg: Color,
-    val userMessageBorder: Color,
-    val userMessageText: Color,
     val selectionBg: Color,
     val toolOutput: Color,
     val dim: Color,
@@ -172,9 +169,6 @@ private val GraphiteStripeColors = DarkStripeColors.copy(
 
 @Suppress("MagicNumber")
 private val DarkExtended = AragentExtendedColors(
-    userMessageBg = Color(0xFF151E2E),
-    userMessageBorder = Color(0xFF24344D),
-    userMessageText = Color(0xFFF2F2F2),
     selectionBg = Color(0xFF171717),
     toolOutput = Color(0xFFB3B3B3),
     dim = Color(0xFF737373),
@@ -200,9 +194,6 @@ private val DarkExtended = AragentExtendedColors(
 
 @Suppress("MagicNumber")
 private val LightExtended = AragentExtendedColors(
-    userMessageBg = Color(0xFFE8E8E8),
-    userMessageBorder = Color(0xFFC8CDD5),
-    userMessageText = Color(0xFF1C1C1C),
     selectionBg = Color(0xFFDDE4EA),
     toolOutput = Color(0xFF4A5059),
     dim = Color(0xFF767676),

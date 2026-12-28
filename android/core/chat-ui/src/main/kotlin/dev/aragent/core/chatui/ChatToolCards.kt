@@ -656,10 +656,10 @@ internal fun fullTextTabs(
         emptyList()
     }
     return when {
-        pair != null -> listOf(
-            FullTextTab(PAIR_INPUT_LABEL, pair.first),
-            FullTextTab(PAIR_OUTPUT_LABEL, pair.second),
-        )
+        pair != null -> listOfNotNull(
+            pair.first.takeIf { it.isNotEmpty() }?.let { FullTextTab(PAIR_INPUT_LABEL, it) },
+            pair.second.takeIf { it.isNotEmpty() }?.let { FullTextTab(PAIR_OUTPUT_LABEL, it) },
+        ).takeIf { it.size == 2 }
         sections.size > 1 -> sections.map { (path, lines) ->
             FullTextTab(label = path?.substringAfterLast('/') ?: path.orEmpty(), lines = lines)
         }
@@ -687,6 +687,7 @@ private fun FullTextDialog(
     markdown: Boolean,
     multiFile: Boolean = false,
     pair: Pair<List<String>, List<String>>? = null,
+    initialTab: Int = 0,
     onDismiss: () -> Unit,
 ) {
     var wrap by rememberSaveable { mutableStateOf(true) }
@@ -698,7 +699,9 @@ private fun FullTextDialog(
         if (multiFile) splitFullTextSections(text) else listOf(null to splitVerbatimLines(text))
     }
     val tabs = remember(text, multiFile, pair) { fullTextTabs(text, multiFile, pair) }
-    var activeTab by rememberSaveable(tabs?.size ?: 0) { mutableIntStateOf(0) }
+    var activeTab by rememberSaveable(tabs?.size ?: 0, initialTab) {
+        mutableIntStateOf(initialTab.coerceIn(0, (tabs?.size ?: 1) - 1))
+    }
     val activeLines = tabs?.getOrNull(activeTab)?.lines
     val copyText = activeLines?.joinToString("\n") ?: text
     val lineNumberWidth = LocalAragentDimensTokens.current.iconLg * 2
@@ -766,7 +769,10 @@ private fun FullTextDialog(
                     .verticalScroll(rememberScrollState())
                     .padding(LocalAragentSpacingTokens.current.lg),
             ) {
-                MarkdownText(text = text, modifier = Modifier.fillMaxWidth())
+                MarkdownText(
+                    text = activeLines?.joinToString("\n") ?: text,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         } else if (activeLines != null) {
             LazyColumn(
@@ -891,16 +897,9 @@ private fun FullTextTabStrip(tabs: List<FullTextTab>, active: Int, onSelect: (In
     ) {
         tabs.forEachIndexed { index, tab ->
             val selected = index == active
-            Text(
-                text = tab.label,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (selected) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                softWrap = false,
+            Box(
                 modifier = Modifier
+                    .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
                     .clip(RoundedCornerShape(8.dp))
                     .background(
                         if (selected) {
@@ -911,7 +910,19 @@ private fun FullTextTabStrip(tabs: List<FullTextTab>, active: Int, onSelect: (In
                     )
                     .clickable { onSelect(index) }
                     .padding(horizontal = spacing.sm, vertical = spacing.xs),
-            )
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = tab.label,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    softWrap = false,
+                )
+            }
         }
     }
 }
@@ -2398,15 +2409,17 @@ fun ToolExecutionCard(
                 )
             }
         }
+        val openedFromOutput = showOutputFull && !showInputFull
         val showPairFull = (showInputFull && expandedText.isNotBlank()) ||
             (showOutputFull && outputFullText.isNotBlank())
         if (showPairFull) {
             val pair = splitVerbatimLines(expandedText) to splitVerbatimLines(outputFullText)
             FullTextDialog(
-                title = inputTitle,
-                text = expandedText,
-                markdown = inputMarkdown,
+                title = if (openedFromOutput) outputTitle else inputTitle,
+                text = if (openedFromOutput) outputFullText else expandedText,
+                markdown = inputMarkdown && !openedFromOutput,
                 pair = pair,
+                initialTab = if (openedFromOutput) 1 else 0,
             ) {
                 showInputFull = false
                 showOutputFull = false

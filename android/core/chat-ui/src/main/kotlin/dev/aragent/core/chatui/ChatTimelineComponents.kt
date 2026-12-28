@@ -3,7 +3,6 @@ package dev.aragent.core.chatui
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
@@ -66,7 +65,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.LocalAragentDimensTokens
-import dev.aragent.core.ui.LocalAragentColors
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.BlockRole
@@ -150,6 +148,9 @@ internal fun ChatAttachmentThumbnails(attachments: List<ChatAttachment>) {
     }
 }
 
+/** Width fraction of the widest user bubble (mockup: 88%). */
+private const val USER_BUBBLE_WIDTH_FRACTION = 0.88f
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun UserMessageBubble(
@@ -171,19 +172,26 @@ fun UserMessageBubble(
         haptic.performHapticFeedback(HapticFeedbackType.Confirm)
         Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
     }
-    // Width by text, right-aligned, capped at 85% of the row width
-    // (fillMaxWidth(0.85f) would force 85% even for one word; a
-    // widthIn cap on the wrap-content bubble keeps short texts short).
+    // Mockup user bubble (variant A): L2 surface fill, no border,
+    // 12dp corners with a 3dp tail at bottom-end; width by text,
+    // right-aligned, capped at 88% of the row width. The 48dp
+    // min-height stays as an invisible touch zone (visualRules:
+    // keep the compact look, expand the touch area invisibly).
+    val userBubbleShape = RoundedCornerShape(
+        topStart = 12.dp,
+        topEnd = 12.dp,
+        bottomEnd = 3.dp,
+        bottomStart = 12.dp,
+    )
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val maxBubbleWidth = maxWidth * 0.85f
+        val maxBubbleWidth = maxWidth * USER_BUBBLE_WIDTH_FRACTION
         Box(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .widthIn(max = maxBubbleWidth)
                 .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .background(LocalAragentColors.current.userMessageBg, RoundedCornerShape(20.dp))
-                .border(1.dp, LocalAragentColors.current.userMessageBorder, RoundedCornerShape(20.dp))
+                .clip(userBubbleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerLow, userBubbleShape)
                 .combinedClickable(
                     onClick = { if (textExpanded || textOverflow) textExpanded = !textExpanded },
                     onLongClick = {
@@ -201,20 +209,6 @@ fun UserMessageBubble(
             Column(
                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
             ) {
-                if (!compact) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
-                    ) {
-                        Text(
-                            text = message.role.replaceFirstChar { it.uppercase() },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
                 ChatAttachmentThumbnails(message.attachments)
                 if (message.text.isNotEmpty()) {
                     if (compact) {

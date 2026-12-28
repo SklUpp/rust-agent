@@ -175,9 +175,11 @@ domain: android
   #1E2128/#282C35/#343945`, Light — инверсия `#FFF/#F2F2F2/#E8E8E8/#DEDEDE/#D3D3D3`;
   hairline-альфы мокапа заменены непрозрачными эквивалентами outline/outlineVariant).
   Лестница выровнена по стандартным тоновым ролям MD3 surfaceContainer*.
-- **Q-USER — RESOLVED (plan):** бабл `#151E2E` + 1dp `#24344D`
-  (`userMessageBorder` подключён в `ChatTimelineComponents.kt`); мокап-md-l2
-  без бордера — демо-упрощение.
+- **Q-USER — RESOLVED (mockup variant A, владелец):** бабл по мокапу — фон
+  L2 (`surfaceContainerLow`), без бордера, форма `12/12/3/12`, ширина 88%,
+  без подписи роли; 48dp min-height оставлен невидимой touch-зоной
+  (правила). Поля `userMessageBg`/`userMessageBorder`/`userMessageText`
+  удалены из extended-палитры как мёртвые.
 - **Q-FULL — RESOLVED (done in PR-D follow-up):** FullTextDialog вкладки —
   мультифайл по файлам, пара ввод/вывод двумя вкладками, позиция `1/3` в
   подзаголовке, Copy копирует активную вкладку, LazyColumn-виртуализация сохранена.
