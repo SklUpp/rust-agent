@@ -721,12 +721,21 @@ algorithms over `SessionActor`.
   `docs/status/cache-tokens-audit-2026-12-28.md`. Device-pending:
   streaming/end-turn smoothness + per-chunk recomposition cost on
   the dockless feed, CPA live smoke, 4 GB PSS measurement.
-- Chat UI design-system PR in progress: standard зафиксирован в
+- Chat UI design-system PR: CLOSED. Standard в
   `docs/specs/chat-ui-design-system.md` (reverseLayout=false,
   FollowState, isActive-инвариант, архетипы/3-слотовая шапка,
-  ToolDetails-контракт); реализация — блоки 1–4 + Rust walker skip
-  `.aragent-tmp` (коммиты (a) Rust+docs, (b) Kotlin).
-- Next step: PR 4.0 (Phase 2, early slice 4.7a) — `ArtifactStore` +
-  `OutputSink`, then `AgentRole` + read-only `TaskTool`; Reuse-First
-  Gate (OMP `tools/streaming-output.ts`, `pi-agent` `agent_output`/
-  `internal_urls_artifact`) before writing code.
+  ToolDetails-контракт); реализация блоки 1–4 + walker skip
+  `.aragent-tmp` закрыты (todo 21/21), зелёный CI `52253693488`,
+  APK `~/apk/agent-7784ba4b/` (sha256 OK).
+- Next step (мастер-план 2026-12-28, дословно:
+  `docs/status/master-plan-pr-l-pr-d-2026-12-28.md`, дельта:
+  `docs/status/master-plan-pr-l-pr-d-delta-2026-12-28.md`):
+  Этап 1 — PR-L (Logging & Diagnostics: `:core:diagnostics`, NDJSON
+  на процесс, Flight Recorder, LogRedactor, Rust tracing subscriber,
+  краши/ANR/FrameMetrics, тихие catch, экспорт .zip) до зелёного CI
+  и APK; Этап 2 — PR-D (Visual Design System: акцент `#8AB4F8`,
+  Graphite, шрифты Inter/JetBrains Mono, MetaDivider без точек,
+  MIT FileIcons, подсветка, ссылки http/https, detailsFactsOf,
+  D83 OFL/MIT) до зелёного CI и APK. Затем PR 4.0 (Phase 2,
+  `ArtifactStore` + `OutputSink`, `AgentRole` + read-only `TaskTool`,
+  Reuse-First Gate) as before.

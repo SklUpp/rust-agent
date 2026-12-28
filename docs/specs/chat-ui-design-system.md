@@ -253,3 +253,75 @@ Fade-градиенты — только `drawWithContent` (ноль реком�
 - Никаких новых значений без источника: размеры/длительности —
   только из этого документа, токенов темы или существующих
   констант в тех же файлах.
+
+## 11. Диагностика (PR-L): логи, краши, экспорт
+
+Норматив: `docs/status/master-plan-pr-l-pr-d-2026-12-28.md` §II.
+Дословная дельта с unified-планом: `docs/status/master-plan-pr-l-pr-d-delta-2026-12-28.md`.
+
+- Модуль `:core:diagnostics` (без Compose): один NDJSON-поток на
+  процесс (`logs/current/{ui,server-kt,server-rs,router-svc}.jsonl`),
+  формат `{ts,mono,boot,lvl,proc,mod,sid,tid,cid,ev,msg,kv}`.
+- Асинхронная запись: `Channel(512, DROP_OLDEST)` + writer (flush
+  500 мс / 32 записи, немедленно на ERROR/FATAL), счётчик потерь.
+  Flight Recorder: 256 DEBUG в RAM; на диск в обычном режиме только
+  INFO+; ring сбрасывается на диск при ERROR/FATAL, краше, ANR, экспорте.
+- Редакция безусловна (диск и Logcat): ключи секретов (`Authorization`,
+  `Bearer`, `x-api-key`, `api_key`, `secret`, `token`, `password`,
+  `managementSecret`, `http.extraHeader`, `sk-…`, `ghp_…`, `gho_…`)
+  и абсолютные пути `filesDir` → `<app>`. Сырые промпты и контент
+  файлов в логи не пишутся никогда.
+- Квоты: ротация 2 MiB (ui, server-rs) / 1 MiB (server-kt, router-svc)
+  → `archive/*.jsonl.gz` (до 4 на поток); каталог `logs/` ≤ 20 MiB;
+  `crashes/` — последние 20; `exports/` TTL 24 ч.
+- Краши: UncaughtExceptionHandler ставит `DiagLog` в onCreate каждого
+  процесса (init ленивый, без I/O на главном потоке) — дамп стека +
+  последние 100 записей Flight Recorder; Rust-паники — синхронный
+  `crash-<ts>-server-rs.json` из panic hook.
+- Телеметрия UI: FrameMetrics jank (>2×frameBudget, тег фазы) на
+  HandlerThread; логируются только переходы FollowState с причиной;
+  PSS трёх процессов на старте/onTrimMemory/экспорте; main-stall
+  watchdog >2.5 с; historical exit reasons на API 30+.
+- Экспорт: `DiagnosticsExporter` → `logs/exports/aragent-diag-*.zip`
+  (meta.json, crashes, merged-timeline.jsonl по ts/mono, current,
+  свежие archive, router `main.log*` через повторную редакцию);
+  шаринг только через FileProvider на `logs/exports/`.
+- UI «Настройки → Диагностика» — ровно 4 элемента: переключатель
+  подробных логов (30 мин), объём `X.X / 20 МБ`, экспорт .zip,
+  очистка. Никаких баннеров/бейджей состояния логов в чате.
+
+## 12. Визуальная система (PR-D): тема, шрифты, разделители
+
+Норматив: мастер-план §III. Дословная дельта — там же.
+
+- Палитра: основной акцент `#8AB4F8` (без Material-сирени);
+  тёмных режима два — AMOLED `#000000` и Graphite `#0D0F14`
+  (плюс Light и Dynamic); лестница без теней: холст → контент
+  `#111318`+hairline `#1E222B` → User Landmark `#151E2E`+`#24344D`
+  (верхний отступ бабла 20dp) → листы/композер `#181B22`+`#2A303D`.
+- Роли акцентов: нейтральный серый (чтение/готово), `#8AB4F8`
+  (работа/фокус), `#89D281`/`#FC3A4B` (diff/ошибки), `#E4C00F`
+  (Ask, Approval, staged AST edit, кап 50+, ctx ≥65%; ≥85% — красный).
+- Шрифты: официальные static TTF Inter regular/italic/semibold +
+  JetBrains Mono regular/medium (OFL-1.1) в `res/font/` (snake_case);
+  `fontFeatureSettings = "tnum"` на всех живых счётчиках.
+- Разделители без точек: текстовые пары без иконок — `MetaDivider()`
+  (1dp×10dp, отступы 6dp); метрики с иконками/цветом — только воздух
+  8–10dp; разрывы ханков диффа — горизонтальная 1dp линия;
+  диапазоны/иерархия — `:` и `/`. Символы `·`/`•` в шапках, футерах
+  и слотах фактов запрещены (кроме маркеров Markdown-списков).
+- Иконки файлов: только MIT Material Icon Theme (`FileIcons.kt`,
+  tint Unspecified, резолв до `:ranges`), 14dp в FilePreview/DiffCard.
+  Графика vscode-icons (CC BY-SA 4.0) запрещена.
+- `CodeBlockCard`: компактная метка языка + 4-цветная подсветка
+  (подсветка считается вне Composable, кэш, кап превью 4 KiB/15 строк);
+  существующие Wrap/Copy не переписывать.
+- Ссылки Markdown `[label](url)` кликабельны только для
+  `http://`/`https://` через `LocalUriHandler`; прочие схемы — текст.
+- `detailsFactsOf` читает готовые поля `details` grep/ast_grep
+  (matches, limitReached, skippedUnreadable, totalMatches…)
+  вместо regex-разбора вывода; `web_search` отдаёт `sources[]`+`count`
+  для компактных строк источников в MatchList.
+- Лицензии шрифтов/иконок (OFL-1.1, MIT) — полными текстами в
+  `THIRD-PARTY-NOTICES.apk.txt` с пин-версии/SHA-256 и grep-проверкой
+  в license-audit (§I.8 unified-плана, D83).

@@ -82,6 +82,8 @@ domain: meta
 | `status/pack-4-contracts-ci.md` | handoff-пак 4: контракты, CI, router, упаковка |
 | `status/pack-5-state.md` | handoff-пак 5: состояние репозитория, инвентарь доков, история git, инварианты, открытые дефекты |
 | `status/pack-6-donor.md` | handoff-пак 6: карта доноров для Reuse-First (OMP TS upstream + legacy-доноры в репозитории) |
+| `status/master-plan-pr-l-pr-d-2026-12-28.md` | мастер-план 2026-12-28 дословно: Этап 0 sync → PR-L (Logging & Diagnostics) → PR-D (Visual Design System & Polish) |
+| `status/master-plan-pr-l-pr-d-delta-2026-12-28.md` | дельта мастер-плана PR-L/PR-D с unified-планом: закрытое на HEAD, новое, устаревшие якоря |
 | `status/agent-registry.md` | реестр всех субагентов и ревьюеров проекта с коммитами и вердиктами |
 | `status/review-registry.md` | сводный реестр находок аудита по крейтам/модулям; обновляется при закрытии находки |
 | `status/cache-tokens-audit-2026-12-28.md` | аудит цепочки кэш-токенов CPA → host → engine → Kotlin → футер против OMP (HEAD `c2497468+`); находки D1–D8, B23 = OMP-паритет по `usage-row.ts` |
