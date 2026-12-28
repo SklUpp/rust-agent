@@ -467,7 +467,8 @@ sealed class AgentEvent {
     @SerialName("bridge.overflow")
     data class BridgeOverflow(
         val dropped: Long,
-        val ts: Long
+        val ts: Long,
+        @SerialName("durable_dropped") val durableDropped: Long = 0L
     ) : AgentEvent()
 }
 

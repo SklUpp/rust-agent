@@ -1883,6 +1883,7 @@ class AgentChatViewModel(
                         "poll: popped batch lost in transport; queueing resync",
                     )
                 }
+                val durableOverflow = hasDurableBridgeOverflow(events)
                 val (liveEvents, bridgeOverflow) = stripBridgeOverflowMarkers(events)
                 // Attribute the marker to the session active now that it
                 // is observed, not batchSessionId captured before the
@@ -1907,6 +1908,29 @@ class AgentChatViewModel(
                 // batch predates the snapshot; ephemeral kinds in it
                 // would replay on top of the watermark. Durable kinds
                 // (watermarked in acceptDurableEvent) may still flow.
+                // Wave 1: a durable-bearing marker leads this batch by
+                // bridge construction. Resync the authoritative
+                // snapshot NOW, before applying any backlog event: the
+                // snapshot already includes the dropped durable events,
+                // and the watermark fence in applyEvents discards the
+                // stale copies behind the marker. Guarded exactly like
+                // the pending-overflow path below (never mid-open,
+                // never against a different session); a failed resync
+                // leaves the pending mark for the quiet-window probe.
+                if (
+                    durableOverflow &&
+                    overflowSessionId != null &&
+                    overflowSessionId == _state.value.sessionId &&
+                    !_state.value.sessionBusy &&
+                    _state.value.approval == null &&
+                    _state.value.ask == null &&
+                    _state.value.connected
+                ) {
+                    DiagLog.w("viewmodel", "bridge_overflow_durable_resync", "poll: durable overflow, resyncing before backlog apply")
+                    if (resyncSessionFromPoll(overflowSessionId, "bridge overflow (durable)")) {
+                        pendingOverflowResyncSessionId = null
+                    }
+                }
                 val fencedLiveEvents = if (ephemeralAfterSnapshotOpen(_state.value.sessionBusy)) {
                     liveEvents.filter { event ->
                         decodeAgentEvent(event)?.durableSeqOrNull() != null ||

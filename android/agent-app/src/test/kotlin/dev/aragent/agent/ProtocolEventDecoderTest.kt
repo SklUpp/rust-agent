@@ -314,6 +314,27 @@ class ProtocolEventDecoderTest {
     }
 
     @Test
+    fun durableBridgeOverflowIsDetected() {
+        // Wave 1: durable_dropped > 0 must trigger the immediate
+        // resync path; ordinary-only and fieldless markers must not.
+        assertTrue(
+            hasDurableBridgeOverflow(
+                listOf(obj("""{"type":"bridge.overflow","dropped":3,"ts":1,"durable_dropped":2}"""))
+            )
+        )
+        assertFalse(
+            hasDurableBridgeOverflow(
+                listOf(obj("""{"type":"bridge.overflow","dropped":3,"ts":1,"durable_dropped":0}"""))
+            )
+        )
+        assertFalse(
+            hasDurableBridgeOverflow(listOf(obj("""{"type":"bridge.overflow","dropped":3,"ts":1}""")))
+        )
+        assertFalse(hasDurableBridgeOverflow(listOf(obj("""{"type":"turn.started"}"""))))
+        assertFalse(hasDurableBridgeOverflow(emptyList()))
+    }
+
+    @Test
     fun batchDecoderCoalescesDeltasAndDispatchesInOrder() {
         val deltas = mutableListOf<String>()
         val reasoning = mutableListOf<String>()

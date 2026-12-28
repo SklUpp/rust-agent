@@ -1737,8 +1737,20 @@ pub enum AgentEvent {
 	/// count and emit time, no `seq`/`session_id`, never journaled.
 	/// Consumers strip it before decoding and resync the authoritative
 	/// session snapshot instead of watermarking or rendering it.
+	/// `durable_dropped` (Wave 1) counts only dropped events from the
+	/// durable watermark set (`ToolResult`/`AssistantMessage`/
+	/// `UserMessage`/`ContextCompacted` plus control kinds); when it
+	/// is non-zero the marker is delivered at the head of the next
+	/// drain batch so the client resyncs immediately instead of
+	/// replaying a stale backlog first. Omitted from the wire when 0
+	/// (back-compat with older clients).
 	#[serde(rename = "bridge.overflow")]
-	BridgeOverflow { dropped: u64, ts: u64 },
+	BridgeOverflow {
+		dropped:         u64,
+		ts:              u64,
+		#[serde(default, skip_serializing_if = "is_zero_u64")]
+		durable_dropped: u64,
+	},
 }
 
 fn is_false(value: &bool) -> bool {
@@ -2054,18 +2066,43 @@ mod tests {
 
 	#[test]
 	fn bridge_overflow_wire_shape() {
-		let event = AgentEvent::BridgeOverflow { dropped: 3, ts: 123 };
+		let event = AgentEvent::BridgeOverflow {
+			dropped:         3,
+			ts:              123,
+			durable_dropped: 0,
+		};
 		let value = serde_json::to_value(&event).expect("serialize live event");
 		assert_eq!(value["type"], "bridge.overflow");
 		assert_eq!(value["dropped"], 3);
 		assert_eq!(value["ts"], 123);
+		// durable_dropped omitted at 0 (back-compat with older clients).
+		assert!(value.get("durable_dropped").is_none());
 		assert!(value.get("seq").is_none());
 		assert!(value.get("session_id").is_none());
 		let parsed: AgentEvent = serde_json::from_value(value).expect("parse live event");
 		match parsed {
-			AgentEvent::BridgeOverflow { dropped, ts } => {
+			AgentEvent::BridgeOverflow { dropped, ts, durable_dropped } => {
 				assert_eq!(dropped, 3);
 				assert_eq!(ts, 123);
+				assert_eq!(durable_dropped, 0);
+			},
+			other => panic!("unexpected event: {other:?}"),
+		}
+		// A durable marker carries the count on the wire.
+		let durable = AgentEvent::BridgeOverflow {
+			dropped:         5,
+			ts:              124,
+			durable_dropped: 2,
+		};
+		let value = serde_json::to_value(&durable).expect("serialize durable marker");
+		assert_eq!(value["dropped"], 5);
+		assert_eq!(value["durable_dropped"], 2);
+		let parsed: AgentEvent = serde_json::from_value(value).expect("parse durable marker");
+		match parsed {
+			AgentEvent::BridgeOverflow { dropped, ts, durable_dropped } => {
+				assert_eq!(dropped, 5);
+				assert_eq!(ts, 124);
+				assert_eq!(durable_dropped, 2);
 			},
 			other => panic!("unexpected event: {other:?}"),
 		}

@@ -1,12 +1,14 @@
 package dev.aragent.agent
 
 import dev.aragent.core.diagnostics.DiagLog
+import dev.aragent.core.json.longOrNull
 import dev.aragent.core.json.objectOrNull
 import dev.aragent.core.json.stringOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
@@ -122,6 +124,16 @@ internal fun isBridgeOverflowEvent(event: JsonObject): Boolean = event.stringOrN
 internal fun stripBridgeOverflowMarkers(events: List<JsonObject>): Pair<List<JsonObject>, Boolean> {
     if (events.none(::isBridgeOverflowEvent)) return events to false
     return events.filterNot(::isBridgeOverflowEvent) to true
+}
+
+/** True when any marker in [events] reports dropped durable/control
+ *  events (`durable_dropped > 0`, Wave 1): the bridge delivers such a
+ *  marker at the head of the batch, and the caller must resync the
+ *  authoritative snapshot immediately instead of applying the stale
+ *  backlog behind it. Markers without the field (older engine) and
+ *  ordinary-only bursts read false. */
+internal fun hasDurableBridgeOverflow(events: List<JsonObject>): Boolean = events.any { event ->
+    isBridgeOverflowEvent(event) && (event["durable_dropped"]?.jsonPrimitive?.longOrNull ?: 0L) > 0L
 }
 
 /** True only when the session.status result explicitly reports both

@@ -200,12 +200,16 @@ impl EventQueue {
 }
 
 struct ChannelSink {
-	queue:   Arc<EventQueue>,
+	queue:           Arc<EventQueue>,
 	/// Events dropped because the bounded queue was at the caller's
 	/// watermark, awaiting exactly one `bridge.overflow` marker at
-	/// the next drain that reaches an empty queue (see
-	/// [`EventDrain::drain_batch`]).
-	dropped: Arc<AtomicU64>,
+	/// the next drain (see [`EventDrain::drain_batch`]).
+	dropped:         Arc<AtomicU64>,
+	/// Subset of `dropped` from the durable/control set
+	/// (`is_control_event`): a non-zero swap makes the drain deliver
+	/// the marker at the head of the next batch so the client
+	/// resyncs immediately instead of replaying a stale backlog.
+	durable_dropped: Arc<AtomicU64>,
 }
 
 impl EventSink for ChannelSink {
@@ -231,12 +235,16 @@ impl EventSink for ChannelSink {
 		// respond/background/cancel, and the marker-triggered resync
 		// is the recovery path. A closed queue (shutdown) drops
 		// immediately without counting.
-		match self
-			.queue
-			.try_push(encode_event(&event), is_control_event(&event))
-		{
+		let control = is_control_event(&event);
+		match self.queue.try_push(encode_event(&event), control) {
 			Admission::Admitted | Admission::Closed => {},
 			Admission::Full => {
+				// Durable increment first: a drain that swaps `dropped`
+				// and sees this drop is then guaranteed (SeqCst order)
+				// to also see the durable increment on its next swap.
+				if control {
+					self.durable_dropped.fetch_add(1, Ordering::SeqCst);
+				}
 				let previous = self.dropped.fetch_add(1, Ordering::SeqCst);
 				if previous == 0 {
 					tracing::warn!(ev = "bridge.overflow", cap = EVENT_CHANNEL_CAP, dropped = 1,);
@@ -250,8 +258,8 @@ impl EventSink for ChannelSink {
 /// ephemeral [`AgentEvent::BridgeOverflow`] variant encoded through
 /// `encode_event` (no `seq`/`session_id`, so watermark/replay paths
 /// ignore it as non-durable).
-fn overflow_marker(dropped: u64) -> String {
-	encode_event(&AgentEvent::BridgeOverflow { dropped, ts: now_ms() })
+fn overflow_marker(dropped: u64, durable_dropped: u64) -> String {
+	encode_event(&AgentEvent::BridgeOverflow { dropped, ts: now_ms(), durable_dropped })
 }
 
 /// Maximum estimated Binder parcel bytes of one [`Bridge::events`] batch.
@@ -297,6 +305,9 @@ struct EventDrain {
 	cap_parcel_bytes: usize,
 	/// Overflow drops counted by the sink (`ChannelSink::dropped`).
 	dropped:          Arc<AtomicU64>,
+	/// Durable subset of `dropped` (`ChannelSink::durable_dropped`):
+	/// non-zero swaps deliver the marker at the batch head.
+	durable_dropped:  Arc<AtomicU64>,
 	/// Overflow marker held behind every queued real event; drained
 	/// only once the queue is empty (see `next_event`).
 	overflow_pending: Option<String>,
@@ -336,6 +347,47 @@ impl EventDrain {
 	fn drain_batch(&mut self) -> EventBatch {
 		let mut events = Vec::new();
 		let mut parcel_bytes = 0_usize;
+		// Overflow marker: swap the drop counters exactly once per
+		// burst (drops landing after the swap form the next marker).
+		// A durable-bearing marker (durable_dropped > 0) goes at the
+		// HEAD of this batch: the client resyncs its snapshot on
+		// sight and discards the stale backlog behind it, so waiting
+		// for the backlog to drain would only delay recovery. An
+		// ordinary marker keeps the old placement: appended when it
+		// fits without a held lookahead, else parked in
+		// `overflow_pending` behind every queued real event.
+		let mut head_marker: Option<String> = None;
+		if self.overflow_pending.is_none() {
+			let dropped = self.dropped.swap(0, Ordering::SeqCst);
+			if dropped > 0 {
+				let durable_dropped = self.durable_dropped.swap(0, Ordering::SeqCst);
+				if durable_dropped > 0 {
+					tracing::warn!(
+						ev = "bridge.overflow_drain",
+						dropped = dropped,
+						durable_dropped = durable_dropped,
+					);
+					head_marker = Some(overflow_marker(dropped, durable_dropped));
+				} else {
+					tracing::warn!(ev = "bridge.overflow_drain", dropped = dropped);
+					let marker = overflow_marker(dropped, 0);
+					let cost = parcel_cost(&marker);
+					if self.pending.is_none()
+						&& (events.is_empty()
+							|| parcel_bytes.saturating_add(cost) <= self.cap_parcel_bytes)
+					{
+						parcel_bytes = parcel_bytes.saturating_add(cost);
+						events.push(marker);
+					} else {
+						self.overflow_pending = Some(marker);
+					}
+				}
+			}
+		}
+		if let Some(marker) = head_marker {
+			parcel_bytes = parcel_bytes.saturating_add(parcel_cost(&marker));
+			events.push(marker);
+		}
 		while let Some(event) = self.next_event() {
 			let cost = parcel_cost(&event);
 			if !events.is_empty() && parcel_bytes.saturating_add(cost) > self.cap_parcel_bytes {
@@ -346,28 +398,6 @@ impl EventDrain {
 			events.push(event);
 			if parcel_bytes >= self.cap_parcel_bytes {
 				break;
-			}
-		}
-		// Overflow marker: swap the drop counter exactly once per
-		// burst. Fits in this batch (and no held lookahead ahead of
-		// it) -> append now; otherwise park it in `overflow_pending`,
-		// where `next_event` delivers it only after every queued
-		// real event. Drops landing after the swap form the next
-		// marker.
-		if self.overflow_pending.is_none() {
-			let dropped = self.dropped.swap(0, Ordering::SeqCst);
-			if dropped > 0 {
-				tracing::warn!(ev = "bridge.overflow_drain", dropped = dropped);
-				let marker = overflow_marker(dropped);
-				let cost = parcel_cost(&marker);
-				if self.pending.is_none()
-					&& (events.is_empty() || parcel_bytes.saturating_add(cost) <= self.cap_parcel_bytes)
-				{
-					parcel_bytes = parcel_bytes.saturating_add(cost);
-					events.push(marker);
-				} else {
-					self.overflow_pending = Some(marker);
-				}
 			}
 		}
 		let has_more = self.has_pending();
@@ -420,6 +450,7 @@ mod event_batch_tests {
 			pending: None,
 			cap_parcel_bytes: cap,
 			dropped: Arc::new(AtomicU64::new(0)),
+			durable_dropped: Arc::new(AtomicU64::new(0)),
 			overflow_pending: None,
 		}
 	}
@@ -548,7 +579,11 @@ mod event_batch_tests {
 		let queue = Arc::new(EventQueue::new());
 		fill_normal_watermark(&queue);
 		let dropped = Arc::new(AtomicU64::new(0));
-		let sink = super::ChannelSink { queue: Arc::clone(&queue), dropped: dropped.clone() };
+		let sink = super::ChannelSink {
+			queue:           Arc::clone(&queue),
+			dropped:         dropped.clone(),
+			durable_dropped: Arc::new(AtomicU64::new(0)),
+		};
 		let (done_tx, done_rx) = mpsc::channel();
 		let emitter = std::thread::spawn(move || {
 			for _ in 0..6 {
@@ -574,7 +609,11 @@ mod event_batch_tests {
 		let queue = Arc::new(EventQueue::new());
 		fill_normal_watermark(&queue);
 		let dropped = Arc::new(AtomicU64::new(0));
-		let sink = super::ChannelSink { queue: Arc::clone(&queue), dropped: dropped.clone() };
+		let sink = super::ChannelSink {
+			queue:           Arc::clone(&queue),
+			dropped:         dropped.clone(),
+			durable_dropped: Arc::new(AtomicU64::new(0)),
+		};
 		sink.emit(approval_event());
 		sink.emit(ask_event());
 		sink.emit(turn_finished_event());
@@ -612,7 +651,11 @@ mod event_batch_tests {
 
 		let queue = Arc::new(EventQueue::new());
 		let dropped = Arc::new(AtomicU64::new(0));
-		let sink = super::ChannelSink { queue: Arc::clone(&queue), dropped };
+		let sink = super::ChannelSink {
+			queue: Arc::clone(&queue),
+			dropped,
+			durable_dropped: Arc::new(AtomicU64::new(0)),
+		};
 		sink.emit(aragent_engine::AgentEvent::TurnStarted {
 			session_id: "s".to_string(),
 			turn_id:    "t1".to_string(),
@@ -637,7 +680,11 @@ mod event_batch_tests {
 		let queue = Arc::new(EventQueue::new());
 		fill_normal_watermark(&queue);
 		let dropped = Arc::new(AtomicU64::new(0));
-		let sink = super::ChannelSink { queue: Arc::clone(&queue), dropped: dropped.clone() };
+		let sink = super::ChannelSink {
+			queue:           Arc::clone(&queue),
+			dropped:         dropped.clone(),
+			durable_dropped: Arc::new(AtomicU64::new(0)),
+		};
 		for _ in 0..CONTROL_EVENT_RESERVE {
 			sink.emit(approval_event());
 		}
@@ -662,7 +709,11 @@ mod event_batch_tests {
 
 		let queue = Arc::new(EventQueue::new());
 		let dropped = Arc::new(AtomicU64::new(0));
-		let sink = super::ChannelSink { queue: Arc::clone(&queue), dropped: dropped.clone() };
+		let sink = super::ChannelSink {
+			queue:           Arc::clone(&queue),
+			dropped:         dropped.clone(),
+			durable_dropped: Arc::new(AtomicU64::new(0)),
+		};
 		queue.close();
 		sink.emit(aragent_engine::AgentEvent::TurnStarted {
 			session_id: "s".to_string(),
@@ -708,6 +759,33 @@ mod event_batch_tests {
 		assert_eq!(third.events.len(), 1);
 		assert!(third.events[0].contains(r#""type":"bridge.overflow""#), "{}", third.events[0]);
 		assert!(third.events[0].contains(r#""dropped":2"#), "{}", third.events[0]);
+		assert!(!third.has_more);
+	}
+
+	#[test]
+	fn drain_delivers_durable_overflow_marker_at_batch_head() {
+		use std::sync::atomic::Ordering;
+
+		let payloads = vec!["a".repeat(10), "b".repeat(10), "c".repeat(10)];
+		let mut drain = drain_with(payloads, 48);
+		drain.dropped.store(3, Ordering::SeqCst);
+		drain.durable_dropped.store(1, Ordering::SeqCst);
+
+		let first = drain.drain_batch();
+		// The durable marker leads the batch so the client resyncs
+		// immediately; the backlog follows in the same batch.
+		assert!(first.events[0].contains(r#""type":"bridge.overflow""#), "{}", first.events[0]);
+		assert!(first.events[0].contains(r#""dropped":3"#), "{}", first.events[0]);
+		assert!(first.events[0].contains(r#""durable_dropped":1"#), "{}", first.events[0]);
+		// The marker's parcel cost alone exceeds the 48-byte cap, so it
+		// travels alone (single-event rule); the backlog follows.
+		assert_eq!(first.events.len(), 1, "oversized marker returned alone");
+		assert!(first.has_more);
+		let second = drain.drain_batch();
+		assert_eq!(second.events.len(), 2);
+		assert!(second.has_more);
+		let third = drain.drain_batch();
+		assert_eq!(third.events.len(), 1);
 		assert!(!third.has_more);
 	}
 
@@ -793,8 +871,12 @@ impl Bridge {
 		config.snapshot_cap_bytes = profile.snapshot_cap_bytes;
 		let queue = Arc::new(EventQueue::new());
 		let dropped = Arc::new(AtomicU64::new(0));
-		let sink: Arc<dyn EventSink> =
-			Arc::new(ChannelSink { queue: Arc::clone(&queue), dropped: dropped.clone() });
+		let durable_dropped = Arc::new(AtomicU64::new(0));
+		let sink: Arc<dyn EventSink> = Arc::new(ChannelSink {
+			queue:           Arc::clone(&queue),
+			dropped:         dropped.clone(),
+			durable_dropped: durable_dropped.clone(),
+		});
 		let store: Arc<dyn SessionLog> =
 			Arc::new(JsonlSessionStore::new(PathBuf::from(&sessions_dir))?);
 		// User-level context files resolve from the host support dir: the
@@ -881,6 +963,7 @@ impl Bridge {
 				pending: None,
 				cap_parcel_bytes: MAX_EVENT_BATCH_PARCEL_BYTES,
 				dropped,
+				durable_dropped,
 				overflow_pending: None,
 			}),
 		})
