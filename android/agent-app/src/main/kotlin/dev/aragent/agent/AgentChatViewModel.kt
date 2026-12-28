@@ -2889,6 +2889,7 @@ class AgentChatViewModel(
                 // seq is not a watermark, so no timeline row or state
                 // change here (no invented UI).
             }
+            is AgentEvent.BridgeOverflow -> return false
         }
         return true
     }

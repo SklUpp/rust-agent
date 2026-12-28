@@ -462,6 +462,13 @@ sealed class AgentEvent {
         @SerialName("turn_id") val turnId: String,
         val rules: List<String> = emptyList()
     ) : AgentEvent()
+
+    @Serializable
+    @SerialName("bridge.overflow")
+    data class BridgeOverflow(
+        val dropped: Long,
+        val ts: Long
+    ) : AgentEvent()
 }
 
 @Serializable

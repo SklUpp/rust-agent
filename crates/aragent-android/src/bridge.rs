@@ -212,15 +212,12 @@ impl EventSink for ChannelSink {
 	}
 }
 
-/// Wire shape of the overflow marker queued by the drain: same
-/// `{"v":1,"kind":"event",...}` envelope as `encode_event`, with an
-/// ephemeral `type` and no `seq`, so watermark/replay paths ignore it
-/// as non-durable. Only numeric interpolation — no escaping needed.
+/// Wire shape of the overflow marker queued by the drain: the generated
+/// ephemeral [`AgentEvent::BridgeOverflow`] variant encoded through
+/// `encode_event` (no `seq`/`session_id`, so watermark/replay paths
+/// ignore it as non-durable).
 fn overflow_marker(dropped: u64) -> String {
-	format!(
-		r#"{{"v":1,"kind":"event","type":"bridge.overflow","dropped":{dropped},"ts":{}}}"#,
-		now_ms()
-	)
+	encode_event(&AgentEvent::BridgeOverflow { dropped, ts: now_ms() })
 }
 
 /// Maximum estimated Binder parcel bytes of one [`Bridge::events`] batch.

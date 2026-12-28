@@ -1732,6 +1732,13 @@ pub enum AgentEvent {
 		#[serde(default, skip_serializing_if = "Vec::is_empty")]
 		rules:      Vec<String>,
 	},
+	/// Ephemeral bridge congestion marker (emitted by the Android bridge
+	/// when its bounded event queue dropped events): carries the dropped
+	/// count and emit time, no `seq`/`session_id`, never journaled.
+	/// Consumers strip it before decoding and resync the authoritative
+	/// session snapshot instead of watermarking or rendering it.
+	#[serde(rename = "bridge.overflow")]
+	BridgeOverflow { dropped: u64, ts: u64 },
 }
 
 fn is_false(value: &bool) -> bool {
@@ -2041,6 +2048,25 @@ mod tests {
 		.expect("parse live event");
 		match parsed {
 			AgentEvent::TtsrInjection { rules, .. } => assert!(rules.is_empty()),
+			other => panic!("unexpected event: {other:?}"),
+		}
+	}
+
+	#[test]
+	fn bridge_overflow_wire_shape() {
+		let event = AgentEvent::BridgeOverflow { dropped: 3, ts: 123 };
+		let value = serde_json::to_value(&event).expect("serialize live event");
+		assert_eq!(value["type"], "bridge.overflow");
+		assert_eq!(value["dropped"], 3);
+		assert_eq!(value["ts"], 123);
+		assert!(value.get("seq").is_none());
+		assert!(value.get("session_id").is_none());
+		let parsed: AgentEvent = serde_json::from_value(value).expect("parse live event");
+		match parsed {
+			AgentEvent::BridgeOverflow { dropped, ts } => {
+				assert_eq!(dropped, 3);
+				assert_eq!(ts, 123);
+			},
 			other => panic!("unexpected event: {other:?}"),
 		}
 	}

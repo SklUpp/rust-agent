@@ -36,6 +36,7 @@ class ProtocolEventDecoderTest {
             AgentEvent.SessionRenamed("s1", 11, 220, "New"),
             AgentEvent.TtsrInjection("s1", 13, 240, "t1", listOf("probe-check")),
             AgentEvent.SessionRewound("s1", targetSeq = 5),
+            AgentEvent.BridgeOverflow(dropped = 3, ts = 123),
         )
         ephemeral.forEach { assertNull(it.durableSeqOrNull()) }
         assertTrue(looksDurablePayload("""{"type":"tool.result"}"""))
@@ -105,15 +106,21 @@ class ProtocolEventDecoderTest {
             """{"type":"session.compacted","session_id":"s1","seq":12,"ts":230,"compacted_until_seq":8}""" to AgentEvent.ContextCompacted::class,
             """{"type":"ttsr_injection","session_id":"s1","seq":13,"ts":240,"turn_id":"t1","rules":["probe-check"]}""" to AgentEvent.TtsrInjection::class,
             """{"type":"ttsr_injection","session_id":"s1","seq":13,"ts":240,"turn_id":"t1"}""" to AgentEvent.TtsrInjection::class,
+            """{"type":"bridge.overflow","dropped":3,"ts":123}""" to AgentEvent.BridgeOverflow::class,
         )
         for ((raw, expected) in variants) {
             val decoded = decodeAgentEvent(obj(raw))
             assertNotNull(raw, decoded)
             assertEquals(raw, expected, decoded!!::class)
         }
-        // Unknown discriminator and the non-AgentEvent overflow marker are dropped.
+        // Unknown discriminator is dropped; the overflow marker is a
+        // generated session-less event and decodes strictly.
         assertNull(decodeAgentEvent(obj("""{"type":"future.kind"}""")))
-        assertNull(decodeAgentEvent(obj("""{"type":"bridge.overflow"}""")))
+        val overflow = decodeAgentEvent(obj("""{"type":"bridge.overflow","dropped":3,"ts":123}"""))
+        assertNotNull(overflow)
+        val bridge = overflow as AgentEvent.BridgeOverflow
+        assertEquals(3L, bridge.dropped)
+        assertEquals(123L, bridge.ts)
     }
 
     @Test

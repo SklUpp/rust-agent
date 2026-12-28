@@ -77,8 +77,10 @@ internal fun durableSeqGap(seq: Long?, lastReplayedSeq: Long): Boolean =
  *  (`sessionBusy` window); durable kinds still flow via watermark. */
 internal fun ephemeralAfterSnapshotOpen(sessionBusy: Boolean): Boolean = sessionBusy
 
-/** Session that owns [this] event; all generated live variants carry it. */
-internal fun AgentEvent.sessionIdOrNull(): String = when (this) {
+/** Session that owns [this] event; null for the bridge's session-less
+ *  ephemeral `bridge.overflow` marker. */
+@Suppress("CyclomaticComplexMethod")
+internal fun AgentEvent.sessionIdOrNull(): String? = when (this) {
     is AgentEvent.TurnStarted -> sessionId
     is AgentEvent.AssistantDelta -> sessionId
     is AgentEvent.AssistantReasoningDelta -> sessionId
@@ -95,6 +97,7 @@ internal fun AgentEvent.sessionIdOrNull(): String = when (this) {
     is AgentEvent.SessionRewound -> sessionId
     is AgentEvent.ContextCompacted -> sessionId
     is AgentEvent.TtsrInjection -> sessionId
+    is AgentEvent.BridgeOverflow -> null
 }
 
 /** Durable journal seq carried by exactly the five watermarked live kinds;
@@ -185,8 +188,9 @@ internal data class AssistantUsage(
 /** Lenient live-event decode: live frames carry fields beyond the
  *  generated DTOs, so unknown keys must not fail the decode. Returns
  *  null on mismatch; callers drop the event — flat fields are never
- *  used to reconstruct a generated variant. `bridge.overflow` is
- *  stripped before this decoder because it is not an AgentEvent. */
+ *  used to reconstruct a generated variant. `bridge.overflow` is a
+ *  generated session-less `AgentEvent.BridgeOverflow` variant, but the
+ *  poll loop still strips it before this decoder. */
 private val liveEventJson = Json { ignoreUnknownKeys = true }
 
 internal fun decodeAgentEvent(event: JsonObject): AgentEvent? =
