@@ -70,6 +70,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
@@ -710,9 +712,33 @@ internal fun AskCard(
     // into view when the IME opens (root column imePadding only shrinks
     // the viewport; it does not scroll the field above the keyboard).
     val answerScope = rememberCoroutineScope()
+    // Cards+Cleanup (package 8): tab sync follows manual scrolling —
+    // each question header records its offset in the scroll column;
+    // the active tab is the last header at or above the viewport top
+    // (+8px slack). Tab taps still jump by the same offsets.
+    var questionOffsets by remember(ask.requestId) { mutableStateOf<List<Int>>(emptyList()) }
+    val syncingFromScroll = remember(ask.requestId) { mutableStateOf(false) }
+    LaunchedEffect(questionListState, ask.questions.size) {
+        snapshotFlow { questionListState.value }
+            .collect { scrollPx ->
+                if (syncingFromScroll.value) return@collect
+                val offsets = questionOffsets
+                if (offsets.size != ask.questions.size) return@collect
+                val current = offsets.indexOfLast { scrollPx + 8 >= it }.coerceAtLeast(0)
+                if (current != activeQuestionIndex) activeQuestionIndex = current
+            }
+    }
     fun jumpToQuestion(index: Int) {
         activeQuestionIndex = index
-        answerScope.launch { questionListState.animateScrollTo(index * ASK_QUESTION_SCROLL_STEP_PX) }
+        val target = questionOffsets.getOrNull(index)
+        answerScope.launch {
+            syncingFromScroll.value = true
+            try {
+                questionListState.animateScrollTo(target ?: index * ASK_QUESTION_SCROLL_STEP_PX)
+            } finally {
+                syncingFromScroll.value = false
+            }
+        }
     }
     LaunchedEffect(ask.requestId) {
         focusManager.clearFocus()
@@ -825,18 +851,31 @@ internal fun AskCard(
                 }
             }
             if (bodyVisible) {
-            ask.questions.forEach { question ->
+            ask.questions.forEachIndexed { index, question ->
+                // Record this question's offset (header row anchor)
+                // for tab sync/jump; header may be blank, so the
+                // question text carries the anchor when present.
+                val anchorModifier = Modifier.onGloballyPositioned { coordinates ->
+                    val y = coordinates.positionInParent().y.toInt()
+                    questionOffsets = questionOffsets.mapIndexed { i, existing ->
+                        if (i == index) y else existing
+                    }.let { if (it.size == ask.questions.size) it else List(ask.questions.size) { q ->
+                        questionOffsets.getOrNull(q) ?: y
+                    } }
+                }
                 if (question.header.isNotBlank()) {
                     Text(
                         text = question.header,
                         style = MaterialTheme.typography.labelMedium,
                         color = LocalStatusColors.current.warning,
+                        modifier = anchorModifier,
                     )
                 }
                 Text(
                     text = question.question,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
+                    modifier = if (question.header.isBlank()) anchorModifier else Modifier,
                 )
                 if (question.hint.isNotBlank()) {
                     Text(
