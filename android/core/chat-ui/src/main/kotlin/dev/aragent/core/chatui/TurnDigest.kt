@@ -17,7 +17,10 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.LayoutDirection
+import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentDimensTokens
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Text
@@ -74,29 +77,39 @@ internal data class TurnDigest(
     val currentToolName: String = "",
 )
 
+/** One header segment: plain [text], or a fact carrying a leading
+ *  vector [icon] (Cards+Cleanup owner: processed-files/duration in
+ *  the group header render with Folder/Clock vector icons). */
+internal data class DigestHeaderSegment(
+    val text: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+)
+
 /**
  * Digest header segments from already-pluralized resource segments:
  * collapsed shows "N actions", <last tool> ([TurnDigest.currentToolName]);
  * expanded shows "N actions" plus the files-changed segment only when
  * [filesChangedLabel] is non-null (filesChanged > 0). Optional
- * [facts] (processed-files / duration labels) follow the summary
- * segments in both states. The composable renders MetaDivider between
- * adjacent segments (no dot/pipe joins).
+ * [facts] follow the summary segments in both states; icon-bearing
+ * facts render their [DigestHeaderSegment.icon] before the text.
+ * The composable renders MetaDivider between adjacent segments
+ * (no dot/pipe joins).
  */
 internal fun turnDigestHeaderSegments(
     digest: TurnDigest,
     actionsLabel: String,
     filesChangedLabel: String?,
     expanded: Boolean,
-    facts: List<String?> = emptyList(),
-): List<String> {
-    val actions = actionsLabel.takeIf { it.isNotBlank() }
-    val factTexts = facts.filterNotNull().filter { it.isNotBlank() }
-    return if (!expanded && digest.currentToolName.isNotBlank()) {
-        listOfNotNull(actions, digest.currentToolName) + factTexts
+    facts: List<DigestHeaderSegment?> = emptyList(),
+): List<DigestHeaderSegment> {
+    val actions = actionsLabel.takeIf { it.isNotBlank() }?.let { DigestHeaderSegment(it) }
+    val factSegments = facts.filterNotNull().filter { it.text.isNotBlank() }
+    val headline = if (!expanded && digest.currentToolName.isNotBlank()) {
+        listOfNotNull(actions, DigestHeaderSegment(digest.currentToolName))
     } else {
-        listOfNotNull(actions, filesChangedLabel) + factTexts
+        listOfNotNull(actions, filesChangedLabel?.takeIf { it.isNotBlank() }?.let { DigestHeaderSegment(it) })
     }
+    return headline + factSegments
 }
 
 // Changed/read/grep/eval/shell classification and the failure-key
@@ -504,7 +517,15 @@ fun TurnDigestHeaderRow(
                     pluralStringResource(R.plurals.turn_digest_files_changed, digest.changedFiles.size, digest.changedFiles.size)
                 },
                 expanded = expanded,
-                facts = listOf(processedFilesLabel, durationLabel, failedLabel),
+                facts = listOf(
+                    processedFilesLabel?.let {
+                        DigestHeaderSegment(text = it, icon = AragentIcons.Outlined.Folder)
+                    },
+                    durationLabel?.let {
+                        DigestHeaderSegment(text = it, icon = AragentIcons.Outlined.Clock)
+                    },
+                    failedLabel?.let { DigestHeaderSegment(text = it) },
+                ),
             )
             // Status colors: failed rows red text only; running and
             // pending render normal/dim text — no warning/error fills.
@@ -523,8 +544,16 @@ fun TurnDigestHeaderRow(
             ) {
                 headerSegments.forEachIndexed { index, segment ->
                     if (index > 0) MetaDivider()
+                    if (segment.icon != null) {
+                        Icon(
+                            imageVector = segment.icon,
+                            contentDescription = null,
+                            tint = digestNameColor,
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                        )
+                    }
                     Text(
-                        text = segment,
+                        text = segment.text,
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = digestSemiBold),
                         color = digestNameColor,
                         maxLines = 1,

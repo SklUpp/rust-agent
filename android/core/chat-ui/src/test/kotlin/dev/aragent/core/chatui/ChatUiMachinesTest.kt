@@ -246,7 +246,7 @@ class ChatUiMachinesTest {
         assertTrue(live.isRunning)
         assertEquals("Edit", live.currentToolName)
         assertEquals(
-            listOf("3 actions", "Edit"),
+            listOf("3 actions", "Edit").map { DigestHeaderSegment(it) },
             turnDigestHeaderSegments(
                 live,
                 actionsLabel = "3 actions",
@@ -278,7 +278,7 @@ class ChatUiMachinesTest {
         assertEquals(2, noFiles.toolCount)
         assertTrue(noFiles.changedFiles.isEmpty())
         assertEquals(
-            listOf("2 actions"),
+            listOf("2 actions").map { DigestHeaderSegment(it) },
             turnDigestHeaderSegments(noFiles, actionsLabel = "2 actions", filesChangedLabel = null, expanded = true),
         )
         val withFiles = summarizeTurnDigest(
@@ -289,7 +289,7 @@ class ChatUiMachinesTest {
         )
         assertEquals(listOf("src/Foo.kt"), withFiles.changedFiles)
         assertEquals(
-            listOf("2 actions", "1 file changed"),
+            listOf("2 actions", "1 file changed").map { DigestHeaderSegment(it) },
             turnDigestHeaderSegments(
                 withFiles,
                 actionsLabel = "2 actions",
