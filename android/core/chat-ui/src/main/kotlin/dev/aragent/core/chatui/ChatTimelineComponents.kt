@@ -706,7 +706,7 @@ private fun MessageContextMenu(
             )
             menuActions?.onQuote?.let { onQuote ->
                 MenuActionItem(
-                    icon = AragentIcons.Outlined.Chat,
+                    icon = AragentIcons.AutoMirrored.Outlined.Chat,
                     label = stringResource(R.string.message_quote),
                     onClick = {
                         onDismiss()
