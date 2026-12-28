@@ -298,17 +298,18 @@ class ChatUiMachinesTest {
         assertNull(turnPillLabelOf(digest(running = false, durationMs = null)))
     }
 
-    // ---- turn footer collapsed segments: cache never shown (OMP parity) ----
+    // ---- turn footer collapsed segments: cacheRead icon segment ----
 
     @Test
-    fun footerCollapsedKeysNeverIncludeCache() {
+    fun footerCollapsedKeysIncludeCacheOnlyWhenPositive() {
         val base = ChatTurnSummary(
             hasAssistant = true, tokensIn = 100L, tokensOut = 50L, cacheRead = null, cacheWrite = 25L,
         )
         assertEquals(listOf("in", "out"), turnFooterCollapsedSegmentKeys(base))
         assertEquals(listOf("in", "out"), turnFooterCollapsedSegmentKeys(base.copy(cacheRead = 0L)))
-        assertEquals(listOf("in", "out"), turnFooterCollapsedSegmentKeys(base.copy(cacheRead = 2_048L)))
-        // cacheWrite alone still counts as a known prompt (↑ = cacheWrite).
+        // Positive backend cacheRead shows one icon segment; cacheWrite
+        // alone counts as known prompt (↑) but never as cache.
+        assertEquals(listOf("in", "out", "cache"), turnFooterCollapsedSegmentKeys(base.copy(cacheRead = 2_048L)))
         assertEquals(listOf("in", "out"), turnFooterCollapsedSegmentKeys(base.copy(tokensIn = null)))
         // No usage known -> no token segments.
         assertEquals(emptyList<String>(), turnFooterCollapsedSegmentKeys(base.copy(tokensIn = null, cacheWrite = null)))
@@ -332,7 +333,7 @@ class ChatUiMachinesTest {
         assertFalse("rate" in detail)
         assertEquals(listOf("cost", "premium"), detail)
         assertFalse("cache" in detail)
-        assertEquals(0, collapsed.count { it == "cache" })
+        assertEquals(1, collapsed.count { it == "cache" })
         assertTrue(collapsed.intersect(detail.toSet()).isEmpty())
     }
 

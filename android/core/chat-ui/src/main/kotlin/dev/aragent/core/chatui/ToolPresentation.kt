@@ -258,6 +258,14 @@ internal fun thinkingPreviewLine(parts: List<String>): String =
     parts.firstOrNull().orEmpty().lineSequence()
         .firstOrNull { it.isNotBlank() }?.trim().orEmpty()
 
+private val READ_RANGE_SUFFIX_REGEX = Regex(""":(?:-?\d+)(?:-\d+)?(?:,\d+(?:-\d+)?)*$""")
+
+/** Bare path of a formatted read target (`path:5-6,10` → `path`, tail
+ *  selector `path:-3` → `path`): collapsed headers carry the file
+ *  only; ranges live on the expanded body lines. */
+internal fun stripReadRangeSuffix(target: String): String =
+    target.replace(READ_RANGE_SUFFIX_REGEX, "")
+
 /** Read target line: `path` plus `:start-end,start-end` ranges when
  *  present (comma-joined, no spaces; a single-line range renders
  *  bare `start`). Ranges are clamped to start ≥ 1 and de-duplicated
@@ -1047,9 +1055,9 @@ internal fun buildToolPresentation(
     val displayName = xdDevice?.let { xdDeviceDisplayName(it) } ?: toolDisplayName(toolName)
     val grepParsed = if (toolName == "grep") grepGroupsOf(outputText) else null
     val astGrepParsed = if (toolName == "ast_grep") astGrepGroupsOf(outputText) else null
-    val grepMatchCountForHeader = grepParsed?.groups?.sumOf { it.matches.size }
-        ?: astGrepParsed?.groups?.sumOf { it.matches.size }
-        ?: 0
+    // Header match count is a grep-only segment; ast_grep stays a
+    // single `pattern in path` token (its count lives in the body).
+    val grepMatchCountForHeader = grepParsed?.groups?.sumOf { it.matches.size } ?: 0
     val headerParts = applyDetailsSummaryBadge(
         headerPartsPresentation(
             toolName = toolName,
@@ -1315,9 +1323,9 @@ internal fun headerPartsPresentation(
             when {
                 count > 1 -> HeaderParts(displayName, listOf("[doc] $count"), " ", listOf(HeaderTokenKind.Meta))
                 count == 1 -> {
-                    val target = blank(readTargets.firstOrNull())
+                    val target = (blank(readTargets.firstOrNull())
                         ?: blank(collapsedInput)
-                        ?: blank(targetLine.substringBefore("; "))
+                        ?: blank(targetLine.substringBefore("; ")))?.let { stripReadRangeSuffix(it) }
                     namedTokens(
                         listOfNotNull(
                             target?.let { HeaderToken(it, HeaderTokenKind.Value) },

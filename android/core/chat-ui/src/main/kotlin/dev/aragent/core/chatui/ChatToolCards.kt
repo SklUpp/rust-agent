@@ -381,23 +381,14 @@ internal fun askSlotStatus(running: Boolean, failed: Boolean): String = when {
     else -> "✓"
 }
 
-private val BASH_HIDDEN_FACTS = setOf("timed out", "cancelled")
-
-private fun isBashHiddenFact(fact: String): Boolean =
-    fact.startsWith("exit ") || fact.startsWith("⏱") ||
-        fact.startsWith("req ") || fact in BASH_HIDDEN_FACTS
-
-/** Bash slot-3 text (§6): settled duration (`131ms`), `×1 · 131ms` on
- *  failure; default/verbose timeout facts and exit prose stay hidden.
- *  Non-timing flags (`pty`, `async`) still show after the duration. */
+/** Bash slot-3 text (§6): settled duration only (`131ms`),
+ *  `×1 · 131ms` on failure; no duration fact → no slot text. */
 internal fun bashCardSlotText(factsLines: List<String>, failed: Boolean): String? {
-    val duration = factsLines.firstOrNull(::isDurationFact)
-    val extras = factsLines.filterNot { isDurationFact(it) || isBashHiddenFact(it) }
+    val duration = factsLines.firstOrNull(::isDurationFact) ?: return null
     val parts = ArrayList<String>()
     if (failed) parts += "×1"
-    duration?.let { parts += it }
-    if (!failed) parts += extras
-    return parts.joinToString(if (failed) " · " else " ").takeIf { it.isNotBlank() }
+    parts += duration
+    return parts.joinToString(" · ")
 }
 
 /** Eval slot-3 text (§6): only non-default facts (language/reset,
