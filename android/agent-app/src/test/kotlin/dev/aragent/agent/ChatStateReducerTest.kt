@@ -75,6 +75,35 @@ class ChatStateReducerTest {
     }
 
     @Test
+    fun detailsRetentionBudgetEvictsOldestFinishedFirst() {
+        // Wave 2 A8: over-budget timelines shed detailsJson from the
+        // oldest finished rows; the just-written row always keeps its.
+        fun toolRow(id: String, detailsChars: Int, running: Boolean = false) =
+            ChatTimelineItem.Tool(
+                ToolRun(
+                    id = id,
+                    name = "read",
+                    args = "",
+                    running = running,
+                    detailsJson = "x".repeat(detailsChars),
+                ),
+            )
+        val half = MAX_RETAINED_DETAILS_CHARS / 2
+        var timeline: List<ChatTimelineItem> = listOf(toolRow("old", half), toolRow("run", half, running = true))
+        assertEquals(MAX_RETAINED_DETAILS_CHARS, retainedDetailsChars(timeline))
+
+        timeline = upsertTool(
+            timeline,
+            ToolRun(id = "new", name = "read", args = "", running = false, detailsJson = "y".repeat(half)),
+        )
+        val byId = timeline.filterIsInstance<ChatTimelineItem.Tool>().associate { it.tool.id to it.tool }
+        assertEquals("", byId.getValue("old").detailsJson)
+        assertEquals(half, byId.getValue("run").detailsJson.length)
+        assertEquals(half, byId.getValue("new").detailsJson.length)
+        assertTrue(retainedDetailsChars(timeline) <= MAX_RETAINED_DETAILS_CHARS)
+    }
+
+    @Test
     fun finishStreamingClearsFlagAndDropRemovesUnfinalized() {
         val timeline = listOf(msg("a", text = "hi", streaming = true), msg("b", text = "done"))
         val finished = finishStreaming(timeline)
