@@ -532,7 +532,7 @@ mod tests {
 		let snapshot = SkillSnapshot::from_entries(vec![Skill {
 			name:         "deploy".to_string(),
 			description:  "Deploy".to_string(),
-			path:         canonical_path,
+			path:         canonical_path.clone(),
 			hide:         true,
 			contain_root: Some(root.clone()),
 			root:         root.clone(),

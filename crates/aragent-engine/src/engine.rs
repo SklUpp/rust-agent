@@ -2784,7 +2784,7 @@ impl AppHost {
 		*self
 			.skills
 			.lock()
-			.unwrap_or_else(|poison| poison.into_inner()) = skills;
+			.unwrap_or_else(|poison| poison.into_inner()) = Some(skills);
 	}
 
 	fn skills_snapshot(&self) -> Arc<std::sync::RwLock<crate::skills::SkillSnapshot>> {

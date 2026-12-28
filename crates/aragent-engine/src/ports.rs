@@ -2080,8 +2080,8 @@ pub trait MemoryPort: Send + Sync {
 	}
 }
 
-fn memory_unavailable<T>() -> Result<T> {
-	Err(ApiError::new(ErrorCode::Unavailable, "memory is not configured in this host"))
+fn memory_unavailable() -> ApiError {
+	ApiError::new(ErrorCode::Unavailable, "memory is not configured in this host")
 }
 
 /// Default `MemoryPort` for hosts with no memory store configured.

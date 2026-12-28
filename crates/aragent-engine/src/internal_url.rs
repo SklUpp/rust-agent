@@ -554,6 +554,7 @@ impl InternalUrlHandler for SkillUrlHandler {
 	}
 }
 
+#[async_trait]
 impl InternalUrlHandler for ArtifactUrlHandler {
 	fn scheme(&self) -> &str {
 		ARTIFACT_SCHEME
