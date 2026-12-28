@@ -761,3 +761,17 @@ algorithms over `SessionActor`.
   sha256 `7fa198f60dc0482e2d4329be377d9fda0edd3f46934988ee873756e96e417ff5`,
   `sha256sum -c` OK). Q-GREP-ICON закрыт follow-up коммитом (иконка
   `MatchRing` перед числом совпадений grep).
+- PR-D пакеты 1–9 (External/рельс/шапки/тела/live/футер/оболочка/
+  листы/токены по решениям владельца в
+  `docs/status/pr-d-mockup-audit-2026-12-28.md`): CLOSED. Коммиты
+  `df266eaf..650a861d` (стек-dialog, без рельса тела + линия + L1,
+  яркость primary + курсив `in` + иконки glob/web/ask/git, тела
+  Read/Glob/Grep-аккордеоны/AST warn/Write номера/Edit разрыв/Git
+  slot3/Todo метки/Ask тон/Web URL, спиннеры live + muted thinking,
+  векторные стрелки футера без cost/premium, статус-бар 24dp +
+  композер L2, code-card/table L1/L2, монохром чата + errSurface +
+  muted/disabled). Зелёный CI `52347005336` (все джобы), APK
+  `~/apk/agent-650a861d/agent-app-release.apk` (63,903,540 bytes,
+  sha256 `32e9345e93e4284c5c89f6246d4073711ac402bb5c4545a4140394be6a8222f4`,
+  `sha256sum -c` OK). Scout-досье: `scout-vfs-integration.md`,
+  `scout-app-server-distribution.md`, `scout-project-completeness.md`.

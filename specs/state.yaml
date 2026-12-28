@@ -2,10 +2,10 @@ active_flow: execute-plan
 active_epic_id: e15
 active_story_id: e15s04
 git:
-  branch: feat/android-apk
-  head: 9c7badd
+  branch: main
+  head: 23484794
 handoff:
-  last_step_completed: "Android UI redesign wave complete: lanes A (shell/settings 9c7badd), B (chat 42e5a3c), C (projects/sessions 3d7208d), D (router 99493ed) built in isolated worktrees, independently reviewed to PASS, merged onto feat/android-apk at 9c7badd and verified by CI 48386295828 (7/7 green: Rust host tests, 16 KB libaragent.so/librouter.so, Go router with /v0+/v8 management logs, CPython+QuickJS eval, Android JVM unit tests, D83 license gate, debug+release APK) and docs-lint 48386295664. Device/screenshot verification not performed; APK install still needs approval."
+  last_step_completed: "PR-L CLOSED (5dec1aa3, CI 52265045122, APK verified). PR-D packages 1-9 implemented on main through 650a861d: green Android CI 52347005336 (all jobs), APK ~/apk/agent-650a861d/agent-app-release.apk (63,903,540 bytes, sha256 32e9345e93e4284c5c89f6246d4073711ac402bb5c4545a4140394be6a8222f4, sha256sum -c OK). Scout dossiers recorded (scout-vfs-integration, scout-app-server-distribution, scout-project-completeness). Device/screenshot verification not performed; APK install still needs approval."
   open_decisions:
     - "fastproot / Linux rootfs, Caps/ExecPlan/ExecutionBackend, R3 kernel sandbox, prewalk/readSummarize, and targetSdk 34+ marked deferred; targetSdk=28 + useLegacyPackaging=true + Yolo (+ DeniedUnattended) canonical."
     - "Provider OAuth /login remains on Router tab; MCP OAuth 2.1 approved for Phase 10."
@@ -13,7 +13,7 @@ handoff:
     - "Phase 10 approved (Q1/Q4/Q5/Q6/Q7/Q8): ApprovalMode::Write parity, remove TrustStore gate on project hooks/MCP discovery, MCP OAuth 2.1, snapcompact, title/compaction/task roles + live selector (fix local_models.rs:251), context & prompt-cache audit fixes."
     - "Phase 11 approved (Q10): unify docs/ by domain/entity/contract/ADR with YAML frontmatter and CI doc-lint."
     - "R0.4 live Termux filesystem MCP smoke (cf1e673), Android host_tools registration, and R12 v0.2.0 release closure deferred until post-APK."
-next_skill: release-branch
+next_skill: plan-work
 next_work:
   - "Device pass on a fresh APK: open every tab/sheet, verify insets/IME, deep links, share/export and router theme handling; capture before/after screenshots (none supplied yet)."
   - "Optional polish: hoist duplicated SettingsPill/StatusPill tone mapping, per-session deep link (aragent://session/{id}), navigationSuiteType() overrides."

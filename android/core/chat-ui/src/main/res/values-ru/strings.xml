@@ -139,7 +139,6 @@
     <string name="diff_open_full_view">Открыть diff</string>
     <string name="diff_close">Закрыть diff</string>
     <string name="diff_wrap_toggle">Переключить перенос строк</string>
-    <string name="diff_hidden_lines">скрыто: %1$d</string>
     <string name="view_file">Просмотр файла</string>
     <string name="read_close">Закрыть просмотр файла</string>
     <string name="tool_details_exit">выход %1$d</string>

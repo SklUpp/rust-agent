@@ -139,7 +139,6 @@
     <string name="diff_open_full_view">Open diff</string>
     <string name="diff_close">Close diff</string>
     <string name="diff_wrap_toggle">Toggle line wrap</string>
-    <string name="diff_hidden_lines">hidden: %1$d</string>
     <string name="view_file">View file</string>
     <string name="read_close">Close file view</string>
     <string name="tool_details_exit">exit %1$d</string>

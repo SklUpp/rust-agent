@@ -9,6 +9,7 @@ domain: cross-platform
 
 # Deferred implementation plan (Waves A-C, post-Gate 0)
 > Forward plan: `docs/status/unified-continuation-plan.md`. This file remains the Waves A–C execution record (referenced by implementation §14 and the registries); its 2026-12-25 inputs now live under `docs/archive/`.
+> **Superseded snapshot (2026-12-28):** PR 2.4/2.5 sections below predate closure `52121037351`/`52253693488` recorded in the unified plan; PR-L/PR-D and packages 1-9 live only in the unified plan, master plan and audit docs. Read status claims here as historical.
 
 Inputs: `docs/archive/consolidated-audit-and-research.md` (§10 authoritative at the time),
 `docs/archive/large-work-plan.md` ("Decisions (2026-12-25)"),
