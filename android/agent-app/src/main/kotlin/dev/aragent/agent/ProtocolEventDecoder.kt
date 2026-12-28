@@ -66,6 +66,17 @@ internal fun eventSessionIgnored(
 internal fun durableSeqIgnored(seq: Long?, lastReplayedSeq: Long): Boolean =
     seq != null && seq <= lastReplayedSeq
 
+/** Pure gap check (Block 1 F2/F6): true when [seq] jumps past the
+ *  contiguous next value after [lastReplayedSeq]. */
+internal fun durableSeqGap(seq: Long?, lastReplayedSeq: Long): Boolean =
+    seq != null && lastReplayedSeq >= 0 && seq > lastReplayedSeq + 1
+
+/** Block 1 F1 pure fence: ephemeral events drained after a snapshot
+ *  whose watermark already passed their turn must not replay. The
+ *  caller drops ephemerals while a snapshot open is in flight
+ *  (`sessionBusy` window); durable kinds still flow via watermark. */
+internal fun ephemeralAfterSnapshotOpen(sessionBusy: Boolean): Boolean = sessionBusy
+
 /** Session that owns [this] event; all generated live variants carry it. */
 internal fun AgentEvent.sessionIdOrNull(): String = when (this) {
     is AgentEvent.TurnStarted -> sessionId

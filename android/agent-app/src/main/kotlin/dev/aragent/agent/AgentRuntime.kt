@@ -6,7 +6,11 @@ import kotlinx.coroutines.flow.StateFlow
 
 /** One capped drain batch: [events] in emission order, [hasMore] when the
  *  server queue still holds more (drain again immediately, no sleep). */
-data class EventBatch(val events: List<String>, val hasMore: Boolean)
+data class EventBatch(val events: List<String>, val hasMore: Boolean) {
+    /** Block 1 F2: popped batch lost in transport (TooLarge/malformed/
+     *  JNI or AIDL failure) — caller must resync, never treat as exhausted. */
+    var transportLost: Boolean = false
+}
 
 /** Narrow seam between Compose/ViewModel and the `:server`/`:router` hosts. */
 interface AgentRuntime {

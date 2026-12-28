@@ -83,7 +83,9 @@ object DiagnosticsExporter {
             DiagLog.flush()
             DiagLog.clearFlightRecorder()
             val logsDir = File(context.applicationContext.filesDir, "logs")
-            listOf("current", "archive", "exports").forEach { sub ->
+            // Block 1 G7: crashes/ and router/logs/ also cleared; Rust
+            // writer reopens a missing current path on next write.
+            listOf("current", "archive", "exports", "crashes", "router/logs").forEach { sub ->
                 val dir = File(logsDir, sub)
                 dir.listFiles()?.forEach { child ->
                     if (child.isDirectory) child.deleteRecursively() else child.delete()

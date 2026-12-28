@@ -963,6 +963,21 @@ impl LogWriter {
 	}
 
 	fn write_line(&mut self, line: &str) {
+		// Block 1 G7: external clear (clearLogs) may have unlinked the
+		// open current file; reopen append instead of writing to a
+		// deleted inode.
+		if self.file.is_some() && !self.current_path.exists() {
+			self.file = None;
+			self.len = 0;
+			if let Ok(file) = OpenOptions::new()
+				.create(true)
+				.write(true)
+				.append(true)
+				.open(&self.current_path)
+			{
+				self.file = Some(file);
+			}
+		}
 		let bytes = line.len() as u64 + 1;
 		if self.len > 0 && self.len.saturating_add(bytes) > self.config.cap_bytes {
 			self.rotate();
@@ -989,24 +1004,49 @@ impl LogWriter {
 		let next = next_archive_seq(&self.archive_dir, PROC);
 		let raw_path = self.archive_dir.join(format!("{PROC}.{next}.jsonl.raw"));
 		let gz_path = self.archive_dir.join(format!("{PROC}.{next}.jsonl.gz"));
+		let mut restored = false;
 		if fs::rename(&self.current_path, &raw_path).is_ok() {
 			if gzip_file(&raw_path, &gz_path).is_err() {
-				let _ = fs::remove_file(&gz_path);
 				// Never lose the rotated segment: restore it as current.
-				let _ = fs::rename(&raw_path, &self.current_path);
+				// (Block 1: previous unconditional remove deleted it.)
+				let _ = fs::rename(&gz_path, &raw_path);
+				restored = fs::rename(&raw_path, &self.current_path).is_ok();
+				if restored {
+					// Keep the restored bytes as the live current file:
+					// reopen in append mode in the common tail below by
+					// signalling via len, not by truncating.
+				}
 			} else {
 				let _ = fs::remove_file(&raw_path);
 			}
 		}
-		let _ = fs::remove_file(&self.current_path);
-		if let Ok(file) = OpenOptions::new()
-			.create(true)
-			.write(true)
-			.truncate(true)
-			.open(&self.current_path)
-		{
+		if !restored {
+			let _ = fs::remove_file(&self.current_path);
+		} else {
+			// Restored segment stays as current; reopen appending so
+			// its bytes are the live file (see open tail).
+			self.len = fs::metadata(&self.current_path)
+				.map(|m| m.len())
+				.unwrap_or(0);
+		}
+		let open_result = if restored {
+			OpenOptions::new()
+				.create(true)
+				.write(true)
+				.append(true)
+				.open(&self.current_path)
+		} else {
+			OpenOptions::new()
+				.create(true)
+				.write(true)
+				.truncate(true)
+				.open(&self.current_path)
+		};
+		if let Ok(file) = open_result {
 			self.file = Some(file);
-			self.len = 0;
+			if !restored {
+				self.len = 0;
+			}
 		} else {
 			self.file = None;
 			self.len = 0;
@@ -1024,12 +1064,27 @@ impl LogWriter {
 }
 
 fn gzip_file(raw: &Path, gz: &Path) -> io::Result<()> {
-	let mut input = File::open(raw)?;
-	let output = File::create(gz)?;
-	let mut encoder = GzEncoder::new(output, Compression::default());
-	io::copy(&mut input, &mut encoder)?;
-	let _ = encoder.finish()?;
-	Ok(())
+	// Atomic publish: write sibling .tmp, fsync-free finish, rename.
+	let tmp = gz.with_extension("gz.tmp");
+	let _ = fs::remove_file(&tmp);
+	let result = (|| {
+		let mut input = File::open(raw)?;
+		let output = File::create(&tmp)?;
+		let mut encoder = GzEncoder::new(output, Compression::default());
+		io::copy(&mut input, &mut encoder)?;
+		encoder.finish()?;
+		Ok::<(), io::Error>(())
+	})();
+	match result {
+		Ok(()) => {
+			fs::rename(&tmp, gz)?;
+			Ok(())
+		},
+		Err(error) => {
+			let _ = fs::remove_file(&tmp);
+			Err(error)
+		},
+	}
 }
 
 fn parse_stream_seq(name: &str, proc: &str) -> Option<u64> {

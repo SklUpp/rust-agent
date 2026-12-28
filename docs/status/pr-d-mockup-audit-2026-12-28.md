@@ -121,7 +121,27 @@ domain: android
 - Q-DYN: Dynamic-тема + переключатель рядом с тремя темами мокапа.
 - Q-CACHE: cacheRead-сегмент с иконкой в футере.
 - Q-PAL: лестница мокапа в MD3-ролях `surfaceContainer*`, hairline-alpha
-  заменены непрозрачными `outline`/`outlineVariant`.
+  заменены непрозрачными `outline`/`outlineVariant`. **Пересмотрено
+  владельцем (2026-12-28): alpha из мокапа** — `outline` = white .12
+  (AMOLED/Graphite) / black .12 (Light), meta-divider .26; применяется
+  в Shell+Tokens пакете очереди работ.
+- **BashAwarePolicy (решено владельцем, 2026-12-28):** осознанно
+  наследуем текущее поведение — Prompt-тир делегирует матрице
+  (`policy.rs:67-69`, при дефолтной yolo = Allow), чинится только
+  Forbidden → Deny. Даунгрейд не правим.
+- **read.notes / edit.warnings (решено владельцем, 2026-12-28; уточнено
+  владельцем отдельным планом):** суперседится прежним `wire_hide`.
+  Семантические поля остаются на проводе: количественные — числами
+  (`skippedUnreadable`, `oversizedFiles`, `cappedFiles`, `limitReached`,
+  `outputTruncated`, `parseErrorsTotal`, glob `count`/`limit`),
+  текстовые — строками (`notes`, `warnings`, `parseErrors`).
+  UI показывает единый `ToolWarnings` канал (⚠ slot3 + `.out-warn`
+  футер), без «Служебное ▾» и без UI-текстов в ядре. Детали — очередь
+  работ: Cards+Cleanup сначала поверх `detailsJson`, Contract —
+  сгенерированные DTO + Rust-лимиты списков под Binder 512 KiB.
+- **DetailsFactsLabels (решено владельцем, 2026-12-28):**
+  документировать и оставить как есть (`ToolPresentation.kt:3195-3234`),
+  мёртвые поля не чистим в контрактном PR.
 - Q-USER: user bubble вариант A (мокап).
 - Q-FULL: вкладки FullTextDialog. **Пакет 1 External (решено владельцем,
   реализовано `3a6c24a8`):** кнопка ↗ одна в шапке раскрытого блока

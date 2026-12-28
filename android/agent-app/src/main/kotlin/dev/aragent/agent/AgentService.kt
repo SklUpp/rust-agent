@@ -80,6 +80,13 @@ class AgentService : Service() {
                     """{"ok":false,"error":"native runtime initialization failed"}"""
                 }
                 runtimeInitialized = isInitSuccess(result)
+                // Block 1 G1: adopt the cross-process verbose window for
+                // the Rust subscriber in this (:server) process.
+                if (runtimeInitialized) {
+                    runCatching {
+                        AgentNative.setVerbose(DiagLog.verboseUntil() > System.currentTimeMillis())
+                    }.onFailure { logFailure("set_verbose_failed", "native setVerbose failed", it) }
+                }
                 result
             }
         }
@@ -95,7 +102,8 @@ class AgentService : Service() {
             AgentNative.drainEvents()
         }.getOrElse {
             logFailure("drain_events_failed", "drainEvents failed", it)
-            """{"events":[],"hasMore":false}"""
+            // Block 1 F2: surface transport loss; empty envelope hides it.
+            """{"events":[],"hasMore":false,"transportLost":true}"""
         }
 
         override fun setForeground(active: Boolean) {

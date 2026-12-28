@@ -40,6 +40,11 @@ internal object AgentNative {
         nativeSetForeground(active)
     }
 
+    fun setVerbose(on: Boolean) {
+        if (!loaded) return
+        nativeSetVerbose(on)
+    }
+
     fun shutdown() {
         if (!loaded) return
         nativeShutdown()
@@ -58,6 +63,8 @@ internal object AgentNative {
     private external fun nativeDrainEvents(): String
 
     private external fun nativeSetForeground(active: Boolean)
+
+    private external fun nativeSetVerbose(on: Boolean)
 
     private external fun nativeShutdown()
 }

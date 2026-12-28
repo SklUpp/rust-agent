@@ -207,6 +207,17 @@ pub extern "system" fn Java_dev_aragent_agent_AgentNative_nativeSetForeground<'l
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_aragent_agent_AgentNative_nativeSetVerbose<'local>(
+	mut env: EnvUnowned<'local>,
+	_this: JObject<'local>,
+	on: jni::sys::jboolean,
+) {
+	respond_void(&mut env, || {
+		crate::log::set_verbose(on != 0);
+	});
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_aragent_agent_AgentNative_nativeShutdown<'local>(
 	mut env: EnvUnowned<'local>,
 	_this: JObject<'local>,

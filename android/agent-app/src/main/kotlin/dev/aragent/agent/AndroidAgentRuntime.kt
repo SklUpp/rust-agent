@@ -63,7 +63,10 @@ internal fun parseEventBatch(raw: String): EventBatch {
         is JsonObject -> EventBatch(
             events = (root["events"] as? JsonArray)?.let(::strings) ?: emptyList(),
             hasMore = (root["hasMore"] as? JsonPrimitive)?.booleanOrNull ?: false,
-        )
+        ).also { batch ->
+            batch.transportLost =
+                (root["transportLost"] as? JsonPrimitive)?.booleanOrNull == true
+        }
         else -> EventBatch(emptyList(), hasMore = false)
     }
 }
@@ -330,13 +333,14 @@ internal class AndroidAgentRuntime(
     }
 
     override suspend fun drainEvents(): EventBatch = withContext(Dispatchers.IO) {
+        fun lost() = EventBatch(emptyList(), hasMore = false).also { it.transportLost = true }
         val proxy = service ?: return@withContext EventBatch(emptyList(), hasMore = false)
         val raw = try {
             proxy.drainEvents()
         } catch (error: RemoteException) {
             if (isTransactionTooLarge(error)) {
                 NativeLog.w("drainEvents: transaction too large, keeping connection")
-                return@withContext EventBatch(emptyList(), hasMore = false)
+                return@withContext lost()
             }
             logFailure("drain_connection_lost", "drainEvents failed: server connection lost", error)
             handleConnectionLost(proxy)
@@ -347,9 +351,18 @@ internal class AndroidAgentRuntime(
             } else {
                 logFailure("drain_failed", "drainEvents failed", error)
             }
-            return@withContext EventBatch(emptyList(), hasMore = false)
+            return@withContext lost()
         }
-        parseEventBatch(raw)
+        parseEventBatch(raw).also { batch ->
+            // F2: malformed/non-envelope payload after a Rust pop is loss.
+            val malformedEnvelope = batch.events.isEmpty() &&
+                !batch.hasMore &&
+                raw.isNotBlank() &&
+                !raw.contains("\"events\"")
+            if (malformedEnvelope) {
+                batch.transportLost = true
+            }
+        }
     }
 
     override suspend fun setForeground(active: Boolean) {

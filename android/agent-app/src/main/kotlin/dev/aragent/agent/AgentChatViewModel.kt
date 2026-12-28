@@ -800,6 +800,8 @@ class AgentChatViewModel(
                 rateLimitDeadlineMs = null,
                 contextPercent = snapshotContext?.first,
                 contextUsedTokens = snapshotContext?.second ?: 0L,
+                // Block 1 F8: null stats must not wipe live counters;
+                // keep the previous stats (folds resume on them).
                 sessionStats = snapshot.stats?.let { stats ->
                     UiSessionStats(
                         turns = stats.turns,
@@ -818,7 +820,7 @@ class AgentChatViewModel(
                         premiumRequests = stats.premiumRequests,
                         durationMs = stats.durationMs,
                     )
-                },
+                } ?: it.sessionStats,
                 turnSummaries = snapshot.turns.map { s ->
                     val usage = s.usage
                     UiTurnSummary(
@@ -1856,6 +1858,17 @@ class AgentChatViewModel(
                         }
                     }
                 }
+                // Block 1 F2: popped batch lost in transport (TooLarge/
+                // malformed envelope/AIDL failure) must resync, not
+                // masquerade as an exhausted empty batch.
+                if (drained.transportLost && batchSessionId != null) {
+                    pendingOverflowResyncSessionId = batchSessionId
+                    DiagLog.w(
+                        "viewmodel",
+                        "drain_transport_lost",
+                        "poll: popped batch lost in transport; queueing resync",
+                    )
+                }
                 val (liveEvents, bridgeOverflow) = stripBridgeOverflowMarkers(events)
                 // Attribute the marker to the session active now that it
                 // is observed, not batchSessionId captured before the
@@ -1876,7 +1889,19 @@ class AgentChatViewModel(
                 // observed in the batch but rejected (stale epoch,
                 // suppressed, duplicate durable seq, other session,
                 // unfenced delta) must not defer the probe.
-                val acceptedLiveEvent = applyEvents(liveEvents, batchEpoch)
+                // Block 1 F1: while a snapshot open is in flight the
+                // batch predates the snapshot; ephemeral kinds in it
+                // would replay on top of the watermark. Durable kinds
+                // (watermarked in acceptDurableEvent) may still flow.
+                val fencedLiveEvents = if (ephemeralAfterSnapshotOpen(_state.value.sessionBusy)) {
+                    liveEvents.filter { event ->
+                        decodeAgentEvent(event)?.durableSeqOrNull() != null ||
+                            event.stringOrNull("type") == "bridge.overflow"
+                    }
+                } else {
+                    liveEvents
+                }
+                val acceptedLiveEvent = applyEvents(fencedLiveEvents, batchEpoch)
                 if (acceptedLiveEvent) {
                     lastLivePollEventMs = nowMs()
                 }
@@ -2106,6 +2131,17 @@ class AgentChatViewModel(
         val seq = event.durableSeqOrNull()
         if (sessionId != null && state.connected && lastReplayedSessionId == sessionId) {
             if (durableSeqIgnored(seq, lastReplayedSeq)) return false
+            // Block 1 F2/F6: a durable seq jump (gap) means events were
+            // lost in transport (popped then dropped). Queue a resync
+            // instead of silently jumping the watermark.
+            if (durableSeqGap(seq, lastReplayedSeq)) {
+                pendingOverflowResyncSessionId = sessionId
+                DiagLog.w(
+                    "viewmodel",
+                    "durable_seq_gap",
+                    "poll: durable seq gap wm=$lastReplayedSeq seq=$seq; queueing resync",
+                )
+            }
             if (seq != null) {
                 lastReplayedSeq = seq
             }

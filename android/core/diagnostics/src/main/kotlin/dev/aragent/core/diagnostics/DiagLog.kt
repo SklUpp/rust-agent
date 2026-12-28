@@ -105,6 +105,7 @@ object DiagLog {
             val logsDir = File(filesDir, "logs")
             runCatching { logsDir.mkdirs() }
             writer = NdjsonWriter(logsDir, proc)
+            verboseUntilMs = readVerboseMarker(filesDir)
             initialized = true
             // Start the writer now (off this thread): init-time retention
             // (quota/archive/crash pruning) runs on the writer thread even
@@ -114,9 +115,24 @@ object DiagLog {
         }
     }
 
-    /** Epoch millis until which DEBUG records are also written to disk; 0 = off. */
+    /** Epoch millis until which DEBUG records are also written to disk; 0 = off.
+     *  Block 1 (G2): also persists `logs/verbose_until` so `:server`/`:router`
+     *  processes (no DataStore access) adopt the same window at init. */
     fun setVerboseUntil(epochMs: Long) {
         verboseUntilMs = epochMs.coerceAtLeast(0L)
+        filesDirPath?.let { root ->
+            runCatching {
+                val marker = File(File(root, "logs"), "verbose_until")
+                marker.writeText(verboseUntilMs.toString())
+            }
+        }
+    }
+
+    /** Reads the cross-process verbose marker written by the UI process. */
+    private fun readVerboseMarker(filesDir: File): Long {
+        val marker = File(File(filesDir, "logs"), "verbose_until")
+        if (!marker.isFile) return 0L
+        return runCatching { marker.readText().trim().toLongOrNull() ?: 0L }.getOrDefault(0L)
     }
 
     fun verboseUntil(): Long = verboseUntilMs

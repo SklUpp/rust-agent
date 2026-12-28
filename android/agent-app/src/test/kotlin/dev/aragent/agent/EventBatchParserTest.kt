@@ -27,6 +27,23 @@ class EventBatchParserTest {
     }
 
     @Test
+    fun parsesTransportLostFlag() {
+        val lost = parseEventBatch("""{"events":[],"hasMore":false,"transportLost":true}""")
+
+        assertTrue(lost.transportLost)
+        val normal = parseEventBatch("""{"events":[],"hasMore":false}""")
+        assertFalse(normal.transportLost)
+    }
+
+    @Test
+    fun durableSeqGapDetectsJump() {
+        assertTrue(durableSeqGap(12L, 10L))
+        assertFalse(durableSeqGap(11L, 10L))
+        assertFalse(durableSeqGap(null, 10L))
+        assertFalse(durableSeqGap(5L, -1L))
+    }
+
+    @Test
     fun bareArrayPayloadIsEmptyExhaustedBatch() {
         val batch = parseEventBatch("""["a","b"]""")
 
