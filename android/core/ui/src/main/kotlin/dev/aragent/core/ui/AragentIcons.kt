@@ -622,6 +622,8 @@ object AragentIcons {
                     BRANCH_CURVE_DY,
                     BRANCH_CURVE_DX_NEG,
                     BRANCH_CURVE_DY,
+                    BRANCH_CURVE_DX_NEG,
+                    BRANCH_CURVE_DY,
                 )
                 horizontalLineToRelative(BRANCH_ARM_LEN_NEG)
                 moveTo(BRANCH_LEFT_X, EDGE)
@@ -630,16 +632,22 @@ object AragentIcons {
                     BRANCH_NODE_DY_NEG,
                     BRANCH_NODE_DX,
                     BRANCH_NODE_DY_NEG,
+                    BRANCH_NODE_DX,
+                    0.0f,
                 )
                 curveToRelative(
                     BRANCH_NODE_DX,
                     0.0f,
                     BRANCH_NODE_DX2,
                     BRANCH_NODE_DY,
+                    BRANCH_NODE_DX,
+                    BRANCH_NODE_DY2,
                 )
                 curveToRelative(
                     0.0f,
                     BRANCH_NODE_DY,
+                    BRANCH_NODE_DX,
+                    BRANCH_NODE_DY2,
                     BRANCH_NODE_DX,
                     BRANCH_NODE_DY2,
                 )
@@ -657,12 +665,16 @@ object AragentIcons {
                     BRANCH_NODE_DY_NEG,
                     BRANCH_NODE_DX,
                     BRANCH_NODE_DY_NEG,
+                    BRANCH_NODE_DX,
+                    0.0f,
                 )
                 curveToRelative(
                     BRANCH_NODE_DX,
                     0.0f,
                     BRANCH_NODE_DX2,
                     BRANCH_NODE_DY,
+                    BRANCH_NODE_DX,
+                    BRANCH_NODE_DY2,
                 )
                 curveTo(
                     BRANCH_RIGHT_X,
@@ -721,6 +733,7 @@ object AragentIcons {
                     GLOBE_MERIDIAN_OFFSET,
                     GLOBE_MERIDIAN_TOP,
                     GLOBE_MERIDIAN_OFFSET,
+                    GLOBE_MERIDIAN_STEP,
                 )
                 curveToRelative(
                     GLOBE_MERIDIAN_STEP_NEG,
@@ -728,6 +741,7 @@ object AragentIcons {
                     GLOBE_MERIDIAN_OFFSET_NEG,
                     GLOBE_MERIDIAN_STEP_NEG,
                     GLOBE_MERIDIAN_OFFSET_NEG,
+                    GLOBE_MERIDIAN_STEP_NEG,
                 )
                 curveToRelative(
                     GLOBE_MERIDIAN_OFFSET_NEG,
@@ -735,6 +749,7 @@ object AragentIcons {
                     GLOBE_MERIDIAN_OFFSET_NEG,
                     GLOBE_MERIDIAN_TOP,
                     GLOBE_MERIDIAN_OFFSET_NEG,
+                    GLOBE_MERIDIAN_STEP_NEG,
                 )
                 close()
             }
