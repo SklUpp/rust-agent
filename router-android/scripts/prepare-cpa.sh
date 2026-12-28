@@ -55,6 +55,7 @@ fi
 # behind the cache key, which already hashes go.mod + patches + this script).
 FINGERPRINT=$(cat "$ROOT"/patches/cpa/*.patch "$ROOT/scripts/prepare-cpa.sh" 2>/dev/null | sha256sum | awk '{print $1}')
 DEST="$ROOT/.cpa-src"
+dest="$DEST"
 MARKER="$DEST/.cpa-prepared"
 PREPARED=0
 if [ -f "$MARKER" ] && [ "$(cat "$MARKER")" = "$VERSION $FINGERPRINT" ]; then
