@@ -721,6 +721,17 @@ algorithms over `SessionActor`.
   `docs/status/cache-tokens-audit-2026-12-28.md`. Device-pending:
   streaming/end-turn smoothness + per-chunk recomposition cost on
   the dockless feed, CPA live smoke, 4 GB PSS measurement.
+- PR-L (Logging & Diagnostics): CLOSED `11c5ab7a..5dec1aa3`
+  (`:core:diagnostics` NDJSON/FlightRecorder/LogRedactor/квоты,
+  Rust tracing subscriber + panic dumps, FrameMetrics/FollowState/
+  PSS/ANR/exit-reasons, тихие catch закрыты, FileProvider +
+  DiagnosticsExporter + 4-элементный Diagnostics UI). Двойное
+  ревью тремя срезами + parent fixes (atomic gzip, redactor parity
+  Rust↔Kotlin, LevelFilter/NewApi CI fixes). Зелёный CI
+  `52265045122` (все джобы; docs-lint `52263630568`), APK
+  `~/apk/agent-5dec1aa3/agent-app-release.apk` (62,971,148 bytes,
+  sha256 `cbe244e38adbd778bce9ad65f3ce115f783a42e2806e71ee2d54294f64da98af`,
+  `sha256sum -c` OK).
 - Chat UI design-system PR: CLOSED. Standard в
   `docs/specs/chat-ui-design-system.md` (reverseLayout=false,
   FollowState, isActive-инвариант, архетипы/3-слотовая шапка,
