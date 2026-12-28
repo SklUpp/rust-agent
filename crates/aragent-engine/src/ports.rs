@@ -2955,6 +2955,12 @@ mod tests {
 			"ast_edit",
 			"eval",
 			"git",
+			"web_fetch",
+			"find",
+			"retain",
+			"recall",
+			"reflect",
+			"memory_edit",
 		]);
 		for expected in &names {
 			assert!(ensure_known_tool(expected).is_ok(), "tool must be known: {expected}");
