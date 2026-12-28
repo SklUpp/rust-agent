@@ -1383,7 +1383,7 @@ internal fun headerPartsPresentation(
                 },
             )
             val limit = intArg("limit", GREP_HEADER_LIMIT_CAP).coerceIn(1, GREP_HEADER_LIMIT_CAP)
-            val limitReached = detailsRoot?.boolFieldOf(
+            val limitReached = detailsRoot?.anyBoolFieldOf(
                 "limitReached", "limit_reached", "outputTruncated", "output_truncated", "truncated",
             ) == true || (grepMatchCount > 0 && grepMatchCount >= limit)
             val effectiveCount = detailsRoot?.longFieldOf(
@@ -3167,6 +3167,10 @@ private fun JsonValue.Obj.boolFieldOf(vararg keys: String): Boolean? = when (val
     is JsonValue.Str -> value.value.trim().lowercase().toBooleanStrictOrNull()
     else -> null
 }
+
+/** True when any present alias is true (first-present doesn't mask later true aliases). */
+private fun JsonValue.Obj.anyBoolFieldOf(vararg keys: String): Boolean =
+    keys.any { boolFieldOf(it) == true }
 
 private fun JsonValue.Obj.longFieldOf(vararg keys: String): Long? = when (val value = fieldOf(*keys)) {
     is JsonValue.Scalar -> value.value.trim().toDoubleOrNull()?.toLong()
