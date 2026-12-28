@@ -20,8 +20,8 @@ REPO = Path(__file__).resolve().parents[2]
 DOCS = REPO / "docs"
 README = DOCS / "README.md"
 
-ALLOWED_DIRS = ("architecture", "contracts", "decisions", "status", "archive")
-INDEXED_DIRS = ("architecture", "contracts", "decisions", "status")
+ALLOWED_DIRS = ("architecture", "contracts", "decisions", "status", "archive", "specs")
+INDEXED_DIRS = ("architecture", "contracts", "decisions", "status", "specs")
 
 KINDS = {"status", "decision", "architecture", "contract", "archive", "index"}
 STATUSES = {"active", "historical", "superseded", "draft"}

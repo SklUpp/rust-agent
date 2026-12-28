@@ -552,6 +552,8 @@ pub struct WalkOptions {
 	pub skip_git:          bool,
 	/// Prune `node_modules` directories during traversal.
 	pub skip_node_modules: bool,
+	/// Prune `.aragent-tmp` directories during traversal.
+	pub skip_aragent_tmp:  bool,
 	/// Symbolic-link traversal policy.
 	pub follow_links:      FollowLinks,
 	/// Metadata detail requested for each yielded entry.
@@ -581,6 +583,7 @@ impl Default for WalkOptions {
 			use_gitignore:     false,
 			skip_git:          false,
 			skip_node_modules: false,
+			skip_aragent_tmp:  false,
 			follow_links:      FollowLinks::Never,
 			detail:            WalkDetail::Minimal,
 			order:             WalkOrder::Path,
@@ -669,6 +672,12 @@ impl WalkRequest {
 	/// Enable or disable pruning `node_modules` directories during traversal.
 	pub const fn skip_node_modules(mut self, skip_node_modules: bool) -> Self {
 		self.options.skip_node_modules = skip_node_modules;
+		self
+	}
+
+	/// Enable or disable pruning `.aragent-tmp` directories during traversal.
+	pub const fn skip_aragent_tmp(mut self, skip_aragent_tmp: bool) -> Self {
+		self.options.skip_aragent_tmp = skip_aragent_tmp;
 		self
 	}
 
@@ -1583,6 +1592,7 @@ fn walk_parallel_dir<'scope, E, S, H>(
 		}
 		if (context.options.skip_git && is_git_name(name))
 			|| (context.options.skip_node_modules && is_node_modules_name(name))
+			|| (context.options.skip_aragent_tmp && is_aragent_tmp_name(name))
 		{
 			continue;
 		}
@@ -2699,6 +2709,7 @@ impl<H> WalkContext<'_, H> {
 			}
 			if (self.options.skip_git && is_git_name(name))
 				|| (self.options.skip_node_modules && is_node_modules_name(name))
+				|| (self.options.skip_aragent_tmp && is_aragent_tmp_name(name))
 			{
 				continue;
 			}
@@ -3349,6 +3360,10 @@ fn is_git_name(name: &OsStr) -> bool {
 
 fn is_node_modules_name(name: &OsStr) -> bool {
 	name == OsStr::new("node_modules")
+}
+
+fn is_aragent_tmp_name(name: &OsStr) -> bool {
+	name == OsStr::new(".aragent-tmp")
 }
 
 fn entry_name(name: &OsStr) -> Cow<'_, str> {
@@ -4297,6 +4312,7 @@ mod tests {
 			use_gitignore:     false,
 			skip_git:          true,
 			skip_node_modules: true,
+			skip_aragent_tmp:  false,
 			follow_links:      FollowLinks::Never,
 			detail:            WalkDetail::Minimal,
 			order:             WalkOrder::Path,

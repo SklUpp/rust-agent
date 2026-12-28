@@ -713,6 +713,11 @@ algorithms over `SessionActor`.
   `docs/status/cache-tokens-audit-2026-12-28.md`. Device-pending:
   streaming/end-turn smoothness + per-chunk recomposition cost on
   the dockless feed, CPA live smoke, 4 GB PSS measurement.
+- Chat UI design-system PR in progress: standard зафиксирован в
+  `docs/specs/chat-ui-design-system.md` (reverseLayout=false,
+  FollowState, isActive-инвариант, архетипы/3-слотовая шапка,
+  ToolDetails-контракт); реализация — блоки 1–4 + Rust walker skip
+  `.aragent-tmp` (коммиты (a) Rust+docs, (b) Kotlin).
 - Next step: PR 4.0 (Phase 2, early slice 4.7a) — `ArtifactStore` +
   `OutputSink`, then `AgentRole` + read-only `TaskTool`; Reuse-First
   Gate (OMP `tools/streaming-output.ts`, `pi-agent` `agent_output`/

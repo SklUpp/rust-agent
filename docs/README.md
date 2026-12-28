@@ -47,6 +47,7 @@ domain: meta
 | `contracts/cross-os-exec-pipeline.md` | кросс-платформенный пайплайн изоляции/запуска команд (`pi-sys::exec`, Linux/Android/macOS/Windows) |
 | `status/patterns.md` | конвенции кода и UI: токены/типографика/форматтеры, ошибки/unwrap/логирование, usage-семантика |
 | `status/chat-containers-unification.md` | норматив UI/контейнеров чата: плоская модель тул-блоков, рельсы, палитра, правила read/edit/ask/todo/thinking; UI polish 2026-12-27 landed (`2229019d`, слот-тест `571bae1a`) |
+| `specs/chat-ui-design-system.md` | норматив Chat UI: хронологическая лента, FollowState, изоляция активности, 5 архетипов карточек + 3-слотовая шапка, контракт ToolDetails, компоновка 392dp, меню/диалоги |
 | `status/edit-modes-design.md` | проект всех режимов `edit` (replace/patch/hashline/apply_patch/sloppy) и model-facing typed схемы; D6 решён (`apply_patch {input}` + `patch` алиас, PR 2.3), D1 = OMP-compatible xxh32; hashline — полный порт OMP TS 18.1.5 (Option B) |
 | `status/omp-hashline-reuse-decision.md` | решение Reuse-First Gate по hashline (PR 2.3): Option B, полный порт чистых источников + тестов в `edit_core` по OMP TS `@oh-my-pi/hashline` 18.1.5; block ops через одобренный `pi-ast`; seen-line wiring — PR 2.5 (до него fail-closed) |
 

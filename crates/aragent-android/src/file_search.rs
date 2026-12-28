@@ -217,6 +217,7 @@ impl WalkerFileSearch {
 			.gitignore(gitignore)
 			.skip_git(true)
 			.skip_node_modules(!mentions_node_modules)
+			.skip_aragent_tmp(true)
 			.follow_links(FollowLinks::Never)
 			.detail(WalkDetail::Full)
 			.order(WalkOrder::Path)
@@ -1167,6 +1168,41 @@ mod tests {
 			.expect("list ignore-off")
 			.paths;
 		assert!(ignored_off.contains(&"ignored.txt".to_string()), "ignored listed: {ignored_off:?}");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn aragent_tmp_dir_is_pruned_from_listing_and_grep() {
+		let dir = std::env::temp_dir()
+			.join(format!("aragent-file-search-test-{}", aragent_engine::unique_id("test")));
+		fs::create_dir_all(dir.join(".aragent-tmp")).expect("tmp dir");
+		fs::write(dir.join(".aragent-tmp/secret.txt"), "needle tmp\n").expect("tmp file");
+		fs::write(dir.join("visible.txt"), "needle visible\n").expect("visible file");
+		let search = WalkerFileSearch::new(dir.clone()).expect("walker");
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let listed = search
+			.list_files(None, None, true, true, 100, cancel.clone())
+			.await
+			.expect("list")
+			.paths;
+		assert!(listed.contains(&"visible.txt".to_string()), "visible listed: {listed:?}");
+		assert!(
+			!listed.iter().any(|p| p.contains(".aragent-tmp")),
+			"tmp pruned from listing: {listed:?}"
+		);
+		let request = GrepRequest {
+			pattern:        "needle".to_string(),
+			sub_path:       None,
+			case_sensitive: true,
+			multiline:      false,
+			context:        0,
+			limit:          100,
+			skip:           0,
+			gitignore:      true,
+		};
+		let grep_out = search.grep_text(&request, cancel).await.expect("grep");
+		assert_eq!(grep_out.matches, 1, "only visible file matches: {grep_out:?}");
+		assert!(grep_out.text.contains("visible.txt"), "visible in grep: {grep_out:?}");
 		let _ = fs::remove_dir_all(&dir);
 	}
 
