@@ -87,7 +87,9 @@ fun MarkdownText(
     // Inline-code tokens: neutral container tone + onSurface text (no tinted fill).
     val inlineCodeBg = MaterialTheme.colorScheme.surfaceContainerHigh
     val inlineCodeFg = MaterialTheme.colorScheme.onSurface
-    val linkColor = MaterialTheme.colorScheme.primary
+    // Shell+Tokens (owner): monochrome links — mdLink shares the
+    // primary text ramp, never the accent primary.
+    val linkColor = LocalAragentColors.current.mdLink
     // Direct fontWeight overrides below bypass MaterialTheme.typography, so
     // compensate them here for the system bold-font adjustment (theme styles
     // are already normalized by AragentTheme; do not normalize those twice).
@@ -352,7 +354,7 @@ private fun MarkdownTableRow(
 ) {
     val dividerColor = borderColor.copy(alpha = AragentAlpha.alpha60)
     val fontWeightAdjustment = systemFontWeightAdjustment()
-    val linkColor = MaterialTheme.colorScheme.primary
+    val linkColor = LocalAragentColors.current.mdLink
     Row(
         modifier = Modifier
             .then(if (isHeader) Modifier.background(headerColor) else Modifier)

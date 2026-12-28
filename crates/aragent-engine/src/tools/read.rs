@@ -259,10 +259,30 @@ fn parse_read_request(args: &Value) -> Result<Vec<ParsedTarget>> {
 	}])
 }
 
+/// Binder-budget cap for warning lists in `details` (owner plan):
+/// at most 8 entries ride the wire; the remainder is reported as a
+/// count so a pathological multi-file run cannot blow the 512 KiB
+/// event batch.
+pub(crate) const MAX_DETAILS_WARNINGS: usize = 8;
+
+pub(crate) fn cap_warning_list(list: &[String]) -> (Vec<String>, usize) {
+	let kept = list
+		.iter()
+		.take(MAX_DETAILS_WARNINGS)
+		.cloned()
+		.collect::<Vec<_>>();
+	let dropped = list.len().saturating_sub(kept.len());
+	(kept, dropped)
+}
+
 fn read_details(display_targets: &[String], notes: &[String]) -> Value {
 	let mut details = json!({ "displayReadTargets": display_targets });
 	if !notes.is_empty() {
-		details["notes"] = json!(notes);
+		let (kept, dropped) = cap_warning_list(notes);
+		details["notes"] = json!(kept);
+		if dropped > 0 {
+			details["notesTruncated"] = json!(dropped);
+		}
 	}
 	details
 }

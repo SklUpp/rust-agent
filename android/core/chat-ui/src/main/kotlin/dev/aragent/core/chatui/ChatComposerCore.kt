@@ -50,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentDimensTokens
+import dev.aragent.core.ui.LocalAragentColors
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 
 /** Design standard §4: Send ↔ Stop crossfade/scale budget. */
@@ -247,7 +248,7 @@ fun ChatComposerCore(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         contentColor = MaterialTheme.colorScheme.error,
                         disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        disabledContentColor = LocalAragentColors.current.disabled,
                     )
                 },
                 contentPadding = if (action == ComposerAction.Cancelling) {

@@ -151,6 +151,10 @@ private const val JUMP_TO_LATEST_ANIMATION_MS = 120
 /** Jump-to-latest pill initial/target scale (§4). */
 private const val JUMP_TO_LATEST_SCALE = 0.88f
 
+/** TopBar ctx pill thresholds (owner): amber at 65%, error red at 85%. */
+private const val TOPBAR_CONTEXT_WARNING_PERCENT = 65
+private const val TOPBAR_CONTEXT_ERROR_PERCENT = 85
+
 @Composable
 @Suppress("LongMethod", "CyclomaticComplexMethod", "FunctionNaming")
 fun AgentChatScreen(
@@ -959,14 +963,16 @@ private fun ChatContent(
                 modifier = Modifier.weight(1f),
             )
             // Shell+Tokens (owner): ctx pill lives here, not in the
-            // status bar. Amber at >= 65%, error red at >= 85%.
+            // status bar. Amber at the warning threshold, error red
+            // at the error threshold.
             val ctxPercent = state.contextPercent
             if (ctxPercent != null) {
                 val ctxColor = when {
-                    ctxPercent >= 85 -> MaterialTheme.colorScheme.error
-                    ctxPercent >= 65 -> LocalStatusColors.current.warning
+                    ctxPercent >= TOPBAR_CONTEXT_ERROR_PERCENT -> MaterialTheme.colorScheme.error
+                    ctxPercent >= TOPBAR_CONTEXT_WARNING_PERCENT -> LocalStatusColors.current.warning
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 }
+                val ctxDescription = stringResource(R.string.context_warn_info_description)
                 Text(
                     text = stringResource(R.string.chat_status_context, ctxPercent.coerceAtLeast(0)),
                     style = MaterialTheme.typography.labelSmall.tnum,
@@ -974,7 +980,7 @@ private fun ChatContent(
                     maxLines = 1,
                     modifier = Modifier
                         .padding(horizontal = LocalAragentSpacingTokens.current.sm)
-                        .semantics { contentDescription = stringResource(R.string.context_warn_info_description) },
+                        .semantics { contentDescription = ctxDescription },
                 )
             }
         }

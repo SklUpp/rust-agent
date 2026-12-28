@@ -308,7 +308,11 @@ fn stage_ast_edit(store: &StagingStore, preview: AstEditPreview, max: usize) -> 
 		"files": preview.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
 	});
 	if !preview.parse_errors.is_empty() {
-		details["parseErrors"] = json!(preview.parse_errors);
+		let (kept, dropped) = crate::tools::read::cap_warning_list(&preview.parse_errors);
+		details["parseErrors"] = json!(kept);
+		if dropped > 0 {
+			details["parseErrorsTruncated"] = json!(dropped);
+		}
 	}
 	if preview.files.is_empty() {
 		let content = "No replacements made".to_string();

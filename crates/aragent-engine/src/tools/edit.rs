@@ -438,7 +438,11 @@ fn hashline_per_file(f: &PreparedFile, error_text: Option<String>) -> Value {
 		result["firstChangedLine"] = json!(first_changed_line);
 	}
 	if !f.warnings.is_empty() {
-		result["warnings"] = json!(f.warnings);
+		let (kept, dropped) = crate::tools::read::cap_warning_list(&f.warnings);
+		result["warnings"] = json!(kept);
+		if dropped > 0 {
+			result["warningsTruncated"] = json!(dropped);
+		}
 	}
 	result
 }
@@ -473,7 +477,7 @@ fn hashline_success(prepared: &[PreparedFile]) -> ToolExecution {
 		per_file.push(hashline_per_file(f, None));
 		applied.push(f.path.clone());
 	}
-	let details = json!({
+	let mut details = json!({
 		"path": prepared.first().map_or("", |f| f.path.as_str()),
 		"diff": aggregate_parts.join("\n\n"),
 		"perFileResults": per_file,
@@ -481,6 +485,16 @@ fn hashline_success(prepared: &[PreparedFile]) -> ToolExecution {
 		"failed": Vec::<String>::new(),
 		"mode": "hashline",
 	});
+	// Owner plan: single-file hashline edit also exposes root
+	// `warnings` (optional, skipped when empty) so the unified
+	// warning channel reads one shape for one file.
+	if prepared.len() == 1 && !prepared[0].warnings.is_empty() {
+		let (kept, dropped) = crate::tools::read::cap_warning_list(&prepared[0].warnings);
+		details["warnings"] = json!(kept);
+		if dropped > 0 {
+			details["warningsTruncated"] = json!(dropped);
+		}
+	}
 	ToolExecution::success(segments.join("\n\n"), false).with_details(Some(details))
 }
 
