@@ -10,6 +10,9 @@ class ChatStatusBarSlotTest {
     fun indicatorOwnsFixedSlotSeparateFromModelChip() {
         assertEquals(24f, ChatStatusBarIndicatorSlotWidth.value, 0.001f)
         assertTrue(ChatStatusBarIndicatorSlotWidth < ChatStatusBarTouchMinHeight)
-        assertTrue(ChatStatusBarTouchMinHeight < ChatStatusBarMinHeight)
+        // Package 7: bar minimum is the 24dp strip; tap areas expand
+        // invisibly inside/above it, so touch >= minimum is expected.
+        assertTrue(ChatStatusBarMinHeight <= ChatStatusBarTouchMinHeight)
+        assertEquals(24f, ChatStatusBarMinHeight.value, 0.001f)
     }
 }

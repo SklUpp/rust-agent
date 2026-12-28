@@ -178,14 +178,13 @@ fun ChatComposerCore(
                 keyboardActions = KeyboardActions(
                     onSend = { submitDraft() },
                 ),
-                shape = RoundedCornerShape(28.dp),
-                // No fill contrast over the dock surface; outline only
-                // on focus (unfocused/disabled borders transparent).
+                shape = RoundedCornerShape(24.dp),
+                // Package 7 (owner, mockup): filled L2 field, no border.
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
-                    unfocusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
-                    disabledContainerColor = androidx.compose.ui.graphics.Color.Transparent,
-                    focusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    focusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
                     unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
                     disabledBorderColor = androidx.compose.ui.graphics.Color.Transparent,
                 ),
@@ -240,8 +239,8 @@ fun ChatComposerCore(
                 // accent; Send/Steer uses the full primary accent.
                 colors = if (action == ComposerAction.Send) {
                     ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        containerColor = MaterialTheme.colorScheme.onSurface,
+                        contentColor = MaterialTheme.colorScheme.surface,
                     )
                 } else {
                     ButtonDefaults.buttonColors(
@@ -288,7 +287,7 @@ fun ChatComposerCore(
                             contentDescription = stringResource(R.string.stop_turn),
                         )
                         ComposerAction.Send -> Icon(
-                            Icons.AutoMirrored.Rounded.Send,
+                            AragentIcons.Outlined.ArrowUpward,
                             contentDescription = stringResource(
                                 if (streaming) R.string.steer_message else R.string.send,
                             ),

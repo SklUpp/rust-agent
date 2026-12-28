@@ -58,11 +58,9 @@ internal fun contextUsageUnderOnePercent(
     contextUsedTokens: Long?,
 ): Boolean = contextPercent == 0 && (contextUsedTokens ?: 0L) > 0L
 
-/** Minimum height of the one-line status bar: the 36 dp touch height
- *  plus the row's 2 dp top/bottom padding. Deliberately below the
- *  48 dp `touchTarget` token (registered dense-bar deviation, §13)
- *  so the bar stays compact under the composer. */
-internal val ChatStatusBarMinHeight = 40.dp
+/** Minimum height of the one-line status bar (package 7: mockup
+ *  24 px strip; tap areas below stay invisible-expanded inside). */
+internal val ChatStatusBarMinHeight = 24.dp
 
 /** Minimum height of the bar's tap areas (model chip and session
  *  info): a full-height target inside [ChatStatusBarMinHeight]
@@ -97,6 +95,7 @@ internal const val CHAT_STATUS_CONTEXT_ERROR_PERCENT = 85
  * instead of token totals.
  */
 @Composable
+@Suppress("UnusedParameter")
 fun ChatStatusBar(
     status: String,
     active: Boolean,
@@ -139,12 +138,7 @@ fun ChatStatusBar(
             ChatStatusKind.Unreachable -> R.string.chat_status_unreachable
         },
     )
-    val workspaceShort = workspace.trim().substringAfterLast('/').ifBlank { workspace.trim() }
-    val topLabel = workspaceShort.ifBlank {
-        session.trim().ifBlank { stringResource(R.string.chat_status_no_session) }
-    }
     val modelDescription = stringResource(R.string.chat_status_model_description, model)
-    val sessionInfoDescription = stringResource(R.string.chat_status_session_info_description, topLabel)
     val fontWeightAdjustment = systemFontWeightAdjustment()
 
     val working = statusKind == ChatStatusKind.Working
@@ -221,29 +215,16 @@ fun ChatStatusBar(
             }
             MetaDivider()
         }
-        Box(
-                modifier = Modifier
-                    // Same full-height tap area as the model chip (§13
-                    // deviation applies here too).
-                    .heightIn(min = ChatStatusBarTouchMinHeight)
-                    .clickable(enabled = onSessionInfoClick != null) { onSessionInfoClick?.invoke() }
-                .semantics {
-                    if (onSessionInfoClick != null) {
-                        contentDescription = sessionInfoDescription
-                    }
-                }
-                .weight(1f),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Text(
-                text = topLabel,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        // Package 7: workspace/session segment removed; Auto follows model.
+        Box(modifier = Modifier.weight(1f))
+        // Package 7 (owner): model + Auto mode pair on the left; the
+        // workspace/session middle segment is gone.
+        Text(
+            text = "Auto",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
         if (contextPercent != null) {
             MetaDivider()
             val contextColor = when {
