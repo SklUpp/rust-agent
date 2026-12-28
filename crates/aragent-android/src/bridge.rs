@@ -733,9 +733,12 @@ mod event_batch_tests {
 		drain.dropped.store(3, Ordering::SeqCst);
 		let batch = drain.drain_batch();
 		assert_eq!(batch.events.len(), 2);
-		assert_eq!(batch.events[0], "x");
-		assert!(batch.events[1].contains(r#""type":"bridge.overflow""#), "{}", batch.events[1]);
-		assert!(batch.events[1].contains(r#""dropped":3"#), "{}", batch.events[1]);
+		// Wave 1: the swap runs before the backlog loop, so an ordinary
+		// marker lands first in the batch it is swapped in (it still
+		// trails the events already queued in earlier batches).
+		assert!(batch.events[0].contains(r#""type":"bridge.overflow""#), "{}", batch.events[0]);
+		assert!(batch.events[0].contains(r#""dropped":3"#), "{}", batch.events[0]);
+		assert_eq!(batch.events[1], "x");
 		assert!(!batch.has_more);
 		let again = drain.drain_batch();
 		assert!(again.events.is_empty() && !again.has_more, "marker must not repeat");
@@ -749,16 +752,20 @@ mod event_batch_tests {
 		let mut drain = drain_with(payloads, 48);
 		drain.dropped.store(2, Ordering::SeqCst);
 
+		// Wave 1: the swap precedes the backlog loop, so the marker
+		// leads the first batch (its parcel cost alone exceeds the
+		// 48-byte cap, so it travels alone); queued events follow in
+		// order across the remaining batches.
 		let first = drain.drain_batch();
-		assert_eq!(first.events.len(), 2, "marker must not jump the queue");
+		assert_eq!(first.events.len(), 1, "marker travels alone under cap 48");
+		assert!(first.events[0].contains(r#""type":"bridge.overflow""#), "{}", first.events[0]);
+		assert!(first.events[0].contains(r#""dropped":2"#), "{}", first.events[0]);
 		assert!(first.has_more);
 		let second = drain.drain_batch();
 		assert_eq!(second.events.len(), 2);
-		assert!(second.has_more, "overflow marker still pending");
+		assert!(second.has_more);
 		let third = drain.drain_batch();
-		assert_eq!(third.events.len(), 1);
-		assert!(third.events[0].contains(r#""type":"bridge.overflow""#), "{}", third.events[0]);
-		assert!(third.events[0].contains(r#""dropped":2"#), "{}", third.events[0]);
+		assert_eq!(third.events.len(), 2);
 		assert!(!third.has_more);
 	}
 

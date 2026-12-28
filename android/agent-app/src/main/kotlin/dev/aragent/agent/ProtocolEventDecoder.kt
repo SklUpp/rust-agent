@@ -8,7 +8,6 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
@@ -133,7 +132,7 @@ internal fun stripBridgeOverflowMarkers(events: List<JsonObject>): Pair<List<Jso
  *  backlog behind it. Markers without the field (older engine) and
  *  ordinary-only bursts read false. */
 internal fun hasDurableBridgeOverflow(events: List<JsonObject>): Boolean = events.any { event ->
-    isBridgeOverflowEvent(event) && (event["durable_dropped"]?.jsonPrimitive?.longOrNull ?: 0L) > 0L
+    isBridgeOverflowEvent(event) && (event.longOrNull("durable_dropped") ?: 0L) > 0L
 }
 
 /** True only when the session.status result explicitly reports both
