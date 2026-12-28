@@ -1157,6 +1157,7 @@ internal fun UnifiedBlockCard(
     onLongClick: (() -> Unit)? = null,
     headerIcon: ImageVector? = null,
     headerIconTint: Color = Color.Unspecified,
+    headerSpinner: Boolean = false,
     titleItalic: Boolean = false,
     titleColor: Color = Color.Unspecified,
     headerExtra: @Composable RowScope.() -> Unit = {},
@@ -1205,7 +1206,13 @@ internal fun UnifiedBlockCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(spacing.sm),
         ) {
-            if (headerIcon != null) {
+            if (headerSpinner) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(dimens.iconSm),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    strokeWidth = 1.5.dp,
+                )
+            } else if (headerIcon != null) {
                 Icon(
                     imageVector = headerIcon,
                     contentDescription = null,
@@ -2542,6 +2549,7 @@ fun ToolExecutionCard(
             },
             headerIcon = toolIconFor(canonicalToolName),
             headerIconTint = titleColor,
+            headerSpinner = tool.running,
             titleItalic = spec.titleItalic,
             titleColor = titleColor,
             factsText = factsText,

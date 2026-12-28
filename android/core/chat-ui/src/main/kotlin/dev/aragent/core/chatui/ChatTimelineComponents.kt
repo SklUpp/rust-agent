@@ -581,7 +581,7 @@ private fun ThinkingBlock(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = AragentAlpha.alpha50),
                     )
                 }
-                ThinkingText(text = part, active = active, modifier = Modifier.fillMaxWidth())
+                ThinkingText(text = part, modifier = Modifier.fillMaxWidth())
             }
         }
     }
@@ -602,8 +602,7 @@ private fun ThinkingBlock(
             expanded = expanded,
         onToggle = { expanded = !expanded },
         title = stringResource(R.string.thinking_label),
-        headerIcon = AragentIcons.Outlined.Psychology,
-        headerIconTint = headerColor,
+        headerSpinner = active,
         titleItalic = true,
         titleColor = headerColor,
         expandStateDescription = stringResource(
@@ -646,16 +645,12 @@ private fun ThinkingBlock(
 }
 
 @Composable
-private fun ThinkingText(text: String, active: Boolean, modifier: Modifier = Modifier) {
+private fun ThinkingText(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
         style = MaterialTheme.typography.labelMedium.copy(fontStyle = FontStyle.Italic),
-        // Active (streaming) text renders bright onSurface instead.
-        color = if (active) {
-            MaterialTheme.colorScheme.onSurface
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75)
-        },
+        // Package 5: muted italic in both states (mockup .thinking).
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75),
         modifier = modifier,
     )
 }
