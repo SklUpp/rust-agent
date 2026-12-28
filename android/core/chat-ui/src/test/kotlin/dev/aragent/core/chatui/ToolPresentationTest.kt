@@ -395,7 +395,7 @@ class ToolPresentationTest {
 
     @Test
     fun bodyDedupeDropsEchoedBashInvocationLine() {
-        val p = presentation("bash", """{"command":"ls"}""", output = "$ ls\nout")
+        val p = presentation("bash", """{"command":"ls"}""", output = "ls\nout")
         assertEquals("out", p.primaryText)
     }
 

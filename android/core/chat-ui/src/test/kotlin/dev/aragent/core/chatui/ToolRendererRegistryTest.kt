@@ -276,7 +276,7 @@ class ToolRendererRegistryTest {
         assertEquals("ls -la", shell.fullCommand)
 
         // Presentation lowercases the name before synthesis, as before.
-        assertEquals("Bash $ ls -la", presentation("BASH", """{"command":"ls -la"}""").header)
+        assertEquals("Bash ls -la", presentation("BASH", """{"command":"ls -la"}""").header)
 
         val find = presentation("find", """{"pattern":"*.kt"}""")
         assertEquals("Find", find.headerName)
