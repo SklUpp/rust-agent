@@ -323,10 +323,22 @@ internal class AndroidAgentRuntime(
         try {
             proxy.request(raw)
         } catch (error: RemoteException) {
+            // Wave 1 (audit A2): an oversized reply (e.g. models list)
+            // hits TransactionTooLarge — the connection is healthy, so
+            // keep it (same semantics as drainEvents) instead of
+            // tearing the session down as "connection lost".
+            if (isTransactionTooLarge(error)) {
+                NativeLog.w("request: transaction too large, keeping connection")
+                return@withContext errorResponse("response too large")
+            }
             logFailure("request_connection_lost", "request failed: server connection lost", error)
             handleConnectionLost(proxy)
             errorResponse("server connection lost")
         } catch (error: Throwable) {
+            if (isTransactionTooLarge(error)) {
+                NativeLog.w("request: transaction too large, keeping connection")
+                return@withContext errorResponse("response too large")
+            }
             logFailure("request_failed", "runtime request failed", error)
             errorResponse("runtime request failed")
         }
