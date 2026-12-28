@@ -18,8 +18,14 @@ use crate::{
 };
 
 /// Serialize a typed details payload to its wire `Value`.
+/// Unreachable failure for the current plain field types (strings,
+/// bools, integers, vecs, structs); the `debug_assert` keeps a future
+/// field type that can fail serialization visible in tests instead of
+/// silently nulling the whole details object.
 pub(crate) fn to_value<T: Serialize>(details: &T) -> Value {
-	serde_json::to_value(details).unwrap_or(Value::Null)
+	let result = serde_json::to_value(details);
+	debug_assert!(result.is_ok(), "details serialization failed: {result:?}");
+	result.unwrap_or(Value::Null)
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
