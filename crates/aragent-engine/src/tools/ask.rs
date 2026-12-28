@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use crate::{
 	args::{ensure_only_keys, optional_bool, optional_str, required_nonempty_str, truncate_text},
+	details::{AskDetails, to_value},
 	domain::{ApiError, AskAnswer, AskOption, AskQuestion, Result},
 	ports::{AskOutcome, AskPrompt, Tool, ToolContext, ToolExecution, is_cancelled},
 };
@@ -174,7 +175,10 @@ impl AskTool {
 					truncated:           false,
 					edit_context_before: None,
 					edit_context_after:  None,
-					details:             Some(json!({"cancelled": true})),
+					details:             Some(to_value(&AskDetails {
+						cancelled: Some(true),
+						..AskDetails::default()
+					})),
 					duration_ms:         None,
 				})
 			},
@@ -193,9 +197,10 @@ impl AskTool {
 					));
 				}
 				let content = format_ask_answers(&questions, &answers);
-				let details = json!({
-					"questions": serde_json::to_value(&questions).unwrap_or(Value::Null),
-					"answers": serde_json::to_value(&answers).unwrap_or(Value::Null),
+				let details = to_value(&AskDetails {
+					cancelled: None,
+					questions: Some(questions),
+					answers:   Some(answers),
 				});
 				let (content, truncated) = truncate_text(&content, max);
 				Ok(ToolExecution::success(content, truncated).with_details(Some(details)))

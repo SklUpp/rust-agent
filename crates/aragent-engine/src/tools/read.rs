@@ -7,6 +7,7 @@ use crate::{
 		ensure_only_keys, optional_i64, optional_usize, required_nonempty_str,
 		split_path_list_escaped, truncate_head,
 	},
+	details::{ReadDetails, to_value},
 	domain::{ApiError, Result},
 	edit_core::{
 		EditMode,
@@ -276,15 +277,17 @@ pub(crate) fn cap_warning_list(list: &[String]) -> (Vec<String>, usize) {
 }
 
 fn read_details(display_targets: &[String], notes: &[String]) -> Value {
-	let mut details = json!({ "displayReadTargets": display_targets });
-	if !notes.is_empty() {
+	let (notes_wire, notes_truncated) = if notes.is_empty() {
+		(None, None)
+	} else {
 		let (kept, dropped) = cap_warning_list(notes);
-		details["notes"] = json!(kept);
-		if dropped > 0 {
-			details["notesTruncated"] = json!(dropped);
-		}
-	}
-	details
+		(Some(kept), (dropped > 0).then_some(dropped))
+	};
+	to_value(&ReadDetails {
+		display_read_targets: Some(display_targets.to_vec()),
+		notes: notes_wire,
+		notes_truncated,
+	})
 }
 
 struct PendingSnapshot {

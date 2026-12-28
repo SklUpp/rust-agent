@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use crate::{
 	args::{ensure_only_keys, optional_str, required_str},
+	details::{TodoDetails, to_value},
 	domain::{ApiError, Result},
 	ports::{Tool, ToolContext, ToolExecution, is_cancelled},
 	todo::{
@@ -173,7 +174,19 @@ pub(crate) fn execute_todo_with_state(
 		Ok(params) => params,
 		Err(error) => {
 			let message = error.message.clone();
-			let details = json!({"op": args.get("op").and_then(Value::as_str).unwrap_or("view"), "phases": previous, "storage": "session", "error": message});
+			let details = to_value(&TodoDetails {
+				op: Some(
+					args
+						.get("op")
+						.and_then(Value::as_str)
+						.unwrap_or("view")
+						.to_string(),
+				),
+				phases: Some(previous),
+				storage: Some("session".to_string()),
+				error: Some(message),
+				..TodoDetails::default()
+			});
 			let content = serde_json::to_string(&details).unwrap_or_default();
 			return ToolExecution {
 				ok:                  false,
@@ -198,17 +211,21 @@ pub(crate) fn execute_todo_with_state(
 	let changed = !read_only && !failed;
 	let effective = if changed { &updated } else { &previous };
 	let summary = format_todo_summary(effective, &errors, read_only);
-	let mut details = json!({
-		"op": op.as_str(),
-		"phases": effective,
-		"storage": "session",
-		"summary": summary,
+	let completed_tasks = if changed {
+		let completed = todo_completion_transitions(&previous, &updated);
+		(!completed.is_empty()).then_some(completed)
+	} else {
+		None
+	};
+	let details = to_value(&TodoDetails {
+		op: Some(op.as_str().to_string()),
+		phases: Some(effective.clone()),
+		storage: Some("session".to_string()),
+		summary: Some(summary),
+		completed_tasks,
+		error: None,
 	});
 	if changed {
-		let completed = todo_completion_transitions(&previous, &updated);
-		if !completed.is_empty() {
-			details["completedTasks"] = serde_json::to_value(&completed).unwrap_or(Value::Null);
-		}
 		*guard = updated;
 	}
 	let content = serde_json::to_string(&details).unwrap_or_default();

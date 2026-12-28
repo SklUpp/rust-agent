@@ -7,6 +7,7 @@ use crate::{
 		ensure_only_keys, optional_bool, optional_str, optional_usize, required_nonempty_str,
 		split_path_list, truncate_head,
 	},
+	details::{GlobDetails, to_value},
 	domain::{ApiError, Result},
 	ports::{Tool, ToolConcurrency, ToolContext, ToolExecution, is_cancelled},
 };
@@ -112,7 +113,7 @@ impl Tool for GlobTool {
 				files.join("\n")
 			};
 			let (content, truncated) = truncate_head(&joined, max);
-			let details = json!({ "count": count, "limit": limit });
+			let details = to_value(&GlobDetails { count: Some(count), limit: Some(limit) });
 			Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
 		})
 	}

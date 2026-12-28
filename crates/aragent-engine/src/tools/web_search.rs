@@ -7,6 +7,7 @@ use crate::{
 		ensure_only_keys, optional_f64, optional_str, optional_usize, required_nonempty_str,
 		truncate_head,
 	},
+	details::{WebSearchDetails, WebSearchSourceDetails, to_value},
 	domain::{ApiError, Result},
 	ports::{Tool, ToolConcurrency, ToolContext, ToolExecution, WebSearchRequest, is_cancelled},
 };
@@ -116,24 +117,28 @@ impl Tool for WebSearchTool {
 			// Completed search keeps its real result even if cancel
 			// landed while it ran (entry check above stays).
 			let (content, truncated) = truncate_head(&text, max);
-			let mut details = json!({"query": query, "backend": "gateway"});
-			if let Some(recency) = recency {
-				details["recency"] = json!(recency);
-			}
-			if !response.sources.is_empty() {
-				details["count"] = json!(response.sources.len());
-				details["sources"] = json!(
+			let sources = if response.sources.is_empty() {
+				None
+			} else {
+				Some(
 					response
 						.sources
 						.into_iter()
-						.map(|source| json!({
-							"title": source.title,
-							"url": source.url,
-							"snippet": source.snippet,
-						}))
-						.collect::<Vec<_>>()
-				);
-			}
+						.map(|source| WebSearchSourceDetails {
+							title:   Some(source.title),
+							url:     Some(source.url),
+							snippet: Some(source.snippet),
+						})
+						.collect::<Vec<_>>(),
+				)
+			};
+			let details = to_value(&WebSearchDetails {
+				query: Some(query),
+				backend: Some("gateway".to_string()),
+				recency,
+				count: sources.as_ref().map(Vec::len),
+				sources,
+			});
 			Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
 		})
 	}

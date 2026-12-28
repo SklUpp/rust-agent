@@ -1,5 +1,7 @@
-use serde_json::{Value, json};
+use serde_json::Value;
 use similar::{Algorithm, DiffTag, capture_diff_slices};
+
+use crate::details::{FileDiffDetails, to_value};
 
 /// One line of the shared line-diff core: context carries both file
 /// coordinates, delete its new-file position (`new_line` = the new-file
@@ -185,12 +187,7 @@ pub(crate) fn diff_lines_from_ops(ops: &[DiffOp<'_>]) -> Vec<String> {
 /// `firstChangedLine` when any line changed (mirrors the edit arm).
 pub(crate) fn details_with_diff(path: &str, before: &str, after: &str) -> Value {
 	let (diff, first_changed_line) = numbered_diff(before, after);
-	let mut details = json!({"path": path});
-	details["diff"] = json!(diff);
-	if let Some(first_changed_line) = first_changed_line {
-		details["firstChangedLine"] = json!(first_changed_line);
-	}
-	details
+	to_value(&FileDiffDetails { path: Some(path.to_string()), diff: Some(diff), first_changed_line })
 }
 
 /// Numbered diff string shaped after OMP TS
@@ -328,6 +325,8 @@ fn is_closing_only_line(line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+	use serde_json::json;
+
 	use super::*;
 
 	#[test]

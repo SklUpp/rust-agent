@@ -7,6 +7,7 @@ use crate::{
 		combine_output, command_timeout_notice, ensure_bash_pty_async_supported, ensure_only_keys,
 		optional_str, optional_usize, required_nonempty_str, truncate_text,
 	},
+	details::{BashDetails, to_value},
 	domain::{ApiError, ErrorCode, Result},
 	ports::{Tool, ToolContext, ToolExecution, is_cancelled},
 };
@@ -176,31 +177,33 @@ impl BashTool {
 		// (`ok = false` below) — never a benign skip — so hosts
 		// must surface them. Absent `timeout` leaves the host
 		// default in charge, so no `timeoutSeconds` is claimed.
-		let mut details = json!({
-			"wallTimeMs": u64::try_from(wall_time_ms).unwrap_or(u64::MAX),
-		});
+		let mut details = BashDetails {
+			wall_time_ms: Some(u64::try_from(wall_time_ms).unwrap_or(u64::MAX)),
+			..BashDetails::default()
+		};
 		if let Some(code) = output.exit_code.filter(|code| *code != 0) {
-			details["exitCode"] = json!(code);
+			details.exit_code = Some(code);
 		}
 		if output.timed_out {
-			details["timedOut"] = json!(true);
+			details.timed_out = Some(true);
 		}
 		if output.cancelled {
-			details["cancelled"] = json!(true);
+			details.cancelled = Some(true);
 		}
 		match requested_timeout {
 			Some(0) => {
-				details["timeoutDisabled"] = json!(true);
+				details.timeout_disabled = Some(true);
 			},
 			Some(requested) => {
 				let effective = requested.min(3600);
-				details["timeoutSeconds"] = json!(effective);
+				details.timeout_seconds = Some(effective);
 				if requested != effective {
-					details["requestedTimeoutSeconds"] = json!(requested);
+					details.requested_timeout_seconds = Some(requested);
 				}
 			},
 			None => {},
 		}
+		let details = to_value(&details);
 		let mut execution = ToolExecution {
 			ok: true,
 			content: Some(content),

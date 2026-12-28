@@ -8,6 +8,7 @@ use crate::{
 		optional_bool, optional_str, optional_usize, required_nonempty_str, required_str,
 		shell_single_quote, truncate_text,
 	},
+	details::{EvalDetails, to_value},
 	domain::{ApiError, ErrorCode, Result, unique_id},
 	ports::{
 		EvalKernelOutcome, EvalKernelRequest, ShellOutput, Tool, ToolContext, ToolExecution,
@@ -270,14 +271,13 @@ fn cancelled_execution_from_parts(
 		content.push_str("\n\n");
 		content.push_str(notice);
 	}
-	let mut details = json!({
-		"language": "py",
-		"stateless": stateless,
-		"cancelled": true,
+	let details = to_value(&EvalDetails {
+		language: Some("py".to_string()),
+		stateless: Some(stateless),
+		cancelled: Some(true),
+		persistent: (!stateless).then_some(true),
+		..EvalDetails::default()
 	});
-	if !stateless {
-		details["persistent"] = json!(true);
-	}
 	ToolExecution {
 		ok:                  false,
 		content:             Some(content),
@@ -334,16 +334,14 @@ fn execution_from_output(
 		}
 		content.push_str("\n[Exit code: unknown]");
 	}
-	let mut details = json!({"language": "py", "stateless": stateless});
-	if !stateless {
-		details["persistent"] = json!(true);
-	}
-	if let Some(code) = exit_code {
-		details["exit_code"] = json!(code);
-	}
-	if timed_out {
-		details["timed_out"] = json!(true);
-	}
+	let details = to_value(&EvalDetails {
+		language: Some("py".to_string()),
+		stateless: Some(stateless),
+		persistent: (!stateless).then_some(true),
+		exit_code,
+		timed_out: timed_out.then_some(true),
+		..EvalDetails::default()
+	});
 	let mut execution = ToolExecution {
 		ok:                  true,
 		content:             Some(content),

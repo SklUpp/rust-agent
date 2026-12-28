@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use crate::{
 	args::{ensure_only_keys, required_str},
+	details::{ThinkDetails, to_value},
 	domain::{ApiError, Result},
 	ports::{Tool, ToolConcurrency, ToolContext, ToolExecution, is_cancelled},
 };
@@ -56,7 +57,7 @@ impl Tool for ThinkTool {
 			}
 			let _ = required_str(&args, "thoughts")?;
 			Ok(ToolExecution::success("------".to_string(), false)
-				.with_details(Some(json!({"recorded": true}))))
+				.with_details(Some(to_value(&ThinkDetails { recorded: Some(true) }))))
 		})
 	}
 }

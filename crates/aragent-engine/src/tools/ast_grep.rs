@@ -7,6 +7,7 @@ use crate::{
 		ensure_only_keys, optional_str, optional_usize, required_nonempty_str, required_str,
 		split_path_list, truncate_head,
 	},
+	details::{AstGrepDetails, to_value},
 	domain::{ApiError, Result},
 	ports::{AstGrepOutput, Tool, ToolConcurrency, ToolContext, ToolExecution, is_cancelled},
 };
@@ -153,13 +154,13 @@ impl Tool for AstGrepTool {
 				sections.join("\n")
 			};
 			let (content, truncated) = truncate_head(&text, max);
-			let details = json!({
-				"totalMatches": total_matches,
-				"matchesReturned": total_returned,
-				"filesSearched": total_files_searched,
-				"parseErrorsTotal": total_parse_errors,
-				"limitReached": any_limit_reached,
-				"skip": skip,
+			let details = to_value(&AstGrepDetails {
+				total_matches:      Some(total_matches),
+				matches_returned:   Some(total_returned),
+				files_searched:     Some(total_files_searched),
+				parse_errors_total: Some(total_parse_errors),
+				limit_reached:      Some(any_limit_reached),
+				skip:               Some(skip),
 			});
 			Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
 		})

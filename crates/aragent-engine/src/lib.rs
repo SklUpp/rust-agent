@@ -15,6 +15,7 @@
 pub(crate) mod args;
 pub(crate) mod compaction;
 pub(crate) mod context_build;
+pub(crate) mod details;
 pub(crate) mod diff;
 pub(crate) mod domain;
 pub(crate) mod edit_core;

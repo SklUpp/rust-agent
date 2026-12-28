@@ -1,0 +1,336 @@
+//! Typed `details` payloads for builtin tools.
+//!
+//! Every field is `Option<T>` and skipped when `None`, so the wire shape
+//! stays journal-replay compatible: absent keys stay absent and unknown
+//! fields are never rejected. `applied` and `failed` remain separate
+//! fields and keep each tool's existing shape (`bool` for the ast_edit
+//! stage, `Vec<String>` for batch/hashline/patch/ast_edit resolution).
+//! A field typed `Option<Option<T>>` deliberately serializes `null` when
+//! the outer value is `Some(None)` (existing keys that are always present
+//! with a nullable value).
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::{
+	domain::{AskAnswer, AskQuestion},
+	todo::{TodoCompletionTransition, TodoPhase},
+};
+
+/// Serialize a typed details payload to its wire `Value`.
+pub(crate) fn to_value<T: Serialize>(details: &T) -> Value {
+	serde_json::to_value(details).unwrap_or(Value::Null)
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct ThinkDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) recorded: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct GlobDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) count: Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct GrepDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) matches:            Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "matchingFiles")]
+	pub(crate) matching_files:     Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "filesSearched")]
+	pub(crate) files_searched:     Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "skippedUnreadable")]
+	pub(crate) skipped_unreadable: Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "oversizedFiles")]
+	pub(crate) oversized_files:    Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "cappedFiles")]
+	pub(crate) capped_files:       Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "limitReached")]
+	pub(crate) limit_reached:      Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "outputTruncated")]
+	pub(crate) output_truncated:   Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) skip:               Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) limit:              Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct AstGrepDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "totalMatches")]
+	pub(crate) total_matches:      Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "matchesReturned")]
+	pub(crate) matches_returned:   Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "filesSearched")]
+	pub(crate) files_searched:     Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "parseErrorsTotal")]
+	pub(crate) parse_errors_total: Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "limitReached")]
+	pub(crate) limit_reached:      Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) skip:               Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct BashDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "wallTimeMs")]
+	pub(crate) wall_time_ms:              Option<u64>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "exitCode")]
+	pub(crate) exit_code:                 Option<i32>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "timedOut")]
+	pub(crate) timed_out:                 Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) cancelled:                 Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "timeoutDisabled")]
+	pub(crate) timeout_disabled:          Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "timeoutSeconds")]
+	pub(crate) timeout_seconds:           Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "requestedTimeoutSeconds")]
+	pub(crate) requested_timeout_seconds: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct EvalDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) language:   Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) stateless:  Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) cancelled:  Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) persistent: Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) exit_code:  Option<i32>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) timed_out:  Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct TodoDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) op:              Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) phases:          Option<Vec<TodoPhase>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) storage:         Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) summary:         Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "completedTasks")]
+	pub(crate) completed_tasks: Option<Vec<TodoCompletionTransition>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) error:           Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct AskDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) cancelled: Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) questions: Option<Vec<AskQuestion>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) answers:   Option<Vec<AskAnswer>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct WebSearchSourceDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) title:   Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) url:     Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) snippet: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct WebSearchDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) query:   Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) backend: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) recency: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) count:   Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) sources: Option<Vec<WebSearchSourceDetails>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct ReadDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "displayReadTargets")]
+	pub(crate) display_read_targets: Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) notes:                Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "notesTruncated")]
+	pub(crate) notes_truncated:      Option<usize>,
+}
+
+/// `{path, diff}` plus `firstChangedLine` when any line changed (shared by
+/// the edit single-file result and the write overwrite diff).
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct FileDiffDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) path:               Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) diff:               Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "firstChangedLine")]
+	pub(crate) first_changed_line: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct EditBatchEntry {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) index:   Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) applied: Option<bool>,
+	/// Always present; `Some(None)` serializes `null` for entries that did
+	/// not fail.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) error:   Option<Option<String>>,
+}
+
+/// Aggregate details for an `edit` replace batch.
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct EditBatchDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) path:               Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) diff:               Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "firstChangedLine")]
+	pub(crate) first_changed_line: Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) entries:            Option<Vec<EditBatchEntry>>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "appliedCount")]
+	pub(crate) applied_count:      Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "failedIndex")]
+	pub(crate) failed_index:       Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "rolledBack")]
+	pub(crate) rolled_back:        Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "notRolledBack")]
+	pub(crate) not_rolled_back:    Option<Vec<String>>,
+}
+
+/// One file result shared by hashline `edit` and `apply_patch`
+/// (`warnings`/`warningsTruncated` appear only for hashline).
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct PerFileDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) path:               Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) diff:               Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) op:                 Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "isError")]
+	pub(crate) is_error:           Option<bool>,
+	/// Always present; `Some(None)` serializes `null` when the file had no
+	/// error.
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "errorText")]
+	pub(crate) error_text:         Option<Option<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "firstChangedLine")]
+	pub(crate) first_changed_line: Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) warnings:           Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "warningsTruncated")]
+	pub(crate) warnings_truncated: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct EditHashlineDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) path:               Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) diff:               Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "perFileResults")]
+	pub(crate) per_file_results:   Option<Vec<PerFileDetails>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) applied:            Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) failed:             Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) mode:               Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) warnings:           Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "warningsTruncated")]
+	pub(crate) warnings_truncated: Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "rolledBack")]
+	pub(crate) rolled_back:        Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "notRolledBack")]
+	pub(crate) not_rolled_back:    Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct ApplyPatchDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) path:             Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) diff:             Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) files:            Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "perFileResults")]
+	pub(crate) per_file_results: Option<Vec<PerFileDetails>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) applied:          Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) failed:           Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "rolledBack")]
+	pub(crate) rolled_back:      Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "notRolledBack")]
+	pub(crate) not_rolled_back:  Option<Vec<String>>,
+}
+
+/// `ast_edit` staging preview details (`applied` is a `bool` here).
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct AstEditStageDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) applied:                Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "totalReplacements")]
+	pub(crate) total_replacements:     Option<u32>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "filesTouched")]
+	pub(crate) files_touched:          Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "filesSearched")]
+	pub(crate) files_searched:         Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) files:                  Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "parseErrors")]
+	pub(crate) parse_errors:           Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "parseErrorsTruncated")]
+	pub(crate) parse_errors_truncated: Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) diff:                   Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) generation:             Option<u64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) pending:                Option<bool>,
+}
+
+/// `ast_edit` stage resolve/reject details (symmetric shape).
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct AstEditStagedDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) action:     Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) applied:    Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) failed:     Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) retained:   Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) pending:    Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) discarded:  Option<bool>,
+	/// Always present; `Some(None)` serializes `null` when nothing was
+	/// staged.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) label:      Option<Option<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) reason:     Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) generation: Option<u64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) diff:       Option<String>,
+}

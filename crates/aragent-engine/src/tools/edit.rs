@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use crate::{
 	args::{ensure_only_keys, required_nonempty_str, required_present_str, required_str},
+	details::{EditBatchDetails, EditBatchEntry, EditHashlineDetails, PerFileDetails, to_value},
 	diff::{details_with_diff, edit_context, numbered_diff},
 	domain::{ApiError, Result},
 	edit_core::{
@@ -279,7 +280,7 @@ async fn execute_replace(
 				"{message}\nNo entries applied. Entries 1-{total} NOT applied; re-read the file \
 				 before retrying."
 			));
-			execution.details = Some(batch_details(
+			execution.details = Some(to_value(&batch_details(
 				path,
 				"",
 				"",
@@ -287,7 +288,7 @@ async fn execute_replace(
 				0,
 				Some(failure.index),
 				&failure.error.message,
-			));
+			)));
 			return Ok(execution);
 		},
 	};
@@ -303,7 +304,7 @@ async fn execute_replace(
 				let content = vec!["ok"; total].join("\n\n");
 				let details =
 					batch_details(path, &prepared.before, &prepared.after, entries, total, None, "");
-				Ok(ToolExecution::success(content, false).with_details(Some(details)))
+				Ok(ToolExecution::success(content, false).with_details(Some(to_value(&details))))
 			}
 		},
 		Err(commit_failure) => Ok(replace_commit_failure(
@@ -332,10 +333,10 @@ fn replace_commit_failure(
 	let actual_after = if still_applied { after } else { before };
 	let mut details = batch_details(path, before, actual_after, entries, applied_count, None, "");
 	if !report.rolled_back.is_empty() {
-		details["rolledBack"] = json!(report.rolled_back);
+		details.rolled_back = Some(report.rolled_back.clone());
 	}
 	if !report.not_rolled_back.is_empty() {
-		details["notRolledBack"] = json!(report.not_rolled_back);
+		details.not_rolled_back = Some(report.not_rolled_back.clone());
 	}
 	let message = format!("Error editing {path}: {}", commit_failure.error.message);
 	let note = rollback_note(report);
@@ -347,7 +348,7 @@ fn replace_commit_failure(
 	let mut execution =
 		ToolExecution::failed(ApiError::new(commit_failure.error.code.clone(), message));
 	execution.content = Some(content);
-	execution.details = Some(details);
+	execution.details = Some(to_value(&details));
 	execution
 }
 
@@ -362,26 +363,34 @@ fn batch_details(
 	applied: usize,
 	failed_index: Option<usize>,
 	failed_message: &str,
-) -> Value {
-	let mut details = details_with_diff(path, before, after);
-	let entry_values: Vec<Value> = entries
+) -> EditBatchDetails {
+	let (diff, first_changed_line) = numbered_diff(before, after);
+	let entry_values: Vec<EditBatchEntry> = entries
 		.iter()
 		.enumerate()
 		.map(|(index, _)| {
-			let error_text = if Some(index) == failed_index {
-				json!(failed_message)
+			let error = if Some(index) == failed_index {
+				Some(failed_message.to_string())
 			} else {
-				Value::Null
+				None
 			};
-			json!({"index": index, "applied": index < applied, "error": error_text})
+			EditBatchEntry {
+				index:   Some(index),
+				applied: Some(index < applied),
+				error:   Some(error),
+			}
 		})
 		.collect();
-	details["entries"] = json!(entry_values);
-	details["appliedCount"] = json!(applied);
-	if let Some(index) = failed_index {
-		details["failedIndex"] = json!(index);
+	EditBatchDetails {
+		path: Some(path.to_string()),
+		diff: Some(diff),
+		first_changed_line,
+		entries: Some(entry_values),
+		applied_count: Some(applied),
+		failed_index,
+		rolled_back: None,
+		not_rolled_back: None,
 	}
-	details
 }
 
 async fn execute_hashline(
@@ -421,30 +430,28 @@ async fn execute_hashline(
 	}
 }
 
-fn hashline_per_file(f: &PreparedFile, error_text: Option<String>) -> Value {
+fn hashline_per_file(f: &PreparedFile, error_text: Option<String>) -> PerFileDetails {
 	let (diff, first_changed_line) = if error_text.is_some() {
 		(String::new(), None)
 	} else {
 		numbered_diff(&f.before, &f.after)
 	};
-	let mut result = json!({
-		"path": f.path,
-		"diff": diff,
-		"op": f.kind,
-		"isError": error_text.is_some(),
-		"errorText": error_text,
-	});
-	if let Some(first_changed_line) = first_changed_line {
-		result["firstChangedLine"] = json!(first_changed_line);
-	}
-	if !f.warnings.is_empty() {
+	let (warnings, warnings_truncated) = if f.warnings.is_empty() {
+		(None, None)
+	} else {
 		let (kept, dropped) = crate::tools::read::cap_warning_list(&f.warnings);
-		result["warnings"] = json!(kept);
-		if dropped > 0 {
-			result["warningsTruncated"] = json!(dropped);
-		}
+		(Some(kept), (dropped > 0).then_some(dropped))
+	};
+	PerFileDetails {
+		path: Some(f.path.clone()),
+		diff: Some(diff),
+		op: Some(f.kind.to_string()),
+		is_error: Some(error_text.is_some()),
+		error_text: Some(error_text),
+		first_changed_line,
+		warnings,
+		warnings_truncated,
 	}
-	result
 }
 
 fn hashline_header(f: &PreparedFile) -> String {
@@ -458,7 +465,7 @@ fn hashline_header(f: &PreparedFile) -> String {
 fn hashline_success(prepared: &[PreparedFile]) -> ToolExecution {
 	let mut segments: Vec<String> = Vec::new();
 	let mut aggregate_parts: Vec<String> = Vec::new();
-	let mut per_file: Vec<Value> = Vec::new();
+	let mut per_file: Vec<PerFileDetails> = Vec::new();
 	let mut applied: Vec<String> = Vec::new();
 	for f in prepared {
 		let (diff, _) = numbered_diff(&f.before, &f.after);
@@ -477,24 +484,27 @@ fn hashline_success(prepared: &[PreparedFile]) -> ToolExecution {
 		per_file.push(hashline_per_file(f, None));
 		applied.push(f.path.clone());
 	}
-	let mut details = json!({
-		"path": prepared.first().map_or("", |f| f.path.as_str()),
-		"diff": aggregate_parts.join("\n\n"),
-		"perFileResults": per_file,
-		"applied": applied,
-		"failed": Vec::<String>::new(),
-		"mode": "hashline",
-	});
 	// Owner plan: single-file hashline edit also exposes root
 	// `warnings` (optional, skipped when empty) so the unified
 	// warning channel reads one shape for one file.
-	if prepared.len() == 1 && !prepared[0].warnings.is_empty() {
+	let (warnings, warnings_truncated) = if prepared.len() == 1 && !prepared[0].warnings.is_empty() {
 		let (kept, dropped) = crate::tools::read::cap_warning_list(&prepared[0].warnings);
-		details["warnings"] = json!(kept);
-		if dropped > 0 {
-			details["warningsTruncated"] = json!(dropped);
-		}
-	}
+		(Some(kept), (dropped > 0).then_some(dropped))
+	} else {
+		(None, None)
+	};
+	let details = to_value(&EditHashlineDetails {
+		path: Some(prepared.first().map_or(String::new(), |f| f.path.clone())),
+		diff: Some(aggregate_parts.join("\n\n")),
+		per_file_results: Some(per_file),
+		applied: Some(applied),
+		failed: Some(Vec::new()),
+		mode: Some("hashline".to_string()),
+		warnings,
+		warnings_truncated,
+		rolled_back: None,
+		not_rolled_back: None,
+	});
 	ToolExecution::success(segments.join("\n\n"), false).with_details(Some(details))
 }
 
@@ -503,7 +513,7 @@ fn hashline_commit_failure(
 	commit_failure: &CommitFailure,
 ) -> ToolExecution {
 	let report = &commit_failure.report;
-	let mut per_file: Vec<Value> = Vec::new();
+	let mut per_file: Vec<PerFileDetails> = Vec::new();
 	let mut applied: Vec<String> = Vec::new();
 	let mut failed: Vec<String> = Vec::new();
 	for f in prepared {
@@ -520,20 +530,6 @@ fn hashline_commit_failure(
 			failed.push(f.path.clone());
 		}
 	}
-	let mut details = json!({
-		"path": prepared.first().map_or("", |f| f.path.as_str()),
-		"diff": "",
-		"perFileResults": per_file,
-		"applied": applied,
-		"failed": failed.clone(),
-		"mode": "hashline",
-	});
-	if !report.rolled_back.is_empty() {
-		details["rolledBack"] = json!(report.rolled_back);
-	}
-	if !report.not_rolled_back.is_empty() {
-		details["notRolledBack"] = json!(report.not_rolled_back);
-	}
 	let message = format!(
 		"Error editing {}: {}",
 		prepared.first().map_or("?", |f| f.path.as_str()),
@@ -546,7 +542,20 @@ fn hashline_commit_failure(
 		rollback_note(report),
 		failed.join(", ")
 	));
-	execution.details = Some(details);
+	let details = EditHashlineDetails {
+		path:               Some(prepared.first().map_or(String::new(), |f| f.path.clone())),
+		diff:               Some(String::new()),
+		per_file_results:   Some(per_file),
+		applied:            Some(applied),
+		failed:             Some(failed),
+		mode:               Some("hashline".to_string()),
+		warnings:           None,
+		warnings_truncated: None,
+		rolled_back:        (!report.rolled_back.is_empty()).then(|| report.rolled_back.clone()),
+		not_rolled_back:    (!report.not_rolled_back.is_empty())
+			.then(|| report.not_rolled_back.clone()),
+	};
+	execution.details = Some(to_value(&details));
 	execution
 }
 

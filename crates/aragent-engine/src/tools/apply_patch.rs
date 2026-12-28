@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use crate::{
 	args::resolve_patch_input,
+	details::{ApplyPatchDetails, PerFileDetails, to_value},
 	diff::numbered_diff,
 	domain::{ApiError, Result},
 	edit_core::{
@@ -38,28 +39,27 @@ fn per_file_result(
 	before: &str,
 	after: &str,
 	error_text: Option<String>,
-) -> Value {
+) -> PerFileDetails {
 	let (diff, first_changed_line) = numbered_diff(before, after);
-	let mut result = json!({
-		"path": path,
-		"diff": diff,
-		"op": kind,
-		"isError": error_text.is_some(),
-		"errorText": error_text,
-	});
-	if let Some(first_changed_line) = first_changed_line {
-		result["firstChangedLine"] = json!(first_changed_line);
+	PerFileDetails {
+		path: Some(path.to_string()),
+		diff: Some(diff),
+		op: Some(kind.to_string()),
+		is_error: Some(error_text.is_some()),
+		error_text: Some(error_text),
+		first_changed_line,
+		warnings: None,
+		warnings_truncated: None,
 	}
-	result
 }
 
-fn aggregate_diff(per_file: &[Value]) -> String {
+fn aggregate_diff(per_file: &[PerFileDetails]) -> String {
 	let mut aggregate_parts: Vec<String> = Vec::new();
 	for result in per_file {
-		if result["isError"] != json!(false) {
+		if result.is_error != Some(false) {
 			continue;
 		}
-		let (Some(diff), Some(path)) = (result["diff"].as_str(), result["path"].as_str()) else {
+		let (Some(diff), Some(path)) = (result.diff.as_deref(), result.path.as_deref()) else {
 			continue;
 		};
 		if !diff.is_empty() {
@@ -194,7 +194,7 @@ fn prepare_failure_execution(
 	error: &ApiError,
 ) -> ToolExecution {
 	let total = sections.len();
-	let mut per_file: Vec<Value> = Vec::new();
+	let mut per_file: Vec<PerFileDetails> = Vec::new();
 	for (position, op) in sections.iter().enumerate().take(index + 1) {
 		let error_text = if position == index {
 			error.message.clone()
@@ -204,13 +204,19 @@ fn prepare_failure_execution(
 		per_file.push(per_file_result(op.dest(), op.kind(), "", "", Some(error_text)));
 	}
 	let dest = sections[index].dest();
-	let details = json!({
-		"path": sections.first().map_or("", PatchOp::dest),
-		"diff": "",
-		"files": files_of(sections),
-		"perFileResults": per_file,
-		"applied": Vec::<String>::new(),
-		"failed": [dest],
+	let details = to_value(&ApplyPatchDetails {
+		path:             Some(
+			sections
+				.first()
+				.map_or(String::new(), |op| op.dest().to_string()),
+		),
+		diff:             Some(String::new()),
+		files:            Some(files_of(sections)),
+		per_file_results: Some(per_file),
+		applied:          Some(Vec::new()),
+		failed:           Some(vec![dest.to_string()]),
+		rolled_back:      None,
+		not_rolled_back:  None,
 	});
 	let message =
 		format!("Error applying patch to {dest} (file {} of {total}): {}", index + 1, error.message);
@@ -224,7 +230,7 @@ fn prepare_failure_execution(
 }
 
 fn success_execution(prepared: &[PreparedFile]) -> ToolExecution {
-	let mut per_file: Vec<Value> = Vec::new();
+	let mut per_file: Vec<PerFileDetails> = Vec::new();
 	let mut content_sections: Vec<String> = Vec::new();
 	let mut applied: Vec<String> = Vec::new();
 	for f in prepared {
@@ -232,13 +238,15 @@ fn success_execution(prepared: &[PreparedFile]) -> ToolExecution {
 		content_sections.push(format!("{} {}: ok", f.kind, f.path));
 		applied.push(f.path.clone());
 	}
-	let details = json!({
-		"path": prepared.first().map_or("", |f| f.path.as_str()),
-		"diff": aggregate_diff(&per_file),
-		"files": prepared.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
-		"perFileResults": per_file,
-		"applied": applied,
-		"failed": Vec::<String>::new(),
+	let details = to_value(&ApplyPatchDetails {
+		path:             Some(prepared.first().map_or(String::new(), |f| f.path.clone())),
+		diff:             Some(aggregate_diff(&per_file)),
+		files:            Some(prepared.iter().map(|f| f.path.clone()).collect::<Vec<_>>()),
+		per_file_results: Some(per_file),
+		applied:          Some(applied),
+		failed:           Some(Vec::new()),
+		rolled_back:      None,
+		not_rolled_back:  None,
 	});
 	ToolExecution::success(content_sections.join("\n\n"), false).with_details(Some(details))
 }
@@ -251,7 +259,7 @@ fn commit_failure_execution(
 	let total = sections.len();
 	let report = &commit_failure.report;
 	let error = &commit_failure.error;
-	let mut per_file: Vec<Value> = Vec::new();
+	let mut per_file: Vec<PerFileDetails> = Vec::new();
 	let mut content_sections: Vec<String> = Vec::new();
 	let mut applied: Vec<String> = Vec::new();
 	let mut failed: Vec<String> = Vec::new();
@@ -295,19 +303,25 @@ fn commit_failure_execution(
 			});
 		}
 	}
-	let mut details = json!({
-		"path": sections.first().map_or("", PatchOp::dest),
-		"diff": aggregate_diff(&per_file),
-		"files": files_of(sections),
-		"perFileResults": per_file,
-		"applied": applied.clone(),
-		"failed": failed.clone(),
-	});
+	let mut details = ApplyPatchDetails {
+		path:             Some(
+			sections
+				.first()
+				.map_or(String::new(), |op| op.dest().to_string()),
+		),
+		diff:             Some(aggregate_diff(&per_file)),
+		files:            Some(files_of(sections)),
+		per_file_results: Some(per_file),
+		applied:          Some(applied),
+		failed:           Some(failed.clone()),
+		rolled_back:      None,
+		not_rolled_back:  None,
+	};
 	if !report.rolled_back.is_empty() {
-		details["rolledBack"] = json!(report.rolled_back);
+		details.rolled_back = Some(report.rolled_back.clone());
 	}
 	if !report.not_rolled_back.is_empty() {
-		details["notRolledBack"] = json!(report.not_rolled_back);
+		details.not_rolled_back = Some(report.not_rolled_back.clone());
 	}
 	let failed_dest = commit_failure
 		.failed_path
@@ -329,7 +343,7 @@ fn commit_failure_execution(
 	));
 	let mut execution = ToolExecution::failed(ApiError::new(error.code.clone(), message));
 	execution.content = Some(content_sections.join("\n\n"));
-	execution.details = Some(details);
+	execution.details = Some(to_value(&details));
 	execution
 }
 

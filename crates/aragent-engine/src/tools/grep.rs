@@ -7,6 +7,7 @@ use crate::{
 		ensure_only_keys, optional_bool, optional_str, optional_usize, required_present_str,
 		split_path_list, truncate_head,
 	},
+	details::{GrepDetails, to_value},
 	domain::{ApiError, Result},
 	ports::{
 		GrepOutput, GrepRequest, Tool, ToolConcurrency, ToolContext, ToolExecution, is_cancelled,
@@ -253,17 +254,17 @@ impl Tool for GrepTool {
 				skip,
 			);
 			let (content, truncated) = truncate_head(&text, max);
-			let details = json!({
-				"matches": total_matches,
-				"matchingFiles": total_matching_files,
-				"filesSearched": total_files_searched,
-				"skippedUnreadable": total_skipped_unreadable,
-				"oversizedFiles": total_oversized_files,
-				"cappedFiles": total_capped_files,
-				"limitReached": any_limit_reached,
-				"outputTruncated": any_output_truncated,
-				"skip": skip,
-				"limit": limit,
+			let details = to_value(&GrepDetails {
+				matches:            Some(total_matches),
+				matching_files:     Some(total_matching_files),
+				files_searched:     Some(total_files_searched),
+				skipped_unreadable: Some(total_skipped_unreadable),
+				oversized_files:    Some(total_oversized_files),
+				capped_files:       Some(total_capped_files),
+				limit_reached:      Some(any_limit_reached),
+				output_truncated:   Some(any_output_truncated),
+				skip:               Some(skip),
+				limit:              Some(limit),
 			});
 			Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
 		})

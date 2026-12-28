@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use crate::{
 	args::{ensure_only_keys, required_nonempty_str, truncate_head},
+	details::{AstEditStageDetails, AstEditStagedDetails, to_value},
 	diff::{diff_lines_from_ops, diff_ops, numbered_diff, numbered_diff_from_ops},
 	domain::{ApiError, ErrorCode, Result},
 	edit_core::publish_snapshot,
@@ -300,23 +301,30 @@ impl AstEditTool {
 /// hashline tags). An unchanged preview stages nothing.
 fn stage_ast_edit(store: &StagingStore, preview: AstEditPreview, max: usize) -> ToolExecution {
 	let total_replacements: u32 = preview.files.iter().map(|f| f.replacements).sum();
-	let mut details = json!({
-		"applied": false,
-		"totalReplacements": total_replacements,
-		"filesTouched": preview.files.len(),
-		"filesSearched": preview.files_searched,
-		"files": preview.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
-	});
+	let mut details = AstEditStageDetails {
+		applied: Some(false),
+		total_replacements: Some(total_replacements),
+		files_touched: Some(preview.files.len()),
+		files_searched: Some(preview.files_searched),
+		files: Some(
+			preview
+				.files
+				.iter()
+				.map(|f| f.path.clone())
+				.collect::<Vec<_>>(),
+		),
+		..AstEditStageDetails::default()
+	};
 	if !preview.parse_errors.is_empty() {
 		let (kept, dropped) = crate::tools::read::cap_warning_list(&preview.parse_errors);
-		details["parseErrors"] = json!(kept);
+		details.parse_errors = Some(kept);
 		if dropped > 0 {
-			details["parseErrorsTruncated"] = json!(dropped);
+			details.parse_errors_truncated = Some(dropped);
 		}
 	}
 	if preview.files.is_empty() {
 		let content = "No replacements made".to_string();
-		return ToolExecution::success(content, false).with_details(Some(details));
+		return ToolExecution::success(content, false).with_details(Some(to_value(&details)));
 	}
 	let label = format!(
 		"AST Edit: {} replacement{} in {} file{}",
@@ -360,7 +368,7 @@ fn stage_ast_edit(store: &StagingStore, preview: AstEditPreview, max: usize) -> 
 	// bare path header line (choice: no angle brackets/count suffix, so
 	// headers stay distinguishable from `-n|`/`+n|`/` n|` rows).
 	if !diff_parts.is_empty() {
-		details["diff"] = json!(diff_parts.join("\n\n"));
+		details.diff = Some(diff_parts.join("\n\n"));
 	}
 	if !preview.parse_errors.is_empty() {
 		lines.push(String::new());
@@ -370,10 +378,10 @@ fn stage_ast_edit(store: &StagingStore, preview: AstEditPreview, max: usize) -> 
 		}
 	}
 	let generation = store.stage(label, staged_files);
-	details["generation"] = json!(generation);
-	details["pending"] = json!(true);
+	details.generation = Some(generation);
+	details.pending = Some(true);
 	let (content, truncated) = truncate_head(&lines.join("\n"), max);
-	ToolExecution::success(content, truncated).with_details(Some(details))
+	ToolExecution::success(content, truncated).with_details(Some(to_value(&details)))
 }
 
 /// Symmetric details shape for staged-batch resolution: resolve and
@@ -390,18 +398,19 @@ fn staged_details(
 	label: Option<&str>,
 	reason: &str,
 	generation: u64,
-) -> Value {
-	json!({
-		"action": action,
-		"applied": applied,
-		"failed": failed,
-		"retained": retained,
-		"pending": retained,
-		"discarded": discarded,
-		"label": label,
-		"reason": reason,
-		"generation": generation,
-	})
+) -> AstEditStagedDetails {
+	AstEditStagedDetails {
+		action:     Some(action.to_string()),
+		applied:    Some(applied.to_vec()),
+		failed:     Some(failed.to_vec()),
+		retained:   Some(retained),
+		pending:    Some(retained),
+		discarded:  Some(discarded),
+		label:      Some(label.map(str::to_string)),
+		reason:     Some(reason.to_string()),
+		generation: Some(generation),
+		diff:       None,
+	}
 }
 
 /// Discard the newest staged batch (legacy pending.rs reject): with
@@ -417,7 +426,7 @@ pub(crate) fn execute_ast_edit_reject(store: &StagingStore, reason: &str) -> Too
 			"Nothing to reject; no pending action remains.".to_string(),
 			false,
 		)
-		.with_details(Some(staged_details(
+		.with_details(Some(to_value(&staged_details(
 			"discard",
 			&[],
 			&[],
@@ -426,7 +435,7 @@ pub(crate) fn execute_ast_edit_reject(store: &StagingStore, reason: &str) -> Too
 			None,
 			reason,
 			generation,
-		)));
+		))));
 	};
 	tracing::info!(
 		ev = "staging.reject",
@@ -439,7 +448,7 @@ pub(crate) fn execute_ast_edit_reject(store: &StagingStore, reason: &str) -> Too
 	} else {
 		format!("Discarded: {}. Reason: {reason}", staged.label)
 	};
-	ToolExecution::success(content, false).with_details(Some(staged_details(
+	ToolExecution::success(content, false).with_details(Some(to_value(&staged_details(
 		"discard",
 		&[],
 		&[],
@@ -448,7 +457,7 @@ pub(crate) fn execute_ast_edit_reject(store: &StagingStore, reason: &str) -> Too
 		Some(&staged.label),
 		reason,
 		generation,
-	)))
+	))))
 }
 
 /// Outcome of re-verifying one staged file at resolve time.
@@ -502,7 +511,7 @@ pub(crate) async fn execute_ast_edit_resolve(
 			truncated:           false,
 			edit_context_before: None,
 			edit_context_after:  None,
-			details:             Some(staged_details(
+			details:             Some(to_value(&staged_details(
 				"apply",
 				&[],
 				&[],
@@ -511,7 +520,7 @@ pub(crate) async fn execute_ast_edit_resolve(
 				None,
 				reason,
 				started_generation,
-			)),
+			))),
 			duration_ms:         None,
 		});
 	};
@@ -572,7 +581,7 @@ pub(crate) async fn execute_ast_edit_resolve(
 			truncated:           false,
 			edit_context_before: None,
 			edit_context_after:  None,
-			details:             Some(staged_details(
+			details:             Some(to_value(&staged_details(
 				"apply",
 				&[],
 				&stale_failed,
@@ -581,7 +590,7 @@ pub(crate) async fn execute_ast_edit_resolve(
 				Some(&staged.label),
 				reason,
 				started_generation,
-			)),
+			))),
 			duration_ms:         None,
 		});
 	}
@@ -653,7 +662,7 @@ pub(crate) async fn execute_ast_edit_resolve(
 		started_generation,
 	);
 	if !diff_parts.is_empty() {
-		details["diff"] = json!(diff_parts.join("\n\n"));
+		details.diff = Some(diff_parts.join("\n\n"));
 	}
 	Ok(ToolExecution {
 		ok,
@@ -666,7 +675,7 @@ pub(crate) async fn execute_ast_edit_resolve(
 		truncated: false,
 		edit_context_before: None,
 		edit_context_after: None,
-		details: Some(details),
+		details: Some(to_value(&details)),
 		duration_ms: None,
 	})
 }
