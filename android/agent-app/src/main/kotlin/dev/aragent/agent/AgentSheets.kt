@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material.icons.Icons
@@ -33,7 +34,9 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -43,6 +46,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -67,7 +71,10 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
@@ -190,6 +197,80 @@ private fun PromptCardShell(
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * Vertical drag distance that collapses an expanded prompt card header.
+ * Uses the existing 48dp touch-target token as the standard's collapse
+ * swipe threshold (design standard §9; no separate drag-threshold token
+ * exists in the theme).
+ */
+@Composable
+private fun rememberPromptCollapseThresholdPx(): Float {
+    val threshold = LocalAragentDimensTokens.current.touchTarget
+    return with(LocalDensity.current) { threshold.toPx() }
+}
+
+/** Swipe-down on a prompt header: accumulate downward drag past [thresholdPx]. */
+private fun Modifier.promptCardCollapseSwipe(
+    thresholdPx: Float,
+    onCollapse: () -> Unit,
+): Modifier = pointerInput(thresholdPx) {
+    var accumulated = 0f
+    detectVerticalDragGestures(
+        onDragStart = { accumulated = 0f },
+        onDragEnd = { accumulated = 0f },
+        onDragCancel = { accumulated = 0f },
+        onVerticalDrag = { change, dragAmount ->
+            accumulated += dragAmount
+            if (accumulated >= thresholdPx) {
+                change.consume()
+                accumulated = 0f
+                onCollapse()
+            }
+        },
+    )
+}
+
+/** Compact one-line strip shown after an Ask/Approval card is collapsed. */
+@Composable
+private fun CollapsedPromptStrip(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    onExpand: () -> Unit,
+) {
+    val fontWeightAdjustment = systemFontWeightAdjustment()
+    PromptCardShell(onClick = onExpand) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                imageVector = AragentIcons.Outlined.ExpandMore,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+            )
         }
     }
 }
@@ -321,6 +402,18 @@ internal fun ApprovalCard(
 ) {
     val statusColors = LocalStatusColors.current
     val fontWeightAdjustment = systemFontWeightAdjustment()
+    val collapseThresholdPx = rememberPromptCollapseThresholdPx()
+    var minimized by rememberSaveable(approval.requestId) { mutableStateOf(false) }
+    val compactTitle = approval.tool.ifBlank { stringResource(R.string.approval_required) }
+    if (minimized && !receiptMode) {
+        CollapsedPromptStrip(
+            icon = AragentIcons.Outlined.Security,
+            iconTint = statusColors.warning,
+            title = compactTitle,
+            onExpand = { minimized = false },
+        )
+        return
+    }
     PromptCardShell(
         stripeColor = if (receiptMode) statusColors.success else statusColors.warning,
     ) {
@@ -333,7 +426,15 @@ internal fun ApprovalCard(
             verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (!receiptMode) {
+                            Modifier.promptCardCollapseSwipe(collapseThresholdPx) { minimized = true }
+                        } else {
+                            Modifier
+                        },
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
             ) {
@@ -459,10 +560,14 @@ internal fun ApprovalCard(
                     ) {
                         Text(stringResource(R.string.approval_deny))
                     }
-                    FilledTonalButton(
+                    Button(
                         onClick = { onRespond(true) },
                         enabled = !submitting,
                         modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
                     ) {
                         Text(stringResource(R.string.approval_allow))
                     }
@@ -572,6 +677,13 @@ internal fun AskCard(
         stateSaver = askCustomSelectedSaver(),
     ) { mutableStateOf<Set<String>>(emptySet()) }
     var expanded by rememberSaveable(ask.requestId) { mutableStateOf(true) }
+    var minimized by rememberSaveable(ask.requestId) { mutableStateOf(false) }
+    val collapseThresholdPx = rememberPromptCollapseThresholdPx()
+    val requiredTitle = stringResource(R.string.ask_required)
+    val compactTitle = ask.questions.firstOrNull()
+        ?.let { it.header.ifBlank { it.question } }
+        .orEmpty()
+        .ifBlank { requiredTitle }
     val fontWeightAdjustment = systemFontWeightAdjustment()
     val bodyVisible = askCardBodyVisible(modal, expanded)
     val recommendedSuffix = stringResource(R.string.ask_recommended_suffix)
@@ -593,6 +705,15 @@ internal fun AskCard(
         focusManager.clearFocus()
         hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
+    if (minimized && modal) {
+        CollapsedPromptStrip(
+            icon = AragentIcons.AutoMirrored.Outlined.Chat,
+            iconTint = if (ask.cancelled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            title = compactTitle,
+            onExpand = { minimized = false },
+        )
+        return
+    }
     PromptCardShell(
         stripeColor = if (ask.cancelled) MaterialTheme.colorScheme.error else null,
     ) {
@@ -610,7 +731,13 @@ internal fun AskCard(
                     .fillMaxWidth()
                     .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
                     .clip(MaterialTheme.shapes.small)
-                    .then(if (!modal) Modifier.clickable { expanded = !expanded } else Modifier),
+                    .then(
+                        if (modal) {
+                            Modifier.promptCardCollapseSwipe(collapseThresholdPx) { minimized = true }
+                        } else {
+                            Modifier.clickable { expanded = !expanded }
+                        },
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
             ) {
@@ -753,7 +880,7 @@ internal fun AskCard(
                 ) {
                     Text(stringResource(R.string.ask_cancel))
                 }
-                FilledTonalButton(
+                Button(
                     onClick = {
                         onRespond(
                             ask.questions.map { question ->
@@ -769,6 +896,10 @@ internal fun AskCard(
                     },
                     enabled = allAnswered && !submitting && !ask.cancelled,
                     modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
                 ) {
                     Text(stringResource(R.string.ask_answer))
                 }
@@ -815,9 +946,29 @@ private fun AskOptionRow(
                 contentAlignment = Alignment.Center,
             ) {
                 if (multi) {
-                    Checkbox(checked = selected, onCheckedChange = null)
+                    Checkbox(
+                        checked = selected,
+                        onCheckedChange = null,
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = MaterialTheme.colorScheme.primary,
+                            uncheckedColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            checkmarkColor = MaterialTheme.colorScheme.onPrimary,
+                            disabledCheckedColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            disabledUncheckedColor = MaterialTheme.colorScheme.outline,
+                            disabledIndeterminateColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        ),
+                    )
                 } else {
-                    RadioButton(selected = selected, onClick = null)
+                    RadioButton(
+                        selected = selected,
+                        onClick = null,
+                        colors = RadioButtonDefaults.colors(
+                            selectedColor = MaterialTheme.colorScheme.primary,
+                            unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            disabledSelectedColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            disabledUnselectedColor = MaterialTheme.colorScheme.outline,
+                        ),
+                    )
                 }
             }
             Column(

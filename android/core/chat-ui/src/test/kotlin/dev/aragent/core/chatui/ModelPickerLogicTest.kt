@@ -71,17 +71,17 @@ class ModelPickerLogicTest {
     }
 
     @Test
-    fun topOverscrollGuardConsumesOnlyDownwardDeltaAtExactTop() {
-        // Downward (negative) at the exact top: consumed, for drag and
-        // fling velocity alike, so it cannot dismiss the sheet.
-        assertTrue(shouldConsumeModelPickerTopOverscroll(0, 0, -1f))
-        assertTrue(shouldConsumeModelPickerTopOverscroll(0, 0, -500f))
-        // Upward scroll at the top still scrolls the list normally.
-        assertFalse(shouldConsumeModelPickerTopOverscroll(0, 0, 1f))
-        assertFalse(shouldConsumeModelPickerTopOverscroll(0, 0, 0f))
-        // Away from the exact top the delta passes through so the
-        // list can scroll (back) first.
-        assertFalse(shouldConsumeModelPickerTopOverscroll(1, 0, -1f))
-        assertFalse(shouldConsumeModelPickerTopOverscroll(0, 1, -1f))
+    fun topOverscrollGuardConsumesOnlyPositiveResidualAtTop() {
+        // Positive post-scroll residual at the top: absorbed so it cannot
+        // drag/dismiss the sheet.
+        assertTrue(shouldConsumeModelPickerTopOverscroll(atTop = true, deltaY = 1f))
+        assertTrue(shouldConsumeModelPickerTopOverscroll(atTop = true, deltaY = 500f))
+        // Negative deltas always belong to list scroll (free scrolling).
+        assertFalse(shouldConsumeModelPickerTopOverscroll(atTop = true, deltaY = -1f))
+        assertFalse(shouldConsumeModelPickerTopOverscroll(atTop = true, deltaY = -500f))
+        assertFalse(shouldConsumeModelPickerTopOverscroll(atTop = true, deltaY = 0f))
+        // Away from the exact top nothing is consumed.
+        assertFalse(shouldConsumeModelPickerTopOverscroll(atTop = false, deltaY = 1f))
+        assertFalse(shouldConsumeModelPickerTopOverscroll(atTop = false, deltaY = -1f))
     }
 }

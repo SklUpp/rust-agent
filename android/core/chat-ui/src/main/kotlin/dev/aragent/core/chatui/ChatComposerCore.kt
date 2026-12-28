@@ -1,9 +1,21 @@
 package dev.aragent.core.chatui
 
+import android.content.Context
+import android.provider.Settings
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -13,29 +25,46 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
-import dev.aragent.core.ui.AragentIcons
 
-import androidx.compose.foundation.layout.Column
+/** Design standard §4: Send ↔ Stop crossfade/scale budget. */
+private const val SEND_STOP_ANIM_MS = 120
+
+private enum class ComposerAction { Send, Stop, Cancelling }
+
+/** Reduce Motion: system animator scale 0 disables all durations (§4). */
+private fun isAnimatorDurationScaleZero(context: Context): Boolean = runCatching {
+    Settings.Global.getFloat(
+        context.contentResolver,
+        Settings.Global.ANIMATOR_DURATION_SCALE,
+        1f,
+    ) == 0f
+}.getOrDefault(false)
 @Composable
 fun ChatComposerCore(
     draft: String,
@@ -44,10 +73,12 @@ fun ChatComposerCore(
     sendEnabled: Boolean = true,
     placeholder: String = "",
     onDraftChange: (String) -> Unit,
-    onSend: () -> Unit,
+    onSend: (String) -> Boolean,
     onAbort: () -> Unit,
     modifier: Modifier = Modifier,
     aborting: Boolean = false,
+    queuedPrompts: List<String> = emptyList(),
+    onDropQueued: ((Int) -> Unit)? = null,
     maxLines: Int = 6,
     applyImePadding: Boolean = true,
     onAttachClick: (() -> Unit)? = null,
@@ -59,6 +90,29 @@ fun ChatComposerCore(
 ) {
     val canSend = enabled && sendEnabled && (draft.isNotBlank() || hasAttachments)
     val cancellingDescription = stringResource(R.string.cancelling_turn)
+    val context = LocalContext.current
+    val reduceMotion = remember(context) { isAnimatorDurationScaleZero(context) }
+    val hapticFeedback = LocalHapticFeedback.current
+    val submitDraft: () -> Unit = {
+        if (canSend) {
+            val text = draft
+            // Optimistic send: clear the field in the same frame. onSend
+            // is synchronous on the main thread, so on a false return the
+            // field is still empty and the captured text can be restored.
+            onDraftChange("")
+            if (onSend(text)) {
+                hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
+            } else {
+                onDraftChange(text)
+            }
+        }
+    }
+    val action = when {
+        streaming && aborting -> ComposerAction.Cancelling
+        streaming && draft.isBlank() && !hasAttachments -> ComposerAction.Stop
+        else -> ComposerAction.Send
+    }
+    val animMs = if (reduceMotion) 0 else SEND_STOP_ANIM_MS
     Surface(
         // Blended/transparent dock: no common filled rectangle behind
         // the field pill and buttons; the pill keeps its own 28dp
@@ -71,6 +125,24 @@ fun ChatComposerCore(
     ) {
         Column {
             attachmentStrip()
+            if (queuedPrompts.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            horizontal = LocalAragentSpacingTokens.current.sm,
+                            vertical = LocalAragentSpacingTokens.current.xs,
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                ) {
+                    queuedPrompts.forEachIndexed { index, queued ->
+                        QueuedPromptChip(
+                            text = queued,
+                            onRemove = onDropQueued?.let { drop -> { drop(index) } },
+                        )
+                    }
+                }
+            }
             Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -104,7 +176,7 @@ fun ChatComposerCore(
                 },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(
-                    onSend = { if (canSend) onSend() },
+                    onSend = { submitDraft() },
                 ),
                 shape = RoundedCornerShape(28.dp),
                 // No fill contrast over the dock surface; outline only
@@ -136,19 +208,27 @@ fun ChatComposerCore(
                     null
                 },
             )
-            val cancelling = streaming && aborting
-            val showStop = !cancelling && streaming && draft.isBlank() && !hasAttachments
-            FilledIconButton(
-                onClick = if (showStop) onAbort else onSend,
-                enabled = when {
-                    cancelling -> false
-                    showStop -> enabled
-                    else -> canSend
+            Button(
+                onClick = when (action) {
+                    ComposerAction.Cancelling -> ({})
+                    ComposerAction.Stop -> onAbort
+                    ComposerAction.Send -> submitDraft
+                },
+                enabled = when (action) {
+                    ComposerAction.Cancelling -> false
+                    ComposerAction.Stop -> enabled
+                    ComposerAction.Send -> canSend
                 },
                 modifier = Modifier
-                    .size(LocalAragentDimensTokens.current.touchTarget)
                     .then(
-                        if (cancelling) {
+                        if (action == ComposerAction.Cancelling) {
+                            Modifier.height(LocalAragentDimensTokens.current.touchTarget)
+                        } else {
+                            Modifier.size(LocalAragentDimensTokens.current.touchTarget)
+                        },
+                    )
+                    .then(
+                        if (action == ComposerAction.Cancelling) {
                             Modifier.semantics {
                                 contentDescription = cancellingDescription
                             }
@@ -156,30 +236,64 @@ fun ChatComposerCore(
                             Modifier
                         },
                     ),
-                // Circular stop/cancelling button: no left wall possible,
-                // so neutral fill with the semantic color on the icon.
-                colors = if (cancelling || showStop) {
-                    IconButtonDefaults.filledIconButtonColors(
+                // Stop/cancelling: neutral fill with the semantic error
+                // accent; Send/Steer uses the full primary accent.
+                colors = if (action == ComposerAction.Send) {
+                    ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    )
+                } else {
+                    ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         contentColor = MaterialTheme.colorScheme.error,
                         disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                         disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                },
+                contentPadding = if (action == ComposerAction.Cancelling) {
+                    PaddingValues(horizontal = LocalAragentSpacingTokens.current.md)
                 } else {
-                    IconButtonDefaults.filledIconButtonColors()
+                    PaddingValues(0.dp)
                 },
             ) {
-                when {
-                    cancelling -> CircularProgressIndicator(
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    showStop -> Icon(AragentIcons.Outlined.Stop, contentDescription = stringResource(R.string.stop_turn))
-                    else -> Icon(
-                        Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = stringResource(if (streaming) R.string.steer_message else R.string.send),
-                    )
+                AnimatedContent(
+                    targetState = action,
+                    transitionSpec = {
+                        (fadeIn(tween(animMs)) + scaleIn(tween(animMs), initialScale = 0.88f))
+                            .togetherWith(
+                                fadeOut(tween(animMs)) + scaleOut(tween(animMs), targetScale = 0.88f),
+                            )
+                    },
+                    label = "composerAction",
+                ) { state ->
+                    when (state) {
+                        ComposerAction.Cancelling -> Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = stringResource(R.string.stopping_turn),
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                            )
+                        }
+                        ComposerAction.Stop -> Icon(
+                            AragentIcons.Outlined.Stop,
+                            contentDescription = stringResource(R.string.stop_turn),
+                        )
+                        ComposerAction.Send -> Icon(
+                            Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = stringResource(
+                                if (streaming) R.string.steer_message else R.string.send,
+                            ),
+                        )
+                    }
                 }
             }
             }
@@ -201,8 +315,55 @@ fun ChatComposerCore(
                             } else {
                                 Modifier
                             },
-                        ),
+                    )
                 )
+            }
+        }
+    }
+}
+
+/** One queued prompt above the composer with a per-item remove ×. */
+@Composable
+private fun QueuedPromptChip(
+    text: String,
+    onRemove: (() -> Unit)?,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(
+                start = LocalAragentSpacingTokens.current.md,
+                end = if (onRemove != null) {
+                    LocalAragentSpacingTokens.current.xs
+                } else {
+                    LocalAragentSpacingTokens.current.md
+                },
+            ),
+        ) {
+            Text(
+                text = stringResource(R.string.queued_prompt_label, text),
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (onRemove != null) {
+                IconButton(
+                    onClick = onRemove,
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                ) {
+                    // 12dp remove glyph (design standard §6 slot-3 icon size).
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = stringResource(R.string.queued_prompt_remove),
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
             }
         }
     }

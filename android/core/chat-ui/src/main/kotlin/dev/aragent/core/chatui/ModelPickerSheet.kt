@@ -149,50 +149,34 @@ internal fun rankModelsForSearch(
 }
 
 /**
- * Top-overscroll decision for the picker list: consume a downward
- * (sheet-dismissing) delta only when the list is exactly at its top
- * (first item, zero offset). Delta sign follows the nested-scroll
- * convention: dragging a finger down is negative and dragging up
- * (scrolling the list forward) is positive, for fling velocity alike.
- * There is deliberately no distance threshold/accumulator: any
- * downward drag or fling that reaches the list at the top is
- * absorbed, while upward scrolls and downward scrolls away from the
- * top pass through untouched. The sheet stays dismissible via its
- * drag handle (outside the list), scrim tap, and back.
+ * Post-overscroll decision for the picker list: absorb only the leftover
+ * (`available.y > 0`, the nested-scroll sign of a downward sheet-dismiss
+ * drag/velocity) once the list is exactly at its top (first item, zero
+ * offset). Negative deltas (list scroll) and any delta away from the top
+ * pass through untouched, so inner-list scrolling never drags/dismisses
+ * the sheet. The sheet stays dismissible via its drag handle (outside the
+ * list), scrim tap, and back.
  */
 internal fun shouldConsumeModelPickerTopOverscroll(
-    firstVisibleItemIndex: Int,
-    firstVisibleItemScrollOffset: Int,
+    atTop: Boolean,
     deltaY: Float,
-): Boolean =
-    firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset == 0 && deltaY < 0f
+): Boolean = atTop && deltaY > 0f
 
 /**
  * [NestedScrollConnection] wiring [shouldConsumeModelPickerTopOverscroll]
- * for [listState]: pre-scroll stops a downward drag at the top before
- * the sheet sees it, post-scroll absorbs the leftover of a drag that
- * scrolled the list back to the top within the same event, and both
- * fling passes absorb a careless downward fling at the top.
- * Programmatic (`SideEffect`) scrolls are never consumed.
+ * for [listState] after the list has handled the scroll: `onPostScroll`
+ * absorbs the leftover of a downward drag at the exact top and
+ * `onPostFling` absorbs the matching residual velocity. Pre-scroll and
+ * pre-fling are left untouched so the list scrolls freely in both
+ * directions; programmatic (`SideEffect`) scrolls are never consumed.
  */
 internal fun modelPickerTopOverscrollConnection(listState: LazyListState): NestedScrollConnection =
     object : NestedScrollConnection {
-        private fun consumesOverscroll(deltaY: Float): Boolean =
-            shouldConsumeModelPickerTopOverscroll(
-                firstVisibleItemIndex = listState.firstVisibleItemIndex,
-                firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
-                deltaY = deltaY,
-            )
+        private fun atTop(): Boolean =
+            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
 
-        override fun onPreScroll(
-            available: Offset,
-            source: NestedScrollSource,
-        ): Offset =
-            if (source == NestedScrollSource.UserInput && consumesOverscroll(available.y)) {
-                available
-            } else {
-                Offset.Zero
-            }
+        private fun consumesOverscroll(deltaY: Float): Boolean =
+            shouldConsumeModelPickerTopOverscroll(atTop = atTop(), deltaY = deltaY)
 
         override fun onPostScroll(
             consumed: Offset,
@@ -204,9 +188,6 @@ internal fun modelPickerTopOverscrollConnection(listState: LazyListState): Neste
             } else {
                 Offset.Zero
             }
-
-        override suspend fun onPreFling(available: Velocity): Velocity =
-            if (consumesOverscroll(available.y)) available else Velocity.Zero
 
         override suspend fun onPostFling(
             consumed: Velocity,

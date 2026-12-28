@@ -65,6 +65,9 @@
     <string name="select_model">Выберите модель</string>
     <string name="send">Отправить</string>
     <string name="steer_message">Сообщение с корректировкой</string>
+    <string name="stopping_turn">Остановка…</string>
+    <string name="queued_prompt_label">В очереди: %1$s</string>
+    <string name="queued_prompt_remove">Удалить сообщение из очереди</string>
     <string name="chat_status_session_info_description" formatted="false">Информация о сессии: %1$s</string>
     <string name="stop_turn">Остановить ход</string>
     <string name="thinking_chars">Размышление (%1$d симв.)</string>
