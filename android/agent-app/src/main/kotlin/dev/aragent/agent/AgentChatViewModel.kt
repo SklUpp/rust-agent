@@ -226,9 +226,16 @@ data class UiTurnSummary(
     val tokensOut: Long? = null,
     val cacheReadTokens: Long? = null,
     val cacheWriteTokens: Long? = null,
+    val reasoningTokens: Long? = null,
+    val ttftMs: Long? = null,
     val durationMs: Long? = null,
     val cost: Double? = null,
     val premiumRequests: Long? = null,
+    val seqStart: Long? = null,
+    val seqEnd: Long? = null,
+    val toolCalls: Long? = null,
+    val toolErrors: Long? = null,
+    val model: String? = null,
 )
 
 data class AgentChatUiState(
@@ -832,9 +839,16 @@ class AgentChatViewModel(
                         tokensOut = usage?.outputTokens,
                         cacheReadTokens = usage?.cacheReadTokens,
                         cacheWriteTokens = usage?.cacheWriteTokens,
+                        reasoningTokens = usage?.reasoningTokens,
+                        ttftMs = usage?.ttftMs,
                         durationMs = usage?.durationMs,
                         cost = usage?.cost,
                         premiumRequests = usage?.premiumRequests,
+                        seqStart = s.seqStart,
+                        seqEnd = s.seqEnd,
+                        toolCalls = s.toolCalls,
+                        toolErrors = s.toolErrors,
+                        model = s.model,
                     )
                 },
                 phase = UiPhase.Ready,

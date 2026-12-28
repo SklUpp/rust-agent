@@ -8,6 +8,7 @@ import dev.aragent.core.chatui.ChatTurnSummary
 import dev.aragent.core.chatui.ToolRun
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -321,7 +322,7 @@ internal fun snapshotToolRun(item: TimelineItem.Tool): ToolRun? {
             durationMs = item.durationMs,
             editContextBefore = item.editContextBefore.orEmpty(),
             editContextAfter = item.editContextAfter.orEmpty(),
-            detailsJson = (item.details as? JsonObject)?.toString().orEmpty(),
+            detailsJson = item.details?.takeIf { it !is JsonNull }?.toString().orEmpty(),
             errorCode = item.error?.code?.name.orEmpty(),
         )
     } else {
@@ -890,56 +891,65 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
             is ChatTimelineItem.BashResult -> Unit
         }
     }
-    if (!hasAssistant && startedAt == null && finishedAt == null) return null
-    val outcome = backend?.let { summary ->
-        when (summary.status) {
-            "completed" -> ChatTurnOutcome.Completed
-            "failed" -> ChatTurnOutcome.Failed
-            "cancelled" -> ChatTurnOutcome.Cancelled
-            "interrupted" -> ChatTurnOutcome.Interrupted
-            else -> null
-        }
-    } ?: when {
-        hasFailed -> ChatTurnOutcome.Failed
-        hasInterrupted -> ChatTurnOutcome.Interrupted
-        hasCancelled -> ChatTurnOutcome.Cancelled
-        else -> ChatTurnOutcome.Completed
+    // Engine TurnSummary is authoritative whenever present and settled
+    // (status != "open"): timestamps, status outcome and usage are used
+    // verbatim — no local max() — because the engine folds the same
+    // journal including synthetic/compaction rows, and a snapshot-time
+    // partial must not be blended with a differently-scoped local sum.
+    // Only `hasAssistant` stays local (derived from projected bubbles).
+    val engine = backend?.takeIf { it.status != "open" }
+    return when {
+        engine != null -> ChatTurnSummary(
+            startedAt = engine.startedAt,
+            finishedAt = engine.finishedAt,
+            hasAssistant = hasAssistant,
+            tokensIn = engine.tokensIn,
+            tokensOut = engine.tokensOut,
+            cacheRead = engine.cacheReadTokens,
+            cacheWrite = engine.cacheWriteTokens,
+            requestDurationMs = engine.durationMs,
+            cost = engine.cost,
+            premiumRequests = engine.premiumRequests,
+            outcome = outcomeForStatus(engine.status)
+                ?: localOutcome(hasFailed, hasInterrupted, hasCancelled),
+        )
+        // Legacy fallback (no engine summary, or an unsettled "open" row):
+        // derive everything from the projected timeline.
+        !hasAssistant && startedAt == null && finishedAt == null -> null
+        else -> ChatTurnSummary(
+            startedAt = startedAt,
+            finishedAt = finishedAt,
+            hasAssistant = hasAssistant,
+            tokensIn = tokensIn,
+            tokensOut = tokensOut,
+            cacheRead = cacheRead,
+            cacheWrite = cacheWrite,
+            requestDurationMs = requestDurationMs,
+            cost = cost,
+            premiumRequests = premiumRequests,
+            outcome = localOutcome(hasFailed, hasInterrupted, hasCancelled),
+        )
     }
-    // Backend snapshot is a snapshot-time fold (not refreshed on
-    // turn.finished): a turn open at fetch time can carry partial
-    // values while the local sum has the fuller count. Zero backend
-    // values still never override local sums; otherwise each numeric
-    // field takes max(backend positive, local) and stays null when
-    // neither reported. Timestamps keep backend-first (0 is already
-    // an invalid timestamp handled by the local min/max above).
-    return ChatTurnSummary(
-        startedAt = backend?.startedAt ?: startedAt,
-        finishedAt = backend?.finishedAt ?: finishedAt,
-        hasAssistant = hasAssistant,
-        tokensIn = maxPositiveLong(backend?.tokensIn, tokensIn),
-        tokensOut = maxPositiveLong(backend?.tokensOut, tokensOut),
-        cacheRead = maxPositiveLong(backend?.cacheReadTokens, cacheRead),
-        cacheWrite = maxPositiveLong(backend?.cacheWriteTokens, cacheWrite),
-        requestDurationMs = maxPositiveLong(backend?.durationMs, requestDurationMs),
-        cost = maxPositiveDouble(backend?.cost, cost),
-        premiumRequests = maxPositiveLong(backend?.premiumRequests, premiumRequests),
-        outcome = outcome,
-    )
 }
 
-private fun maxPositiveLong(backend: Long?, local: Long?): Long? =
-    if (backend != null && backend > 0L) {
-        if (local == null) backend else maxOf(backend, local)
-    } else {
-        local
-    }
+private fun outcomeForStatus(status: String): ChatTurnOutcome? = when (status) {
+    "completed" -> ChatTurnOutcome.Completed
+    "failed" -> ChatTurnOutcome.Failed
+    "cancelled" -> ChatTurnOutcome.Cancelled
+    "interrupted" -> ChatTurnOutcome.Interrupted
+    else -> null
+}
 
-private fun maxPositiveDouble(backend: Double?, local: Double?): Double? =
-    if (backend != null && backend > 0.0) {
-        if (local == null) backend else maxOf(backend, local)
-    } else {
-        local
-    }
+private fun localOutcome(
+    hasFailed: Boolean,
+    hasInterrupted: Boolean,
+    hasCancelled: Boolean,
+): ChatTurnOutcome = when {
+    hasFailed -> ChatTurnOutcome.Failed
+    hasInterrupted -> ChatTurnOutcome.Interrupted
+    hasCancelled -> ChatTurnOutcome.Cancelled
+    else -> ChatTurnOutcome.Completed
+}
 
 private fun ChatMessage.isAssistantTurnMessage(): Boolean =
     role != "user" && role != "status" && role != "cancel" && role != "compaction"

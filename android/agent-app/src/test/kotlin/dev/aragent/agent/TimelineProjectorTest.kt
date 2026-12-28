@@ -2,6 +2,7 @@ package dev.aragent.agent
 
 import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatTimelineItem
+import dev.aragent.core.chatui.ChatTurnOutcome
 import dev.aragent.core.chatui.ToolRun
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -209,7 +210,7 @@ class TimelineProjectorTest {
     )
 
     @Test
-    fun backendZeroTokenFieldsFallBackToLiveLocalSums() {
+    fun backendZeroTokenFieldsAreUsedVerbatim() {
         val rows = buildTimelineRows(
             timeline = turnWithAssistantTokens(),
             running = false,
@@ -223,13 +224,13 @@ class TimelineProjectorTest {
             ),
         )
         val summary = rows.filterIsInstance<TimelineRow.TurnFooter>().single().summary
-        assertEquals(100L, summary.tokensIn)
-        assertEquals(20L, summary.tokensOut)
-        assertEquals(30L, summary.cacheRead)
-        assertEquals(5L, summary.cacheWrite)
-        assertEquals(40L, summary.requestDurationMs)
-        assertEquals(0.5, summary.cost!!, 0.001)
-        assertEquals(2L, summary.premiumRequests)
+        assertEquals(0L, summary.tokensIn)
+        assertEquals(0L, summary.tokensOut)
+        assertEquals(0L, summary.cacheRead)
+        assertEquals(0L, summary.cacheWrite)
+        assertEquals(0L, summary.requestDurationMs)
+        assertEquals(0.0, summary.cost!!, 0.001)
+        assertEquals(0L, summary.premiumRequests)
     }
 
     @Test
@@ -276,5 +277,61 @@ class TimelineProjectorTest {
         assertNull(summary.cacheRead)
         assertNull(summary.cacheWrite)
         assertNull(summary.cost)
+    }
+
+    @Test
+    fun backendTimestampsAndOutcomeAreAuthoritativeVerbatim() {
+        val rows = buildTimelineRows(
+            timeline = turnWithAssistantTokens(),
+            running = false,
+            summaries = listOf(
+                UiTurnSummary(
+                    turnId = "turn-1", status = "failed",
+                    startedAt = 5L, finishedAt = 9_000L,
+                ),
+            ),
+        )
+        val summary = rows.filterIsInstance<TimelineRow.TurnFooter>().single().summary
+        assertEquals(5L, summary.startedAt)
+        assertEquals(9_000L, summary.finishedAt)
+        assertEquals(ChatTurnOutcome.Failed, summary.outcome)
+        // hasAssistant remains local-only.
+        assertTrue(summary.hasAssistant)
+    }
+
+    @Test
+    fun backendAbsentFallsBackToLocalSums() {
+        val rows = buildTimelineRows(
+            timeline = turnWithAssistantTokens(),
+            running = false,
+            summaries = emptyList(),
+        )
+        val summary = rows.filterIsInstance<TimelineRow.TurnFooter>().single().summary
+        assertEquals(100L, summary.tokensIn)
+        assertEquals(20L, summary.tokensOut)
+        assertEquals(30L, summary.cacheRead)
+        assertEquals(5L, summary.cacheWrite)
+        assertEquals(40L, summary.requestDurationMs)
+        assertEquals(0.5, summary.cost!!, 0.001)
+        assertEquals(2L, summary.premiumRequests)
+        assertEquals(ChatTurnOutcome.Completed, summary.outcome)
+    }
+
+    @Test
+    fun openBackendSummaryFallsBackToLocalSums() {
+        val rows = buildTimelineRows(
+            timeline = turnWithAssistantTokens(),
+            running = false,
+            summaries = listOf(
+                UiTurnSummary(
+                    turnId = "turn-1", status = "open",
+                    tokensIn = 999L, tokensOut = 888L,
+                ),
+            ),
+        )
+        val summary = rows.filterIsInstance<TimelineRow.TurnFooter>().single().summary
+        assertEquals(100L, summary.tokensIn)
+        assertEquals(20L, summary.tokensOut)
+        assertEquals(ChatTurnOutcome.Completed, summary.outcome)
     }
 }

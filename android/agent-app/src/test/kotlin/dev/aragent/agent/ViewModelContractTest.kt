@@ -3,6 +3,8 @@ package dev.aragent.agent
 import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatTimelineItem
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -98,6 +100,48 @@ class ViewModelContractTest {
             ),
         )
         assertNull(dropped)
+    }
+
+    // Pins snapshotToolRun details passthrough for every non-null
+    // JsonElement (object, array, primitive); only JsonNull/absent
+    // collapse to the empty string.
+    @Test
+    fun finishedSnapshotToolRowPreservesNonObjectDetailsVerbatim() {
+        val arrayDetails = snapshotToolRun(
+            TimelineItem.Tool(
+                seq = 1, ts = 10, turnId = "t", callId = "c4", name = "bash",
+                ok = true, finished = true,
+                details = Json.parseToJsonElement("""[{"a":1}]"""),
+            ),
+        )
+        assertEquals("""[{"a":1}]""", arrayDetails!!.detailsJson)
+
+        val primitiveDetails = snapshotToolRun(
+            TimelineItem.Tool(
+                seq = 1, ts = 10, turnId = "t", callId = "c5", name = "bash",
+                ok = true, finished = true,
+                details = JsonPrimitive("raw"),
+            ),
+        )
+        assertEquals("\"raw\"", primitiveDetails!!.detailsJson)
+
+        val objectDetails = snapshotToolRun(
+            TimelineItem.Tool(
+                seq = 1, ts = 10, turnId = "t", callId = "c6", name = "bash",
+                ok = true, finished = true,
+                details = obj("""{"x":1}"""),
+            ),
+        )
+        assertEquals("""{"x":1}""", objectDetails!!.detailsJson)
+
+        val nullDetails = snapshotToolRun(
+            TimelineItem.Tool(
+                seq = 1, ts = 10, turnId = "t", callId = "c7", name = "bash",
+                ok = true, finished = true,
+                details = JsonNull,
+            ),
+        )
+        assertEquals("", nullDetails!!.detailsJson)
     }
 
     // Fixture 2 — assistant.delta without an existing message id.
