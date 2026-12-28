@@ -11,7 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 /**
- * Drawn metadata separator (1dp x 10dp hairline with 6dp horizontal air)
+ * Drawn metadata separator (1dp x 10dp hairline with 7dp horizontal air, package 9)
  * replacing text dots (`·` / `•`) between plain text meta groups.
  */
 @Suppress("FunctionNaming")
@@ -19,7 +19,7 @@ import androidx.compose.ui.unit.dp
 fun MetaDivider(modifier: Modifier = Modifier) {
     Box(
         modifier
-            .padding(horizontal = 6.dp)
+            .padding(horizontal = 7.dp)
             .width(1.dp)
             .height(10.dp)
             .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)),

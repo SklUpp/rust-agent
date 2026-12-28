@@ -21,11 +21,11 @@ class BlockContainersTest {
 
     @Test
     fun outputShapeRoundsAllFourCornersAt8dp() {
-        assertEquals(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), BlockOutputShape)
-        assertEquals(androidx.compose.foundation.shape.CornerSize(8.dp), BlockOutputShape.topStart)
-        assertEquals(androidx.compose.foundation.shape.CornerSize(8.dp), BlockOutputShape.topEnd)
-        assertEquals(androidx.compose.foundation.shape.CornerSize(8.dp), BlockOutputShape.bottomStart)
-        assertEquals(androidx.compose.foundation.shape.CornerSize(8.dp), BlockOutputShape.bottomEnd)
+        assertEquals(androidx.compose.foundation.shape.RoundedCornerShape(6.dp), BlockOutputShape)
+        assertEquals(androidx.compose.foundation.shape.CornerSize(6.dp), BlockOutputShape.topStart)
+        assertEquals(androidx.compose.foundation.shape.CornerSize(6.dp), BlockOutputShape.topEnd)
+        assertEquals(androidx.compose.foundation.shape.CornerSize(6.dp), BlockOutputShape.bottomStart)
+        assertEquals(androidx.compose.foundation.shape.CornerSize(6.dp), BlockOutputShape.bottomEnd)
     }
 
     @Test

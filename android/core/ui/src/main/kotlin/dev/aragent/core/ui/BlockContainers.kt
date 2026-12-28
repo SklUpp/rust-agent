@@ -78,7 +78,7 @@ private val BlockFadeHeight = 24.dp
 /** All four corners of an expanded Output/Diff container round at
  *  8dp (2026-12-27 polish decision); symmetric slot padding lives
  *  in the caller's `contentPadding` (10dp horizontal / 8dp vertical). */
-val BlockOutputShape: RoundedCornerShape = RoundedCornerShape(8.dp)
+val BlockOutputShape: RoundedCornerShape = RoundedCornerShape(6.dp)
 
 /** Which clipped edges of a scroll body need a soft fade: top while
  *  scrolled away from the start, bottom while content remains below.

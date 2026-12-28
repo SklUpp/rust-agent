@@ -588,10 +588,11 @@ fun CodeBlockCard(
     val colorScheme = MaterialTheme.colorScheme
     val highlightPalette = remember(colorScheme) {
         CodeHighlightPalette(
-            keyword = colorScheme.primary,
-            string = colorScheme.tertiary,
+            // Package 9 (owner): chat code monochrome.
+            keyword = colorScheme.onSurface,
+            string = colorScheme.onSurface,
             comment = colorScheme.onSurfaceVariant,
-            number = colorScheme.secondary,
+            number = colorScheme.onSurface,
         )
     }
     val highlightedCode = remember(code, language, highlightPalette) {
