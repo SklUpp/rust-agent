@@ -606,7 +606,7 @@ mod tests {
 	fn errors_are_exact_and_never_leak_host_paths() {
 		let base = temp_base("errors");
 		let sessions = base.join("sessions");
-		let store = FsArtifactStore::new(sessions);
+		let store = FsArtifactStore::new(sessions.clone());
 		let rt = runtime();
 		let (_tx, cancel) = cancel();
 		let leak = base.to_string_lossy().into_owned();
@@ -648,11 +648,10 @@ mod tests {
 		let sessions = base.join("sessions");
 		let store = FsArtifactStore::new(sessions);
 		let rt = runtime();
+		let (cancelled_tx, cancelled) = cancel();
 		let (tx, cancel) = cancel();
 		rt.block_on(store.put("s1", b"ok\n", &ArtifactMeta::text(), cancel.clone()))
 			.expect("put");
-
-		let (cancelled_tx, cancelled) = cancel();
 		let _ = cancelled_tx.send(true);
 		let error = rt
 			.block_on(store.put("s1", b"x", &ArtifactMeta::text(), cancelled.clone()))
@@ -684,7 +683,7 @@ mod tests {
 			.expect_err("unbounded raw");
 		assert!(error.message.contains("Unbounded raw read blocked"), "{}", error.message);
 		assert!(error.message.contains(":raw:1-3000"), "{}", error.message);
-		assert!(!error.message.contains(&base.to_string_lossy()), "{}", error.message);
+		assert!(!error.message.contains(&*base.to_string_lossy()), "{}", error.message);
 		let _ = tx.send(true);
 		let _ = fs::remove_dir_all(&base);
 	}

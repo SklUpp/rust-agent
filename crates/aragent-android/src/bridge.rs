@@ -810,7 +810,7 @@ impl Bridge {
 		let manager = Arc::new(WorkspaceManager::new(
 			PathBuf::from(&workspace_dir),
 			PathBuf::from(&sessions_dir),
-			user_context_dir,
+			user_context_dir.clone(),
 			config.max_output_bytes,
 			profile.max_cached_workspaces,
 		)?);
