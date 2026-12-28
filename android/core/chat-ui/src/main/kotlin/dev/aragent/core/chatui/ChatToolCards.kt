@@ -1089,7 +1089,7 @@ private fun FullTextSection(
         )
         .combinedClickable(
             interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-            indication = androidx.compose.foundation.LocalIndication.current,
+            onClick = {},
             onLongClick = {
                 onCopy()
                 showHint = true
