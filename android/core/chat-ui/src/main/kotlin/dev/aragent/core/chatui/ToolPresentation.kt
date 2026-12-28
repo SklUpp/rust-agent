@@ -1412,11 +1412,24 @@ internal fun headerPartsPresentation(
                 pattern != null && path != null -> "$pattern in $path"
                 else -> pattern ?: path
             }
-            // Frozen PR-L/PR-D QA decision: ast_grep header stays ONE
-            // pattern-in-path token; engine details totalMatches/
-            // matchesReturned/limitReached never add a count segment here.
+            // Package 4 (owner): ast_grep thaws the frozen QA rule —
+            // skip/limit details join slot3 as Meta tokens next to the
+            // pattern-in-path Value token (mockup .out-warn source).
+            val skipped = detailsRoot?.longFieldOf("skippedUnreadable", "skipped_unreadable")
+                ?.toInt()?.takeIf { it > 0 }
+            val limitReached = detailsRoot?.anyBoolFieldOf(
+                "limitReached", "limit_reached", "outputTruncated", "output_truncated", "truncated",
+            ) == true
             namedTokens(
-                listOfNotNull(combined?.let { HeaderToken(it, HeaderTokenKind.Value) }),
+                listOfNotNull(
+                    combined?.let { HeaderToken(it, HeaderTokenKind.Value) },
+                    skipped?.let { HeaderToken(grepSkippedLabel(it), HeaderTokenKind.Meta) },
+                    if (limitReached) {
+                        HeaderToken(grepSkippedLabel(0).substringBefore(" "), HeaderTokenKind.Meta)
+                    } else {
+                        null
+                    },
+                ),
             )
         }
         "bash", "shell" -> named(

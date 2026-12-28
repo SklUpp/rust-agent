@@ -363,8 +363,16 @@ internal fun collapsedEditFilesAfter(
     expanded: Boolean,
 ): Set<String> = if (expanded) current - path else current + path
 
-/** ast_grep `meta:` trailer lines keep their two-space indent in
- *  the trailer; match after leading spaces so they render muted. */
+/** Glob truncation warn line (mockup `.out-warn`): shown under the path
+ *  stream when the engine reported truncation/skipped files. */
+internal fun globWarnLine(presentation: ToolPresentation): String? {
+    val text = presentation.primaryText
+    val truncated = presentation.detailsFailed ||
+        text.contains("truncated", ignoreCase = true)
+    val shown = splitVerbatimLines(text).count { it.isNotBlank() }
+    return if (truncated && shown > 0) "⚠ truncated — showing $shown" else null
+}
+
 internal fun isGrepMetaLine(line: String): Boolean =
     line.trimStart().startsWith("meta:")
 
@@ -2393,13 +2401,29 @@ fun ToolExecutionCard(
                         onViewerClick = { writeFullContent = content },
                         stateKey = tool.id,
                     ) {
-                        Text(
-                            text = content,
-                            style = AragentMono.label,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            softWrap = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        val writeLines = remember(content) { splitVerbatimLines(content) }
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            writeLines.forEachIndexed { index, line ->
+                                Row(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = (index + 1).toString(),
+                                        style = AragentMono.label,
+                                        color = syntax.gutter,
+                                        softWrap = false,
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier.width(LocalAragentDimensTokens.current.iconLg * 2),
+                                    )
+                                    Spacer(modifier = Modifier.width(LocalAragentSpacingTokens.current.dense))
+                                    Text(
+                                        text = line.ifEmpty { " " },
+                                        style = AragentMono.label,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        softWrap = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 webSources.isNotEmpty() -> {
@@ -2455,13 +2479,27 @@ fun ToolExecutionCard(
                         onViewerClick = { showOutputFull = true },
                         stateKey = tool.id,
                     ) {
-                        Text(
-                            text = presentation.primaryText,
-                            style = AragentMono.label,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            softWrap = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = presentation.primaryText,
+                                style = AragentMono.label,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                softWrap = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            globWarnLine(presentation)?.let { warn ->
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                Text(
+                                    text = warn,
+                                    style = AragentMono.label.copy(fontStyle = FontStyle.Italic),
+                                    color = LocalStatusColors.current.warning,
+                                    softWrap = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = LocalAragentSpacingTokens.current.xs),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -3074,18 +3112,42 @@ private fun GrepGroupsView(
     }
     var renderedMatches = 0
     Column(modifier = Modifier.fillMaxWidth()) {
-        groups.forEach { group ->
-            if (renderedMatches >= TOOL_INLINE_MATCH_CAP) return@forEach
-            if (!shouldHideGrepGroupHeader(groups.size, group.file, searchPath)) {
-                Text(
-                    text = "${group.file} (${group.matches.size})",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = semiBold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+        groups.forEachIndexed { groupIndex, group ->
+            if (renderedMatches >= TOOL_INLINE_MATCH_CAP) return@forEachIndexed
+            val hideHeader = shouldHideGrepGroupHeader(groups.size, group.file, searchPath)
+            var groupOpen by remember(group.file, groupIndex == 0) { mutableStateOf(groupIndex == 0 || hideHeader) }
+            if (!hideHeader) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .clickable { groupOpen = !groupOpen }
+                        .padding(
+                            horizontal = LocalAragentSpacingTokens.current.sm,
+                            vertical = LocalAragentSpacingTokens.current.xs,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                ) {
+                    Icon(
+                        imageVector = AragentIcons.Outlined.MatchRing,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                    )
+                    Text(
+                        text = "${group.file} (${group.matches.size})",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = semiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ChevronGlyph(expanded = groupOpen)
+                }
             }
+            if (!groupOpen) return@forEachIndexed
             group.matches.forEach { match ->
                 if (renderedMatches >= TOOL_INLINE_MATCH_CAP) return@forEach
                 renderedMatches++
@@ -3372,13 +3434,7 @@ private fun DiffLinesView(
     val rows = remember(lines, foldContext, gapSnapshot) {
         if (foldContext) diffDisplayRows(lines, gapSnapshot) else lines.mapIndexed { index, line -> DiffDisplayRow.Line(line, index) }
     }
-    val expandGap: (Int) -> Unit = { index ->
-        if (onGapExpanded != null) {
-            onGapExpanded(index)
-        } else {
-            internalGaps[index] = (internalGaps[index] ?: 0) + DIFF_GAP_EXPAND_STEP
-        }
-    }
+    // Gap rows are static (package 4): no expand handler wired.
     val gutterDigits = remember(lines, lineNumbers) { diffGutterDigits(lines, lineNumbers) }
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
@@ -3404,21 +3460,17 @@ private fun DiffLinesView(
         rows.forEach { row ->
             when (row) {
                 is DiffDisplayRow.Gap -> {
+                    // Package 4 (owner): static ellipsis marker like the
+                    // mockup — the fold gap is not tappable text.
                     Row(
-                        // Conditional fill like Line rows: inside a
-                        // horizontal-scroll row an unconditional
-                        // fillMaxWidth would measure against infinite
-                        // width.
                         modifier = Modifier
                             .then(if (softWrap) Modifier.fillMaxWidth() else Modifier)
-                            .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
-                            .padding(horizontal = spacing.sm)
-                            .clickable { expandGap(row.gapIndex) },
+                            .padding(horizontal = spacing.sm, vertical = spacing.dense),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(modifier = Modifier.width(codeColumnStart))
                         Text(
-                            text = stringResource(R.string.diff_hidden_lines, row.hidden),
+                            text = "···",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             softWrap = false,
