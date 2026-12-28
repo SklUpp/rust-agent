@@ -58,7 +58,8 @@ class ChatUiMachinesTest {
             output = "content",
             running = false,
         )
-        assertEquals("Read src/Foo.kt 1L", buildToolPresentation(tool).header)
+        // Package 4: no NL meta segment in the read header.
+        assertEquals("Read src/Foo.kt", buildToolPresentation(tool).header)
     }
 
     @Test

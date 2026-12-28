@@ -1114,14 +1114,16 @@ class ToolPresentationTest {
 
     @Test
     fun astGrepHeaderStaysOneTokenEvenWithDetailsCounts() {
+        // Package 4 (owner): frozen QA rule thawed — limitReached joins
+        // slot3 as a Meta token (label word dropped -> "0").
         val p = presentation(
             "ast_grep",
             """{"pat":"x","path":"src"}""",
             output = "*1|hit",
             detailsJson = """{"totalMatches":12,"matchesReturned":5,"limitReached":true}""",
         )
-        assertEquals(listOf("x in src"), p.headerSegments)
-        assertEquals("AST grep x in src", p.header)
+        assertEquals(listOf("x in src", "0"), p.headerSegments)
+        assertEquals("AST grep x in src 0", p.header)
     }
 
     @Test
@@ -1890,11 +1892,11 @@ class ToolPresentationTest {
         assertEquals(listOf("src/Foo.kt"), edit.headerSegments)
         assertEquals(" ", edit.headerFirstJoiner)
         assertEquals("Edit src/Foo.kt +1/-1", edit.header)
-        // read single: path + line count; multi: [doc] N
+        // read single: path only (no NL meta, package 4); multi: [doc] N
         val read1 = presentation("read", """{"path":"src/Foo.kt"}""", output = "content")
         assertEquals("Read", read1.headerName)
-        assertEquals(listOf("src/Foo.kt", "1L"), read1.headerSegments)
-        assertEquals("Read src/Foo.kt 1L", read1.header)
+        assertEquals(listOf("src/Foo.kt"), read1.headerSegments)
+        assertEquals("Read src/Foo.kt", read1.header)
         val read2 = presentation("read", """{"files":["a.kt","b.kt"]}""", output = "content")
         assertEquals(listOf("[doc] 2"), read2.headerSegments)
         // glob: target in slot 2, count in slot 3

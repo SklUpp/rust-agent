@@ -89,9 +89,9 @@ class ChatTurnFooterMetricsTest {
 
     @Test
     fun collapsedKeysEmptyWithoutAssistantEvenWithCache() {
-        // Package 6 (owner): no hasAssistant gate — cache still shows.
+        // Package 6 (owner): no hasAssistant gate — token+cache show.
         val keys = turnFooterCollapsedSegmentKeys(summary(cacheRead = 512L, hasAssistant = false))
-        assertEquals(listOf("cache"), keys)
+        assertEquals(listOf("in", "out", "cache"), keys)
     }
 
     // ---- single-line long metrics: cache sits between ↓ and rate ----

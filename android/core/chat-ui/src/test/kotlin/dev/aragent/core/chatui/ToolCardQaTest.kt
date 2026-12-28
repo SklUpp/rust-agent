@@ -146,8 +146,10 @@ class ToolCardQaTest {
             output = "a\nb",
             detailsJson = """{"notes":["heads up"]}""",
         )
-        assertEquals(listOf("src/Foo.kt", "2L"), p.headerSegments)
-        assertEquals("Read src/Foo.kt 2L", p.header)
+        // Package 4: range rides the target (offset 5 limit 2 -> 5-6);
+        // no NL meta segment.
+        assertEquals(listOf("src/Foo.kt:5-6"), p.headerSegments)
+        assertEquals("Read src/Foo.kt:5-6", p.header)
         assertEquals(emptyList<String>(), p.detailsFacts)
         assertEquals(emptyList<String>(), p.factsLines)
     }
