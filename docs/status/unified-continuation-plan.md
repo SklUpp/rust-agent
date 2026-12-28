@@ -750,3 +750,13 @@ algorithms over `SessionActor`.
   D83 OFL/MIT) до зелёного CI и APK. Затем PR 4.0 (Phase 2,
   `ArtifactStore` + `OutputSink`, `AgentRole` + read-only `TaskTool`,
   Reuse-First Gate) as before.
+- PR-D (Visual Design System): CLOSED. Коммиты `619a9695`, `5e46cc4d`,
+  `67ddf0ce`, `eccced29`, `a81922de` (тема/мокап-лестница L0–L4,
+  Graphite, Inter/JetBrains Mono, MetaDivider, MIT FileIcons,
+  подсветка, markdown-ссылки http/https, detailsFactsOf,
+  FullTextDialog-вкладки, user bubble variant A по мокапу,
+  D83-аудит). Двойное ревью (`RevPrDFollowup` REQUEST-CHANGES →
+  PASS после фиксов). Зелёный CI `52300425423` (все джобы), APK
+  `~/apk/agent-a81922de/agent-app-release.apk` (63,898,676 bytes,
+  sha256 `7fa198f60dc0482e2d4329be377d9fda0edd3f46934988ee873756e96e417ff5`,
+  `sha256sum -c` OK). Открыт только Q-GREP-ICON — follow-up.

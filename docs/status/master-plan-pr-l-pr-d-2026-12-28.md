@@ -190,3 +190,13 @@ domain: android
   webSourceDomain lowercase + scheme-less guard; webSourcesOf http(s)-only;
   токенизатор: Python `'''` и `$#`/`${#` не-комментарий. Nested template
   literals JS — косметика подсветки, оставлено как есть.
+
+## Закрытие PR-D (2026-12-28)
+
+Коммиты `619a9695..a81922de`; двойные ревью срезов D-A/D-B/D-C +
+`RevPrDFollowup` (REQUEST-CHANGES → исправлены → PASS); зелёный CI
+`52300425423` (все джобы); APK `~/apk/agent-a81922de/agent-app-release.apk`
+(63,898,676 bytes, sha256
+`7fa198f60dc0482e2d4329be377d9fda0edd3f46934988ee873756e96e417ff5`,
+`sha256sum -c` OK). Дальше — PR 4.0 (Phase 2); Q-GREP-ICON остаётся
+follow-up.
