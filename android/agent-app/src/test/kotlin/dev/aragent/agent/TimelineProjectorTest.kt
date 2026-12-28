@@ -297,6 +297,30 @@ class TimelineProjectorTest {
         assertEquals(ChatTurnOutcome.Failed, summary.outcome)
         // hasAssistant remains local-only.
         assertTrue(summary.hasAssistant)
+        // Settled backend with null usage stays null — no local-sum
+        // fallback merges in (sharpest verbatim case).
+        assertEquals(null, summary.tokensIn)
+        assertEquals(null, summary.tokensOut)
+    }
+
+    @Test
+    fun backendCancelledAndInterruptedStatusesMapVerbatim() {
+        fun outcomeOf(status: String): ChatTurnOutcome {
+            val rows = buildTimelineRows(
+                timeline = turnWithAssistantTokens(),
+                running = false,
+                summaries = listOf(
+                    UiTurnSummary(
+                        turnId = "turn-1", status = status,
+                        startedAt = 5L, finishedAt = 9_000L,
+                    ),
+                ),
+            )
+            return rows.filterIsInstance<TimelineRow.TurnFooter>().single().summary.outcome
+        }
+        assertEquals(ChatTurnOutcome.Cancelled, outcomeOf("cancelled"))
+        assertEquals(ChatTurnOutcome.Interrupted, outcomeOf("interrupted"))
+        assertEquals(ChatTurnOutcome.Completed, outcomeOf("completed"))
     }
 
     @Test

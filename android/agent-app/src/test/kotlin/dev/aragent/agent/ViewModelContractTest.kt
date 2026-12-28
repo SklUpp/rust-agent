@@ -142,6 +142,15 @@ class ViewModelContractTest {
             ),
         )
         assertEquals("", nullDetails!!.detailsJson)
+
+        val absentDetails = snapshotToolRun(
+            TimelineItem.Tool(
+                seq = 1, ts = 10, turnId = "t", callId = "c8", name = "bash",
+                ok = true, finished = true,
+                details = null,
+            ),
+        )
+        assertEquals("", absentDetails!!.detailsJson)
     }
 
     // Fixture 2 — assistant.delta without an existing message id.
