@@ -1,44 +1,84 @@
 package dev.aragent.agent
 
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 /*
- * Scroll policy for the reverse-layout chat feed, extracted from
- * composition so the stick/follow/jump decisions are pure, testable
+ * Scroll policy for the forward-layout chat feed, extracted from
+ * composition so the follow/jump decisions are pure, testable
  * functions. The screen only collects layout snapshots, feeds them
  * through these functions, and performs the resulting scroll calls.
  */
 
-/** One layout snapshot for jump-pill decisions (reverse layout):
- *  whether the newest item (index 0, visual bottom) is at all visible
- *  / fully visible, its distance past the viewport end, and the
- *  viewport height — all from `layoutInfo` in one pass. Field names
- *  keep "last item" = newest-row semantics post-inversion. */
-internal data class JumpSnapshot(
-    val isLastItemVisible: Boolean,
-    val isLastItemFullyVisible: Boolean,
-    val distanceFromBottomPx: Int,
+/** Follow machine state (design doc §2). [PINNED_FOLLOW] tracks the
+ *  newest end through content growth and viewport resizes; only real
+ *  user intent leaves it. */
+internal enum class FollowState {
+    PINNED_FOLLOW,
+    USER_INSPECTING,
+    USER_INTERACTING,
+}
+
+/**
+ * Pure follow-state transition (design doc §2). Growth, content size
+ * changes, and viewport height changes (IME/window resize) are system
+ * events and are deliberately NOT inputs here: they never unpin.
+ *
+ * - [explicitPin] (send, FAB tap, session open) always re-pins.
+ * - [interacting] (menu open / active interaction) parks the state in
+ *   [FollowState.USER_INTERACTING]; when interaction ends the previous
+ *   non-interacting state is restored, unless the list has since
+ *   reached the end or entered the stick band.
+ * - [gestureUp] leaves [FollowState.PINNED_FOLLOW] for inspection.
+ * - [atEnd] (!canScrollForward) and [stickEnter] (drag settled within
+ *   the stick band) re-pin an inspecting feed.
+ */
+internal fun resolveFollowState(
+    current: FollowState,
+    explicitPin: Boolean = false,
+    gestureUp: Boolean = false,
+    atEnd: Boolean = false,
+    interacting: Boolean = false,
+    stickEnter: Boolean = false,
+    previous: FollowState = FollowState.PINNED_FOLLOW,
+): FollowState {
+    if (explicitPin) return FollowState.PINNED_FOLLOW
+    if (interacting) return FollowState.USER_INTERACTING
+    if (current == FollowState.USER_INTERACTING) {
+        val restored = previous.takeIf { it != FollowState.USER_INTERACTING }
+            ?: FollowState.PINNED_FOLLOW
+        if (restored == FollowState.PINNED_FOLLOW) return FollowState.PINNED_FOLLOW
+        return if (atEnd || stickEnter) FollowState.PINNED_FOLLOW else restored
+    }
+    if (current == FollowState.PINNED_FOLLOW) {
+        return if (gestureUp) FollowState.USER_INSPECTING else FollowState.PINNED_FOLLOW
+    }
+    return if (atEnd || stickEnter) FollowState.PINNED_FOLLOW else FollowState.USER_INSPECTING
+}
+
+/** One layout snapshot for the follow machine and jump-pill decisions
+ *  (forward layout: chronological rows, newest last). */
+internal data class FeedLayoutSnapshot(
+    val totalItemsCount: Int,
+    /** Estimated distance from the viewport end to the content end
+     *  (partial bottom-row overflow plus unseen rows below). */
+    val distanceFromEndPx: Float,
+    val viewportEndOffset: Int,
     val viewportHeightPx: Int,
     val isScrollInProgress: Boolean = false,
     /** Captured inside the snapshotFlow (snapshot state): newest end
-     *  at emission time. Reading listState.canScrollBackward live at
-     *  collect time raced the layout pass (audit Req3 cause 3). */
+     *  at emission time. Forward layout: at the end = cannot scroll
+     *  forward toward the last item. */
     val atContentEnd: Boolean = false,
     /** Programmatic-scroll flag captured inside the snapshot: the
-     *  collector must not read it live after jump/send finally-blocks
-     *  already reset it (conflated emission race). */
+     *  collector must not read it live after programmatic finally
+     *  blocks already reset it (conflated emission race). */
     val isProgrammaticScroll: Boolean = false,
-    /** Index of the visually lowest laid-out visible item (-1 when
-     *  none); in reverse layout that is the minimum visible index.
-     *  The jump pill derives unseen-below from this snapshot state
-     *  instead of reading layoutInfo during composition: unseen rows
-     *  are indices below it. */
-    val bottomVisibleIndex: Int = -1,
     /** User-drag flag captured inside the snapshot: drives the
-     *  follow machine (drag clears follow) without reading live
-     *  interaction state at collect time. */
+     *  follow machine without reading live interaction state at
+     *  collect time. */
     val isDragged: Boolean = false,
 )
 
@@ -77,49 +117,44 @@ internal class ProgrammaticScrollGuard {
 }
 
 /**
- * Jump-to-latest pill visibility with hysteresis. Root cause of pill
- * jitter at the list end: the old predicate keyed on "last item any part
- * visible", which flaps frame-to-frame while a fast fling crosses the
- * viewport edge (visible -> hidden -> visible). Fix: key on the last
- * item being *fully* visible, hold the previous state while a scroll is
- * in progress, and use a lower hide threshold once shown (quarter
- * viewport) than the show threshold (full viewport).
+ * Jump-to-latest pill visibility (design doc §8): hidden while pinned
+ * at the end; shown once the feed is away from the end by more than
+ * [thresholdPx] (120dp at the call site), held steady while a scroll
+ * is in progress so a fast fling crossing the threshold does not flap
+ * the pill.
  */
 internal fun shouldShowJumpToLatest(
-    isLastItemFullyVisible: Boolean,
-    isLastItemVisible: Boolean,
-    distanceFromBottomPx: Int,
-    viewportHeightPx: Int,
+    followState: FollowState,
+    distanceFromEndPx: Float,
+    thresholdPx: Float,
     totalItemsCount: Int,
     isScrollInProgress: Boolean = false,
     previouslyShown: Boolean = false,
 ): Boolean {
-    if (viewportHeightPx <= 0 || totalItemsCount <= 0) return false
+    if (totalItemsCount <= 0 || thresholdPx <= 0f) return false
+    if (followState == FollowState.PINNED_FOLLOW) return false
     if (isScrollInProgress) return previouslyShown
-    if (isLastItemFullyVisible) return false
-    val distance = distanceFromBottomPx.coerceAtLeast(0)
-    val showThresholdPx = if (previouslyShown) viewportHeightPx / 4 else viewportHeightPx
-    return !isLastItemVisible || distance > showThresholdPx
+    return distanceFromEndPx > thresholdPx
 }
 
 /**
  * Gate for the data-revision follow snap (the revision effect in
  * the chat screen): snap to the newest end only on a real revision
- * change while following an active turn. Turn end
- * ([running] = false) never snaps — the dock hands its text back
- * to the feed card, and any idle-time revision change (late
- * summary, finalized-append sync) must leave the anchored viewport
- * alone instead of refocusing to the very bottom. Programmatic
- * scrolls never re-enter the snap.
+ * change while pinned and running. Turn end ([running] = false)
+ * never snaps — any idle-time revision change (late summary,
+ * finalized-append sync) must leave the anchored viewport alone
+ * instead of refocusing to the very bottom. Programmatic scrolls
+ * never re-enter the snap.
  */
 internal fun shouldSnapFollowOnRevision(
     prevRevision: Long?,
     newRevision: Long,
-    follow: Boolean,
+    followState: FollowState,
     running: Boolean,
     programmaticScroll: Boolean,
 ): Boolean =
-    prevRevision != null && prevRevision != newRevision && follow && running && !programmaticScroll
+    prevRevision != null && prevRevision != newRevision &&
+        followState == FollowState.PINNED_FOLLOW && running && !programmaticScroll
 
 /** Continuous fade peak for the composer scrim: 0 at the bottom,
  *  ramps to 1 over [fadePx] of distance-from-bottom. Drives the
@@ -131,39 +166,52 @@ internal fun scrimPeakAlphaFor(distancePx: Int, fadePx: Int, hasItems: Boolean):
     return t * t * (3f - 2f * t)
 }
 
-/** Estimated px still below the viewport (reverse layout): the
- *  partially visible bottom row's overflow past the viewport end
- *  plus unseen rows below it (indices smaller than the bottom-most
- *  visible index) at the average visible row height.
- *  Used as the `animateScrollBy` magnitude toward the newest end —
- *  the interpolation must run 0→distance, so a huge sentinel value
- *  would spend the whole scroll on the first frame. Overshoot
- *  clamps at the content end. */
+/** Forward-layout distance from the viewport end to the estimated
+ *  content end: the visible bottom edge past the viewport end (a
+ *  partially visible last row) plus estimated height of rows after
+ *  the last visible one. Zero means the content end sits at the
+ *  viewport end. */
+internal fun distanceFromEndPx(
+    viewportEndOffset: Int,
+    lastVisibleBottomPx: Int,
+    unseenBelowHeightPx: Float = 0f,
+): Float =
+    (lastVisibleBottomPx - viewportEndOffset).coerceAtLeast(0).toFloat() +
+        unseenBelowHeightPx.coerceAtLeast(0f)
+
+/** Estimated px from the viewport end to the content end in forward
+ *  layout: the partially visible last row's overflow plus unseen rows
+ *  after the last visible index at the average visible row height.
+ *  Used as distance for the pin effect, FAB threshold, and scrim. */
 internal fun remainingScrollEstimatePx(
-    listState: androidx.compose.foundation.lazy.LazyListState,
+    listState: LazyListState,
 ): Float {
     val info = listState.layoutInfo
-    val bottomVisible = info.visibleItemsInfo.firstOrNull() ?: return 0f
+    val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return 0f
     val avgSize = info.visibleItemsInfo.map { it.size }.average().toFloat().coerceAtLeast(1f)
     return remainingScrollEstimatePx(
-        bottomVisibleIndex = bottomVisible.index,
-        bottomVisibleSize = bottomVisible.size,
-        bottomVisibleOffset = bottomVisible.offset,
+        lastVisibleIndex = lastVisible.index,
+        lastVisibleSize = lastVisible.size,
+        lastVisibleOffset = lastVisible.offset,
         viewportEndOffset = info.viewportEndOffset,
+        totalItemsCount = info.totalItemsCount,
         avgVisibleSizePx = avgSize,
     )
 }
 
-/** Pure core of [remainingScrollEstimatePx]: partially visible bottom
- *  row overflow plus unseen rows below at the average visible height. */
+/** Pure core of [remainingScrollEstimatePx] (forward layout): last
+ *  visible row overflow plus rows after it at the average visible
+ *  height. */
 internal fun remainingScrollEstimatePx(
-    bottomVisibleIndex: Int,
-    bottomVisibleSize: Int,
-    bottomVisibleOffset: Int,
+    lastVisibleIndex: Int,
+    lastVisibleSize: Int,
+    lastVisibleOffset: Int,
     viewportEndOffset: Int,
+    totalItemsCount: Int,
     avgVisibleSizePx: Float,
 ): Float {
-    val partial = (bottomVisibleOffset + bottomVisibleSize - viewportEndOffset).coerceAtLeast(0)
-    val unseen = bottomVisibleIndex.coerceAtLeast(0)
+    if (lastVisibleIndex < 0) return 0f
+    val partial = (lastVisibleOffset + lastVisibleSize - viewportEndOffset).coerceAtLeast(0)
+    val unseen = (totalItemsCount - (lastVisibleIndex + 1)).coerceAtLeast(0)
     return partial + unseen * avgVisibleSizePx
 }

@@ -1,5 +1,6 @@
 package dev.aragent.agent
 
+import dev.aragent.core.chatui.ChatAttachment
 import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ToolRun
@@ -37,8 +38,12 @@ class RowsGroupingTest {
             ChatMessage(id = id, role = "assistant", text = "", thinking = thinking, streaming = streaming),
         )
 
-    private fun tool(id: String, name: String, running: Boolean = false) =
-        ChatTimelineItem.Tool(ToolRun(id = id, name = name, args = "{}", running = running))
+    private fun tool(
+        id: String,
+        name: String,
+        running: Boolean = false,
+        args: String = "{}",
+    ) = ChatTimelineItem.Tool(ToolRun(id = id, name = name, args = args, running = running))
 
     private fun headersOf(rows: List<TimelineRow>): List<TimelineRow.TurnDigestHeader> =
         rows.filterIsInstance<TimelineRow.TurnDigestHeader>()
@@ -388,4 +393,79 @@ class RowsGroupingTest {
         assertEquals("digest-header-todo1", headersOf(after).single().key)
     }
 
+    @Test
+    fun todoCoalescingKeepsExpansionAliveInDigestGroup() {
+        // todo1 expanded by user (expansion keyed by tool id / group
+        // turnKey); todo2 then grep land: the run becomes a digest
+        // whose turnKey is the FIRST tool id (todo1), the coalesced
+        // todo keeps id todo1, and visibleDigestRows with the existing
+        // expandedDigestKeys={todo1} stays expanded.
+        val before = buildTimelineRows(
+            listOf(user("u1"), tool("todo1", "todo")),
+            running = true,
+        )
+        assertEquals(listOf("todo1"), toolEntriesOf(before).map { it.key.removePrefix("tool-") })
+        val after = buildTimelineRows(
+            listOf(
+                user("u1"),
+                tool("todo1", "todo"),
+                tool("todo2", "todo", args = "{\"op\":\"view\"}"),
+                tool("g1", "grep"),
+            ),
+            running = true,
+        )
+        val header = headersOf(after).single()
+        assertEquals("todo1", header.turnKey)
+        assertEquals("digest-header-todo1", header.key)
+        val expandedKeys = setOf("todo1")
+        val afterExpanded = after.visibleDigestRows(expandedKeys)
+        assertEquals(
+            listOf("todo1", "g1"),
+            digestToolsOf(afterExpanded).map { it.tool.id },
+        )
+        assertEquals(
+            listOf("tool-todo1", "tool-g1"),
+            digestToolsOf(afterExpanded).map { it.key },
+        )
+        // Latest todo content wins while the first id stays anchored.
+        assertEquals(
+            "{\"op\":\"view\"}",
+            digestToolsOf(afterExpanded).single { it.tool.name == "todo" }.tool.args,
+        )
+    }
+
+    @Test
+    fun blankAssistantPlaceholderIsNotEmitted() {
+        val blank = ChatTimelineItem.Message(
+            ChatMessage(id = "blank", role = "assistant", text = ""),
+        )
+        val rows = buildTimelineRows(listOf(user("u1"), blank), running = true)
+        assertEquals(listOf("u1"), rows.filterIsInstance<TimelineRow.Entry>().map { it.key })
+        // Thinking-only assistant rows still emit (they carry signal).
+        val thinkingRows = buildTimelineRows(
+            listOf(user("u1"), blank, thinkingOnly("th1", "hmm")),
+            running = true,
+        )
+        val thinkingEntry = thinkingRows.filterIsInstance<TimelineRow.Entry>()
+            .single { it.key == "th1" }
+        assertEquals(listOf("hmm"), thinkingEntry.thinkingParts)
+        // Error-carrying and attachment-carrying blank assistants still
+        // render: they carry visible signal.
+        val errored = ChatTimelineItem.Message(
+            ChatMessage(id = "err", role = "assistant", text = "", errorMessage = "boom"),
+        )
+        val attached = ChatTimelineItem.Message(
+            ChatMessage(
+                id = "att",
+                role = "assistant",
+                text = "",
+                attachments = listOf(ChatAttachment(kind = "image", mime = "image/png")),
+            ),
+        )
+        val kept = buildTimelineRows(listOf(user("u1"), errored, attached), running = false)
+        assertEquals(
+            listOf("u1", "err", "att"),
+            kept.filterIsInstance<TimelineRow.Entry>().map { it.key },
+        )
+    }
 }

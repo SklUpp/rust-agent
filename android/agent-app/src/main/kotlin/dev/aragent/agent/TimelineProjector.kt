@@ -736,7 +736,7 @@ internal fun buildTimelineRows(
                     )
                 }
             }
-            if (i !in swallowed) {
+            if (i !in swallowed && !entry.isBlankAssistantEmission(merged[i].thinkingParts)) {
                 rows += TimelineRow.Entry(
                     entry,
                     isLastAssistantText = i == lastAssistantTextIndex,
@@ -755,6 +755,23 @@ internal fun buildTimelineRows(
         }
     }
     return rows
+}
+
+/**
+ * Assistant rows with no text, no thinking, no parts, no attachments,
+ * and no error carry nothing to render: skip them at emission so no
+ * empty gap appears between the digest and the next card. Entry
+ * indices and tool-run computation stay untouched (skip is emission
+ * only, like swallowed digest tools).
+ */
+private fun ChatTimelineItem.isBlankAssistantEmission(thinkingParts: List<String>): Boolean {
+    val message = (this as? ChatTimelineItem.Message)?.message ?: return false
+    return message.isAssistantTurnMessage() &&
+        message.text.isBlank() &&
+        message.thinking.isBlank() &&
+        thinkingParts.isEmpty() &&
+        message.attachments.isEmpty() &&
+        message.errorMessage == null
 }
 
 private fun isTodoToolEntry(entry: ChatTimelineItem): Boolean =
