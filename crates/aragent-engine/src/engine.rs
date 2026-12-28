@@ -472,6 +472,8 @@ pub(crate) struct SessionActor {
 	ask: Arc<dyn AskPort>,
 	web_search: Arc<dyn WebSearchPort>,
 	web_fetch: Arc<dyn WebFetchPort>,
+	memory: Arc<dyn MemoryPort>,
+	skills: Arc<std::sync::RwLock<crate::skills::SkillSnapshot>>,
 	/// Session-scoped spilled-output store (defaults to
 	/// [`UnavailableArtifactStore`]; `session.open` replaces it).
 	artifact_store: Arc<dyn ArtifactStore>,
@@ -597,6 +599,8 @@ impl SessionActor {
 			ask: Arc::new(UnavailableAskPort),
 			web_search: Arc::new(UnavailableWebSearchPort),
 			web_fetch: Arc::new(UnavailableWebFetchPort),
+			memory: Arc::new(UnavailableMemoryPort),
+			skills: Arc::new(std::sync::RwLock::new(crate::skills::SkillSnapshot::default())),
 			artifact_store: Arc::new(UnavailableArtifactStore),
 			internal_urls: Arc::new(InternalUrlRouter::new()),
 			eval_kernel: None,
@@ -1710,12 +1714,18 @@ impl SessionActor {
 		// per-step `before_model_call` hook below can revise the model
 		// for the request and its journaling, never retroactively for
 		// these blocks.
+		let skills_index = self
+			.skills
+			.read()
+			.map_or_else(|_| String::new(), |snapshot| snapshot.render_index());
 		let context_blocks = Self::build_context_blocks(
 			Arc::clone(&self.workspace),
 			&self.config,
 			&self.workspace_name,
 			&input.model,
 			&cancel,
+			&skills_index,
+			"",
 		)
 		.await;
 		let system_tokens: u64 = context_blocks
@@ -2207,6 +2217,7 @@ impl SessionActor {
 		ctx.ask = Arc::clone(&self.ask);
 		ctx.web_search = Arc::clone(&self.web_search);
 		ctx.web_fetch = Arc::clone(&self.web_fetch);
+		ctx.memory = Arc::clone(&self.memory);
 		ctx.artifact_store = Arc::clone(&self.artifact_store);
 		ctx.internal_urls = Arc::clone(&self.internal_urls);
 		ctx.eval_kernel = self.eval_kernel.clone();
@@ -2597,6 +2608,8 @@ pub struct AppHost {
 	ask:                Arc<dyn AskPort>,
 	web_search:         Arc<dyn WebSearchPort>,
 	web_fetch:          Arc<dyn WebFetchPort>,
+	memory:             Mutex<Option<Arc<dyn MemoryPort>>>,
+	skills:             Mutex<Option<Arc<std::sync::RwLock<crate::skills::SkillSnapshot>>>>,
 	artifact_store:     Mutex<Option<Arc<dyn ArtifactStore>>>,
 	internal_urls:      Mutex<Option<Arc<InternalUrlRouter>>>,
 	eval_kernel:        Mutex<Option<Arc<dyn EvalKernelPort>>>,
@@ -2670,6 +2683,8 @@ impl AppHost {
 			web_search,
 			web_fetch,
 			eval_kernel: Mutex::new(None),
+			memory: Mutex::new(None),
+			skills: Mutex::new(None),
 			git: Mutex::new(None),
 			artifact_store: Mutex::new(None),
 			internal_urls: Mutex::new(None),
@@ -2736,6 +2751,40 @@ impl AppHost {
 			.unwrap_or_else(|poison| poison.into_inner())
 			.clone();
 		configured.unwrap_or_else(|| Arc::new(UnavailableGitPort))
+	}
+
+	pub fn set_memory(&self, port: Arc<dyn MemoryPort>) {
+		*self
+			.memory
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner()) = Some(port);
+	}
+
+	fn memory_port(&self) -> Arc<dyn MemoryPort> {
+		self
+			.memory
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.clone()
+			.unwrap_or_else(|| Arc::new(UnavailableMemoryPort))
+	}
+
+	/// Install the session-skill snapshot handle (host-discovered; actors
+	/// opened afterwards share the handle so a host refresh is visible on
+	/// the next turn).
+	pub fn set_skills(&self, skills: Arc<std::sync::RwLock<crate::skills::SkillSnapshot>>) {
+		*self
+			.skills
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner()) = skills;
+	}
+
+	fn skills_snapshot(&self) -> Arc<std::sync::RwLock<crate::skills::SkillSnapshot>> {
+		self
+			.skills
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.clone()
 	}
 
 	/// Install (or clear) the fallback artifact store used when a session is
@@ -3424,6 +3473,8 @@ impl AppHost {
 		actor.ask = self.ask.clone();
 		actor.web_search = self.web_search.clone();
 		actor.web_fetch = self.web_fetch.clone();
+		actor.memory = self.memory_port();
+		actor.skills = self.skills_snapshot();
 		actor.artifact_store = artifact_store;
 		actor.internal_urls = internal_urls;
 		actor.eval_kernel = eval_kernel;
@@ -8993,6 +9044,8 @@ mod tests {
 			&actor.workspace_name,
 			"m1",
 			&cancel_rx,
+			"",
+			"",
 		)
 		.await;
 		assert_eq!(blocks.len(), 1, "blank base prompt yields workspace block only: {blocks:?}");
@@ -9022,6 +9075,8 @@ mod tests {
 			&actor.workspace_name,
 			"m",
 			&cancel_rx,
+			"",
+			"",
 		)
 		.await;
 		let block = blocks.last().expect("workspace block");
@@ -9048,6 +9103,8 @@ mod tests {
 			&actor.workspace_name,
 			"m",
 			&cancel_rx,
+			"",
+			"",
 		)
 		.await;
 		let block = blocks.last().expect("workspace block");
@@ -9080,6 +9137,8 @@ mod tests {
 			&actor.workspace_name,
 			"m",
 			&cancel_rx,
+			"",
+			"",
 		)
 		.await;
 		let block = blocks.last().expect("workspace block");

@@ -1,0 +1,589 @@
+//! Skill metadata, prompt index rendering, and `skill://` resolution.
+//!
+//! Discovery is a host responsibility: the narrowed two-root scanner
+//! (workspace ancestors `.omp/skills/**/SKILL.md` plus
+//! `<configDir>/skills/**/SKILL.md`, no third-party cascade) lives in the
+//! Android host and builds a [`SkillSnapshot`] per session. This module owns
+//! the portable pieces cloned without the legacy closure: the minimal
+//! frontmatter parser (`name`, `description`, `hide`/`disableModelInvocation`,
+//! `enabled`), the capped (`<= 4 KiB`) name+description prompt index, and
+//! lazy `skill://` reads with canonical containment and fixed, host-path-free
+//! error strings.
+//!
+//! The donor anchors are `crates/aragent/src/skills.rs` (`split_frontmatter`,
+//! `parse_skill`, `open_skill`) and OMP TS `skills.ts` hide semantics: hidden
+//! skills stay out of the prompt listing but remain reachable through
+//! `skill://`.
+
+use std::{
+	collections::BTreeSet,
+	fs,
+	path::{Component, Path, PathBuf},
+};
+
+use crate::domain::{ApiError, ErrorCode, Result};
+
+/// Hard byte cap for the rendered skills index in one prompt.
+pub const SKILL_INDEX_MAX_BYTES: usize = 4 * 1024;
+
+/// Per-description byte cap inside the prompt index so one oversized
+/// description cannot crowd out every other skill.
+const MAX_INDEX_DESCRIPTION_BYTES: usize = 512;
+
+/// One discovered skill (metadata only; the body is read lazily through
+/// [`open_skill`] / [`SkillSnapshot::resolve_uri`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skill {
+	pub name:         String,
+	pub description:  String,
+	pub path:         PathBuf,
+	/// Prompt-hidden skill: excluded from the index, reachable via `skill://`.
+	pub hide:         bool,
+	/// Optional canonical plugin/container root the read must stay inside.
+	pub contain_root: Option<PathBuf>,
+	/// Canonical skills root the skill was discovered under.
+	pub root:         PathBuf,
+}
+
+impl Skill {
+	/// Directory containing `SKILL.md`.
+	#[must_use]
+	pub fn base_dir(&self) -> PathBuf {
+		self
+			.path
+			.parent()
+			.map_or_else(|| self.path.clone(), Path::to_path_buf)
+	}
+}
+
+/// Body text read on demand, frontmatter stripped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillContent {
+	pub name: String,
+	pub body: String,
+}
+
+/// Per-session skill snapshot. Never process-global: the host owns the
+/// `Arc<RwLock<SkillSnapshot>>` and the engine receives the handle at session
+/// open.
+#[derive(Debug, Clone, Default)]
+pub struct SkillSnapshot {
+	entries: Vec<Skill>,
+}
+
+impl SkillSnapshot {
+	/// Build a snapshot from host-discovered entries in priority order:
+	/// duplicate names keep the first entry, and the stored list is sorted by
+	/// the stable prompt order (case-insensitive name, exact name, path).
+	#[must_use]
+	pub fn from_entries(entries: Vec<Skill>) -> Self {
+		let mut seen: BTreeSet<String> = BTreeSet::new();
+		let mut kept: Vec<Skill> = Vec::with_capacity(entries.len());
+		for entry in entries {
+			if seen.insert(entry.name.clone()) {
+				kept.push(entry);
+			}
+		}
+		kept.sort_by(|left, right| {
+			compare_skill_order(&left.name, &left.path, &right.name, &right.path)
+		});
+		Self { entries: kept }
+	}
+
+	#[must_use]
+	pub fn entries(&self) -> &[Skill] {
+		&self.entries
+	}
+
+	#[must_use]
+	pub fn is_empty(&self) -> bool {
+		self.entries.is_empty()
+	}
+
+	/// Look a skill up by exact name (hidden skills included).
+	#[must_use]
+	pub fn find(&self, name: &str) -> Option<&Skill> {
+		self.entries.iter().find(|entry| entry.name == name)
+	}
+
+	/// Render the model-facing index: visible skills only, name + description
+	/// (single-line), total at most [`SKILL_INDEX_MAX_BYTES`] bytes.
+	#[must_use]
+	pub fn render_index(&self) -> String {
+		let mut out = String::new();
+		let mut omitted = false;
+		for skill in &self.entries {
+			if skill.hide {
+				continue;
+			}
+			let line = skill_index_line(skill);
+			if out.len() + line.len() > SKILL_INDEX_MAX_BYTES {
+				omitted = true;
+				continue;
+			}
+			out.push_str(&line);
+		}
+		if omitted {
+			let marker = "- ... (more skills omitted)\n";
+			while out.len() + marker.len() > SKILL_INDEX_MAX_BYTES {
+				let Some(previous) = out[..out.len().saturating_sub(1)].rfind('\n') else {
+					out.clear();
+					break;
+				};
+				out.truncate(previous + 1);
+			}
+			if out.len() + marker.len() <= SKILL_INDEX_MAX_BYTES {
+				out.push_str(marker);
+			}
+		}
+		out.trim_end().to_string()
+	}
+
+	/// Resolve a `skill://<name>` (or bare `<name>`) URI against this
+	/// snapshot, reading the body with canonical containment.
+	pub fn resolve_uri(&self, uri: &str) -> Result<SkillContent> {
+		resolve_skill_uri(self, uri)
+	}
+}
+
+fn skill_index_line(skill: &Skill) -> String {
+	let slim = skill
+		.description
+		.split_whitespace()
+		.collect::<Vec<_>>()
+		.join(" ");
+	let description = truncate_bytes(&slim, MAX_INDEX_DESCRIPTION_BYTES);
+	if description.is_empty() {
+		format!("- {}\n", skill.name)
+	} else {
+		format!("- {}: {}\n", skill.name, description)
+	}
+}
+
+fn truncate_bytes(text: &str, max: usize) -> &str {
+	if text.len() <= max {
+		return text;
+	}
+	let mut end = max;
+	while end > 0 && !text.is_char_boundary(end) {
+		end -= 1;
+	}
+	&text[..end]
+}
+
+/// Stable skill ordering used for prompt lists and collision resolution:
+/// case-insensitive name, then exact name, then path.
+#[must_use]
+pub fn compare_skill_order(
+	left_name: &str,
+	left_path: &Path,
+	right_name: &str,
+	right_path: &Path,
+) -> std::cmp::Ordering {
+	left_name
+		.to_lowercase()
+		.cmp(&right_name.to_lowercase())
+		.then_with(|| left_name.cmp(right_name))
+		.then_with(|| left_path.cmp(right_path))
+}
+
+/// Parsed frontmatter fields this slice consumes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedSkill {
+	pub name:        Option<String>,
+	pub description: String,
+	pub hide:        bool,
+	pub enabled:     bool,
+}
+
+impl Default for ParsedSkill {
+	fn default() -> Self {
+		Self { name: None, description: String::new(), hide: false, enabled: true }
+	}
+}
+
+/// Parse a `SKILL.md` document's frontmatter. A missing or unclosed `---`
+/// block yields defaults (the whole file is body), matching donor
+/// `split_frontmatter` tolerance.
+#[must_use]
+pub fn parse_skill_document(content: &str) -> ParsedSkill {
+	let Some((frontmatter, _body)) = split_frontmatter(content) else {
+		return ParsedSkill::default();
+	};
+	parse_frontmatter_fields(frontmatter)
+}
+
+fn parse_frontmatter_fields(frontmatter: &str) -> ParsedSkill {
+	let mut parsed = ParsedSkill::default();
+	let lines: Vec<&str> = frontmatter.lines().collect();
+	let mut index = 0;
+	while index < lines.len() {
+		let line = lines[index];
+		index += 1;
+		let trimmed = line.trim();
+		if trimmed.is_empty() || trimmed.starts_with('#') {
+			continue;
+		}
+		// Nested mappings/lists are outside the minimal field set.
+		if line.starts_with([' ', '\t']) {
+			continue;
+		}
+		let Some((raw_key, raw_value)) = line.split_once(':') else {
+			continue;
+		};
+		let key = raw_key.trim();
+		if key.is_empty()
+			|| !key
+				.bytes()
+				.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+		{
+			continue;
+		}
+		let raw_value = raw_value.trim();
+		let value = if is_block_scalar(raw_value) {
+			let folded = raw_value.starts_with('>');
+			let mut collected: Vec<String> = Vec::new();
+			while index < lines.len() {
+				let next = lines[index];
+				if next.trim().is_empty() {
+					// Blank lines inside a block scalar are separators; stop
+					// once the next non-blank line dedents.
+					if let Some(following) = lines[index + 1..].iter().find(|l| !l.trim().is_empty()) {
+						if !following.starts_with([' ', '\t']) {
+							break;
+						}
+					}
+					index += 1;
+					continue;
+				}
+				if !next.starts_with([' ', '\t']) {
+					break;
+				}
+				collected.push(next.trim().to_string());
+				index += 1;
+			}
+			if folded {
+				collected.join(" ")
+			} else {
+				collected.join("\n")
+			}
+		} else {
+			unquote_scalar(raw_value).to_string()
+		};
+		match key {
+			"name" => {
+				let name = value.trim();
+				if !name.is_empty() {
+					parsed.name = Some(name.to_string());
+				}
+			},
+			"description" => parsed.description = value.trim().to_string(),
+			"hide" => {
+				if parse_bool(&value) == Some(true) {
+					parsed.hide = true;
+				}
+			},
+			"disableModelInvocation" => {
+				if parse_bool(&value) == Some(true) {
+					parsed.hide = true;
+				}
+			},
+			"enabled" => {
+				if parse_bool(&value) == Some(false) {
+					parsed.enabled = false;
+				}
+			},
+			_ => {},
+		}
+	}
+	parsed
+}
+
+fn is_block_scalar(value: &str) -> bool {
+	matches!(value, "|" | "|-" | "|+" | ">" | ">-" | ">+")
+}
+
+fn unquote_scalar(value: &str) -> &str {
+	let bytes = value.as_bytes();
+	if bytes.len() >= 2 {
+		let first = bytes[0];
+		let last = bytes[bytes.len() - 1];
+		if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
+			return &value[1..value.len() - 1];
+		}
+	}
+	value
+}
+
+fn parse_bool(value: &str) -> Option<bool> {
+	match value.trim().to_ascii_lowercase().as_str() {
+		"true" => Some(true),
+		"false" => Some(false),
+		_ => None,
+	}
+}
+
+/// Split a `---` frontmatter block from the markdown body (donor behavior: a
+/// missing or unclosed block is `None` and the whole file is body).
+#[must_use]
+pub fn split_frontmatter(content: &str) -> Option<(&str, &str)> {
+	let rest = content
+		.strip_prefix("---\n")
+		.or_else(|| content.strip_prefix("---\r\n"))?;
+	let mut offset = 0;
+	for line in rest.split_inclusive('\n') {
+		if line.trim_end() == "---" {
+			return Some((&rest[..offset], &rest[offset + line.len()..]));
+		}
+		offset += line.len();
+	}
+	None
+}
+
+/// Read one skill's body on demand with canonical containment against its
+/// directory, its discovery root, and an optional container root. Every
+/// failure is a fixed string: host paths never reach engine-visible errors.
+pub fn open_skill(skill: &Skill) -> Result<SkillContent> {
+	if skill
+		.path
+		.components()
+		.any(|component| matches!(component, Component::ParentDir))
+		|| skill.path.file_name().and_then(|name| name.to_str()) != Some("SKILL.md")
+	{
+		return Err(ApiError::new(ErrorCode::InvalidRequest, "invalid skill path"));
+	}
+	if skill.root.as_os_str().is_empty() {
+		return Err(ApiError::new(ErrorCode::InvalidRequest, "skill path escapes the skills root"));
+	}
+	let base_dir = skill
+		.path
+		.parent()
+		.ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest, "invalid skill path"))?;
+	let canonical_base =
+		fs::canonicalize(base_dir).map_err(|_| ApiError::internal("cannot read skill"))?;
+	let canonical =
+		fs::canonicalize(&skill.path).map_err(|_| ApiError::internal("cannot read skill"))?;
+	if !canonical.starts_with(&canonical_base) {
+		return Err(ApiError::new(ErrorCode::InvalidRequest, "skill path escapes its directory"));
+	}
+	if !canonical.starts_with(&skill.root) {
+		return Err(ApiError::new(ErrorCode::InvalidRequest, "skill path escapes the skills root"));
+	}
+	if let Some(contain_root) = &skill.contain_root
+		&& (contain_root.as_os_str().is_empty() || !canonical.starts_with(contain_root))
+	{
+		return Err(ApiError::new(ErrorCode::InvalidRequest, "skill path escapes its container"));
+	}
+	if !canonical.is_file() {
+		return Err(ApiError::new(ErrorCode::InvalidRequest, "skill is not a file"));
+	}
+	let content =
+		fs::read_to_string(&canonical).map_err(|_| ApiError::internal("cannot read skill"))?;
+	let body = match split_frontmatter(&content) {
+		Some((_, body)) => body.trim(),
+		None => content.trim(),
+	};
+	Ok(SkillContent { name: skill.name.clone(), body: body.to_string() })
+}
+
+/// Resolve `skill://<name>` (or a bare name) against `snapshot`. Unknown or
+/// malformed names report a fixed `skill not found`.
+pub fn resolve_skill_uri(snapshot: &SkillSnapshot, uri: &str) -> Result<SkillContent> {
+	let raw = uri.trim();
+	let name = raw.strip_prefix("skill://").unwrap_or(raw);
+	if name.is_empty() || name.contains('/') || name.contains('\\') {
+		return Err(ApiError::new(ErrorCode::NotFound, "skill not found"));
+	}
+	let skill = snapshot
+		.find(name)
+		.ok_or_else(|| ApiError::new(ErrorCode::NotFound, "skill not found"))?;
+	open_skill(skill)
+}
+
+#[cfg(test)]
+mod tests {
+	use std::{
+		path::PathBuf,
+		sync::atomic::{AtomicU32, Ordering},
+	};
+
+	use super::*;
+
+	static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+	fn temp_dir(tag: &str) -> PathBuf {
+		let unique = format!(
+			"aragent-skills-{tag}-{}-{}",
+			std::process::id(),
+			COUNTER.fetch_add(1, Ordering::Relaxed)
+		);
+		let dir = std::env::temp_dir().join(unique);
+		fs::create_dir_all(&dir).expect("temp dir");
+		dir
+	}
+
+	fn skill(name: &str, description: &str, hide: bool) -> Skill {
+		Skill {
+			name: name.to_string(),
+			description: description.to_string(),
+			path: PathBuf::from(format!("/tmp/{name}/SKILL.md")),
+			hide,
+			contain_root: None,
+			root: PathBuf::from("/tmp"),
+		}
+	}
+
+	#[test]
+	fn parse_skill_document_matrix() {
+		let full = "---\nname: deploy\ndescription: Deploy the app safely\nhide: true\n---\nbody\n";
+		let parsed = parse_skill_document(full);
+		assert_eq!(parsed.name.as_deref(), Some("deploy"));
+		assert_eq!(parsed.description, "Deploy the app safely");
+		assert!(parsed.hide);
+		assert!(parsed.enabled);
+
+		let disable = "---\nname: hidden\ndescription: x\ndisableModelInvocation: true\n---\n";
+		assert!(parse_skill_document(disable).hide);
+
+		let disabled = "---\nname: off\ndescription: x\nenabled: false\n---\n";
+		let parsed = parse_skill_document(disabled);
+		assert!(!parsed.enabled);
+		assert!(!parsed.hide);
+
+		let no_frontmatter = "# Just body\n";
+		let parsed = parse_skill_document(no_frontmatter);
+		assert_eq!(parsed.name, None);
+		assert_eq!(parsed.description, "");
+		assert!(!parsed.hide);
+		assert!(parsed.enabled);
+
+		let unclosed = "---\nname: broken\nno end marker\n";
+		assert_eq!(parse_skill_document(unclosed), ParsedSkill::default());
+
+		let crlf = "---\r\nname: win\r\ndescription: \"quoted value\"\r\n---\r\nbody\r\n";
+		let parsed = parse_skill_document(crlf);
+		assert_eq!(parsed.name.as_deref(), Some("win"));
+		assert_eq!(parsed.description, "quoted value");
+
+		let single = "---\nname: 'single'\ndescription: 'it''s fine'\n---\n";
+		let parsed = parse_skill_document(single);
+		assert_eq!(parsed.name.as_deref(), Some("single"));
+		assert_eq!(parsed.description, "it''s fine");
+
+		let folded = "---\nname: fold\ndescription: >\n  line one\n  line two\nother: y\n---\n";
+		let parsed = parse_skill_document(folded);
+		assert_eq!(parsed.name.as_deref(), Some("fold"));
+		assert_eq!(parsed.description, "line one line two");
+
+		let literal = "---\nname: lit\ndescription: |-\n  first\n  second\n---\n";
+		assert_eq!(parse_skill_document(literal).description, "first\nsecond");
+
+		let comments = "---\n# comment\nname: clean\ndescription: kept\nunknown: ignored\n---\n";
+		let parsed = parse_skill_document(comments);
+		assert_eq!(parsed.name.as_deref(), Some("clean"));
+		assert_eq!(parsed.description, "kept");
+
+		let empty_name = "---\nname: \"\"\ndescription: desc\n---\n";
+		assert_eq!(parse_skill_document(empty_name).name, None);
+	}
+
+	#[test]
+	fn index_excludes_hidden_is_sorted_and_capped() {
+		let snapshot = SkillSnapshot::from_entries(vec![
+			skill("zebra", "last", false),
+			skill("hidden", "secret", true),
+			skill("alpha", "first", false),
+		]);
+		let index = snapshot.render_index();
+		assert!(index.contains("- alpha: first"));
+		assert!(index.contains("- zebra: last"));
+		assert!(!index.contains("hidden"), "hidden skill stays out of the index: {index}");
+		assert!(index.find("alpha").expect("alpha") < index.find("zebra").expect("zebra"));
+
+		let many: Vec<Skill> = (0..200)
+			.map(|index| skill(&format!("skill-{index:03}"), &"d".repeat(200), false))
+			.collect();
+		let capped = SkillSnapshot::from_entries(many).render_index();
+		assert!(capped.len() <= SKILL_INDEX_MAX_BYTES, "cap exceeded: {} bytes", capped.len());
+		assert!(!capped.is_empty());
+		assert!(capped.contains("more skills omitted"));
+		// UTF-8 boundary safety with multi-byte content.
+		let unicode: Vec<Skill> = (0..100)
+			.map(|index| skill(&format!("s-{index:03}"), &"я".repeat(200), false))
+			.collect();
+		let capped = SkillSnapshot::from_entries(unicode).render_index();
+		assert!(capped.len() <= SKILL_INDEX_MAX_BYTES);
+		assert!(std::str::from_utf8(capped.as_bytes()).is_ok());
+	}
+
+	#[test]
+	fn resolve_uri_strips_frontmatter_and_never_leaks_paths() {
+		let dir = temp_dir("resolve");
+		let skill_dir = dir.join("skills").join("deploy");
+		fs::create_dir_all(&skill_dir).expect("skill dir");
+		let path = skill_dir.join("SKILL.md");
+		fs::write(
+			&path,
+			"---\nname: deploy\ndescription: Deploy\nhide: true\n---\n\nRun the deploy steps.\n",
+		)
+		.expect("write skill");
+		let root = fs::canonicalize(dir.join("skills")).expect("canonical root");
+		let canonical_path = fs::canonicalize(&path).expect("canonical skill");
+		let snapshot = SkillSnapshot::from_entries(vec![Skill {
+			name:         "deploy".to_string(),
+			description:  "Deploy".to_string(),
+			path:         canonical_path,
+			hide:         true,
+			contain_root: Some(root.clone()),
+			root:         root.clone(),
+		}]);
+		let content = snapshot.resolve_uri("skill://deploy").expect("resolve");
+		assert_eq!(content.name, "deploy");
+		assert_eq!(content.body, "Run the deploy steps.");
+		assert!(!content.body.contains("---"));
+		assert!(snapshot.resolve_uri("deploy").is_ok());
+
+		let missing = snapshot
+			.resolve_uri("skill://missing")
+			.expect_err("missing");
+		assert_eq!(missing.message, "skill not found");
+		assert!(!missing.message.contains(dir.to_string_lossy().as_ref()));
+
+		// A skill entry whose path escapes the stored root fails closed with a
+		// fixed message (no host path in the error).
+		let outside = Skill {
+			name:         "outside".to_string(),
+			description:  String::new(),
+			path:         canonical_path,
+			hide:         false,
+			contain_root: Some(dir.join("elsewhere")),
+			root:         root.clone(),
+		};
+		let error = open_skill(&outside).expect_err("container escape");
+		assert_eq!(error.message, "skill path escapes its container");
+		assert!(!error.message.contains(dir.to_string_lossy().as_ref()));
+		let escaped = Skill { root: PathBuf::from("/nonexistent-root"), ..outside };
+		let error = open_skill(&escaped).expect_err("root escape");
+		assert_eq!(error.message, "skill path escapes the skills root");
+		assert!(!error.message.contains(dir.to_string_lossy().as_ref()));
+
+		// Symlinked SKILL.md pointing outside the skill directory fails closed.
+		let evil_dir = root.join("evil");
+		fs::create_dir_all(&evil_dir).expect("evil dir");
+		let evil_link = evil_dir.join("SKILL.md");
+		std::os::unix::fs::symlink(&path, &evil_link).expect("symlink");
+		let evil = Skill {
+			name:         "evil".to_string(),
+			description:  String::new(),
+			path:         evil_link,
+			hide:         false,
+			contain_root: None,
+			root:         root.clone(),
+		};
+		// The symlink resolves outside evil_dir, so directory containment fails.
+		let error = open_skill(&evil).expect_err("symlink escape");
+		assert_eq!(error.message, "skill path escapes its directory");
+		assert!(!error.message.contains(dir.to_string_lossy().as_ref()));
+		let _ = fs::remove_dir_all(&dir);
+	}
+}

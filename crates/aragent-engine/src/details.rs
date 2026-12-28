@@ -384,3 +384,26 @@ pub(crate) struct AstEditStagedDetails {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub(crate) diff:       Option<String>,
 }
+
+/// `retain` success details: number of items processed into the store.
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct MemoryRetainDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) count: Option<usize>,
+}
+
+/// `recall` success details: number of hits returned.
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct MemoryRecallDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) count: Option<usize>,
+}
+
+/// `memory_edit` success details: operation and affected record id.
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct MemoryEditDetails {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) op: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) id: Option<String>,
+}

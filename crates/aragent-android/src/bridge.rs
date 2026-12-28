@@ -9,15 +9,18 @@ use std::{
 
 use aragent_engine::{
 	AgentEvent, ApiError, AppHost, ApprovalPort, AskPort, EngineConfig, EventSink, FileSearch,
-	ModelGateway, Policy, Result, SessionLog, Shell, WebFetchPort, WebSearchPort, Workspace, now_ms,
+	MemoryPort, ModelGateway, Policy, Result, SessionLog, Shell, WebFetchPort, WebSearchPort,
+	Workspace, now_ms,
 	protocol::{encode_error, encode_event, encode_response, parse_command, parse_id_only},
 };
 
 use crate::{
 	approval::ApprovalQueue,
 	ask::AskQueue,
+	memory_store::SqliteMemoryPort,
 	policy::BashAwarePolicy,
 	router::{RouterConfig, RouterModelGateway},
+	skills::scan_skills,
 	store::JsonlSessionStore,
 	web_fetch::GatewayWebFetch,
 	web_search::GatewayWebSearch,
@@ -793,6 +796,18 @@ impl Bridge {
 		// URL fetch has no gateway/credential dependency: it builds its TLS
 		// client per hop inside the adapter with SSRF validation.
 		let web_fetch: Arc<dyn WebFetchPort> = Arc::new(GatewayWebFetch::new());
+		// Memory DB lives in the host-owned agent/config dir (never a guest
+		// mount or tool argument); the skills snapshot scans the two
+		// contracted roots (workspace ancestors + config dir).
+		let memory: Arc<dyn MemoryPort> = Arc::new(SqliteMemoryPort::new(
+			user_context_dir
+				.clone()
+				.unwrap_or_else(|| PathBuf::from(&sessions_dir)),
+		));
+		let skills = Arc::new(std::sync::RwLock::new(scan_skills(
+			Path::new(&workspace_dir),
+			user_context_dir.as_deref(),
+		)));
 		let router: Arc<dyn ModelGateway> =
 			Arc::new(RouterModelGateway::new(RouterConfig::new(router_url, router_api_key)?)?);
 		let policy: Arc<dyn Policy> = Arc::new(BashAwarePolicy::new(
@@ -817,6 +832,8 @@ impl Bridge {
 			config,
 		);
 		host.set_git(Some(initial.git.clone()));
+		host.set_memory(memory);
+		host.set_skills(skills);
 		host.set_workspace_resolver(Some(manager));
 		let runtime = tokio::runtime::Builder::new_multi_thread()
 			.worker_threads(2)

@@ -22,6 +22,11 @@ pub(crate) mod edit_core;
 pub(crate) mod engine;
 pub(crate) mod hooks;
 pub(crate) mod internal_url;
+pub(crate) mod skills;
+pub use skills::{
+	ParsedSkill, SKILL_INDEX_MAX_BYTES, Skill, SkillContent, SkillSnapshot, compare_skill_order,
+	open_skill, parse_skill_document, resolve_skill_uri, split_frontmatter,
+};
 pub(crate) mod policy;
 pub(crate) mod ports;
 pub mod protocol;

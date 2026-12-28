@@ -887,6 +887,7 @@ pub struct ToolContext<'a> {
 	pub ask:                Arc<dyn AskPort>,
 	pub web_search:         Arc<dyn WebSearchPort>,
 	pub web_fetch:          Arc<dyn WebFetchPort>,
+	pub memory:             Arc<dyn MemoryPort>,
 	pub eval_kernel:        Option<Arc<dyn EvalKernelPort>>,
 	/// Session-scoped read-side snapshot store (hashline `seen_lines`
 	/// provenance; owned by the actor, cleared on rewind, byte cap from
@@ -938,6 +939,7 @@ impl<'a> ToolContext<'a> {
 			ask: Arc::new(UnavailableAskPort),
 			web_search: Arc::new(UnavailableWebSearchPort),
 			web_fetch: Arc::new(UnavailableWebFetchPort),
+			memory: Arc::new(UnavailableMemoryPort),
 			eval_kernel: None,
 			snapshots: Arc::new(SnapshotStore::with_capacity(DEFAULT_SNAPSHOT_CAP_BYTES)),
 			git: Arc::new(UnavailableGitPort),
@@ -2012,6 +2014,140 @@ pub struct WebFetchResponse {
 /// header rendering and truncation. Endpoint/SSRF policy never comes from
 /// tool arguments.
 #[async_trait]
+/// source context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryItem {
+	pub content: String,
+	pub context: Option<String>,
+}
+
+/// One recall hit returned to the model (`recall` tool output).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryHit {
+	pub id:      String,
+	pub body:    String,
+	pub context: Option<String>,
+	pub scope:   String,
+}
+
+/// `memory_edit` operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryEditOp {
+	Update,
+	Forget,
+	Invalidate,
+}
+
+impl MemoryEditOp {
+	#[must_use]
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Update => "update",
+			Self::Forget => "forget",
+			Self::Invalidate => "invalidate",
+		}
+	}
+
+	#[must_use]
+	pub fn parse(raw: &str) -> Option<Self> {
+		match raw {
+			"update" => Some(Self::Update),
+			"forget" => Some(Self::Forget),
+			"invalidate" => Some(Self::Invalidate),
+			_ => None,
+		}
+	}
+}
+
+/// Host memory port behind the four memory tools. Mirrors the pi-agent
+/// `MemoryToolBackend` shape with plain owned types: the host owns the
+/// durable store (Android SQLite on the app-private agent dir; never tool
+/// args, never guest mounts) and resolves `cwd` (the workspace root) into
+/// its project bank. Cancellation is passed through; hosts return
+/// `Cancelled` before starting work.
+#[async_trait]
+pub trait MemoryPort: Send + Sync {
+	async fn retain(
+		&self,
+		cwd: Option<&Path>,
+		items: &[MemoryItem],
+		cancel: CancelSignal,
+	) -> Result<usize>;
+
+	async fn recall(
+		&self,
+		cwd: Option<&Path>,
+		query: &str,
+		cancel: CancelSignal,
+	) -> Result<Vec<MemoryHit>>;
+
+	async fn reflect(
+		&self,
+		cwd: Option<&Path>,
+		query: &str,
+		context: Option<&str>,
+		cancel: CancelSignal,
+	) -> Result<String>;
+
+	async fn memory_edit(
+		&self,
+		cwd: Option<&Path>,
+		op: MemoryEditOp,
+		id: &str,
+		content: Option<&str>,
+		importance: Option<f64>,
+		replacement_id: Option<&str>,
+		cancel: CancelSignal,
+	) -> Result<String>;
+}
+
+/// Default `MemoryPort` for hosts with no memory store configured.
+pub struct UnavailableMemoryPort;
+
+#[async_trait]
+impl MemoryPort for UnavailableMemoryPort {
+	async fn retain(
+		&self,
+		_cwd: Option<&Path>,
+		_items: &[MemoryItem],
+		_cancel: CancelSignal,
+	) -> Result<usize> {
+		Err(memory_unavailable())
+	}
+
+	async fn recall(
+		&self,
+		_cwd: Option<&Path>,
+		_query: &str,
+		_cancel: CancelSignal,
+	) -> Result<Vec<MemoryHit>> {
+		Err(memory_unavailable())
+	}
+
+	async fn reflect(
+		&self,
+		_cwd: Option<&Path>,
+		_query: &str,
+		_context: Option<&str>,
+		_cancel: CancelSignal,
+	) -> Result<String> {
+		Err(memory_unavailable())
+	}
+
+	async fn memory_edit(
+		&self,
+		_cwd: Option<&Path>,
+		_op: MemoryEditOp,
+		_id: &str,
+		_content: Option<&str>,
+		_importance: Option<f64>,
+		_replacement_id: Option<&str>,
+		_cancel: CancelSignal,
+	) -> Result<String> {
+		Err(memory_unavailable())
+	}
+}
+
 pub trait WebFetchPort: Send + Sync {
 	async fn fetch(
 		&self,

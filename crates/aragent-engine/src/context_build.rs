@@ -114,18 +114,19 @@ impl SessionActor {
 	/// files — cumulative per OMP depth semantics
 	/// (`system-prompt.ts:451-490` depth sort, closer last; legacy ancestor
 	/// walk `crates/aragent/src/prompts.rs:572-601`), with paragraph
-	/// containment dedupe below keeping the nearest restatement. Skills
-	/// listing (OMP `loadSkills`, `system-prompt.ts:786-806,956` filter) is
-	/// omitted: no skills source exists in the engine host crates
-	/// (`aragent-engine`/`aragent-android` have no skills discovery); legacy
-	/// `crates/aragent` skills code is not wired to this host — documented
-	/// gap, no listing invented here.
+	/// containment dedupe below keeping the nearest restatement. The host
+	/// supplies the skill index (name + description only, hidden skills
+	/// excluded, already capped at [`crate::SKILL_INDEX_MAX_BYTES`]) and an
+	/// optional memory index (capped here at the same 4 KiB); both default to
+	/// empty for hosts with no skills/memory wiring.
 	pub(crate) async fn build_context_blocks(
 		workspace: Arc<dyn Workspace>,
 		config: &EngineConfig,
 		workspace_name: &str,
 		model: &str,
 		cancel: &CancelSignal,
+		skills_index: &str,
+		memory_index: &str,
 	) -> Vec<String> {
 		let system_prompt = config.system_prompt.clone();
 		let context_files = config.context_files;
@@ -230,7 +231,18 @@ impl SessionActor {
 		if append.is_none() {
 			append = Self::read_context_file(&workspace, ".omp/APPEND_SYSTEM.md", cancel).await;
 		}
-		if !blocks.is_empty() || !files.is_empty() || append.is_some() {
+		let skills_index = skills_index.trim();
+		let capped_memory = truncate_context_bytes(memory_index.trim(), 4 * 1024);
+		let memory_index = capped_memory
+			.strip_suffix("[...truncated]")
+			.unwrap_or(capped_memory.as_str())
+			.trim_end();
+		if !blocks.is_empty()
+			|| !files.is_empty()
+			|| append.is_some()
+			|| !skills_index.is_empty()
+			|| !memory_index.is_empty()
+		{
 			let mut block = format!("## Workspace\n- workspace: {}", workspace_name);
 			if !files.is_empty() {
 				block.push_str(
@@ -247,6 +259,14 @@ impl SessionActor {
 			if let Some(append) = &append {
 				block.push_str("\n\n");
 				block.push_str(append.trim());
+			}
+			if !skills_index.is_empty() {
+				block.push_str("\n\nAvailable skills (read one with skill://<name>):\n");
+				block.push_str(skills_index);
+			}
+			if !memory_index.is_empty() {
+				block.push_str("\n\n## Memory\n");
+				block.push_str(memory_index);
 			}
 			blocks.push(block);
 		}

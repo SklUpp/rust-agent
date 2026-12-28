@@ -1,4 +1,4 @@
-//! Migrated tools (Phases 2a/2b): all 17 builtin tools as
+//! Migrated tools (Phases 2a/2b): all 21 builtin tools as
 //! [`crate::ports::Tool`] impls over the port traits. Per-call state
 //! (todo phases, staged ast_edit previews) arrives via the shared
 //! `Arc<Mutex<…>>` handles on `ToolContext`.
@@ -13,7 +13,11 @@ mod find;
 mod git;
 mod glob;
 mod grep;
+mod memory_edit;
 mod read;
+mod recall;
+mod reflect;
+mod retain;
 mod think;
 mod todo;
 mod web_fetch;
@@ -37,7 +41,11 @@ pub use find::FindTool;
 pub use git::GitTool;
 pub use glob::GlobTool;
 pub use grep::GrepTool;
+pub use memory_edit::MemoryEditTool;
 pub use read::{ParsedTarget as ReadParsedTarget, ReadTool, TargetKind};
+pub use recall::RecallTool;
+pub use reflect::ReflectTool;
+pub use retain::RetainTool;
 use serde_json::Value;
 pub use think::ThinkTool;
 pub use todo::TodoTool;
@@ -71,6 +79,10 @@ pub fn default_registry() -> ToolRegistry {
 		Arc::new(GitTool),
 		Arc::new(WebFetchTool),
 		Arc::new(FindTool),
+		Arc::new(RetainTool),
+		Arc::new(RecallTool),
+		Arc::new(ReflectTool),
+		Arc::new(MemoryEditTool),
 	])
 }
 
@@ -249,7 +261,7 @@ mod tests {
 	fn all_seventeen_schemas_closed_and_reject_unknown_args() {
 		let registry = default_registry();
 		let definitions = registry.definitions();
-		assert_eq!(definitions.len(), 17, "17 builtin definitions");
+		assert_eq!(definitions.len(), 21, "21 builtin definitions");
 		let names: Vec<&str> = definitions.iter().map(|d| d.name.as_str()).collect();
 		assert_eq!(names, [
 			"read",
@@ -269,6 +281,10 @@ mod tests {
 			"git",
 			"web_fetch",
 			"find",
+			"retain",
+			"recall",
+			"reflect",
+			"memory_edit",
 		]);
 
 		for definition in &definitions {
@@ -305,7 +321,7 @@ mod tests {
 
 		// Every tool rejects an unknown top-level key, naming it and
 		// the accepted keys, on top of otherwise-valid minimal args.
-		let minimal: [(&str, Value); 17] = [
+		let minimal: [(&str, Value); 21] = [
 			("read", json!({"path": "a.txt"})),
 			("write", json!({"path": "a.txt", "content": "x"})),
 			("edit", json!({"path": "a.txt", "old": "a", "new": "b"})),
@@ -329,6 +345,10 @@ mod tests {
 			("git", json!({"op": "info"})),
 			("web_fetch", json!({"url": "https://example.com/a"})),
 			("find", json!({"query": "needle"})),
+			("retain", json!({"items": [{"content": "remember this"}]})),
+			("recall", json!({"query": "remember"})),
+			("reflect", json!({"query": "remember"})),
+			("memory_edit", json!({"op": "forget", "id": "1"})),
 		];
 		for (name, valid) in minimal {
 			let tool = registry.by_name(name).expect("tool");
