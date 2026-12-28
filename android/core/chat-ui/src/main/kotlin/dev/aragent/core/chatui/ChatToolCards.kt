@@ -12,6 +12,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
@@ -635,16 +636,57 @@ internal fun splitFullTextSections(text: String): List<Pair<String?, List<String
     }
 }
 
+/** One tab of a full-text dialog: `label` strip text (`1/3`, file name)
+ *  plus the tab body verbatim lines. */
+internal data class FullTextTab(val label: String, val lines: List<String>)
+
+/** Tabs for a full-text dialog, pure: an explicit input/output pair
+ *  wins ([pair] non-null); otherwise multi-file sections become one
+ *  tab per file; a single section needs no tabs (`null`). */
+internal fun fullTextTabs(
+    text: String,
+    multiFile: Boolean,
+    pair: Pair<List<String>, List<String>>?,
+): List<FullTextTab>? {
+    // Pair labels are placeholders here; the composable localizes
+    // them through tool_input/tool_output resources when rendering.
+    val sections = if (multiFile && pair == null) {
+        splitFullTextSections(text).filter { it.first != null }
+    } else {
+        emptyList()
+    }
+    return when {
+        pair != null -> listOf(
+            FullTextTab(PAIR_INPUT_LABEL, pair.first),
+            FullTextTab(PAIR_OUTPUT_LABEL, pair.second),
+        )
+        sections.size > 1 -> sections.map { (path, lines) ->
+            FullTextTab(label = path?.substringAfterLast('/') ?: path.orEmpty(), lines = lines)
+        }
+        else -> null
+    }
+}
+
+private const val PAIR_INPUT_LABEL = "Input"
+private const val PAIR_OUTPUT_LABEL = "Output"
+
+/** Position label for the active tab (`2/3`); empty for untabbed dialogs. */
+internal fun fullTextTabPosition(active: Int, count: Int): String =
+    if (count <= 1) "" else "${active + 1}/$count"
+
 /** External full-screen view of complete untruncated content: virtualized
  *  LazyColumn rows (never one Text over a huge payload), Copy and wrap
- *  toggle in the header, optional multi-file sections with `── path ──`
- *  separators and line numbers (§9). */
+ *  toggle in the header. Multi-file content and an explicit input/
+ *  output [pair] render as tabs (position `1/3`, Copy copies the
+ *  active tab only); a single body needs no tabs (§9). */
 @Composable
+@Suppress("LongMethod", "CyclomaticComplexMethod", "FunctionNaming", "LongParameterList")
 private fun FullTextDialog(
     title: String,
     text: String,
     markdown: Boolean,
     multiFile: Boolean = false,
+    pair: Pair<List<String>, List<String>>? = null,
     onDismiss: () -> Unit,
 ) {
     var wrap by rememberSaveable { mutableStateOf(true) }
@@ -655,15 +697,28 @@ private fun FullTextDialog(
     val sections = remember(text, multiFile) {
         if (multiFile) splitFullTextSections(text) else listOf(null to splitVerbatimLines(text))
     }
+    val tabs = remember(text, multiFile, pair) { fullTextTabs(text, multiFile, pair) }
+    var activeTab by rememberSaveable(tabs?.size ?: 0) { mutableIntStateOf(0) }
+    val activeLines = tabs?.getOrNull(activeTab)?.lines
+    val copyText = activeLines?.joinToString("\n") ?: text
     val lineNumberWidth = LocalAragentDimensTokens.current.iconLg * 2
+    val localizedTabs = if (pair != null && tabs != null) {
+        listOf(
+            tabs[0].copy(label = stringResource(R.string.tool_input)),
+            tabs[1].copy(label = stringResource(R.string.tool_output)),
+        )
+    } else {
+        tabs
+    }
     FullScreenDialog(
         title = title,
+        subtitle = fullTextTabPosition(activeTab, localizedTabs?.size ?: 0).takeIf { it.isNotEmpty() },
         closeDescription = stringResource(R.string.tool_close_full_view),
         onDismiss = onDismiss,
         headerActions = {
             IconButton(
                 onClick = {
-                    clipboard.setText(AnnotatedString(text))
+                    clipboard.setText(AnnotatedString(copyText))
                     haptic.performHapticFeedback(HapticFeedbackType.Confirm)
                     Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
                 },
@@ -695,6 +750,16 @@ private fun FullTextDialog(
             }
         },
     ) {
+        if (localizedTabs != null) {
+            FullTextTabStrip(
+                tabs = localizedTabs,
+                active = activeTab,
+                onSelect = { activeTab = it },
+            )
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50),
+            )
+        }
         if (markdown) {
             Box(
                 modifier = Modifier.weight(1f).fillMaxWidth()
@@ -702,6 +767,51 @@ private fun FullTextDialog(
                     .padding(LocalAragentSpacingTokens.current.lg),
             ) {
                 MarkdownText(text = text, modifier = Modifier.fillMaxWidth())
+            }
+        } else if (activeLines != null) {
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth()
+                    .padding(LocalAragentSpacingTokens.current.lg),
+            ) {
+                itemsIndexed(
+                    items = activeLines,
+                    key = { index, _ -> "t-$activeTab-$index" },
+                ) { index, line ->
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        if (tabs != null && pair == null) {
+                            Text(
+                                text = (index + 1).toString(),
+                                style = AragentMono.body,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                    alpha = AragentAlpha.alpha60,
+                                ),
+                                softWrap = false,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier
+                                    .width(lineNumberWidth)
+                                    .padding(end = LocalAragentSpacingTokens.current.sm),
+                            )
+                        }
+                        if (wrap) {
+                            Text(
+                                text = line.ifEmpty { " " },
+                                style = AragentMono.body,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                softWrap = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else {
+                            Box(modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                                Text(
+                                    text = line.ifEmpty { " " },
+                                    style = AragentMono.body,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         } else {
             LazyColumn(
@@ -762,6 +872,46 @@ private fun FullTextDialog(
                     }
                 }
             }
+        }
+    }
+}
+
+/** Scrollable tab strip for full-text dialogs (many files scroll
+ *  horizontally; the active tab is tinted primary). */
+@Composable
+@Suppress("FunctionNaming")
+private fun FullTextTabStrip(tabs: List<FullTextTab>, active: Int, onSelect: (Int) -> Unit) {
+    val spacing = LocalAragentSpacingTokens.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = spacing.md, vertical = spacing.xs),
+        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+    ) {
+        tabs.forEachIndexed { index, tab ->
+            val selected = index == active
+            Text(
+                text = tab.label,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                softWrap = false,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        if (selected) {
+                            MaterialTheme.colorScheme.surfaceContainerHighest
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                    )
+                    .clickable { onSelect(index) }
+                    .padding(horizontal = spacing.sm, vertical = spacing.xs),
+            )
         }
     }
 }
@@ -2248,14 +2398,22 @@ fun ToolExecutionCard(
                 )
             }
         }
-        if (showInputFull && expandedText.isNotBlank()) {
-            FullTextDialog(title = inputTitle, text = expandedText, markdown = inputMarkdown) { showInputFull = false }
+        val showPairFull = (showInputFull && expandedText.isNotBlank()) ||
+            (showOutputFull && outputFullText.isNotBlank())
+        if (showPairFull) {
+            val pair = splitVerbatimLines(expandedText) to splitVerbatimLines(outputFullText)
+            FullTextDialog(
+                title = inputTitle,
+                text = expandedText,
+                markdown = inputMarkdown,
+                pair = pair,
+            ) {
+                showInputFull = false
+                showOutputFull = false
+            }
         }
         writeFullContent?.let { content ->
             FullTextDialog(title = inputTitle, text = content, markdown = false) { writeFullContent = null }
-        }
-        if (showOutputFull && outputFullText.isNotBlank()) {
-            FullTextDialog(title = outputTitle, text = outputFullText, markdown = false) { showOutputFull = false }
         }
         if (showReadFull) {
             val sectionCount = readSections.count { it.first != null }

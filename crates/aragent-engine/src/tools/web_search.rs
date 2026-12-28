@@ -210,7 +210,7 @@ mod tests {
 	fn test_ctx(web_search: Arc<dyn WebSearchPort>) -> ToolContext<'static> {
 		let (_tx, rx) = tokio::sync::watch::channel(false);
 		std::mem::forget(_tx);
-		let workspace = Arc::new(MemoryWorkspace::default());
+		let workspace = Arc::new(MemoryWorkspace::new(&[]));
 		let mut ctx = ToolContext::new(
 			workspace,
 			Arc::new(FakeFileSearch),

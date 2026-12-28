@@ -288,6 +288,34 @@ class ToolCardQaTest {
     }
 
     @Test
+    fun fullTextTabsPairMultiAndSingle() {
+        val pair = fullTextTabs(
+            text = "ignored",
+            multiFile = false,
+            pair = listOf("in1", "in2") to listOf("out1"),
+        )
+        assertEquals(2, pair?.size)
+        assertEquals(listOf("in1", "in2"), pair?.get(0)?.lines)
+        assertEquals(listOf("out1"), pair?.get(1)?.lines)
+        assertEquals("1/2", fullTextTabPosition(0, 2))
+        assertEquals("2/2", fullTextTabPosition(1, 2))
+        assertEquals("", fullTextTabPosition(0, 1))
+        assertEquals("", fullTextTabPosition(0, 0))
+        val single = fullTextTabs(text = "one\ntwo", multiFile = false, pair = null)
+        assertEquals(null, single)
+        val multi = fullTextTabs(
+            text = "── src/A.kt ──\na\nb\n── src/B.kt ──\nc",
+            multiFile = true,
+            pair = null,
+        )
+        assertEquals(listOf("A.kt", "B.kt"), multi?.map { it.label })
+        assertEquals(listOf("a", "b"), multi?.get(0)?.lines)
+        assertEquals(listOf("c"), multi?.get(1)?.lines)
+        val oneSection = fullTextTabs(text = "── src/A.kt ──\na", multiFile = true, pair = null)
+        assertEquals(null, oneSection)
+    }
+
+    @Test
     fun globAndGrepSlotCountsNeverSayLimit() {
         val globDefault = presentation(
             "glob",

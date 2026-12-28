@@ -422,13 +422,14 @@ private fun Typography.withNormalizedFontWeights(adjustment: Int): Typography {
  */
 @Suppress("MagicNumber")
 private val BrandDarkColors = darkColorScheme(
-    // AMOLED canvas (#000000) over the four-level tonal ladder: content
-    // blocks land on surfaceContainerHigh (#111318/#1E222B hairline), sheets,
-    // chips and composer on surfaceContainerHighest (#181B22/#2A303D), while
-    // surfaceContainerLow/Medium stay near-black. Primary/secondary/tertiary
-    // are neutral blue/slate (no Material default lavender); accent roles
-    // carry the plan hues (#8AB4F8 active, #89D281/#FC3A4B diff+error,
-    // #E4C00F warning via StatusColors).
+    // AMOLED canvas (#000000) over the mockup tonal ladder (L0..L4):
+    // L1 #0E0E11 -> surfaceContainerLowest, L2 #17171C -> surfaceContainerLow,
+    // L2+ surfaceContainer, L3 #212128 -> surfaceContainerHigh (content
+    // blocks), L4 #2C2C36 -> surfaceContainerHighest (sheets/composer).
+    // Hairlines come from white-alpha dividers in the mockup; opaque
+    // equivalents are outlineVariant #24242E (content) / outline #343442
+    // (interactive). Primary/secondary/tertiary are neutral blue/slate
+    // (no Material default lavender).
     primary = Color(0xFF8AB4F8),
     onPrimary = Color(0xFF061325),
     primaryContainer = Color(0xFF233B5C),
@@ -446,40 +447,46 @@ private val BrandDarkColors = darkColorScheme(
     errorContainer = Color(0xFF5C141A),
     onErrorContainer = Color(0xFFFFDAD8),
     background = Color(0xFF000000),
-    onBackground = Color(0xFFF2F2F2),
+    onBackground = Color(0xFFF5F5F5),
     surface = Color(0xFF000000),
-    onSurface = Color(0xFFF2F2F2),
-    surfaceVariant = Color(0xFF17191F),
-    onSurfaceVariant = Color(0xFFA8ADB8),
-    surfaceContainerLowest = Color(0xFF000000),
-    surfaceContainerLow = Color(0xFF08090C),
-    surfaceContainer = Color(0xFF0D0F14),
-    surfaceContainerHigh = Color(0xFF111318),
-    surfaceContainerHighest = Color(0xFF181B22),
-    outline = Color(0xFF2A303D),
-    outlineVariant = Color(0xFF1E222B),
+    onSurface = Color(0xFFF5F5F5),
+    surfaceVariant = Color(0xFF17171C),
+    onSurfaceVariant = Color(0xFFA3A3A3),
+    surfaceContainerLowest = Color(0xFF0E0E11),
+    surfaceContainerLow = Color(0xFF17171C),
+    surfaceContainer = Color(0xFF1C1C22),
+    surfaceContainerHigh = Color(0xFF212128),
+    surfaceContainerHighest = Color(0xFF2C2C36),
+    outline = Color(0xFF343442),
+    outlineVariant = Color(0xFF24242E),
     inverseSurface = Color(0xFFF2F2F2),
     inverseOnSurface = Color(0xFF0B0B0B),
     inversePrimary = Color(0xFF28518A),
     scrim = Color(0xFF000000),
 )
 
-// Graphite dark mode: same brand/accent roles as AMOLED but the canvas itself
-// is #0D0F14 instead of pure black, with the same four-level block ladder
-// (#111318 blocks + #1E222B hairline, #181B22 sheets + #2A303D outline).
-// Keeping the roles identical avoids a second palette contract; only the
-// canvas and the lowest surface step differ.
+// Graphite dark mode (mockup L0..L4): same brand/accent roles as AMOLED;
+// canvas #0D0F12, L1 #15171C, L2 #1E2128, L3 #282C35, L4 #343945.
 @Suppress("MagicNumber")
 private val GraphiteColors = BrandDarkColors.copy(
-    background = Color(0xFF0D0F14),
-    surface = Color(0xFF0D0F14),
-    surfaceContainerLowest = Color(0xFF0A0C10),
-    surfaceContainerLow = Color(0xFF0D0F14),
-    surfaceContainer = Color(0xFF0F1217),
+    background = Color(0xFF0D0F12),
+    onBackground = Color(0xFFF2F2F2),
+    surface = Color(0xFF0D0F12),
+    onSurface = Color(0xFFF2F2F2),
+    surfaceVariant = Color(0xFF1E2128),
+    onSurfaceVariant = Color(0xFFA6A6A6),
+    surfaceContainerLowest = Color(0xFF15171C),
+    surfaceContainerLow = Color(0xFF1E2128),
+    surfaceContainer = Color(0xFF232730),
+    surfaceContainerHigh = Color(0xFF282C35),
+    surfaceContainerHighest = Color(0xFF343945),
+    outline = Color(0xFF454E5E),
+    outlineVariant = Color(0xFF303642),
 )
 
-// Light scheme stays as shipped: the plan only replaces the dark brand
-// lavender ramp; existing light primary #3F6262 already reads on white.
+// Light scheme (mockup inversion of AMOLED): L1 #F2F2F2, L2 #E8E8E8,
+// L3 #DEDEDE, L4 #D3D3D3; primary deepened from dark #8AB4F8 for white
+// contrast (mockup grays stay neutral, accent role is the dark primary).
 @Suppress("MagicNumber")
 private val BrandLightColors = lightColorScheme(
     primary = Color(0xFF3F6262),
@@ -498,19 +505,19 @@ private val BrandLightColors = lightColorScheme(
     onError = Color(0xFFFFFFFF),
     errorContainer = Color(0xFFF7E6E6),
     onErrorContainer = Color(0xFF411010),
-    background = Color(0xFFF8F8F8),
-    onBackground = Color(0xFF1C1C1E),
+    background = Color(0xFFFFFFFF),
+    onBackground = Color(0xFF0A0A0A),
     surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF1C1C1E),
-    surfaceVariant = Color(0xFFE8E8EE),
-    onSurfaceVariant = Color(0xFF5F6673),
-    surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFF2F4F6),
-    surfaceContainer = Color(0xFFECEEF2),
-    surfaceContainerHigh = Color(0xFFE8E8F0),
-    surfaceContainerHighest = Color(0xFFDDE4EA),
-    outline = Color(0xFF547DA7),
-    outlineVariant = Color(0xFFB0B0B0),
+    onSurface = Color(0xFF0A0A0A),
+    surfaceVariant = Color(0xFFE8E8E8),
+    onSurfaceVariant = Color(0xFF5C5C5C),
+    surfaceContainerLowest = Color(0xFFF2F2F2),
+    surfaceContainerLow = Color(0xFFE8E8E8),
+    surfaceContainer = Color(0xFFECECEC),
+    surfaceContainerHigh = Color(0xFFDEDEDE),
+    surfaceContainerHighest = Color(0xFFD3D3D3),
+    outline = Color(0xFFABABAB),
+    outlineVariant = Color(0xFFC9C9C9),
     inverseSurface = Color(0xFF2A2D33),
     inverseOnSurface = Color(0xFFF2F2F2),
     inversePrimary = Color(0xFF9ECFC8),
