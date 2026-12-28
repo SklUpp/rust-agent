@@ -192,6 +192,7 @@ impl WalkerFileSearch {
 		gitignore: bool,
 		cancel: &CancelSignal,
 		deadline: Instant,
+		entry_cap: usize,
 	) -> Result<Vec<CollectedEntry>> {
 		let mentions_node_modules = pattern.is_some_and(|value| value.contains("node_modules"));
 		let mut filter = if pattern.is_some() {
@@ -225,6 +226,12 @@ impl WalkerFileSearch {
 			.depth(1, depth_bound)
 			.directory_errors(DirectoryErrorMode::SkipSkippable)
 			.empty_recheck(EmptyRecheck::Configured)
+			// Wave 2 (audit A9): stop collecting at the caller's entry
+			// cap instead of materializing the whole tree and
+			// truncating after the sort. Callers size the cap at
+			// their post-sort limit plus a margin so the ranking
+			// window is unchanged for realistic trees.
+			.limit(entry_cap)
 			.filter(filter);
 		let heartbeat_cancel = cancel.clone();
 		let outcome = request
@@ -324,6 +331,7 @@ impl WalkerFileSearch {
 			gitignore,
 			&cancel,
 			Instant::now() + GLOB_SCAN_TIMEOUT,
+			limit.saturating_mul(8).saturating_add(256),
 		)?;
 		// Newest first, path ascending on ties (legacy RankedGlobEntry order,
 		// crates/pi-agent/src/tools/mod.rs glob ranking).
@@ -388,6 +396,10 @@ impl WalkerFileSearch {
 				request.gitignore,
 				&cancel,
 				deadline,
+				// ×2: with a glob pattern the walk filter admits
+				// directories too; `is_file` below drops them, so
+				// the entry cap needs headroom over the file cap.
+				MAX_GREP_FILES.saturating_mul(2),
 			)?;
 			for entry in entries {
 				if entry.is_file() {
@@ -1645,6 +1657,7 @@ mod tests {
 				true,
 				&cancel,
 				Instant::now() + Duration::from_secs(5),
+				usize::MAX,
 			)
 			.expect_err("outside walk must fail");
 		assert!(!err.message.contains("/definitely/outside"), "leaked outside: {}", err.message);

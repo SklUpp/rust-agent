@@ -420,6 +420,11 @@ mod ram_profile_tests {
 		assert_eq!(HostRamProfile::LOW.max_cached_workspaces, 2);
 		assert_eq!(HostRamProfile::HIGH.snapshot_cap_bytes, 24 * 1024 * 1024);
 		assert_eq!(HostRamProfile::HIGH.max_cached_workspaces, 4);
+		// Wave 2 A10: explicit thread budgets per tier.
+		assert_eq!(HostRamProfile::LOW.worker_threads, 2);
+		assert_eq!(HostRamProfile::LOW.max_blocking_threads, 16);
+		assert_eq!(HostRamProfile::HIGH.worker_threads, 4);
+		assert_eq!(HostRamProfile::HIGH.max_blocking_threads, 32);
 	}
 }
 
@@ -829,22 +834,38 @@ const HIGH_RAM_THRESHOLD_MB: u64 = 8 * 1024;
 const HIGH_RAM_SNAPSHOT_CAP_BYTES: usize = 24 * 1024 * 1024;
 const LOW_RAM_MAX_CACHED_WORKSPACES: usize = 2;
 const HIGH_RAM_MAX_CACHED_WORKSPACES: usize = 4;
+/// Wave 2 (audit A10): explicit thread budgets instead of Tokio
+/// defaults (worker = core count, blocking = 512). The engine runs
+/// at most JoinSet-wide tool concurrency (4 on HIGH by workspace
+/// window; turn loop itself is sequential per session), so 2/16
+/// (LOW) and 4/32 (HIGH) worker/blocking threads cover every
+/// await point without hundreds of idle stacks on a 4 GB device.
+const LOW_WORKER_THREADS: usize = 2;
+const LOW_MAX_BLOCKING_THREADS: usize = 16;
+const HIGH_WORKER_THREADS: usize = 4;
+const HIGH_MAX_BLOCKING_THREADS: usize = 32;
 
 /// Host footprint tier derived from device total RAM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct HostRamProfile {
 	snapshot_cap_bytes:    usize,
 	max_cached_workspaces: usize,
+	worker_threads:        usize,
+	max_blocking_threads:  usize,
 }
 
 impl HostRamProfile {
 	const HIGH: Self = Self {
 		snapshot_cap_bytes:    HIGH_RAM_SNAPSHOT_CAP_BYTES,
 		max_cached_workspaces: HIGH_RAM_MAX_CACHED_WORKSPACES,
+		worker_threads:        HIGH_WORKER_THREADS,
+		max_blocking_threads:  HIGH_MAX_BLOCKING_THREADS,
 	};
 	const LOW: Self = Self {
 		snapshot_cap_bytes:    aragent_engine::DEFAULT_SNAPSHOT_CAP_BYTES,
 		max_cached_workspaces: LOW_RAM_MAX_CACHED_WORKSPACES,
+		worker_threads:        LOW_WORKER_THREADS,
+		max_blocking_threads:  LOW_MAX_BLOCKING_THREADS,
 	};
 
 	fn from_total_mem_mb(total_mem_mb: u64) -> Self {
@@ -955,7 +976,8 @@ impl Bridge {
 		host.set_skills(skills);
 		host.set_workspace_resolver(Some(manager));
 		let runtime = tokio::runtime::Builder::new_multi_thread()
-			.worker_threads(2)
+			.worker_threads(profile.worker_threads)
+			.max_blocking_threads(profile.max_blocking_threads)
 			.enable_all()
 			.thread_name("aragent-engine")
 			.build()
