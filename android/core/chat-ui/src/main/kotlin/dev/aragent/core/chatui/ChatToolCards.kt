@@ -261,27 +261,6 @@ internal fun aggregateElapsedTickEnabled(tools: List<ToolRun>): Boolean =
     tools.any { runningElapsedTickEnabled(it) }
 
 
-/** Time pill shown inside a card/digest header row: delegated to
- *  [AragentPill] with its frozen metrics (surfaceContainerHighest fill,
- *  8dp×2dp padding, labelSmall tabular-nums). Rendered at the header
- *  row's far right so it never straddles or overflows the card
- *  contour. The header expander stacks directly below it (user QA). */
-@Composable
-internal fun TimePill(
-    label: String,
-    modifier: Modifier = Modifier,
-) {
-    AragentPill(
-        text = label,
-        modifier = modifier,
-        container = MaterialTheme.colorScheme.surfaceContainerHighest,
-        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        trailing = null,
-        textStyle = MaterialTheme.typography.labelSmall.tnum,
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-    )
-}
-
 /** Execution state of a tool (accent/pill styling; no icon indicator).
  *  No pending flag exists on [ToolRun], so [Pending] is the aggregate
  *  fallback (empty/mixed groups); every error — benign skips
@@ -321,35 +300,6 @@ internal fun foldContentAlpha(fraction: Float): Float =
  *  leaves fall back to the composition-time wall clock. */
 val LocalTickerMs: ProvidableCompositionLocal<MutableState<Long>> =
     staticCompositionLocalOf { mutableStateOf(0L) }
-
-/** Wall-clock now for running pills: the host ticker when provided
- *  (> 0), otherwise a local 1s fallback loop so hosts without
- *  [LocalTickerMs] (legacy chat) still tick instead of freezing at
- *  the initial label. Reads happen inside [derivedStateOf]; the
- *  fallback loop runs only while no host ticker is provided. */
-@Composable
-internal fun rememberTickerNowMsState(): State<Long> {
-    val ticker = LocalTickerMs.current
-    var fallbackNow by remember { mutableStateOf(System.currentTimeMillis()) }
-    val hostProvided by remember(ticker) { derivedStateOf { ticker.value > 0L } }
-    LaunchedEffect(hostProvided) {
-        if (!hostProvided) {
-            while (true) {
-                fallbackNow = System.currentTimeMillis()
-                delay(1_000)
-            }
-        }
-    }
-    return remember(ticker) {
-        derivedStateOf {
-            val t = ticker.value
-            if (t > 0L) t else fallbackNow
-        }
-    }
-}
-
-
-
 
 /** Per-file diff row expansion for multi-file edits: rows default
  *  expanded when the parent card expands (the collapsed set starts

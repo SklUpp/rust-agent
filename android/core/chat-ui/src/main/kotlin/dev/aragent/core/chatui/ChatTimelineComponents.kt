@@ -572,15 +572,10 @@ private fun ThinkingBlock(
     val previewColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75)
     val stripeColors = LocalAragentStripeColors.current
     val partsBody: @Composable () -> Unit = {
+        // Cards+Cleanup (owner/mockup): parts render back-to-back
+        // with no divider lines between them.
         Column {
-            parts.forEachIndexed { index, part ->
-                if (index > 0) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.xs),
-                        thickness = 1.dp,
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = AragentAlpha.alpha50),
-                    )
-                }
+            parts.forEach { part ->
                 ThinkingText(text = part, modifier = Modifier.fillMaxWidth())
             }
         }

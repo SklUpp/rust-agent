@@ -780,11 +780,9 @@ class ToolPresentationTest {
             timeoutSeconds = { seconds -> "⏱ $seconds с!" },
             requestedSeconds = { seconds -> "запрош $seconds с" },
             persistent = "постоянный!",
-            notes = { count -> "заметок: $count" },
             failedAt = { index -> "ошибка @$index" },
             appliedCount = { count -> "применено $count" },
             failedCount = { count -> "провалено $count" },
-            parseErrors = { count -> "ошибок разбора: $count" },
             replacements = { count -> "замен: $count" },
         )
         assertEquals(

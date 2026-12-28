@@ -46,6 +46,9 @@ import dev.aragent.core.ui.normalizedFontWeight
 import dev.aragent.core.ui.systemFontWeightAdjustment
 import dev.aragent.core.ui.AragentAlpha
 import kotlinx.coroutines.delay
+/** Live-duration tick interval for running turns (Cards+Cleanup). */
+private const val LIVE_DURATION_TICK_MS = 1000L
+
 enum class ChatTurnOutcome {
     Completed,
     Cancelled,
@@ -142,7 +145,7 @@ fun ChatTurnFooter(
     LaunchedEffect(startedAt, summary.outcome) {
         if (startedAt != null && finishedAt == null) {
             while (true) {
-                delay(1000L)
+                delay(LIVE_DURATION_TICK_MS)
                 liveNowMs = System.currentTimeMillis()
             }
         }
