@@ -46,14 +46,30 @@ pub const CONTROL_EVENT_RESERVE: usize = 64;
 /// Admission watermark for non-control events.
 const NORMAL_EVENT_LIMIT: usize = EVENT_CHANNEL_CAP - CONTROL_EVENT_RESERVE;
 
-/// Interactive control events that must not be crowded out by a
-/// backlog of ordinary (delta/tool) events.
+/// Byte budget for the whole buffered queue (Wave 1, audit A1):
+/// 4 MiB of encoded events worst-case in `:server` RAM regardless of
+/// payload sizes (previously a paused drain could hold ~960 × 256 KiB
+/// of ordinary tool payloads). Control/durable events bypass the
+/// byte budget (count cap only) so a flood of deltas can never starve
+/// `tool.result` / `assistant.message` / `turn.finished`.
+pub const EVENT_QUEUE_BYTE_BUDGET: usize = 4 * 1024 * 1024;
+
+/// Interactive control + durable events that must not be crowded out
+/// by a backlog of ordinary (delta/tool-progress) events. Durable
+/// kinds mirror the Kotlin watermark set in `durableSeqOrNull`
+/// (Owner/Wave 1: a dropped `ToolResult`/`AssistantMessage` left the
+/// UI card stuck `running` until turn end; with reserve admission
+/// the only remaining drop path is the total count cap).
 fn is_control_event(event: &AgentEvent) -> bool {
 	matches!(
 		event,
 		AgentEvent::ApprovalRequested { .. }
 			| AgentEvent::AskRequested { .. }
 			| AgentEvent::TurnFinished { .. }
+			| AgentEvent::ToolResult { .. }
+			| AgentEvent::AssistantMessage { .. }
+			| AgentEvent::UserMessage { .. }
+			| AgentEvent::ContextCompacted { .. }
 	)
 }
 
@@ -71,6 +87,7 @@ enum Admission {
 
 struct EventQueueState {
 	queue:             VecDeque<String>,
+	queued_bytes:      usize,
 	closed:            bool,
 	high_water_logged: bool,
 }
@@ -92,6 +109,7 @@ impl EventQueue {
 		Self {
 			state: Mutex::new(EventQueueState {
 				queue:             VecDeque::new(),
+				queued_bytes:      0,
 				closed:            false,
 				high_water_logged: false,
 			}),
@@ -115,6 +133,14 @@ impl EventQueue {
 			if state.queue.len() >= limit {
 				return Admission::Full;
 			}
+			// Byte budget for ordinary events (Wave 1 A1): refuse when
+			// the buffered bytes would exceed the cap; control/durable
+			// events are exempt (count-capped above only).
+			let cost = parcel_cost(&encoded);
+			if !control && state.queued_bytes.saturating_add(cost) > EVENT_QUEUE_BYTE_BUDGET {
+				return Admission::Full;
+			}
+			state.queued_bytes = state.queued_bytes.saturating_add(cost);
 			state.queue.push_back(encoded);
 			let len = state.queue.len();
 			let near_full = if !state.high_water_logged
@@ -139,6 +165,9 @@ impl EventQueue {
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner);
 		let popped = state.queue.pop_front();
+		if let Some(event) = &popped {
+			state.queued_bytes = state.queued_bytes.saturating_sub(parcel_cost(event));
+		}
 		if popped.is_some()
 			&& state.high_water_logged
 			&& state.queue.len().saturating_mul(2) < EVENT_CHANNEL_CAP
@@ -166,6 +195,7 @@ impl EventQueue {
 			.unwrap_or_else(std::sync::PoisonError::into_inner);
 		state.closed = true;
 		state.queue.clear();
+		state.queued_bytes = 0;
 	}
 }
 

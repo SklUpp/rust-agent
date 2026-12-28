@@ -1986,34 +1986,6 @@ impl WebSearchPort for UnavailableWebSearchPort {
 	}
 }
 
-/// Parameters for one `web_fetch` call: the selector-free URL, the parsed
-/// 1-based line ranges (`:N`, `:N-M`, `:N+K`, `:N-`, lists; tails resolved by
-/// the engine), and whether `:raw` was requested (the adapter returns the
-/// decoded body without HTML conversion).
-#[derive(Debug, Clone)]
-pub struct WebFetchRequest {
-	pub url:    String,
-	pub ranges: Vec<LineRange>,
-	pub raw:    bool,
-}
-
-/// Outcome of one [`WebFetchPort::fetch`] call: the body text (markdown for
-/// HTML unless `raw`), the post-redirect final URL, the primary content type
-/// and the final HTTP status.
-#[derive(Debug, Clone, Default)]
-pub struct WebFetchResponse {
-	pub text:         String,
-	pub final_url:    String,
-	pub content_type: String,
-	pub status:       u16,
-}
-
-/// Host URL-fetch port: fetches one http(s) URL with SSRF protection and a
-/// bounded body, returning text (HTML converted to markdown unless raw).
-/// The engine owns argument/selector validation, line slicing, output
-/// header rendering and truncation. Endpoint/SSRF policy never comes from
-/// tool arguments.
-#[async_trait]
 /// source context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryItem {
@@ -2155,6 +2127,34 @@ impl MemoryPort for UnavailableMemoryPort {
 	}
 }
 
+/// Parameters for one `web_fetch` call: the selector-free URL, the parsed
+/// 1-based line ranges (`:N`, `:N-M`, `:N+K`, `:N-`, lists; tails resolved by
+/// the engine), and whether `:raw` was requested (the adapter returns the
+/// decoded body without HTML conversion).
+#[derive(Debug, Clone)]
+pub struct WebFetchRequest {
+	pub url:    String,
+	pub ranges: Vec<LineRange>,
+	pub raw:    bool,
+}
+
+/// Outcome of one [`WebFetchPort::fetch`] call: the body text (markdown for
+/// HTML unless `raw`), the post-redirect final URL, the primary content type
+/// and the final HTTP status.
+#[derive(Debug, Clone, Default)]
+pub struct WebFetchResponse {
+	pub text:         String,
+	pub final_url:    String,
+	pub content_type: String,
+	pub status:       u16,
+}
+
+/// Host URL-fetch port: fetches one http(s) URL with SSRF protection and a
+/// bounded body, returning text (HTML converted to markdown unless raw).
+/// The engine owns argument/selector validation, line slicing, output
+/// header rendering and truncation. Endpoint/SSRF policy never comes from
+/// tool arguments.
+#[async_trait]
 pub trait WebFetchPort: Send + Sync {
 	async fn fetch(
 		&self,
