@@ -1,3 +1,12 @@
+---
+title: "Handoff Pack 3 — Android UI (consolidated): agent-app, core ui/chat-ui/router-ui"
+kind: status
+status: active
+date: 2026-12-28
+updated: 2026-12-28
+domain: android
+---
+
 # Android UI Handoff Pack — Pack 3 (consolidated, Step 2)
 
 > **Scope:** main tree `~/rust-agent`; HEAD `478930f3` ("refactor(chat): replace reversed feed with explicit auto-follow state") plus an **uncommitted working-tree slice-C/scroll drop** (25 modified tracked files, +2076/−1022 at Pass-2 ~11:55 local; **final acceptance check ~12:00 local: 26 modified tracked files, +2121/−1105 — `UI/RichContent.kt` changed late, now 562 lines: `MarkdownText :65`, `tablePlainText :303`, `renderInlineMarkdown :374`, `CodeBlockCard :483`; supersedes its earlier 539-line anchors in §4/§5.7/§8**; see §0). Tree was live-edited during collection; anchors below are re-verified against current files at Pass 2 (counts/anchors table at end). No source edits/builds/tests were run; only this pack was written.

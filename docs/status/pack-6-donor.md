@@ -1,3 +1,12 @@
+---
+title: "Handoff Pack 6 — donor map for Reuse-First decisions (OMP TS upstream + in-repo legacy donors)"
+kind: status
+status: active
+date: 2026-12-28
+updated: 2026-12-28
+domain: meta
+---
+
 # pack-6-donor — Donor map for Reuse-First decisions (OMP TS upstream + in-repo legacy donors)
 
 Status: handoff pack, 2026-12-28. Two passes: collection, then re-verification of anchors/counts. Read-only over

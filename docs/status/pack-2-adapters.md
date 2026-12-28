@@ -1,3 +1,12 @@
+---
+title: "Handoff Pack 2 — Android L3 adapters, L4 JNI, store, eval kernel, router"
+kind: status
+status: active
+date: 2026-12-28
+updated: 2026-12-28
+domain: runtime
+---
+
 # Handoff Pack 2 — Android L3 Adapters, L4 JNI, Store, Eval Kernel, Router, Donors
 
 **Repo:** `~/rust-agent` (`/data/data/com.termux/files/home/rust-agent`)

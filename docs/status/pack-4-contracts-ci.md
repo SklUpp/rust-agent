@@ -1,3 +1,12 @@
+---
+title: "Handoff Pack 4 — contracts, CI, router, packaging"
+kind: status
+status: active
+date: 2026-12-28
+updated: 2026-12-28
+domain: meta
+---
+
 # Handoff Pack 4 — Contracts, CI, Router, Packaging
 
 Generated: 2026-12-28. Repository: `~/rust-agent` (working directory `/data/data/com.termux/files/home/rust-agent`).

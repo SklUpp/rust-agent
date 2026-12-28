@@ -1,3 +1,12 @@
+---
+title: "Handoff Pack 1 — aragent-engine core (ports, protocol, domain, turn loop, tools, edit core)"
+kind: status
+status: active
+date: 2026-12-28
+updated: 2026-12-28
+domain: core
+---
+
 # Handoff Pack 1 — `aragent-engine` core (ports, protocol, domain, events, turn loop, tools, edit core)
 
 Tree: repo `~/rust-agent`, HEAD `478930f3` + local dirty files (`android/agent-app/.../AgentChatScreen.kt`, `strings.xml`, `scout-design-surface.md`, `scout-logging.md`) — none of which this pack touches.

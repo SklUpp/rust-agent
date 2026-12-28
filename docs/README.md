@@ -76,6 +76,12 @@ domain: meta
 | `status/scout-dossier-8-omp-reuse-mcp-subagents.md` | досье Scout-8: Rust reuse (MCP rmcp, skills, memory, hooks, ArtifactStore), OMP TTSR/Task/Hub/yield, eval `@tool` и streaming-output |
 | `status/scout-dossier-9-agent-app-ui-lifecycle.md` | досье Scout-9: agent-app UI и lifecycle (`durableSeqOrNull`, `AgentService`/FGS, VM→RPC seam, composer/picker, `:router` bridge) |
 | `status/scout-dossier-10-dirty-tree-quality.md` | досье Scout-10: снапшот дерева на `c12685db`, `args: Value` re-parsing якоря по 14 инструментам, flaky/`#[ignore]` тест-якоря |
+| `status/pack-1-engine.md` | handoff-пак 1: `aragent-engine` (ports/protocol/domain/turn loop/tools/edit core) |
+| `status/pack-2-adapters.md` | handoff-пак 2: Android L3-адаптеры, JNI, store, eval kernel, router |
+| `status/pack-3-android-ui.md` | handoff-пак 3: Android UI (консолидированный): agent-app, core/ui, chat-ui, router-ui |
+| `status/pack-4-contracts-ci.md` | handoff-пак 4: контракты, CI, router, упаковка |
+| `status/pack-5-state.md` | handoff-пак 5: состояние репозитория, инвентарь доков, история git, инварианты, открытые дефекты |
+| `status/pack-6-donor.md` | handoff-пак 6: карта доноров для Reuse-First (OMP TS upstream + legacy-доноры в репозитории) |
 | `status/agent-registry.md` | реестр всех субагентов и ревьюеров проекта с коммитами и вердиктами |
 | `status/review-registry.md` | сводный реестр находок аудита по крейтам/модулям; обновляется при закрытии находки |
 | `status/cache-tokens-audit-2026-12-28.md` | аудит цепочки кэш-токенов CPA → host → engine → Kotlin → футер против OMP (HEAD `c2497468+`); находки D1–D8, B23 = OMP-паритет по `usage-row.ts` |

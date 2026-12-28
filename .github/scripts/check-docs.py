@@ -122,8 +122,14 @@ def check_layout(docs_files: list[Path]) -> None:
         errors.append("docs/superpowers/ must not exist after the docs unification")
 
 
+INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+
+
 def strip_code(text: str) -> str:
-    return FENCE_RE.sub("", text)
+    # Fenced blocks and single-line inline code spans are prose
+    # examples, not navigable links (e.g. describing `[text](href)`
+    # rewrite syntax). Real links live outside code spans.
+    return INLINE_CODE_RE.sub("", FENCE_RE.sub("", text))
 
 
 def resolve_link(source: Path, target: str) -> Path | None:

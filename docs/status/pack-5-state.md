@@ -1,6 +1,6 @@
 ---
 title: "Handoff Pack 5 — Repository State, Docs Inventory, Git History, Invariants, Open Defects"
-kind: handoff-pack
+kind: status
 status: active
 date: 2026-12-28
 updated: 2026-12-28
