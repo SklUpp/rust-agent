@@ -98,7 +98,7 @@ class UiHelpersTest {
         assertEquals("Use \u2009bash\u2009 and \u2009glob\u2009 now", rendered.text)
         assertTrue(
             rendered.spanStyles.any {
-                it.item.fontFamily == androidx.compose.ui.text.font.FontFamily.Monospace &&
+                it.item.fontFamily == AragentMono.label.fontFamily &&
                     it.item.fontSize == AragentMono.label.fontSize
             },
         )

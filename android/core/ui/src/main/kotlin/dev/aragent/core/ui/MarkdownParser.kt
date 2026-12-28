@@ -234,7 +234,7 @@ fun parseMarkdownLinkAt(text: String, start: Int): MarkdownLink? {
         closeLabel + 1 < text.length &&
         text[closeLabel + 1] == '('
     ) {
-        text.indexOf(')', closeLabel + 2)
+        findLinkDestinationEnd(text, closeLabel + 2)
     } else {
         -1
     }
@@ -247,6 +247,22 @@ fun parseMarkdownLinkAt(text: String, start: Int): MarkdownLink? {
     } else {
         null
     }
+}
+
+/** Index of the `)` closing a link destination starting at [start], or -1
+ *  when unterminated. Parentheses inside the destination (for example
+ *  `javascript:alert(1)`) must balance so the outer `)` is found. */
+private fun findLinkDestinationEnd(text: String, start: Int): Int {
+    var index = start
+    var depth = 0
+    while (index < text.length) {
+        when (text[index]) {
+            '(' -> depth++
+            ')' -> if (depth == 0) return index else depth--
+        }
+        index++
+    }
+    return -1
 }
 
 private const val LINK_LABEL_INVALID = -2
