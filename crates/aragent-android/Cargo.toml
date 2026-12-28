@@ -36,6 +36,9 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
+# Same pinned version/feature set as the donor crate's memory store: bundled
+# SQLite includes FTS5 so the memory index needs no system library on Android.
+rusqlite = { version = "0.33.0", features = ["bundled"] }
 sha2 = "0.10.9"
 webpki-roots.workspace = true
 
@@ -44,7 +47,3 @@ jni.workspace = true
 
 [lints]
 workspace = true
-
-# Same pinned version/feature set as the donor crate's memory store: bundled
-# SQLite includes FTS5 so the memory index needs no system library on Android.
-rusqlite = { version = "0.33.0", features = ["bundled"] }

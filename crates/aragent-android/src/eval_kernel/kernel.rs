@@ -695,17 +695,58 @@ fn signal_group(pid: Option<u32>, signal: i32) {
 	}
 }
 
+/// Append at most up to `cap` total bytes (Wave 0 A12 helper).
+fn append_capped(dst: &mut Vec<u8>, src: &[u8], cap: usize) {
+	let room = cap.saturating_sub(dst.len());
+	if room == 0 {
+		return;
+	}
+	dst.extend_from_slice(&src[..src.len().min(room)]);
+}
+
 async fn read_frames(stdout: tokio::process::ChildStdout, sender: mpsc::Sender<KernelEvent>) {
+	// Wave 0 A12 (P0): consume the pipe in bounded chunks and only
+	// retain up to MAX_FRAME_BYTES + 1 per line. A single unbounded
+	// line from the child (e.g. print("x" * 200_000_000)) must never
+	// buffer fully into RAM before the cap is checked; the rest of an
+	// oversized line is drained (bounded chunk at a time) and dropped.
 	let mut reader = BufReader::new(stdout);
 	let mut line = Vec::new();
+	let mut oversized = false;
 	loop {
 		line.clear();
-		match reader.read_until(b'\n', &mut line).await {
-			Ok(0) | Err(_) => break,
-			Ok(_) => {},
+		oversized = false;
+		// Accumulate one line, chunk by chunk, never past the cap.
+		loop {
+			let chunk = match reader.fill_buf().await {
+				Ok(bytes) if !bytes.is_empty() => bytes.to_vec(),
+				Ok(_) | Err(_) => break,
+			};
+			let consumed = chunk.len();
+			if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
+				if !oversized {
+					append_capped(&mut line, &chunk[..=pos], MAX_FRAME_BYTES + 1);
+				}
+				reader.consume(pos + 1);
+				break;
+			}
+			if !oversized {
+				append_capped(&mut line, &chunk, MAX_FRAME_BYTES + 1);
+				if line.len() > MAX_FRAME_BYTES {
+					oversized = true;
+					line.clear();
+				}
+			}
+			reader.consume(consumed);
+			if consumed == 0 {
+				break;
+			}
 		}
-		if line.len() > MAX_FRAME_BYTES {
+		if oversized || line.len() > MAX_FRAME_BYTES {
 			continue;
+		}
+		if line.is_empty() {
+			break;
 		}
 		let text = String::from_utf8_lossy(&line);
 		if text.trim().is_empty() {

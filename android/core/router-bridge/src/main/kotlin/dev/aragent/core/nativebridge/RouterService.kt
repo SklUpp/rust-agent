@@ -65,7 +65,10 @@ class RouterService : Service() {
 
     override fun onDestroy() {
         NativeLog.i("RouterService.onDestroy")
-        handler.post { runCatching { RouterJni.stop() } }
+        // Wave 0 A18: stop the Go router BEFORE quitting the handler
+        // thread — posting then quitting races the stop away and can
+        // orphan the Go process. `stop()` is a bounded join in JNI.
+        runCatching { RouterJni.stop() }
         handlerThread.quitSafely()
         super.onDestroy()
     }
