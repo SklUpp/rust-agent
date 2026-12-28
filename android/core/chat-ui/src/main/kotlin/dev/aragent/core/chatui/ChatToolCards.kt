@@ -1449,6 +1449,7 @@ internal fun TextBlockBody(
  *  draws top-end when the content overflows or [forceViewer] is set
  *  (read cards always offer the external-open control). */
 @Composable
+@Suppress("LongParameterList", "FunctionNaming")
 internal fun OutputBlockSlot(
     modifier: Modifier = Modifier,
     followTail: Boolean = false,
@@ -1463,10 +1464,17 @@ internal fun OutputBlockSlot(
     previewOnly: Boolean = false,
     onPreviewClick: (() -> Unit)? = null,
     stateKey: Any? = null,
+    failed: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val spacing = LocalAragentSpacingTokens.current
-    val slotFill = containerFill ?: MaterialTheme.colorScheme.surfaceContainerLowest
+    // Package 9 (owner): failed output paints errSurface; body text
+    // stays primary (header red per package 3).
+    val slotFill = containerFill ?: if (failed) {
+        dev.aragent.core.ui.LocalAragentColors.current.errSurface
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLowest
+    }
     val fadeColor = if (slotFill == Color.Transparent) {
         MaterialTheme.colorScheme.background
     } else {
@@ -2088,7 +2096,7 @@ fun ToolExecutionCard(
     }
     val expandedOutputContent: (@Composable () -> Unit)? = if (!hasOutput) {
         ({
-            OutputBlockSlot(truncated = tool.truncated, softFollow = tool.running) {
+            OutputBlockSlot(truncated = tool.truncated, failed = failed, softFollow = tool.running) {
                 Text(
                     text = stringResource(
                         when {
@@ -2111,7 +2119,7 @@ fun ToolExecutionCard(
         ({
             when {
                 isAsk -> {
-                    OutputBlockSlot(truncated = tool.truncated,
+                    OutputBlockSlot(truncated = tool.truncated, failed = failed,
                         softFollow = tool.running,
                         viewerContentDescription = viewerDescription,
                         onViewerClick = { showOutputFull = true },
@@ -2166,7 +2174,7 @@ fun ToolExecutionCard(
                 }
                 failed -> {
                     Box(modifier = Modifier.fillMaxWidth()) {
-                        OutputBlockSlot(truncated = tool.truncated,
+                        OutputBlockSlot(truncated = tool.truncated, failed = failed,
                             followTail = tool.running,
                             initialScrollToBottom = tool.running,
                             softFollow = tool.running,
@@ -2193,7 +2201,7 @@ fun ToolExecutionCard(
                 }
                 useMultiEdit -> {
                     if (preDiffText != null) {
-                        OutputBlockSlot(truncated = tool.truncated, softFollow = tool.running) {
+                        OutputBlockSlot(truncated = tool.truncated, failed = failed, softFollow = tool.running) {
                             Text(
                                 text = preDiffText,
                                 style = AragentMono.label,
@@ -2232,7 +2240,7 @@ fun ToolExecutionCard(
                                 )
                             }
                             if (!fileLines.isNullOrEmpty()) {
-                                OutputBlockSlot(truncated = tool.truncated,
+                                OutputBlockSlot(truncated = tool.truncated, failed = failed,
                                     softFollow = tool.running,
                                     viewerContentDescription = viewerDescription,
                                     onViewerClick = { diffDialogPath = file.path },
@@ -2250,7 +2258,7 @@ fun ToolExecutionCard(
                 }
                 !isWriteCard && !presentation.diffLines.isNullOrEmpty() -> {
                     if (preDiffText != null) {
-                        OutputBlockSlot(truncated = tool.truncated, softFollow = tool.running) {
+                        OutputBlockSlot(truncated = tool.truncated, failed = failed, softFollow = tool.running) {
                             Text(
                                 text = preDiffText,
                                 style = AragentMono.label,
@@ -2261,7 +2269,7 @@ fun ToolExecutionCard(
                         }
                     }
                     val diffLines = presentation.diffLines.orEmpty()
-                    OutputBlockSlot(truncated = tool.truncated,
+                    OutputBlockSlot(truncated = tool.truncated, failed = failed,
                         softFollow = tool.running,
                         viewerContentDescription = viewerDescription,
                         onViewerClick = { diffDialogPath = singleEditPath },
@@ -2280,7 +2288,7 @@ fun ToolExecutionCard(
                     }
                 }
                 presentation.grepGroups.isNotEmpty() -> {
-                    OutputBlockSlot(truncated = tool.truncated,
+                    OutputBlockSlot(truncated = tool.truncated, failed = failed,
                         softFollow = tool.running,
                         previewOnly = previewLong,
                         onPreviewClick = { showOutputFull = true },
@@ -2312,7 +2320,7 @@ fun ToolExecutionCard(
                     }
                 }
                 isRead && readTargetLines.size > 1 -> {
-                    OutputBlockSlot(truncated = tool.truncated,
+                    OutputBlockSlot(truncated = tool.truncated, failed = failed,
                         forceViewer = true,
                         softFollow = tool.running,
                         stateKey = tool.id,
@@ -2353,7 +2361,7 @@ fun ToolExecutionCard(
                 }
                 isRead -> {
                     val readBodyText = presentation.primaryText
-                    OutputBlockSlot(truncated = tool.truncated,
+                    OutputBlockSlot(truncated = tool.truncated, failed = failed,
                         softFollow = tool.running,
                         previewOnly = previewLong,
                         onPreviewClick = { showReadFull = true },
@@ -2386,7 +2394,7 @@ fun ToolExecutionCard(
                     }
                 }
                 isTodo -> {
-                    OutputBlockSlot(truncated = tool.truncated,
+                    OutputBlockSlot(truncated = tool.truncated, failed = failed,
                         viewerContentDescription = viewerDescription,
                         onViewerClick = { showOutputFull = true },
                         stateKey = tool.id,
@@ -2401,7 +2409,7 @@ fun ToolExecutionCard(
                 isSingleWrite && writeContent != null -> {
                     val content = writeContent
                     val writePreviewLong = !tool.running && isLongOutputPreview(content)
-                    OutputBlockSlot(truncated = tool.truncated,
+                    OutputBlockSlot(truncated = tool.truncated, failed = failed,
                         followTail = tool.running,
                         initialScrollToBottom = tool.running,
                         softFollow = tool.running,
@@ -2437,7 +2445,7 @@ fun ToolExecutionCard(
                     }
                 }
                 webSources.isNotEmpty() -> {
-                    OutputBlockSlot(truncated = tool.truncated,
+                    OutputBlockSlot(truncated = tool.truncated, failed = failed,
                         softFollow = tool.running,
                         viewerContentDescription = viewerDescription,
                         onViewerClick = { showOutputFull = true },
@@ -2479,7 +2487,7 @@ fun ToolExecutionCard(
                     }
                 }
                 presentation.primaryText.isNotEmpty() -> {
-                    OutputBlockSlot(truncated = tool.truncated,
+                    OutputBlockSlot(truncated = tool.truncated, failed = failed,
                         followTail = tool.running,
                         initialScrollToBottom = tool.running,
                         softFollow = tool.running,
