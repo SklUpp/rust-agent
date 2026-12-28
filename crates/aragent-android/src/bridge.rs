@@ -999,20 +999,22 @@ impl Bridge {
 	///
 	/// If producers dropped events on a full channel since the last
 	/// drain, one ephemeral `bridge.overflow` marker (carrying the
-	/// dropped count, no `seq`) is appended at the end of the drain
-	/// that empties the queue. The consumer must treat it as resync:
-	/// reload the authoritative session snapshot instead of trusting
-	/// the live tail.
+	/// dropped count and the durable subset count, no `seq`) is
+	/// delivered: at the head of the batch when the burst dropped
+	/// durable/control events (Wave 1 immediate resync), otherwise at
+	/// the end of the drain that empties the queue. The consumer must
+	/// treat it as resync: reload the authoritative session snapshot
+	/// instead of trusting the live tail.
 	///
 	/// Residual risk: a single event whose parcel cost exceeds the cap is
-	/// returned alone, unsplit (truncating it would corrupt its JSON), and
-	/// can still exceed the Binder limit in the pathological case; the
-	/// Kotlin side logs `TransactionTooLarge` and returns an empty batch,
-	/// losing that one event until a future resync-on-TTL lands. In
-	/// practice event payloads are bounded upstream: the engine default
-	/// `max_output_bytes` is 256 KiB (tool results, the dominant payload,
-	/// are capped to it), though e.g. assistant text is bounded by the
-	/// separate 1 MiB `max_text_bytes`.
+	/// returned alone, unsplit (truncating it would corrupt its JSON).
+	/// The batch cap (512 KiB) sits at half the shared Binder buffer
+	/// and upstream payload caps (256 KiB tool output, 1 MiB assistant
+	/// text) keep real events far below it; if a pathological event
+	/// still trips `TransactionTooLarge`, the Kotlin drain returns a
+	/// transport-lost batch, which the poll loop turns into a resync
+	/// (Wave 1: `request()` likewise preserves the connection on TTL
+	/// instead of tearing the session down).
 	#[must_use]
 	pub fn events(&self) -> EventBatch {
 		let mut drain = self

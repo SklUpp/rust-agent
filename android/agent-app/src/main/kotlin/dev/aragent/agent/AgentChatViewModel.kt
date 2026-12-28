@@ -1944,11 +1944,14 @@ class AgentChatViewModel(
                         pendingOverflowResyncSessionId = null
                     }
                 }
+                // Wave 1 single-parse: the fence used to run a full DTO
+                // decode per event here and again inside applyEvents.
+                // The durable watermark set is exactly the raw `type`
+                // strings of durableSeqOrNull's five kinds; sniffing
+                // the already-parsed JsonObject is equivalent for the
+                // fence and decodes each surviving event exactly once.
                 val fencedLiveEvents = if (ephemeralAfterSnapshotOpen(_state.value.sessionBusy)) {
-                    liveEvents.filter { event ->
-                        decodeAgentEvent(event)?.durableSeqOrNull() != null ||
-                            event.stringOrNull("type") == "bridge.overflow"
-                    }
+                    liveEvents.filter { event -> isDurableOrOverflowRaw(event) }
                 } else {
                     liveEvents
                 }

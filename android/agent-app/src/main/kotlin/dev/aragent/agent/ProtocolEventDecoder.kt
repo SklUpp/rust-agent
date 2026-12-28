@@ -118,6 +118,25 @@ internal fun AgentEvent.durableSeqOrNull(): Long? = when (this) {
  *  the session instead of rendering or watermarking the marker. */
 internal fun isBridgeOverflowEvent(event: JsonObject): Boolean = event.stringOrNull("type") == "bridge.overflow"
 
+/** Raw-`type` twin of `durableSeqOrNull != null || isBridgeOverflowEvent`:
+ *  the five watermarked wire kinds plus the overflow marker. Equivalent
+ *  for fence filtering (a kind whose DTO fails to decode has no seq to
+ *  watermark and is dropped by the decoder anyway); lets callers fence
+ *  a batch without a throwaway decode. */
+internal fun isDurableOrOverflowRaw(event: JsonObject): Boolean {
+    val type = event.stringOrNull("type") ?: return false
+    return type == "bridge.overflow" || type in DURABLE_WIRE_TYPES
+}
+
+/** Wire `type` strings of the five durable watermark kinds. */
+internal val DURABLE_WIRE_TYPES: Set<String> = setOf(
+    "assistant.message",
+    "tool.result",
+    "turn.finished",
+    "user.message",
+    "session.compacted",
+)
+
 /** [events] minus any bridge overflow markers, paired with whether any were
  *  present. Returns the input list unchanged when the batch is marker-free. */
 internal fun stripBridgeOverflowMarkers(events: List<JsonObject>): Pair<List<JsonObject>, Boolean> {

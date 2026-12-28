@@ -335,6 +335,19 @@ class ProtocolEventDecoderTest {
     }
 
     @Test
+    fun durableRawSniffMatchesWatermarkSet() {
+        // Wave 1: the fence sniff must classify exactly the five
+        // watermarked kinds plus the overflow marker as durable.
+        for (type in listOf("assistant.message", "tool.result", "turn.finished", "user.message", "session.compacted", "bridge.overflow")) {
+            assertTrue(type, isDurableOrOverflowRaw(obj("""{"type":"$type"}""")))
+        }
+        for (type in listOf("assistant.delta", "assistant.reasoning_delta", "turn.started", "tool.started", "tool.update", "session.renamed", "session.rewound", "ttsr_injection", "approval.requested", "ask.requested", "future.kind")) {
+            assertFalse(type, isDurableOrOverflowRaw(obj("""{"type":"$type"}""")))
+        }
+        assertFalse(isDurableOrOverflowRaw(obj("""{}""")))
+    }
+
+    @Test
     fun batchDecoderCoalescesDeltasAndDispatchesInOrder() {
         val deltas = mutableListOf<String>()
         val reasoning = mutableListOf<String>()
