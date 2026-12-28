@@ -148,6 +148,7 @@
     <string name="approval_waiting_minutes">ожидание %1$d мин</string>
     <string name="approval_queue_counter">%1$d из %2$d</string>
     <string name="ask_required">Нужен ответ</string>
+    <string name="ask_questions_count">вопросов: %1$d</string>
     <string name="ask_answer">Ответ</string>
     <string name="ask_cancel">Отмена</string>
     <string name="ask_other">Другой вариант</string>

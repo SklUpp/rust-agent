@@ -1,5 +1,4 @@
 package dev.aragent.agent
-
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +19,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -678,6 +680,10 @@ internal fun AskCard(
     ) { mutableStateOf<Set<String>>(emptySet()) }
     var expanded by rememberSaveable(ask.requestId) { mutableStateOf(true) }
     var minimized by rememberSaveable(ask.requestId) { mutableStateOf(false) }
+    // Package 8 (owner): numbered question tabs (tap jumps to question).
+    var activeQuestionIndex by rememberSaveable(ask.requestId) { mutableIntStateOf(0) }
+    val questionListState = rememberScrollState()
+    val questionTabState = rememberScrollState()
     val collapseThresholdPx = rememberPromptCollapseThresholdPx()
     val requiredTitle = stringResource(R.string.ask_required)
     val compactTitle = ask.questions.firstOrNull()
@@ -701,6 +707,10 @@ internal fun AskCard(
     // into view when the IME opens (root column imePadding only shrinks
     // the viewport; it does not scroll the field above the keyboard).
     val answerScope = rememberCoroutineScope()
+    fun jumpToQuestion(index: Int) {
+        activeQuestionIndex = index
+        answerScope.launch { questionListState.animateScrollTo(index * ASK_QUESTION_SCROLL_STEP_PX) }
+    }
     LaunchedEffect(ask.requestId) {
         focusManager.clearFocus()
         hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -723,7 +733,7 @@ internal fun AskCard(
                 .weight(1f, fill = false)
                 .fillMaxWidth()
                 .heightIn(max = 420.dp)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(questionListState),
             verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
         ) {
             Row(
@@ -754,7 +764,11 @@ internal fun AskCard(
                     color = if (ask.cancelled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
-                WaitingAgeTag(ask.requestedAtMs)
+                Text(
+                    text = stringResource(R.string.ask_questions_count, ask.questions.size),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 if (!modal) {
                     Icon(
                         imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
@@ -764,6 +778,47 @@ internal fun AskCard(
                 }
                 if (submitting) {
                     CircularProgressIndicator(modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm), strokeWidth = 2.dp)
+                }
+            }
+            if (bodyVisible && ask.questions.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(questionTabState)
+                        .padding(bottom = LocalAragentSpacingTokens.current.xs),
+                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                ) {
+                    ask.questions.forEachIndexed { index, question ->
+                        val tabLabel = (index + 1).toString()
+                        val answered = (question.id in selections && selections[question.id].orEmpty().isNotEmpty()) ||
+                            question.id in customSelectedIds
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (index == activeQuestionIndex) {
+                                        MaterialTheme.colorScheme.surfaceContainerHighest
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerLow
+                                    },
+                                )
+                                .clickable { jumpToQuestion(index) }
+                                .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (answered) "$tabLabel ✓" else tabLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (index == activeQuestionIndex) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                softWrap = false,
+                            )
+                        }
+                    }
                 }
             }
             if (bodyVisible) {
@@ -2013,3 +2068,6 @@ private data class TimelineCounts(
         }
     }
 }
+
+/** Approximate px step between ask questions used by numbered-tab jumps. */
+private const val ASK_QUESTION_SCROLL_STEP_PX = 240
