@@ -29,8 +29,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -78,7 +81,25 @@ fun MarkdownText(
     selectable: Boolean = true,
     onTruncated: (Boolean) -> Unit = {},
 ) {
-    val blocks = remember(text) { parseMarkdownBlocksCached(text) }
+    // Wave 2 (audit A13): parsing long markdown on the Main thread
+    // janked the first frame of a big tool output. Short texts parse
+    // synchronously (no visible delay); long ones parse on
+    // Dispatchers.Default behind a plain-text fallback, then swap to
+    // rich blocks. The LRU/stable-prefix caches make the background
+    // parse cheap on later shows.
+    val syncBlocks = remember(text) {
+        if (text.length <= MAX_SYNC_MARKDOWN_CHARS) parseMarkdownBlocksCached(text) else null
+    }
+    val asyncBlocks by produceState<List<MarkdownBlock>?>(syncBlocks, text) {
+        if (syncBlocks == null) {
+            value = withContext(Dispatchers.Default) { parseMarkdownBlocksCached(text) }
+        }
+    }
+    val blocks = asyncBlocks
+    if (blocks == null) {
+        Text(text = text, modifier = modifier, style = MaterialTheme.typography.bodyMedium)
+        return
+    }
     LaunchedEffect(blocks.size, blockLimit) { onTruncated(blocks.size > blockLimit) }
     val visibleBlocks = if (blocks.size > blockLimit) blocks.take(blockLimit) else blocks
     // Selection is scoped per text block inside each branch below (code fences

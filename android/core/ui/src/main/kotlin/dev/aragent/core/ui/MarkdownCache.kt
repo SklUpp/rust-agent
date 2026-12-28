@@ -16,6 +16,11 @@ private const val MAX_STREAM_SNAPSHOT_CHARS = 256 * 1024
 private const val MAX_CACHED_INLINE_ENTRIES = 256
 private const val MAX_CACHED_INLINE_CHARS = 64 * 1024
 
+/** Wave 2 (audit A13): texts up to this length parse synchronously
+ *  in composition; longer ones parse on Dispatchers.Default behind a
+ *  plain-text fallback (see MarkdownText). */
+internal const val MAX_SYNC_MARKDOWN_CHARS = 8 * 1024
+
 /** Access-ordered LRU bounded by entry count and the weight of its keys. */
 private class BoundedMarkdownCache<K : Any, V : Any>(
     private val maxEntries: Int,
