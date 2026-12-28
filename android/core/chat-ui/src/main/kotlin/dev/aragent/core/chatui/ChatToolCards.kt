@@ -360,12 +360,9 @@ internal const val LONG_OUTPUT_PREVIEW_LINES = 12
 internal fun isLongOutputPreview(text: String): Boolean =
     text.lineSequence().count() > LONG_OUTPUT_PREVIEW_LINES
 
-/** Ask slot-3 status: running `…`, failed `×`, otherwise `✓` (§6). */
-internal fun askSlotStatus(running: Boolean, failed: Boolean): String = when {
-    running -> "…"
-    failed -> "×"
-    else -> "✓"
-}
+/** Ask slot-3 status: empty per mockup (Cards+Cleanup package 4) —
+ *  the resolved card shows question/options only, no status glyph. */
+internal fun askSlotStatus(running: Boolean, failed: Boolean): String = ""
 
 /** Bash slot-3 text (§6): settled duration only (`131ms`),
  *  `×1   131ms` on failure (three-space air, no dot join); no duration
@@ -1821,7 +1818,7 @@ fun ToolExecutionCard(
     // still surface here. Todo progress stays headerExtra-only.
     val factsText = when {
         isTodo -> null
-        isAsk -> askSlotStatus(running = tool.running, failed = failed)
+        isAsk -> askSlotStatus(running = tool.running, failed = failed).takeIf { it.isNotBlank() }
         isRead -> null
         isEditFamily -> presentation.detailsFacts.joinToString(" ").takeIf { it.isNotBlank() }
         isWriteCard -> if (isSingleWrite && presentation.xdDevice == null) {
@@ -2012,6 +2009,9 @@ fun ToolExecutionCard(
         useMultiEdit -> null
         isEditFamily -> editPathRow
         isWriteMulti -> ({
+            // Cards+Cleanup (package 4): per-file accordions like
+            // multi-edit, with numbered content lines like single write.
+            var collapsedWriteFiles by remember(tool.id) { mutableStateOf<Set<String>>(emptySet()) }
             Column(modifier = Modifier.fillMaxWidth()) {
                 presentation.writeFiles.forEachIndexed { index, file ->
                     if (index > 0) {
@@ -2021,20 +2021,34 @@ fun ToolExecutionCard(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+                    val fileExpanded = editFileExpanded(
+                        path = file.path,
+                        collapsed = collapsedWriteFiles,
+                    )
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
                     ) {
                         BlockSlot(role = BlockRole.Input) {
                             Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        collapsedWriteFiles = collapsedEditFilesAfter(
+                                            current = collapsedWriteFiles,
+                                            path = file.path,
+                                            expanded = !fileExpanded,
+                                        )
+                                    },
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
                             ) {
                                 filePathIcon(file.path)
                                 StartTruncatingPathText(path = file.path, modifier = Modifier.weight(1f))
+                                ChevronGlyph(expanded = fileExpanded)
                             }
                         }
-                        if (file.content.isNotEmpty()) {
+                        if (fileExpanded && file.content.isNotEmpty()) {
                             OutputBlockSlot(
                                 truncated = tool.truncated,
                                 followTail = tool.running,
@@ -2046,13 +2060,29 @@ fun ToolExecutionCard(
                                 onViewerClick = { writeFullContent = file.content },
                                 stateKey = "${tool.id}:${file.path}",
                             ) {
-                                Text(
-                                    text = file.content,
-                                    style = AragentMono.label,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    softWrap = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+                                val writeLines = remember(file.content) { splitVerbatimLines(file.content) }
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    writeLines.forEachIndexed { lineIndex, line ->
+                                        Row(modifier = Modifier.fillMaxWidth()) {
+                                            Text(
+                                                text = (lineIndex + 1).toString(),
+                                                style = AragentMono.label,
+                                                color = syntax.gutter,
+                                                softWrap = false,
+                                                textAlign = TextAlign.End,
+                                                modifier = Modifier.width(LocalAragentDimensTokens.current.iconLg * 2),
+                                            )
+                                            Spacer(modifier = Modifier.width(LocalAragentSpacingTokens.current.dense))
+                                            Text(
+                                                text = line.ifEmpty { " " },
+                                                style = AragentMono.label,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                softWrap = true,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2288,7 +2318,11 @@ fun ToolExecutionCard(
                         Column(modifier = Modifier.fillMaxWidth()) {
                             GrepGroupsView(
                                 groups = presentation.grepGroups,
-                                trailer = previewGrepTrailer(presentation.grepTrailer),
+                                // Cards+Cleanup (package 4): meta warn
+                                // lines render inline as muted italic
+                                // trailer (mockup .out-warn), not only
+                                // in the full-text dialog.
+                                trailer = presentation.grepTrailer,
                                 query = presentation.grepQuery,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 searchPath = presentation.grepPath,
@@ -2542,7 +2576,11 @@ fun ToolExecutionCard(
             titleItalic = spec.titleItalic,
             titleColor = titleColor,
             factsText = factsText,
-            factsIcon = if (canonicalToolName == "grep") AragentIcons.Outlined.MatchRing else null,
+            factsIcon = if (canonicalToolName == "grep" || canonicalToolName == "ast_grep") {
+                AragentIcons.Outlined.MatchRing
+            } else {
+                null
+            },
             factsColor = MaterialTheme.colorScheme.onSurface,
             warningBadge = presentation.warnings.badgeCount,
             headerExternalAction = if (expanded) {

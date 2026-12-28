@@ -1435,18 +1435,13 @@ internal fun headerPartsPresentation(
             // pattern-in-path Value token (mockup .out-warn source).
             val skipped = detailsRoot?.longFieldOf("skippedUnreadable", "skipped_unreadable")
                 ?.toInt()?.takeIf { it > 0 }
-            val limitReached = detailsRoot?.anyBoolFieldOf(
-                "limitReached", "limit_reached", "outputTruncated", "output_truncated", "truncated",
-            ) == true
+            // Cards+Cleanup (package 4): limit token is the warnings
+            // badge (slot3), not a garbled substring of the skipped
+            // label; buildToolWarnings already flags limitReached.
             namedTokens(
                 listOfNotNull(
                     combined?.let { HeaderToken(it, HeaderTokenKind.Value) },
                     skipped?.let { HeaderToken(grepSkippedLabel(it), HeaderTokenKind.Meta) },
-                    if (limitReached) {
-                        HeaderToken(grepSkippedLabel(0).substringBefore(" "), HeaderTokenKind.Meta)
-                    } else {
-                        null
-                    },
                 ),
             )
         }

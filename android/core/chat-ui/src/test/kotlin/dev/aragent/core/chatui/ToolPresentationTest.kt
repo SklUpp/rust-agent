@@ -1148,16 +1148,18 @@ class ToolPresentationTest {
     }
 
     fun astGrepHeaderStaysOneTokenEvenWithDetailsCounts() {
-        // Package 4 (owner): frozen QA rule thawed — limitReached joins
-        // slot3 as a Meta token (label word dropped -> "0").
+        // Cards+Cleanup (package 4): header keeps the single value
+        // token; limitReached surfaces via the warnings channel
+        // (isTruncated), not a garbled "0" slot3 token.
         val p = presentation(
             "ast_grep",
             """{"pat":"x","path":"src"}""",
             output = "*1|hit",
             detailsJson = """{"totalMatches":12,"matchesReturned":5,"limitReached":true}""",
         )
-        assertEquals(listOf("x in src", "0"), p.headerSegments)
-        assertEquals("AST grep x in src 0", p.header)
+        assertEquals(listOf("x in src"), p.headerSegments)
+        assertEquals("AST grep x in src", p.header)
+        assertTrue(p.warnings.isTruncated)
     }
 
     @Test
