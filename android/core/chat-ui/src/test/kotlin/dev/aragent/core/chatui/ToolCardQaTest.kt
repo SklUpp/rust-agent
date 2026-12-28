@@ -310,7 +310,9 @@ class ToolCardQaTest {
         val noMatches = presentation("grep", """{"pattern":"foo","path":"src"}""", output = "No matches found")
         assertEquals(listOf("foo in src", "0"), noMatches.headerSegments)
         val ast = presentation("ast_grep", """{"pat":"x","path":"src"}""", output = "*1|hit")
-        assertEquals(listOf("x in src", "1"), ast.headerSegments)
+        // ast_grep stays a single pattern-in-path token (no count
+        // segment; see astGrepHeaderIsOneTokenAndExpandedInputWrapsTarget).
+        assertEquals(listOf("x in src"), ast.headerSegments)
         for (segments in listOf(globDefault, globAtLimit, grep, noMatches, ast).map { it.headerSegments }) {
             assertTrue(
                 segments.none {
