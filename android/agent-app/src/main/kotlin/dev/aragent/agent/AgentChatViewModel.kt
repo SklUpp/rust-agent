@@ -1777,6 +1777,21 @@ class AgentChatViewModel(
         fetchSessions()
     }
 
+    /** Idle fence shared by every immediate overflow resync: the mark
+     *  must name the active session, no snapshot open may be in
+     *  flight, no approval/ask gate may be up, and the runtime must
+     *  be connected. The stale-running quiet-window probe handles
+     *  the `running` case separately. */
+    private fun canResyncOverflowNow(sessionId: String?): Boolean {
+        val state = _state.value
+        return sessionId != null &&
+            sessionId == state.sessionId &&
+            !state.sessionBusy &&
+            state.approval == null &&
+            state.ask == null &&
+            state.connected
+    }
+
     /**
      * Poll-loop resync serialized against user RPCs: sessionBusy fences
      * the sendMessage/openSession/newSession/deleteSession guards for
@@ -1917,17 +1932,15 @@ class AgentChatViewModel(
                 // the pending-overflow path below (never mid-open,
                 // never against a different session); a failed resync
                 // leaves the pending mark for the quiet-window probe.
-                if (
-                    durableOverflow &&
-                    overflowSessionId != null &&
-                    overflowSessionId == _state.value.sessionId &&
-                    !_state.value.sessionBusy &&
-                    _state.value.approval == null &&
-                    _state.value.ask == null &&
-                    _state.value.connected
-                ) {
-                    DiagLog.w("viewmodel", "bridge_overflow_durable_resync", "poll: durable overflow, resyncing before backlog apply")
-                    if (resyncSessionFromPoll(overflowSessionId, "bridge overflow (durable)")) {
+                val durableResyncTarget =
+                    if (durableOverflow && canResyncOverflowNow(overflowSessionId)) overflowSessionId else null
+                if (durableResyncTarget != null) {
+                    DiagLog.w(
+                        "viewmodel",
+                        "bridge_overflow_durable_resync",
+                        "poll: durable overflow, resyncing before backlog apply",
+                    )
+                    if (resyncSessionFromPoll(durableResyncTarget, "bridge overflow (durable)")) {
                         pendingOverflowResyncSessionId = null
                     }
                 }
