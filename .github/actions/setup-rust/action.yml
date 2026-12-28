@@ -67,7 +67,7 @@ runs:
           ~/.rustup/toolchains/${{ inputs.toolchain }}-x86_64-unknown-linux-gnu
           ~/.rustup/settings.toml
           ~/.rustup/update-hashes
-        key: ${{ runner.os }}-rustup-${{ inputs.toolchain }}-${{ inputs.rustup-cache-suffix }}-v1
+        key: ${{ runner.os }}-rustup-${{ inputs.toolchain }}-${{ inputs.rustup-cache-suffix }}-v2
     - name: Install pinned Rust toolchain
       shell: bash
       env:

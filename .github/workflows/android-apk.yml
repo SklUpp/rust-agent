@@ -33,9 +33,19 @@ env:
 
 jobs:
   rust-host-tests:
-    name: Rust host tests
+    name: Rust host tests (${{ matrix.leg }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: a
+            crates: "-p pi-builtins -p pi-agent -p pi-ast"
+            cache-key: android-apk-host-a-v2
+          - leg: b
+            crates: "-p aragent -p aragent-jni -p pi-vcs -p pi-iso"
+            cache-key: android-apk-host-b-v2
     steps:
       - uses: actions/checkout@v7
       - name: Load shared toolchain versions
@@ -52,14 +62,14 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           rustup-cache-suffix: x86_64
-          cargo-cache-key: android-apk-host-v2
+          cargo-cache-key: ${{ matrix.cache-key }}
           cache-workspace-crates: "true"
           with-nextest: "true"
       - name: Test workspace crates
         run: |
-          cargo nextest run --no-fail-fast --locked \
-            -p pi-builtins -p pi-agent -p pi-ast -p aragent -p aragent-jni -p pi-vcs -p pi-iso
+          cargo nextest run --no-fail-fast --locked ${{ matrix.crates }}
       - name: Test pi-ast android-grammars feature
+        if: matrix.leg == 'a'
         run: |
           cargo nextest run --no-fail-fast --locked \
             -p pi-ast --no-default-features --features android-grammars
@@ -109,7 +119,7 @@ jobs:
     name: Rust format and clippy
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # Report-only first rollout: format/clippy findings do not gate APK yet.
+    # Gating: formatting and clippy findings fail the run.
     steps:
       - uses: actions/checkout@v7
         with:
@@ -156,7 +166,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .cache/kotlin-lint
-          key: ${{ runner.os }}-kotlin-lint-ktlint-2.0.0-detekt-1.23.8-v2
+          key: ${{ runner.os }}-kotlin-lint-ktlint-2.0.0-detekt-1.23.8-v3
       - name: Download ktlint and detekt
         if: steps.kotlin-lint-cache.outputs.cache-hit != 'true'
         run: |
@@ -201,11 +211,21 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: router-android/go.sum
+      - name: Cache Android NDK ${{ env.NDK_VERSION }}
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.tool_cache }}/ndk/${{ env.NDK_VERSION }}
+          key: ${{ runner.os }}-ndk-${{ env.NDK_VERSION }}-v1
       - name: Install NDK ${{ env.NDK_VERSION }}
         uses: nttld/setup-ndk@v1
         id: setup-ndk
         with:
           ndk-version: ${{ env.NDK_VERSION }}
+      - name: Cache prepared CLIProxyAPI source
+        uses: actions/cache@v6
+        with:
+          path: router-android/.cpa-src
+          key: ${{ runner.os }}-cpa-src-${{ env.NDK_VERSION }}-${{ hashFiles('router-android/go.mod', 'router-android/patches/cpa/*.patch', 'router-android/scripts/prepare-cpa.sh') }}
       - name: Prepare patched CLIProxyAPI source
         run: ./router-android/scripts/prepare-cpa.sh
       - name: Test router module
@@ -257,15 +277,13 @@ jobs:
           path: dist-native/librouter.so
           if-no-files-found: error
 
-  build-native-eval:
-    name: Build Python & QuickJS eval runtimes
+  build-native-python:
+    name: Build Python eval runtime
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 20
     env:
       PYTHON_ANDROID_VERSION: "3.14.11"
       PYTHON_ANDROID_URL: "https://www.python.org/ftp/python/3.14.11/python-3.14.11-aarch64-linux-android.tar.gz"
-      QUICKJS_NG_VERSION: "v0.18.0"
-      QUICKJS_NG_URL: "https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.18.0.tar.gz"
     steps:
       - uses: actions/checkout@v7
       - name: Load shared toolchain versions
@@ -277,6 +295,11 @@ jobs:
             value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
             printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
           done < .github/versions.env
+      - name: Cache Android NDK ${{ env.NDK_VERSION }}
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.tool_cache }}/ndk/${{ env.NDK_VERSION }}
+          key: ${{ runner.os }}-ndk-${{ env.NDK_VERSION }}-v1
       - name: Install NDK ${{ env.NDK_VERSION }}
         uses: nttld/setup-ndk@v1
         id: setup-ndk
@@ -296,20 +319,7 @@ jobs:
           curl -fL --retry 3 --retry-delay 5 \
             -o .cache/python-android/python-3.14.11-aarch64-linux-android.tar.gz \
             "$PYTHON_ANDROID_URL"
-      - name: Cache QuickJS-ng source
-        id: quickjs-cache
-        uses: actions/cache@v6
-        with:
-          path: .cache/quickjs-ng/v0.18.0.tar.gz
-          key: ${{ runner.os }}-quickjs-ng-${{ env.QUICKJS_NG_VERSION }}-src-v1
-      - name: Download QuickJS-ng source
-        if: steps.quickjs-cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          mkdir -p .cache/quickjs-ng
-          curl -fL --retry 3 --retry-delay 5 \
-            -o .cache/quickjs-ng/v0.18.0.tar.gz "$QUICKJS_NG_URL"
-      - name: Build eval runtimes and stdlib asset
+      - name: Stage Python runtime and stdlib asset
         env:
           NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
@@ -416,7 +426,89 @@ jobs:
               raise SystemExit(f"FAIL: stdlib zip still contains {leftover[:5]}")
           PY
 
-          # --- QuickJS-ng (MIT) -------------------------------------------------
+          # --- Python argv launcher --------------------------------------------
+          "$CC" -O2 -fPIE -pie \
+            -o "$JNI/libaragent_py.so" \
+            android/agent-app/src/main/cpp/aragent_py_launcher.c \
+            -L"$JNI" -lpython3.14 \
+            -Wl,-rpath,'$ORIGIN' \
+            -Wl,-z,max-page-size=16384
+          "$STRIP" --strip-unneeded "$JNI/libaragent_py.so"
+          "$READELF" -d "$JNI/libaragent_py.so" | grep -qF 'libpython3.14.so'
+          "$READELF" -d "$JNI/libaragent_py.so" | grep -qF '$ORIGIN'
+          .github/scripts/check-16kb-elf.sh "$READELF" "$JNI/libaragent_py.so"
+
+          # Legacy APK extraction gives nativeLibraryDir executable entries; keep
+          # the launcher explicitly executable for local/CI inspection too.
+          chmod 0755 "$JNI/libaragent_py.so"
+          test "$(find "$JNI" -maxdepth 1 -type f -name '*.so' | wc -l)" -ge 5
+          du -sh "$JNI" "$ASSETS/python314.zip"
+          ls -lh "$JNI"
+      - name: Upload eval native libraries
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-native-eval
+          path: android/agent-app/src/main/jniLibs/arm64-v8a/
+          if-no-files-found: error
+      - name: Upload Python stdlib zip
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-python-stdlib
+          path: android/agent-app/src/main/assets/python314.zip
+          if-no-files-found: error
+
+  build-native-qjs:
+    name: Build QuickJS eval runtime
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      QUICKJS_NG_VERSION: "v0.18.0"
+      QUICKJS_NG_URL: "https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.18.0.tar.gz"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Load shared toolchain versions
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r key value || [ -n "$key" ]; do
+            case "$key" in ''|'#'*) continue ;; esac
+            value="${value%$'\r'}"
+            value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
+            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+          done < .github/versions.env
+      - name: Cache Android NDK ${{ env.NDK_VERSION }}
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.tool_cache }}/ndk/${{ env.NDK_VERSION }}
+          key: ${{ runner.os }}-ndk-${{ env.NDK_VERSION }}-v1
+      - name: Install NDK ${{ env.NDK_VERSION }}
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+      - name: Cache QuickJS-ng source
+        id: quickjs-cache
+        uses: actions/cache@v6
+        with:
+          path: .cache/quickjs-ng/v0.18.0.tar.gz
+          key: ${{ runner.os }}-quickjs-ng-${{ env.QUICKJS_NG_VERSION }}-src-v1
+      - name: Download QuickJS-ng source
+        if: steps.quickjs-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p .cache/quickjs-ng
+          curl -fL --retry 3 --retry-delay 5 \
+            -o .cache/quickjs-ng/v0.18.0.tar.gz "$QUICKJS_NG_URL"
+      - name: Build QuickJS-ng
+        env:
+          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          API="$ANDROID_API"
+          TOOLCHAIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          STRIP="$TOOLCHAIN/llvm-strip"
+          READELF="$TOOLCHAIN/llvm-readelf"
+          JNI="android/agent-app/src/main/jniLibs/arm64-v8a"
+          mkdir -p "$JNI"
           QJS_SRC="$(mktemp -d)"
           tar -xzf .cache/quickjs-ng/v0.18.0.tar.gz -C "$QJS_SRC" --strip-components=1
           QJS_BUILD="$(mktemp -d)"
@@ -436,36 +528,12 @@ jobs:
           cp -f "$QJS_BUILD/qjs" "$JNI/libaragent_qjs.so"
           "$STRIP" --strip-unneeded "$JNI/libaragent_qjs.so"
           .github/scripts/check-16kb-elf.sh "$READELF" "$JNI/libaragent_qjs.so"
-
-          # --- Python argv launcher --------------------------------------------
-          "$CC" -O2 -fPIE -pie \
-            -o "$JNI/libaragent_py.so" \
-            android/agent-app/src/main/cpp/aragent_py_launcher.c \
-            -L"$JNI" -lpython3.14 \
-            -Wl,-rpath,'$ORIGIN' \
-            -Wl,-z,max-page-size=16384
-          "$STRIP" --strip-unneeded "$JNI/libaragent_py.so"
-          "$READELF" -d "$JNI/libaragent_py.so" | grep -qF 'libpython3.14.so'
-          "$READELF" -d "$JNI/libaragent_py.so" | grep -qF '$ORIGIN'
-          .github/scripts/check-16kb-elf.sh "$READELF" "$JNI/libaragent_py.so"
-
-          # Legacy APK extraction gives nativeLibraryDir executable entries; keep
-          # the two runtimes explicitly executable for local/CI inspection too.
-          chmod 0755 "$JNI/libaragent_py.so" "$JNI/libaragent_qjs.so"
-          test "$(find "$JNI" -maxdepth 1 -type f -name '*.so' | wc -l)" -ge 5
-          du -sh "$JNI" "$ASSETS/python314.zip"
-          ls -lh "$JNI"
-      - name: Upload eval native libraries
+          chmod 0755 "$JNI/libaragent_qjs.so"
+      - name: Upload QuickJS library
         uses: actions/upload-artifact@v7
         with:
-          name: android-native-eval
-          path: android/agent-app/src/main/jniLibs/arm64-v8a/
-          if-no-files-found: error
-      - name: Upload Python stdlib zip
-        uses: actions/upload-artifact@v7
-        with:
-          name: android-python-stdlib
-          path: android/agent-app/src/main/assets/python314.zip
+          name: android-native-qjs
+          path: android/agent-app/src/main/jniLibs/arm64-v8a/libaragent_qjs.so
           if-no-files-found: error
 
   build-native-git:
@@ -483,6 +551,11 @@ jobs:
             value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
             printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
           done < .github/versions.env
+      - name: Cache Android NDK ${{ env.NDK_VERSION }}
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.tool_cache }}/ndk/${{ env.NDK_VERSION }}
+          key: ${{ runner.os }}-ndk-${{ env.NDK_VERSION }}-v1
       - name: Install NDK ${{ env.NDK_VERSION }}
         uses: nttld/setup-ndk@v1
         id: setup-ndk
@@ -627,6 +700,11 @@ jobs:
           test -s target/about/mpl-2.0.txt
           printf '%s  %s\n' "$GIT_CA_BUNDLE_SHA256" target/about/cacert.pem \
             | sha256sum -c -
+      - name: Cache prepared CLIProxyAPI source
+        uses: actions/cache@v6
+        with:
+          path: router-android/.cpa-src
+          key: ${{ runner.os }}-cpa-src-${{ env.NDK_VERSION }}-${{ hashFiles('router-android/go.mod', 'router-android/patches/cpa/*.patch', 'router-android/scripts/prepare-cpa.sh') }}
       - name: Prepare patched CLIProxyAPI source
         run: ./router-android/scripts/prepare-cpa.sh
       - name: Verify Go modules and collect manifest
@@ -959,10 +1037,10 @@ jobs:
           path: THIRD-PARTY-NOTICES.apk.txt
           if-no-files-found: error
 
-  android-unit-tests:
-    name: Android JVM unit tests
+  kotlin-compile:
+    name: Kotlin compile (fail-fast)
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 15
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
@@ -984,7 +1062,78 @@ jobs:
             ${{ env.ANDROID_HOME }}/platforms/android-37.1
             ${{ env.ANDROID_HOME }}/build-tools/37.0.0
             ${{ env.ANDROID_HOME }}/licenses
-          key: ${{ runner.os }}-android-sdk-37.1-bt-37.0.0-v2
+          key: ${{ runner.os }}-android-sdk-37.1-bt-37.0.0-v3
+      - name: Accept SDK licenses and install platform 37.1
+        run: |
+          set -euo pipefail
+          if [ -d "$ANDROID_HOME/platforms/android-37.1" ] && [ -d "$ANDROID_HOME/build-tools/37.0.0" ]; then
+            echo "Android SDK 37.1 and build-tools 37.0.0 already present"
+            exit 0
+          fi
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -name sdkmanager -type f | sort -V | tail -n 1)"
+          test -n "$SDKMANAGER"
+          yes 2>/dev/null | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platforms;android-37.1" "build-tools;37.0.0"
+          sudo chown -R "$(id -u):$(id -g)" \
+            "$ANDROID_HOME/platforms/android-37.1" \
+            "$ANDROID_HOME/build-tools/37.0.0" \
+            "$ANDROID_HOME/licenses" || true
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          cache-cleanup: on-success
+      - name: Compile Kotlin modules
+        run: |
+          set -euo pipefail
+          chmod +x android/gradlew
+          cd android
+          ./gradlew --build-cache --parallel --stacktrace \
+            :core:ui:compileDebugKotlin \
+            :core:chat-ui:compileDebugKotlin \
+            :core:router-ui:compileDebugKotlin \
+            :core:json:compileDebugKotlin \
+            :core:router-bridge:compileDebugKotlin \
+            :agent-app:compileDebugKotlin
+
+  android-unit-tests:
+    name: Android JVM unit tests (${{ matrix.label }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: ui
+            module: ":core:ui:testDebugUnitTest"
+          - label: chat-ui
+            module: ":core:chat-ui:testDebugUnitTest"
+          - label: router-ui
+            module: ":core:router-ui:testDebugUnitTest"
+          - label: json
+            module: ":core:json:testDebugUnitTest"
+          - label: agent-app
+            module: ":agent-app:testDebugUnitTest"
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Cache Android SDK 37.1
+        uses: actions/cache@v6
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/platforms/android-37.1
+            ${{ env.ANDROID_HOME }}/build-tools/37.0.0
+            ${{ env.ANDROID_HOME }}/licenses
+          key: ${{ runner.os }}-android-sdk-37.1-bt-37.0.0-v3
       - name: Accept SDK licenses and install platform 37.1
         run: |
           set -euo pipefail
@@ -1010,17 +1159,58 @@ jobs:
           set -euo pipefail
           chmod +x android/gradlew
           cd android
-          ./gradlew --no-daemon --build-cache --stacktrace \
-            :agent-app:testDebugUnitTest \
-            :core:chat-ui:testDebugUnitTest \
-            :core:router-ui:testDebugUnitTest \
-            :core:ui:testDebugUnitTest \
-            :core:json:testDebugUnitTest
+          ./gradlew --build-cache --parallel --stacktrace \
+            ${{ matrix.module }}
+
+  android-lint:
+    name: Android lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Cache Android SDK 37.1
+        uses: actions/cache@v6
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/platforms/android-37.1
+            ${{ env.ANDROID_HOME }}/build-tools/37.0.0
+            ${{ env.ANDROID_HOME }}/licenses
+          key: ${{ runner.os }}-android-sdk-37.1-bt-37.0.0-v3
+      - name: Accept SDK licenses and install platform 37.1
+        run: |
+          set -euo pipefail
+          if [ -d "$ANDROID_HOME/platforms/android-37.1" ] && [ -d "$ANDROID_HOME/build-tools/37.0.0" ]; then
+            echo "Android SDK 37.1 and build-tools 37.0.0 already present"
+            exit 0
+          fi
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -name sdkmanager -type f | sort -V | tail -n 1)"
+          test -n "$SDKMANAGER"
+          yes 2>/dev/null | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platforms;android-37.1" "build-tools;37.0.0"
+          sudo chown -R "$(id -u):$(id -g)" \
+            "$ANDROID_HOME/platforms/android-37.1" \
+            "$ANDROID_HOME/build-tools/37.0.0" \
+            "$ANDROID_HOME/licenses" || true
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          cache-cleanup: on-success
       - name: Run Android lint
         run: |
           set -euo pipefail
           cd android
-          ./gradlew --no-daemon --build-cache --stacktrace \
+          ./gradlew --build-cache --parallel --stacktrace \
             :agent-app:lintDebug \
             :core:ui:lintDebug \
             :core:chat-ui:lintDebug \
@@ -1031,12 +1221,12 @@ jobs:
         run: |
           set -euo pipefail
           cd android
-          ./gradlew --no-daemon --build-cache --stacktrace \
+          ./gradlew --build-cache --parallel --stacktrace \
             -PincludeLegacy=true :core:native:assembleDebug
 
   agent-apk:
     name: Build Aragent APK
-    needs: [rust-host-tests, agent-engine-tests, license-audit, router-android, build-native-eval, build-native-git, android-unit-tests]
+    needs: [rust-host-tests, agent-engine-tests, license-audit, router-android, build-native-python, build-native-qjs, build-native-git, kotlin-compile, android-unit-tests, android-lint]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -1065,7 +1255,7 @@ jobs:
             ${{ env.ANDROID_HOME }}/platforms/android-37.1
             ${{ env.ANDROID_HOME }}/build-tools/37.0.0
             ${{ env.ANDROID_HOME }}/licenses
-          key: ${{ runner.os }}-android-sdk-37.1-bt-37.0.0-v2
+          key: ${{ runner.os }}-android-sdk-37.1-bt-37.0.0-v3
       - name: Accept SDK licenses and install platform 37.1
         run: |
           set -euo pipefail
@@ -1095,6 +1285,7 @@ jobs:
           rustup-cache-suffix: android
           cargo-cache-key: agent-android-v1
           cache-workspace-crates: "true"
+          with-ndk-cache: "true"
           ndk-version: ${{ env.NDK_VERSION }}
       - name: Build libaragent_android.so
         env:
@@ -1133,6 +1324,12 @@ jobs:
         with:
           name: android-python-stdlib
           path: native-eval-libs/python-stdlib
+      - name: Download QuickJS library
+        uses: actions/download-artifact@v8
+        with:
+          name: android-native-qjs
+          path: native-qjs-libs
+
       - name: Download native git libraries
         uses: actions/download-artifact@v8
         with:
@@ -1156,6 +1353,7 @@ jobs:
           # is extracted to filesDir/usr at first run by PythonProvisioning.
           find native-eval-libs -maxdepth 1 -type f -name '*.so*' \
             -exec cp -f {} "$jnilibs/" \;
+          cp native-qjs-libs/libaragent_qjs.so "$jnilibs/libaragent_qjs.so"
           test -s "$jnilibs/libaragent_py.so"
           test -s "$jnilibs/libpython3.14.so"
           # Native bionic git (D83): separate executable + HTTPS helper, plus
@@ -1175,7 +1373,7 @@ jobs:
           chmod 0755 "$jnilibs/libaragent_android.so" "$jnilibs/librouter.so"
           chmod +x android/gradlew
           cd android
-          ./gradlew --no-daemon --build-cache --stacktrace \
+          ./gradlew --build-cache --parallel --stacktrace \
             :agent-app:assembleRelease
       - name: Verify Aragent APKs
         run: |

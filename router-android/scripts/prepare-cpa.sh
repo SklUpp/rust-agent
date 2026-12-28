@@ -50,6 +50,20 @@ if ! command -v go >/dev/null 2>&1; then
 	exit 1
 fi
 
+# Reuse a cache-restored .cpa-src when version + patch fingerprint match
+# (CI caches the prepared tree; the marker is the second line of defence
+# behind the cache key, which already hashes go.mod + patches + this script).
+FINGERPRINT=$(cat "$ROOT"/patches/cpa/*.patch "$ROOT/scripts/prepare-cpa.sh" 2>/dev/null | sha256sum | awk '{print $1}')
+DEST="$ROOT/.cpa-src"
+MARKER="$DEST/.cpa-prepared"
+PREPARED=0
+if [ -f "$MARKER" ] && [ "$(cat "$MARKER")" = "$VERSION $FINGERPRINT" ]; then
+	PREPARED=1
+fi
+
+if [ "$PREPARED" -eq 1 ]; then
+	echo "prepare-cpa: reusing prepared $DEST ($VERSION)"
+else
 tmp_base=${TMPDIR:-${PREFIX:-/tmp}}
 work=$(mktemp -d "$tmp_base/cpa-fetch.XXXXXX")
 cleanup() { rm -rf "$work"; }
@@ -98,10 +112,12 @@ for p in "${patches[@]}"; do
 	echo "prepare-cpa: applying $(basename "$p")"
 	patch -p1 --batch --forward --no-backup-if-mismatch -d "$dest" -i "$p"
 done
+printf '%s %s\n' "$VERSION" "$FINGERPRINT" > "$MARKER"
+fi
 
 shim_src="$dest/internal/pluginhost/shim/plugin_shim_android.c"
 shim_out="$dest/internal/pluginhost/plugin_shim_android_arm64"
-if [ "$BUILD_SHIM" -eq 1 ] || [ -n "${CC:-}" ]; then
+if { [ "$BUILD_SHIM" -eq 1 ] || [ -n "${CC:-}" ]; } && [ ! -x "$shim_out" ]; then
 	cc=${CC:-}
 	if [ -z "$cc" ]; then
 		cc=$(command -v cc || command -v clang || true)
