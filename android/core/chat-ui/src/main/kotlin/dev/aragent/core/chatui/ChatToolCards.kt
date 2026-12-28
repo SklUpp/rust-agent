@@ -526,7 +526,7 @@ private fun TruncatedFooter(label: String, onOpen: () -> Unit) {
             modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
         ) {
             Icon(
-                imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
+                imageVector = AragentIcons.Outlined.OpenInNew,
                 contentDescription = stringResource(R.string.tool_open_full_view),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
@@ -647,6 +647,7 @@ internal fun fullTextTabs(
     text: String,
     multiFile: Boolean,
     pair: Pair<List<String>, List<String>>?,
+    stackPair: Boolean = false,
 ): List<FullTextTab>? {
     // Pair labels are placeholders here; the composable localizes
     // them through tool_input/tool_output resources when rendering.
@@ -655,6 +656,7 @@ internal fun fullTextTabs(
     } else {
         emptyList()
     }
+    if (pair != null && stackPair) return null
     return when {
         pair != null -> listOfNotNull(
             pair.first.takeIf { it.isNotEmpty() }?.let { FullTextTab(PAIR_INPUT_LABEL, it) },
@@ -688,6 +690,8 @@ private fun FullTextDialog(
     multiFile: Boolean = false,
     pair: Pair<List<String>, List<String>>? = null,
     initialTab: Int = 0,
+    stackedPair: Boolean = false,
+    headerAction: (@Composable () -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     var wrap by rememberSaveable { mutableStateOf(true) }
@@ -698,13 +702,20 @@ private fun FullTextDialog(
     val sections = remember(text, multiFile) {
         if (multiFile) splitFullTextSections(text) else listOf(null to splitVerbatimLines(text))
     }
-    val tabs = remember(text, multiFile, pair) { fullTextTabs(text, multiFile, pair) }
+    val tabs = remember(text, multiFile, pair, stackedPair) {
+        fullTextTabs(text, multiFile, pair, stackPair = stackedPair)
+    }
     var activeTab by rememberSaveable(tabs?.size ?: 0, initialTab) {
         mutableIntStateOf(initialTab.coerceIn(0, (tabs?.size ?: 1) - 1))
     }
     val activeLines = tabs?.getOrNull(activeTab)?.lines
     val copyText = activeLines?.joinToString("\n") ?: text
     val lineNumberWidth = LocalAragentDimensTokens.current.iconLg * 2
+    val pairLines: Pair<List<String>, List<String>>? = if (stackedPair && pair != null) {
+        pair.first.takeIf { it.isNotEmpty() } to pair.second.takeIf { it.isNotEmpty() }
+    } else {
+        null
+    }
     val localizedTabs = if (pair != null && tabs != null) {
         listOf(
             tabs[0].copy(label = stringResource(R.string.tool_input)),
@@ -715,11 +726,24 @@ private fun FullTextDialog(
     }
     FullScreenDialog(
         title = title,
-        subtitle = fullTextTabPosition(activeTab, localizedTabs?.size ?: 0).takeIf { it.isNotEmpty() },
+        wrapTitle = true,
+        subtitle = if (pairLines != null) {
+            null
+        } else {
+            fullTextTabPosition(activeTab, localizedTabs?.size ?: 0).takeIf { it.isNotEmpty() }
+        },
         closeDescription = stringResource(R.string.tool_close_full_view),
         onDismiss = onDismiss,
         headerActions = {
-            IconButton(
+            if (pairLines != null) {
+                FullTextCopyMenu(
+                    inputLabel = stringResource(R.string.tool_input),
+                    outputLabel = stringResource(R.string.tool_output),
+                    inputText = pairLines.first?.joinToString("\n").orEmpty(),
+                    outputText = pairLines.second?.joinToString("\n").orEmpty(),
+                )
+            } else {
+                IconButton(
                 onClick = {
                     clipboard.setText(AnnotatedString(copyText))
                     haptic.performHapticFeedback(HapticFeedbackType.Confirm)
@@ -733,8 +757,11 @@ private fun FullTextDialog(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                 )
+                }
             }
-            if (!markdown) {
+            if (!markdown && headerAction != null) {
+                headerAction.invoke()
+            } else if (!markdown) {
                 IconButton(
                     onClick = { wrap = !wrap },
                     modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
@@ -753,7 +780,44 @@ private fun FullTextDialog(
             }
         },
     ) {
-        if (localizedTabs != null) {
+        if (pairLines != null) {
+            val spacingPair = LocalAragentSpacingTokens.current
+            val scrollPair = rememberScrollState()
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(scrollPair)
+                    .padding(spacingPair.lg),
+                verticalArrangement = Arrangement.spacedBy(spacingPair.md),
+            ) {
+                pairLines.first?.let { inputLines ->
+                    FullTextSection(
+                        lines = inputLines,
+                        wrap = wrap,
+                        background = null,
+                        onCopy = {
+                            clipboard.setText(AnnotatedString(inputLines.joinToString("\n")))
+                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                            Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                pairLines.second?.let { outputLines ->
+                    FullTextSection(
+                        lines = outputLines,
+                        wrap = wrap,
+                        background = MaterialTheme.colorScheme.surfaceContainerLow,
+                        onCopy = {
+                            clipboard.setText(AnnotatedString(outputLines.joinToString("\n")))
+                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                            Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                }
+            }
+        } else if (localizedTabs != null) {
             FullTextTabStrip(
                 tabs = localizedTabs,
                 active = activeTab,
@@ -763,7 +827,9 @@ private fun FullTextDialog(
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50),
             )
         }
-        if (markdown) {
+        if (pairLines != null) {
+            // stacked pair rendered above
+        } else if (markdown) {
             Box(
                 modifier = Modifier.weight(1f).fillMaxWidth()
                     .verticalScroll(rememberScrollState())
@@ -774,7 +840,7 @@ private fun FullTextDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-        } else if (activeLines != null) {
+        } else if (pairLines == null && activeLines != null) {
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth()
                     .padding(LocalAragentSpacingTokens.current.lg),
@@ -819,7 +885,7 @@ private fun FullTextDialog(
                     }
                 }
             }
-        } else {
+        } else if (pairLines == null) {
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth()
                     .padding(LocalAragentSpacingTokens.current.lg),
@@ -897,20 +963,13 @@ private fun FullTextTabStrip(tabs: List<FullTextTab>, active: Int, onSelect: (In
     ) {
         tabs.forEachIndexed { index, tab ->
             val selected = index == active
-            Box(
+            Column(
                 modifier = Modifier
                     .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(
-                        if (selected) {
-                            MaterialTheme.colorScheme.surfaceContainerHighest
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerLow
-                        },
-                    )
                     .clickable { onSelect(index) }
                     .padding(horizontal = spacing.sm, vertical = spacing.xs),
-                contentAlignment = Alignment.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Bottom,
             ) {
                 Text(
                     text = tab.label,
@@ -922,7 +981,133 @@ private fun FullTextTabStrip(tabs: List<FullTextTab>, active: Int, onSelect: (In
                     },
                     softWrap = false,
                 )
+                Spacer(modifier = Modifier.height(spacing.xxs))
+                Box(
+                    modifier = Modifier
+                        .height(3.dp)
+                        .fillMaxWidth()
+                        .background(
+                            if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
+                        ),
+                )
             }
+        }
+    }
+}
+
+@Composable
+@Suppress("FunctionNaming")
+private fun FullTextCopyMenu(
+    inputLabel: String,
+    outputLabel: String,
+    inputText: String,
+    outputText: String,
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
+    val copiedLabel = stringResource(R.string.tool_copied)
+    var expandedMenu by remember { mutableStateOf(false) }
+    fun copySection(value: String) {
+        clipboard.setText(AnnotatedString(value))
+        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+        Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
+    }
+    Box {
+        IconButton(
+            onClick = { expandedMenu = true },
+            modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+        ) {
+            Icon(
+                imageVector = AragentIcons.Outlined.ContentCopy,
+                contentDescription = stringResource(R.string.full_text_copy),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+            )
+        }
+        DropdownMenu(
+            expanded = expandedMenu,
+            onDismissRequest = { expandedMenu = false },
+        ) {
+            if (inputText.isNotEmpty()) {
+                DropdownMenuItem(
+                    text = { Text(inputLabel) },
+                    onClick = {
+                        expandedMenu = false
+                        copySection(inputText)
+                    },
+                )
+            }
+            if (outputText.isNotEmpty()) {
+                DropdownMenuItem(
+                    text = { Text(outputLabel) },
+                    onClick = {
+                        expandedMenu = false
+                        copySection(outputText)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+@Suppress("FunctionNaming")
+private fun FullTextSection(
+    lines: List<String>,
+    wrap: Boolean,
+    background: Color?,
+    onCopy: () -> Unit,
+) {
+    val spacing = LocalAragentSpacingTokens.current
+    val copiedLabel = stringResource(R.string.tool_copied)
+    var showHint by remember { mutableStateOf(false) }
+    val sectionModifier = Modifier
+        .fillMaxWidth()
+        .then(
+            if (background != null) {
+                Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(background)
+                    .padding(spacing.sm)
+            } else {
+                Modifier
+            },
+        )
+        .combinedClickable(
+            onLongClick = {
+                onCopy()
+                showHint = true
+            },
+        )
+    Column(modifier = sectionModifier) {
+        lines.forEach { line ->
+            if (wrap) {
+                Text(
+                    text = line.ifEmpty { " " },
+                    style = AragentMono.body,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    softWrap = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                Box(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                    Text(
+                        text = line.ifEmpty { " " },
+                        style = AragentMono.body,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+        if (showHint) {
+            Text(
+                text = copiedLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = spacing.xs),
+            )
         }
     }
 }
@@ -967,6 +1152,7 @@ internal fun UnifiedBlockCard(
     factsText: String? = null,
     factsIcon: ImageVector? = null,
     factsColor: Color? = null,
+    headerExternalAction: (() -> Unit)? = null,
     expandStateDescription: String? = null,
     collapsedInput: (@Composable () -> Unit)? = null,
     expandedInput: (@Composable () -> Unit)? = null,
@@ -1039,6 +1225,19 @@ internal fun UnifiedBlockCard(
                 }
             } else if (!headerExtraWeighted) {
                 Spacer(modifier = Modifier.weight(1f))
+            }
+            if (expanded && headerExternalAction != null) {
+                IconButton(
+                    onClick = headerExternalAction,
+                    modifier = Modifier.size(dimens.touchTarget),
+                ) {
+                    Icon(
+                        imageVector = AragentIcons.Outlined.OpenInNew,
+                        contentDescription = stringResource(R.string.tool_open_full_view),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(dimens.iconSm),
+                    )
+                }
             }
             if (!factsText.isNullOrBlank()) {
                 if (factsIcon != null) {
@@ -2270,6 +2469,11 @@ fun ToolExecutionCard(
             factsText = factsText,
             factsIcon = if (canonicalToolName == "grep") AragentIcons.Outlined.MatchRing else null,
             factsColor = syntax.meta,
+            headerExternalAction = if (expanded) {
+                { showOutputFull = true }
+            } else {
+                null
+            },
             headerExtraWeighted = isWriteCard && !(isSingleWrite && expanded),
             headerExtra = {
                 when {
@@ -2443,6 +2647,7 @@ fun ToolExecutionCard(
                 markdown = inputMarkdown && !openedFromOutput,
                 pair = pair,
                 initialTab = if (openedFromOutput) 1 else 0,
+                stackedPair = !inputMarkdown,
             ) {
                 showInputFull = false
                 showOutputFull = false

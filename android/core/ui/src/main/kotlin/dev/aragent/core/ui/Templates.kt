@@ -47,12 +47,14 @@ import kotlinx.coroutines.launch
  *  [headerActions], close) over a divider, with [content] filling the rest
  *  of the column (it gets [ColumnScope], so it can `Modifier.weight(1f)`). */
 @Composable
+@Suppress("LongParameterList", "FunctionNaming")
 fun FullScreenDialog(
     title: String,
     closeDescription: String,
     onDismiss: () -> Unit,
     subtitle: String? = null,
     headerActions: @Composable RowScope.() -> Unit = {},
+    wrapTitle: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Dialog(
@@ -78,8 +80,8 @@ fun FullScreenDialog(
                         text = title,
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        maxLines = if (wrapTitle) Int.MAX_VALUE else 1,
+                        overflow = if (wrapTitle) TextOverflow.Clip else TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                     if (subtitle != null) {
