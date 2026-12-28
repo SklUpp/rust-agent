@@ -2928,12 +2928,13 @@ internal fun visibleTodoBodyLines(
     return out
 }
 
-/** Todo expanded body: counter line (active/upcoming/done with 14dp
- *  icons) over the task lines. Tree glyphs are gone; structure comes
- *  from a 16dp (`lg` token) indent per depth level plus the kept
- *  roman phase numbers and status glyphs. Line colors/decoration keep
- *  the prior todo state semantics. Zero-count counters and phases with
- *  no visible tasks are hidden. */
+/** Todo expanded body: counter line (active/upcoming/done as compact
+ *  text marks `○ N` / `! N` / `✓ N`, Cards+Cleanup package 4 — no
+ *  vector Bolt/Clock/Check icons) over the task lines. Tree glyphs
+ *  are gone; structure comes from a 16dp (`lg` token) indent per
+ *  depth level plus the kept roman phase numbers and status glyphs.
+ *  Line colors/decoration keep the prior todo state semantics.
+ *  Zero-count counters and phases with no visible tasks are hidden. */
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
 private fun TodoBodyView(
@@ -2954,10 +2955,13 @@ private fun TodoBodyView(
     val visibleLines = visibleVerbatimLines(allLines, keepTail = true, cap = TOOL_INLINE_LINE_CAP)
     var showFull by remember(presentation.primaryText) { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxWidth()) {
-        // Top counter: icons + numbers only, no status words; zero-count
-        // items are omitted entirely.
+        // Top counter: compact text marks + numbers, no status words
+        // and no vector icons; zero-count items are omitted entirely.
+        // Active and upcoming share the `○` mark (upcoming dimmer),
+        // matching the per-task TodoStatusIcon tones.
         presentation.todoCounts?.let { counts ->
             val kinds = todoVisibleMetaKinds(counts)
+            val counterText = { value: Int -> value.toString() }
             if (kinds.isNotEmpty()) {
                 FlowRow(
                     modifier = Modifier.fillMaxWidth().padding(bottom = spacing.xs),
@@ -2965,78 +2969,37 @@ private fun TodoBodyView(
                     verticalArrangement = Arrangement.spacedBy(spacing.xxs),
                 ) {
                     kinds.forEach { kind ->
-                        when (kind) {
-                            TodoMetaKind.Active -> Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
-                            ) {
-                                Icon(
-                                    imageVector = AragentIcons.Outlined.Bolt,
-                                    contentDescription = null,
-                                    tint = LocalStatusColors.current.warning,
-                                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                                )
-                                Text(
-                                    text = counts.active.toString(),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    softWrap = false,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Clip,
-                                )
-                            }
-                            TodoMetaKind.Blocked -> Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
-                            ) {
-                                TodoStatusIcon(status = "blocked")
-                                Text(
-                                    text = counts.blocked.toString(),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.error,
-                                    softWrap = false,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Clip,
-                                )
-                            }
-                            TodoMetaKind.Upcoming -> Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
-                            ) {
-                                Icon(
-                                    imageVector = AragentIcons.Outlined.Clock,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                                )
-                                Text(
-                                    text = counts.upcoming.toString(),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    softWrap = false,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Clip,
-                                )
-                            }
-                            TodoMetaKind.Done -> Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
-                            ) {
-                                Icon(
-                                    imageVector = AragentIcons.Outlined.Check,
-                                    contentDescription = null,
-                                    tint = successColor,
-                                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                                )
-                                Text(
-                                    text = counts.done.toString(),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    softWrap = false,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Clip,
-                                )
-                            }
+                        val (mark, markColor, count) = when (kind) {
+                            TodoMetaKind.Active -> Triple("○", MaterialTheme.colorScheme.onSurface, counts.active)
+                            TodoMetaKind.Blocked -> Triple("!", MaterialTheme.colorScheme.error, counts.blocked)
+                            TodoMetaKind.Upcoming -> Triple(
+                                "○",
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75),
+                                counts.upcoming,
+                            )
+                            TodoMetaKind.Done -> Triple("✓", successColor, counts.done)
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
+                        ) {
+                            Text(
+                                text = mark,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = normalizedFontWeight(FontWeight.Bold, systemFontWeightAdjustment()),
+                                ),
+                                color = markColor,
+                                softWrap = false,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = counterText(count),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                softWrap = false,
+                                maxLines = 1,
+                                overflow = TextOverflow.Clip,
+                            )
                         }
                     }
                 }
