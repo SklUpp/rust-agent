@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
@@ -526,7 +527,7 @@ private fun TruncatedFooter(label: String, onOpen: () -> Unit) {
             modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
         ) {
             Icon(
-                imageVector = AragentIcons.Outlined.OpenInNew,
+                imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
                 contentDescription = stringResource(R.string.tool_open_full_view),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
@@ -1232,7 +1233,7 @@ internal fun UnifiedBlockCard(
                     modifier = Modifier.size(dimens.touchTarget),
                 ) {
                     Icon(
-                        imageVector = AragentIcons.Outlined.OpenInNew,
+                        imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
                         contentDescription = stringResource(R.string.tool_open_full_view),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(dimens.iconSm),
