@@ -1314,11 +1314,14 @@ internal fun UnifiedBlockCard(
                                 bottom = if (bodyRailColor != null) spacing.sm else 0.dp,
                             ),
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(spacing.dense)) {
+                        Column {
                             if (foldInput) {
                                 expandedInput?.invoke()
                             } else {
                                 (expandedInput ?: collapsedInput)?.invoke()
+                            }
+                            if (expandedInput != null && expandedOutput != null) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             }
                             expandedOutput?.invoke()
                         }
@@ -1427,7 +1430,7 @@ internal fun OutputBlockSlot(
     content: @Composable () -> Unit,
 ) {
     val spacing = LocalAragentSpacingTokens.current
-    val slotFill = containerFill ?: MaterialTheme.colorScheme.surfaceContainerHigh
+    val slotFill = containerFill ?: MaterialTheme.colorScheme.surfaceContainerLowest
     val fadeColor = if (slotFill == Color.Transparent) {
         MaterialTheme.colorScheme.background
     } else {
@@ -2450,7 +2453,7 @@ fun ToolExecutionCard(
             borderColor = MaterialTheme.colorScheme.outlineVariant,
             bordered = false,
             containerFill = null,
-            bodyRailColor = if (failed) stripeColors.errorRail else stripeColors.rail,
+            bodyRailColor = null,
             expanded = expanded,
             onToggle = {
                 val next = !expanded
