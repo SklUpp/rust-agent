@@ -176,6 +176,7 @@ object ProcessDiagnostics {
         }
     }
 
+    @TargetApi(Build.VERSION_CODES.R)
     private fun loadExitReasons(context: Context, filesDir: File) {
         val crashesDir = File(filesDir, "logs/crashes")
         val reasons = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

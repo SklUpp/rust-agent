@@ -796,10 +796,6 @@ impl Subscriber for LogSubscriber {
 		*metadata.level() <= tracing::Level::INFO || VERBOSE.load(Ordering::Relaxed)
 	}
 
-	fn max_level_hint(&self) -> Option<tracing::LevelFilter> {
-		Some(tracing::LevelFilter::DEBUG)
-	}
-
 	fn new_span(&self, _span: &span::Attributes<'_>) -> span::Id {
 		span::Id::from_u64(1)
 	}
