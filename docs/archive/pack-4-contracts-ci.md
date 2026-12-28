@@ -1,9 +1,11 @@
 ---
 title: "Handoff Pack 4 — contracts, CI, router, packaging"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-28
-updated: 2026-12-28
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "handoff-снапшот 2026-12-28; живое состояние — код и unified-план"
 domain: meta
 ---
 

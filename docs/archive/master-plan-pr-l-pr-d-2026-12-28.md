@@ -1,9 +1,11 @@
 ---
 title: "Мастер-план: синхронизация стандартов + PR-L (Logging & Diagnostics) + PR-D (Visual Design System & Polish)"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-28
-updated: 2026-12-28
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "мастер-план PR-L/PR-D исполнен (оба этапа CLOSED)"
 domain: android
 ---
 

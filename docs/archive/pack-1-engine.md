@@ -1,9 +1,11 @@
 ---
 title: "Handoff Pack 1 — aragent-engine core (ports, protocol, domain, turn loop, tools, edit core)"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-28
-updated: 2026-12-28
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "handoff-снапшот 2026-12-28; живое состояние — код и unified-план"
 domain: core
 ---
 

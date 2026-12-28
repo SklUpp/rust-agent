@@ -1,9 +1,11 @@
 ---
 title: "Handoff Pack 2 — Android L3 adapters, L4 JNI, store, eval kernel, router"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-28
-updated: 2026-12-28
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "handoff-снапшот 2026-12-28; живое состояние — код и unified-план"
 domain: runtime
 ---
 

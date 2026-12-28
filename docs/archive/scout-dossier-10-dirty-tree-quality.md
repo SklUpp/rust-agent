@@ -1,9 +1,11 @@
 ---
 title: "Scout-10 dossier: dirty tree + quality anchors (snapshot c12685db)"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-27
-updated: 2026-12-27
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "снапшот дерева на c12685db; неактуален"
 domain: core
 ---
 

@@ -1,9 +1,11 @@
 ---
 title: "Scout-8 dossier: Rust reuse + OMP MCP/skills/memory/hooks/task/eval/streaming"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-27
-updated: 2026-12-27
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "разведка закрыта; треки B/C — в unified-плане"
 domain: core
 ---
 

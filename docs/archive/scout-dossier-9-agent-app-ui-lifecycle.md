@@ -1,9 +1,11 @@
 ---
 title: "Scout-9 dossier: agent-app UI + lifecycle"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-27
-updated: 2026-12-27
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "разведка закрыта; durableSeqOrNull/F1-F2-F8 реализованы"
 domain: android
 ---
 

@@ -1,9 +1,11 @@
 ---
 title: "Scout: распределение app-server логики backend/UI"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-28
-updated: 2026-12-28
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "разведка распределения закрыта; TurnSummary авторитетен в движке (Блок 3)"
 domain: core
 ---
 

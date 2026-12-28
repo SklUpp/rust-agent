@@ -1,9 +1,11 @@
 ---
 title: "Scout 4/5: ревизия poll/drain и bridge.overflow"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-28
-updated: 2026-12-28
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "poll/drain ревизия закрыта Блоком 1 (F1/F2/F8)"
 domain: core
 ---
 

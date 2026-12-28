@@ -1,9 +1,11 @@
 ---
 title: "Handoff Pack 5 — Repository State, Docs Inventory, Git History, Invariants, Open Defects"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-28
-updated: 2026-12-28
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "handoff-снапшот состояния на 2026-12-28; заменён живым unified-планом"
 domain: cross-platform
 pack: "5-state"
 produced_by: PackState

@@ -1,9 +1,11 @@
 ---
 title: "PR 1.5 -> PR 2.3 implementation summary (2026-12-27)"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-27
-updated: 2026-12-27
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "сводка PR 1.5-2.3 — исторический снимок на 7247eb86"
 domain: cross-platform
 ---
 

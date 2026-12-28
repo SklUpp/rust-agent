@@ -1,9 +1,11 @@
 ---
 title: "Cache-token chain audit: CPA → host → engine → Kotlin → footer vs OMP (2026-12-28)"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-28
-updated: 2026-12-28
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "аудит кэш-токенов закрыт паритетом usage-row (B23)"
 domain: cross-platform
 ---
 

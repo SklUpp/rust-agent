@@ -2793,7 +2793,7 @@ UI (chat-ui, этот батч + хвосты прошлого):
   стабильный contentPadding/FAB) — in progress одним агентским
   проходом, не landed. Детали: `status/omp-hashline-reuse-decision.md`,
   `status/unified-continuation-plan.md`,
-  `status/chat-containers-unification.md` §1, `status/pr15-pr23-implementation-summary.md`.
+  `status/chat-containers-unification.md` §1, `archive/pr15-pr23-implementation-summary.md`.
 - **2026-12-27 (PR 2.4 local).** Локально на `main` реализован диапазон
   `cb93ba5d..665ef4ecee`: HookPipeline mutator/gate split, TTSR
   `ttsr_injection`+step refund, `ErrorCode::ContextOverflow`,

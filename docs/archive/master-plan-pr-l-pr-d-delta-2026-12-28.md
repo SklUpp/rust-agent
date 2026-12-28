@@ -1,9 +1,11 @@
 ---
 title: "Дельта мастер-плана PR-L/PR-D с последним unified-continuation-plan"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-28
-updated: 2026-12-28
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "дельта мастер-плана исчерпана его исполнением"
 domain: android
 ---
 

@@ -10,8 +10,8 @@ domain: android
 # Chat UI Design System
 
 Норматив UI чата (`:core:chat-ui` + `agent-app` лента). При расхождении
-с аудит-досье (`docs/status/ui-scroll-cards-audit-2026-12-28.md`,
-`docs/status/cache-tokens-audit-2026-12-28.md`) действует этот документ;
+с аудит-досье (`docs/archive/ui-scroll-cards-audit-2026-12-28.md`,
+`docs/archive/cache-tokens-audit-2026-12-28.md`) действует этот документ;
 досье — evidence, не норма.
 Границы: заморожены `android/feature/*`, `:app`, `:core:data`,
 `:core:native`, `crates/pi-agent`. Пути файлов не кликабельны
@@ -257,8 +257,8 @@ Fade-градиенты — только `drawWithContent` (ноль реком�
 
 ## 11. Диагностика (PR-L): логи, краши, экспорт
 
-Норматив: `docs/status/master-plan-pr-l-pr-d-2026-12-28.md` §II.
-Дословная дельта с unified-планом: `docs/status/master-plan-pr-l-pr-d-delta-2026-12-28.md`.
+Норматив: `docs/archive/master-plan-pr-l-pr-d-2026-12-28.md` §II.
+Дословная дельта с unified-планом: `docs/archive/master-plan-pr-l-pr-d-delta-2026-12-28.md`.
 
 - Модуль `:core:diagnostics` (без Compose): один NDJSON-поток на
   процесс (`logs/current/{ui,server-kt,server-rs,router-svc}.jsonl`),

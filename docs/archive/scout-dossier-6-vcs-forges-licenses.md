@@ -1,9 +1,11 @@
 ---
 title: "Scout-6 dossier: pi-vcs (gix vs CLI), OMP forge/ssh contracts, licenses/D83"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-27
-updated: 2026-12-27
+updated: 2026-12-29
+superseded_by: "docs/decisions/architecture-decisions.md"
+archived_reason: "разведка закрыта; решения D83 — в decisions и unified-плане"
 domain: cross-platform
 ---
 

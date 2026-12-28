@@ -1,9 +1,11 @@
 ---
 title: "Аудит rust-agent: Волны 0–1, Wave 2 / Linux Env, CPA и OMP-перенос (2026-12-27)"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-27
-updated: 2026-12-27
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "аудит волн 0-2 закрыт; forward-план — unified-план"
 domain: cross-platform
 ---
 

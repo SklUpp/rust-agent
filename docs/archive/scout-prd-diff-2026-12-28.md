@@ -1,9 +1,11 @@
 ---
 title: "Scout 1/5: дифф-аудит PR-D пакетов 1-9 против мокапа (HEAD 542b14e6)"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-28
-updated: 2026-12-28
+updated: 2026-12-29
+superseded_by: "docs/status/pr-d-mockup-audit-2026-12-28.md"
+archived_reason: "дифф-аудит PR-D закрыт пакетами 1-9 и Cards+Cleanup"
 domain: core
 ---
 

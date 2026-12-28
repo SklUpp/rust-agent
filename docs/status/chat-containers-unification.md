@@ -316,7 +316,7 @@ Facts — приглушённые meta-токены в шапке после а
   в engine `ask.rs`, дубликаты question id; `N notes` в шапке read удалены (QA 2026-12-27); полное визуальное соответствие прототипу на устройстве;
   D6 решён: `apply_patch {input}` + постоянный `patch` алиас (ровно один ключ) реализован в PR 2.3 (`edit-modes-design.md` §10).
 - **Факт (2026-12-26, обновлено):** reference-прототип добавлен в репо —
-  `docs/Chat Containers Interactive Prototype.html` (чинимый
+  `docs/status/pr-d-hybrid-monochrome-mockup.html` (чинимый
   интерактивный HTML; старый вариант `(1).html` рядом как история);
   тул- и thinking-карточки в `android/core/chat-ui` уже переведены на
   общие `BlockSlot`/`ScrollableBlockBody`/`UnifiedBlockCard`
@@ -585,4 +585,4 @@ ast_edit stop-on-stale D7 решены; см. D-UI-11 и `edit-modes-design.md`.
 - Этот документ — единственный норматив контейнеров/фактов; старый
   `docs/architecture/design-patterns.md` — архив вне git. При конфликте
   приоритет у новых планов/прямых требований пользователя, затем у
-  `docs/Chat Containers Interactive Prototype.html` (стиль/UX-логика).
+  `docs/status/pr-d-hybrid-monochrome-mockup.html` (стиль/UX-логика).

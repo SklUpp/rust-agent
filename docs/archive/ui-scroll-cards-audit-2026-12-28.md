@@ -1,9 +1,11 @@
 ---
 title: "Chat UI / scroll / tool-card audit dossier (2026-12-28)"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-28
-updated: 2026-12-28
+updated: 2026-12-29
+superseded_by: "docs/specs/chat-ui-design-system.md"
+archived_reason: "аудит скролла/карточек закрыт UI-батчами и Cards+Cleanup"
 domain: android
 ---
 

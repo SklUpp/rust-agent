@@ -1,9 +1,11 @@
 ---
 title: "Handoff Pack 6 — donor map for Reuse-First decisions (OMP TS upstream + in-repo legacy donors)"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-28
-updated: 2026-12-28
+updated: 2026-12-29
+superseded_by: "docs/decisions/architecture-decisions.md"
+archived_reason: "handoff-снапшот доноров на 2026-12-28; Reuse-First решения — в unified-плане и decisions"
 domain: meta
 ---
 

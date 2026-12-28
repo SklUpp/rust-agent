@@ -1,9 +1,11 @@
 ---
 title: "Scout 5/5: qjs и HookPipeline против Security Gate"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-28
-updated: 2026-12-28
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "разведка qjs/hooks; PR 4.4 на стопе до Security Gate — решения в unified-плане"
 domain: core
 ---
 

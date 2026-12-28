@@ -1,9 +1,11 @@
 ---
 title: "Scout 3/5: PR-L Rust NDJSON и склейка логов трёх процессов"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-28
-updated: 2026-12-28
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "PR-L закрыт; разведка логов — история"
 domain: core
 ---
 

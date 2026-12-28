@@ -1,9 +1,11 @@
 ---
 title: "Scout: полнота проекта и карта расширения возможностей"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-28
-updated: 2026-12-28
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "снапшот полноты на 2026-12-28; карта E1-E12 свёрнута в Блоки 1-4"
 domain: core
 ---
 

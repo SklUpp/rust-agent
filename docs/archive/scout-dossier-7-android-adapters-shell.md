@@ -1,9 +1,11 @@
 ---
 title: "Scout-7 dossier: Android adapters + pi-{shell,walker,sys,iso}"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-27
-updated: 2026-12-27
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "разведка закрыта; факты — в коде, решения — в unified-плане"
 domain: android
 ---
 

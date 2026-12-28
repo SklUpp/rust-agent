@@ -717,8 +717,8 @@ algorithms over `SessionActor`.
   `~/apk/agent-ccdd905d/agent-app-release.apk` (62,848,756 bytes,
   sha256 `3908827673ff524cf90a10f97c00784a69d188323241384c592a19a0d3b42277`,
   sidecar `sha256sum -c` OK). Audit dossiers:
-  `docs/status/ui-scroll-cards-audit-2026-12-28.md`,
-  `docs/status/cache-tokens-audit-2026-12-28.md`. Device-pending:
+  `docs/archive/ui-scroll-cards-audit-2026-12-28.md`,
+  `docs/archive/cache-tokens-audit-2026-12-28.md`. Device-pending:
   streaming/end-turn smoothness + per-chunk recomposition cost on
   the dockless feed, CPA live smoke, 4 GB PSS measurement.
 - PR-L (Logging & Diagnostics): CLOSED `11c5ab7a..5dec1aa3`
@@ -739,8 +739,8 @@ algorithms over `SessionActor`.
   `.aragent-tmp` закрыты (todo 21/21), зелёный CI `52253693488`,
   APK `~/apk/agent-7784ba4b/` (sha256 OK).
 - Next step (мастер-план 2026-12-28, дословно:
-  `docs/status/master-plan-pr-l-pr-d-2026-12-28.md`, дельта:
-  `docs/status/master-plan-pr-l-pr-d-delta-2026-12-28.md`):
+  `docs/archive/master-plan-pr-l-pr-d-2026-12-28.md`, дельта:
+  `docs/archive/master-plan-pr-l-pr-d-delta-2026-12-28.md`):
   Этап 1 — PR-L (Logging & Diagnostics: `:core:diagnostics`, NDJSON
   на процесс, Flight Recorder, LogRedactor, Rust tracing subscriber,
   краши/ANR/FrameMetrics, тихие catch, экспорт .zip) до зелёного CI

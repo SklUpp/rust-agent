@@ -862,7 +862,7 @@ Verified state:
   `369de2b1`/`a471a60c`/`242c61b7`; chat-container refactor
   `9fea897f`/`dbf52471` (unified tool/thinking cards on shared BlockSlot primitives; BlockStack removed in Wave 1,
   visible-children/RTL fixes). Reference prototype confirmed —
-  `docs/Chat Containers Interactive Prototype.html` (UI follows it as
+  `docs/status/pr-d-hybrid-monochrome-mockup.html` (UI follows it as
   reference; prototype-only chrome excluded; `apply_patch` rendered as
   `Edit` multi-file). Stripe palette `AragentStripeColors`/
   `LocalAragentStripeColors` wired settings-ready in working tree.
@@ -954,7 +954,7 @@ Verified state:
   B1 `687d4fc3`, C5 `70fa3d5a`, L9a `85acf16a`/`69fdac0b`/`3fddddd6`,
   L9b `56637637`, C1b-1 `4f31493b`/`6d921196`/`776e194c`, L10b Slice A
   `a509e167`/`7dbb6484`; chat-container refactor `9fea897f`/`dbf52471`;
-  reference prototype `docs/Chat Containers Interactive Prototype.html`
+  reference prototype `docs/status/pr-d-hybrid-monochrome-mockup.html`
   (старый `(1).html` — история); stripe palette tokens
   `AragentStripeColors`/`LocalAragentStripeColors` (`AragentTheme.kt`/
   `AgentChatScreen.kt`); status docs `4d2a0a9a`; local UI batch
