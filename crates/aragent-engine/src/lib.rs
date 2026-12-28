@@ -21,6 +21,7 @@ pub(crate) mod domain;
 pub(crate) mod edit_core;
 pub(crate) mod engine;
 pub(crate) mod hooks;
+pub(crate) mod internal_url;
 pub(crate) mod policy;
 pub(crate) mod ports;
 pub mod protocol;

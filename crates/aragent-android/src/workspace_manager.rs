@@ -23,13 +23,15 @@ use std::{
 };
 
 use aragent_engine::{
-	ApiError, FileSearch, Result, Shell, Workspace, WorkspaceBundle, WorkspaceResolver,
+	ApiError, ArtifactStore, FileSearch, InternalUrlRouter, Result, Shell, Workspace,
+	WorkspaceBundle, WorkspaceResolver,
 };
 use async_trait::async_trait;
 
 use crate::{
-	eval_kernel::AndroidEvalKernel, file_search::WalkerFileSearch, git::AndroidGitPort, io_error,
-	paths::ContainedRoot, shell::PiShellAdapter, workspace::AppPrivateWorkspace,
+	artifacts::FsArtifactStore, eval_kernel::AndroidEvalKernel, file_search::WalkerFileSearch,
+	git::AndroidGitPort, io_error, paths::ContainedRoot, shell::PiShellAdapter,
+	workspace::AppPrivateWorkspace,
 };
 
 /// Shell timeout the bridge has always used for the seeded workspace
@@ -42,12 +44,14 @@ fn unsupported_workspace() -> ApiError {
 
 fn clone_bundle(bundle: &WorkspaceBundle) -> WorkspaceBundle {
 	WorkspaceBundle {
-		workspace_id: bundle.workspace_id.clone(),
-		workspace:    Arc::clone(&bundle.workspace),
-		shell:        Arc::clone(&bundle.shell),
-		file_search:  Arc::clone(&bundle.file_search),
-		eval_kernel:  bundle.eval_kernel.clone(),
-		git:          Arc::clone(&bundle.git),
+		workspace_id:   bundle.workspace_id.clone(),
+		workspace:      Arc::clone(&bundle.workspace),
+		shell:          Arc::clone(&bundle.shell),
+		file_search:    Arc::clone(&bundle.file_search),
+		eval_kernel:    bundle.eval_kernel.clone(),
+		git:            Arc::clone(&bundle.git),
+		artifact_store: Arc::clone(&bundle.artifact_store),
+		internal_urls:  Arc::clone(&bundle.internal_urls),
 	}
 }
 
@@ -57,6 +61,7 @@ fn clone_bundle(bundle: &WorkspaceBundle) -> WorkspaceBundle {
 /// bundled `libaragent_py.so` resolution is independent of the shell).
 fn build_bundle(
 	root: &Path,
+	artifacts: Arc<FsArtifactStore>,
 	user_context_dir: Option<PathBuf>,
 	max_output_bytes: usize,
 ) -> Result<WorkspaceBundle> {
@@ -73,7 +78,19 @@ fn build_bundle(
 		AndroidEvalKernel::new(crate::shell::resolve_bundled_python3(), root.to_path_buf()),
 	));
 	let git: Arc<dyn aragent_engine::GitPort> = Arc::new(AndroidGitPort::new(root.to_path_buf()));
-	Ok(WorkspaceBundle { workspace_id, workspace, shell, file_search, eval_kernel, git })
+	let artifact_store: Arc<dyn ArtifactStore> = artifacts.clone();
+	let internal_urls: Arc<InternalUrlRouter> =
+		Arc::new(InternalUrlRouter::with_artifact(artifact_store.clone()));
+	Ok(WorkspaceBundle {
+		workspace_id,
+		workspace,
+		shell,
+		file_search,
+		eval_kernel,
+		git,
+		artifact_store,
+		internal_urls,
+	})
 }
 
 /// Canonicalize a root being *registered* by the host. Registration is
@@ -111,6 +128,7 @@ struct CacheState {
 /// first is the default for `""`/`"default"` creates).
 pub struct WorkspaceManager {
 	roots:                 Vec<PathBuf>,
+	artifacts:             Arc<FsArtifactStore>,
 	user_context_dir:      Option<PathBuf>,
 	max_output_bytes:      usize,
 	/// Host-profile cache cap (2 low-RAM, 4 high-RAM). Each bundle pins
@@ -123,12 +141,14 @@ pub struct WorkspaceManager {
 impl WorkspaceManager {
 	pub fn new(
 		initial_root: PathBuf,
+		sessions_dir: PathBuf,
 		user_context_dir: Option<PathBuf>,
 		max_output_bytes: usize,
 		max_cached_workspaces: usize,
 	) -> Result<Self> {
 		Self::with_roots(
 			vec![initial_root],
+			sessions_dir,
 			user_context_dir,
 			max_output_bytes,
 			max_cached_workspaces,
@@ -137,6 +157,7 @@ impl WorkspaceManager {
 
 	pub fn with_roots(
 		roots: Vec<PathBuf>,
+		sessions_dir: PathBuf,
 		user_context_dir: Option<PathBuf>,
 		max_output_bytes: usize,
 		max_cached_workspaces: usize,
@@ -153,6 +174,7 @@ impl WorkspaceManager {
 		}
 		Ok(Self {
 			roots: canonical_roots,
+			artifacts: Arc::new(FsArtifactStore::new(sessions_dir)),
 			user_context_dir,
 			max_output_bytes,
 			max_cached_workspaces,
@@ -221,7 +243,12 @@ impl WorkspaceManager {
 				return Ok((bundle, Vec::new()));
 			}
 		}
-		let built = build_bundle(root, self.user_context_dir.clone(), self.max_output_bytes)?;
+		let built = build_bundle(
+			root,
+			Arc::clone(&self.artifacts),
+			self.user_context_dir.clone(),
+			self.max_output_bytes,
+		)?;
 		let mut evicted = Vec::new();
 		let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
 		if let Some(pos) = cache
@@ -321,7 +348,12 @@ mod tests {
 	}
 
 	fn manager_with_cap(roots: &[PathBuf], max_cached_workspaces: usize) -> WorkspaceManager {
-		WorkspaceManager::with_roots(roots.to_vec(), None, 262_144, max_cached_workspaces)
+		let sessions = roots
+			.first()
+			.and_then(|root| root.parent())
+			.map(|parent| parent.join("sessions"))
+			.unwrap_or_else(|| std::env::temp_dir().join("aragent-wsmgr-sessions"));
+		WorkspaceManager::with_roots(roots.to_vec(), sessions, None, 262_144, max_cached_workspaces)
 			.expect("manager")
 	}
 
@@ -551,9 +583,15 @@ mod tests {
 	#[test]
 	fn registration_rejects_relative_and_empty_roots() {
 		for roots in [vec![PathBuf::from("relative")], vec![PathBuf::new()]] {
-			let error = WorkspaceManager::with_roots(roots, None, 1024, 2)
-				.err()
-				.expect("unregistered roots must fail");
+			let error = WorkspaceManager::with_roots(
+				roots,
+				std::env::temp_dir().join("aragent-wsmgr-sessions"),
+				None,
+				1024,
+				2,
+			)
+			.err()
+			.expect("unregistered roots must fail");
 			assert_eq!(error.code, aragent_engine::ErrorCode::InvalidRequest);
 		}
 	}

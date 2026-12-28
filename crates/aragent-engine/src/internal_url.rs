@@ -1,0 +1,775 @@
+//! Internal `scheme://` URLs: parser, selector peeling, and a scheme-keyed
+//! handler router consulted by `read` before any filesystem probe.
+//!
+//! Ported from the router core in `crates/pi-agent/src/tools/internal_urls.rs`
+//! (`InternalUrl::parse`, `scheme_of`, `InternalResource`, `ProtocolHandler`,
+//! `InternalUrlRouter`) and the selector splitter in
+//! `crates/pi-agent/src/tools/read.rs` (`split_internal_selector`). The
+//! `pi-agent` donor is read-only; this port replaces `CancellationToken` with
+//! the engine [`CancelSignal`], returns [`ApiError`] instead of raw strings,
+//! and drops the donor's built-in `ssh`/`mcp`/`github`/`agent`/`local`
+//! handlers: hosts mount handlers per scheme, with the reserved namespaces
+//! limited to engine-provided built-ins (`artifact` now; `git`, `skill`,
+//! `memory`, `http`/`https` later).
+//!
+//! No host path ever crosses this seam: [`InternalResource`] carries only
+//! URL/text identity, `locate` returns a workspace-relative display path, and
+//! artifact range reads stream through [`ArtifactStore`] instead of exposing a
+//! backing file.
+
+use std::{
+	collections::BTreeMap,
+	sync::{Arc, Mutex, MutexGuard},
+};
+
+use async_trait::async_trait;
+
+use crate::{
+	domain::{ApiError, Result},
+	ports::{
+		ArtifactStore, CancelSignal, LineRange, MAX_INLINE_ARTIFACT_BYTES, merge_line_ranges,
+		parse_line_ranges,
+	},
+};
+
+/// Scheme for spilled tool output.
+pub const ARTIFACT_SCHEME: &str = "artifact";
+
+/// Aragent-owned namespaces a host may never replace. `artifact` is mounted by
+/// the engine/bridge; `git`, `skill`, `memory`, `http`, and `https` are
+/// reserved for future slices.
+pub const RESERVED_SCHEMES: [&str; 6] = ["artifact", "git", "http", "https", "memory", "skill"];
+
+/// Selector grammar a scheme accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UrlSelectors {
+	/// Peel trailing `:raw` / `:N-M` / `:raw:N-M` chunks from the URL.
+	Lines,
+	/// No selector grammar: forward the URL verbatim.
+	None,
+	/// Handler owns its own colon syntax (e.g. `git://show/<rev>:<path>`).
+	Opaque,
+}
+
+/// One parsed internal URL (`artifact://0`, `skill://plugin:name`). Only the
+/// first `://` separates the scheme; colons stay in `host`/`path`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InternalUrl {
+	pub scheme: String,
+	/// Verbatim input, used as the resource identity.
+	pub href:   String,
+	pub host:   String,
+	pub path:   String,
+}
+
+impl InternalUrl {
+	#[must_use]
+	pub fn parse(input: &str) -> Option<Self> {
+		let scheme = scheme_of(input)?;
+		let rest = &input[scheme.len() + 3..];
+		let (host, path) = match rest.find('/') {
+			Some(index) => (&rest[..index], &rest[index..]),
+			None => (rest, ""),
+		};
+		Some(Self { scheme, href: input.to_string(), host: host.to_string(), path: path.to_string() })
+	}
+}
+
+/// Scheme of a `scheme://` string, lowercased; `None` for a plain path or a
+/// colon-containing path without `://` (no Windows-drive heuristics needed on
+/// Android).
+#[must_use]
+pub fn scheme_of(raw: &str) -> Option<String> {
+	let (scheme, _) = raw.split_once("://")?;
+	let mut chars = scheme.chars();
+	let first = chars.next()?;
+	if !first.is_ascii_alphabetic() {
+		return None;
+	}
+	if !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) {
+		return None;
+	}
+	Some(scheme.to_ascii_lowercase())
+}
+
+/// Resolved content for one internal URL. No host path is carried: `url` is
+/// the display identity and `content` the materialized text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InternalResource {
+	pub url:          String,
+	pub content:      String,
+	pub content_type: String,
+	pub immutable:    bool,
+	pub is_directory: bool,
+}
+
+impl InternalResource {
+	#[must_use]
+	pub fn text(url: &str, content: String) -> Self {
+		Self {
+			url: url.to_string(),
+			content,
+			content_type: "text/plain".to_string(),
+			immutable: false,
+			is_directory: false,
+		}
+	}
+}
+
+/// Immutable per-call context handed to handlers. Callers build it from the
+/// active session; handlers never consult a process-global session registry.
+#[derive(Debug, Clone, Default)]
+pub struct InternalUrlContext {
+	pub session_id: String,
+}
+
+impl InternalUrlContext {
+	#[must_use]
+	pub fn new(session_id: impl Into<String>) -> Self {
+		Self { session_id: session_id.into() }
+	}
+}
+
+/// One scheme handler. `selectors` drives trailing-selector peeling; `resolve`
+/// materializes the resource text; `locate` optionally names a workspace-
+/// relative display location (never a host absolute path).
+#[async_trait]
+pub trait InternalUrlHandler: Send + Sync {
+	fn scheme(&self) -> &str;
+
+	fn selectors(&self) -> UrlSelectors {
+		UrlSelectors::None
+	}
+
+	fn immutable(&self) -> bool {
+		false
+	}
+
+	async fn resolve(
+		&self,
+		url: &InternalUrl,
+		context: &InternalUrlContext,
+		cancel: CancelSignal,
+	) -> Result<InternalResource>;
+
+	fn locate(&self, _url: &InternalUrl) -> Option<String> {
+		None
+	}
+}
+
+/// Selector parsed from an internal URL's trailing `:...` suffix.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Sel {
+	#[default]
+	None,
+	Raw,
+	Lines {
+		ranges: Vec<LineRange>,
+		raw:    bool,
+	},
+}
+
+/// Parse the peeled selector string (`raw`, `1-3000`, `raw:1-3000`,
+/// `1-3000:raw`) into a [`Sel`]. Unsupported selector keywords fail explicitly
+/// instead of falling through as part of the URL.
+pub fn parse_selector(sel: Option<&str>) -> Result<Sel> {
+	let Some(sel) = sel.filter(|value| !value.is_empty()) else {
+		return Ok(Sel::None);
+	};
+	let chunks: Vec<&str> = sel.split(':').collect();
+	if chunks.len() == 1 {
+		let chunk = chunks[0];
+		if chunk.eq_ignore_ascii_case("raw") {
+			return Ok(Sel::Raw);
+		}
+		if is_unsupported_selector_keyword(chunk) || is_tail_candidate(chunk) {
+			return Err(invalid_selector(sel));
+		}
+		if let Some(ranges) = parse_line_ranges(chunk)? {
+			return Ok(Sel::Lines { ranges, raw: false });
+		}
+		return Err(invalid_selector(sel));
+	}
+	if chunks.len() == 2 {
+		let (first, second) = (chunks[0], chunks[1]);
+		let (raw, range_chunk) = if first.eq_ignore_ascii_case("raw") {
+			(true, second)
+		} else if second.eq_ignore_ascii_case("raw") {
+			(true, first)
+		} else {
+			(false, "")
+		};
+		if raw {
+			if let Some(ranges) = parse_line_ranges(range_chunk)? {
+				return Ok(Sel::Lines { ranges, raw: true });
+			}
+		}
+	}
+	Err(invalid_selector(sel))
+}
+
+fn invalid_selector(sel: &str) -> ApiError {
+	ApiError::invalid_request(format!(
+		"Invalid internal URL selector ':{sel}'. Use :N, :N-M, :raw, or :raw:N-M (a range combined \
+		 with raw, either side)."
+	))
+}
+
+fn is_unsupported_selector_keyword(chunk: &str) -> bool {
+	let lower = chunk.to_ascii_lowercase();
+	matches!(lower.as_str(), "conflicts" | "img" | "map")
+}
+
+fn is_tail_candidate(chunk: &str) -> bool {
+	let lower = chunk.to_ascii_lowercase();
+	lower.starts_with('-')
+		&& lower.len() > 1
+		&& lower[1..]
+			.chars()
+			.all(|c| c.is_ascii_digit() || c == '-' || c == '+')
+}
+
+fn is_range_candidate(chunk: &str) -> bool {
+	let stripped = chunk
+		.strip_prefix('L')
+		.or_else(|| chunk.strip_prefix('l'))
+		.unwrap_or(chunk);
+	let digits = stripped
+		.find(|c: char| !c.is_ascii_digit())
+		.unwrap_or(stripped.len());
+	if digits == 0 {
+		return false;
+	}
+	let rest = &stripped[digits..];
+	if rest.is_empty() || rest == "-" || rest == ".." {
+		return true;
+	}
+	let rhs = if let Some(rhs) = rest.strip_prefix("..") {
+		rhs
+	} else if let Some(rhs) = rest.strip_prefix('-') {
+		rhs
+	} else if let Some(rhs) = rest.strip_prefix('+') {
+		rhs
+	} else {
+		return false;
+	};
+	let rhs = rhs
+		.strip_prefix('L')
+		.or_else(|| rhs.strip_prefix('l'))
+		.unwrap_or(rhs);
+	!rhs.is_empty() && rhs.chars().all(|c| c.is_ascii_digit())
+}
+
+fn is_range_list_candidate(chunk: &str) -> bool {
+	!chunk.is_empty() && chunk.split(',').all(is_range_candidate)
+}
+
+/// Permissive shape check used only while peeling trailing selector chunks.
+fn is_selector_chunk(chunk: &str) -> bool {
+	let lower = chunk.to_ascii_lowercase();
+	lower == "raw"
+		|| is_unsupported_selector_keyword(chunk)
+		|| is_tail_candidate(chunk)
+		|| is_range_list_candidate(chunk)
+}
+
+/// Default selector grammar for a scheme before a host mounts its handler.
+/// `artifact`, `skill`, and `memory` are identifier-shaped and accept line
+/// selectors; `git` and `http(s)` are opaque (colons belong to their syntax).
+#[must_use]
+pub fn default_selectors_for_scheme(scheme: &str) -> UrlSelectors {
+	match scheme {
+		"artifact" | "skill" | "memory" => UrlSelectors::Lines,
+		"git" | "http" | "https" => UrlSelectors::Opaque,
+		_ => UrlSelectors::None,
+	}
+}
+
+/// Peel trailing selector chunks from `raw` according to `selectors`. Never
+/// crosses the `://` separator; returns the base URL and parsed selector.
+fn split_selector_with(raw: &str, selectors: UrlSelectors) -> Result<(String, Option<Sel>)> {
+	if selectors != UrlSelectors::Lines {
+		return Ok((raw.to_string(), None));
+	}
+	let Some(scheme) = scheme_of(raw) else {
+		return Ok((raw.to_string(), None));
+	};
+	let scheme_end = scheme.len() + 3;
+	if scheme == "ssh" && !raw[scheme_end..].contains('/') {
+		return Ok((raw.to_string(), None));
+	}
+	let end = raw.len();
+	let mut start = end;
+	let mut path = raw;
+	let mut chunks = 0usize;
+	while let Some(colon) = path.rfind(':') {
+		if colon < scheme_end {
+			break;
+		}
+		let tail = &path[colon + 1..];
+		if !is_selector_chunk(tail) {
+			break;
+		}
+		start = colon;
+		chunks += 1;
+		path = &path[..colon];
+	}
+	if chunks == 0 {
+		return Ok((raw.to_string(), None));
+	}
+	let base = raw[..start].to_string();
+	let sel = &raw[start + 1..end];
+	Ok((base, Some(parse_selector(Some(sel))?)))
+}
+
+/// Context-free selector split used while parsing `read` arguments (the tool
+/// validates/prepares arguments before a session router exists).
+pub fn split_internal_selector(raw: &str) -> Result<(String, Option<Sel>)> {
+	let Some(scheme) = scheme_of(raw) else {
+		return Ok((raw.to_string(), None));
+	};
+	split_selector_with(raw, default_selectors_for_scheme(&scheme))
+}
+
+/// Error text for a scheme no handler registered.
+#[must_use]
+pub fn unknown_protocol_error(scheme: &str, supported: &[String]) -> String {
+	let list = if supported.is_empty() {
+		"none".to_string()
+	} else {
+		let mut schemes: Vec<String> = supported.iter().map(|name| format!("{name}://")).collect();
+		schemes.sort();
+		schemes.join(", ")
+	};
+	format!("Unknown protocol: {scheme}://\nSupported: {list}")
+}
+
+/// Scheme registry consulted by `read` before the filesystem. Holds handlers
+/// only: every call carries its own [`InternalUrlContext`].
+pub struct InternalUrlRouter {
+	handlers: Mutex<BTreeMap<String, Arc<dyn InternalUrlHandler>>>,
+}
+
+impl Default for InternalUrlRouter {
+	fn default() -> Self {
+		Self::new()
+	}
+}
+
+impl std::fmt::Debug for InternalUrlRouter {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_struct("InternalUrlRouter")
+			.field("schemes", &self.schemes())
+			.finish()
+	}
+}
+
+impl InternalUrlRouter {
+	/// Empty router: unknown schemes are explicit protocol errors until a host
+	/// mounts handlers.
+	#[must_use]
+	pub fn new() -> Self {
+		Self { handlers: Mutex::new(BTreeMap::new()) }
+	}
+
+	/// Router with the engine's built-in `artifact://` handler already mounted.
+	#[must_use]
+	pub fn with_artifact(store: Arc<dyn ArtifactStore>) -> Self {
+		let router = Self::new();
+		let handler: Arc<dyn InternalUrlHandler> = Arc::new(ArtifactUrlHandler::new(store));
+		let _ = router.mount_builtin(handler);
+		router
+	}
+
+	fn lock_handlers(&self) -> MutexGuard<'_, BTreeMap<String, Arc<dyn InternalUrlHandler>>> {
+		self
+			.handlers
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+	}
+
+	/// Register one host-supplied handler. Reserved namespaces are refused so
+	/// a host can never displace an engine built-in (`artifact`, `git`,
+	/// `skill`, `memory`, `http`, `https`).
+	pub fn register(
+		&self,
+		handler: Arc<dyn InternalUrlHandler>,
+	) -> Result<Option<Arc<dyn InternalUrlHandler>>> {
+		let scheme = handler.scheme().to_ascii_lowercase();
+		if RESERVED_SCHEMES.contains(&scheme.as_str()) {
+			return Err(ApiError::invalid_request(format!(
+				"{scheme}:// is reserved for built-in handlers"
+			)));
+		}
+		Ok(self.lock_handlers().insert(scheme, handler))
+	}
+
+	/// Mount one engine-provided built-in handler for a reserved scheme. Only
+	/// reserved namespaces are accepted here; non-reserved schemes use
+	/// [`Self::register`].
+	pub fn mount_builtin(
+		&self,
+		handler: Arc<dyn InternalUrlHandler>,
+	) -> Result<Option<Arc<dyn InternalUrlHandler>>> {
+		let scheme = handler.scheme().to_ascii_lowercase();
+		if !RESERVED_SCHEMES.contains(&scheme.as_str()) {
+			return Err(ApiError::invalid_request(format!(
+				"{scheme}:// is not a reserved built-in scheme"
+			)));
+		}
+		Ok(self.lock_handlers().insert(scheme, handler))
+	}
+
+	#[must_use]
+	pub fn get_handler(&self, scheme: &str) -> Option<Arc<dyn InternalUrlHandler>> {
+		self
+			.lock_handlers()
+			.get(&scheme.to_ascii_lowercase())
+			.cloned()
+	}
+
+	/// Registered schemes, sorted.
+	#[must_use]
+	pub fn schemes(&self) -> Vec<String> {
+		self.lock_handlers().keys().cloned().collect()
+	}
+
+	#[must_use]
+	pub fn can_handle(&self, input: &str) -> bool {
+		scheme_of(input).is_some_and(|scheme| self.get_handler(&scheme).is_some())
+	}
+
+	/// Split a trailing selector according to the registered handler's grammar
+	/// (or the scheme default when no handler is registered yet).
+	pub fn split_selector(&self, raw: &str) -> Result<(String, Option<Sel>)> {
+		let Some(scheme) = scheme_of(raw) else {
+			return Ok((raw.to_string(), None));
+		};
+		let selectors = self
+			.get_handler(&scheme)
+			.map(|handler| handler.selectors())
+			.unwrap_or_else(|| default_selectors_for_scheme(&scheme));
+		split_selector_with(raw, selectors)
+	}
+
+	/// Resolve one base internal URL (selector already peeled) through its
+	/// handler.
+	pub async fn resolve(
+		&self,
+		href: &str,
+		context: &InternalUrlContext,
+		cancel: CancelSignal,
+	) -> Result<InternalResource> {
+		let url = InternalUrl::parse(href)
+			.ok_or_else(|| ApiError::invalid_request(format!("Invalid internal URL: {href}")))?;
+		let handler = self.get_handler(&url.scheme).ok_or_else(|| {
+			ApiError::invalid_request(unknown_protocol_error(&url.scheme, &self.schemes()))
+		})?;
+		let mut resource = handler.resolve(&url, context, cancel).await?;
+		if resource.url.is_empty() {
+			resource.url = url.href;
+		}
+		resource.immutable = resource.immutable || handler.immutable();
+		Ok(resource)
+	}
+}
+
+/// Built-in read-only `artifact://` handler over an [`ArtifactStore`].
+///
+/// Range reads bypass this materializing path in the `read` tool (they stream
+/// through [`ArtifactStore::read_ranges`]); this handler serves whole-resource
+/// resolution with the 8 MiB full-content cap and marks the scheme immutable.
+pub struct ArtifactUrlHandler {
+	store: Arc<dyn ArtifactStore>,
+}
+
+impl ArtifactUrlHandler {
+	#[must_use]
+	pub fn new(store: Arc<dyn ArtifactStore>) -> Self {
+		Self { store }
+	}
+}
+
+fn validate_artifact_id(url: &InternalUrl) -> Result<&str> {
+	if url.host.is_empty() {
+		return Err(ApiError::invalid_request("artifact:// URL requires a numeric ID: artifact://0"));
+	}
+	if !url.host.bytes().all(|byte| byte.is_ascii_digit()) {
+		return Err(ApiError::invalid_request(format!(
+			"artifact:// ID must be numeric, got: {}",
+			url.host
+		)));
+	}
+	Ok(&url.host)
+}
+
+#[async_trait]
+impl InternalUrlHandler for ArtifactUrlHandler {
+	fn scheme(&self) -> &str {
+		ARTIFACT_SCHEME
+	}
+
+	fn selectors(&self) -> UrlSelectors {
+		UrlSelectors::Lines
+	}
+
+	fn immutable(&self) -> bool {
+		true
+	}
+
+	async fn resolve(
+		&self,
+		url: &InternalUrl,
+		context: &InternalUrlContext,
+		cancel: CancelSignal,
+	) -> Result<InternalResource> {
+		let id = validate_artifact_id(url)?;
+		let resolved = self.store.resolve(&context.session_id, id).await?;
+		if resolved.size > MAX_INLINE_ARTIFACT_BYTES {
+			return Err(ApiError::invalid_request(format!(
+				"Artifact {id} is {size} bytes; full internal resolution is blocked. Use read \
+				 selectors such as artifact://{id}:1-3000 or artifact://{id}:raw:1-3000.",
+				size = resolved.size,
+			)));
+		}
+		let result = self
+			.store
+			.read_ranges(&context.session_id, id, &[LineRange { start: 1, end: None }], false, cancel)
+			.await?;
+		let content = result.content();
+		Ok(InternalResource {
+			url: url.href.clone(),
+			content,
+			content_type: resolved.content_type,
+			immutable: true,
+			is_directory: false,
+		})
+	}
+
+	fn locate(&self, _url: &InternalUrl) -> Option<String> {
+		None
+	}
+}
+
+/// Parse the selector suffix into merged ranges with the raw flag. `None`
+/// yields the whole resource (`1-`).
+pub(crate) fn selector_ranges(sel: &Sel) -> (Vec<LineRange>, bool) {
+	match sel {
+		Sel::None => (vec![LineRange { start: 1, end: None }], false),
+		Sel::Raw => (vec![LineRange { start: 1, end: None }], true),
+		Sel::Lines { ranges, raw } => (ranges.clone(), *raw),
+	}
+}
+
+pub(crate) fn merged_selector_ranges(sel: &Sel) -> Result<(Vec<LineRange>, bool)> {
+	let (ranges, raw) = selector_ranges(sel);
+	let merged = merge_line_ranges(&ranges)?;
+	Ok((merged, raw))
+}
+
+#[cfg(test)]
+mod tests {
+	use async_trait::async_trait;
+
+	use super::*;
+	use crate::ports::{ArtifactMeta, ArtifactStore as _, UnavailableArtifactStore};
+
+	struct StaticHandler {
+		scheme:    &'static str,
+		selectors: UrlSelectors,
+		immutable: bool,
+	}
+
+	#[async_trait]
+	impl InternalUrlHandler for StaticHandler {
+		fn scheme(&self) -> &str {
+			self.scheme
+		}
+
+		fn selectors(&self) -> UrlSelectors {
+			self.selectors
+		}
+
+		fn immutable(&self) -> bool {
+			self.immutable
+		}
+
+		async fn resolve(
+			&self,
+			url: &InternalUrl,
+			_context: &InternalUrlContext,
+			_cancel: CancelSignal,
+		) -> Result<InternalResource> {
+			Ok(InternalResource::text(&url.href, format!("body of {}", url.href)))
+		}
+	}
+
+	fn artifact_router() -> InternalUrlRouter {
+		InternalUrlRouter::with_artifact(Arc::new(UnavailableArtifactStore))
+	}
+
+	fn cancel() -> (tokio::sync::watch::Sender<bool>, CancelSignal) {
+		tokio::sync::watch::channel(false)
+	}
+
+	#[test]
+	fn internal_url_parse_keeps_colons_and_requires_scheme_separator() {
+		let parsed = InternalUrl::parse("artifact://0").expect("artifact");
+		assert_eq!(parsed.scheme, "artifact");
+		assert_eq!(parsed.host, "0");
+		assert_eq!(parsed.path, "");
+		let skill = InternalUrl::parse("skill://plugin:name/path:1").expect("skill");
+		assert_eq!(skill.host, "plugin:name");
+		assert_eq!(skill.path, "/path:1");
+		assert_eq!(scheme_of("a:b.txt"), None, "no :// is a plain path");
+		assert_eq!(scheme_of("artifact://0").as_deref(), Some("artifact"));
+	}
+
+	#[test]
+	fn selector_peel_matrix_handles_raw_ranges_and_colon_paths() {
+		let router = artifact_router();
+		let (base, sel) = router.split_selector("artifact://0:1-3000").expect("split");
+		assert_eq!(base, "artifact://0");
+		assert_eq!(
+			sel,
+			Some(Sel::Lines { ranges: vec![LineRange { start: 1, end: Some(3000) }], raw: false })
+		);
+
+		let (base, sel) = router
+			.split_selector("artifact://0:raw:1-3000")
+			.expect("split");
+		assert_eq!(base, "artifact://0");
+		assert_eq!(
+			sel,
+			Some(Sel::Lines { ranges: vec![LineRange { start: 1, end: Some(3000) }], raw: true })
+		);
+
+		let (base, sel) = router
+			.split_selector("artifact://0:1-3000:raw")
+			.expect("split");
+		assert_eq!(base, "artifact://0");
+		assert_eq!(
+			sel,
+			Some(Sel::Lines { ranges: vec![LineRange { start: 1, end: Some(3000) }], raw: true })
+		);
+
+		let (base, sel) = router.split_selector("artifact://0:raw").expect("split");
+		assert_eq!(base, "artifact://0");
+		assert_eq!(sel, Some(Sel::Raw));
+
+		let (base, sel) = router.split_selector("artifact://0").expect("split");
+		assert_eq!(base, "artifact://0");
+		assert_eq!(sel, None);
+
+		for plain in ["a:b.txt", "dir/a:1x", "a.txt:10-20"] {
+			let (base, sel) = router.split_selector(plain).expect("plain");
+			assert_eq!(base, plain);
+			assert_eq!(sel, None, "{plain}");
+		}
+		for opaque in ["git://show/rev:path", "http://host:8080/x", "ssh://host:2222"] {
+			let (base, sel) = router.split_selector(opaque).expect("opaque");
+			assert_eq!(base, opaque);
+			assert_eq!(sel, None, "{opaque}");
+		}
+
+		let error = router
+			.split_selector("artifact://0:0-5")
+			.expect_err("0-based");
+		assert!(error.message.contains("1-based"), "{}", error.message);
+		let error = router
+			.split_selector("artifact://0:conflicts")
+			.expect_err("unsupported");
+		assert!(error.message.contains("Invalid internal URL selector"), "{}", error.message);
+	}
+
+	#[test]
+	fn custom_lines_handler_peels_and_reserved_namespaces_refuse_registration() {
+		let router = InternalUrlRouter::new();
+		router
+			.register(Arc::new(StaticHandler {
+				scheme:    "custom",
+				selectors: UrlSelectors::Lines,
+				immutable: true,
+			}))
+			.expect("register custom");
+		let (base, sel) = router.split_selector("custom://thing:2-3").expect("split");
+		assert_eq!(base, "custom://thing");
+		assert_eq!(
+			sel,
+			Some(Sel::Lines { ranges: vec![LineRange { start: 2, end: Some(3) }], raw: false })
+		);
+		assert_eq!(router.schemes(), vec!["custom".to_string()]);
+		assert!(router.can_handle("custom://thing"));
+
+		for reserved in RESERVED_SCHEMES {
+			let error = router
+				.register(Arc::new(StaticHandler {
+					scheme:    reserved,
+					selectors: UrlSelectors::None,
+					immutable: true,
+				}))
+				.err()
+				.expect("reserved must refuse host registration");
+			assert!(error.message.contains("reserved"), "{reserved}: {}", error.message);
+		}
+		let error = router
+			.mount_builtin(Arc::new(StaticHandler {
+				scheme:    "notbuiltin",
+				selectors: UrlSelectors::None,
+				immutable: true,
+			}))
+			.err()
+			.expect("non-reserved builtin refused");
+		assert!(error.message.contains("not a reserved"), "{}", error.message);
+	}
+
+	#[tokio::test]
+	async fn router_resolves_handler_text_and_reports_unknown_scheme_without_paths() {
+		let router = InternalUrlRouter::new();
+		router
+			.register(Arc::new(StaticHandler {
+				scheme:    "custom",
+				selectors: UrlSelectors::None,
+				immutable: true,
+			}))
+			.expect("register");
+		let (_tx, cancel) = cancel();
+		let context = InternalUrlContext::new("s1");
+		let resource = router
+			.resolve("custom://thing", &context, cancel.clone())
+			.await
+			.expect("resolve");
+		assert_eq!(resource.url, "custom://thing");
+		assert_eq!(resource.content, "body of custom://thing");
+		assert!(resource.immutable);
+		assert_eq!(resource.content_type, "text/plain");
+
+		let error = router
+			.resolve("nope://thing", &context, cancel)
+			.await
+			.expect_err("unknown scheme");
+		assert_eq!(error.code, crate::domain::ErrorCode::InvalidRequest);
+		assert_eq!(error.message, "Unknown protocol: nope://\nSupported: custom://");
+	}
+
+	#[tokio::test]
+	async fn unavailable_artifact_store_defaults_are_unavailable() {
+		let store = UnavailableArtifactStore;
+		let (_tx, cancel) = cancel();
+		let error = store
+			.put("s1", b"x", &ArtifactMeta::text(), cancel.clone())
+			.await
+			.expect_err("put unavailable");
+		assert_eq!(error.code, crate::domain::ErrorCode::Unavailable);
+		let error = store
+			.resolve("s1", "0")
+			.await
+			.expect_err("resolve unavailable");
+		assert_eq!(error.code, crate::domain::ErrorCode::Unavailable);
+		let error = store
+			.read_ranges("s1", "0", &[LineRange { start: 1, end: None }], false, cancel)
+			.await
+			.expect_err("read unavailable");
+		assert_eq!(error.code, crate::domain::ErrorCode::Unavailable);
+	}
+}

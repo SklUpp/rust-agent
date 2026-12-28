@@ -27,11 +27,12 @@ use crate::{
 	},
 	policy::PolicyAction,
 	ports::{
-		ApprovalDecision, ApprovalPort, ApprovalPrompt, AskOutcome, AskPort, AskPrompt, CancelSignal,
-		CheckpointRef, DEFAULT_SNAPSHOT_CAP_BYTES, DeltaCallback, EvalKernelPort, EventSink,
-		FileSearch, GitPort, GrepRequest, MAX_NESTED_DEPTH, ModelGateway, OpenedSession, Policy,
-		PromptRecord, SessionLog, SessionWriter, Shell, ShellProgressCallback, SnapshotStore,
-		ToolConcurrency, ToolContext, ToolExecution, ToolInvoker, ToolLimits, ToolProgress,
+		ApprovalDecision, ApprovalPort, ApprovalPrompt, ArtifactStore, AskOutcome, AskPort,
+		AskPrompt, CancelSignal, CheckpointRef, DEFAULT_SNAPSHOT_CAP_BYTES, DeltaCallback,
+		EvalKernelPort, EventSink, FileSearch, GitPort, GrepRequest, InternalUrlRouter,
+		MAX_NESTED_DEPTH, ModelGateway, OpenedSession, Policy, PromptRecord, SessionLog,
+		SessionWriter, Shell, ShellProgressCallback, SnapshotStore, ToolConcurrency, ToolContext,
+		ToolExecution, ToolInvoker, ToolLimits, ToolProgress, UnavailableArtifactStore,
 		UnavailableAskPort, UnavailableGitPort, UnavailableWebSearchPort, ValidatedCall,
 		WebSearchPort, WebSearchRequest, Workspace, WorkspaceBundle, WorkspaceResolver,
 		apply_history_event, ensure_known_tool, evict_oldest_prompt_records,
@@ -477,6 +478,11 @@ pub(crate) struct SessionActor {
 	/// Workspace-rooted git seam (defaults to [`UnavailableGitPort`];
 	/// `session.open` replaces it with the bundle's port).
 	git: Arc<dyn GitPort>,
+	/// Session-scoped spilled-output store (defaults to
+	/// [`UnavailableArtifactStore`]; `session.open` replaces it).
+	artifact_store: Arc<dyn ArtifactStore>,
+	/// Internal URL router (defaults to empty; `session.open` replaces it).
+	internal_urls: Arc<InternalUrlRouter>,
 	/// Staged ast_edit preview batches awaiting write xd://resolve|reject
 	/// (session-scoped like the legacy PendingStore; newest applies first —
 	/// legacy `crates/pi-agent/src/tools/pending.rs:267,291-295`). Owned
@@ -592,6 +598,8 @@ impl SessionActor {
 			eval_kernel: None,
 			snapshots,
 			git: Arc::new(UnavailableGitPort),
+			artifact_store: Arc::new(UnavailableArtifactStore),
+			internal_urls: Arc::new(InternalUrlRouter::new()),
 			staging_store: Arc::new(StagingStore::new()),
 			hashline_registers: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
 			sink,
@@ -2199,6 +2207,8 @@ impl SessionActor {
 		ctx.eval_kernel = self.eval_kernel.clone();
 		ctx.snapshots = Arc::clone(&self.snapshots);
 		ctx.git = Arc::clone(&self.git);
+		ctx.artifact_store = Arc::clone(&self.artifact_store);
+		ctx.internal_urls = Arc::clone(&self.internal_urls);
 		ctx.todo_state = Arc::clone(&self.todo_phases);
 		ctx.staging_store = Arc::clone(&self.staging_store);
 		ctx.hashline_registers = Arc::clone(&self.hashline_registers);
@@ -2585,6 +2595,8 @@ pub struct AppHost {
 	web_search:         Arc<dyn WebSearchPort>,
 	eval_kernel:        Mutex<Option<Arc<dyn EvalKernelPort>>>,
 	git:                Mutex<Option<Arc<dyn GitPort>>>,
+	artifact_store:     Mutex<Option<Arc<dyn ArtifactStore>>>,
+	internal_urls:      Mutex<Option<Arc<InternalUrlRouter>>>,
 	workspace_resolver: Mutex<Option<Arc<dyn WorkspaceResolver>>>,
 	sink:               Arc<dyn EventSink>,
 	config:             EngineConfig,
@@ -2652,6 +2664,8 @@ impl AppHost {
 			web_search,
 			eval_kernel: Mutex::new(None),
 			git: Mutex::new(None),
+			artifact_store: Mutex::new(None),
+			internal_urls: Mutex::new(None),
 			workspace_resolver: Mutex::new(None),
 			sink,
 			config,
@@ -2715,6 +2729,43 @@ impl AppHost {
 			.unwrap_or_else(|poison| poison.into_inner())
 			.clone();
 		configured.unwrap_or_else(|| Arc::new(UnavailableGitPort))
+	}
+
+	/// Install (or clear) the fallback artifact store used when a session is
+	/// opened without a workspace resolver/bundle. Actors opened afterwards
+	/// snapshot the port.
+	pub fn set_artifact_store(&self, port: Option<Arc<dyn ArtifactStore>>) {
+		*self
+			.artifact_store
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner()) = port;
+	}
+
+	fn artifact_store_port(&self) -> Arc<dyn ArtifactStore> {
+		self
+			.artifact_store
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.clone()
+			.unwrap_or_else(|| Arc::new(UnavailableArtifactStore))
+	}
+
+	/// Install (or clear) the fallback internal URL router used when a session
+	/// is opened without a workspace resolver/bundle.
+	pub fn set_internal_urls(&self, router: Option<Arc<InternalUrlRouter>>) {
+		*self
+			.internal_urls
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner()) = router;
+	}
+
+	fn internal_urls_port(&self) -> Arc<InternalUrlRouter> {
+		self
+			.internal_urls
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.clone()
+			.unwrap_or_else(|| Arc::new(InternalUrlRouter::new()))
 	}
 
 	/// Install (or clear) the host workspace resolver. When present it
@@ -3311,7 +3362,16 @@ impl AppHost {
 				None => None,
 			},
 		};
-		let (workspace, workspace_name, shell, file_search, eval_kernel, git) = match bundle {
+		let (
+			workspace,
+			workspace_name,
+			shell,
+			file_search,
+			eval_kernel,
+			git,
+			artifact_store,
+			internal_urls,
+		) = match bundle {
 			Some(bundle) => (
 				bundle.workspace,
 				bundle.workspace_id,
@@ -3319,6 +3379,8 @@ impl AppHost {
 				bundle.file_search,
 				bundle.eval_kernel,
 				bundle.git,
+				bundle.artifact_store,
+				bundle.internal_urls,
 			),
 			None => (
 				self.workspace.clone(),
@@ -3327,6 +3389,8 @@ impl AppHost {
 				self.file_search.clone(),
 				self.eval_kernel_port(),
 				self.git_port(),
+				self.artifact_store_port(),
+				self.internal_urls_port(),
 			),
 		};
 		let (tx, rx) = mpsc::channel(16);
@@ -3354,6 +3418,8 @@ impl AppHost {
 		actor.web_search = self.web_search.clone();
 		actor.eval_kernel = eval_kernel;
 		actor.git = git;
+		actor.artifact_store = artifact_store;
+		actor.internal_urls = internal_urls;
 		actor.hooks = self.hooks_snapshot();
 		actor
 			.rewind_tracker
@@ -9833,12 +9899,14 @@ mod tests {
 
 	fn clone_fake_bundle(bundle: &WorkspaceBundle) -> WorkspaceBundle {
 		WorkspaceBundle {
-			workspace_id: bundle.workspace_id.clone(),
-			workspace:    Arc::clone(&bundle.workspace),
-			shell:        Arc::clone(&bundle.shell),
-			file_search:  Arc::clone(&bundle.file_search),
-			eval_kernel:  bundle.eval_kernel.clone(),
-			git:          Arc::clone(&bundle.git),
+			workspace_id:   bundle.workspace_id.clone(),
+			workspace:      Arc::clone(&bundle.workspace),
+			shell:          Arc::clone(&bundle.shell),
+			file_search:    Arc::clone(&bundle.file_search),
+			eval_kernel:    bundle.eval_kernel.clone(),
+			git:            Arc::clone(&bundle.git),
+			artifact_store: Arc::clone(&bundle.artifact_store),
+			internal_urls:  Arc::clone(&bundle.internal_urls),
 		}
 	}
 
@@ -9849,17 +9917,19 @@ mod tests {
 		let mut files: HashMap<String, String> = HashMap::new();
 		files.insert("marker.txt".to_string(), marker.to_string());
 		WorkspaceBundle {
-			workspace_id: id.to_string(),
-			workspace:    Arc::new(MemoryWorkspace {
+			workspace_id:   id.to_string(),
+			workspace:      Arc::new(MemoryWorkspace {
 				files:          Mutex::new(files.clone()),
 				external:       Vec::new(),
 				write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
 				removed_files:  Arc::new(Mutex::new(Vec::new())),
 			}),
-			shell:        Arc::new(MemoryShell),
-			file_search:  Arc::new(MemoryFileSearch { files: Mutex::new(files) }),
-			eval_kernel:  Some(Arc::new(FakeEvalKernel::default())),
-			git:          Arc::new(UnavailableGitPort),
+			shell:          Arc::new(MemoryShell),
+			file_search:    Arc::new(MemoryFileSearch { files: Mutex::new(files) }),
+			eval_kernel:    Some(Arc::new(FakeEvalKernel::default())),
+			git:            Arc::new(UnavailableGitPort),
+			artifact_store: Arc::new(UnavailableArtifactStore),
+			internal_urls:  Arc::new(InternalUrlRouter::new()),
 		}
 	}
 

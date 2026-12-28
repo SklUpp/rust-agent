@@ -775,6 +775,7 @@ impl Bridge {
 		// singleton `set_eval_kernel` wiring) for opened sessions.
 		let manager = Arc::new(WorkspaceManager::new(
 			PathBuf::from(&workspace_dir),
+			PathBuf::from(&sessions_dir),
 			user_context_dir,
 			config.max_output_bytes,
 			profile.max_cached_workspaces,

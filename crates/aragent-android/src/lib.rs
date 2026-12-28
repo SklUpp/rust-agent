@@ -5,6 +5,7 @@
 )]
 
 pub mod approval;
+pub mod artifacts;
 pub mod ask;
 pub(crate) mod atomic_write;
 pub mod bridge;

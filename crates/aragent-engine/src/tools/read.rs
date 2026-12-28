@@ -14,10 +14,14 @@ use crate::{
 		hashline::snapshot::{format_header, snapshot_key},
 		text::DecodedText,
 	},
+	internal_url::{
+		ARTIFACT_SCHEME, InternalUrl, InternalUrlContext, Sel, merged_selector_ranges, scheme_of,
+		split_internal_selector, unknown_protocol_error,
+	},
 	ports::{
-		BoundedFile, LineRange, ReadRangesResult, Tool, ToolConcurrency, ToolContext, ToolExecution,
-		is_cancelled, parse_line_ranges, read_window, slice_read_ranges, slice_read_text,
-		validate_read_range,
+		BoundedFile, LineRange, MAX_INLINE_ARTIFACT_BYTES, ReadRangesResult, Tool, ToolConcurrency,
+		ToolContext, ToolExecution, is_cancelled, parse_line_ranges, read_window, slice_read_ranges,
+		slice_read_text, validate_read_range,
 	},
 };
 
@@ -74,6 +78,7 @@ pub struct ReadTool;
 pub enum TargetKind {
 	Window { offset: Option<i64>, limit: Option<usize> },
 	Ranges(Vec<LineRange>),
+	Internal { href: String, url: InternalUrl, sel: Sel },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -90,7 +95,24 @@ impl ParsedTarget {
 	/// passed, plus `:range[,range...]` when a selector/window
 	/// narrows the read (omitted for a whole-file read).
 	fn display_spec(&self) -> String {
+		let display_internal = |href: &str, sel: &Sel| match sel {
+			Sel::None => href.to_string(),
+			Sel::Raw => format!("{href}:raw"),
+			Sel::Lines { ranges, raw } => {
+				let joined = ranges
+					.iter()
+					.map(LineRange::selector)
+					.collect::<Vec<_>>()
+					.join(",");
+				if *raw {
+					format!("{href}:raw:{joined}")
+				} else {
+					format!("{href}:{joined}")
+				}
+			},
+		};
 		match &self.kind {
+			TargetKind::Internal { href, sel, .. } => display_internal(href, sel),
 			TargetKind::Ranges(ranges) => {
 				let joined = ranges
 					.iter()
@@ -120,6 +142,21 @@ impl ParsedTarget {
 			},
 		}
 	}
+}
+
+fn internal_target(raw: &str) -> Result<Option<ParsedTarget>> {
+	let Some(_scheme) = scheme_of(raw) else {
+		return Ok(None);
+	};
+	let (base, sel) = split_internal_selector(raw)?;
+	let url = InternalUrl::parse(&base)
+		.ok_or_else(|| ApiError::invalid_request(format!("Invalid internal URL: {base}")))?;
+	let sel = sel.unwrap_or(Sel::None);
+	Ok(Some(ParsedTarget {
+		raw:  raw.to_owned(),
+		path: base.clone(),
+		kind: TargetKind::Internal { href: base, url, sel },
+	}))
 }
 
 #[cfg(test)]
@@ -211,6 +248,9 @@ fn split_read_selector(raw: &str) -> Result<Option<ReadArgs>> {
 			"read path selector contains multiple ranges, which a single offset/limit window cannot \
 			 represent",
 		)),
+		TargetKind::Internal { .. } => Err(ApiError::invalid_request(
+			"internal URL targets are not single-range offset/limit windows",
+		)),
 	}
 }
 
@@ -239,11 +279,30 @@ fn parse_read_request(args: &Value) -> Result<Vec<ParsedTarget>> {
 			if part.is_empty() {
 				return Err(ApiError::invalid_request("read path list contains an empty entry"));
 			}
+			if let Some(internal) = internal_target(part)? {
+				targets.push(internal);
+				continue;
+			}
 			targets.push(split_read_target(part)?.unwrap_or_else(|| literal_target(part)));
 		}
 		return Ok(targets);
 	}
 	let single = &parts[0];
+	if let Some(selected) = internal_target(single)? {
+		if offset.is_some() || limit.is_some() {
+			let selector = !matches!(&selected.kind, TargetKind::Internal { sel: Sel::None, .. });
+			if selector {
+				return Err(ApiError::invalid_request(
+					"inline line selector in internal URL cannot be combined with offset/limit \
+					 arguments",
+				));
+			}
+			return Err(ApiError::invalid_request(
+				"offset/limit arguments cannot be combined with an internal URL read target",
+			));
+		}
+		return Ok(vec![selected]);
+	}
 	if let Some(selected) = split_read_target(single)? {
 		if offset.is_some() || limit.is_some() {
 			return Err(ApiError::invalid_request(
@@ -405,7 +464,85 @@ fn record_read_snapshot(ctx: &ToolContext<'_>, snapshot: &PendingSnapshot, seen:
 	);
 }
 
+async fn read_internal(
+	ctx: &ToolContext<'_>,
+	target: &ParsedTarget,
+	href: &str,
+	url: &InternalUrl,
+	sel: &Sel,
+) -> Result<OneRead> {
+	if is_cancelled(&ctx.cancel) {
+		return Err(ApiError::cancelled());
+	}
+	let (ranges, raw) = merged_selector_ranges(sel)?;
+	let result = if url.scheme == ARTIFACT_SCHEME {
+		if ctx.internal_urls.get_handler(ARTIFACT_SCHEME).is_none() {
+			return Err(ApiError::invalid_request(unknown_protocol_error(
+				ARTIFACT_SCHEME,
+				&ctx.internal_urls.schemes(),
+			)));
+		}
+		ctx.artifact_store
+			.read_ranges(&ctx.session_id, &url.host, &ranges, raw, ctx.cancel.clone())
+			.await?
+	} else {
+		let context = InternalUrlContext { session_id: ctx.session_id.clone() };
+		let resource = ctx
+			.internal_urls
+			.resolve(href, &context, ctx.cancel.clone())
+			.await?;
+		if raw && resource.content.len() as u64 > MAX_INLINE_ARTIFACT_BYTES {
+			return Err(ApiError::invalid_request(format!(
+				"Unbounded raw read blocked for {href} ({} bytes). Use a bounded range selector such \
+				 as {href}:raw:1-3000 or {href}:1-3000.",
+				resource.content.len()
+			)));
+		}
+		slice_read_ranges(&resource.content, &ranges)?
+	};
+	let (content, note) = if raw {
+		(result.content(), None)
+	} else if matches!(sel, Sel::Lines { .. }) && result.slices.len() > 1 {
+		let (content, note, _) = render_ranges(&result);
+		(content, note)
+	} else {
+		let content = match result.slices.first() {
+			None => String::new(),
+			Some(slice)
+				if matches!(sel, Sel::Lines { .. })
+					&& slice.content.is_empty()
+					&& slice.range.start > result.total_lines =>
+			{
+				if result.total_lines == 0 {
+					format!(
+						"Line {} is beyond end of file (0 lines total). The artifact is empty.",
+						slice.range.start
+					)
+				} else {
+					format!(
+						"Line {} is beyond end of file ({} lines total). Use :1 to read from the start, \
+						 or :{} to read the last line.",
+						slice.range.start, result.total_lines, result.total_lines
+					)
+				}
+			},
+			Some(slice) => slice.content.clone(),
+		};
+		(content, None)
+	};
+	Ok(OneRead {
+		content,
+		display: target.display_spec(),
+		note,
+		line_map: Vec::new(),
+		snapshot: None,
+	})
+}
+
 async fn read_one(ctx: &ToolContext<'_>, target: &ParsedTarget) -> Result<OneRead> {
+	if let TargetKind::Internal { href, url, sel } = &target.kind {
+		return read_internal(ctx, target, href, url, sel).await;
+	}
 	if ctx.edit_settings.mode == EditMode::Hashline
 		&& let Ok(BoundedFile::Whole(raw)) = ctx
 			.workspace
@@ -424,6 +561,7 @@ async fn read_one(ctx: &ToolContext<'_>, target: &ParsedTarget) -> Result<OneRea
 				let result = slice_read_ranges(&raw, ranges)?;
 				render_ranges(&result)
 			},
+			TargetKind::Internal { .. } => unreachable!("internal targets return above"),
 		};
 		let header = format_header(&target.path, &tag);
 		let content = format!("{header}\n{body}");
@@ -462,6 +600,7 @@ async fn read_one(ctx: &ToolContext<'_>, target: &ParsedTarget) -> Result<OneRea
 			let (content, note, line_map) = render_ranges(&result);
 			Ok(OneRead { content, display: target.display_spec(), note, line_map, snapshot: None })
 		},
+		TargetKind::Internal { .. } => unreachable!("internal targets return above"),
 	}
 }
 
@@ -480,7 +619,7 @@ impl Tool for ReadTool {
 			"properties": {
 				"path": {
 					"type": "string",
-					"description": "Workspace-relative path, optionally with an inline 1-based line selector: path:N, path:N-M, path:N-, path:N+K, path:N..M, path:-N (tail), or a comma-separated list of ranges; multiple paths may be semicolon-delimited."
+					"description": "Workspace-relative path or an internal URL such as artifact://<id>, optionally with an inline 1-based line selector: path:N, path:N-M, path:N-, path:N+K, path:N..M, path:-N (tail), :raw, :raw:N-M, or a comma-separated list of ranges; multiple paths may be semicolon-delimited."
 				},
 				"offset": {
 					"type": "integer",
@@ -649,7 +788,8 @@ mod tests {
 		domain::ErrorCode,
 		edit_core::{EditMode, EditSettings, hashline::hash::compute_file_hash},
 		ports::{
-			AstGrepOutput, BoundedFile, FileSearch, GlobOutput, GrepOutput, GrepRequest, ToolLimits,
+			ArtifactMeta, ArtifactRef, ArtifactStore, AstGrepOutput, BoundedFile, FileSearch,
+			GlobOutput, GrepOutput, GrepRequest, InternalUrlRouter, ResolvedArtifact, ToolLimits,
 			WHOLE_FILE_READ_LIMIT, Workspace, slice_read_text,
 		},
 	};
@@ -1220,5 +1360,212 @@ mod tests {
 			assert_eq!(result.content.as_deref(), Some("alpha\nbeta\n"));
 			assert!(ctx.snapshots.head("a.txt").is_none(), "no snapshot on fallback");
 		}
+	}
+
+	struct MemoryArtifacts {
+		inner: std::sync::Mutex<MemoryArtifactsState>,
+	}
+
+	struct MemoryArtifactsState {
+		next:  u64,
+		items: HashMap<(String, String), (Vec<u8>, String)>,
+	}
+
+	impl MemoryArtifacts {
+		fn new() -> Self {
+			Self {
+				inner: std::sync::Mutex::new(MemoryArtifactsState { next: 0, items: HashMap::new() }),
+			}
+		}
+	}
+
+	#[async_trait]
+	impl ArtifactStore for MemoryArtifacts {
+		async fn put(
+			&self,
+			session_id: &str,
+			bytes: &[u8],
+			meta: &ArtifactMeta,
+			_cancel: crate::ports::CancelSignal,
+		) -> Result<ArtifactRef> {
+			let mut state = self.inner.lock().expect("artifacts state");
+			let id = state.next.to_string();
+			state.next += 1;
+			state.items.insert(
+				(session_id.to_string(), id.clone()),
+				(bytes.to_vec(), meta.content_type.clone()),
+			);
+			Ok(ArtifactRef { id, size: bytes.len() as u64, content_type: meta.content_type.clone() })
+		}
+
+		async fn resolve(&self, session_id: &str, id: &str) -> Result<ResolvedArtifact> {
+			let state = self.inner.lock().expect("artifacts state");
+			let (bytes, content_type) = state
+				.items
+				.get(&(session_id.to_string(), id.to_string()))
+				.cloned()
+				.ok_or_else(|| {
+					ApiError::new(ErrorCode::NotFound, format!("Artifact {id} not found"))
+				})?;
+			Ok(ResolvedArtifact {
+				id: id.to_string(),
+				size: bytes.len() as u64,
+				content_type,
+				immutable: true,
+			})
+		}
+
+		async fn read_ranges(
+			&self,
+			session_id: &str,
+			id: &str,
+			ranges: &[LineRange],
+			raw: bool,
+			_cancel: crate::ports::CancelSignal,
+		) -> Result<ReadRangesResult> {
+			let state = self.inner.lock().expect("artifacts state");
+			let (bytes, _) = state
+				.items
+				.get(&(session_id.to_string(), id.to_string()))
+				.cloned()
+				.ok_or_else(|| {
+					ApiError::new(ErrorCode::NotFound, format!("Artifact {id} not found"))
+				})?;
+			if raw
+				&& ranges.len() == 1
+				&& ranges[0].start == 1
+				&& ranges[0].end.is_none()
+				&& bytes.len() as u64 > crate::ports::MAX_INLINE_ARTIFACT_BYTES
+			{
+				return Err(ApiError::invalid_request(format!(
+					"Unbounded raw read blocked for artifact://{id}"
+				)));
+			}
+			let text = std::str::from_utf8(&bytes)
+				.map_err(|_| ApiError::invalid_request("artifact is not valid UTF-8"))?;
+			slice_read_ranges(text, ranges)
+		}
+	}
+
+	fn artifact_ctx() -> (Arc<MemoryArtifacts>, ToolContext<'static>) {
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		std::mem::forget(_tx);
+		let store = Arc::new(MemoryArtifacts::new());
+		let artifact_store: Arc<dyn ArtifactStore> = store.clone();
+		let router = Arc::new(InternalUrlRouter::with_artifact(artifact_store.clone()));
+		let mut ctx = ToolContext::new(
+			Arc::new(MemoryWorkspace { files: HashMap::new() }),
+			Arc::new(FakeFileSearch),
+			rx,
+			ToolLimits::new(64 * 1024, 1_048_576),
+		);
+		ctx.session_id = "s1".to_string();
+		ctx.artifact_store = artifact_store;
+		ctx.internal_urls = router;
+		(store, ctx)
+	}
+
+	#[test]
+	fn internal_url_selectors_peel_before_file_selectors() {
+		let parsed = parse_read_request(&json!({"path": "artifact://0:1-3000"})).expect("parse");
+		assert_eq!(parsed.len(), 1);
+		assert_eq!(parsed[0].display_spec(), "artifact://0:1-3000");
+		match &parsed[0].kind {
+			TargetKind::Internal { href, url, sel } => {
+				assert_eq!(href, "artifact://0");
+				assert_eq!(url.scheme, "artifact");
+				assert_eq!(url.host, "0");
+				assert_eq!(sel, &Sel::Lines {
+					ranges: vec![LineRange { start: 1, end: Some(3000) }],
+					raw:    false,
+				});
+			},
+			other => panic!("expected internal target, got {other:?}"),
+		}
+		for (path, expected) in [
+			("artifact://0:raw:1-3000", "artifact://0:raw:1-3000"),
+			("artifact://0:1-3000:raw", "artifact://0:raw:1-3000"),
+			("artifact://0:raw", "artifact://0:raw"),
+		] {
+			let parsed = parse_read_request(&json!({"path": path})).expect("parse");
+			assert_eq!(parsed[0].display_spec(), expected, "{path}");
+			assert!(matches!(
+				&parsed[0].kind,
+				TargetKind::Internal { sel: Sel::Raw, .. }
+					| TargetKind::Internal { sel: Sel::Lines { raw: true, .. }, .. }
+			));
+		}
+		let whole = parse_read_request(&json!({"path": "artifact://0"})).expect("whole");
+		assert_eq!(whole[0].display_spec(), "artifact://0");
+		assert!(matches!(&whole[0].kind, TargetKind::Internal { sel: Sel::None, .. }));
+
+		for path in ["a:b.txt", "dir/a:1x", "a.txt:10-20"] {
+			let parsed = parse_read_request(&json!({"path": path})).expect("file path");
+			assert!(
+				!matches!(&parsed[0].kind, TargetKind::Internal { .. }),
+				"file path must not become internal: {path}"
+			);
+		}
+		let error = parse_read_request(&json!({"path": "artifact://0:1-2", "offset": 1}))
+			.expect_err("conflict");
+		assert!(error.message.contains("offset/limit"), "{}", error.message);
+	}
+
+	#[tokio::test]
+	async fn unknown_internal_scheme_is_protocol_error_without_paths() {
+		let (_store, ctx) = artifact_ctx();
+		let error = ReadTool
+			.execute(&ctx, json!({"path": "nope://0:1-2"}))
+			.await
+			.expect_err("unknown scheme");
+		assert_eq!(error.code, ErrorCode::InvalidRequest);
+		assert!(error.message.starts_with("Unknown protocol: nope://"), "{}", error.message);
+		assert!(error.message.contains("Supported: artifact://"), "{}", error.message);
+	}
+
+	#[tokio::test]
+	async fn artifact_put_resolve_and_read_roundtrip() {
+		let (store, ctx) = artifact_ctx();
+		let put = store
+			.put("s1", b"one\ntwo\nthree\nfour\n", &ArtifactMeta::text(), ctx.cancel.clone())
+			.await
+			.expect("put");
+		assert_eq!(put.id, "0");
+		let resolved = ctx
+			.artifact_store
+			.resolve("s1", "0")
+			.await
+			.expect("resolve");
+		assert_eq!(resolved.size, put.size);
+		assert!(resolved.immutable);
+
+		let read = ReadTool
+			.execute(&ctx, json!({"path": "artifact://0:2-3"}))
+			.await
+			.expect("ranged read");
+		assert!(read.ok, "{:?}", read.error);
+		assert_eq!(read.content.as_deref(), Some("two\nthree\n"));
+		assert_eq!(read.details.expect("details")["displayReadTargets"], json!(["artifact://0:2-3"]));
+
+		let raw = ReadTool
+			.execute(&ctx, json!({"path": "artifact://0:raw:2-3"}))
+			.await
+			.expect("raw read");
+		assert_eq!(raw.content.as_deref(), Some("two\nthree\n"));
+
+		let multi = ReadTool
+			.execute(&ctx, json!({"path": "artifact://0:1-2,4"}))
+			.await
+			.expect("multi-range read");
+		let content = multi.content.expect("content");
+		assert!(content.contains("1|one"), "{content}");
+		assert!(content.contains("4|four"), "{content}");
+
+		let missing = ReadTool
+			.execute(&ctx, json!({"path": "artifact://9"}))
+			.await
+			.expect_err("missing artifact");
+		assert_eq!(missing.code, ErrorCode::NotFound);
+		assert!(missing.message.contains("Artifact 9 not found"), "{}", missing.message);
 	}
 }

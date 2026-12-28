@@ -41,6 +41,11 @@ pub use crate::edit_core::hashline::snapshot::SnapshotStore;
 /// Staged ast_edit batch types (D7): defined beside the ast_edit tool
 /// and re-exported here with the other port-adjacent types so hosts can
 /// name them at the crate root without reaching into `tools`.
+pub use crate::internal_url::{
+	ARTIFACT_SCHEME, ArtifactUrlHandler, InternalResource, InternalUrl, InternalUrlContext,
+	InternalUrlHandler, InternalUrlRouter, RESERVED_SCHEMES, Sel, UrlSelectors, parse_selector,
+	scheme_of, split_internal_selector, unknown_protocol_error,
+};
 pub use crate::tools::{ByteEdit, ReadParsedTarget, StagedBatch, StagingStore, TargetKind};
 
 /// Low-RAM default byte cap for one session's [`SnapshotStore`] (8 MiB).
@@ -889,6 +894,12 @@ pub struct ToolContext<'a> {
 	/// Workspace-rooted git seam (default [`UnavailableGitPort`]); the
 	/// actor clones the bundle's port into every context.
 	pub git:                Arc<dyn GitPort>,
+	/// Session-scoped spilled-output store (`artifact://<id>`); default
+	/// [`UnavailableArtifactStore`].
+	pub artifact_store:     Arc<dyn ArtifactStore>,
+	/// Scheme-keyed internal URL router consulted by `read` before any
+	/// filesystem probe; default empty (unknown schemes are protocol errors).
+	pub internal_urls:      Arc<InternalUrlRouter>,
 	pub todo_state:         Arc<std::sync::Mutex<Vec<crate::todo::TodoPhase>>>,
 	/// Staged ast_edit preview batches awaiting `write xd://resolve` /
 	/// `xd://reject` (D7 [`crate::tools::StagingStore`]: cap 4,
@@ -928,6 +939,8 @@ impl<'a> ToolContext<'a> {
 			eval_kernel: None,
 			snapshots: Arc::new(SnapshotStore::with_capacity(DEFAULT_SNAPSHOT_CAP_BYTES)),
 			git: Arc::new(UnavailableGitPort),
+			artifact_store: Arc::new(UnavailableArtifactStore),
+			internal_urls: Arc::new(InternalUrlRouter::new()),
 			todo_state: Arc::new(std::sync::Mutex::new(Vec::new())),
 			staging_store: Arc::new(crate::tools::StagingStore::new()),
 			hashline_registers: Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new())),
@@ -1609,18 +1622,133 @@ impl GitPort for UnavailableGitPort {
 	}
 }
 
+/// Full-content cap for one artifact read: larger artifacts stay addressable
+/// through bounded line ranges (`artifact://<id>:1-3000`).
+pub const MAX_INLINE_ARTIFACT_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Metadata recorded with one spilled artifact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactMeta {
+	pub content_type: String,
+}
+
+impl Default for ArtifactMeta {
+	fn default() -> Self {
+		Self { content_type: "text/plain".to_string() }
+	}
+}
+
+impl ArtifactMeta {
+	#[must_use]
+	pub fn text() -> Self {
+		Self::default()
+	}
+}
+
+/// Reference returned by [`ArtifactStore::put`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactRef {
+	pub id:           String,
+	pub size:         u64,
+	pub content_type: String,
+}
+
+/// Metadata for one resolved artifact. Carries no host path: identity is the
+/// per-session numeric id, never a filesystem location.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedArtifact {
+	pub id:           String,
+	pub size:         u64,
+	pub content_type: String,
+	pub immutable:    bool,
+}
+
+fn artifact_unavailable<T>() -> Result<T> {
+	Err(ApiError::new(ErrorCode::Unavailable, "artifact store is not configured in this host"))
+}
+
+/// Session-scoped store for spilled tool output (`artifact://<id>`): immutable
+/// text artifacts with numeric ids, bounded line-range reads, and an 8 MiB
+/// full-content cap. Hosts implement it over app-private storage; values
+/// crossing the seam carry no host paths.
+#[async_trait]
+pub trait ArtifactStore: Send + Sync {
+	/// Store `bytes` for `session_id`, returning the allocated id and size.
+	async fn put(
+		&self,
+		session_id: &str,
+		bytes: &[u8],
+		meta: &ArtifactMeta,
+		cancel: CancelSignal,
+	) -> Result<ArtifactRef>;
+
+	/// Resolve `id` for `session_id` without reading its bytes.
+	async fn resolve(&self, session_id: &str, id: &str) -> Result<ResolvedArtifact>;
+
+	/// Read the requested 1-based line `ranges` from `id`. `raw` suppresses
+	/// numbering at the tool layer; an unbounded raw read past the full-content
+	/// cap is rejected with a ranged-read hint (never a host path).
+	async fn read_ranges(
+		&self,
+		session_id: &str,
+		id: &str,
+		ranges: &[LineRange],
+		raw: bool,
+		cancel: CancelSignal,
+	) -> Result<ReadRangesResult>;
+
+	/// Drop state retained for `session_id`. Default: retain nothing.
+	async fn dispose_session(&self, _session_id: &str) {}
+}
+
+/// Default artifact port for hosts without artifact storage: every call
+/// reports [`ErrorCode::Unavailable`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnavailableArtifactStore;
+
+#[async_trait]
+impl ArtifactStore for UnavailableArtifactStore {
+	async fn put(
+		&self,
+		_session_id: &str,
+		_bytes: &[u8],
+		_meta: &ArtifactMeta,
+		_cancel: CancelSignal,
+	) -> Result<ArtifactRef> {
+		artifact_unavailable()
+	}
+
+	async fn resolve(&self, _session_id: &str, _id: &str) -> Result<ResolvedArtifact> {
+		artifact_unavailable()
+	}
+
+	async fn read_ranges(
+		&self,
+		_session_id: &str,
+		_id: &str,
+		_ranges: &[LineRange],
+		_raw: bool,
+		_cancel: CancelSignal,
+	) -> Result<ReadRangesResult> {
+		artifact_unavailable()
+	}
+}
+
 /// Everything one workspace needs to run a session actor: the canonical
 /// `workspace_id` written into the session header, plus the host ports
-/// rooted at that workspace. `eval_kernel` and `git` are per-workspace
-/// so a session switch also switches the kernel (and its user-context
-/// paths) and repository seam, not just the file/shell ports.
+/// rooted at that workspace. `eval_kernel`, `git`, `artifact_store`, and
+/// `internal_urls` are per-workspace so a session switch also switches the
+/// kernel (and its user-context paths), repository seam, artifact store, and
+/// internal URL handlers, not just the file/shell ports.
 pub struct WorkspaceBundle {
-	pub workspace_id: String,
-	pub workspace:    Arc<dyn Workspace>,
-	pub shell:        Arc<dyn Shell>,
-	pub file_search:  Arc<dyn FileSearch>,
-	pub eval_kernel:  Option<Arc<dyn EvalKernelPort>>,
-	pub git:          Arc<dyn GitPort>,
+	pub workspace_id:   String,
+	pub workspace:      Arc<dyn Workspace>,
+	pub shell:          Arc<dyn Shell>,
+	pub file_search:    Arc<dyn FileSearch>,
+	pub eval_kernel:    Option<Arc<dyn EvalKernelPort>>,
+	pub git:            Arc<dyn GitPort>,
+	pub artifact_store: Arc<dyn ArtifactStore>,
+	pub internal_urls:  Arc<InternalUrlRouter>,
 }
 
 /// Resolves a workspace bundle for `session.create` / `session.open` and
