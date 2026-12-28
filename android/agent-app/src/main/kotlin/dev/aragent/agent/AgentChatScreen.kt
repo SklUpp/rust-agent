@@ -81,6 +81,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
@@ -125,6 +126,7 @@ import dev.aragent.core.chatui.TodoStatusIcon
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import dev.aragent.core.ui.LocalStatusColors
+import dev.aragent.core.ui.tnum
 import dev.aragent.core.ui.AragentAlertDialog
 import dev.aragent.core.routerui.RouterScreen
 import dev.aragent.core.ui.LocalAragentDimensTokens
@@ -463,8 +465,6 @@ fun AgentChatScreen(
                                 },
                                 statusKind = statusKind,
                                 workspace = workspaceLabel,
-                                contextPercent = contextPercent,
-                                contextUsedTokens = state.contextUsedTokens,
                                 onModelClick = if (state.connected && !state.connecting) {
                                     { modelPickerOpen = true }
                                 } else {
@@ -958,6 +958,25 @@ private fun ChatContent(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            // Shell+Tokens (owner): ctx pill lives here, not in the
+            // status bar. Amber at >= 65%, error red at >= 85%.
+            val ctxPercent = state.contextPercent
+            if (ctxPercent != null) {
+                val ctxColor = when {
+                    ctxPercent >= 85 -> MaterialTheme.colorScheme.error
+                    ctxPercent >= 65 -> LocalStatusColors.current.warning
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Text(
+                    text = stringResource(R.string.chat_status_context, ctxPercent.coerceAtLeast(0)),
+                    style = MaterialTheme.typography.labelSmall.tnum,
+                    color = ctxColor,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .padding(horizontal = LocalAragentSpacingTokens.current.sm)
+                        .semantics { contentDescription = stringResource(R.string.context_warn_info_description) },
+                )
+            }
         }
         Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
             val todoItems = remember(state.timeline) { latestTodoItems(state.timeline) }
@@ -1811,10 +1830,9 @@ private fun CorruptBanner(state: AgentChatUiState) {
 
 @Composable
 private fun TodoFloatingBar(items: List<TodoUiItem>, sessionKey: String = "", modifier: Modifier = Modifier) {
-    // Collapsed: summary row (current item + done/total). Expanded:
-    // the full per-item list from the source todo card (see
-    // latestTodoItems) inside this same bar. The button only exists
-    // when there is more than the summary shows (items.size > 1).
+    // Shell+Tokens (owner): flat bar — 30dp summary row and a
+    // 1dp divider above the expanded list; no chevron button, the
+    // whole row toggles expansion.
     var listExpanded by rememberSaveable(sessionKey) { mutableStateOf(false) }
     val canExpand = items.size > 1
     val current = items.firstOrNull { it.status == "in_progress" }
@@ -1823,18 +1841,16 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, sessionKey: String = "", mo
     val doneCount = items.count { it.status == "completed" || it.status == "abandoned" || it.status == "skipped" }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = MaterialTheme.shapes.small,
+        shape = RectangleShape,
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Summary row: whole-row tap toggles (user QA) AND the button
-            // toggles — both affordances on one 40dp-min row.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 40.dp)
+                    .height(30.dp)
                     .clickable { if (canExpand) listExpanded = !listExpanded }
-                    .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.xxs),
+                    .padding(horizontal = LocalAragentSpacingTokens.current.md),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
             ) {
@@ -1852,20 +1868,9 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, sessionKey: String = "", mo
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                 )
-                if (canExpand) {
-                    val toggleDescription = stringResource(if (listExpanded) R.string.chat_todo_collapse else R.string.chat_todo_expand)
-                    IconButton(
-                        onClick = { listExpanded = !listExpanded },
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        ChevronGlyph(
-                            expanded = listExpanded,
-                            modifier = Modifier.semantics { contentDescription = toggleDescription },
-                        )
-                    }
-                }
             }
             if (listExpanded && canExpand) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
