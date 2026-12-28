@@ -482,6 +482,38 @@ impl MemoryStore {
 		Ok(records)
 	}
 
+	/// Bounded most-recent index lines for the turn context (reviewer
+	/// F3): one line per visible record, newest first, capped in bytes
+	/// by the caller-facing 4 KiB budget. Empty store yields empty text.
+	pub fn recent_index(&self, cwd: Option<&str>, max_bytes: usize) -> MemoryResult<String> {
+		let (clause, values) = filter_clause(cwd);
+		let now = now_seconds();
+		let connection = self.lock();
+		let sql = format!(
+			"SELECT {RECORD_COLUMNS} FROM memories WHERE {clause} AND consolidated_into IS NULL AND \
+			 (ttl_secs IS NULL OR created_at + ttl_secs > ? OR origin = 'asserted') ORDER BY \
+			 updated_at DESC, rowid DESC LIMIT 64"
+		);
+		let mut params: Vec<Value> = values;
+		params.push(Value::Integer(now));
+		let mut statement = connection.prepare(&sql)?;
+		let rows = statement.query_map(params_from_iter(params.iter()), row_to_record)?;
+		let mut out = String::new();
+		for row in rows {
+			let record = row?;
+			let mut line = format!("[{}] {}", record.id, record.body.replace('\n', " "));
+			line.truncate(max_bytes.saturating_sub(out.len()));
+			if !out.is_empty() {
+				out.push('\n');
+			}
+			out.push_str(&line);
+			if out.len() >= max_bytes {
+				break;
+			}
+		}
+		Ok(out)
+	}
+
 	/// Read one record visible in the caller's project bank (user rows are
 	/// visible everywhere; project rows only under their own cwd).
 	pub fn get_visible(&self, id: &str, cwd: Option<&str>) -> MemoryResult<MemoryRecord> {
@@ -1299,6 +1331,17 @@ impl MemoryPort for SqliteMemoryPort {
 			.map_err(port_error)?;
 		let hits: Vec<MemoryHit> = records.into_iter().map(record_to_hit).collect();
 		Ok(format_reflect_hits(&hits))
+	}
+
+	async fn index(&self, cwd: Option<&Path>, cancel: CancelSignal) -> Result<String> {
+		if is_cancelled(&cancel) {
+			return Err(ApiError::cancelled());
+		}
+		let cwd = cwd_text(cwd);
+		let store = self.open()?;
+		store
+			.recent_index(cwd.as_deref(), 4 * 1024)
+			.map_err(port_error)
 	}
 
 	async fn memory_edit(

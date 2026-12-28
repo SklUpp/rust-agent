@@ -29,15 +29,15 @@ use crate::{
 	ports::{
 		ApprovalDecision, ApprovalPort, ApprovalPrompt, ArtifactStore, AskOutcome, AskPort,
 		AskPrompt, CancelSignal, CheckpointRef, DEFAULT_SNAPSHOT_CAP_BYTES, DeltaCallback,
-		EvalKernelPort, EventSink, FileSearch, GitPort, GrepRequest, InternalUrlRouter,
-		MAX_NESTED_DEPTH, ModelGateway, OpenedSession, Policy, PromptRecord, SessionLog,
-		SessionWriter, Shell, ShellProgressCallback, SnapshotStore, ToolConcurrency, ToolContext,
-		ToolExecution, ToolInvoker, ToolLimits, ToolProgress, UnavailableArtifactStore,
-		UnavailableAskPort, UnavailableGitPort, UnavailableWebFetchPort, UnavailableWebSearchPort,
-		ValidatedCall, WebFetchPort, WebSearchPort, WebSearchRequest, Workspace, WorkspaceBundle,
-		WorkspaceResolver, apply_history_event, ensure_known_tool, evict_oldest_prompt_records,
-		history_snapshot_from_events, is_cancelled, sanitize_history_entries, stable_text_hash,
-		todo_phases_from_events, wait_cancelled,
+		EvalKernelPort, EventSink, FileSearch, GitPort, GrepRequest, InternalUrlHandler,
+		InternalUrlRouter, MAX_NESTED_DEPTH, ModelGateway, OpenedSession, Policy, PromptRecord,
+		SessionLog, SessionWriter, Shell, ShellProgressCallback, SkillUrlHandler, SnapshotStore,
+		ToolConcurrency, ToolContext, ToolExecution, ToolInvoker, ToolLimits, ToolProgress,
+		UnavailableArtifactStore, UnavailableAskPort, UnavailableGitPort, UnavailableWebFetchPort,
+		UnavailableWebSearchPort, ValidatedCall, WebFetchPort, WebSearchPort, WebSearchRequest,
+		Workspace, WorkspaceBundle, WorkspaceResolver, apply_history_event, ensure_known_tool,
+		evict_oldest_prompt_records, history_snapshot_from_events, is_cancelled,
+		sanitize_history_entries, stable_text_hash, todo_phases_from_events, wait_cancelled,
 	},
 	protocol::{
 		ApprovalRespondParams, AskRespondParams, EmptyResult, ModelsListResult, QueueDropParams,
@@ -1718,6 +1718,13 @@ impl SessionActor {
 			.skills
 			.read()
 			.map_or_else(|_| String::new(), |snapshot| snapshot.render_index());
+		// Reviewer F3: bounded memory index (empty when no store/fails).
+		let memory_root = self.workspace.root().map(std::path::Path::to_path_buf);
+		let memory_index = self
+			.memory
+			.index(memory_root.as_deref(), cancel.clone())
+			.await
+			.unwrap_or_default();
 		let context_blocks = Self::build_context_blocks(
 			Arc::clone(&self.workspace),
 			&self.config,
@@ -1725,7 +1732,7 @@ impl SessionActor {
 			&input.model,
 			&cancel,
 			&skills_index,
-			"",
+			&memory_index,
 		)
 		.await;
 		let system_tokens: u64 = context_blocks
@@ -2785,6 +2792,9 @@ impl AppHost {
 			.lock()
 			.unwrap_or_else(|poison| poison.into_inner())
 			.clone()
+			.unwrap_or_else(|| {
+				Arc::new(std::sync::RwLock::new(crate::skills::SkillSnapshot::default()))
+			})
 	}
 
 	/// Install (or clear) the fallback artifact store used when a session is
@@ -3476,6 +3486,11 @@ impl AppHost {
 		actor.memory = self.memory_port();
 		actor.skills = self.skills_snapshot();
 		actor.artifact_store = artifact_store;
+		// Reviewer F2: mount the built-in skill handler so `skill://`
+		// reads resolve through the same snapshot handle the actor sees.
+		let _ = internal_urls
+			.mount_builtin(Arc::new(SkillUrlHandler::new(Arc::clone(&actor.skills)))
+				as Arc<dyn InternalUrlHandler>);
 		actor.internal_urls = internal_urls;
 		actor.eval_kernel = eval_kernel;
 		actor.git = git;

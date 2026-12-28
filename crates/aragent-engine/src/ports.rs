@@ -43,8 +43,8 @@ pub use crate::edit_core::hashline::snapshot::SnapshotStore;
 /// name them at the crate root without reaching into `tools`.
 pub use crate::internal_url::{
 	ARTIFACT_SCHEME, ArtifactUrlHandler, InternalResource, InternalUrl, InternalUrlContext,
-	InternalUrlHandler, InternalUrlRouter, RESERVED_SCHEMES, Sel, UrlSelectors, parse_selector,
-	scheme_of, split_internal_selector, unknown_protocol_error,
+	InternalUrlHandler, InternalUrlRouter, RESERVED_SCHEMES, Sel, SkillUrlHandler, UrlSelectors,
+	parse_selector, scheme_of, split_internal_selector, unknown_protocol_error,
 };
 pub use crate::tools::{ByteEdit, ReadParsedTarget, StagedBatch, StagingStore, TargetKind};
 
@@ -2099,6 +2099,13 @@ pub trait MemoryPort: Send + Sync {
 		replacement_id: Option<&str>,
 		cancel: CancelSignal,
 	) -> Result<String>;
+
+	/// Bounded one-line-per-record memory index for the turn context
+	/// (reviewer F3): most-recent-first, host-capped at 4 KiB total.
+	/// Default empty so hosts without a store inject nothing.
+	async fn index(&self, _cwd: Option<&Path>, _cancel: CancelSignal) -> Result<String> {
+		Ok(String::new())
+	}
 }
 
 /// Default `MemoryPort` for hosts with no memory store configured.

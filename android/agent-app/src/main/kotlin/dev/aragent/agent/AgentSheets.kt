@@ -73,6 +73,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
@@ -741,7 +742,9 @@ internal fun AskCard(
                 // flag reset must not leave the tab on a neighbor.
                 val offsets = questionOffsets
                 if (offsets.size == ask.questions.size) {
-                    val current = offsets.indexOfLast { questionListState.value + ASK_TAB_SYNC_SLACK_PX >= it }.coerceAtLeast(0)
+                    val current = offsets.indexOfLast {
+                        questionListState.value + ASK_TAB_SYNC_SLACK_PX >= it
+                    }.coerceAtLeast(0)
                     // Keep the tapped tab when the column could not
                     // scroll far enough (short trailing question).
                     if (current != activeQuestionIndex &&

@@ -170,13 +170,7 @@ fn parse_args(args: &Value) -> Result<FindArgs> {
 	}
 	let scope = parse_git_scope(optional_str(args, "git_scope")?)?;
 	let limit = optional_usize(args, "limit")?
-		.map(|value| {
-			if value == 0 {
-				DEFAULT_FIND_LIMIT
-			} else {
-				value.clamp(1, MAX_FIND_LIMIT)
-			}
-		})
+		.map(|value| value.clamp(1, MAX_FIND_LIMIT))
 		.unwrap_or(DEFAULT_FIND_LIMIT);
 	let hidden = optional_bool(args, "hidden")?.unwrap_or(false);
 	Ok(FindArgs { query, keywords, pattern, path, scope, limit, hidden })

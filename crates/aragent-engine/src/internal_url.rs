@@ -503,7 +503,57 @@ fn validate_artifact_id(url: &InternalUrl) -> Result<&str> {
 	Ok(&url.host)
 }
 
-#[async_trait]
+/// Built-in `skill://<name>` handler (reviewer F2): resolves against the
+/// host-supplied snapshot handle shared with the actor, so a refreshed
+/// scan becomes visible without reopening the session. Skill bodies are
+/// immutable within a snapshot generation; selectors are line ranges.
+pub struct SkillUrlHandler {
+	snapshot: Arc<std::sync::RwLock<crate::skills::SkillSnapshot>>,
+}
+
+impl SkillUrlHandler {
+	#[must_use]
+	pub fn new(snapshot: Arc<std::sync::RwLock<crate::skills::SkillSnapshot>>) -> Self {
+		Self { snapshot }
+	}
+}
+
+#[async_trait::async_trait]
+impl InternalUrlHandler for SkillUrlHandler {
+	fn scheme(&self) -> &str {
+		"skill"
+	}
+
+	fn selectors(&self) -> UrlSelectors {
+		UrlSelectors::Lines
+	}
+
+	fn immutable(&self) -> bool {
+		true
+	}
+
+	async fn resolve(
+		&self,
+		url: &InternalUrl,
+		_context: &InternalUrlContext,
+		_cancel: CancelSignal,
+	) -> Result<InternalResource> {
+		let snapshot = self
+			.snapshot
+			.read()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clone();
+		let content = crate::skills::resolve_skill_uri(&snapshot, &url.href)?;
+		Ok(InternalResource {
+			url:          url.href.clone(),
+			content:      content.body,
+			content_type: "text/markdown".to_string(),
+			immutable:    true,
+			is_directory: false,
+		})
+	}
+}
+
 impl InternalUrlHandler for ArtifactUrlHandler {
 	fn scheme(&self) -> &str {
 		ARTIFACT_SCHEME

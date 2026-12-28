@@ -162,14 +162,35 @@ impl FsArtifactStore {
 			}
 		};
 		let target = contained.root().join(format!("{id}{LOG_SUFFIX}"));
-		let cancelled = std::sync::atomic::AtomicBool::new(is_cancelled(cancel));
-		atomic_write_sync(&target, bytes, &AtomicWriteOptions {
+		// Reviewer F4: observe LIVE cancellation during the write. The
+		// cancel watch channel has no blocking wait, so a short-lived
+		// watcher thread polls `borrow()` and flips the shared flag the
+		// atomic writer checks per chunk; joined before returning.
+		let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(is_cancelled(cancel)));
+		let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+		let watcher = {
+			let flip = std::sync::Arc::clone(&cancelled);
+			let stop = std::sync::Arc::clone(&stop);
+			let mut watch_rx = cancel.clone();
+			std::thread::spawn(move || {
+				while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+					if *watch_rx.borrow() {
+						flip.store(true, std::sync::atomic::Ordering::Relaxed);
+						break;
+					}
+					std::thread::sleep(std::time::Duration::from_millis(5));
+				}
+			})
+		};
+		let write_result = atomic_write_sync(&target, bytes, &AtomicWriteOptions {
 			mode:        Some(FILE_MODE),
 			sync_dir:    DirSync::Required,
 			cancelled:   &cancelled,
 			commit_gate: None,
-		})
-		.map_err(|_| ApiError::internal("artifact write failed"))?;
+		});
+		stop.store(true, std::sync::atomic::Ordering::Relaxed);
+		let _ = watcher.join();
+		write_result.map_err(|_| ApiError::internal("artifact write failed"))?;
 		let content_type = if meta.content_type.is_empty() {
 			"text/plain".to_string()
 		} else {

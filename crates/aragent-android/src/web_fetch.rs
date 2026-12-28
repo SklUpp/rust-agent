@@ -94,7 +94,37 @@ fn ipv6_is_blocked(ip: Ipv6Addr) -> bool {
 	// IPv4-mapped `::ffff:a.b.c.d` and IPv4-compatible `::a.b.c.d` spellings
 	// are rejected outright so a blocked IPv4 address cannot travel through
 	// an IPv6 literal.
-	segments[..6] == [0, 0, 0, 0, 0, 0] || segments[..6] == [0, 0, 0, 0, 0, 0xffff]
+	if segments[..6] == [0, 0, 0, 0, 0, 0] || segments[..6] == [0, 0, 0, 0, 0, 0xffff] {
+		return true;
+	}
+	// Transition embeddings of a blocked IPv4 (reviewer F6, defense in
+	// depth): 6to4 `2002::/16` embeds v4 in segments[1..3], NAT64
+	// well-known `64:ff9b::/96` embeds v4 in segments[6..8]; Teredo
+	// `2001:0000::/32` obfuscates v4 in the last 32 bits (conservative:
+	// block the prefix outright).
+	if segments[0] == 0x2002 {
+		let v4 = std::net::Ipv4Addr::new(
+			(segments[1] >> 8) as u8,
+			(segments[1] & 0xff) as u8,
+			(segments[2] >> 8) as u8,
+			(segments[2] & 0xff) as u8,
+		);
+		if ipv4_is_blocked(v4) {
+			return true;
+		}
+	}
+	if segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+		let v4 = std::net::Ipv4Addr::new(
+			(segments[6] >> 8) as u8,
+			(segments[6] & 0xff) as u8,
+			(segments[7] >> 8) as u8,
+			(segments[7] & 0xff) as u8,
+		);
+		if ipv4_is_blocked(v4) {
+			return true;
+		}
+	}
+	segments[0] == 0x2001 && segments[1] == 0
 }
 
 fn blocked_host_error(host: &str) -> ApiError {
