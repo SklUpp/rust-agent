@@ -124,6 +124,7 @@ import dev.aragent.core.ui.FileIcons
 import dev.aragent.core.ui.LocalBlockMaxHeight
 import dev.aragent.core.ui.verticalStripeRail
 import dev.aragent.core.ui.ScrollableBlockBody
+import dev.aragent.core.ui.LocalAragentColors
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentMono
