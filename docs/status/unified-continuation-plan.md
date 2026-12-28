@@ -790,8 +790,32 @@ algorithms over `SessionActor`.
   авторитетен в движке (backend verbatim при status != "open",
   локальный fallback только для legacy). Ревьюеры:
   `AcceptableWildfowl` PASS-WITH-NITS (срез C), `FreshPuma`
-  PASS-WITH-NITS (срез A), `SpatialLemming` PASS-WITH-NITS
-  (срез B); все P3-находки применены. Следующий шаг — Блок 4
-  (ArtifactStore + InternalUrlRouter, затем web_fetch/find/
-  skills/memory/settings.catalog) изолированными агентами;
-  PR 4.4 (qjs + hooks.json) остаётся на стопе до Security Gate.
+  PASS-WITH-NITS (срез A),   `SpatialLemming` PASS-WITH-NITS
+  (срез B); все P3-находки применены.
+- Блок 4 CLOSED `a0c185d7..b4f13036` + merge-фиксы: 4.1
+  ArtifactStore + InternalUrlRouter ( FsArtifactStore, symlink-
+  safe put/read_ranges, `artifact://` в router, spill-анкеры в
+  shell/eval отложены); 4.2a web_fetch (SSRF: 6to4/NAT64/Teredo
+  заблокированы) + find (limit=0 clamp, early truncation);
+  4.2b skills + SQLite FTS5 memory (все три триггера сохранены,
+  `facts_au` не удалён; live-cancel watcher в artifact put;
+  `skills_snapshot` default fallback). `settings.catalog/
+  set` — BLOCKED: нужна legacy `aragent` crate (config_cmd
+  3905 + config 7107 строк), запрещена в `aragent-android`;
+  engine config-reload seam отсутствует. CI-зелёный прогон
+  `52387321297` на `c833482d` (clippy + все host tests + engine
+  tests), APK `~/apk/agent-c833482d/agent-app-release.apk`
+  (64,663,296 bytes, sha256
+  `7d8fad551944501fd7f14b425882a944390835a886d82db267ab7d6d2473017a`,
+  `sha256sum -c` OK). PR 4.4 (qjs + hooks.json) остаётся на
+  стопе до Security Gate.
+- Волна 1 (IPC/Binder v2, аудит A1/A2 + durable overflow)
+  начата: байт-бюджет очереди событий 4 MiB для ordinary
+  событий (control/durable освобождены, count-cap сохранён);
+  `ToolResult/AssistantMessage/UserMessage/ContextCompacted`
+  помечены control — delta-флад не дропает durable-карточки;
+  `request()` TTL-семантика: oversized ответ не рвёт соединение
+  (как drainEvents). Единая `parcel_cost` уже делегирует в
+  engine (`json_string_utf16_units` ×2 +4) для events и snapshot.
+  Остаток Волны 1: немедленный resync-сигнал при durable-дропе,
+  coalescing дельт, single-parse JNI→VM путь.
