@@ -822,8 +822,13 @@ algorithms over `SessionActor`.
   (пропускается при 0, DTO перегенерирован); маркер с
   `durable_dropped > 0` идёт головой следующего батча, poll-цикл
   ресинкает снимок до применения бэклога (те же гейты, что у
-  pending-overflow; провал оставляет pending-метку). Остаток
-  Волны 1: coalescing дельт, single-parse JNI→VM путь. CI-
+  pending-overflow; провал оставляет pending-метку). Coalescing
+  дельт уже существовал (StringBuilder на батч в
+  ProtocolEventDecoder); single-parse: poll-fence больше не
+  декодирует события второй раз (raw type-sniff
+  `isDurableOrOverflowRaw`). Остаток Волны 1: нет
+  (byte-budget, durable-маркер, TTL-семантика, unified
+  parcel_cost, single-parse — закрыты). CI-
   зелёный прогон `52396531981` на `4110a889`, APK
   `~/apk/agent-4110a889/agent-app-release.apk` (64,666,788 bytes,
   sha256 `fc1ff26c...081cc`, `sha256sum -c` OK).
