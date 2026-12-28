@@ -296,6 +296,16 @@ impl SessionActor {
 		}
 		let (conversation, _truncated) = truncate_from_head(&chunks, MAX_COMPACTION_INPUT_CHARS);
 		let tokens_before = ctx.used_tokens;
+		tracing::info!(
+			ev = "compaction.start",
+			sid = %self.session_id,
+			turn_id = %turn_id,
+			model = %model_id,
+			tokens_before = tokens_before,
+			tail_tokens = tail_tokens,
+			cut_index = cut_idx,
+			threshold_percent = self.config.compaction_threshold_percent,
+		);
 		// Single-flight RAII guard: held across the awaited
 		// summarize+journal call; its `Drop` resets the flag on every
 		// return path (no manual reset to forget).
@@ -363,10 +373,22 @@ impl SessionActor {
 				Ok(response) => break (response.text.trim().to_string(), response.usage),
 				Err(error) if error.code == ErrorCode::ContextOverflow && retries_left > 0 => {
 					retries_left -= 1;
+					tracing::warn!(
+						ev = "compaction.overflow_retry",
+						turn_id = %turn_id,
+						model = %summarizer_model,
+						retries_left = retries_left,
+					);
 					conversation = tail_suffix(&conversation, conversation.len() / 2).to_string();
 					continue;
 				},
 				Err(error) => {
+					tracing::warn!(
+						ev = "compaction.summarize_failed",
+						turn_id = %turn_id,
+						model = %summarizer_model,
+						error_code = ?error.code,
+					);
 					if let Some(usage) = Self::usage_from_error_details(&error) {
 						let _ = self
 							.journal_pending_attempt_usage(turn_id, &summarizer_model, &Some(usage), "")
@@ -378,6 +400,11 @@ impl SessionActor {
 			}
 		};
 		if summary.is_empty() {
+			tracing::warn!(
+				ev = "compaction.empty_summary",
+				turn_id = %turn_id,
+				model = %summarizer_model,
+			);
 			let _ = self
 				.journal_pending_attempt_usage(turn_id, &summarizer_model, &compaction_usage, "")
 				.await;
@@ -409,6 +436,15 @@ impl SessionActor {
 			.await
 			.is_ok()
 		{
+			tracing::info!(
+				ev = "compaction.applied",
+				sid = %self.session_id,
+				turn_id = %turn_id,
+				model = %model_id,
+				tokens_before = tokens_before,
+				tokens_after = tokens_after,
+				compacted_until_seq = compacted_until_seq,
+			);
 			self.hooks.reset_session(&self.session_id);
 		}
 	}

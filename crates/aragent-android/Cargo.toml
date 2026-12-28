@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 async-trait.workspace = true
+flate2.workspace = true
 flume.workspace = true
 futures.workspace = true
 httpdate.workspace = true
@@ -34,6 +35,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+tracing.workspace = true
 sha2 = "0.10.9"
 webpki-roots.workspace = true
 

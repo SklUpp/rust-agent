@@ -203,6 +203,7 @@ version = "0.2.0-dev.1"
 dependencies = [
  "aragent-engine",
  "async-trait",
+ "flate2",
  "flume",
  "futures",
  "httpdate",
@@ -221,6 +222,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tokio-util",
+ "tracing",
  "webpki-roots",
 ]
 
@@ -235,6 +237,7 @@ dependencies = [
  "serde_json",
  "similar 3.2.0",
  "tokio",
+ "tracing",
  "uuid",
  "xxhash-rust",
 ]

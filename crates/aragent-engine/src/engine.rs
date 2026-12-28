@@ -918,11 +918,16 @@ impl SessionActor {
 	/// Best-effort rewind checkpoint hook: restore the workspace to the
 	/// checkpoint recorded for the rewound turn. The journal truncation
 	/// already committed, so a restore failure is logged (engine
-	/// `eprintln!` idiom) and never turns rewind into an error.
+	/// `tracing::warn!` idiom) and never turns rewind into an error.
 	async fn restore_rewind_checkpoint(git: &dyn GitPort, session_id: &str, seq: u64) {
 		let checkpoint = CheckpointRef::new(session_id.to_owned(), seq);
 		if let Err(error) = git.restore_checkpoint(&checkpoint).await {
-			eprintln!("[rewind] checkpoint restore failed for seq {seq}: {error}");
+			tracing::warn!(
+				ev = "rewind.checkpoint_restore_failed",
+				sid = %session_id,
+				seq = seq,
+				error = %error,
+			);
 		}
 	}
 
@@ -958,7 +963,11 @@ impl SessionActor {
 				{
 					self.prompt_records.remove(&input.prompt_id);
 				}
-				eprintln!("[queued] user message journal failed, prompt dropped: {error}");
+				tracing::error!(
+					ev = "queued.user_message_journal_failed",
+					turn_id = %turn_id,
+					error = %error,
+				);
 				let _ = self
 					.finish_turn(&turn_id, TurnStatus::Failed, Some(error), None)
 					.await;
@@ -1496,6 +1505,19 @@ impl SessionActor {
 			error: error.as_ref(),
 			reason: reason.as_deref(),
 		});
+		let stop_reason = reason.as_deref().unwrap_or(match status {
+			TurnStatus::Completed => "completed",
+			TurnStatus::Cancelled => "cancelled",
+			TurnStatus::Failed => "failed",
+		});
+		tracing::info!(
+			ev = "turn.stop",
+			sid = %self.session_id,
+			turn_id = %turn_id,
+			status = ?status,
+			stop_reason = %stop_reason,
+			has_error = error.is_some(),
+		);
 		self
 			.append_event(EventKind::TurnFinished {
 				turn_id: turn_id.to_string(),
@@ -1661,6 +1683,13 @@ impl SessionActor {
 		shared_records: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
 	) -> Result<()> {
 		let mut state = TurnState::new(self.config.max_steps.max(1));
+		tracing::info!(
+			ev = "turn.start",
+			sid = %self.session_id,
+			turn_id = %turn_id,
+			model = %input.model,
+			max_steps = self.config.max_steps.max(1),
+		);
 		Self::create_turn_checkpoint(&*self.git, &self.session_id, user_seq).await;
 		self.hooks.on_turn_start(&TurnStartEvent {
 			session_id: &self.session_id,
@@ -1761,6 +1790,12 @@ impl SessionActor {
 						.filter(|text| !text.is_empty())
 						.collect::<Vec<_>>()
 						.join("\n");
+					tracing::warn!(
+						ev = "ttsr.inject",
+						sid = %self.session_id,
+						turn_id = %turn_id,
+						rules = ?rules,
+					);
 					self
 						.append_event(EventKind::TtsrInjection {
 							turn_id: turn_id.to_string(),
@@ -1830,6 +1865,15 @@ impl SessionActor {
 			arguments: &call.arguments,
 			execution: &execution,
 		});
+		tracing::info!(
+			ev = "tool.result",
+			turn_id = %turn_id,
+			cid = %call.id,
+			tool = %call.name,
+			ok = execution.ok,
+			duration_ms = execution.duration_ms.unwrap_or(0),
+			truncated = execution.truncated,
+		);
 		self
 			.append_event(EventKind::ToolResult {
 				turn_id: turn_id.to_string(),
@@ -1904,6 +1948,13 @@ impl SessionActor {
 		let prepared = match prepare_depth0_call(&call.name, &arguments, &self.config) {
 			Ok(prepared) => prepared,
 			Err(error) => {
+				tracing::warn!(
+					ev = "tool.prepare_failed",
+					turn_id = %turn_id,
+					cid = %call.id,
+					tool = %call.name,
+					error_code = ?error.code,
+				);
 				return Ok(ExecutedCall { execution: ToolExecution::failed(error), arguments });
 			},
 		};
@@ -1913,6 +1964,12 @@ impl SessionActor {
 				.evaluate_parsed(prepared.name(), prepared.parsed(), prepared.arguments());
 		match action {
 			PolicyAction::Deny => {
+				tracing::info!(
+					ev = "policy.deny",
+					turn_id = %turn_id,
+					cid = %call.id,
+					tool = %prepared.name(),
+				);
 				let message = match self
 					.policy
 					.denial_hint(prepared.name(), prepared.arguments())
@@ -1926,6 +1983,12 @@ impl SessionActor {
 				});
 			},
 			PolicyAction::Ask => {
+				tracing::info!(
+					ev = "policy.ask",
+					turn_id = %turn_id,
+					cid = %call.id,
+					tool = %prepared.name(),
+				);
 				let execution = self
 					.execute_after_approval(prepared, turn_id, call, cancel, cancelled)
 					.await;
@@ -1961,7 +2024,20 @@ impl SessionActor {
 			summary:    approval_prompt_text(prepared.name(), prepared.arguments()),
 			arguments:  prepared.arguments().clone(),
 		};
-		match self.approval.request(prompt, cancel.clone()).await {
+		let decision = self.approval.request(prompt, cancel.clone()).await;
+		let decision_label = match &decision {
+			ApprovalDecision::Allow => "allow",
+			ApprovalDecision::Deny => "deny",
+			ApprovalDecision::Cancelled => "cancelled",
+		};
+		tracing::info!(
+			ev = "approval.decision",
+			turn_id = %turn_id,
+			cid = %call.id,
+			tool = %prepared.name(),
+			decision = decision_label,
+		);
+		match decision {
 			ApprovalDecision::Allow => {
 				self
 					.run_prepared(prepared, cancel, turn_id, &call.id, cancelled)
@@ -2166,8 +2242,23 @@ impl SessionActor {
 		if is_cancelled(cancel) {
 			return Err(ApiError::cancelled());
 		}
-		let prepared =
-			crate::tools::prepare_call_with(&self.registry, name, args, self.config.tool_limits())?;
+		let prepared = match crate::tools::prepare_call_with(
+			&self.registry,
+			name,
+			args,
+			self.config.tool_limits(),
+		) {
+			Ok(prepared) => prepared,
+			Err(error) => {
+				tracing::warn!(
+					ev = "tool.prepare_failed",
+					cid = %call_id,
+					tool = %name,
+					error_code = ?error.code,
+				);
+				return Err(error);
+			},
+		};
 		self.execute_validated(prepared, cancel, "", call_id).await
 	}
 
@@ -2277,12 +2368,30 @@ impl ToolInvoker for ActorToolInvoker {
 					return Err(ApiError::new(ErrorCode::Denied, reason));
 				}
 			}
-			let prepared = prepare_call(name, &args, ctx.limits)?;
+			let prepared = match prepare_call(name, &args, ctx.limits) {
+				Ok(prepared) => prepared,
+				Err(error) => {
+					tracing::warn!(
+						ev = "tool.prepare_failed",
+						turn_id = %self.turn_id,
+						cid = %nested_call_id,
+						tool = %name,
+						error_code = ?error.code,
+					);
+					return Err(error);
+				},
+			};
 			match self
 				.policy
 				.evaluate_parsed(name, prepared.parsed(), prepared.arguments())
 			{
 				PolicyAction::Deny => {
+					tracing::info!(
+						ev = "policy.deny",
+						turn_id = %self.turn_id,
+						cid = %nested_call_id,
+						tool = %name,
+					);
 					let message = match self.policy.denial_hint(name, prepared.arguments()) {
 						Some(hint) => format!("tool denied by policy: {hint}"),
 						None => "tool denied by policy".to_string(),
@@ -2290,6 +2399,12 @@ impl ToolInvoker for ActorToolInvoker {
 					return Err(ApiError::new(ErrorCode::Denied, message));
 				},
 				PolicyAction::Ask => {
+					tracing::info!(
+						ev = "policy.ask",
+						turn_id = %self.turn_id,
+						cid = %nested_call_id,
+						tool = %name,
+					);
 					let prompt = ApprovalPrompt {
 						session_id: ctx.session_id.clone(),
 						call_id:    nested_call_id.clone(),
@@ -2298,11 +2413,33 @@ impl ToolInvoker for ActorToolInvoker {
 						arguments:  prepared.arguments().clone(),
 					};
 					match self.approval.request(prompt, ctx.cancel.clone()).await {
-						ApprovalDecision::Allow => {},
+						ApprovalDecision::Allow => {
+							tracing::info!(
+								ev = "approval.decision",
+								turn_id = %self.turn_id,
+								cid = %nested_call_id,
+								tool = %name,
+								decision = "allow",
+							);
+						},
 						ApprovalDecision::Deny => {
+							tracing::info!(
+								ev = "approval.decision",
+								turn_id = %self.turn_id,
+								cid = %nested_call_id,
+								tool = %name,
+								decision = "deny",
+							);
 							return Err(ApiError::new(ErrorCode::Denied, "approval denied"));
 						},
 						ApprovalDecision::Cancelled => {
+							tracing::info!(
+								ev = "approval.decision",
+								turn_id = %self.turn_id,
+								cid = %nested_call_id,
+								tool = %name,
+								decision = "cancelled",
+							);
 							return Err(ApiError::cancelled());
 						},
 					}

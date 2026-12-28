@@ -128,6 +128,7 @@ impl StagingStore {
 		inner.stack.push(StagedBatch { label, files, generation });
 		while inner.stack.len() > STAGING_STORE_CAP {
 			inner.stack.remove(0);
+			tracing::warn!(ev = "staging.evict_oldest", cap = STAGING_STORE_CAP,);
 		}
 		generation
 	}
@@ -407,6 +408,7 @@ pub(crate) fn execute_ast_edit_reject(store: &StagingStore, reason: &str) -> Too
 	let reason = reason.trim();
 	let (staged, generation) = store.take_newest();
 	let Some(staged) = staged else {
+		tracing::debug!(ev = "staging.reject_empty");
 		return ToolExecution::success(
 			"Nothing to reject; no pending action remains.".to_string(),
 			false,
@@ -422,6 +424,12 @@ pub(crate) fn execute_ast_edit_reject(store: &StagingStore, reason: &str) -> Too
 			generation,
 		)));
 	};
+	tracing::info!(
+		ev = "staging.reject",
+		label = %staged.label,
+		files = staged.files.len(),
+		generation = generation,
+	);
 	let content = if reason.is_empty() {
 		format!("Discarded: {}.", staged.label)
 	} else {
@@ -482,6 +490,7 @@ pub(crate) async fn execute_ast_edit_resolve(
 	let reason = reason.trim();
 	let (staged, started_generation) = ctx.staging_store.newest_with_generation();
 	let Some(staged) = staged else {
+		tracing::debug!(ev = "staging.resolve_empty");
 		return Ok(ToolExecution {
 			ok:                  false,
 			content:             Some("No staged ast_edit preview to apply.".to_string()),
@@ -539,6 +548,12 @@ pub(crate) async fn execute_ast_edit_resolve(
 		}
 	}
 	if !stale_failed.is_empty() {
+		tracing::warn!(
+			ev = "staging.stale_reject",
+			label = %staged.label,
+			files = stale_failed.len(),
+			generation = started_generation,
+		);
 		let joined = stale_failed.join("; ");
 		let content = format!(
 			"Staged batch is stale \u{2014} no files were written: {joined}. The staged batch \

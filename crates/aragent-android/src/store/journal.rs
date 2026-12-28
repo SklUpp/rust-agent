@@ -310,7 +310,9 @@ impl SessionWriter for JsonlSessionWriter {
 		}
 		line.push('\n');
 		let line_len = line.len() as u64;
-		if self.size.saturating_add(line_len) > MAX_JOURNAL_BYTES {
+		let next_size = self.size.saturating_add(line_len);
+		if next_size > MAX_JOURNAL_BYTES {
+			tracing::warn!(ev = "journal.too_large", bytes = next_size, cap = MAX_JOURNAL_BYTES,);
 			return Err(ApiError::new(
 				ErrorCode::Conflict,
 				"session journal has reached its size limit",
@@ -338,7 +340,15 @@ impl SessionWriter for JsonlSessionWriter {
 				return Err(self.rollback_failed_append(error).await);
 			}
 		}
+		let size_before = self.size;
 		self.size = self.size.saturating_add(line_len);
+		if size_before <= JOURNAL_GROWTH_WARN_BYTES && self.size > JOURNAL_GROWTH_WARN_BYTES {
+			tracing::warn!(
+				ev = "journal.growth",
+				bytes = self.size,
+				threshold = JOURNAL_GROWTH_WARN_BYTES,
+			);
+		}
 		self.next_seq += 1;
 		self.meta.apply(&event.kind, event.ts);
 		self.meta.journal_len = self.size;
@@ -827,10 +837,27 @@ pub(crate) struct ParsedJournal {
 // (4 attachments ≈ 11.2 MiB base64 + text/prompt_id/model JSON-escaped
 // bounded by max_text_bytes).
 pub(crate) const MAX_EVENT_LINE_BYTES: usize = 32 * 1024 * 1024;
+/// Journal growth diagnostics threshold (50 MiB): logged on open/read and
+/// when an append crosses it, well below the hard `MAX_JOURNAL_BYTES` cap.
+pub(crate) const JOURNAL_GROWTH_WARN_BYTES: u64 = 50 * 1024 * 1024;
 pub(crate) fn read_journal(path: &Path, session_id: &str) -> Result<ParsedJournal> {
 	let file = File::open(path).map_err(io_error)?;
 	let metadata = file.metadata().map_err(io_error)?;
+	if metadata.len() > JOURNAL_GROWTH_WARN_BYTES {
+		tracing::warn!(
+			ev = "journal.growth",
+			sid = %session_id,
+			bytes = metadata.len(),
+			threshold = JOURNAL_GROWTH_WARN_BYTES,
+		);
+	}
 	if metadata.len() > MAX_JOURNAL_BYTES {
+		tracing::warn!(
+			ev = "journal.too_large",
+			sid = %session_id,
+			bytes = metadata.len(),
+			cap = MAX_JOURNAL_BYTES,
+		);
 		return Err(ApiError::new(ErrorCode::Corrupt, "session journal is too large"));
 	}
 	// Streaming parse: header + body lines through capped, reused
@@ -915,13 +942,16 @@ fn parse_journal<R: BufRead>(reader: &mut R, session_id: &str) -> Result<ParsedJ
 	let mut buf: Vec<u8> = Vec::new();
 	let header_len = match read_line_into(reader, MAX_HEADER_BYTES as usize, &mut buf) {
 		None => {
+			tracing::warn!(ev = "journal.corrupt", sid = %session_id, stage = "header_empty");
 			return Err(ApiError::new(ErrorCode::Corrupt, "empty session journal"));
 		},
 		Some(CappedLine::TooLong { .. }) => {
+			tracing::warn!(ev = "journal.corrupt", sid = %session_id, stage = "header_too_large");
 			return Err(ApiError::new(ErrorCode::Corrupt, "session journal header is too large"));
 		},
 		Some(CappedLine::Line { consumed, terminated }) => {
 			if !terminated {
+				tracing::warn!(ev = "journal.corrupt", sid = %session_id, stage = "header_incomplete");
 				return Err(ApiError::new(ErrorCode::Corrupt, "incomplete session header"));
 			}
 			consumed
@@ -934,11 +964,29 @@ fn parse_journal<R: BufRead>(reader: &mut R, session_id: &str) -> Result<ParsedJ
 	if content.last() == Some(&b'\r') {
 		content = &content[..content.len() - 1];
 	}
-	let header_line = std::str::from_utf8(content)
-		.map_err(|_| ApiError::new(ErrorCode::Corrupt, "session journal is not UTF-8"))?;
-	let header: SessionHeader = serde_json::from_str(header_line).map_err(serialize_error)?;
-	header.validate(session_id)?;
+	let header_line = std::str::from_utf8(content).map_err(|_| {
+		tracing::warn!(ev = "journal.corrupt", sid = %session_id, stage = "header_utf8");
+		ApiError::new(ErrorCode::Corrupt, "session journal is not UTF-8")
+	})?;
+	let header: SessionHeader = serde_json::from_str(header_line).map_err(|error| {
+		tracing::warn!(ev = "journal.corrupt", sid = %session_id, stage = "header_parse");
+		serialize_error(error)
+	})?;
+	if let Err(error) = header.validate(session_id) {
+		tracing::warn!(ev = "journal.corrupt", sid = %session_id, stage = "header_validate");
+		return Err(error);
+	}
 	let body = parse_body(reader, header_len, MAX_EVENT_LINE_BYTES);
+	if body.corrupt {
+		tracing::warn!(ev = "journal.corrupt", sid = %session_id);
+	}
+	if let Some(offset) = body.recover_len {
+		tracing::warn!(
+			ev = "journal.recover_len",
+			sid = %session_id,
+			recover_len = offset,
+		);
+	}
 	Ok(ParsedJournal {
 		header,
 		events: body.events,

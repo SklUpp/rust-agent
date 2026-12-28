@@ -135,13 +135,25 @@ impl AskTool {
 			return Err(ApiError::cancelled());
 		}
 		let max = ctx.limits.max_output_bytes;
+		let call_id = ctx.call_id.clone().unwrap_or_default();
+		tracing::info!(
+			ev = "ask.request",
+			sid = %ctx.session_id,
+			cid = %call_id,
+			questions = questions.len(),
+		);
 		let prompt = AskPrompt {
 			session_id: ctx.session_id.clone(),
-			call_id:    ctx.call_id.clone().unwrap_or_default(),
+			call_id:    call_id.clone(),
 			questions:  questions.clone(),
 		};
 		match ctx.ask.ask(prompt, ctx.cancel.clone()).await {
 			AskOutcome::Cancelled => {
+				tracing::info!(
+					ev = "ask.cancelled",
+					sid = %ctx.session_id,
+					cid = %call_id,
+				);
 				// Dismissed/unavailable ask aborts the turn (OMP
 				// TS `ask.ts` `context.abort()`): signal the
 				// running turn's cancel watch via the slot so the
@@ -167,6 +179,12 @@ impl AskTool {
 				})
 			},
 			AskOutcome::Answered(answers) => {
+				tracing::info!(
+					ev = "ask.answered",
+					sid = %ctx.session_id,
+					cid = %call_id,
+					answers = answers.len(),
+				);
 				if answers.len() != questions.len()
 					|| answers.iter().zip(&questions).any(|(a, q)| a.id != q.id)
 				{

@@ -350,6 +350,13 @@ impl HookPipeline {
 		for gate in &self.gates {
 			let decision = gate.before_tool_call(&event);
 			if matches!(decision, HookDecision::Block { .. }) {
+				tracing::warn!(
+					ev = "hook.gate_blocked",
+					sid = %session_id,
+					turn_id = %turn_id,
+					cid = %call_id,
+					tool = %tool,
+				);
 				return decision;
 			}
 		}
@@ -387,7 +394,7 @@ impl HookPipeline {
 	pub fn check_stream_rules(
 		&self,
 		session_id: &str,
-		_turn_id: &str,
+		turn_id: &str,
 		matcher_digest: Option<&str>,
 		matcher_entries: &[String],
 	) -> Vec<StreamRuleMatch> {
@@ -419,6 +426,16 @@ impl HookPipeline {
 				rule:      rule.name.clone(),
 				injection: rule.injection.clone(),
 			});
+		}
+		drop(fired);
+		if !matches.is_empty() {
+			let rules: Vec<&str> = matches.iter().map(|item| item.rule.as_str()).collect();
+			tracing::warn!(
+				ev = "ttsr.match",
+				sid = %session_id,
+				turn_id = %turn_id,
+				rules = ?rules,
+			);
 		}
 		matches
 	}

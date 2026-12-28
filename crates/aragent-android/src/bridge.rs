@@ -66,8 +66,9 @@ enum Admission {
 }
 
 struct EventQueueState {
-	queue:  VecDeque<String>,
-	closed: bool,
+	queue:             VecDeque<String>,
+	closed:            bool,
+	high_water_logged: bool,
 }
 
 /// Single FIFO behind both the sink and the drain. One queue (not a
@@ -84,36 +85,63 @@ struct EventQueue {
 
 impl EventQueue {
 	fn new() -> Self {
-		Self { state: Mutex::new(EventQueueState { queue: VecDeque::new(), closed: false }) }
+		Self {
+			state: Mutex::new(EventQueueState {
+				queue:             VecDeque::new(),
+				closed:            false,
+				high_water_logged: false,
+			}),
+		}
 	}
 
 	fn try_push(&self, encoded: String, control: bool) -> Admission {
+		let (admission, near_full_len) = {
+			let mut state = self
+				.state
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			if state.closed {
+				return Admission::Closed;
+			}
+			let limit = if control {
+				EVENT_CHANNEL_CAP
+			} else {
+				NORMAL_EVENT_LIMIT
+			};
+			if state.queue.len() >= limit {
+				return Admission::Full;
+			}
+			state.queue.push_back(encoded);
+			let len = state.queue.len();
+			let near_full = if !state.high_water_logged
+				&& len.saturating_mul(4) >= EVENT_CHANNEL_CAP.saturating_mul(3)
+			{
+				state.high_water_logged = true;
+				Some(len)
+			} else {
+				None
+			};
+			(Admission::Admitted, near_full)
+		};
+		if let Some(len) = near_full_len {
+			tracing::warn!(ev = "bridge.channel_near_full", len = len, cap = EVENT_CHANNEL_CAP,);
+		}
+		admission
+	}
+
+	fn pop_front(&self) -> Option<String> {
 		let mut state = self
 			.state
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner);
-		if state.closed {
-			return Admission::Closed;
+		let popped = state.queue.pop_front();
+		if popped.is_some()
+			&& state.high_water_logged
+			&& state.queue.len().saturating_mul(2) < EVENT_CHANNEL_CAP
+		{
+			state.high_water_logged = false;
 		}
-		let limit = if control {
-			EVENT_CHANNEL_CAP
-		} else {
-			NORMAL_EVENT_LIMIT
-		};
-		if state.queue.len() >= limit {
-			return Admission::Full;
-		}
-		state.queue.push_back(encoded);
-		Admission::Admitted
-	}
-
-	fn pop_front(&self) -> Option<String> {
-		self
-			.state
-			.lock()
-			.unwrap_or_else(std::sync::PoisonError::into_inner)
-			.queue
-			.pop_front()
+		popped
 	}
 
 	#[cfg(test)]
@@ -175,7 +203,10 @@ impl EventSink for ChannelSink {
 		{
 			Admission::Admitted | Admission::Closed => {},
 			Admission::Full => {
-				self.dropped.fetch_add(1, Ordering::SeqCst);
+				let previous = self.dropped.fetch_add(1, Ordering::SeqCst);
+				if previous == 0 {
+					tracing::warn!(ev = "bridge.overflow", cap = EVENT_CHANNEL_CAP, dropped = 1,);
+				}
 			},
 		}
 	}
@@ -295,6 +326,7 @@ impl EventDrain {
 		if self.overflow_pending.is_none() {
 			let dropped = self.dropped.swap(0, Ordering::SeqCst);
 			if dropped > 0 {
+				tracing::warn!(ev = "bridge.overflow_drain", dropped = dropped);
 				let marker = overflow_marker(dropped);
 				let cost = parcel_cost(&marker);
 				if self.pending.is_none()

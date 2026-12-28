@@ -469,6 +469,13 @@ impl SessionActor {
 			));
 		}
 		state.steps += 1;
+		tracing::debug!(
+			ev = "turn.step",
+			turn_id = %turn_id,
+			model = %model,
+			step = state.steps,
+			max_steps = state.max_steps,
+		);
 		// Steer boundary (OMP TS `agent-loop.ts:1040-1044,1449-1458`):
 		// fold queued steers in before this model call, after the
 		// previous tool batch. Cancel/max-steps above leave the queue
@@ -640,6 +647,14 @@ impl SessionActor {
 					if collector.emitted() || !retryable || attempt >= stream_retries {
 						// Billed usage from earlier empty attempts and
 						// this failed attempt belongs in the journal.
+						tracing::warn!(
+							ev = "model.terminal_error",
+							turn_id = %turn_id,
+							attempt = attempt,
+							error_code = ?error.code,
+							emitted = collector.emitted(),
+							retryable = retryable,
+						);
 						return AttemptOutcome::Terminal { error };
 					}
 					attempt += 1;
@@ -655,6 +670,14 @@ impl SessionActor {
 					)
 					.unwrap_or(0);
 					let backoff = retry_sleep(attempt, retry_after, jitter_ms);
+					tracing::warn!(
+						ev = "model.retry",
+						turn_id = %turn_id,
+						attempt = attempt,
+						backoff_ms = u64::try_from(backoff.as_millis()).unwrap_or(u64::MAX),
+						error_code = ?error.code,
+						stream_retries = stream_retries,
+					);
 					let mut cancel_wait = cancel.clone();
 					tokio::select! {
 						_ = tokio::time::sleep(backoff) => {},
@@ -741,6 +764,11 @@ impl SessionActor {
 			}
 			state.empty_stops += 1;
 			if state.empty_stops < 3 {
+				tracing::warn!(
+					ev = "turn.empty_stop",
+					turn_id = %turn_id,
+					empty_stops = state.empty_stops,
+				);
 				return Ok(AssistantOutcome::Continue);
 			}
 			// Stop boundary: a queued steer forces another model call
@@ -835,6 +863,11 @@ impl SessionActor {
 			// OMP parity: a length-truncated response may carry partial
 			// tool calls — never execute them; journal skipped results
 			// with guidance and let the model continue with smaller pieces.
+			tracing::warn!(
+				ev = "tools.truncated_batch_skipped",
+				turn_id = %turn_id,
+				count = tool_calls.len(),
+			);
 			let guidance = "tool call skipped: response truncated (finish_reason=length); do not \
 			                re-emit the same large payload — split it into smaller pieces";
 			for call in tool_calls {
@@ -914,6 +947,12 @@ impl SessionActor {
 					run_end += 1;
 				}
 				if run_end - call_index > 1 {
+					tracing::info!(
+						ev = "tools.shared_batch",
+						turn_id = %turn_id,
+						start_index = call_index,
+						count = run_end - call_index,
+					);
 					enum SlotOutcome {
 						Done(ToolExecution),
 						Launch(ValidatedCall),
@@ -991,6 +1030,13 @@ impl SessionActor {
 						) {
 							Ok(prepared) => prepared,
 							Err(error) => {
+								tracing::warn!(
+									ev = "tool.prepare_failed",
+									turn_id = %turn_id,
+									cid = %run_call.id,
+									tool = %run_call.name,
+									error_code = ?error.code,
+								);
 								slots.push(Slot {
 									final_call,
 									outcome: SlotOutcome::Done(ToolExecution::failed(error)),
@@ -1021,6 +1067,12 @@ impl SessionActor {
 						) {
 							PolicyAction::Allow => SlotOutcome::Launch(prepared),
 							PolicyAction::Deny => {
+								tracing::info!(
+									ev = "policy.deny",
+									turn_id = %turn_id,
+									cid = %run_call.id,
+									tool = %prepared.name(),
+								);
 								let message = match self
 									.policy
 									.denial_hint(prepared.name(), prepared.arguments())
@@ -1033,7 +1085,15 @@ impl SessionActor {
 									message,
 								)))
 							},
-							PolicyAction::Ask => SlotOutcome::Approval(prepared),
+							PolicyAction::Ask => {
+								tracing::info!(
+									ev = "policy.ask",
+									turn_id = %turn_id,
+									cid = %run_call.id,
+									tool = %prepared.name(),
+								);
+								SlotOutcome::Approval(prepared)
+							},
 						};
 						slots.push(Slot { final_call, outcome });
 					}
@@ -1116,6 +1176,11 @@ impl SessionActor {
 										.map(|_| ToolExecution::failed(ApiError::cancelled()))
 										.collect::<Vec<_>>()
 								} else {
+									tracing::debug!(
+										ev = "tools.shared_launch",
+										turn_id = %turn_id,
+										count = launch.len(),
+									);
 									let (ctx, _buffer) = self.make_tool_context(cancel, None, turn_id);
 									Self::execute_read_only_run_concurrent(ctx, launch, cancel).await
 								};

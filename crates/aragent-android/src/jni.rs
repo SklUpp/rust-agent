@@ -2,6 +2,7 @@
 
 use std::{
 	panic::{AssertUnwindSafe, catch_unwind},
+	path::{Path, PathBuf},
 	sync::{Arc, Mutex, Once},
 };
 
@@ -29,7 +30,13 @@ fn install_panic_hook() {
 	PANIC_HOOK.call_once(|| {
 		let previous = std::panic::take_hook();
 		std::panic::set_hook(Box::new(move |info| {
-			log_error(&format!("[aragent-android] panic: {info}"));
+			// The dump path must never double-panic: guard both writes.
+			let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+				crate::log::write_panic_dump(info);
+			}));
+			let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+				log_error(&format!("[aragent-android] panic: {info}"));
+			}));
 			previous(info);
 		}));
 	});
@@ -127,6 +134,22 @@ pub extern "system" fn Java_dev_aragent_agent_AgentNative_nativeInitRuntime<'loc
 		if guard.is_some() {
 			return error_json("runtime already initialized");
 		}
+		// Kotlin passes `<filesDir>/<configDir>/sessions` (agent-app:
+		// `filesDir/agent/sessions`; frozen app: `filesDir/aragent/sessions`),
+		// so the app `filesDir` is the sessions dir's grandparent.
+		let files_dir = Path::new(&sessions_dir)
+			.parent()
+			.and_then(Path::parent)
+			.filter(|dir| !dir.as_os_str().is_empty())
+			.map(Path::to_path_buf)
+			.or_else(|| {
+				Path::new(&sessions_dir)
+					.parent()
+					.filter(|dir| !dir.as_os_str().is_empty())
+					.map(Path::to_path_buf)
+			})
+			.unwrap_or_else(|| PathBuf::from("."));
+		crate::log::init(files_dir);
 		let total_mem_mb = u64::try_from(total_mem_mb).unwrap_or(0);
 		match Bridge::new(sessions_dir, workspace_dir, router_url, api_key, total_mem_mb) {
 			Ok(bridge) => {
