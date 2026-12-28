@@ -184,8 +184,10 @@ domain: android
   мультифайл по файлам, пара ввод/вывод двумя вкладками, позиция `1/3` в
   подзаголовке, Copy копирует активную вкладку, LazyColumn-виртуализация сохранена.
 - **Рельсы:** 3dp по мокапу (уже в коде), текст «4dp полоса» §1 — неточность сводки.
-- **Q-GREP-ICON — open:** кольцо-с-точкой по правилам вместо `[#]`/голой цифры;
-  сейчас слот-текст «7». Follow-up после проверки на устройстве.
+- **Q-GREP-ICON — RESOLVED (done):** счётчик совпадений grep — иконка
+  «кольцо с точкой» (`AragentIcons.Outlined.MatchRing`) перед числом в
+  слоте фактов, по мокапу/правилам; ноль — тем же счётчиком. Полный
+  аудит мокапа: `docs/status/pr-d-mockup-audit-2026-12-28.md`.
 - **Хвосты ревью (разрешено чинить):** user-bubble border подключён;
   webSourceDomain lowercase + scheme-less guard; webSourcesOf http(s)-only;
   токенизатор: Python `'''` и `$#`/`${#` не-комментарий. Nested template
@@ -198,5 +200,5 @@ domain: android
 `52300425423` (все джобы); APK `~/apk/agent-a81922de/agent-app-release.apk`
 (63,898,676 bytes, sha256
 `7fa198f60dc0482e2d4329be377d9fda0edd3f46934988ee873756e96e417ff5`,
-`sha256sum -c` OK). Дальше — PR 4.0 (Phase 2); Q-GREP-ICON остаётся
-follow-up.
+`sha256sum -c` OK). Дальше — PR 4.0 (Phase 2). Q-GREP-ICON закрыт
+follow-up коммитом с иконкой `MatchRing`.

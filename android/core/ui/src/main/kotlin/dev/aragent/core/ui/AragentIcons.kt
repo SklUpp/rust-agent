@@ -609,6 +609,31 @@ object AragentIcons {
             }
         }
 
+        /** Grep match counter glyph (mockup/rules): ring with a filled
+         *  center dot, before the match count in the facts slot. */
+        val MatchRing: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.MatchRing") {
+                // Outer ring (same path as Clock) + inner dot circle of
+                // radius MATCH_RING_DOT_RADIUS around the center (12, 12);
+                // the kappa offset keeps the dot round: c = r * 0.5523.
+                moveTo(12.0f, 3.0f)
+                curveTo(16.97f, 3.0f, 21.0f, 7.03f, 21.0f, 12.0f)
+                curveTo(21.0f, 16.97f, 16.97f, 21.0f, 12.0f, 21.0f)
+                curveTo(7.03f, 21.0f, 3.0f, 16.97f, 3.0f, 12.0f)
+                curveTo(3.0f, 7.03f, 7.03f, 3.0f, 12.0f, 3.0f)
+                close()
+                val dotEdge = CENTER + DOT_RADIUS
+                val dotKappa = CENTER + DOT_RADIUS * KAPPA
+                val dotFarKappa = CENTER - DOT_RADIUS * KAPPA
+                moveTo(dotEdge, CENTER)
+                curveTo(dotEdge, dotKappa, dotKappa, dotEdge, CENTER, dotEdge)
+                curveTo(dotFarKappa, dotEdge, CENTER - DOT_RADIUS, dotKappa, CENTER - DOT_RADIUS, CENTER)
+                curveTo(CENTER - DOT_RADIUS, dotFarKappa, dotFarKappa, CENTER - DOT_RADIUS, CENTER, CENTER - DOT_RADIUS)
+                curveTo(dotKappa, CENTER - DOT_RADIUS, dotEdge, dotFarKappa, dotEdge, CENTER)
+                close()
+            }
+        }
+
         val Code: ImageVector by lazy {
             aragentIcon("Outlined.Code") {
                 moveTo(9.4f, 16.6f)
@@ -1579,3 +1604,12 @@ private inline fun aragentStrokeIcon(
         strokeLineJoin = StrokeJoin.Round,
     ) { pathBuilder() }
 }.build()
+
+/** Center of the 24x24 icon viewport used by [AragentIcons.Outlined.MatchRing]. */
+private const val CENTER = 12.0f
+
+/** Radius of the MatchRing center dot in viewport units. */
+private const val DOT_RADIUS = 3.0f
+
+/** Bezier kappa for approximating a circle arc (4 * (sqrt(2) - 1) / 3). */
+private const val KAPPA = 0.5523f

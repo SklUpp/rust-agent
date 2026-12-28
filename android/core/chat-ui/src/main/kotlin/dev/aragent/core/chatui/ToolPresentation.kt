@@ -1418,7 +1418,7 @@ internal fun headerPartsPresentation(
             )
         }
         "bash", "shell" -> named(
-            listOfNotNull(blank(collapsedInput)?.let { "$ $it" }),
+            listOfNotNull(blank(collapsedInput)),
         )
         "eval" -> HeaderParts(displayName)
         "git" -> {
@@ -3036,7 +3036,7 @@ private fun targetLinePresentation(
         if (main != null) return if (path == null) main else "$main in $path"
     }
     if (collapsedInput.isBlank()) return ""
-    return if (toolName == "bash" || toolName == "shell") "$ $collapsedInput" else collapsedInput
+    return collapsedInput
 }
 
 /** Compact header facts (icons/numbers/minimum text only — no verbose

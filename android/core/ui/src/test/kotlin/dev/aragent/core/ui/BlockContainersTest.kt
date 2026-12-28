@@ -36,10 +36,10 @@ class BlockContainersTest {
 
     @Test
     fun stripeDimensExposeTranscriptAndPillPresets() {
-        assertEquals(4.dp, AragentDimens.Default.stripeRailWidth)
+        assertEquals(3.dp, AragentDimens.Default.stripeRailWidth)
         assertEquals(2.dp, AragentDimens.Default.stripeRailCornerRadius)
         assertEquals(3.dp, AragentDimens.Default.stripePillWidth)
-        assertEquals(4.dp, AragentDimensTokens.stripeRailWidth)
+        assertEquals(3.dp, AragentDimensTokens.stripeRailWidth)
         assertEquals(2.dp, AragentDimensTokens.stripeRailCornerRadius)
         assertEquals(3.dp, AragentDimensTokens.stripePillWidth)
     }

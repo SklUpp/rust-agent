@@ -946,6 +946,7 @@ internal val LocalBlockFlatBody = staticCompositionLocalOf { false }
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+@Suppress("LongMethod", "CyclomaticComplexMethod", "FunctionNaming", "LongParameterList")
 internal fun UnifiedBlockCard(
     borderColor: Color,
     expanded: Boolean,
@@ -964,6 +965,7 @@ internal fun UnifiedBlockCard(
     headerExtra: @Composable RowScope.() -> Unit = {},
     headerExtraWeighted: Boolean = false,
     factsText: String? = null,
+    factsIcon: ImageVector? = null,
     factsColor: Color? = null,
     expandStateDescription: String? = null,
     collapsedInput: (@Composable () -> Unit)? = null,
@@ -1039,6 +1041,14 @@ internal fun UnifiedBlockCard(
                 Spacer(modifier = Modifier.weight(1f))
             }
             if (!factsText.isNullOrBlank()) {
+                if (factsIcon != null) {
+                    Icon(
+                        imageVector = factsIcon,
+                        contentDescription = null,
+                        tint = factsColor ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(dimens.iconSm),
+                    )
+                }
                 Text(
                     text = factsText,
                     style = MaterialTheme.typography.labelMedium,
@@ -1839,7 +1849,19 @@ fun ToolExecutionCard(
         else -> null
     }
     val expandedOutputContent: (@Composable () -> Unit)? = if (!hasOutput) {
-        null
+        ({
+            OutputBlockSlot(truncated = tool.truncated, softFollow = tool.running) {
+                Text(
+                    text = stringResource(
+                        if (tool.running) R.string.tool_no_output_running else R.string.tool_no_output,
+                    ),
+                    style = AragentMono.label.copy(fontStyle = FontStyle.Italic),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    softWrap = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        })
     } else {
         ({
             when {
@@ -2246,6 +2268,7 @@ fun ToolExecutionCard(
             titleItalic = spec.titleItalic,
             titleColor = titleColor,
             factsText = factsText,
+            factsIcon = if (canonicalToolName == "grep") AragentIcons.Outlined.MatchRing else null,
             factsColor = syntax.meta,
             headerExtraWeighted = isWriteCard && !(isSingleWrite && expanded),
             headerExtra = {
@@ -2782,11 +2805,12 @@ private fun GrepGroupsView(
     searchPath: String? = null,
 ) {
     val syntax = LocalToolSyntaxColors.current
-    val highlightStyle = SpanStyle(
-        background = MaterialTheme.colorScheme.surfaceContainerHigh,
-        color = LocalStatusColors.current.warning,
-    )
     val semiBold = normalizedFontWeight(FontWeight.SemiBold, systemFontWeightAdjustment())
+    val highlightStyle = SpanStyle(
+        background = LocalStatusColors.current.warning.copy(alpha = 0.22f),
+        color = MaterialTheme.colorScheme.onSurface,
+        fontWeight = semiBold,
+    )
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
     val gutterWidth = remember(groups, measurer, density) {
@@ -3252,8 +3276,8 @@ private fun DiffLinesView(
                             DiffKind.Context -> null
                         }
                         val rowBg = when (line.kind) {
-                            DiffKind.Added -> stripeColors.diffAdded.copy(alpha = 0.10f)
-                            DiffKind.Removed -> stripeColors.diffRemoved.copy(alpha = 0.10f)
+                            DiffKind.Added -> stripeColors.diffAdded.copy(alpha = 0.11f)
+                            DiffKind.Removed -> stripeColors.diffRemoved.copy(alpha = 0.12f)
                             DiffKind.Context -> Color.Transparent
                         }
                         Row(
@@ -3264,7 +3288,7 @@ private fun DiffLinesView(
                                     if (railColor != null) {
                                         Modifier.verticalStripeRail(
                                             color = railColor,
-                                            width = 3.dp,
+                                            width = 2.dp,
                                             cornerRadius = 0.dp,
                                         )
                                     } else {

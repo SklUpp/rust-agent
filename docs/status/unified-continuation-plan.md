@@ -759,4 +759,5 @@ algorithms over `SessionActor`.
   PASS после фиксов). Зелёный CI `52300425423` (все джобы), APK
   `~/apk/agent-a81922de/agent-app-release.apk` (63,898,676 bytes,
   sha256 `7fa198f60dc0482e2d4329be377d9fda0edd3f46934988ee873756e96e417ff5`,
-  `sha256sum -c` OK). Открыт только Q-GREP-ICON — follow-up.
+  `sha256sum -c` OK). Q-GREP-ICON закрыт follow-up коммитом (иконка
+  `MatchRing` перед числом совпадений grep).

@@ -110,16 +110,16 @@ private val DarkStatusColors = StatusColors(
 
 @Suppress("MagicNumber")
 private val LightStatusColors = StatusColors(
-    success = Color(0xFF3F6B3F),
+    success = Color(0xFF1B7F37),
     successContainer = Color(0xFFDCEFDC),
     onSuccessContainer = Color(0xFF123F12),
-    warning = Color(0xFF7A5A0F),
+    warning = Color(0xFF8A5D00),
     warningContainer = Color(0xFFF7ECC8),
     onWarningContainer = Color(0xFF3A2A00),
     info = Color(0xFF34618C),
     infoContainer = Color(0xFFDCE8F6),
     onInfoContainer = Color(0xFF0C2A45),
-    error = Color(0xFFB3261E),
+    error = Color(0xFFCF222E),
 )
 
 // Graphite derives from the dark semantic palette; only the container tones
@@ -134,10 +134,10 @@ private val GraphiteStatusColors = DarkStatusColors.copy(
 
 @Suppress("MagicNumber")
 private val DarkStripeColors = AragentStripeColors(
-    thinkingActive = Color(0xFFA8A8A8),
-    thinkingIdle = Color(0xFF4F4F4F),
-    listActive = Color(0xFF7AA2F7),
-    listIdle = Color(0xFF46597A),
+    thinkingActive = Color(0xFFF5F5F5),
+    thinkingIdle = Color(0xFF3A3A3A),
+    listActive = Color(0xFFF5F5F5),
+    listIdle = Color(0xFF3A3A3A),
     diffAdded = Color(0xFF89D281),
     diffRemoved = Color(0xFFFC3A4B),
     staged = Color(0xFFE4C00F),
@@ -147,10 +147,10 @@ private val DarkStripeColors = AragentStripeColors(
 
 @Suppress("MagicNumber")
 private val LightStripeColors = AragentStripeColors(
-    thinkingActive = Color(0xFF666666),
-    thinkingIdle = Color(0xFFA6A6A6),
-    listActive = Color(0xFF3B6FD8),
-    listIdle = Color(0xFFA9BEDF),
+    thinkingActive = Color(0xFF0A0A0A),
+    thinkingIdle = Color(0xFFC5C5C5),
+    listActive = Color(0xFF0A0A0A),
+    listIdle = Color(0xFFC5C5C5),
     diffAdded = Color(0xFF2E7D32),
     diffRemoved = Color(0xFFB3261E),
     staged = Color(0xFF8A6500),
@@ -160,10 +160,10 @@ private val LightStripeColors = AragentStripeColors(
 
 @Suppress("MagicNumber")
 private val GraphiteStripeColors = DarkStripeColors.copy(
-    thinkingActive = Color(0xFFA8B3C4),
-    thinkingIdle = Color(0xFF4B5260),
-    listActive = Color(0xFF8AB4F8),
-    listIdle = Color(0xFF3E5069),
+    thinkingActive = Color(0xFFF2F2F2),
+    thinkingIdle = Color(0xFF454545),
+    listActive = Color(0xFFF2F2F2),
+    listIdle = Color(0xFF454545),
     rail = Color(0xFF2A303D),
 )
 

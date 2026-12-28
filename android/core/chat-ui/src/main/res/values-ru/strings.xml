@@ -10,7 +10,7 @@
     <string name="chat_metrics_premium">★ %1$s</string>
     <string name="chat_metrics_in">вх %1$s</string>
     <string name="chat_metrics_out">исх %1$s</string>
-    <string name="chat_metrics_placeholder">—</string>
+    <string name="chat_metrics_placeholder">…</string>
     <string name="chat_metrics_duration">длит %1$s</string>
     <string name="chat_metrics_rate">темп %1$s/с</string>
     <string name="chat_status_context">ctx %1$d%%</string>
@@ -105,6 +105,7 @@
     <string name="tool_expand_details">Развернуть детали инструмента</string>
     <string name="tool_more_args">+%1$d ещё</string>
     <string name="tool_no_output">Нет вывода</string>
+    <string name="tool_no_output_running">Работает…</string>
     <string name="tool_output">Вывод</string>
     <string name="tool_input">Ввод</string>
     <string name="tool_close_full_view">Закрыть</string>

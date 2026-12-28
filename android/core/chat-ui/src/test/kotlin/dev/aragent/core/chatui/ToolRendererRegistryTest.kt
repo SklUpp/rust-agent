@@ -270,9 +270,9 @@ class ToolRendererRegistryTest {
     fun characterizationHeadersForShellFindWebFetchAndUppercase() {
         val shell = presentation("shell", """{"command":"ls -la"}""", output = "x")
         assertEquals("Shell", shell.headerName)
-        assertEquals(listOf("$ ls -la"), shell.headerSegments)
-        assertEquals("Shell $ ls -la", shell.header)
-        assertEquals("$ ls -la", shell.targetLine)
+        assertEquals(listOf("ls -la"), shell.headerSegments)
+        assertEquals("Shell ls -la", shell.header)
+        assertEquals("ls -la", shell.targetLine)
         assertEquals("ls -la", shell.fullCommand)
 
         // Presentation lowercases the name before synthesis, as before.

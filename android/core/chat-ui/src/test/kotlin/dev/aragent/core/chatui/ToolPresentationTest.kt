@@ -386,9 +386,9 @@ class ToolPresentationTest {
         assertEquals("provider unreachable", p.primaryText)
     }
     @Test
-    fun targetLineBashIsFullCommandWithDollarPrefix() {
+    fun targetLineBashIsFullCommandWithoutDollarPrefix() {
         val p = presentation("bash", """{"command":"echo  hello   world","cwd":"sub"}""")
-        assertEquals("$ echo hello world", p.targetLine)
+        assertEquals("echo hello world", p.targetLine)
         assertEquals("sub", p.commandCwd)
         assertEquals(emptyList<String>(), p.factsLines)
     }
@@ -1037,7 +1037,7 @@ class ToolPresentationTest {
     @Test
     fun expandedTargetHiddenForReadBashShellEvenWhenTruncated() {
         val bash = presentation("bash", """{"command":"ls -la"}""")
-        assertEquals("$ ls -la", bash.targetLine)
+        assertEquals("ls -la", bash.targetLine)
         assertEquals(false, shouldShowExpandedTarget(bash, isShell = true))
         assertEquals(false, shouldShowExpandedTarget(bash, isShell = false, toolName = "bash"))
         assertEquals(false, shouldShowExpandedTarget(bash, isShell = false, toolName = "shell"))
@@ -1907,9 +1907,9 @@ class ToolPresentationTest {
         // bash, no pipe
         val bash = presentation("bash", """{"command":"ls -la"}""", output = "x")
         assertEquals("Bash", bash.headerName)
-        assertEquals(listOf("$ ls -la"), bash.headerSegments)
+        assertEquals(listOf("ls -la"), bash.headerSegments)
         assertEquals(" ", bash.headerFirstJoiner)
-        assertEquals("Bash $ ls -la", bash.header)
+        assertEquals("Bash ls -la", bash.header)
         // grep / ast_grep
         val grep = presentation("grep", """{"pattern":"foo","path":"src"}""")
         assertEquals("Grep", grep.headerName)

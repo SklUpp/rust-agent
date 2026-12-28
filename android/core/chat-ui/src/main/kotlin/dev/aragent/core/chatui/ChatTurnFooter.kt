@@ -125,8 +125,15 @@ fun ChatTurnFooter(
 ) {
     val startedAt = summary.startedAt
     val finishedAt = summary.finishedAt
-    val time = remember(startedAt, finishedAt) {
-        formatChatTime(startedAt ?: finishedAt)
+    // Completed turns show the finish time; running turns show the
+    // start time (mockup/rules: completed → end, running → start).
+    val time = remember(startedAt, finishedAt, summary.outcome) {
+        val shownAt = if (summary.outcome == ChatTurnOutcome.Completed) {
+            finishedAt ?: startedAt
+        } else {
+            startedAt ?: finishedAt
+        }
+        formatChatTime(shownAt)
     }
     val durationMs = if (startedAt != null && finishedAt != null) {
         finishedAt - startedAt

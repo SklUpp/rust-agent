@@ -10,7 +10,7 @@
     <string name="chat_metrics_premium">★ %1$s</string>
     <string name="chat_metrics_in">in %1$s</string>
     <string name="chat_metrics_out">out %1$s</string>
-    <string name="chat_metrics_placeholder">—</string>
+    <string name="chat_metrics_placeholder">…</string>
     <string name="chat_metrics_duration">dur %1$s</string>
     <string name="chat_metrics_rate">rate %1$s/s</string>
     <string name="chat_status_context">ctx %1$d%%</string>
@@ -105,6 +105,7 @@
     <string name="tool_expand_details">Expand tool details</string>
     <string name="tool_more_args">+%1$d more</string>
     <string name="tool_no_output">No output</string>
+    <string name="tool_no_output_running">Working…</string>
     <string name="tool_output">Output</string>
     <string name="tool_input">Input</string>
     <string name="tool_close_full_view">Close</string>

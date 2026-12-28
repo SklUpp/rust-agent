@@ -62,7 +62,7 @@ data class AragentDimens(
     /** Cap for scrollable expanded block bodies (code/output/thinking previews). */
     val blockMaxHeight: Dp = 300.dp,
     /** Width of transcript vertical stripe rails (thinking/list, §1.5). */
-    val stripeRailWidth: Dp = 4.dp,
+    val stripeRailWidth: Dp = 3.dp,
     /** Corner radius of the transcript stripe rails ([stripeRailWidth]). */
     val stripeRailCornerRadius: Dp = 2.dp,
     /** Width of the non-transcript pill stripe bar (see `LeftStripe`). */
