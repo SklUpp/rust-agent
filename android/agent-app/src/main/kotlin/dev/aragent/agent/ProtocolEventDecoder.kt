@@ -1,6 +1,6 @@
 package dev.aragent.agent
 
-import android.util.Log
+import dev.aragent.core.diagnostics.DiagLog
 import dev.aragent.core.json.objectOrNull
 import dev.aragent.core.json.stringOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -179,7 +179,20 @@ internal data class AssistantUsage(
 private val liveEventJson = Json { ignoreUnknownKeys = true }
 
 internal fun decodeAgentEvent(event: JsonObject): AgentEvent? =
-    runCatching { liveEventJson.decodeFromJsonElement<AgentEvent>(event) }.getOrNull()
+    runCatching { liveEventJson.decodeFromJsonElement<AgentEvent>(event) }
+        .onFailure { error ->
+            DiagLog.w(
+                "decoder",
+                "decode_agent_event_failed",
+                "agent event decode failed",
+                mapOf(
+                    "err" to error.javaClass.simpleName,
+                    "type" to (event.stringOrNull("type") ?: ""),
+                ),
+                error,
+            )
+        }
+        .getOrNull()
 
 internal fun ModelUsage.toAssistantUsage(): AssistantUsage = AssistantUsage(
     inputTokens = inputTokens,
@@ -260,18 +273,28 @@ internal const val ELIDED_ATTACHMENT_DATA = "blob:elided"
  *  partially-signalled result (string-typed booleans, missing
  *  required fields) fails decoding instead of being half-trusted. */
 internal inline fun <reified T> JsonObject.resultOrNull(): T? =
-    objectOrNull("result")?.let {
-        runCatching { Json.decodeFromJsonElement<T>(it) }.getOrNull()
+    objectOrNull("result")?.let { result ->
+        runCatching { Json.decodeFromJsonElement<T>(result) }
+            .onFailure { error ->
+                DiagLog.w(
+                    "decoder",
+                    "decode_result_failed",
+                    "response result decode failed",
+                    mapOf("err" to error.javaClass.simpleName),
+                    error,
+                )
+            }
+            .getOrNull()
     }
 
 internal fun responseError(response: JsonObject): String {
     val error = response.objectOrNull("error") ?: return "request failed".also {
-        Log.e("AragentAgent", "request failed: $it")
+        DiagLog.e("decoder", "request_failed", "request failed: $it")
     }
     val code = error.stringOrNull("code")
     val message = error.stringOrNull("message")
     val result = listOfNotNull(code, message).joinToString(": ").ifBlank { "request failed" }
-    Log.e("AragentAgent", "request failed: $result")
+    DiagLog.e("decoder", "request_failed", "request failed: $result")
     return result
 }
 

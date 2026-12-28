@@ -6,6 +6,7 @@ sealed interface AppDestination {
     data object Chat : AppDestination
     data object Sessions : AppDestination
     data object Providers : AppDestination
+    data object Diagnostics : AppDestination
 }
 
 /** Leaves [AppDestination.Sessions] for chat; any other destination
@@ -21,6 +22,15 @@ internal fun AgentChatUiState.dismissSessionsDestination(): AgentChatUiState =
  *  is preserved unchanged. */
 internal fun AgentChatUiState.dismissProvidersDestination(): AgentChatUiState =
     if (destination == AppDestination.Providers) {
+        copy(destination = AppDestination.Chat)
+    } else {
+        this
+    }
+
+/** Leaves [AppDestination.Diagnostics] for chat; any other destination
+ *  is preserved unchanged. */
+internal fun AgentChatUiState.dismissDiagnosticsDestination(): AgentChatUiState =
+    if (destination == AppDestination.Diagnostics) {
         copy(destination = AppDestination.Chat)
     } else {
         this

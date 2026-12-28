@@ -169,4 +169,14 @@
     <string name="sessions_rename_save">Сохранить</string>
     <string name="sessions_action_open">Открыть</string>
     <string name="sessions_actions_label">Действия с сессией</string>
+
+    <string name="diagnostics_title">Диагностика</string>
+    <string name="diagnostics_verbose">Подробные логи (30 мин)</string>
+    <string name="diagnostics_verbose_remaining">Осталось %1$d мин</string>
+    <string name="diagnostics_size_format">%1$s / 20 МБ</string>
+    <string name="diagnostics_crashes">Крашей: %1$d</string>
+    <string name="diagnostics_export">Экспорт диагностики (.zip)</string>
+    <string name="diagnostics_export_progress">Экспорт…</string>
+    <string name="diagnostics_clear">Очистить логи</string>
+    <string name="diagnostics_share_title">Поделиться диагностикой</string>
 </resources>

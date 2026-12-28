@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +29,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -112,6 +115,7 @@ import dev.aragent.core.chatui.MessageMenuActions
 import dev.aragent.core.chatui.ModelPickerSheet
 import dev.aragent.core.chatui.ToolExecutionCard
 import dev.aragent.core.chatui.UserMessageBubble
+import dev.aragent.core.diagnostics.DiagLog
 import dev.aragent.core.chatui.R as SharedR
 import dev.aragent.core.ui.LeftStripe
 import dev.aragent.core.ui.AragentAlpha
@@ -255,7 +259,9 @@ fun AgentChatScreen(
     ) {
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = state.destination != AppDestination.Providers && !state.connecting,
+        gesturesEnabled = state.destination != AppDestination.Providers &&
+            state.destination != AppDestination.Diagnostics &&
+            !state.connecting,
         drawerContent = {
             AgentSidebar(
                 state = state,
@@ -272,14 +278,27 @@ fun AgentChatScreen(
                         viewModel.openProviders()
                     }
                 },
+                onDiagnostics = {
+                    scope.launch {
+                        drawerState.close()
+                        viewModel.openDiagnostics()
+                    }
+                },
             )
         },
     ) {
         Scaffold(
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         ) { padding ->
-        BackHandler(enabled = state.destination == AppDestination.Providers) {
-            viewModel.closeProviders()
+        BackHandler(
+            enabled = state.destination == AppDestination.Providers ||
+                state.destination == AppDestination.Diagnostics,
+        ) {
+            when (state.destination) {
+                AppDestination.Providers -> viewModel.closeProviders()
+                AppDestination.Diagnostics -> viewModel.closeDiagnostics()
+                else -> Unit
+            }
         }
         Column(
             modifier = Modifier
@@ -288,7 +307,43 @@ fun AgentChatScreen(
                 .consumeWindowInsets(padding)
                 .imePadding(),
         ) {
-            if (state.destination == AppDestination.Providers) {
+            if (state.destination == AppDestination.Diagnostics) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                            .padding(horizontal = LocalAragentSpacingTokens.current.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(
+                            onClick = viewModel::closeDiagnostics,
+                            modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = null,
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                            )
+                            Text(
+                                text = stringResource(R.string.back),
+                                modifier = Modifier.padding(start = LocalAragentSpacingTokens.current.xs),
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.diagnostics_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    AgentDiagnosticsScreen(
+                        activeModel = state.model,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
+                }
+            } else if (state.destination == AppDestination.Providers) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     Row(
                         modifier = Modifier
@@ -554,6 +609,11 @@ private fun ChatContent(
         timelineDataRevision(state.timeline, state.running, state.turnSummaries)
     }
     val density = LocalDensity.current
+    val imeInsets = WindowInsets.ime
+    var imeVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(imeInsets, density) {
+        snapshotFlow { imeInsets.getBottom(density) > 0 }.collect { imeVisible = it }
+    }
     val scrimFadePx = remember(density) { with(density) { 48.dp.roundToPx() } }
     val stickEnterPx = remember(density) { with(density) { 160.dp.toPx() } }
     val fabThresholdPx = remember(density) { with(density) { 120.dp.toPx() } }
@@ -566,6 +626,34 @@ private fun ChatContent(
     var followState by rememberSaveable(state.sessionId) { mutableStateOf(FollowState.PINNED_FOLLOW) }
     var previousFollowState by rememberSaveable(state.sessionId) {
         mutableStateOf(FollowState.PINNED_FOLLOW)
+    }
+    fun logFollowTransition(from: FollowState, to: FollowState, reason: String) {
+        if (from == to) return
+        val info = listState.layoutInfo
+        val firstVisible = info.visibleItemsInfo.firstOrNull()
+        DiagLog.i(
+            "scroll",
+            "follow_transition",
+            "follow state transition",
+            mapOf(
+                "from" to from.name,
+                "to" to to.name,
+                "reason" to reason,
+                "firstVisible" to (firstVisible?.index ?: -1),
+                "offset" to (firstVisible?.offset ?: 0),
+                "viewportHeight" to (info.viewportEndOffset - info.viewportStartOffset),
+            ),
+        )
+    }
+    val framePhase = buildString {
+        if (state.running) append("streaming|")
+        if (imeVisible) append("ime_visible|")
+        append("visible_rows=").append(visibleRows.size)
+        if (expandedDigestKeys.isNotEmpty()) append("|expanding")
+    }
+    DisposableEffect(framePhase) {
+        FrameMetricsMonitor.currentPhase = framePhase
+        onDispose { FrameMetricsMonitor.currentPhase = "idle" }
     }
     val isListDragged by listState.interactionSource.collectIsDraggedAsState()
     var showJumpToLatest by remember(state.sessionId) { mutableStateOf(false) }
@@ -599,11 +687,15 @@ private fun ChatContent(
                     available.y > 0f &&
                     !programmaticScrollGuard.isProgrammatic
                 ) {
-                    followState = resolveFollowState(
+                    val next = resolveFollowState(
                         current = followState,
                         gestureUp = true,
                         previous = previousFollowState,
                     )
+                    if (next != followState) {
+                        logFollowTransition(followState, next, "gesture_up")
+                        followState = next
+                    }
                 }
                 return Offset.Zero
             }
@@ -706,7 +798,16 @@ private fun ChatContent(
             ) {
                 previousFollowState = followState
             }
-            followState = nextFollowState
+            if (nextFollowState != followState) {
+                val reason = when {
+                    nextFollowState == FollowState.USER_INTERACTING -> "scroll_interact"
+                    nextFollowState == FollowState.PINNED_FOLLOW && stickEnter -> "stick_enter"
+                    nextFollowState == FollowState.PINNED_FOLLOW && snapshot.atContentEnd -> "at_end"
+                    else -> "scroll"
+                }
+                logFollowTransition(followState, nextFollowState, reason)
+                followState = nextFollowState
+            }
             showJumpToLatest = shouldShowJumpToLatest(
                 followState = nextFollowState,
                 distanceFromEndPx = snapshot.distanceFromEndPx,
@@ -727,7 +828,9 @@ private fun ChatContent(
     // layout: last index with a max offset lands flush at the end).
     LaunchedEffect(listState, state.sessionId) {
         snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
-        followState = resolveFollowState(followState, explicitPin = true)
+        val pinned = resolveFollowState(followState, explicitPin = true)
+        if (pinned != followState) logFollowTransition(followState, pinned, "session_open")
+        followState = pinned
         previousFollowState = FollowState.PINNED_FOLLOW
         val lastIndex = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
         programmaticScrollGuard.withProgrammaticScroll {
@@ -1110,7 +1213,9 @@ private fun ChatContent(
             ) {
                 SmallFloatingActionButton(
                     onClick = {
-                        followState = resolveFollowState(followState, explicitPin = true)
+                        val pinned = resolveFollowState(followState, explicitPin = true)
+                        if (pinned != followState) logFollowTransition(followState, pinned, "jump_to_latest")
+                        followState = pinned
                         previousFollowState = FollowState.PINNED_FOLLOW
                         if (displayedRows.isNotEmpty()) {
                             val lastIndex = displayedRows.lastIndex
@@ -1312,7 +1417,8 @@ private fun ChatContent(
             val askSheetVisible = (approval == null || !approvalFocused) &&
                 !askSheetCollapsed &&
                 !otherSheetOpen &&
-                state.destination != AppDestination.Sessions
+                state.destination != AppDestination.Sessions &&
+                state.destination != AppDestination.Diagnostics
             if (askSheetVisible) {
                 askSaveableStateHolder.SaveableStateProvider(ask.requestId) {
                     AskSheet(
@@ -1359,7 +1465,9 @@ private fun ChatContent(
                 val hasContent = text.isNotBlank() || state.pendingAttachments.isNotEmpty()
                 val accepted = sendable && notBlocked && hasContent
                 if (accepted) {
-                    followState = resolveFollowState(followState, explicitPin = true)
+                    val pinned = resolveFollowState(followState, explicitPin = true)
+                    if (pinned != followState) logFollowTransition(followState, pinned, "send")
+                    followState = pinned
                     previousFollowState = FollowState.PINNED_FOLLOW
                     viewModel.updateInput(text)
                     viewModel.sendMessage()

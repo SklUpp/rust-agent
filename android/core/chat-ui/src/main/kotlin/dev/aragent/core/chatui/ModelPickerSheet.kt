@@ -49,7 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.rememberCoroutineScope
-import android.util.Log
+import dev.aragent.core.diagnostics.DiagLog
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -67,7 +67,6 @@ import dev.aragent.core.ui.formatTokens
 
 internal const val MODEL_PICKER_PREFS = "model_picker"
 internal const val MODEL_PICKER_RECENT_CAP = 5
-private const val TAG = "ModelPickerSheet"
 
 /** Picker identity for a model: the modelId the select callback receives. */
 internal fun modelPickerKey(model: ChatModelOption): String = model.modelId.trim()
@@ -221,8 +220,14 @@ fun ModelPickerSheet(
             preferences.load()
         } catch (error: CancellationException) {
             throw error
-        } catch (_: IOException) {
-            Log.w(TAG, "model picker preferences load failed")
+        } catch (error: IOException) {
+            DiagLog.w(
+                "model-picker",
+                "preferences_load_failed",
+                "model picker preferences load failed",
+                mapOf("err" to error.javaClass.simpleName),
+                error,
+            )
             emptySet<String>() to emptyList<String>()
         }
         favorites = loadedFavorites
@@ -249,8 +254,14 @@ fun ModelPickerSheet(
                 withContext(NonCancellable) {
                     try {
                         preferences.saveRecents(updated)
-                    } catch (_: IOException) {
-                        Log.w(TAG, "model picker recents persist failed")
+                    } catch (error: IOException) {
+                        DiagLog.w(
+                            "model-picker",
+                            "recents_persist_failed",
+                            "model picker recents persist failed",
+                            mapOf("err" to error.javaClass.simpleName),
+                            error,
+                        )
                     }
                 }
             }
@@ -265,8 +276,14 @@ fun ModelPickerSheet(
                 withContext(NonCancellable) {
                     try {
                         preferences.saveFavorites(updated)
-                    } catch (_: IOException) {
-                        Log.w(TAG, "model picker favorites persist failed")
+                    } catch (error: IOException) {
+                        DiagLog.w(
+                            "model-picker",
+                            "favorites_persist_failed",
+                            "model picker favorites persist failed",
+                            mapOf("err" to error.javaClass.simpleName),
+                            error,
+                        )
                     }
                 }
             }

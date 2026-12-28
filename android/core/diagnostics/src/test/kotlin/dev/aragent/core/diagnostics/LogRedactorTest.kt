@@ -1,0 +1,128 @@
+package dev.aragent.core.diagnostics
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LogRedactorTest {
+    private val filesDir = "/data/user/0/dev.aragent.agent/files"
+
+    @Test
+    fun redactsBearerAndAuthorizationHeaders() {
+        val bearer = LogRedactor.redact("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig")
+        assertEquals("Authorization: Bearer <redacted>", bearer)
+
+        val standalone = LogRedactor.redact("sent Bearer abc123.def-456")
+        assertTrue(standalone.contains("Bearer <redacted>"))
+        assertFalse(standalone.contains("abc123"))
+
+        val basic = LogRedactor.redact("authorization: Basic dXNlcjpwYXNz")
+        assertEquals("authorization: <redacted>", basic)
+
+        val lower = LogRedactor.redact("authorization: bearer TOKENVALUE")
+        assertFalse(lower.contains("TOKENVALUE"))
+        assertTrue(lower.contains("<redacted>"))
+    }
+
+    @Test
+    fun redactsKeyValueFamiliesCaseInsensitively() {
+        val samples = mapOf(
+            "x-api-key: key123" to "key123",
+            "X-API-KEY=key123" to "key123",
+            "api_key=abc123" to "abc123",
+            "apiKey: \"hunter2\"" to "hunter2",
+            "managementSecret=mgmt-secret" to "mgmt-secret",
+            "secret: s3cr3t" to "s3cr3t",
+            "token=tok-value" to "tok-value",
+            "password=hunter2" to "hunter2",
+            "http.extraHeader=Authorization: Bearer hdr-token" to "hdr-token",
+        )
+        for ((input, secret) in samples) {
+            val result = LogRedactor.redact(input)
+            assertFalse("leaked secret in: $input -> $result", result.contains(secret))
+            assertTrue("missing marker in: $input -> $result", result.contains("<redacted>"))
+        }
+    }
+
+    @Test
+    fun redactsJsonSecretFields() {
+        val input =
+            """{"apiKey":"abc123","managementSecret":"mgmt","token":"tok-1","password":"pw",""" +
+                """"x-api-key":"xkey123","secret":"s","Authorization":"Basic dXNlcjpwYXNz",""" +
+                """"http.extraHeader":"Authorization: Bearer h"}"""
+        val result = LogRedactor.redact(input)
+        for (secret in listOf("abc123", "mgmt", "tok-1", "\"pw\"", "xkey123", "dXNlcjpwYXNz", "Bearer h")) {
+            assertFalse("leaked $secret in $result", result.contains(secret))
+        }
+        assertTrue(result.contains("\"apiKey\":\"<redacted>\""))
+        assertTrue(result.contains("\"managementSecret\":\"<redacted>\""))
+    }
+
+    @Test
+    fun redactsTokenShapes() {
+        val result = LogRedactor.redact("keys sk-proj-1234567890abcdef ghp_1234567890abcdef gho_1234567890abcdef end")
+        assertTrue(result.contains("sk-<redacted>"))
+        assertTrue(result.contains("ghp_<redacted>"))
+        assertTrue(result.contains("gho_<redacted>"))
+        assertFalse(result.contains("1234567890abcdef"))
+        assertTrue(result.endsWith(" end"))
+    }
+
+    @Test
+    fun replacesFilesDirPrefixWithPlaceholder() {
+        val input = "open $filesDir/logs/current/ui.jsonl failed"
+        assertEquals("open <app>/logs/current/ui.jsonl failed", LogRedactor.redact(input, filesDir))
+        assertEquals("open <app>/logs/x", LogRedactor.redact("open $filesDir/logs/x", "$filesDir/"))
+        assertEquals("open <app>/logs/x", LogRedactor.redact("open $filesDir/logs/x", filesDir))
+    }
+
+    @Test
+    fun redactionIsIdempotent() {
+        val input = "Authorization: Bearer abc123 apiKey=xyz token=abc password=hunter2 $filesDir/a"
+        val once = LogRedactor.redact(input, filesDir)
+        val twice = LogRedactor.redact(once, filesDir)
+        assertEquals(once, twice)
+        assertFalse(once.contains("abc123"))
+        assertFalse(once.contains("hunter2"))
+        assertTrue(once.contains("<app>/a"))
+    }
+
+    @Test
+    fun snippetRedactsAndTruncates() {
+        assertEquals("token=<redacted>", LogRedactor.snippet("token=supersecretvalue", 512))
+        assertEquals("plain", LogRedactor.snippet("plain", 512))
+        assertEquals("", LogRedactor.snippet("abc", 0))
+        assertEquals("…", LogRedactor.snippet("abcdef", 1))
+
+        val short = LogRedactor.snippet("a".repeat(600), 20)
+        assertTrue(short.length <= 20)
+        assertTrue(short.endsWith("…"))
+
+        val secretInMiddle = "prefix token=supersecret " + "b".repeat(600)
+        val truncated = LogRedactor.snippet(secretInMiddle, 40)
+        assertTrue(truncated.length <= 40)
+        assertFalse(truncated.contains("supersecret"))
+    }
+
+    @Test
+    fun sensitiveKeyClassificationCoversFamilies() {
+        val sensitive = listOf(
+            "Authorization",
+            "x-api-key",
+            "api_key",
+            "apiKey",
+            "managementSecret",
+            "secret",
+            "token",
+            "access_token",
+            "password",
+            "http.extraHeader",
+        )
+        for (key in sensitive) {
+            assertTrue(key, LogRedactor.isSensitiveKey(key))
+        }
+        assertFalse(LogRedactor.isSensitiveKey("tokens"))
+        assertFalse(LogRedactor.isSensitiveKey("module"))
+    }
+}

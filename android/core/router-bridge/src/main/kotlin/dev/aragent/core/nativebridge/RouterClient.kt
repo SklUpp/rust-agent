@@ -11,6 +11,7 @@ import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
+import dev.aragent.core.diagnostics.DiagLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
@@ -191,8 +192,19 @@ class RouterClient(private val context: Context) {
      *  timeout or failure. Caller cancellation propagates as
      *  [CancellationException] from the underlying await. */
     private suspend fun awaitBind(): Boolean {
-        val waiter = bindWaiter ?: return false
-        return withTimeoutOrNull(REBIND_WAIT_MS) { waiter.await() } ?: false
+        val waiter = bindWaiter ?: run {
+            DiagLog.w("router-client", "await_bind_missing", "awaitBind called without waiter")
+            return false
+        }
+        return withTimeoutOrNull(REBIND_WAIT_MS) { waiter.await() } ?: run {
+            DiagLog.w(
+                "router-client",
+                "await_bind_timeout",
+                "awaitBind timed out after ${REBIND_WAIT_MS}ms",
+                mapOf("timeoutMs" to REBIND_WAIT_MS),
+            )
+            false
+        }
     }
 
     private fun failPending() {

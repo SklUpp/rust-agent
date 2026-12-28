@@ -24,6 +24,7 @@ android {
 
 dependencies {
     implementation(project(":core:ui"))
+    implementation(project(":core:diagnostics"))
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.foundation)

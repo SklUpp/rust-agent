@@ -1,6 +1,5 @@
 package dev.aragent.agent
 
-import android.util.Log
 import android.util.Base64
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -14,6 +13,7 @@ import dev.aragent.core.chatui.ChatModelOption
 import dev.aragent.core.chatui.ChatStatusKind
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ToolRun
+import dev.aragent.core.diagnostics.DiagLog
 import dev.aragent.core.json.boolOrNull
 import dev.aragent.core.json.longOrNull
 import dev.aragent.core.json.objectOrNull
@@ -112,12 +112,14 @@ internal fun appDestinationKey(destination: AppDestination): String = when (dest
     AppDestination.Chat -> "chat"
     AppDestination.Sessions -> "sessions"
     AppDestination.Providers -> "providers"
+    AppDestination.Diagnostics -> "diagnostics"
 }
 
 /** Inverse of [appDestinationKey]; null/unknown keys fall back to Chat. */
 internal fun appDestinationForKey(key: String?): AppDestination = when (key) {
     "sessions" -> AppDestination.Sessions
     "providers" -> AppDestination.Providers
+    "diagnostics" -> AppDestination.Diagnostics
     else -> AppDestination.Chat
 }
 
@@ -439,6 +441,14 @@ class AgentChatViewModel(
     fun openProviders() = routerSession.openProviders()
 
     fun closeProviders() = routerSession.closeProviders()
+
+    fun openDiagnostics() {
+        _state.update { it.copy(destination = AppDestination.Diagnostics) }
+    }
+
+    fun closeDiagnostics() {
+        _state.update { it.dismissDiagnosticsDestination() }
+    }
 
     /**
      * Restores a persisted destination (process death) from the screen's
@@ -1246,6 +1256,16 @@ class AgentChatViewModel(
                 // Transport failure: same restore path as a rejected send
                 // (the seq guard below keeps a landed-but-unacknowledged
                 // prompt from being restored as a duplicate draft).
+                DiagLog.w(
+                    "viewmodel",
+                    "send_transport_failed",
+                    "send transport failure",
+                    mapOf(
+                        "err" to failure.javaClass.simpleName,
+                        "msg" to (failure.message ?: ""),
+                    ),
+                    failure,
+                )
                 buildJsonObject {
                     put("ok", false)
                     putJsonObject("error") {
@@ -1395,6 +1415,17 @@ class AgentChatViewModel(
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
+                DiagLog.w(
+                    "viewmodel",
+                    "queue_drop_transport_failed",
+                    "queue.drop transport failure",
+                    mapOf(
+                        "err" to failure.javaClass.simpleName,
+                        "msg" to (failure.message ?: ""),
+                        "promptId" to promptId,
+                    ),
+                    failure,
+                )
                 buildJsonObject {
                     put("ok", false)
                     putJsonObject("error") {
@@ -1480,7 +1511,16 @@ class AgentChatViewModel(
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
-                    Log.w(TAG, "queue.list reconciliation failed: ${failure.message}")
+                    DiagLog.w(
+                        "viewmodel",
+                        "queue_list_reconcile_failed",
+                        "queue.list reconciliation failed: ${failure.message}",
+                        mapOf(
+                            "err" to failure.javaClass.simpleName,
+                            "msg" to (failure.message ?: ""),
+                        ),
+                        failure,
+                    )
                     null
                 }
                 if (response?.boolOrNull("ok") != true) return@repeat
@@ -1742,7 +1782,17 @@ class AgentChatViewModel(
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            Log.w(TAG, "poll: resync after $source failed: ${failure.message}")
+            DiagLog.w(
+                "viewmodel",
+                "poll_resync_failed",
+                "poll: resync after $source failed: ${failure.message}",
+                mapOf(
+                    "source" to source,
+                    "err" to failure.javaClass.simpleName,
+                    "msg" to (failure.message ?: ""),
+                ),
+                failure,
+            )
             false
         } finally {
             _state.update { it.copy(sessionBusy = false) }
@@ -1794,7 +1844,12 @@ class AgentChatViewModel(
                         rawEvents.mapNotNull { raw ->
                             runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
                                 ?: run {
-                                    Log.w(TAG, "poll: dropped malformed event payload (${raw.take(120)})")
+                                    DiagLog.w(
+                                        "viewmodel",
+                                        "malformed_event_payload",
+                                        "poll: dropped malformed event payload (${raw.take(120)})",
+                                        mapOf("length" to raw.length),
+                                    )
                                     if (looksDurablePayload(raw)) malformedDurable = true
                                     null
                                 }
@@ -1808,9 +1863,11 @@ class AgentChatViewModel(
                 // re-fence this session's drops onto the old session.
                 val overflowSessionId = if (bridgeOverflow) _state.value.sessionId else null
                 if (bridgeOverflow) {
-                    Log.w(
-                        TAG,
+                    DiagLog.w(
+                        "viewmodel",
+                        "bridge_overflow_markers_dropped",
                         "poll: dropped ${events.size - liveEvents.size} bridge.overflow marker(s)",
+                        mapOf("count" to (events.size - liveEvents.size)),
                     )
                 }
                 // Liveness for the stale-running quiet window counts
@@ -1923,7 +1980,16 @@ class AgentChatViewModel(
                             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                                 throw cancelled
                             } catch (failure: Exception) {
-                                Log.w(TAG, "poll: bridge overflow status probe failed: ${failure.message}")
+                                DiagLog.w(
+                                    "viewmodel",
+                                    "overflow_probe_failed",
+                                    "poll: bridge overflow status probe failed: ${failure.message}",
+                                    mapOf(
+                                        "err" to failure.javaClass.simpleName,
+                                        "msg" to (failure.message ?: ""),
+                                    ),
+                                    failure,
+                                )
                                 false
                             }
                         if (staleConfirmed &&
@@ -1932,7 +1998,11 @@ class AgentChatViewModel(
                             _state.value.connected &&
                             inFlightTurnRpcs == 0
                         ) {
-                            Log.w(TAG, "poll: bridge overflow left stale running; session.status confirms no running turn")
+                            DiagLog.w(
+                                "viewmodel",
+                                "overflow_stale_running_resync",
+                                "poll: bridge overflow left stale running; session.status confirms no running turn",
+                            )
                             if (resyncSessionFromPoll(pendingOverflowSessionId, "bridge overflow (stale running)")) {
                                 pendingOverflowResyncSessionId = null
                             }
@@ -2492,7 +2562,16 @@ class AgentChatViewModel(
                 val durationMs = decodedResult.durationMs
                 val known = knownToolCalls[callId]
                 if (!ok) {
-                    Log.w(TAG, "tool.result failed tool=${known?.name.orEmpty()} call_id=$callId")
+                    DiagLog.w(
+                        "viewmodel",
+                        "tool_result_failed",
+                        "tool.result failed tool=${known?.name.orEmpty()} call_id=$callId",
+                        mapOf(
+                            "tool" to known?.name.orEmpty(),
+                            "callId" to callId,
+                            "errorCode" to errorCode,
+                        ),
+                    )
                 }
                 _state.update { state ->
                     state.sessionStats?.let { stats ->
@@ -2591,9 +2670,24 @@ class AgentChatViewModel(
                 val errorCode = error?.code?.name
                 val errorMessage = error?.message ?: errorCode
                 if (status == "failed") {
-                    Log.e(TAG, "turn.finished failed status=$status error=${errorMessage.orEmpty()} reason=${reason.orEmpty()}")
+                    DiagLog.e(
+                        "viewmodel",
+                        "turn_finished_failed",
+                        "turn.finished failed status=$status" +
+                            " error=${errorMessage.orEmpty()} reason=${reason.orEmpty()}",
+                        mapOf(
+                            "status" to status,
+                            "errorCode" to errorCode.orEmpty(),
+                            "reason" to reason.orEmpty(),
+                        ),
+                    )
                 } else if (status == "cancelled") {
-                    Log.w(TAG, "turn.finished $status status=$status reason=${reason.orEmpty()}")
+                    DiagLog.w(
+                        "viewmodel",
+                        "turn_finished_cancelled",
+                        "turn.finished $status status=$status reason=${reason.orEmpty()}",
+                        mapOf("status" to status, "reason" to reason.orEmpty()),
+                    )
                 }
                 activeTurnStarted = false
                 currentAssistantMessageId = null
@@ -2772,7 +2866,20 @@ class AgentChatViewModel(
         }.toString()
         val response = runtime.request(raw)
         return runCatching { Json.parseToJsonElement(response).jsonObject }
-            .getOrElse { invalidRuntimeResponse() }
+            .getOrElse { error ->
+                DiagLog.w(
+                    "viewmodel",
+                    "invalid_runtime_response",
+                    "runtime response parse failed for $method",
+                    mapOf(
+                        "method" to method,
+                        "err" to error.javaClass.simpleName,
+                        "msg" to (error.message ?: ""),
+                    ),
+                    error,
+                )
+                invalidRuntimeResponse()
+            }
     }
 
 
@@ -2786,7 +2893,6 @@ class AgentChatViewModel(
         private const val MAX_QUOTE_CHARS = 2000
         private const val MAX_PARTIAL_OUTPUT_CHARS = 32_768
         private const val MAX_ARGS_PREVIEW_CHARS = 8_192
-        private const val TAG = "AragentAgent"
 
         fun factory(runtime: AgentRuntime): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {

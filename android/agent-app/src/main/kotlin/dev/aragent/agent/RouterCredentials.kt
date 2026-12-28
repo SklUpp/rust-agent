@@ -3,11 +3,11 @@ package dev.aragent.agent
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import dev.aragent.core.diagnostics.DiagLog
 import java.io.IOException
 import java.security.KeyStore
 import java.security.SecureRandom
@@ -53,7 +53,13 @@ internal class RouterCredentials(
                 try {
                     store.edit { it.remove(KEY_OPENCODE_GO) }
                 } catch (error: IOException) {
-                    Log.w(TAG, "credential clear persist failed")
+                    DiagLog.w(
+                        "credentials",
+                        "credential_clear_persist_failed",
+                        "credential clear persist failed",
+                        mapOf("err" to error.javaClass.simpleName),
+                        error,
+                    )
                 }
                 memory.remove(KEY_OPENCODE_GO.name)
             } else {
@@ -102,7 +108,13 @@ internal class RouterCredentials(
         try {
             store.edit { it[key] = value }
         } catch (error: IOException) {
-            Log.w(TAG, "credential persist failed for ${key.name}")
+            DiagLog.w(
+                "credentials",
+                "credential_persist_failed",
+                "credential persist failed for ${key.name}",
+                mapOf("err" to error.javaClass.simpleName),
+                error,
+            )
         }
     }
 
@@ -112,7 +124,13 @@ internal class RouterCredentials(
         } catch (error: CancellationException) {
             throw error
         } catch (error: IOException) {
-            Log.w(TAG, "credential read failed")
+            DiagLog.w(
+                "credentials",
+                "credential_read_failed",
+                "credential read failed",
+                mapOf("err" to error.javaClass.simpleName),
+                error,
+            )
             null
         }
 
@@ -128,7 +146,6 @@ internal class RouterCredentials(
         private val KEY_API = stringPreferencesKey("api_key")
         private val KEY_MANAGEMENT = stringPreferencesKey("management_secret")
         private val KEY_OPENCODE_GO = stringPreferencesKey("opencode_go_key")
-        private const val TAG = "RouterCredentials"
         private const val KEYSTORE = "AndroidKeyStore"
         private const val ALIAS = "aragent_router_keys"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"

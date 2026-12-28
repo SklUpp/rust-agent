@@ -178,4 +178,14 @@
     <string name="sessions_rename_save">Save</string>
     <string name="sessions_action_open">Open</string>
     <string name="sessions_actions_label">Session actions</string>
+
+    <string name="diagnostics_title">Diagnostics</string>
+    <string name="diagnostics_verbose">Detailed logs (30 min)</string>
+    <string name="diagnostics_verbose_remaining">%1$d min remaining</string>
+    <string name="diagnostics_size_format">%1$s / 20 MB</string>
+    <string name="diagnostics_crashes">%1$d crashes</string>
+    <string name="diagnostics_export">Export diagnostics (.zip)</string>
+    <string name="diagnostics_export_progress">Exporting…</string>
+    <string name="diagnostics_clear">Clear logs</string>
+    <string name="diagnostics_share_title">Share diagnostics</string>
 </resources>

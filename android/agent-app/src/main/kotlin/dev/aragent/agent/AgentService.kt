@@ -10,7 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import android.util.Log
+import dev.aragent.core.diagnostics.DiagLog
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
@@ -57,16 +57,26 @@ class AgentService : Service() {
                 """{"ok":true}"""
             } else {
                 runCatching { AgentNative.shutdown() }
-                    .onFailure { Log.e(TAG, "pre-init shutdown failed", it) }
+                    .onFailure { logFailure("pre_init_shutdown_failed", "pre-init shutdown failed", it) }
                 runCatching { PythonProvisioning.provision(this@AgentService.applicationContext) }
-                    .onFailure { Log.e(TAG, "bundled Python provisioning failed", it) }
+                    .onFailure { logFailure("python_provisioning_failed", "bundled Python provisioning failed", it) }
                 runCatching { GitProvisioning.provision(this@AgentService.applicationContext) }
-                    .onFailure { Log.e(TAG, "bundled git provisioning failed", it) }
+                    .onFailure { logFailure("git_provisioning_failed", "bundled git provisioning failed", it) }
                 val result = runCatching {
-                    val totalMemMb = runCatching { deviceTotalMemMb(applicationContext) }.getOrDefault(0L)
+                    val totalMemMb = runCatching { deviceTotalMemMb(applicationContext) }
+                        .onFailure {
+                            DiagLog.w(
+                                "service",
+                                "device_total_mem_read_failed",
+                                "device total memory read failed",
+                                mapOf("err" to it.javaClass.simpleName, "msg" to it.message.orEmpty()),
+                                it,
+                            )
+                        }
+                        .getOrDefault(0L)
                     AgentNative.initRuntime(sessionsDir, workspaceDir, routerUrl, apiKey, totalMemMb)
                 }.getOrElse {
-                    Log.e(TAG, "initRuntime failed", it)
+                    logFailure("init_runtime_failed", "initRuntime failed", it)
                     """{"ok":false,"error":"native runtime initialization failed"}"""
                 }
                 runtimeInitialized = isInitSuccess(result)
@@ -77,27 +87,27 @@ class AgentService : Service() {
         override fun request(raw: String): String = runCatching {
             AgentNative.request(raw)
         }.getOrElse {
-            Log.e(TAG, "request failed", it)
+            logFailure("request_failed", "request failed", it)
             """{"v":1,"id":"","ok":false,"error":{"code":"Internal","message":"native request failed"}}"""
         }
 
         override fun drainEvents(): String = runCatching {
             AgentNative.drainEvents()
         }.getOrElse {
-            Log.e(TAG, "drainEvents failed", it)
+            logFailure("drain_events_failed", "drainEvents failed", it)
             """{"events":[],"hasMore":false}"""
         }
 
         override fun setForeground(active: Boolean) {
             runCatching { AgentNative.setForeground(active) }
-                .onFailure { Log.e(TAG, "setForeground failed", it) }
+                .onFailure { logFailure("set_foreground_failed", "setForeground failed", it) }
         }
 
         override fun shutdown() {
             synchronized(runtimeLock) {
                 runtimeInitialized = false
                 runCatching { AgentNative.shutdown() }
-                    .onFailure { Log.e(TAG, "shutdown failed", it) }
+                    .onFailure { logFailure("shutdown_failed", "shutdown failed", it) }
             }
             stopSelf()
         }
@@ -161,7 +171,7 @@ class AgentService : Service() {
             if (runtimeInitialized) {
                 runtimeInitialized = false
                 runCatching { AgentNative.shutdown() }
-                    .onFailure { Log.e(TAG, "shutdown on stop failed", it) }
+                    .onFailure { logFailure("shutdown_on_stop_failed", "shutdown on stop failed", it) }
             }
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -195,7 +205,7 @@ class AgentService : Service() {
         synchronized(runtimeLock) {
             runtimeInitialized = false
             runCatching { AgentNative.shutdown() }
-                .onFailure { Log.e(TAG, "shutdown on destroy failed", it) }
+                .onFailure { logFailure("shutdown_on_destroy_failed", "shutdown on destroy failed", it) }
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
@@ -203,7 +213,25 @@ class AgentService : Service() {
 
     private fun isInitSuccess(result: String): Boolean = runCatching {
         Json.parseToJsonElement(result).jsonObject["ok"]?.jsonPrimitive?.booleanOrNull == true
+    }.onFailure {
+        DiagLog.w(
+            "service",
+            "init_result_parse_failed",
+            "initRuntime result parse failed",
+            mapOf("err" to it.javaClass.simpleName, "msg" to it.message.orEmpty()),
+            it,
+        )
     }.getOrDefault(false)
+
+    private fun logFailure(event: String, message: String, error: Throwable) {
+        DiagLog.e(
+            "service",
+            event,
+            message,
+            mapOf("err" to error.javaClass.simpleName, "msg" to error.message.orEmpty()),
+            error,
+        )
+    }
 
     private fun createChannel() {
         val manager = getSystemService(NotificationManager::class.java)
@@ -216,7 +244,6 @@ class AgentService : Service() {
     }
 
     private companion object {
-        const val TAG = "AgentSvc"
         const val CHANNEL_ID = "agent_runtime"
         const val NOTIFICATION_ID = 1
     }

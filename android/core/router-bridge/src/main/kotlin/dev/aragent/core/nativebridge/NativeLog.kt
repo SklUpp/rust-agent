@@ -1,93 +1,55 @@
 package dev.aragent.core.nativebridge
 
-import android.util.Log
+import dev.aragent.core.diagnostics.DiagLog
+import dev.aragent.core.diagnostics.DiagProc
 import java.io.File
-import java.time.Instant
-import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
 
 /**
- * Lightweight logcat helper for `:core:router-bridge` and legacy
+ * Lightweight logging facade for `:core:router-bridge` and legacy
  * `:core:native` services and JNI wrappers. Public because it is shared
  * across modules (agent-app, `:core:native`).
  *
- * After [init] lines are also appended to a rotating file (1 MiB cap, `.1`
- * segment). Each service points [init] at its own file so the app viewer can
- * attribute `native.log` to the agent process and `router-svc.log` to the
- * dedicated `:router` process.
+ * Records are delegated to [DiagLog], which writes per-process NDJSON under
+ * `<filesDir>/logs/current/<stream>.jsonl` (one file per process, no
+ * cross-process locking). [init] derives the diagnostics root from the legacy
+ * log path and selects the process stream from its name; it is a no-op when
+ * [DiagLog] was already initialized by the application process owner.
  */
 object NativeLog {
     const val TAG = "AragentSvc"
 
-    private const val MAX_LOG_BYTES = 1024L * 1024L
-    private const val ROTATED_SUFFIX = ".1"
+    private const val MODULE = "nativebridge"
+    private const val EVENT_DEBUG = "native.d"
+    private const val EVENT_INFO = "native.i"
+    private const val EVENT_WARN = "native.w"
+    private const val EVENT_ERROR = "native.e"
 
-    private val lock = Any()
-    private val timeFormat = DateTimeFormatter
-        .ofPattern("yyyy-MM-dd HH:mm:ss.SSS")
-        .withZone(ZoneOffset.UTC)
-
-    @Volatile
-    private var logFile: File? = null
-
-    /** Persist subsequent lines to [logFile]; safe to call more than once. */
+    /**
+     * Initialize diagnostics for the process that owns [logFile]; safe to
+     * call more than once (first initialization wins inside [DiagLog]).
+     */
     fun init(logFile: File) {
-        synchronized(lock) {
-            this.logFile = logFile
-            runCatching {
-                logFile.parentFile?.mkdirs()
-                rotateIfNeeded(logFile)
-            }
+        val proc = if (logFile.name.contains("router", ignoreCase = true)) {
+            DiagProc.ROUTER_SVC
+        } else {
+            DiagProc.SERVER_KT
         }
-    }
-
-    fun d(message: String) = emit(Log.DEBUG, message)
-
-    fun i(message: String) = emit(Log.INFO, message)
-
-    fun w(message: String, error: Throwable? = null) = emit(Log.WARN, message, error)
-
-    fun e(message: String, error: Throwable? = null) = emit(Log.ERROR, message, error)
-
-    private fun emit(priority: Int, message: String, error: Throwable? = null) {
-        val stack = error?.let { runCatching { Log.getStackTraceString(it) }.getOrDefault(it.toString()) }
-        val body = if (stack != null) "$message\n$stack" else message
-        val line = "${timestamp()} [${priorityLabel(priority)}] [$TAG] ${body.replace('\n', ' ')}"
-
-        synchronized(lock) {
-            persist(line)
+        val parent = logFile.parentFile
+        val filesDir = when {
+            parent == null -> File(".")
+            parent.name == "logs" -> parent.parentFile ?: parent
+            else -> parent
         }
-
-        try {
-            Log.println(priority, TAG, body)
-        } catch (_: RuntimeException) {
-            // Host JVM unit tests without Robolectric / returnDefaultValues.
-        }
+        DiagLog.init(filesDir, proc)
     }
 
-    private fun persist(line: String) {
-        val file = logFile ?: return
-        runCatching {
-            file.parentFile?.mkdirs()
-            rotateIfNeeded(file)
-            file.appendText(line + "\n", Charsets.UTF_8)
-        }
-    }
+    fun d(message: String) = DiagLog.d(MODULE, EVENT_DEBUG, message)
 
-    private fun rotateIfNeeded(file: File) {
-        if (!file.isFile || file.length() < MAX_LOG_BYTES) return
-        val rotated = File(file.parentFile, file.name + ROTATED_SUFFIX)
-        rotated.delete()
-        file.renameTo(rotated)
-    }
+    fun i(message: String) = DiagLog.i(MODULE, EVENT_INFO, message)
 
-    private fun timestamp(): String = "[${timeFormat.format(Instant.now())}]"
+    fun w(message: String, error: Throwable? = null) =
+        DiagLog.w(MODULE, EVENT_WARN, message, throwable = error)
 
-    private fun priorityLabel(priority: Int): String = when (priority) {
-        Log.DEBUG -> "DEBUG"
-        Log.INFO -> "INFO"
-        Log.WARN -> "WARN"
-        Log.ERROR -> "ERROR"
-        else -> "INFO"
-    }
+    fun e(message: String, error: Throwable? = null) =
+        DiagLog.e(MODULE, EVENT_ERROR, message, throwable = error)
 }

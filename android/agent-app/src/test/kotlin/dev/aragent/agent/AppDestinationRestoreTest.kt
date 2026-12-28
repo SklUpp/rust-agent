@@ -11,6 +11,7 @@ class AppDestinationRestoreTest {
             AppDestination.Chat,
             AppDestination.Sessions,
             AppDestination.Providers,
+            AppDestination.Diagnostics,
         )) {
             assertEquals(destination, appDestinationForKey(appDestinationKey(destination)))
         }
@@ -21,6 +22,7 @@ class AppDestinationRestoreTest {
         assertEquals("chat", appDestinationKey(AppDestination.Chat))
         assertEquals("sessions", appDestinationKey(AppDestination.Sessions))
         assertEquals("providers", appDestinationKey(AppDestination.Providers))
+        assertEquals("diagnostics", appDestinationKey(AppDestination.Diagnostics))
     }
 
     @Test

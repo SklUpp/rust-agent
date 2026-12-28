@@ -1,6 +1,6 @@
 package dev.aragent.agent
 
-import android.util.Log
+import dev.aragent.core.diagnostics.DiagLog
 import dev.aragent.core.json.boolOrNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -311,19 +311,8 @@ internal class AskCoordinator(
         }
     }
 
-    /** `android.util.Log` throws on the JVM stub in local unit tests;
-     *  swallow that (same pattern as AragentLog in :core:data, which
-     *  agent-app does not depend on). */
     private fun warn(message: String) {
-        try {
-            Log.w(TAG, message)
-        } catch (_: RuntimeException) {
-            // Unit-test stub: logging is best-effort.
-        }
-    }
-
-    private companion object {
-        const val TAG = "AragentAgent"
+        DiagLog.w("ask", "ask_warning", message)
     }
 }
 

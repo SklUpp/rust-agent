@@ -21,6 +21,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":core:diagnostics"))
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(libs.junit)

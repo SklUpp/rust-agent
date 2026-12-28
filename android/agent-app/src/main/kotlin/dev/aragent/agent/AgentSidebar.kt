@@ -25,18 +25,20 @@ import dev.aragent.core.ui.systemFontWeightAdjustment
 /**
  * Side navigation menu replacing the old three-dot status-bar menu.
  *
- * Content: Sessions and Providers. (Turn cancel lives on the composer
+ * Content: Sessions, Providers and Diagnostics. (Turn cancel lives on the composer
  * Stop button only; it is not duplicated in this menu.)
  * New session / Session info / Refresh models were removed from this menu;
  * New session and Session info live in the Sessions sheet, and models can be
  * refreshed from the model picker sheet.
  */
 @Composable
+@Suppress("FunctionNaming")
 internal fun AgentSidebar(
     state: AgentChatUiState,
     canMutateSession: Boolean,
     onSessions: () -> Unit,
     onProviders: () -> Unit,
+    onDiagnostics: () -> Unit,
 ) {
     ModalDrawerSheet(modifier = Modifier.widthIn(max = 320.dp)) {
         Column(
@@ -82,6 +84,12 @@ internal fun AgentSidebar(
                 icon = AragentIcons.Outlined.Router,
                 enabled = canMutateSession,
                 onClick = onProviders,
+            )
+            ActionRow(
+                label = stringResource(R.string.diagnostics_title),
+                icon = AragentIcons.Outlined.Info,
+                enabled = true,
+                onClick = onDiagnostics,
             )
         }
     }

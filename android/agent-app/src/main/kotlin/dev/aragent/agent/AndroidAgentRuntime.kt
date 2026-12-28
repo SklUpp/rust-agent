@@ -1,3 +1,5 @@
+@file:Suppress("TooGenericExceptionCaught")
+
 package dev.aragent.agent
 
 import android.content.ComponentName
@@ -6,6 +8,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.RemoteException
+import dev.aragent.core.diagnostics.DiagLog
 import dev.aragent.core.nativebridge.NativeLog
 import dev.aragent.core.nativebridge.RouterClient
 import dev.aragent.core.routerui.RouterConfigs
@@ -194,6 +197,13 @@ internal class AndroidAgentRuntime(
                             service = null
                             _disconnected.value = true
                             runCatching { appContext.unbindService(this) }
+                                .onFailure {
+                                    logFailure(
+                                        "unbind_on_service_disconnected_failed",
+                                        "unbind after server disconnect failed",
+                                        it,
+                                    )
+                                }
                             connection = null
                         }
                         deferred.completeExceptionally(IllegalStateException("server process disconnected"))
@@ -204,6 +214,13 @@ internal class AndroidAgentRuntime(
                             service = null
                             _disconnected.value = true
                             runCatching { appContext.unbindService(this) }
+                                .onFailure {
+                                    logFailure(
+                                        "unbind_on_binding_died_failed",
+                                        "unbind after server binding died failed",
+                                        it,
+                                    )
+                                }
                             connection = null
                         }
                         deferred.completeExceptionally(IllegalStateException("server binding died"))
@@ -250,16 +267,47 @@ internal class AndroidAgentRuntime(
                 routerStartJob?.cancel()
                 routerStartJob = null
                 runCatching { proxy?.shutdown() }
-                if (bound) conn?.let { runCatching { appContext.unbindService(it) } }
+                    .onFailure {
+                        logFailure("teardown_proxy_shutdown_failed", "proxy shutdown during teardown failed", it)
+                    }
+                if (bound) {
+                    conn?.let {
+                        runCatching { appContext.unbindService(it) }
+                            .onFailure { failure ->
+                                logFailure(
+                                    "teardown_unbind_failed",
+                                    "unbind during teardown failed",
+                                    failure,
+                                )
+                            }
+                    }
+                }
                 try {
                     stopClientQuietly(client)
-                } catch (_: Throwable) {
+                } catch (failure: RuntimeException) {
                     // Teardown continues below; a CancellationException
                     // from the original failure is rethrown at the end.
+                    if (failure !is CancellationException) {
+                        logFailure(
+                            "teardown_stop_client_failed",
+                            "router client stop during teardown failed",
+                            failure,
+                        )
+                    }
                 }
                 runCatching { client?.unbind() }
+                    .onFailure {
+                        logFailure("teardown_client_unbind_failed", "router client unbind during teardown failed", it)
+                    }
                 if (started) {
                     runCatching { appContext.stopService(Intent(appContext, AgentService::class.java)) }
+                        .onFailure {
+                            logFailure(
+                                "teardown_stop_service_failed",
+                                "stop server service during teardown failed",
+                                it,
+                            )
+                        }
                 }
                 if (error is CancellationException) throw error
                 Result.failure(error)
@@ -272,9 +320,11 @@ internal class AndroidAgentRuntime(
         try {
             proxy.request(raw)
         } catch (error: RemoteException) {
+            logFailure("request_connection_lost", "request failed: server connection lost", error)
             handleConnectionLost(proxy)
             errorResponse("server connection lost")
         } catch (error: Throwable) {
+            logFailure("request_failed", "runtime request failed", error)
             errorResponse("runtime request failed")
         }
     }
@@ -288,11 +338,14 @@ internal class AndroidAgentRuntime(
                 NativeLog.w("drainEvents: transaction too large, keeping connection")
                 return@withContext EventBatch(emptyList(), hasMore = false)
             }
+            logFailure("drain_connection_lost", "drainEvents failed: server connection lost", error)
             handleConnectionLost(proxy)
             return@withContext EventBatch(emptyList(), hasMore = false)
         } catch (error: Throwable) {
             if (isTransactionTooLarge(error)) {
                 NativeLog.w("drainEvents: transaction too large, keeping connection")
+            } else {
+                logFailure("drain_failed", "drainEvents failed", error)
             }
             return@withContext EventBatch(emptyList(), hasMore = false)
         }
@@ -308,8 +361,10 @@ internal class AndroidAgentRuntime(
                 try {
                     proxy.setForeground(desired)
                 } catch (error: RemoteException) {
+                    logFailure("set_foreground_connection_lost", "setForeground connection lost", error)
                     handleConnectionLost(proxy)
-                } catch (_: Throwable) {
+                } catch (error: Throwable) {
+                    logFailure("set_foreground_failed", "setForeground failed", error)
                 }
             }
         }
@@ -341,6 +396,7 @@ internal class AndroidAgentRuntime(
             }
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
+            logFailure("router_status_failed", "routerStatus failed", error)
             routerUnavailable()
         }
     }
@@ -371,6 +427,7 @@ internal class AndroidAgentRuntime(
             }
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
+            logFailure("router_start_failed", "startRouter failed", error)
             routerUnavailable()
         }
     }
@@ -385,6 +442,7 @@ internal class AndroidAgentRuntime(
             Result.success(resultCode)
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
+            logFailure("router_stop_failed", "stopRouter failed", error)
             routerUnavailable()
         }
     }
@@ -438,18 +496,23 @@ internal class AndroidAgentRuntime(
         if (service !== proxy) return
         service = null
         _disconnected.value = true
-        connection?.let { conn -> runCatching { appContext.unbindService(conn) } }
+        DiagLog.i("runtime", "server_connection_lost", "server connection lost")
+        connection?.let { conn ->
+            runCatching { appContext.unbindService(conn) }
+                .onFailure { logFailure("unbind_on_connection_lost_failed", "unbind after connection loss failed", it) }
+        }
         connection = null
     }
 
-    /** Best-effort suspending stop: failures are swallowed, caller
+    /** Best-effort suspending stop: failures are logged, caller
      *  cancellation is not. */
     private suspend fun stopClientQuietly(client: RouterClient?) {
         try {
             client?.stop()
         } catch (error: CancellationException) {
             throw error
-        } catch (_: Throwable) {
+        } catch (error: Throwable) {
+            logFailure("stop_client_failed", "router client stop failed", error)
         }
     }
 
@@ -460,17 +523,45 @@ internal class AndroidAgentRuntime(
         val proxy = service
         service = null
         runCatching { proxy?.shutdown() }
-        connection?.let { conn -> runCatching { appContext.unbindService(conn) } }
+            .onFailure { logFailure("cleanup_proxy_shutdown_failed", "proxy shutdown during cleanup failed", it) }
+        connection?.let { conn ->
+            runCatching { appContext.unbindService(conn) }
+                .onFailure { logFailure("cleanup_unbind_failed", "unbind during cleanup failed", it) }
+        }
         connection = null
         routerClient?.let { client ->
             stopClientQuietly(client)
             runCatching { client.unbind() }
+                .onFailure {
+                    logFailure(
+                        "cleanup_client_unbind_failed",
+                        "router client unbind during cleanup failed",
+                        it,
+                    )
+                }
         }
         routerClient = null
         if (serviceStarted) {
             serviceStarted = false
             runCatching { appContext.stopService(Intent(appContext, AgentService::class.java)) }
+                .onFailure {
+                    logFailure(
+                        "cleanup_stop_service_failed",
+                        "stop server service during cleanup failed",
+                        it,
+                    )
+                }
         }
+    }
+
+    private fun logFailure(event: String, message: String, error: Throwable) {
+        DiagLog.w(
+            "runtime",
+            event,
+            message,
+            mapOf("err" to error.javaClass.simpleName, "msg" to error.message.orEmpty()),
+            error,
+        )
     }
 
     private fun errorResponse(message: String): String = buildJsonObject {

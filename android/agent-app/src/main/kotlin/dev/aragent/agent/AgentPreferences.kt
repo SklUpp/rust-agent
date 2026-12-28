@@ -1,15 +1,16 @@
 package dev.aragent.agent
 
 import android.content.Context
-import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.SharedPreferencesMigration
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import dev.aragent.core.diagnostics.DiagLog
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
@@ -53,7 +54,13 @@ internal class AgentPreferences(
         } catch (error: CancellationException) {
             throw error
         } catch (error: IOException) {
-            Log.w(TAG, "last session read failed")
+            DiagLog.w(
+                "preferences",
+                "last_session_read_failed",
+                "last session read failed",
+                mapOf("err" to error.javaClass.simpleName, "msg" to error.message.orEmpty()),
+                error,
+            )
             null
         }
 
@@ -69,15 +76,59 @@ internal class AgentPreferences(
         } catch (error: CancellationException) {
             throw error
         } catch (error: IOException) {
-            Log.w(TAG, "last session persist failed")
+            DiagLog.w(
+                "preferences",
+                "last_session_persist_failed",
+                "last session persist failed",
+                mapOf("err" to error.javaClass.simpleName, "msg" to error.message.orEmpty()),
+                error,
+            )
+        }
+    }
+
+    suspend fun verboseUntilEpochMs(): Long =
+        try {
+            lastSessionStore.data.first()[KEY_VERBOSE_UNTIL] ?: 0L
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: IOException) {
+            DiagLog.w(
+                "preferences",
+                "verbose_until_read_failed",
+                "verbose log deadline read failed",
+                mapOf("err" to error.javaClass.simpleName, "msg" to error.message.orEmpty()),
+                error,
+            )
+            0L
+        }
+
+    suspend fun setVerboseUntilEpochMs(epochMs: Long) {
+        try {
+            lastSessionStore.edit { preferences ->
+                if (epochMs <= 0L) {
+                    preferences.remove(KEY_VERBOSE_UNTIL)
+                } else {
+                    preferences[KEY_VERBOSE_UNTIL] = epochMs
+                }
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: IOException) {
+            DiagLog.w(
+                "preferences",
+                "verbose_until_persist_failed",
+                "verbose log deadline persist failed",
+                mapOf("err" to error.javaClass.simpleName, "msg" to error.message.orEmpty()),
+                error,
+            )
         }
     }
 
     companion object {
         internal const val PREFS_LAST_SESSION = "agent_last_session"
         internal const val PREFS_ROUTER_KEYS = "agent_router_keys"
-        private const val TAG = "AgentPreferences"
 
         private val KEY_LAST_SESSION = stringPreferencesKey("last_session_id")
+        private val KEY_VERBOSE_UNTIL = longPreferencesKey("verbose_until_epoch_ms")
     }
 }
