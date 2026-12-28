@@ -88,7 +88,7 @@ internal fun turnFooterCacheRead(summary: ChatTurnSummary): Long? =
 internal fun turnFooterCollapsedSegmentKeys(
     summary: ChatTurnSummary,
 ): List<String> {
-    if (!summary.hasAssistant) return emptyList()
+    // Package 6: no hasAssistant gate — footer shows on any completion.
     return buildList {
         if (messagePromptTokens(summary.tokensIn, summary.cacheWrite) != null) {
             add("in")
@@ -105,11 +105,10 @@ internal fun turnFooterCollapsedSegmentKeys(
     }
 }
 
-/** Pure expanded-detail segment keys (everything not collapsed). */
-internal fun turnFooterDetailSegmentKeys(summary: ChatTurnSummary): List<String> = buildList {
-    if ((summary.cost ?: 0.0) > 0.0) add("cost")
-    if ((summary.premiumRequests ?: 0L) > 0L) add("premium")
-}
+/** Pure expanded-detail segment keys. Package 6 (owner): cost/premium
+ *  removed from the UI entirely — no detail segments remain. */
+internal fun turnFooterDetailSegmentKeys(@Suppress("UNUSED_PARAMETER") summary: ChatTurnSummary): List<String> =
+    emptyList()
 
 /**
  * Compact turn-level footer: local start time and wall-clock duration on the
@@ -146,7 +145,9 @@ fun ChatTurnFooter(
     // The two text segments are separated by MetaDivider, not a dot.
     val durationLabel = durationMs?.takeIf { it > 0L }?.let(::formatDuration)
     val timeLabel = listOfNotNull(time, durationLabel).joinToString(" ")
-    val showMetrics = summary.hasAssistant
+    // Package 6 (owner): footer shows on any turn completion (even
+    // single text/tool/thinking turns), not only with assistant text.
+    val showMetrics = true
     val showOutcome = summary.outcome != ChatTurnOutcome.Completed
     if (timeLabel.isEmpty() && !showMetrics && !showOutcome) return
     val outcomeLabel = when (summary.outcome) {
@@ -256,7 +257,6 @@ private fun TurnMetricsRow(
     showDetails: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    if (!summary.hasAssistant) return
     val placeholder = stringResource(R.string.chat_metrics_placeholder)
     val segments = ArrayList<TurnMetricSegment>(8)
     // OMP turn footer shape (usage-row.ts TurnUsageSummary): turn input
@@ -270,14 +270,14 @@ private fun TurnMetricsRow(
     val promptTokens = messagePromptTokens(summary.tokensIn, summary.cacheWrite)
     promptTokens?.let { prompt ->
         segments += TurnMetricSegment(
-            null,
-            "↑" + formatTokens(prompt),
+            AragentIcons.Outlined.ArrowUpward,
+            formatTokens(prompt),
             stringResource(R.string.chat_metrics_in, formatTokens(prompt)),
             key = "in",
         )
         segments += TurnMetricSegment(
-            null,
-            "↓" + (summary.tokensOut?.let { formatTokens(it) } ?: placeholder),
+            AragentIcons.Outlined.ArrowDownward,
+            formatTokens(summary.tokensOut ?: 0L),
             stringResource(R.string.chat_metrics_out, summary.tokensOut?.let { formatTokens(it) } ?: placeholder),
             key = "out",
         )
@@ -313,20 +313,7 @@ private fun TurnMetricsRow(
             key = "rate",
         )
     }
-    summary.cost?.takeIf { it > 0.0 }?.let { cost ->
-        segments += TurnMetricSegment(
-            null,
-            stringResource(R.string.chat_metrics_cost, formatCost(cost, withSymbol = false)),
-            key = "cost",
-        )
-    }
-    summary.premiumRequests?.takeIf { it > 0L }?.let { premium ->
-        segments += TurnMetricSegment(
-            null,
-            stringResource(R.string.chat_metrics_premium, formatTokens(premium)),
-            key = "premium",
-        )
-    }
+    // Package 6 (owner): cost/premium segments removed from UI.
     // Segment Row, NOT one ellipsizing Text (user QA: metrics cut to
     // `...`). Every collapsed segment renders at intrinsic width,
     // softWrap=false, overflow=Visible on ONE line: under pressure the

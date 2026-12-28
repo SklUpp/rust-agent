@@ -453,6 +453,28 @@ object AragentIcons {
             }
         }
 
+        /** Up token arrow for the turn footer (mockup SVG stat). */
+        val ArrowUpward: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.ArrowUpward") {
+                moveTo(CENTER, 19.0f)
+                lineTo(CENTER, 5.0f)
+                moveTo(9.0f, 10.0f)
+                lineTo(CENTER, 5.0f)
+                lineTo(15.0f, 10.0f)
+            }
+        }
+
+        /** Down token arrow for the turn footer (mockup SVG stat). */
+        val ArrowDownward: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.ArrowDownward") {
+                moveTo(CENTER, 5.0f)
+                lineTo(CENTER, 19.0f)
+                moveTo(9.0f, 14.0f)
+                lineTo(CENTER, 19.0f)
+                lineTo(15.0f, 14.0f)
+            }
+        }
+
         val Bolt: ImageVector by lazy {
             aragentIcon("Outlined.Bolt") {
                 moveTo(13.0f, 2.0f)

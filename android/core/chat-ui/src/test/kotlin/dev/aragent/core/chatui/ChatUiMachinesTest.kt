@@ -326,7 +326,8 @@ class ChatUiMachinesTest {
         assertEquals(listOf("in", "out"), turnFooterCollapsedSegmentKeys(base.copy(tokensIn = null)))
         // No usage known -> no token segments.
         assertEquals(emptyList<String>(), turnFooterCollapsedSegmentKeys(base.copy(tokensIn = null, cacheWrite = null)))
-        assertEquals(emptyList<String>(), turnFooterCollapsedSegmentKeys(base.copy(hasAssistant = false)))
+        // Package 6: hasAssistant no longer gates token segments.
+        assertEquals(listOf("in", "out"), turnFooterCollapsedSegmentKeys(base.copy(hasAssistant = false)))
     }
 
     @Test
@@ -344,7 +345,8 @@ class ChatUiMachinesTest {
         val detail = turnFooterDetailSegmentKeys(summary)
         assertTrue("rate" in collapsed)
         assertFalse("rate" in detail)
-        assertEquals(listOf("cost", "premium"), detail)
+        // Package 6: cost/premium removed from UI entirely.
+        assertEquals(emptyList<String>(), detail)
         assertFalse("cache" in detail)
         assertEquals(1, collapsed.count { it == "cache" })
         assertTrue(collapsed.intersect(detail.toSet()).isEmpty())

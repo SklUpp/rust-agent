@@ -490,7 +490,8 @@ fun TurnDigestHeaderRow(
                 null
             }
             val durationLabel = digest.durationMs?.let { formatDuration(it) }
-            val failedLabel = remember(tools) { digestFailedCountLabel(tools) }
+            // Package 6 (owner): warn (failed count) only when collapsed.
+            val failedLabel = if (expanded) null else remember(tools) { digestFailedCountLabel(tools) }
             val headerSegments = turnDigestHeaderSegments(
                 digest = digest,
                 actionsLabel = pluralStringResource(R.plurals.turn_digest_actions_count, digest.toolCount, digest.toolCount),
