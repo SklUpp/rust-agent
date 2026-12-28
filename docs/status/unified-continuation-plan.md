@@ -829,6 +829,9 @@ algorithms over `SessionActor`.
   `isDurableOrOverflowRaw`). Остаток Волны 1: нет
   (byte-budget, durable-маркер, TTL-семантика, unified
   parcel_cost, single-parse — закрыты). CI-
-  зелёный прогон `52396531981` на `4110a889`, APK
-  `~/apk/agent-4110a889/agent-app-release.apk` (64,666,788 bytes,
-  sha256 `fc1ff26c...081cc`, `sha256sum -c` OK).
+  зелёный прогон `52402497572` на `f7041a76`, APK
+  `~/apk/agent-f7041a76/agent-app-release.apk` (64,665,128 bytes,
+  sha256 `5941e551...44b17f`, `sha256sum -c` OK). Следующий шаг —
+  Волна 2 (CPU/RAM хотспоты: A7 TTSR cursor, A8 detailsJson cap,
+  A9 walker cap, A10 Tokio threads, A11 Shared window, A13 git
+  mutex) и измерение Go RAM перед любыми GOMEMLIMIT-правками.
