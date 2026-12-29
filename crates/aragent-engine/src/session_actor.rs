@@ -1561,12 +1561,18 @@ impl SessionActor {
 			return;
 		}
 		let memory_root = self.workspace.root().map(std::path::Path::to_path_buf);
+		// No persistent actor cancel signal exists on the append
+		// path; bound the refresh so a wedged memory read can never
+		// stall event emission indefinitely.
 		let (_cancel_tx, cancel) = tokio::sync::watch::channel(false);
-		let memory_index = self
-			.memory
-			.index(memory_root.as_deref(), cancel)
-			.await
-			.unwrap_or_default();
+		let memory_index = tokio::time::timeout(
+			std::time::Duration::from_secs(2),
+			self.memory.index(memory_root.as_deref(), cancel),
+		)
+		.await
+		.ok()
+		.and_then(Result::ok)
+		.unwrap_or_default();
 		if let Some(latched) = self.latched_bands.as_mut() {
 			Arc::make_mut(latched).refresh_dynamic(&memory_index);
 		}

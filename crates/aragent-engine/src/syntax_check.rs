@@ -22,9 +22,7 @@ fn error_stats(path: &Path, text: &str) -> Option<(usize, Option<usize>)> {
 		if node.is_error() || node.is_missing() {
 			count += 1;
 			let line = node.start_position().row + 1;
-			if first_line.is_none() {
-				first_line = Some(line);
-			}
+			first_line = Some(first_line.map_or(line, |earliest| earliest.min(line)));
 		}
 		let mut cursor = node.walk();
 		stack.extend(node.children(&mut cursor));

@@ -358,8 +358,13 @@ fn replace_commit_failure(
 	let still_applied = report.not_rolled_back.iter().any(|rolled| rolled == path);
 	let applied_count = if still_applied { total } else { 0 };
 	let actual_after = if still_applied { after } else { before };
+	let warnings = if still_applied {
+		crate::syntax_check::syntax_delta(path, before, after)
+	} else {
+		Vec::new()
+	};
 	let mut details =
-		batch_details(path, before, actual_after, entries, applied_count, None, "", &[]);
+		batch_details(path, before, actual_after, entries, applied_count, None, "", &warnings);
 	if !report.rolled_back.is_empty() {
 		details.rolled_back = Some(report.rolled_back.clone());
 	}
@@ -368,10 +373,18 @@ fn replace_commit_failure(
 	}
 	let message = format!("Error editing {path}: {}", commit_failure.error.message);
 	let note = rollback_note(report);
-	let content = if is_batch {
-		format!("{message}\n{note}Entries 1-{total} NOT applied; re-read the file before retrying.")
+	let warning_suffix = if warnings.is_empty() {
+		String::new()
 	} else {
-		format!("{message}\n{note}Re-read the file before retrying.")
+		format!("\n{}", warnings.join("\n"))
+	};
+	let content = if is_batch {
+		format!(
+			"{message}\n{note}Entries 1-{total} NOT applied; re-read the file before \
+			 retrying.{warning_suffix}"
+		)
+	} else {
+		format!("{message}\n{note}Re-read the file before retrying.{warning_suffix}")
 	};
 	let mut execution =
 		ToolExecution::failed(ApiError::new(commit_failure.error.code.clone(), message));
