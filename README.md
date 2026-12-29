@@ -22,18 +22,21 @@ artifacts are built in CI and smoke-tested on Termux.
   does not relicense the extracted code or claim authorship of it.
   Third-party attributions are in `THIRD-PARTY-NOTICES.txt` and, only where
   the donor has them, crate-local files: `crates/pi-ast/LICENSE`,
-  `crates/pi-builtins/LICENSE` + `LICENSE-MIT`, `crates/pi-iso/LICENSE`,
+  `crates/pi-builtins/LICENSE` + `LICENSE-MIT`,
   `crates/pi-shell/LICENSE` + `NOTICE`, `crates/pi-walker/LICENSE`,
   `crates/vendor/brush-core/LICENSE`, `crates/vendor/rmcp/LICENSE`. `packages/coding-agent/LICENSE`
-  covers the prompt assets. `aragent`, `pi-agent`, `pi-grep-pattern`, and `pi-vcs` have no
-  crate-local license file and rely on the root `LICENSE`.
+  covers the prompt assets. `pi-vcs` has no
+  crate-local license file and relies on the root `LICENSE`.
 
 ## Extracted closure
 
-Workspace members: `crates/aragent`, `crates/pi-agent`, `crates/pi-ast`,
-`crates/pi-builtins`, `crates/pi-grep-pattern`, `crates/pi-iso`,
-`crates/pi-shell`, `crates/pi-vcs`, `crates/pi-walker`,
-`crates/vendor/brush-core`.
+Workspace members: `crates/aragent-engine`, `crates/aragent-android`,
+`crates/pi-ast`, `crates/pi-builtins`, `crates/pi-shell`, `crates/pi-sys`,
+`crates/pi-vcs`, `crates/pi-walker`, `crates/vendor/brush-core`.
+The legacy donor stack (`aragent`, `aragent-jni`, `pi-agent`, `pi-iso`,
+`pi-grep-pattern`) was removed after the new engine/android stack stopped
+depending on it; git tag `archive/pre-legacy-cleanup` holds the
+pre-removal snapshot.
 
 Only the compile-time closure of `aragent` and its local path dependencies is
 present: Rust sources, tests, build script, embedded assets, licenses, root

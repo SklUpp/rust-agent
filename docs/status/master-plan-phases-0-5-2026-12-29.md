@@ -176,3 +176,10 @@ domain: cross-platform
 - **Фаза 5:** PR 4.7a — `AgentRole`+`TaskTool`+изолированный child `SessionActor`+bridge `EventSink`+`Semaphore`+salvage (атомарно, саб-коммиты внутри).
 
 **ГЕЙТ:** старт Фазы 1 — после подтверждения пользователя (Фаза 0 уже закрыта до preflight, вопреки базе `532f82c4` в тексте плана).
+
+### Уточнения владельца (гейт после preflight, 2026-12-29)
+
+- **Фаза 3.1** (`virtual.rs:133/:285`): убрать избыточное повторное чтение внутри одного атомарного батча без ослабления TOCTOU/stale-проверки для staged `ast_edit`.
+- **Фаза 3.3** (`output_sink`): доподключить `git`, `ast_grep`, `ast_edit`; проверить `session_search`/`session_export` (`ask` и `memory_edit` пропустить); убедиться, что `read("artifact://...")` работает с `spill_allowed = false`.
+- **Фаза 4.1** (`pi-ast` сенсор): перевести `aragent-engine/Cargo.toml` на `android-grammars` (`core + kotlin + java`), чтобы сенсор и host-тесты движка сразу покрывали Kotlin и Java (на APK это даёт +0 байт).
+- **Фаза 1 execution notes:** `zip` в `[workspace.dependencies]` сохранён под Фазу 3.4; `[patch.crates-io] rmcp` закомментирован (vendor-каталог на диске сохранён); продюсеры артефактов (`router-android`, `build-native-*`, `license-audit`) не гейтятся path-filter'ом; нотарисы без ctok-правила (токенизатор был только в удалённом `pi-agent`).

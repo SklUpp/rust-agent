@@ -103,10 +103,10 @@ jobs:
       matrix:
         include:
           - leg: a
-            crates: "-p pi-builtins -p pi-agent -p pi-ast"
+            crates: "-p pi-builtins -p pi-ast"
             cache-key: android-apk-host-a-v2
           - leg: b
-            crates: "-p aragent -p aragent-jni -p pi-vcs -p pi-iso"
+            crates: "-p pi-vcs"
             cache-key: android-apk-host-b-v2
     steps:
       - uses: actions/checkout@v7
@@ -175,6 +175,16 @@ jobs:
           cargo-cache-key: agent-engine-host-v1
           cache-workspace-crates: "true"
           with-nextest: "true"
+      - name: Engine dependency isolation gate
+        run: |
+          set -euo pipefail
+          forbidden='jni|rusqlite|reqwest|gix|rmcp|russh|aws-lc-rs|fastproot|omp-'
+          if cargo tree --locked -p aragent-engine -e no-dev | grep -Eq "$forbidden"; then
+            echo "FAIL: forbidden dependency in aragent-engine graph:"
+            cargo tree --locked -p aragent-engine -e no-dev | grep -E "$forbidden" || true
+            exit 1
+          fi
+          echo "OK: aragent-engine dependency graph is portable"
       - name: Test agent engine crates
         run: |
           cargo nextest run --no-fail-fast --locked -p aragent-engine -p aragent-android
@@ -868,9 +878,6 @@ jobs:
           rule("In-tree shell minimizer attribution (crates/pi-shell/NOTICE)")
           lines.append(read("crates/pi-shell/NOTICE"))
 
-          rule("In-tree ctok tokenizer attribution (crates/pi-agent/src/utok/data/LICENSE.ctok)")
-          lines.append(read("crates/pi-agent/src/utok/data/LICENSE.ctok"))
-
           rule("Bundled CPython 3.14.11 for Android: PSF-2.0 (target/about/python-LICENSE.txt)")
           lines.append(read("target/about/python-LICENSE.txt"))
 
@@ -1335,13 +1342,6 @@ jobs:
             :core:router-ui:lintDebug \
             :core:json:lintDebug \
             :core:router-bridge:lintDebug
-      - name: Compile legacy native module
-        run: |
-          set -euo pipefail
-          cd android
-          ./gradlew --build-cache --parallel --stacktrace \
-            -PincludeLegacy=true :core:native:assembleDebug
-
   agent-apk:
     name: Build Aragent APK
     needs: [changes, rust-host-tests, agent-engine-tests, rust-lint, kotlin-lint, license-audit, router-android, build-native-python, build-native-qjs, build-native-git, kotlin-compile, android-unit-tests, android-lint]

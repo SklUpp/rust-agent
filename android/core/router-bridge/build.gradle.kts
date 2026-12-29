@@ -3,8 +3,6 @@ plugins {
 }
 
 android {
-    // Distinct from the Kotlin package (dev.aragent.core.nativebridge),
-    // which is shared with the legacy :core:native module.
     namespace = "dev.aragent.core.routerbridge"
     compileSdk = 37
     compileSdkMinor = 1
