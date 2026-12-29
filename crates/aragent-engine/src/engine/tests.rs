@@ -480,9 +480,44 @@ impl SessionLog for MemorySessionLog {
 	}
 }
 
+/// Owned snapshot of one `ModelRequest` as the gateway saw it, for
+/// test assertions on what the turn loop actually sent.
+#[derive(Debug, Clone)]
+struct RecordedRequest {
+	model:             String,
+	messages:          Vec<Message>,
+	system_messages:   Vec<Message>,
+	tool_names:        Vec<String>,
+	thinking_level:    Option<String>,
+	max_output_tokens: Option<u64>,
+}
+
+/// One scripted gateway step for [`ScriptedModel::with_script`]:
+/// emit deltas then succeed, fail before/after the first delta, or
+/// stall until the stream is cancelled.
+enum ScriptStep {
+	Deltas { deltas: Vec<ModelDelta>, response: ModelResponse },
+	FailBefore(ApiError),
+	FailAfter { deltas: Vec<ModelDelta>, error: ApiError },
+	Stall,
+}
+
 struct ScriptedModel {
 	responses: Mutex<std::collections::VecDeque<ModelResponse>>,
 	requests:  Arc<Mutex<Vec<Vec<Message>>>>,
+	recorded:  Arc<Mutex<Vec<RecordedRequest>>>,
+	script:    Mutex<std::collections::VecDeque<ScriptStep>>,
+}
+
+impl ScriptedModel {
+	fn with_script(steps: Vec<ScriptStep>) -> Self {
+		Self {
+			responses: Mutex::new(std::collections::VecDeque::new()),
+			requests:  Arc::new(Mutex::new(Vec::new())),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(steps.into()),
+		}
+	}
 }
 
 #[async_trait::async_trait]
@@ -490,26 +525,59 @@ impl ModelGateway for ScriptedModel {
 	async fn stream(
 		&self,
 		request: ModelRequest<'_>,
-		_cancel: CancelSignal,
-		_on_delta: DeltaCallback,
+		cancel: CancelSignal,
+		on_delta: DeltaCallback,
 	) -> Result<ModelResponse> {
+		let messages = request.materialized_messages();
 		self
 			.requests
 			.lock()
 			.expect("requests")
-			.push(request.materialized_messages());
-		Ok(self
-			.responses
+			.push(messages.clone());
+		self
+			.recorded
 			.lock()
-			.expect("responses")
-			.pop_front()
-			.unwrap_or(ModelResponse {
-				text:          String::new(),
-				tool_calls:    Vec::new(),
-				reasoning:     String::new(),
-				usage:         None,
-				finish_reason: None,
-			}))
+			.expect("recorded")
+			.push(RecordedRequest {
+				model: request.model.clone(),
+				messages,
+				system_messages: request.system_messages.clone(),
+				tool_names: request.tools.iter().map(|tool| tool.name.clone()).collect(),
+				thinking_level: request.thinking_level.clone(),
+				max_output_tokens: request.max_output_tokens,
+			});
+		match self.script.lock().expect("script").pop_front() {
+			Some(ScriptStep::Deltas { deltas, response }) => {
+				for delta in deltas {
+					on_delta(delta);
+				}
+				Ok(response)
+			},
+			Some(ScriptStep::FailBefore(error)) => Err(error),
+			Some(ScriptStep::FailAfter { deltas, error }) => {
+				for delta in deltas {
+					on_delta(delta);
+				}
+				Err(error)
+			},
+			Some(ScriptStep::Stall) => {
+				let mut cancel = cancel;
+				crate::ports::wait_cancelled(&mut cancel).await;
+				Err(ApiError::new(ErrorCode::Cancelled, "scripted stall cancelled"))
+			},
+			None => Ok(self
+				.responses
+				.lock()
+				.expect("responses")
+				.pop_front()
+				.unwrap_or(ModelResponse {
+					text:          String::new(),
+					tool_calls:    Vec::new(),
+					reasoning:     String::new(),
+					usage:         None,
+					finish_reason: None,
+				})),
+		}
 	}
 
 	async fn list_models(&self) -> Result<Vec<ModelInfo>> {
@@ -1123,6 +1191,8 @@ fn batch_a_actor(
 		Arc::new(ScriptedModel {
 			responses: Mutex::new(std::collections::VecDeque::new()),
 			requests:  Arc::new(Mutex::new(Vec::new())),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
 		}),
 		workspace,
 		"test".to_string(),
@@ -1642,6 +1712,8 @@ async fn rewind_clears_staging_store_and_hashline_registers() {
 		Arc::new(ScriptedModel {
 			responses: Mutex::new(std::collections::VecDeque::new()),
 			requests:  Arc::new(Mutex::new(Vec::new())),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
 		}),
 		Arc::new(MemoryWorkspace::default()),
 		"test".to_string(),
@@ -1724,6 +1796,8 @@ async fn turn_start_creates_checkpoint_per_turn_with_user_seq() {
 	actor.model = Arc::new(ScriptedModel {
 		responses: Mutex::new(vec![text_response("one"), text_response("two")].into()),
 		requests:  Arc::new(Mutex::new(Vec::new())),
+		recorded:  Arc::new(Mutex::new(Vec::new())),
+		script:    Mutex::new(std::collections::VecDeque::new()),
 	});
 	let (_tx, cancel) = watch::channel(false);
 	for (seq, text) in [(1_u64, "first"), (2_u64, "second")] {
@@ -1759,6 +1833,8 @@ async fn checkpoint_failures_are_best_effort_and_restore_error_keeps_rewind_ok()
 	actor.model = Arc::new(ScriptedModel {
 		responses: Mutex::new(vec![text_response("done")].into()),
 		requests:  Arc::new(Mutex::new(Vec::new())),
+		recorded:  Arc::new(Mutex::new(Vec::new())),
+		script:    Mutex::new(std::collections::VecDeque::new()),
 	});
 	actor
 		.writer
@@ -2278,6 +2354,8 @@ async fn empty_stop_retries_then_terminal_failure_and_next_prompt_is_not_blocked
 		Arc::new(ScriptedModel {
 			responses: Mutex::new(responses),
 			requests:  Arc::clone(&requests),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
 		}),
 		Arc::new(MemoryWorkspace::default()),
 		Arc::new(MemoryShell),
@@ -2486,6 +2564,263 @@ async fn conflict_error_is_retried() {
 	host.shutdown().await;
 }
 
+fn scripted_response(text: &str, usage: Option<ModelUsage>) -> ModelResponse {
+	ModelResponse {
+		text: text.to_string(),
+		tool_calls: Vec::new(),
+		reasoning: String::new(),
+		usage,
+		finish_reason: Some("stop".to_string()),
+	}
+}
+
+async fn scripted_session(
+	model: Arc<ScriptedModel>,
+	sink_events: Arc<Mutex<Vec<AgentEvent>>>,
+) -> (AppHost, Arc<MemorySessionLog>, String) {
+	let store = Arc::new(MemorySessionLog::default());
+	let host = AppHost::new(
+		store.clone(),
+		model,
+		Arc::new(MemoryWorkspace::default()),
+		Arc::new(MemoryShell),
+		Arc::new(MemoryFileSearch::default()),
+		Arc::new(AllowPolicy),
+		Arc::new(AllowApproval),
+		Arc::new(RecordingSink { events: sink_events }),
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+	);
+	let created = host
+		.execute("session.create", json!({}))
+		.await
+		.expect("create session");
+	let session_id = created["session"]["header"]["session_id"]
+		.as_str()
+		.expect("session id")
+		.to_string();
+	(host, store, session_id)
+}
+
+async fn scripted_prompt(host: &AppHost, session_id: &str) {
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+}
+
+#[tokio::test]
+async fn scripted_delta_failure_after_emission_never_retries() {
+	let model = Arc::new(ScriptedModel::with_script(vec![
+		ScriptStep::FailAfter {
+			deltas: vec![
+				ModelDelta::Text("partial".to_string()),
+				ModelDelta::Reasoning("why".to_string()),
+			],
+			error:  ApiError::new(ErrorCode::RateLimited, "slow down"),
+		},
+		ScriptStep::Deltas { deltas: Vec::new(), response: scripted_response("late", None) },
+	]));
+	let recorded = Arc::clone(&model.recorded);
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let (host, store, session_id) = scripted_session(model, Arc::clone(&sink_events)).await;
+	scripted_prompt(&host, &session_id).await;
+	wait_for_terminal(&sink_events, 1).await;
+	assert_eq!(
+		recorded.lock().expect("recorded").len(),
+		1,
+		"emitted delta commits the attempt: no retry"
+	);
+	assert!(
+		sink_events
+			.lock()
+			.expect("sink")
+			.iter()
+			.any(|event| matches!(
+				event,
+				AgentEvent::AssistantDelta { text, .. } if text == "partial"
+			)),
+		"delta went live before the failure"
+	);
+	let events = stored_events(&store, &session_id);
+	let finished = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => Some(data),
+			_ => None,
+		})
+		.expect("turn finished");
+	assert_eq!(finished.status, TurnStatus::Failed);
+	assert_eq!(finished.error.as_ref().expect("error").code, ErrorCode::RateLimited);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn scripted_failure_before_delta_retries_then_succeeds() {
+	let model = Arc::new(ScriptedModel::with_script(vec![
+		ScriptStep::FailBefore(ApiError::conflict("409 from provider")),
+		ScriptStep::Deltas {
+			deltas:   vec![ModelDelta::Text("ok".to_string())],
+			response: scripted_response("ok", None),
+		},
+	]));
+	let recorded = Arc::clone(&model.recorded);
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let (host, _store, session_id) = scripted_session(model, Arc::clone(&sink_events)).await;
+	scripted_prompt(&host, &session_id).await;
+	wait_for_completed(&sink_events, 1).await;
+	let recorded = recorded.lock().expect("recorded");
+	assert_eq!(recorded.len(), 2, "pre-delta failure retried once then succeeds");
+	assert_eq!(recorded[0].model, "m");
+	assert_eq!(recorded[0].thinking_level, None);
+	assert_eq!(recorded[0].max_output_tokens, None);
+	assert!(recorded[0].tool_names.iter().any(|name| name == "bash"));
+	assert!(
+		recorded[0]
+			.messages
+			.iter()
+			.any(|message| message.text == "hello")
+	);
+	drop(recorded);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn scripted_stall_ends_only_on_cancel() {
+	let model = Arc::new(ScriptedModel::with_script(vec![ScriptStep::Stall]));
+	let recorded = Arc::clone(&model.recorded);
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let (host, store, session_id) = scripted_session(model, Arc::clone(&sink_events)).await;
+	scripted_prompt(&host, &session_id).await;
+	for _ in 0..200 {
+		if recorded.lock().expect("recorded").len() == 1 {
+			break;
+		}
+		tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+	}
+	assert_eq!(recorded.lock().expect("recorded").len(), 1, "stall step reached the gateway");
+	host
+		.execute("turn.cancel", json!({"session_id": session_id}))
+		.await
+		.expect("cancel");
+	wait_for_terminal(&sink_events, 1).await;
+	assert_eq!(recorded.lock().expect("recorded").len(), 1, "cancel ends the stall without retry");
+	let events = stored_events(&store, &session_id);
+	let finished = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => Some(data),
+			_ => None,
+		})
+		.expect("turn finished");
+	assert_eq!(finished.status, TurnStatus::Cancelled);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn tool_turn_step_index_and_summary_are_exact() {
+	let usage = |input: u64, output: u64, read: u64| {
+		Some(ModelUsage {
+			input_tokens: Some(input),
+			output_tokens: Some(output),
+			cache_read_tokens: Some(read),
+			cache_write_tokens: None,
+			reasoning_tokens: None,
+			..ModelUsage::default()
+		})
+	};
+	let model = Arc::new(ScriptedModel::with_script(vec![]));
+	model.responses.lock().expect("responses").extend([
+		ModelResponse {
+			text:          String::new(),
+			tool_calls:    vec![ToolCall {
+				id:        "c1".to_string(),
+				name:      "bash".to_string(),
+				arguments: json!({"command": "echo hi"}),
+			}],
+			reasoning:     String::new(),
+			usage:         usage(10, 3, 2),
+			finish_reason: Some("tool_calls".to_string()),
+		},
+		scripted_response("done", usage(20, 7, 5)),
+	]);
+	let recorded = Arc::clone(&model.recorded);
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let (host, store, session_id) = scripted_session(model, Arc::clone(&sink_events)).await;
+	scripted_prompt(&host, &session_id).await;
+	wait_for_completed(&sink_events, 1).await;
+
+	let recorded = recorded.lock().expect("recorded");
+	assert_eq!(recorded.len(), 2, "two LLM requests in the turn");
+	assert!(
+		recorded[1].messages.len() > recorded[0].messages.len(),
+		"second request carries the tool result"
+	);
+	drop(recorded);
+
+	let events = stored_events(&store, &session_id);
+	let assistant_steps: Vec<u32> = events
+		.iter()
+		.filter_map(|event| match &event.kind {
+			EventKind::AssistantMessage { data, .. } => Some(data.step_index),
+			_ => None,
+		})
+		.collect();
+	assert_eq!(assistant_steps, vec![1, 2]);
+	let tool_steps: Vec<u32> = events
+		.iter()
+		.filter_map(|event| match &event.kind {
+			EventKind::ToolResult { data, .. } => Some(data.step_index),
+			_ => None,
+		})
+		.collect();
+	assert_eq!(tool_steps, vec![1]);
+	let finished = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => Some(data),
+			_ => None,
+		})
+		.expect("turn finished");
+	let summary = finished.summary.as_ref().expect("embedded turn summary");
+	let summary_usage = summary.usage.as_ref().expect("summary usage");
+	assert_eq!(summary_usage.input_tokens, Some(30));
+	assert_eq!(summary_usage.output_tokens, Some(10));
+	assert_eq!(summary_usage.cache_read_tokens, Some(7));
+	assert_eq!(
+		summary_usage.input_tokens.expect("input") + summary_usage.cache_read_tokens.expect("read"),
+		(10 + 2) + (20 + 5),
+		"total prompt invariant: input + cache_read"
+	);
+
+	let live = sink_events.lock().expect("sink");
+	let live_steps: Vec<u32> = live
+		.iter()
+		.filter_map(|event| match event {
+			AgentEvent::AssistantMessage { step_index, .. } => Some(*step_index),
+			_ => None,
+		})
+		.collect();
+	assert_eq!(live_steps, vec![1, 2]);
+	assert!(
+		live.iter().any(|event| matches!(
+			event,
+			AgentEvent::ToolStarted { step_index, .. } if *step_index == 1
+		)),
+		"live tool.started carries step 1: {live:?}"
+	);
+	assert!(
+		live
+			.iter()
+			.any(|event| matches!(event, AgentEvent::TurnFinished { summary: Some(_), .. })),
+		"live turn.finished embeds the summary"
+	);
+	drop(live);
+	host.shutdown().await;
+}
+
 #[tokio::test]
 async fn reasoning_only_stops_are_empty_and_terminal_usage_is_journaled() {
 	let sink_events = Arc::new(Mutex::new(Vec::new()));
@@ -2508,6 +2843,8 @@ async fn reasoning_only_stops_are_empty_and_terminal_usage_is_journaled() {
 		Arc::new(ScriptedModel {
 			responses: Mutex::new(responses),
 			requests:  Arc::clone(&requests),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
 		}),
 		Arc::new(MemoryWorkspace::default()),
 		Arc::new(MemoryShell),
@@ -2623,6 +2960,8 @@ async fn steer_skips_remaining_tools_in_batch() {
 		Arc::new(ScriptedModel {
 			responses: Mutex::new(responses),
 			requests:  Arc::clone(&requests),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
 		}),
 		Arc::new(MemoryWorkspace::default()),
 		Arc::new(MemoryShell),
@@ -2734,6 +3073,8 @@ async fn cancel_after_bash_completes_keeps_real_result() {
 		Arc::new(ScriptedModel {
 			responses: Mutex::new(responses),
 			requests:  Arc::clone(&requests),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
 		}),
 		Arc::new(MemoryWorkspace::default()),
 		Arc::new(GatedShell { entered: Arc::clone(&entered), release: Arc::clone(&release) }),
@@ -2823,6 +3164,8 @@ async fn unavailable_ask_aborts_turn_and_skips_remaining_tools() {
 		Arc::new(ScriptedModel {
 			responses: Mutex::new(responses),
 			requests:  Arc::clone(&requests),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
 		}),
 		Arc::new(MemoryWorkspace::default()),
 		Arc::new(MemoryShell),
@@ -3877,6 +4220,8 @@ async fn length_truncated_tool_calls_are_skipped_not_executed() {
 		Arc::new(ScriptedModel {
 			responses: Mutex::new(responses),
 			requests:  Arc::clone(&requests),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
 		}),
 		Arc::clone(&workspace),
 		Arc::new(MemoryShell),
@@ -3947,6 +4292,8 @@ async fn bash_progress_emits_tool_update_before_tool_result() {
 		Arc::new(ScriptedModel {
 			responses: Mutex::new(responses),
 			requests:  Arc::clone(&requests),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
 		}),
 		Arc::new(MemoryWorkspace::default()),
 		Arc::new(ProgressShell),
@@ -4112,6 +4459,8 @@ async fn consecutive_read_only_calls_run_concurrently_and_journal_in_call_order(
 		Arc::new(ScriptedModel {
 			responses: Mutex::new(responses),
 			requests:  Arc::clone(&requests),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
 		}),
 		workspace,
 		Arc::new(MemoryShell),
@@ -4223,6 +4572,8 @@ async fn mixed_batch_keeps_order_and_mutating_tools_stay_sequential() {
 		Arc::new(ScriptedModel {
 			responses: Mutex::new(responses),
 			requests:  Arc::clone(&requests),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
 		}),
 		Arc::clone(&workspace),
 		Arc::new(MemoryShell),
@@ -4302,6 +4653,7 @@ fn project_journal_event_passes_ts_reasoning_and_usage() {
 				usage:      Some(usage.clone()),
 				model:      Some("m-1".to_string()),
 				synthetic:  false,
+				step_index: 0,
 			},
 		},
 	};
@@ -4346,6 +4698,7 @@ fn project_journal_event_passes_ts_reasoning_and_usage() {
 				edit_context_after:  Some("after".to_string()),
 				details:             Some(json!({"phases": [{"name": "P", "tasks": []}]})),
 				duration_ms:         Some(42),
+				step_index:          0,
 			},
 		},
 	};
@@ -4375,7 +4728,12 @@ fn project_journal_event_passes_ts_reasoning_and_usage() {
 		ts:       1236,
 		kind:     EventKind::TurnFinished {
 			turn_id: "t-1".to_string(),
-			data:    TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+			data:    TurnFinishedData {
+				status:  TurnStatus::Completed,
+				error:   None,
+				reason:  None,
+				summary: None,
+			},
 		},
 	};
 	match project_journal_event("s-1", &finished_event, None) {
@@ -4407,6 +4765,8 @@ fn test_host(
 		Arc::new(ScriptedModel {
 			responses: Mutex::new(responses),
 			requests:  Arc::new(Mutex::new(Vec::new())),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
 		}),
 		Arc::new(MemoryWorkspace::default()),
 		Arc::new(MemoryShell),
@@ -4979,6 +5339,8 @@ fn test_actor_with_external(
 		Arc::new(ScriptedModel {
 			responses: Mutex::new(std::collections::VecDeque::new()),
 			requests:  Arc::new(Mutex::new(Vec::new())),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
 		}),
 		Arc::new(MemoryWorkspace {
 			files: Mutex::new(HashMap::new()),
@@ -5078,6 +5440,7 @@ fn build_model_request_mirror_tracks_history_mutations() {
 			usage:      None,
 			model:      None,
 			synthetic:  false,
+			step_index: 0,
 		},
 	}));
 	actor.apply_history(&event(3, EventKind::ToolResult {
@@ -5093,6 +5456,7 @@ fn build_model_request_mirror_tracks_history_mutations() {
 			edit_context_after:  None,
 			details:             None,
 			duration_ms:         None,
+			step_index:          0,
 		},
 	}));
 	let first = actor.build_model_request("m", &[], None, None);
@@ -5137,6 +5501,7 @@ fn build_model_request_mirror_tracks_history_mutations() {
 			usage:      None,
 			model:      None,
 			synthetic:  false,
+			step_index: 0,
 		},
 	}));
 	actor.sanitize_in_place();
@@ -5204,6 +5569,8 @@ async fn compaction_at_threshold_journals_once_and_keeps_tail() {
 				finish_reason: None,
 			}])),
 			requests:  Arc::new(Mutex::new(Vec::new())),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
 		}),
 		Arc::new(MemoryWorkspace::default()),
 		"test".to_string(),
@@ -5292,6 +5659,8 @@ async fn compaction_empty_summary_journals_billed_usage_only() {
 				finish_reason: None,
 			}])),
 			requests:  Arc::new(Mutex::new(Vec::new())),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
 		}),
 		Arc::new(MemoryWorkspace::default()),
 		"test".to_string(),
@@ -6428,6 +6797,8 @@ fn resolver_host(
 		Arc::new(ScriptedModel {
 			responses: Mutex::new(responses),
 			requests:  Arc::new(Mutex::new(Vec::new())),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
 		}),
 		Arc::new(MemoryWorkspace::default()),
 		Arc::new(MemoryShell),
@@ -6993,6 +7364,8 @@ async fn hook_pipeline_observes_turn_and_mutates_model_request() {
 			.into(),
 		),
 		requests:  Arc::clone(&requests),
+		recorded:  Arc::new(Mutex::new(Vec::new())),
+		script:    Mutex::new(std::collections::VecDeque::new()),
 	});
 	let log = Arc::new(Mutex::new(Vec::new()));
 	let mut pipeline = HookPipeline::new();
@@ -7230,6 +7603,8 @@ async fn parallel_shared_batch_runs_hooks_and_journals_in_order() {
 		Arc::new(ScriptedModel {
 			responses: Mutex::new(responses),
 			requests:  Arc::new(Mutex::new(Vec::new())),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
 		}),
 		workspace,
 		Arc::new(MemoryShell),

@@ -923,6 +923,62 @@ mod tests {
 		assert_eq!(fold.journal_watermark, (Some(4), Some(400)));
 	}
 
+	#[test]
+	fn open_fold_history_matches_incremental_apply_textless_compaction_rewind_fork() {
+		use std::collections::HashMap;
+
+		let events = vec![
+			user(1, "t1"),
+			assistant(2, "t1", "m1", 10, &["c1"], false),
+			tool_result(3, "t1", "c1", Some("read"), None),
+			// Textless synthetic billed step: folds usage, never replayed.
+			assistant(4, "t1", "m1", 6, &[], true),
+			event(5, 500, EventKind::ContextCompacted {
+				summary:             "sum".to_string(),
+				compacted_until_seq: 3,
+				tokens_before:       50,
+				tokens_after:        7,
+				model:               Some("m1".to_string()),
+				usage:               Some(usage(5)),
+			}),
+			assistant(6, "t1", "m1", 10, &[], false),
+			finished(7, "t1"),
+			user(8, "t2"),
+			assistant(9, "t2", "m1", 4, &["c2"], false),
+		];
+		let apply = |slice: &[JournalEvent]| {
+			let mut entries = Vec::new();
+			let mut records = HashMap::new();
+			for event in slice {
+				apply_history_event(&mut entries, &mut records, event);
+			}
+			(entries, records)
+		};
+		let shape = |entries: &[crate::domain::HistoryEntry]| {
+			entries
+				.iter()
+				.map(|entry| {
+					(entry.seq, entry.parent_seq, entry.message.role, entry.message.text.clone())
+				})
+				.collect::<Vec<_>>()
+		};
+		// Full journal, rewind prefix, and prefix through compaction:
+		// the open fold's history is exactly incremental apply.
+		for slice in [&events[..], &events[..4], &events[..7]] {
+			let fold = fold_open_session(slice, None);
+			let (entries, records) = apply(slice);
+			assert_eq!(shape(&fold.history.entries), shape(&entries));
+			assert_eq!(fold.history.prompt_records, records);
+		}
+		// Fork boundary: history is unchanged; only interrupted markers
+		// are suppressed for turns cut at or below the boundary.
+		let plain = fold_open_session(&events, None);
+		let forked = fold_open_session(&events, Some(7));
+		assert_eq!(shape(&forked.history.entries), shape(&plain.history.entries));
+		assert_eq!(forked.history.prompt_records, plain.history.prompt_records);
+		assert!(!forked.interrupted_turns.contains(&"t1".to_string()));
+	}
+
 	fn event(seq: u64, ts: u64, kind: EventKind) -> JournalEvent {
 		JournalEvent { seq, event_id: format!("ev-{seq}"), ts, kind }
 	}
