@@ -782,6 +782,47 @@ impl GitPort for RecordingGit {
 	}
 }
 
+#[derive(Default)]
+struct RecordingArtifactStore {
+	disposed: Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl crate::ports::ArtifactStore for RecordingArtifactStore {
+	async fn put(
+		&self,
+		_session_id: &str,
+		_bytes: &[u8],
+		_meta: &crate::ports::ArtifactMeta,
+		_cancel: CancelSignal,
+	) -> Result<crate::ports::ArtifactRef> {
+		panic!("unused in dispose tests")
+	}
+
+	async fn resolve(&self, _session_id: &str, _id: &str) -> Result<crate::ports::ResolvedArtifact> {
+		panic!("unused in dispose tests")
+	}
+
+	async fn read_ranges(
+		&self,
+		_session_id: &str,
+		_id: &str,
+		_ranges: &[crate::ports::LineRange],
+		_raw: bool,
+		_cancel: CancelSignal,
+	) -> Result<crate::ports::ReadRangesResult> {
+		panic!("unused in dispose tests")
+	}
+
+	async fn dispose_session(&self, session_id: &str) {
+		self
+			.disposed
+			.lock()
+			.expect("disposed")
+			.push(session_id.to_string());
+	}
+}
+
 #[tokio::test]
 async fn rewind_clears_staging_store_and_hashline_registers() {
 	let events = Arc::new(Mutex::new(Vec::new()));
@@ -983,6 +1024,144 @@ async fn app_host_fallback_git_port_checkpoints_turn_with_user_seq() {
 		vec![(session_id, 1)],
 		"prompt path checkpoints with the journaled user-message seq via the fallback git port"
 	);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn inactive_rewind_restores_checkpoint_from_resolver_workspace_git() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let git = Arc::new(RecordingGit::new());
+	let mut bundles = HashMap::new();
+	let mut workspace_a = fake_bundle("/ws/a", "marker:/ws/a");
+	workspace_a.git = git.clone();
+	bundles.insert("/ws/a".to_string(), workspace_a);
+	bundles.insert("/ws/b".to_string(), fake_bundle("/ws/b", "marker:/ws/b"));
+	let resolver = Arc::new(FakeResolver {
+		bundles,
+		default_id: "/ws/a".to_string(),
+		resolve_calls: Arc::new(Mutex::new(Vec::new())),
+		disposed_sessions: Arc::new(Mutex::new(Vec::new())),
+		dispose_all_calls: Arc::new(Mutex::new(0)),
+	});
+	let host = resolver_host(
+		store,
+		Arc::clone(&sink_events),
+		text_responses(&["done"]),
+		Arc::clone(&resolver),
+	);
+	let created = host
+		.execute("session.create", json!({"workspace": "/ws/a"}))
+		.await
+		.expect("create a");
+	let session_id = created["session"]["header"]["session_id"]
+		.as_str()
+		.expect("id")
+		.to_string();
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+	wait_for_completed(&sink_events, 1).await;
+	assert_eq!(*git.created.lock().expect("created"), vec![(session_id.clone(), 1)]);
+
+	// Creating another workspace session closes the first actor.
+	host
+		.execute("session.create", json!({"workspace": "/ws/b"}))
+		.await
+		.expect("create b");
+	let rewound = host
+		.execute("session.rewind", json!({"session_id": session_id, "seq": 1}))
+		.await
+		.expect("inactive rewind");
+	assert_eq!(rewound["text"], "hello");
+	assert_eq!(*git.restored.lock().expect("restored"), vec![(session_id.clone(), 1)]);
+	assert!(
+		resolver
+			.resolve_calls
+			.lock()
+			.expect("resolve calls")
+			.contains(&"/ws/a".to_string()),
+		"inactive rewind resolves the header workspace"
+	);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn inactive_rewind_falls_back_to_git_port_and_keeps_restore_failure_best_effort() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let host = test_host(Arc::clone(&store), Arc::clone(&sink_events), &["done"]);
+	let mut recording = RecordingGit::new();
+	recording.fail_restore = true;
+	let git = Arc::new(recording);
+	host.set_git(Some(git.clone()));
+	let created = host
+		.execute("session.create", json!({}))
+		.await
+		.expect("create");
+	let session_id = created["session"]["header"]["session_id"]
+		.as_str()
+		.expect("id")
+		.to_string();
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+	wait_for_completed(&sink_events, 1).await;
+
+	// A second session creation closes the first actor, so rewind takes
+	// the inactive path and uses the singleton git port fallback.
+	host
+		.execute("session.create", json!({}))
+		.await
+		.expect("create second");
+	let rewound = host
+		.execute("session.rewind", json!({"session_id": session_id, "seq": 1}))
+		.await
+		.expect("restore failure must not fail inactive rewind");
+	assert_eq!(rewound["text"], "hello");
+	assert_eq!(
+		*git.restored.lock().expect("restored"),
+		vec![(session_id, 1)],
+		"inactive rewind restores the rewound turn's checkpoint"
+	);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn fallback_artifact_store_disposed_on_delete_only_on_success() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let host = test_host(store, Arc::clone(&sink_events), &[]);
+	let artifacts = Arc::new(RecordingArtifactStore::default());
+	host.set_artifact_store(Some(artifacts.clone()));
+	let created = host
+		.execute("session.create", json!({}))
+		.await
+		.expect("create");
+	let session_id = created["session"]["header"]["session_id"]
+		.as_str()
+		.expect("id")
+		.to_string();
+
+	host
+		.execute("session.delete", json!({"session_id": "s-nope"}))
+		.await
+		.expect_err("missing delete");
+	assert!(artifacts.disposed.lock().expect("disposed").is_empty());
+
+	host
+		.execute("session.delete", json!({"session_id": session_id}))
+		.await
+		.expect("delete");
+	assert_eq!(artifacts.disposed.lock().expect("disposed").clone(), vec![session_id]);
 	host.shutdown().await;
 }
 

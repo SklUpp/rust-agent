@@ -319,6 +319,7 @@ impl WorkspaceResolver for WorkspaceManager {
 		for kernel in &kernels {
 			kernel.dispose_session(session_id).await;
 		}
+		self.artifacts.dispose_session(session_id).await;
 	}
 
 	async fn dispose_all(&self) {
@@ -567,6 +568,13 @@ mod tests {
 		// Unknown-session disposal completes without disturbing the cache.
 		manager.dispose_session("s-unknown").await;
 		assert_eq!(manager.cache.lock().unwrap().entries.len(), 2);
+
+		// Known-session disposal drops that session's artifact directory.
+		let artifact_dir = base.join("sessions/artifacts/s-known");
+		std::fs::create_dir_all(&artifact_dir).expect("artifact dir");
+		std::fs::write(artifact_dir.join("0.log"), b"one\n").expect("artifact");
+		manager.dispose_session("s-known").await;
+		assert!(!artifact_dir.exists(), "session artifacts removed");
 
 		manager.dispose_all().await;
 		assert!(cached_ids(&manager).is_empty(), "dispose_all drains the cache");

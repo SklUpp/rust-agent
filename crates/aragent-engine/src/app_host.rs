@@ -19,13 +19,14 @@ use crate::{
 	},
 	hooks::HookPipeline,
 	ports::{
-		ARTIFACT_SCHEME, ApprovalPort, ArtifactStore, ArtifactUrlHandler, AskPort, EvalKernelPort,
-		EventSink, FileSearch, GitPort, GitUrlHandler, HttpUrlHandler, InternalUrlHandler,
-		InternalUrlRouter, MemoryPort, ModelGateway, OpenedSession, Policy, SessionExportFormat,
-		SessionHit, SessionLog, SessionSearchPort, Shell, SkillUrlHandler, ToolProgress,
-		UnavailableArtifactStore, UnavailableAskPort, UnavailableGitPort, UnavailableMemoryPort,
-		UnavailableSessionSearchPort, UnavailableWebFetchPort, UnavailableWebSearchPort,
-		WebFetchPort, WebSearchPort, Workspace, WorkspaceBundle, WorkspaceResolver, wait_cancelled,
+		ARTIFACT_SCHEME, ApprovalPort, ArtifactStore, ArtifactUrlHandler, AskPort, CheckpointRef,
+		EvalKernelPort, EventSink, FileSearch, GitPort, GitUrlHandler, HttpUrlHandler,
+		InternalUrlHandler, InternalUrlRouter, MemoryPort, ModelGateway, OpenedSession, Policy,
+		SessionExportFormat, SessionHit, SessionLog, SessionSearchPort, Shell, SkillUrlHandler,
+		ToolProgress, UnavailableArtifactStore, UnavailableAskPort, UnavailableGitPort,
+		UnavailableMemoryPort, UnavailableSessionSearchPort, UnavailableWebFetchPort,
+		UnavailableWebSearchPort, WebFetchPort, WebSearchPort, Workspace, WorkspaceBundle,
+		WorkspaceResolver, wait_cancelled,
 	},
 	protocol::{
 		ApprovalRespondParams, AskRespondParams, EmptyResult, ModelsListResult, PolicySetParams,
@@ -454,8 +455,14 @@ impl AppHost {
 						// (and the resolver cache entry) alive.
 						if let Some(resolver) = self.workspace_resolver() {
 							resolver.dispose_session(&params.session_id).await;
-						} else if let Some(port) = self.eval_kernel_port() {
-							port.dispose_session(&params.session_id).await;
+						} else {
+							if let Some(port) = self.eval_kernel_port() {
+								port.dispose_session(&params.session_id).await;
+							}
+							self
+								.artifact_store_port()
+								.dispose_session(&params.session_id)
+								.await;
 						}
 						result_value(SessionDeleteResult { deleted: true })
 					},
@@ -769,7 +776,67 @@ impl AppHost {
 				Err(_) => Err(ApiError::internal("session actor dropped reply")),
 			}
 		} else {
-			Ok(self.store.rewind(session_id, seq).await?.text)
+			let text = self.store.rewind(session_id, seq).await?.text;
+			self
+				.restore_inactive_rewind_checkpoint(session_id, seq)
+				.await;
+			Ok(text)
+		}
+	}
+
+	/// Best-effort checkpoint restore for an inactive `session.rewind`:
+	/// mirror the actor rewind hook after the journal truncation committed.
+	/// The workspace comes from the stored session header (resolved open
+	/// through the resolver bundle when one is installed); without a
+	/// resolver the singleton git port is used. Any failure is logged and
+	/// never turns a successful rewind into an error.
+	async fn restore_inactive_rewind_checkpoint(&self, session_id: &str, seq: u64) {
+		let summary = match self.store.list().await {
+			Ok(summaries) => summaries
+				.into_iter()
+				.find(|summary| summary.id == session_id),
+			Err(error) => {
+				tracing::warn!(
+					ev = "rewind.checkpoint_restore_skipped",
+					sid = %session_id,
+					seq = seq,
+					error = %error,
+				);
+				return;
+			},
+		};
+		let Some(summary) = summary else {
+			tracing::warn!(
+				ev = "rewind.checkpoint_restore_skipped",
+				sid = %session_id,
+				seq = seq,
+				reason = "session header missing",
+			);
+			return;
+		};
+		let git = match self.workspace_resolver() {
+			Some(resolver) => match resolver.resolve_open(&summary.workspace).await {
+				Ok(bundle) => bundle.git,
+				Err(error) => {
+					tracing::warn!(
+						ev = "rewind.checkpoint_restore_skipped",
+						sid = %session_id,
+						seq = seq,
+						error = %error,
+					);
+					return;
+				},
+			},
+			None => self.git_port(),
+		};
+		let checkpoint = CheckpointRef::new(session_id.to_owned(), seq);
+		if let Err(error) = git.restore_checkpoint(&checkpoint).await {
+			tracing::warn!(
+				ev = "rewind.checkpoint_restore_failed",
+				sid = %session_id,
+				seq = seq,
+				error = %error,
+			);
 		}
 	}
 

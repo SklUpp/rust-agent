@@ -317,6 +317,41 @@ impl FsArtifactStore {
 		}
 		stream_ranges(id, file, &merged, cancel)
 	}
+
+	/// Remove one session's artifact directory and its retained next-id
+	/// counter. Best-effort: absent or non-directory entries and
+	/// containment refusals leave the store untouched, and a swapped
+	/// symlink is never followed out of the store.
+	fn dispose_session_sync(&self, session_id: &str) {
+		if validate_session_id(session_id).is_err() {
+			return;
+		}
+		self
+			.inner
+			.next_ids
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.remove(session_id);
+		let Ok(root) = ContainedRoot::new(&self.artifacts_root()) else {
+			return;
+		};
+		let dir = root.root().join(session_id);
+		let Ok(meta) = fs::symlink_metadata(&dir) else {
+			return;
+		};
+		if !meta.is_dir() || meta.file_type().is_symlink() {
+			return;
+		}
+		let Ok(contained) = ContainedRoot::new(&dir) else {
+			return;
+		};
+		if !contained.root().starts_with(root.root()) {
+			return;
+		}
+		if let Err(error) = fs::remove_dir_all(contained.root()) {
+			tracing::warn!(ev = "artifacts.dispose_failed", sid = %session_id, error = %error);
+		}
+	}
 }
 
 fn validate_artifact_id(id: &str) -> Result<()> {
@@ -566,6 +601,16 @@ impl ArtifactStore for FsArtifactStore {
 		.map_err(|_| ApiError::internal("artifact read failed"))?
 	}
 
+	async fn dispose_session(&self, session_id: &str) {
+		let store = self.clone();
+		let session_id = session_id.to_string();
+		if let Err(error) =
+			tokio::task::spawn_blocking(move || store.dispose_session_sync(&session_id)).await
+		{
+			tracing::warn!(ev = "artifacts.dispose_failed", error = %error);
+		}
+	}
+
 	async fn list(&self, session_id: &str) -> Result<Vec<String>> {
 		let store = self.clone();
 		let session_id = session_id.to_string();
@@ -786,6 +831,49 @@ mod tests {
 		assert_eq!(error.code, ErrorCode::Internal);
 		assert!(error.message.contains("budget"), "{}", error.message);
 		assert!(rt.block_on(store.resolve("s1", "0")).is_ok(), "existing artifacts stay readable");
+		let _ = fs::remove_dir_all(&base);
+	}
+
+	#[test]
+	fn dispose_session_removes_directory_and_frees_budget() {
+		let base = temp_base("dispose");
+		let sessions = base.join("sessions");
+		let mut store = FsArtifactStore::new(sessions.clone());
+		Arc::get_mut(&mut store.inner)
+			.expect("unique inner")
+			.budget_bytes = 10;
+		let rt = runtime();
+		let (_tx, cancel) = cancel();
+		let first = rt
+			.block_on(store.put("s1", b"123456", &ArtifactMeta::text(), cancel.clone()))
+			.expect("first put");
+		assert_eq!(first.id, "0");
+		rt.block_on(store.put("s1", b"7890", &ArtifactMeta::text(), cancel.clone()))
+			.expect("second put fills budget");
+		let error = rt
+			.block_on(store.put("s1", b"x", &ArtifactMeta::text(), cancel.clone()))
+			.expect_err("budget full");
+		assert!(error.message.contains("budget"), "{}", error.message);
+
+		rt.block_on(store.dispose_session("s1"));
+		assert!(!sessions.join("artifacts/s1").exists(), "session artifacts removed");
+		assert!(store.inner.next_ids.lock().expect("next ids").is_empty());
+		assert_eq!(store.stored_bytes(), 0);
+
+		// Freed budget and a fresh id scan: the next put starts at 0.
+		let fresh = rt
+			.block_on(store.put("s1", b"1234567890", &ArtifactMeta::text(), cancel.clone()))
+			.expect("put after dispose");
+		assert_eq!(fresh.id, "0");
+
+		// Unknown sessions and symlinked session dirs are safe no-ops.
+		rt.block_on(store.dispose_session("s-missing"));
+		let outside = base.join("outside");
+		fs::create_dir_all(&outside).expect("outside");
+		fs::write(outside.join("keep.log"), b"keep\n").expect("outside file");
+		std::os::unix::fs::symlink(&outside, sessions.join("artifacts/s-link")).expect("symlink");
+		rt.block_on(store.dispose_session("s-link"));
+		assert!(outside.join("keep.log").exists(), "symlinked dir must not be followed");
 		let _ = fs::remove_dir_all(&base);
 	}
 }
