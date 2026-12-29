@@ -114,6 +114,7 @@ internal class TimelineProjector(
                             createdAt = ts,
                             seq = seqValue,
                             turnId = item.turnId,
+                            stepIndex = item.stepIndex,
                             attachments = item.attachments.toUiAttachments()
                                 .map { it.toChatAttachment() },
                         ),
@@ -121,7 +122,7 @@ internal class TimelineProjector(
                     messageSeqById[id] = seqValue
                 }
                 is TimelineItem.Tool -> {
-                    val tool = snapshotToolRun(item) ?: return@forEachIndexed
+                    val tool = snapshotToolRun(item, item.stepIndex) ?: return@forEachIndexed
                     entries = upsertTool(entries, tool)
                 }
                 is TimelineItem.Notice -> {
