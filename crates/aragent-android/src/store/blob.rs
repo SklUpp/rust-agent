@@ -23,6 +23,14 @@ pub(crate) const BLOB_THRESHOLD_BYTES: usize = 1024;
 /// into `data_base64` on load; sibling fields (kind/mime/name) stay.
 pub(crate) const BLOB_MARKER_PREFIX: &str = "blob:";
 
+/// Total CAS budget (Wave 3, audit A16): attachments extracted over a
+/// session lifetime are otherwise unbounded on disk. At `put`, aged
+/// unreferenced blobs are evicted oldest-first until the store is
+/// under budget; referenced blobs are never evicted (the caller
+/// passes the live reference set), and the 60 s grace window still
+/// protects in-flight puts. 256 MiB mirrors the journal ceiling.
+pub(crate) const MAX_BLOB_STORE_BYTES: u64 = 256 * 1024 * 1024;
+
 /// Content-addressed store: one file per payload under `<root>/<sha256>`,
 /// shared across sessions so fork copies (which carry markers verbatim)
 /// resolve in the forked session too. Blobs are infallible to re-put
@@ -55,6 +63,16 @@ impl BlobStore {
 	/// structure.
 	pub(crate) fn put(&self, bytes: &[u8]) -> Result<String> {
 		let sha256 = sha256_hex(bytes);
+		// Wave 3 (A16): keep the CAS under its total budget before
+		// storing. Referenced set comes from the journal scan of the
+		// sessions dir (CAS root's parent); if the scan fails, skip
+		// eviction entirely — never evict on an unknown reference set.
+		// Best-effort: eviction failure never fails the put.
+		if let Some(sessions_dir) = self.root.parent() {
+			if let Some(referenced) = super::referenced_blob_shas(sessions_dir) {
+				let _ = self.evict_to_budget(&referenced, MAX_BLOB_STORE_BYTES);
+			}
+		}
 		let path = self.blob_path(&sha256);
 		if path.exists() {
 			// Refresh mtime on a dedupe hit: the grace window in
@@ -178,6 +196,82 @@ impl BlobStore {
 				// addressed by name, so restoring over a fresh copy
 				// of the same blob is byte-identical.
 				let _ = fs::rename(&trash, entry.path());
+			}
+		}
+		if deleted > 0 {
+			let _ = sync_dir(&self.root);
+		}
+		Ok(deleted)
+	}
+
+	/// Evicts aged (past grace) unreferenced blobs oldest-first until
+	/// the CAS total is at or under `budget_bytes`; returns the number
+	/// removed. Referenced blobs and blobs inside the grace window
+	/// are never touched. Same trash-rename race guard as
+	/// [`Self::gc_unreferenced`]. Errors are per-file best-effort
+	/// except an unreadable root.
+	pub(crate) fn evict_to_budget(
+		&self,
+		referenced: &HashSet<String>,
+		budget_bytes: u64,
+	) -> Result<usize> {
+		const GC_GRACE: Duration = Duration::from_secs(60);
+		let entries = fs::read_dir(&self.root).map_err(io_error)?;
+		let now = SystemTime::now();
+		let mut aged: Vec<(SystemTime, PathBuf, String, u64)> = Vec::new();
+		let mut total: u64 = 0;
+		for entry in entries.flatten() {
+			let name = entry.file_name();
+			let Some(name) = name.to_str() else { continue };
+			if !is_sha256_hex(name) {
+				continue;
+			}
+			let Some(meta) = entry.metadata().ok() else {
+				continue;
+			};
+			if !meta.is_file() {
+				continue;
+			}
+			total = total.saturating_add(meta.len());
+			if referenced.contains(name) {
+				continue;
+			}
+			let Some(modified) = meta.modified().ok() else {
+				continue;
+			};
+			let Some(age) = now.duration_since(modified).ok() else {
+				continue;
+			};
+			if age < GC_GRACE {
+				continue;
+			}
+			aged.push((modified, entry.path(), name.to_string(), meta.len()));
+		}
+		if total <= budget_bytes {
+			return Ok(0);
+		}
+		aged.sort_by_key(|(modified, ..)| *modified);
+		let mut deleted = 0usize;
+		for (observed, path, name, len) in aged {
+			if total <= budget_bytes {
+				break;
+			}
+			let trash = self
+				.root
+				.join(format!(".evict-{name}-{}", unique_id("blobevict")));
+			if fs::rename(&path, &trash).is_err() {
+				continue;
+			}
+			let current = fs::metadata(&trash)
+				.ok()
+				.and_then(|meta| meta.modified().ok());
+			if current == Some(observed) {
+				if fs::remove_file(&trash).is_ok() {
+					deleted += 1;
+					total = total.saturating_sub(len);
+				}
+			} else {
+				let _ = fs::rename(&trash, &path);
 			}
 		}
 		if deleted > 0 {

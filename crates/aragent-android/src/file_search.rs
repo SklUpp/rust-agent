@@ -48,7 +48,7 @@ use pi_ast::ops::{
 };
 use pi_walker::{
 	CollectedEntry, CompiledWalkGlob, DirectoryErrorMode, EmptyRecheck, FollowLinks, WalkDetail,
-	WalkError, WalkFilter, WalkOrder, WalkRequest,
+	WalkError, WalkFilter, WalkOrder, WalkRank, WalkRequest,
 };
 
 use crate::paths::{AbsPath, ContainError, ContainedRoot};
@@ -184,6 +184,25 @@ impl WalkerFileSearch {
 	/// Walk `base` (files and dirs for a glob pattern, files only without
 	/// one), honoring hidden/gitignore like the legacy walks. The heartbeat
 	/// maps the engine cancel signal onto walker interruption.
+	/// Bounded ranked walk (Wave 3, audit A9 follow-up): the walker
+	/// ranks newest-first and keeps only the top `limit` entries
+	/// (select_nth partition inside pi-walker), so glob no longer
+	/// materializes + sorts the whole tree to keep a page. Ranking
+	/// semantics are identical to the caller's local mtime sort
+	/// (mtime desc, path asc) — the widowed local sort is gone.
+	fn walk_entries_ranked(
+		&self,
+		base: &Path,
+		pattern: Option<&str>,
+		hidden: bool,
+		gitignore: bool,
+		cancel: &CancelSignal,
+		deadline: Instant,
+		limit: usize,
+	) -> Result<Vec<CollectedEntry>> {
+		self.walk_entries_impl(base, pattern, hidden, gitignore, cancel, deadline, Some(limit))
+	}
+
 	fn walk_entries(
 		&self,
 		base: &Path,
@@ -192,6 +211,19 @@ impl WalkerFileSearch {
 		gitignore: bool,
 		cancel: &CancelSignal,
 		deadline: Instant,
+	) -> Result<Vec<CollectedEntry>> {
+		self.walk_entries_impl(base, pattern, hidden, gitignore, cancel, deadline, None)
+	}
+
+	fn walk_entries_impl(
+		&self,
+		base: &Path,
+		pattern: Option<&str>,
+		hidden: bool,
+		gitignore: bool,
+		cancel: &CancelSignal,
+		deadline: Instant,
+		rank_limit: Option<usize>,
 	) -> Result<Vec<CollectedEntry>> {
 		let mentions_node_modules = pattern.is_some_and(|value| value.contains("node_modules"));
 		let mut filter = if pattern.is_some() {
@@ -232,34 +264,38 @@ impl WalkerFileSearch {
 			// callers truncate after ranking as before.
 			.filter(filter);
 		let heartbeat_cancel = cancel.clone();
-		let outcome = request
-			.collect_with_heartbeat(|| {
-				if *heartbeat_cancel.borrow() {
-					Err("cancelled".to_string())
-				} else if Instant::now() >= deadline {
-					Err("timeout".to_string())
-				} else {
-					Ok(())
-				}
-			})
-			.map_err(|error| match error {
-				WalkError::Interrupted(_) if *cancel.borrow() => ApiError::cancelled(),
-				WalkError::Interrupted(message) if message == "timeout" => {
-					ApiError::new(ErrorCode::Timeout, "search scan timed out")
-				},
-				WalkError::Interrupted(message) => ApiError::internal(format!(
-					"walk interrupted: {}",
+		let heartbeat = || {
+			if *heartbeat_cancel.borrow() {
+				Err("cancelled".to_string())
+			} else if Instant::now() >= deadline {
+				Err("timeout".to_string())
+			} else {
+				Ok(())
+			}
+		};
+		let outcome = match rank_limit {
+			Some(limit) => {
+				request.collect_ranked_with_heartbeat(WalkRank::MtimeDescPathAsc, limit, heartbeat)
+			},
+			None => request.collect_with_heartbeat(heartbeat),
+		}
+		.map_err(|error| match error {
+			WalkError::Interrupted(_) if *cancel.borrow() => ApiError::cancelled(),
+			WalkError::Interrupted(message) if message == "timeout" => {
+				ApiError::new(ErrorCode::Timeout, "search scan timed out")
+			},
+			WalkError::Interrupted(message) => {
+				ApiError::internal(format!("walk interrupted: {}", self.sanitize_error_text(&message)))
+			},
+			WalkError::InvalidData { path, message } => {
+				let display = self.display_rel(&path);
+				let where_str = if display.is_empty() { "." } else { &display };
+				ApiError::internal(format!(
+					"walk error at {where_str}: {}",
 					self.sanitize_error_text(&message)
-				)),
-				WalkError::InvalidData { path, message } => {
-					let display = self.display_rel(&path);
-					let where_str = if display.is_empty() { "." } else { &display };
-					ApiError::internal(format!(
-						"walk error at {where_str}: {}",
-						self.sanitize_error_text(&message)
-					))
-				},
-			})?;
+				))
+			},
+		})?;
 		Ok(outcome.entries)
 	}
 
@@ -322,30 +358,27 @@ impl WalkerFileSearch {
 			}
 			return Ok(GlobOutput { paths: vec![display] });
 		}
-		let entries = self.walk_entries(
+		// Bounded ranked walk (Wave 3): the walker already returned the
+		// newest-`limit` entries in mtime-desc/path-asc order
+		// (legacy RankedGlobEntry order, crates/pi-agent/src/tools/mod.rs
+		// glob ranking) via its internal select_nth partition — the
+		// local full sort is gone.
+		let entries = self.walk_entries_ranked(
 			&base,
 			pattern,
 			hidden,
 			gitignore,
 			&cancel,
 			Instant::now() + GLOB_SCAN_TIMEOUT,
+			limit,
 		)?;
-		// Newest first, path ascending on ties (legacy RankedGlobEntry order,
-		// crates/pi-agent/src/tools/mod.rs glob ranking).
-		let mut ranked: Vec<(String, f64, bool)> = entries
+		let ranked: Vec<(String, f64, bool)> = entries
 			.into_iter()
 			.map(|entry| {
 				let absolute = entry.absolute_path(&base);
 				(self.display_rel(&absolute), entry.mtime.unwrap_or(f64::NEG_INFINITY), entry.is_dir())
 			})
 			.collect();
-		ranked.sort_by(|left, right| {
-			right
-				.1
-				.partial_cmp(&left.1)
-				.unwrap_or(std::cmp::Ordering::Equal)
-				.then_with(|| left.0.cmp(&right.0))
-		});
 		let mut seen = HashSet::new();
 		let mut paths: Vec<String> = Vec::new();
 		for (path, _, is_dir) in ranked {

@@ -383,7 +383,7 @@ impl JsonlSessionStore {
 /// GC, keep everything — when the directory or any journal cannot be
 /// read: an unreadable journal might still reference blobs whose
 /// deletion would dangle a marker on next load.
-fn referenced_blob_shas(sessions_dir: &Path) -> Option<HashSet<String>> {
+pub(super) fn referenced_blob_shas(sessions_dir: &Path) -> Option<HashSet<String>> {
 	use std::io::Read as _;
 	let entries = fs::read_dir(sessions_dir).ok()?;
 	let mut referenced = HashSet::new();

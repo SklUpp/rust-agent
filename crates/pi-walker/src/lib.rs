@@ -1117,15 +1117,35 @@ impl WalkRequest {
 			backend = WalkBackend::Fresh;
 			(scanned_entries, filtered_entries) = filter_entries(&mut scan.entries);
 		}
-		if let Some(rank) = rank {
-			Self::rank_entries(&mut scan.entries, rank);
-		}
-		let limited_entries = if let Some(limit) = limit {
+		// Bounded ranked selection (Wave 3, audit A9 follow-up): when a
+		// rank AND a limit are both present, partition once around the
+		// limit-th element (O(n)) and sort only the kept window —
+		// identical output to full sort + truncate, without the
+		// O(n log n) sort over a whole tree. Collection itself stays
+		// whole-tree (the mtime rank needs every entry to be correct).
+		let limited_entries = if let (Some(rank), Some(limit)) = (rank, limit) {
 			let limited_entries = scan.entries.len().saturating_sub(limit);
-			scan.entries.truncate(limit);
+			if limit > 0 && scan.entries.len() > limit {
+				let comparator: fn(&CollectedEntry, &CollectedEntry) -> Ordering = match rank {
+					WalkRank::PathAsc => |left, right| left.path.cmp(&right.path),
+					WalkRank::MtimeDescPathAsc => Self::compare_mtime_desc_path_asc,
+				};
+				scan.entries.select_nth_unstable_by(limit - 1, comparator);
+				scan.entries.truncate(limit);
+			}
+			Self::rank_entries(&mut scan.entries, rank);
 			limited_entries
 		} else {
-			0
+			if let Some(rank) = rank {
+				Self::rank_entries(&mut scan.entries, rank);
+			}
+			if let Some(limit) = limit {
+				let limited_entries = scan.entries.len().saturating_sub(limit);
+				scan.entries.truncate(limit);
+				limited_entries
+			} else {
+				0
+			}
 		};
 		let stats = WalkStats {
 			cache_age_ms: scan.cache_age_ms,
