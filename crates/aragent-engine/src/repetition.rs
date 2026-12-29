@@ -6,7 +6,8 @@
 //! workspace's `THIRD-PARTY-NOTICES.txt`). Renamed to [`LoopGuard`] and
 //! trimmed to the string-unit detector used by the engine turn loop; the
 //! FNV-1a fingerprinting, whitespace normalization, bounded history, cycle
-//! scan, and exact-suffix scan are unchanged.
+//! scan, and exact-suffix scan are unchanged. [`CrossTurnLoopGuard`]
+//! carries the donor cross-turn detector in the same trimmed form.
 
 use std::collections::VecDeque;
 
@@ -246,8 +247,132 @@ fn stable_hash(bytes: &[u8]) -> u64 {
 	hash
 }
 
+/// Configuration for cross-turn repetition detection (donor
+/// `CrossTurnLimits`, trimmed to the counters the actor wiring uses;
+/// the donor canonical-bytes cap is folded into unit normalization).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct CrossTurnLimits {
+	/// Equivalent consecutive turns required to declare a loop.
+	pub(crate) consecutive_limit: u32,
+	/// Committed turn fingerprints retained.
+	pub(crate) history_limit:     usize,
+}
+
+impl Default for CrossTurnLimits {
+	fn default() -> Self {
+		Self { consecutive_limit: 3, history_limit: 16 }
+	}
+}
+
+/// Canonical fingerprint of one turn's tool exchanges, each exchange
+/// a `name\0arguments\0result` unit (donor `fingerprint_turn`,
+/// trimmed: raw structural triples instead of the donor's
+/// intent-metadata-stripped canonical JSON).
+pub(crate) fn fingerprint_exchanges(exchanges: &[String]) -> (u64, Vec<String>) {
+	let canonical: Vec<String> = exchanges
+		.iter()
+		.map(|unit| normalize_unit(unit, 16 * 1024).unwrap_or_default())
+		.collect();
+	let mut bytes = Vec::new();
+	for unit in &canonical {
+		bytes.extend_from_slice(unit.as_bytes());
+		bytes.push(0);
+	}
+	(stable_hash(&bytes), canonical)
+}
+
+/// Detects equivalent tool-call cycles repeating across consecutive
+/// committed turns without textual progress (donor
+/// `CrossTurnLoopGuard`). A streak only continues while the
+/// workspace was not mutated between turns: same `mutation_epoch`
+/// and same lazy `write_tree` OID (both `None` when git is
+/// unavailable degrades the gate to epoch-only).
+#[derive(Debug)]
+pub(crate) struct CrossTurnLoopGuard {
+	limits:  CrossTurnLimits,
+	history: VecDeque<u64>,
+	last:    Option<(u64, Vec<String>, u32, u32, Option<String>)>,
+}
+
+impl CrossTurnLoopGuard {
+	/// Creates a bounded cross-turn guard.
+	pub(crate) fn new(limits: CrossTurnLimits) -> Self {
+		Self { limits, history: VecDeque::new(), last: None }
+	}
+
+	/// True when these exchanges would continue the current streak;
+	/// the actor then computes the lazy tree OID for the gate.
+	pub(crate) fn is_candidate(&self, exchanges: &[String]) -> bool {
+		let Some((fingerprint, canonical, ..)) = &self.last else {
+			return false;
+		};
+		let (next_fingerprint, next_canonical) = fingerprint_exchanges(exchanges);
+		next_fingerprint == *fingerprint && next_canonical == *canonical
+	}
+
+	/// Consumes one committed turn observation.
+	pub(crate) fn observe(
+		&mut self,
+		textual_progress: bool,
+		exchanges: &[String],
+		mutation_epoch: u32,
+		tree_oid: Option<&str>,
+	) -> Option<LoopSignal> {
+		if textual_progress || exchanges.is_empty() {
+			self.last = None;
+			return None;
+		}
+		let (fingerprint, canonical) = fingerprint_exchanges(exchanges);
+		let repetitions = match self.last.as_ref() {
+			Some((previous, previous_canonical, count, previous_epoch, previous_tree))
+				if *previous == fingerprint
+					&& *previous_canonical == canonical
+					&& *previous_epoch == mutation_epoch
+					&& previous_tree.as_deref() == tree_oid =>
+			{
+				count.saturating_add(1)
+			},
+			_ => 1,
+		};
+		self.last =
+			Some((fingerprint, canonical, repetitions, mutation_epoch, tree_oid.map(str::to_string)));
+		self.history.push_back(fingerprint);
+		while self.history.len() > self.limits.history_limit {
+			self.history.pop_front();
+		}
+		(repetitions >= self.limits.consecutive_limit)
+			.then_some(LoopSignal { fingerprint, repetitions })
+	}
+}
+
 #[cfg(test)]
 mod tests {
+	#[test]
+	fn cross_turn_trips_after_consecutive_equivalent_turns() {
+		let mut guard = CrossTurnLoopGuard::new(CrossTurnLimits::default());
+		let exchanges = vec!["read\0{\"path\":\"a\"}\0contents".to_string()];
+		assert!(guard.observe(false, &exchanges, 7, Some("tree1")).is_none());
+		assert!(guard.observe(false, &exchanges, 7, Some("tree1")).is_none());
+		let signal = guard
+			.observe(false, &exchanges, 7, Some("tree1"))
+			.expect("third equivalent turn trips");
+		assert_eq!(signal.repetitions, 3);
+	}
+
+	#[test]
+	fn cross_turn_resets_on_progress_epoch_tree_and_change() {
+		let mut guard = CrossTurnLoopGuard::new(CrossTurnLimits::default());
+		let exchanges = vec!["read\0{}\0x".to_string()];
+		assert!(guard.observe(false, &exchanges, 1, Some("t")).is_none());
+		assert!(guard.observe(true, &exchanges, 1, Some("t")).is_none(), "progress resets");
+		assert!(guard.observe(false, &exchanges, 1, Some("t")).is_none());
+		assert!(guard.observe(false, &exchanges, 2, Some("t")).is_none(), "new epoch resets");
+		assert!(guard.observe(false, &exchanges, 2, Some("t2")).is_none(), "new tree resets");
+		assert!(guard.observe(false, &exchanges, 2, Some("t2")).is_none());
+		let other = vec!["write\0{}\0y".to_string()];
+		assert!(guard.observe(false, &other, 2, Some("t2")).is_none(), "changed exchanges reset");
+		assert!(guard.observe(false, &[], 2, Some("t2")).is_none(), "empty exchanges reset");
+	}
 	use std::str;
 
 	use super::*;

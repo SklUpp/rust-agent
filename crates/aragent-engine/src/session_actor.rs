@@ -273,6 +273,16 @@ pub(crate) struct SessionActor {
 	/// compaction, and on rewind. Repeat-call detection compares it with
 	/// a lazy `GitPort::write_tree` OID to gate on an unchanged tree.
 	pub(crate) mutation_epoch: u32,
+	/// Cross-turn repetition detector (donor `CrossTurnLoopGuard`):
+	/// trips when equivalent tool cycles repeat across consecutive
+	/// committed turns without textual progress or mutation.
+	pub(crate) cross_turn_guard: crate::repetition::CrossTurnLoopGuard,
+	/// Set when the cross-turn guard trips; surfaced once as a
+	/// system warning on the next request, then cleared.
+	pub(crate) cross_turn_warning_pending: bool,
+	/// History length at current-turn start: turn exchanges for the
+	/// cross-turn guard are the entries appended after this index.
+	pub(crate) turn_start_history_len: usize,
 }
 
 impl SessionActor {
@@ -362,6 +372,11 @@ impl SessionActor {
 			turn_accounting: None,
 			current_step_index: 0,
 			mutation_epoch: 0,
+			cross_turn_guard: crate::repetition::CrossTurnLoopGuard::new(
+				crate::repetition::CrossTurnLimits::default(),
+			),
+			cross_turn_warning_pending: false,
+			turn_start_history_len: 0,
 		}
 	}
 
@@ -1369,6 +1384,33 @@ impl SessionActor {
 			stop_reason = %stop_reason,
 			has_error = error.is_some(),
 		);
+		if status != TurnStatus::Cancelled {
+			// Cross-turn loop surface (donor `SurfaceCommitted`): the
+			// call itself is never blocked; the next request carries
+			// the redirect warning once.
+			let exchanges = self.turn_tool_exchanges();
+			let textual_progress = self.turn_made_textual_progress();
+			let tree_oid = if !textual_progress && self.cross_turn_guard.is_candidate(&exchanges) {
+				// Lazy tree snapshot only on a repeat candidate.
+				self.git.write_tree(&self.session_id).await.ok()
+			} else {
+				None
+			};
+			if let Some(signal) = self.cross_turn_guard.observe(
+				textual_progress,
+				&exchanges,
+				self.mutation_epoch,
+				tree_oid.as_deref(),
+			) {
+				tracing::warn!(
+					ev = "loop.cross_turn_repetition",
+					turn_id = %turn_id,
+					repetitions = signal.repetitions,
+					fingerprint = signal.fingerprint,
+				);
+				self.cross_turn_warning_pending = true;
+			}
+		}
 		let summary = self.finish_turn_accounting(turn_id, status);
 		self
 			.append_event(EventKind::TurnFinished {
@@ -1377,6 +1419,35 @@ impl SessionActor {
 			})
 			.await
 			.map(|_| ())
+	}
+
+	/// This turn's tool exchanges (`name\0arguments\0result`) in
+	/// journal order, from history entries appended since turn start.
+	fn turn_tool_exchanges(&self) -> Vec<String> {
+		let start = self.turn_start_history_len.min(self.history.len());
+		let mut calls: HashMap<String, (String, String)> = HashMap::new();
+		let mut exchanges = Vec::new();
+		for entry in &self.history[start..] {
+			for call in &entry.message.tool_calls {
+				calls.insert(call.id.clone(), (call.name.clone(), call.arguments.to_string()));
+			}
+			if let Some(call_id) = &entry.message.tool_call_id {
+				let (name, arguments) = calls.get(call_id).cloned().unwrap_or_default();
+				exchanges.push(format!("{name}\u{0}{arguments}\u{0}{}", entry.message.text));
+			}
+		}
+		exchanges
+	}
+
+	/// Whether this turn produced visible assistant text (donor
+	/// `made_textual_progress`): any non-empty assistant entry since
+	/// turn start resets the cross-turn streak.
+	fn turn_made_textual_progress(&self) -> bool {
+		let start = self.turn_start_history_len.min(self.history.len());
+		self.history[start..].iter().any(|entry| {
+			entry.message.role == crate::domain::MessageRole::Assistant
+				&& !entry.message.text.trim().is_empty()
+		})
 	}
 
 	/// Journals every queued steer into history under the running turn
@@ -1600,6 +1671,7 @@ impl SessionActor {
 		cancel: CancelSignal,
 		shared_records: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
 	) -> Result<()> {
+		self.turn_start_history_len = self.history.len();
 		let mut state = TurnState::new(self.config.max_steps.max(1));
 		self.begin_turn_accounting(turn_id, user_seq);
 		tracing::info!(

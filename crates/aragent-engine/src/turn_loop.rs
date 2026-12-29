@@ -543,10 +543,16 @@ impl SessionActor {
 		thinking_level: Option<&str>,
 		max_output_tokens: Option<u64>,
 	) -> ModelRequest {
-		let system_messages: Vec<Message> = context_blocks
+		let mut system_messages: Vec<Message> = context_blocks
 			.iter()
 			.map(|block| Message::system(block.clone()))
 			.collect();
+		if self.cross_turn_warning_pending {
+			// Donor cross-turn surface: warn once on the first
+			// request after the streak trips, never block the call.
+			self.cross_turn_warning_pending = false;
+			system_messages.push(Message::system(TOOL_LOOP_REDIRECT));
+		}
 		// Sanitize-once gate is the caller's (`run_turn`): the stored
 		// entries are sanitized at open and re-sanitized in place only
 		// after a dirtying live append, so this build syncs the mirror
