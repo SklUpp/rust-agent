@@ -4,9 +4,9 @@
 //! managed-skills auto-inheritance): every ancestor of the workspace root
 //! contributing `<ancestor>/.omp/skills/**/SKILL.md` (closest first), then
 //! `<configDir>/skills/**/SKILL.md`. The scanner runs on the host and builds
-//! an engine [`SkillSnapshot`]; the engine receives the snapshot (never
-//! scans) and [`resolve_skill_uri`] enforces canonical containment with
-//! fixed, host-path-free errors.
+//! an engine [`SkillSnapshot`] carrying a [`FileSkillReader`]; the engine
+//! receives the snapshot (never scans), and [`resolve_skill_uri`] enforces
+//! containment with fixed, host-path-free errors.
 //!
 //! No `InternalUrlRouter` exists in this tree yet (the `xd://` write device
 //! is the only URL dispatch), so this module exposes [`resolve`] as the
@@ -14,51 +14,159 @@
 
 use std::{
 	fs,
-	path::{Path, PathBuf},
+	io::Read,
+	path::{Component, Path, PathBuf},
+	sync::Arc,
 };
 
 use aragent_engine::{
-	Result, Skill, SkillContent, SkillSnapshot, parse_skill_document, resolve_skill_uri,
+	ApiError, ErrorCode, Result, Skill, SkillContent, SkillReader, SkillSnapshot,
+	parse_skill_document, resolve_skill_uri,
 };
+use async_trait::async_trait;
 
 use crate::paths::{AbsPath, ContainedRoot};
 
-/// Max SKILL.md bytes materialized during the startup scan.
-/// Frontmatter lives at the head; anything
-/// larger is not a skill file this host will index.
-const MAX_SKILL_SCAN_BYTES: u64 = 256 * 1024;
+/// Max SKILL.md bytes materialized during the startup scan and lazily on
+/// `skill://` reads. Frontmatter lives at the head; anything larger is not a
+/// skill file this host will index or serve.
+const MAX_SKILL_BYTES: u64 = 256 * 1024;
+
+/// Host [`SkillReader`] for `skill://` bodies: reads one `SKILL.md` under the
+/// skill roots discovered by [`scan_skills`] with canonical + lexical
+/// containment, `O_NOFOLLOW` leaf opens, and a 256 KiB cap (plus one byte
+/// probe) on a blocking worker thread.
+#[derive(Debug, Clone)]
+pub struct FileSkillReader {
+	roots: Arc<[PathBuf]>,
+}
+
+impl FileSkillReader {
+	/// Build a reader contained to `roots` (the canonical skill directories
+	/// discovered by the scanner). Each existing root is canonicalized once;
+	/// missing roots are skipped because no entries can reference them.
+	#[must_use]
+	pub fn new(roots: impl IntoIterator<Item = PathBuf>) -> Self {
+		let mut canonical_roots: Vec<PathBuf> = Vec::new();
+		for root in roots {
+			if let Ok(canonical) = fs::canonicalize(&root)
+				&& !canonical_roots.contains(&canonical)
+			{
+				canonical_roots.push(canonical);
+			}
+		}
+		Self { roots: canonical_roots.into() }
+	}
+
+	fn read_sync(&self, path: &Path) -> Result<Vec<u8>> {
+		if !path.is_absolute()
+			|| path.file_name().and_then(|name| name.to_str()) != Some("SKILL.md")
+			|| path
+				.components()
+				.any(|component| matches!(component, Component::ParentDir))
+		{
+			return Err(ApiError::invalid_request("invalid skill path"));
+		}
+		if !self.roots.iter().any(|root| path.starts_with(root)) {
+			return Err(ApiError::invalid_request("skill path escapes the skills root"));
+		}
+		let canonical = fs::canonicalize(path).map_err(|error| match error.kind() {
+			std::io::ErrorKind::NotFound => ApiError::new(ErrorCode::NotFound, "skill not found"),
+			_ => ApiError::internal("cannot read skill"),
+		})?;
+		if !self.roots.iter().any(|root| canonical.starts_with(root)) {
+			return Err(ApiError::invalid_request("skill path escapes the skills root"));
+		}
+		let file = open_skill_file(path).map_err(|error| match error.kind() {
+			std::io::ErrorKind::NotFound => ApiError::new(ErrorCode::NotFound, "skill not found"),
+			_ => ApiError::internal("cannot read skill"),
+		})?;
+		let metadata = file
+			.metadata()
+			.map_err(|_| ApiError::internal("cannot read skill"))?;
+		if !metadata.file_type().is_file() {
+			return Err(ApiError::invalid_request("skill is not a file"));
+		}
+		if metadata.len() > MAX_SKILL_BYTES {
+			return Err(ApiError::invalid_request("skill is too large"));
+		}
+		let mut bytes = Vec::new();
+		let mut limited = file.take(MAX_SKILL_BYTES + 1);
+		limited
+			.read_to_end(&mut bytes)
+			.map_err(|_| ApiError::internal("cannot read skill"))?;
+		if bytes.len() as u64 > MAX_SKILL_BYTES {
+			return Err(ApiError::invalid_request("skill is too large"));
+		}
+		Ok(bytes)
+	}
+}
+
+#[cfg(unix)]
+fn open_skill_file(path: &Path) -> std::io::Result<fs::File> {
+	use std::os::unix::fs::OpenOptionsExt;
+
+	fs::OpenOptions::new()
+		.read(true)
+		.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+		.open(path)
+}
+
+#[cfg(not(unix))]
+fn open_skill_file(_path: &Path) -> std::io::Result<fs::File> {
+	Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "skill reads require unix"))
+}
+
+#[async_trait]
+impl SkillReader for FileSkillReader {
+	async fn read_skill(&self, path: &Path) -> Result<Vec<u8>> {
+		let reader = self.clone();
+		let path = path.to_path_buf();
+		tokio::task::spawn_blocking(move || reader.read_sync(&path))
+			.await
+			.map_err(|_| ApiError::internal("cannot read skill"))?
+	}
+}
 
 /// Scan the two contracted skill roots for `workspace_root` and an optional
-/// host config dir. Missing directories are skipped silently.
+/// host config dir. Missing directories are skipped silently. The returned
+/// snapshot carries a [`FileSkillReader`] contained to the scanned skill
+/// directories.
 #[must_use]
 pub fn scan_skills(workspace_root: &Path, config_dir: Option<&Path>) -> SkillSnapshot {
 	let mut entries: Vec<Skill> = Vec::new();
+	let mut roots: Vec<PathBuf> = Vec::new();
 	if let Ok(workspace) = fs::canonicalize(workspace_root) {
 		let mut current = Some(workspace.as_path());
 		while let Some(dir) = current {
-			scan_root(&dir.join(".omp").join("skills"), &mut entries);
+			if let Some(root) = scan_root(&dir.join(".omp").join("skills"), &mut entries) {
+				roots.push(root);
+			}
 			current = dir.parent();
 		}
 	}
 	if let Some(config_dir) = config_dir
 		&& let Ok(config) = fs::canonicalize(config_dir)
 	{
-		scan_root(&config.join("skills"), &mut entries);
+		if let Some(root) = scan_root(&config.join("skills"), &mut entries) {
+			roots.push(root);
+		}
 	}
-	SkillSnapshot::from_entries(entries)
+	SkillSnapshot::from_entries(entries).with_reader(Arc::new(FileSkillReader::new(roots)))
 }
 
-/// Resolve one `skill://<name>` (or bare name) URI against a snapshot.
-/// Canonical containment and fixed error strings live in
-/// [`aragent_engine::resolve_skill_uri`]; this wrapper is the single
-/// registration point for a future internal-URL router.
-pub fn resolve(snapshot: &SkillSnapshot, uri: &str) -> Result<SkillContent> {
-	resolve_skill_uri(snapshot, uri)
+/// Resolve one `skill://<name>` (or bare name) URI against a snapshot using
+/// the [`FileSkillReader`] attached by [`scan_skills`]. Canonical containment
+/// and fixed error strings live in [`aragent_engine::resolve_skill_uri`]; this
+/// wrapper is the single registration point for a future internal-URL router.
+pub async fn resolve(snapshot: &SkillSnapshot, uri: &str) -> Result<SkillContent> {
+	let reader = snapshot.reader();
+	resolve_skill_uri(snapshot, uri, reader.as_ref()).await
 }
 
-fn scan_root(root: &Path, out: &mut Vec<Skill>) {
+fn scan_root(root: &Path, out: &mut Vec<Skill>) -> Option<PathBuf> {
 	let Ok(contained) = ContainedRoot::new(root) else {
-		return;
+		return None;
 	};
 	let canonical_root = contained.root().to_path_buf();
 	// Iterative walk; relative paths are re-resolved through ContainedRoot so
@@ -116,7 +224,7 @@ fn scan_root(root: &Path, out: &mut Vec<Skill>) {
 			// Bounded read: frontmatter parsing
 			// needs only the head; cap by metadata length instead of
 			// materializing a hostile multi-hundred-MiB SKILL.md.
-			if metadata.len() > MAX_SKILL_SCAN_BYTES {
+			if metadata.len() > MAX_SKILL_BYTES {
 				continue;
 			}
 			let Ok(content) = fs::read_to_string(&canonical) else {
@@ -146,6 +254,7 @@ fn scan_root(root: &Path, out: &mut Vec<Skill>) {
 			});
 		}
 	}
+	Some(canonical_root)
 }
 
 #[cfg(test)]
@@ -173,8 +282,8 @@ mod tests {
 		fs::write(path, body).expect("skill file");
 	}
 
-	#[test]
-	fn scans_two_roots_nested_and_hidden_skills() {
+	#[tokio::test]
+	async fn scans_two_roots_nested_and_hidden_skills() {
 		let dir = temp_dir();
 		let workspace = dir.join("workspace");
 		let config = dir.join("config");
@@ -232,14 +341,26 @@ mod tests {
 		assert!(index.contains("deploy"));
 		assert!(!index.contains("secret"), "hidden excluded from prompt index: {index}");
 
-		let content = resolve(&snapshot, "skill://deploy").expect("resolve deploy");
+		let content = resolve(&snapshot, "skill://deploy")
+			.await
+			.expect("resolve deploy");
 		assert_eq!(content.body, "Run deploy.");
-		let hidden = resolve(&snapshot, "skill://secret").expect("hidden reachable via skill://");
+		let hidden = resolve(&snapshot, "skill://secret")
+			.await
+			.expect("hidden reachable via skill://");
 		assert_eq!(hidden.body, "Hidden body.");
-		let nested = resolve(&snapshot, "skill://nested").expect("nested resolve");
+		let nested = resolve(&snapshot, "skill://nested")
+			.await
+			.expect("nested resolve");
 		assert_eq!(nested.body, "Nested body.");
+		let global = resolve(&snapshot, "skill://global")
+			.await
+			.expect("config skill resolve");
+		assert_eq!(global.body, "Config body.");
 
-		let error = resolve(&snapshot, "skill://missing").expect_err("missing skill");
+		let error = resolve(&snapshot, "skill://missing")
+			.await
+			.expect_err("missing skill");
 		assert_eq!(error.message, "skill not found");
 		assert!(!error.message.contains(dir.to_string_lossy().as_ref()));
 		let _ = fs::remove_dir_all(&dir);
@@ -265,6 +386,80 @@ mod tests {
 
 		let missing = scan_skills(&dir.join("does-not-exist"), Some(&dir.join("no-config")));
 		assert!(missing.is_empty());
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn file_skill_reader_rejects_escapes_symlinks_and_oversize() {
+		let dir = temp_dir();
+		let skills = dir.join("skills");
+		fs::create_dir_all(&skills).expect("skills root");
+		let root = fs::canonicalize(&skills).expect("canonical skills");
+		let skill_dir = root.join("deploy");
+		fs::create_dir_all(&skill_dir).expect("skill dir");
+		let path = skill_dir.join("SKILL.md");
+		fs::write(&path, "---\nname: deploy\n---\nBody.\n").expect("write skill");
+		let reader = FileSkillReader::new([root.clone()]);
+
+		let bytes = reader.read_skill(&path).await.expect("read skill");
+		assert_eq!(String::from_utf8(bytes).expect("utf8"), "---\nname: deploy\n---\nBody.\n");
+
+		// A `..` path is rejected lexically before any read.
+		let traversal = root
+			.join("deploy")
+			.join("..")
+			.join("deploy")
+			.join("SKILL.md");
+		let error = reader.read_skill(&traversal).await.expect_err("traversal");
+		assert_eq!(error.code, ErrorCode::InvalidRequest);
+
+		// A symlink leaf pointing inside the root is still rejected by
+		// O_NOFOLLOW rather than followed.
+		let real = skill_dir.join("SKILL.real");
+		fs::rename(&path, &real).expect("move real");
+		let linked = skill_dir.join("SKILL.md");
+		std::os::unix::fs::symlink(&real, &linked).expect("leaf symlink");
+		let error = reader.read_skill(&linked).await.expect_err("symlink leaf");
+		assert_eq!(error.message, "cannot read skill");
+
+		// A symlink resolving outside the root fails containment.
+		let root2 = dir.join("skills2");
+		let deploy2 = root2.join("deploy");
+		fs::create_dir_all(&deploy2).expect("second skill dir");
+		let root2 = fs::canonicalize(&root2).expect("canonical second root");
+		let deploy2 = root2.join("deploy");
+		let outside = dir.join("outside.md");
+		fs::write(&outside, "secret").expect("outside");
+		let outside_link = deploy2.join("SKILL.md");
+		std::os::unix::fs::symlink(&outside, &outside_link).expect("outside symlink");
+		let reader2 = FileSkillReader::new([root2]);
+		let error = reader2
+			.read_skill(&outside_link)
+			.await
+			.expect_err("outside symlink");
+		assert_eq!(error.message, "skill path escapes the skills root");
+		assert!(!error.message.contains(dir.to_string_lossy().as_ref()));
+
+		// Oversized files abort before materializing the whole file.
+		let huge_dir = root.join("huge");
+		fs::create_dir_all(&huge_dir).expect("huge dir");
+		let huge_path = huge_dir.join("SKILL.md");
+		fs::write(&huge_path, vec![b'x'; MAX_SKILL_BYTES as usize + 1]).expect("huge");
+		let error = reader.read_skill(&huge_path).await.expect_err("oversize");
+		assert_eq!(error.message, "skill is too large");
+
+		// Non-regular targets are rejected after open.
+		let dir_skill = root.join("dirskill").join("SKILL.md");
+		fs::create_dir_all(&dir_skill).expect("dir as skill");
+		let error = reader.read_skill(&dir_skill).await.expect_err("directory");
+		assert_eq!(error.message, "skill is not a file");
+
+		// Missing targets report not found without host paths.
+		let missing = root.join("missing").join("SKILL.md");
+		let error = reader.read_skill(&missing).await.expect_err("missing");
+		assert_eq!(error.message, "skill not found");
+		assert!(!error.message.contains(dir.to_string_lossy().as_ref()));
+
 		let _ = fs::remove_dir_all(&dir);
 	}
 }

@@ -11,7 +11,7 @@
 use std::{
 	cmp::Ordering,
 	collections::HashMap,
-	path::Path,
+	path::{Component, Path, PathBuf},
 	sync::{Arc, Mutex},
 };
 
@@ -476,22 +476,30 @@ fn merge_seen_lines(snapshot: &mut Snapshot, lines: Option<&[u32]>) {
 	}
 }
 
-/// Canonicalize a path into the stable key the store uses: symlink-resolved
-/// absolute path, falling back to the resolved parent plus file name, then to
-/// the input. Non-existent paths (creates) still land on one stable key.
+/// Lexically normalize a path into the stable key the store uses: collapses
+/// `.` and `..` components without touching the filesystem, so existing and
+/// not-yet-created paths (creates) share one key. No symlink resolution is
+/// performed here: hosts must pass one stable spelling of the workspace root,
+/// and a symlinked root keeps its logical path rather than its physical one.
 pub fn canonical_key(path: &Path) -> String {
-	if let Ok(resolved) = std::fs::canonicalize(path) {
-		return resolved.to_string_lossy().into_owned();
-	}
-	if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
-		if let Ok(resolved_parent) = std::fs::canonicalize(parent) {
-			return resolved_parent.join(name).to_string_lossy().into_owned();
+	let mut normalized = PathBuf::new();
+	for component in path.components() {
+		match component {
+			Component::CurDir => {},
+			Component::ParentDir => {
+				if normalized.file_name().is_some() {
+					normalized.pop();
+				} else if !normalized.has_root() {
+					normalized.push(component.as_os_str());
+				}
+			},
+			_ => normalized.push(component.as_os_str()),
 		}
 	}
-	path.to_string_lossy().into_owned()
+	normalized.to_string_lossy().into_owned()
 }
 
-/// Stable snapshot-store key for a workspace-relative `path`: the canonical
+/// Stable snapshot-store key for a workspace-relative `path`: the normalized
 /// key of the workspace root joined with `path`. Hosts without a filesystem
 /// root (in-memory/test workspaces) fall back to `path` unchanged.
 pub fn snapshot_key(workspace: Option<&Path>, path: &str) -> String {

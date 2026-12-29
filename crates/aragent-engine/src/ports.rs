@@ -1882,6 +1882,42 @@ impl ArtifactStore for UnavailableArtifactStore {
 	}
 }
 
+/// Reads one skill body (`SKILL.md`) on behalf of the engine's `skill://`
+/// resolver. The engine owns parsing, frontmatter stripping, and the index;
+/// the host owns every filesystem touch. `path` is the host path recorded on
+/// the discovered [`crate::skills::Skill`] entry (canonical at scan time).
+///
+/// Implementations MUST:
+/// - keep the read contained under the skill roots they were configured with
+///   (canonicalize the root once and verify the canonical target stays under it
+///   before reading; reject lexical `..` escapes);
+/// - open the leaf with `O_NOFOLLOW` (never follow a symlink swapped in after
+///   discovery) and accept only regular files;
+/// - refuse files larger than 256 KiB (read at most 256 KiB + 1 byte and abort
+///   before materializing an unbounded buffer).
+///
+/// Errors must be fixed, host-path-free strings: a missing/unreadable target
+/// reports [`ErrorCode::NotFound`] ("skill not found") or
+/// [`ErrorCode::Internal`] ("cannot read skill"); a rejected containment or
+/// file-type check reports [`ErrorCode::InvalidRequest`].
+#[async_trait]
+pub trait SkillReader: Send + Sync {
+	async fn read_skill(&self, path: &Path) -> Result<Vec<u8>>;
+}
+
+/// Default skill reader for hosts (and tests) with no file-backed skills:
+/// every read reports [`ErrorCode::NotFound`] ("skill not found") without
+/// touching the filesystem.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnavailableSkillReader;
+
+#[async_trait]
+impl SkillReader for UnavailableSkillReader {
+	async fn read_skill(&self, _path: &Path) -> Result<Vec<u8>> {
+		Err(ApiError::new(ErrorCode::NotFound, "skill not found"))
+	}
+}
+
 /// Everything one workspace needs to run a session actor: the canonical
 /// `workspace_id` written into the session header, plus the host ports
 /// rooted at that workspace. `eval_kernel`, `git`, `artifact_store`, and

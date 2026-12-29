@@ -27,8 +27,8 @@ use async_trait::async_trait;
 use crate::{
 	domain::{ApiError, Result},
 	ports::{
-		ArtifactStore, CancelSignal, LineRange, MAX_INLINE_ARTIFACT_BYTES, merge_line_ranges,
-		parse_line_ranges,
+		ArtifactStore, CancelSignal, LineRange, MAX_INLINE_ARTIFACT_BYTES, SkillReader,
+		merge_line_ranges, parse_line_ranges,
 	},
 };
 
@@ -506,15 +506,35 @@ fn validate_artifact_id(url: &InternalUrl) -> Result<&str> {
 /// Built-in `skill://<name>` handler (reviewer F2): resolves against the
 /// host-supplied snapshot handle shared with the actor, so a refreshed
 /// scan becomes visible without reopening the session. Skill bodies are
-/// immutable within a snapshot generation; selectors are line ranges.
+/// read through the host [`SkillReader`] carried by the snapshot (defaulting
+/// to [`UnavailableSkillReader`](crate::ports::UnavailableSkillReader) when
+/// the host attached none), or the explicit reader from
+/// [`SkillUrlHandler::with_reader`]. Skill bodies are immutable within a
+/// snapshot generation; selectors are line ranges.
 pub struct SkillUrlHandler {
-	snapshot: Arc<std::sync::RwLock<crate::skills::SkillSnapshot>>,
+	snapshot:        Arc<std::sync::RwLock<crate::skills::SkillSnapshot>>,
+	reader:          Arc<dyn SkillReader>,
+	explicit_reader: bool,
 }
 
 impl SkillUrlHandler {
 	#[must_use]
 	pub fn new(snapshot: Arc<std::sync::RwLock<crate::skills::SkillSnapshot>>) -> Self {
-		Self { snapshot }
+		let reader = snapshot
+			.read()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.reader();
+		Self { snapshot, reader, explicit_reader: false }
+	}
+
+	/// Build with an explicit host reader, overriding any reader attached to
+	/// the snapshot (including one swapped in by a later refresh).
+	#[must_use]
+	pub fn with_reader(
+		snapshot: Arc<std::sync::RwLock<crate::skills::SkillSnapshot>>,
+		reader: Arc<dyn SkillReader>,
+	) -> Self {
+		Self { snapshot, reader, explicit_reader: true }
 	}
 }
 
@@ -543,7 +563,12 @@ impl InternalUrlHandler for SkillUrlHandler {
 			.read()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.clone();
-		let content = crate::skills::resolve_skill_uri(&snapshot, &url.href)?;
+		let reader: Arc<dyn SkillReader> = if self.explicit_reader {
+			Arc::clone(&self.reader)
+		} else {
+			snapshot.reader()
+		};
+		let content = crate::skills::resolve_skill_uri(&snapshot, &url.href, reader.as_ref()).await?;
 		Ok(InternalResource {
 			url:          url.href.clone(),
 			content:      content.body,

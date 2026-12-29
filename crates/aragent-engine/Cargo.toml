@@ -16,7 +16,7 @@ similar.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
-pi-ast = { path = "../pi-ast", default-features = false, features = ["core-grammars"] }
+pi-ast = { path = "../pi-ast", default-features = false, features = ["android-grammars"] }
 xxhash-rust.workspace = true
 
 [lints]
