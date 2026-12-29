@@ -112,6 +112,9 @@ data class ModelUsage(
     @SerialName("input_tokens") val inputTokens: Long? = null,
     @SerialName("output_tokens") val outputTokens: Long? = null,
     @SerialName("cache_read_tokens") val cacheReadTokens: Long? = null,
+    // Legacy-journal carrier only: parsers fold cache writes into
+    // `input_tokens` and never set this; legacy `.jsonl` folds still
+    // read it into `input_tokens` for backward compatibility.
     @SerialName("cache_write_tokens") val cacheWriteTokens: Long? = null,
     @SerialName("reasoning_tokens") val reasoningTokens: Long? = null,
     // Engine-measured time from stream start to the first delta of this
@@ -143,13 +146,13 @@ data class SessionStats(
     @SerialName("tokens_in") val tokensIn: Long? = null,
     @SerialName("tokens_out") val tokensOut: Long? = null,
     @SerialName("cache_read_tokens") val cacheReadTokens: Long? = null,
-    @SerialName("cache_write_tokens") val cacheWriteTokens: Long? = null,
     @SerialName("reasoning_tokens") val reasoningTokens: Long? = null,
-    // Input + output + cache-read + cache-write across the session
-    // (OMP TS session-stats `totalTokens` = Σ `usage.totalTokens`,
+    // Input + output + cache-read across the session, where cache-write
+    // counts are already folded into input (two-counter invariant:
+    // total_prompt = input + cache-read; OMP TS session-stats
+    // `totalTokens` = Σ `usage.totalTokens`,
     // omp-work/packages/coding-agent/src/session/session-stats.ts:96-119).
     // Reasoning is a subset of output and never added separately.
-    // The status-line surface keeps its own formula (in+out+W).
     @SerialName("total_tokens") val totalTokens: Long? = null,
     // Provider-reported cost summed over requests that reported one;
     // `None` when no provider reported cost (never priced locally).
@@ -335,7 +338,8 @@ sealed class AgentEvent {
         val reasoning: String = "",
         val usage: ModelUsage? = null,
         val model: String? = null,
-        val context: ContextUsage? = null
+        val context: ContextUsage? = null,
+        @SerialName("step_index") val stepIndex: Int = 0
     ) : AgentEvent()
 
     @Serializable
@@ -358,7 +362,8 @@ sealed class AgentEvent {
         val name: String,
         val arguments: JsonElement = JsonNull,
         @SerialName("args_summary") val argsSummary: String = "",
-        val ts: Long? = null
+        val ts: Long? = null,
+        @SerialName("step_index") val stepIndex: Int = 0
     ) : AgentEvent()
 
     @Serializable
@@ -395,7 +400,8 @@ sealed class AgentEvent {
         @SerialName("edit_context_before") val editContextBefore: String? = null,
         @SerialName("edit_context_after") val editContextAfter: String? = null,
         val details: JsonElement? = null,
-        @SerialName("duration_ms") val durationMs: Long? = null
+        @SerialName("duration_ms") val durationMs: Long? = null,
+        @SerialName("step_index") val stepIndex: Int = 0
     ) : AgentEvent()
 
     @Serializable
@@ -429,7 +435,8 @@ sealed class AgentEvent {
         @SerialName("turn_id") val turnId: String,
         val status: TurnStatus,
         val error: ApiError? = null,
-        val reason: String? = null
+        val reason: String? = null,
+        val summary: TurnSummary? = null
     ) : AgentEvent()
 
     @Serializable

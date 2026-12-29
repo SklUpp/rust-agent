@@ -2731,6 +2731,7 @@ mod tests {
 					}),
 					model:      Some("m1".to_string()),
 					synthetic:  true,
+					step_index: 0,
 				},
 			}),
 			event(3, EventKind::AssistantMessage {
@@ -2746,6 +2747,7 @@ mod tests {
 					}),
 					model:      Some("m1".to_string()),
 					synthetic:  false,
+					step_index: 0,
 				},
 			}),
 		];
@@ -2784,6 +2786,7 @@ mod tests {
 					usage:      Some(ModelUsage { input_tokens: Some(3), ..Default::default() }),
 					model:      Some("m1".to_string()),
 					synthetic:  false,
+					step_index: 0,
 				},
 			}),
 			event(3, EventKind::ContextCompacted {
