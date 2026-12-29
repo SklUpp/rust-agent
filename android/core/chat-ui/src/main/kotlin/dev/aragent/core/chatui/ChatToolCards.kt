@@ -763,23 +763,15 @@ private fun FullTextDialog(
     val pairLines: Pair<List<String>?, List<String>?>? = pair?.let {
         it.first.takeIf { lines -> lines.isNotEmpty() } to it.second.takeIf { lines -> lines.isNotEmpty() }
     }
-    val localizedTabs = if (pair != null && tabs != null) {
-        listOf(
-            tabs[0].copy(label = stringResource(R.string.tool_input)),
-            tabs[1].copy(label = stringResource(R.string.tool_output)),
-        )
-    } else {
-        tabs
-    }
+    // Tabs exist only for file lists (multi read/edit/write/grep).
+    // An input/output pair is two sections in one body, split by a
+    // divider — never tabs.
+    val fileTabs = if (pair != null) null else tabs
     FullScreenDialog(
-        title = if (pair != null) {
-            title
-        } else {
-            localizedTabs?.getOrNull(activeTab)?.title?.takeIf { it.isNotBlank() } ?: title
-        },
+        title = fileTabs?.getOrNull(activeTab)?.title?.takeIf { it.isNotBlank() } ?: title,
         wrapTitle = true,
         showHeaderDivider = false,
-        subtitle = fullTextTabPosition(activeTab, localizedTabs?.size ?: 0).takeIf { it.isNotEmpty() },
+        subtitle = null,
         closeDescription = stringResource(R.string.tool_close_full_view),
         onDismiss = onDismiss,
         headerActions = {
@@ -815,7 +807,7 @@ private fun FullTextDialog(
             }
         },
     ) {
-        if (stackedPair && pairLines != null) {
+        if (pairLines != null) {
             val pairHScroll = rememberScrollState()
             val density2 = LocalDensity.current
             val spacingPair = LocalAragentSpacingTokens.current
@@ -882,14 +874,7 @@ private fun FullTextDialog(
                         }
                         if (pairLines.first != null && pairLines.second != null) {
                             item(key = "pair-divider") {
-                                Column {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(spacingPair.md),
-                                    )
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                             }
                         }
                         pairLines.second?.let { outputLines ->
@@ -908,9 +893,9 @@ private fun FullTextDialog(
                     }
                 }
             }
-        } else if (localizedTabs != null) {
+        } else if (fileTabs != null) {
             FullTextTabStrip(
-                tabs = localizedTabs,
+                tabs = fileTabs,
                 active = activeTab,
                 onSelect = { activeTab = it },
             )
@@ -918,7 +903,7 @@ private fun FullTextDialog(
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50),
             )
         }
-        val showMarkdownBody = markdown && pair == null && !(stackedPair && pairLines != null)
+        val showMarkdownBody = markdown && pair == null && pairLines == null
         if (showMarkdownBody) {
             Box(
                 modifier = Modifier.weight(1f).fillMaxWidth()
@@ -930,7 +915,7 @@ private fun FullTextDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-        } else if (!(stackedPair && pairLines != null) && activeLines != null) {
+        } else if (pairLines == null && activeLines != null) {
             Box(
                 modifier = Modifier.weight(1f).fillMaxWidth()
                     .then(
@@ -974,7 +959,7 @@ private fun FullTextDialog(
                     }
                 }
             }
-        } else if (!(stackedPair && pairLines != null)) {
+        } else if (pairLines == null) {
             Box(
                 modifier = Modifier.weight(1f).fillMaxWidth()
                     .then(
