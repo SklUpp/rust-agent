@@ -48,6 +48,10 @@ use regex::Regex;
 /// closed.
 const MAX_DEPTH: usize = 8;
 
+/// Maximum shell command size in bytes inspected before parsing. Commands
+/// longer than this fail closed to [`PolicyDecision::Prompt`].
+pub const MAX_POLICY_COMMAND_BYTES: usize = 64 * 1024;
+
 /// Approval strength. Ordering encodes the precedence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PolicyDecision {
@@ -362,6 +366,10 @@ impl BashPolicy {
 		if command.trim().is_empty() {
 			return verdict;
 		}
+		if command.len() > MAX_POLICY_COMMAND_BYTES {
+			verdict.raise(PolicyDecision::Prompt, "bash policy: command exceeds the size limit");
+			return verdict;
+		}
 
 		if self
 			.interceptor
@@ -554,13 +562,28 @@ impl BashPolicy {
 
 /// One inspected simple command.
 #[derive(Debug, Clone, Default)]
-struct Segment {
+pub struct Segment {
 	argv: Vec<String>,
 	text: String,
 }
 
+impl Segment {
+	/// Effective argv words with shell quoting resolved.
+	#[must_use]
+	pub fn argv(&self) -> &[String] {
+		&self.argv
+	}
+
+	/// Original source text of the simple command.
+	#[must_use]
+	pub fn text(&self) -> &str {
+		&self.text
+	}
+}
+
+/// Read-only result of parsing and walking a command line's shell AST.
 #[derive(Debug, Default)]
-struct Inspection {
+pub struct Inspection {
 	segments:      Vec<Segment>,
 	substitutions: Vec<String>,
 	/// Heredoc bodies executed by a shell (`sh <<EOF`), evaluated as scripts.
@@ -574,6 +597,20 @@ struct Inspection {
 }
 
 impl Inspection {
+	/// Inspected simple commands, including those nested in subshells,
+	/// command substitutions, and shell heredoc scripts.
+	#[must_use]
+	pub fn segments(&self) -> &[Segment] {
+		&self.segments
+	}
+
+	/// Unquoted output-redirection targets, including redirects attached to
+	/// compound commands, extended tests, and nested commands.
+	#[must_use]
+	pub fn redirects(&self) -> &[String] {
+		&self.redirects
+	}
+
 	fn walk_program(&mut self, program: &Program) {
 		for complete in &program.complete_commands {
 			self.walk_list(complete);
@@ -798,6 +835,39 @@ impl Inspection {
 			None => self.opaque = true,
 		}
 	}
+
+	/// Walk the program, then recursively parse and walk command
+	/// substitutions and executed heredoc scripts up to [`MAX_DEPTH`].
+	fn walk_program_recursive(&mut self, program: &Program, depth: usize) -> Option<()> {
+		if depth >= MAX_DEPTH {
+			return None;
+		}
+		self.walk_program(program);
+		let substitutions = std::mem::take(&mut self.substitutions);
+		let scripts = std::mem::take(&mut self.scripts);
+		for body in substitutions.into_iter().chain(scripts) {
+			let nested = parse_program(&body)?;
+			self.walk_program_recursive(&nested, depth + 1)?;
+		}
+		Some(())
+	}
+}
+
+/// Parse and inspect `command` with the shell AST walker.
+///
+/// Returns `None` when `command` exceeds [`MAX_POLICY_COMMAND_BYTES`] or fails
+/// to parse, matching the policy's fail-closed path. [`Inspection::segments`]
+/// and [`Inspection::redirects`] cover subshells, command substitutions,
+/// heredoc scripts, and extended-test redirects.
+#[must_use]
+pub fn inspect(command: &str) -> Option<Inspection> {
+	if command.len() > MAX_POLICY_COMMAND_BYTES {
+		return None;
+	}
+	let program = parse_program(command)?;
+	let mut inspection = Inspection::default();
+	inspection.walk_program_recursive(&program, 0)?;
+	Some(inspection)
 }
 
 struct RawRule {
@@ -895,6 +965,9 @@ fn redirect_target_decision(target: &str) -> Option<(PolicyDecision, &'static st
 }
 
 fn parse_program(command: &str) -> Option<Program> {
+	if command.len() > MAX_POLICY_COMMAND_BYTES {
+		return None;
+	}
 	let options = ParserOptions::default();
 	let mut parser = Parser::new(std::io::Cursor::new(command.as_bytes()), &options);
 	parser.parse_program().ok()
@@ -1845,5 +1918,41 @@ mod tests {
 		assert!(prefix_rule("env FOO=1 sh -c true", &["sh", "-c"]));
 		assert!(!prefix_rule("sh -c true", &["sh", "-x"]));
 		assert!(!prefix_rule("cat file", &["definitely-not-a-real-program"]));
+	}
+
+	#[test]
+	fn oversized_commands_fail_closed_without_panicking() {
+		let policy = BashPolicy::default();
+		let oversized = format!("echo {}", "a".repeat(MAX_POLICY_COMMAND_BYTES));
+		assert!(oversized.len() > MAX_POLICY_COMMAND_BYTES);
+		assert_eq!(policy.evaluate(&oversized).decision, PolicyDecision::Prompt);
+		assert!(inspect(&oversized).is_none());
+		// A command exactly at the cap still parses normally.
+		let at_cap = format!("echo {}", "a".repeat(MAX_POLICY_COMMAND_BYTES - 5));
+		assert_eq!(at_cap.len(), MAX_POLICY_COMMAND_BYTES);
+		assert_eq!(policy.evaluate(&at_cap).decision, PolicyDecision::Allow);
+	}
+
+	#[test]
+	fn inspect_exposes_nested_segments_and_redirects() {
+		let inspection =
+			inspect("(echo sub) && echo $(git push -f origin main) && [[ x ]] > deny.toml")
+				.expect("valid command");
+		assert!(inspection.segments().iter().any(|segment| {
+			segment.argv().len() >= 2 && segment.argv()[0] == "git" && segment.argv()[1] == "push"
+		}));
+		assert!(
+			inspection
+				.redirects()
+				.iter()
+				.any(|target| target == "deny.toml")
+		);
+		let heredoc = inspect("sh <<EOF\ngit reset --hard\nEOF").expect("valid heredoc");
+		assert!(heredoc.segments().iter().any(|segment| {
+			segment
+				.argv()
+				.first()
+				.is_some_and(|program| program == "git")
+		}));
 	}
 }

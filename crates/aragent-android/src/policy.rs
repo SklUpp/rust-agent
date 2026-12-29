@@ -4,7 +4,7 @@
 use aragent_engine::{
 	CallSubject, ParsedArgs, Policy, PolicyAction, ToolPolicy, is_protected_path, protected_write,
 };
-use pi_shell::policy::{BashPolicy, PolicyDecision};
+use pi_shell::policy::{BashPolicy, PolicyDecision, inspect};
 use serde_json::Value;
 
 /// Wraps the tool approval matrix so `bash` commands are also vetted by the
@@ -234,80 +234,6 @@ impl Policy for BashAwarePolicy {
 	}
 }
 
-/// Split a shell command into per-command token segments (`;`, `&&`,
-/// `||`, `|`, single `&`, and newlines separate outside quotes; quote
-/// state is tracked and quotes are stripped per token). Deliberately
-/// shallow — policy scanning only, never execution.
-fn shell_segments(command: &str) -> Vec<Vec<String>> {
-	let mut segments: Vec<Vec<String>> = Vec::new();
-	let mut segment: Vec<String> = Vec::new();
-	let mut token = String::new();
-	let mut quote: Option<char> = None;
-	let mut chars = command.chars().peekable();
-	fn flush_token(segment: &mut Vec<String>, token: &mut String) {
-		if !token.is_empty() {
-			segment.push(std::mem::take(token));
-		}
-	}
-	fn flush_segment(
-		segments: &mut Vec<Vec<String>>,
-		segment: &mut Vec<String>,
-		token: &mut String,
-	) {
-		flush_token(segment, token);
-		if !segment.is_empty() {
-			segments.push(std::mem::take(segment));
-		}
-	}
-	while let Some(ch) = chars.next() {
-		if let Some(active) = quote {
-			match ch {
-				'\\' if active == '"' => {
-					if let Some(escaped) = chars.next()
-						&& escaped != '\n'
-					{
-						token.push(escaped);
-					}
-				},
-				quote_char if quote_char == active => quote = None,
-				other => token.push(other),
-			}
-			continue;
-		}
-		match ch {
-			'\'' | '"' => quote = Some(ch),
-			'\\' => {
-				// Backslash-newline is a line continuation: real
-				// shells delete both chars, so wrapped commands
-				// (`git push origin main \`⏎`--force`) keep their
-				// tokens instead of gluing `\n` into one.
-				if let Some(escaped) = chars.next()
-					&& escaped != '\n'
-				{
-					token.push(escaped);
-				}
-			},
-			'\n' | ';' => flush_segment(&mut segments, &mut segment, &mut token),
-			'&' => {
-				if chars.peek() == Some(&'&') {
-					chars.next();
-				}
-				flush_segment(&mut segments, &mut segment, &mut token);
-			},
-			'|' => {
-				if chars.peek() == Some(&'|') {
-					chars.next();
-				}
-				flush_segment(&mut segments, &mut segment, &mut token);
-			},
-			other if other.is_whitespace() => flush_token(&mut segment, &mut token),
-			other => token.push(other),
-		}
-	}
-	flush_segment(&mut segments, &mut segment, &mut token);
-	segments
-}
-
 /// True when a ref name is `main`, `HEAD`, or `refs/heads/main`.
 fn is_main_ref(name: &str) -> bool {
 	matches!(name, "main" | "HEAD" | "refs/heads/main")
@@ -400,21 +326,23 @@ fn git_subcommand(segment: &[String], mut index: usize) -> Option<(&str, usize)>
 /// `main`/`HEAD`/`refs/heads/main` segment is Deny before the
 /// pi-shell tiers; a force-push elsewhere is Ask.
 fn bash_git_action(command: &str) -> Option<PolicyAction> {
+	let inspection = inspect(command)?;
 	let mut action = None;
-	for segment in shell_segments(command) {
-		for start in 0..segment.len() {
-			if segment[start].rsplit('/').next() != Some("git") {
+	for segment in inspection.segments() {
+		let argv = segment.argv();
+		for start in 0..argv.len() {
+			if argv[start].rsplit('/').next() != Some("git") {
 				continue;
 			}
-			let Some((subcommand, at)) = git_subcommand(&segment, start + 1) else {
+			let Some((subcommand, at)) = git_subcommand(argv, start + 1) else {
 				continue;
 			};
 			let found = match subcommand {
-				"reset" => segment[at + 1..]
+				"reset" => argv[at + 1..]
 					.iter()
 					.any(|token| token == "--hard")
 					.then_some(PolicyAction::Deny),
-				"push" => forced_push_action(&segment[at + 1..]),
+				"push" => forced_push_action(&argv[at + 1..]),
 				_ => None,
 			};
 			if let Some(found) = found {
@@ -438,31 +366,20 @@ fn shell_token_is_protected(token: &str) -> bool {
 /// copy/move-style commands (plus `dd of=`, `sed -i`). Reads
 /// (`cat .github/workflows/ci.yml`) stay unprotected.
 fn bash_protected_write(command: &str) -> bool {
-	let segments = shell_segments(command);
-	for segment in &segments {
+	let Some(inspection) = inspect(command) else {
+		return false;
+	};
+	if inspection
+		.redirects()
+		.iter()
+		.any(|target| shell_token_is_protected(target))
+	{
+		return true;
+	}
+	for segment in inspection.segments() {
 		let mut writey = false;
 		let mut saw_sed = false;
-		let mut prev_redirect = false;
-		for token in segment {
-			// Attached redirects: `>file`, `>>file`, `2>file`, and
-			// mid-token `word>file` (target after the first `>`).
-			if token.contains('>') {
-				let rest = token.trim_start_matches(|c: char| c == '>' || c.is_ascii_digit());
-				if shell_token_is_protected(rest) {
-					return true;
-				}
-				if let Some(idx) = token.find('>')
-					&& shell_token_is_protected(&token[idx + 1..])
-				{
-					return true;
-				}
-				prev_redirect = rest.is_empty() || token.ends_with('>');
-				continue;
-			}
-			if prev_redirect && shell_token_is_protected(token) {
-				return true;
-			}
-			prev_redirect = token == ">" || token == ">>" || token.ends_with('>');
+		for token in segment.argv() {
 			if matches!(
 				token.as_str(),
 				"cp" | "mv" | "rm" | "unlink" | "install" | "tee" | "rsync" | "ln" | "dd" | "truncate"
@@ -472,13 +389,13 @@ fn bash_protected_write(command: &str) -> bool {
 			if token == "sed" {
 				saw_sed = true;
 			}
-			if saw_sed && (token == "-i" || token.starts_with("-i")) {
+			if saw_sed && token.starts_with("-i") {
 				writey = true;
 			}
-			if let Some(target) = token.strip_prefix("of=") {
-				if shell_token_is_protected(target) {
-					return true;
-				}
+			if let Some(target) = token.strip_prefix("of=")
+				&& shell_token_is_protected(target)
+			{
+				return true;
 			}
 			if writey && shell_token_is_protected(token) {
 				return true;
@@ -1625,6 +1542,40 @@ mod tests {
 			PolicyAction::Deny,
 			"quoted echo must not hit the bash git scan Deny"
 		);
+	}
+
+	#[test]
+	fn bash_rails_use_ast_segments_and_fail_closed_on_oversize() {
+		use pi_shell::policy::MAX_POLICY_COMMAND_BYTES;
+
+		let allow = policy(config_with("bash", PolicyAction::Allow));
+		for command in [
+			"$(git push -f origin main)",
+			"echo $(git push -f origin main)",
+			"(git push -f origin main)",
+			"git -C/repo push --force origin main",
+			"env git push --force origin main",
+			"command git push --force origin main",
+			"FOO=1 git push --force origin main",
+		] {
+			assert_eq!(
+				allow.evaluate("bash", &json!({ "command": command })),
+				PolicyAction::Deny,
+				"{command}"
+			);
+		}
+		for command in ["[[ x ]] > deny.toml", "env git push --force"] {
+			assert_eq!(
+				allow.evaluate("bash", &json!({ "command": command })),
+				PolicyAction::Ask,
+				"{command}"
+			);
+		}
+		// A >64 KiB command fails closed at the pi-shell pre-parse cap
+		// instead of panicking or allowing.
+		let oversized = format!("echo {}", "a".repeat(MAX_POLICY_COMMAND_BYTES));
+		assert!(oversized.len() > MAX_POLICY_COMMAND_BYTES);
+		assert_eq!(allow.evaluate("bash", &json!({ "command": oversized })), PolicyAction::Ask);
 	}
 
 	#[test]
