@@ -1234,11 +1234,12 @@ mod parser_tests {
 		assert!(chunk.is_done);
 		assert!(chunk.usage.is_some());
 		let chunk = parse_completion_json(
-			br#"{"choices":[{"message":{"content":[{"text":"a"}],"tool_calls":[{"id":"c1","function":{"name":"read","arguments":{"p":1}}}]},"finish_reason":"tool_calls"}]}"#,
+			br#"{"choices":[{"message":{"content":[{"text":"a"}],"tool_calls":[{"id":"c1","function":{"name":"read","arguments":{"p":1},"extra_content":{"google":{"thought_signature":"sig-9"}}}]}},"finish_reason":"tool_calls"}]}"#,
 		)
 		.expect("chunk");
 		assert_eq!(chunk.content.as_deref(), Some("a"));
 		assert_eq!(chunk.tool_call_deltas[0].arguments_object, Some(json!({"p": 1})));
+		assert_eq!(chunk.tool_call_deltas[0].thought_signature.as_deref(), Some("sig-9"));
 		assert_eq!(
 			parse_completion_json(br#"{"choices":null}"#)
 				.expect_err("error")

@@ -240,15 +240,28 @@ mod tests {
 		let mut accumulator = StreamAccumulator::default();
 		accumulator
 			.push(
-				parse(r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"write","arguments":"{}"},"extra_content":{"google":{"thought_signature":"sig-123"}}}]}}]}"#),
+				parse(r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"write","arguments":"{}"},"extra_content":{"google":{"thought_signature":"sig-1"}}}]}}]}"#),
 				&delta,
 			)
 			.expect("tool");
+		// Last non-empty signature wins; an empty one must not clear it.
+		accumulator
+			.push(
+				parse(r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"extra_content":{"google":{"thought_signature":"sig-2"}}}]}}]}"#),
+				&delta,
+			)
+			.expect("sig");
+		accumulator
+			.push(
+				parse(r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"extra_content":{"google":{"thought_signature":""}}}]}}]}"#),
+				&delta,
+			)
+			.expect("empty sig");
 		accumulator
 			.push(parse("data: [DONE]"), &delta)
 			.expect("done");
 		let response = accumulator.finish().expect("response");
-		assert_eq!(response.tool_calls[0].thought_signature.as_deref(), Some("sig-123"));
+		assert_eq!(response.tool_calls[0].thought_signature.as_deref(), Some("sig-2"));
 	}
 
 	#[test]
