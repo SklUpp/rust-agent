@@ -6,11 +6,11 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::{
 	args::{ensure_only_keys, optional_str, required_nonempty_str, truncate_text},
-	domain::{ApiError, ErrorCode, Result},
+	domain::{ApiError, ErrorCode, ModelUsage, Result, TurnStatus},
 	ports::{
 		ArtifactStore, AskPort, CancelSignal, EvalKernelPort, FileSearch, GitPort, InternalUrlRouter,
 		MemoryPort, SessionSearchPort, Shell, Tool, ToolConcurrency, ToolContext, ToolExecution,
-		ToolProgress, WebFetchPort, WebSearchPort, Workspace, is_cancelled,
+		ToolProgress, WebFetchPort, WebSearchPort, Workspace, is_cancelled, wait_cancelled,
 	},
 };
 
@@ -32,31 +32,13 @@ pub enum AgentRole {
 }
 
 /// Read-only context-gathering subset: no writes, shell, or eval.
-const EXPLORER_TOOL_NAMES: &[&str] = &[
-	"read",
-	"find",
-	"glob",
-	"grep",
-	"ast_grep",
-	"web_search",
-	"web_fetch",
-	"think",
-	"session_search",
-];
+/// Includes `git` (diff/log/show), `recall`, and `session_search`.
+const EXPLORER_TOOL_NAMES: &[&str] =
+	&["read", "glob", "grep", "ast_grep", "find", "git", "recall", "session_search"];
 
-/// Read-only subset plus `git` (diff/log/show) for code review.
-const REVIEWER_TOOL_NAMES: &[&str] = &[
-	"read",
-	"find",
-	"glob",
-	"grep",
-	"ast_grep",
-	"git",
-	"think",
-	"web_search",
-	"web_fetch",
-	"session_search",
-];
+/// Reviewer shares the read-only subset (`git` supplies diff/log/show);
+/// only the role prompt differs.
+const REVIEWER_TOOL_NAMES: &[&str] = EXPLORER_TOOL_NAMES;
 
 impl AgentRole {
 	/// Parse the model-facing `agent_type` parameter. `main` is
@@ -152,42 +134,97 @@ pub struct SubagentRequest {
 	pub permit:            OwnedSemaphorePermit,
 }
 
-/// Host seam that runs one isolated child session turn and returns its
-/// final assistant text. Implemented by `AppHost`; tests can inject a
-/// stub.
-#[async_trait]
-pub trait SubagentSpawner: Send + Sync {
-	async fn spawn(&self, request: SubagentRequest) -> Result<String>;
+/// Result of one isolated child session turn returned by a spawner.
+#[derive(Debug, Clone)]
+pub struct SubagentOutcome {
+	pub status:       TurnStatus,
+	pub error:        Option<ApiError>,
+	/// Final assistant text for a completed turn.
+	pub text:         String,
+	/// Best-effort latest assistant text captured when the turn did not
+	/// complete (streamed deltas or the last completed assistant reply).
+	pub partial_text: String,
+	/// Summed child model usage for the whole child turn.
+	pub usage:        Option<ModelUsage>,
 }
 
-/// Cancel-safe subagent concurrency gate. Overflow is rejected
-/// immediately (no queue): the `task` call fails with a structured
-/// error instead of piling up child actors on low-RAM devices.
+/// Host seam that runs one isolated child session turn and returns its
+/// outcome. Implemented by `AppHost`; tests can inject a stub.
+#[async_trait]
+pub trait SubagentSpawner: Send + Sync {
+	async fn spawn(&self, request: SubagentRequest) -> Result<SubagentOutcome>;
+}
+
+/// How a `task` spawn behaves when every subagent slot is occupied.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SubagentSemaphorePolicy {
+	/// Low-RAM Android: fail the spawn immediately with `Unavailable`.
+	#[default]
+	Reject,
+	/// Normal hosts: wait for a slot; cancellation while queued aborts
+	/// without leaking a permit.
+	Queue,
+}
+
+/// Cancel-safe subagent concurrency gate honoring the host's
+/// [`SubagentSemaphorePolicy`].
 pub struct SubagentSemaphore {
 	permits: Arc<Semaphore>,
 	max:     usize,
+	policy:  SubagentSemaphorePolicy,
 }
 
 impl SubagentSemaphore {
 	#[must_use]
 	pub fn new(max: usize) -> Self {
+		Self::with_policy(max, SubagentSemaphorePolicy::Reject)
+	}
+
+	#[must_use]
+	pub fn with_policy(max: usize, policy: SubagentSemaphorePolicy) -> Self {
 		let max = max.max(1);
-		Self { permits: Arc::new(Semaphore::new(max)), max }
+		Self { permits: Arc::new(Semaphore::new(max)), max, policy }
+	}
+
+	fn overflow_error(&self) -> ApiError {
+		ApiError::new(
+			ErrorCode::Unavailable,
+			format!(
+				"subagent concurrency limit reached (max {}); retry after a running subagent finishes",
+				self.max
+			),
+		)
 	}
 
 	/// Try to claim one slot without waiting; rejects when all slots
 	/// are occupied.
 	pub fn try_acquire(&self) -> Result<OwnedSemaphorePermit> {
-		Arc::clone(&self.permits).try_acquire_owned().map_err(|_| {
-			ApiError::new(
-				ErrorCode::Unavailable,
-				format!(
-					"subagent concurrency limit reached (max {}); retry after a running subagent \
-					 finishes",
-					self.max
-				),
-			)
-		})
+		Arc::clone(&self.permits)
+			.try_acquire_owned()
+			.map_err(|_| self.overflow_error())
+	}
+
+	/// Acquire one slot under the host policy. `Queue` waits for a
+	/// running subagent to finish, honoring `cancel` while queued
+	/// (dropping the acquire future removes the waiter, so no permit
+	/// leaks).
+	pub async fn acquire(&self, cancel: &CancelSignal) -> Result<OwnedSemaphorePermit> {
+		match self.policy {
+			SubagentSemaphorePolicy::Reject => self.try_acquire(),
+			SubagentSemaphorePolicy::Queue => {
+				if is_cancelled(cancel) {
+					return Err(ApiError::cancelled());
+				}
+				let mut cancel = cancel.clone();
+				let acquire = Arc::clone(&self.permits).acquire_owned();
+				tokio::pin!(acquire);
+				tokio::select! {
+					biased;
+					_ = wait_cancelled(&mut cancel) => Err(ApiError::cancelled()),
+					permit = &mut acquire => permit.map_err(|_| self.overflow_error()),
+				}
+			},
+		}
 	}
 }
 
@@ -266,9 +303,10 @@ impl TaskTool {
 		if self.depth >= self.max_depth {
 			return Err(ApiError::invalid_request(depth_limit_message(self.max_depth)));
 		}
-		// Reject-on-overflow: the permit travels into the spawner's
-		// detached supervisor and is released after child cleanup.
-		let permit = self.semaphore.try_acquire()?;
+		// The permit travels into the spawner's detached supervisor and
+		// is released after child cleanup; Reject fails fast, Queue waits
+		// cancellably.
+		let permit = self.semaphore.acquire(&ctx.cancel).await?;
 		let child_depth = self.depth.saturating_add(1);
 		let allowed_tools = role.allowed_tool_names(child_depth, self.max_depth);
 		let child_task = allowed_tools.iter().any(|name| name == "task").then(|| {
@@ -306,9 +344,33 @@ impl TaskTool {
 			},
 			permit,
 		};
-		let report = self.spawner.spawn(request).await?;
-		let (text, truncated) = truncate_text(&report, ctx.limits.max_output_bytes);
-		Ok(ToolExecution::success(text, truncated))
+		let outcome = self.spawner.spawn(request).await?;
+		let usage = outcome.usage;
+		let (content, truncated) = match outcome.status {
+			TurnStatus::Completed => truncate_text(&outcome.text, ctx.limits.max_output_bytes),
+			TurnStatus::Cancelled | TurnStatus::Failed => {
+				if outcome.partial_text.trim().is_empty() {
+					let error = match outcome.status {
+						TurnStatus::Cancelled => ApiError::cancelled(),
+						_ => outcome
+							.error
+							.unwrap_or_else(|| ApiError::internal("subagent turn failed")),
+					};
+					return Err(error);
+				}
+				let reason = outcome
+					.error
+					.map(|error| error.message)
+					.filter(|message| !message.trim().is_empty())
+					.unwrap_or_else(|| match outcome.status {
+						TurnStatus::Cancelled => "cancelled".to_string(),
+						_ => "failed".to_string(),
+					});
+				let envelope = format!("[subagent incomplete: {reason}] {}", outcome.partial_text);
+				truncate_text(&envelope, ctx.limits.max_output_bytes)
+			},
+		};
+		Ok(ToolExecution::success(content, truncated).with_usage(usage))
 	}
 }
 
@@ -319,8 +381,8 @@ impl Tool for TaskTool {
 
 	fn description(&self) -> &str {
 		"Spawn a read-only subagent in a fresh context and return its final report. `explorer` is \
-		 the fast search/read role; `reviewer` adds git diff/log/show for code review. Read-only; \
-		 use only for self-contained research or review work."
+		 the fast search/read role; `reviewer` is the critical review role with the same read-only + \
+		 git subset. Read-only; use only for self-contained research or review work."
 	}
 
 	fn schema(&self) -> Value {
@@ -330,7 +392,7 @@ impl Tool for TaskTool {
 				"agent_type": {
 					"type": "string",
 					"enum": ["explorer", "reviewer"],
-					"description": "Subagent role: explorer (fast read-only search/read) or reviewer (read-only + git diff)"
+					"description": "Subagent role: explorer (fast read-only search/read) or reviewer (critical review, same read-only + git subset)"
 				},
 				"prompt": {
 					"type": "string",
@@ -384,11 +446,11 @@ mod tests {
 	use tokio::sync::watch;
 
 	use super::{
-		AgentRole, MAX_SPAWN_DEPTH, SubagentRequest, SubagentSemaphore, SubagentSpawner, TaskTool,
-		depth_limit_message,
+		AgentRole, MAX_SPAWN_DEPTH, SubagentOutcome, SubagentRequest, SubagentSemaphore,
+		SubagentSemaphorePolicy, SubagentSpawner, TaskTool, depth_limit_message,
 	};
 	use crate::{
-		domain::{ApiError, ErrorCode, Result},
+		domain::{ApiError, ErrorCode, Result, TurnStatus},
 		ports::{
 			AstGrepOutput, CancelSignal, FileSearch, GlobOutput, GrepOutput, GrepRequest, Tool,
 			ToolContext, ToolLimits, Workspace,
@@ -457,8 +519,17 @@ mod tests {
 
 	#[async_trait::async_trait]
 	impl SubagentSpawner for UnusedSpawner {
-		async fn spawn(&self, _request: SubagentRequest) -> Result<String> {
+		async fn spawn(&self, _request: SubagentRequest) -> Result<SubagentOutcome> {
 			Err(ApiError::internal("spawner should not be called"))
+		}
+	}
+
+	struct FixedSpawner(SubagentOutcome);
+
+	#[async_trait::async_trait]
+	impl SubagentSpawner for FixedSpawner {
+		async fn spawn(&self, _request: SubagentRequest) -> Result<SubagentOutcome> {
+			Ok(self.0.clone())
 		}
 	}
 
@@ -469,6 +540,28 @@ mod tests {
 			Arc::new(UnusedSpawner),
 			Arc::new(SubagentSemaphore::new(1)),
 		)
+	}
+
+	#[test]
+	fn role_subsets_match_spec_exactly() {
+		let expected: Vec<String> =
+			["read", "glob", "grep", "ast_grep", "find", "git", "recall", "session_search"]
+				.iter()
+				.map(|name| (*name).to_string())
+				.collect();
+		for role in [AgentRole::Explorer, AgentRole::Reviewer] {
+			let at_limit = role.allowed_tool_names(MAX_SPAWN_DEPTH, MAX_SPAWN_DEPTH);
+			assert_eq!(at_limit, expected, "{role:?} subset");
+			for excluded in ["web_search", "web_fetch", "think", "write", "bash", "eval"] {
+				assert!(
+					!at_limit.iter().any(|name| name == excluded),
+					"{role:?} must not include {excluded}: {at_limit:?}"
+				);
+			}
+			let mut below_limit = role.allowed_tool_names(MAX_SPAWN_DEPTH - 1, MAX_SPAWN_DEPTH);
+			assert_eq!(below_limit.pop().as_deref(), Some("task"));
+			assert_eq!(below_limit, expected, "{role:?} subset below depth limit");
+		}
 	}
 
 	#[test]
@@ -542,6 +635,107 @@ mod tests {
 			.expect_err("released slot reaches the spawner stub");
 		assert_eq!(error.code, ErrorCode::Internal);
 		assert_eq!(error.message, "spawner should not be called");
+	}
+
+	#[tokio::test]
+	async fn queue_policy_waits_for_slot_then_runs() {
+		let semaphore = Arc::new(SubagentSemaphore::with_policy(1, SubagentSemaphorePolicy::Queue));
+		let (_tx, rx) = watch::channel(false);
+		let held = semaphore.acquire(&rx).await.expect("first slot");
+		let second_semaphore = Arc::clone(&semaphore);
+		let second_cancel = rx.clone();
+		let waiter = tokio::spawn(async move { second_semaphore.acquire(&second_cancel).await });
+		tokio::task::yield_now().await;
+		assert!(!waiter.is_finished(), "second acquire must wait while first holds the slot");
+		drop(held);
+		let permit = waiter
+			.await
+			.expect("join")
+			.expect("second slot after release");
+		drop(permit);
+	}
+
+	#[tokio::test]
+	async fn queue_policy_cancel_while_queued_errors_without_leak() {
+		let semaphore = Arc::new(SubagentSemaphore::with_policy(1, SubagentSemaphorePolicy::Queue));
+		let (_hold_tx, hold_rx) = watch::channel(false);
+		let held = semaphore.acquire(&hold_rx).await.expect("first slot");
+		let (cancel_tx, cancel_rx) = watch::channel(false);
+		let second_semaphore = Arc::clone(&semaphore);
+		let waiter = tokio::spawn(async move { second_semaphore.acquire(&cancel_rx).await });
+		tokio::task::yield_now().await;
+		assert!(!waiter.is_finished(), "second acquire waits while first holds the slot");
+		cancel_tx.send(true).expect("send cancel");
+		let error = waiter
+			.await
+			.expect("join")
+			.expect_err("queued acquire cancelled");
+		assert_eq!(error.code, ErrorCode::Cancelled);
+		drop(held);
+		let (_tx, rx) = watch::channel(false);
+		let permit = semaphore
+			.acquire(&rx)
+			.await
+			.expect("permit returned after cancel");
+		drop(permit);
+	}
+
+	#[tokio::test]
+	async fn incomplete_outcome_maps_to_salvage_envelope_or_error() {
+		let partial = SubagentOutcome {
+			status:       TurnStatus::Cancelled,
+			error:        None,
+			text:         String::new(),
+			partial_text: "partial findings".to_string(),
+			usage:        None,
+		};
+		let tool = TaskTool::new(
+			0,
+			MAX_SPAWN_DEPTH,
+			Arc::new(FixedSpawner(partial)),
+			Arc::new(SubagentSemaphore::new(1)),
+		);
+		let (_cancel_tx, cancel_rx) = watch::channel(false);
+		let ctx = ToolContext::new(
+			Arc::new(StubWorkspace),
+			Arc::new(StubFileSearch),
+			cancel_rx,
+			ToolLimits::new(1024, 4096),
+		);
+		let execution = tool
+			.execute(&ctx, json!({"agent_type": "explorer", "prompt": "stall"}))
+			.await
+			.expect("salvage envelope");
+		assert!(execution.ok);
+		assert_eq!(
+			execution.content.as_deref(),
+			Some("[subagent incomplete: cancelled] partial findings")
+		);
+		let empty = SubagentOutcome {
+			status:       TurnStatus::Cancelled,
+			error:        None,
+			text:         String::new(),
+			partial_text: String::new(),
+			usage:        None,
+		};
+		let tool = TaskTool::new(
+			0,
+			MAX_SPAWN_DEPTH,
+			Arc::new(FixedSpawner(empty)),
+			Arc::new(SubagentSemaphore::new(1)),
+		);
+		let (_cancel_tx_empty, cancel_rx_empty) = watch::channel(false);
+		let ctx = ToolContext::new(
+			Arc::new(StubWorkspace),
+			Arc::new(StubFileSearch),
+			cancel_rx_empty,
+			ToolLimits::new(1024, 4096),
+		);
+		let error = tool
+			.execute(&ctx, json!({"agent_type": "explorer", "prompt": "stall"}))
+			.await
+			.expect_err("empty partial stays a cancelled error");
+		assert_eq!(error.code, ErrorCode::Cancelled);
 	}
 
 	#[test]

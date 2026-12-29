@@ -5242,13 +5242,21 @@ fn subagent_step(response: ModelResponse) -> ScriptStep {
 	ScriptStep::Deltas { deltas: Vec::new(), response }
 }
 
-fn subagent_config(max_concurrent_subagents: usize) -> EngineConfig {
+fn subagent_config_with_policy(
+	max_concurrent_subagents: usize,
+	subagent_semaphore_policy: SubagentSemaphorePolicy,
+) -> EngineConfig {
 	EngineConfig {
 		system_prompt: String::new(),
 		fast_model: Some("child-m".to_string()),
 		max_concurrent_subagents,
+		subagent_semaphore_policy,
 		..EngineConfig::default()
 	}
+}
+
+fn subagent_config(max_concurrent_subagents: usize) -> EngineConfig {
+	subagent_config_with_policy(max_concurrent_subagents, SubagentSemaphorePolicy::Reject)
 }
 
 fn subagent_host(
@@ -5283,22 +5291,6 @@ async fn wait_for_model_requests(recorded: &Arc<Mutex<Vec<RecordedRequest>>>, co
 	panic!("timed out waiting for {count} model requests");
 }
 
-async fn wait_for_subagent_cleanup(store: &MemorySessionLog) {
-	for _ in 0..600 {
-		let live = store
-			.sessions
-			.lock()
-			.expect("sessions")
-			.keys()
-			.any(|id| crate::app_host::is_subagent_session_id(id));
-		if !live {
-			return;
-		}
-		tokio::time::sleep(Duration::from_millis(5)).await;
-	}
-	panic!("timed out waiting for subagent cleanup");
-}
-
 fn subagent_lifecycle(store: &MemorySessionLog) -> (Vec<String>, Vec<String>) {
 	let created = store
 		.created
@@ -5329,15 +5321,6 @@ fn recorded_contains(recorded: &[RecordedRequest], needle: &str) -> bool {
 	})
 }
 
-fn subagent_created_workspaces(store: &MemorySessionLog) -> Vec<String> {
-	let workspaces = store.created_workspace.lock().expect("created_workspace");
-	workspaces
-		.iter()
-		.filter(|(id, _)| crate::app_host::is_subagent_session_id(id))
-		.map(|(_, workspace)| workspace.clone())
-		.collect()
-}
-
 fn listed_session_ids(value: &Value) -> Vec<String> {
 	value["sessions"]
 		.as_array()
@@ -5348,7 +5331,7 @@ fn listed_session_ids(value: &Value) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn app_host_task_completed_spawn_returns_text_and_deletes_child_session() {
+async fn app_host_task_completed_spawn_returns_text_without_shared_store_journal() {
 	let sink_events = Arc::new(Mutex::new(Vec::new()));
 	let store = Arc::new(MemorySessionLog::default());
 	let script = vec![
@@ -5364,7 +5347,6 @@ async fn app_host_task_completed_spawn_returns_text_and_deletes_child_session() 
 		subagent_host(Arc::clone(&store), Arc::clone(&sink_events), script, subagent_config(4));
 	let session_id = create_and_prompt(&host, "go", "m").await;
 	wait_for_completed(&sink_events, 1).await;
-	wait_for_subagent_cleanup(&store).await;
 	let events = stored_events(&store, &session_id);
 	let result = events
 		.iter()
@@ -5376,8 +5358,8 @@ async fn app_host_task_completed_spawn_returns_text_and_deletes_child_session() 
 	assert!(result.ok, "{result:?}");
 	assert_eq!(result.content.as_deref(), Some("child report"));
 	let (created, deleted) = subagent_lifecycle(&store);
-	assert_eq!(created.len(), 1, "one child session created");
-	assert_eq!(deleted, created, "child session deleted after completion");
+	assert!(created.is_empty(), "child journal never enters shared store: {created:?}");
+	assert!(deleted.is_empty(), "child cleanup never touches shared store: {deleted:?}");
 	let listed = host.execute("session.list", json!({})).await.expect("list");
 	assert_eq!(listed_session_ids(&listed), vec![session_id.clone()]);
 	let recorded = recorded.lock().expect("recorded");
@@ -5389,7 +5371,7 @@ async fn app_host_task_completed_spawn_returns_text_and_deletes_child_session() 
 }
 
 #[tokio::test]
-async fn app_host_task_parent_cancel_cancels_child_and_deletes_session() {
+async fn app_host_task_parent_cancel_cancels_child_without_shared_store_journal() {
 	let sink_events = Arc::new(Mutex::new(Vec::new()));
 	let store = Arc::new(MemorySessionLog::default());
 	let script = vec![
@@ -5405,29 +5387,31 @@ async fn app_host_task_parent_cancel_cancels_child_and_deletes_session() {
 		subagent_host(Arc::clone(&store), Arc::clone(&sink_events), script, subagent_config(4));
 	let session_id = create_and_prompt(&host, "go", "m").await;
 	wait_for_model_requests(&recorded, 2).await;
-	let (created, _) = subagent_lifecycle(&store);
-	assert_eq!(created.len(), 1, "child session created before cancel");
-	let child_id = created[0].clone();
 	let listed = host.execute("session.list", json!({})).await.expect("list");
 	assert_eq!(listed_session_ids(&listed), vec![session_id.clone()]);
-	let open_error = host
-		.execute("session.open", json!({"session_id": child_id}))
-		.await
-		.expect_err("ephemeral child session cannot be opened");
-	assert_eq!(open_error.code, ErrorCode::NotFound);
 	assert_eq!(
 		store.sessions.lock().expect("sessions").len(),
-		2,
-		"child journal still present while running"
+		1,
+		"child journal lives in memory, not the shared store"
 	);
+	let (created, deleted) = subagent_lifecycle(&store);
+	assert!(created.is_empty(), "child never enters shared store: {created:?}");
+	assert!(deleted.is_empty(), "child cleanup never touches shared store: {deleted:?}");
 	host
 		.execute("turn.cancel", json!({"session_id": session_id}))
 		.await
 		.expect("cancel");
 	wait_for_terminal(&sink_events, 1).await;
-	wait_for_subagent_cleanup(&store).await;
-	let (created, deleted) = subagent_lifecycle(&store);
-	assert_eq!(deleted, created, "cancelled child session is still deleted");
+	let events = stored_events(&store, &session_id);
+	let result = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::ToolResult { data, .. } if data.name.as_deref() == Some("task") => Some(data),
+			_ => None,
+		})
+		.expect("task result journaled on cancel");
+	assert!(!result.ok, "no partial text stays an error result: {result:?}");
+	assert_eq!(result.error.as_ref().map(|error| error.code), Some(ErrorCode::Cancelled));
 	let listed = host.execute("session.list", json!({})).await.expect("list");
 	assert_eq!(listed_session_ids(&listed), vec![session_id.clone()]);
 	host.shutdown().await;
@@ -5455,7 +5439,6 @@ async fn app_host_task_nested_spawn_at_cap_rejects_without_deadlock() {
 		subagent_host(Arc::clone(&store), Arc::clone(&sink_events), script, subagent_config(1));
 	let session_id = create_and_prompt(&host, "go", "m").await;
 	wait_for_completed(&sink_events, 1).await;
-	wait_for_subagent_cleanup(&store).await;
 	let events = stored_events(&store, &session_id);
 	let result = events
 		.iter()
@@ -5474,8 +5457,8 @@ async fn app_host_task_nested_spawn_at_cap_rejects_without_deadlock() {
 	);
 	drop(recorded);
 	let (created, deleted) = subagent_lifecycle(&store);
-	assert_eq!(created.len(), 1, "only outer child created");
-	assert_eq!(deleted, created);
+	assert!(created.is_empty(), "child session stays out of shared store: {created:?}");
+	assert!(deleted.is_empty(), "child cleanup stays out of shared store: {deleted:?}");
 	host.shutdown().await;
 }
 
@@ -5514,7 +5497,6 @@ async fn app_host_task_child_uses_parent_workspace_bundle_ports() {
 		.await
 		.expect("prompt");
 	wait_for_completed(&sink_events, 1).await;
-	wait_for_subagent_cleanup(&store).await;
 	let recorded = recorded.lock().expect("recorded");
 	assert_eq!(recorded.len(), 4, "parent, child taskcall, child read step, parent final");
 	assert!(
@@ -5523,12 +5505,145 @@ async fn app_host_task_child_uses_parent_workspace_bundle_ports() {
 	);
 	drop(recorded);
 	let (created_ids, deleted) = subagent_lifecycle(&store);
-	assert_eq!(deleted, created_ids);
-	assert_eq!(
-		subagent_created_workspaces(&store),
-		vec!["/ws/b".to_string()],
-		"child session header is created in parent workspace B"
-	);
+	assert!(created_ids.is_empty(), "child session stays out of shared store");
+	assert!(deleted.is_empty(), "child cleanup stays out of shared store");
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_host_task_child_usage_sums_into_parent_turn_summary() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let child_usage = ModelUsage {
+		input_tokens: Some(11),
+		output_tokens: Some(33),
+		cache_read_tokens: Some(22),
+		..ModelUsage::default()
+	};
+	let parent_usage = ModelUsage {
+		input_tokens: Some(7),
+		output_tokens: Some(5),
+		cache_read_tokens: Some(3),
+		..ModelUsage::default()
+	};
+	let script = vec![
+		subagent_step(subagent_tool_response(
+			"c1",
+			"task",
+			json!({"agent_type": "explorer", "prompt": "gather facts"}),
+		)),
+		subagent_step(scripted_response("child report", Some(child_usage))),
+		subagent_step(scripted_response("parent done", Some(parent_usage))),
+	];
+	let (host, _recorded) =
+		subagent_host(Arc::clone(&store), Arc::clone(&sink_events), script, subagent_config(4));
+	let session_id = create_and_prompt(&host, "go", "m").await;
+	wait_for_completed(&sink_events, 1).await;
+	let events = stored_events(&store, &session_id);
+	let summary = events
+		.iter()
+		.rev()
+		.find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => data.summary.clone(),
+			_ => None,
+		})
+		.expect("finished turn summary");
+	let usage = summary.usage.expect("turn summary usage");
+	assert_eq!(usage.input_tokens, Some(18), "parent + child input tokens: {usage:?}");
+	assert_eq!(usage.cache_read_tokens, Some(25), "parent + child cache_read: {usage:?}");
+	assert_eq!(usage.output_tokens, Some(38), "parent + child output: {usage:?}");
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_host_task_queue_policy_waits_for_cap_and_runs_both() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let parent_calls = ModelResponse {
+		text:          String::new(),
+		tool_calls:    vec![
+			ToolCall {
+				id:        "c1".to_string(),
+				name:      "task".to_string(),
+				arguments: json!({"agent_type": "explorer", "prompt": "first"}),
+			},
+			ToolCall {
+				id:        "c2".to_string(),
+				name:      "task".to_string(),
+				arguments: json!({"agent_type": "explorer", "prompt": "second"}),
+			},
+		],
+		reasoning:     String::new(),
+		usage:         None,
+		finish_reason: Some("tool_calls".to_string()),
+	};
+	let script = vec![
+		subagent_step(parent_calls),
+		subagent_step(text_response("child one")),
+		subagent_step(text_response("child two")),
+		subagent_step(text_response("parent done")),
+	];
+	let config = subagent_config_with_policy(1, SubagentSemaphorePolicy::Queue);
+	let (host, recorded) =
+		subagent_host(Arc::clone(&store), Arc::clone(&sink_events), script, config);
+	let session_id = create_and_prompt(&host, "go", "m").await;
+	wait_for_completed(&sink_events, 1).await;
+	let events = stored_events(&store, &session_id);
+	let results: Vec<&ToolResultData> = events
+		.iter()
+		.filter_map(|event| match &event.kind {
+			EventKind::ToolResult { data, .. } if data.name.as_deref() == Some("task") => Some(data),
+			_ => None,
+		})
+		.collect();
+	assert_eq!(results.len(), 2, "both task calls produced results");
+	assert!(results.iter().all(|result| result.ok), "queued spawns succeeded: {results:?}");
+	let contents: Vec<&str> = results
+		.iter()
+		.filter_map(|result| result.content.as_deref())
+		.collect();
+	assert!(contents.contains(&"child one"), "first child ran: {contents:?}");
+	assert!(contents.contains(&"child two"), "queued child ran after release: {contents:?}");
+	let recorded = recorded.lock().expect("recorded");
+	assert_eq!(recorded.len(), 4, "parent toolcall, two serialized child turns, parent final");
+	drop(recorded);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_host_task_parent_cancel_salvages_partial_child_deltas() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let script = vec![
+		subagent_step(subagent_tool_response(
+			"c1",
+			"task",
+			json!({"agent_type": "explorer", "prompt": "stall"}),
+		)),
+		ScriptStep::DeltasThenStall {
+			deltas: vec![ModelDelta::Text("partial findings".to_string())],
+		},
+		subagent_step(text_response("canceled")),
+	];
+	let (host, recorded) =
+		subagent_host(Arc::clone(&store), Arc::clone(&sink_events), script, subagent_config(4));
+	let session_id = create_and_prompt(&host, "go", "m").await;
+	wait_for_model_requests(&recorded, 2).await;
+	host
+		.execute("turn.cancel", json!({"session_id": session_id}))
+		.await
+		.expect("cancel");
+	wait_for_terminal(&sink_events, 1).await;
+	let events = stored_events(&store, &session_id);
+	let result = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::ToolResult { data, .. } if data.name.as_deref() == Some("task") => Some(data),
+			_ => None,
+		})
+		.expect("task result journaled on cancel");
+	assert!(result.ok, "salvage envelope is an ok result: {result:?}");
+	assert_eq!(result.content.as_deref(), Some("[subagent incomplete: cancelled] partial findings"));
 	host.shutdown().await;
 }
 

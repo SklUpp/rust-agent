@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::domain::{
 	ApiError, ErrorCode, EventKind, JournalEvent, ModelDelta, ModelInfo, ModelRequest,
-	ModelResponse, Result, SessionHeader, SessionSummary,
+	ModelResponse, ModelUsage, Result, SessionHeader, SessionSummary,
 };
 #[cfg(test)]
 use crate::domain::{Message, TimelineItem};
@@ -1071,6 +1071,10 @@ pub struct ToolExecution {
 	/// never dispatched keep `None`; Err paths record dispatch elapsed
 	/// (~0 when cancellation lands before dispatch).
 	pub duration_ms:         Option<u64>,
+	/// Child model usage a composed tool (subagent `task`) folds into
+	/// the parent turn's usage accumulator; never journaled on the
+	/// tool result itself.
+	pub usage:               Option<ModelUsage>,
 }
 
 impl ToolExecution {
@@ -1085,6 +1089,7 @@ impl ToolExecution {
 			edit_context_after: None,
 			details: None,
 			duration_ms: None,
+			usage: None,
 		}
 	}
 
@@ -1102,6 +1107,12 @@ impl ToolExecution {
 	}
 
 	#[must_use]
+	pub fn with_usage(mut self, usage: Option<ModelUsage>) -> Self {
+		self.usage = usage;
+		self
+	}
+
+	#[must_use]
 	pub fn failed(error: ApiError) -> Self {
 		Self {
 			ok:                  false,
@@ -1112,6 +1123,7 @@ impl ToolExecution {
 			edit_context_after:  None,
 			duration_ms:         None,
 			details:             None,
+			usage:               None,
 		}
 	}
 }

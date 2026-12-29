@@ -534,6 +534,7 @@ pub(crate) async fn execute_ast_edit_resolve(
 				started_generation,
 			))),
 			duration_ms:         None,
+			usage:               None,
 		});
 	};
 	// D7 pre-check: read and hash ALL batch files before the first
@@ -604,6 +605,7 @@ pub(crate) async fn execute_ast_edit_resolve(
 				started_generation,
 			))),
 			duration_ms:         None,
+			usage:               None,
 		});
 	}
 	// All fresh: write the batch. A write failure retains the failed
@@ -689,6 +691,7 @@ pub(crate) async fn execute_ast_edit_resolve(
 		edit_context_after: None,
 		details: Some(to_value(&details)),
 		duration_ms: None,
+		usage: None,
 	})
 }
 

@@ -47,7 +47,7 @@ use crate::{
 		result_value,
 	},
 	todo::*,
-	tools::{parse_ask_questions, prepare_call_with},
+	tools::{SubagentSemaphorePolicy, parse_ask_questions, prepare_call_with},
 	turn_loop::{BatchOutcome, TurnState},
 };
 /// Tunables shared by the engine and host adapters.
@@ -98,9 +98,12 @@ pub struct EngineConfig {
 	/// Maximum subagent spawn nesting depth (PLAN C.4 `MAX_SPAWN_DEPTH`).
 	/// A child at this depth never receives `task` in its registry subset.
 	pub max_spawn_depth: u32,
-	/// Maximum concurrently running subagents; overflow spawn requests
-	/// are rejected with a tool error rather than queued.
+	/// Maximum concurrently running subagents; overflow behavior follows
+	/// [`Self::subagent_semaphore_policy`].
 	pub max_concurrent_subagents: usize,
+	/// Overflow policy for [`Self::max_concurrent_subagents`]: `Reject`
+	/// fails fast (low-RAM Android default), `Queue` waits for a slot.
+	pub subagent_semaphore_policy: SubagentSemaphorePolicy,
 }
 
 impl Default for EngineConfig {
@@ -122,6 +125,7 @@ impl Default for EngineConfig {
 			max_concurrent_read_only_tools: MAX_CONCURRENT_READ_ONLY_TOOLS,
 			max_spawn_depth: crate::tools::MAX_SPAWN_DEPTH,
 			max_concurrent_subagents: crate::tools::DEFAULT_MAX_CONCURRENT_SUBAGENTS,
+			subagent_semaphore_policy: SubagentSemaphorePolicy::Reject,
 			fast_model: None,
 		}
 	}

@@ -177,6 +177,7 @@ pub(super) struct RecordedRequest {
 /// stall until the stream is cancelled.
 pub(super) enum ScriptStep {
 	Deltas { deltas: Vec<ModelDelta>, response: ModelResponse },
+	DeltasThenStall { deltas: Vec<ModelDelta> },
 	FailBefore(ApiError),
 	FailAfter { deltas: Vec<ModelDelta>, error: ApiError },
 	Stall,
@@ -240,6 +241,14 @@ impl ModelGateway for ScriptedModel {
 					on_delta(delta);
 				}
 				Err(error)
+			},
+			Some(ScriptStep::DeltasThenStall { deltas }) => {
+				for delta in deltas {
+					on_delta(delta);
+				}
+				let mut cancel = cancel;
+				crate::ports::wait_cancelled(&mut cancel).await;
+				Err(ApiError::new(ErrorCode::Cancelled, "scripted stall cancelled"))
 			},
 			Some(ScriptStep::Stall) => {
 				let mut cancel = cancel;

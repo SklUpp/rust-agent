@@ -321,6 +321,7 @@ async fn cancelled_execution_from_parts(
 		edit_context_after:  None,
 		details:             Some(details),
 		duration_ms:         None,
+		usage:               None,
 	}
 }
 
@@ -394,6 +395,7 @@ async fn execution_from_output(
 		edit_context_after:  None,
 		details:             Some(details),
 		duration_ms:         None,
+		usage:               None,
 	};
 	if timed_out {
 		execution.ok = false;

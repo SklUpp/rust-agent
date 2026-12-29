@@ -177,6 +177,7 @@ impl AskTool {
 						..AskDetails::default()
 					})),
 					duration_ms:         None,
+					usage:               None,
 				})
 			},
 			AskOutcome::Answered(answers) => {

@@ -10,7 +10,7 @@ use std::{
 use aragent_engine::{
 	AgentEvent, ApiError, AppHost, ApprovalPort, AskPort, EngineConfig, EventSink, FileSearch,
 	MAX_STAGED_ATTACHMENT_BYTES, MemoryPort, ModelGateway, Policy, Result, SessionLog, Shell,
-	WebFetchPort, WebSearchPort, Workspace, encode_base64, now_ms,
+	SubagentSemaphorePolicy, WebFetchPort, WebSearchPort, Workspace, encode_base64, now_ms,
 	protocol::{encode_error, encode_event, encode_response, parse_command, parse_id_only},
 };
 use serde_json::value::RawValue;
@@ -567,6 +567,8 @@ impl EventDrain {
 
 #[cfg(test)]
 mod ram_profile_tests {
+	use aragent_engine::SubagentSemaphorePolicy;
+
 	use super::HostRamProfile;
 
 	#[test]
@@ -588,6 +590,9 @@ mod ram_profile_tests {
 		// Adaptive read-only concurrency window per tier.
 		assert_eq!(HostRamProfile::LOW.read_only_window, 2);
 		assert_eq!(HostRamProfile::HIGH.read_only_window, 4);
+		// Subagent overflow policy: reject on low-RAM, queue elsewhere.
+		assert_eq!(HostRamProfile::LOW.subagent_semaphore_policy(), SubagentSemaphorePolicy::Reject);
+		assert_eq!(HostRamProfile::HIGH.subagent_semaphore_policy(), SubagentSemaphorePolicy::Queue);
 	}
 }
 
@@ -1283,6 +1288,16 @@ impl HostRamProfile {
 			Self::LOW
 		}
 	}
+
+	/// Low-RAM devices reject subagent overflow immediately; normal
+	/// hosts wait for a slot.
+	fn subagent_semaphore_policy(self) -> SubagentSemaphorePolicy {
+		if self == Self::LOW {
+			SubagentSemaphorePolicy::Reject
+		} else {
+			SubagentSemaphorePolicy::Queue
+		}
+	}
 }
 
 /// Testable host boundary with no Android dependencies.
@@ -1367,6 +1382,7 @@ impl Bridge {
 		let mut config = EngineConfig::default();
 		config.snapshot_cap_bytes = profile.snapshot_cap_bytes;
 		config.max_concurrent_read_only_tools = profile.read_only_window;
+		config.subagent_semaphore_policy = profile.subagent_semaphore_policy();
 		let queue = Arc::new(EventQueue::new());
 		let dropped = Arc::new(AtomicU64::new(0));
 		let overflow = dropped.clone();

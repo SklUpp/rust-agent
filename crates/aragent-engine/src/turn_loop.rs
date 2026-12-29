@@ -1492,6 +1492,13 @@ impl SessionActor {
 		state: &mut TurnState,
 	) -> Result<()> {
 		self.append_tool_result(turn_id, call, execution).await?;
+		// Composed tools (`task`) return child model usage; fold it into
+		// the parent turn's billed-usage accumulator so it lands on the
+		// next journaled assistant row (or the synthetic terminal row on
+		// cancel/failure) and reaches `TurnFinished.summary.usage`.
+		if let Some(usage) = &execution.usage {
+			add_usage(&mut state.pending_usage, usage);
+		}
 		let result_text = self
 			.history
 			.last()

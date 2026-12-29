@@ -218,6 +218,7 @@ impl BashTool {
 			edit_context_after: None,
 			details: Some(details),
 			duration_ms: None,
+			usage: None,
 		};
 		execution.truncated = execution.truncated || output.truncated;
 		if output.cancelled {

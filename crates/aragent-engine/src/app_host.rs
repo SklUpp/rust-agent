@@ -10,8 +10,9 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{
 	domain::{
-		AgentEvent, ApiError, ContextUsage, ErrorCode, EventKind, Result, SessionSnapshot,
-		TurnStatus, now_ms, unique_id, validate_session_id,
+		AgentEvent, ApiError, ContextUsage, ErrorCode, EventKind, JournalEvent, ModelUsage, Result,
+		SessionHeader, SessionSnapshot, SessionSummary, TurnStatus, now_ms, unique_id,
+		validate_session_id,
 	},
 	engine::{
 		CancelSlot, EngineConfig, SESSION_STATUS_TIMEOUT, SessionActor, clean_title,
@@ -22,11 +23,11 @@ use crate::{
 		ARTIFACT_SCHEME, ApprovalPort, ArtifactStore, ArtifactUrlHandler, AskPort, CheckpointRef,
 		EvalKernelPort, EventSink, FileSearch, GitPort, GitUrlHandler, HttpUrlHandler,
 		InternalUrlHandler, InternalUrlRouter, MemoryPort, ModelGateway, OpenedSession, Policy,
-		SessionExportFormat, SessionHit, SessionLog, SessionSearchPort, Shell, SkillUrlHandler,
-		ToolProgress, UnavailableArtifactStore, UnavailableAskPort, UnavailableGitPort,
-		UnavailableMemoryPort, UnavailableSessionSearchPort, UnavailableWebFetchPort,
-		UnavailableWebSearchPort, WebFetchPort, WebSearchPort, Workspace, WorkspaceBundle,
-		WorkspaceResolver, wait_cancelled,
+		RewoundJournal, SessionExportFormat, SessionHit, SessionLog, SessionSearchPort,
+		SessionWriter, Shell, SkillUrlHandler, ToolProgress, UnavailableArtifactStore,
+		UnavailableAskPort, UnavailableGitPort, UnavailableMemoryPort, UnavailableSessionSearchPort,
+		UnavailableWebFetchPort, UnavailableWebSearchPort, WebFetchPort, WebSearchPort, Workspace,
+		WorkspaceBundle, WorkspaceResolver, wait_cancelled,
 	},
 	protocol::{
 		ApprovalRespondParams, AskRespondParams, EmptyResult, ModelsListResult, PolicySetParams,
@@ -40,7 +41,8 @@ use crate::{
 	queue::{ActiveSession, ActorCommand, QueuedPromptView, TurnPromptInput},
 	todo::TodoPhase,
 	tools::{
-		AgentRole, SubagentPorts, SubagentRequest, SubagentSemaphore, SubagentSpawner, TaskTool,
+		AgentRole, SubagentOutcome, SubagentPorts, SubagentRequest, SubagentSemaphore,
+		SubagentSpawner, TaskTool,
 	},
 };
 
@@ -149,7 +151,10 @@ impl AppHost {
 		sink: Arc<dyn EventSink>,
 		config: EngineConfig,
 	) -> Arc<Self> {
-		let subagent_semaphore = Arc::new(SubagentSemaphore::new(config.max_concurrent_subagents));
+		let subagent_semaphore = Arc::new(SubagentSemaphore::with_policy(
+			config.max_concurrent_subagents,
+			config.subagent_semaphore_policy,
+		));
 		Arc::new(Self {
 			store,
 			model,
@@ -263,7 +268,6 @@ impl AppHost {
 		let semaphore = Arc::clone(&self.subagent_semaphore);
 		let spawner = Arc::clone(self.subagent_spawner.get_or_init(|| {
 			Arc::new(AppHostSpawner {
-				store:         Arc::clone(&self.store),
 				model:         Arc::clone(&self.model),
 				policy:        Arc::clone(&self.policy),
 				approval:      Arc::clone(&self.approval),
@@ -1212,14 +1216,168 @@ impl SessionSearchPort for FilteredSessionSearchPort {
 	}
 }
 
+/// Engine-internal in-memory [`SessionLog`] for ephemeral subagent
+/// journals. Child sessions never create files in the shared
+/// `sessions_dir`; `delete` drops the map entry at supervisor cleanup.
+#[derive(Default)]
+pub(crate) struct InMemorySessionLog {
+	sessions: Mutex<HashMap<String, (SessionHeader, Arc<Mutex<Vec<JournalEvent>>>)>>,
+}
+
+impl InMemorySessionLog {
+	#[must_use]
+	pub fn new() -> Self {
+		Self::default()
+	}
+}
+
+struct InMemorySessionWriter {
+	events: Arc<Mutex<Vec<JournalEvent>>>,
+	seq:    u64,
+}
+
+#[async_trait]
+impl SessionWriter for InMemorySessionWriter {
+	async fn append(&mut self, kind: EventKind) -> Result<JournalEvent> {
+		self.seq = self.seq.saturating_add(1);
+		let event = JournalEvent { seq: self.seq, event_id: unique_id("ev"), ts: now_ms(), kind };
+		self
+			.events
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.push(event.clone());
+		Ok(event)
+	}
+
+	async fn flush(&mut self) -> Result<()> {
+		Ok(())
+	}
+
+	async fn truncate_before(&mut self, seq: u64) -> Result<RewoundJournal> {
+		let mut events = self
+			.events
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		let (keep, text, prompt_id) = crate::ports::rewind_target(&events, seq)?;
+		let kept: Vec<JournalEvent> = events[..keep].to_vec();
+		events.truncate(keep);
+		self.seq = kept.last().map_or(0, |event| event.seq);
+		Ok(RewoundJournal { events: kept, text, prompt_id })
+	}
+}
+
+#[async_trait]
+impl SessionLog for InMemorySessionLog {
+	async fn list(&self) -> Result<Vec<SessionSummary>> {
+		Ok(self
+			.sessions
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.values()
+			.map(|(header, _)| SessionSummary {
+				id:               header.session_id.clone(),
+				created_at:       header.created_at,
+				workspace:        header.workspace.clone(),
+				title:            None,
+				last_activity_at: None,
+				file_size_bytes:  None,
+				message_count:    None,
+				model:            None,
+				pinned:           false,
+				archived:         false,
+				fork_of:          None,
+				last_turn_status: None,
+				corrupt:          false,
+			})
+			.collect())
+	}
+
+	async fn create(&self, session_id: &str, workspace: &str) -> Result<SessionHeader> {
+		let header = SessionHeader::new(session_id, workspace);
+		self
+			.sessions
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.insert(session_id.to_string(), (header.clone(), Arc::new(Mutex::new(Vec::new()))));
+		Ok(header)
+	}
+
+	async fn open_writer(&self, session_id: &str) -> Result<OpenedSession> {
+		let (header, events) = {
+			let sessions = self
+				.sessions
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			let (header, events) = sessions
+				.get(session_id)
+				.ok_or_else(|| ApiError::new(ErrorCode::NotFound, "session not found"))?;
+			(header.clone(), Arc::clone(events))
+		};
+		let snapshot = events
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clone();
+		let seq = snapshot.last().map_or(0, |event| event.seq);
+		Ok(OpenedSession {
+			header,
+			events: snapshot,
+			writer: Box::new(InMemorySessionWriter { events, seq }),
+			corrupt: false,
+		})
+	}
+
+	async fn delete(&self, session_id: &str) -> Result<()> {
+		self
+			.sessions
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.remove(session_id)
+			.map(|_| ())
+			.ok_or_else(|| ApiError::new(ErrorCode::NotFound, "session not found"))
+	}
+
+	async fn fork(
+		&self,
+		source_session_id: &str,
+		new_session_id: &str,
+		at_seq: Option<u64>,
+	) -> Result<SessionHeader> {
+		let (header, events) = {
+			let sessions = self
+				.sessions
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			let (header, events) = sessions
+				.get(source_session_id)
+				.ok_or_else(|| ApiError::new(ErrorCode::NotFound, "session not found"))?;
+			(header.clone(), Arc::clone(events))
+		};
+		let prefix: Vec<JournalEvent> = events
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.iter()
+			.filter(|event| at_seq.is_none_or(|seq| event.seq <= seq))
+			.cloned()
+			.collect();
+		let last_seq = prefix.last().map_or(0, |event| event.seq);
+		let header =
+			SessionHeader::forked(new_session_id, header.workspace, source_session_id, last_seq);
+		self
+			.sessions
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.insert(new_session_id.to_string(), (header.clone(), Arc::new(Mutex::new(prefix))));
+		Ok(header)
+	}
+}
+
 /// Host implementation of the `task` spawner seam: runs one isolated
-/// child `SessionActor` turn (fresh session/journal in the parent's
-/// workspace bundle, registry subset, role system prompt, parent cancel
-/// cascade) and returns its final assistant text. Child events are not
-/// forwarded to the parent UI; only `[<child-id>] <tool>` progress lines
-/// reach the parent `ToolProgress`.
+/// child `SessionActor` turn (fresh in-memory journal, parent workspace
+/// bundle, registry subset, role system prompt, parent cancel cascade)
+/// and returns its outcome. Child events are not forwarded to the parent
+/// UI; only `[<child-id>] <tool>` progress lines reach the parent
+/// `ToolProgress`.
 struct AppHostSpawner {
-	store:         Arc<dyn SessionLog>,
 	model:         Arc<dyn ModelGateway>,
 	policy:        Arc<dyn Policy>,
 	approval:      Arc<dyn ApprovalPort>,
@@ -1230,17 +1388,33 @@ struct AppHostSpawner {
 	eval_kernel:   Option<Arc<dyn EvalKernelPort>>,
 }
 
-struct SubagentTurnOutcome {
-	status: TurnStatus,
-	error:  Option<ApiError>,
-	text:   String,
-}
-
 struct SubagentBridgeState {
 	child_id:  String,
 	progress:  ToolProgress,
 	last_text: String,
-	finish_tx: Option<oneshot::Sender<SubagentTurnOutcome>>,
+	deltas:    String,
+	usage:     Option<ModelUsage>,
+	finish_tx: Option<oneshot::Sender<SubagentOutcome>>,
+}
+
+impl SubagentBridgeState {
+	/// Latest assistant text available for a salvage envelope: streamed
+	/// deltas of the in-flight reply, else the last completed reply.
+	fn partial_text(&self) -> String {
+		if !self.deltas.trim().is_empty() {
+			self.deltas.clone()
+		} else {
+			self.last_text.clone()
+		}
+	}
+
+	fn take_partial_text(&mut self) -> String {
+		if !self.deltas.trim().is_empty() {
+			std::mem::take(&mut self.deltas)
+		} else {
+			self.last_text.clone()
+		}
+	}
 }
 
 struct SubagentBridgeSink {
@@ -1250,12 +1424,23 @@ struct SubagentBridgeSink {
 impl EventSink for SubagentBridgeSink {
 	fn emit(&self, event: AgentEvent) {
 		match event {
-			AgentEvent::AssistantMessage { text, .. } => {
+			AgentEvent::AssistantDelta { text, .. } => {
+				let mut state = self
+					.state
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner);
+				state.deltas.push_str(&text);
+			},
+			AgentEvent::AssistantMessage { text, usage, .. } => {
+				let mut state = self
+					.state
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner);
+				if let Some(usage) = &usage {
+					crate::ports::add_usage(&mut state.usage, usage);
+				}
+				state.deltas.clear();
 				if !text.trim().is_empty() {
-					let mut state = self
-						.state
-						.lock()
-						.unwrap_or_else(std::sync::PoisonError::into_inner);
 					state.last_text = text;
 				}
 			},
@@ -1267,13 +1452,21 @@ impl EventSink for SubagentBridgeSink {
 				let child_id = &state.child_id;
 				state.progress.report(format!("[{child_id}] {name}\n"));
 			},
-			AgentEvent::TurnFinished { status, error, .. } => {
+			AgentEvent::TurnFinished { status, error, summary, .. } => {
 				let mut state = self
 					.state
 					.lock()
 					.unwrap_or_else(std::sync::PoisonError::into_inner);
-				let outcome =
-					SubagentTurnOutcome { status, error, text: std::mem::take(&mut state.last_text) };
+				let usage = summary
+					.and_then(|summary| summary.usage)
+					.or_else(|| state.usage.clone());
+				let partial_text = state.take_partial_text();
+				let text = if status == TurnStatus::Completed {
+					std::mem::take(&mut state.last_text)
+				} else {
+					String::new()
+				};
+				let outcome = SubagentOutcome { status, error, text, partial_text, usage };
 				if let Some(tx) = state.finish_tx.take() {
 					let _ = tx.send(outcome);
 				}
@@ -1283,9 +1476,30 @@ impl EventSink for SubagentBridgeSink {
 	}
 }
 
+fn incomplete_outcome_from_state(
+	state: &Arc<Mutex<SubagentBridgeState>>,
+	error: ApiError,
+) -> SubagentOutcome {
+	let state = state
+		.lock()
+		.unwrap_or_else(std::sync::PoisonError::into_inner);
+	let status = if error.code == ErrorCode::Cancelled {
+		TurnStatus::Cancelled
+	} else {
+		TurnStatus::Failed
+	};
+	SubagentOutcome {
+		status,
+		error: Some(error),
+		text: String::new(),
+		partial_text: state.partial_text(),
+		usage: state.usage.clone(),
+	}
+}
+
 #[async_trait]
 impl SubagentSpawner for AppHostSpawner {
-	async fn spawn(&self, request: SubagentRequest) -> Result<String> {
+	async fn spawn(&self, request: SubagentRequest) -> Result<SubagentOutcome> {
 		let SubagentRequest {
 			parent_session_id,
 			role,
@@ -1368,13 +1582,14 @@ impl SubagentSpawner for AppHostSpawner {
 			child_id: child_id.clone(),
 			progress,
 			last_text: String::new(),
+			deltas: String::new(),
+			usage: None,
 			finish_tx: Some(finish_tx),
 		}));
 		let sink: Arc<dyn EventSink> =
 			Arc::new(SubagentBridgeSink { state: Arc::clone(&bridge_state) });
 		let cancel_slot: CancelSlot = Arc::new(Mutex::new(None));
 		let supervisor = SubagentSupervisor {
-			store: Arc::clone(&self.store),
 			child_id,
 			workspace_name,
 			ports,
@@ -1383,6 +1598,7 @@ impl SubagentSpawner for AppHostSpawner {
 			policy: Arc::clone(&self.policy),
 			approval: Arc::clone(&self.approval),
 			sink,
+			bridge_state,
 			finish_rx,
 			cancel_slot,
 			model_windows: Arc::clone(&self.model_windows),
@@ -1393,7 +1609,7 @@ impl SubagentSpawner for AppHostSpawner {
 			skills: Arc::clone(&self.skills),
 			hooks: Arc::clone(&self.hooks),
 		};
-		let (outcome_tx, outcome_rx) = oneshot::channel::<Result<String>>();
+		let (outcome_tx, outcome_rx) = oneshot::channel::<Result<SubagentOutcome>>();
 		tokio::spawn(async move {
 			let outcome = supervise_subagent(supervisor).await;
 			let _ = outcome_tx.send(outcome);
@@ -1405,7 +1621,6 @@ impl SubagentSpawner for AppHostSpawner {
 }
 
 struct SubagentSupervisor {
-	store:          Arc<dyn SessionLog>,
 	child_id:       String,
 	workspace_name: String,
 	ports:          SubagentPorts,
@@ -1414,7 +1629,8 @@ struct SubagentSupervisor {
 	policy:         Arc<dyn Policy>,
 	approval:       Arc<dyn ApprovalPort>,
 	sink:           Arc<dyn EventSink>,
-	finish_rx:      oneshot::Receiver<SubagentTurnOutcome>,
+	bridge_state:   Arc<Mutex<SubagentBridgeState>>,
+	finish_rx:      oneshot::Receiver<SubagentOutcome>,
 	cancel_slot:    CancelSlot,
 	model_windows:  Arc<std::sync::RwLock<HashMap<String, u64>>>,
 	registry:       Arc<crate::ports::ToolRegistry>,
@@ -1425,13 +1641,13 @@ struct SubagentSupervisor {
 	hooks:          Arc<HookPipeline>,
 }
 
-/// Detached child lifecycle: create journal, build actor, prompt, bounded
-/// finish/cancel/join race, shutdown join, delete child journal, release
-/// the semaphore permit. Dropping the caller's spawn future never skips
-/// cleanup; the caller only loses the outcome oneshot receiver.
-async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<String> {
+/// Detached child lifecycle: create in-memory child journal, build actor,
+/// prompt, bounded finish/cancel/join race, shutdown join, drop the child
+/// journal, release the semaphore permit. Dropping the caller's spawn
+/// future never skips cleanup; the caller only loses the outcome oneshot
+/// receiver.
+async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOutcome> {
 	let SubagentSupervisor {
-		store,
 		child_id,
 		workspace_name,
 		ports,
@@ -1440,6 +1656,7 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<String> {
 		policy,
 		approval,
 		sink,
+		bridge_state,
 		finish_rx,
 		cancel_slot,
 		model_windows,
@@ -1450,6 +1667,7 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<String> {
 		skills,
 		hooks,
 	} = supervisor;
+	let store = InMemorySessionLog::new();
 	if let Err(error) = store.create(&child_id, &workspace_name).await {
 		drop(permit);
 		return Err(error);
@@ -1544,16 +1762,8 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<String> {
 		}
 	}
 	let converted = match outcome {
-		Ok(outcome) => match outcome.status {
-			TurnStatus::Completed => Ok(outcome.text),
-			TurnStatus::Cancelled => Err(ApiError::cancelled()),
-			TurnStatus::Failed => Err(
-				outcome
-					.error
-					.unwrap_or_else(|| ApiError::internal("subagent turn failed")),
-			),
-		},
-		Err(error) => Err(error),
+		Ok(outcome) => Ok(outcome),
+		Err(error) => Ok(incomplete_outcome_from_state(&bridge_state, error)),
 	};
 	ports.artifact_store.dispose_session(&child_id).await;
 	let _ = store.delete(&child_id).await;
@@ -1564,11 +1774,11 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<String> {
 /// Bounded race for the child turn outcome: `TurnFinished`, unexpected
 /// actor exit (`join`), parent cancel forwarding, and a finite deadline.
 async fn wait_for_subagent_turn(
-	finish_rx: &mut oneshot::Receiver<SubagentTurnOutcome>,
+	finish_rx: &mut oneshot::Receiver<SubagentOutcome>,
 	join: &mut tokio::task::JoinHandle<()>,
 	cancel_slot: &CancelSlot,
 	mut parent_cancel: crate::ports::CancelSignal,
-) -> (Result<SubagentTurnOutcome>, bool) {
+) -> (Result<SubagentOutcome>, bool) {
 	let deadline = tokio::time::Instant::now() + SUBAGENT_FINISH_WAIT;
 	let mut cancel_forwarded = false;
 	loop {
