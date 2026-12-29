@@ -342,7 +342,8 @@ class ChatUiMachinesTest {
         )
         val collapsed = turnFooterCollapsedSegmentKeys(summary)
         val detail = turnFooterDetailSegmentKeys(summary)
-        assertTrue("rate" in collapsed)
+        // D.1: tok/s rate segment removed from the footer entirely.
+        assertFalse("rate" in collapsed)
         assertFalse("rate" in detail)
         // Package 6: cost/premium removed from UI entirely.
         assertEquals(emptyList<String>(), detail)
