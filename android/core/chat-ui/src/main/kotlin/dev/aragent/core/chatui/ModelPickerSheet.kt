@@ -458,7 +458,10 @@ fun ModelPickerSheet(
 @Composable
 @Suppress("FunctionNaming")
 private fun ModelModalityIcons(model: ChatModelOption) {
-    if (model.reasoning != true && !model.supportsVision) return
+    // Badge only on explicit declaration; supportsVision is tri-state
+    // (undeclared permits picking) and must not paint a vision icon.
+    val declaresVision = model.inputModalities.any { it.equals("image", ignoreCase = true) }
+    if (model.reasoning != true && !declaresVision) return
     Row(
         horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
         modifier = Modifier.padding(end = LocalAragentSpacingTokens.current.xs),
@@ -471,7 +474,7 @@ private fun ModelModalityIcons(model: ChatModelOption) {
                 modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
             )
         }
-        if (model.supportsVision) {
+        if (declaresVision) {
             Icon(
                 imageVector = AragentIcons.Outlined.Image,
                 contentDescription = null,
@@ -505,7 +508,7 @@ private fun ModelPickerRow(
     )
     val subtitle = buildList {
         if (model.provider.isNotBlank()) add(model.provider)
-        if (model.supportsVision) add(visionBadge)
+        if (model.inputModalities.any { it.equals("image", ignoreCase = true) }) add(visionBadge)
         contextBadge?.let { add(it) }
     }.joinToString(" ")
     ListRowItem(

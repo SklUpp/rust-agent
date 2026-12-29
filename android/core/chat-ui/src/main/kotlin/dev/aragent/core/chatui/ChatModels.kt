@@ -120,8 +120,11 @@ data class ChatModelOption(
     val headline: String
         get() = displayName.ifBlank { modelId }
 
+    // Tri-state: undeclared modalities (empty) permit vision;
+    // explicit non-empty lists gate on containing "image".
     val supportsVision: Boolean
-        get() = inputModalities.any { it.equals("image", ignoreCase = true) }
+        get() = inputModalities.isEmpty() ||
+            inputModalities.any { it.equals("image", ignoreCase = true) }
 }
 
 /** One slash-menu entry offered by the composer (name without `/`). */

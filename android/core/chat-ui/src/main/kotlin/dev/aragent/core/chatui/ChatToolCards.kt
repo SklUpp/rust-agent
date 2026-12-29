@@ -24,9 +24,12 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
@@ -712,18 +715,33 @@ private fun FullTextDialog(
     val copyText = activeLines?.joinToString("\n") ?: text
     val lineNumberWidth = LocalAragentDimensTokens.current.iconLg * 2
     val hScroll = rememberScrollState()
-    // One horizontal scroll container for all lines: content width
-    // follows the widest mono line so every row scrolls together.
-    val maxLineChars = remember(activeLines, sections) {
-        val all = (activeLines ?: sections.flatMap { it.second })
-        all.maxOfOrNull { it.length } ?: 0
-    }
-    val lineCharWidth = with(LocalDensity.current) {
-        AragentMono.body.fontSize.toPx() * 0.601f
-    }
-    val nowrapContentWidth = with(LocalDensity.current) {
-        (maxLineChars * lineCharWidth).toDp() + lineNumberWidth +
-            LocalAragentSpacingTokens.current.lg * 2
+    // No-wrap content width from REAL measurement: the 0.601 heuristic
+    // cuts wide glyphs (CJK/emoji). Top-3 widest candidate lines by a
+    // weight heuristic, measured once; max wins.
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val spacingTokens = LocalAragentSpacingTokens.current
+    val nowrapContentWidth = remember(sections, activeLines, measurer, density) {
+        val allLines = activeLines ?: sections.flatMap { it.second }
+        val candidates = allLines
+            .distinct()
+            .sortedByDescending { line ->
+                line.sumOf { ch -> if (ch.code < 128) 1 else 2 }
+            }
+            .take(3)
+        val measured = candidates.maxOfOrNull { line ->
+            with(density) {
+                measurer.measure(
+                    text = AnnotatedString(line.ifEmpty { " " }),
+                    style = AragentMono.body,
+                    overflow = TextOverflow.Clip,
+                    softWrap = false,
+                    maxLines = 1,
+                    constraints = Constraints(),
+                ).size.width.toDp()
+            }
+        } ?: 0.dp
+        measured + lineNumberWidth + spacingTokens.lg * 2
     }
     val pairLines: Pair<List<String>?, List<String>?>? = if (stackedPair && pair != null) {
         pair.first.takeIf { it.isNotEmpty() } to pair.second.takeIf { it.isNotEmpty() }
@@ -789,56 +807,104 @@ private fun FullTextDialog(
         },
     ) {
         if (pairLines != null) {
-            val scrollPair = rememberScrollState()
             val pairHScroll = rememberScrollState()
-            val pairMaxChars = remember(pairLines) {
-                maxOf(
-                    pairLines.first?.maxOfOrNull { it.length } ?: 0,
-                    pairLines.second?.maxOfOrNull { it.length } ?: 0,
-                )
-            }
-            val density = LocalDensity.current
-            val touchTarget = LocalAragentDimensTokens.current.touchTarget
+            val density2 = LocalDensity.current
             val spacingPair = LocalAragentSpacingTokens.current
             val pairTextPadding = PaddingValues(
                 start = spacingPair.md,
                 top = spacingPair.sm,
-                end = touchTarget + spacingPair.xs,
+                end = spacingPair.md,
                 bottom = spacingPair.sm,
             )
-            val pairContentWidth = with(density) {
-                (pairMaxChars * (AragentMono.body.fontSize.toPx() * 0.601f)).toDp() +
-                    touchTarget + spacingPair.md + spacingPair.xs
+            val pairMeasurer = rememberTextMeasurer()
+            val pairContentWidth = remember(
+                pairLines, pairMeasurer, density2,
+            ) {
+                if (wrap) {
+                    0.dp
+                } else {
+                    val candidates = listOfNotNull(pairLines.first, pairLines.second)
+                        .flatten()
+                        .distinct()
+                        .sortedByDescending { line ->
+                            line.sumOf { ch -> if (ch.code < 128) 1 else 2 }
+                        }
+                        .take(3)
+                    val measured = candidates.maxOfOrNull { line ->
+                        with(density2) {
+                            pairMeasurer.measure(
+                                text = AnnotatedString(line.ifEmpty { " " }),
+                                style = AragentMono.body,
+                                overflow = TextOverflow.Clip,
+                                softWrap = false,
+                                maxLines = 1,
+                                constraints = Constraints(),
+                            ).size.width.toDp()
+                        }
+                    } ?: 0.dp
+                    measured + spacingPair.md * 2
+                }
             }
-            Column(
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(scrollPair)
-                    .then(if (wrap) Modifier else Modifier.horizontalScroll(pairHScroll)),
+                    .fillMaxWidth(),
             ) {
-                pairLines.first?.let { inputLines ->
-                    FullTextPairSection(
-                        lines = inputLines,
-                        wrap = wrap,
-                        background = null,
-                        copyDescription = stringResource(R.string.tool_copy_input),
-                        textPadding = pairTextPadding,
-                        contentWidth = pairContentWidth,
-                    )
+                val listWidth = if (wrap) {
+                    maxWidth
+                } else {
+                    maxOf(maxWidth, pairContentWidth)
                 }
-                if (pairLines.first != null && pairLines.second != null) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                }
-                pairLines.second?.let { outputLines ->
-                    FullTextPairSection(
-                        lines = outputLines,
-                        wrap = wrap,
-                        background = MaterialTheme.colorScheme.surfaceContainerLow,
-                        copyDescription = stringResource(R.string.tool_copy_output),
-                        textPadding = pairTextPadding,
-                        contentWidth = pairContentWidth,
-                    )
+                LazyColumn(
+                    modifier = Modifier
+                        .then(if (wrap) Modifier.fillMaxWidth() else Modifier.horizontalScroll(pairHScroll))
+                        .width(listWidth),
+                ) {
+                    pairLines.first?.let { inputLines ->
+                        item(key = "pair-input-header") {
+                            FullTextSectionHeader(
+                                label = stringResource(R.string.tool_input),
+                                bodyCopyText = inputLines.joinToString("\n"),
+                                copyDescription = stringResource(R.string.tool_copy_input),
+                            )
+                        }
+                        itemsIndexed(
+                            items = inputLines,
+                            key = { index, _ -> "pair-in-$index" },
+                        ) { _, line ->
+                            FullTextPairRow(
+                                text = line,
+                                wrap = wrap,
+                                textPadding = pairTextPadding,
+                            )
+                        }
+                    }
+                    if (pairLines.first != null && pairLines.second != null) {
+                        item(key = "pair-divider") {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                        }
+                    }
+                    pairLines.second?.let { outputLines ->
+                        item(key = "pair-output-header") {
+                            FullTextSectionHeader(
+                                label = stringResource(R.string.tool_output),
+                                bodyCopyText = outputLines.joinToString("\n"),
+                                copyDescription = stringResource(R.string.tool_copy_output),
+                                background = MaterialTheme.colorScheme.surfaceContainerLow,
+                            )
+                        }
+                        itemsIndexed(
+                            items = outputLines,
+                            key = { index, _ -> "pair-out-$index" },
+                        ) { _, line ->
+                            FullTextPairRow(
+                                text = line,
+                                wrap = wrap,
+                                textPadding = pairTextPadding,
+                                background = MaterialTheme.colorScheme.surfaceContainerLow,
+                            )
+                        }
+                    }
                 }
             }
         } else if (localizedTabs != null) {
@@ -1017,41 +1083,67 @@ private fun FullTextTabStrip(tabs: List<FullTextTab>, active: Int, onSelect: (In
 
 @Composable
 @Suppress("FunctionNaming")
-private fun FullTextPairSection(
-    lines: List<String>,
-    wrap: Boolean,
-    background: Color?,
+private fun FullTextSectionHeader(
+    label: String,
+    bodyCopyText: String,
     copyDescription: String,
-    textPadding: PaddingValues,
-    contentWidth: androidx.compose.ui.unit.Dp,
+    background: Color? = null,
 ) {
-    val body = lines.joinToString("\n")
+    val spacing = LocalAragentSpacingTokens.current
     Box(
         modifier = Modifier
-            .then(if (wrap) Modifier.fillMaxWidth() else Modifier.width(contentWidth))
+            .fillMaxWidth()
+            .height(28.dp)
             .then(
-                if (background != null) {
-                    Modifier.background(background)
-                } else {
-                    Modifier
-                },
+                if (background != null) Modifier.background(background) else Modifier,
+            )
+            .padding(horizontal = spacing.sm),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                modifier = Modifier.weight(1f),
+            )
+            AragentCopyButton(
+                text = bodyCopyText,
+                variant = AragentCopyButtonVariant.Icon,
+                contentDescription = copyDescription,
+            )
+        }
+    }
+}
+
+@Composable
+@Suppress("FunctionNaming")
+private fun FullTextPairRow(
+    text: String,
+    wrap: Boolean,
+    textPadding: PaddingValues,
+    background: Color? = null,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (background != null) Modifier.background(background) else Modifier,
             ),
     ) {
         SelectionContainer {
             Text(
-                text = body.ifEmpty { " " },
+                text = text.ifEmpty { " " },
                 style = AragentMono.body,
                 color = MaterialTheme.colorScheme.onSurface,
                 softWrap = wrap,
                 modifier = Modifier.padding(textPadding),
             )
         }
-        AragentCopyButton(
-            text = body,
-            variant = AragentCopyButtonVariant.Icon,
-            contentDescription = copyDescription,
-            modifier = Modifier.align(Alignment.TopEnd),
-        )
     }
 }
 

@@ -150,6 +150,61 @@ internal class AndroidAgentRuntime(
             }.getOrNull()
         }
 
+    override fun stagingDir(): File = stagingDir
+
+    override suspend fun stageAttachmentStream(
+        input: java.io.InputStream,
+        inlineThresholdBytes: Int,
+        maxBytes: Int,
+    ): StreamedAttachment? = withContext(Dispatchers.IO) {
+        runCatching {
+            val buffer = java.io.ByteArrayOutputStream()
+            val chunk = ByteArray(16 * 1024)
+            var total = 0L
+            var spillFile: File? = null
+            var spillOut: java.io.FileOutputStream? = null
+            try {
+                while (true) {
+                    val read = input.read(chunk)
+                    if (read < 0) break
+                    total += read
+                    if (total > maxBytes.toLong() + 1L) {
+                        spillOut?.close()
+                        spillFile?.delete()
+                        return@runCatching null
+                    }
+                    if (spillOut == null && total <= inlineThresholdBytes) {
+                        buffer.write(chunk, 0, read)
+                    } else {
+                        if (spillOut == null) {
+                            stagingDir.mkdirs()
+                            val name = "att-${java.util.UUID.randomUUID()}.bin"
+                            val file = File(stagingDir, name)
+                            spillFile = file
+                            spillOut = file.outputStream()
+                            spillOut.write(buffer.toByteArray())
+                            buffer.reset()
+                        }
+                        spillOut.write(chunk, 0, read)
+                    }
+                }
+                val file = spillFile
+                val out = spillOut
+                if (file != null && out != null) {
+                    out.flush()
+                    out.close()
+                    StreamedAttachment.Staged(file.name, total)
+                } else {
+                    StreamedAttachment.Inline(buffer.toByteArray())
+                }
+            } catch (t: Throwable) {
+                spillOut?.close()
+                spillFile?.delete()
+                throw t
+            }
+        }.getOrNull()
+    }
+
     override fun deleteStagedAttachment(name: String) {
         if (name.isBlank() || name.contains('/') || name.contains("..")) return
         runCatching { File(stagingDir, name).delete() }

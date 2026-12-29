@@ -15,6 +15,14 @@ data class EventBatch(val events: List<JsonObject>, val hasMore: Boolean) {
     var transportLost: Boolean = false
 }
 
+/** Result of [AgentRuntime.stageAttachmentStream]: inline bytes stay
+ *  RAM-bounded by the caller's threshold; staged names reference the
+ *  private staging dir (containment-checked by the host bridge). */
+sealed interface StreamedAttachment {
+    data class Inline(val bytes: ByteArray) : StreamedAttachment
+    data class Staged(val name: String, val size: Long) : StreamedAttachment
+}
+
 /** Narrow seam between Compose/ViewModel and the `:server`/`:router` hosts. */
 interface AgentRuntime {
     val disconnected: StateFlow<Boolean>
@@ -56,6 +64,24 @@ interface AgentRuntime {
      * the prompt; the file is deleted after acceptance.
      */
     suspend fun stageAttachment(bytes: ByteArray): String? = null
+
+    /**
+     * Streams [input] into the private staging dir without ever holding
+     * the whole payload in memory: bytes up to [inlineThresholdBytes]
+     * accumulate in RAM and return as [StreamedAttachment.Inline];
+     * past the threshold the buffered prefix spills to a staged file
+     * and the rest streams straight to disk, returning
+     * [StreamedAttachment.Staged]. Aborts (deleting any temp file) as
+     * soon as the stream exceeds [maxBytes] + 1 byte and returns null.
+     */
+    suspend fun stageAttachmentStream(
+        input: java.io.InputStream,
+        inlineThresholdBytes: Int,
+        maxBytes: Int,
+    ): StreamedAttachment? = null
+
+    /** Private staging directory for [stageAttachmentStream] spills. */
+    fun stagingDir(): java.io.File? = null
 
     /** Best-effort delete of a previously staged attachment by name. */
     fun deleteStagedAttachment(name: String) {}

@@ -596,9 +596,11 @@ private fun ChatContent(
     ) { uri ->
         if (uri != null) {
             attachScope.launch {
-                val picked = withContext(Dispatchers.IO) { readPickedImage(context, uri) }
-                if (picked != null) {
-                    viewModel.addPendingAttachment(picked.first, picked.second, picked.third)
+                val meta = withContext(Dispatchers.IO) { readPickedMeta(context, uri) }
+                if (meta != null) {
+                    viewModel.addPickedAttachmentStream(meta, canAcceptImages = true) {
+                        context.contentResolver.openInputStream(uri)
+                    }
                 } else {
                     viewModel.reportAttachmentError("could not read the selected image")
                 }
@@ -610,13 +612,13 @@ private fun ChatContent(
     ) { uri ->
         if (uri != null) {
             attachScope.launch {
-                val picked = withContext(Dispatchers.IO) { readPickedImage(context, uri) }
-                if (picked != null) {
-                    val mime = picked.second.trim().lowercase()
-                    if (mime.startsWith("image/")) {
-                        viewModel.addPendingAttachment(picked.first, picked.second, picked.third)
-                    } else {
-                        viewModel.addPendingFile(picked.first, picked.second, picked.third)
+                val meta = withContext(Dispatchers.IO) { readPickedMeta(context, uri) }
+                if (meta != null) {
+                    viewModel.addPickedAttachmentStream(
+                        meta,
+                        canAcceptImages = modelSupportsImages,
+                    ) {
+                        context.contentResolver.openInputStream(uri)
                     }
                 } else {
                     viewModel.reportAttachmentError("could not read the selected file")
@@ -1582,20 +1584,10 @@ private fun ChatContent(
             },
             onAttachFileClick = if (state.connected && state.sessionId != null) {
                 {
-                    pickFile.launch(
-                        if (modelSupportsImages) {
-                            arrayOf(
-                                "image/png",
-                                "image/jpeg",
-                                "image/webp",
-                                "image/gif",
-                                "text/*",
-                                "application/json",
-                            )
-                        } else {
-                            arrayOf("text/*", "application/json")
-                        },
-                    )
+                    // */* is the SAF contract for maximal provider coverage:
+                    // code/text files often arrive as octet-stream from
+                    // third-party managers; the reader sniffs content.
+                    pickFile.launch(arrayOf("*/*"))
                 }
             } else {
                 null
@@ -1639,13 +1631,13 @@ private fun ChatContent(
     }
 }
 
-/** Read a picked attachment (image or file) off the main thread: display
- *  name and mime from the resolver, bytes bounded by the VM gate (a read
- *  failure surfaces through the same VM error path instead of vanishing). */
-private fun readPickedImage(
+/** Resolver metadata for a picked attachment (name + reported mime);
+ *  content is sniffed and streamed by the ViewModel, never buffered
+ *  whole here. */
+private fun readPickedMeta(
     context: android.content.Context,
     uri: android.net.Uri,
-): Triple<String, String, ByteArray>? = runCatching {
+): PickedMeta? = runCatching {
     val resolver = context.contentResolver
     var name = ""
     resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
@@ -1654,29 +1646,7 @@ private fun readPickedImage(
             if (column >= 0) name = cursor.getString(column).orEmpty()
         }
     }
-    val mime = resolver.getType(uri).orEmpty()
-    val stream = resolver.openInputStream(uri) ?: return@runCatching null
-    val bytes = stream.use { input ->
-        val out = java.io.ByteArrayOutputStream()
-        val chunk = ByteArray(8192)
-        var total = 0
-        while (true) {
-            val read = input.read(chunk)
-            if (read < 0) break
-            total += read
-            // Picker ceiling covers the staged range too: files past
-            // the inline cap still reach addPendingAttachment, which
-            // stages them (or reports the exact staged-limit error).
-            val readLimit = maxOf(
-                AttachmentLimitState.maxAttachmentBytes,
-                AttachmentLimitState.maxStagedAttachmentBytes,
-            ) + 1
-            if (total > readLimit) return@runCatching null
-            out.write(chunk, 0, read)
-        }
-        out.toByteArray()
-    }
-    Triple(name, mime, bytes)
+    PickedMeta(name, resolver.getType(uri).orEmpty())
 }.getOrNull()
 
 /** Thumbnail strip of staged attachments above the composer, each with

@@ -14,7 +14,6 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,13 +58,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -168,18 +174,29 @@ fun ChatComposerCore(
         shrinkVertically(tween(animMs), shrinkTowards = Alignment.Bottom)
     val collapsedMaxLines = maxLines.coerceAtLeast(1)
     var expanded by rememberSaveable { mutableStateOf(false) }
-    // Handle visibility is driven by the field's own layout result
-    // (see onTextLayout below). BasicTextField(String) caps lineCount
-    // at maxLines and TextLayoutResult has no overflow flags, so the
-    // trigger is the capped count observed at the cap together with
-    // a trailing-hidden check via didOverflowWidth is unreliable; the
-    // count reaching the cap while the draft has more content needs
-    // the flag below instead.
+    // Handle visibility: expanded always shows it (rotation included);
+    // collapsed shows it when the laid-out field hit the line cap AND
+    // the draft actually has hidden content. onTextLayout survives
+    // rotation via recomposition; the cap check needs both signals
+    // because lineCount is capped at maxLines on the String path.
     var fieldLineCount by remember { mutableIntStateOf(1) }
-    val showDragHandle = expanded ||
-        (fieldLineCount >= collapsedMaxLines && draft.lineSequence().count() > collapsedMaxLines)
-    LaunchedEffect(draft.isEmpty()) {
+    val draftHardLines = remember(draft) { draft.count { it == '\n' } + 1 }
+    val fieldHasHiddenContent = fieldLineCount >= collapsedMaxLines &&
+        draftHardLines > collapsedMaxLines
+    val showDragHandle = expanded || fieldHasHiddenContent
+    LaunchedEffect(draft) {
         if (draft.isEmpty()) expanded = false
+    }
+    // Expanded editor swallows unconsumed vertical scroll at its edges
+    // so overscroll does not leak into the chat LazyColumn behind it.
+    val expandedBlocker = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset = Offset(x = 0f, y = available.y)
+        }
     }
     val expandedMaxHeight =
         LocalConfiguration.current.screenHeightDp.dp * EXPANDED_INPUT_MAX_SCREEN_FRACTION
@@ -194,6 +211,7 @@ fun ChatComposerCore(
         tonalElevation = 2.dp,
         modifier = modifier
             .fillMaxWidth()
+            .then(if (expanded) Modifier.nestedScroll(expandedBlocker) else Modifier)
             .then(if (applyImePadding) Modifier.imePadding() else Modifier),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -485,33 +503,56 @@ private fun ComposerDragHandle(
     val description = stringResource(
         if (expanded) R.string.composer_collapse_input else R.string.composer_expand_input,
     )
-    val dragThreshold = with(LocalDensity.current) { DRAG_HANDLE_DRAG_THRESHOLD.toPx() }
+    val density = LocalDensity.current
+    val dragThreshold = with(density) { DRAG_HANDLE_DRAG_THRESHOLD.toPx() }
     val currentExpanded by rememberUpdatedState(expanded)
+    val currentToggle by rememberUpdatedState(onToggle)
+    val currentExpand by rememberUpdatedState(onExpand)
+    val currentCollapse by rememberUpdatedState(onCollapse)
+    // One gesture detector owns tap and drag: releasing under touch slop
+    // is a tap (toggle); crossing the 24.dp threshold expands/collapses
+    // by drag sign. clickable + detectVerticalDragGestures would leave a
+    // dead zone between slop and threshold and race the ripple.
+    val handleGesture = Modifier.pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            down.consume()
+            var dragY = 0f
+            var lastY = down.position.y
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull() ?: break
+                if (!change.pressed) {
+                    change.consume()
+                    if (kotlin.math.abs(dragY) < viewConfiguration.touchSlop) {
+                        currentToggle()
+                    } else if (dragY <= -dragThreshold && !currentExpanded) {
+                        currentExpand()
+                    } else if (dragY >= dragThreshold && currentExpanded) {
+                        currentCollapse()
+                    }
+                    break
+                }
+                val delta = change.position.y - lastY
+                lastY = change.position.y
+                dragY += delta
+                change.consume()
+            }
+        }
+    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(LocalAragentDimensTokens.current.touchTarget)
-            .semantics { contentDescription = description }
-            .clickable(onClick = onToggle)
-            .pointerInput(Unit) {
-                var accumulated = 0f
-                detectVerticalDragGestures(
-                    onDragStart = { accumulated = 0f },
-                    onDragEnd = { accumulated = 0f },
-                    onDragCancel = { accumulated = 0f },
-                    onVerticalDrag = { change, dragAmount ->
-                        change.consume()
-                        accumulated += dragAmount
-                        if (accumulated <= -dragThreshold && !currentExpanded) {
-                            onExpand()
-                            accumulated = 0f
-                        } else if (accumulated >= dragThreshold && currentExpanded) {
-                            onCollapse()
-                            accumulated = 0f
-                        }
-                    },
-                )
-            },
+            .semantics(mergeDescendants = true) {
+                contentDescription = description
+                role = Role.Button
+                onClick {
+                    currentToggle()
+                    true
+                }
+            }
+            .then(handleGesture),
         contentAlignment = Alignment.Center,
     ) {
         Box(
