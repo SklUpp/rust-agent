@@ -1595,6 +1595,7 @@ mod tests {
 						mime:        "image/png".to_string(),
 						name:        None,
 						data_base64: encoded.clone().into(),
+						staged_path: None,
 					}],
 				},
 			})
@@ -1684,6 +1685,7 @@ mod tests {
 						mime:        "image/png".to_string(),
 						name:        None,
 						data_base64: encoded.clone().into(),
+						staged_path: None,
 					}],
 				},
 			})
