@@ -23,6 +23,7 @@ OMP TS: `~/omp-ts-latest`.
 | Донор | Путь | SHA/Тег | Лицензия | Запрещённые deps | Вердикт D83 |
 |---|---|---|---|---|---|
 | omp2/blyzer | `~/tmp/omp2-blyzer` | `c2ebfb06…` / ветка `omp2` | MIT (`LICENSE:1-5`, `Cargo.toml:11`), 72 крейта | Нет aws-lc-rs/openssl-крейта/GPL в lock; есть bzip2/libbz2-rs-sys, openssl-probe (probe only); workspace несёт gix/hyper/rusqlite/russh (ring) | **ALLOW_PORT** для чистых модулей; A-attach дисквалифицирован портативностью, не лицензией. CHECK_NOTICES: bzip2/MPL-пакеты вне rust-agent allowlist (`im/bitmaps/sized-chunks`) — LICENSE_BLOCKED для этого кода |
+| omp2 (upstream) | `~/tmp/omp2-src` | `2f92f3b5…` / ветка `omp2`, remote `can1357/oh-my-pi` | MIT (только Stencil Labs 2026), `Cargo.toml:10`, 46 крейтов, version 0.1.0 | Тот же скан: нет aws-lc-rs/openssl/GPL | **ALLOW_PORT**; blyzer — форк этого дерева (v2.0.0/72), src меньше при той же логике ядра |
 | OMP TS | `~/omp-ts-latest` | `a5437f9f…` / main | MIT (`LICENSE:1-5`, `package.json:5`) | Нет aws-lc-rs/GPL; TS deny разрешает bzip2-1.0.6 глобально (расходится с rust-agent) | **ALLOW_PORT** на уровне идей/алгоритмов; attach в Rust невозможен |
 | Legacy pi-agent/aragent | `crates/pi-agent`, `crates/aragent` | in-repo, заморожены | MIT (`LICENSE:1`) | rmcp 3.9.0 Apache-2.0 (vendored) — разрешён | **ALLOW_PORT** алгоритмов; целые файлы отклонены ранее по размеру/связности |
 
@@ -202,6 +203,58 @@ bzip2/MPL-пакетов вне rust-agent allowlist. Дисквалификат
 - Открытый остаток записи: отдельный репо `omp2` (`~/tmp/omp2-src`) — повторный
   проход по нему добавлен после завершения (раздел 1 дополнится строкой донора
   и дельтой к blyzer-FOUND/NOT FOUND замаппингов).
+
+### Двойной репо omp2-src vs omp2-blyzer (revived scout, 2026-12-29)
+
+Отношение: blyzer — форк `can1357/oh-my-pi` ветки `omp2`, позже и больше
+(src: 46 крейтов v0.1.0; blyzer: 72 крейта v2.0.0, superset + contract-экстракция,
+`adw://`, Claude plugin hooks, TLS transport, roster latch, serve gateway auth).
+[INFERENCE по remotes/superset/version; shallow clones не доказывают ancestry.]
+
+- **Streaming (1): SAME ядро, src меньше.** `DispatchPolicy` дефолты идентичны
+  (src `agent/src/dispatch.rs:82-170` vs blyzer `:80-127`); `clamp_text`
+  src `:3290` vs blyzer `:3729`; `utf8_prefix` src `:3339` vs blyzer `:3773`;
+  `SpilledOutput` идентичен; `truncate_middle` на той же строке
+  `directors/advisor.rs:1119` в обоих. dispatch.rs 3593 vs 4527 LOC.
+  **Лучший донор элемента (1) — omp2-src.**
+- **Subagents (2): SAME; NOT FOUND подтверждены в обоих.** `Semaphore` как
+  subagent-гейт — NOT FOUND в обоих (tokio Semaphore только в envd);
+  `max_steps` — NOT FOUND в обоих (есть `soft_request_budget=200`,
+  `max_concurrency=32`, `max_recursion_depth=2` в `TaskSettings` обоих деревьев).
+  Role enum: НЕ отсутствует — переехал в `omp-contract` (blyzer
+  `registry.rs:9` import `SessionRole`; src локальный `registry.rs:121`).
+  Промпты ролей идентичны. `TaskTool` имя типа NOT FOUND в обоих (контракт —
+  `SpawnRequest` + `JobKind::Subagent`).
+- **VFS (3): DIFF только `adw://`.** Enum схем: src 20 вариантов
+  (`resolver.rs:188-232`, canonical) vs blyzer 21 (+Adw, `:181-228`).
+  `Resolve::list` SAME. `:outline` NOT FOUND в обоих. Dedicated
+  MemoryResolver/HistoryResolver нет ни в одном дереве (minting схем SAME).
+  **Лучший донор (3) — omp2-src**, если не нужен `adw://`.
+- **Policy/Hooks (4): ядро SAME, hooks.json ONLY-IN-BLYZER.** `HookDecision`/
+  `is_legal_in` дословно (src `agent/src/hooks.rs:87-118` vs blyzer
+  `contract/src/hooks.rs:87-118` — разница только extraction в `omp-contract`).
+  Claude `hooks.json` loader — только blyzer (`ext/src/claude_hooks.rs:1`,
+  plugin events downgraded `:610-613`); термина `plugin_hooks` нет в обоих.
+  qjs/JS runner NOT FOUND в обоих — framing «blyzer Python-only» не подтверждён;
+  fork-дельта именно в ext/Claude-плагинах, не в раннере.
+- **Settings/skills (5): con SAME, skills DIFF.** `VarSpec` src
+  `con/src/spec.rs:81` vs blyzer `:95`. `SkillStore` имя типа NOT FOUND в обоих
+  (типы `SkillLevel/SkillSource/Skill`). Blyzer-only: Agent Plugins +
+  marketplace источники (`discovery/skills.rs:3-10`).
+- **Composite (6):** термин «sticky» NOT FOUND в обоих (эквивалент — prompt
+  slots SAME); roster latch ONLY-IN-BLYZER (`agent/src/roster.rs:1-63`);
+  `DeferredRegistry`/SQLite outbox/WSS-SSE — NOT FOUND в обоих;
+  circuit breakers SAME (`envd worker.rs ControlRestartBreaker`);
+  MCP `rmcp` NOT FOUND в обоих (hand-rolled везде);
+  транспорты: база UDS+TCP SAME, blyzer-only TLS-TCP (`rpc/src/tls.rs` 19.7 KB
+  vs stub 1.6 KB) + serve gateway auth; SSH russh 0.63 ring+rsa SAME
+  (src `Cargo.toml:204-205` = blyzer `:229-230`).
+
+Изменения к прежним маппингам аудита: (a) элемент (1) лучше брать из omp2-src
+(идентичная логика, меньше LOC); (b) role enum — relocation, не отсутствие;
+(c) hooks.json loader — blyzer-only дельта (важно для P1-3: механика та же,
+single donor); (d) все NOT FOUND по Semaphore/max_steps/:outline/Deferred/
+outbox/WSS — tree-invariant, форк их не закрывает.
 
 ## Координация с текущими работами
 
