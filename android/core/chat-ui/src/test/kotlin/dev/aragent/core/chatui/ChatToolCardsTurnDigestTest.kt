@@ -240,6 +240,106 @@ class ChatToolCardsTurnDigestTest {
         assertEquals(1, digest.codeSucceeded)
     }
 
+    // ---- Denied vs Cancelled vs Failed ----
+
+    @Test
+    fun deniedOutcomeIsNeitherBenignSkipNorDigestFailure() {
+        val denied = tool(
+            id = "d1",
+            name = "bash",
+            args = """{"command":"git push --force"}""",
+            output = "Denied: force push to main is blocked by policy",
+            isError = true,
+            errorCode = "Denied",
+        )
+        val cancelled = denied.copy(id = "c1", errorCode = "Cancelled", output = "cancelled")
+        val failed = denied.copy(id = "f1", errorCode = "CommandFailed", output = "exit 1")
+
+        // Wire "Denied" is not a benign skip; only errors carry it.
+        assertTrue(denied.isDenied())
+        assertFalse(denied.isBenignSkip())
+        assertFalse(denied.copy(isError = false).isDenied())
+        assertTrue(cancelled.isBenignSkip())
+        assertFalse(cancelled.isDenied())
+        assertFalse(failed.isDenied())
+        assertFalse(failed.isBenignSkip())
+
+        val digest = summarizeTurnDigest(listOf(denied, cancelled, failed))
+        assertEquals(1, digest.bashFailed)
+        assertEquals(0, digest.bashSucceeded)
+        assertEquals(0, digest.errorsFixed)
+        assertEquals(emptySet<String>(), digest.fixedErrorIds)
+
+        // Denied never queues a failure that a later success could fix.
+        val deniedThenSuccess = summarizeTurnDigest(
+            listOf(
+                denied,
+                denied.copy(id = "ok", isError = false, errorCode = "", output = "ok"),
+            ),
+        )
+        assertEquals(0, deniedThenSuccess.errorsFixed)
+        assertEquals(emptySet<String>(), deniedThenSuccess.fixedErrorIds)
+        assertEquals(1, deniedThenSuccess.bashSucceeded)
+
+        // Denied never fixes an already queued failure on the same target.
+        val failedThenDenied = summarizeTurnDigest(listOf(failed, denied))
+        assertEquals(0, failedThenDenied.errorsFixed)
+        assertEquals(emptySet<String>(), failedThenDenied.fixedErrorIds)
+    }
+
+    @Test
+    fun deniedEvalAndDigestHeaderExcludeDeniedFromFailures() {
+        val deniedEval = tool(
+            id = "e1",
+            name = "eval",
+            args = """{"code":"print(1)"}""",
+            isError = true,
+            errorCode = "Denied",
+        )
+        val digest = summarizeTurnDigest(listOf(deniedEval))
+        assertEquals(0, digest.codeFailed)
+        assertEquals(0, digest.codeSucceeded)
+        assertEquals(0, digest.errorsFixed)
+        assertNull(digestFailedCountLabel(listOf(deniedEval)))
+        val failed = deniedEval.copy(id = "e2", errorCode = "CommandFailed")
+        assertEquals("×1", digestFailedCountLabel(listOf(deniedEval, failed)))
+    }
+
+    @Test
+    fun deniedCardStatusIsDistinctMonochromeAndKeepsReason() {
+        val denied = tool(
+            id = "d1",
+            name = "ask",
+            args = """{"questions":[{"question":"Ship?"}]}""",
+            output = "Denied: approval blocked by policy",
+            isError = true,
+            errorCode = "Denied",
+        )
+        val cancelled = denied.copy(id = "c1", errorCode = "Cancelled", output = "cancelled")
+        val failed = denied.copy(id = "f1", errorCode = "CommandFailed", output = "boom")
+        val succeeded = denied.copy(id = "s1", isError = false, errorCode = "", output = "ok")
+
+        assertEquals(ToolStatusKind.Denied, toolStatusKind(denied))
+        assertEquals(ToolStatusKind.Failed, toolStatusKind(cancelled))
+        assertEquals(ToolStatusKind.Failed, toolStatusKind(failed))
+        assertEquals(ToolStatusKind.Succeeded, toolStatusKind(succeeded))
+        assertEquals(ToolStatusKind.Denied, aggregateToolStatusKind(listOf(denied)))
+        assertEquals(ToolStatusKind.Denied, aggregateToolStatusKind(listOf(denied, succeeded)))
+        assertEquals(ToolStatusKind.Failed, aggregateToolStatusKind(listOf(denied, failed)))
+
+        // The refusal reason survives: a Denied ask is not cancelled.
+        assertFalse(isAskBodyCancelled(denied))
+        assertTrue(isAskBodyCancelled(cancelled))
+        assertEquals("Denied", TOOL_DENIED_STATUS_LABEL)
+        val bashDenied = denied.copy(
+            id = "d2",
+            name = "bash",
+            args = """{"command":"git push --force"}""",
+            detailsJson = "",
+        )
+        assertEquals("Denied: approval blocked by policy", buildToolPresentation(bashDenied).primaryText)
+    }
+
     @Test
     fun digestDetailsFailureCanBeFixedBySameTargetSuccess() {
         val args = """{"command":"make check"}"""

@@ -403,6 +403,30 @@ class ToolCardQaTest {
     }
 
     @Test
+    fun deniedToolNameStaysMonochrome() {
+        val syntax = ToolSyntaxColors(
+            title = Color(0xFF112233),
+            value = Color.Black,
+            dim = Color.Gray,
+            meta = Color.Gray,
+            output = Color.DarkGray,
+            label = Color.Black,
+            gutter = Color.Gray,
+            success = Color.Green,
+            error = Color.Red,
+        )
+        val denied = toolTitleColor(
+            statusKind = ToolStatusKind.Denied,
+            titleItalic = false,
+            syntax = syntax,
+            pendingColor = Color.LightGray,
+            mutedColor = Color.Gray,
+        )
+        assertEquals(syntax.title, denied)
+        assertFalse(denied == syntax.error)
+    }
+
+    @Test
     fun stripOutputNoiseDropsOkAndNoteLines() {
         assertEquals("hello\n  Note: x\nworld", stripOutputNoise("\nok\nNote: interpreted as 2 paths\nhello\n  Note: x\nworld\n"))
         assertEquals("kept", stripOutputNoise("kept"))

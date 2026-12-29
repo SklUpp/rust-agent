@@ -212,9 +212,10 @@ internal fun summarizeTurnDigestWithPresentations(
         val name = identity.canonicalName
         val spec = ToolRendererRegistry.specFor(identity.canonicalName)
         val benignSkip = tool.isBenignSkip()
+        val denied = tool.isDenied()
         // Details-derived failure counts exactly like shell/eval
-        // facts do (see [detailsFailureOf]); benign skips stay
-        // excluded from both buckets as before.
+        // facts do (see [detailsFailureOf]); benign skips and policy
+        // denials stay excluded from both buckets.
         val detailsFailed = toolDetailsFailed(tool)
         // Presentation is only consumed by changed/read/grep tools and
         // finished-tool failure matching; building it for every tool
@@ -254,11 +255,11 @@ internal fun summarizeTurnDigestWithPresentations(
         if (presentation != null && spec.digestBucket == ToolDigestBucket.Grep) {
             studiedFiles += presentation.grepGroups.map { it.file.trim() }.filter { it.isNotEmpty() }
         }
-        if (spec.digestBucket == ToolDigestBucket.Shell && !tool.running) {
-            if ((tool.isError || detailsFailed) && !benignSkip) bashFail++ else if (!benignSkip) bashOk++
+        if (spec.digestBucket == ToolDigestBucket.Shell && !tool.running && !benignSkip && !denied) {
+            if (tool.isError || detailsFailed) bashFail++ else bashOk++
         }
-        if (spec.digestBucket == ToolDigestBucket.Eval && !tool.running) {
-            if ((tool.isError || detailsFailed) && !benignSkip) codeFail++ else if (!benignSkip) codeOk++
+        if (spec.digestBucket == ToolDigestBucket.Eval && !tool.running && !benignSkip && !denied) {
+            if (tool.isError || detailsFailed) codeFail++ else codeOk++
         }
         if (!tool.running) {
             tool.durationMs?.takeIf { it > 0L }?.let {
@@ -275,7 +276,9 @@ internal fun summarizeTurnDigestWithPresentations(
             ToolFailureTarget.Collapsed -> presentation?.collapsedInput.orEmpty()
         }
         val failureKey = name + "|" + failureTarget
-        if (!tool.running) {
+        // A Denied outcome is neither a failure to queue nor a
+        // success that fixes one: it leaves the ledger untouched.
+        if (!tool.running && !denied) {
             errorsFixed += accumulateFailureFix(
                 tool = tool,
                 failureKey = failureKey,
@@ -339,8 +342,8 @@ private fun accumulateFailureFix(
 }
 
 /** Failed-tool count label for the digest header (`×N`), null when no
- *  tool in the group failed (§8). Ordering in the header facts places
- *  it last. */
+ *  tool in the group failed (§8). Policy denials are not failures and
+ *  never enter the count. Ordering in the header facts places it last. */
 internal fun digestFailedCountLabel(tools: List<ToolRun>): String? =
     tools.count { toolStatusKind(it) == ToolStatusKind.Failed }.takeIf { it > 0 }?.let { "×$it" }
 
@@ -533,6 +536,7 @@ fun TurnDigestHeaderRow(
             // pending render normal/dim text — no warning/error fills.
             val digestNameColor = when (digestKind) {
                 ToolStatusKind.Failed -> MaterialTheme.colorScheme.error
+                ToolStatusKind.Denied -> MaterialTheme.colorScheme.onSurfaceVariant
                 ToolStatusKind.Pending ->
                     MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
                 else -> MaterialTheme.colorScheme.onSurfaceVariant

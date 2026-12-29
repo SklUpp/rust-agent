@@ -194,9 +194,19 @@ fun resolveCurrentThinkingLevel(
     }
 }
 
+/** Policy/persona refusal: the engine emits `ErrorCode::Denied`,
+ *  decoded from the wire as `"Denied"` (ProtocolDtos enum `.name`).
+ *  Deliberately NOT a benign skip — benign skips suppress ask bodies,
+ *  which would hide the refusal reason. Digest failure math excludes
+ *  Denied from failed counters and the errorsFixed ledger; the card
+ *  renders it as its own monochrome status with the reason intact. */
+fun ToolRun.isDenied(): Boolean =
+    isError && errorCode.equals("denied", ignoreCase = true)
+
 /** Logic-only benign-skip signal (digest failure counts, ask-body
- *  suppression): presentation treats every error — benign skips
- *  included — as a failure (red border, error body). */
+ *  suppression): presentation treats benign-skip errors as failures
+ *  (red border, error body). Policy denials are handled separately via
+ *  [isDenied]. */
 fun ToolRun.isBenignSkip(): Boolean {
     if (!isError) return false
     when (errorCode.lowercase()) {

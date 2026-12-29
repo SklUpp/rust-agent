@@ -313,26 +313,34 @@ internal fun aggregateElapsedTickEnabled(tools: List<ToolRun>): Boolean =
     tools.any { runningElapsedTickEnabled(it) }
 
 
+/** Header status word for policy-denied tools (wire `Denied`). */
+internal const val TOOL_DENIED_STATUS_LABEL = "Denied"
+
 /** Execution state of a tool (accent/pill styling; no icon indicator).
  *  No pending flag exists on [ToolRun], so [Pending] is the aggregate
  *  fallback (empty/mixed groups); every error — benign skips
- *  included — is [Failed] for presentation. */
-internal enum class ToolStatusKind { Running, Succeeded, Failed, Pending }
+ *  included — is [Failed] for presentation, except a policy [Denied]
+ *  which keeps its own monochrome status distinct from a failure. */
+internal enum class ToolStatusKind { Running, Succeeded, Failed, Denied, Pending }
 
 internal fun toolStatusKind(tool: ToolRun, detailsFailed: Boolean = toolDetailsFailed(tool)): ToolStatusKind = when {
     tool.running -> ToolStatusKind.Running
+    tool.isDenied() -> ToolStatusKind.Denied
     tool.isError || detailsFailed -> ToolStatusKind.Failed
     else -> ToolStatusKind.Succeeded
 }
 
 /** Aggregate for grouped cards and the turn digest: running wins, then
- *  any failure, then all-done; anything else (empty or a mix without
- *  a winner) stays neutral (pending). */
+ *  any failure, then all-done (a pure denial set is [Denied]); anything
+ *  else (empty or a mix without a winner) stays neutral (pending). */
 internal fun aggregateToolStatusKind(tools: List<ToolRun>): ToolStatusKind = when {
     tools.any { it.running } -> ToolStatusKind.Running
     tools.any { toolStatusKind(it) == ToolStatusKind.Failed } -> ToolStatusKind.Failed
     tools.isNotEmpty() && tools.all { toolStatusKind(it) == ToolStatusKind.Succeeded } ->
         ToolStatusKind.Succeeded
+    tools.isNotEmpty() && tools.all {
+        toolStatusKind(it) == ToolStatusKind.Succeeded || toolStatusKind(it) == ToolStatusKind.Denied
+    } -> ToolStatusKind.Denied
     else -> ToolStatusKind.Pending
 }
 
@@ -700,9 +708,9 @@ internal fun fullTextTabs(
     }
 }
 
-/** Header title color: pending and italic titles mute; failed cards
- *  keep the monochrome name (`syntax.title`) so only the leading icon
- *  carries the error color. Pure for unit tests. */
+/** Header title color: pending and italic titles mute; failed and
+ *  policy-denied cards keep the monochrome name (`syntax.title`) so
+ *  only the leading icon carries the error color. Pure for unit tests. */
 internal fun toolTitleColor(
     statusKind: ToolStatusKind,
     titleItalic: Boolean,
@@ -1871,7 +1879,10 @@ fun ToolExecutionCard(
     LaunchedEffect(readyPresentation) {
         if (readyPresentation != null) lastPresentation = readyPresentation
     }
-    val failed = tool.isError || presentation.detailsFailed
+    val denied = tool.isDenied()
+    // A policy denial is not a tool failure: no red border/error fill,
+    // while the refusal reason still renders in monochrome below.
+    val failed = (tool.isError || presentation.detailsFailed) && !denied
     val statusKind = toolStatusKind(tool, presentation.detailsFailed)
     val canonicalToolName = presentation.canonicalToolName.ifBlank { tool.name.lowercase() }
     // Report expansion synchronously from the toggle (before the
@@ -2006,7 +2017,7 @@ fun ToolExecutionCard(
     // still surface here. Todo progress stays headerExtra-only.
     // Multi-read puts its file count in the facts slot (slot3); a
     // single read has no count (range rides the target).
-    val factsText = when {
+    val baseFactsText = when {
         isTodo -> null
         // Cards+Cleanup (package 4): Ask slot3 empty per mockup.
         isAsk -> null
@@ -2026,6 +2037,12 @@ fun ToolExecutionCard(
             listOfNotNull(headerMetaText, facts).joinToString(" ").takeIf { it.isNotBlank() }
         }
     }
+    val factsText = if (denied) {
+        listOfNotNull(TOOL_DENIED_STATUS_LABEL, baseFactsText?.takeIf { it.isNotBlank() })
+            .joinToString(" ")
+    } else {
+        baseFactsText
+    }
     // Pre-diff preamble (ast_edit staging prose etc.): the diff
     // rendering itself is deduped out of primaryText by presentation.
     val preDiffText = if (isEditFamily && !presentation.diffLines.isNullOrEmpty()) {
@@ -2041,7 +2058,11 @@ fun ToolExecutionCard(
     } else {
         null
     }
-    val errorText = if (failed) presentation.outputText.ifBlank { presentation.primaryText } else ""
+    val errorText = if (failed || denied) {
+        presentation.outputText.ifBlank { presentation.primaryText }
+    } else {
+        ""
+    }
     // Ask renders ONE read-only card: [ToolPresentation.primaryText]
     // already carries questions + hints + marked selected options +
     // the custom-answer line (see askCardText); the raw engine
@@ -2074,6 +2095,7 @@ fun ToolExecutionCard(
         }.trimEnd()
     }
     val outputFullText = when {
+        denied -> errorText
         isAsk -> presentation.primaryText
         failed -> errorText
         presentation.grepGroups.isNotEmpty() -> grepFullText
@@ -2100,6 +2122,7 @@ fun ToolExecutionCard(
         )
     }
     val hasOutput = (when {
+        denied -> errorText.isNotBlank()
         isAsk -> presentation.primaryText.isNotBlank()
         failed -> errorText.isNotBlank()
         isWriteMulti -> presentation.writeFiles.any { it.content.isNotEmpty() }
@@ -2141,6 +2164,13 @@ fun ToolExecutionCard(
             }
             if (presentation.xdDevice != null) {
                 when {
+                    denied -> Text(
+                        text = TOOL_DENIED_STATUS_LABEL,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        softWrap = false,
+                        maxLines = 1,
+                    )
                     failed -> Text(
                         text = "×",
                         style = MaterialTheme.typography.labelMedium,
@@ -2329,6 +2359,23 @@ fun ToolExecutionCard(
     } else {
         ({
             when {
+                denied -> {
+                    OutputBlockSlot(
+                        truncated = tool.truncated,
+                        softFollow = tool.running,
+                        previewOnly = previewLong,
+                        onPreviewClick = { showOutputFull = true },
+                        stateKey = tool.id,
+                    ) {
+                        Text(
+                            text = errorText.ifEmpty { " " },
+                            style = AragentMono.label,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            softWrap = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
                 isAsk -> {
                     OutputBlockSlot(truncated = tool.truncated, failed = failed,
                         softFollow = tool.running,
@@ -2797,6 +2844,13 @@ fun ToolExecutionCard(
                 when {
                     presentation.xdDevice != null && !isSingleWrite -> {
                         when {
+                            denied -> Text(
+                                text = TOOL_DENIED_STATUS_LABEL,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                softWrap = false,
+                                maxLines = 1,
+                            )
                             failed -> Text(
                                 text = "×",
                                 style = MaterialTheme.typography.labelMedium,
