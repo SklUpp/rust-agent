@@ -3,10 +3,13 @@ package dev.aragent.agent
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.json.JsonObject
 
 /** One capped drain batch: [events] in emission order, [hasMore] when the
- *  server queue still holds more (drain again immediately, no sleep). */
-data class EventBatch(val events: List<String>, val hasMore: Boolean) {
+ *  server queue still holds more (drain again immediately, no sleep).
+ *  Wave 1 G4: events are parsed JsonObjects (single parse of the whole
+ *  envelope on the runtime side) — no per-event text parse downstream. */
+data class EventBatch(val events: List<JsonObject>, val hasMore: Boolean) {
     /** Block 1 F2: popped batch lost in transport (TooLarge/malformed/
      *  JNI or AIDL failure) — caller must resync, never treat as exhausted. */
     var transportLost: Boolean = false

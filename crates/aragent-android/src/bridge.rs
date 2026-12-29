@@ -13,6 +13,7 @@ use aragent_engine::{
 	Workspace, now_ms,
 	protocol::{encode_error, encode_event, encode_response, parse_command, parse_id_only},
 };
+use serde_json::value::RawValue;
 
 use crate::{
 	approval::ApprovalQueue,
@@ -93,7 +94,7 @@ enum Admission {
 }
 
 struct EventQueueState {
-	queue:             VecDeque<String>,
+	queue:             VecDeque<Box<RawValue>>,
 	queued_bytes:      usize,
 	closed:            bool,
 	high_water_logged: bool,
@@ -164,8 +165,18 @@ impl EventQueue {
 			if state.queued_bytes.saturating_add(cost) > byte_limit {
 				return Admission::Full;
 			}
+			// Wave 1 G4: validate once at admission and retain the raw
+			// JSON, so the drain envelope embeds it verbatim instead of
+			// re-escaping every event string a second time in JNI.
+			// Engine-serialized events are valid by construction; an
+			// invalid payload is refused exactly like an oversized one
+			// (overflow drop + resync), never queued.
+			let raw = match RawValue::from_string(encoded) {
+				Ok(raw) => raw,
+				Err(_) => return Admission::Full,
+			};
 			state.queued_bytes = state.queued_bytes.saturating_add(cost);
-			state.queue.push_back(encoded);
+			state.queue.push_back(raw);
 			let len = state.queue.len();
 			let near_full = if !state.high_water_logged
 				&& len.saturating_mul(4) >= EVENT_CHANNEL_CAP.saturating_mul(3)
@@ -183,14 +194,14 @@ impl EventQueue {
 		admission
 	}
 
-	fn pop_front(&self) -> Option<String> {
+	fn pop_front(&self) -> Option<Box<RawValue>> {
 		let mut state = self
 			.state
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner);
 		let popped = state.queue.pop_front();
 		if let Some(event) = &popped {
-			state.queued_bytes = state.queued_bytes.saturating_sub(parcel_cost(event));
+			state.queued_bytes = state.queued_bytes.saturating_sub(parcel_cost(event.get()));
 		}
 		if popped.is_some()
 			&& state.high_water_logged
@@ -343,11 +354,11 @@ fn overflow_marker(dropped: u64, durable_dropped: u64) -> String {
 }
 
 /// Maximum estimated Binder parcel bytes of one [`Bridge::events`] batch.
-/// The envelope re-serializes each event as a JSON string (escaping
-/// `"`/`\`/controls a second time) and Java `String`s cross Binder as
-/// UTF-16, so the cap is accounted in parcel bytes (see `parcel_cost`),
-/// not raw event `String::len`. Sized well under the ~1 MiB shared
-/// per-process Binder buffer, which concurrent `request()` calls also use.
+/// Wave 1 G4: events embed in the envelope as raw JSON (no second escape
+/// pass), so the batch cap is accounted in plain UTF-16 bytes of the raw
+/// texts (`batch_event_cost`), not raw event `String::len`. Sized well
+/// under the ~1 MiB shared per-process Binder buffer, which concurrent
+/// `request()` calls also use.
 pub const MAX_EVENT_BATCH_PARCEL_BYTES: usize = 512 * 1024;
 
 /// Maximum parcel cost of ONE queued event (audit A2 residual):
@@ -378,9 +389,39 @@ fn parcel_cost(event: &str) -> usize {
 		.saturating_add(4)
 }
 
+/// Wave 1 G4: plain UTF-16 cost of an event already serialized as raw
+/// JSON. The drain envelope embeds each event verbatim (RawValue), so
+/// its Binder cost is the UTF-16 encoding of the raw text plus the
+/// separating comma — no second escape pass to double-count.
+fn plain_utf16_cost(text: &str) -> usize {
+	text.encode_utf16().count().saturating_mul(2)
+}
+
+fn batch_event_cost(event: &RawValue) -> usize {
+	plain_utf16_cost(event.get()).saturating_add(2)
+}
+
+/// Fixed headroom for the envelope skeleton (`{"events":[],"hasMore":false}`
+/// plus separators) charged once per batch under plain accounting.
+const ENVELOPE_RESERVE_BYTES: usize = 64;
+
+/// Wrap an internally serialized event (overflow markers) as raw JSON.
+/// The input is produced by `encode_event`/`json!` in this module, so
+/// validation cannot fail; the expect pins that invariant.
+fn raw_event(encoded: String) -> Box<RawValue> {
+	RawValue::from_string(encoded).expect("internally serialized event is valid JSON")
+}
+
+/// Serialize one drain batch as the wire envelope. Events embed as raw
+/// JSON objects (Wave 1 G4: no re-escape of already-serialized strings,
+/// and the Kotlin side parses the envelope exactly once into objects).
+pub(crate) fn event_batch_envelope_json(events: &[Box<RawValue>], has_more: bool) -> String {
+	serde_json::json!({ "events": events, "hasMore": has_more }).to_string()
+}
+
 /// One capped drain of the event channel.
 pub struct EventBatch {
-	pub events:   Vec<String>,
+	pub events:   Vec<Box<RawValue>>,
 	/// True when more events remain queued after this batch; the caller
 	/// should drain again immediately instead of sleeping.
 	pub has_more: bool,
@@ -390,14 +431,14 @@ pub struct EventBatch {
 /// *before* an event that would overflow it without dropping it.
 struct EventDrain {
 	queue:            Arc<EventQueue>,
-	pending:          Option<String>,
+	pending:          Option<Box<RawValue>>,
 	cap_parcel_bytes: usize,
 	/// Packed (durable, total) overflow drops counted by the sink
 	/// (`ChannelSink::overflow`); one take per burst.
 	overflow:         Arc<AtomicU64>,
 	/// Overflow marker held behind every queued real event; drained
 	/// only once the queue is empty (see `next_event`).
-	overflow_pending: Option<String>,
+	overflow_pending: Option<Box<RawValue>>,
 }
 
 impl EventDrain {
@@ -409,7 +450,7 @@ impl EventDrain {
 			.store((durable_dropped << 32) | dropped, Ordering::SeqCst);
 	}
 
-	fn next_event(&mut self) -> Option<String> {
+	fn next_event(&mut self) -> Option<Box<RawValue>> {
 		// Priority: held lookahead, then queued events, then
 		// the overflow marker — a marker therefore lands after every
 		// event enqueued before its drops were counted.
@@ -442,7 +483,9 @@ impl EventDrain {
 	/// `try_push` every queued event fits the production batch cap alone.
 	fn drain_batch(&mut self) -> EventBatch {
 		let mut events = Vec::new();
-		let mut parcel_bytes = 0_usize;
+		// Wave 1 G4: plain UTF-16 accounting (events embed raw), with a
+		// fixed envelope reserve charged once per batch.
+		let mut parcel_bytes = ENVELOPE_RESERVE_BYTES;
 		// Overflow marker: swap the drop counters exactly once per
 		// burst (drops landing after the swap form the next marker).
 		// A durable-bearing marker (durable_dropped > 0) goes at the
@@ -452,7 +495,7 @@ impl EventDrain {
 		// ordinary marker keeps the old placement: appended when it
 		// fits without a held lookahead, else parked in
 		// `overflow_pending` behind every queued real event.
-		let mut head_marker: Option<String> = None;
+		let mut head_marker: Option<Box<RawValue>> = None;
 		if self.overflow_pending.is_none() {
 			// One packed take (security review P2): durable subset and
 			// total are read atomically, so no interleaving can lose
@@ -465,11 +508,11 @@ impl EventDrain {
 						dropped = dropped,
 						durable_dropped = durable_dropped,
 					);
-					head_marker = Some(overflow_marker(dropped, durable_dropped));
+					head_marker = Some(raw_event(overflow_marker(dropped, durable_dropped)));
 				} else {
 					tracing::warn!(ev = "bridge.overflow_drain", dropped = dropped);
-					let marker = overflow_marker(dropped, 0);
-					let cost = parcel_cost(&marker);
+					let marker = raw_event(overflow_marker(dropped, 0));
+					let cost = batch_event_cost(&marker);
 					if self.pending.is_none()
 						&& (events.is_empty()
 							|| parcel_bytes.saturating_add(cost) <= self.cap_parcel_bytes)
@@ -483,11 +526,11 @@ impl EventDrain {
 			}
 		}
 		if let Some(marker) = head_marker {
-			parcel_bytes = parcel_bytes.saturating_add(parcel_cost(&marker));
+			parcel_bytes = parcel_bytes.saturating_add(batch_event_cost(&marker));
 			events.push(marker);
 		}
 		while let Some(event) = self.next_event() {
-			let cost = parcel_cost(&event);
+			let cost = batch_event_cost(&event);
 			if !events.is_empty() && parcel_bytes.saturating_add(cost) > self.cap_parcel_bytes {
 				self.pending = Some(event);
 				break;
@@ -596,7 +639,50 @@ mod event_batch_tests {
 	}
 
 	fn contents(batch: &EventBatch) -> Vec<&str> {
-		batch.events.iter().map(String::as_str).collect()
+		batch.events.iter().map(|event| event.get()).collect()
+	}
+
+	#[test]
+	fn drain_envelope_events_are_raw_objects() {
+		// Wave 1 G4: events embed verbatim (no re-escape), and the
+		// envelope stays valid JSON whose objects decode to the
+		// original event values in a single parse.
+		let event = r#"{"type":"assistant.delta","data":"a\"b\\c\nd"}"#;
+		let mut drain = drain_with(vec![event.to_string()], MAX_EVENT_BATCH_PARCEL_BYTES);
+		let batch = drain.drain_batch();
+		let envelope = event_batch_envelope_json(&batch.events, batch.has_more);
+		assert!(envelope.contains(event), "event must embed verbatim: {envelope}");
+		let parsed: serde_json::Value =
+			serde_json::from_str(&envelope).expect("envelope is valid JSON");
+		assert_eq!(parsed["events"][0]["data"], serde_json::json!("a\"b\\c\nd"));
+		assert_eq!(parsed["hasMore"], serde_json::json!(false));
+	}
+
+	#[test]
+	fn envelope_empty_batch_matches_wire_format() {
+		let envelope = event_batch_envelope_json(&[], false);
+		let parsed: serde_json::Value =
+			serde_json::from_str(&envelope).expect("envelope is valid JSON");
+		assert_eq!(parsed, serde_json::json!({"events": [], "hasMore": false}));
+	}
+
+	#[test]
+	fn plain_utf16_batch_accounting_admits_quote_heavy_events() {
+		// Wave 1 G4: batch admission uses plain UTF-16 of the raw texts,
+		// so quote-heavy events cost their real envelope bytes — under
+		// the old escape-aware accounting this pair would not fit.
+		let quote_heavy = format!("{{\"d\":\"{}\"}}", "\\\"".repeat(40));
+		let raw = raw_event(quote_heavy.clone());
+		let per_event = batch_event_cost(&raw);
+		assert!(
+			parcel_cost(&quote_heavy) > per_event,
+			"escape-aware cost must exceed plain cost for quote-heavy JSON"
+		);
+		let cap = ENVELOPE_RESERVE_BYTES + 2 * per_event;
+		let mut drain = drain_with(vec![quote_heavy.clone(), quote_heavy], cap);
+		let batch = drain.drain_batch();
+		assert_eq!(batch.events.len(), 2, "both events must fit one plain-cost batch");
+		assert!(!batch.has_more);
 	}
 
 	#[test]
@@ -618,21 +704,33 @@ mod event_batch_tests {
 
 	#[test]
 	fn splits_past_cap_preserving_order_and_content() {
-		let payloads = vec!["a".repeat(10), "b".repeat(10), "c".repeat(10), "d".repeat(10)];
-		let mut drain = drain_with(payloads, 48);
+		// Payloads are JSON numbers (valid RawValue); plain batch cost is
+		// 22 B each, so cap = 64 reserve + 2 events fits exactly two.
+		let payloads = vec![
+			"1111111111".to_string(),
+			"2222222222".to_string(),
+			"3333333333".to_string(),
+			"4444444444".to_string(),
+		];
+		let mut drain = drain_with(payloads, ENVELOPE_RESERVE_BYTES + 44);
 
 		let first = drain.drain_batch();
-		assert_eq!(contents(&first), vec!["a".repeat(10).as_str(), "b".repeat(10).as_str()]);
+		assert_eq!(contents(&first), vec!["1111111111", "2222222222"]);
 		assert!(first.has_more);
 
 		let second = drain.drain_batch();
-		assert_eq!(contents(&second), vec!["c".repeat(10).as_str(), "d".repeat(10).as_str()]);
+		assert_eq!(contents(&second), vec!["3333333333", "4444444444"]);
 		assert!(!second.has_more);
 	}
 
 	#[test]
 	fn exact_cap_fit_is_single_batch_without_more() {
-		let mut drain = drain_with(vec!["x".repeat(10), "y".repeat(15)], 58);
+		// Plain costs: 10-digit number = 22 B, 15-digit = 32 B; cap is
+		// the exact reserve + both costs.
+		let mut drain = drain_with(
+			vec!["1111111111".to_string(), "222222222222222".to_string()],
+			ENVELOPE_RESERVE_BYTES + 54,
+		);
 
 		let batch = drain.drain_batch();
 
@@ -646,16 +744,16 @@ mod event_batch_tests {
 		// cap (review fix: the old 512 KiB+1 fixture is now REFUSED at
 		// admission) but over this drain's custom batch cap, exercising
 		// the defensive returned-alone branch.
-		let big = "z".repeat(100_000);
-		let mut drain = drain_with(vec![big.clone(), "after".to_string()], 128 * 1024);
+		let big = "1".repeat(100_000);
+		let mut drain = drain_with(vec![big.clone(), "12345".to_string()], 128 * 1024);
 
 		let first = drain.drain_batch();
 		assert_eq!(first.events.len(), 1);
-		assert_eq!(first.events[0], big);
+		assert_eq!(first.events[0].get(), big.as_str());
 		assert!(first.has_more);
 
 		let second = drain.drain_batch();
-		assert_eq!(contents(&second), vec!["after"]);
+		assert_eq!(contents(&second), vec!["12345"]);
 		assert!(!second.has_more);
 	}
 
@@ -726,7 +824,7 @@ mod event_batch_tests {
 
 	fn fill_normal_watermark(queue: &EventQueue) {
 		for _ in 0..NORMAL_EVENT_LIMIT {
-			assert_eq!(queue.try_push("filler".to_string(), false), Admission::Admitted);
+			assert_eq!(queue.try_push("\"filler\"".to_string(), false), Admission::Admitted);
 		}
 	}
 
@@ -869,16 +967,22 @@ mod event_batch_tests {
 	fn drain_emits_overflow_marker_once() {
 		use std::sync::atomic::Ordering;
 
-		let mut drain = drain_with(vec!["x".to_string()], MAX_EVENT_BATCH_PARCEL_BYTES);
+		let mut drain = drain_with(vec!["12345".to_string()], MAX_EVENT_BATCH_PARCEL_BYTES);
 		drain.overflow_store(3, 0);
 		let batch = drain.drain_batch();
 		assert_eq!(batch.events.len(), 2);
 		// Wave 1: the swap runs before the backlog loop, so an ordinary
 		// marker lands first in the batch it is swapped in (it still
 		// trails the events already queued in earlier batches).
-		assert!(batch.events[0].contains(r#""type":"bridge.overflow""#), "{}", batch.events[0]);
-		assert!(batch.events[0].contains(r#""dropped":3"#), "{}", batch.events[0]);
-		assert_eq!(batch.events[1], "x");
+		assert!(
+			batch.events[0]
+				.get()
+				.contains(r#""type":"bridge.overflow""#),
+			"{}",
+			batch.events[0].get()
+		);
+		assert!(batch.events[0].get().contains(r#""dropped":3"#), "{}", batch.events[0].get());
+		assert_eq!(batch.events[1].get(), "12345");
 		assert!(!batch.has_more);
 		let again = drain.drain_batch();
 		assert!(again.events.is_empty() && !again.has_more, "marker must not repeat");
@@ -888,18 +992,29 @@ mod event_batch_tests {
 	fn drain_delivers_overflow_marker_after_queued_events() {
 		use std::sync::atomic::Ordering;
 
-		let payloads = vec!["a".repeat(10), "b".repeat(10), "c".repeat(10), "d".repeat(10)];
-		let mut drain = drain_with(payloads, 48);
+		let payloads = vec![
+			"1111111111".to_string(),
+			"2222222222".to_string(),
+			"3333333333".to_string(),
+			"4444444444".to_string(),
+		];
+		let mut drain = drain_with(payloads, ENVELOPE_RESERVE_BYTES + 44);
 		drain.overflow_store(2, 0);
 
 		// Wave 1: the swap precedes the backlog loop, so the marker
-		// leads the first batch (its parcel cost alone exceeds the
-		// 48-byte cap, so it travels alone); queued events follow in
-		// order across the remaining batches.
+		// leads the first batch (its plain cost alone exceeds this
+		// cap, so it travels alone); queued events follow in order
+		// across the remaining batches.
 		let first = drain.drain_batch();
-		assert_eq!(first.events.len(), 1, "marker travels alone under cap 48");
-		assert!(first.events[0].contains(r#""type":"bridge.overflow""#), "{}", first.events[0]);
-		assert!(first.events[0].contains(r#""dropped":2"#), "{}", first.events[0]);
+		assert_eq!(first.events.len(), 1, "marker travels alone under this cap");
+		assert!(
+			first.events[0]
+				.get()
+				.contains(r#""type":"bridge.overflow""#),
+			"{}",
+			first.events[0].get()
+		);
+		assert!(first.events[0].get().contains(r#""dropped":2"#), "{}", first.events[0].get());
 		assert!(first.has_more);
 		let second = drain.drain_batch();
 		assert_eq!(second.events.len(), 2);
@@ -913,18 +1028,29 @@ mod event_batch_tests {
 	fn drain_delivers_durable_overflow_marker_at_batch_head() {
 		use std::sync::atomic::Ordering;
 
-		let payloads = vec!["a".repeat(10), "b".repeat(10), "c".repeat(10)];
-		let mut drain = drain_with(payloads, 48);
+		let payloads =
+			vec!["1111111111".to_string(), "2222222222".to_string(), "3333333333".to_string()];
+		let mut drain = drain_with(payloads, ENVELOPE_RESERVE_BYTES + 44);
 		drain.overflow_store(3, 1);
 
 		let first = drain.drain_batch();
 		// The durable marker leads the batch so the client resyncs
 		// immediately; the backlog follows in the same batch.
-		assert!(first.events[0].contains(r#""type":"bridge.overflow""#), "{}", first.events[0]);
-		assert!(first.events[0].contains(r#""dropped":3"#), "{}", first.events[0]);
-		assert!(first.events[0].contains(r#""durable_dropped":1"#), "{}", first.events[0]);
-		// The marker's parcel cost alone exceeds the 48-byte cap, so it
-		// travels alone (single-event rule); the backlog follows.
+		assert!(
+			first.events[0]
+				.get()
+				.contains(r#""type":"bridge.overflow""#),
+			"{}",
+			first.events[0].get()
+		);
+		assert!(first.events[0].get().contains(r#""dropped":3"#), "{}", first.events[0].get());
+		assert!(
+			first.events[0].get().contains(r#""durable_dropped":1"#),
+			"{}",
+			first.events[0].get()
+		);
+		// The marker's plain cost alone exceeds this cap, so it travels
+		// alone (single-event rule); the backlog follows.
 		assert_eq!(first.events.len(), 1, "oversized marker returned alone");
 		assert!(first.has_more);
 		let second = drain.drain_batch();
@@ -954,7 +1080,7 @@ mod event_batch_tests {
 		);
 		assert!(queue.pop_front().is_some(), "drain one event");
 		assert_eq!(
-			queue.try_push("after drain".to_string(), true),
+			queue.try_push("\"after drain\"".to_string(), true),
 			Admission::Admitted,
 			"space freed by drain"
 		);

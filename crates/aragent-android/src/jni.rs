@@ -11,11 +11,12 @@ use jni::{
 	errors::{Result as JniResult, ThrowRuntimeExAndDefault},
 	objects::{JObject, JString},
 };
-use serde_json::json;
 
 use crate::{
 	Bridge,
-	bridge::{EMPTY_EVENT_BATCH_JSON, error_json, ok_json, protocol_error_json},
+	bridge::{
+		EMPTY_EVENT_BATCH_JSON, error_json, event_batch_envelope_json, ok_json, protocol_error_json,
+	},
 	log::log_error,
 };
 
@@ -171,7 +172,9 @@ pub extern "system" fn Java_dev_aragent_agent_AgentNative_nativeDrainEvents<'loc
 			return EMPTY_EVENT_BATCH_JSON.to_string();
 		};
 		let batch = bridge.events();
-		json!({ "events": batch.events, "hasMore": batch.has_more }).to_string()
+		// Wave 1 G4: events embed as raw JSON objects — no re-escape of
+		// already-serialized event strings, and Kotlin parses once.
+		event_batch_envelope_json(&batch.events, batch.has_more)
 	})
 }
 

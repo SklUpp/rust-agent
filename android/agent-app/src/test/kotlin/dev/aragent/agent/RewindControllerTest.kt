@@ -3,6 +3,8 @@ package dev.aragent.agent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -23,9 +25,12 @@ class RewindControllerTest {
         override suspend fun request(raw: String): String = ""
         override suspend fun drainEvents(): EventBatch {
             drainCalls++
-            if (neverEmpty) return EventBatch(listOf("stale"), hasMore = true)
+            // Scripted tokens become opaque JsonObjects (Wave 1 G4 wire
+            // shape); only batch non-emptiness matters to the controller.
+            fun token(name: String) = buildJsonObject { put("type", name) }
+            if (neverEmpty) return EventBatch(listOf(token("stale")), hasMore = true)
             val batch = remaining.removeFirstOrNull() ?: emptyList()
-            return EventBatch(batch, hasMore = remaining.isNotEmpty())
+            return EventBatch(batch.map(::token), hasMore = remaining.isNotEmpty())
         }
         override suspend fun setForeground(active: Boolean) = Unit
         override suspend fun close() = Unit

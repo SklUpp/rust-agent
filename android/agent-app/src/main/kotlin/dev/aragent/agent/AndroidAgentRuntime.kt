@@ -57,11 +57,15 @@ internal const val AGENT_ROUTER_PORT = 8299
 internal fun parseEventBatch(raw: String): EventBatch {
     val root = runCatching { Json.parseToJsonElement(raw) }.getOrNull()
         ?: return EventBatch(emptyList(), hasMore = false)
-    fun strings(array: JsonArray): List<String> =
-        array.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+    // Wave 1 G4: events embed as raw JSON objects in the envelope, so
+    // this single parse yields the JsonObjects directly — downstream
+    // never re-parses per-event text. Non-object elements (impossible
+    // from our Rust encoder) are skipped, preserving batch order.
+    fun objects(array: JsonArray): List<JsonObject> =
+        array.mapNotNull { it as? JsonObject }
     return when (root) {
         is JsonObject -> EventBatch(
-            events = (root["events"] as? JsonArray)?.let(::strings) ?: emptyList(),
+            events = (root["events"] as? JsonArray)?.let(::objects) ?: emptyList(),
             hasMore = (root["hasMore"] as? JsonPrimitive)?.booleanOrNull ?: false,
         ).also { batch ->
             batch.transportLost =

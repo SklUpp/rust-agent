@@ -308,7 +308,7 @@ russh = { version = "0.66", default-features = false, features = ["ring", "flate
 roxmltree = "0.21"
 ruzstd = "0.9"
 serde = { version = "1.0", features = ["derive", "rc"] }
-serde_json = { version = "1.0", features = ["preserve_order"] }
+serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["aes256", "deflate", "ppmd"] }
 similar = "3.1.0"
 smallvec = { version = "1.15.1", features = ["serde", "write", "union", "const_new"] }

@@ -1870,27 +1870,12 @@ class AgentChatViewModel(
                 val batchEpoch = rewindController.epoch
                 val batchSessionId = _state.value.sessionId
                 val drained = runtime.drainEvents()
-                val rawEvents = drained.events
-                var malformedDurable = false
-                val events = if (rawEvents.isEmpty()) {
-                    emptyList()
-                } else {
-                    withContext(Dispatchers.IO) {
-                        rawEvents.mapNotNull { raw ->
-                            runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
-                                ?: run {
-                                    DiagLog.w(
-                                        "viewmodel",
-                                        "malformed_event_payload",
-                                        "poll: dropped malformed event payload (${raw.take(120)})",
-                                        mapOf("length" to raw.length),
-                                    )
-                                    if (looksDurablePayload(raw)) malformedDurable = true
-                                    null
-                                }
-                        }
-                    }
-                }
+                // Wave 1 G4: envelope parsed exactly once on the runtime
+                // side into JsonObjects. A malformed envelope fails that
+                // parse wholesale and surfaces as drained.transportLost
+                // below (F2 resync path), so no per-event malformed
+                // durable detection remains — or is needed.
+                val events = drained.events
                 // Block 1 F2: popped batch lost in transport (TooLarge/
                 // malformed envelope/AIDL failure) must resync, not
                 // masquerade as an exhausted empty batch.
@@ -1995,22 +1980,6 @@ class AgentChatViewModel(
                     }
                     lastOverflowProbeMs = nowMs()
                 }
-                if (
-                    malformedDurable &&
-                    batchSessionId != null &&
-                    _state.value.sessionId == batchSessionId &&
-                    !_state.value.sessionBusy &&
-                    !_state.value.running &&
-                    _state.value.approval == null &&
-                    _state.value.ask == null &&
-                    _state.value.connected
-                ) {
-                    val malformedResynced = resyncSessionFromPoll(batchSessionId, "malformed durable payload")
-                    if (malformedResynced && pendingOverflowResyncSessionId == batchSessionId) {
-                        pendingOverflowResyncSessionId = null
-                    }
-                }
-
                 val pendingOverflowSessionId = pendingOverflowResyncSessionId
                 if (pendingOverflowSessionId != null && pendingOverflowSessionId != _state.value.sessionId) {
                     // Session changed since the marker arrived: never
@@ -2018,7 +1987,6 @@ class AgentChatViewModel(
                     pendingOverflowResyncSessionId = null
                 } else if (
                     pendingOverflowSessionId != null &&
-                    !(malformedDurable && pendingOverflowSessionId == batchSessionId) &&
                     !_state.value.sessionBusy &&
                     !_state.value.running &&
                     _state.value.approval == null &&

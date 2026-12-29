@@ -1,5 +1,7 @@
 package dev.aragent.agent
 
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -7,22 +9,40 @@ import org.junit.Test
 
 class EventBatchParserTest {
 
+    private fun types(batch: EventBatch): List<String?> =
+        batch.events.map { it["type"]?.jsonPrimitive?.content }
+
     @Test
     fun parsesObjectFormWithHasMore() {
-        val batch = parseEventBatch("""{"events":["a","b"],"hasMore":true}""")
+        val batch = parseEventBatch("""{"events":[{"type":"a"},{"type":"b"}],"hasMore":true}""")
 
-        assertEquals(listOf("a", "b"), batch.events)
+        assertEquals(listOf("a", "b"), types(batch))
         assertTrue(batch.hasMore)
+    }
+
+    @Test
+    fun parseEventBatch_returnsJsonObjects() {
+        // Wave 1 G4: one envelope parse yields event JsonObjects directly;
+        // escaped characters in payloads survive exactly once (no double
+        // escape layer from the old string-list wire format).
+        val batch = parseEventBatch(
+            """{"events":[{"type":"assistant.delta","data":"a\"b\\c"}],"hasMore":false}""",
+        )
+
+        assertEquals(1, batch.events.size)
+        assertEquals("assistant.delta", batch.events[0]["type"]?.jsonPrimitive?.content)
+        assertEquals("a\"b\\c", batch.events[0]["data"]?.jsonPrimitive?.content)
+        assertFalse(batch.hasMore)
     }
 
     @Test
     fun parsesObjectFormExhaustedAndMissingHasMore() {
         val exhausted = parseEventBatch("""{"events":[],"hasMore":false}""")
-        val missing = parseEventBatch("""{"events":["a"]}""")
+        val missing = parseEventBatch("""{"events":[{"type":"a"}]}""")
 
-        assertEquals(emptyList<String>(), exhausted.events)
+        assertEquals(emptyList<JsonObject>(), exhausted.events)
         assertFalse(exhausted.hasMore)
-        assertEquals(listOf("a"), missing.events)
+        assertEquals(listOf("a"), types(missing))
         assertFalse(missing.hasMore)
     }
 
@@ -45,9 +65,9 @@ class EventBatchParserTest {
 
     @Test
     fun bareArrayPayloadIsEmptyExhaustedBatch() {
-        val batch = parseEventBatch("""["a","b"]""")
+        val batch = parseEventBatch("""[{"type":"a"},{"type":"b"}]""")
 
-        assertEquals(emptyList<String>(), batch.events)
+        assertEquals(emptyList<JsonObject>(), batch.events)
         assertFalse(batch.hasMore)
     }
 
@@ -55,7 +75,7 @@ class EventBatchParserTest {
     fun malformedPayloadIsEmptyExhaustedBatch() {
         val batch = parseEventBatch("not json")
 
-        assertEquals(emptyList<String>(), batch.events)
+        assertEquals(emptyList<JsonObject>(), batch.events)
         assertFalse(batch.hasMore)
     }
 
