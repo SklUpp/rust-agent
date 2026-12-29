@@ -521,11 +521,26 @@ fn parse_read_request_single(
 	limit: Option<usize>,
 	literal: bool,
 ) -> Result<ParsedTarget> {
+	parse_read_request_single_mode(single, offset, limit, literal, false)
+}
+
+/// `lenient` downgrades combo rejections (selector/internal + offset or
+/// limit) to accepting the selector shape: used only by the sync
+/// prepare/validate stage, which cannot probe literal filenames yet.
+/// The probed parse in execute/execute_parsed stays strict and remains
+/// the authoritative rejection point.
+fn parse_read_request_single_mode(
+	single: &str,
+	offset: Option<i64>,
+	limit: Option<usize>,
+	literal: bool,
+	lenient: bool,
+) -> Result<ParsedTarget> {
 	if literal {
 		return literal_window(single, offset, limit);
 	}
 	if let Some(selected) = internal_target(single)? {
-		if offset.is_some() || limit.is_some() {
+		if (offset.is_some() || limit.is_some()) && !lenient {
 			let selector = !matches!(&selected.kind, TargetKind::Internal { sel: Sel::None, .. });
 			if selector {
 				return Err(ApiError::invalid_request(
@@ -540,7 +555,7 @@ fn parse_read_request_single(
 		return Ok(selected);
 	}
 	if let Some(selected) = split_read_target(single)? {
-		if offset.is_some() || limit.is_some() {
+		if (offset.is_some() || limit.is_some()) && !lenient {
 			return Err(ApiError::invalid_request(
 				"inline line selector in path cannot be combined with offset/limit arguments",
 			));
@@ -569,6 +584,33 @@ fn parse_read_request(args: &Value) -> Result<Vec<ParsedTarget>> {
 		return Ok(targets);
 	}
 	Ok(vec![parse_read_request_single(&parts[0], request.offset, request.limit, false)?])
+}
+
+/// Sync approximation for validate/prepare only: never rejects combos
+/// the probed parse might accept as literal filenames (`x:10-20` with
+/// offset, `a;b` as one file). Targets feed policy subjects; the
+/// probed parse in execute/execute_parsed re-derives them exactly.
+fn parse_read_request_unprobed(args: &Value) -> Result<Vec<ParsedTarget>> {
+	let request = read_request_input(args)?;
+	let parts = split_path_list_escaped(&request.raw);
+	if parts.len() > 1 {
+		let mut targets = Vec::with_capacity(parts.len());
+		for part in &parts {
+			if part.is_empty() {
+				continue;
+			}
+			targets.push(parse_read_request_single_mode(part, None, None, false, true)?);
+		}
+		return Ok(targets);
+	}
+	Ok(vec![parse_read_request_single_mode(&parts[0], request.offset, request.limit, false, true)?])
+}
+
+/// Type-checks the raw `summarize` argument without target-dependent
+/// combo rejection (that needs probed targets; see
+/// [`read_summarize_flag`]).
+fn summarize_arg(args: &Value) -> Result<bool> {
+	Ok(crate::args::optional_bool(args, "summarize")?.unwrap_or(false))
 }
 
 /// Async pre-pass used by `execute`/`execute_parsed`: probe the FULL
@@ -987,14 +1029,17 @@ impl Tool for ReadTool {
 	}
 
 	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {
-		let targets = parse_read_request(args)?;
-		read_summarize_flag(args, &targets)?;
+		// Unprobed stage: structural checks only. Combo rejections that
+		// depend on whether the literal path exists (selector-shaped
+		// filenames, `;` in names) fire in the probed execute parse.
+		parse_read_request_unprobed(args)?;
+		summarize_arg(args)?;
 		Ok(())
 	}
 
 	fn prepare(&self, args: &Value, _max_text_bytes: usize) -> Result<crate::ports::ParsedArgs> {
-		let targets = parse_read_request(args)?;
-		let summarize = read_summarize_flag(args, &targets)?;
+		let targets = parse_read_request_unprobed(args)?;
+		let summarize = summarize_arg(args)?;
 		Ok(crate::ports::ParsedArgs::Read { targets, summarize })
 	}
 
@@ -1018,11 +1063,15 @@ impl Tool for ReadTool {
 		raw_args: Value,
 	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
 		Box::pin(async move {
-			let crate::ports::ParsedArgs::Read { targets: _, summarize } = parsed else {
+			let crate::ports::ParsedArgs::Read { targets: _, summarize: _ } = parsed else {
 				return Err(ApiError::internal("mismatched parsed arguments for read"));
 			};
+			// Probed parse is authoritative (parity with `execute`):
+			// prepared targets/summarize came from the unprobed sync
+			// stage and must not reject or steer literal filenames.
 			let targets =
 				parse_read_request_probed(&raw_args, ctx.workspace.as_ref(), &ctx.cancel).await?;
+			let summarize = read_summarize_flag(&raw_args, &targets)?;
 			self.execute_targets(ctx, targets, summarize).await
 		})
 	}
@@ -2135,5 +2184,16 @@ mod tests {
 			.await
 			.expect("prepared literal read");
 		assert_eq!(scheduled.content.as_deref(), Some("payload\n"));
+
+		// Unprobed prepare must not reject the selector+offset combo:
+		// only the probed parse knows `x:10-20` is a literal filename.
+		let prepared = ReadTool
+			.prepare(&json!({"path": "x:10-20", "offset": 5}), 0)
+			.expect("prepare accepts combo pending probe");
+		let scheduled = ReadTool
+			.execute_parsed(&ctx, prepared, json!({"path": "x:10-20", "offset": 5}))
+			.await
+			.expect("prepared literal read with offset");
+		assert!(scheduled.ok, "{:?}", scheduled.error);
 	}
 }
