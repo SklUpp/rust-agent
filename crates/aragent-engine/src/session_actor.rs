@@ -1607,7 +1607,7 @@ impl SessionActor {
 		self.latched_context_blocks()
 	}
 
-	fn latched_context_blocks(&self) -> Vec<String> {
+	pub(crate) fn latched_context_blocks(&self) -> Vec<String> {
 		self
 			.latched_bands
 			.as_ref()

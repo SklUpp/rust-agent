@@ -85,7 +85,7 @@ async fn web_search_aliases_map_to_limit() {
 
 #[test]
 fn todo_view_empty_items_and_session_storage_label() {
-	let mut actor = batch_a_actor(
+	let actor = batch_a_actor(
 		Arc::new(MemoryWorkspace::default()),
 		Arc::new(MemoryShell),
 		Arc::new(MemoryFileSearch::default()),

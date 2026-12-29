@@ -185,7 +185,7 @@ async fn app_host_task_parent_cancel_cancels_child_without_shared_store_journal(
 		})
 		.expect("task result journaled on cancel");
 	assert!(!result.ok, "no partial text stays an error result: {result:?}");
-	assert_eq!(result.error.as_ref().map(|error| error.code), Some(ErrorCode::Cancelled));
+	assert_eq!(result.error.as_ref().map(|error| error.code.clone()), Some(ErrorCode::Cancelled));
 	let listed = host.execute("session.list", json!({})).await.expect("list");
 	assert_eq!(listed_session_ids(&listed), vec![session_id.clone()]);
 	host.shutdown().await;
@@ -252,7 +252,7 @@ async fn app_host_task_child_uses_parent_workspace_bundle_ports() {
 	];
 	let (host, recorded) =
 		subagent_host(Arc::clone(&store), Arc::clone(&sink_events), script, subagent_config(4));
-	let resolver = fake_resolver();
+	let resolver: Arc<dyn crate::ports::WorkspaceResolver> = fake_resolver();
 	host.set_workspace_resolver(Some(Arc::clone(&resolver)));
 	let created = host
 		.execute("session.create", json!({"workspace": "/ws/b"}))
