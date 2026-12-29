@@ -256,7 +256,7 @@ fn export_sync(
 				if serde_json::from_slice::<Value>(&line).is_err() {
 					continue;
 				}
-				out.push_str(&String::from_utf8_lossy(&line));
+				out.push_str(String::from_utf8_lossy(&line).trim_end_matches(['\n', '\r']));
 				out.push('\n');
 			},
 			SessionExportFormat::Markdown => {

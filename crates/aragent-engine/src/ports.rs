@@ -3035,6 +3035,8 @@ mod tests {
 			"recall",
 			"reflect",
 			"memory_edit",
+			"session_search",
+			"session_export",
 		]);
 		for expected in &names {
 			assert!(ensure_known_tool(expected).is_ok(), "tool must be known: {expected}");
