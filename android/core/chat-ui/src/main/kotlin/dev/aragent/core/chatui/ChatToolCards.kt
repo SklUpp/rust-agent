@@ -888,44 +888,46 @@ private fun FullTextDialog(
                 } else {
                     maxOf(maxWidth, pairContentWidth)
                 }
-                LazyColumn(
-                    modifier = Modifier
-                        .then(if (wrap) Modifier.fillMaxWidth() else Modifier.horizontalScroll(pairHScroll))
-                        .width(listWidth),
-                ) {
-                    pairLines.first?.let { inputLines ->
-                        itemsIndexed(
-                            items = inputLines,
-                            key = { index, _ -> "pair-in-$index" },
-                        ) { _, line ->
-                            FullTextPairRow(
-                                text = line,
-                                wrap = wrap,
-                                textPadding = pairTextPadding,
-                            )
+                SelectionContainer {
+                    LazyColumn(
+                        modifier = Modifier
+                            .then(if (wrap) Modifier.fillMaxWidth() else Modifier.horizontalScroll(pairHScroll))
+                            .width(listWidth),
+                    ) {
+                        pairLines.first?.let { inputLines ->
+                            itemsIndexed(
+                                items = inputLines,
+                                key = { index, _ -> "pair-in-$index" },
+                            ) { _, line ->
+                                FullTextPairRow(
+                                    text = line,
+                                    wrap = wrap,
+                                    textPadding = pairTextPadding,
+                                )
+                            }
                         }
-                    }
-                    if (pairLines.first != null && pairLines.second != null) {
-                        item(key = "pair-divider") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(spacingPair.md),
-                            )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                        if (pairLines.first != null && pairLines.second != null) {
+                            item(key = "pair-divider") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(spacingPair.md),
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            }
                         }
-                    }
-                    pairLines.second?.let { outputLines ->
-                        itemsIndexed(
-                            items = outputLines,
-                            key = { index, _ -> "pair-out-$index" },
-                        ) { _, line ->
-                            FullTextPairRow(
-                                text = line,
-                                wrap = wrap,
-                                textPadding = pairTextPadding,
-                                background = MaterialTheme.colorScheme.surfaceContainerLow,
-                            )
+                        pairLines.second?.let { outputLines ->
+                            itemsIndexed(
+                                items = outputLines,
+                                key = { index, _ -> "pair-out-$index" },
+                            ) { _, line ->
+                                FullTextPairRow(
+                                    text = line,
+                                    wrap = wrap,
+                                    textPadding = pairTextPadding,
+                                    background = MaterialTheme.colorScheme.surfaceContainerLow,
+                                )
+                            }
                         }
                     }
                 }
@@ -958,31 +960,31 @@ private fun FullTextDialog(
                         if (wrap) Modifier else Modifier.horizontalScroll(hScroll),
                     ),
             ) {
-                LazyColumn(
-                    modifier = Modifier
-                        .then(if (wrap) Modifier.fillMaxWidth() else Modifier.width(nowrapContentWidth))
-                        .padding(LocalAragentSpacingTokens.current.lg),
-                ) {
-                    itemsIndexed(
-                        items = activeLines,
-                        key = { index, _ -> "t-$activeTab-$index" },
-                    ) { index, line ->
-                        Row(modifier = Modifier.fillMaxWidth()) {
-                            if (tabs != null && pair == null) {
-                                Text(
-                                    text = (index + 1).toString(),
-                                    style = AragentMono.body,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                        alpha = AragentAlpha.alpha60,
-                                    ),
-                                    softWrap = false,
-                                    textAlign = TextAlign.End,
-                                    modifier = Modifier
-                                        .width(lineNumberWidth)
-                                        .padding(end = LocalAragentSpacingTokens.current.sm),
-                                )
-                            }
-                            SelectionContainer {
+                SelectionContainer {
+                    LazyColumn(
+                        modifier = Modifier
+                            .then(if (wrap) Modifier.fillMaxWidth() else Modifier.width(nowrapContentWidth))
+                            .padding(LocalAragentSpacingTokens.current.lg),
+                    ) {
+                        itemsIndexed(
+                            items = activeLines,
+                            key = { index, _ -> "t-$activeTab-$index" },
+                        ) { index, line ->
+                            Row(modifier = Modifier.fillMaxWidth()) {
+                                if (tabs != null && pair == null) {
+                                    Text(
+                                        text = (index + 1).toString(),
+                                        style = AragentMono.body,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                            alpha = AragentAlpha.alpha60,
+                                        ),
+                                        softWrap = false,
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier
+                                            .width(lineNumberWidth)
+                                            .padding(end = LocalAragentSpacingTokens.current.sm),
+                                    )
+                                }
                                 Text(
                                     text = line.ifEmpty { " " },
                                     style = AragentMono.body,
@@ -1002,44 +1004,44 @@ private fun FullTextDialog(
                         if (wrap) Modifier else Modifier.horizontalScroll(hScroll),
                     ),
             ) {
-                LazyColumn(
-                    modifier = Modifier
-                        .then(if (wrap) Modifier.fillMaxWidth() else Modifier.width(nowrapContentWidth))
-                        .padding(LocalAragentSpacingTokens.current.lg),
-                ) {
-                    sections.forEachIndexed { sectionIndex, section ->
-                        val (title, lines) = section
-                        if (title != null) {
-                            item(key = "h-$sectionIndex") {
-                                Text(
-                                    text = "── $title ──",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.xs),
-                                )
-                            }
-                        }
-                        itemsIndexed(
-                            items = lines,
-                            key = { index, _ -> "l-$sectionIndex-$index" },
-                        ) { index, line ->
-                            Row(modifier = Modifier.fillMaxWidth()) {
-                                if (multiFile) {
+                SelectionContainer {
+                    LazyColumn(
+                        modifier = Modifier
+                            .then(if (wrap) Modifier.fillMaxWidth() else Modifier.width(nowrapContentWidth))
+                            .padding(LocalAragentSpacingTokens.current.lg),
+                    ) {
+                        sections.forEachIndexed { sectionIndex, section ->
+                            val (title, lines) = section
+                            if (title != null) {
+                                item(key = "h-$sectionIndex") {
                                     Text(
-                                        text = (index + 1).toString(),
-                                        style = AragentMono.body,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                            alpha = AragentAlpha.alpha60,
-                                        ),
+                                        text = "── $title ──",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         softWrap = false,
-                                        textAlign = TextAlign.End,
-                                        modifier = Modifier
-                                            .width(lineNumberWidth)
-                                            .padding(end = LocalAragentSpacingTokens.current.sm),
+                                        modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.xs),
                                     )
                                 }
-                                SelectionContainer {
+                            }
+                            itemsIndexed(
+                                items = lines,
+                                key = { index, _ -> "l-$sectionIndex-$index" },
+                            ) { index, line ->
+                                Row(modifier = Modifier.fillMaxWidth()) {
+                                    if (multiFile) {
+                                        Text(
+                                            text = (index + 1).toString(),
+                                            style = AragentMono.body,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                                alpha = AragentAlpha.alpha60,
+                                            ),
+                                            softWrap = false,
+                                            textAlign = TextAlign.End,
+                                            modifier = Modifier
+                                                .width(lineNumberWidth)
+                                                .padding(end = LocalAragentSpacingTokens.current.sm),
+                                        )
+                                    }
                                     Text(
                                         text = line.ifEmpty { " " },
                                         style = AragentMono.body,
@@ -1119,15 +1121,13 @@ private fun FullTextPairRow(
                 if (background != null) Modifier.background(background) else Modifier,
             ),
     ) {
-        SelectionContainer {
-            Text(
-                text = text.ifEmpty { " " },
-                style = AragentMono.body,
-                color = MaterialTheme.colorScheme.onSurface,
-                softWrap = wrap,
-                modifier = Modifier.padding(textPadding),
-            )
-        }
+        Text(
+            text = text.ifEmpty { " " },
+            style = AragentMono.body,
+            color = MaterialTheme.colorScheme.onSurface,
+            softWrap = wrap,
+            modifier = Modifier.padding(textPadding),
+        )
     }
 }
 

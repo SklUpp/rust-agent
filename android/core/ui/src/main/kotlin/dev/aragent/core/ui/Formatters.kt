@@ -94,13 +94,13 @@ fun formatRate(tokensPerSecond: Double): String =
 // Patterns are compiled once; withLocale at call site keeps the current
 // default locale (a runtime language switch must not leave stale month names).
 private val chatTimeTodayFormatter =
-    java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+    java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss")
 
 private val chatTimeOlderFormatter =
-    java.time.format.DateTimeFormatter.ofPattern("dd MMM HH:mm")
+    java.time.format.DateTimeFormatter.ofPattern("dd MMM HH:mm:ss")
 
-/** Local turn timestamp: today renders `HH:mm` only; older days render
- *  `dd MMM HH:mm` (no seconds). Null when absent or unparsable. */
+/** Local turn timestamp: today renders `HH:mm:ss`; older days render
+ *  `dd MMM HH:mm:ss`. Null when absent or unparsable. */
 fun formatChatTime(createdAt: Long?): String? {
     if (createdAt == null || createdAt <= 0L) return null
     return runCatching {
