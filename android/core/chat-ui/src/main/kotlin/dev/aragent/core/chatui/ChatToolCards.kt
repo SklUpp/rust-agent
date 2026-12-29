@@ -674,6 +674,12 @@ internal fun fullTextTabs(
 /** Length of the ` in ` joiner (space + word + space) for italic preview spans. */
 private const val IN_JOINER_LEN = 4
 
+/** Header filename emphasis: collapsed preview takes twice the
+ *  remaining-width share of the spacer; expanded file-path rows in
+ *  the header extra take three shares against one share of facts. */
+private const val HEADER_PREVIEW_WEIGHT = 2f
+private const val HEADER_PATH_WEIGHT = 3f
+
 /** Tools whose collapsed preview carries the mockup italic `in`
  *  connector (Glob/Grep/AST grep pattern-in-path previews). Bash and
  *  other generic tools render their command preview plain. */
@@ -1260,7 +1266,7 @@ internal fun UnifiedBlockCard(
             // `Bash python3 … 163ms`): collapsed preview first, then
             // the fixed facts slot, then the chevron.
             if (!expanded && collapsedInput != null) {
-                Box(modifier = Modifier.weight(1f)) {
+                Box(modifier = Modifier.weight(HEADER_PREVIEW_WEIGHT, fill = false)) {
                     collapsedInput.invoke()
                 }
             } else if (!headerExtraWeighted) {
@@ -2061,7 +2067,7 @@ fun ToolExecutionCard(
                 filePathIcon(singleWritePath)
                 StartTruncatingPathText(
                     path = singleWritePath,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f, fill = false),
                 )
             }
             if (presentation.xdDevice != null) {
@@ -2755,7 +2761,7 @@ fun ToolExecutionCard(
                     isRead && readTargetLines.size == 1 -> {
                         val path = readTargetLines.single()
                         Row(
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(HEADER_PATH_WEIGHT, fill = false),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(spacing.sm),
                         ) {
@@ -2784,7 +2790,13 @@ fun ToolExecutionCard(
                     }
                     isSingleWrite -> {
                         if (!expanded) {
-                            singleWritePathRow(Modifier.weight(1f))
+                            Row(
+                                modifier = Modifier.weight(HEADER_PATH_WEIGHT, fill = false),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                            ) {
+                                singleWritePathRow(Modifier.weight(1f, fill = false))
+                            }
                         }
                     }
                     isWriteMulti -> {
