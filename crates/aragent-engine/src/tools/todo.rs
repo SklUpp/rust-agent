@@ -25,12 +25,9 @@ impl Tool for TodoTool {
 	}
 
 	fn description(&self) -> &str {
-		"Track multi-step work with a phased todo list. One operation per call: \
-		 init|start|done|rm|drop|block|unblock|append|view. Call init first with \
-		 list=[{phase,items}]; deep tasks are split into phases, not one flat list. Keep exactly one \
-		 task in_progress and mark tasks done as you finish them; block only when external input is \
-		 required. Tasks are addressed by exact content, never by IDs, so keep task content and \
-		 phase names stable."
+		"Phased todo list; one op per call. init first with list=[{phase,items}]; one task \
+		 in_progress; mark done when finished; block only on external input; tasks match by exact \
+		 content."
 	}
 
 	fn schema(&self) -> Value {
@@ -40,11 +37,11 @@ impl Tool for TodoTool {
 				"op": {
 					"type": "string",
 					"enum": ["init", "start", "done", "rm", "drop", "block", "unblock", "append", "view"],
-					"description": "operation to apply"
+					"description": "operation"
 				},
 				"list": {
 					"type": "array",
-					"description": "phased task list (init)",
+					"description": "phased list (init)",
 					"items": {
 						"type": "object",
 						"properties": {
@@ -53,7 +50,7 @@ impl Tool for TodoTool {
 								"type": "array",
 								"items": {"type": "string", "description": "task content"},
 								"minItems": 1,
-								"description": "tasks for this phase"
+								"description": "phase tasks"
 							}
 						},
 						"required": ["phase", "items"],
@@ -65,13 +62,13 @@ impl Tool for TodoTool {
 				"items": {
 					"type": "array",
 					"items": {"type": "string", "description": "task content"},
-					"description": "tasks for single-phase init or append"
+					"description": "single-phase init/append tasks"
 				},
-				"reason": {"type": "string", "description": "blocker note (block op)"}
+				"reason": {"type": "string", "description": "blocker note"}
 			},
 			"required": ["op"],
 			"additionalProperties": false,
-			"description": "apply a single todo operation"
+			"description": "one operation"
 		})
 	}
 

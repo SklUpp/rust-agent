@@ -49,7 +49,7 @@ impl Tool for RecallTool {
 			"properties": {
 				"query": {
 					"type": "string",
-					"description": "natural language search query"
+					"description": "natural language query"
 				}
 			},
 			"required": ["query"],

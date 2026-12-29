@@ -27,11 +27,10 @@ use crate::{
 pub struct ApplyPatchTool;
 
 const ENVELOPE_DESCRIPTION: &str =
-	"Apply a multi-file patch envelope. Format:\n*** Begin Patch\n*** Add File: \
-	 <path>\n+<line>\n*** Update File: <path>\n*** Move to: <dest> (optional, directly after \
-	 Update File)\n@@\n<context line>\n-<removed line>\n+<added line>\n*** End of File (optional, \
-	 asserts the hunk ends at EOF)\n*** Delete File: <path>\n*** End Patch\nPass the envelope as \
-	 {input} (or the legacy {patch} alias; exactly one).";
+	"Multi-file patch format:\n*** Begin Patch\n*** Add File: <path>\n+<line>\n*** Update File: \
+	 <path>\n*** Move to: <dest> (optional, after Update \
+	 File)\n@@\n<context>\n-<removed>\n+<added>\n*** End of File (optional; asserts EOF)\n*** \
+	 Delete File: <path>\n*** End Patch\nPass in {input} or {patch} (exactly one).";
 
 fn per_file_result(
 	path: &str,
@@ -82,8 +81,8 @@ impl Tool for ApplyPatchTool {
 		json!({
 			"type": "object",
 			"properties": {
-				"input": {"type": "string", "description": "The patch envelope ({input} is canonical; {patch} is a permanent alias). Exactly one of input/patch."},
-				"patch": {"type": "string", "description": "Legacy alias for input. Exactly one of input/patch."}
+				"input": {"type": "string", "description": "Envelope ({input} canonical; {patch} alias); exactly one."},
+				"patch": {"type": "string", "description": "Alias for input; exactly one of input/patch."}
 			},
 			"additionalProperties": false
 		})

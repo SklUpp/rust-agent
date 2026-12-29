@@ -184,8 +184,7 @@ impl Tool for GitTool {
 	}
 
 	fn description(&self) -> &str {
-		"Read-only git inspection: info, status, diff, log, show (blob at rev:path), files. Never \
-		 mutates the repository; checkpoint/restore are not exposed."
+		"Read-only git inspection; never mutates the repository."
 	}
 
 	fn schema(&self) -> Value {
@@ -195,20 +194,20 @@ impl Tool for GitTool {
 				"op": {
 					"type": "string",
 					"enum": GIT_OPERATIONS,
-					"description": "read-only operation: info, status, diff, log, show, files"
+					"description": "op"
 				},
-				"rev": {"type": "string", "description": "show: revision to read (default HEAD)"},
-				"path": {"type": "string", "description": "show: repository-relative blob path (required); log: optional path filter"},
-				"base": {"type": "string", "description": "diff: base revision (with optional head, or worktree changes since base)"},
-				"head": {"type": "string", "description": "diff: head revision (requires base)"},
-				"staged": {"type": "boolean", "description": "diff: compare the index against HEAD (cannot combine with base/head)"},
+				"rev": {"type": "string", "description": "show: rev (default HEAD)"},
+				"path": {"type": "string", "description": "show: path (required); log: path filter"},
+				"base": {"type": "string", "description": "diff: base rev (optional head)"},
+				"head": {"type": "string", "description": "diff: head rev (needs base)"},
+				"staged": {"type": "boolean", "description": "diff: index vs HEAD"},
 				"paths": {
 					"type": "array",
 					"items": {"type": "string"},
-					"description": "diff: restrict to repository-relative paths"
+					"description": "diff: repo paths"
 				},
-				"context": {"type": "integer", "minimum": 0, "description": "diff: unified context lines (clamped to 20)"},
-				"limit": {"type": "integer", "minimum": 1, "description": "log: max commits (default 20, clamped to 100)"}
+				"context": {"type": "integer", "minimum": 0, "description": "diff: context lines (max 20)"},
+				"limit": {"type": "integer", "minimum": 1, "description": "log: max commits (default 20, max 100)"}
 			},
 			"required": ["op"],
 			"additionalProperties": false

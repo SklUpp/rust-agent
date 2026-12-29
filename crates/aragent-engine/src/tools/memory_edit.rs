@@ -28,23 +28,23 @@ impl Tool for MemoryEditTool {
 				"op": {
 					"type": "string",
 					"enum": ["update", "forget", "invalidate"],
-					"description": "memory edit operation"
+					"description": "operation"
 				},
 				"id": {
 					"type": "string",
-					"description": "memory id from recall output"
+					"description": "memory id (from recall)"
 				},
 				"content": {
 					"type": "string",
-					"description": "replacement content for update"
+					"description": "new content (update)"
 				},
 				"importance": {
 					"type": "number",
-					"description": "replacement importance for update (0–1)"
+					"description": "new importance 0–1 (update)"
 				},
 				"replacement_id": {
 					"type": "string",
-					"description": "replacement memory id for invalidate"
+					"description": "replacement id (invalidate)"
 				}
 			},
 			"required": ["op", "id"],

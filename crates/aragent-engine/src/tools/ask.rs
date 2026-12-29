@@ -25,11 +25,8 @@ impl Tool for AskTool {
 	}
 
 	fn description(&self) -> &str {
-		"Ask the user for clarification/input during task execution. Default to action and exhaust \
-		 repo sources before asking; ask only when options have materially different tradeoffs the \
-		 user must decide. Provide 2-5 concise distinct options per question; do not include an \
-		 Other option (the UI adds free text). Use questions for related questions, not one at a \
-		 time."
+		"Ask the user when options have materially different tradeoffs; 2-5 distinct options, no \
+		 Other option, batch related questions."
 	}
 
 	fn schema(&self) -> Value {
@@ -39,30 +36,30 @@ impl Tool for AskTool {
 				"questions": {
 					"type": "array",
 					"minItems": 1,
-					"description": "questions to ask",
+					"description": "questions",
 					"items": {
 						"type": "object",
 						"properties": {
-							"id": {"type": "string", "description": "question id"},
+							"id": {"type": "string", "description": "id"},
 							"question": {"type": "string", "description": "question text"},
-							"header": {"type": "string", "description": "optional short display chip"},
-							"hint": {"type": "string", "description": "optional hint text shown with the question"},
+							"header": {"type": "string", "description": "display chip"},
+							"hint": {"type": "string", "description": "hint"},
 							"options": {
 								"type": "array",
-								"description": "available options",
+								"description": "options",
 								"items": {
 									"type": "object",
 									"properties": {
-										"label": {"type": "string", "description": "display label"},
-										"description": {"type": "string", "description": "optional explanatory text displayed below the label"},
-										"preview": {"type": "string", "description": "optional rich preview content"}
+										"label": {"type": "string", "description": "label"},
+										"description": {"type": "string", "description": "detail"},
+										"preview": {"type": "string", "description": "preview"}
 									},
 									"required": ["label"],
 									"additionalProperties": false
 								}
 							},
-							"multi": {"type": "boolean", "description": "allow multiple selections"},
-							"recommended": {"type": "number", "description": "recommended option index (0-based)"}
+							"multi": {"type": "boolean", "description": "multi-select"},
+							"recommended": {"type": "number", "description": "recommended 0-based index"}
 						},
 						"required": ["id", "question", "options"],
 						"additionalProperties": false

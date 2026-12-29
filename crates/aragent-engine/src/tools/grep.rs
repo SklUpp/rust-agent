@@ -137,14 +137,14 @@ impl Tool for GrepTool {
 		json!({
 			"type": "object",
 			"properties": {
-				"pattern": {"type": "string", "description": "Regex pattern to search for"},
-				"path": {"type": "string", "description": "glob, file, or directory to search; several roots as a semicolon-delimited list (\"src; tests\")"},
+				"pattern": {"type": "string", "description": "regex pattern"},
+				"path": {"type": "string", "description": "glob, file, or dir; semicolon-separated roots (\"src; tests\")"},
 				"case": {"type": "boolean", "description": "case-sensitive search"},
-				"skip": {"type": "number", "description": "matched files to skip before collecting results"},
-				"context": {"type": "number", "description": "lines of context before/after each match (-C)"},
-				"multiline": {"type": "boolean", "description": "allow patterns to match across lines"},
-				"gitignore": {"type": "boolean", "description": "respect .gitignore rules (default true)"},
-				"limit": {"type": "number", "description": "max matches to return"}
+				"skip": {"type": "number", "description": "matched files to skip"},
+				"context": {"type": "number", "description": "context lines around match (-C)"},
+				"multiline": {"type": "boolean", "description": "match across lines"},
+				"gitignore": {"type": "boolean", "description": "respect .gitignore (default true)"},
+				"limit": {"type": "number", "description": "max matches"}
 			},
 			"required": ["pattern"],
 			"additionalProperties": false

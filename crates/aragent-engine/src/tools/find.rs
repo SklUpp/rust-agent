@@ -279,22 +279,19 @@ impl Tool for FindTool {
 	}
 
 	fn description(&self) -> &str {
-		"Find files or code matching a query: lexical path/content ranking with a structural RepoMap \
-		 boost, restricted by optional glob pattern and git scope (all, tracked, changed, staged, \
-		 diff:<rev>, recent:<N>). Respects .gitignore; use instead of glob when searching by \
-		 concept/keywords rather than exact filename pattern."
+		"Find files/code by keyword (lexical + RepoMap ranking); respects .gitignore."
 	}
 
 	fn schema(&self) -> Value {
 		json!({
 			"type": "object",
 			"properties": {
-				"query": {"type": "string", "description": "keywords matched case-insensitively against file paths and file contents"},
-				"pattern": {"type": "string", "description": "optional glob filter on workspace-relative paths (e.g. *.rs)"},
-				"path": {"type": "string", "description": "optional workspace-relative sub-directory or file to search"},
-				"git_scope": {"type": "string", "description": "all (default), tracked, changed, staged, diff:<rev>, or recent:<N>"},
-				"limit": {"type": "number", "description": "maximum ranked results (clamped 1-50, default 20)"},
-				"hidden": {"type": "boolean", "description": "include hidden files in the walker (default false)"}
+				"query": {"type": "string", "description": "case-insensitive keywords in paths/contents"},
+				"pattern": {"type": "string", "description": "workspace glob filter (e.g. *.rs)"},
+				"path": {"type": "string", "description": "workspace subdir or file"},
+				"git_scope": {"type": "string", "description": "all (default), tracked, changed, staged, diff:<rev>, recent:<N>"},
+				"limit": {"type": "number", "description": "1-50, default 20"},
+				"hidden": {"type": "boolean", "description": "include hidden (default false)"}
 			},
 			"required": ["query"],
 			"additionalProperties": false

@@ -27,7 +27,7 @@ impl Tool for ReflectTool {
 			"properties": {
 				"query": {
 					"type": "string",
-					"description": "question to answer"
+					"description": "question"
 				},
 				"context": {
 					"type": "string",

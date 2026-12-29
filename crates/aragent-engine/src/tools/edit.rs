@@ -121,8 +121,8 @@ impl Tool for EditTool {
 	}
 
 	fn description(&self) -> &str {
-		"Replace exactly one occurrence of old text in a file (or a sequential batch of edits). In \
-		 Hashline mode, pass {input} with [PATH#TAG] sections instead of path/old/new."
+		"Replace one occurrence of old text, or a sequential batch via edits. In Hashline mode use \
+		 {input} with [PATH#TAG] sections."
 	}
 
 	fn schema(&self) -> Value {
@@ -144,7 +144,7 @@ impl Tool for EditTool {
 						"additionalProperties": false
 					}
 				},
-				"input": {"type": "string", "description": "Hashline payload ([PATH#TAG] sections); requires Hashline edit mode."}
+				"input": {"type": "string", "description": "Hashline payload ([PATH#TAG] sections); requires Hashline mode."}
 			},
 			"additionalProperties": false
 		})

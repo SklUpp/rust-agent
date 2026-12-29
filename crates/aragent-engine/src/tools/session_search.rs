@@ -69,7 +69,7 @@ impl Tool for SessionSearchTool {
 	}
 
 	fn description(&self) -> &str {
-		"Search all session journals for text and return matching events with snippets"
+		"Search session journals; returns matching events with snippets"
 	}
 
 	fn schema(&self) -> Value {
@@ -78,13 +78,13 @@ impl Tool for SessionSearchTool {
 			"properties": {
 				"query": {
 					"type": "string",
-					"description": "case-insensitive substring to find in user/assistant/tool messages"
+					"description": "case-insensitive substring in messages"
 				},
 				"limit": {
 					"type": "integer",
 					"minimum": 1,
 					"maximum": 100,
-					"description": "maximum hits to return (default 20, clamped to 100)"
+					"description": "max hits (default 20, clamped 100)"
 				}
 			},
 			"required": ["query"],
@@ -150,7 +150,7 @@ impl Tool for SessionExportTool {
 	}
 
 	fn description(&self) -> &str {
-		"Export one session journal as Markdown transcript or raw JSONL events"
+		"Export a session journal as Markdown or JSONL"
 	}
 
 	fn schema(&self) -> Value {
@@ -159,12 +159,12 @@ impl Tool for SessionExportTool {
 			"properties": {
 				"session_id": {
 					"type": "string",
-					"description": "session identifier (from session_search hits or session list)"
+					"description": "session id (from session_search)"
 				},
 				"format": {
 					"type": "string",
 					"enum": ["markdown", "jsonl"],
-					"description": "rendering format (default markdown)"
+					"description": "output format (default markdown)"
 				}
 			},
 			"required": ["session_id"],

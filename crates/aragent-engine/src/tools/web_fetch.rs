@@ -43,11 +43,9 @@ impl Tool for WebFetchTool {
 	}
 
 	fn description(&self) -> &str {
-		"Fetch one http(s) URL and return its content: HTML becomes markdown, plain text/JSON is \
-		 returned as-is, capped at 4 MiB. Append a read-style URL selector for line ranges (:50, \
-		 :50-100, :50+150, :50-, :-60, :5-10,20-30), :raw for the unconverted body, or :raw:N-M for \
-		 a raw range. Private, loopback, link-local and metadata addresses are rejected. Default \
-		 view is the first 300 lines."
+		"Fetch one http(s) URL: HTML becomes markdown, text/JSON as-is, capped 4 MiB. Trailing \
+		 selector :50, :50-100, :50+150, :50-, :-60, :5-10,20-30, :raw, :raw:N-M; private, loopback, \
+		 link-local, metadata addresses rejected; default first 300 lines."
 	}
 
 	fn schema(&self) -> Value {
@@ -56,7 +54,7 @@ impl Tool for WebFetchTool {
 			"properties": {
 				"url": {
 					"type": "string",
-					"description": "http(s) URL, optionally with a trailing line selector (:N, :N-M, :N+K, :N-, :-N, comma list, :raw, :raw:N-M)"
+					"description": "http(s) URL with optional trailing line selector"
 				}
 			},
 			"required": ["url"],

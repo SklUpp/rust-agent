@@ -147,7 +147,7 @@ mod tests {
 		domain::{ApiError, Result},
 		ports::{
 			AstGrepOutput, CancelSignal, FileSearch, GlobOutput, GrepOutput, GrepRequest,
-			ToolConcurrency, ToolContext, ToolLimits, Workspace,
+			ToolConcurrency, ToolContext, ToolLimits, Workspace, tool_definitions,
 		},
 	};
 
@@ -267,6 +267,20 @@ mod tests {
 
 	fn closed(schema: &Value) -> bool {
 		schema.get("additionalProperties") == Some(&Value::Bool(false))
+	}
+
+	#[test]
+	fn tool_definitions_stay_within_schema_budget_and_are_closed() {
+		let serialized =
+			serde_json::to_string(tool_definitions()).expect("serialize tool definitions");
+		assert!(
+			serialized.len() <= 13_000,
+			"tool definitions must stay within 13_000 bytes, got {}",
+			serialized.len()
+		);
+		for definition in tool_definitions() {
+			assert!(closed(&definition.parameters), "{} schema must be closed", definition.name);
+		}
 	}
 
 	#[test]

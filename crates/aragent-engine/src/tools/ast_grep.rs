@@ -76,8 +76,8 @@ impl Tool for AstGrepTool {
 		json!({
 			"type": "object",
 			"properties": {
-				"pat": {"type": "string", "description": "ast pattern"},
-				"path": {"type": "string", "description": "file, directory, glob, or local file:// URL to search; pass several as a semicolon-delimited list (\"src; tests\"). Omitted -> searches the workspace root (\".\")"},
+				"pat": {"type": "string", "description": "AST pattern"},
+				"path": {"type": "string", "description": "file, dir, glob, or file:// URL; semicolon-separated roots; default workspace root"},
 				"skip": {"type": "number", "description": "matches to skip"}
 			},
 			"required": ["pat"],

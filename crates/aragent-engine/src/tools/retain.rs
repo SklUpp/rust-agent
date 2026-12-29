@@ -28,17 +28,17 @@ impl Tool for RetainTool {
 				"items": {
 					"type": "array",
 					"minItems": 1,
-					"description": "memories to retain",
+					"description": "memories",
 					"items": {
 						"type": "object",
 						"properties": {
 							"content": {
 								"type": "string",
-								"description": "information to remember"
+								"description": "content to remember"
 							},
 							"context": {
 								"type": "string",
-								"description": "source context"
+								"description": "context"
 							}
 						},
 						"required": ["content"],

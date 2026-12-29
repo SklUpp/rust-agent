@@ -40,10 +40,7 @@ impl Tool for BashTool {
 	}
 
 	fn description(&self) -> &str {
-		"Run a shell command in the workspace with output limits. `cwd` runs the command in that \
-		 directory (absolute, or relative to the workspace root) inside a subshell, leaving the \
-		 persistent shell cwd unchanged. `pty`/`async` are not supported by this host and are \
-		 rejected when true."
+		"Run a shell command in the workspace. pty/async are unsupported and rejected when true."
 	}
 
 	fn schema(&self) -> Value {
@@ -51,10 +48,10 @@ impl Tool for BashTool {
 			"type": "object",
 			"properties": {
 				"command": {"type": "string"},
-				"timeout": {"type": "number", "description": "seconds; 0 disables the timeout (clamped 1..=3600), default 300"},
-				"cwd": {"type": "string", "description": "working directory for this call only (absolute, or relative to the workspace root); the persistent shell cwd is unchanged"},
-				"pty": {"type": "boolean", "description": "not supported by this host; rejected when true"},
-				"async": {"type": "boolean", "description": "not supported by this host; rejected when true"}
+				"timeout": {"type": "number", "description": "seconds; 0=off (1..=3600), default 300"},
+				"cwd": {"type": "string", "description": "dir for this call only; persistent cwd unchanged"},
+				"pty": {"type": "boolean", "description": "unsupported; rejected when true"},
+				"async": {"type": "boolean", "description": "unsupported; rejected when true"}
 			},
 			"required": ["command"],
 			"additionalProperties": false

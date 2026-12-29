@@ -34,10 +34,10 @@ impl Tool for GlobTool {
 		json!({
 			"type": "object",
 			"properties": {
-				"pattern": {"type": "string", "description": "glob pattern to match"},
-				"path": {"type": "string", "description": "glob, file, or directory to search; several roots as a semicolon-delimited list (\"src; tests\")"},
+				"pattern": {"type": "string", "description": "glob pattern"},
+				"path": {"type": "string", "description": "glob, file, or dir; semicolon-separated roots (\"src; tests\")"},
 				"hidden": {"type": "boolean", "description": "include hidden files (default true)"},
-				"gitignore": {"type": "boolean", "description": "respect .gitignore rules (default true)"},
+				"gitignore": {"type": "boolean", "description": "respect .gitignore (default true)"},
 				"limit": {"type": "number", "description": "max results"}
 			},
 			"required": ["pattern"],

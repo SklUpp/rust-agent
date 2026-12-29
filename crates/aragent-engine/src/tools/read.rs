@@ -709,16 +709,16 @@ impl Tool for ReadTool {
 			"properties": {
 				"path": {
 					"type": "string",
-					"description": "Workspace-relative path or an internal URL such as artifact://<id>, optionally with an inline 1-based line selector: path:N, path:N-M, path:N-, path:N+K, path:N..M, path:-N (tail), :raw, :raw:N-M, or a comma-separated list of ranges; multiple paths may be semicolon-delimited."
+					"description": "path or URL (artifact://<id>); selectors path:N, N-M, N-, N+K, N..M, -N (tail), :raw, :raw:N-M, comma list; semicolon-separated paths"
 				},
 				"offset": {
 					"type": "integer",
-					"description": "1-based first line to read (1 = first line, 0 is invalid). Negative without limit reads the last |offset| lines (tail)."
+					"description": "1-based start (0 invalid); negative = tail"
 				},
 				"limit": {"type": "integer", "minimum": 1},
 				"summarize": {
 					"type": "boolean",
-					"description": "Return a structural summary (tree-sitter elision of large bodies) instead of the full text. Whole workspace files only; unsupported languages return the unchanged text."
+					"description": "tree-sitter summary; whole workspace files only"
 				}
 			},
 			"required": ["path"],

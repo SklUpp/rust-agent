@@ -25,21 +25,19 @@ impl Tool for WebSearchTool {
 	}
 
 	fn description(&self) -> &str {
-		"Web search: current information beyond the knowledge cutoff. Prefer primary sources and \
-		 link cited sources in the final response. Use `web_fetch` to open a known URL directly (or \
-		 `read` for workspace files), and do not treat search snippets as a substitute for the \
-		 source page."
+		"Web search beyond the knowledge cutoff; cite primary sources; snippets are no substitute \
+		 for the source page."
 	}
 
 	fn schema(&self) -> Value {
 		json!({
 			"type": "object",
 			"properties": {
-				"query": {"type": "string", "description": "search query; Google-style site:/after:/inurl:/filetype: operators are forwarded to the search backend"},
-				"recency": {"type": "string", "enum": ["day", "week", "month", "year"], "description": "restrict results by publication window"},
-				"limit": {"type": "number", "description": "maximum number of sources to return (clamped 1-20, default 10)"},
-				"max_tokens": {"type": "number", "description": "OMP alias; accepted, output is still bounded by the engine cap"},
-				"temperature": {"type": "number", "description": "accepted for schema parity; ignored by this gateway"},
+				"query": {"type": "string", "description": "query; site:/after:/inurl:/filetype: supported"},
+				"recency": {"type": "string", "enum": ["day", "week", "month", "year"], "description": "publication window"},
+				"limit": {"type": "number", "description": "1-20, default 10"},
+				"max_tokens": {"type": "number", "description": "accepted; engine caps output"},
+				"temperature": {"type": "number", "description": "accepted; ignored"},
 				"num_search_results": {"type": "number", "description": "alias for limit"}
 			},
 			"required": ["query"],

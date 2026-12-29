@@ -19,7 +19,7 @@ impl Tool for ThinkTool {
 	}
 
 	fn description(&self) -> &str {
-		"private scratchpad; not shown to user"
+		"private scratchpad, hidden from user"
 	}
 
 	fn schema(&self) -> Value {
@@ -28,7 +28,7 @@ impl Tool for ThinkTool {
 			"properties": {
 				"thoughts": {
 					"type": "string",
-					"description": "private scratchpad; not shown to user"
+					"description": "private scratchpad"
 				}
 			},
 			"required": ["thoughts"],

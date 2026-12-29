@@ -189,9 +189,8 @@ impl Tool for AstEditTool {
 	}
 
 	fn description(&self) -> &str {
-		"Perform AST-aware structural rewrites. Always returns a staged preview (files are NOT \
-		 modified); apply it by writing a one-sentence reason to xd://resolve with the write tool, \
-		 discard with xd://reject."
+		"AST structural rewrite; stages a preview without editing files. Apply via write to \
+		 xd://resolve (one-sentence reason) or xd://reject."
 	}
 
 	fn schema(&self) -> Value {
@@ -201,12 +200,12 @@ impl Tool for AstEditTool {
 				"ops": {
 					"type": "array",
 					"minItems": 1,
-					"description": "rewrite ops",
+					"description": "ops",
 					"items": {
 						"type": "object",
 						"properties": {
-							"pat": {"type": "string", "description": "ast pattern"},
-							"out": {"type": "string", "description": "replacement template; reuse named captures such as $NAME from pat"}
+							"pat": {"type": "string", "description": "AST pattern"},
+							"out": {"type": "string", "description": "replacement; reuse $NAME captures from pat"}
 						},
 						"required": ["pat", "out"],
 						"additionalProperties": false
@@ -215,7 +214,7 @@ impl Tool for AstEditTool {
 				"paths": {
 					"type": "array",
 					"minItems": 1,
-					"description": "files, directories, or globs to rewrite",
+					"description": "files, dirs, or globs",
 					"items": {"type": "string"}
 				}
 			},
