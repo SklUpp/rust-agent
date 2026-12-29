@@ -358,6 +358,9 @@ const FUZZY_THRESHOLD: f64 = 0.95;
 const FUZZY_FALLBACK_THRESHOLD: f64 = 0.8;
 const FUZZY_DOMINANT_MIN: f64 = 0.97;
 const FUZZY_DOMINANT_DELTA: f64 = 0.08;
+/// Below this normalized best score the miss carries no center: the
+/// best window is too dissimilar to be a useful error fragment anchor.
+const FUZZY_MISS_CENTER_MIN: f64 = 0.4;
 
 enum FuzzyOutcome {
 	/// No match; carries the best-scoring window start (0-based)
@@ -516,7 +519,10 @@ fn fuzzy_candidate(lines: &[String], old_lf: &str, new_lf: &str) -> FuzzyOutcome
 	if above.len() > 1 {
 		return FuzzyOutcome::Ambiguous(above.iter().map(|start| start + 1).collect());
 	}
-	FuzzyOutcome::Miss(Some(start))
+	if best_score >= FUZZY_MISS_CENTER_MIN {
+		return FuzzyOutcome::Miss(Some(start));
+	}
+	FuzzyOutcome::Miss(None)
 }
 
 /// Apply one candidate, refusing a no-op result on every rung:
@@ -824,6 +830,21 @@ mod tests {
 				"const total = price * count;"
 			),
 			"const total = price * count;\n"
+		);
+	}
+
+	#[test]
+	fn fuzzy_miss_center_requires_threshold_score() {
+		let lines = vec!["alpha beta gamma".to_string(), "delta epsilon".to_string()];
+		let far = fuzzy_candidate(&lines, "zzzzzzzzzzzzzzzz", "new");
+		assert!(
+			matches!(far, FuzzyOutcome::Miss(None)),
+			"dissimilar old must not carry a fragment center"
+		);
+		let near = fuzzy_candidate(&lines, "alpha beta gammz", "alpha beta gammz");
+		assert!(
+			matches!(near, FuzzyOutcome::Miss(Some(0))),
+			"near miss above threshold keeps its center"
 		);
 	}
 

@@ -356,7 +356,7 @@ fn outline_source(code: &str, path: &str) -> String {
 		_ => return code.to_string(),
 	};
 	let mut entries: Vec<String> = Vec::new();
-	for (index, segment) in result.segments.iter().enumerate() {
+	for segment in &result.segments {
 		if segment.kind != "kept" {
 			continue;
 		}
@@ -383,7 +383,7 @@ fn outline_source(code: &str, path: &str) -> String {
 				signature.push_str(continuation);
 				next += 1;
 			}
-			let end = outline_declaration_end(&result.segments, index, number);
+			let end = outline_declaration_end(code, path, number);
 			entries.push(format!("[lines {number}-{end}] {signature}"));
 			offset = next.max(offset + 1);
 		}
@@ -396,40 +396,22 @@ fn outline_source(code: &str, path: &str) -> String {
 	out
 }
 
-fn outline_declaration_end(
-	segments: &[pi_ast::summary::SummarySegment],
-	kept_index: usize,
-	line: usize,
-) -> usize {
-	let Some(segment) = segments.get(kept_index) else {
-		return line;
+fn outline_declaration_end(code: &str, path: &str, line: usize) -> usize {
+	let options = pi_ast::block::BlockRangeOptions {
+		code: code.to_string(),
+		lang: None,
+		path: Some(path.to_string()),
+		line: line as u32,
 	};
-	let Some(next) = segments.get(kept_index + 1) else {
-		return line;
-	};
-	if next.kind != "elided" || next.start_line != segment.end_line.saturating_add(1) {
-		return line;
+	match pi_ast::block::block_range_at(options) {
+		Ok(Some(range)) if range.start_line as usize <= line => (range.end_line as usize).max(line),
+		_ => line,
 	}
-	let mut end = next.end_line as usize;
-	if let Some(after) = segments.get(kept_index + 2)
-		&& after.kind == "kept"
-		&& after.start_line == next.end_line.saturating_add(1)
-		&& let Some(text) = &after.text
-		&& let Some(first) = text.lines().next()
-		&& is_outline_closer(first.trim())
-	{
-		end = after.start_line as usize;
-	}
-	end.max(line)
 }
 
 fn outline_signature_continues(signature: &str) -> bool {
 	let trimmed = signature.trim_end();
 	trimmed.ends_with('(') || trimmed.ends_with(',') || trimmed.ends_with("->")
-}
-
-fn is_outline_closer(trimmed: &str) -> bool {
-	trimmed.starts_with('}') || trimmed.starts_with(')') || trimmed.starts_with(']')
 }
 
 fn is_outline_declaration(trimmed: &str) -> bool {
@@ -455,7 +437,8 @@ fn is_outline_declaration(trimmed: &str) -> bool {
 					| "inline" | "extern"
 					| "declare"
 					| "virtual"
-					| "public"
+					| "public" | "data"
+					| "value" | "companion"
 			) || token.starts_with("pub(")
 				|| token.starts_with('"');
 		if !modifier {
@@ -466,7 +449,7 @@ fn is_outline_declaration(trimmed: &str) -> bool {
 	if rest.starts_with("macro_rules!") {
 		return true;
 	}
-	const DECLARATION_KEYWORDS: [&str; 17] = [
+	const DECLARATION_KEYWORDS: [&str; 18] = [
 		"fn",
 		"struct",
 		"enum",
@@ -483,6 +466,7 @@ fn is_outline_declaration(trimmed: &str) -> bool {
 		"namespace",
 		"protocol",
 		"fun",
+		"func",
 		"union",
 	];
 	DECLARATION_KEYWORDS.iter().any(|keyword| {
@@ -2257,6 +2241,95 @@ mod tests {
 			.await
 			.expect_err("outline with summarize must fail");
 		assert!(summarize.message.contains("whole workspace files only"), "{}", summarize.message);
+	}
+
+	#[tokio::test]
+	async fn outline_short_declaration_keeps_its_own_range() {
+		// The short fn shares a kept segment with the next big fn's
+		// signature; its range must not inherit the next fn's elided body.
+		let source = "fn short() -> u32 { 1 }\n\nfn long(a: u32) -> u32 {\n    let w = a + 1;\n    \
+		              let x = a + 2;\n    let y = a + 3;\n    let z = a + 4;\n    w + x + y + z\n}\n";
+		let ctx = test_ctx(&[("short.rs", source)]);
+		let execution = ReadTool
+			.execute(&ctx, json!({"path": "short.rs:outline"}))
+			.await
+			.expect("outline");
+		assert!(execution.ok, "{:?}", execution.error);
+		let content = execution.content.expect("content");
+		assert!(content.contains("[lines 1-1] fn short() -> u32 { 1 }"), "{content}");
+		assert!(content.contains("[lines 3-9] fn long(a: u32) -> u32"), "{content}");
+	}
+
+	#[test]
+	fn outline_declaration_matches_go_and_kotlin_forms() {
+		for line in [
+			"func main() {}",
+			"func (r *Recv) method() {}",
+			"data class Point(val x: Int)",
+			"enum class Color { RED }",
+			"sealed class Shape",
+			"value class Id(val raw: Int)",
+			"companion object { val origin = 0 }",
+		] {
+			assert!(is_outline_declaration(line), "expected declaration: {line}");
+		}
+		assert!(!is_outline_declaration("value = 1"));
+		assert!(!is_outline_declaration("companion = 2"));
+	}
+
+	#[tokio::test]
+	async fn outline_kotlin_declarations_and_indented_methods() {
+		// Two-line class bodies escape elision (the elision trims the
+		// opening and closing lines), so the indented method and
+		// companion object stay in the kept scan: line-based matchers
+		// list both, and each gets its own block range.
+		let source = "data class Point(val x: Int) {\n    fun norm(): Int = x + y }\n\nclass Holder \
+		              {\n    companion object { val origin = Point(0, 0) } }\n";
+		let ctx = test_ctx(&[("shape.kt", source)]);
+		let execution = ReadTool
+			.execute(&ctx, json!({"path": "shape.kt:outline"}))
+			.await
+			.expect("outline");
+		assert!(execution.ok, "{:?}", execution.error);
+		let content = execution.content.expect("content");
+		assert!(content.contains("[lines 1-2] data class Point(val x: Int) {"), "{content}");
+		assert!(content.contains("[lines 2-2] fun norm(): Int = x + y }"), "{content}");
+		assert!(content.contains("[lines 4-5] class Holder {"), "{content}");
+		assert!(
+			content.contains("[lines 5-5] companion object { val origin = Point(0, 0) } }"),
+			"{content}"
+		);
+	}
+
+	#[tokio::test]
+	async fn outline_go_func_declarations() {
+		let source = "func short() int {\n    return 1\n}\n\nfunc long(a int) int {\n    x := a + \
+		              1\n    y := a + 2\n    z := x + y\n    w := z + 1\n    return w\n}\n";
+		let ctx = test_ctx(&[("main.go", source)]);
+		let execution = ReadTool
+			.execute(&ctx, json!({"path": "main.go:outline"}))
+			.await
+			.expect("outline");
+		assert!(execution.ok, "{:?}", execution.error);
+		let content = execution.content.expect("content");
+		assert!(content.contains("[lines 1-3] func short() int {"), "{content}");
+		assert!(content.contains("[lines 5-11] func long(a int) int {"), "{content}");
+	}
+
+	#[tokio::test]
+	async fn outline_python_nested_def_keeps_own_range() {
+		let source = "def outer():\n    x = 1\n    y = 2\n    def inner(): return x\n\ndef \
+		              long_fn(a, b):\n    x = a + 1\n    y = b + 2\n    z = x + y\n    return z\n";
+		let ctx = test_ctx(&[("nested.py", source)]);
+		let execution = ReadTool
+			.execute(&ctx, json!({"path": "nested.py:outline"}))
+			.await
+			.expect("outline");
+		assert!(execution.ok, "{:?}", execution.error);
+		let content = execution.content.expect("content");
+		assert!(content.contains("[lines 1-4] def outer():"), "{content}");
+		assert!(content.contains("[lines 4-4] def inner(): return x"), "{content}");
+		assert!(content.contains("[lines 6-10] def long_fn(a, b):"), "{content}");
 	}
 
 	struct ProbeWorkspace {
