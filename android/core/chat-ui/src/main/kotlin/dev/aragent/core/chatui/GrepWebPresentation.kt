@@ -204,7 +204,7 @@ internal fun isGrepTechnicalNotice(line: String): Boolean {
 /** Visible form of one grep trailer line: null when the line is a pure
  *  host diagnostic, otherwise the line with inline technical parentheticals
  *  stripped (`No matches found (N file(s) skipped: unreadable)`). */
-private fun cleanGrepLine(line: String): String? {
+internal fun cleanGrepLine(line: String): String? {
     if (isGrepTechnicalNotice(line)) return null
     val trimmed = line.trim()
     if (trimmed.startsWith("No matches found") && trimmed.contains("file(s) skipped: unreadable")) {
@@ -213,7 +213,7 @@ private fun cleanGrepLine(line: String): String? {
     return line
 }
 
-private fun stripGrepTechnicalNotices(text: String): String =
+internal fun stripGrepTechnicalNotices(text: String): String =
     text.lineSequence().mapNotNull(::cleanGrepLine).joinToString("\n").trimEnd()
 
 /** Grep output grouped by file as a tree (OMP style): file headers with
@@ -221,7 +221,7 @@ private fun stripGrepTechnicalNotices(text: String): String =
  *  (`[...]`, notices) kept verbatim after the groups except the technical
  *  host diagnostics ([isGrepTechnicalNotice]). Presentation only; returns
  *  null when no line parses as a match so callers show filtered raw output. */
-private fun grepTreeText(text: String): String? {
+internal fun grepTreeText(text: String): String? {
     val parsed = grepGroupsOf(text)
     if (parsed.groups.isEmpty()) return null
     val lines = ArrayList<String>()
