@@ -382,3 +382,93 @@ salvage-конверт.
 `enumerate-contracts.py --check`, `check-docs.py`, `git diff --check`);
 на CI/host: `cargo test --locked` затронутых крейтов, clippy, gradle
 тесты и detekt (недоступное локально — CI-pending).
+
+## Дополнение 3: доводка поверх `cd3cf477` (ATT 20, 2026-12-30)
+
+Фазы строго по порядку (0 → 1 → гейт CI → 2 (E.3) → 3 по согласованию); один
+подпункт = один атомарный коммит; после каждого коммита — независимый
+read-only `Reviewer` (ship/fix-first) + лёгкие Termux-гейты; тяжёлые сборки
+только CI (исключение — минимальный `Cargo.lock` в 1.2). Запрещённая обвязка:
+`evalgate`/`StopGate`/`Sidecar`/`SlotAssembler`, per-turn prune,
+`ReasoningStallGuard`, второй JSON-протокол, TUI-пикеры, кэш мёртвого
+`compile_pattern`, правки рабочего pi-walker, мутация JSONL на записи.
+Порты — с атрибуцией в `THIRD-PARTY-NOTICES.txt` в том же коммите; сигнатуры
+из detekt-baseline не менять.
+
+### Фаза 0 — быстрые хвосты (3 независимых коммита)
+- **0.1** `fix(ui): treat Denied tool outcomes separately from failed
+  errorsFixed`: `Denied` исключить из failed-счётчиков и errorsFixed-леджера
+  (`TurnDigest.kt`), не пряча причину на карточке (монохром Denied ≠ Failed);
+  `ChatModels.kt`/`ChatToolCards.kt` + тесты Denied vs Cancelled vs Failed.
+  Реальное `errorCode` на проводе проверить по коду, не вслепую в benign.
+- **0.2** `fix(ui): remove remaining [doc] literals from tool headers`:
+  `rg '\[doc\]' android/` (минимум `ToolPresentation.kt:958`); имена слот 2,
+  счётчик слот 3; регрессионный тест отсутствия `[doc]` в заголовках.
+- **0.3** `fix(cli): detect loopback by host and print session id to stderr`:
+  loopback определять по хосту URL (не по `Err(_)`), loopback+`/v1` путь →
+  loopback-клиент, `GatewayWebSearch` не теряется; после
+  create/open печатать `[session] <id>` в stderr; non-TTY stdin → чистый
+  отказ апрувов без зависания.
+
+### Фаза 1 — фундамент/безопасность
+- **1.1** `fix(router): classify ContextOverflow across HTTP and SSE +
+  redact error shapes + disable remote redirects` (`router.rs`,
+  `sse/framing.rs`, `tls.rs`, THIRD-PARTY): remote-клиенту
+  `redirect::Policy::none()`; классификатор `ContextOverflow` по тексту
+  message до обрезки (паттерны omp2-src `error.rs`, MIT-атрибуция); HTTP 413
+  → overflow только при явных token/context-словах; `redact_secrets` до
+  обрезки в `sanitize_error_detail`. Проверить `turn_loop.rs`: при
+  `ContextOverflow` на обычном шаге без реактивной компактизации — добавить
+  1-кратную реактивную компактизацию+повтор (`committed == false`, сжимаемая
+  история) с тестом на ScriptedModel. Тесты: 400/SSE→overflow, 413 без
+  token-текста ≠ overflow, чужие `sk-`/`ghp_` редактируются, remote без
+  редиректов.
+- **1.2** `chore(policy): unify workspace brush-parser to 0.4.0` (строго
+  перед 1.3): workspace `0.3`→`0.4.0`, минимальный lock-diff; убрать
+  `SourceInfo` из `Parser::new` (`pi-shell/policy.rs:885`,
+  `minimizer/plan.rs:82`); `ExtendedTest(test, redirects)` — обходить
+  redirects, не игнорировать. Проверка: в lockfile ровно одна версия.
+- **1.3** `refactor(policy): evaluate android bash rails on pi-shell AST
+  with 64 KiB cap` (строго после 1.2): `MAX_POLICY_COMMAND_BYTES=64KiB` до
+  парсинга → fail-closed Prompt; публичные `segments()`/`redirects()`
+  (subshells, `$(...)`, heredocs, ExtendedTest redirects); android
+  `bash_git_action`+`bash_protected_write` на AST, лексический
+  `shell_segments` удалить; покрытие: reset/force/refspec/lease на
+  main→Deny иначе Ask, `-C/path`, `-c`, `VAR=`, `env`, `command`,
+  `/usr/bin/git`, редиректы, `cp/mv/tee/sed -i/dd of=`, `..`-нормализация
+  protected-путей; `ParseError`/oversize → fail-closed Ask под YOLO. Тесты:
+  `$(git push -f origin main)`, `[[ x ]] > deny.toml`, `-C/repo`, `env git`,
+  >64 KiB.
+- **1.4** `fix(subagents)`: роль-лимиты `EXPLORER_MAX_STEPS=25` /
+  `REVIEWER_MAX_STEPS=35`, сверху `min(role_cap, parent.max_steps)`;
+  ephemeral `<system-reminder>` в хвост `request.messages` за 2 шага до
+  лимита (не system_messages, не steer-очередь, tools без изменений);
+  почистить префикс `[s-sub-<uuid>]` в `SubagentBridgeSink`; тесты
+  (лимит роли, ephemeral не в журнале, system_messages неизменны).
+- **1.5** `fix(edit)`: patch identity-split по codex (context-строки без
+  переписывания отступов/окончаний; атрибуция Apache-2.0) + EOF
+  trailing-empty retry в `apply_hunks`.
+- **1.6** `fix(edit)`: Ambiguous → первые 2 совпадения ±1 строка, кап 1 KiB
+  (`floor_char_boundary`); already-applied подсказка только при
+  нетривиальном `new` (trim ≥12 или многострочный, `new != old`); тесты
+  (>2 матчей, UTF-8 под капом, короткий `new` без подсказки).
+
+Гейт после Фазы 1: лёгкие проверки + ревью каждого коммита, пуш, полностью
+зелёный CI (cargo test/clippy, gradle, detekt, 16 KB ELF/APK).
+
+### Фаза 2 — E.3 контрольный прогон
+`aragent-cli` на отдельной ветке `~/rust-agent`: yolo, явные model/url/key,
+маленькая реальная задача из Фазы 3 (рекоменд.: 3.1 CLI `--json` через
+`protocol::encode_event` либо 3.2 `input_limit`); полный цикл AGENTS/PLAN →
+правки → `[session] <id>` → Reviewer-субагент → проверки → зелёный CI ветки.
+
+### Фаза 3 — по согласованию (строго по одной задаче)
+1. CLI `--json` (`encode_event` JSONL) + `--continue` + превью аргументов.
+2. `ModelInfo.input_limit` + адаптивный порог (инвариант input+cache_read).
+3. Единый сканер секретов в engine (`secrets.rs`) + редакция на экспорте
+   (журнал на записи не мутировать; Kotlin-паритет комментарием/тестом).
+4. Warn-only omission-детектор (сначала write, потом edit; FP-тесты).
+5. `observe_exact_cycle`/`finish_exact_cycle` (capped injection ≤2, TTSR
+   выше приоритетом, user-cancel не перехватывать).
+6. Pre-pass компакции (option b) — только после замеров и строго внутри
+   `maybe_compact_history` при пробитом пороге, с fold-parity тестом.
