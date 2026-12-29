@@ -15,8 +15,8 @@ use crate::{
 		text::DecodedText,
 	},
 	internal_url::{
-		ARTIFACT_SCHEME, InternalUrl, InternalUrlContext, Sel, merged_selector_ranges, scheme_of,
-		split_internal_selector, unknown_protocol_error,
+		ARTIFACT_SCHEME, InternalUrl, InternalUrlContext, InternalUrlRouter, Sel,
+		merged_selector_ranges, scheme_of, split_internal_selector, unknown_protocol_error,
 	},
 	ports::{
 		BoundedFile, CancelSignal, LineRange, MAX_INLINE_ARTIFACT_BYTES, ReadRangesResult, Tool,
@@ -151,11 +151,14 @@ impl ParsedTarget {
 	}
 }
 
-fn internal_target(raw: &str) -> Result<Option<ParsedTarget>> {
+fn internal_target(raw: &str, router: Option<&InternalUrlRouter>) -> Result<Option<ParsedTarget>> {
 	let Some(_scheme) = scheme_of(raw) else {
 		return Ok(None);
 	};
-	let (base, sel) = split_internal_selector(raw)?;
+	let (base, sel) = match router {
+		Some(router) => router.split_selector(raw)?,
+		None => split_internal_selector(raw)?,
+	};
 	let url = InternalUrl::parse(&base)
 		.ok_or_else(|| ApiError::invalid_request(format!("Invalid internal URL: {base}")))?;
 	let sel = sel.unwrap_or(Sel::None);
@@ -520,8 +523,9 @@ fn parse_read_request_single(
 	offset: Option<i64>,
 	limit: Option<usize>,
 	literal: bool,
+	router: Option<&InternalUrlRouter>,
 ) -> Result<ParsedTarget> {
-	parse_read_request_single_mode(single, offset, limit, literal, false)
+	parse_read_request_single_mode(single, offset, limit, literal, false, router)
 }
 
 /// `lenient` downgrades combo rejections (selector/internal + offset or
@@ -535,11 +539,12 @@ fn parse_read_request_single_mode(
 	limit: Option<usize>,
 	literal: bool,
 	lenient: bool,
+	router: Option<&InternalUrlRouter>,
 ) -> Result<ParsedTarget> {
 	if literal {
 		return literal_window(single, offset, limit);
 	}
-	if let Some(selected) = internal_target(single)? {
+	if let Some(selected) = internal_target(single, router)? {
 		if (offset.is_some() || limit.is_some()) && !lenient {
 			let selector = !matches!(&selected.kind, TargetKind::Internal { sel: Sel::None, .. });
 			if selector {
@@ -579,11 +584,11 @@ fn parse_read_request(args: &Value) -> Result<Vec<ParsedTarget>> {
 			if part.is_empty() {
 				return Err(ApiError::invalid_request("read path list contains an empty entry"));
 			}
-			targets.push(parse_read_request_single(part, None, None, false)?);
+			targets.push(parse_read_request_single(part, None, None, false, None)?);
 		}
 		return Ok(targets);
 	}
-	Ok(vec![parse_read_request_single(&parts[0], request.offset, request.limit, false)?])
+	Ok(vec![parse_read_request_single(&parts[0], request.offset, request.limit, false, None)?])
 }
 
 /// Sync approximation for validate/prepare only: probe-independent
@@ -619,11 +624,18 @@ fn parse_read_request_unprobed(args: &Value) -> Result<Vec<ParsedTarget>> {
 			if part.is_empty() {
 				continue;
 			}
-			targets.push(parse_read_request_single_mode(part, None, None, false, true)?);
+			targets.push(parse_read_request_single_mode(part, None, None, false, true, None)?);
 		}
 		return Ok(targets);
 	}
-	Ok(vec![parse_read_request_single_mode(&parts[0], request.offset, request.limit, false, true)?])
+	Ok(vec![parse_read_request_single_mode(
+		&parts[0],
+		request.offset,
+		request.limit,
+		false,
+		true,
+		None,
+	)?])
 }
 
 /// Type-checks the raw `summarize` argument without target-dependent
@@ -641,6 +653,7 @@ fn summarize_arg(args: &Value) -> Result<bool> {
 async fn parse_read_request_probed(
 	args: &Value,
 	workspace: &dyn Workspace,
+	router: &InternalUrlRouter,
 	cancel: &CancelSignal,
 ) -> Result<Vec<ParsedTarget>> {
 	let request = read_request_input(args)?;
@@ -660,13 +673,19 @@ async fn parse_read_request_probed(
 				return Err(ApiError::invalid_request("read path list contains an empty entry"));
 			}
 			let literal = workspace.probe_literal_path(part, cancel).await?;
-			targets.push(parse_read_request_single(part, None, None, literal)?);
+			targets.push(parse_read_request_single(part, None, None, literal, Some(router))?);
 		}
 		return Ok(targets);
 	}
 	let single = &parts[0];
 	let literal = workspace.probe_literal_path(single, cancel).await?;
-	Ok(vec![parse_read_request_single(single, request.offset, request.limit, literal)?])
+	Ok(vec![parse_read_request_single(
+		single,
+		request.offset,
+		request.limit,
+		literal,
+		Some(router),
+	)?])
 }
 
 /// Binder-budget cap for warning lists in `details` (owner plan):
@@ -831,7 +850,7 @@ async fn read_internal(
 		return Err(ApiError::cancelled());
 	}
 	let (ranges, raw) = merged_selector_ranges(sel)?;
-	let result = if url.scheme == ARTIFACT_SCHEME {
+	let result = if url.scheme == ARTIFACT_SCHEME && !url.host.is_empty() {
 		if ctx.internal_urls.get_handler(ARTIFACT_SCHEME).is_none() {
 			return Err(ApiError::invalid_request(unknown_protocol_error(
 				ARTIFACT_SCHEME,
@@ -1069,8 +1088,13 @@ impl Tool for ReadTool {
 		args: Value,
 	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
 		Box::pin(async move {
-			let targets =
-				parse_read_request_probed(&args, ctx.workspace.as_ref(), &ctx.cancel).await?;
+			let targets = parse_read_request_probed(
+				&args,
+				ctx.workspace.as_ref(),
+				ctx.internal_urls.as_ref(),
+				&ctx.cancel,
+			)
+			.await?;
 			let summarize = read_summarize_flag(&args, &targets)?;
 			self.execute_targets(ctx, targets, summarize).await
 		})
@@ -1089,8 +1113,13 @@ impl Tool for ReadTool {
 			// Probed parse is authoritative (parity with `execute`):
 			// prepared targets/summarize came from the unprobed sync
 			// stage and must not reject or steer literal filenames.
-			let targets =
-				parse_read_request_probed(&raw_args, ctx.workspace.as_ref(), &ctx.cancel).await?;
+			let targets = parse_read_request_probed(
+				&raw_args,
+				ctx.workspace.as_ref(),
+				ctx.internal_urls.as_ref(),
+				&ctx.cancel,
+			)
+			.await?;
 			let summarize = read_summarize_flag(&raw_args, &targets)?;
 			self.execute_targets(ctx, targets, summarize).await
 		})
@@ -2009,6 +2038,18 @@ mod tests {
 				.map_err(|_| ApiError::invalid_request("artifact is not valid UTF-8"))?;
 			slice_read_ranges(text, ranges)
 		}
+
+		async fn list(&self, session_id: &str) -> Result<Vec<String>> {
+			let state = self.inner.lock().expect("artifacts state");
+			let mut ids: Vec<String> = state
+				.items
+				.keys()
+				.filter(|(sid, _)| sid == session_id)
+				.map(|(_, id)| id.clone())
+				.collect();
+			ids.sort();
+			Ok(ids)
+		}
 	}
 
 	fn artifact_ctx() -> (Arc<MemoryArtifacts>, ToolContext<'static>) {
@@ -2131,6 +2172,29 @@ mod tests {
 			.expect_err("missing artifact");
 		assert_eq!(missing.code, ErrorCode::NotFound);
 		assert!(missing.message.contains("Artifact 9 not found"), "{}", missing.message);
+	}
+
+	#[tokio::test]
+	async fn empty_host_artifact_read_returns_listing() {
+		let (store, ctx) = artifact_ctx();
+		let empty = ReadTool
+			.execute(&ctx, json!({"path": "artifact://"}))
+			.await
+			.expect("empty listing");
+		assert!(empty.ok, "{:?}", empty.error);
+		assert_eq!(empty.content.as_deref(), Some("No entries.\n"));
+
+		store
+			.put("s1", b"one\ntwo\n", &ArtifactMeta::text(), ctx.cancel.clone())
+			.await
+			.expect("put");
+		let listed = ReadTool
+			.execute(&ctx, json!({"path": "artifact://"}))
+			.await
+			.expect("listing");
+		assert!(listed.ok, "{:?}", listed.error);
+		assert_eq!(listed.content.as_deref(), Some("artifact://0\n"));
+		assert_eq!(listed.details.expect("details")["displayReadTargets"], json!(["artifact://"]));
 	}
 
 	fn outline_fixture() -> &'static str {

@@ -330,7 +330,7 @@ fn split_selector_with(raw: &str, selectors: UrlSelectors) -> Result<(String, Op
 		return Ok((raw.to_string(), None));
 	};
 	let scheme_end = scheme.len() + 3;
-	if scheme == "ssh" && !raw[scheme_end..].contains('/') {
+	if matches!(scheme.as_str(), "ssh" | "http" | "https") && !raw[scheme_end..].contains('/') {
 		return Ok((raw.to_string(), None));
 	}
 	let end = raw.len();
@@ -782,10 +782,10 @@ impl InternalUrlHandler for MemoryUrlHandler {
 			)));
 		}
 		let id = url.host.as_str();
-		let hits = self.memory.recall(self.cwd.as_deref(), id, cancel).await?;
-		let hit = hits
-			.into_iter()
-			.find(|hit| hit.id.eq_ignore_ascii_case(id))
+		let hit = self
+			.memory
+			.get(self.cwd.as_deref(), id, cancel)
+			.await?
 			.ok_or_else(|| {
 				ApiError::new(ErrorCode::NotFound, format!("memory record not found: {id}"))
 			})?;
@@ -1190,6 +1190,49 @@ mod tests {
 			.split_selector("artifact://0:conflicts")
 			.expect_err("unsupported");
 		assert!(error.message.contains("Invalid internal URL selector"), "{}", error.message);
+	}
+
+	#[test]
+	fn http_selectors_peel_path_suffix_but_preserve_port_without_slash() {
+		let router = InternalUrlRouter::new();
+		for scheme in ["http", "https"] {
+			router
+				.mount_builtin(Arc::new(HttpUrlHandler::new(scheme, Arc::new(FakeFetchPort)))
+					as Arc<dyn InternalUrlHandler>)
+				.expect("mount http handler");
+		}
+
+		let (base, sel) = router
+			.split_selector("https://example.com:8080/page:1-20")
+			.expect("split page selector");
+		assert_eq!(base, "https://example.com:8080/page");
+		assert_eq!(
+			sel,
+			Some(Sel::Lines { ranges: vec![LineRange { start: 1, end: Some(20) }], raw: false })
+		);
+
+		let (base, sel) = router
+			.split_selector("https://example.com:8080")
+			.expect("split host only");
+		assert_eq!(base, "https://example.com:8080");
+		assert_eq!(sel, None, "port colon must not peel without a path slash");
+
+		let (base, sel) = router
+			.split_selector("https://example.com:8080/121212")
+			.expect("split numeric path");
+		assert_eq!(base, "https://example.com:8080/121212");
+		assert_eq!(sel, None, "numeric path after the port is not a selector");
+
+		let (base, sel) = router
+			.split_selector("ssh://host:2222")
+			.expect("split ssh host only");
+		assert_eq!(base, "ssh://host:2222");
+		assert_eq!(sel, None);
+
+		let (base, sel) =
+			split_selector_with("ssh://host:2222", UrlSelectors::Lines).expect("split ssh lines");
+		assert_eq!(base, "ssh://host:2222");
+		assert_eq!(sel, None, "ssh without a path slash keeps its port");
 	}
 
 	#[test]

@@ -2246,6 +2246,19 @@ pub trait MemoryPort: Send + Sync {
 		cancel: CancelSignal,
 	) -> Result<Vec<MemoryHit>>;
 
+	/// Resolve one record by id (`memory://<id>`). Hosts with a native
+	/// lookup override this; the default searches [`Self::recall`] hits
+	/// for the exact id.
+	async fn get(
+		&self,
+		cwd: Option<&Path>,
+		id: &str,
+		cancel: CancelSignal,
+	) -> Result<Option<MemoryHit>> {
+		let hits = self.recall(cwd, id, cancel).await?;
+		Ok(hits.into_iter().find(|hit| hit.id == id))
+	}
+
 	async fn reflect(
 		&self,
 		cwd: Option<&Path>,

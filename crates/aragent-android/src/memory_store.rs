@@ -1350,6 +1350,26 @@ impl MemoryPort for SqliteMemoryPort {
 			.await
 	}
 
+	async fn get(
+		&self,
+		cwd: Option<&Path>,
+		id: &str,
+		cancel: CancelSignal,
+	) -> Result<Option<MemoryHit>> {
+		if is_cancelled(&cancel) {
+			return Err(ApiError::cancelled());
+		}
+		let cwd = cwd_text(cwd);
+		let id = id.to_string();
+		self
+			.run_blocking(move |store| match store.get_visible(&id, cwd.as_deref()) {
+				Ok(record) => Ok(Some(record_to_hit(record))),
+				Err(MemoryStoreError::NotFound(_)) => Ok(None),
+				Err(error) => Err(port_error(error)),
+			})
+			.await
+	}
+
 	async fn reflect(
 		&self,
 		cwd: Option<&Path>,
@@ -1801,6 +1821,86 @@ mod tests {
 			.await
 			.expect_err("cancelled retain");
 		assert_eq!(error.code, ErrorCode::Cancelled);
+
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn memory_url_handler_resolves_real_sqlite_port_record_and_missing_id() {
+		use aragent_engine::{InternalUrl, InternalUrlContext, InternalUrlHandler, MemoryUrlHandler};
+
+		let dir = temp_dir();
+		let port = Arc::new(SqliteMemoryPort::new(dir.clone()));
+		let cwd = dir.join("workspace");
+		fs::create_dir_all(&cwd).expect("workspace dir");
+		let (_cancel_tx, cancel) = tokio::sync::watch::channel(false);
+		let items = vec![MemoryItem {
+			content: "The deploy script uses pinned toolchain versions".to_string(),
+			context: Some("from release notes".to_string()),
+		}];
+		let stored = port
+			.retain(Some(&cwd), &items, cancel.clone())
+			.await
+			.expect("retain");
+		assert_eq!(stored, 1);
+		let hits = port
+			.recall(Some(&cwd), "toolchain", cancel.clone())
+			.await
+			.expect("recall");
+		assert_eq!(hits.len(), 1);
+		let id = hits[0].id.clone();
+
+		let got = port
+			.get(Some(&cwd), &id, cancel.clone())
+			.await
+			.expect("native get");
+		assert_eq!(got.as_ref().map(|hit| hit.id.as_str()), Some(id.as_str()));
+
+		let memory: Arc<dyn MemoryPort> = port.clone();
+		let handler = MemoryUrlHandler::new(memory, Some(cwd.clone()));
+		let context = InternalUrlContext::new("s1");
+		let record = handler
+			.resolve(
+				&InternalUrl::parse(&format!("memory://{id}")).expect("parse id"),
+				&context,
+				cancel.clone(),
+			)
+			.await
+			.expect("resolve record");
+		assert!(record.content.contains(&format!("# Memory {id}")), "{}", record.content);
+		assert!(record.content.contains("pinned toolchain versions"), "{}", record.content);
+		assert!(record.content.contains("context: from release notes"), "{}", record.content);
+
+		let missing = handler
+			.resolve(
+				&InternalUrl::parse("memory://ffffffffffffffffffffffffffffffff")
+					.expect("parse missing"),
+				&context,
+				cancel.clone(),
+			)
+			.await
+			.expect_err("missing record");
+		assert_eq!(missing.code, ErrorCode::NotFound);
+		assert_eq!(missing.message, "memory record not found: ffffffffffffffffffffffffffffffff");
+
+		let other = dir.join("other-workspace");
+		fs::create_dir_all(&other).expect("other dir");
+		let hidden = port
+			.get(Some(&other), &id, cancel.clone())
+			.await
+			.expect("get hidden");
+		assert!(hidden.is_none(), "project record must not leak to another cwd");
+		let other_memory: Arc<dyn MemoryPort> = port.clone();
+		let other_handler = MemoryUrlHandler::new(other_memory, Some(other));
+		let hidden_error = other_handler
+			.resolve(
+				&InternalUrl::parse(&format!("memory://{id}")).expect("parse id"),
+				&context,
+				cancel,
+			)
+			.await
+			.expect_err("hidden record");
+		assert_eq!(hidden_error.code, ErrorCode::NotFound);
 
 		let _ = fs::remove_dir_all(&dir);
 	}
