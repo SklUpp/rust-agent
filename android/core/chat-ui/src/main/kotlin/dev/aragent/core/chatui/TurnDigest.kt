@@ -245,15 +245,20 @@ internal fun summarizeTurnDigestWithPresentations(
             ToolDigestBucket.Grep, ToolDigestBucket.SearchContext -> searches++
             else -> Unit
         }
-        if (presentation != null && spec.digestBucket == ToolDigestBucket.Changed && presentation.collapsedInput.isNotBlank()) {
-            changedFiles += presentation.collapsedInput
+        val changedInput = presentation?.collapsedInput?.takeIf { it.isNotBlank() }
+        if (spec.digestBucket == ToolDigestBucket.Changed && changedInput != null) {
+            changedFiles += changedInput
         }
-        if (presentation != null && spec.digestBucket == ToolDigestBucket.Read) {
-            val readPath = presentation.targetLine.ifBlank { presentation.collapsedInput }.trim()
-            readPath.takeIf { it.isNotEmpty() }?.let { studiedFiles += it }
-        }
-        if (presentation != null && spec.digestBucket == ToolDigestBucket.Grep) {
-            studiedFiles += presentation.grepGroups.map { it.file.trim() }.filter { it.isNotEmpty() }
+        if (presentation != null) {
+            when (spec.digestBucket) {
+                ToolDigestBucket.Read -> {
+                    val readPath = presentation.targetLine.ifBlank { presentation.collapsedInput }.trim()
+                    readPath.takeIf { it.isNotEmpty() }?.let { studiedFiles += it }
+                }
+                ToolDigestBucket.Grep ->
+                    studiedFiles += presentation.grepGroups.map { it.file.trim() }.filter { it.isNotEmpty() }
+                else -> Unit
+            }
         }
         if (spec.digestBucket == ToolDigestBucket.Shell && !tool.running && !benignSkip && !denied) {
             if (tool.isError || detailsFailed) bashFail++ else bashOk++
@@ -442,6 +447,16 @@ private fun Modifier.digestGroupStripe(
  * shown only while [expanded] (collapsed by default).
  * No nested tool bodies and no [FoldVisibility] group wrap here.
  */
+// Expanded: processed-files segment (union incl. changed) replaces
+// the changed-only segment — showing both restates the changed subset.
+@Composable
+private fun digestFilesChangedLabel(expanded: Boolean, changedFiles: List<String>): String? =
+    if (expanded || changedFiles.isEmpty()) {
+        null
+    } else {
+        pluralStringResource(R.plurals.turn_digest_files_changed, changedFiles.size, changedFiles.size)
+    }
+
 @Composable
 fun TurnDigestHeaderRow(
     tools: List<ToolRun>,
@@ -513,14 +528,7 @@ fun TurnDigestHeaderRow(
             val headerSegments = turnDigestHeaderSegments(
                 digest = digest,
                 actionsLabel = pluralStringResource(R.plurals.turn_digest_actions_count, digest.toolCount, digest.toolCount),
-                filesChangedLabel = if (expanded || digest.changedFiles.isEmpty()) {
-                    // Expanded: processed-files segment (union incl.
-                    // changed) replaces the changed-only segment —
-                    // showing both restates the changed subset.
-                    null
-                } else {
-                    pluralStringResource(R.plurals.turn_digest_files_changed, digest.changedFiles.size, digest.changedFiles.size)
-                },
+                filesChangedLabel = digestFilesChangedLabel(expanded, digest.changedFiles),
                 expanded = expanded,
                 facts = listOf(
                     processedFilesLabel?.let {
