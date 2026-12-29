@@ -82,7 +82,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.State
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
@@ -1688,7 +1687,9 @@ fun ToolExecutionCard(
             factsLabels = factsLabels,
         )
     }
-    val presentationKeys = arrayOf<Any?>(
+    val asyncPresentation = providedPresentation == null &&
+        toolPresentationPayloadChars(tool) > TOOL_PRESENTATION_ASYNC_MIN_CHARS
+    val syncPresentation = remember(
         tool.name,
         tool.args,
         tool.output,
@@ -1703,10 +1704,7 @@ fun ToolExecutionCard(
         providedPresentation,
         customAnswerPrefix,
         factsLabels,
-    )
-    val asyncPresentation = providedPresentation == null &&
-        toolPresentationPayloadChars(tool) > TOOL_PRESENTATION_ASYNC_MIN_CHARS
-    val syncPresentation = remember(*presentationKeys) {
+    ) {
         if (asyncPresentation) {
             null
         } else {
@@ -1724,7 +1722,20 @@ fun ToolExecutionCard(
     val asyncState = produceState<ToolPresentation?>(
         initialValue = syncPresentation,
         tool.id,
-        *presentationKeys,
+        tool.name,
+        tool.args,
+        tool.output,
+        tool.partialOutput,
+        tool.argsPreview,
+        tool.running,
+        tool.detailsJson,
+        tool.isError,
+        tool.errorCode,
+        tool.editContextBefore,
+        tool.editContextAfter,
+        providedPresentation,
+        customAnswerPrefix,
+        factsLabels,
     ) {
         if (asyncPresentation) {
             value = withContext(Dispatchers.Default) { buildFallbackPresentation() }

@@ -46,37 +46,6 @@ internal fun dropUnfinalizedStreaming(timeline: List<ChatTimelineItem>): List<Ch
         entry is ChatTimelineItem.Message && entry.message.streaming
     }
 
-/** Tail-cap for streamed preview buffers: keeps at most [max]
- *  chars, dropping a leading lone surrogate left by the cut. */
-internal fun capTail(text: String, max: Int): String {
-    if (text.length <= max) return text
-    val tail = text.takeLast(max)
-    return if (tail.isNotEmpty() && tail[0].code in 0xDC00..0xDFFF) tail.substring(1) else tail
-}
-
-/**
- * Appends without first materializing `current + addition` when the
- * current buffer is already at the cap: only the retained tail and
- * the overflowing suffix participate in slicing. Semantics match
- * [capTail] concatenation (tail, lone-surrogate cut included).
- */
-internal fun capTailAppend(current: String, addition: String, max: Int): String {
-    if (addition.isEmpty()) return capTail(current, max)
-    val total = current.length.toLong() + addition.length.toLong()
-    if (total <= max) return current + addition
-    val moved = if (addition.length >= max) {
-        addition.takeLast(max)
-    } else {
-        val keep = max - addition.length
-        current.takeLast(keep) + addition
-    }
-    return if (moved.isNotEmpty() && moved[0].code in 0xDC00..0xDFFF) moved.substring(1) else moved
-}
-
-/** Three-way variant for seeded pending fragments. */
-internal fun capTailAppend3(first: String, second: String, third: String, max: Int): String =
-    capTailAppend(capTailAppend(first, second, max), third, max)
-
 /** Assistant-delta append: creates the streaming bubble (id from
  *  [newId]) when [existingId] is null, else appends to that message.
  *  Returns the new timeline and the id in use. */

@@ -1544,5 +1544,6 @@
     <ID>UnusedParameter:ToolPresentation.kt$tool: ToolRun</ID>
     <ID>UnusedPrivateMember:ChatViewModel.kt$ChatViewModel$private fun refreshSessionState()</ID>
     <ID>VariableNaming:ChatViewModel.kt$ChatViewModel$private val SESSION_TRANSITION_COMMANDS = setOf( "switch_session", "new_session", "fork", "branch", )</ID>
+    <ID>NestedBlockDepth:AgentChatViewModel.kt$AgentChatViewModel$private fun applyEvent(event: AgentEvent): Boolean</ID>
   </CurrentIssues>
 </SmellBaseline>
