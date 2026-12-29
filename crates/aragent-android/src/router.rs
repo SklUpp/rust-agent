@@ -88,7 +88,7 @@ fn validate_base_url(base_url: &str, allow_remote_api_url: bool) -> Result<()> {
 			"router base URL must not contain credentials, query or fragment",
 		));
 	}
-	if url.path() != "/" && !url.path().is_empty() {
+	if !allow_remote_api_url && url.path() != "/" && !url.path().is_empty() {
 		return Err(ApiError::invalid_request("router base URL must be a root URL"));
 	}
 	let host = url.host_str().unwrap_or_default();
@@ -101,6 +101,34 @@ fn validate_base_url(base_url: &str, allow_remote_api_url: bool) -> Result<()> {
 		return Err(ApiError::invalid_request("router base URL is allowed only for loopback hosts"));
 	}
 	Ok(())
+}
+
+/// Join a base URL with a versioned endpoint path (`/v1/...`). A remote
+/// base URL may carry a base path (`/api/v1`); when that path already ends
+/// in a version segment the endpoint's own `/v1` prefix is dropped rather
+/// than duplicated.
+fn join_endpoint(base_url: &str, path: &str) -> String {
+	let base = base_url.trim_end_matches('/');
+	let base_path = base
+		.split_once("://")
+		.map_or("", |(_, rest)| rest.split_once('/').map_or("", |(_, path)| path));
+	let path = if base_path_has_version_segment(base_path) {
+		path.strip_prefix("/v1").unwrap_or(path)
+	} else {
+		path
+	};
+	format!("{base}{path}")
+}
+
+fn base_path_has_version_segment(base_path: &str) -> bool {
+	base_path
+		.rsplit('/')
+		.find(|segment| !segment.is_empty())
+		.is_some_and(|segment| {
+			let mut chars = segment.chars();
+			chars.next().is_some_and(|c| c == 'v' || c == 'V')
+				&& chars.next().is_some_and(|c| c.is_ascii_digit())
+		})
 }
 
 /// Tri-state image support declared by a listed model: `Some(true)`
@@ -190,7 +218,12 @@ enum ModelsFetch {
 impl RouterModelGateway {
 	pub fn new(config: RouterConfig) -> Result<Self> {
 		validate_base_url(&config.base_url, config.allow_remote_api_url)?;
-		let client = tls::loopback_client_builder()
+		let client_builder = if config.allow_remote_api_url {
+			tls::http_client_builder()
+		} else {
+			tls::loopback_client_builder()
+		};
+		let client = client_builder
 			.connect_timeout(CONNECT_TIMEOUT)
 			.build()
 			.map_err(|error| ApiError::internal(format!("HTTP client build failed: {error}")))?;
@@ -204,7 +237,7 @@ impl RouterModelGateway {
 	}
 
 	fn endpoint(&self, path: &str) -> String {
-		format!("{}{}", self.config.base_url, path)
+		join_endpoint(&self.config.base_url, path)
 	}
 
 	fn request(&self, method: reqwest::Method, path: &str) -> Result<reqwest::RequestBuilder> {
@@ -1592,8 +1625,34 @@ mod tests {
 		assert!(RouterConfig::new("https://[::1]:8317", "key").is_ok());
 		assert!(RouterConfig::new("https://example.com:8317", "key").is_err());
 		assert!(RouterConfig::with_remote_api_url("https://example.com:8317", "key").is_ok());
-		assert!(RouterConfig::with_remote_api_url("https://example.com:8317/v1", "key").is_err());
+		assert!(RouterConfig::with_remote_api_url("https://example.com:8317/v1", "key").is_ok());
+		assert!(RouterConfig::with_remote_api_url("https://example.com:8317/api/v1", "key").is_ok());
 		assert!(RouterConfig::new("https://127.0.0.2:8317", "key").is_ok());
+	}
+
+	#[test]
+	fn joins_endpoint_without_duplicating_base_version_segment() {
+		assert_eq!(
+			join_endpoint("https://host", "/v1/chat/completions"),
+			"https://host/v1/chat/completions"
+		);
+		assert_eq!(
+			join_endpoint("https://host/", "/v1/chat/completions"),
+			"https://host/v1/chat/completions"
+		);
+		assert_eq!(
+			join_endpoint("https://host/v1", "/v1/chat/completions"),
+			"https://host/v1/chat/completions"
+		);
+		assert_eq!(join_endpoint("https://host/v1/", "/v1/models"), "https://host/v1/models");
+		assert_eq!(
+			join_endpoint("https://host/api/v1", "/v1/chat/completions"),
+			"https://host/api/v1/chat/completions"
+		);
+		assert_eq!(
+			join_endpoint("https://host/api", "/v1/chat/completions"),
+			"https://host/api/v1/chat/completions"
+		);
 	}
 
 	#[test]

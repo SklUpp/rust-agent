@@ -2,6 +2,7 @@
 //! (`PLAN.md` E.1).
 
 use std::{
+	collections::HashSet,
 	io::{IsTerminal, Read, Write},
 	path::{Path, PathBuf},
 	sync::{
@@ -11,8 +12,10 @@ use std::{
 };
 
 use aragent_android::{
+	memory_store::SqliteMemoryPort,
 	policy::BashAwarePolicy,
 	router::{RouterConfig, RouterModelGateway},
+	skills::scan_skills,
 	store::JsonlSessionStore,
 	web_fetch::GatewayWebFetch,
 	web_search::GatewayWebSearch,
@@ -20,9 +23,10 @@ use aragent_android::{
 };
 use aragent_engine::{
 	AgentEvent, ApiError, AppHost, ApprovalDecision, ApprovalPort, ApprovalPrompt, AskPort,
-	CancelSignal, EngineConfig, ErrorCode, EventSink, FileSearch, ModelGateway, Policy,
-	PolicyConfig, SessionLog, Shell, ToolPolicy, TurnStatus, UnavailableAskPort,
-	UnavailableWebSearchPort, WebFetchPort, WebSearchPort, Workspace, unique_id, wait_cancelled,
+	CancelSignal, EngineConfig, ErrorCode, EventSink, FileSearch, MemoryPort, ModelGateway, Policy,
+	PolicyConfig, SessionLog, Shell, SubagentSemaphorePolicy, ToolPolicy, TurnStatus,
+	UnavailableAskPort, UnavailableWebSearchPort, WebFetchPort, WebSearchPort, Workspace, unique_id,
+	wait_cancelled,
 };
 use async_trait::async_trait;
 use clap::Parser;
@@ -82,12 +86,16 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
 	};
 	let mut config = EngineConfig::default();
 	config.max_steps = args.max_steps;
+	config.subagent_semaphore_policy = SubagentSemaphorePolicy::Queue;
 	let config_root = std::env::var_os("HOME")
 		.map_or_else(|| workspace.clone(), PathBuf::from)
 		.join(".aragent");
 	let sessions_dir = config_root.join("sessions");
 	let search_store = Arc::new(JsonlSessionStore::new(sessions_dir.clone())?);
 	let store: Arc<dyn SessionLog> = search_store.clone();
+	let memory: Arc<dyn MemoryPort> = Arc::new(SqliteMemoryPort::new(config_root.clone()));
+	let skills =
+		Arc::new(std::sync::RwLock::new(scan_skills(&workspace, Some(config_root.as_path()))));
 	let manager = Arc::new(WorkspaceManager::new(
 		workspace.clone(),
 		sessions_dir,
@@ -128,6 +136,8 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
 	);
 	host.set_git(Some(initial.git.clone()));
 	host.set_session_search(Some(search_store));
+	host.set_memory(memory);
+	host.set_skills(skills);
 	host.set_workspace_resolver(Some(manager));
 	let outcome = drive(&host, &workspace, &args, &prompt, turn_done_rx).await;
 	host.shutdown().await;
@@ -191,24 +201,46 @@ async fn drive(
 }
 
 struct StdoutSink {
-	turn_done: Mutex<Option<oneshot::Sender<TurnStatus>>>,
-	streamed:  AtomicBool,
+	turn_done:  Mutex<Option<oneshot::Sender<TurnStatus>>>,
+	streamed:   AtomicBool,
+	delta_seen: Mutex<HashSet<String>>,
 }
 
 impl StdoutSink {
 	fn new(turn_done: oneshot::Sender<TurnStatus>) -> Arc<Self> {
-		Arc::new(Self { turn_done: Mutex::new(Some(turn_done)), streamed: AtomicBool::new(false) })
+		Arc::new(Self {
+			turn_done:  Mutex::new(Some(turn_done)),
+			streamed:   AtomicBool::new(false),
+			delta_seen: Mutex::new(HashSet::new()),
+		})
 	}
 }
 
 impl EventSink for StdoutSink {
 	fn emit(&self, event: AgentEvent) {
 		match event {
-			AgentEvent::AssistantDelta { text, .. } => {
+			AgentEvent::AssistantDelta { turn_id, text, .. } => {
+				self
+					.delta_seen
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner)
+					.insert(turn_id.to_string());
 				self.streamed.store(true, Ordering::Relaxed);
 				let mut stdout = std::io::stdout().lock();
 				let _ = stdout.write_all(text.as_bytes());
 				let _ = stdout.flush();
+			},
+			AgentEvent::AssistantMessage { turn_id, text, .. } => {
+				let streamed = self
+					.delta_seen
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner)
+					.remove(&turn_id);
+				if !streamed && !text.is_empty() {
+					let mut stdout = std::io::stdout().lock();
+					let _ = stdout.write_all(text.as_bytes());
+					let _ = stdout.flush();
+				}
 			},
 			AgentEvent::ToolStarted { name, args_summary, .. } => {
 				eprintln!("[tool] {name} {}", args_summary.trim());
@@ -217,6 +249,9 @@ impl EventSink for StdoutSink {
 				let status = if ok { "ok" } else { "error" };
 				let detail = error.map_or_else(String::new, |error| format!(": {}", error.message));
 				eprintln!("[tool] {call_id} {status}{detail}");
+			},
+			AgentEvent::ToolUpdate { call_id, text, .. } => {
+				eprintln!("[tool] {call_id} {text}");
 			},
 			AgentEvent::TurnFinished { status, error, reason, .. } => {
 				if self.streamed.swap(false, Ordering::Relaxed) {
