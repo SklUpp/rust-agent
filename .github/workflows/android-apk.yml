@@ -1483,6 +1483,28 @@ jobs:
           "$TOOLCHAIN/llvm-strip" dist-agent/libaragent_android.so
           .github/scripts/check-16kb-elf.sh \
             "$TOOLCHAIN/llvm-readelf" dist-agent/libaragent_android.so
+      - name: Build aragent-cli for Android arm64 (Termux local runs)
+        env:
+          NDK_HOME: ${{ steps.setup-rust.outputs.ndk-path }}
+          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
+        run: |
+          set -euo pipefail
+          API="$ANDROID_API"
+          TOOLCHAIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android${API}-clang"
+          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$AR_aarch64_linux_android"
+          export TARGET_CC="$CC_aarch64_linux_android"
+          export TARGET_AR="$AR_aarch64_linux_android"
+          cargo build --profile android-apk --locked -p aragent-cli --target aarch64-linux-android
+          test -s target/aarch64-linux-android/android-apk/aragent-cli
+      - name: Upload aragent-cli (Android arm64)
+        uses: actions/upload-artifact@v7
+        with:
+          name: aragent-cli-android-arm64
+          path: target/aarch64-linux-android/android-apk/aragent-cli
+          if-no-files-found: error
       - name: Download librouter.so
         uses: actions/download-artifact@v8
         with:
