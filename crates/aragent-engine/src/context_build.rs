@@ -273,3 +273,73 @@ impl SessionActor {
 		blocks
 	}
 }
+
+// Characterization tests (Wave 3): pin the pure helpers — reminder
+// placement rules (compaction-summary skip), char-boundary truncate,
+// fence-aware paragraph split — before any god-file split touches
+// this module.
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::domain::Message;
+
+	fn msg(role: MessageRole, text: &str) -> Message {
+		Message {
+			role,
+			text: text.to_string(),
+			reasoning: String::new(),
+			attachments: Vec::new(),
+			tool_calls: Vec::new(),
+			tool_call_id: None,
+			name: None,
+		}
+	}
+
+	#[test]
+	fn prepended_first_user_skips_compaction_summary() {
+		let history = vec![
+			msg(MessageRole::User, COMPACTION_SUMMARY_PREFIX),
+			msg(MessageRole::Assistant, "earlier answer"),
+			msg(MessageRole::User, "the real prompt"),
+		];
+		let (index, message) = prepended_first_user(&history, "/ws").expect("real user msg");
+		assert_eq!(index, 2);
+		assert!(message.text.starts_with("Date (UTC): "));
+		assert!(message.text.contains("\nWorkspace: /ws\n\n"));
+		assert!(message.text.ends_with("the real prompt"));
+		// Pure: the input history is untouched.
+		assert_eq!(history[2].text, "the real prompt");
+	}
+
+	#[test]
+	fn prepended_first_user_handles_unavailable_marker_and_absence() {
+		let unavailable = vec![msg(MessageRole::User, COMPACTION_SUMMARY_UNAVAILABLE)];
+		assert!(prepended_first_user(&unavailable, "/ws").is_none());
+		assert!(prepended_first_user(&[], "/ws").is_none());
+		let only_assistant = vec![msg(MessageRole::Assistant, "hi")];
+		assert!(prepended_first_user(&only_assistant, "/ws").is_none());
+	}
+
+	#[test]
+	fn truncate_context_bytes_respects_char_boundary() {
+		assert_eq!(truncate_context_bytes("abc", 8), "abc");
+		// 3-byte '€' straddling the cut: walk back to the boundary.
+		let text = "ab€cd";
+		let out = truncate_context_bytes(text, 4);
+		assert!(out.ends_with("[...truncated]"));
+		assert!(text[..out.len() - "[...truncated]".len()].eq("ab"));
+	}
+
+	#[test]
+	fn context_paragraphs_respect_fences() {
+		// The blank line inside the fence must NOT split the block;
+		// the blank lines after the closing fence split normally.
+		let text = "one\n\n```\n\ninside fence\n\n```\n\ntwo\n\nthree";
+		let blocks = context_paragraphs(text);
+		assert_eq!(blocks.len(), 4);
+		assert_eq!(blocks[0], "one");
+		assert!(blocks[1].contains("inside fence"));
+		assert_eq!(blocks[2], "two");
+		assert_eq!(blocks[3], "three");
+	}
+}

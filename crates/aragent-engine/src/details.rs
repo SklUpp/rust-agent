@@ -407,3 +407,80 @@ pub(crate) struct MemoryEditDetails {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub(crate) id: Option<String>,
 }
+
+// Characterization tests (Wave 3): pin the wire shape every typed
+// details struct promises — renames, None-skipping, and the
+// Option<Option<T>> null-present rule — so a future field edit
+// cannot silently drift journal replay (see module doc).
+#[cfg(test)]
+mod tests {
+	use serde_json::json;
+
+	use super::*;
+
+	#[test]
+	fn default_details_serialize_to_empty_object() {
+		// All-None means no keys at all: absent keys stay absent.
+		assert_eq!(to_value(&ThinkDetails::default()), json!({}));
+		assert_eq!(to_value(&GlobDetails::default()), json!({}));
+		assert_eq!(to_value(&GrepDetails::default()), json!({}));
+		assert_eq!(to_value(&BashDetails::default()), json!({}));
+		assert_eq!(to_value(&MemoryRetainDetails::default()), json!({}));
+	}
+
+	#[test]
+	fn renames_match_wire_camel_case() {
+		let grep = GrepDetails {
+			matching_files: Some(3),
+			files_searched: Some(10),
+			limit_reached: Some(true),
+			output_truncated: Some(false),
+			..Default::default()
+		};
+		assert_eq!(
+			to_value(&grep),
+			json!({
+				"matchingFiles": 3,
+				"filesSearched": 10,
+				"limitReached": true,
+				"outputTruncated": false,
+			})
+		);
+
+		let bash = BashDetails {
+			wall_time_ms: Some(42),
+			exit_code: Some(-1),
+			timed_out: Some(true),
+			timeout_disabled: Some(false),
+			..Default::default()
+		};
+		assert_eq!(
+			to_value(&bash),
+			json!({
+				"wallTimeMs": 42,
+				"exitCode": -1,
+				"timedOut": true,
+				"timeoutDisabled": false,
+			})
+		);
+	}
+
+	#[test]
+	fn some_none_serializes_present_null() {
+		// The documented Option<Option<T>> asymmetry: outer Some(None)
+		// keeps the key with a null value; outer None omits it.
+		let staged = AstEditStagedDetails { label: Some(None), ..Default::default() };
+		let value = to_value(&staged);
+		assert!(value.get("label").is_some_and(Value::is_null));
+		assert_eq!(value.as_object().expect("object").len(), 1);
+		assert_eq!(to_value(&AstEditStagedDetails::default()), json!({}));
+	}
+
+	#[test]
+	fn memory_details_carry_counts_and_op() {
+		assert_eq!(to_value(&MemoryRetainDetails { count: Some(5) }), json!({ "count": 5 }));
+		assert_eq!(to_value(&MemoryRecallDetails { count: Some(0) }), json!({ "count": 0 }));
+		let edit = MemoryEditDetails { op: Some("forget".into()), id: Some("m1".into()) };
+		assert_eq!(to_value(&edit), json!({ "op": "forget", "id": "m1" }));
+	}
+}
