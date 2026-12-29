@@ -330,6 +330,11 @@ impl AndroidGitPort {
 			.restore_checkpoint(&checkpoint.ref_name())
 			.map_err(map_vcs_error)
 	}
+
+	fn write_tree_sync(&self, _session_id: &str) -> Result<String> {
+		let repo = self.require_repo()?;
+		repo.as_git().write_tree(None).map_err(map_vcs_error)
+	}
 }
 
 #[async_trait]
@@ -386,6 +391,13 @@ impl GitPort for AndroidGitPort {
 		let checkpoint = checkpoint.clone();
 		self
 			.run_blocking(move |port| port.restore_checkpoint_sync(&checkpoint))
+			.await
+	}
+
+	async fn write_tree(&self, session_id: &str) -> Result<String> {
+		let session_id = session_id.to_owned();
+		self
+			.run_blocking(move |port| port.write_tree_sync(&session_id))
 			.await
 	}
 }

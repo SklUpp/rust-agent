@@ -1,0 +1,347 @@
+//! Deterministic repetition guard ported from the omp2 donor.
+//!
+//! Adapted from `can1357/oh-my-pi` (`omp2`)
+//! `crates/ai/src/recovery/repetition.rs` (MIT License, Copyright (c) 2026
+//! Stencil Labs, Inc.; see the donor repository's `LICENSE` and this
+//! workspace's `THIRD-PARTY-NOTICES.txt`). Renamed to [`LoopGuard`] and
+//! trimmed to the string-unit detector used by the engine turn loop; the
+//! FNV-1a fingerprinting, whitespace normalization, bounded history, cycle
+//! scan, and exact-suffix scan are unchanged.
+
+use std::collections::VecDeque;
+
+const EXACT_TAIL_BYTES: usize = 4 * 1024;
+const EXACT_MAX_PERIOD_BYTES: usize = 1024;
+const EXACT_SCAN_STRIDE_BYTES: usize = 128;
+const EXACT_SHORT_MAX_PERIOD_BYTES: usize = 60;
+const EXACT_SHORT_MIN_REPEATED_BYTES: usize = 180;
+const EXACT_LONG_MIN_REPEATED_BYTES: usize = 1024;
+
+/// Corrective prompt appended as a warning line to a repeated tool result
+/// (donor `tool_loop_redirect`, verbatim).
+pub(crate) const TOOL_LOOP_REDIRECT: &str =
+	"<system-interrupt reason=\"tool_loop_detected\">The same tool call and result repeated \
+	 without textual progress. Do not issue that call again with equivalent arguments. Choose a \
+	 different concrete action or finish with the available result.</system-interrupt>";
+
+/// Configuration for within-attempt repetition detection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct RepetitionLimits {
+	/// Consecutive equivalent units required to declare a loop.
+	pub(crate) consecutive_limit: u32,
+	/// Maximum normalized bytes retained for exact collision checking.
+	pub(crate) max_unit_bytes:    usize,
+	/// Maximum history entries retained.
+	pub(crate) history_limit:     usize,
+}
+
+impl Default for RepetitionLimits {
+	fn default() -> Self {
+		Self { consecutive_limit: 4, max_unit_bytes: 16 * 1024, history_limit: 32 }
+	}
+}
+
+/// Bounded evidence accompanying a loop decision.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct LoopSignal {
+	/// Stable non-secret fingerprint of the repeated unit.
+	pub(crate) fingerprint: u64,
+	/// Consecutive observations that established the loop.
+	pub(crate) repetitions: u32,
+}
+
+#[derive(Clone, Debug)]
+struct Unit {
+	normalized:  String,
+	fingerprint: u64,
+}
+
+/// Detects repeated text or tool signatures within one turn.
+#[derive(Debug)]
+pub(crate) struct LoopGuard {
+	limits:           RepetitionLimits,
+	history:          VecDeque<Unit>,
+	consecutive:      u32,
+	exact_tail:       Vec<u8>,
+	exact_since_scan: usize,
+}
+
+impl LoopGuard {
+	/// Creates a bounded guard.
+	pub(crate) const fn new(limits: RepetitionLimits) -> Self {
+		Self {
+			limits,
+			history: VecDeque::new(),
+			consecutive: 0,
+			exact_tail: Vec::new(),
+			exact_since_scan: 0,
+		}
+	}
+
+	/// Observes one semantic unit.
+	pub(crate) fn observe(&mut self, unit: &str) -> Option<LoopSignal> {
+		if let Some(signal) = self.observe_exact(unit, false) {
+			return Some(signal);
+		}
+		let normalized = normalize_unit(unit, self.limits.max_unit_bytes)?;
+		let fingerprint = stable_hash(normalized.as_bytes());
+		let repeated = self.history.back().is_some_and(|previous| {
+			previous.fingerprint == fingerprint && previous.normalized == normalized
+		});
+		self.consecutive = if repeated {
+			self.consecutive.saturating_add(1)
+		} else {
+			1
+		};
+		self.history.push_back(Unit { normalized, fingerprint });
+		while self.history.len() > self.limits.history_limit {
+			self.history.pop_front();
+		}
+		let (repetitions, signal_fingerprint) =
+			repeated_cycle(&self.history, self.limits.consecutive_limit)
+				.unwrap_or((self.consecutive, fingerprint));
+		(repetitions >= self.limits.consecutive_limit)
+			.then_some(LoopSignal { fingerprint: signal_fingerprint, repetitions })
+	}
+
+	/// Observes only byte-exact suffix cycles, independent of provider family or
+	/// chunk boundaries.
+	#[allow(dead_code, reason = "donor exact-cycle hook kept for streaming wiring; unit-tested")]
+	pub(crate) fn observe_exact_cycle(&mut self, unit: &str) -> Option<LoopSignal> {
+		self.observe_exact(unit, false)
+	}
+
+	/// Forces the final exact-cycle scan when a stream ends before the cadence
+	/// threshold.
+	#[allow(dead_code, reason = "donor exact-cycle hook kept for streaming wiring; unit-tested")]
+	pub(crate) fn finish_exact_cycle(&self) -> Option<LoopSignal> {
+		self.exact_signal()
+	}
+
+	fn observe_exact(&mut self, unit: &str, force: bool) -> Option<LoopSignal> {
+		push_exact_tail(&mut self.exact_tail, unit.as_bytes());
+		self.exact_since_scan = self.exact_since_scan.saturating_add(unit.len());
+		if !force
+			&& self.exact_since_scan < EXACT_SCAN_STRIDE_BYTES
+			&& unit.len() < EXACT_SCAN_STRIDE_BYTES
+		{
+			return None;
+		}
+		self.exact_since_scan = 0;
+		self.exact_signal()
+	}
+
+	fn exact_signal(&self) -> Option<LoopSignal> {
+		let (period, repetitions) = exact_suffix_cycle(&self.exact_tail)?;
+		let unit = &self.exact_tail[self.exact_tail.len() - period..];
+		Some(LoopSignal { fingerprint: stable_hash(unit), repetitions })
+	}
+
+	/// Clears state before a new attempt or turn.
+	pub(crate) fn reset(&mut self) {
+		self.history.clear();
+		self.consecutive = 0;
+		self.exact_tail.clear();
+		self.exact_since_scan = 0;
+	}
+}
+
+fn repeated_cycle(history: &VecDeque<Unit>, threshold: u32) -> Option<(u32, u64)> {
+	let length = history.len();
+	for period in 1..=length / 2 {
+		let mut repetitions = 1_u32;
+		while (repetitions as usize + 1) * period <= length {
+			let right_start = length - repetitions as usize * period;
+			let left_start = right_start - period;
+			let same = (0..period).all(|offset| {
+				let left = history.get(left_start + offset).expect("index is bounded");
+				let right = history.get(right_start + offset).expect("index is bounded");
+				left.fingerprint == right.fingerprint && left.normalized == right.normalized
+			});
+			if !same {
+				break;
+			}
+			repetitions += 1;
+		}
+		if repetitions >= threshold {
+			let mut fingerprint = 0xcbf29ce484222325_u64;
+			for offset in 0..period {
+				let unit = history
+					.get(length - period + offset)
+					.expect("index is bounded");
+				fingerprint ^= unit.fingerprint;
+				fingerprint = fingerprint.wrapping_mul(0x100000001b3);
+			}
+			return Some((repetitions, fingerprint));
+		}
+	}
+	None
+}
+
+fn push_exact_tail(tail: &mut Vec<u8>, delta: &[u8]) {
+	if delta.len() >= EXACT_TAIL_BYTES {
+		tail.clear();
+		tail.extend_from_slice(&delta[delta.len() - EXACT_TAIL_BYTES..]);
+		return;
+	}
+	let overflow = tail
+		.len()
+		.saturating_add(delta.len())
+		.saturating_sub(EXACT_TAIL_BYTES);
+	if overflow != 0 {
+		tail.copy_within(overflow.., 0);
+		tail.truncate(tail.len() - overflow);
+	}
+	tail.extend_from_slice(delta);
+}
+
+fn exact_suffix_cycle(tail: &[u8]) -> Option<(usize, u32)> {
+	let max_period = EXACT_MAX_PERIOD_BYTES.min(tail.len() / 3);
+	for period in 2..=max_period {
+		let unit = &tail[tail.len() - period..];
+		if !unit
+			.iter()
+			.any(|byte| byte.is_ascii_alphabetic() || !byte.is_ascii())
+		{
+			continue;
+		}
+		let mut repetitions = 1_usize;
+		let mut end = tail.len() - period;
+		while end >= period && &tail[end - period..end] == unit {
+			repetitions += 1;
+			end -= period;
+		}
+		let (minimum_repetitions, minimum_bytes) = if period <= EXACT_SHORT_MAX_PERIOD_BYTES {
+			(4, EXACT_SHORT_MIN_REPEATED_BYTES)
+		} else {
+			(3, EXACT_LONG_MIN_REPEATED_BYTES)
+		};
+		if repetitions >= minimum_repetitions && period.saturating_mul(repetitions) >= minimum_bytes {
+			return Some((period, repetitions as u32));
+		}
+	}
+	None
+}
+
+fn normalize_unit(unit: &str, limit: usize) -> Option<String> {
+	let mut normalized = String::with_capacity(unit.len().min(limit));
+	for word in unit.split_ascii_whitespace() {
+		if !normalized.is_empty() {
+			normalized.push(' ');
+		}
+		normalized.push_str(word);
+		if normalized.len() > limit {
+			return None;
+		}
+	}
+	(!normalized.is_empty()).then_some(normalized)
+}
+
+fn stable_hash(bytes: &[u8]) -> u64 {
+	let mut hash = 0xcbf29ce484222325_u64;
+	for byte in bytes {
+		hash ^= u64::from(*byte);
+		hash = hash.wrapping_mul(0x100000001b3);
+	}
+	hash
+}
+
+#[cfg(test)]
+mod tests {
+	use std::str;
+
+	use super::*;
+
+	#[test]
+	fn consecutive_units_trip_at_the_donor_threshold() {
+		let limits = RepetitionLimits { consecutive_limit: 2, ..RepetitionLimits::default() };
+		let mut guard = LoopGuard::new(limits);
+		assert!(guard.observe("same").is_none());
+		let signal = guard
+			.observe(" same ")
+			.expect("normalized duplicate trips on the second observation");
+		assert_eq!(signal.repetitions, 2);
+		guard.reset();
+		assert!(guard.observe("same").is_none());
+		assert!(guard.observe("same").is_some());
+	}
+
+	#[test]
+	fn repeated_multi_unit_cycle_is_detected() {
+		let limits = RepetitionLimits { consecutive_limit: 3, ..RepetitionLimits::default() };
+		let mut guard = LoopGuard::new(limits);
+		for unit in ["alpha", "beta", "alpha", "beta", "alpha"] {
+			assert!(guard.observe(unit).is_none());
+		}
+		assert!(guard.observe("beta").is_some());
+	}
+
+	#[test]
+	fn long_exact_cycle_is_detected_across_token_sized_deltas() {
+		const CYCLE: &str = "% shipped. 100% delivered. 100% verified. 100% validated. 100% \
+		                     approved. 100% accepted. 100% merged. 100% deployed. 100% live. 100% \
+		                     operational. 100% successful. 100% excellent. 100% perfect. 100% \
+		                     final. 100% absolute. 100% total. 100% whole. 100% full. 100% entire. \
+		                     100% complete. 100% done. 100% finished. 100";
+		let runaway = format!("Healthy lead sentence. {}", CYCLE.repeat(6));
+		let mut guard = LoopGuard::new(RepetitionLimits::default());
+		let mut detected = None;
+		for chunk in runaway.as_bytes().chunks(23) {
+			let chunk = str::from_utf8(chunk).expect("ASCII fixture");
+			if let Some(signal) = guard.observe(chunk) {
+				detected = Some(signal);
+				break;
+			}
+		}
+		assert!(detected.is_some(), "long exact response cycle must terminate");
+	}
+
+	#[test]
+	fn exact_cycle_completed_after_the_last_cadence_scan_is_caught_at_stream_end() {
+		let unit: String = ('a'..='z').chain('A'..='S').collect();
+		assert_eq!(unit.len(), 45);
+		let prelude = "prelude prose, not looped: ";
+		assert_eq!(prelude.len(), 27);
+		let runaway = format!("{prelude}{}", unit.repeat(4));
+		assert_eq!(runaway.len(), 207);
+		let mut guard = LoopGuard::new(RepetitionLimits::default());
+		for chunk in runaway.as_bytes().chunks(9) {
+			let chunk = str::from_utf8(chunk).expect("ASCII fixture");
+			assert!(
+				guard.observe_exact_cycle(chunk).is_none(),
+				"cycle must not be detectable before it completes"
+			);
+		}
+		let signal = guard
+			.finish_exact_cycle()
+			.expect("stream end must force one final exact scan");
+		assert_eq!(signal.repetitions, 4);
+	}
+
+	#[test]
+	fn digit_and_punctuation_cycles_are_legitimate_output() {
+		let numeric = "0123456789".repeat(30);
+		let mut guard = LoopGuard::new(RepetitionLimits::default());
+		assert!(guard.observe_exact_cycle(&numeric).is_none());
+		assert!(guard.finish_exact_cycle().is_none());
+
+		let emoji = "\u{1F30A} ".repeat(120);
+		let mut guard = LoopGuard::new(RepetitionLimits::default());
+		assert!(
+			guard.observe_exact_cycle(&emoji).is_some(),
+			"pictographic runaway must still be caught"
+		);
+	}
+
+	#[test]
+	fn tool_call_signatures_trip_on_the_fourth_identical_call() {
+		let mut guard = LoopGuard::new(RepetitionLimits::default());
+		for index in 0..3 {
+			assert!(guard.observe("bash\u{0}{\"command\":\"ls\"}").is_none(), "call {index}");
+		}
+		let signal = guard
+			.observe("bash\u{0}{\"command\":\"ls\"}")
+			.expect("fourth identical call reaches the donor default limit");
+		assert_eq!(signal.repetitions, 4);
+	}
+}

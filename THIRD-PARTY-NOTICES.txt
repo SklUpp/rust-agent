@@ -9635,3 +9635,12 @@ Adapted clean-room algorithm fragments (MIT, attribution retained):
   packages/coding-agent/src/tools/streaming-output.ts. No omp-* crate
   is linked; the algorithms were reimplemented against the engine
   ArtifactStore port.
+
+----------------------------------------------------------------------
+Adapted repetition detector (MIT, attribution retained):
+- crates/aragent-engine/src/repetition.rs — LoopGuard (donor
+  AttemptRepetitionGuard) ported from omp2 (can1357/oh-my-pi, Stencil
+  Labs, MIT) crates/ai/src/recovery/repetition.rs (donor license: MIT,
+  Copyright (c) 2026 Stencil Labs, Inc.). No omp-* crate is linked; the
+  detector was trimmed to the engine's string-unit guard and wired into
+  the turn loop as a conservative warning.

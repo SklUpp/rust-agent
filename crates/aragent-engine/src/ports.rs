@@ -1723,6 +1723,16 @@ pub trait GitPort: Send + Sync {
 	async fn create_checkpoint(&self, checkpoint: &CheckpointRef) -> Result<()>;
 	/// Restore the worktree to a previously created checkpoint.
 	async fn restore_checkpoint(&self, checkpoint: &CheckpointRef) -> Result<()>;
+	/// Current tree hash for the session checkout, used by repeat-call
+	/// detection to tell whether a repeated tool call changed the tree.
+	/// Default reports [`ErrorCode::UnsupportedCapability`], so hosts
+	/// without a write-tree backend keep compiling unchanged.
+	async fn write_tree(&self, _session_id: &str) -> Result<String> {
+		Err(ApiError::new(
+			ErrorCode::UnsupportedCapability,
+			"git write_tree is not supported by this host",
+		))
+	}
 }
 
 /// Default git port for hosts without a git backend: every call reports

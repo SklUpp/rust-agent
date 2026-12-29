@@ -268,6 +268,11 @@ pub(crate) struct SessionActor {
 	/// 1-based ordinal of the LLM request most recently issued for the
 	/// current turn; stamped on tool events of that request's batch.
 	pub(crate) current_step_index: u32,
+	/// Monotonic workspace-mutation counter (0 at open): bumped on every
+	/// successfully committed mutating tool result, on applied
+	/// compaction, and on rewind. Repeat-call detection compares it with
+	/// a lazy `GitPort::write_tree` OID to gate on an unchanged tree.
+	pub(crate) mutation_epoch: u32,
 }
 
 impl SessionActor {
@@ -356,7 +361,14 @@ impl SessionActor {
 			hooks: Arc::new(HookPipeline::default()),
 			turn_accounting: None,
 			current_step_index: 0,
+			mutation_epoch: 0,
 		}
+	}
+
+	/// Current workspace-mutation epoch (see
+	/// [`Self::mutation_epoch`]).
+	pub(crate) fn mutation_epoch(&self) -> u32 {
+		self.mutation_epoch
 	}
 
 	fn collect_call_ids(history: &[HistoryEntry]) -> HashSet<String> {
@@ -649,6 +661,7 @@ impl SessionActor {
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.clear();
 		self.snapshots.clear();
+		self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
 		// Rewind is a Dynamic-band boundary: re-read the memory index
 		// without touching the latched Frozen/Stable bands.
 		self.refresh_latched_dynamic().await;
@@ -1131,6 +1144,7 @@ impl SessionActor {
 		if matches!(&event.kind, EventKind::ContextCompacted { .. }) {
 			// Compaction is a Dynamic-band boundary: refresh only the
 			// memory section, keeping Frozen/Stable latched.
+			self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
 			self.refresh_latched_dynamic().await;
 		}
 		self.record_turn_accounting(&event);
@@ -1791,7 +1805,7 @@ impl SessionActor {
 			duration_ms = execution.duration_ms.unwrap_or(0),
 			truncated = execution.truncated,
 		);
-		self
+		let committed = self
 			.append_event(EventKind::ToolResult {
 				turn_id: turn_id.to_string(),
 				data:    ToolResultData {
@@ -1809,6 +1823,24 @@ impl SessionActor {
 				},
 			})
 			.await
-			.map(|_| ())
+			.map(|_| ());
+		// A successfully committed mutating call (fs write, exec, or vcs
+		// write) may have changed the worktree: advance the epoch so
+		// repeat-call gating sees fresh state.
+		if committed.is_ok()
+			&& execution.ok
+			&& crate::policy::call_subjects(&call.name, &call.arguments)
+				.iter()
+				.any(|subject| {
+					matches!(
+						subject.capability,
+						crate::policy::Capability::FsWrite
+							| crate::policy::Capability::Exec
+							| crate::policy::Capability::VcsWrite
+					)
+				}) {
+			self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+		}
+		committed
 	}
 }

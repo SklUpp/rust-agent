@@ -1,5 +1,5 @@
 use std::{
-	collections::HashMap,
+	collections::{HashMap, VecDeque},
 	sync::{
 		Arc, Mutex,
 		atomic::{AtomicBool, AtomicU32, Ordering},
@@ -14,9 +14,9 @@ use crate::{
 	args::summarize_tool_with,
 	context_build::prepended_first_user,
 	domain::{
-		AgentEvent, ApiError, AssistantMessageData, ErrorCode, EventKind, Message, ModelDelta,
-		ModelRequest, ModelResponse, ModelUsage, Result, RosterLatch, ToolCall, TurnStatus, now_ms,
-		roster_fingerprint,
+		AgentEvent, ApiError, AssistantMessageData, ErrorCode, EventKind, Message, MessageRole,
+		ModelDelta, ModelRequest, ModelResponse, ModelUsage, Result, RosterLatch, ToolCall,
+		TurnStatus, now_ms, roster_fingerprint,
 	},
 	edit_core::EditMode,
 	engine::{SessionActor, is_shared_tool},
@@ -26,6 +26,7 @@ use crate::{
 		CancelSignal, DeltaCallback, EventSink, ModelGateway, PromptRecord, ToolExecution,
 		ToolRegistry, ValidatedCall, add_usage, is_cancelled, wait_cancelled,
 	},
+	repetition::{LoopGuard, RepetitionLimits, TOOL_LOOP_REDIRECT},
 	tool_scheduler::subjects_for_call,
 };
 
@@ -62,6 +63,12 @@ pub(crate) struct TurnState {
 	/// 1-based LLM-request ordinal within the current turn (0 before the
 	/// first request; increments per issued request including retries).
 	pub(crate) step_index: u32,
+	/// Consecutive identical tool-call detector (donor repetition guard);
+	/// lives with the turn so rewind/turn-end starts it fresh.
+	loop_guard:            LoopGuard,
+	/// Tool-call ids whose repeat warning has not yet been attached to
+	/// their tool result message in a model request.
+	pending_loop_warnings: VecDeque<String>,
 }
 
 impl TurnState {
@@ -73,6 +80,8 @@ impl TurnState {
 			pending_usage: None,
 			pending_reasoning: String::new(),
 			step_index: 0,
+			loop_guard: LoopGuard::new(RepetitionLimits::default()),
+			pending_loop_warnings: VecDeque::new(),
 		}
 	}
 
@@ -621,6 +630,7 @@ impl SessionActor {
 		let collector =
 			DeltaCollector::new(sink, hooks, Arc::from(session_id), Arc::from(turn_id), registry);
 		let on_delta = collector.callback();
+		let loop_request = Self::request_with_loop_warnings(request, state);
 		let mut attempt = 0u32;
 		let mut attempt_started_at = Instant::now();
 		loop {
@@ -638,7 +648,11 @@ impl SessionActor {
 				let _ = child_sender.send(true);
 			});
 			let stream_result = model
-				.stream(request.clone(), child_receiver, on_delta.clone())
+				.stream(
+					loop_request.as_ref().unwrap_or(request).clone(),
+					child_receiver,
+					on_delta.clone(),
+				)
 				.await;
 			forwarder.abort();
 			match stream_result {
@@ -658,6 +672,7 @@ impl SessionActor {
 						}
 						return AttemptOutcome::Ttsr { matches };
 					}
+					Self::note_tool_call_repetitions(&response.tool_calls, state);
 					return AttemptOutcome::Response(ResponseReceipt {
 						response,
 						attempt_reasoning: collector.reasoning_snapshot(),
@@ -751,6 +766,58 @@ impl SessionActor {
 						},
 					}
 				},
+			}
+		}
+	}
+
+	/// Appends the donor loop guidance as a warning line to each pending
+	/// repeated call's tool result message in the request about to be
+	/// streamed. Conservative: the journal and the call itself are never
+	/// touched; only the model's next view of that result gains the line.
+	/// Returns `None` (no clone) when nothing is pending.
+	fn request_with_loop_warnings(
+		request: &ModelRequest,
+		state: &mut TurnState,
+	) -> Option<ModelRequest> {
+		if state.pending_loop_warnings.is_empty() {
+			return None;
+		}
+		let mut patched = request.clone();
+		let messages = Arc::make_mut(&mut patched.messages);
+		state.pending_loop_warnings.retain(|call_id| {
+			let Some(message) = messages.iter_mut().rev().find(|message| {
+				message.role == MessageRole::Tool
+					&& message.tool_call_id.as_deref() == Some(call_id.as_str())
+			}) else {
+				return true;
+			};
+			if !message.text.contains(TOOL_LOOP_REDIRECT) {
+				if !message.text.is_empty() {
+					message.text.push('\n');
+				}
+				message.text.push_str(TOOL_LOOP_REDIRECT);
+			}
+			false
+		});
+		Some(patched)
+	}
+
+	/// Observes one response's tool calls through the donor guard: the
+	/// unit is the tool name plus its serialized arguments, so
+	/// consecutive identical calls trip at the donor threshold and the
+	/// tripping call's result gets the warning line on the next request.
+	fn note_tool_call_repetitions(tool_calls: &[ToolCall], state: &mut TurnState) {
+		for call in tool_calls {
+			let unit = format!("{}\u{0}{}", call.name, call.arguments);
+			if let Some(signal) = state.loop_guard.observe(&unit) {
+				tracing::warn!(
+					ev = "loop.tool_repetition",
+					tool = %call.name,
+					call_id = %call.id,
+					repetitions = signal.repetitions,
+					fingerprint = signal.fingerprint,
+				);
+				state.pending_loop_warnings.push_back(call.id.clone());
 			}
 		}
 	}
@@ -1410,5 +1477,40 @@ mod tests {
 		let _ = collector.begin_attempt();
 		on_delta(ModelDelta::Reasoning("thinking".to_string()));
 		assert!(collector.first_delta().is_some());
+	}
+
+	#[test]
+	fn loop_warning_attaches_to_the_matching_tool_result_in_the_next_request() {
+		let mut state = TurnState::new(4);
+		let call = ToolCall {
+			id:        "c1".to_string(),
+			name:      "bash".to_string(),
+			arguments: serde_json::json!({"command": "ls"}),
+		};
+		for call_index in 0..4 {
+			SessionActor::note_tool_call_repetitions(std::slice::from_ref(&call), &mut state);
+			if call_index < 3 {
+				assert!(state.pending_loop_warnings.is_empty(), "call {call_index} must not trip");
+			}
+		}
+		assert_eq!(state.pending_loop_warnings.len(), 1);
+		let request = ModelRequest {
+			model:               "m".to_string(),
+			system_messages:     Vec::new(),
+			messages:            Arc::new(vec![Message::tool("c1".to_string(), "ok".to_string())]),
+			first_user_override: None,
+			tools:               Arc::from(Vec::<crate::domain::ToolDefinition>::new()),
+			roster_fingerprint:  0,
+			thinking_level:      None,
+			max_output_tokens:   None,
+		};
+		let patched = SessionActor::request_with_loop_warnings(&request, &mut state)
+			.expect("pending warning patches the request");
+		assert!(patched.messages[0].text.contains("tool_loop_detected"));
+		assert!(
+			!request.messages[0].text.contains("tool_loop_detected"),
+			"the shared history snapshot must stay untouched"
+		);
+		assert!(state.pending_loop_warnings.is_empty());
 	}
 }
