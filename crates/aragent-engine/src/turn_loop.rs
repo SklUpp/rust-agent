@@ -123,14 +123,22 @@ impl TurnState {
 	/// Resolves pending loop warnings to their post-sanitize call ids
 	/// by looking each anchored assistant entry up in `history`.
 	pub(crate) fn resolve_pending_loop_warnings(&mut self, history: &[crate::domain::HistoryEntry]) {
+		// Expire warnings whose anchored assistant entry is gone (or
+		// lost the call slot): the anchor cannot reappear within the
+		// turn, and retaining the stale raw id could attach the
+		// warning to a later unrelated call reusing that id.
+		self.pending_loop_warnings.retain(|warning| {
+			history.iter().any(|entry| {
+				entry.seq == warning.seq_index
+					&& entry.message.tool_calls.get(warning.call_index).is_some()
+			})
+		});
 		for warning in &mut self.pending_loop_warnings {
-			let Some(entry) = history.iter().find(|entry| entry.seq == warning.seq_index) else {
-				continue;
-			};
-			let Some(call) = entry.message.tool_calls.get(warning.call_index) else {
-				continue;
-			};
-			warning.call_id = call.id.clone();
+			if let Some(entry) = history.iter().find(|entry| entry.seq == warning.seq_index)
+				&& let Some(call) = entry.message.tool_calls.get(warning.call_index)
+			{
+				warning.call_id = call.id.clone();
+			}
 		}
 	}
 
@@ -1503,8 +1511,14 @@ impl SessionActor {
 		state: &mut TurnState,
 		textual_progress: bool,
 		turn_id: &str,
+		cancel: &CancelSignal,
 	) {
 		let exchanges = state.take_step_exchanges();
+		// Empty-stop retries commit nothing: observing them would
+		// reset the streak via the guard's empty-exchanges contract.
+		if exchanges.is_empty() && !textual_progress {
+			return;
+		}
 		if textual_progress || exchanges.is_empty() {
 			let _ = self.cross_turn_guard.observe(
 				textual_progress,
@@ -1516,11 +1530,19 @@ impl SessionActor {
 			return;
 		}
 		let exec_since_tree = self.exec_since_tree;
+		if is_cancelled(cancel) {
+			return;
+		}
 		let tree_oid = if exec_since_tree && self.cross_turn_guard.is_candidate(&exchanges) {
 			self.git.write_tree(&self.session_id).await.ok()
 		} else {
 			None
 		};
+		// Cancelled during the snapshot: leave exec_since_tree set so
+		// the next non-cancelled step retries, and never observe.
+		if is_cancelled(cancel) {
+			return;
+		}
 		if tree_oid.is_some() {
 			self.exec_since_tree = false;
 		}

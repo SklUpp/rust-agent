@@ -467,6 +467,25 @@ mod tests {
 	}
 
 	#[test]
+	fn cross_turn_tree_changing_every_step_never_trips() {
+		// Prod-shaped sequence: first step is not a candidate (no lazy
+		// snapshot, None); each later bash step changes tracked worktree
+		// contents, so the tree OID differs every time and the streak
+		// must never reach the limit.
+		let mut guard = CrossTurnLoopGuard::new(CrossTurnLimits::default());
+		let exchanges = vec!["bash\0{\"command\":\"printf x >> tracked\"}\0ok".to_string()];
+		assert!(guard.observe(false, &exchanges, 3, None, true).is_none());
+		for tree in ["t2", "t3", "t4", "t5"] {
+			assert!(
+				guard
+					.observe(false, &exchanges, 3, Some(tree), true)
+					.is_none(),
+				"tree {tree} must not trip"
+			);
+		}
+	}
+
+	#[test]
 	fn cross_turn_resets_on_progress_epoch_tree_and_change() {
 		let mut guard = CrossTurnLoopGuard::new(CrossTurnLimits::default());
 		let exchanges = vec!["read\0{}\0x".to_string()];
