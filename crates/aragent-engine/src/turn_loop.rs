@@ -7,6 +7,7 @@ use std::{
 	time::{Duration, Instant},
 };
 
+use serde_json::Value;
 use tokio::sync::watch;
 
 use crate::{
@@ -16,6 +17,7 @@ use crate::{
 		AgentEvent, ApiError, AssistantMessageData, ErrorCode, EventKind, Message, ModelDelta,
 		ModelRequest, ModelResponse, ModelUsage, Result, ToolCall, TurnStatus, now_ms,
 	},
+	edit_core::EditMode,
 	engine::{SessionActor, is_shared_tool},
 	hooks::{BeforeToolCall, HookDecision, HookPipeline, StreamRuleMatch},
 	policy::PolicyAction,
@@ -534,7 +536,25 @@ impl SessionActor {
 		// `date-cwd-reminder.ts` behavior via `prepended_first_user`).
 		self.sync_history_messages();
 		let first_user_override = prepended_first_user(&self.history_messages, &self.workspace_name);
-		let definitions = self.registry.definitions();
+		let mut definitions = self.registry.definitions();
+		// Hashline trap: outside Hashline mode the `edit` schema must
+		// not advertise the `{input}` form the runtime would reject.
+		if self.config.edit_mode != EditMode::Hashline {
+			for definition in &mut definitions {
+				if definition.name == "edit" {
+					if let Some(properties) = definition
+						.parameters
+						.get_mut("properties")
+						.and_then(Value::as_object_mut)
+					{
+						properties.remove("input");
+					}
+					if let Some(cut) = definition.description.find(" In Hashline mode") {
+						definition.description.truncate(cut);
+					}
+				}
+			}
+		}
 		ModelRequest {
 			model: model.to_string(),
 			system_messages,

@@ -400,8 +400,9 @@ async fn execute_hashline(
 ) -> Result<ToolExecution> {
 	if ctx.edit_settings.mode != EditMode::Hashline {
 		return Err(ApiError::invalid_request(format!(
-			"edit {{input}} (hashline) requires edit mode Hashline, current mode is {}; use the \
-			 replace form or the apply_patch tool for envelope patches",
+			"edit {{input}} (hashline) requires Hashline edit mode, current mode is {}; use \
+			 apply_patch for an atomic multi-file edit, or parallel edit calls with path+edits for \
+			 same-file batches",
 			ctx.edit_settings.mode.label()
 		)));
 	}
@@ -912,7 +913,8 @@ mod tests {
 			.execute(&ctx, json!({"input": payload}))
 			.await
 			.expect_err("mode gate");
-		assert!(error.message.contains("requires edit mode Hashline"), "{}", error.message);
+		assert!(error.message.contains("requires Hashline edit mode"), "{}", error.message);
+		assert!(error.message.contains("apply_patch"), "{}", error.message);
 		assert_eq!(file_text(&workspace, "a.txt"), "one\n");
 	}
 

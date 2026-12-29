@@ -137,8 +137,8 @@ internal fun buildToolWarnings(toolName: String, root: JsonValue.Obj?): ToolWarn
     fun longOf(key: String): Long = root.longFieldOf(key) ?: 0L
     return when (toolName) {
         "read" -> {
-            val notes = stringsOf("notes")
-            ToolWarnings(badgeCount = notes.size, lines = notes)
+            val warnings = stringsOf("warnings")
+            ToolWarnings(badgeCount = warnings.size, lines = warnings)
         }
         "edit", "apply_patch" -> {
             val perFile = (root.entries["perFileResults"] as? JsonValue.Arr)?.items.orEmpty()

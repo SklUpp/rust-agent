@@ -396,17 +396,23 @@ pub(crate) fn cap_warning_list(list: &[String]) -> (Vec<String>, usize) {
 	(kept, dropped)
 }
 
-fn read_details(display_targets: &[String], notes: &[String]) -> Value {
-	let (notes_wire, notes_truncated) = if notes.is_empty() {
-		(None, None)
-	} else {
-		let (kept, dropped) = cap_warning_list(notes);
-		(Some(kept), (dropped > 0).then_some(dropped))
+fn read_details(display_targets: &[String], notes: &[String], warnings: &[String]) -> Value {
+	let cap = |list: &[String]| {
+		if list.is_empty() {
+			(None, None)
+		} else {
+			let (kept, dropped) = cap_warning_list(list);
+			(Some(kept), (dropped > 0).then_some(dropped))
+		}
 	};
+	let (notes_wire, notes_truncated) = cap(notes);
+	let (warnings_wire, warnings_truncated) = cap(warnings);
 	to_value(&ReadDetails {
 		display_read_targets: Some(display_targets.to_vec()),
 		notes: notes_wire,
 		notes_truncated,
+		warnings: warnings_wire,
+		warnings_truncated,
 	})
 }
 
@@ -816,7 +822,7 @@ impl ReadTool {
 				record_read_snapshot(ctx, snapshot, &seen);
 			}
 			let notes: Vec<String> = one.note.into_iter().collect();
-			let details = read_details(std::slice::from_ref(&one.display), &notes);
+			let details = read_details(std::slice::from_ref(&one.display), &notes, &[]);
 			return Ok(ToolExecution::success(content, truncated).with_details(Some(details)));
 		}
 		let notice = format!(
@@ -829,6 +835,7 @@ impl ReadTool {
 				.join(", ")
 		);
 		let mut notes = vec![notice.clone()];
+		let mut warnings: Vec<String> = Vec::new();
 		let mut pieces = vec![MultiPiece { content: notice, line_map: vec![None], snapshot: None }];
 		let mut displays: Vec<String> = Vec::with_capacity(targets.len());
 		let mut first_error: Option<ApiError> = None;
@@ -850,7 +857,7 @@ impl ReadTool {
 				},
 				Err(error) => {
 					let message = format!("Could not read {}: {}", target.raw, error.message);
-					notes.push(message.clone());
+					warnings.push(message.clone());
 					pieces.push(MultiPiece {
 						content:  format!("[{message}]"),
 						line_map: vec![None],
@@ -908,7 +915,7 @@ impl ReadTool {
 				cursor += 2;
 			}
 		}
-		let details = read_details(&displays, &notes);
+		let details = read_details(&displays, &notes, &warnings);
 		let mut execution = ToolExecution::success(content, truncated).with_details(Some(details));
 		if let Some(error) = first_error {
 			execution.ok = false;
@@ -1243,14 +1250,22 @@ mod tests {
 		let details = execution.details.expect("details");
 		assert_eq!(details["displayReadTargets"], json!(["a.txt", "missing.txt", "b.txt"]));
 		assert!(
-			details["notes"]
+			details["warnings"]
 				.as_array()
-				.expect("notes")
+				.expect("warnings")
 				.iter()
 				.any(|note| note
 					.as_str()
 					.expect("note")
 					.contains("Could not read missing.txt"))
+		);
+		assert!(
+			!details["notes"]
+				.as_array()
+				.expect("notes")
+				.iter()
+				.any(|note| note.as_str().expect("note").contains("Could not read")),
+			"interpreted-paths notice stays informational, out of warnings: {details}"
 		);
 	}
 

@@ -1112,9 +1112,14 @@ class ToolPresentationTest {
 
     @Test
     fun buildToolWarningsCoversSources() {
-        val read = buildToolWarnings("read", parseToolJsonObject("""{"notes":["a","b"]}"""))
-        assertEquals(2, read.badgeCount)
-        assertEquals(listOf("a", "b"), read.lines)
+        val read = buildToolWarnings(
+            "read",
+            parseToolJsonObject("""{"notes":["a","b"],"warnings":["w"]}"""),
+        )
+        assertEquals(1, read.badgeCount)
+        assertEquals(listOf("w"), read.lines)
+        val readNotesOnly = buildToolWarnings("read", parseToolJsonObject("""{"notes":["a","b"]}"""))
+        assertEquals(0, readNotesOnly.badgeCount)
 
         val glob = buildToolWarnings("glob", parseToolJsonObject("""{"count":200,"limit":200}"""))
         assertTrue(glob.isTruncated)

@@ -157,9 +157,10 @@ fn validate_todo_args(args: &Value) -> Result<()> {
 /// (crates/pi-agent/src/tools/todo.rs execute): resolve params (with the
 /// missing-`op` inference), apply to a clone, discard the whole batch on
 /// any error, normalize the single in-progress pointer, and commit only
-/// on success. The result content is the JSON details text including the
-/// rendered summary; storage is `session` (the actor is journal-backed
-/// and todo results are restored on reopen via
+/// on success. The result content is only the compact rendered summary
+/// text; the full JSON (phases, storage) rides in `details` and is not
+/// duplicated into content. Storage is `session` (the actor is
+/// journal-backed and todo results are restored on reopen via
 /// `todo_phases_from_events`). Kept as a free fn over the shared state
 /// so the engine's actor wrapper (and its tests) keep working.
 pub(crate) fn execute_todo_with_state(
@@ -184,13 +185,12 @@ pub(crate) fn execute_todo_with_state(
 				),
 				phases: Some(previous),
 				storage: Some("session".to_string()),
-				error: Some(message),
+				error: Some(message.clone()),
 				..TodoDetails::default()
 			});
-			let content = serde_json::to_string(&details).unwrap_or_default();
 			return ToolExecution {
 				ok:                  false,
-				content:             Some(content),
+				content:             Some(message),
 				error:               Some(error),
 				truncated:           false,
 				edit_context_before: None,
@@ -217,6 +217,7 @@ pub(crate) fn execute_todo_with_state(
 	} else {
 		None
 	};
+	let content = summary.clone();
 	let details = to_value(&TodoDetails {
 		op: Some(op.as_str().to_string()),
 		phases: Some(effective.clone()),
@@ -228,7 +229,6 @@ pub(crate) fn execute_todo_with_state(
 	if changed {
 		*guard = updated;
 	}
-	let content = serde_json::to_string(&details).unwrap_or_default();
 	if failed {
 		ToolExecution {
 			ok:                  false,

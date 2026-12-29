@@ -214,10 +214,17 @@ pub(crate) struct FindDetails {
 pub(crate) struct ReadDetails {
 	#[serde(default, skip_serializing_if = "Option::is_none", rename = "displayReadTargets")]
 	pub(crate) display_read_targets: Option<Vec<String>>,
+	/// Informational only (interpreted-paths notice, per-file notes);
+	/// never badged by the UI.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub(crate) notes:                Option<Vec<String>>,
 	#[serde(default, skip_serializing_if = "Option::is_none", rename = "notesTruncated")]
 	pub(crate) notes_truncated:      Option<usize>,
+	/// Real per-path read failures; the UI warning badge counts these.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) warnings:             Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "warningsTruncated")]
+	pub(crate) warnings_truncated:   Option<usize>,
 }
 
 /// `{path, diff}` plus `firstChangedLine` when any line changed (shared by
