@@ -1316,8 +1316,6 @@ internal fun UnifiedBlockCard(
     ) {
         Box(
             modifier = Modifier.padding(
-                start = spacing.sm,
-                end = spacing.sm,
                 top = if (compactHeader) 0.dp else spacing.xs,
                 bottom = if (compactHeader || expanded) 0.dp else spacing.xs,
             ),
@@ -1345,8 +1343,8 @@ internal fun UnifiedBlockCard(
                                 },
                             )
                             .padding(
-                                start = if (bodyRailColor != null) 11.dp else spacing.sm,
-                                end = spacing.sm,
+                                start = if (bodyRailColor != null) 11.dp else 0.dp,
+                                end = spacing.xs,
                                 bottom = if (bodyRailColor != null) spacing.sm else 0.dp,
                             ),
                     ) {
@@ -1497,7 +1495,7 @@ internal fun OutputBlockSlot(
     BlockSlot(
         role = BlockRole.Output,
         modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = spacing.sm),
+        contentPadding = PaddingValues(start = spacing.sm, end = spacing.sm, top = spacing.sm, bottom = spacing.sm),
         containerFill = slotFill,
     ) {
         ScrollableBlockBody(
@@ -2105,28 +2103,28 @@ fun ToolExecutionCard(
                         path = file.path,
                         collapsed = collapsedWriteFiles,
                     )
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
-                    ) {
-                        BlockSlot(role = BlockRole.Input) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        collapsedWriteFiles = collapsedEditFilesAfter(
-                                            current = collapsedWriteFiles,
-                                            path = file.path,
-                                            expanded = !fileExpanded,
-                                        )
-                                    },
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
-                            ) {
-                                filePathIcon(file.path)
-                                StartTruncatingPathText(path = file.path, modifier = Modifier.weight(1f))
-                                ChevronGlyph(expanded = fileExpanded)
-                            }
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                .clickable {
+                                    collapsedWriteFiles = collapsedEditFilesAfter(
+                                        current = collapsedWriteFiles,
+                                        path = file.path,
+                                        expanded = !fileExpanded,
+                                    )
+                                }
+                                .padding(
+                                    horizontal = LocalAragentSpacingTokens.current.sm,
+                                    vertical = LocalAragentSpacingTokens.current.xs,
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
+                        ) {
+                            filePathIcon(file.path)
+                            StartTruncatingPathText(path = file.path, modifier = Modifier.weight(1f))
+                            ChevronGlyph(expanded = fileExpanded)
                         }
                         if (fileExpanded && file.content.isNotEmpty()) {
                             OutputBlockSlot(
@@ -2319,10 +2317,13 @@ fun ToolExecutionCard(
                         }
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Box(
-                                modifier = Modifier.padding(
-                                    horizontal = LocalAragentSpacingTokens.current.sm,
-                                    vertical = LocalAragentSpacingTokens.current.xs,
-                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                    .padding(
+                                        horizontal = LocalAragentSpacingTokens.current.sm,
+                                        vertical = LocalAragentSpacingTokens.current.xs,
+                                    ),
                             ) {
                                 EditPathRow(
                                     path = file.path,
@@ -3183,7 +3184,6 @@ private fun GrepGroupsView(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(6.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
                         .clickable { groupOpen = !groupOpen }
                         .padding(
