@@ -386,8 +386,12 @@ mod tests {
 		// Window end clamps exactly at the text end (no trailing
 		// ellipsis past the last char).
 		assert!(snippet.ends_with("tail"), "window reaches text end: {snippet}");
-		// Word-final sigma folds align on both sides.
-		let snippet = make_snippet("ρξλόγος done", "ΛΟΓΟΣ").expect("final-sigma match");
+		// Word-final sigma folds align on both sides: the caller passes
+		// the whole-string-lowercased query (`…ΟΓΟΣ` → `…ογος` with
+		// final `ς`), the text folds per char to `σ`.
+		let query = "ΛΟΓΟΣ".to_lowercase();
+		assert!(query.ends_with('ς'), "whole-string fold ends in final sigma: {query}");
+		let snippet = make_snippet("ρξλόγος done", &query).expect("final-sigma match");
 		assert!(snippet.contains("ΛΟΓΟΣ"), "snippet: {snippet}");
 	}
 }
