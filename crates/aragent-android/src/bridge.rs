@@ -1167,7 +1167,10 @@ mod event_batch_tests {
 		let marker = batch.events[1].get();
 		assert!(marker.contains(r#""type":"bridge.overflow""#), "{marker}");
 		assert!(marker.contains(r#""dropped":5"#), "parked marker stays behind events: {marker}");
-		assert!(marker.contains(r#""durable_dropped":0"#), "{marker}");
+		assert!(
+			!marker.contains("durable_dropped"),
+			"zero durable_dropped is omitted from the marker: {marker}"
+		);
 		assert!(!batch.has_more);
 	}
 
