@@ -2695,7 +2695,7 @@ async fn scripted_failure_before_delta_retries_then_succeeds() {
 		recorded[0]
 			.messages
 			.iter()
-			.any(|message| message.text == "hello")
+			.any(|message| message.text.ends_with("hello"))
 	);
 	drop(recorded);
 	host.shutdown().await;
@@ -6122,9 +6122,12 @@ async fn execute_todo_phases_init_start_done_block_and_view() {
 		.await
 		.expect("todo init");
 	assert!(init.ok, "init must succeed: {:?}", init.error);
-	let init_json: Value =
-		serde_json::from_str(&init.content.expect("todo content")).expect("todo JSON");
-	assert_eq!(init.details.clone(), Some(init_json.clone()));
+	let init_json: Value = init.details.clone().expect("todo details");
+	assert_eq!(
+		init.content.as_deref(),
+		init_json["summary"].as_str(),
+		"content is the compact summary only, JSON rides in details"
+	);
 	assert_eq!(init_json["phases"][0]["name"], "Foundation");
 	assert_eq!(init_json["phases"][0]["tasks"][0]["status"], "in_progress");
 	assert_eq!(init_json["phases"][0]["tasks"][1]["status"], "pending");
@@ -6140,8 +6143,7 @@ async fn execute_todo_phases_init_start_done_block_and_view() {
 		.await
 		.expect("todo done");
 	assert!(done.ok);
-	let done_json: Value =
-		serde_json::from_str(&done.content.expect("todo content")).expect("todo JSON");
+	let done_json: Value = done.details.clone().expect("todo details");
 	assert_eq!(done_json["phases"][0]["tasks"][0]["status"], "completed");
 	assert_eq!(done_json["phases"][0]["tasks"][1]["status"], "in_progress");
 	assert_eq!(done_json["completedTasks"], json!([{"phase": "Foundation", "content": "Scaffold"}]));
@@ -6155,8 +6157,7 @@ async fn execute_todo_phases_init_start_done_block_and_view() {
 		.await
 		.expect("todo block");
 	assert!(blocked.ok);
-	let blocked_json: Value =
-		serde_json::from_str(&blocked.content.expect("todo content")).expect("todo JSON");
+	let blocked_json: Value = blocked.details.clone().expect("todo details");
 	assert_eq!(blocked_json["phases"][0]["tasks"][1]["status"], "blocked");
 	assert_eq!(blocked_json["phases"][0]["tasks"][1]["blocker"], "waiting on CI");
 
@@ -6165,8 +6166,7 @@ async fn execute_todo_phases_init_start_done_block_and_view() {
 		.await
 		.expect("todo view");
 	assert!(view.ok);
-	let view_json: Value =
-		serde_json::from_str(&view.content.expect("todo content")).expect("todo JSON");
+	let view_json: Value = view.details.clone().expect("todo details");
 	assert_eq!(view_json["phases"][0]["tasks"][1]["status"], "blocked");
 
 	// A failing batch is discarded wholesale: Wire stays blocked.
@@ -6175,8 +6175,15 @@ async fn execute_todo_phases_init_start_done_block_and_view() {
 		.await
 		.expect("todo failure is a tool result");
 	assert!(!failed.ok);
-	let failed_json: Value =
-		serde_json::from_str(&failed.content.expect("todo content")).expect("todo JSON");
+	assert!(
+		failed
+			.content
+			.as_deref()
+			.is_some_and(|content| content.contains("Errors:")),
+		"failed content carries the summary errors line: {:?}",
+		failed.content
+	);
+	let failed_json: Value = failed.details.clone().expect("todo details");
 	assert_eq!(failed_json["phases"][0]["tasks"][1]["status"], "blocked");
 	assert_eq!(
 		failed.details.expect("failed todo details")["phases"][0]["tasks"][1]["status"],
