@@ -61,6 +61,7 @@ fun FullScreenDialog(
     subtitle: String? = null,
     headerActions: @Composable RowScope.() -> Unit = {},
     wrapTitle: Boolean = false,
+    showHeaderDivider: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Dialog(
@@ -124,9 +125,11 @@ fun FullScreenDialog(
                         )
                     }
                 }
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50),
-                )
+                if (showHeaderDivider) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50),
+                    )
+                }
                 content()
             }
         }

@@ -37,6 +37,9 @@
     <string name="chat_expand_more">Показать больше</string>
     <string name="chat_metrics_throughput">%1$s/с</string>
     <string name="attach_image">Прикрепить изображение</string>
+    <string name="attach_file">Прикрепить файл</string>
+    <string name="composer_expand_input">Развернуть поле ввода</string>
+    <string name="composer_collapse_input">Свернуть поле ввода</string>
     <string name="clear">Очистить</string>
     <string name="clear_search">Очистить поиск</string>
     <string name="completed">Завершено</string>
@@ -90,8 +93,8 @@
     <string name="tool_collapse_details">Свернуть детали инструмента</string>
     <string name="tool_copied">Скопировано</string>
     <string name="tool_copy_changes">Копировать изменения</string>
-    <string name="tool_copy_output">Копировать вывод</string>
-    <string name="tool_copy_input">Копировать ввод</string>
+    <string name="tool_copy_output">Копировать результат команды</string>
+    <string name="tool_copy_input">Копировать исходную команду</string>
     <string name="tool_menu_open_full">Открыть целиком</string>
     <string name="full_text_copy">Копировать текст</string>
     <string name="digest_collapse_group">Свернуть (%1$d)</string>
@@ -115,8 +118,9 @@
     <string name="tool_no_output_grep">Совпадений не найдено</string>
     <string name="tool_no_output_read">Чтение файла…</string>
     <string name="tool_no_output_cancelled">Остановлено пользователем</string>
-    <string name="tool_output">Вывод</string>
-    <string name="tool_input">Ввод</string>
+    <string name="tool_output">Результат</string>
+    <string name="tool_input">Команда</string>
+    <string name="attach">Прикрепить</string>
     <string name="tool_close_full_view">Закрыть</string>
     <string name="tool_full_view_title">%1$s · %2$s</string>
     <string name="tool_open_full_view">Открыть полностью</string>
