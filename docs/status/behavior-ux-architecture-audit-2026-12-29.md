@@ -1,7 +1,7 @@
 ---
 title: "Behavioral coherence / prompt ergonomics / functional UX audit (2026-12-29)"
 kind: status
-status: active
+status: historical
 date: 2026-12-29
 updated: 2026-12-29
 domain: cross-platform
@@ -11,8 +11,8 @@ domain: cross-platform
 
 Read-only аудит (2 scout-а: A — runtime-механика, B — UI/UX) по
 `~/tmp/omp2-src`, `~/tmp/omp2-blyzer`, `~/omp-ts-latest` со стыковкой в
-`~/rust-agent` HEAD `532f82c4`. Verbatim: `scout-behavior-a.md`,
-`scout-behavior-b.md`. Дубли с reuse-аудитом не повторяются.
+`~/rust-agent` HEAD `532f82c4`. Verbatim (архив): `docs/archive/scout-behavior-a.md`,
+`docs/archive/scout-behavior-b.md`. Дубли с reuse-аудитом не повторяются.
 
 ## 1. Архитектура промпта и удержание KV-кэша
 

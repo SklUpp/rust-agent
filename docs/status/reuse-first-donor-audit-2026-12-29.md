@@ -1,7 +1,7 @@
 ---
 title: "Reuse-First donor audit: omp2/blyzer, OMP TS, legacy (2026-12-29)"
 kind: status
-status: active
+status: historical
 date: 2026-12-29
 updated: 2026-12-29
 domain: cross-platform

@@ -133,7 +133,8 @@ No claim is made that the build or tests pass until they are actually run.
 - On Termux (`45956391946/arag`), `arag --version` reports `arag 0.1.0`;
   `scripts/e2e-runtime-smoke.py` (4 suites including `-h`/`-V` and read-only `doctor --json`)
   and `scripts/live-9router-smoke.py --require-mcp-fs` passed against live `9Router`.
-- Latest green Android CI on `main`: `52347005336` at `650a861d` (all jobs);
-  APK `~/apk/agent-650a861d/agent-app-release.apk` (63,903,540 bytes,
-  sha256 `32e9345e93e4284c5c89f6246d4073711ac402bb5c4545a4140394be6a8222f4`,
-  `sha256sum -c` OK). Device smoke still pending.
+- CI/APK status is not pinned in this README (it goes stale on every
+  push): check GitHub Actions for the exact merged SHA, and the
+  canonical plan (`docs/status/unified-continuation-plan.md`) for the
+  last verified run/APK record. Device smoke still pending unless the
+  plan records it.

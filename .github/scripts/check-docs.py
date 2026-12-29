@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -33,6 +34,10 @@ FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
 SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SPEC_DOCS_RE = re.compile(r"docs/[A-Za-z0-9_./-]+\.md")
+FILENAME_DATE_RE = re.compile(r"-(\d{4}-\d{2}-\d{2})\.md$")
+FRONTMATTER_BLOCK_RE = re.compile(r"^---\n.*?\n---\n", re.DOTALL)
+HEADING_RE = re.compile(r"^(#{1,6})\s+")
+EMPTY_HEADING_RE = re.compile(r"^#{1,6}\s*$")
 
 errors: list[str] = []
 notes: list[str] = []
@@ -73,10 +78,19 @@ def parse_frontmatter(path: Path, text: str) -> dict[str, str]:
     return data
 
 
-def check_frontmatter(path: Path, text: str) -> None:
+def resolves_superseded_by(path: Path, target: str) -> bool:
+    candidates = [
+        REPO / target,
+        DOCS / target,
+        Path(os.path.normpath(path.parent / target)),
+    ]
+    return any(candidate.is_file() for candidate in candidates)
+
+
+def check_frontmatter(path: Path, text: str) -> dict[str, str]:
     data = parse_frontmatter(path, text)
     if not data:
-        return
+        return {}
     for key in FRONTMATTER_KEYS:
         if key not in data:
             errors.append(f"{rel(path)}: frontmatter missing '{key}'")
@@ -91,6 +105,7 @@ def check_frontmatter(path: Path, text: str) -> None:
     domain = data.get("domain")
     if domain is not None and domain not in DOMAINS:
         errors.append(f"{rel(path)}: invalid domain '{domain}' (allowed: {sorted(DOMAINS)})")
+    parsed_dates: dict[str, datetime.date] = {}
     for key in ("date", "updated"):
         value = data.get(key)
         if value is None:
@@ -99,9 +114,78 @@ def check_frontmatter(path: Path, text: str) -> None:
             errors.append(f"{rel(path)}: '{key}' is not YYYY-MM-DD: {value!r}")
             continue
         try:
-            datetime.date.fromisoformat(value)
+            parsed_dates[key] = datetime.date.fromisoformat(value)
         except ValueError:
             errors.append(f"{rel(path)}: '{key}' is not a valid date: {value!r}")
+    if "date" in parsed_dates and "updated" in parsed_dates:
+        if parsed_dates["updated"] < parsed_dates["date"]:
+            errors.append(
+                f"{rel(path)}: 'updated' {data['updated']} is before 'date' {data['date']}"
+            )
+    filename_date = FILENAME_DATE_RE.search(path.name)
+    if filename_date and data.get("date") and filename_date.group(1) != data["date"]:
+        errors.append(
+            f"{rel(path)}: filename date {filename_date.group(1)} "
+            f"!= frontmatter date {data['date']}"
+        )
+    if kind == "index" and path != README:
+        errors.append(f"{rel(path)}: 'kind: index' is reserved for docs/README.md")
+    if path == README and kind is not None and kind != "index":
+        errors.append("docs/README.md: kind must be 'index'")
+    in_archive = path.parent == DOCS / "archive"
+    if in_archive:
+        if kind is not None and kind != "archive":
+            errors.append(f"{rel(path)}: files in docs/archive/ must have kind 'archive'")
+        if status is not None and status != "superseded":
+            errors.append(
+                f"{rel(path)}: files in docs/archive/ must have status 'superseded'"
+            )
+    elif status == "superseded":
+        errors.append(f"{rel(path)}: superseded docs must live in docs/archive/")
+    if status == "superseded":
+        for key in ("superseded_by", "archived_reason"):
+            if not data.get(key):
+                errors.append(f"{rel(path)}: superseded frontmatter missing '{key}'")
+        target = data.get("superseded_by")
+        if target and not resolves_superseded_by(path, target):
+            errors.append(
+                f"{rel(path)}: 'superseded_by' does not resolve to an existing doc: {target!r}"
+            )
+    return data
+
+
+def check_headings(path: Path, text: str, status: str | None) -> None:
+    body = FRONTMATTER_BLOCK_RE.sub("", text, count=1)
+    in_fence = False
+    previous_level = 0
+    h1_count = 0
+    for lineno, line in enumerate(body.splitlines(), start=1):
+        stripped = line.lstrip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if EMPTY_HEADING_RE.match(line):
+            errors.append(f"{rel(path)}:{lineno}: empty heading")
+            continue
+        match = HEADING_RE.match(line)
+        if not match:
+            continue
+        level = len(match.group(1))
+        if previous_level and level > previous_level + 1:
+            errors.append(
+                f"{rel(path)}:{lineno}: heading level skipped "
+                f"(h{previous_level} -> h{level})"
+            )
+        previous_level = level
+        if level == 1:
+            h1_count += 1
+    if status in {"active", "draft"} and h1_count != 1:
+        notes.append(
+            f"{rel(path)}: has {h1_count} H1 heading(s), expected exactly 1 "
+            "(grandfathered verbatim imports warn only)"
+        )
 
 
 def check_layout(docs_files: list[Path]) -> None:
@@ -185,21 +269,67 @@ def check_readme_index(docs_files: list[Path]) -> None:
         if len(parts) != 2 or parts[0] not in INDEXED_DIRS:
             continue
         token = path.relative_to(DOCS).as_posix()
-        if token not in readme:
+        row_count = len(re.findall(rf"^\| `{re.escape(token)}`", readme, re.MULTILINE))
+        if row_count > 1:
+            errors.append(f"docs/README.md: duplicate index rows for {token}")
+        elif row_count == 0 and token not in readme:
             errors.append(f"docs/README.md: does not index {token}")
+
+
+def tracked_root_markdown() -> list[Path]:
+    try:
+        result = subprocess.run(
+            ["git", "ls-files", "--", "*.md"],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except Exception:
+        result = None
+    if result is not None and result.returncode == 0:
+        return [
+            REPO / name
+            for name in result.stdout.splitlines()
+            if name and "/" not in name
+        ]
+    return sorted(REPO.glob("*.md"))
+
+
+def check_root_markdown() -> None:
+    for path in tracked_root_markdown():
+        if path.name == "README.md":
+            continue
+        errors.append(
+            f"{rel(path)}: root markdown outside docs/ is not allowed "
+            "(move it under docs/; gitignored *.local.md stays local)"
+        )
 
 
 def main() -> int:
     docs_files = sorted(DOCS.rglob("*.md")) if DOCS.exists() else []
     texts: dict[Path, str] = {}
+    titles: dict[str, Path] = {}
     for path in docs_files:
         text = read(path)
         texts[path] = text
-        check_frontmatter(path, text)
+        data = check_frontmatter(path, text)
+        title = data.get("title")
+        if title:
+            if title in titles:
+                errors.append(
+                    f"{rel(path)}: duplicate title {title!r} "
+                    f"(also in {rel(titles[title])})"
+                )
+            else:
+                titles[title] = path
+        check_headings(path, text, data.get("status"))
         check_links(path, text)
 
     check_layout(docs_files)
     check_readme_index(docs_files)
+    check_root_markdown()
 
     root_readme = REPO / "README.md"
     if root_readme.is_file():

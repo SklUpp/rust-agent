@@ -3,13 +3,17 @@ title: "Реестр агентов проекта"
 kind: status
 status: active
 date: 2026-12-22
-updated: 2026-12-27
-domain: core
+updated: 2026-12-29
+domain: cross-platform
 ---
 
 # Реестр агентов
 
 Агент — краткая задача. Транскрипт каждого: `history://<имя>`.
+
+> **Консолидация (2026-12-29):** реестр ниже — запись исполнения до
+> Phase 1; новые агенты/ревьюеры фиксируются в плане и git log, а не
+> дописываются сюда задним числом. Legacy-стек удалён Phase 1.
 
 ## Исследования (scout, read-only)
 
@@ -271,7 +275,7 @@ domain: core
 | `ScoutPr23` | двойной read-only design map PR 2.3: EditEngine/VirtualWorkspace/apply_patch D6/Hashline/atomic_write |
 | `ImplPr23AtomicWrite` | исполнитель shared `atomic_write` в `aragent-android` (ветка auto-land `2cf4825d`; compile-fix `7247eb86`) |
 | `RevPr23AtomicWrite` | ревью atomic_write: `CHANGES` (P0 missing `OpenOptionsExt` import) → delta APPROVE на `7247eb86` |
-| `ScoutPr15ToCurrent` | двойной read-only свод реализации PR 1.5 → PR 2.3 landed-часть на `7247eb86` (сохранено в `docs/status/pr15-pr23-implementation-summary.md`) |
+| `ScoutPr15ToCurrent` | двойной read-only свод реализации PR 1.5 → PR 2.3 landed-часть на `7247eb86` (сохранено в `docs/archive/pr15-pr23-implementation-summary.md`) |
 | `ScoutPr23Audit` | двойной read-only re-audit отчёта перед merge PR 2.3: HookPipeline × parallel, ValidatedCall parse-once, tag/schema/rollback/process seams (сохранено в `docs/status/pr23-pre-merge-re-audit.md`) |
 | `ImplPr23Engine2` | заменяет parked `ImplPr23Engine`: PR 2.3 EditEngine/VirtualWorkspace/apply_patch D6/Hashline — completed `bd3870a9`; review pending; follow-up `d444a7206f` (xxh32 + rollback mode) и UI-тест `c9a759b8c5` |
 

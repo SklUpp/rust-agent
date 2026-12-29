@@ -3,12 +3,14 @@ title: "Consolidated audit and research handoff (2026-12-25)"
 kind: archive
 status: superseded
 date: 2026-12-25
-updated: 2026-12-27
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "decisions D1-D4 extracted to decisions and D2/D3 briefs; forward plan is the unified plan"
 domain: cross-platform
 ---
 
 # Consolidated audit and research handoff
-> **SUPERSEDED (2026-12-27, archived):** decisions D1/D2/D3/D4 extracted to `docs/decisions/architecture-decisions.md` and the D2/D3 briefs; execution recorded in `docs/status/deferred-implementation-plan.md` (for which §10 below was the authoritative input); forward plan is `docs/status/unified-continuation-plan.md`. §3 is a 2026-12-25 historical snapshot. Do not use as current state.
+> **SUPERSEDED (2026-12-27, archived):** decisions D1/D2/D3/D4 extracted to `docs/decisions/architecture-decisions.md` and the D2/D3 briefs; execution recorded in `docs/archive/deferred-implementation-plan.md` (for which §10 below was the authoritative input); forward plan is `docs/status/unified-continuation-plan.md`. §3 is a 2026-12-25 historical snapshot. Do not use as current state.
 
 
 User decisions (2026-12-25, final correction):

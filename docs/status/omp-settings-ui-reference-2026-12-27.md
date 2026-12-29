@@ -1,7 +1,7 @@
 ---
 title: "OMP 19.8.14 settings UI catalog — concise reference (2026-12-27)"
 kind: status
-status: active
+status: historical
 date: 2026-12-27
 updated: 2026-12-27
 domain: android

@@ -3,7 +3,7 @@ title: "Master plan: PR 2.4 → Core hardening → External tracks (2026-12-27)"
 kind: status
 status: active
 date: 2026-12-27
-updated: 2026-12-27
+updated: 2026-12-29
 domain: cross-platform
 ---
 
@@ -31,6 +31,58 @@ This document is the authoritative continuation plan after the
 text; `status/omp-hashline-reuse-decision.md` remains the detailed
 decision record for the hashline port and `status/chat-containers-unification.md`
 remains the normative UI detail record.
+
+## Consolidated forward queue (2026-12-29)
+
+This file is the single canonical forward plan. The verbatim Phases 0–5
+master plan is archived at `docs/archive/master-plan-phases-0-5-2026-12-29.md`;
+its Phase 2–5 checklist is carried here. The dated RFC, architecture
+audits and sync snapshots are evidence under `docs/archive/`, not
+competing plans. Code and tests remain the source of factual state.
+
+- **Phase 0 — closed:** `1-fix` compile/security wiring, attachment
+  ceilings, `shared_registry` subjects; `log.rs` rotation was already
+  loss-safe (verified no-op).
+- **Phase 1 — done:** local tag `archive/pre-legacy-cleanup`,
+  unwired `runner_qjs.js` copy under `aragent-android`, legacy crates
+  (`aragent`, `aragent-jni`, `pi-agent`, `pi-iso`, `pi-grep-pattern`)
+  and legacy Android modules deleted (`3e8f5537`), unused workspace
+  deps pruned, `zip` retained for 3.4, `rmcp` vendor kept on disk with
+  its patch line commented, `deny.toml`/`about.toml` synced, engine
+  isolation CI gate added.
+- **Local UI package:** digest/format/permission-mode/custom-thinking
+  commits are local ahead of `origin/main`; push waits for the fresh
+  independent review verdict, then CI + APK verification.
+- **Phase 2 gate:** start only after owner confirmation following
+  docs consolidation and the UI-package push.
+- **Phase 2 — context/KV/prompting:** 2.1 `BandAssembler`
+  (`Frozen`/`Stable`/`Dynamic`/`Volatile` + `BandHash`, double-render
+  determinism tests); 2.2 `RosterLatch` (`Arc<[ToolDefinition]>`);
+  2.3 remove async `std::fs` from `skills.rs` via `SkillReader`;
+  2.4 modular `include_str!` system prompt, strengthened
+  `Abort::Skipped` steer text, 23-tool schema audit.
+- **Phase 3 — edit/VFS/output depth:** 3.1 single-read in
+  `virtual.rs` without weakening TOCTOU/stale checks for staged
+  `ast_edit`, plus nearest-fragment on zero-match; 3.2 literal probe,
+  `:outline`, bounded `list()`, `MemoryUrlHandler`; 3.3 extend
+  `output_sink` to `git`/`ast_grep`/`ast_edit`, check
+  `session_search`/`session_export` (skip `ask`/`memory_edit`), keep
+  `read` head-only and `artifact://` spill disallowed; 3.4
+  `details.displays[]` + streaming ZIP export; 3.5 bounded walker/
+  cancel, `pi-vcs` `read_only`, configurable gix-handle release.
+- **Phase 4 — verification:** 4.1 `pi-ast` ERROR-delta sensor with
+  `aragent-engine` on `android-grammars` (owner clarification);
+  4.2 `write_tree` OID + `mutation_epoch` repetition guards +
+  optional `StopGate`; 4.3 invariant/property/golden tests and a
+  minimal deterministic eval set (see historical QA audit).
+- **Phase 5 — subagents PR 4.7a:** read-only `Explorer`/`Reviewer`,
+  `TaskTool`, spawn-depth/semaphore gates, isolated child
+  `SessionActor`, bridged `EventSink`, cascade cancel + salvage.
+- **Open tails carried from the archived RFC:** W1-G4 JNI re-escape,
+  W1-G5, W2-UI-LOCK, W2-A9 (+ `read_only` audit),
+  W3-RECALL/ATTACH/TRUNC+MARKER/TESTS; A3 stays frozen until device
+  measurements; A20 signing is an owner action; PR 4.4 stays stopped
+  until the Security Gate.
 
 ## Stage 0 — Plan Sync (this commit)
 
@@ -84,12 +136,15 @@ remains the normative UI detail record.
    `SklUpp <243209465+SklUpp@users.noreply.github.com>`. Every
    ~30–40 commits run a unification/deadweight audit. No junk files
    (`rustc-ice-*.txt`, `B0===`, `.trash-*`) in the tree.
-8. **Frozen zones (do not edit):** `android/feature/*`, `android/app`
-   (`:app`), `:core:data`, `:core:native`, `crates/pi-agent` (read-only
-   donor only; never an `aragent-engine` dependency), and legacy
-   `crates/aragent` runtime/RPC/SQLite. Do not port prototype chrome
-   from `docs/Chat Containers Interactive Prototype.html` (demo
-   buttons, theme/sandbox switches, Reset/Running/Idle).
+8. **Legacy is deleted (Phase 1):** the legacy crates and Android
+   modules (`crates/{aragent,aragent-jni,pi-agent,pi-iso,pi-grep-pattern}`,
+   `android/app`, `android/feature/*`, `:core/{data,native}`) no
+   longer exist in the tree; donor access is via the local tag
+   `archive/pre-legacy-cleanup` only, never as engine dependencies.
+   `crates/vendor/rmcp` stays on disk with its patch line commented
+   until the MCP port. Do not port prototype chrome from
+   `docs/Chat Containers Interactive Prototype.html` (demo buttons,
+   theme/sandbox switches, Reset/Running/Idle).
 9. Ask the user only on a real blocker or code conflict. Never
    re-ask fixed product decisions below.
 
@@ -98,8 +153,9 @@ remains the normative UI detail record.
 ### 1. `aragent-engine` portability
 
 `aragent-engine` has **zero** dependencies on Android, JNI, HTTP
-(`reqwest`), SQLite (`rusqlite`), `fastproot`, `gix`, `russh`, `rmcp`,
-or legacy `crates/{aragent,pi-agent}`. All platform/network/storage
+(`reqwest`), SQLite (`rusqlite`), `fastproot`, `gix`, `russh`,
+`rmcp`, or the deleted legacy stack (donor history only at tag
+`archive/pre-legacy-cleanup`). All platform/network/storage
 capabilities live behind ports in `ports.rs` with L3 implementations
 in `aragent-android`.
 
@@ -763,7 +819,7 @@ algorithms over `SessionActor`.
   `MatchRing` перед числом совпадений grep).
 - PR-D пакеты 1–9 (External/рельс/шапки/тела/live/футер/оболочка/
   листы/токены по решениям владельца в
-  `docs/status/pr-d-mockup-audit-2026-12-28.md`): CLOSED. Коммиты
+  `docs/archive/pr-d-mockup-audit-2026-12-28.md`): CLOSED. Коммиты
   `df266eaf..650a861d` (стек-dialog, без рельса тела + линия + L1,
   яркость primary + курсив `in` + иконки glob/web/ask/git, тела
   Read/Glob/Grep-аккордеоны/AST warn/Write номера/Edit разрыв/Git
@@ -925,7 +981,7 @@ algorithms over `SessionActor`.
   `AgentRole`/read-only `TaskTool` целиком не реализованы (Block 4
   закрыл только 4.1 ArtifactStore/InternalUrlRouter и 4.2a/b срезы).
 - Исправления статусов по сверке с кодом (DOC-FIX, 2026-12-29; полный
-  разбор — `rfc-four-wave-architecture-2026-12-29.md`): A5 JNI re-escape
+  разбор — `docs/archive/rfc-four-wave-architecture-2026-12-29.md`): A5 JNI re-escape
   конверта НЕ устранён (`jni.rs:174`, хвост W1-G4); A6 текстовый
   double-parse остался (конверт в runtime + событие в VM
   `AgentChatViewModel.kt:1880`; закрыт только fence DTO-decode);

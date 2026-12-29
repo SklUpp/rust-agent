@@ -1,7 +1,7 @@
 ---
 title: "OMP TS/Rust version diff vs rust-agent port (2026-12-27)"
 kind: status
-status: active
+status: historical
 date: 2026-12-27
 updated: 2026-12-27
 domain: core

@@ -1,7 +1,7 @@
 ---
 title: "Decision brief D3: read.offset base and line selectors"
-kind: status
-status: active
+kind: decision
+status: historical
 date: 2026-12-25
 updated: 2026-12-27
 domain: cross-platform
@@ -16,7 +16,7 @@ errors, negative offset without limit means tail, inline path selectors
 schema, `MemoryWorkspace`, production workspace, `ToolPresentation`, and
 prelude stay synchronized; frozen `pi-agent` untouched. Decision recorded
 by the user; this brief becomes policy record. Companion:
-`docs/status/deferred-implementation-plan.md` §A7 (temporary baseline) and
+`docs/archive/deferred-implementation-plan.md` §A7 (temporary baseline) and
 §B3 (this brief).
 
 > **Исторический снимок (2026-12-25).** Разделы 2–4 ниже фиксируют
@@ -89,7 +89,7 @@ tail. The local contour does not implement this combination today.
 ## 3. Temporary baseline already scheduled (not the final decision)
 
 Per `docs/archive/consolidated-audit-and-research.md` §2 D3/§10 and
-`docs/status/deferred-implementation-plan.md` §A7, active contour only;
+`docs/archive/deferred-implementation-plan.md` §A7, active contour only;
 frozen pi-agent untouched:
 
 - **Strictly 1-based**: `offset:1` is the first line everywhere (schema,

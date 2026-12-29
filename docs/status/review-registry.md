@@ -3,13 +3,17 @@ title: "Сводный реестр находок аудита (сквозно�
 kind: status
 status: active
 date: 2026-12-25
-updated: 2026-12-27
-domain: android
+updated: 2026-12-29
+domain: cross-platform
 ---
 
 # Consolidated audit finding registry (2026-12-25)
 
 Cross-crate review ledger transcribed from reviewer reports (chunks 02a–04 + pi-shell + chat-ui + legacy).
+
+> **Consolidation (2026-12-29):** the legacy stack was deleted in
+> Phase 1; legacy sections below are historical snapshot text only.
+> Current forward queue lives in `docs/status/unified-continuation-plan.md`.
 Status legend: findings are **open** unless a later fix batch resolves them; check code before acting.
 `## Verified-closed since Gate 0` maps resolved ledger bullets to commits/code anchors; ledger text below is
 kept as the historical audit snapshot unless a fix is listed there.
@@ -386,7 +390,7 @@ old bullets as open):
 Still open from the ledger (verified not covered): `context_build`
 Clock/date attachment, double arg parsing in `tools/*`, remaining
 `web_search` description check, legacy `feature/*` items, and items tracked
-in `deferred-implementation-plan.md` §Risks/open decisions.
+in `docs/archive/deferred-implementation-plan.md` §Risks/open decisions.
 
 ## crates/aragent-engine
 

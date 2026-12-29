@@ -3,7 +3,7 @@ title: "Реализация минимального агента с роуте
 kind: architecture
 status: draft
 date: 2026-12-21
-updated: 2026-12-27
+updated: 2026-12-29
 domain: core
 ---
 
@@ -18,7 +18,15 @@ domain: core
 > `agent-ci.yml` удалён; `docs-lint.yml` остаётся отдельным;
 > UI-контейнеры — `status/chat-containers-unification.md`; старый `design-patterns.md` — архив вне git
 > (описание UI в §9 ниже — исторический v0). См. §14 и
-> `deferred-implementation-plan.md`.
+> `docs/archive/deferred-implementation-plan.md`.
+> **Консолидация (2026-12-29):** Phase 1 удалил legacy-стек
+> (`crates/{aragent,aragent-jni,pi-agent,pi-iso,pi-grep-pattern}`,
+> `android/app`, `android/feature/*`, `:core/{data,native}`);
+> донорская история — локальный тег `archive/pre-legacy-cleanup`.
+> Текущий registry — 23 tools
+> (`crates/aragent-engine/src/tools/mod.rs`); исторические
+> «14 tools» ниже — снимки своих дат. Канонический forward-план —
+> `status/unified-continuation-plan.md`.
 > **UI/редактор (2026-12-27, цель):** лимит Output/Thinking-превью —
 > `BlockMaxHeight=300dp` (в исторических пунктах §7/§9 ниже ещё
 > упоминается 280dp — superseded); Output/Diff — радиус 8dp на всех
@@ -27,7 +35,7 @@ domain: core
 > `status/edit-modes-design.md`).
 
 Документ описывает, как реализован v0 из
-[минимального агента](minimal-agent-router.md), не удаляя, не перемещая и не ломая
+[минимального агента](../archive/minimal-agent-router.md), не удаляя, не перемещая и не ломая
 существующий runtime. Новое добавляется отдельными единицами, а проверенные части
 переиспользуются: persistent shell — через workspace-крейт `pi-shell` (brush); TLS/SSE и
 atomic-write helpers — локально адаптированные копии из `pi-agent` (без зависимости от
@@ -228,7 +236,7 @@ src/jni.rs                          #[cfg(target_os = "android")] JNI methods fo
 
 - Каталоги: `<filesDir>/agent/sessions/` и `<filesDir>/agent/workspace/default/`; создаются с
   правами `0700`, файлы — `0600`.
-- Формат и durable-виды событий — как в [дизайне](minimal-agent-router.md#42-jsonl-журнал):
+- Формат и durable-виды событий — как в [дизайне](../archive/minimal-agent-router.md#42-jsonl-журнал):
   заголовок + шесть видов (сообщения, завершение хода, результат тула, переименование
   сессии, compaction); `seq` с 1 без разрывов.
 - Запись события: одна строка JSON + `\n`; `write_all` + `sync_data` (в v0 допустимо
@@ -768,7 +776,7 @@ APK попадают только эти минимальные классы и 
 ## 7.5. Стабильность кода и типизированные границы
 
 Перенос кода и новые файлы подчиняются уровням из архитектурного документа
-([§2.1](minimal-agent-router.md#21-уровни-кода-и-стабильность-типов)):
+([§2.1](../archive/minimal-agent-router.md#21-уровни-кода-и-стабильность-типов)):
 
 - **A — стабильные контракты:** `crates/aragent-engine/src/{domain,ports,protocol}.rs`,
   `android/core/router-ui` (`RouterUrlGuard`, `RouterStatusParser`, `RouterStatusSnapshot`,
@@ -2552,7 +2560,7 @@ UI (chat-ui, этот батч + хвосты прошлого):
   временные baseline, старые сессии без совместимости, prelude split
   и шесть швов — `docs/archive/consolidated-audit-and-research.md`
   §10, план волн —
-  `docs/status/deferred-implementation-plan.md` (self-review
+  `docs/archive/deferred-implementation-plan.md` (self-review
   PlannerGlobalPlan).
 
 - Пакет Wave A1/A0 + D1 B+ / D2-D3 брифы (2026-12-25):
@@ -2575,7 +2583,7 @@ UI (chat-ui, этот батч + хвосты прошлого):
   refresh; `RevWaveA0Bridge` — APPROVE-WITH-NITS (KDoc spacing nits,
   unreachable suppression combo note; non-blocking). Аудит/план:
   `docs/archive/consolidated-audit-and-research.md`,
-  `docs/status/deferred-implementation-plan.md`. CI: первый push
+  `docs/archive/deferred-implementation-plan.md`. CI: первый push
   `88079e4a` упал на `Android JVM unit tests`
   (`sessionStatusMissingOrMalformedSignalIsInconclusive` — строковые
   JSON-булевы принимались за true); исправлено `fdacf6cf` (строгий
@@ -2607,7 +2615,7 @@ UI (chat-ui, этот батч + хвосты прошлого):
   APPROVE-WITH-NITS. Остаточные: `session.list`/`models.list` без Params
   (документировано в `gen-protocol-dto.py`), `Attachment` strict-риск,
   prelude read inline smoke не оформлен отдельным Python-тестом.
-  Аудит/план: `docs/status/deferred-implementation-plan.md`.
+  Аудит/план: `docs/archive/deferred-implementation-plan.md`.
   CI: `fdca5863` упал на одном SSE-тесте (`51816560080`), исправлен
   `2aa2022f`; `008b561d` упал на Android JVM compile
   (`ToolPresentation.kt:80` `mapValues` на Set), исправлен `5d5685dc`
@@ -2802,8 +2810,16 @@ UI (chat-ui, этот батч + хвосты прошлого):
   hashline tails ROW_CAP-80/wide-indent-verified.
   Final review и exact-SHA CI — pending; run-id не записан, не
   бэкфиллить из PR 2.3 runs. PR 2.5 не начат.
+- **2026-12-29 (Phase 1 + docs consolidation).** Legacy-стек удалён
+  (`3e8f5537`); один канонический forward-план
+  (`status/unified-continuation-plan.md`, Фаза 2 — только после
+  подтверждения владельца); датированные аудиты/RFC/scout-verbatim
+  перенесены в `docs/archive/`; `check-docs.py` теперь проверяет
+  supersession-метаданные, когерентность жизненного цикла, дубли
+  индексных строк и запрет root-`*.md` вне `docs/`. §§1–13 выше
+  сохраняют свои даты; текущие факты — код/тесты и этот §14.
 
 Связанные документы:
-[минимальный агент](minimal-agent-router.md),
+[минимальный агент](../archive/minimal-agent-router.md),
 слоистая архитектура (архив вне git: `docs/architecture/native-android-agent-architecture.md`),
 [решения D04/D50](../decisions/architecture-decisions.md).

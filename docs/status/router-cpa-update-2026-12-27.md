@@ -1,7 +1,7 @@
 ---
 title: "CPA v8.1.38 update and router token/model refresh work (2026-12-27)"
 kind: status
-status: active
+status: historical
 date: 2026-12-27
 updated: 2026-12-27
 domain: router

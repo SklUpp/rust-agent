@@ -1,7 +1,7 @@
 ---
 title: "OpenCode web settings surface analysis (localhost:4096)"
 kind: status
-status: active
+status: historical
 date: 2026-12-27
 updated: 2026-12-27
 domain: android

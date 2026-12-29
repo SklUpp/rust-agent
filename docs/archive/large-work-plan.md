@@ -3,16 +3,18 @@ title: "Large deferred-work plan (agent handoff)"
 kind: archive
 status: superseded
 date: 2026-12-25
-updated: 2026-12-27
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "execution moved to the Waves A-C record and the unified forward plan"
 domain: cross-platform
 ---
 
 # Large deferred-work plan (for agents)
-> **SUPERSEDED (2026-12-27, archived):** execution moved to `docs/status/deferred-implementation-plan.md` (Waves A–C record; streams L1–L11 below mostly DONE there, L11b/C1b-2c still tracked) and the forward plan `docs/status/unified-continuation-plan.md`. This file is the 2026-12-25/26 agent-handoff snapshot — do not use as the current plan.
+> **SUPERSEDED (2026-12-27, archived; path updated 2026-12-29):** execution moved to `docs/archive/deferred-implementation-plan.md` (Waves A–C record; streams L1–L11 below mostly DONE there, L11b/C1b-2c still tracked) and the forward plan `docs/status/unified-continuation-plan.md`. This file is the 2026-12-25/26 agent-handoff snapshot — do not use as the current plan.
 
 
 Finding sources: [review-registry.md](../status/review-registry.md),
-[improvement-roadmap-vs-original.md](../architecture/improvement-roadmap-vs-original.md),
+[improvement-roadmap-vs-original.md](improvement-roadmap-vs-original.md),
 `decomposition-optimization-plan.md` (архив вне git).
 Small/medium fixes run as stream 0 and must not overlap files with the packages below.
 

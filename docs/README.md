@@ -38,44 +38,23 @@ domain: meta
 
 | Файл | Роль |
 |---|---|
-| `status/unified-continuation-plan.md` | мастер-план PR 2.4 → Core → внешние треки: границы, Reuse-First Gate, зафиксированные решения, фазы и гейты (forward-план; владеет родительский агент) |
-| `status/architecture-audit-2026-12-29-part1.md` | аудит 7 блоков @ `67bd6665`, часть 1: снимок/LOC, изоляция engine PASS, карта модулей, послойные факты §§1–3 (IPC 18 стадий, Tokio/FFI, подпроцессы/VCS, RAM/SQLite/Go, UI, сборка/D83) |
-| `status/architecture-audit-2026-12-29-part2.md` | аудит, часть 2: перекрёстные конфликты §4, реестр проблем P0–P2 §5, карта тестов и порядок рефакторинга §6 |
-| `status/rfc-four-wave-architecture-2026-12-29.md` | RFC по 4 волнам на HEAD `83dc70bc`: дельта A1–A20 по коду (11 CLOSED / 4 CHANGED / 5 OPEN), зазоры G1–G5 и A8/A9/A3-хвосты с дизайнами (сигнатуры/edge cases/тесты), PR Blueprint (DOC-FIX…W3-SPLIT, A20) и развилки на гейте; реализация — только после подтверждения владельца |
+| `status/unified-continuation-plan.md` | единственный канонический forward-план: границы, Reuse-First Gate, зафиксированные решения, фазы/гейты; Фаза 0 закрыта, Фаза 1 выполнена, Фаза 2 — после гейта владельца (verbatim мастер-план Фаз 0–5 заархивирован, чек-лист слит сюда; владеет родительский агент) |
 | `status/go-router-ram-measurement-a3.md` | A3: процедура замера RAM Go-роутера (`dumpsys meminfo` + `GODEBUG=gctrace=1`) и пороги решения по GOMEMLIMIT; лимит не меняется до данных |
-| `status/sync-brief-chat1-ui-2026-12-29.md` | Sync Brief Чату 1 (UI): размеры, шип thinking/slash/@, 90 Hz-статус, PR-D 23 хвоста (a/b/c), ToolWarnings, готовность группировки 10с/+2с |
-| `status/sync-brief-chat2-code-2026-12-29.md` | Sync Brief Чату 2 (код): волны 0–3 по коду, PR-L диагностика, Post-Wave-2 таблица, lifecycle/RAM (NO_DEVICE), пороги G3/G5 |
-| `status/sync-brief-chat3-rnd-2026-12-29.md` | Sync Brief Чату 3 (R&D): влитое из PR 4.0–4.5, VFS-схемы и OutputSink-шов, детерминизм/sidecar, PR 4.7a/4.4 gate, Git/CPA v8.1.38 |
-| `status/behavior-ux-architecture-audit-2026-12-29.md` | Поведенческий/UX аудит: band/slot промпт и KV-латч, state machines (steer/subagent/hooks), event contract + Hot vs latched, функциональная карта UI по 5 сценариям, рекомендации |
-| `status/master-plan-phases-0-5-2026-12-29.md` | Мастер-план Фаз 0-5 verbatim (2026-12-29): Фаза 0 1-fix, Legacy Cleanup, BandAssembler/RosterLatch, edit/VFS depth, верификация и субагенты 4.7a; Шаг 0 preflight at ebb0b604 (Фаза 0 closed, legacy graph замкнут внутри себя, output_sink/virtual/log факты) и список коммитов по фазам |
-| `status/qa-eval-architecture-audit-2026-12-29.md` | QA/eval аудит: инвентарь тестовых подсистем доноров (evalgate/cassette/scripted gateway), 4-уровневый контур для rust-agent, топ-10 паттернов по фазам и что не перенимать |
-| `status/scout-qa-block1.md` | Verbatim отчёт скаута QA Block 1: evalgate/verification/roster-probe/security в omp2-blyzer (src parity) |
-| `status/scout-qa-block2.md` | Verbatim отчёт скаута QA Block 2: детерминированные харнессы, ScriptedInference, CassetteTransport, proptest/conformance в omp2-src/blyzer |
-| `status/scout-qa-block3.md` | Verbatim отчёт скаута QA Block 3: TS live-eval, RPC/NDJSON автоматизация, trajectory тесты, MockModel/Fake-SSE |
-| `status/scout-behavior-a.md` | Полный verbatim-отчёт scout-а Behavior A: промпты/KV, state machines, события, конфиг |
-| `status/scout-behavior-b.md` | Полный verbatim-отчёт scout-а Behavior B: Agent Hub, displays[], Approval/Ask, сессии/fork, grouping |
 
-| `status/reuse-first-donor-audit-2026-12-29.md` | Reuse-First аудит доноров (omp2/blyzer `~/tmp/omp2-blyzer`, OMP TS, legacy): D83-инвентарь, матрица A/B/C по открытым подсистемам, детализация P1-1/P1-2/P1-3, развилки |
-| `status/scout-sync-chat1.md` | Полный verbatim-отчёт scout-а Sync Chat 1 (UI): размеры, PR-D 23, 90 Hz, ToolWarnings, группировка |
-| `status/scout-sync-chat2.md` | Полный verbatim-отчёт scout-а Sync Chat 2 (код): волны 0–3, PR-L, Post-Wave-2 таблица, lifecycle |
-| `status/scout-sync-chat3.md` | Полный verbatim-отчёт scout-а Sync Chat 3 (R&D): влитое PR 4.0–4.5, VFS, детерминизм/sidecar, Git/CPA |
-| `status/scout-reuse-b0b1.md` | Полный verbatim-отчёт scout-а Reuse B0+B1: инвентарь/D83, OutputSink→artifact:// |
-| `status/scout-reuse-b2.md` | Полный verbatim-отчёт scout-а Reuse B2: субагенты, per-actor ToolRegistry, Semaphore, depth/cancel |
-| `status/scout-reuse-b3.md` | Полный verbatim-отчёт scout-а Reuse B3: VFS, Policy (scheme,path,capability), Hooks gate, qjs runner |
-| `status/scout-reuse-b4.md` | Полный verbatim-отчёт scout-а Reuse B4: settings.catalog, SkillStore, memory://, export, Rich Display, L11b |
-| `status/scout-reuse-b5.md` | Полный verbatim-отчёт scout-а Reuse B5: sticky prefix, DeferredRegistry, outbox, breaker, MCP, server, SSH |
-| `status/scout-reuse-omp2-dual.md` | Полный verbatim-отчёт scout-а omp2-src vs omp2-blyzer (revived): идентичность репо, SAME/DIFF по элементам 1–6 |
 | `decisions/architecture-decisions.md` | действующие цели, исторические решения, факты и отложенные вопросы D01–D83, D97 |
 | `decisions/omp-discussion-2026-11-29.md` | журнал целевых решений пользователя по `arag`/OMP; при расхождении со старыми целевыми пунктами действует журнал |
 | `architecture/minimal-agent-router-implementation.md` | нормативная спецификация текущего стека (engine/android, JNI, UI) и живой журнал отступлений §14 |
 | `contracts/execution-contract.md` | исполнение: активная поверхность runtime-контракта + историческое предложение (владеет родительский агент) |
-| `contracts/provider-mcp-contract.md` | provider и MCP: контракт интеграции (предложение реализации) |
-| `contracts/cross-os-exec-pipeline.md` | кросс-платформенный пайплайн изоляции/запуска команд (`pi-sys::exec`, Linux/Android/macOS/Windows) |
+| `contracts/provider-mcp-contract.md` | provider и MCP: предложение реализации (`draft`, не действующая норма; MCP в активных зависимостях пока нет) |
+| `contracts/cross-os-exec-pipeline.md` | кросс-платформенный пайплайн изоляции/запуска команд (`pi-sys::exec`, Linux/Android/macOS/Windows; `draft`-предложение) |
 | `status/patterns.md` | конвенции кода и UI: токены/типографика/форматтеры, ошибки/unwrap/логирование, usage-семантика |
 | `status/chat-containers-unification.md` | норматив UI/контейнеров чата: плоская модель тул-блоков, рельсы, палитра, правила read/edit/ask/todo/thinking; UI polish 2026-12-27 landed (`2229019d`, слот-тест `571bae1a`) |
 | `specs/chat-ui-design-system.md` | норматив Chat UI: хронологическая лента, FollowState, изоляция активности, 5 архетипов карточек + 3-слотовая шапка, контракт ToolDetails, компоновка 392dp, меню/диалоги |
 | `status/edit-modes-design.md` | проект всех режимов `edit` (replace/patch/hashline/apply_patch/sloppy) и model-facing typed схемы; D6 решён (`apply_patch {input}` + `patch` алиас, PR 2.3), D1 = OMP-compatible xxh32; hashline — полный порт OMP TS 18.1.5 (Option B) |
 | `status/omp-hashline-reuse-decision.md` | решение Reuse-First Gate по hashline (PR 2.3): Option B, полный порт чистых источников + тестов в `edit_core` по OMP TS `@oh-my-pi/hashline` 18.1.5; block ops через одобренный `pi-ast`; seen-line wiring — PR 2.5 (до него fail-closed) |
+| `status/pr-d-interface-rules.md` | правила интерфейса агента (приоритет 2): монохром, плотность, значки/разделители, лента/ход, единый шаблон вывода, полный просмотр, оболочка/листы, платформа |
+| `status/pr-d-assets-sourcing.md` | ассеты PR-D: Inter v4.1 / JetBrains Mono v2.304 / Material Icon Theme 5.41.0 — URL, пины, маппинг иконок, решения по умолчанию |
+| `status/pr-d-hybrid-monochrome-mockup.html` | мокап дизайн-системы (приоритет 1): поведение/паттерны, не значения; токены L0–L4, 3 темы, слот-шапки, FullTextDialog-вкладки |
 
 ## Действующие проекты, исследования и статус
 
@@ -85,20 +64,14 @@ domain: meta
 
 | Файл | Тема |
 |---|---|
-| `architecture/minimal-agent-router.md` | минимальный агент v0 с роутером: crates, JSONL-сессии, tools, router adapter, инварианты (проект v0, 2026-12-21) |
-| `architecture/improvement-roadmap-vs-original.md` | дорожная карта улучшений vs OMP TS: батчи I–IV, YAGNI-reject список с причинами и триггерами пересмотра (проект, 2026-12-23; hashline-пункты superseded решением Option B) |
-| `status/deferred-implementation-plan.md` | исполнение волн A–C после Gate 0: закрытые пакеты, батч-статус и критический путь (запись исполнения; forward-план — `unified-continuation-plan.md`) |
+| `status/behavior-ux-architecture-audit-2026-12-29.md` | **historical**: поведенческий/UX аудит (band/slot промпт и KV-латч, state machines, event contract, функциональная карта UI); verbatim-отчёты — `archive/scout-behavior-{a,b}.md` |
+| `status/qa-eval-architecture-audit-2026-12-29.md` | **historical**: QA/eval аудит доноров и 4-уровневый тестовый контур; verbatim — `archive/scout-qa-block{1,2,3}.md` |
+| `status/reuse-first-donor-audit-2026-12-29.md` | **historical**: Reuse-First аудит доноров (omp2/blyzer, OMP TS, legacy @ тег): D83-инвентарь, матрица A/B/C; verbatim — `archive/scout-reuse-*.md` |
 | `status/pr23-pre-merge-re-audit.md` | re-audit утверждений ревью перед merge PR 2.3: HookPipeline × parallel batches, validate-once vs typed parse-once, seams, rollback (2026-12-27) |
 | `status/router-cpa-update-2026-12-27.md` | CPA `v8.1.17 → v8.1.38` (6 патчей применились, `convertModelToMap` всё ещё без cost/thinking/modalities) + router model refresh/retry и SSE token/usage нормализация; изменения на `main` (`bbb1207f`) |
-| `status/file-icons-research.md` | ресерч file/language иконок: OMP TS path→language→glyph, пакеты (Material Icon Theme MIT — рекомендуемый, vscode-icons CC BY-SA artwork — avoid), план `FileIcons.kt`; реализован в PR-D (`FileIcons.kt` + тесты) |
-| `status/subagent-portability-analysis.md` | переносимость subagents (Wave 4, PR 4.7): Reuse-First Gate, рекомендация B — `ArtifactStore` + read-only `TaskTool` core после Wave 2; требует одобрения пользователя |
 | `status/opencode-settings-analysis.md` | разбор страницы настроек OpenCode web: табы, секции, поля, дефолты, сохранение/API и релевантность rust-agent (2026-12-27) |
 | `status/omp-settings-ui-reference-2026-12-27.md` | концизный референс каталога настроек OMP 19.8.14 (728 зарегистрировано / 510 в UI): вкладки, контролы, условная видимость, следствия для `settings.catalog` PR 4.6 (expert mode, Global/Project scopes); полные таблицы — в `~/tmp/omp-settings-ui-19.8.14.md` |
 | `status/omp-ts-version-diff-2026-12-27.md` | дифф версий OMP: TS hashline 18.0.9→18.1.5 без изменений `src/` (заморожен на 18.1.5); Rust hashline v19.8.14 ≡ main (изменился только `sloppy/apply.rs`); SHA-факты: tag `b5d5c078…`, main `a5437f9f…`; задачи владельцам портов |
-| `status/pr-d-hybrid-monochrome-mockup.html` | мокап дизайн-системы (приоритет 1): поведение/паттерны, не значения; токены L0–L4, 3 темы, слот-шапки, FullTextDialog-вкладки |
-| `status/pr-d-interface-rules.md` | правила интерфейса агента (приоритет 2): монохром, плотность, значки/разделители, лента/ход, единый шаблон вывода, полный просмотр, оболочка/листы, платформа |
-| `status/pr-d-assets-sourcing.md` | ассеты PR-D: Inter v4.1 / JetBrains Mono v2.304 / Material Icon Theme 5.41.0 — URL, пины, маппинг иконок, решения по умолчанию |
-| `status/pr-d-mockup-audit-2026-12-28.md` | двойной аудит мокапа PR-D против реализации: исправленный follow-up пакет, оставшиеся поведенческие/значения расхождения, override владельца |
 | `status/agent-registry.md` | реестр всех субагентов и ревьюеров проекта с коммитами и вердиктами |
 | `status/review-registry.md` | сводный реестр находок аудита по крейтам/модулям; обновляется при закрытии находки |
 
@@ -120,12 +93,13 @@ domain: meta
 
 | Файл | Статус |
 |---|---|
-| `archive/large-work-plan.md` | superseded 2026-12-27: исполнение L1–L11 ушло в `status/deferred-implementation-plan.md`, forward-план — `status/unified-continuation-plan.md` (L11b/C1b-2c отслеживаются там) |
+| `archive/large-work-plan.md` | superseded 2026-12-27: исполнение L1–L11 ушло в `archive/deferred-implementation-plan.md`, forward-план — `status/unified-continuation-plan.md` (L11b/C1b-2c отслеживаются там) |
 | `archive/consolidated-audit-and-research.md` | superseded 2026-12-27: решения D1–D4 извлечены в `decisions/architecture-decisions.md` и брифы D2/D3; §10 был входом deferred-плана; §3 — исторический снимок 2026-12-25 |
 | `archive/pack-1-engine.md` … `pack-6-donor.md` | superseded 2026-12-29: handoff-снапшоты 2026-12-28; живое состояние — код, unified-план и decisions |
-| `archive/scout-*.md` (14 файлов) | superseded 2026-12-29: разведки Scout-6..10, Scout 1/5–5/5, VFS/app-server/completeness закрыты Блоками 1–4; у каждого `superseded_by` + `archived_reason` во frontmatter |
+| `archive/scout-*.md` (29 файлов) | superseded 2026-12-29: разведки Scout-6..10, Scout 1/5–5/5, VFS/app-server/completeness, verbatim-отчёты аудитов 2026-12-29 и корневые досье design-surface/logging; у каждого `superseded_by` + `archived_reason` во frontmatter, синтез — в status-аудитах или плане |
 | `archive/audit-wave0-2-linux-env-2026-12-27.md`, `cache-tokens-audit-2026-12-28.md`, `ui-scroll-cards-audit-2026-12-28.md` | superseded 2026-12-29: аудиты закрыты волнами 0–2, паритетом кэш-токенов и UI-батчами |
 | `archive/pr15-pr23-implementation-summary.md` | superseded 2026-12-29: исторический снимок PR 1.5–2.3 |
+| `archive/master-plan-phases-0-5-2026-12-29.md`, `archive/rfc-four-wave-architecture-2026-12-29.md`, `archive/architecture-audit-2026-12-29-part{1,2}.md`, `archive/deferred-implementation-plan.md`, `archive/minimal-agent-router.md`, `archive/improvement-roadmap-vs-original.md`, `archive/pr-d-mockup-audit-2026-12-28.md`, `archive/file-icons-research.md`, `archive/subagent-portability-analysis.md`, `archive/sync-brief-chat{1,2,3}-2026-12-29.md` | superseded 2026-12-29 консолидацией: один канонический план — `status/unified-continuation-plan.md`; verbatim/body не переписаны, у каждого `superseded_by` + `archived_reason` |
 | `archive/master-plan-pr-l-pr-d-2026-12-28.md`, `master-plan-pr-l-pr-d-delta-2026-12-28.md` | superseded 2026-12-29: мастер-план PR-L/PR-D исполнен полностью |
 
 Вне git: 2026-12-23 архивный корпус (исследования 2026-11-05/06/27,
@@ -143,6 +117,9 @@ Prototype (1).html`, `architecture/design-patterns.md`,
 `status/unified-continuation-plan.md`. Ссылки на архивные файлы в живых
 документах оформлены plain-text пометкой «архив вне git».
 
+`specs/` — параллельный bigpowers-корпус вне docs-индекса; checker
+валидирует только его ссылки на `docs/*.md`.
+
 ## Правила обновления
 
 - Статус среза меняется только в плане; решение — только в решениях.
@@ -155,3 +132,90 @@ Prototype (1).html`, `architecture/design-patterns.md`,
 - Живые документы (README, план, контракты, нормативы) правятся на месте; git хранит историю, файлы `-v2` не создаются.
 - Записи решений (ADR/брифы) не переписываются: новое решение заменяет старое через `superseded` и ссылку; старый текст остаётся как история.
 - Исследование/досье обязано содержать вопрос, метод/срез (дата, коммит/SHA), проверяемые факты с `path:line`, ограничения и следствия для решения; сырые выгрузки не копируются, только выжимка с указанием источника. После принятия решения рабочий ресёрч переносится в `archive/` со статусом `superseded` и ссылкой на решение.
+
+### Стандарт документации
+
+**Обязательные инварианты (проверяет `check-docs.py`, CI `docs-lint`):**
+
+- Один документ — один первичный режим (Diátaxis-карта без пустых
+  секций): `contracts/` и `architecture/*implementation*` — reference;
+  `decisions/` и аудиты в `status/` — explanation; how-to живёт в
+  корневом README, пока не появится реальная потребность. Смешанный
+  документ ссылается на владельца нормы, а не дублирует её.
+- Имена — `kebab-case.md`; датированный снимок несёт суффикс
+  `-YYYY-MM-DD`, равный frontmatter `date`; живые нормы — бездатные;
+  `-v2`/`-final`/`-new` запрещены. Префикс `scout-` — только verbatim.
+- Frontmatter: 6 ключей (`title/kind/status/date/updated/domain`);
+  `date` неизменяем, `updated >= date` и бампается при правке.
+- `status: superseded` ⇒ frontmatter `superseded_by` (разрешимый путь
+  `docs/…`) + `archived_reason`; `docs/archive/` ⇔
+  `kind: archive` + `status: superseded`; superseded вне архива —
+  ошибка. Дубли `title` запрещены.
+- Каждый неархивный `docs/**/*.md` индексируется ровно одной строкой
+  таблицы выше; корневые `*.md` кроме `README.md` запрещены
+  (tracked), `*.local.md` — только gitignored.
+- Ссылки — относительные; битые локальные ссылки/якоря запрещены.
+- Заголовки: без пропусков уровней и пустых заголовков (ошибка
+  checker); один H1 для новых active/draft не-verbatim документов
+  (старые verbatim с ≠1 H1 — только warning, история не
+  переписывается).
+- Даты — ISO `YYYY-MM-DD`; числовые `DD/MM/YYYY` запрещены.
+
+**Ревью-конвенции (не CI-ошибки):** sentence case заголовков; задачи —
+голый инфинитив, понятия — существительное; active voice и второе
+лицо в how-to; условия перед инструкцией; numbered list для
+последовательностей; описательный текст ссылок без «здесь/тут»;
+`owner:` — рекомендация для новых normative-документов; stale-review
+active-документов старше 180 дней без правок.
+
+**Single source:** одна норма — один владелец-документ (таблица
+«Нормативные»); остальные ссылаются. Контракты сверяются с
+`enumerate-contracts.py --check`. Документация изменения едет в том
+же PR, что и код; `docs-lint` зелёный на merged SHA.
+
+### Git / GitHub / commit workflow
+
+Шаблон: `.gitmessage` (локально: `git config commit.template .gitmessage`).
+
+- Commit — Conventional Commits 1.0.0:
+  `<type>(<scope>)<!>: <imperative, ideally ≤50 chars>`, пустая
+  строка, тело «почему/ограничение/ссылка» (не пересказ диффа),
+  footers `BREAKING CHANGE:` / `Refs:`. Типы: `feat fix docs refactor
+  perf test build ci chore revert`. Один коммит — одно логическое
+  изменение; смешанный тип — два коммита.
+- Ветка от свежего `origin/main`: `<type>/<scope>-<slug>`. Draft PR
+  рано, `Closes #N`; ready — после релевантных проверок; все
+  conversations resolved.
+- Merge: squash по умолчанию для WIP/малых PR (maintainer пишет
+  финальный CC); rebase-and-merge — только когда каждый коммит
+  логичен отдельно; merge-commit в `main` избегать. Rebase/amend —
+  только неопубликованные ветки; `--force-with-lease` — только своя
+  topic-ветка после `fetch` и с причиной; plain `--force` запрещён.
+- `main` защищён branch protection: PR + 1 approval (dismiss stale),
+  обязательные чеки зелёные на точном merged SHA, conversation
+  resolution, no force-push/delete, linear history.
+- Перед push: `git status`/`git diff` scoped (без чужих/несвязанных
+  изменений), `git fetch`; дифф просканирован на секреты; тесты затронутой области выполнены на точных коммитах. Секреты
+  не коммитятся, push-protection не обходится; при утечке сначала
+  revoke/rotate, потом чистка истории.
+- Сгенерированное — в `.gitignore`/release asset, не в git; если
+  обязано лежать в репо — отдельным `build:`/`chore:` коммитом с
+  генератором.
+- Релиз — только с зелёного merged `main`: annotated tag `vX.Y.Z`
+  (`fix`→PATCH, `feat`→MINOR, breaking→MAJOR по merged коммитам);
+  опубликованный тег не двигать/удалять/переиспользовать — новый patch.
+- Откат опубликованного — revert PR (`revert: …` + `Refs:` SHA),
+  никогда reset/rebase общей истории.
+- Агентский чек-лист перед push/PR: scoped status/diff; fetch;
+  topic-ветка; CC-шаблон; без секретов/артефактов; проверки на точных
+  SHA; PR draft→ready, чеки+ревью зелёные на head SHA; merge по
+  правилу выше; после merge — проверка SHA на `main` и CI/APK-гейта.
+- Push/tag/publish/PR — только по явной инструкции владельца
+  (hard rule репозитория); batch-push после review+CI гейтов.
+
+Источники стандарта: Diátaxis (diataxis.fr, compass/reference),
+Google developer documentation style (headings/style/dates),
+Microsoft Learn contributor metadata/markdown, GitHub Docs
+(relative links, branch protection, push protection, releases,
+merge methods), Conventional Commits 1.0.0, SemVer 2.0.0,
+git-scm.com (commit/tag/revert/push).

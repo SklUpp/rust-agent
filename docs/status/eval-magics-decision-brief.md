@@ -1,7 +1,7 @@
 ---
 title: "Decision brief D2: eval shell magics on Android/Termux"
-kind: status
-status: active
+kind: decision
+status: historical
 date: 2026-12-25
 updated: 2026-12-27
 domain: android
@@ -16,7 +16,7 @@ runner handling, and tabular rules (name → deny tier). No approval modes
 are opened: `%pip`/`%load`/`%run`/`%%writefile`/`!cmd`/`%%bash` remain
 denied. Decision recorded by the user; this brief becomes policy record.
 Companion:
-`docs/status/deferred-implementation-plan.md` §A6 (temporary baseline) and
+`docs/archive/deferred-implementation-plan.md` §A6 (temporary baseline) and
 §B3 (this brief).
 
 > **Исторический снимок (2026-12-25).** Разделы 2–4 ниже фиксируют
@@ -74,7 +74,7 @@ Active contour (Android host + embedded runner):
 ## 3. Temporary baseline already scheduled (not the final decision)
 
 Per `docs/archive/consolidated-audit-and-research.md` §2 D2/§10 and
-`docs/status/deferred-implementation-plan.md` §A6, independently of this
+`docs/archive/deferred-implementation-plan.md` §A6, independently of this
 brief's outcome:
 
 - Keep **full Deny** on Android for shell/file magics (`!`, `%%bash`,

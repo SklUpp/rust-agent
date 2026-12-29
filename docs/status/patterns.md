@@ -37,7 +37,7 @@ domain: core
 
 ## Usage-семантика токенов
 
-- Хранилище — disjoint counter `ModelUsage`: input, output, cacheRead, cacheWrite; reasoning — подмножество output, никогда не прибавляется. Канон парсинга — `sse/usage.rs#parse_usage` (формы A–G, таблица в комментарии кода). Легаси `normalize_usage` (`crates/pi-agent`) заморожен и расходится намеренно: формы E (Responses-inclusive), F/F-details (exclusive prompt) и B2 detail-hit там не нормализуются; тесты `provider_usage.rs` зеркалят только до-существующие кейсы (zero-detail/zero-top write, алиас `cache_read_tokens`). Открытый вопрос B1 закрыт формой F по CPA-трансляторам (см. usage.rs).
+- Хранилище — disjoint counter `ModelUsage`: input, output, cacheRead, cacheWrite; reasoning — подмножество output, никогда не прибавляется. Канон парсинга — `sse/usage.rs#parse_usage` (формы A–G, таблица в комментарии кода). Легаси `normalize_usage` (удалённая Phase 1 донорская `crates/pi-agent`; история — тег `archive/pre-legacy-cleanup`) заморожен и расходится намеренно: формы E (Responses-inclusive), F/F-details (exclusive prompt) и B2 detail-hit там не нормализуются; тесты `provider_usage.rs` зеркалят только до-существующие кейсы (zero-detail/zero-top write, алиас `cache_read_tokens`). Открытый вопрос B1 закрыт формой F по CPA-трансляторам (см. usage.rs).
 - Определённый (включая 0) write-счётчик на любом уровне блокирует DeepSeek miss-fallback; цепочка выбора — первый положительный, иначе первый определённый.
 - Аккумулятор стрима merge-ит usage по полям, не replace (Anthropic message_start + message_delta).
 - Отображение: футер и карточка сообщения — `↘ = in + W` (OMP usage-row); session info — `total = in+out+R+W` (OMP session-stats); context% — `in+R+W` последнего одиночного ответа.

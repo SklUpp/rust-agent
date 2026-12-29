@@ -1,0 +1,6 @@
+<type>(<scope>)<!>: <imperative summary, ideally <=50 chars>
+
+<why / constraint / linked issue — not a restatement of the diff>
+
+BREAKING CHANGE: <what breaks / migration>   # only if applicable
+Refs: #<issue>

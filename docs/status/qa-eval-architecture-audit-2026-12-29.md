@@ -1,7 +1,7 @@
 ---
 title: "QA/eval architecture audit: donor test mechanisms -> 4-level test contour for rust-agent"
 kind: status
-status: active
+status: historical
 date: 2026-12-29
 updated: 2026-12-29
 domain: cross-platform
@@ -11,8 +11,8 @@ domain: cross-platform
 
 Read-only audit (3 scouts: Block 1 evalgate/verification/roster-probe/security,
 Block 2 deterministic harnesses/chaos, Block 3 TS live-eval/RPC/trajectory;
-verbatim reports `scout-qa-block1.md`, `scout-qa-block2.md`,
-`scout-qa-block3.md`). Donors: `~/tmp/omp2-blyzer` (BZ), `~/tmp/omp2-src`
+verbatim reports `docs/archive/scout-qa-block1.md`, `docs/archive/scout-qa-block2.md`,
+`docs/archive/scout-qa-block3.md`). Donors: `~/tmp/omp2-blyzer` (BZ), `~/tmp/omp2-src`
 (SRC), `~/omp-ts-latest` (TS), docking target `~/rust-agent` (RA).
 
 Headline: donors have **no** named Chaos/FakeSSE harness, **no** VCR cassettes,
