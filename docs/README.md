@@ -54,6 +54,7 @@ domain: meta
 | `status/omp-hashline-reuse-decision.md` | решение Reuse-First Gate по hashline (PR 2.3): Option B, полный порт чистых источников + тестов в `edit_core` по OMP TS `@oh-my-pi/hashline` 18.1.5; block ops через одобренный `pi-ast`; seen-line wiring — PR 2.5 (до него fail-closed) |
 | `status/pr-d-interface-rules.md` | правила интерфейса агента (приоритет 2): монохром, плотность, значки/разделители, лента/ход, единый шаблон вывода, полный просмотр, оболочка/листы, платформа |
 | `status/pr-d-assets-sourcing.md` | ассеты PR-D: Inter v4.1 / JetBrains Mono v2.304 / Material Icon Theme 5.41.0 — URL, пины, маппинг иконок, решения по умолчанию |
+| `status/final-audit-2026-12-30.md` | финальный аудит HEAD `cd3cf477`: верификация 8 блоков (brush-дубль, overflow-классификатор отсутствует, Denied≠Failed, CLI-блокеры E.3), отбор DO-NOW/LATER/STRIKE и roadmap фазами 0–3 с гейтами |
 | `status/pr-d-hybrid-monochrome-mockup.html` | мокап дизайн-системы (приоритет 1): поведение/паттерны, не значения; токены L0–L4, 3 темы, слот-шапки, FullTextDialog-вкладки |
 
 ## Действующие проекты, исследования и статус
