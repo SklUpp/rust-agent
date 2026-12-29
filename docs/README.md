@@ -47,15 +47,15 @@ domain: meta
 | `status/sync-brief-chat2-code-2026-12-29.md` | Sync Brief Чату 2 (код): волны 0–3 по коду, PR-L диагностика, Post-Wave-2 таблица, lifecycle/RAM (NO_DEVICE), пороги G3/G5 |
 | `status/sync-brief-chat3-rnd-2026-12-29.md` | Sync Brief Чату 3 (R&D): влитое из PR 4.0–4.5, VFS-схемы и OutputSink-шов, детерминизм/sidecar, PR 4.7a/4.4 gate, Git/CPA v8.1.38 |
 | `status/reuse-first-donor-audit-2026-12-29.md` | Reuse-First аудит доноров (omp2/blyzer `~/tmp/omp2-blyzer`, OMP TS, legacy): D83-инвентарь, матрица A/B/C по открытым подсистемам, детализация P1-1/P1-2/P1-3, развилки |
-| `status/scout-reports/sync-chat1.md` | Полный verbatim-отчёт scout-а Sync Chat 1 (UI): размеры, PR-D 23, 90 Hz, ToolWarnings, группировка |
-| `status/scout-reports/sync-chat2.md` | Полный verbatim-отчёт scout-а Sync Chat 2 (код): волны 0–3, PR-L, Post-Wave-2 таблица, lifecycle |
-| `status/scout-reports/sync-chat3.md` | Полный verbatim-отчёт scout-а Sync Chat 3 (R&D): влитое PR 4.0–4.5, VFS, детерминизм/sidecar, Git/CPA |
-| `status/scout-reports/reuse-b0b1.md` | Полный verbatim-отчёт scout-а Reuse B0+B1: инвентарь/D83, OutputSink→artifact:// |
-| `status/scout-reports/reuse-b2.md` | Полный verbatim-отчёт scout-а Reuse B2: субагенты, per-actor ToolRegistry, Semaphore, depth/cancel |
-| `status/scout-reports/reuse-b3.md` | Полный verbatim-отчёт scout-а Reuse B3: VFS, Policy (scheme,path,capability), Hooks gate, qjs runner |
-| `status/scout-reports/reuse-b4.md` | Полный verbatim-отчёт scout-а Reuse B4: settings.catalog, SkillStore, memory://, export, Rich Display, L11b |
-| `status/scout-reports/reuse-b5.md` | Полный verbatim-отчёт scout-а Reuse B5: sticky prefix, DeferredRegistry, outbox, breaker, MCP, server, SSH |
-| `status/scout-reports/reuse-omp2-dual.md` | Полный verbatim-отчёт scout-а omp2-src vs omp2-blyzer (revived): идентичность репо, SAME/DIFF по элементам 1–6 |
+| `status/scout-sync-chat1.md` | Полный verbatim-отчёт scout-а Sync Chat 1 (UI): размеры, PR-D 23, 90 Hz, ToolWarnings, группировка |
+| `status/scout-sync-chat2.md` | Полный verbatim-отчёт scout-а Sync Chat 2 (код): волны 0–3, PR-L, Post-Wave-2 таблица, lifecycle |
+| `status/scout-sync-chat3.md` | Полный verbatim-отчёт scout-а Sync Chat 3 (R&D): влитое PR 4.0–4.5, VFS, детерминизм/sidecar, Git/CPA |
+| `status/scout-reuse-b0b1.md` | Полный verbatim-отчёт scout-а Reuse B0+B1: инвентарь/D83, OutputSink→artifact:// |
+| `status/scout-reuse-b2.md` | Полный verbatim-отчёт scout-а Reuse B2: субагенты, per-actor ToolRegistry, Semaphore, depth/cancel |
+| `status/scout-reuse-b3.md` | Полный verbatim-отчёт scout-а Reuse B3: VFS, Policy (scheme,path,capability), Hooks gate, qjs runner |
+| `status/scout-reuse-b4.md` | Полный verbatim-отчёт scout-а Reuse B4: settings.catalog, SkillStore, memory://, export, Rich Display, L11b |
+| `status/scout-reuse-b5.md` | Полный verbatim-отчёт scout-а Reuse B5: sticky prefix, DeferredRegistry, outbox, breaker, MCP, server, SSH |
+| `status/scout-reuse-omp2-dual.md` | Полный verbatim-отчёт scout-а omp2-src vs omp2-blyzer (revived): идентичность репо, SAME/DIFF по элементам 1–6 |
 | `decisions/architecture-decisions.md` | действующие цели, исторические решения, факты и отложенные вопросы D01–D83, D97 |
 | `decisions/omp-discussion-2026-11-29.md` | журнал целевых решений пользователя по `arag`/OMP; при расхождении со старыми целевыми пунктами действует журнал |
 | `architecture/minimal-agent-router-implementation.md` | нормативная спецификация текущего стека (engine/android, JNI, UI) и живой журнал отступлений §14 |
