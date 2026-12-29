@@ -254,6 +254,14 @@ fn hashline_move_dest(line: &str) -> Option<String> {
 	while next < len && is_hunk_ws(bytes[next]) {
 		next += 1;
 	}
+	// The parser keeps a leading `:` in the scanned destination
+	// (`MV:<dest>`); strip one for policy path matching.
+	if next < len && bytes[next] == b':' {
+		next += 1;
+		while next < len && is_hunk_ws(bytes[next]) {
+			next += 1;
+		}
+	}
 	if next >= len {
 		return None;
 	}
@@ -482,6 +490,32 @@ pub fn call_subjects(tool: &str, args: &Value) -> Vec<CallSubject> {
 	}
 }
 
+/// Single source of truth for the protected-path rail: a write to
+/// `.aragent/hooks/**`, `.github/workflows/**`, or root `deny.toml`
+/// (the cargo-deny supply-chain policy CI enforces) always requires
+/// explicit approval. The path is lexically normalized first so
+/// `..` escape forms and absolute paths match consistently.
+#[must_use]
+pub fn is_protected_path(path: &str) -> bool {
+	let normalized = normalize_subject_path(path);
+	let parts: Vec<&str> = normalized.split('/').collect();
+	let pair = |first: &str, second: &str| {
+		parts.windows(2).any(|window| {
+			window[0].eq_ignore_ascii_case(first) && window[1].eq_ignore_ascii_case(second)
+		})
+	};
+	// Root `deny.toml` only: exactly one component, an absolute path
+	// (any absolute deny.toml write Asks — fail-safe, the workspace
+	// root is indistinguishable post-normalization), or a leading
+	// `..` escape form. Nested relative `sub/deny.toml` stays
+	// unprotected.
+	let deny_toml = parts
+		.last()
+		.is_some_and(|last| last.eq_ignore_ascii_case("deny.toml"))
+		&& (parts.len() == 1 || normalized.starts_with('/') || parts.first() == Some(&".."));
+	pair(".aragent", "hooks") || pair(".github", "workflows") || deny_toml
+}
+
 /// Hard gate (above YOLO and any user matrix): a filesystem write
 /// to a protected path always requires explicit approval —
 /// `.aragent/hooks/**`, `.github/workflows/**`, and root
@@ -490,24 +524,10 @@ pub fn call_subjects(tool: &str, args: &Value) -> Vec<CallSubject> {
 pub fn protected_write(subjects: &[CallSubject]) -> bool {
 	subjects.iter().any(|subject| {
 		subject.capability == Capability::FsWrite
-			&& subject.canonical_path.as_deref().is_some_and(|path| {
-				let parts: Vec<&str> = path.split('/').collect();
-				let pair = |first: &str, second: &str| {
-					parts.windows(2).any(|window| {
-						window[0].eq_ignore_ascii_case(first) && window[1].eq_ignore_ascii_case(second)
-					})
-				};
-				// Root `deny.toml` only: exactly one component, an
-				// absolute path (any absolute deny.toml write Asks —
-				// fail-safe, the workspace root is indistinguishable
-				// post-normalization), or a leading `..` escape form.
-				// Nested relative `sub/deny.toml` stays unprotected.
-				let deny_toml = parts
-					.last()
-					.is_some_and(|last| last.eq_ignore_ascii_case("deny.toml"))
-					&& (parts.len() == 1 || path.starts_with('/') || parts.first() == Some(&".."));
-				pair(".aragent", "hooks") || pair(".github", "workflows") || deny_toml
-			})
+			&& subject
+				.canonical_path
+				.as_deref()
+				.is_some_and(is_protected_path)
 	})
 }
 
@@ -1005,6 +1025,20 @@ mod tests {
 		let subjects = call_subjects("edit", &quoted);
 		assert_eq!(subjects.len(), 1, "MV dest deduped with header: {subjects:?}");
 		assert_eq!(policy.evaluate_subjects(&subjects, &quoted), PolicyAction::Ask);
+		// `MV:<dest>` (colon delimiter) must strip the parser-kept
+		// colon before matching protected paths.
+		for dest in [".github/workflows/x", "deny.toml", ".aragent/hooks/x"] {
+			let input = format!("[src/a.rs#ABCD]\nPUT 1.1 > x\nMV:{dest}\n");
+			let args = json!({"input": input});
+			let subjects = call_subjects("edit", &args);
+			assert!(
+				subjects
+					.iter()
+					.any(|subject| subject.canonical_path.as_deref() == Some(dest)),
+				"MV:{dest} dest subject: {subjects:?}"
+			);
+			assert_eq!(policy.evaluate_subjects(&subjects, &args), PolicyAction::Ask, "MV:{dest}");
+		}
 	}
 
 	#[test]

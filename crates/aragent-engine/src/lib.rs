@@ -52,7 +52,7 @@ pub use hooks::{
 };
 pub use policy::{
 	CallSubject, PermissionMode, PolicyAction, PolicyConfig, ToolPolicy, call_subjects,
-	hooks_dir_write, protected_write,
+	hooks_dir_write, is_protected_path, protected_write,
 };
 pub use ports::*;
 pub use tools::SubagentSemaphorePolicy;

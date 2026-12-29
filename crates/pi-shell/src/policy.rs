@@ -29,15 +29,19 @@
 //! fork bombs, remote-fetch-to-shell, …). It is always active; user rules can
 //! add restrictions but never weaken a `Forbidden` built-in.
 
-use std::collections::HashMap;
-use std::path::Path;
-use std::sync::{LazyLock, Mutex};
-
-use brush_parser::ast::{
-	AndOr, Command, CommandPrefixOrSuffixItem, CompoundCommand, CompoundList,
-	IoFileRedirectKind, IoFileRedirectTarget, IoRedirect, Pipeline, Program, SimpleCommand, Word,
+use std::{
+	collections::HashMap,
+	path::Path,
+	sync::{LazyLock, Mutex},
 };
-use brush_parser::{Parser, ParserOptions, SourceInfo};
+
+use brush_parser::{
+	Parser, ParserOptions, SourceInfo,
+	ast::{
+		AndOr, Command, CommandPrefixOrSuffixItem, CompoundCommand, CompoundList, IoFileRedirectKind,
+		IoFileRedirectTarget, IoRedirect, Pipeline, Program, SimpleCommand, Word,
+	},
+};
 use regex::Regex;
 
 /// Maximum command-substitution / `sh -c` nesting inspected before failing
@@ -89,7 +93,7 @@ impl From<BashApproval> for PolicyDecision {
 /// whitespace-normalized and anchored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BashApprovalRule {
-	pub pattern: String,
+	pub pattern:  String,
 	pub approval: BashApproval,
 }
 
@@ -104,7 +108,7 @@ impl BashApprovalRule {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BashInterceptorRule {
 	pub pattern: String,
-	pub tool: String,
+	pub tool:    String,
 	pub message: String,
 }
 
@@ -113,7 +117,7 @@ pub struct BashInterceptorRule {
 pub struct BashInterceptor {
 	/// Absent means the layer did not pin it; effective default is `false`.
 	pub enabled: Option<bool>,
-	pub rules: Vec<BashInterceptorRule>,
+	pub rules:   Vec<BashInterceptorRule>,
 }
 
 /// Schema `bashInterceptor.patterns` defaults
@@ -126,17 +130,20 @@ pub fn default_interceptor_rules() -> Vec<BashInterceptorRule> {
 		(
 			r"^\s*(cat|head|tail|less|more)\s+",
 			"read",
-			"Use the `read` tool instead of cat/head/tail. It provides better context and handles binary files.",
+			"Use the `read` tool instead of cat/head/tail. It provides better context and handles \
+			 binary files.",
 		),
 		(
 			r"^\s*(grep|rg|ripgrep|ag|ack)\s+",
 			"grep",
-			"Use the `grep` tool instead of grep/rg. It respects .gitignore and provides structured output.",
+			"Use the `grep` tool instead of grep/rg. It respects .gitignore and provides structured \
+			 output.",
 		),
 		(
 			r"^\s*(find|fd|locate)\s+.*(-name|-iname|-type|--type|-glob)",
 			"glob",
-			"Use the `glob` tool instead of find/fd. It respects .gitignore and is faster for glob patterns.",
+			"Use the `glob` tool instead of find/fd. It respects .gitignore and is faster for glob \
+			 patterns.",
 		),
 		(
 			r"^\s*sed\s+(-i|--in-place)",
@@ -151,39 +158,45 @@ pub fn default_interceptor_rules() -> Vec<BashInterceptorRule> {
 		(
 			r"^\s*awk\s+.*-i\s+inplace",
 			"edit",
-			"Use the `edit` tool instead of awk -i inplace. It provides diff preview and fuzzy matching.",
+			"Use the `edit` tool instead of awk -i inplace. It provides diff preview and fuzzy \
+			 matching.",
 		),
 		(
 			r#"^\s*(echo|printf|cat\s*<<)\s+.*(?:^|[^|])>{1,2}\|?\s*[$\w./~"'-]"#,
 			"write",
-			"Use the `write` tool instead of echo/cat redirection. It handles encoding and provides confirmation.",
+			"Use the `write` tool instead of echo/cat redirection. It handles encoding and provides \
+			 confirmation.",
 		),
 		(
 			r"^\s*nohup\s+",
 			"hub",
-			"Use the `hub` tool (`op:\"start\"`) instead of nohup or background shell syntax so the process stays observable and managed.",
+			"Use the `hub` tool (`op:\"start\"`) instead of nohup or background shell syntax so the \
+			 process stays observable and managed.",
 		),
 		(
 			r"(?:^|[^&])&\s*$",
 			"hub",
-			"Use the `hub` tool (`op:\"start\"`) instead of nohup or background shell syntax so the process stays observable and managed.",
+			"Use the `hub` tool (`op:\"start\"`) instead of nohup or background shell syntax so the \
+			 process stays observable and managed.",
 		),
 		(
 			r"^\s*(?:(?:bun|npm|pnpm|yarn)\s+(?:run\s+)?(?:dev|start)(?:\s|$)|(?:vite|next\s+dev|nuxt\s+dev|nodemon|lldb|gdb|tail\s+-f)(?:\s|$)|docker\s+compose\s+up(?:\s|$))",
 			"hub",
-			"Use the `hub` tool (`op:\"start\"`) for services, watchers, and debuggers so other arag instances can observe and control them.",
+			"Use the `hub` tool (`op:\"start\"`) for services, watchers, and debuggers so other arag \
+			 instances can observe and control them.",
 		),
 		(
 			r"^\s*(?:(?:bun|npm|pnpm|yarn)\s+(?:run\s+)?\S+|cargo\s+watch|watchexec|pytest|vitest|jest|tsc)(?:.|\n)*(?:--watch|-w)(?:\s|$)",
 			"hub",
-			"Use the `hub` tool (`op:\"start\"`) for watch mode so its output, input, and lifecycle stay managed.",
+			"Use the `hub` tool (`op:\"start\"`) for watch mode so its output, input, and lifecycle \
+			 stay managed.",
 		),
 	];
 	RULES
 		.iter()
 		.map(|(pattern, tool, message)| BashInterceptorRule {
 			pattern: (*pattern).to_string(),
-			tool: (*tool).to_string(),
+			tool:    (*tool).to_string(),
 			message: (*message).to_string(),
 		})
 		.collect()
@@ -193,7 +206,9 @@ pub fn default_interceptor_rules() -> Vec<BashInterceptorRule> {
 /// unsupported lookaround or syntax error fails the layer load instead of
 /// silently disabling a guard.
 pub fn validate_interceptor_pattern(pattern: &str) -> Result<(), String> {
-	Regex::new(pattern).map(|_| ()).map_err(|err| err.to_string())
+	Regex::new(pattern)
+		.map(|_| ())
+		.map_err(|err| err.to_string())
 }
 
 static INTERCEPTOR_REGEX_CACHE: LazyLock<Mutex<HashMap<String, Option<Regex>>>> =
@@ -225,11 +240,7 @@ fn cached_regex(
 }
 
 fn interceptor_rule_matches(rule: &BashInterceptorRule, command: &str) -> bool {
-	let Some(regex) = cached_regex(
-		&INTERCEPTOR_REGEX_CACHE,
-		&rule.pattern,
-		&rule.pattern,
-	) else {
+	let Some(regex) = cached_regex(&INTERCEPTOR_REGEX_CACHE, &rule.pattern, &rule.pattern) else {
 		return false;
 	};
 	if !regex.is_match(command) {
@@ -245,7 +256,8 @@ fn interceptor_rule_matches(rule: &BashInterceptorRule, command: &str) -> bool {
 	{
 		return false;
 	}
-	// Schema excluded redirects whose every target is /dev/{null,tty,stdout,stderr}.
+	// Schema excluded redirects whose every target is
+	// /dev/{null,tty,stdout,stderr}.
 	if rule.tool == "write" && only_safe_dev_redirects(command) {
 		return false;
 	}
@@ -271,8 +283,8 @@ fn only_safe_dev_redirects(command: &str) -> bool {
 /// Final policy verdict for one command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolicyVerdict {
-	pub decision: PolicyDecision,
-	pub reason: Option<String>,
+	pub decision:       PolicyDecision,
+	pub reason:         Option<String>,
 	/// A user `allow` rule matched the entire command and it contained no
 	/// shell control syntax.
 	pub explicit_allow: bool,
@@ -296,7 +308,7 @@ impl PolicyVerdict {
 /// Evaluated approval policy: built-in destructive rules plus user rules.
 #[derive(Debug, Clone, Default)]
 pub struct BashPolicy {
-	rules: Vec<BashApprovalRule>,
+	rules:       Vec<BashApprovalRule>,
 	interceptor: Option<BashInterceptor>,
 }
 
@@ -396,7 +408,9 @@ impl BashPolicy {
 			if nested.decision != PolicyDecision::Allow {
 				verdict.raise(
 					nested.decision,
-					nested.reason.unwrap_or_else(|| "bash policy: nested command rejected".to_string()),
+					nested
+						.reason
+						.unwrap_or_else(|| "bash policy: nested command rejected".to_string()),
 				);
 			}
 		}
@@ -405,7 +419,9 @@ impl BashPolicy {
 			if nested.decision != PolicyDecision::Allow {
 				verdict.raise(
 					nested.decision,
-					nested.reason.unwrap_or_else(|| "bash policy: heredoc script rejected".to_string()),
+					nested
+						.reason
+						.unwrap_or_else(|| "bash policy: heredoc script rejected".to_string()),
 				);
 			}
 		}
@@ -416,7 +432,9 @@ impl BashPolicy {
 		}
 		if inspection.segments.iter().any(|segment| {
 			let argv = unwrap_wrappers(&segment.argv);
-			argv.first().is_some_and(|program| is_db_client(basename(program)))
+			argv
+				.first()
+				.is_some_and(|program| is_db_client(basename(program)))
 		}) && DB_DESTRUCTIVE_RE.is_match(command)
 		{
 			verdict.raise(PolicyDecision::Forbidden, "database drop or truncate");
@@ -467,7 +485,9 @@ impl BashPolicy {
 				continue;
 			};
 			let whole = regex.is_match(&normalized);
-			let any_segment = segments.iter().any(|segment| regex.is_match(&normalize(segment)));
+			let any_segment = segments
+				.iter()
+				.any(|segment| regex.is_match(&normalize(segment)));
 			match rule.approval {
 				BashApproval::Allow => {
 					if whole && !has_shell_control(command) {
@@ -520,7 +540,9 @@ impl BashPolicy {
 			if nested.decision != PolicyDecision::Allow {
 				verdict.raise(
 					nested.decision,
-					nested.reason.unwrap_or_else(|| "bash policy: nested shell command rejected".to_string()),
+					nested
+						.reason
+						.unwrap_or_else(|| "bash policy: nested shell command rejected".to_string()),
 				);
 			}
 		}
@@ -539,16 +561,16 @@ struct Segment {
 
 #[derive(Debug, Default)]
 struct Inspection {
-	segments: Vec<Segment>,
+	segments:      Vec<Segment>,
 	substitutions: Vec<String>,
 	/// Heredoc bodies executed by a shell (`sh <<EOF`), evaluated as scripts.
-	scripts: Vec<String>,
+	scripts:       Vec<String>,
 	/// Unquoted output-redirection targets (protected files / block devices).
-	redirects: Vec<String>,
+	redirects:     Vec<String>,
 	/// Heredoc bodies seen for the current simple command; only promoted to
 	/// `scripts` when that command is a shell, otherwise discarded.
-	heredoc_docs: Vec<String>,
-	opaque: bool,
+	heredoc_docs:  Vec<String>,
+	opaque:        bool,
 }
 
 impl Inspection {
@@ -701,11 +723,15 @@ impl Inspection {
 			.is_some_and(|program| is_shell(basename(program)));
 		if shell_heredoc {
 			let docs = self.heredoc_docs.split_off(doc_start);
-			self.scripts.extend(docs.into_iter().filter(|doc| !doc.trim().is_empty()));
+			self
+				.scripts
+				.extend(docs.into_iter().filter(|doc| !doc.trim().is_empty()));
 		} else {
 			self.heredoc_docs.truncate(doc_start);
 		}
-		self.segments.push(Segment { argv, text: simple.to_string() });
+		self
+			.segments
+			.push(Segment { argv, text: simple.to_string() });
 	}
 
 	fn walk_redirect(&mut self, redirect: &IoRedirect) {
@@ -762,9 +788,9 @@ impl Inspection {
 }
 
 struct RawRule {
-	regex: Regex,
+	regex:    Regex,
 	decision: PolicyDecision,
-	reason: &'static str,
+	reason:   &'static str,
 }
 
 static RAW_RULES: LazyLock<Vec<RawRule>> = LazyLock::new(|| {
@@ -858,8 +884,7 @@ fn redirect_target_decision(target: &str) -> Option<(PolicyDecision, &'static st
 fn parse_program(command: &str) -> Option<Program> {
 	let options = ParserOptions::default();
 	let source_info = SourceInfo::default();
-	let mut parser =
-		Parser::new(std::io::Cursor::new(command.as_bytes()), &options, &source_info);
+	let mut parser = Parser::new(std::io::Cursor::new(command.as_bytes()), &options, &source_info);
 	parser.parse_program().ok()
 }
 
@@ -869,9 +894,10 @@ fn builtin_decision(program: &str, argv: &[String]) -> Option<(PolicyDecision, &
 		"rm" => rm_decision(args),
 		"chmod" => recursive_root_decision(args, "recursive chmod on root"),
 		"chown" => recursive_root_decision(args, "recursive chown on root"),
-		"dd" => args.iter().find(|arg| arg.starts_with("of=/dev/")).map(|_| {
-			(PolicyDecision::Forbidden, "dd writing directly to a device")
-		}),
+		"dd" => args
+			.iter()
+			.find(|arg| arg.starts_with("of=/dev/"))
+			.map(|_| (PolicyDecision::Forbidden, "dd writing directly to a device")),
 		"mkfs" => Some((PolicyDecision::Forbidden, "filesystem format")),
 		program if program.starts_with("mkfs.") => {
 			Some((PolicyDecision::Forbidden, "filesystem format"))
@@ -890,12 +916,9 @@ fn builtin_decision(program: &str, argv: &[String]) -> Option<(PolicyDecision, &
 		"git" => git_decision(args),
 		"tee" => tee_decision(args),
 		"eval" => Some((PolicyDecision::Prompt, "eval executes opaque dynamic code")),
-		program if is_db_client(program) => {
-			DB_DESTRUCTIVE_RE.is_match(&args.join(" ")).then_some((
-				PolicyDecision::Forbidden,
-				"database drop or truncate",
-			))
-		},
+		program if is_db_client(program) => DB_DESTRUCTIVE_RE
+			.is_match(&args.join(" "))
+			.then_some((PolicyDecision::Forbidden, "database drop or truncate")),
 		_ => None,
 	}
 }
@@ -948,7 +971,11 @@ fn recursive_root_decision(
 		return None;
 	}
 	let values = operands(args);
-	if values.iter().skip(1).any(|target| *target == "/*" || resolves_to_root(target)) {
+	if values
+		.iter()
+		.skip(1)
+		.any(|target| *target == "/*" || resolves_to_root(target))
+	{
 		return Some((PolicyDecision::Forbidden, reason));
 	}
 	None
@@ -983,10 +1010,12 @@ fn git_decision(args: &[String]) -> Option<(PolicyDecision, &'static str)> {
 		return Some((PolicyDecision::Forbidden, "git reset --hard discards uncommitted work"));
 	}
 	if let Some(index) = args.iter().position(|arg| arg == "push")
-		&& args[index..]
-			.iter()
-			.any(|arg| matches!(arg.as_str(), "-f" | "--force" | "--force-with-lease"))
-	{
+		&& args[index..].iter().any(|arg| {
+			matches!(arg.as_str(), "-f" | "--force" | "--force-with-lease")
+				|| arg.starts_with("--force-with-lease=")
+				|| arg.starts_with('+')
+				|| (arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('f'))
+		}) {
 		return Some((PolicyDecision::Prompt, "git push --force rewrites remote history"));
 	}
 	None
@@ -1043,9 +1072,7 @@ fn body_after_c_flag(argv: &[String], index: usize) -> Option<&str> {
 fn has_flag(args: &[String], short: char, long: &str) -> bool {
 	args.iter().any(|arg| {
 		arg == long
-			|| (arg.starts_with('-')
-				&& !arg.starts_with("--")
-				&& arg.as_str()[1..].contains(short))
+			|| (arg.starts_with('-') && !arg.starts_with("--") && arg.as_str()[1..].contains(short))
 	})
 }
 
@@ -1103,13 +1130,10 @@ fn unwrap_wrappers_collecting<'a>(
 		}
 		argv = match basename(first) {
 			"env" => skip_env(&argv[1..]),
-			"sudo" => skip_options(
-				&argv[1..],
-				&[
-					"-u", "-g", "-h", "-p", "-C", "-T", "-r", "-t", "-U", "--user", "--group",
-					"--host", "--prompt", "--chdir", "--role", "--type",
-				],
-			),
+			"sudo" => skip_options(&argv[1..], &[
+				"-u", "-g", "-h", "-p", "-C", "-T", "-r", "-t", "-U", "--user", "--group", "--host",
+				"--prompt", "--chdir", "--role", "--type",
+			]),
 			"command" => {
 				// `command -p <cmd>` executes <cmd> with the default PATH, so
 				// its flags must be skipped like other wrappers. `-v`/`-V`
@@ -1132,21 +1156,30 @@ fn unwrap_wrappers_collecting<'a>(
 			},
 			"nohup" | "time" | "exec" | "builtin" => &argv[1..],
 			"nice" => skip_options(&argv[1..], &["-n", "--adjustment"]),
-			"ionice" => skip_options(
-				&argv[1..],
-				&["-c", "-n", "-p", "--class", "--classdata", "--pid"],
-			),
+			"ionice" => {
+				skip_options(&argv[1..], &["-c", "-n", "-p", "--class", "--classdata", "--pid"])
+			},
 			"timeout" => skip_options(&argv[1..], &["-s", "-k", "--signal", "--kill-after"])
 				.get(1..)
 				.unwrap_or(&[]),
-			"xargs" => skip_options(
-				&argv[1..],
-				&[
-					"-I", "-n", "-P", "-L", "-s", "-a", "-d", "-E", "-e", "--arg-file",
-					"--delimiter", "--max-args", "--max-procs", "--max-lines", "--max-chars",
-					"--eof",
-				],
-			),
+			"xargs" => skip_options(&argv[1..], &[
+				"-I",
+				"-n",
+				"-P",
+				"-L",
+				"-s",
+				"-a",
+				"-d",
+				"-E",
+				"-e",
+				"--arg-file",
+				"--delimiter",
+				"--max-args",
+				"--max-procs",
+				"--max-lines",
+				"--max-chars",
+				"--eof",
+			]),
 			_ => return argv,
 		};
 	}
@@ -1157,17 +1190,11 @@ fn skip_env(mut argv: &[String]) -> &[String] {
 		let Some(first) = argv.first() else {
 			return argv;
 		};
-		if matches!(
-			first.as_str(),
-			"-i" | "-0" | "--ignore-environment" | "--null" | "--"
-		) {
+		if matches!(first.as_str(), "-i" | "-0" | "--ignore-environment" | "--null" | "--") {
 			argv = &argv[1..];
 			continue;
 		}
-		if matches!(
-			first.as_str(),
-			"-u" | "--unset" | "-C" | "--chdir" | "-S" | "--split-string"
-		) {
+		if matches!(first.as_str(), "-u" | "--unset" | "-C" | "--chdir" | "-S" | "--split-string") {
 			argv = argv.get(2..).unwrap_or(&[]);
 			continue;
 		}
@@ -1222,7 +1249,11 @@ fn skip_options<'a>(argv: &'a [String], value_options: &[&str]) -> &'a [String] 
 		if !arg.starts_with('-') || arg == "-" {
 			break;
 		}
-		index += if value_options.contains(&arg.as_str()) { 2 } else { 1 };
+		index += if value_options.contains(&arg.as_str()) {
+			2
+		} else {
+			1
+		};
 	}
 	argv.get(index..).unwrap_or(&[])
 }
@@ -1233,7 +1264,9 @@ fn is_assignment(arg: &str) -> bool {
 	};
 	!name.is_empty()
 		&& !name.chars().next().is_some_and(|ch| ch.is_ascii_digit())
-		&& name.chars().all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+		&& name
+			.chars()
+			.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
 }
 
 fn basename(program: &str) -> &str {
@@ -1381,10 +1414,7 @@ fn extract_heredoc_substitutions(text: &str) -> Option<Vec<String>> {
 	extract_substitutions_with(text, false)
 }
 
-fn extract_substitutions_with(
-	text: &str,
-	single_quotes_literal: bool,
-) -> Option<Vec<String>> {
+fn extract_substitutions_with(text: &str, single_quotes_literal: bool) -> Option<Vec<String>> {
 	let chars: Vec<char> = text.chars().collect();
 	let mut out = Vec::new();
 	let mut index = 0;
@@ -1433,9 +1463,7 @@ fn extract_substitutions_with(
 				out.push(body);
 				index = end + 1;
 			},
-			'$' if chars.get(index + 1) == Some(&'(')
-				&& chars.get(index + 2) != Some(&'(') =>
-			{
+			'$' if chars.get(index + 1) == Some(&'(') && chars.get(index + 2) != Some(&'(') => {
 				let mut depth = 1usize;
 				let mut end = index + 2;
 				let mut nested_quote: Option<char> = None;
@@ -1557,11 +1585,7 @@ mod tests {
 			"psql -c 'DROP TABLE users'",
 			"fdisk /dev/sda",
 		] {
-			assert_eq!(
-				policy.evaluate(command).decision,
-				PolicyDecision::Forbidden,
-				"{command}"
-			);
+			assert_eq!(policy.evaluate(command).decision, PolicyDecision::Forbidden, "{command}");
 		}
 	}
 
@@ -1570,14 +1594,12 @@ mod tests {
 		let policy = BashPolicy::default();
 		for command in [
 			"git push --force origin main",
+			"git push origin +feature",
+			"git push --force-with-lease=main:abc origin main",
 			"rm -rf ~",
 			"eval \"$(cat script.sh)\"",
 		] {
-			assert_eq!(
-				policy.evaluate(command).decision,
-				PolicyDecision::Prompt,
-				"{command}"
-			);
+			assert_eq!(policy.evaluate(command).decision, PolicyDecision::Prompt, "{command}");
 		}
 	}
 
@@ -1610,10 +1632,7 @@ mod tests {
 			("cargo build", BashApproval::Prompt),
 			("rm -rf /", BashApproval::Deny),
 		]);
-		assert_eq!(
-			policy.evaluate("cargo build").decision,
-			PolicyDecision::Prompt
-		);
+		assert_eq!(policy.evaluate("cargo build").decision, PolicyDecision::Prompt);
 		assert_eq!(policy.evaluate("rm -rf /").decision, PolicyDecision::Forbidden);
 		let allowed = policy.evaluate("cargo test");
 		assert_eq!(allowed.decision, PolicyDecision::Allow);
@@ -1623,35 +1642,17 @@ mod tests {
 	#[test]
 	fn compound_lines_cannot_smuggle_a_destructive_segment() {
 		let policy = BashPolicy::default();
-		assert_eq!(
-			policy.evaluate("cd /tmp && rm -rf /").decision,
-			PolicyDecision::Forbidden
-		);
-		assert_eq!(
-			policy.evaluate("true; rm -rf /").decision,
-			PolicyDecision::Forbidden
-		);
-		assert_eq!(
-			policy.evaluate("echo ok | sh -c 'rm -rf /'").decision,
-			PolicyDecision::Forbidden
-		);
-		assert_eq!(
-			policy.evaluate("env FOO=1 sudo rm -rf /").decision,
-			PolicyDecision::Forbidden
-		);
+		assert_eq!(policy.evaluate("cd /tmp && rm -rf /").decision, PolicyDecision::Forbidden);
+		assert_eq!(policy.evaluate("true; rm -rf /").decision, PolicyDecision::Forbidden);
+		assert_eq!(policy.evaluate("echo ok | sh -c 'rm -rf /'").decision, PolicyDecision::Forbidden);
+		assert_eq!(policy.evaluate("env FOO=1 sudo rm -rf /").decision, PolicyDecision::Forbidden);
 	}
 
 	#[test]
 	fn command_substitution_is_inspected_recursively() {
 		let policy = BashPolicy::default();
-		assert_eq!(
-			policy.evaluate("echo \"$(rm -rf /)\"").decision,
-			PolicyDecision::Forbidden
-		);
-		assert_eq!(
-			policy.evaluate("echo `git reset --hard`").decision,
-			PolicyDecision::Forbidden
-		);
+		assert_eq!(policy.evaluate("echo \"$(rm -rf /)\"").decision, PolicyDecision::Forbidden);
+		assert_eq!(policy.evaluate("echo `git reset --hard`").decision, PolicyDecision::Forbidden);
 	}
 
 	#[test]
@@ -1663,25 +1664,15 @@ mod tests {
 			"for x in $(rm -rf /); do :; done",
 			"[[ $(rm -rf /) ]]",
 		] {
-			assert_eq!(
-				policy.evaluate(command).decision,
-				PolicyDecision::Forbidden,
-				"{command}"
-			);
+			assert_eq!(policy.evaluate(command).decision, PolicyDecision::Forbidden, "{command}");
 		}
 	}
 
 	#[test]
 	fn shell_heredocs_are_executed_but_data_heredocs_are_not() {
 		let policy = BashPolicy::default();
-		assert_eq!(
-			policy.evaluate("sh <<EOF\nrm -rf /\nEOF").decision,
-			PolicyDecision::Forbidden
-		);
-		assert_eq!(
-			policy.evaluate("cat <<'EOF'\nrm -rf /\nEOF").decision,
-			PolicyDecision::Allow
-		);
+		assert_eq!(policy.evaluate("sh <<EOF\nrm -rf /\nEOF").decision, PolicyDecision::Forbidden);
+		assert_eq!(policy.evaluate("cat <<'EOF'\nrm -rf /\nEOF").decision, PolicyDecision::Allow);
 		assert_eq!(
 			policy.evaluate("cat <<EOF\n$(rm -rf /)\nEOF").decision,
 			PolicyDecision::Forbidden
@@ -1689,7 +1680,9 @@ mod tests {
 		// In an unquoted heredoc single quotes are literal characters, so this
 		// substitution still runs.
 		assert_eq!(
-			policy.evaluate("cat <<EOF\n'$(git reset --hard)'\nEOF").decision,
+			policy
+				.evaluate("cat <<EOF\n'$(git reset --hard)'\nEOF")
+				.decision,
 			PolicyDecision::Forbidden
 		);
 	}
@@ -1704,16 +1697,9 @@ mod tests {
 			"echo x 2> '/etc/sudoers'",
 			"{ echo x; } > /dev/sda",
 		] {
-			assert_eq!(
-				policy.evaluate(command).decision,
-				PolicyDecision::Forbidden,
-				"{command}"
-			);
+			assert_eq!(policy.evaluate(command).decision, PolicyDecision::Forbidden, "{command}");
 		}
-		assert_eq!(
-			policy.evaluate("echo x > '/dev/null'").decision,
-			PolicyDecision::Allow
-		);
+		assert_eq!(policy.evaluate("echo x > '/dev/null'").decision, PolicyDecision::Allow);
 	}
 
 	/// Partial quoting (`r'm'`), `command -p`, `bash -c --` and non-plain
@@ -1736,11 +1722,7 @@ mod tests {
 			"rm -rf /tmp/..",
 			"chmod -R 777 /..",
 		] {
-			assert_eq!(
-				policy.evaluate(command).decision,
-				PolicyDecision::Forbidden,
-				"{command}"
-			);
+			assert_eq!(policy.evaluate(command).decision, PolicyDecision::Forbidden, "{command}");
 		}
 		for command in [
 			"rm -rf /tmp/foo",
@@ -1749,53 +1731,35 @@ mod tests {
 			"command -v rm",
 			"ls '/tmp/..'",
 		] {
-			assert_eq!(
-				policy.evaluate(command).decision,
-				PolicyDecision::Allow,
-				"{command}"
-			);
+			assert_eq!(policy.evaluate(command).decision, PolicyDecision::Allow, "{command}");
 		}
 	}
 
 	#[test]
 	fn env_split_string_payload_is_inspected() {
 		let policy = BashPolicy::default();
+		assert_eq!(policy.evaluate("env -S 'git reset --hard'").decision, PolicyDecision::Forbidden);
 		assert_eq!(
-			policy.evaluate("env -S 'git reset --hard'").decision,
+			policy
+				.evaluate("env --split-string='git reset --hard'")
+				.decision,
 			PolicyDecision::Forbidden
 		);
-		assert_eq!(
-			policy.evaluate("env --split-string='git reset --hard'").decision,
-			PolicyDecision::Forbidden
-		);
-		assert_eq!(
-			policy.evaluate("env -S 'echo hi'").decision,
-			PolicyDecision::Allow
-		);
+		assert_eq!(policy.evaluate("env -S 'echo hi'").decision, PolicyDecision::Allow);
 		for command in [
 			"sudo env -S 'git reset --hard'",
 			"timeout 5 env --split-string='git reset --hard'",
 			"env -S 'git' reset --hard",
 		] {
-			assert_eq!(
-				policy.evaluate(command).decision,
-				PolicyDecision::Forbidden,
-				"{command}"
-			);
+			assert_eq!(policy.evaluate(command).decision, PolicyDecision::Forbidden, "{command}");
 		}
 	}
 
 	#[test]
 	fn dynamic_commands_and_parse_failures_prompt() {
 		let policy = BashPolicy::default();
-		assert_eq!(
-			policy.evaluate("$CMD --danger").decision,
-			PolicyDecision::Prompt
-		);
-		assert_eq!(
-			policy.evaluate("echo \"$(unterminated\"").decision,
-			PolicyDecision::Prompt
-		);
+		assert_eq!(policy.evaluate("$CMD --danger").decision, PolicyDecision::Prompt);
+		assert_eq!(policy.evaluate("echo \"$(unterminated\"").decision, PolicyDecision::Prompt);
 	}
 
 	#[test]
@@ -1809,7 +1773,7 @@ mod tests {
 	fn interceptor_blocks_matching_commands() {
 		let interceptor = BashInterceptor {
 			enabled: Some(true),
-			rules: vec![
+			rules:   vec![
 				BashInterceptorRule {
 					pattern: "^cat\\b".to_string(),
 					tool: "read".to_string(),
@@ -1837,10 +1801,8 @@ mod tests {
 		for rule in &rules {
 			validate_interceptor_pattern(&rule.pattern).expect("default pattern must compile");
 		}
-		let policy = BashPolicy::default().with_interceptor(BashInterceptor {
-			enabled: Some(true),
-			rules,
-		});
+		let policy =
+			BashPolicy::default().with_interceptor(BashInterceptor { enabled: Some(true), rules });
 		for command in [
 			"cat file.txt",
 			"grep -r needle .",
@@ -1852,11 +1814,7 @@ mod tests {
 			"echo hi > /dev/nullfile",
 			"echo hi > '/dev/null'file",
 		] {
-			assert_eq!(
-				policy.evaluate(command).decision,
-				PolicyDecision::Forbidden,
-				"{command}"
-			);
+			assert_eq!(policy.evaluate(command).decision, PolicyDecision::Forbidden, "{command}");
 		}
 		for command in [
 			"docker compose up -d",
@@ -1864,11 +1822,7 @@ mod tests {
 			"echo hi > /dev/null",
 			"echo hi > /dev/null 2>&1",
 		] {
-			assert_eq!(
-				policy.evaluate(command).decision,
-				PolicyDecision::Allow,
-				"{command}"
-			);
+			assert_eq!(policy.evaluate(command).decision, PolicyDecision::Allow, "{command}");
 		}
 		assert!(validate_interceptor_pattern("(?<!x)cat").is_err());
 		assert!(validate_interceptor_pattern("[").is_err());

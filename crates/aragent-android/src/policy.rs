@@ -1,7 +1,9 @@
 //! Shell-aware policy wrapper combining the aragent-engine approval matrix with
 //! `pi_shell::policy::BashPolicy` destructive-command checks.
 
-use aragent_engine::{CallSubject, ParsedArgs, Policy, PolicyAction, ToolPolicy, protected_write};
+use aragent_engine::{
+	CallSubject, ParsedArgs, Policy, PolicyAction, ToolPolicy, is_protected_path, protected_write,
+};
 use pi_shell::policy::{BashPolicy, PolicyDecision};
 use serde_json::Value;
 
@@ -103,18 +105,41 @@ impl BashAwarePolicy {
 				_ => {},
 			}
 		}
+		// Read the op independently from argument tokens so the decision
+		// never depends on JSON key order.
+		let op = ["op", "operation", "command"]
+			.iter()
+			.find_map(|key| args.get(*key).and_then(Value::as_str));
 		let mut tokens = Vec::new();
-		collect(args, &mut tokens);
-		let has = |token: &str| tokens.iter().any(|candidate| candidate == token);
-		if has("reset") && has("--hard") {
-			return Some(PolicyAction::Deny);
+		if let Some(op) = op {
+			tokens.extend(op.split_whitespace().skip(1).map(str::to_string));
 		}
-		if let Some(pos) = tokens.iter().position(|token| token == "push")
-			&& let Some(action) = forced_push_action(&tokens[pos + 1..])
-		{
-			return Some(action);
+		if let Some(raw_args) = args.get("args") {
+			collect(raw_args, &mut tokens);
+		} else if let Some(map) = args.as_object() {
+			for (key, value) in map {
+				if !matches!(key.as_str(), "op" | "operation" | "command") {
+					collect(value, &mut tokens);
+				}
+			}
 		}
-		None
+		let Some(op) = op else {
+			let has = |token: &str| tokens.iter().any(|candidate| candidate == token);
+			if has("reset") && has("--hard") {
+				return Some(PolicyAction::Deny);
+			}
+			if let Some(pos) = tokens.iter().position(|token| token == "push")
+				&& let Some(action) = forced_push_action(&tokens[pos + 1..])
+			{
+				return Some(action);
+			}
+			return None;
+		};
+		match op.split_whitespace().next().unwrap_or("") {
+			"reset" if tokens.iter().any(|token| token == "--hard") => Some(PolicyAction::Deny),
+			"push" => forced_push_action(&tokens),
+			_ => None,
+		}
 	}
 
 	fn apply_git_guard(&self, args: &Value, inner: PolicyAction) -> PolicyAction {
@@ -311,10 +336,13 @@ fn lease_spec_targets_main(spec: &str) -> bool {
 /// `Some(Ask)` for any other forced push, `None` when not forced.
 fn forced_push_action(tokens: &[String]) -> Option<PolicyAction> {
 	let mut force = false;
+	let mut push_all = false;
 	let mut nonflags: Vec<&str> = Vec::new();
 	for token in tokens {
 		let token = token.as_str();
-		if token == "--force" || token == "--force-with-lease" {
+		if token == "--all" || token == "--mirror" {
+			push_all = true;
+		} else if token == "--force" || token == "--force-with-lease" {
 			force = true;
 		} else if let Some(spec) = token.strip_prefix("--force-with-lease=") {
 			force = true;
@@ -332,6 +360,10 @@ fn forced_push_action(tokens: &[String]) -> Option<PolicyAction> {
 	}
 	if !force {
 		return None;
+	}
+	// Forced `--all`/`--mirror` pushes rewrite every remote ref.
+	if push_all {
+		return Some(PolicyAction::Deny);
 	}
 	// Sole non-flag main/HEAD reads as a no-remote refspec
 	// (`git push --force main`); otherwise first is the remote.
@@ -399,30 +431,7 @@ fn bash_git_action(command: &str) -> Option<PolicyAction> {
 /// Mirrors the engine `protected_write` path rule for one shell token
 /// (including its `..` normalization).
 fn shell_token_is_protected(token: &str) -> bool {
-	let mut comps: Vec<&str> = Vec::new();
-	for comp in token.split('/') {
-		match comp {
-			"" | "." => {},
-			".." => {
-				if matches!(comps.last(), Some(last) if *last != "..") {
-					comps.pop();
-				} else {
-					comps.push(comp);
-				}
-			},
-			normal => comps.push(normal),
-		}
-	}
-	let pair = |first: &str, second: &str| {
-		comps.windows(2).any(|window| {
-			window[0].eq_ignore_ascii_case(first) && window[1].eq_ignore_ascii_case(second)
-		})
-	};
-	let deny_toml = comps
-		.last()
-		.is_some_and(|last| last.eq_ignore_ascii_case("deny.toml"))
-		&& (comps.len() == 1 || token.starts_with('/') || comps.first() == Some(&".."));
-	pair(".aragent", "hooks") || pair(".github", "workflows") || deny_toml
+	is_protected_path(token)
 }
 
 /// Write-shaped shell use of a protected path: redirect targets and
@@ -456,7 +465,7 @@ fn bash_protected_write(command: &str) -> bool {
 			prev_redirect = token == ">" || token == ">>" || token.ends_with('>');
 			if matches!(
 				token.as_str(),
-				"cp" | "mv" | "install" | "tee" | "rsync" | "ln" | "dd" | "truncate"
+				"cp" | "mv" | "rm" | "unlink" | "install" | "tee" | "rsync" | "ln" | "dd" | "truncate"
 			) {
 				writey = true;
 			}
@@ -1529,6 +1538,11 @@ mod tests {
 			policy.evaluate("git", &json!({ "op": "push", "args": ["--force", "origin", "feature"] })),
 			PolicyAction::Ask
 		);
+		// JSON key order independence: `args` before `op`.
+		assert_eq!(
+			policy.evaluate("git", &json!({ "args": ["--force", "origin", "main"], "op": "push" })),
+			PolicyAction::Deny
+		);
 		assert_eq!(
 			policy.evaluate("git", &json!({ "op": "push", "args": ["origin", "main"] })),
 			PolicyAction::Allow
@@ -1571,6 +1585,28 @@ mod tests {
 			allow.evaluate("bash", &json!({ "command": "/usr/bin/git push --force origin main" })),
 			PolicyAction::Deny
 		);
+		// Forced `--all`/`--mirror` pushes are Deny regardless of refs.
+		for command in
+			["git push --force --all", "git push --force --mirror origin", "git push --all -f origin"]
+		{
+			assert_eq!(
+				allow.evaluate("bash", &json!({ "command": command })),
+				PolicyAction::Deny,
+				"{command}"
+			);
+		}
+		// All segments fold with Deny > Ask priority.
+		for command in [
+			"git push origin +feature && git reset --hard",
+			"git push --force origin feature; git push --force origin main",
+			"git reset --hard; git push --force",
+		] {
+			assert_eq!(
+				allow.evaluate("bash", &json!({ "command": command })),
+				PolicyAction::Deny,
+				"{command}"
+			);
+		}
 		// Separators are quote-aware: text inside quotes is not a git
 		// segment for our scan (pi-shell tiers are separate).
 		let quoted = "echo 'git push --force origin main'";
@@ -1591,6 +1627,9 @@ mod tests {
 			"printf x >deny.toml",
 			"cp /tmp/evil.yml .github/workflows/ci.yml",
 			"cp /tmp/evil.toml deny.toml",
+			"rm deny.toml",
+			"rm .github/workflows/ci.yml",
+			"unlink .aragent/hooks/run.sh",
 			"tee .aragent/hooks/run.sh < /tmp/x",
 			"sed -i s/a/b/ .github/workflows/ci.yml",
 			"echo x >>.github/workflows/ci.yml",
