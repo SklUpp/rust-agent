@@ -352,7 +352,7 @@ private fun StatusModeSegment(
                 }
                 if (showCustom) {
                     CustomThinkingDialog(
-                        initial = level,
+                        initial = level.orEmpty(),
                         onDismiss = { showCustom = false },
                         onSubmit = { value ->
                             showCustom = false

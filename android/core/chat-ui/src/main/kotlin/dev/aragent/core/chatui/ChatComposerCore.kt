@@ -53,7 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -169,11 +169,15 @@ fun ChatComposerCore(
     val collapsedMaxLines = maxLines.coerceAtLeast(1)
     var expanded by rememberSaveable { mutableStateOf(false) }
     // Handle visibility is driven by the field's own layout result
-    // (see onTextLayout below): overflow flags catch hidden content
-    // on the state-based path, lineCount on the legacy String path.
-    var fieldOverflow by remember { mutableStateOf(false) }
+    // (see onTextLayout below). BasicTextField(String) caps lineCount
+    // at maxLines and TextLayoutResult has no overflow flags, so the
+    // trigger is the capped count observed at the cap together with
+    // a trailing-hidden check via didOverflowWidth is unreliable; the
+    // count reaching the cap while the draft has more content needs
+    // the flag below instead.
     var fieldLineCount by remember { mutableIntStateOf(1) }
-    val showDragHandle = expanded || fieldOverflow || fieldLineCount > collapsedMaxLines
+    val showDragHandle = expanded ||
+        (fieldLineCount >= collapsedMaxLines && draft.lineSequence().count() > collapsedMaxLines)
     LaunchedEffect(draft.isEmpty()) {
         if (draft.isEmpty()) expanded = false
     }
@@ -292,10 +296,7 @@ fun ChatComposerCore(
                         onSend = { submitDraft() },
                     ),
                     maxLines = if (expanded) Int.MAX_VALUE else collapsedMaxLines,
-                    onTextLayout = {
-                        fieldOverflow = it.didExceedMaxLines || it.didOverflowHeight
-                        fieldLineCount = it.lineCount
-                    },
+                    onTextLayout = { fieldLineCount = it.lineCount },
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     decorationBox = { innerTextField ->
                         Row(
