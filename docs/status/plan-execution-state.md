@@ -1,0 +1,103 @@
+---
+title: "Состояние исполнения PLAN.md: блоки A–E, дополнения 1–3, остатки"
+kind: status
+status: active
+date: 2026-12-30
+updated: 2026-12-30
+domain: cross-platform
+---
+
+# Состояние исполнения плана
+
+`PLAN.md` в корне — план (норма). Этот документ — факт исполнения поверх
+него: что приземлилось (хеши), что осталось, что заблокировано. Датированные
+аудиты (`final-audit-2026-12-30.md` и др.) — снимки среза, не живой статус.
+
+## Блоки A–E
+
+| Пункт | Состояние | Ключевые коммиты |
+|---|---|---|
+| A.1 Токены без `cache_write` (`total_prompt = input + cache_read`) | done | `2be52887` |
+| A.2 `step_index` + `TurnSummary` | done | `113ef70b` (engine), `2c6dc998` (Kotlin) |
+| A.3 `SkillReader`, 0 `std::fs` в engine, `android-grammars` | done | ревизии Supplement 1 |
+| A.4 ScriptedModel delta-скрипты + инварианты | done | `6abff208` |
+| B.1 `BandAssembler` (Frozen/Stable/Dynamic/Volatile) | done | `6ffe28d5` |
+| B.2 Roster latch + кэш tools по fingerprint | done | `f7f3726c` |
+| B.3 Схемы тулов: hashline-ловушка, `todo`-summary, `read`-note | done | `95018434`, `22ec4326` |
+| B.4 `prompts/system.md`, steer-текст | done | `40761d6e` |
+| C.1 `syntax_check` дельта + CAS re-read skip | done | `522d82cd`, `31114319`, `5a5cba11` |
+| C.2 `:outline`, `probe_literal_path`, VFS bounded list | done | `5048c178` |
+| C.3 `GitPort::write_tree`, `mutation_epoch`, LoopGuard | done | `db22a24f` |
+| C.4 Субагенты PR 4.7a (`TaskTool`, depth 2, salvage) | done | `632fd77d` + Supplement 1 Этап 5 |
+| D.1 Футер `in/out/cache_read`, DTO под `step_index` | done | `413926f4` (DTO), ATT-19 п.6 |
+| D.2 `Turn → Step` по `step_index` | done | `3ca4850d`, `18494ab9`, `6088e62a` |
+| D.3 Визуальные фиксы (`[doc]`, иконки, Find, Write) | done | UI-стек `9299767c…265b2541`, ATT-20 0.2 |
+| E.1 `aragent-cli` | done | `6b03dc01`, CI `a26d3ea4` |
+| E.2 Рельсы `protected_write` + git rails | done | `29bba2aa`, усилено ATT-19 п.1 и ATT-20 1.3 |
+| E.3 `AGENTS.md` + таблица отложенных | done | `0c8e5371` |
+| E.3 Контрольный прогон | **in progress** (Фаза 2 ниже) | — |
+
+## Дополнение 1 — Этапы 1–5 (стабилизация)
+
+Done целиком. Этап 5 (reconciliation C.4) приземлён `65011a6e` +
+`15f796eb` + `662149cc`; декомпозиция тестов движка завершена
+(`ced0a10f`, 14 модулей, 120 уникальных тестов).
+
+## Дополнение 2 — ATT-19 поверх `662149cc`
+
+Done: policy rails (`b8cbcc9f`), LoopGuard/KV/untracked/todo
+(`52f61a61`), субагенты (`dd643807`), доки (`f4574569`),
+output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
+детект (`de40bd7b`); фиксы `e53ce525`, `9357aac8`, `f92449f5`,
+`76a02b6c`, `0b826f8a`, `cd3cf477`. CI `52627285335` зелёный на
+`cd3cf477`.
+
+## Дополнение 3 — ATT-20 поверх `cd3cf477`
+
+- Фаза 0: done — 0.1 `5730167a`, 0.2 `3da6a224`, 0.3 `335c35f0`.
+- Фаза 1: done — 1.1 `10414932`, 1.2 `8dd53934`, 1.3 `39703783`,
+  1.4 `39b12a5e`, 1.5 `f26d49d3`, 1.6 `f515807b`; ревью-фиксы
+  `dd47fd1a`, `6d36b5c9`; CI-фиксы `d4738f21`, `5c3b5044`,
+  `37f672c6`; публикация CLI-артефактов `0a407c18`, `71362dd6`.
+- Гейт Фазы 1: CI run `52636248886` (HEAD `71362dd6`) — **success**,
+  все джобы зелёные (cargo test/clippy, gradle, detekt, 16 KB ELF/APK).
+- Фаза 2 (E.3): in progress. Бинарь — CI-артефакт
+  `aragent-cli-android-arm64` (arm64 Android, запускается в Termux);
+  прогон локальный. Endpoint владельца (`api.orcarouter.ai`,
+  `orcarouter/free`) вернул 402: free-квота исчерпана, wallet пуст —
+  нужно пополнение владельцем. Контрольный прогон выполнен через
+  прямой Gemini OpenAI-compat endpoint: сессия создаётся
+  (`[session] <id>`), модель отвечает, инструмент `write` исполняется;
+  завершение хода вскрыло пропуск `thought_signature` в replay
+  tool-вызовов (Gemini-требование, подтверждено curl-roundtrip) —
+  фикс `fix(router)` захватом `extra_content.google.thought_signature`
+  в парсере/аккумуляторе и эхом в `wire_message` приземлён в этом стеке,
+  перезапуск прогона — после зелёного CI на новом HEAD. x86_64-артефакт
+  `aragent-cli-linux` — для Linux-хоста; живой smoke в CI —
+  gated-шаг при секретах `ARAGENT_E3_*` (секретов в репозитории нет).
+- Фаза 3: по согласованию, строго по одной задаче — не начата.
+  Бэклог: (1) CLI `--json` + `--continue` + превью аргументов;
+  (2) `ModelInfo.input_limit` + адаптивный порог компактизации;
+  (3) единый `secrets.rs` в engine + редакция на экспорте;
+  (4) warn-only omission-детектор; (5) `observe_exact_cycle`/
+  `finish_exact_cycle` capped ≤2; (6) pre-pass компакции option (b)
+  только после замеров `tool_result`.
+
+## Отложенные модули
+
+Не начаты и не планируются без решения владельца: `aragent-host`,
+`aragent-daemon`, `aragent-mcp`, `aragent-ssh`, `aragent-codegraph`,
+`SettingsCatalog`/`AutoProfile`, `Hash-Todo`, PR 4.7b. Обоснование и
+триггеры разблокировки — таблица «Отложенные модули» в `PLAN.md`
+(единственный источник; здесь не дублируется).
+
+## Унаследованные P3-риски (не блокируют)
+
+- `outline_code`: многострочные/однострочные аннотации могут пропускаться
+  skip-циклом; per-declaration clone/hash — perf-наблюдение.
+- Неполный salvage-путь: usage без compaction/synthetic токенов;
+  TTSR/retry конflation дельт; `InMemorySessionLog::fork` clamp `at_seq`.
+- Stage 2.4: ошибка режима edit может всплыть после approval под Ask.
+- Untracked-мутации невидимы для checkpoint tree OID (policy).
+- Lazy memory store удерживает fd; `restore_inactive_rewind_checkpoint`
+  сканирует artifacts list.

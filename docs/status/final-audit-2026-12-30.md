@@ -1,7 +1,7 @@
 ---
 title: "Финальный аудит дерева rust-agent (HEAD cd3cf477): верификация блоков, отбор и roadmap"
 kind: status
-status: active
+status: historical
 date: 2026-12-30
 updated: 2026-12-30
 domain: cross-platform
