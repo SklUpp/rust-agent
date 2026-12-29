@@ -868,7 +868,38 @@ algorithms over `SessionActor`.
   truncate в memory index — panic устранён. CI-зелёный прогон
   `52454265919` на `9755ca6d`, APK
   `~/apk/agent-9755ca6d/agent-app-release.apk` (64,681,140 bytes,
-  sha256 `ecb80184...0b759`, `sha256sum -c` OK). Следующий шаг —
-  Волна 3 (unified contracts + god-file split после
-  characterization-тестов); попутный follow-up — bounded ranked
-  selection в pi-walker.
+  sha256 `ecb80184...0b759`, `sha256sum -c` OK).
+- Волна 3 (контракты и распил god-файлов) — в работе по факту HEAD
+  `32355fc8`: A4 notices в APK (`aaa76ec0`), A9 bounded ranked
+  walker selection, A14 сужение tokio features, A16 cap CAS
+  256 MiB с eviction aged unreferenced, A17 честная фиксация
+  удержанного gix handle (follow-up на pi-vcs API), characterization
+  tests для details/context_build/jni wire helpers (`fd85dfd3`,
+  `32355fc8`). Декомпозиция Kotlin: K1 `ToolTruncation.kt`, K2
+  `TodoPresentation.kt`, K3 `JsonAccess.kt`, K4
+  `GrepWebPresentation.kt`, K5 `DetailsFacts.kt` (Composable остался
+  в hub), K6 `ReadWritePresentation.kt`, K7a `AskPresentation.kt`;
+  hub `ToolPresentation.kt` 4301 → 1813 строк. Декомпозиция Rust:
+  E1 `queue.rs`, E2 `tool_scheduler.rs`; `engine.rs` 10802 строк,
+  из них production примерно до строки 2846 и 7956 строк тестов.
+  Baseline detekt очищен от 239 stale ID (1781 → 1542), локальный
+  verify и ktlint зелёные; финальный CI/APK по `32355fc8` —
+  CI-pending на момент записи.
+- Остатки Волны 3 (не закрыты, не имитировать): E3
+  `session_actor.rs` требует ctor/builder вместо прямых присваиваний
+  полей `SessionActor` в `open_session_with_bundle`; E4 лучше делать
+  одним `app_host.rs` (scout: `rpc_dispatch` отдельно не отделяется
+  без смены dispatch-контракта); перенос 7956 строк тестов из
+  `engine.rs` — отдельное решение по видимости test fixtures.
+  A8 remainder: reducer всё ещё делает `partialOutput + text` /
+  `argsPreview + seeded + fragment` per flush (bounded caps 32Ki/8Ki,
+  но не persistent accumulator); A13 remainder: markdown уже off-Main,
+  но `buildToolPresentation` может запускаться в композиции при
+  отсутствии digest-provided presentation. A15: дубли в основном
+  транзитивные (`phf`, `bitflags`, `gix-error`, `nom`, `foldhash`,
+  `rand/rand_core`, `winnow`, `syn`); workspace direct deps уже
+  централизованы, слепая унификация upstream-версий не делается.
+  A20: release signing всё ещё `debug` (`build.gradle.kts:49`);
+  нужен release keystore вне репо и CI secrets — внешнее действие
+  владельца, кодом не закрывается. PR 4.4 остаётся на стопе до
+  Security Gate.
