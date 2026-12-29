@@ -391,7 +391,7 @@ mod tests {
 		// final `ς`), the text folds per char to `σ`.
 		let query = "ΛΟΓΟΣ".to_lowercase();
 		assert!(query.ends_with('ς'), "whole-string fold ends in final sigma: {query}");
-		let snippet = make_snippet("ρξλόγος done", &query).expect("final-sigma match");
+		let snippet = make_snippet("ρξΛΟΓΟΣ done", &query).expect("final-sigma match");
 		assert!(snippet.contains("ΛΟΓΟΣ"), "snippet: {snippet}");
 	}
 }
