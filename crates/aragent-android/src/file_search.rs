@@ -42,9 +42,9 @@ use aragent_engine::{
 };
 use async_trait::async_trait;
 use pi_ast::ops::{
-	AstMatch, CompiledRewrite, Pattern, SourceAst, collect_matches_in, compile_rewrite_rules,
-	compile_search_patterns, is_supported_file, parse_source, resolve_language, rewrite_source,
-	tree_has_parse_error,
+	AstMatch, CompiledRewrite, Pattern, SourceAst, collect_matches_in, collect_matches_limited_in,
+	compile_rewrite_rules, compile_search_patterns, is_supported_file, parse_source,
+	resolve_language, rewrite_source, tree_has_parse_error,
 };
 use pi_walker::{
 	CollectedEntry, CompiledWalkGlob, DirectoryErrorMode, EmptyRecheck, FollowLinks, WalkDetail,
@@ -1084,11 +1084,8 @@ fn collect_deduped_ast_matches(ast: &SourceAst, patterns: &[Pattern]) -> Vec<Ast
 	let Some((first, rest)) = patterns.split_first() else {
 		return Vec::new();
 	};
-	let mut matches = pi_ast::collect_matches_limited_in(
-		ast,
-		std::slice::from_ref(first),
-		MAX_AST_MATCHES_PER_FILE,
-	);
+	let mut matches =
+		collect_matches_limited_in(ast, std::slice::from_ref(first), MAX_AST_MATCHES_PER_FILE);
 	let mut starts: HashSet<(usize, usize)> = matches
 		.iter()
 		.map(|matched| (matched.line, matched.column))
@@ -1097,11 +1094,9 @@ fn collect_deduped_ast_matches(ast: &SourceAst, patterns: &[Pattern]) -> Vec<Ast
 		if matches.len() >= MAX_AST_MATCHES_PER_FILE {
 			break;
 		}
-		for matched in pi_ast::collect_matches_limited_in(
-			ast,
-			std::slice::from_ref(pattern),
-			MAX_AST_MATCHES_PER_FILE,
-		) {
+		for matched in
+			collect_matches_limited_in(ast, std::slice::from_ref(pattern), MAX_AST_MATCHES_PER_FILE)
+		{
 			if matches.len() >= MAX_AST_MATCHES_PER_FILE {
 				break;
 			}

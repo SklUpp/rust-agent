@@ -359,6 +359,14 @@ struct EventDrain {
 }
 
 impl EventDrain {
+	/// Test helper: stage packed overflow counts (durable, total).
+	#[cfg(test)]
+	fn overflow_store(&mut self, dropped: u64, durable_dropped: u64) {
+		self
+			.overflow
+			.store((durable_dropped << 32) | dropped, Ordering::SeqCst);
+	}
+
 	fn next_event(&mut self) -> Option<String> {
 		// Priority: held lookahead, then queued events, then
 		// the overflow marker — a marker therefore lands after every
@@ -507,13 +515,6 @@ mod event_batch_tests {
 			overflow: Arc::new(AtomicU64::new(0)),
 			overflow_pending: None,
 		}
-	}
-
-	/// Test helper: stage packed overflow counts (durable, total).
-	fn overflow_store(drain: &mut EventDrain, dropped: u64, durable_dropped: u64) {
-		drain
-			.overflow
-			.store((durable_dropped << 32) | dropped, Ordering::SeqCst);
 	}
 
 	fn contents(batch: &EventBatch) -> Vec<&str> {
@@ -704,8 +705,7 @@ mod event_batch_tests {
 
 		let queue = Arc::new(EventQueue::new());
 		let dropped = Arc::new(AtomicU64::new(0));
-		let sink =
-			super::ChannelSink { queue: Arc::clone(&queue), dropped, overflow: dropped.clone() };
+		let sink = super::ChannelSink { queue: Arc::clone(&queue), overflow: dropped.clone() };
 		sink.emit(aragent_engine::AgentEvent::TurnStarted {
 			session_id: "s".to_string(),
 			turn_id:    "t1".to_string(),
@@ -1031,7 +1031,6 @@ impl Bridge {
 				queue,
 				pending: None,
 				cap_parcel_bytes: MAX_EVENT_BATCH_PARCEL_BYTES,
-				dropped,
 				overflow: overflow.clone(),
 				overflow_pending: None,
 			}),

@@ -849,6 +849,23 @@ algorithms over `SessionActor`.
   (192MiB прямой путь / 64MiB shim) — свести после замеров.
   CI-зелёный прогон `52412056994` на `40afba9b`, APK
   `~/apk/agent-40afba9b/agent-app-release.apk` (64,668,768 bytes,
-  sha256 `b1a0d100...5f627`, `sha256sum -c` OK). Следующий шаг —
+  sha256 `b1a0d100...5f627`, `sha256sum -c` OK).
+- Re-review `563e54af..4180bdac` (3 независимых ревьюера:
+  Rust/Kotlin/security) — все находки перепроверены по коду,
+  фиксы `b95dca89` + `0259d4b5`: walker cap откатан (limit
+  резал path-ordered до mtime-ранжирования — нужен bounded
+  ranked top-K в pi-walker, follow-up); overflow — один packed
+  atomic word (durable ≤ dropped всегда); control byte-cap =
+  budget + 4 MiB reserve; ephemeral backlog не реплеится на
+  свежий снимок (fence по `durableResyncDone`); нет двойного
+  resync-resync в одном poll; `canResyncOverflowNow` +`running`/
+  `inFlightTurnRpcs`; memory port на spawn_blocking; artifact
+  handler в fallback-сессиях; live-cancel put → Cancelled;
+  retention budget одним проходом; markdown без сброса в plain
+  при стриме; SSRF: спец-диапазоны v4 + local NAT64 + SIIT;
+  skills: без symlink-dir и с cap 256 KiB; ast_grep:
+  skip ≤ 10k, per-file матчи ограничены в pi-ast; UTF-8
+  truncate в memory index — panic устранён. Следующий шаг —
   Волна 3 (unified contracts + god-file split после
-  characterization-тестов).
+  characterization-тестов); попутный follow-up — bounded ranked
+  selection в pi-walker.
