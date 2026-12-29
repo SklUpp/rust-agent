@@ -66,11 +66,13 @@ impl BashAwarePolicy {
 		// `reset --hard` via bash are Deny, not merely Prompt — scan
 		// before the tiers.
 		if let Some(action) = bash_git_action(command) {
-			return if action == PolicyAction::Deny {
-				PolicyAction::Deny
-			} else {
-				inner.restrictive(PolicyAction::Ask)
-			};
+			if action == PolicyAction::Deny {
+				return PolicyAction::Deny;
+			}
+			if self.bash.evaluate(command).decision == PolicyDecision::Forbidden {
+				return PolicyAction::Deny;
+			}
+			return inner.restrictive(PolicyAction::Ask);
 		}
 		match self.bash.evaluate(command).decision {
 			// Hard deny can never be overridden by the matrix (yolo included).
