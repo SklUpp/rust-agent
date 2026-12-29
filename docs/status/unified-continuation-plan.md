@@ -941,3 +941,19 @@ algorithms over `SessionActor`.
   W2-TEST (+ `limit==0` при `is_file()`); аудит `read_only` в W2-TEST;
   A3 отложен до замеров; PR 4.4 стоп; A20 вне код-цикла. Фаза 3:
   DOC-FIX → W0-G1 → W0-G2 → W0-G3.
+- Дельта-разбор vs исходный 4-волновой план (2026-12-29, решения
+  владельца; принятое НЕ является долгом): A1 единый бюджет 4 MiB +
+  4 MiB control-reserve ПРИНЯТ (12 MiB HIGH отклонён — resync при
+  паузе UI дешевле; коалесценция живёт в Kotlin-декодере на poll-тик).
+  A11 std-mutex вместо tokio-Mutex ПРИНЯТ (строже, все 9 операций).
+  A17 release-after-op вместо LRU ПРИНЯТ (0 удержанной памяти в простое).
+  `rpc_dispatch.rs` отдельным файлом НЕ выделяется — принято
+  (`engine.rs` 11408 → 423 уже достигнута). A14/A15/A19 хвосты
+  ПРИНЯТЫ закрытыми (транзитивные дубли jaq-std/uucore/gix не форкаем;
+  `tokio-util/full` — P2 позже; `:app` отключён решением владельца).
+  PRAGMA-дефолты MemoryStore (`mmap_size=0`, `cache_size`) ПРИНЯТЫ как
+  дефолты SQLite; `synchronous=FULL` оставлен осознанно. `diff.rs`
+  200/500 — два wire-формата, не долг. pi-agent нормализаторы —
+  legacy desktop, не долг. Реальный остаток: W1-G4, W1-G5, W2-UI-LOCK,
+  W2-A9 (+`read_only` аудит), W3-RECALL/ATTACH/TRUNC+MARKER/TESTS.
+  Заморожено до живых замеров: A3 и параграфный стриминг (A8).

@@ -275,8 +275,24 @@ W2-TEST + фикс `limit == 0` при `is_file()`. В W2-TEST включён а
 PR 4.4 стоп до Security Gate; A20 вне код-цикла. Старт Фазы 3: DOC-FIX →
 W0-G1 → W0-G2 → W0-G3 последовательными коммитами.
 
-Гейт: реализация (Фаза 3) начинается только после явного выбора пользователя
-по развилкам и стартовому PR. Рекомендуемый старт: DOC-FIX + W0-G1.
+**Дельта-разбор vs исходный план (решения владельца; принятое — не долг):**
+
+| Пункт дельты | Решение | Обоснование |
+|---|---|---|
+| A1 единый 4 MiB без bridge-коалесценции | ACCEPTED | 4 MiB ordinary + 4 MiB control-reserve; коалесценция в Kotlin-декодере на poll-тик; 12 MiB бессмыслен при resync |
+| A2 без сплита в артефакт | Частично G5 | Сплит live-событий — оверинжиниринг; нужен только TooLarge 512 KiB в `request()` |
+| A5+A6 re-escape/double-parse | W1-G4 | Крупный реальный долг горячего пути; RawValue без смены AIDL |
+| A8 StringBuilder в проекторе | SUPERSEDED → W2-UI-LOCK | Наивный StringBuilder не убирает O(N); чинить MarkdownCache/lastBlocks/DetailsRetention-снапшот |
+| A9 walker collect-all | W2-A9 по-другому | Bounded top-K heap (O(K) RAM, порядок точный) + `limit==0` при `is_file()`; старый limit+margin ломал mtime-сортировку |
+| A11 std-mutex | ACCEPTED | Строже tokio-Mutex; хвост — только `read_only` аудит в W2-TEST |
+| A17 release-after-op | ACCEPTED | Для 4 ГБ лучше LRU: 0 удержанной pack-памяти в простое |
+| rpc_dispatch.rs | ACCEPTED (не выделять) | engine.rs 11408→423 — цель распила достигнута |
+| Транкатеры/нормализаторы/маркер/лимиты | W3 частично | Слияние diff 200/500 и pi-agent чистка — не долг; делать ATTACH-probe, маркер-константу, `floor_char_boundary` |
+| MemoryStore PRAGMA | Только W3-RECALL | Дефолты mmap/cache приняты; FULL безопаснее NORMAL; обязательна только транзакция recall-bump |
+| A14/A15/A19 хвосты | ACCEPTED | Транзитивные дубли не форкаем; tokio-util/full — P2 позже; :app отключён |
+
+Фаза 3 идёт: DOC-FIX (`c76501f6`), W0-G1 (`b833fc33`), W0-G2 (`3e26e89b`),
+W0-G3 (`3ad69897`) влиты последовательными коммитами; каждый шаг — с ревью.
 
 ---
 
