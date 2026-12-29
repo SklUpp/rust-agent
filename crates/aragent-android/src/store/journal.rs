@@ -796,10 +796,7 @@ fn truncate_string(text: &mut String, max_bytes: usize) {
 	if text.len() <= max_bytes {
 		return;
 	}
-	let mut end = max_bytes;
-	while end > 0 && !text.is_char_boundary(end) {
-		end -= 1;
-	}
+	let end = aragent_engine::floor_char_boundary(text, max_bytes);
 	text.truncate(end);
 	text.push_str(TRUNCATED_MARKER);
 }

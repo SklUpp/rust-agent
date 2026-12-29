@@ -545,14 +545,10 @@ fn ceil_char_boundary(text: &str, mut index: usize) -> usize {
 	index
 }
 
-fn floor_char_boundary(text: &str, mut index: usize) -> usize {
-	if index >= text.len() {
-		return text.len();
-	}
-	while index > 0 && !text.is_char_boundary(index) {
-		index -= 1;
-	}
-	index
+/// Wave 3 W3-TRUNC: local name over the shared engine primitive so
+/// existing call sites keep their shape.
+fn floor_char_boundary(text: &str, index: usize) -> usize {
+	aragent_engine::floor_char_boundary(text, index)
 }
 
 #[cfg(test)]

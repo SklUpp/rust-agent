@@ -339,11 +339,8 @@ pub(crate) fn truncate_head(text: &str, max: usize) -> (String, bool) {
 	if !wrote_any {
 		// Single over-budget line: show its char-boundary prefix.
 		let first = first_line.unwrap_or("");
-		let mut cut = budget;
-		while cut > 0 && !first.is_char_boundary(cut) {
-			cut -= 1;
-		}
-		out.push_str(&first[..cut.min(first.len())]);
+		let cut = floor_char_boundary(first, budget);
+		out.push_str(&first[..cut]);
 		shown_lines = 1;
 	}
 	out.push_str(&format!(
