@@ -43,6 +43,9 @@ domain: meta
 | `status/architecture-audit-2026-12-29-part2.md` | аудит, часть 2: перекрёстные конфликты §4, реестр проблем P0–P2 §5, карта тестов и порядок рефакторинга §6 |
 | `status/rfc-four-wave-architecture-2026-12-29.md` | RFC по 4 волнам на HEAD `83dc70bc`: дельта A1–A20 по коду (11 CLOSED / 4 CHANGED / 5 OPEN), зазоры G1–G5 и A8/A9/A3-хвосты с дизайнами (сигнатуры/edge cases/тесты), PR Blueprint (DOC-FIX…W3-SPLIT, A20) и развилки на гейте; реализация — только после подтверждения владельца |
 | `status/go-router-ram-measurement-a3.md` | A3: процедура замера RAM Go-роутера (`dumpsys meminfo` + `GODEBUG=gctrace=1`) и пороги решения по GOMEMLIMIT; лимит не меняется до данных |
+| `status/sync-brief-chat1-ui-2026-12-29.md` | Sync Brief Чату 1 (UI): размеры, шип thinking/slash/@, 90 Hz-статус, PR-D 23 хвоста (a/b/c), ToolWarnings, готовность группировки 10с/+2с |
+| `status/sync-brief-chat2-code-2026-12-29.md` | Sync Brief Чату 2 (код): волны 0–3 по коду, PR-L диагностика, Post-Wave-2 таблица, lifecycle/RAM (NO_DEVICE), пороги G3/G5 |
+| `status/sync-brief-chat3-rnd-2026-12-29.md` | Sync Brief Чату 3 (R&D): влитое из PR 4.0–4.5, VFS-схемы и OutputSink-шов, детерминизм/sidecar, PR 4.7a/4.4 gate, Git/CPA v8.1.38 |
 | `decisions/architecture-decisions.md` | действующие цели, исторические решения, факты и отложенные вопросы D01–D83, D97 |
 | `decisions/omp-discussion-2026-11-29.md` | журнал целевых решений пользователя по `arag`/OMP; при расхождении со старыми целевыми пунктами действует журнал |
 | `architecture/minimal-agent-router-implementation.md` | нормативная спецификация текущего стека (engine/android, JNI, UI) и живой журнал отступлений §14 |
