@@ -24,6 +24,7 @@ import dev.aragent.core.json.objectOrNull
 import dev.aragent.core.json.stringOrNull
 import dev.aragent.core.routerui.RouterUiState
 import java.nio.ByteBuffer
+import java.nio.CharBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
@@ -395,7 +396,7 @@ private const val MAX_TRUNCATED_UTF8_TAIL = 3
 
 /** One picked attachment without its content yet: display name and
  *  resolver-reported mime (sniffing happens while streaming). */
-internal data class PickedMeta(val name: String, val mime: String)
+data class PickedMeta(val name: String, val mime: String)
 
 /** Sniffed content kind of a picked stream, from magic bytes first
  *  and resolver mime as tie-break; null means undecidable/binary. */
@@ -457,7 +458,7 @@ internal fun isTextLikeBytes(bytes: ByteArray, allowTruncatedTail: Boolean = fal
         .onUnmappableCharacter(CodingErrorAction.REPORT)
     return try {
         val input = ByteBuffer.wrap(bytes)
-        val out = ByteBuffer.allocate(bytes.size + 1)
+        val out = CharBuffer.allocate(bytes.size + 1)
         decoder.decode(input, out, false)
         if (allowTruncatedTail) {
             input.remaining() <= MAX_TRUNCATED_UTF8_TAIL
@@ -757,7 +758,7 @@ class AgentChatViewModel(
         val result = try {
             runCatching {
                 withContext(Dispatchers.IO) {
-                    val input = openStream() ?: return@runCatching null
+                    val input = openStream() ?: return@withContext "could not read the selected attachment"
                     input.use { stream ->
                 val sniffBuffer = ByteArray(SNIFF_HEAD_BYTES)
                 var sniffed = 0
@@ -873,7 +874,7 @@ class AgentChatViewModel(
         val decoder: CharsetDecoder = StandardCharsets.UTF_8.newDecoder()
             .onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT)
-        val buffer = ByteBuffer.allocate(STAGED_VALIDATE_CHUNK_BYTES)
+        val buffer = CharBuffer.allocate(STAGED_VALIDATE_CHUNK_BYTES)
         var valid = true
         file.inputStream().use { input ->
             var pending = ByteArray(0)

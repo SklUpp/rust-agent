@@ -591,6 +591,11 @@ private fun ChatContent(
     val keyboardController = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
     val attachScope = rememberCoroutineScope()
+    val currentModelForPicker = state.modelOptions.firstOrNull {
+        it.modelId == state.model || it.label == state.model || "${it.provider}/${it.modelId}" == state.model
+    }
+    val modelSupportsImagesForPicker = currentModelForPicker == null ||
+        currentModelForPicker.supportsVision
     val pickImage = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri ->
@@ -616,7 +621,7 @@ private fun ChatContent(
                 if (meta != null) {
                     viewModel.addPickedAttachmentStream(
                         meta,
-                        canAcceptImages = modelSupportsImages,
+                        canAcceptImages = modelSupportsImagesForPicker,
                     ) {
                         context.contentResolver.openInputStream(uri)
                     }
@@ -1539,8 +1544,7 @@ private fun ChatContent(
             it.modelId == state.model || it.label == state.model || "${it.provider}/${it.modelId}" == state.model
         }
         val modelSupportsImages = currentModelOption == null ||
-            currentModelOption.inputModalities.isEmpty() ||
-            currentModelOption.inputModalities.any { it.equals("image", true) }
+            currentModelOption.supportsVision
         ChatComposerCore(
             draft = state.input,
             streaming = state.running,
