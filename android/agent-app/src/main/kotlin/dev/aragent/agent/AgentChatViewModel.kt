@@ -1294,23 +1294,25 @@ class AgentChatViewModel(
      *  Custom levels are re-resolved against the current ladder on
      *  every send: kept while declared (or undeclared), reset on
      *  mismatch — never forwarded blindly. */
-    private fun effectiveThinkingLevel(snapshot: AgentChatUiState): String? {
-        val option = currentModelOption(snapshot)
-        // Explicit reasoning=false models never receive a thinking level
-        // (including custom levels); null reasoning stays unknown and
-        // keeps the existing send path.
-        if (option?.reasoning == false) return null
-        val levels = option?.effectiveThinkingLevels().orEmpty()
-        val selected = snapshot.thinkingLevel?.trim()?.takeIf { it.isNotEmpty() }
-        if (selected != null && selected !in levels) {
-            return resolveCustomThinkingLevel(selected, levels)
-        }
-        return resolveCurrentThinkingLevel(
-            snapshot.thinkingLevel,
-            snapshot.customThinkingLevel,
-            levels,
-        )
-    }
+	private fun effectiveThinkingLevel(snapshot: AgentChatUiState): String? {
+		val option = currentModelOption(snapshot)
+		val levels = option?.effectiveThinkingLevels().orEmpty()
+		val selected = snapshot.thinkingLevel?.trim()?.takeIf { it.isNotEmpty() }
+		// Explicit reasoning=false models never receive a thinking level
+		// (including custom levels); null reasoning stays unknown and
+		// keeps the existing send path.
+		return when {
+			option?.reasoning == false -> null
+			selected != null && selected !in levels ->
+				resolveCustomThinkingLevel(selected, levels)
+			else ->
+				resolveCurrentThinkingLevel(
+					snapshot.thinkingLevel,
+					snapshot.customThinkingLevel,
+					levels,
+				)
+		}
+	}
 
     fun newSession() {
         val snapshot = _state.value
