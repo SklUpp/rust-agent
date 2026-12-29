@@ -102,9 +102,9 @@ private val DarkStatusColors = StatusColors(
     warning = Color(0xFFE4C00F),
     warningContainer = Color(0xFF2E2708),
     onWarningContainer = Color(0xFFFFE58A),
-    info = Color(0xFF8AB4F8),
-    infoContainer = Color(0xFF17263C),
-    onInfoContainer = Color(0xFFC2DAFF),
+    info = Color(0xFFA3A3A3),
+    infoContainer = Color(0xFF242428),
+    onInfoContainer = Color(0xFFE5E5E5),
     error = Color(0xFFFC3A4B),
 )
 
@@ -396,20 +396,20 @@ private val BrandDarkColors = darkColorScheme(
     // blocks), L4 #2C2C36 -> surfaceContainerHighest (sheets/composer).
     // Hairlines come from white-alpha dividers in the mockup; opaque
     // equivalents are outlineVariant #24242E (content) / outline #343442
-    // (interactive). Primary/secondary/tertiary are neutral blue/slate
-    // (no Material default lavender).
-    primary = Color(0xFF8AB4F8),
-    onPrimary = Color(0xFF061325),
-    primaryContainer = Color(0xFF233B5C),
-    onPrimaryContainer = Color(0xFFD3E3FD),
-    secondary = Color(0xFFA8B3C4),
-    onSecondary = Color(0xFF1B2532),
-    secondaryContainer = Color(0xFF2A303D),
-    onSecondaryContainer = Color(0xFFDCE1EA),
-    tertiary = Color(0xFF9AA8BA),
-    onTertiary = Color(0xFF15202E),
-    tertiaryContainer = Color(0xFF2E3A47),
-    onTertiaryContainer = Color(0xFFDCE6F0),
+    // (interactive). Primary/secondary/tertiary are neutral grays
+    // (no Material default lavender, no blue).
+    primary = Color(0xFFF5F5F5),
+    onPrimary = Color(0xFF0A0A0A),
+    primaryContainer = Color(0xFF2C2C36),
+    onPrimaryContainer = Color(0xFFF5F5F5),
+    secondary = Color(0xFFA3A3A3),
+    onSecondary = Color(0xFF0A0A0A),
+    secondaryContainer = Color(0xFF242428),
+    onSecondaryContainer = Color(0xFFE5E5E5),
+    tertiary = Color(0xFF8A8A8A),
+    onTertiary = Color(0xFF0A0A0A),
+    tertiaryContainer = Color(0xFF242428),
+    onTertiaryContainer = Color(0xFFE5E5E5),
     error = Color(0xFFFC3A4B),
     onError = Color(0xFF2B0508),
     errorContainer = Color(0xFF5C141A),
@@ -431,12 +431,12 @@ private val BrandDarkColors = darkColorScheme(
     outlineVariant = Color(0xFFFFFFFF).copy(alpha = 0.26f),
     inverseSurface = Color(0xFFF2F2F2),
     inverseOnSurface = Color(0xFF0B0B0B),
-    inversePrimary = Color(0xFF28518A),
+    inversePrimary = Color(0xFF737373),
     scrim = Color(0xFF000000),
 )
 
 // Light scheme (mockup inversion of AMOLED): L1 #F2F2F2, L2 #E8E8E8,
-// L3 #DEDEDE, L4 #D3D3D3; primary deepened from dark #8AB4F8 for white
+// L3 #DEDEDE, L4 #D3D3D3; primary deepened from dark #F5F5F5 for white
 // contrast (mockup grays stay neutral, accent role is the dark primary).
 @Suppress("MagicNumber")
 private val BrandLightColors = lightColorScheme(

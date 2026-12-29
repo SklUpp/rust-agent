@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.weight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyListState
@@ -239,8 +240,7 @@ fun ModelPickerSheet(
         }
         favorites = loadedFavorites
         recents = loadedRecents
-        // Set last: flipping this relaunches the scroll effect below, which
-        // must already see the loaded favorites/recents.
+        // Set last so handlers below always see the loaded favorites/recents.
         prefsLoaded = true
     }
     val searching = query.isNotBlank()
@@ -312,42 +312,34 @@ fun ModelPickerSheet(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
             ) {
-                Text(stringResource(R.string.select_model), style = MaterialTheme.typography.titleMedium)
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = onRefresh, enabled = !loading) {
-                        if (loading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                                strokeWidth = 2.dp,
-                            )
-                        } else {
-                            Icon(
-                                Icons.Outlined.Refresh,
-                                contentDescription = stringResource(R.string.models_refresh),
-                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
-                            )
-                        }
-                    }
-                    if (onOpenRouter != null) {
-                        TextButton(onClick = onOpenRouter) {
-                            Text(stringResource(R.string.router))
-                        }
-                    }
-                }
-            }
-            if (models.isNotEmpty()) {
                 SearchField(
                     value = query,
                     onValueChange = { query = it },
                     placeholder = stringResource(R.string.search_model_or_provider),
                     clearDescription = stringResource(R.string.clear_search),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.weight(1f),
                 )
+                IconButton(onClick = onRefresh, enabled = !loading) {
+                    if (loading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(
+                            Icons.Outlined.Refresh,
+                            contentDescription = stringResource(R.string.models_refresh),
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
+                        )
+                    }
+                }
+                if (onOpenRouter != null) {
+                    TextButton(onClick = onOpenRouter) {
+                        Text(stringResource(R.string.router))
+                    }
+                }
             }
             if (loading && models.isEmpty()) {
                 LoadingRow(label = stringResource(R.string.models_loading))
@@ -387,26 +379,6 @@ fun ModelPickerSheet(
                     groups.recents.takeIf { it.isNotEmpty() },
                     groups.all.takeIf { it.isNotEmpty() },
                 )
-                val pickerSections = if (searching) listOf(rankedModels) else groupedSections
-                LaunchedEffect(currentModel, query, models, prefsLoaded) {
-                    if (!prefsLoaded) return@LaunchedEffect
-                    val selectedIndex = filteredModels.indexOfFirst {
-                        it.modelId == currentModel || it.label == currentModel
-                    }
-                    if (selectedIndex > 0) {
-                        var remaining = selectedIndex
-                        var lazyIndex = 0
-                        for (section in pickerSections) {
-                            if (remaining < section.size) {
-                                lazyIndex += remaining
-                                break
-                            }
-                            remaining -= section.size
-                            lazyIndex += section.size
-                        }
-                        if (lazyIndex > 0) pickerListState.scrollToItem(lazyIndex)
-                    }
-                }
                 LazyColumn(
                     state = pickerListState,
                     modifier = Modifier.heightIn(max = 360.dp).nestedScroll(sheetDismissGuard),
