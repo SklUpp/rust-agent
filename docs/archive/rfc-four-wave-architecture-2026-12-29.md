@@ -1,9 +1,11 @@
 ---
 title: "RFC: four-wave architecture and optimization audit at HEAD 83dc70bc (2026-12-29)"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-29
 updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "dated RFC snapshot at 83dc70bc; open G/A tails carried into the unified plan current queue"
 domain: cross-platform
 ---
 

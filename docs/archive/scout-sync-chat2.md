@@ -1,7 +1,9 @@
 ---
 title: "Scout report (verbatim): Sync Chat 2 code audit at HEAD cf13a46c"
-kind: status
-status: active
+kind: archive
+status: superseded
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "verbatim scout evidence; stale sync snapshot, open tails carried into the unified plan"
 date: 2026-12-29
 updated: 2026-12-29
 domain: cross-platform

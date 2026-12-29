@@ -1,9 +1,11 @@
 ---
 title: "Аудит мокапа PR-D против реализации (2026-12-28)"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-28
-updated: 2026-12-28
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "PR-D mockup audit snapshot; follow-up tails tracked in the unified plan"
 domain: android
 ---
 

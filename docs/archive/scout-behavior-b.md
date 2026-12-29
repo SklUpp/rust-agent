@@ -1,7 +1,9 @@
 ---
 title: "Scout report (verbatim): Behavior Block B functional UX"
-kind: status
-status: active
+kind: archive
+status: superseded
+superseded_by: "docs/status/behavior-ux-architecture-audit-2026-12-29.md"
+archived_reason: "verbatim scout evidence; synthesis is the behavior/UX architecture audit"
 date: 2026-12-29
 updated: 2026-12-29
 domain: android

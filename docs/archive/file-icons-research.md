@@ -1,9 +1,11 @@
 ---
 title: "File and language icons research (OMP TS detection + VS Code-grade packs)"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-27
-updated: 2026-12-27
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "research implemented in PR-D (FileIcons.kt); no longer a forward plan"
 domain: android
 ---
 

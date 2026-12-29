@@ -1,9 +1,11 @@
 ---
 title: "Master plan Phases 0-5: stack efficiency, legacy cleanup, context/KV, VFS depth, verification, subagents"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-29
 updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "verbatim master-plan Phases 0-5 merged into the canonical unified plan (2026-12-29 consolidation); Phases 0-1 done, Phase 2+ queue carried forward"
 domain: cross-platform
 ---
 
@@ -28,7 +30,7 @@ domain: cross-platform
 
 ---
 
-### ШАГ 0 (READ-ONLY PREFLIGHT — ВЫПОЛНИТЬ ПЕРВЫМ И ОСТАНОВИТЬСЯ НА ГЕЙТЕ)
+## ШАГ 0 (READ-ONLY PREFLIGHT — ВЫПОЛНИТЬ ПЕРВЫМ И ОСТАНОВИТЬСЯ НА ГЕЙТЕ)
 Ничего не изменяя на диске, проверь 5 фактов на текущем HEAD:
 1. `git status -sb && git rev-parse --short HEAD`
 2. Прочитай `crates/aragent-engine/src/output_sink.rs` и найди все его вызовы в `crates/` (что реально подключено, а что нет).
@@ -40,7 +42,7 @@ domain: cross-platform
 
 ---
 
-### ФАЗА 0 — Доводка `1-fix` (компиляция, Security Gate, вложения, `shared_registry`)
+## ФАЗА 0 — Доводка `1-fix` (компиляция, Security Gate, вложения, `shared_registry`)
 - **0.1 Compile fix (`tool_scheduler.rs`):** исправить импорт `tools::{execute_todo_with_state, prepare_call_with}` для `ActorToolInvoker::invoke`.
 - **0.2 Security Gate (`policy.rs`, `ports.rs`, `turn_loop.rs`, `tool_scheduler.rs`, `android/policy.rs`):**
   - в `call_subjects`:
@@ -60,7 +62,7 @@ domain: cross-platform
 
 ---
 
-### ФАЗА 1 — Зачистка легаси и CI-барьеры чистоты
+## ФАЗА 1 — Зачистка легаси и CI-барьеры чистоты
 - **1.1 Страховка и извлечение:**
   - зафиксировать текущее состояние тегом (или предложить пользователю `git tag archive/pre-legacy-cleanup`, не пуша без разрешения);
   - перенести `crates/pi-agent/src/eval/runners/runner_qjs.js` (407 LOC) в `crates/aragent-android/src/eval_kernel/runners/runner_qjs.js` (пока без подключения к `EvalLanguage`, как готовый чистый ассет под PR 4.4);
@@ -76,7 +78,7 @@ domain: cross-platform
 
 ---
 
-### ФАЗА 2 — Контекст (`BandAssembler` + `RosterLatch`), `skills` I/O и промптинг инструментов
+## ФАЗА 2 — Контекст (`BandAssembler` + `RosterLatch`), `skills` I/O и промптинг инструментов
 - **2.1 Четыре полосы контекста (`context_build.rs` + `session_actor.rs`):**
   - портировать чистую модель полос (`Frozen`, `Stable`, `Dynamic`, `Volatile`) + `BandHash([u8; 32])` (паттерн `~/tmp/omp2-blyzer/crates/agent/src/prompt/slots.rs`, без `omp-dom`/`omp-scribe`, с MIT-атрибуцией):
     - `Frozen`: конвенции, системный промпт инструментов/VFS/верификации;
@@ -96,7 +98,7 @@ domain: cross-platform
 
 ---
 
-### ФАЗА 3 — Оптимизация `edit`, VFS, `OutputSink`, `displays[]` и параллелизм
+## ФАЗА 3 — Оптимизация `edit`, VFS, `OutputSink`, `displays[]` и параллелизм
 - **3.1 Оптимизация `edit` (`edit_core/`):**
   - устранить подтверждённое Preflight-ом двойное чтение файлов в `edit_core/virtual.rs` (одно чтение в буфер батча + верификация `stable_text_hash` перед атомарной записью);
   - при 0 совпадений в `edit` отдавать ближайший актуальный фрагмент с номерами строк (экономит лишний `read`-ход).
@@ -117,7 +119,7 @@ domain: cross-platform
 
 ---
 
-### ФАЗА 4 — Статическая и динамическая верификация (ядро + тесты + CI)
+## ФАЗА 4 — Статическая и динамическая верификация (ядро + тесты + CI)
 - **4.1 Пост-правочный `pi-ast` синтаксический сенсор (дельта-режим):**
   - реализовать чистую проверку синтаксиса через `pi-ast` после успешных `edit`/`write`/`apply_patch` (поддержать `android-grammars` через порт/конфигурацию фич, чтобы Kotlin/Java тоже проверялись на Android);
   - ОБЯЗАТЕЛЬНО считать **дельту новых `ERROR`-узлов** (до vs после правки), чтобы не шуметь на предсуществующих ошибках; при появлении новых ошибок дописывать компактную диагностику (`file:line`) в вывод тула и `details.warnings`.
@@ -135,7 +137,7 @@ domain: cross-platform
 
 ---
 
-### ФАЗА 5 — Субагенты (`PR 4.7a`: read-only `Explorer` / `Reviewer`)
+## ФАЗА 5 — Субагенты (`PR 4.7a`: read-only `Explorer` / `Reviewer`)
 - Доноры алгоритмов: `~/tmp/omp2-src/crates/agent/prompts/{roles/scout.md,roles/reviewer.md,subagent/system.md}`, `~/omp-ts-latest/packages/coding-agent/src/task/{parallel.ts,types.ts}` (`canSpawnAtDepth`), `~/tmp/omp2-blyzer/crates/driver/src/subagent/spawn.rs:1526-1562` (`allocate_id`).
 - Реализовать в `aragent-engine`:
   - `AgentRole`: `Main`, `Explorer` (`fast` слот, read-only subset: `read`, `glob`, `grep`, `ast_grep`, `find`, `git`), `Reviewer` (`default` слот, read-only + diff, fresh context), задел `Worker` (отключён до 4.7b);
@@ -148,7 +150,7 @@ domain: cross-platform
 
 ---
 
-### ФОРМАТ ОТЧЁТА ПОСЛЕ КАЖДОГО PR
+## ФОРМАТ ОТЧЁТА ПОСЛЕ КАЖДОГО PR
 После завершения каждого атомарного PR выдавай короткую карточку:
 1. `PR ID / Фаза / Commit SHA`
 2. Изменённые файлы (кратко)

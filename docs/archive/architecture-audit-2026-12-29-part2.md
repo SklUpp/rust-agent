@@ -1,9 +1,11 @@
 ---
 title: "Архитектурный аудит rust-agent (часть 2: конфликты, реестр P0–P2, тесты и порядок рефакторинга)"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-29
 updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "audit snapshot at 67bd6665; findings carried into the RFC record and unified plan"
 domain: runtime
 ---
 

@@ -1,9 +1,11 @@
 ---
 title: "Subagents portability / ordering analysis (Wave 4, 2026-12-27)"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-27
-updated: 2026-12-27
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "portability analysis superseded by the Phase 5 / PR 4.7a design carried in the unified plan"
 domain: core
 ---
 

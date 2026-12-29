@@ -1,7 +1,9 @@
 ---
 title: "Scout report (verbatim): Reuse Block 3 VFS Policy Hooks Security Gate"
-kind: status
-status: active
+kind: archive
+status: superseded
+superseded_by: "docs/status/reuse-first-donor-audit-2026-12-29.md"
+archived_reason: "verbatim scout evidence; synthesis is the Reuse-First donor audit"
 date: 2026-12-29
 updated: 2026-12-29
 domain: cross-platform

@@ -1,9 +1,11 @@
 ---
 title: "Sync Brief → Chat 3 (R&D / VFS) at HEAD cf13a46c (2026-12-29)"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-29
 updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "stale sync snapshot at cf13a46c; open tails carried into the unified plan"
 domain: cross-platform
 ---
 

@@ -1,9 +1,11 @@
 ---
 title: "Дорожная карта улучшений относительно оригинала (OMP TS)"
-kind: architecture
-status: draft
+kind: archive
+status: superseded
 date: 2026-12-23
-updated: 2026-12-23
+updated: 2026-12-29
+superseded_by: "docs/decisions/architecture-decisions.md"
+archived_reason: "draft roadmap superseded by recorded decisions (Option B hashline) and the unified plan"
 domain: core
 ---
 
@@ -106,7 +108,7 @@ orphan-stop блокирует следующий старт), `path:line` prove
 |---|---|---|
 | V-1 | Durable anchors: lint запрещает `path:line` в live-доках (archive exempt), требует `path#Symbol`; пилот — c4-* | `check-docs.py` + конверсия горячих файлов |
 | V-2 | Механический индекс и гигиена дат: `updated >= date`, строки из frontmatter, blurb руками | `docs/README.md` + lint |
-| V-3 | §14: стабильные id пакетов + `Status:` landed/open; нормативное тело правится на месте в том же изменении, §14 только ссылка | `minimal-agent-router-implementation.md` |
+| V-3 | §14: стабильные id пакетов + `Status:` landed/open; нормативное тело правится на месте в том же изменении, §14 только ссылка | `../architecture/minimal-agent-router-implementation.md` |
 | V-4 | Один канонический Router Interface (state machine, stop/orphan, fingerprint scope, SSE grace/caps, слои retry) — остальные документы ссылаются, не пересказывают | §4.4+§6.4 |
 | V-5 | Owners для status-доков, freshness warn (handoff замёрз 2026-12-09), выброшенные пункты планов — в «conscious residue» списки (напр. `validate.rs` не извлечён) | frontmatter `owner:` |
 | V-6 | `form:` dimension опционально (reference/explanation/plan/snapshot/ledger) — только на новых/тронутых, без bulk-миграции | lint + конвенция |
@@ -206,4 +208,4 @@ orphan-stop блокирует следующий старт), `path:line` prove
 
 Связанные документы:
 `проект декомпозиции` (архив вне git),
-[минимальная реализация](minimal-agent-router-implementation.md).
+[минимальная реализация](../architecture/minimal-agent-router-implementation.md).

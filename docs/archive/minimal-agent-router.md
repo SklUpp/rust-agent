@@ -1,9 +1,11 @@
 ---
 title: "Минимальный агент с роутером (`aragent-engine`)"
-kind: architecture
-status: draft
+kind: archive
+status: superseded
 date: 2026-12-21
-updated: 2026-12-27
+updated: 2026-12-29
+superseded_by: "docs/architecture/minimal-agent-router-implementation.md"
+archived_reason: "v0 project design superseded by the implementation spec and its section 14 living log"
 domain: core
 ---
 

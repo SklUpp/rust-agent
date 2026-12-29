@@ -1,9 +1,11 @@
 ---
 title: "Deferred implementation plan (Waves A-C, post-Gate 0)"
-kind: status
-status: active
+kind: archive
+status: superseded
 date: 2026-12-25
-updated: 2026-12-27
+updated: 2026-12-29
+superseded_by: "docs/status/unified-continuation-plan.md"
+archived_reason: "Waves A-C execution record closed; forward plan is the unified plan"
 domain: cross-platform
 ---
 

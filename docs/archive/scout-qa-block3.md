@@ -1,7 +1,9 @@
 ---
 title: "Scout report (verbatim): QA Block 3 omp-ts-latest live-eval RPC trajectory tests"
-kind: status
-status: active
+kind: archive
+status: superseded
+superseded_by: "docs/status/qa-eval-architecture-audit-2026-12-29.md"
+archived_reason: "verbatim scout evidence; synthesis is the QA/eval architecture audit"
 date: 2026-12-29
 updated: 2026-12-29
 domain: cross-platform
