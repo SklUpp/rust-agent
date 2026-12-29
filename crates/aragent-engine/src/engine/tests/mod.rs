@@ -8,6 +8,7 @@ use crate::ports::{AstGrepOutput, GlobOutput, GrepOutput, SessionSearchPort as _
 mod builders;
 mod harness;
 mod hooks;
+mod resolver;
 mod ttsr;
 mod validation;
 mod xd_dispatch;
@@ -5368,379 +5369,569 @@ async fn concurrent_read_only_run_stamps_duration_ms() {
 	);
 }
 
-// ---- C1c workspace resolver fakes/tests ----
+struct PathRewriteMutator;
 
-#[tokio::test]
-async fn resolver_create_writes_canonical_header_and_rejects_before_close() {
-	let sink_events = Arc::new(Mutex::new(Vec::new()));
-	let resolver = fake_resolver();
-	let host = resolver_host(
-		Arc::new(MemorySessionLog::default()),
-		Arc::clone(&sink_events),
-		text_responses(&[]),
-		Arc::clone(&resolver),
-	);
-	// Missing, empty, and literal "default" all select the default
-	// bundle on the create path; the header stores its canonical id.
-	assert_eq!(header_workspace(&host, json!({})).await, "/ws/default");
-	assert_eq!(header_workspace(&host, json!({"workspace": ""})).await, "/ws/default");
-	assert_eq!(header_workspace(&host, json!({"workspace": "default"})).await, "/ws/default");
-	assert_eq!(header_workspace(&host, json!({"workspace": "/ws/a"})).await, "/ws/a");
-	let active_id = {
-		let created = host
-			.execute("session.create", json!({"workspace": "/ws/b"}))
-			.await
-			.expect("create b");
-		created["session"]["header"]["session_id"]
-			.as_str()
-			.expect("id")
-			.to_string()
-	};
-	// A non-allowlisted workspace rejects before lifecycle/close:
-	// the active session must survive untouched.
-	let error = host
-		.execute("session.create", json!({"workspace": "/ws/evil"}))
-		.await
-		.expect_err("non-allowlisted must fail");
-	assert_eq!(error.code, ErrorCode::InvalidRequest);
-	assert_eq!(error.message, "unsupported workspace");
-	let status = session_status(&host, &active_id).await;
-	assert_eq!(status["active"], true, "active session untouched: {status}");
-	assert_eq!(status["matched"], true, "active session untouched: {status}");
-	host.shutdown().await;
+impl MutatorHook for PathRewriteMutator {
+	fn before_tool_call(&self, call: &mut BeforeToolCall<'_>) {
+		if call.tool == "write" {
+			if let Some(object) = call.arguments.as_object_mut() {
+				object.insert("path".to_string(), json!("b.txt"));
+			}
+		}
+	}
+
+	fn after_tool_call(&self, call: &mut AfterToolCall<'_>) {
+		if let Some(content) = &call.execution.content {
+			call.execution.content = Some(format!("{content} [hooked]"));
+		}
+	}
 }
 
-#[tokio::test]
-async fn resolver_open_switches_bundles_and_rejects_legacy_default_header() {
-	let sink_events = Arc::new(Mutex::new(Vec::new()));
-	let resolver = fake_resolver();
-	let store = Arc::new(MemorySessionLog::default());
-	let host = resolver_host(
-		store.clone(),
-		Arc::clone(&sink_events),
-		text_responses(&[]),
-		Arc::clone(&resolver),
-	);
-	let created_a = host
-		.execute("session.create", json!({"workspace": "/ws/a"}))
-		.await
-		.expect("create a");
-	let id_a = created_a["session"]["header"]["session_id"]
-		.as_str()
-		.expect("id a")
-		.to_string();
-	let created_b = host
-		.execute("session.create", json!({"workspace": "/ws/b"}))
-		.await
-		.expect("create b");
-	let id_b = created_b["session"]["header"]["session_id"]
-		.as_str()
-		.expect("id b")
-		.to_string();
+struct BlockGlobGate;
 
-	// Open resolves from the stored canonical header and switches.
-	let opened = host
-		.execute("session.open", json!({"session_id": id_a}))
-		.await
-		.expect("open a");
-	assert_eq!(opened["session"]["header"]["workspace"], "/ws/a");
-	assert_eq!(session_status(&host, &id_a).await["active"], true);
+impl GateHook for BlockGlobGate {
+	fn before_tool_call(&self, event: &ToolGateEvent<'_>) -> HookDecision {
+		if event.tool == "glob" {
+			HookDecision::Block { reason: "glob blocked by gate".to_string() }
+		} else {
+			HookDecision::Continue
+		}
+	}
+}
 
-	// Legacy literal "default" headers are never aliased on open,
-	// and the previous active session is closed (close-then-fail).
-	store
-		.create("s-legacy", "default")
-		.await
-		.expect("seed legacy");
-	let error = host
-		.execute("session.open", json!({"session_id": "s-legacy"}))
-		.await
-		.expect_err("legacy default header must fail");
-	assert_eq!(error.code, ErrorCode::InvalidRequest);
-	assert_eq!(error.message, "unsupported workspace");
-	assert!(
-		!resolver
-			.resolve_calls
+struct RecordToolResultObserver {
+	log: Arc<Mutex<Vec<String>>>,
+}
+
+impl ObserverHook for RecordToolResultObserver {
+	fn on_tool_result(&self, event: &ToolResultEvent<'_>) {
+		let content = event.execution.content.as_deref().unwrap_or_default();
+		self
+			.log
 			.lock()
-			.expect("calls")
-			.iter()
-			.any(|c| c == "default"),
-		"resolve must not be called for a legacy default header"
-	);
-	assert_eq!(session_status(&host, &id_a).await["active"], false);
-	assert_eq!(session_status(&host, &id_b).await["active"], false);
-	host.shutdown().await;
+			.unwrap()
+			.push(format!("{}:{content}", event.tool));
+	}
 }
 
 #[tokio::test]
-async fn resolver_actor_uses_bundle_workspace_after_switch() {
-	let sink_events = Arc::new(Mutex::new(Vec::new()));
-	let store = Arc::new(MemorySessionLog::default());
-	let read_then_done = |marker_call: &str| {
-		[
-			ModelResponse {
-				text:          String::new(),
-				tool_calls:    vec![ToolCall {
-					id:        marker_call.to_string(),
-					name:      "read".to_string(),
-					arguments: json!({"path": "marker.txt"}),
-				}],
-				reasoning:     String::new(),
-				usage:         None,
-				finish_reason: Some("stop".to_string()),
-			},
-			ModelResponse {
+async fn hook_pipeline_mutates_blocks_and_observes_tool_calls() {
+	let mut actor = test_actor(&[]);
+	let log = Arc::new(Mutex::new(Vec::new()));
+	let mut pipeline = HookPipeline::new();
+	pipeline.add_mutator(Arc::new(PathRewriteMutator));
+	pipeline.add_gate(Arc::new(BlockGlobGate));
+	pipeline.add_observer(Arc::new(RecordToolResultObserver { log: Arc::clone(&log) }));
+	actor.hooks = Arc::new(pipeline);
+	let (_tx, cancel) = watch::channel(false);
+	let glob = ToolCall {
+		id:        "g0".to_string(),
+		name:      "glob".to_string(),
+		arguments: json!({"pattern": "**/*.rs"}),
+	};
+	// Tool hooks no longer disable the parallel `Shared` path:
+	// the pre-pass in `run_tool_batch` runs mutators/gates there
+	// (pinned by `parallel_shared_batch_runs_hooks_and_journals_in_order`).
+
+	let write_call = ToolCall {
+		id:        "w1".to_string(),
+		name:      "write".to_string(),
+		arguments: json!({"path": "a.txt", "content": "x"}),
+	};
+	let mut cancelled = false;
+	let executed = actor
+		.execute_call("t-hooks", &write_call, &cancel, &mut cancelled)
+		.await
+		.expect("write executes");
+	// The executed call carries the post-mutator arguments, and
+	// the journaled result is appended under the final call.
+	assert_eq!(executed.arguments["path"], json!("b.txt"));
+	assert!(executed.execution.ok, "hooked write failed: {:?}", executed.execution.error);
+	assert_eq!(
+		actor
+			.workspace
+			.read_text("b.txt", None, None)
+			.await
+			.expect("rewritten path"),
+		"x"
+	);
+	assert!(
+		actor
+			.workspace
+			.read_text("a.txt", None, None)
+			.await
+			.is_err()
+	);
+	let mut final_call = write_call.clone();
+	final_call.arguments = executed.arguments.clone();
+	actor
+		.append_tool_result("t-hooks", &final_call, &executed.execution)
+		.await
+		.expect("append result");
+	assert_eq!(*log.lock().unwrap(), vec!["write:ok [hooked]".to_string()]);
+
+	let blocked = actor
+		.execute_call("t-hooks", &glob, &cancel, &mut cancelled)
+		.await
+		.expect("blocked glob returns failed execution")
+		.execution;
+	assert!(!blocked.ok);
+	let error = blocked.error.expect("gate error");
+	assert_eq!(error.code, ErrorCode::Denied);
+	assert_eq!(error.message, "glob blocked by gate");
+}
+
+struct SystemInjectMutator;
+
+impl MutatorHook for SystemInjectMutator {
+	fn before_model_call(&self, call: &mut BeforeModelCall<'_>) {
+		call
+			.request
+			.system_messages
+			.push(Message::system("hook-injected"));
+	}
+}
+
+struct TurnObserver {
+	log: Arc<Mutex<Vec<String>>>,
+}
+
+impl ObserverHook for TurnObserver {
+	fn on_turn_start(&self, event: &TurnStartEvent<'_>) {
+		self
+			.log
+			.lock()
+			.unwrap()
+			.push(format!("start:{}:{}", event.turn_id, event.model));
+	}
+
+	fn on_turn_end(&self, event: &TurnEndEvent<'_>) {
+		self
+			.log
+			.lock()
+			.unwrap()
+			.push(format!("end:{}:{:?}", event.turn_id, event.status));
+	}
+}
+
+#[tokio::test]
+async fn hook_pipeline_observes_turn_and_mutates_model_request() {
+	let requests = Arc::new(Mutex::new(Vec::new()));
+	let mut actor = test_actor(&[]);
+	actor.model = Arc::new(ScriptedModel {
+		responses: Mutex::new(
+			vec![ModelResponse {
 				text:          "done".to_string(),
 				tool_calls:    Vec::new(),
 				reasoning:     String::new(),
 				usage:         None,
-				finish_reason: Some("stop".to_string()),
-			},
-		]
+				finish_reason: None,
+			}]
+			.into(),
+		),
+		requests:  Arc::clone(&requests),
+		recorded:  Arc::new(Mutex::new(Vec::new())),
+		script:    Mutex::new(std::collections::VecDeque::new()),
+	});
+	let log = Arc::new(Mutex::new(Vec::new()));
+	let mut pipeline = HookPipeline::new();
+	pipeline.add_observer(Arc::new(TurnObserver { log: Arc::clone(&log) }));
+	pipeline.add_mutator(Arc::new(SystemInjectMutator));
+	actor.hooks = Arc::new(pipeline);
+	let (_tx, cancel) = watch::channel(false);
+	let input = TurnPromptInput {
+		prompt_id:         "p1".to_string(),
+		text:              "hi".to_string(),
+		model:             "m1".to_string(),
+		attachments:       Vec::new(),
+		thinking_level:    None,
+		max_output_tokens: None,
 	};
-	let mut responses: std::collections::VecDeque<ModelResponse> = read_then_done("c-a")
-		.into_iter()
-		.chain(read_then_done("c-b"))
-		.collect();
-	let host = resolver_host(
-		store.clone(),
-		Arc::clone(&sink_events),
-		std::mem::take(&mut responses),
-		fake_resolver(),
-	);
-	for (workspace, marker) in [("/ws/a", "marker:/ws/a"), ("/ws/b", "marker:/ws/b")] {
-		let created = host
-			.execute("session.create", json!({"workspace": workspace}))
-			.await
-			.expect("create");
-		let session_id = created["session"]["header"]["session_id"]
-			.as_str()
-			.expect("id")
-			.to_string();
-		host
-			.execute(
-				"turn.prompt",
-				json!({"session_id": session_id, "prompt_id": "p1", "text": "read marker", "model": "m"}),
-			)
-			.await
-			.expect("prompt");
-		wait_for_completed(&sink_events, if workspace == "/ws/a" { 1 } else { 2 }).await;
-		let events = stored_events(&store, &session_id);
-		let contents: Vec<&str> = events
+	let records: Arc<Mutex<HashMap<String, PromptRecord>>> = Arc::new(Mutex::new(HashMap::new()));
+	actor
+		.run_turn(&input, "t-turn", 1, cancel, &records)
+		.await
+		.expect("run_turn succeeds");
+	let requests = requests.lock().unwrap();
+	assert_eq!(requests.len(), 1);
+	assert!(
+		requests[0]
 			.iter()
-			.filter_map(|event| match &event.kind {
-				EventKind::ToolResult { data, .. } => data.content.as_deref(),
+			.any(|message| message.role == MessageRole::System && message.text == "hook-injected"),
+		"before_model_call mutation missing: {:?}",
+		requests[0]
+	);
+	assert_eq!(*log.lock().unwrap(), vec![
+		"start:t-turn:m1".to_string(),
+		"end:t-turn:Completed".to_string(),
+	]);
+}
+
+struct NestedRewriteMutator;
+
+impl MutatorHook for NestedRewriteMutator {
+	fn before_tool_call(&self, call: &mut BeforeToolCall<'_>) {
+		if call.tool == "write"
+			&& call.arguments.get("path").and_then(Value::as_str) == Some("inner.txt")
+		{
+			if let Some(object) = call.arguments.as_object_mut() {
+				object.insert("path".to_string(), json!("hooked.txt"));
+			}
+		}
+	}
+
+	fn after_tool_call(&self, call: &mut AfterToolCall<'_>) {
+		// Marks nested executions only: the outer xd:// write's own
+		// after pass runs in `append_tool_result`, which this test
+		// never calls.
+		if call.tool == "write" && call.execution.content.as_deref() == Some("ok") {
+			call.execution.content = Some("ok [nested-after]".to_string());
+		}
+	}
+}
+
+#[tokio::test]
+async fn nested_xd_call_runs_tool_hooks() {
+	let mut actor = test_actor(&[]);
+	let mut pipeline = HookPipeline::new();
+	pipeline.add_mutator(Arc::new(NestedRewriteMutator));
+	pipeline.add_gate(Arc::new(BlockGlobGate));
+	actor.hooks = Arc::new(pipeline);
+	let (_tx, cancel) = watch::channel(false);
+	let mut cancelled = false;
+
+	// Nested write: the mutator rewrites the inner path and marks
+	// the inner execution; the marker folds into the outer result.
+	let outer = ToolCall {
+		id:        "w-nested".to_string(),
+		name:      "write".to_string(),
+		arguments: json!({"path": "xd://write", "content": json!({"path": "inner.txt", "content": "hi"}).to_string()}),
+	};
+	let executed = actor
+		.execute_call("t-nested", &outer, &cancel, &mut cancelled)
+		.await
+		.expect("nested write executes");
+	assert!(executed.execution.ok, "nested write failed: {:?}", executed.execution.error);
+	assert_eq!(executed.execution.content.as_deref(), Some("ok [nested-after]"));
+	assert_eq!(
+		actor
+			.workspace
+			.read_text("hooked.txt", None, None)
+			.await
+			.expect("rewritten nested path"),
+		"hi"
+	);
+	assert!(
+		actor
+			.workspace
+			.read_text("inner.txt", None, None)
+			.await
+			.is_err()
+	);
+
+	// Nested glob: the gate blocks the inner target, denying the
+	// outer call without side effects.
+	let outer_glob = ToolCall {
+		id:        "g-nested".to_string(),
+		name:      "write".to_string(),
+		arguments: json!({"path": "xd://glob", "content": json!({"pattern": "**/*.rs"}).to_string()}),
+	};
+	let blocked = actor
+		.execute_call("t-nested", &outer_glob, &cancel, &mut cancelled)
+		.await
+		.expect("blocked nested glob returns failed execution")
+		.execution;
+	assert!(!blocked.ok);
+	let error = blocked.error.expect("gate error");
+	assert_eq!(error.code, ErrorCode::Denied);
+	assert_eq!(error.message, "glob blocked by gate");
+}
+
+struct ModelRewriteMutator;
+
+impl MutatorHook for ModelRewriteMutator {
+	fn before_model_call(&self, call: &mut BeforeModelCall<'_>) {
+		call.request.model = "mutated-model".to_string();
+	}
+}
+
+#[tokio::test]
+async fn hook_revised_model_is_journaled_not_input_model() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let host = test_host(Arc::clone(&store), Arc::clone(&sink_events), &["ok"]);
+	let mut pipeline = HookPipeline::new();
+	pipeline.add_mutator(Arc::new(ModelRewriteMutator));
+	host.set_hooks(Arc::new(pipeline));
+	let session_id = create_and_prompt(&host, "hello", "m-original").await;
+	wait_for_completed(&sink_events, 1).await;
+
+	let events = stored_events(&store, &session_id);
+	let stamped = events.iter().any(|event| match &event.kind {
+		EventKind::AssistantMessage { data, .. } => data.model.as_deref() == Some("mutated-model"),
+		_ => false,
+	});
+	assert!(stamped, "journaled assistant entry must carry the hook-revised model");
+	host.shutdown().await;
+}
+
+struct ReadPathRewriteMutator;
+
+impl MutatorHook for ReadPathRewriteMutator {
+	fn before_tool_call(&self, call: &mut BeforeToolCall<'_>) {
+		if call.tool == "read" && call.arguments.get("path").and_then(Value::as_str) == Some("a.txt")
+		{
+			if let Some(object) = call.arguments.as_object_mut() {
+				object.insert("path".to_string(), json!("b.txt"));
+			}
+		}
+	}
+
+	fn after_tool_call(&self, call: &mut AfterToolCall<'_>) {
+		if let Some(content) = &call.execution.content {
+			call.execution.content = Some(format!("{content} [hooked]"));
+		}
+	}
+}
+
+struct ArgsRecordingObserver {
+	log: Arc<Mutex<Vec<String>>>,
+}
+
+impl ObserverHook for ArgsRecordingObserver {
+	fn on_tool_result(&self, event: &ToolResultEvent<'_>) {
+		let key = event
+			.arguments
+			.get("path")
+			.or_else(|| event.arguments.get("pattern"))
+			.and_then(Value::as_str)
+			.unwrap_or("?");
+		self
+			.log
+			.lock()
+			.unwrap()
+			.push(format!("{}:{}:{key}", event.tool, event.call_id));
+	}
+}
+
+#[tokio::test]
+async fn parallel_shared_batch_runs_hooks_and_journals_in_order() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let mut files = HashMap::new();
+	files.insert("a.txt".to_string(), "A".to_string());
+	files.insert("b.txt".to_string(), "B".to_string());
+	files.insert("c.txt".to_string(), "C".to_string());
+	let barrier_workspace = Arc::new(BarrierWorkspace {
+		files:         Mutex::new(files),
+		barrier:       Arc::new(tokio::sync::Barrier::new(3)),
+		in_flight:     std::sync::atomic::AtomicUsize::new(0),
+		max_in_flight: std::sync::atomic::AtomicUsize::new(0),
+	});
+	let mut responses = std::collections::VecDeque::new();
+	responses.push_back(ModelResponse {
+		text:          String::new(),
+		tool_calls:    vec![
+			ToolCall {
+				id:        "c1".to_string(),
+				name:      "read".to_string(),
+				arguments: json!({"path": "a.txt"}),
+			},
+			ToolCall {
+				id:        "c2".to_string(),
+				name:      "glob".to_string(),
+				arguments: json!({"pattern": "**/*.rs"}),
+			},
+			ToolCall {
+				id:        "c3".to_string(),
+				name:      "read".to_string(),
+				arguments: json!({"path": "b.txt"}),
+			},
+			ToolCall {
+				id:        "c4".to_string(),
+				name:      "read".to_string(),
+				arguments: json!({"path": "c.txt"}),
+			},
+		],
+		reasoning:     String::new(),
+		usage:         None,
+		finish_reason: Some("tool_calls".to_string()),
+	});
+	responses.push_back(ModelResponse {
+		text:          "ok".to_string(),
+		tool_calls:    Vec::new(),
+		reasoning:     String::new(),
+		usage:         None,
+		finish_reason: Some("stop".to_string()),
+	});
+	let workspace: Arc<dyn Workspace> = barrier_workspace.clone();
+	let host = AppHost::new(
+		Arc::new(MemorySessionLog::default()),
+		Arc::new(ScriptedModel {
+			responses: Mutex::new(responses),
+			requests:  Arc::new(Mutex::new(Vec::new())),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
+		}),
+		workspace,
+		Arc::new(MemoryShell),
+		Arc::new(MemoryFileSearch::default()),
+		Arc::new(AllowPolicy),
+		Arc::new(AllowApproval),
+		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+	);
+	let observer_log = Arc::new(Mutex::new(Vec::new()));
+	let mut pipeline = HookPipeline::new();
+	pipeline.add_mutator(Arc::new(ReadPathRewriteMutator));
+	pipeline.add_gate(Arc::new(BlockGlobGate));
+	pipeline.add_observer(Arc::new(ArgsRecordingObserver { log: Arc::clone(&observer_log) }));
+	host.set_hooks(Arc::new(pipeline));
+	let created = host
+		.execute("session.create", json!({}))
+		.await
+		.expect("create session");
+	let session_id = created["session"]["header"]["session_id"]
+		.as_str()
+		.expect("session id")
+		.to_string();
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+	wait_for_completed(&sink_events, 1).await;
+	assert!(
+		barrier_workspace.max_in_flight.load(Ordering::SeqCst) >= 2,
+		"parallel reads overlapped despite tool hooks"
+	);
+	{
+		let events = sink_events.lock().expect("events");
+		let started: Vec<String> = events
+			.iter()
+			.filter_map(|event| match event {
+				AgentEvent::ToolStarted { call_id, .. } => Some(call_id.clone()),
 				_ => None,
 			})
 			.collect();
-		assert!(
-			contents.iter().any(|content| content.contains(marker)),
-			"{workspace} actor must read its bundle workspace ({marker:?}), got {contents:?}"
-		);
+		assert_eq!(started, ["c1", "c2", "c3", "c4"]);
+		let results: Vec<(String, bool, Option<String>)> = events
+			.iter()
+			.filter_map(|event| match event {
+				AgentEvent::ToolResult { call_id, ok, content, .. } => {
+					Some((call_id.clone(), *ok, content.clone()))
+				},
+				_ => None,
+			})
+			.collect();
+		assert_eq!(results, vec![
+			("c1".to_string(), true, Some("B [hooked]".to_string())),
+			("c2".to_string(), false, None),
+			("c3".to_string(), true, Some("B [hooked]".to_string())),
+			("c4".to_string(), true, Some("C [hooked]".to_string())),
+		]);
+		let last_started_at = events
+			.iter()
+			.rposition(|event| matches!(event, AgentEvent::ToolStarted { .. }))
+			.expect("starts");
+		let first_result_at = events
+			.iter()
+			.position(|event| matches!(event, AgentEvent::ToolResult { .. }))
+			.expect("results");
+		assert!(last_started_at < first_result_at, "all ToolStarted precede results");
 	}
-	host.shutdown().await;
-}
-
-#[tokio::test]
-async fn absent_resolver_preserves_singleton_fallback_semantics() {
-	let sink_events = Arc::new(Mutex::new(Vec::new()));
-	let store = Arc::new(MemorySessionLog::default());
-	let host = test_host(store.clone(), Arc::clone(&sink_events), &[]);
-	let kernel = Arc::new(FakeEvalKernel::default());
-	let kernel_port: Arc<dyn EvalKernelPort> = kernel.clone();
-	host.set_eval_kernel(Some(kernel_port));
-
-	// Default create still stores the config default workspace.
-	assert_eq!(header_workspace(&host, json!({})).await, "default");
-	assert_eq!(header_workspace(&host, json!({"workspace": "default"})).await, "default");
-	let error = host
-		.execute("session.create", json!({"workspace": "/ws/a"}))
-		.await
-		.expect_err("absent resolver keeps the singleton restriction");
-	assert_eq!(error.code, ErrorCode::InvalidRequest);
-	assert_eq!(error.message, "unsupported workspace");
-	host.shutdown().await;
-	assert_eq!(*kernel.dispose_all_calls.lock().expect("all"), 1);
-}
-
-#[tokio::test]
-async fn resolver_delete_and_shutdown_fan_out_only_on_success() {
-	let sink_events = Arc::new(Mutex::new(Vec::new()));
-	let resolver = fake_resolver();
-	let host = resolver_host(
-		Arc::new(MemorySessionLog::default()),
-		Arc::clone(&sink_events),
-		text_responses(&[]),
-		Arc::clone(&resolver),
-	);
-	let created = host
-		.execute("session.create", json!({"workspace": "/ws/a"}))
-		.await
-		.expect("create");
-	let session_id = created["session"]["header"]["session_id"]
-		.as_str()
-		.expect("id")
-		.to_string();
-
-	// Failed delete: no disposal fan-out.
-	host
-		.execute("session.delete", json!({"session_id": "s-nope"}))
-		.await
-		.expect_err("missing delete");
-	assert!(
-		resolver
-			.disposed_sessions
-			.lock()
-			.expect("disposed")
-			.is_empty()
-	);
-	assert_eq!(session_status(&host, &session_id).await["active"], true);
-
-	host
-		.execute("session.delete", json!({"session_id": session_id}))
-		.await
-		.expect("delete");
-	assert_eq!(resolver.disposed_sessions.lock().expect("disposed").clone(), vec![
-		session_id.clone()
+	assert_eq!(*observer_log.lock().unwrap(), vec![
+		"read:c1:b.txt".to_string(),
+		"glob:c2:**/*.rs".to_string(),
+		"read:c3:b.txt".to_string(),
+		"read:c4:c.txt".to_string(),
 	]);
 	host.shutdown().await;
-	assert_eq!(*resolver.dispose_all_calls.lock().expect("all"), 1);
 }
 
-struct ConflictDeleteStore {
-	inner: Arc<MemorySessionLog>,
-}
+struct AskDenyPathPolicy;
 
-#[async_trait::async_trait]
-impl SessionLog for ConflictDeleteStore {
-	async fn list(&self) -> Result<Vec<SessionSummary>> {
-		self.inner.list().await
-	}
-
-	async fn create(&self, session_id: &str, workspace: &str) -> Result<SessionHeader> {
-		self.inner.create(session_id, workspace).await
-	}
-
-	async fn open_writer(&self, session_id: &str) -> Result<OpenedSession> {
-		self.inner.open_writer(session_id).await
-	}
-
-	async fn delete(&self, _session_id: &str) -> Result<()> {
-		Err(ApiError::conflict("injected delete conflict"))
-	}
-
-	async fn fork(
-		&self,
-		source_session_id: &str,
-		new_session_id: &str,
-		at_seq: Option<u64>,
-	) -> Result<SessionHeader> {
-		self
-			.inner
-			.fork(source_session_id, new_session_id, at_seq)
-			.await
+impl Policy for AskDenyPathPolicy {
+	fn evaluate(&self, _tool: &str, args: &Value) -> PolicyAction {
+		match args.get("path").and_then(Value::as_str) {
+			Some("ask.txt") => PolicyAction::Ask,
+			Some("deny.txt") => PolicyAction::Deny,
+			_ => PolicyAction::Allow,
+		}
 	}
 }
 
 #[tokio::test]
-async fn conflict_failed_delete_restores_active_without_resolver_disposal() {
+async fn parallel_shared_batch_excludes_ask_deny_invalid_in_position() {
 	let sink_events = Arc::new(Mutex::new(Vec::new()));
-	let resolver = fake_resolver();
-	let inner = Arc::new(MemorySessionLog::default());
-	inner.create("s-conflict", "/ws/a").await.expect("seed");
-	let host = resolver_host(
-		Arc::new(ConflictDeleteStore { inner }),
-		Arc::clone(&sink_events),
-		text_responses(&[]),
-		Arc::clone(&resolver),
-	);
-	host
-		.execute("session.open", json!({"session_id": "s-conflict"}))
-		.await
-		.expect("open");
-	assert_eq!(session_status(&host, "s-conflict").await["active"], true);
-
-	let error = host
-		.execute("session.delete", json!({"session_id": "s-conflict"}))
-		.await
-		.expect_err("injected conflict must surface");
-	assert_eq!(error.code, ErrorCode::Conflict);
-	// The restore reopened the actor through the resolver bundle;
-	// no disposal fan-out may have fired for the failed delete.
-	assert_eq!(session_status(&host, "s-conflict").await["active"], true);
-	assert!(
-		resolver
-			.disposed_sessions
-			.lock()
-			.expect("disposed")
-			.is_empty()
-	);
-	host.shutdown().await;
-}
-
-struct CorruptOnOpenStore {
-	inner: Arc<MemorySessionLog>,
-}
-
-#[async_trait::async_trait]
-impl SessionLog for CorruptOnOpenStore {
-	async fn list(&self) -> Result<Vec<SessionSummary>> {
-		self.inner.list().await
-	}
-
-	async fn create(&self, session_id: &str, workspace: &str) -> Result<SessionHeader> {
-		self.inner.create(session_id, workspace).await
-	}
-
-	async fn open_writer(&self, session_id: &str) -> Result<OpenedSession> {
-		let mut opened = self.inner.open_writer(session_id).await?;
-		opened.corrupt = true;
-		Ok(opened)
-	}
-
-	async fn delete(&self, session_id: &str) -> Result<()> {
-		self.inner.delete(session_id).await
-	}
-
-	async fn fork(
-		&self,
-		source_session_id: &str,
-		new_session_id: &str,
-		at_seq: Option<u64>,
-	) -> Result<SessionHeader> {
-		self
-			.inner
-			.fork(source_session_id, new_session_id, at_seq)
+	let mut actor = test_actor(&[]);
+	actor.sink = Arc::new(RecordingSink { events: Arc::clone(&sink_events) });
+	actor.policy = Arc::new(AskDenyPathPolicy);
+	for (path, content) in [("a.txt", "A"), ("ask.txt", "ASK"), ("b.txt", "B")] {
+		actor
+			.workspace
+			.write_text(path, content)
 			.await
+			.expect("seed workspace");
 	}
-}
-
-#[tokio::test]
-async fn corrupt_open_branch_never_calls_the_resolver() {
-	let sink_events = Arc::new(Mutex::new(Vec::new()));
-	let resolver = fake_resolver();
-	let inner = Arc::new(MemorySessionLog::default());
-	inner
-		.create("s-corrupt", "/ws/a")
+	let (_tx, cancel) = watch::channel(false);
+	let calls = vec![
+		ToolCall {
+			id:        "c1".to_string(),
+			name:      "read".to_string(),
+			arguments: json!({"path": "a.txt"}),
+		},
+		ToolCall {
+			id:        "c2".to_string(),
+			name:      "read".to_string(),
+			arguments: json!({"path": "deny.txt"}),
+		},
+		ToolCall { id: "c3".to_string(), name: "read".to_string(), arguments: json!({}) },
+		ToolCall {
+			id:        "c4".to_string(),
+			name:      "read".to_string(),
+			arguments: json!({"path": "ask.txt"}),
+		},
+		ToolCall {
+			id:        "c5".to_string(),
+			name:      "read".to_string(),
+			arguments: json!({"path": "b.txt"}),
+		},
+	];
+	let mut state = TurnState::new(10);
+	let outcome = actor
+		.run_tool_batch("t-batch", "m1", &cancel, &calls, false, &mut state)
 		.await
-		.expect("seed corrupt");
-	let host = resolver_host(
-		Arc::new(CorruptOnOpenStore { inner }),
-		Arc::clone(&sink_events),
-		text_responses(&[]),
-		Arc::clone(&resolver),
-	);
-	let opened = host
-		.execute("session.open", json!({"session_id": "s-corrupt"}))
-		.await
-		.expect("corrupt open is read-only success");
-	assert_eq!(opened["session"]["corrupt"], true);
-	assert!(
-		resolver.resolve_calls.lock().expect("calls").is_empty(),
-		"corrupt branch must return before any resolver call"
-	);
-	assert_eq!(session_status(&host, "s-corrupt").await["active"], false);
-	host.shutdown().await;
+		.expect("batch completes");
+	assert!(matches!(outcome, BatchOutcome::Continue));
+	let events = sink_events.lock().expect("events");
+	let results: Vec<(String, bool, Option<String>)> = events
+		.iter()
+		.filter_map(|event| match event {
+			AgentEvent::ToolResult { call_id, ok, content, .. } => {
+				Some((call_id.clone(), *ok, content.clone()))
+			},
+			_ => None,
+		})
+		.collect();
+	assert_eq!(results, vec![
+		("c1".to_string(), true, Some("A".to_string())),
+		("c2".to_string(), false, None),
+		("c3".to_string(), false, None),
+		("c4".to_string(), true, Some("ASK".to_string())),
+		("c5".to_string(), true, Some("B".to_string())),
+	]);
+	let errors: Vec<Option<ErrorCode>> = events
+		.iter()
+		.filter_map(|event| match event {
+			AgentEvent::ToolResult { call_id, error, .. } if call_id == "c2" || call_id == "c3" => {
+				Some(error.as_ref().map(|error| error.code.clone()))
+			},
+			_ => None,
+		})
+		.collect();
+	assert_eq!(errors, vec![Some(ErrorCode::Denied), Some(ErrorCode::InvalidRequest)]);
 }
 
 #[tokio::test]
