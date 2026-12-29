@@ -152,6 +152,12 @@ pub struct ToolDefinition {
 pub const MAX_ATTACHMENTS: usize = 4;
 pub const MAX_ATTACHMENT_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_ATTACHMENT_NAME_CHARS: usize = 255;
+/// Decoded cap for staged attachments (host-materialized from the
+/// private staging dir before the engine sees the bytes): the Binder
+/// prompt path never carries them, only the materialized inline data
+/// in-process does. Inline attachments stay capped at
+/// [`MAX_ATTACHMENT_BYTES`].
+pub const MAX_STAGED_ATTACHMENT_BYTES: usize = 16 * 1024 * 1024;
 
 fn arc_str_is_empty(s: &Arc<str>) -> bool {
 	s.is_empty()
@@ -166,6 +172,28 @@ pub struct Attachment {
 	pub name:        Option<String>,
 	#[serde(default, skip_serializing_if = "arc_str_is_empty")]
 	pub data_base64: Arc<str>,
+	/// Host staging reference (relative path inside the host-private
+	/// staging dir). The host materializes the bytes into `data_base64`
+	/// before the engine validates/journals, so replay never needs the
+	/// staging file; the decoded cap then follows
+	/// [`MAX_STAGED_ATTACHMENT_BYTES`]. Absent on inline attachments.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub staged_path: Option<String>,
+}
+
+/// Staging references are relative, `/`-separated, and contain-free:
+/// no absolute root, no `..`, no empty components, no backslashes.
+fn validate_staged_path(path: &str) -> Result<()> {
+	let invalid = || ApiError::invalid_request("invalid staged attachment path");
+	if path.is_empty() || path.len() > MAX_ATTACHMENT_NAME_CHARS || path.contains('\\') {
+		return Err(invalid());
+	}
+	for component in path.split('/') {
+		if component.is_empty() || component == "." || component == ".." {
+			return Err(invalid());
+		}
+	}
+	Ok(())
 }
 
 impl Attachment {
@@ -214,20 +242,35 @@ impl Attachment {
 				return Err(ApiError::invalid_request("attachment name contains control characters"));
 			}
 		}
+		let staged = self.staged_path.is_some();
+		if staged {
+			validate_staged_path(self.staged_path.as_deref().expect("checked is_some"))?;
+		}
 		if self.data_base64.is_empty() {
+			// Pre-materialization staged reference: the host contract is
+			// to fill `data_base64` from the staging file before the
+			// engine consumes the prompt (journal then persists bytes).
+			if staged {
+				return Ok(());
+			}
 			return Err(ApiError::invalid_request("attachment data must not be empty"));
 		}
+		let cap = if staged {
+			MAX_STAGED_ATTACHMENT_BYTES
+		} else {
+			MAX_ATTACHMENT_BYTES
+		};
 		// Encoded-length pre-check bounds the decode allocation.
-		let max_encoded = MAX_ATTACHMENT_BYTES.div_ceil(3) * 4;
+		let max_encoded = cap.div_ceil(3) * 4;
 		if self.data_base64.len() > max_encoded {
 			return Err(ApiError::invalid_request(format!(
-				"attachment exceeds the {MAX_ATTACHMENT_BYTES}-byte size limit"
+				"attachment exceeds the {cap}-byte size limit"
 			)));
 		}
 		let decoded = decode_base64(&self.data_base64)?;
-		if decoded.len() > MAX_ATTACHMENT_BYTES {
+		if decoded.len() > cap {
 			return Err(ApiError::invalid_request(format!(
-				"attachment exceeds the {MAX_ATTACHMENT_BYTES}-byte size limit"
+				"attachment exceeds the {cap}-byte size limit"
 			)));
 		}
 		if self.kind == "file" && std::str::from_utf8(&decoded).is_err() {
@@ -2150,6 +2193,7 @@ mod tests {
 			mime:        "image/png".to_string(),
 			name:        Some("cat.png".to_string()),
 			data_base64: "aGVsbG8=".into(),
+			staged_path: None,
 		};
 		assert!(image.validate().is_ok());
 		assert_eq!(decode_base64("aGVsbG8=").expect("decode"), b"hello");
@@ -2168,6 +2212,7 @@ mod tests {
 			mime:        "text/plain".to_string(),
 			name:        Some("notes.txt".to_string()),
 			data_base64: "aGVsbG8=".into(),
+			staged_path: None,
 		};
 		assert!(text_file.validate().is_ok());
 		let binary_file = Attachment { data_base64: "/w==".into(), ..text_file.clone() };
@@ -2177,6 +2222,32 @@ mod tests {
 			..image.clone()
 		};
 		assert!(oversize.validate().is_err());
+
+		// Staged references: pre-materialization (empty data) is valid,
+		// traversal/absolute paths reject, and the staged cap (16 MiB)
+		// replaces the inline 2 MiB cap once bytes are materialized.
+		let staged_empty = Attachment {
+			data_base64: "".into(),
+			staged_path: Some("att-1.png".to_string()),
+			..image.clone()
+		};
+		assert!(staged_empty.validate().is_ok());
+		for bad_path in ["../x.png", "/abs/x.png", "a//b.png", "a\\b.png", "a/./b.png", ""] {
+			let bad = Attachment {
+				data_base64: "".into(),
+				staged_path: Some(bad_path.to_string()),
+				..image.clone()
+			};
+			assert!(bad.validate().is_err(), "path {bad_path:?} must reject");
+		}
+		let staged_big = Attachment {
+			data_base64: "A".repeat(3 * 1024 * 1024 / 3 * 4).into(),
+			staged_path: Some("att-big.png".to_string()),
+			..image.clone()
+		};
+		assert!(staged_big.validate().is_ok(), "3 MiB decoded fits the staged cap");
+		let inline_big = Attachment { staged_path: None, ..staged_big.clone() };
+		assert!(inline_big.validate().is_err(), "same bytes exceed the inline cap");
 	}
 
 	#[test]
@@ -2256,6 +2327,7 @@ mod tests {
 			mime:        "image/png".to_string(),
 			name:        Some("tiny.png".to_string()),
 			data_base64: "aGVsbG8=".into(),
+			staged_path: None,
 		};
 		let mut snapshot = snapshot_with_timeline(vec![message_item("hello", vec![attachment])]);
 		let before = serde_json::to_string(&snapshot).expect("encode");
@@ -2270,6 +2342,7 @@ mod tests {
 			mime:        "image/png".to_string(),
 			name:        Some("big.png".to_string()),
 			data_base64: "A".repeat(2 * 1024 * 1024).into(),
+			staged_path: None,
 		};
 		let tool_content = "x".repeat(600 * 1024);
 		let mut snapshot = snapshot_with_timeline(vec![
@@ -2323,12 +2396,14 @@ mod tests {
 			mime:        "image/png".to_string(),
 			name:        None,
 			data_base64: "A".repeat(400 * 1024).into(),
+			staged_path: None,
 		};
 		let small = Attachment {
 			kind:        "file".to_string(),
 			mime:        "text/plain".to_string(),
 			name:        Some("small.txt".to_string()),
 			data_base64: "aGVsbG8=".into(),
+			staged_path: None,
 		};
 		let mut snapshot = snapshot_with_timeline(vec![message_item("hi", vec![largest, small])]);
 		snapshot.elide_to_parcel_budget();

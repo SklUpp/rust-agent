@@ -4614,6 +4614,7 @@ async fn open_and_fork_snapshots_elide_oversized_attachment_payloads() {
 						mime:        "image/png".to_string(),
 						name:        Some("big.png".to_string()),
 						data_base64: "A".repeat(2 * 1024 * 1024).into(),
+						staged_path: None,
 					}],
 				},
 			},

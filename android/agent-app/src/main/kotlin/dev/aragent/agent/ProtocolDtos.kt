@@ -16,7 +16,13 @@ data class Attachment(
     val kind: String,
     val mime: String,
     val name: String? = null,
-    @SerialName("data_base64") val dataBase64: String = ""
+    @SerialName("data_base64") val dataBase64: String = "",
+    // Host staging reference (relative path inside the host-private
+    // staging dir). The host materializes the bytes into `data_base64`
+    // before the engine validates/journals, so replay never needs the
+    // staging file; the decoded cap then follows
+    // [`MAX_STAGED_ATTACHMENT_BYTES`]. Absent on inline attachments.
+    @SerialName("staged_path") val stagedPath: String? = null
 )
 
 @Serializable

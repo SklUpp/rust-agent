@@ -1842,12 +1842,14 @@ mod tests {
 			mime:        "image/png".to_string(),
 			name:        Some("cat.png".to_string()),
 			data_base64: "aGVsbG8=".into(),
+			staged_path: None,
 		};
 		let file = Attachment {
 			kind:        "file".to_string(),
 			mime:        "text/plain".to_string(),
 			name:        Some("notes.txt".to_string()),
 			data_base64: "aGVsbG8=".into(),
+			staged_path: None,
 		};
 		let mut message = Message::user_with_attachments("look", vec![image.clone(), file]);
 		let decode_cache = DecodedAttachmentCache::default();
@@ -1880,6 +1882,7 @@ mod tests {
 			mime:        "text/plain".to_string(),
 			name:        Some("notes.txt".to_string()),
 			data_base64: "aGVsbG8=".into(),
+			staged_path: None,
 		};
 		let message = Message::user_with_attachments("look", vec![file]);
 		let first = wire_message(&message, false, &cache);
@@ -1894,6 +1897,7 @@ mod tests {
 			mime:        "text/plain".to_string(),
 			name:        None,
 			data_base64: "!!!not-base64!!!".into(),
+			staged_path: None,
 		};
 		let message = Message::user_with_attachments("look", vec![bad]);
 		let rendered = wire_message(&message, false, &cache);
@@ -2286,6 +2290,7 @@ mod tests {
 					mime:        "image/png".to_string(),
 					name:        None,
 					data_base64: "aGVsbG8=".into(),
+					staged_path: None,
 				},
 			])]),
 			first_user_override: None,

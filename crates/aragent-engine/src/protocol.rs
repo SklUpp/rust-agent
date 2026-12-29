@@ -246,17 +246,19 @@ pub struct SessionResult {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionLimits {
-	pub max_attachments:           usize,
-	pub max_attachment_bytes:      usize,
-	pub max_attachment_name_chars: usize,
+	pub max_attachments:             usize,
+	pub max_attachment_bytes:        usize,
+	pub max_attachment_name_chars:   usize,
+	pub max_staged_attachment_bytes: usize,
 }
 
 impl SessionLimits {
 	pub fn current() -> Self {
 		Self {
-			max_attachments:           crate::domain::MAX_ATTACHMENTS,
-			max_attachment_bytes:      crate::domain::MAX_ATTACHMENT_BYTES,
-			max_attachment_name_chars: crate::domain::MAX_ATTACHMENT_NAME_CHARS,
+			max_attachments:             crate::domain::MAX_ATTACHMENTS,
+			max_attachment_bytes:        crate::domain::MAX_ATTACHMENT_BYTES,
+			max_attachment_name_chars:   crate::domain::MAX_ATTACHMENT_NAME_CHARS,
+			max_staged_attachment_bytes: crate::domain::MAX_STAGED_ATTACHMENT_BYTES,
 		}
 	}
 }
