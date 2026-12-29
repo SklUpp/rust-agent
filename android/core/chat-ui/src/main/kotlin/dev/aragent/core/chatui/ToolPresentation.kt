@@ -311,8 +311,8 @@ internal fun xdDeviceDisplayName(device: XdDevice): String = when (device) {
 internal fun isDefaultEvalLanguage(language: String?): Boolean =
     language?.trim()?.lowercase() in setOf("py", "python")
 
-/** Compact line-count label (`13L`). */
-internal fun lineCountLabel(count: Int): String = "${count}L"
+/** Compact line-count label (`13`). */
+internal fun lineCountLabel(count: Int): String = count.toString()
 
 /** Copy-output noise filter: drops a leading `ok` line and the
  *  leading `Note:` notice block (engine notices before real content),

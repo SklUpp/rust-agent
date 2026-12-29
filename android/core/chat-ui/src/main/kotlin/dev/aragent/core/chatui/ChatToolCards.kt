@@ -841,11 +841,7 @@ private fun FullTextDialog(
                     Icon(
                         imageVector = AragentIcons.Outlined.WrapText,
                         contentDescription = stringResource(R.string.diff_wrap_toggle),
-                        tint = if (wrap) {
-                            LocalStatusColors.current.warning
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                     )
                 }
@@ -2495,12 +2491,15 @@ fun ToolExecutionCard(
                                 ) {
                                     filePathIcon(line)
                                     Text(
-                                        text = if (length != null) "$line ${lineCountLabel(length)}" else line,
+                                        text = line,
                                         style = AragentMono.label,
                                         color = MaterialTheme.colorScheme.onSurface,
                                         softWrap = true,
                                         modifier = Modifier.weight(1f),
                                     )
+                                    if (length != null) {
+                                        AragentPill(text = lineCountLabel(length))
+                                    }
                                 }
                             }
                             readErrorLines.forEach { line ->
@@ -2798,14 +2797,7 @@ fun ToolExecutionCard(
                                 maxLines = 1,
                             )
                             if (writeLineCount > 0) {
-                                Text(
-                                    text = lineCountLabel(writeLineCount),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Clip,
-                                    maxLines = 1,
-                                )
+                                AragentPill(text = lineCountLabel(writeLineCount))
                             }
                         }
                     }
@@ -3006,11 +2998,7 @@ fun ToolExecutionCard(
                         Icon(
                             imageVector = AragentIcons.Outlined.WrapText,
                             contentDescription = stringResource(R.string.diff_wrap_toggle),
-                            tint = if (diffWrap) {
-                                LocalStatusColors.current.warning
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                         )
                     }

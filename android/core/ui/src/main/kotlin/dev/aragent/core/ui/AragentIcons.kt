@@ -1580,15 +1580,18 @@ object AragentIcons {
         val WrapText: ImageVector by lazy {
             aragentStrokeIcon("Outlined.WrapText") {
                 moveTo(3.0f, 5.0f)
-                horizontalLineToRelative(18.0f)
-                moveTo(3.0f, 11.0f)
+                horizontalLineToRelative(13.0f)
+                moveTo(3.0f, 9.5f)
+                horizontalLineToRelative(7.0f)
+                curveToRelative(0.0f, 2.5f, 2.0f, 4.5f, 4.5f, 4.5f)
+                horizontalLineToRelative(2.5f)
+                moveTo(3.0f, 14.0f)
+                horizontalLineToRelative(13.0f)
+                moveTo(14.0f, 17.0f)
+                lineToRelative(3.5f, 3.0f)
+                lineToRelative(3.5f, -3.0f)
+                moveTo(3.0f, 20.0f)
                 horizontalLineToRelative(10.0f)
-                curveToRelative(3.0f, 0.0f, 4.0f, 1.0f, 4.0f, 3.0f)
-                curveToRelative(0.0f, 2.0f, -1.0f, 3.0f, -4.0f, 3.0f)
-                horizontalLineToRelative(-6.0f)
-                lineToRelative(4.0f, -3.0f)
-                moveTo(3.0f, 19.0f)
-                horizontalLineToRelative(18.0f)
             }
         }
 
