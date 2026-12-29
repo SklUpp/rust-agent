@@ -30,6 +30,7 @@ pub use skills::{
 pub(crate) mod policy;
 pub(crate) mod ports;
 pub mod protocol;
+pub(crate) mod queue;
 pub(crate) mod todo;
 pub(crate) mod tools;
 pub(crate) mod turn_loop;

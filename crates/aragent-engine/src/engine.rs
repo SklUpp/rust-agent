@@ -133,7 +133,7 @@ impl EngineConfig {
 	}
 }
 
-type CancelSlot = Arc<Mutex<Option<watch::Sender<bool>>>>;
+pub(crate) type CancelSlot = Arc<Mutex<Option<watch::Sender<bool>>>>;
 
 const SHUTDOWN_TURN_GRACE: Duration = Duration::from_secs(1);
 
@@ -183,7 +183,7 @@ fn signal_cancel(cancel_slot: &CancelSlot) {
 /// by whichever loop currently owns the actor, never disturbing
 /// the turn, queue, journal, or cancel state.
 #[derive(Debug, Clone)]
-struct SessionStatusView {
+pub(crate) struct SessionStatusView {
 	running: bool,
 	turn_id: Option<String>,
 }
@@ -207,202 +207,11 @@ async fn status_view_with_timeout(
 	tokio::time::timeout(timeout, probe).await.ok().flatten()
 }
 
-enum ActorCommand {
-	Prompt { input: TurnPromptInput, reply: oneshot::Sender<Result<(String, Option<u64>)>> },
-	Rename { title: String, reply: oneshot::Sender<Result<()>> },
-	QueueList { reply: oneshot::Sender<Vec<QueuedPromptView>> },
-	QueueDrop { prompt_id: String, reply: oneshot::Sender<bool> },
-	Status { reply: oneshot::Sender<SessionStatusView> },
-	Rewind { seq: u64, reply: oneshot::Sender<Result<String>> },
-	Shutdown { reply: oneshot::Sender<()> },
-}
-
-/// Wire view of one queued prompt (`queue.list`): the pre-generated
-/// follow-up turn id — a steer absorbed mid-turn is journaled under the
-/// running turn instead, so `turn_id` here is delivery-pending, not final.
-#[derive(Debug, Clone)]
-struct QueuedPromptView {
-	prompt_id:   String,
-	text:        String,
-	turn_id:     String,
-	attachments: Vec<crate::domain::Attachment>,
-}
-
-fn snapshot_queue(
-	queue: &Mutex<std::collections::VecDeque<QueuedPrompt>>,
-) -> Vec<QueuedPromptView> {
-	queue
-		.lock()
-		.unwrap_or_else(std::sync::PoisonError::into_inner)
-		.iter()
-		.map(|queued| QueuedPromptView {
-			prompt_id:   queued.input.prompt_id.clone(),
-			text:        queued.input.text.clone(),
-			turn_id:     queued.turn_id.clone(),
-			attachments: queued.input.attachments.clone(),
-		})
-		.collect()
-}
-
-/// Removes the queued prompt with `prompt_id`, if still queued, and drops
-/// its seq-None idempotency record (from `shared` when given — the
-/// mid-turn steer map — and from `own` when given) so the prompt_id is
-/// retryable. FIFO of the others is preserved. Returns whether a queued
-/// prompt was removed; journaled/absorbed prompts never match because
-/// absorption removes them from the queue (a steer already drained into
-/// `absorb_steers`' local batch is likewise missed and journals normally).
-fn drop_queued(queue: &Mutex<std::collections::VecDeque<QueuedPrompt>>, prompt_id: &str) -> bool {
-	let mut locked = queue
-		.lock()
-		.unwrap_or_else(std::sync::PoisonError::into_inner);
-	let Some(position) = locked.iter().position(|q| q.input.prompt_id == prompt_id) else {
-		return false;
-	};
-	locked.remove(position);
-	true
-}
-
-/// Enqueues a newly submitted steer/follow-up unless the queue is at
-/// [`MAX_PENDING_FOLLOWUPS`]. Returns `false` when the newest prompt
-/// must be dropped; the caller then rejects it and records no
-/// idempotency record, so its `prompt_id` stays retryable (mirrors
-/// `drop_queued` semantics). `absorb_steers`' `push_front` requeue is
-/// restoration of already-accepted prompts (drained batch ≤ cap, plus
-/// arrivals during the drain ≤ cap), not a new submission, and is
-/// intentionally not routed through this cap.
-fn try_enqueue_followup(
-	queue: &Mutex<std::collections::VecDeque<QueuedPrompt>>,
-	queued: QueuedPrompt,
-) -> bool {
-	let mut locked = queue
-		.lock()
-		.unwrap_or_else(std::sync::PoisonError::into_inner);
-	if locked.len() >= MAX_PENDING_FOLLOWUPS {
-		return false;
-	}
-	locked.push_back(queued);
-	true
-}
-
-fn followup_queue_full_error() -> ApiError {
-	ApiError::invalid_request(format!(
-		"pending follow-up queue is full (max {MAX_PENDING_FOLLOWUPS}); prompt not queued, retry \
-		 later"
-	))
-}
-
-fn drop_seq_none_record(records: &Mutex<HashMap<String, PromptRecord>>, prompt_id: &str) {
-	let mut locked = records
-		.lock()
-		.unwrap_or_else(std::sync::PoisonError::into_inner);
-	if locked
-		.get(prompt_id)
-		.is_some_and(|record| record.seq.is_none())
-	{
-		locked.remove(prompt_id);
-	}
-}
-
-enum TurnInterrupt {
-	Finished(Result<()>),
-	Shutdown,
-	/// A rewind arrived mid-turn: the turn was cancelled and wound down;
-	/// applying the truncation is the caller's job (it owns `&mut self`
-	/// after the turn future is dropped).
-	Rewind {
-		seq:   u64,
-		reply: oneshot::Sender<Result<String>>,
-	},
-}
-
-struct TurnPromptInput {
-	prompt_id:         String,
-	text:              String,
-	model:             String,
-	attachments:       Vec<crate::domain::Attachment>,
-	thinking_level:    Option<String>,
-	max_output_tokens: Option<u64>,
-}
-
-/// A prompt accepted while a turn is running (steer) or while an idle
-/// follow-up is already pending: journaled only when delivered — steered
-/// into the running turn at the next model-call boundary (after the
-/// current tool batch; OMP TS `agent-loop.ts:1449-1458,1478-1483` folds
-/// steering into the same run, and `agent-session.ts:5758-5770` routes a
-/// streaming prompt with `streamingBehavior: "steer"` there), or drained
-/// as its own follow-up turn after the current turn if cancel/failure/
-/// max-steps ends the turn first. Session-local until journaled: lost on
-/// shutdown, kept across cancel. `turn_id` is the pre-generated follow-up
-/// turn id, used only on that fallback path; a steer absorbed mid-turn is
-/// journaled under the running turn's id instead.
-struct QueuedPrompt {
-	input:   TurnPromptInput,
-	turn_id: String,
-}
-
-// PromptRecord is defined in ports.rs next to the fold that rebuilds it.
-
-struct ActiveSession {
-	session_id:  String,
-	tx:          mpsc::Sender<ActorCommand>,
-	join:        tokio::task::JoinHandle<()>,
-	cancel_slot: CancelSlot,
-}
-
-/// Journal-seq tracking for rewind validation, behind a shared
-/// handle so the mid-turn command loop can validate a rewind
-/// target while the turn future holds `&mut self` (cloned before
-/// the turn is created, like `pending_followups`).
-#[derive(Default)]
-struct RewindTracker {
-	/// Seqs of every user message in the journal (survives
-	/// compaction folds that drop `history` rows).
-	user_seqs:        HashSet<u64>,
-	/// Highest journal seq seen (every appended event, incl.
-	/// non-message kinds): distinguishes "not found" from
-	/// "not a user message" rewind targets.
-	last_journal_seq: u64,
-}
-
-impl RewindTracker {
-	fn record(&mut self, event: &JournalEvent) {
-		self.last_journal_seq = self.last_journal_seq.max(event.seq);
-		if matches!(event.kind, EventKind::UserMessage { .. }) {
-			self.user_seqs.insert(event.seq);
-		}
-	}
-
-	fn rebuild(&mut self, events: &[JournalEvent]) {
-		self.user_seqs = events
-			.iter()
-			.filter_map(|event| match &event.kind {
-				EventKind::UserMessage { .. } => Some(event.seq),
-				_ => None,
-			})
-			.collect();
-		self.last_journal_seq = events.last().map_or(0, |event| event.seq);
-	}
-
-	/// Validates a rewind target against the tracked journal seqs:
-	/// a mid-turn rewind must reject an invalid seq before cancelling
-	/// the running turn. Mirrors the `rewind_target` messages;
-	/// `truncate_before` remains the authoritative check at apply time.
-	fn validate(&self, seq: u64) -> Result<()> {
-		if seq != 0 && self.user_seqs.contains(&seq) {
-			return Ok(());
-		}
-		if seq != 0 && seq <= self.last_journal_seq {
-			return Err(ApiError::new(
-				ErrorCode::InvalidRequest,
-				format!("seq {seq} is not a user message; rewind targets a user message"),
-			));
-		}
-		Err(ApiError::new(
-			ErrorCode::InvalidRequest,
-			format!("seq {seq} not found in session journal (last seq {})", self.last_journal_seq),
-		))
-	}
-}
+pub(crate) use crate::queue::{
+	ActiveSession, ActorCommand, QueuedPrompt, QueuedPromptView, RewindTracker, TurnInterrupt,
+	TurnPromptInput, drop_queued, drop_seq_none_record, followup_queue_full_error, snapshot_queue,
+	try_enqueue_followup,
+};
 
 /// One active session actor. It is the only owner of the writable journal
 /// writer, so switching or deleting a session deterministically releases the
