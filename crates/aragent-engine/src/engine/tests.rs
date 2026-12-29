@@ -5,6 +5,10 @@ use serde_json::json;
 use super::*;
 use crate::ports::{AstGrepOutput, GlobOutput, GrepOutput};
 
+/// 2024-01-15T23:59:59Z: one second before UTC midnight, so the date
+/// reminder's rollover immunity is pinned by tests.
+const TEST_SESSION_CREATED_AT: u64 = 1_705_363_199_000;
+
 #[test]
 fn followup_queue_cap_drops_newest_beyond_eight() {
 	assert_eq!(MAX_PENDING_FOLLOWUPS, 8);
@@ -1184,6 +1188,7 @@ fn batch_a_actor(
 ) -> SessionActor {
 	SessionActor::new(
 		"s-batch-a".to_string(),
+		TEST_SESSION_CREATED_AT,
 		Box::new(MemoryWriter { events: Arc::new(Mutex::new(Vec::new())), seq: 0 }),
 		Vec::new(),
 		HashMap::new(),
@@ -1705,6 +1710,7 @@ async fn rewind_clears_staging_store_and_hashline_registers() {
 	let events = Arc::new(Mutex::new(Vec::new()));
 	let mut actor = SessionActor::new(
 		"s-rewind-staging".to_string(),
+		TEST_SESSION_CREATED_AT,
 		Box::new(MemoryWriter { events: Arc::clone(&events), seq: 0 }),
 		Vec::new(),
 		HashMap::new(),
@@ -5355,6 +5361,7 @@ fn test_actor_with_external(
 	}
 	SessionActor::new(
 		"s-test".to_string(),
+		TEST_SESSION_CREATED_AT,
 		Box::new(MemoryWriter { events: Arc::new(Mutex::new(Vec::new())), seq: 0 }),
 		Vec::new(),
 		HashMap::new(),
@@ -5579,6 +5586,7 @@ async fn compaction_at_threshold_journals_once_and_keeps_tail() {
 	];
 	let mut actor = SessionActor::new(
 		"s-test".to_string(),
+		TEST_SESSION_CREATED_AT,
 		Box::new(MemoryWriter { events: Arc::clone(&writer_events), seq: 10 }),
 		history_entries(history, &[1, 2, 3, 4, 5, 6]),
 		HashMap::new(),
@@ -5665,6 +5673,7 @@ async fn compaction_empty_summary_journals_billed_usage_only() {
 	];
 	let mut actor = SessionActor::new(
 		"s-test".to_string(),
+		TEST_SESSION_CREATED_AT,
 		Box::new(MemoryWriter { events: Arc::clone(&writer_events), seq: 10 }),
 		history_entries(history, &[1, 2, 3, 4, 5, 6]),
 		HashMap::new(),
@@ -5756,10 +5765,15 @@ async fn context_blocks_include_rules_agents_append_in_order() {
 		"",
 	)
 	.await;
-	assert_eq!(blocks.len(), 1, "blank base prompt yields workspace block only: {blocks:?}");
+	assert_eq!(
+		blocks.len(),
+		2,
+		"blank base prompt yields stable workspace + volatile model: {blocks:?}"
+	);
 	let block = &blocks[0];
 	assert!(block.contains("- workspace: test"), "workspace line: {block}");
-	assert!(block.contains("- Model: m1"), "model line: {block}");
+	assert!(!block.contains("- Model:"), "model line moved to volatile band: {block}");
+	assert_eq!(blocks[1], "- Model: m1");
 	let rules_at = block.find("rules-body-shared").expect("rules present");
 	let plain_at = block.find("plain-more").expect("plain agents present");
 	let append_at = block.find("append-body").expect("append present");
@@ -5787,7 +5801,10 @@ async fn context_blocks_truncate_oversize_file() {
 		"",
 	)
 	.await;
-	let block = blocks.last().expect("workspace block");
+	let block = blocks
+		.iter()
+		.find(|block| block.contains("## Workspace"))
+		.expect("workspace block");
 	assert!(block.contains("[...truncated]"), "oversize file truncated: {block:.80}");
 }
 
@@ -5815,7 +5832,10 @@ async fn context_blocks_include_external_user_and_ancestor_files_in_depth_order(
 		"",
 	)
 	.await;
-	let block = blocks.last().expect("workspace block");
+	let block = blocks
+		.iter()
+		.find(|block| block.contains("## Workspace"))
+		.expect("workspace block");
 	let user_at = block.find("user-rules").expect("user file present");
 	let near_at = block.find("near-para").expect("near ancestor present");
 	let root_at = block.find("root-more").expect("root file present");
@@ -5849,7 +5869,10 @@ async fn context_blocks_caps_keep_most_authoritative_tail() {
 		"",
 	)
 	.await;
-	let block = blocks.last().expect("workspace block");
+	let block = blocks
+		.iter()
+		.find(|block| block.contains("## Workspace"))
+		.expect("workspace block");
 	assert_eq!(block.matches("<file path=").count(), MAX_CONTEXT_FILES, "file cap: {block}");
 	assert!(block.contains("ext-body-9"), "nearest external kept: {block}");
 	assert!(block.contains("root-body"), "root file kept over externals: {block}");
@@ -5859,8 +5882,12 @@ async fn context_blocks_caps_keep_most_authoritative_tail() {
 #[test]
 fn date_cwd_prefix_touches_first_user_copy_only() {
 	let mut history = vec![Message::system("s"), Message::user("hello"), Message::user("again")];
-	prepend_date_cwd(&mut history, "ws");
-	assert!(history[1].text.starts_with("Date (UTC): "), "prefix: {}", history[1].text);
+	prepend_date_cwd(&mut history, "ws", TEST_SESSION_CREATED_AT);
+	assert!(
+		history[1].text.starts_with("Date (UTC): 2024-01-15\n"),
+		"exact session date prefix: {}",
+		history[1].text
+	);
 	assert!(history[1].text.contains("\nWorkspace: ws\n\n"), "workspace line: {}", history[1].text);
 	assert!(history[1].text.ends_with("hello"));
 	assert_eq!(history[2].text, "again");
@@ -8147,6 +8174,7 @@ fn compaction_test_actor(
 	];
 	SessionActor::new(
 		"s-test".to_string(),
+		TEST_SESSION_CREATED_AT,
 		Box::new(MemoryWriter { events: writer_events, seq: 10 }),
 		history_entries(history, &[1, 2, 3, 4, 5, 6]),
 		HashMap::new(),

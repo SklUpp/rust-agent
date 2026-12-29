@@ -8,6 +8,7 @@ use std::{
 use tokio::sync::{mpsc, watch};
 
 use crate::{
+	context_build::LatchedBands,
 	domain::{
 		AgentEvent, ApiError, AssistantMessageData, ContextUsage, EventKind, HistoryEntry,
 		JournalEvent, Message, MessageRole, ModelUsage, Result, ToolCall, ToolResultData,
@@ -137,6 +138,10 @@ impl TurnAccumulator {
 /// sidecar lock.
 pub(crate) struct SessionActor {
 	pub(crate) session_id: String,
+	/// Journal header timestamp (`SessionHeader.created_at`): seeds the
+	/// first-user date reminder so the rendered context stays stable
+	/// across `00:00 UTC` for the session's lifetime.
+	pub(crate) session_created_at: u64,
 	pub(crate) writer: Box<dyn SessionWriter>,
 	/// Stored history entries: message plus journal seq and linear
 	/// `parent_seq` chain in one row (maintained by the single
@@ -238,6 +243,9 @@ pub(crate) struct SessionActor {
 	pub(crate) hashline_registers: Arc<Mutex<std::collections::BTreeMap<String, Vec<String>>>>,
 	pub(crate) sink: Arc<dyn EventSink>,
 	pub(crate) config: EngineConfig,
+	/// Latched context bands (Frozen/Stable immutable for the session,
+	/// Dynamic refreshed only at compaction/rewind, Volatile per turn).
+	pub(crate) latched_bands: Option<Arc<LatchedBands>>,
 	/// In-memory todo phases (crates/pi-agent/src/tools/todo.rs state machine,
 	/// adapted): restored from durable todo tool results on open
 	/// (`ports::todo_phases_from_events`), then kept in memory.
@@ -265,6 +273,7 @@ pub(crate) struct SessionActor {
 impl SessionActor {
 	pub(crate) fn new(
 		session_id: String,
+		session_created_at: u64,
 		writer: Box<dyn SessionWriter>,
 		history: Vec<HistoryEntry>,
 		prompt_records: HashMap<String, PromptRecord>,
@@ -300,6 +309,7 @@ impl SessionActor {
 		}));
 		Self {
 			session_id,
+			session_created_at,
 			writer,
 			history,
 			history_clean: true,
@@ -338,6 +348,7 @@ impl SessionActor {
 			hashline_registers: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
 			sink,
 			config,
+			latched_bands: None,
 			rewind_tracker,
 			cancel_slot,
 			pending_followups: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
@@ -638,6 +649,9 @@ impl SessionActor {
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.clear();
 		self.snapshots.clear();
+		// Rewind is a Dynamic-band boundary: re-read the memory index
+		// without touching the latched Frozen/Stable bands.
+		self.refresh_latched_dynamic().await;
 		Self::restore_rewind_checkpoint(&*self.git, &self.session_id, seq).await;
 		self.emit(AgentEvent::SessionRewound {
 			session_id: self.session_id.clone(),
@@ -1114,6 +1128,11 @@ impl SessionActor {
 	) -> Result<JournalEvent> {
 		let event = self.writer.append(kind).await?;
 		self.apply_history(&event);
+		if matches!(&event.kind, EventKind::ContextCompacted { .. }) {
+			// Compaction is a Dynamic-band boundary: refresh only the
+			// memory section, keeping Frozen/Stable latched.
+			self.refresh_latched_dynamic().await;
+		}
 		self.record_turn_accounting(&event);
 		let context = match &event.kind {
 			EventKind::AssistantMessage { data, .. } => match &context_usage {
@@ -1494,6 +1513,65 @@ impl SessionActor {
 			.map(|_| ())
 	}
 
+	/// Returns the latched system blocks for this turn, building and
+	/// latching the four bands on first use. Later turns reuse
+	/// Frozen/Stable; only Dynamic (compaction/rewind boundary) and the
+	/// per-turn Volatile model line move.
+	async fn turn_context_blocks(&mut self, model: &str, cancel: &CancelSignal) -> Vec<String> {
+		if self.latched_bands.is_none() {
+			let skills_index = self
+				.skills
+				.read()
+				.map_or_else(|_| String::new(), |snapshot| snapshot.render_index());
+			// Reviewer F3: bounded memory index (empty when no store/fails).
+			let memory_root = self.workspace.root().map(std::path::Path::to_path_buf);
+			let memory_index = self
+				.memory
+				.index(memory_root.as_deref(), cancel.clone())
+				.await
+				.unwrap_or_default();
+			let bands = Self::build_bands(
+				Arc::clone(&self.workspace),
+				&self.config,
+				&self.workspace_name,
+				model,
+				cancel,
+				&skills_index,
+				&memory_index,
+			)
+			.await;
+			self.latched_bands = Some(Arc::new(LatchedBands::new(bands)));
+		} else if let Some(latched) = self.latched_bands.as_mut() {
+			Arc::make_mut(latched).refresh_volatile(model);
+		}
+		self.latched_context_blocks()
+	}
+
+	fn latched_context_blocks(&self) -> Vec<String> {
+		self
+			.latched_bands
+			.as_ref()
+			.map_or_else(Vec::new, |latched| latched.set.clone().into_blocks())
+	}
+
+	/// Refreshes only the Dynamic band after a compaction/rewind
+	/// boundary; Frozen/Stable stay latched for the session.
+	async fn refresh_latched_dynamic(&mut self) {
+		if self.latched_bands.is_none() {
+			return;
+		}
+		let memory_root = self.workspace.root().map(std::path::Path::to_path_buf);
+		let (_cancel_tx, cancel) = tokio::sync::watch::channel(false);
+		let memory_index = self
+			.memory
+			.index(memory_root.as_deref(), cancel)
+			.await
+			.unwrap_or_default();
+		if let Some(latched) = self.latched_bands.as_mut() {
+			Arc::make_mut(latched).refresh_dynamic(&memory_index);
+		}
+	}
+
 	pub(crate) async fn run_turn(
 		&mut self,
 		input: &TurnPromptInput,
@@ -1517,32 +1595,12 @@ impl SessionActor {
 			turn_id,
 			model: &input.model,
 		});
-		// The initial context blocks are built from `input.model`: the
+		// The initial context bands are built from `input.model`: the
 		// per-step `before_model_call` hook below can revise the model
 		// for the request and its journaling, never retroactively for
-		// these blocks.
-		let skills_index = self
-			.skills
-			.read()
-			.map_or_else(|_| String::new(), |snapshot| snapshot.render_index());
-		// Reviewer F3: bounded memory index (empty when no store/fails).
-		let memory_root = self.workspace.root().map(std::path::Path::to_path_buf);
-		let memory_index = self
-			.memory
-			.index(memory_root.as_deref(), cancel.clone())
-			.await
-			.unwrap_or_default();
-		let context_blocks = Self::build_context_blocks(
-			Arc::clone(&self.workspace),
-			&self.config,
-			&self.workspace_name,
-			&input.model,
-			&cancel,
-			&skills_index,
-			&memory_index,
-		)
-		.await;
-		let system_tokens: u64 = context_blocks
+		// these bands.
+		let mut context_blocks = self.turn_context_blocks(&input.model, &cancel).await;
+		let mut system_tokens: u64 = context_blocks
 			.iter()
 			.map(|block| u64::try_from(block.len() / 4).unwrap_or(u64::MAX))
 			.sum();
@@ -1565,6 +1623,14 @@ impl SessionActor {
 			{
 				return result;
 			}
+			// A compaction at the boundary refreshes the latched Dynamic
+			// band (memory index); re-derive the rendered blocks without
+			// rebuilding Frozen/Stable.
+			context_blocks = self.latched_context_blocks();
+			system_tokens = context_blocks
+				.iter()
+				.map(|block| u64::try_from(block.len() / 4).unwrap_or(u64::MAX))
+				.sum();
 			// Sanitize-once gate (see `build_model_request`): re-sanitize
 			// in place only after a dirtying append, before this step's
 			// request syncs its shared history snapshot.

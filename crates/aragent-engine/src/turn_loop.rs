@@ -544,7 +544,11 @@ impl SessionActor {
 		// from them as-is. The date/cwd reminder is unconditional (OMP
 		// `date-cwd-reminder.ts` behavior via `prepended_first_user`).
 		self.sync_history_messages();
-		let first_user_override = prepended_first_user(&self.history_messages, &self.workspace_name);
+		let first_user_override = prepended_first_user(
+			&self.history_messages,
+			&self.workspace_name,
+			self.session_created_at,
+		);
 		// Latched roster: rebuilt only when the model changes, so
 		// steps share one `Arc` instead of re-serializing schemas.
 		let (tools, fingerprint) = match &self.roster_latch {
