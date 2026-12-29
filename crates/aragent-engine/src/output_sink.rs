@@ -70,20 +70,26 @@ fn utf16_bytes(text: &str) -> usize {
 	text.encode_utf16().count() * 2
 }
 
-fn clamp_line(line: &str, max_line_bytes: usize) -> String {
+/// Marker appended to a line clamped to `max_line_bytes`.
+const LINE_TRUNCATED_MARKER: &str = "… [line truncated]";
+
+fn clamp_line(line: &str, max_line_bytes: usize) -> (String, bool) {
 	if line.len() <= max_line_bytes {
-		line.to_string()
+		(line.to_string(), false)
 	} else {
-		line[..floor_char_boundary(line, max_line_bytes)].to_string()
+		let mut clamped = line[..floor_char_boundary(line, max_line_bytes)].to_string();
+		clamped.push_str(LINE_TRUNCATED_MARKER);
+		(clamped, true)
 	}
 }
 
 /// Pure bounding pass (no store I/O): fast path returns the text
 /// untouched when it fits both budgets without any line clamp;
-/// otherwise lines are clamped, then head/tail elided to the inline
-/// budget. `spill_allowed = false` suppresses the spill flag (the
-/// elided inline form is final) — artifact reads pass false so spill
-/// never recurses.
+/// otherwise lines are clamped (with a truncation marker), then
+/// head/tail elided to the inline budget. Any clamp or elision marks
+/// the output for spill when `spill_allowed`; `spill_allowed = false`
+/// suppresses the spill flag (the bounded inline form is final) —
+/// artifact reads pass false so spill never recurses.
 #[must_use]
 pub fn bound_output_text(text: &str, limits: &OutputLimits, spill_allowed: bool) -> BoundText {
 	let total_lines = text.lines().count();
@@ -99,18 +105,22 @@ pub fn bound_output_text(text: &str, limits: &OutputLimits, spill_allowed: bool)
 			total_lines,
 		};
 	}
+	let mut clamped_any = false;
 	let clamped: Vec<String> = text
 		.lines()
-		.map(|line| clamp_line(line, limits.max_line_bytes))
+		.map(|line| {
+			let (line, was_clamped) = clamp_line(line, limits.max_line_bytes);
+			clamped_any |= was_clamped;
+			line
+		})
 		.collect();
 	let clamped_text = clamped.join("\n");
-	let clamped_any = clamped_text.len() != text.len();
 	if clamped_text.len() <= limits.inline_max_bytes
 		&& utf16_bytes(&clamped_text) <= limits.transport_max_bytes
 	{
 		return BoundText {
 			inline: clamped_text,
-			needs_spill: false,
+			needs_spill: clamped_any && spill_allowed,
 			truncated: clamped_any,
 			total_lines,
 		};
@@ -132,11 +142,8 @@ pub fn bound_output_text(text: &str, limits: &OutputLimits, spill_allowed: bool)
 			break;
 		}
 	}
-	for line in clamped.iter().rev() {
-		if head
-			.last()
-			.is_some_and(|last| std::ptr::eq(*last, line.as_str()))
-		{
+	for (idx, line) in clamped.iter().enumerate().rev() {
+		if idx < head.len() {
 			break;
 		}
 		let cost = line.len() + 1;
@@ -145,9 +152,6 @@ pub fn bound_output_text(text: &str, limits: &OutputLimits, spill_allowed: bool)
 		}
 		tail.push(line);
 		tail_bytes += cost;
-		if tail.len() >= clamped.len().saturating_sub(head.len()) {
-			break;
-		}
 	}
 	tail.reverse();
 	let kept_lines = head.len() + tail.len();
@@ -180,10 +184,27 @@ pub fn bound_output_text(text: &str, limits: &OutputLimits, spill_allowed: bool)
 /// is never trimmed.
 fn fit_transport(inline: &str, suffix: &str, transport_max_bytes: usize) -> String {
 	let mut out = inline.to_string();
-	while !out.is_empty() && utf16_bytes(&out) + utf16_bytes(suffix) > transport_max_bytes {
+	let budget = transport_max_bytes.saturating_sub(utf16_bytes(suffix));
+	while !out.is_empty() && utf16_bytes(&out) > budget {
 		match out.rfind('\n') {
 			Some(pos) => out.truncate(pos),
-			None => break,
+			None => {
+				// No line break to trim: hard-truncate the single line
+				// on a char boundary within the remaining budget.
+				let mut used = 0usize;
+				let mut end = 0usize;
+				for (idx, ch) in out.char_indices() {
+					let width = ch.len_utf16() * 2;
+					if used + width > budget {
+						break;
+					}
+					used += width;
+					end = idx + ch.len_utf8();
+				}
+				let cut = floor_char_boundary(&out, end);
+				out.truncate(cut);
+				break;
+			},
 		}
 	}
 	out
@@ -298,9 +319,36 @@ mod tests {
 		let line = "é".repeat(600);
 		let limits = OutputLimits { inline_max_bytes: 50 * 1024, ..OutputLimits::default() };
 		let bound = bound_output_text(&line, &limits, true);
-		assert_eq!(bound.inline.chars().count(), 256);
-		assert!(!bound.needs_spill);
+		assert_eq!(bound.inline, format!("{}{LINE_TRUNCATED_MARKER}", "é".repeat(256)));
+		assert!(bound.needs_spill);
 		assert!(bound.truncated);
+		// spill_allowed=false keeps the clamped inline form without a spill flag.
+		let no_spill = bound_output_text(&line, &limits, false);
+		assert!(!no_spill.needs_spill);
+		assert_eq!(no_spill.inline, bound.inline);
+	}
+
+	#[test]
+	fn empty_lines_in_head_and_tail_do_not_truncate_tail() {
+		let limits = OutputLimits {
+			inline_max_bytes:    200,
+			max_line_bytes:      512,
+			transport_max_bytes: 384 * 1024,
+		};
+		let mut lines =
+			vec!["h".repeat(100), String::new(), "e".repeat(100), "mid".to_string(), String::new()];
+		lines.extend((5..=16).map(|i| format!("t{i}")));
+		let text = lines.join("\n");
+		let bound = bound_output_text(&text, &limits, true);
+		assert!(bound.needs_spill && bound.truncated);
+		// Head ends with an empty line; a later empty tail line must not
+		// stop the tail from including the lines before it.
+		assert!(
+			bound.inline.contains("\nmid\n\nt5"),
+			"empty tail line must keep tail lines: {}",
+			bound.inline
+		);
+		assert!(bound.inline.ends_with("t16"), "tail kept: {}", bound.inline);
 	}
 
 	#[test]
@@ -323,6 +371,38 @@ mod tests {
 		let no_spill = bound_output_text(&text, &limits, false);
 		assert!(!no_spill.needs_spill);
 		assert_eq!(no_spill.inline, bound.inline);
+	}
+
+	#[tokio::test]
+	async fn single_20kib_line_gets_marker_spill_ref_and_nonempty_tail() {
+		let store = FakeStore { puts: Mutex::new(Vec::new()) };
+		let line = "x".repeat(20 * 1024);
+		let (inline, truncated) =
+			bound_output(&line, &OutputLimits::default(), &store, "sess-20k", cancel(), true).await;
+		assert!(truncated);
+		assert!(inline.contains(LINE_TRUNCATED_MARKER), "line marker present");
+		let (clamped, tail) = inline
+			.split_once("\n[raw output:")
+			.expect("spill footer appended");
+		assert!(!clamped.is_empty(), "clamped line non-empty");
+		assert_eq!(clamped.len(), 512 + LINE_TRUNCATED_MARKER.len());
+		assert!(!tail.is_empty(), "footer tail non-empty");
+		assert!(tail.contains("artifact://7:raw:1-1]"), "spill ref: {tail}");
+		let puts = store.puts.lock().expect("puts");
+		assert_eq!(puts.len(), 1);
+		assert_eq!(puts[0].0, "sess-20k");
+		assert_eq!(puts[0].1, line.as_bytes(), "artifact holds the 20 KiB original");
+	}
+
+	#[test]
+	fn fit_transport_truncates_unbroken_line_on_char_boundary() {
+		let out = fit_transport(&"é".repeat(500), "", 101);
+		assert!(!out.is_empty());
+		assert!(out.is_char_boundary(out.len()));
+		assert!(out.len() <= 101 && utf16_bytes(&out) <= 101);
+
+		let out = fit_transport(&"x".repeat(500), "[foot]", 128);
+		assert!(utf16_bytes(&out) + utf16_bytes("[foot]") <= 128, "{}", out.len());
 	}
 
 	#[tokio::test]

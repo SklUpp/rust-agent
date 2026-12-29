@@ -213,6 +213,15 @@ impl Tool for SessionExportTool {
 				.session_search
 				.export(&session_id, format, ctx.cancel.clone())
 				.await?;
+			let (content, truncated) = crate::output_sink::bound_output(
+				&rendered,
+				&crate::output_sink::OutputLimits::from_budget(ctx.limits.max_output_bytes),
+				ctx.artifact_store.as_ref(),
+				&ctx.session_id,
+				ctx.cancel.clone(),
+				true,
+			)
+			.await;
 			let details = json!({
 				"session_id": session_id,
 				"format": match format {
@@ -220,7 +229,7 @@ impl Tool for SessionExportTool {
 					SessionExportFormat::Jsonl => "jsonl",
 				},
 			});
-			Ok(ToolExecution::success(rendered, false).with_details(Some(details)))
+			Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
 		})
 	}
 }
@@ -321,5 +330,148 @@ mod tests {
 			.await
 			.unwrap_err();
 		assert_eq!(export_err.code, crate::domain::ErrorCode::Unavailable);
+	}
+
+	struct LongExportPort {
+		rendered: String,
+	}
+
+	#[async_trait::async_trait]
+	impl SessionSearchPort for LongExportPort {
+		async fn search(
+			&self,
+			_query: &str,
+			_limit: usize,
+			_cancel: crate::ports::CancelSignal,
+		) -> Result<Vec<SessionHit>> {
+			Ok(Vec::new())
+		}
+
+		async fn export(
+			&self,
+			_session_id: &str,
+			_format: SessionExportFormat,
+			_cancel: crate::ports::CancelSignal,
+		) -> Result<String> {
+			Ok(self.rendered.clone())
+		}
+	}
+
+	struct StubFileSearch;
+
+	#[async_trait::async_trait]
+	impl crate::ports::FileSearch for StubFileSearch {
+		async fn list_files(
+			&self,
+			_pattern: Option<&str>,
+			_sub_path: Option<&str>,
+			_hidden: bool,
+			_gitignore: bool,
+			_limit: usize,
+			_cancel: crate::ports::CancelSignal,
+		) -> Result<crate::ports::GlobOutput> {
+			Ok(crate::ports::GlobOutput::default())
+		}
+
+		async fn grep_text(
+			&self,
+			_request: &crate::ports::GrepRequest,
+			_cancel: crate::ports::CancelSignal,
+		) -> Result<crate::ports::GrepOutput> {
+			Ok(crate::ports::GrepOutput::default())
+		}
+
+		async fn ast_grep_text(
+			&self,
+			_pat: &str,
+			_sub_path: Option<&str>,
+			_skip: usize,
+			_limit: usize,
+			_cancel: crate::ports::CancelSignal,
+		) -> Result<crate::ports::AstGrepOutput> {
+			Ok(crate::ports::AstGrepOutput::default())
+		}
+	}
+
+	struct FakeArtifactStore {
+		puts: std::sync::Mutex<Vec<(String, Vec<u8>)>>,
+	}
+
+	#[async_trait::async_trait]
+	impl crate::ports::ArtifactStore for FakeArtifactStore {
+		async fn put(
+			&self,
+			session_id: &str,
+			bytes: &[u8],
+			_meta: &crate::ports::ArtifactMeta,
+			_cancel: crate::ports::CancelSignal,
+		) -> Result<crate::ports::ArtifactRef> {
+			self
+				.puts
+				.lock()
+				.expect("puts")
+				.push((session_id.to_string(), bytes.to_vec()));
+			Ok(crate::ports::ArtifactRef {
+				id:           "7".to_string(),
+				size:         bytes.len() as u64,
+				content_type: "text/plain".to_string(),
+			})
+		}
+
+		async fn resolve(
+			&self,
+			_session_id: &str,
+			_id: &str,
+		) -> Result<crate::ports::ResolvedArtifact> {
+			Err(ApiError::internal("unused"))
+		}
+
+		async fn read_ranges(
+			&self,
+			_session_id: &str,
+			_id: &str,
+			_ranges: &[crate::ports::LineRange],
+			_raw: bool,
+			_cancel: crate::ports::CancelSignal,
+		) -> Result<crate::ports::ReadRangesResult> {
+			Err(ApiError::internal("unused"))
+		}
+	}
+
+	#[tokio::test]
+	async fn export_over_budget_is_bounded_with_spill_ref() {
+		let rendered = (1..=50)
+			.map(|i| format!("export line {i:02}"))
+			.collect::<Vec<_>>()
+			.join("\n");
+		let store =
+			std::sync::Arc::new(FakeArtifactStore { puts: std::sync::Mutex::new(Vec::new()) });
+		let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+		std::mem::forget(cancel_tx);
+		let mut ctx = ToolContext::new(
+			std::sync::Arc::new(crate::edit_core::r#virtual::test_support::MemoryWorkspace::new(&[])),
+			std::sync::Arc::new(StubFileSearch),
+			cancel_rx,
+			crate::ports::ToolLimits::new(120, 4096),
+		);
+		ctx.session_id = "owner-session".to_string();
+		ctx.session_search = std::sync::Arc::new(LongExportPort { rendered: rendered.clone() });
+		ctx.artifact_store = store.clone();
+
+		let result = SessionExportTool
+			.execute(&ctx, json!({"session_id": "target-session"}))
+			.await
+			.expect("export executes");
+		assert!(result.truncated, "bounded export marks truncated");
+		let content = result.content.expect("content");
+		assert!(content.contains("lines elided]"), "elision marker: {content}");
+		assert!(content.contains("[raw output: artifact://7:raw:1-50]"), "spill ref: {content}");
+		let details = result.details.expect("details");
+		assert_eq!(details["session_id"], json!("target-session"));
+		assert_eq!(details["format"], json!("markdown"));
+		let puts = store.puts.lock().expect("puts");
+		assert_eq!(puts.len(), 1);
+		assert_eq!(puts[0].0, "owner-session");
+		assert_eq!(puts[0].1, rendered.as_bytes());
 	}
 }
