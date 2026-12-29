@@ -1,0 +1,1552 @@
+//! Session actor: the single writer-owning actor for one open session,
+//! extracted from `engine.rs` (Wave 3 decomposition).
+use std::{
+	collections::{HashMap, HashSet},
+	sync::{Arc, Mutex},
+	time::Instant,
+};
+
+use tokio::sync::{mpsc, watch};
+
+use crate::{
+	domain::{
+		AgentEvent, ApiError, AssistantMessageData, ContextUsage, EventKind, HistoryEntry,
+		JournalEvent, Message, MessageRole, ModelUsage, Result, ToolCall, ToolResultData,
+		TurnFinishedData, TurnStatus, UserMessageData, unique_id,
+	},
+	engine::{
+		CancelSlot, EngineConfig, SHUTDOWN_TURN_GRACE, SessionStatusView, TOOL_UPDATE_CAP,
+		TOOL_UPDATE_MIN_INTERVAL, signal_cancel, validate_prompt,
+	},
+	hooks::{
+		AfterToolCall, BeforeModelCall, HookPipeline, ToolResultEvent, TurnEndEvent, TurnStartEvent,
+	},
+	ports::{
+		ApprovalPort, ArtifactStore, AskPort, CancelSignal, CheckpointRef, EvalKernelPort, EventSink,
+		FileSearch, GitPort, MemoryPort, ModelGateway, Policy, PromptRecord, SessionWriter, Shell,
+		ShellProgressCallback, SnapshotStore, ToolExecution, UnavailableArtifactStore,
+		UnavailableAskPort, UnavailableGitPort, UnavailableMemoryPort, UnavailableWebFetchPort,
+		UnavailableWebSearchPort, WebFetchPort, WebSearchPort, Workspace, apply_history_event,
+		evict_oldest_prompt_records, history_snapshot_from_events, is_cancelled,
+		sanitize_history_entries, todo_phases_from_events,
+	},
+	queue::{
+		ActorCommand, QueuedPrompt, RewindTracker, TurnInterrupt, TurnPromptInput, drop_queued,
+		drop_seq_none_record, followup_queue_full_error, snapshot_queue, try_enqueue_followup,
+	},
+	todo::TodoPhase,
+	tool_scheduler::ToolProgressBuffer,
+	tools::StagingStore,
+	turn_loop::{AssistantOutcome, AttemptOutcome, BatchOutcome, TurnState},
+};
+
+/// One active session actor. It is the only owner of the writable journal
+/// writer, so switching or deleting a session deterministically releases the
+/// sidecar lock.
+pub(crate) struct SessionActor {
+	pub(crate) session_id: String,
+	pub(crate) writer: Box<dyn SessionWriter>,
+	/// Stored history entries: message plus journal seq and linear
+	/// `parent_seq` chain in one row (maintained by the single
+	/// `apply_history_event` fold); compaction cuts and the journaled
+	/// `compacted_until_seq` read `seq` off these entries.
+	pub(crate) history: Vec<HistoryEntry>,
+	/// Whether `history` already equals its sanitized form (see
+	/// `ports::sanitize_history`): set at open/rewind (the snapshot fold
+	/// is sanitized once in `new`/`apply_rewind`), cleared transiently
+	/// by live appends that leave the history unpaired or duplicate a
+	/// call id, and restored when the pending tool batch completes
+	/// cleanly or by an in-place sanitize at the next request build.
+	/// Clean histories skip the per-step full sanitize in `run_turn`.
+	pub(crate) history_clean: bool,
+	/// Shared mirror of `history` messages (order/content only, no
+	/// seqs) handed to model requests as an `Arc` snapshot, so a
+	/// normal step clones a refcount, never the messages. Synced
+	/// lazily by `sync_history_messages` from
+	/// `history_messages_stale_from`: the first index whose mirror
+	/// entry may differ from `history` (prefix before it is exact);
+	/// equal to `history.len()` when fully synced.
+	pub(crate) history_messages: Arc<Vec<Message>>,
+	pub(crate) history_messages_stale_from: usize,
+	/// Calls of the latest assistant append whose tool results have not
+	/// all been journaled yet. While nonzero the history tail is
+	/// unpaired (results append one by one in `run_turn`); reaching
+	/// zero via `ToolResult` appends may restore `history_clean`.
+	pending_tool_calls: usize,
+	/// Whether draining `pending_tool_calls` to zero restores
+	/// `history_clean`: false when the batch started from a dirty
+	/// history, a batch was already pending, a call id repeats one
+	/// already in the history (or within the batch), or a user message
+	/// landed mid-batch (breaking result contiguity).
+	pending_batch_clean: bool,
+	/// Every tool-call id present in `history` (sanitized forms after
+	/// a sanitize pass, originals for live appends): O(1) duplicate
+	/// detection on assistant appends. Entries drained by a
+	/// compaction fold stay (a later reuse then just re-dirties the
+	/// history and takes the sanitize path, never a wrong skip).
+	seen_call_ids: HashSet<String>,
+	/// Context load of the latest assistant reply (or of the latest
+	/// compaction's summary+tail estimate), rebuilt on open. The
+	/// compaction trigger reads its percent.
+	pub(crate) last_context: Option<ContextUsage>,
+	/// Single-flight guard: set for the whole summarize+journal span so
+	/// a re-entrant trigger (stop boundary then loop top) cannot run a
+	/// second compaction over the same crossing. The actor is
+	/// sequential (`&mut self`), so this is belt-and-braces.
+	pub(crate) compaction_in_flight: Arc<std::sync::atomic::AtomicBool>,
+	/// Summarizer-error cooldown deadline: while `Some` and in the
+	/// future, compaction triggers return without hitting the model.
+	/// Set by compaction.rs on summarizer error/empty reply, cleared
+	/// on success and on rewind (the discarded tail must not suppress
+	/// compaction of the rewound history). Actor-owned (not keyed by
+	/// session id) so concurrent actors never share a cooldown.
+	pub(crate) compaction_cooldown_until: Option<Instant>,
+	pub(crate) prompt_records: HashMap<String, PromptRecord>,
+	pub(crate) model: Arc<dyn ModelGateway>,
+	pub(crate) workspace: Arc<dyn Workspace>,
+	pub(crate) workspace_name: String,
+	pub(crate) shell: Arc<dyn Shell>,
+	pub(crate) file_search: Arc<dyn FileSearch>,
+	pub(crate) policy: Arc<dyn Policy>,
+	pub(crate) approval: Arc<dyn ApprovalPort>,
+	pub(crate) registry: Arc<crate::ports::ToolRegistry>,
+	pub(crate) ask: Arc<dyn AskPort>,
+	pub(crate) web_search: Arc<dyn WebSearchPort>,
+	pub(crate) web_fetch: Arc<dyn WebFetchPort>,
+	pub(crate) memory: Arc<dyn MemoryPort>,
+	pub(crate) skills: Arc<std::sync::RwLock<crate::skills::SkillSnapshot>>,
+	/// Session-scoped spilled-output store (defaults to
+	/// [`UnavailableArtifactStore`]; `session.open` replaces it).
+	pub(crate) artifact_store: Arc<dyn ArtifactStore>,
+	/// Internal URL router (defaults to empty; `session.open` replaces it).
+	pub(crate) internal_urls: Arc<InternalUrlRouter>,
+	pub(crate) eval_kernel: Option<Arc<dyn EvalKernelPort>>,
+	/// Per-session hashline snapshot store (read-side provenance; byte
+	/// cap from `EngineConfig::snapshot_cap_bytes`; cleared on rewind).
+	pub(crate) snapshots: Arc<SnapshotStore>,
+	/// Workspace-rooted git seam (defaults to [`UnavailableGitPort`];
+	/// `session.open` replaces it with the bundle's port).
+	pub(crate) git: Arc<dyn GitPort>,
+	/// Staged ast_edit preview batches awaiting write xd://resolve|reject
+	/// (session-scoped like the legacy PendingStore; newest applies first —
+	/// legacy `crates/pi-agent/src/tools/pending.rs:267,291-295`). Owned
+	/// behind the store's own mutex (D7 cap 4 + generation); re-initialized
+	/// here per actor and cleared on rewind.
+	pub(crate) staging_store: Arc<StagingStore>,
+	/// Per-session hashline clipboard registers (named `CUT … @name`
+	/// captures persist across calls; cleared on rewind with
+	/// `staging_store`).
+	pub(crate) hashline_registers: Arc<Mutex<std::collections::BTreeMap<String, Vec<String>>>>,
+	pub(crate) sink: Arc<dyn EventSink>,
+	pub(crate) config: EngineConfig,
+	/// In-memory todo phases (crates/pi-agent/src/tools/todo.rs state machine,
+	/// adapted): restored from durable todo tool results on open
+	/// (`ports::todo_phases_from_events`), then kept in memory.
+	pub(crate) todo_phases: Arc<Mutex<Vec<TodoPhase>>>,
+	pub(crate) model_windows: Arc<std::sync::RwLock<HashMap<String, u64>>>,
+	/// Rewind-target journal tracking (see [`RewindTracker`]): shared
+	/// so the mid-turn loop can validate before cancelling while the
+	/// turn future borrows `self`.
+	pub(crate) rewind_tracker: Arc<Mutex<RewindTracker>>,
+	pub(crate) cancel_slot: CancelSlot,
+	pending_followups: Arc<std::sync::Mutex<std::collections::VecDeque<QueuedPrompt>>>,
+	/// Rename requested mid-turn (last wins); answered immediately,
+	/// journaled at the loop top after the turn finishes.
+	pending_rename: Arc<std::sync::Mutex<Option<String>>>,
+	/// Layered extension points snapshotted from `AppHost::set_hooks`
+	/// when the actor is opened (same lifetime rule as `eval_kernel`).
+	pub(crate) hooks: Arc<HookPipeline>,
+}
+
+impl SessionActor {
+	pub(crate) fn new(
+		session_id: String,
+		writer: Box<dyn SessionWriter>,
+		history: Vec<HistoryEntry>,
+		prompt_records: HashMap<String, PromptRecord>,
+		last_context: Option<ContextUsage>,
+		todo_phases: Vec<TodoPhase>,
+		model: Arc<dyn ModelGateway>,
+		workspace: Arc<dyn Workspace>,
+		workspace_name: String,
+		shell: Arc<dyn Shell>,
+		file_search: Arc<dyn FileSearch>,
+		policy: Arc<dyn Policy>,
+		approval: Arc<dyn ApprovalPort>,
+		sink: Arc<dyn EventSink>,
+		config: EngineConfig,
+		model_windows: Arc<std::sync::RwLock<HashMap<String, u64>>>,
+		cancel_slot: CancelSlot,
+	) -> Self {
+		// Sanitize-once at open: the journal fold (snapshot /
+		// `apply_history_event`) stays journal-true, and the actor's
+		// stored entries become the sanitized rows here, so later
+		// steps only re-sanitize after a dirtying append.
+		let history = sanitize_history_entries(&history);
+		let seen_call_ids = Self::collect_call_ids(&history);
+		let snapshots = Arc::new(SnapshotStore::with_capacity(config.snapshot_cap_bytes));
+		let rewind_tracker = Arc::new(Mutex::new(RewindTracker {
+			user_seqs:        history
+				.iter()
+				.filter(|entry| entry.message.role == MessageRole::User)
+				.map(|entry| entry.seq)
+				.collect(),
+			last_journal_seq: history.iter().map(|entry| entry.seq).max().unwrap_or(0),
+		}));
+		Self {
+			session_id,
+			writer,
+			history,
+			history_clean: true,
+			history_messages: Arc::new(Vec::new()),
+			history_messages_stale_from: 0,
+			pending_tool_calls: 0,
+			pending_batch_clean: false,
+			seen_call_ids,
+			prompt_records,
+			last_context,
+			compaction_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+			compaction_cooldown_until: None,
+			model,
+			workspace,
+			workspace_name,
+			shell,
+			file_search,
+			todo_phases: Arc::new(Mutex::new(todo_phases)),
+			model_windows,
+			policy,
+			approval,
+			registry: Arc::new(crate::tools::default_registry()),
+			ask: Arc::new(UnavailableAskPort),
+			web_search: Arc::new(UnavailableWebSearchPort),
+			web_fetch: Arc::new(UnavailableWebFetchPort),
+			memory: Arc::new(UnavailableMemoryPort),
+			skills: Arc::new(std::sync::RwLock::new(crate::skills::SkillSnapshot::default())),
+			artifact_store: Arc::new(UnavailableArtifactStore),
+			internal_urls: Arc::new(InternalUrlRouter::new()),
+			eval_kernel: None,
+			snapshots,
+			git: Arc::new(UnavailableGitPort),
+			staging_store: Arc::new(StagingStore::new()),
+			hashline_registers: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
+			sink,
+			config,
+			rewind_tracker,
+			cancel_slot,
+			pending_followups: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+			pending_rename: Arc::new(std::sync::Mutex::new(None)),
+			hooks: Arc::new(HookPipeline::default()),
+		}
+	}
+
+	fn collect_call_ids(history: &[HistoryEntry]) -> HashSet<String> {
+		history
+			.iter()
+			.flat_map(|entry| entry.message.tool_calls.iter().map(|call| call.id.clone()))
+			.collect()
+	}
+
+	/// Sanitize the stored entries in place and reset the
+	/// clean-tracking state: used at the request build when live
+	/// appends dirtied the history, and after a rewind fold.
+	pub(crate) fn sanitize_in_place(&mut self) {
+		self.history = sanitize_history_entries(&self.history);
+		self.history_messages_stale_from = 0;
+		self.history_clean = true;
+		self.pending_tool_calls = 0;
+		self.pending_batch_clean = false;
+		self.seen_call_ids = Self::collect_call_ids(&self.history);
+	}
+
+	fn invalidate_history_messages(&mut self, from: usize) {
+		self.history_messages_stale_from = self.history_messages_stale_from.min(from);
+	}
+
+	/// Brings the shared message mirror up to date with `history`,
+	/// cloning only entries at or after the stale index (the new
+	/// appends since the last build; everything after a sanitize,
+	/// rewind, or compaction fold, which reset the index to 0).
+	/// `Arc::make_mut` copies the vec only while an earlier request
+	/// still shares the snapshot, keeping in-flight requests frozen.
+	pub(crate) fn sync_history_messages(&mut self) {
+		let from = self.history_messages_stale_from.min(self.history.len());
+		if from == self.history.len() && self.history_messages.len() == self.history.len() {
+			self.history_messages_stale_from = self.history.len();
+			return;
+		}
+		let fresh: Vec<Message> = self.history[from..]
+			.iter()
+			.map(|entry| entry.message.clone())
+			.collect();
+		let messages = Arc::make_mut(&mut self.history_messages);
+		messages.truncate(from);
+		messages.extend(fresh);
+		self.history_messages_stale_from = self.history.len();
+	}
+
+	pub(crate) async fn run(mut self, mut rx: mpsc::Receiver<ActorCommand>) {
+		loop {
+			self.apply_pending_rename().await;
+			while let Some(queued) = self.pop_followup() {
+				if matches!(self.run_queued(&queued, &mut rx).await, TurnInterrupt::Shutdown) {
+					self.apply_pending_rename().await;
+					return;
+				}
+			}
+			let Some(command) = rx.recv().await else {
+				self.apply_pending_rename().await;
+				break;
+			};
+			match command {
+				ActorCommand::Shutdown { reply } => {
+					self.apply_pending_rename().await;
+					let _ = reply.send(());
+					break;
+				},
+				ActorCommand::QueueList { reply } => {
+					let _ = reply.send(snapshot_queue(&self.pending_followups));
+				},
+				ActorCommand::Status { reply } => {
+					let _ = reply.send(SessionStatusView { running: false, turn_id: None });
+				},
+				ActorCommand::QueueDrop { prompt_id, reply } => {
+					// Idle-side queue (follow-ups queued behind a pending
+					// one): same drop semantics as mid-turn, OMP TS
+					// `agent-session.ts:6861-6866` getQueuedMessages /
+					// `6873-6907` popLastQueuedMessage read/remove the
+					// not-yet-delivered queues.
+					let dropped = drop_queued(&self.pending_followups, &prompt_id);
+					if dropped
+						&& self
+							.prompt_records
+							.get(&prompt_id)
+							.is_some_and(|record| record.seq.is_none())
+					{
+						self.prompt_records.remove(&prompt_id);
+					}
+					let _ = reply.send(dropped);
+				},
+				ActorCommand::Rename { title, reply } => {
+					// Adapted from legacy title_change append
+					// (crates/aragent/src/rpc/session.rs:4015-4038, kept in place): the durable
+					// entry replays in order, so the latest rename wins in listings.
+					let result = self
+						.append_event(EventKind::SessionRenamed { title })
+						.await
+						.map(|_| ());
+					let _ = reply.send(result);
+				},
+				ActorCommand::Rewind { seq, reply } => {
+					let result = self.apply_rewind(seq).await;
+					let _ = reply.send(result);
+				},
+				ActorCommand::Prompt { mut input, reply } => {
+					let existing = self.prompt_records.get(&input.prompt_id).map(|record| {
+						if record.text == input.text && record.attachments == input.attachments {
+							Ok((record.turn_id.clone(), record.seq))
+						} else {
+							Err(ApiError::conflict(
+								"prompt_id already used with different text or attachments",
+							))
+						}
+					});
+					if let Some(result) = existing {
+						let _ = reply.send(result);
+						continue;
+					}
+					if let Err(error) = validate_prompt(&mut input, self.config.max_text_bytes) {
+						let _ = reply.send(Err(error));
+						continue;
+					}
+					if !self
+						.pending_followups
+						.lock()
+						.unwrap_or_else(std::sync::PoisonError::into_inner)
+						.is_empty()
+					{
+						// Follow-ups are already queued: keep FIFO order.
+						let queued_turn_id = unique_id("t");
+						let prompt_id = input.prompt_id.clone();
+						let text = input.text.clone();
+						let attachments = input.attachments.clone();
+						if !try_enqueue_followup(&self.pending_followups, QueuedPrompt {
+							input,
+							turn_id: queued_turn_id.clone(),
+						}) {
+							let _ = reply.send(Err(followup_queue_full_error()));
+							continue;
+						}
+						self.prompt_records.insert(prompt_id, PromptRecord {
+							text,
+							turn_id: queued_turn_id.clone(),
+							attachments,
+							seq: None,
+						});
+						let _ = reply.send(Ok((queued_turn_id, None)));
+						continue;
+					}
+					let turn_id = unique_id("t");
+					let append = self
+						.append_event(EventKind::UserMessage {
+							turn_id: turn_id.clone(),
+							data:    UserMessageData {
+								text:        input.text.clone(),
+								prompt_id:   Some(input.prompt_id.clone()),
+								attachments: input.attachments.clone(),
+							},
+						})
+						.await;
+					let user_seq = match append {
+						Ok(event) => event.seq,
+						Err(error) => {
+							let _ = reply.send(Err(error));
+							continue;
+						},
+					};
+					// prompt_records was updated by the fold inside
+					// append_event -> apply_history (ports::apply_history_event).
+					let (cancel_tx, cancel_rx) = watch::channel(false);
+					*self.lock_cancel_slot() = Some(cancel_tx);
+					let _ = reply.send(Ok((turn_id.clone(), Some(user_seq))));
+					self.emit(AgentEvent::TurnStarted {
+						session_id: self.session_id.clone(),
+						turn_id:    turn_id.clone(),
+					});
+					let (outcome, shared_records, was_cancelled) = self
+						.run_turn_interactive(&input, &turn_id, user_seq, cancel_rx, &mut rx)
+						.await;
+					self.merge_prompt_records(&shared_records);
+					match outcome {
+						TurnInterrupt::Finished(result) => {
+							if let Err(error) = result {
+								let _ = self
+									.finish_turn(&turn_id, TurnStatus::Failed, Some(error), None)
+									.await;
+							}
+							if was_cancelled {
+								self.drop_pending_followups();
+							}
+							*self.lock_cancel_slot() = None;
+						},
+						TurnInterrupt::Rewind { seq, reply } => {
+							*self.lock_cancel_slot() = None;
+							let result = self.apply_rewind(seq).await;
+							let _ = reply.send(result);
+						},
+						TurnInterrupt::Shutdown => {
+							*self.lock_cancel_slot() = None;
+							self.apply_pending_rename().await;
+							break;
+						},
+					}
+				},
+			}
+		}
+	}
+
+	fn pop_followup(&self) -> Option<QueuedPrompt> {
+		self
+			.pending_followups
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.pop_front()
+	}
+
+	/// User abort (OMP `clearQueue({forInterrupt})`,
+	/// agent-session.ts:6834-6848): queued prompts are dropped, not executed as
+	/// follow-ups, and their prompt_ids become retryable. Clients reconcile
+	/// from `queue.list` after the cancelled finish (prompt_ids absent from the
+	/// list were dropped) and restore those texts to the draft.
+	fn drop_pending_followups(&mut self) {
+		let dropped: Vec<QueuedPrompt> = self
+			.pending_followups
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.drain(..)
+			.collect();
+		for queued in dropped {
+			let stale = self
+				.prompt_records
+				.get(&queued.input.prompt_id)
+				.is_some_and(|record| record.seq.is_none());
+			if stale {
+				self.prompt_records.remove(&queued.input.prompt_id);
+			}
+		}
+	}
+
+	/// Truncate this session's journal before the user message at `seq`
+	/// (exclusive) and rebuild actor state from the kept prefix. The writer
+	/// validates the target before dropping any byte, so a rejection leaves
+	/// history, queue, and journal untouched. On success, not-yet-journaled
+	/// work does not survive (abort-drop semantics, cf.
+	/// `drop_pending_followups` above): queued prompts are dropped and the
+	/// pending mid-turn rename is cleared. Emits `session.rewound` so
+	/// clients reload the snapshot and restore the returned text to the
+	/// composer draft.
+	pub(crate) async fn apply_rewind(&mut self, seq: u64) -> Result<String> {
+		let rewound = self.writer.truncate_before(seq).await?;
+		self.drop_pending_followups();
+		*self
+			.pending_rename
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+		let folded = history_snapshot_from_events(&rewound.events);
+		self.history = folded.entries;
+		self.history_messages_stale_from = 0;
+		self.prompt_records = folded.prompt_records;
+		*self
+			.todo_phases
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = todo_phases_from_events(&rewound.events)
+			.into_iter()
+			.filter_map(|value| serde_json::from_value(value).ok())
+			.collect();
+		// Drop pre-rewind context/pending state: the discarded tail
+		// must not feed the next compaction cut. Surviving entries
+		// keep their folded `parent_seq` chain (the fold stops at the
+		// rewind target, so every parent points at a kept seq).
+		self
+			.rewind_tracker
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.rebuild(&rewound.events);
+		// Re-sanitize the folded prefix once and reset clean-tracking
+		// (pending batch of the discarded tail must not leak).
+		self.sanitize_in_place();
+		self.last_context = None;
+		self
+			.compaction_in_flight
+			.store(false, std::sync::atomic::Ordering::SeqCst);
+		self.hooks.reset_session(&self.session_id);
+		self.compaction_cooldown_until = None;
+		self.staging_store.clear();
+		self
+			.hashline_registers
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clear();
+		self.snapshots.clear();
+		Self::restore_rewind_checkpoint(&*self.git, &self.session_id, seq).await;
+		self.emit(AgentEvent::SessionRewound {
+			session_id: self.session_id.clone(),
+			target_seq: seq,
+			text:       rewound.text.clone(),
+		});
+		Ok(rewound.text)
+	}
+
+	/// Per-turn checkpoint hook: capture the worktree as it stands
+	/// BEFORE `user_seq`'s turn runs, under
+	/// `CheckpointRef::new(session_id, user_seq)`. Pinned seq
+	/// convention: a checkpoint is keyed by the target turn's
+	/// user-message journal seq and holds the state before that turn;
+	/// `apply_rewind(user_seq)` restores the same ref. Best-effort:
+	/// non-repo workspaces, reftable repos, hosts without git, or a
+	/// backend failure leave the turn running without a checkpoint
+	/// (absence must never fail the turn).
+	async fn create_turn_checkpoint(git: &dyn GitPort, session_id: &str, user_seq: u64) {
+		let checkpoint = CheckpointRef::new(session_id.to_owned(), user_seq);
+		let _ = git.create_checkpoint(&checkpoint).await;
+	}
+
+	/// Best-effort rewind checkpoint hook: restore the workspace to the
+	/// checkpoint recorded for the rewound turn. The journal truncation
+	/// already committed, so a restore failure is logged (engine
+	/// `tracing::warn!` idiom) and never turns rewind into an error.
+	async fn restore_rewind_checkpoint(git: &dyn GitPort, session_id: &str, seq: u64) {
+		let checkpoint = CheckpointRef::new(session_id.to_owned(), seq);
+		if let Err(error) = git.restore_checkpoint(&checkpoint).await {
+			tracing::warn!(
+				ev = "rewind.checkpoint_restore_failed",
+				sid = %session_id,
+				seq = seq,
+				error = %error,
+			);
+		}
+	}
+
+	async fn run_queued(
+		&mut self,
+		queued: &QueuedPrompt,
+		rx: &mut mpsc::Receiver<ActorCommand>,
+	) -> TurnInterrupt {
+		let input = &queued.input;
+		let turn_id = queued.turn_id.clone();
+		let append = self
+			.append_event(EventKind::UserMessage {
+				turn_id: turn_id.clone(),
+				data:    UserMessageData {
+					text:        input.text.clone(),
+					prompt_id:   Some(input.prompt_id.clone()),
+					attachments: input.attachments.clone(),
+				},
+			})
+			.await;
+		let user_seq = match append {
+			Ok(event) => event.seq,
+			Err(error) => {
+				// Mirror the idle prompt path: nothing was started, the
+				// queued prompt is dropped with the journal error. The
+				// client already holds Ok(turn_id) for this prompt, so
+				// surface the failure as a failed turn finish (the journal
+				// write itself just failed, hence the log line too).
+				if self
+					.prompt_records
+					.get(&input.prompt_id)
+					.is_some_and(|record| record.seq.is_none())
+				{
+					self.prompt_records.remove(&input.prompt_id);
+				}
+				tracing::error!(
+					ev = "queued.user_message_journal_failed",
+					turn_id = %turn_id,
+					error = %error,
+				);
+				let _ = self
+					.finish_turn(&turn_id, TurnStatus::Failed, Some(error), None)
+					.await;
+				return TurnInterrupt::Finished(Ok(()));
+			},
+		};
+		let (cancel_tx, cancel_rx) = watch::channel(false);
+		*self.lock_cancel_slot() = Some(cancel_tx);
+		self.emit(AgentEvent::TurnStarted {
+			session_id: self.session_id.clone(),
+			turn_id:    turn_id.clone(),
+		});
+		let (outcome, shared_records, was_cancelled) = self
+			.run_turn_interactive(input, &turn_id, user_seq, cancel_rx, rx)
+			.await;
+		*self.lock_cancel_slot() = None;
+		self.merge_prompt_records(&shared_records);
+		if was_cancelled {
+			self.drop_pending_followups();
+		}
+		match outcome {
+			TurnInterrupt::Finished(Err(error)) => {
+				let _ = self
+					.finish_turn(&turn_id, TurnStatus::Failed, Some(error), None)
+					.await;
+				TurnInterrupt::Finished(Ok(()))
+			},
+			TurnInterrupt::Rewind { seq, reply } => {
+				let result = self.apply_rewind(seq).await;
+				let _ = reply.send(result);
+				TurnInterrupt::Finished(Ok(()))
+			},
+			other @ (TurnInterrupt::Finished(Ok(())) | TurnInterrupt::Shutdown) => other,
+		}
+	}
+
+	async fn run_turn_interactive(
+		&mut self,
+		input: &TurnPromptInput,
+		turn_id: &str,
+		user_seq: u64,
+		cancel: CancelSignal,
+		rx: &mut mpsc::Receiver<ActorCommand>,
+	) -> (TurnInterrupt, Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>, bool) {
+		// Move (not clone) the record map into the shared slot the turn and
+		// the mid-turn command loop reconcile against; `self.prompt_records`
+		// starts empty and only gains fold-inserted records during the turn.
+		let records = Arc::new(std::sync::Mutex::new(std::mem::take(&mut self.prompt_records)));
+		let followups = Arc::clone(&self.pending_followups);
+		let pending_rename = Arc::clone(&self.pending_rename);
+		let max_text_bytes = self.config.max_text_bytes;
+		let cancel_slot = self.cancel_slot.clone();
+		let rewind_tracker = Arc::clone(&self.rewind_tracker);
+		let records_for_turn = Arc::clone(&records);
+		// Snapshot taken the moment the turn future completes (below):
+		// a `turn.cancel` landing after the turn already finished must
+		// not drop the queue (idle/finished turns are a no-op), while a
+		// cancel of a genuinely running turn keeps today's drop.
+		let cancel_snapshot = cancel.clone();
+		let turn = self.run_turn(input, turn_id, user_seq, cancel, &records_for_turn);
+		tokio::pin!(turn);
+		loop {
+			tokio::select! {
+				result = &mut turn => {
+					let was_cancelled = *cancel_snapshot.borrow();
+					return (TurnInterrupt::Finished(result), records, was_cancelled);
+				},
+				command = rx.recv() => {
+					match command {
+						Some(ActorCommand::Prompt { mut input, reply }) => {
+							let existing = {
+								let locked = records
+									.lock()
+									.unwrap_or_else(std::sync::PoisonError::into_inner);
+								locked.get(&input.prompt_id).map(|record| {
+									if record.text == input.text && record.attachments == input.attachments {
+										Ok((record.turn_id.clone(), record.seq))
+									} else {
+										Err(ApiError::conflict("prompt_id already used with different text or attachments"))
+									}
+								})
+							};
+							if let Some(response) = existing {
+								let _ = reply.send(response);
+								continue;
+							}
+							if let Err(error) = validate_prompt(&mut input, max_text_bytes) {
+								let _ = reply.send(Err(error));
+								continue;
+							}
+							// Steer queue (OMP TS `agent-session.ts:5758-5770`
+							// streaming prompt with `streamingBehavior:
+							// "steer"`): accepted now with the running turn's
+							// id and an idempotency record (seq=None) the
+							// turn updates once the steer is journaled at the
+							// next model-call boundary. If cancel/failure/
+							// max-steps ends the turn first, the queue is
+							// drained as follow-ups at the actor loop top
+							// (pre-generated turn_id); cancel keeps it,
+							// shutdown drops it. Absorbed steers keep the
+							// running turn's model; their own model is dropped.
+							let queued_turn_id = unique_id("t");
+							let prompt_id = input.prompt_id.clone();
+							let text = input.text.clone();
+							let attachments = input.attachments.clone();
+							if !try_enqueue_followup(
+								&followups,
+								QueuedPrompt { input, turn_id: queued_turn_id },
+							) {
+								let _ = reply.send(Err(followup_queue_full_error()));
+								continue;
+							}
+							records
+								.lock()
+								.unwrap_or_else(std::sync::PoisonError::into_inner)
+								.insert(
+									prompt_id,
+									PromptRecord {
+										text,
+										turn_id: turn_id.to_string(),
+										attachments,
+										seq: None,
+									},
+								);
+							let _ = reply.send(Ok((turn_id.to_string(), None)));
+						},
+						Some(ActorCommand::QueueList { reply }) => {
+							let _ = reply.send(snapshot_queue(&followups));
+						},
+						Some(ActorCommand::Status { reply }) => {
+							let _ = reply.send(SessionStatusView {
+								running: true,
+								turn_id: Some(turn_id.to_string()),
+							});
+						},
+						Some(ActorCommand::QueueDrop { prompt_id, reply }) => {
+							// Mid-turn steer drop: remove from the shared
+							// queue and its seq-None record from the shared
+							// map merged back after the turn (OMP TS
+							// `agent-session.ts:6873-6907`
+							// popLastQueuedMessage removes the queued user
+							// message). Already-absorbed steers are out of
+							// the queue and unaffected.
+							let dropped = drop_queued(&followups, &prompt_id);
+							if dropped {
+								drop_seq_none_record(&records, &prompt_id);
+							}
+							let _ = reply.send(dropped);
+						},
+						Some(ActorCommand::Rename { title, reply }) => {
+							// Queued like follow-ups: answered now, journaled
+							// at the loop top after this turn (last wins).
+							*pending_rename
+								.lock()
+								.unwrap_or_else(std::sync::PoisonError::into_inner) = Some(title);
+							let _ = reply.send(Ok(()));
+						},
+						Some(ActorCommand::Rewind { seq, reply }) => {
+							// Validate first: an invalid seq must not
+							// abort the running turn. A valid seq cancels
+							// the turn (abort-drop: the caller drops
+							// queued prompts when applying the rewind),
+							// winds it down within the shutdown grace,
+							// then hands the truncation to the caller —
+							// the turn future still borrows `self` here.
+							let validation = {
+								let tracker = rewind_tracker
+									.lock()
+									.unwrap_or_else(std::sync::PoisonError::into_inner);
+								tracker.validate(seq)
+							};
+							if let Err(error) = validation {
+								let _ = reply.send(Err(error));
+								continue;
+							}
+							signal_cancel(&cancel_slot);
+							let _ = tokio::time::timeout(SHUTDOWN_TURN_GRACE, &mut turn).await;
+							return (TurnInterrupt::Rewind { seq, reply }, records, false);
+						},
+						Some(ActorCommand::Shutdown { reply }) => {
+							signal_cancel(&cancel_slot);
+							let _ = tokio::time::timeout(SHUTDOWN_TURN_GRACE, &mut turn).await;
+							let _ = reply.send(());
+							return (TurnInterrupt::Shutdown, records, false);
+						},
+						None => {
+							signal_cancel(&cancel_slot);
+							let _ = tokio::time::timeout(SHUTDOWN_TURN_GRACE, &mut turn).await;
+							return (TurnInterrupt::Shutdown, records, false);
+						},
+					}
+				},
+			}
+		}
+	}
+
+	fn take_pending_rename(&self) -> Option<String> {
+		self
+			.pending_rename
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.take()
+	}
+
+	fn stash_pending_rename(&self, title: String) {
+		*self
+			.pending_rename
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = Some(title);
+	}
+
+	/// Journals a stashed mid-turn rename (last wins), re-stashing on
+	/// journal error. Called at the actor loop top and on every shutdown
+	/// path (idle/shutdown command, channel close, post-turn shutdown)
+	/// so a rename acked mid-turn is durable before the actor exits —
+	/// session switch/delete close the actor through the same shutdown
+	/// command, so they inherit the apply. Idle renames never stash
+	/// (journaled synchronously in the Rename arm) and need no apply.
+	async fn apply_pending_rename(&mut self) {
+		if let Some(title) = self.take_pending_rename() {
+			if self
+				.append_event(EventKind::SessionRenamed { title: title.clone() })
+				.await
+				.is_err()
+			{
+				self.stash_pending_rename(title);
+			}
+		}
+	}
+
+	pub(crate) fn merge_prompt_records(
+		&mut self,
+		shared: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
+	) {
+		// Drain the shared map taken at turn start back by move (no payload
+		// clones): records folded into `self` during the turn (absorbed
+		// steers, seq `Some`) win over their shared duplicates. Seq-`None`
+		// entries dropped mid-turn (queue.drop / absorb journal-error) are
+		// already absent from shared, so they stay absent here and their
+		// prompt_ids remain retryable.
+		let mut locked = shared
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		for (prompt_id, record) in locked.drain() {
+			self.prompt_records.entry(prompt_id).or_insert(record);
+		}
+		drop(locked);
+		evict_oldest_prompt_records(&mut self.prompt_records);
+	}
+
+	fn lock_cancel_slot(&self) -> std::sync::MutexGuard<'_, Option<watch::Sender<bool>>> {
+		self
+			.cancel_slot
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+	}
+
+	pub(crate) fn emit(&self, event: AgentEvent) {
+		self.sink.emit(event);
+	}
+
+	/// Builds the `Shell` progress callback for one running call: each
+	/// chunk appends to the shared buffer and, once the coalescing
+	/// window has passed, emits one delta `tool.update`. The returned
+	/// buffer is flushed by [`Self::flush_tool_progress`] after exec.
+	pub(crate) fn tool_progress_callback(
+		&self,
+		call_id: &str,
+	) -> (ShellProgressCallback, Arc<Mutex<ToolProgressBuffer>>) {
+		let buffer =
+			Arc::new(Mutex::new(ToolProgressBuffer { pending: String::new(), last_emit: None }));
+		let sink = Arc::clone(&self.sink);
+		let session_id = self.session_id.clone();
+		let call_id = call_id.to_string();
+		let callback_buffer = Arc::clone(&buffer);
+		let callback: ShellProgressCallback = Arc::new(move |chunk: String| {
+			if chunk.is_empty() {
+				return;
+			}
+			let text = {
+				let mut buffer = callback_buffer
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner);
+				buffer.pending.push_str(&chunk);
+				match buffer.last_emit {
+					Some(at)
+						if at.elapsed() < TOOL_UPDATE_MIN_INTERVAL
+							&& buffer.pending.len() <= TOOL_UPDATE_CAP =>
+					{
+						None
+					},
+					_ => {
+						buffer.last_emit = Some(Instant::now());
+						Some(std::mem::take(&mut buffer.pending))
+					},
+				}
+			};
+			if let Some(text) = text {
+				sink.emit(AgentEvent::ToolUpdate {
+					session_id: session_id.clone(),
+					call_id: call_id.clone(),
+					text,
+				});
+			}
+		});
+		(callback, buffer)
+	}
+
+	/// Emits any coalesced tail as the final `tool.update` for a call.
+	/// Called before the durable `tool.result` is journaled, so the
+	/// update/result order on the sink queue is always start, updates,
+	/// result — and each update is keyed by `call_id`, which keeps
+	/// ordering safe even if a future producer runs tools concurrently.
+	pub(crate) fn flush_tool_progress(
+		&self,
+		buffer: &Arc<Mutex<ToolProgressBuffer>>,
+		call_id: &str,
+	) {
+		let text = {
+			let mut buffer = buffer
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			std::mem::take(&mut buffer.pending)
+		};
+		if !text.is_empty() {
+			self.emit(AgentEvent::ToolUpdate {
+				session_id: self.session_id.clone(),
+				call_id: call_id.to_string(),
+				text,
+			});
+		}
+	}
+
+	fn cached_window(&self, model_id: &str) -> Option<u64> {
+		if let Ok(cache) = self.model_windows.read()
+			&& let Some(window) = cache.get(model_id).copied()
+		{
+			return Some(window);
+		}
+		// Warmup path: a turn may stream (and the gateway may fetch
+		// its model list for image capability) before any
+		// `models.list` RPC populated the shared cache. Merge what
+		// the gateway has learned so far, then re-check.
+		let known = self.model.known_model_windows();
+		if !known.contains_key(model_id) {
+			return None;
+		}
+		if let Ok(mut cache) = self.model_windows.write() {
+			for (id, window) in known {
+				if window > 0 {
+					cache.entry(id).or_insert(window);
+				}
+			}
+		}
+		self.model_windows.read().ok()?.get(model_id).copied()
+	}
+
+	fn context_for(&self, data: &AssistantMessageData) -> Option<ContextUsage> {
+		// Synthetic rows carry folded multi-attempt usage, never a
+		// single prompt: they must not drive context percent or the
+		// compaction trigger.
+		if data.synthetic {
+			return None;
+		}
+		let usage = data
+			.usage
+			.as_ref()
+			.filter(|usage| usage.has_token_counts())?;
+		self.context_for_usage(usage, data.model.as_deref())
+	}
+
+	pub(crate) fn context_for_usage(
+		&self,
+		usage: &ModelUsage,
+		model: Option<&str>,
+	) -> Option<ContextUsage> {
+		if !usage.has_token_counts() {
+			return None;
+		}
+		let window = model
+			.filter(|id| !id.is_empty())
+			.and_then(|id| self.cached_window(id));
+		Some(ContextUsage::from_usage(usage, window))
+	}
+
+	pub(crate) async fn append_event(&mut self, kind: EventKind) -> Result<JournalEvent> {
+		self.append_event_with_context(kind, None).await
+	}
+
+	/// `context_usage` is the responding attempt's own (pre-fold) usage
+	/// for a regular assistant row whose journaled usage may also carry
+	/// folded pending attempts: context percent describes that one
+	/// request, exactly like OMP's last-assistant-message usage.
+	pub(crate) async fn append_event_with_context(
+		&mut self,
+		kind: EventKind,
+		context_usage: Option<ModelUsage>,
+	) -> Result<JournalEvent> {
+		let event = self.writer.append(kind).await?;
+		self.apply_history(&event);
+		let context = match &event.kind {
+			EventKind::AssistantMessage { data, .. } => match &context_usage {
+				Some(usage) if !data.synthetic => self.context_for_usage(usage, data.model.as_deref()),
+				_ => self.context_for(data),
+			},
+			EventKind::ContextCompacted { tokens_after, model, .. } => {
+				let window = model
+					.as_deref()
+					.filter(|id| !id.is_empty())
+					.and_then(|id| self.cached_window(id))
+					.or_else(|| self.last_context.as_ref().and_then(|ctx| ctx.window));
+				let percent = window.map(|w| {
+					u32::try_from((*tokens_after).saturating_mul(100) / w.max(1)).unwrap_or(100)
+				});
+				Some(ContextUsage { used_tokens: *tokens_after, window, percent })
+			},
+			_ => None,
+		};
+		if let Some(ctx) = &context {
+			self.last_context = Some(ctx.clone());
+		}
+		self.emit_journal_event(&event, context);
+		Ok(event)
+	}
+
+	pub(crate) fn apply_history(&mut self, event: &JournalEvent) {
+		self
+			.rewind_tracker
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.record(event);
+		// Live incremental fold: delegates to the single ports.rs match
+		// shared with bulk replay, so history/prompt_records cannot drift.
+		let len_before = self.history.len();
+		apply_history_event(&mut self.history, &mut self.prompt_records, event);
+		// Mirror invalidation for the fold above: push kinds append
+		// exactly one entry (prefix stays exact from `len_before`),
+		// compaction rewrites the head (full resync), no-op kinds
+		// leave both untouched, and any unexpected length change
+		// falls back to a full resync.
+		match &event.kind {
+			EventKind::ContextCompacted { .. } => self.history_messages_stale_from = 0,
+			EventKind::UserMessage { .. }
+			| EventKind::TtsrInjection { .. }
+			| EventKind::ToolResult { .. }
+				if self.history.len() == len_before + 1 =>
+			{
+				self.invalidate_history_messages(len_before)
+			},
+			EventKind::AssistantMessage { data, .. }
+				if !data.synthetic && self.history.len() == len_before + 1 =>
+			{
+				self.invalidate_history_messages(len_before)
+			},
+			_ => {
+				if self.history.len() != len_before {
+					self.history_messages_stale_from = 0;
+				}
+			},
+		}
+		// Clean-tracking for the sanitize-once request build. Every
+		// live append funnels through here (`append_event_with_context`
+		// is the sole journal writer); the kinds and their effect:
+		// - UserMessage (idle prompt, queued follow-up, absorbed steer): a user row
+		//   needs no pairing, so a clean history stays clean; mid-batch it breaks
+		//   result contiguity, so a pending batch can then no longer complete cleanly.
+		// - AssistantMessage, non-synthetic, no calls: stays clean unless blank
+		//   (sanitize drops blank assistants).
+		// - AssistantMessage with calls: transiently unpaired, so dirty until its
+		//   results drain `pending_tool_calls`; cleanliness is restored only for a
+		//   batch that started clean with no pending batch and no repeated call id
+		//   (`seen_call_ids` covers history and within-batch repeats).
+		// - ToolResult: drains the pending batch; with none pending it is an orphan
+		//   sanitize would drop, so dirty. A batch left pending by an error/cancel `?`
+		//   path never drains, so the next request build sanitizes.
+		// - ContextCompacted: drains a prefix and heads the tail with a user summary
+		//   row; a clean, batch-free history stays clean, a pending batch is
+		//   invalidated by the cut.
+		// - synthetic AssistantMessage / TurnFinished / SessionRenamed: the fold pushes
+		//   nothing, tracking unchanged.
+		match &event.kind {
+			EventKind::UserMessage { .. } | EventKind::TtsrInjection { .. } => {
+				if self.pending_tool_calls > 0 {
+					self.pending_batch_clean = false;
+				}
+			},
+			EventKind::AssistantMessage { data, .. } if !data.synthetic => {
+				if data.tool_calls.is_empty() {
+					if data.text.trim().is_empty() && data.reasoning.trim().is_empty() {
+						self.history_clean = false;
+					}
+				} else {
+					let mut batch_clean = self.history_clean && self.pending_tool_calls == 0;
+					for call in &data.tool_calls {
+						if !self.seen_call_ids.insert(call.id.clone()) {
+							batch_clean = false;
+						}
+					}
+					self.pending_batch_clean = batch_clean;
+					self.pending_tool_calls = data.tool_calls.len();
+					self.history_clean = false;
+				}
+			},
+			EventKind::ToolResult { .. } => {
+				if self.pending_tool_calls == 0 {
+					self.history_clean = false;
+					self.pending_batch_clean = false;
+				} else {
+					self.pending_tool_calls -= 1;
+					if self.pending_tool_calls == 0 && self.pending_batch_clean {
+						self.history_clean = true;
+					}
+				}
+			},
+			EventKind::ContextCompacted { .. } => {
+				if self.pending_tool_calls > 0 {
+					self.pending_tool_calls = 0;
+					self.pending_batch_clean = false;
+					self.history_clean = false;
+				}
+			},
+			_ => {},
+		}
+	}
+
+	fn emit_journal_event(&self, event: &JournalEvent, context: Option<ContextUsage>) {
+		if let Some(live) = project_journal_event(&self.session_id, event, context) {
+			self.emit(live);
+		}
+	}
+
+	pub(crate) async fn finish_turn(
+		&mut self,
+		turn_id: &str,
+		status: TurnStatus,
+		error: Option<ApiError>,
+		reason: Option<String>,
+	) -> Result<()> {
+		self.hooks.on_turn_end(&TurnEndEvent {
+			session_id: &self.session_id,
+			turn_id,
+			status,
+			error: error.as_ref(),
+			reason: reason.as_deref(),
+		});
+		let stop_reason = reason.as_deref().unwrap_or(match status {
+			TurnStatus::Completed => "completed",
+			TurnStatus::Cancelled => "cancelled",
+			TurnStatus::Failed => "failed",
+		});
+		tracing::info!(
+			ev = "turn.stop",
+			sid = %self.session_id,
+			turn_id = %turn_id,
+			status = ?status,
+			stop_reason = %stop_reason,
+			has_error = error.is_some(),
+		);
+		self
+			.append_event(EventKind::TurnFinished {
+				turn_id: turn_id.to_string(),
+				data:    TurnFinishedData { status, error, reason },
+			})
+			.await
+			.map(|_| ())
+	}
+
+	/// Journals every queued steer into history under the running turn
+	/// (OMP TS `agent-loop.ts:1449-1458`: steering is folded into the next
+	/// model call of the same run; a steer forces another iteration at the
+	/// stop boundary instead of finishing). Returns whether any steer was
+	/// absorbed. Steers arriving during the awaits stay queued for the
+	/// next boundary. On a journal error the failed steer's idempotency
+	/// record (still seq=None) is dropped from both record maps so the
+	/// prompt_id may be retried, unabsorbed steers are requeued in FIFO
+	/// order ahead of newer arrivals, and the error fails the turn.
+	pub(crate) async fn absorb_steers(
+		&mut self,
+		turn_id: &str,
+		shared_records: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
+		cancel: &CancelSignal,
+	) -> Result<bool> {
+		if is_cancelled(cancel) {
+			return Ok(false);
+		}
+		let mut pending: std::collections::VecDeque<QueuedPrompt> = self
+			.pending_followups
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.drain(..)
+			.collect();
+		let mut absorbed = false;
+		while let Some(steer) = pending.pop_front() {
+			if is_cancelled(cancel) {
+				let mut queue = self
+					.pending_followups
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner);
+				while let Some(rest) = pending.pop_back() {
+					queue.push_front(rest);
+				}
+				queue.push_front(steer);
+				return Ok(absorbed);
+			}
+			let append = self
+				.append_event(EventKind::UserMessage {
+					turn_id: turn_id.to_string(),
+					data:    UserMessageData {
+						text:        steer.input.text.clone(),
+						prompt_id:   Some(steer.input.prompt_id.clone()),
+						attachments: steer.input.attachments.clone(),
+					},
+				})
+				.await;
+			match append {
+				Ok(event) => {
+					let mut shared = shared_records
+						.lock()
+						.unwrap_or_else(std::sync::PoisonError::into_inner);
+					shared.insert(steer.input.prompt_id.clone(), PromptRecord {
+						text:        steer.input.text.clone(),
+						turn_id:     turn_id.to_string(),
+						attachments: steer.input.attachments.clone(),
+						seq:         Some(event.seq),
+					});
+					evict_oldest_prompt_records(&mut shared);
+					absorbed = true;
+				},
+				Err(error) => {
+					if self
+						.prompt_records
+						.get(&steer.input.prompt_id)
+						.is_some_and(|record| record.seq.is_none())
+					{
+						self.prompt_records.remove(&steer.input.prompt_id);
+					}
+					let mut shared = shared_records
+						.lock()
+						.unwrap_or_else(std::sync::PoisonError::into_inner);
+					if shared
+						.get(&steer.input.prompt_id)
+						.is_some_and(|record| record.seq.is_none())
+					{
+						shared.remove(&steer.input.prompt_id);
+					}
+					drop(shared);
+					let mut queue = self
+						.pending_followups
+						.lock()
+						.unwrap_or_else(std::sync::PoisonError::into_inner);
+					while let Some(rest) = pending.pop_back() {
+						queue.push_front(rest);
+					}
+					return Err(error);
+				},
+			}
+		}
+		Ok(absorbed)
+	}
+
+	/// Whether a steer is queued right now (mid-batch skip probe; the
+	/// queue itself is drained only at the loop-top boundary).
+	pub(crate) fn has_pending_steer(&self) -> bool {
+		!self
+			.pending_followups
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.is_empty()
+	}
+
+	/// Usage a gateway attached to a failed attempt's error details as
+	/// typed `{"usage": {...}}` JSON (router stream errors): billed
+	/// tokens the provider already reported before the failure.
+	pub(crate) fn usage_from_error_details(error: &ApiError) -> Option<ModelUsage> {
+		let usage: ModelUsage =
+			serde_json::from_value(error.details.as_ref()?.get("usage")?.clone()).ok()?;
+		(usage.has_token_counts() || usage.cost.is_some() || usage.premium_requests.is_some())
+			.then_some(usage)
+	}
+
+	/// Journals billed usage (and any reasoning) accumulated from
+	/// empty attempts as a synthetic assistant row before a terminal
+	/// failure, so journal folds count tokens the provider billed even
+	/// though no actionable reply was produced. No-op when nothing was
+	/// billed and no reasoning is carried.
+	pub(crate) async fn journal_pending_attempt_usage(
+		&mut self,
+		turn_id: &str,
+		model: &str,
+		usage: &Option<ModelUsage>,
+		reasoning: &str,
+	) -> Result<()> {
+		let billed = usage.as_ref().is_some_and(|usage| {
+			usage.has_token_counts() || usage.cost.is_some() || usage.premium_requests.is_some()
+		});
+		if !billed && reasoning.trim().is_empty() {
+			return Ok(());
+		}
+		self
+			.append_event(EventKind::AssistantMessage {
+				turn_id: turn_id.to_string(),
+				data:    AssistantMessageData {
+					text:       String::new(),
+					tool_calls: Vec::new(),
+					reasoning:  reasoning.to_string(),
+					usage:      usage.clone(),
+					model:      Some(model.to_string()),
+					synthetic:  true,
+				},
+			})
+			.await
+			.map(|_| ())
+	}
+
+	pub(crate) async fn run_turn(
+		&mut self,
+		input: &TurnPromptInput,
+		turn_id: &str,
+		user_seq: u64,
+		cancel: CancelSignal,
+		shared_records: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
+	) -> Result<()> {
+		let mut state = TurnState::new(self.config.max_steps.max(1));
+		tracing::info!(
+			ev = "turn.start",
+			sid = %self.session_id,
+			turn_id = %turn_id,
+			model = %input.model,
+			max_steps = self.config.max_steps.max(1),
+		);
+		Self::create_turn_checkpoint(&*self.git, &self.session_id, user_seq).await;
+		self.hooks.on_turn_start(&TurnStartEvent {
+			session_id: &self.session_id,
+			turn_id,
+			model: &input.model,
+		});
+		// The initial context blocks are built from `input.model`: the
+		// per-step `before_model_call` hook below can revise the model
+		// for the request and its journaling, never retroactively for
+		// these blocks.
+		let skills_index = self
+			.skills
+			.read()
+			.map_or_else(|_| String::new(), |snapshot| snapshot.render_index());
+		// Reviewer F3: bounded memory index (empty when no store/fails).
+		let memory_root = self.workspace.root().map(std::path::Path::to_path_buf);
+		let memory_index = self
+			.memory
+			.index(memory_root.as_deref(), cancel.clone())
+			.await
+			.unwrap_or_default();
+		let context_blocks = Self::build_context_blocks(
+			Arc::clone(&self.workspace),
+			&self.config,
+			&self.workspace_name,
+			&input.model,
+			&cancel,
+			&skills_index,
+			&memory_index,
+		)
+		.await;
+		let system_tokens: u64 = context_blocks
+			.iter()
+			.map(|block| u64::try_from(block.len() / 4).unwrap_or(u64::MAX))
+			.sum();
+		// Model of the most recent step after the `before_model_call`
+		// hook (`input.model` until the first hook runs): journaling,
+		// pending-usage folds, and compaction accounting all stamp
+		// this, so a hook-revised model is what the journal records.
+		let mut effective_model = input.model.clone();
+		loop {
+			if let Some(result) = self
+				.turn_step_boundary(
+					&mut state,
+					&effective_model,
+					turn_id,
+					&cancel,
+					shared_records,
+					system_tokens,
+				)
+				.await?
+			{
+				return result;
+			}
+			// Sanitize-once gate (see `build_model_request`): re-sanitize
+			// in place only after a dirtying append, before this step's
+			// request syncs its shared history snapshot.
+			if !self.history_clean {
+				self.sanitize_in_place();
+			}
+			let mut request = self.build_model_request(
+				&input.model,
+				&context_blocks,
+				input.thinking_level.as_deref(),
+				input.max_output_tokens,
+			);
+			self.hooks.before_model_call(&mut BeforeModelCall {
+				session_id: &self.session_id,
+				turn_id,
+				request: &mut request,
+			});
+			effective_model = request.model.clone();
+			let outcome = Self::consume_attempt(
+				Arc::clone(&self.model),
+				Arc::clone(&self.sink),
+				Arc::clone(&self.hooks),
+				&self.session_id,
+				self.config.stream_retries,
+				turn_id,
+				&cancel,
+				&request,
+				&mut state,
+			)
+			.await;
+			// Release the shared snapshot before journalling mutates
+			// the mirror, so the next sync stays copy-free (`make_mut`
+			// clones only while a snapshot is still shared).
+			drop(request);
+			let receipt = match outcome {
+				AttemptOutcome::Response(receipt) => receipt,
+				AttemptOutcome::Cancelled => {
+					return self
+						.finish_cancelled(turn_id, &effective_model, &state)
+						.await;
+				},
+				AttemptOutcome::Terminal { error } => {
+					return self
+						.finish_failed_pending(turn_id, &effective_model, &state, Some(error), None)
+						.await;
+				},
+				AttemptOutcome::Ttsr { matches } => {
+					if is_cancelled(&cancel) {
+						return self
+							.finish_cancelled(turn_id, &effective_model, &state)
+							.await;
+					}
+					let rules: Vec<String> = matches.iter().map(|m| m.rule.clone()).collect();
+					let injection = matches
+						.iter()
+						.map(|m| m.injection.as_str())
+						.filter(|text| !text.is_empty())
+						.collect::<Vec<_>>()
+						.join("\n");
+					tracing::warn!(
+						ev = "ttsr.inject",
+						sid = %self.session_id,
+						turn_id = %turn_id,
+						rules = ?rules,
+					);
+					self
+						.append_event(EventKind::TtsrInjection {
+							turn_id: turn_id.to_string(),
+							rules,
+							injection,
+						})
+						.await?;
+					self.hooks.reset_buffer();
+					state.refund_step();
+					continue;
+				},
+			};
+			match self
+				.journal_assistant_response(
+					receipt,
+					&mut state,
+					&effective_model,
+					turn_id,
+					&cancel,
+					shared_records,
+					system_tokens,
+				)
+				.await?
+			{
+				AssistantOutcome::Continue => continue,
+				AssistantOutcome::Finished(result) => return result,
+				AssistantOutcome::Tools { tool_calls, truncated } => {
+					match self
+						.run_tool_batch(
+							turn_id,
+							&effective_model,
+							&cancel,
+							&tool_calls,
+							truncated,
+							&state,
+						)
+						.await?
+					{
+						BatchOutcome::Continue => continue,
+						BatchOutcome::Finished(result) => return result,
+					}
+				},
+			}
+		}
+	}
+
+	pub(crate) async fn append_tool_result(
+		&mut self,
+		turn_id: &str,
+		call: &ToolCall,
+		execution: &ToolExecution,
+	) -> Result<()> {
+		let mut execution = execution.clone();
+		self.hooks.after_tool_call(&mut AfterToolCall {
+			session_id: &self.session_id,
+			turn_id,
+			call_id: &call.id,
+			tool: &call.name,
+			arguments: &call.arguments,
+			execution: &mut execution,
+		});
+		self.hooks.on_tool_result(&ToolResultEvent {
+			session_id: &self.session_id,
+			turn_id,
+			call_id: &call.id,
+			tool: &call.name,
+			arguments: &call.arguments,
+			execution: &execution,
+		});
+		tracing::info!(
+			ev = "tool.result",
+			turn_id = %turn_id,
+			cid = %call.id,
+			tool = %call.name,
+			ok = execution.ok,
+			duration_ms = execution.duration_ms.unwrap_or(0),
+			truncated = execution.truncated,
+		);
+		self
+			.append_event(EventKind::ToolResult {
+				turn_id: turn_id.to_string(),
+				data:    ToolResultData {
+					call_id:             call.id.clone(),
+					name:                Some(call.name.clone()),
+					ok:                  execution.ok,
+					content:             execution.content.clone(),
+					error:               execution.error.clone(),
+					truncated:           execution.truncated,
+					edit_context_before: execution.edit_context_before.clone(),
+					edit_context_after:  execution.edit_context_after.clone(),
+					details:             execution.details.clone(),
+					duration_ms:         execution.duration_ms,
+				},
+			})
+			.await
+			.map(|_| ())
+	}
+}
