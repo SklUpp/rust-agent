@@ -50,7 +50,7 @@ pub(crate) fn shared_rustls_config() -> rustls::ClientConfig {
 /// Preserves Mozilla trust anchor name constraints (e.g. TUBITAK .tr).
 /// TLS certificate and hostname verification strictly enabled.
 #[must_use]
-pub(crate) fn http_client_builder() -> reqwest::ClientBuilder {
+pub(crate) fn remote_client_builder() -> reqwest::ClientBuilder {
 	ensure_crypto_provider();
 	reqwest::Client::builder().use_preconfigured_tls(shared_rustls_config())
 }
@@ -60,7 +60,7 @@ pub(crate) fn http_client_builder() -> reqwest::ClientBuilder {
 /// (connect vs per-request).
 #[must_use]
 pub(crate) fn loopback_client_builder() -> reqwest::ClientBuilder {
-	http_client_builder()
+	remote_client_builder()
 		.no_proxy()
 		.redirect(reqwest::redirect::Policy::none())
 }
@@ -85,7 +85,7 @@ mod tests {
 		ensure_crypto_provider();
 		let config = shared_rustls_config();
 		assert_eq!(config.alpn_protocols, vec![b"http/1.1".to_vec()], "ALPN must be HTTP/1.1 only");
-		let client = http_client_builder().build();
+		let client = remote_client_builder().build();
 		assert!(client.is_ok(), "Client build must succeed with ring + preconfigured TLS");
 	}
 }

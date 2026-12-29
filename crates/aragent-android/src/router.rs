@@ -88,6 +88,9 @@ fn validate_base_url(base_url: &str, allow_remote_api_url: bool) -> Result<()> {
 			"router base URL must not contain credentials, query or fragment",
 		));
 	}
+	if base_url_has_dot_segments(base_url) {
+		return Err(ApiError::invalid_request("router base URL must not contain dot segments"));
+	}
 	if !allow_remote_api_url && url.path() != "/" && !url.path().is_empty() {
 		return Err(ApiError::invalid_request("router base URL must be a root URL"));
 	}
@@ -103,32 +106,36 @@ fn validate_base_url(base_url: &str, allow_remote_api_url: bool) -> Result<()> {
 	Ok(())
 }
 
-/// Join a base URL with a versioned endpoint path (`/v1/...`). A remote
-/// base URL may carry a base path (`/api/v1`); when that path already ends
-/// in a version segment the endpoint's own `/v1` prefix is dropped rather
-/// than duplicated.
+/// True when the raw base URL path carries a `.` or `..` segment (literal
+/// or percent-encoded). Checked before `Url::parse` normalizes them away.
+fn base_url_has_dot_segments(base_url: &str) -> bool {
+	let after_scheme = base_url
+		.split_once("://")
+		.map_or(base_url, |(_, rest)| rest);
+	let Some((_, path)) = after_scheme.split_once('/') else {
+		return false;
+	};
+	path.split('/').any(|segment| {
+		let decoded = segment.to_ascii_lowercase().replace("%2e", ".");
+		decoded == "." || decoded == ".."
+	})
+}
+
+/// Join a base URL with an endpoint path. A bare origin gets the
+/// endpoint's `/v1/...` path verbatim; a base URL that already carries a
+/// path (`/v1`, `/api/v1`, `/v1beta/openai`) replaces the endpoint's own
+/// `/v1` prefix instead of duplicating it.
 fn join_endpoint(base_url: &str, path: &str) -> String {
 	let base = base_url.trim_end_matches('/');
 	let base_path = base
 		.split_once("://")
 		.map_or("", |(_, rest)| rest.split_once('/').map_or("", |(_, path)| path));
-	let path = if base_path_has_version_segment(base_path) {
-		path.strip_prefix("/v1").unwrap_or(path)
+	if base_path.is_empty() {
+		format!("{base}{path}")
 	} else {
-		path
-	};
-	format!("{base}{path}")
-}
-
-fn base_path_has_version_segment(base_path: &str) -> bool {
-	base_path
-		.rsplit('/')
-		.find(|segment| !segment.is_empty())
-		.is_some_and(|segment| {
-			let mut chars = segment.chars();
-			chars.next().is_some_and(|c| c == 'v' || c == 'V')
-				&& chars.next().is_some_and(|c| c.is_ascii_digit())
-		})
+		let endpoint = path.strip_prefix("/v1").unwrap_or(path);
+		format!("{base}{endpoint}")
+	}
 }
 
 /// Tri-state image support declared by a listed model: `Some(true)`
@@ -219,7 +226,7 @@ impl RouterModelGateway {
 	pub fn new(config: RouterConfig) -> Result<Self> {
 		validate_base_url(&config.base_url, config.allow_remote_api_url)?;
 		let client_builder = if config.allow_remote_api_url {
-			tls::http_client_builder()
+			tls::remote_client_builder()
 		} else {
 			tls::loopback_client_builder()
 		};
@@ -1627,11 +1634,33 @@ mod tests {
 		assert!(RouterConfig::with_remote_api_url("https://example.com:8317", "key").is_ok());
 		assert!(RouterConfig::with_remote_api_url("https://example.com:8317/v1", "key").is_ok());
 		assert!(RouterConfig::with_remote_api_url("https://example.com:8317/api/v1", "key").is_ok());
+		assert!(
+			RouterConfig::with_remote_api_url("https://example.com:8317/v1beta/openai", "key").is_ok()
+		);
 		assert!(RouterConfig::new("https://127.0.0.2:8317", "key").is_ok());
 	}
 
 	#[test]
-	fn joins_endpoint_without_duplicating_base_version_segment() {
+	fn rejects_dot_segments_in_remote_base_url() {
+		for base in [
+			"https://example.com:8317/..",
+			"https://example.com:8317/../v1",
+			"https://example.com:8317/v1/../admin",
+			"https://example.com:8317/v1/%2e%2e/admin",
+			"https://example.com:8317/./v1",
+		] {
+			assert!(
+				RouterConfig::with_remote_api_url(base, "key").is_err(),
+				"{base} must be rejected"
+			);
+		}
+		assert!(
+			RouterConfig::with_remote_api_url("https://example.com:8317/v1/my..path", "key").is_ok()
+		);
+	}
+
+	#[test]
+	fn joins_endpoint_without_duplicating_base_path() {
 		assert_eq!(
 			join_endpoint("https://host", "/v1/chat/completions"),
 			"https://host/v1/chat/completions"
@@ -1650,8 +1679,12 @@ mod tests {
 			"https://host/api/v1/chat/completions"
 		);
 		assert_eq!(
+			join_endpoint("https://host/v1beta/openai", "/v1/chat/completions"),
+			"https://host/v1beta/openai/chat/completions"
+		);
+		assert_eq!(
 			join_endpoint("https://host/api", "/v1/chat/completions"),
-			"https://host/api/v1/chat/completions"
+			"https://host/api/chat/completions"
 		);
 	}
 

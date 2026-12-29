@@ -23,10 +23,10 @@ use aragent_android::{
 };
 use aragent_engine::{
 	AgentEvent, ApiError, AppHost, ApprovalDecision, ApprovalPort, ApprovalPrompt, AskPort,
-	CancelSignal, EngineConfig, ErrorCode, EventSink, FileSearch, MemoryPort, ModelGateway, Policy,
-	PolicyConfig, SessionLog, Shell, SubagentSemaphorePolicy, ToolPolicy, TurnStatus,
-	UnavailableAskPort, UnavailableWebSearchPort, WebFetchPort, WebSearchPort, Workspace, unique_id,
-	wait_cancelled,
+	CancelSignal, EngineConfig, ErrorCode, EventSink, FileSearch, MemoryPort, ModelGateway,
+	ModelUsage, Policy, PolicyConfig, SessionLog, Shell, SubagentSemaphorePolicy, ToolPolicy,
+	TurnStatus, UnavailableAskPort, UnavailableWebSearchPort, WebFetchPort, WebSearchPort,
+	Workspace, unique_id, wait_cancelled,
 };
 use async_trait::async_trait;
 use clap::Parser;
@@ -55,6 +55,15 @@ struct Args {
 	/// Router API key (falls back to `ARAGENT_API_KEY`).
 	#[arg(long)]
 	api_key:         Option<String>,
+	/// Cheaper/faster model used for compaction summarization.
+	#[arg(long)]
+	fast_model:      Option<String>,
+	/// Reasoning effort level passed with the prompt (e.g. low, medium, high).
+	#[arg(long)]
+	thinking:        Option<String>,
+	/// Existing session id to resume instead of starting a new session.
+	#[arg(long)]
+	resume:          Option<String>,
 	/// Prompt text; omitted or `-` reads the prompt from stdin.
 	prompt:          Option<String>,
 }
@@ -86,6 +95,10 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
 	};
 	let mut config = EngineConfig::default();
 	config.max_steps = args.max_steps;
+	config.fast_model = args
+		.fast_model
+		.clone()
+		.filter(|model| !model.trim().is_empty());
 	config.subagent_semaphore_policy = SubagentSemaphorePolicy::Queue;
 	let config_root = std::env::var_os("HOME")
 		.map_or_else(|| workspace.clone(), PathBuf::from)
@@ -154,13 +167,25 @@ async fn drive(
 	host
 		.execute("policy.set", json!({ "mode": args.permission_mode }))
 		.await?;
-	let created = host
-		.execute("session.create", json!({ "workspace": workspace.to_string_lossy().into_owned() }))
-		.await?;
-	let session_id = created
+	let session = match args.resume.as_deref() {
+		Some(session_id) => {
+			host
+				.execute("session.open", json!({ "session_id": session_id }))
+				.await?
+		},
+		None => {
+			host
+				.execute(
+					"session.create",
+					json!({ "workspace": workspace.to_string_lossy().into_owned() }),
+				)
+				.await?
+		},
+	};
+	let session_id = session
 		.pointer("/session/header/session_id")
 		.and_then(Value::as_str)
-		.ok_or("session.create response is missing session.header.session_id")?
+		.ok_or("session.create/session.open response is missing session.header.session_id")?
 		.to_owned();
 	let cancel_host = Arc::clone(host);
 	let cancel_session = session_id.clone();
@@ -186,6 +211,7 @@ async fn drive(
 				"prompt_id": unique_id("p"),
 				"text": prompt,
 				"model": args.model,
+				"thinking_level": args.thinking,
 			}),
 		)
 		.await;
@@ -204,6 +230,7 @@ struct StdoutSink {
 	turn_done:  Mutex<Option<oneshot::Sender<TurnStatus>>>,
 	streamed:   AtomicBool,
 	delta_seen: Mutex<HashSet<String>>,
+	line_open:  AtomicBool,
 }
 
 impl StdoutSink {
@@ -212,8 +239,45 @@ impl StdoutSink {
 			turn_done:  Mutex::new(Some(turn_done)),
 			streamed:   AtomicBool::new(false),
 			delta_seen: Mutex::new(HashSet::new()),
+			line_open:  AtomicBool::new(false),
 		})
 	}
+
+	fn write_stdout(&self, text: &str) {
+		if text.is_empty() {
+			return;
+		}
+		let mut stdout = std::io::stdout().lock();
+		let _ = stdout.write_all(text.as_bytes());
+		let _ = stdout.flush();
+		self
+			.line_open
+			.store(!text.ends_with('\n'), Ordering::Relaxed);
+	}
+
+	fn finish_line(&self) {
+		if self.line_open.swap(false, Ordering::Relaxed) {
+			let mut stdout = std::io::stdout().lock();
+			let _ = stdout.write_all(b"\n");
+			let _ = stdout.flush();
+		}
+	}
+}
+
+fn format_usage(usage: &ModelUsage) -> Option<String> {
+	if !usage.has_token_counts() {
+		return None;
+	}
+	let input = usage.input_tokens.unwrap_or(0);
+	let output = usage.output_tokens.unwrap_or(0);
+	let cache_read = usage.cache_read_tokens.unwrap_or(0);
+	let prompt = input.saturating_add(cache_read);
+	let hit_percent = if prompt > 0 {
+		cache_read.saturating_mul(100) / prompt
+	} else {
+		0
+	};
+	Some(format!("in={input} out={output} cache_read={cache_read} hit={hit_percent}%"))
 }
 
 impl EventSink for StdoutSink {
@@ -226,9 +290,7 @@ impl EventSink for StdoutSink {
 					.unwrap_or_else(std::sync::PoisonError::into_inner)
 					.insert(turn_id.to_string());
 				self.streamed.store(true, Ordering::Relaxed);
-				let mut stdout = std::io::stdout().lock();
-				let _ = stdout.write_all(text.as_bytes());
-				let _ = stdout.flush();
+				self.write_stdout(&text);
 			},
 			AgentEvent::AssistantMessage { turn_id, text, .. } => {
 				let streamed = self
@@ -237,9 +299,8 @@ impl EventSink for StdoutSink {
 					.unwrap_or_else(std::sync::PoisonError::into_inner)
 					.remove(&turn_id);
 				if !streamed && !text.is_empty() {
-					let mut stdout = std::io::stdout().lock();
-					let _ = stdout.write_all(text.as_bytes());
-					let _ = stdout.flush();
+					self.write_stdout(&text);
+					self.finish_line();
 				}
 			},
 			AgentEvent::ToolStarted { name, args_summary, .. } => {
@@ -253,11 +314,9 @@ impl EventSink for StdoutSink {
 			AgentEvent::ToolUpdate { call_id, text, .. } => {
 				eprintln!("[tool] {call_id} {text}");
 			},
-			AgentEvent::TurnFinished { status, error, reason, .. } => {
+			AgentEvent::TurnFinished { status, error, reason, summary, .. } => {
 				if self.streamed.swap(false, Ordering::Relaxed) {
-					let mut stdout = std::io::stdout().lock();
-					let _ = stdout.write_all(b"\n");
-					let _ = stdout.flush();
+					self.finish_line();
 				}
 				let label = format!("{status:?}").to_lowercase();
 				let detail = error
@@ -265,7 +324,12 @@ impl EventSink for StdoutSink {
 					.map(|error| error.message.as_str())
 					.or(reason.as_deref())
 					.map_or_else(String::new, |detail| format!(": {detail}"));
-				eprintln!("[turn] {label}{detail}");
+				let stats = summary
+					.as_ref()
+					.and_then(|summary| summary.usage.as_ref())
+					.and_then(format_usage)
+					.map_or_else(String::new, |stats| format!(" {stats}"));
+				eprintln!("[turn] {label}{detail}{stats}");
 				let sender = self
 					.turn_done
 					.lock()
@@ -285,6 +349,13 @@ struct StdinApproval;
 #[async_trait]
 impl ApprovalPort for StdinApproval {
 	async fn request(&self, prompt: ApprovalPrompt, mut cancel: CancelSignal) -> ApprovalDecision {
+		if !std::io::stdin().is_terminal() {
+			eprintln!(
+				"[approval] {} {}: denied automatically because stdin is not a terminal",
+				prompt.tool, prompt.call_id
+			);
+			return ApprovalDecision::Deny;
+		}
 		eprintln!(
 			"\n[approval] {} {}: {}\nAllow? [y/N]",
 			prompt.tool, prompt.call_id, prompt.summary

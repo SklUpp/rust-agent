@@ -316,7 +316,7 @@ fn build_hop_client(pin: Option<&(String, SocketAddr)>) -> Result<reqwest::Clien
 	// keeps the original domain for HTTP Host and TLS SNI/verification. A
 	// fresh client per hop guarantees no cached connection or alternate
 	// resolver result can bypass the check on a later redirect.
-	let mut builder = tls::http_client_builder()
+	let mut builder = tls::remote_client_builder()
 		.no_proxy()
 		.redirect(reqwest::redirect::Policy::none());
 	if let Some((domain, addr)) = pin {

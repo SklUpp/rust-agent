@@ -103,7 +103,7 @@ impl GatewayWebSearch {
 				&format!("HTTP client build failed: {error}"),
 			))
 		})?;
-		let ddg_client = tls::http_client_builder()
+		let ddg_client = tls::remote_client_builder()
 			.no_proxy()
 			.build()
 			.map_err(|error| {
@@ -383,17 +383,30 @@ fn parse_duckduckgo_html(html: &str, limit: usize) -> Result<WebSearchResponse> 
 	let mut sources: Vec<FormattedSource> = Vec::new();
 	let mut rest = html;
 	while let Some(pos) = rest.find("result__a") {
-		let after = &rest[pos..];
-		let Some(tag_end) = after.find('>') else {
+		let Some(open) = rest[..pos].rfind('<') else {
+			rest = &rest[pos + "result__a".len()..];
+			continue;
+		};
+		let tag_rest = &rest[open..];
+		let is_anchor = tag_rest.starts_with("<a")
+			&& tag_rest[2..]
+				.chars()
+				.next()
+				.is_some_and(|ch| ch == '>' || ch.is_ascii_whitespace());
+		if !is_anchor || rest[open..pos].contains('>') {
+			rest = &rest[pos + "result__a".len()..];
+			continue;
+		}
+		let Some(tag_end) = tag_rest.find('>') else {
 			break;
 		};
-		let tag = &after[..tag_end];
+		let tag = &tag_rest[..tag_end];
 		let inner_start = tag_end + 1;
-		let Some(close) = after[inner_start..].find("</a>") else {
+		let Some(close) = tag_rest[inner_start..].find("</a>") else {
 			break;
 		};
-		let title_html = &after[inner_start..inner_start + close];
-		let after_title = &after[inner_start + close + 4..];
+		let title_html = &tag_rest[inner_start..inner_start + close];
+		let after_title = &tag_rest[inner_start + close + 4..];
 		let Some(href) = extract_href(tag) else {
 			rest = after_title;
 			continue;
@@ -440,16 +453,28 @@ fn parse_duckduckgo_html(html: &str, limit: usize) -> Result<WebSearchResponse> 
 }
 
 fn extract_href(tag: &str) -> Option<String> {
-	let eq = tag.find("href")?;
-	let rest = tag[eq + 4..].trim_start();
-	let rest = rest.strip_prefix('=')?.trim_start();
-	let quote = rest.chars().next()?;
-	if quote != '"' && quote != '\'' {
-		return None;
+	let bytes = tag.as_bytes();
+	let mut search_from = 0;
+	while let Some(found) = tag[search_from..].find("href") {
+		let start = search_from + found;
+		search_from = start + "href".len();
+		if start == 0 || !bytes[start - 1].is_ascii_whitespace() {
+			continue;
+		}
+		let rest = tag[search_from..].trim_start();
+		let Some(rest) = rest.strip_prefix('=') else {
+			continue;
+		};
+		let rest = rest.trim_start();
+		let quote = rest.chars().next()?;
+		if quote != '"' && quote != '\'' {
+			return None;
+		}
+		let value_start = quote.len_utf8();
+		let end = rest[value_start..].find(quote)? + value_start;
+		return Some(rest[value_start..end].to_string());
 	}
-	let value_start = quote.len_utf8();
-	let end = rest[value_start..].find(quote)? + value_start;
-	Some(rest[value_start..end].to_string())
+	None
 }
 
 /// Unwrap a DuckDuckGo redirect href (`//duckduckgo.com/l/?uddg=…`)
@@ -899,6 +924,20 @@ mod tests {
 		assert_eq!(capped.sources.len(), 1);
 		let error = parse_duckduckgo_html("<p>no results</p>", 5).expect_err("no results");
 		assert_eq!(error.code, ErrorCode::Unavailable);
+	}
+
+	#[test]
+	fn duckduckgo_parser_reads_href_regardless_of_attribute_order() {
+		let html = r##"
+<a class="result__a" data-href="https://decoy.example/wrong" href="https://first.example/x">First</a>
+<a href="https://second.example/y" class="result__a">Second</a>
+"##;
+		let response = parse_duckduckgo_html(html, 10).expect("parsed");
+		assert_eq!(response.sources.len(), 2);
+		assert_eq!(response.sources[0].url, "https://first.example/x");
+		assert_eq!(response.sources[0].title, "First");
+		assert_eq!(response.sources[1].url, "https://second.example/y");
+		assert_eq!(response.sources[1].title, "Second");
 	}
 
 	#[test]
