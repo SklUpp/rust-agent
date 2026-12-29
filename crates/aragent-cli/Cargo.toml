@@ -1,0 +1,19 @@
+[package]
+name = "aragent-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[dependencies]
+aragent-android = { path = "../aragent-android" }
+aragent-engine = { path = "../aragent-engine" }
+async-trait.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+
+[lints]
+workspace = true

@@ -25,14 +25,18 @@ use sse::{
 
 #[derive(Clone)]
 pub struct RouterConfig {
-	pub base_url: String,
-	api_key:      String,
+	pub base_url:             String,
+	/// Allow a non-loopback origin host (CLI direct API). Android hosts
+	/// keep the default `false` loopback-only rail.
+	pub allow_remote_api_url: bool,
+	api_key:                  String,
 }
 
 impl fmt::Debug for RouterConfig {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		f.debug_struct("RouterConfig")
 			.field("base_url", &self.base_url)
+			.field("allow_remote_api_url", &self.allow_remote_api_url)
 			.field("api_key", &"<redacted>")
 			.finish()
 	}
@@ -40,6 +44,22 @@ impl fmt::Debug for RouterConfig {
 
 impl RouterConfig {
 	pub fn new(base_url: impl Into<String>, api_key: impl Into<String>) -> Result<Self> {
+		Self::with_origin_rail(base_url, api_key, false)
+	}
+
+	/// Builder: opt into any `http`/`https` origin host (direct API).
+	pub fn with_remote_api_url(
+		base_url: impl Into<String>,
+		api_key: impl Into<String>,
+	) -> Result<Self> {
+		Self::with_origin_rail(base_url, api_key, true)
+	}
+
+	fn with_origin_rail(
+		base_url: impl Into<String>,
+		api_key: impl Into<String>,
+		allow_remote_api_url: bool,
+	) -> Result<Self> {
 		let base_url = base_url.into().trim().trim_end_matches('/').to_string();
 		let raw_key = api_key.into();
 		if raw_key.trim().is_empty() || raw_key.chars().any(char::is_control) {
@@ -48,12 +68,12 @@ impl RouterConfig {
 			));
 		}
 		let api_key = raw_key.trim().to_string();
-		validate_loopback_base_url(&base_url)?;
-		Ok(Self { base_url, api_key })
+		validate_base_url(&base_url, allow_remote_api_url)?;
+		Ok(Self { base_url, allow_remote_api_url, api_key })
 	}
 }
 
-fn validate_loopback_base_url(base_url: &str) -> Result<()> {
+fn validate_base_url(base_url: &str, allow_remote_api_url: bool) -> Result<()> {
 	let url =
 		Url::parse(base_url).map_err(|_| ApiError::invalid_request("invalid router base URL"))?;
 	if !matches!(url.scheme(), "http" | "https") {
@@ -77,7 +97,7 @@ fn validate_loopback_base_url(base_url: &str) -> Result<()> {
 		|| host
 			.parse::<std::net::IpAddr>()
 			.is_ok_and(|ip| ip.is_loopback());
-	if !loopback {
+	if !loopback && !allow_remote_api_url {
 		return Err(ApiError::invalid_request("router base URL is allowed only for loopback hosts"));
 	}
 	Ok(())
@@ -169,7 +189,7 @@ enum ModelsFetch {
 
 impl RouterModelGateway {
 	pub fn new(config: RouterConfig) -> Result<Self> {
-		validate_loopback_base_url(&config.base_url)?;
+		validate_base_url(&config.base_url, config.allow_remote_api_url)?;
 		let client = tls::loopback_client_builder()
 			.connect_timeout(CONNECT_TIMEOUT)
 			.build()
@@ -1571,6 +1591,8 @@ mod tests {
 		assert!(RouterConfig::new("https://localhost:8317", "key").is_ok());
 		assert!(RouterConfig::new("https://[::1]:8317", "key").is_ok());
 		assert!(RouterConfig::new("https://example.com:8317", "key").is_err());
+		assert!(RouterConfig::with_remote_api_url("https://example.com:8317", "key").is_ok());
+		assert!(RouterConfig::with_remote_api_url("https://example.com:8317/v1", "key").is_err());
 		assert!(RouterConfig::new("https://127.0.0.2:8317", "key").is_ok());
 	}
 

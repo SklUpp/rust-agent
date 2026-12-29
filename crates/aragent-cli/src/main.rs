@@ -1,0 +1,311 @@
+//! Minimal self-hosting CLI over `AppHost` and the portable host adapters
+//! (`PLAN.md` E.1).
+
+use std::{
+	io::{IsTerminal, Read, Write},
+	path::{Path, PathBuf},
+	sync::{
+		Arc, Mutex,
+		atomic::{AtomicBool, Ordering},
+	},
+};
+
+use aragent_android::{
+	policy::BashAwarePolicy,
+	router::{RouterConfig, RouterModelGateway},
+	store::JsonlSessionStore,
+	web_fetch::GatewayWebFetch,
+	web_search::GatewayWebSearch,
+	workspace_manager::WorkspaceManager,
+};
+use aragent_engine::{
+	AgentEvent, ApiError, AppHost, ApprovalDecision, ApprovalPort, ApprovalPrompt, AskPort,
+	CancelSignal, EngineConfig, ErrorCode, EventSink, FileSearch, ModelGateway, Policy,
+	PolicyConfig, SessionLog, Shell, ToolPolicy, TurnStatus, UnavailableAskPort,
+	UnavailableWebSearchPort, WebFetchPort, WebSearchPort, Workspace, unique_id, wait_cancelled,
+};
+use async_trait::async_trait;
+use clap::Parser;
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
+
+/// Minimal self-hosting agent CLI.
+#[derive(Debug, Parser)]
+#[command(name = "aragent-cli", version, about)]
+struct Args {
+	/// Workspace directory the session is rooted at.
+	#[arg(long)]
+	workspace:       PathBuf,
+	/// Model id sent with `turn.prompt`.
+	#[arg(long)]
+	model:           String,
+	/// Maximum engine steps per turn.
+	#[arg(long, default_value_t = 100)]
+	max_steps:       usize,
+	/// Permission mode: yolo, accept, prompt or readonly.
+	#[arg(long, default_value = "yolo")]
+	permission_mode: String,
+	/// Bare http(s) origin of the router / direct API.
+	#[arg(long, default_value = "http://127.0.0.1:8299")]
+	api_url:         String,
+	/// Router API key (falls back to `ARAGENT_API_KEY`).
+	#[arg(long)]
+	api_key:         Option<String>,
+	/// Prompt text; omitted or `-` reads the prompt from stdin.
+	prompt:          Option<String>,
+}
+
+#[tokio::main(flavor = "multi_thread")]
+async fn main() {
+	let code = match run().await {
+		Ok(TurnStatus::Completed) => 0,
+		Ok(_) => 1,
+		Err(error) => {
+			eprintln!("error: {error}");
+			1
+		},
+	};
+	// Exit directly: a cancelled approval may still hold a blocking
+	// stdin read that runtime teardown would wait for.
+	std::process::exit(code);
+}
+
+async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
+	let args = Args::parse();
+	let prompt = read_prompt(args.prompt.as_deref()).await?;
+	let api_key = resolve_api_key(args.api_key.as_deref())?;
+	let workspace = std::fs::canonicalize(&args.workspace)
+		.map_err(|error| format!("workspace {}: {error}", args.workspace.display()))?;
+	let (router_config, loopback) = match RouterConfig::new(args.api_url.clone(), api_key.clone()) {
+		Ok(config) => (config, true),
+		Err(_) => (RouterConfig::with_remote_api_url(args.api_url.clone(), api_key.clone())?, false),
+	};
+	let mut config = EngineConfig::default();
+	config.max_steps = args.max_steps;
+	let config_root = std::env::var_os("HOME")
+		.map_or_else(|| workspace.clone(), PathBuf::from)
+		.join(".aragent");
+	let sessions_dir = config_root.join("sessions");
+	let search_store = Arc::new(JsonlSessionStore::new(sessions_dir.clone())?);
+	let store: Arc<dyn SessionLog> = search_store.clone();
+	let manager = Arc::new(WorkspaceManager::new(
+		workspace.clone(),
+		sessions_dir,
+		Some(config_root),
+		config.max_output_bytes,
+		2,
+	)?);
+	let initial = manager.initial_bundle()?;
+	let workspace_port: Arc<dyn Workspace> = initial.workspace.clone();
+	let shell: Arc<dyn Shell> = initial.shell.clone();
+	let file_search: Arc<dyn FileSearch> = initial.file_search.clone();
+	let web_search: Arc<dyn WebSearchPort> = if loopback {
+		Arc::new(GatewayWebSearch::new(args.api_url.clone(), api_key.clone())?)
+	} else {
+		Arc::new(UnavailableWebSearchPort)
+	};
+	let web_fetch: Arc<dyn WebFetchPort> = Arc::new(GatewayWebFetch::new());
+	let router: Arc<dyn ModelGateway> = Arc::new(RouterModelGateway::new(router_config)?);
+	let policy: Arc<dyn Policy> =
+		Arc::new(BashAwarePolicy::new(ToolPolicy::new(PolicyConfig::default())));
+	let (turn_done_tx, turn_done_rx) = oneshot::channel();
+	let sink = StdoutSink::new(turn_done_tx);
+	let approval: Arc<dyn ApprovalPort> = Arc::new(StdinApproval);
+	let ask: Arc<dyn AskPort> = Arc::new(UnavailableAskPort);
+	let host = AppHost::new_with_extra(
+		store,
+		router,
+		workspace_port,
+		shell,
+		file_search,
+		policy,
+		approval,
+		ask,
+		web_search,
+		web_fetch,
+		sink,
+		config,
+	);
+	host.set_git(Some(initial.git.clone()));
+	host.set_session_search(Some(search_store));
+	host.set_workspace_resolver(Some(manager));
+	let outcome = drive(&host, &workspace, &args, &prompt, turn_done_rx).await;
+	host.shutdown().await;
+	outcome
+}
+
+async fn drive(
+	host: &Arc<AppHost>,
+	workspace: &Path,
+	args: &Args,
+	prompt: &str,
+	turn_done: oneshot::Receiver<TurnStatus>,
+) -> Result<TurnStatus, Box<dyn std::error::Error>> {
+	host
+		.execute("policy.set", json!({ "mode": args.permission_mode }))
+		.await?;
+	let created = host
+		.execute("session.create", json!({ "workspace": workspace.to_string_lossy().into_owned() }))
+		.await?;
+	let session_id = created
+		.pointer("/session/header/session_id")
+		.and_then(Value::as_str)
+		.ok_or("session.create response is missing session.header.session_id")?
+		.to_owned();
+	let cancel_host = Arc::clone(host);
+	let cancel_session = session_id.clone();
+	let cancel_task = tokio::spawn(async move {
+		let mut interrupts = 0u32;
+		while tokio::signal::ctrl_c().await.is_ok() {
+			interrupts += 1;
+			if interrupts > 1 {
+				eprintln!("[cancel] second interrupt, exiting");
+				std::process::exit(130);
+			}
+			eprintln!("[cancel] forwarding turn.cancel");
+			let _ = cancel_host
+				.execute("turn.cancel", json!({ "session_id": cancel_session }))
+				.await;
+		}
+	});
+	let prompted = host
+		.execute(
+			"turn.prompt",
+			json!({
+				"session_id": session_id,
+				"prompt_id": unique_id("p"),
+				"text": prompt,
+				"model": args.model,
+			}),
+		)
+		.await;
+	let result = match prompted {
+		Ok(_) => turn_done.await.ok(),
+		Err(error) => {
+			cancel_task.abort();
+			return Err(error.into());
+		},
+	};
+	cancel_task.abort();
+	result.ok_or_else(|| "turn ended without a turn.finished event".into())
+}
+
+struct StdoutSink {
+	turn_done: Mutex<Option<oneshot::Sender<TurnStatus>>>,
+	streamed:  AtomicBool,
+}
+
+impl StdoutSink {
+	fn new(turn_done: oneshot::Sender<TurnStatus>) -> Arc<Self> {
+		Arc::new(Self { turn_done: Mutex::new(Some(turn_done)), streamed: AtomicBool::new(false) })
+	}
+}
+
+impl EventSink for StdoutSink {
+	fn emit(&self, event: AgentEvent) {
+		match event {
+			AgentEvent::AssistantDelta { text, .. } => {
+				self.streamed.store(true, Ordering::Relaxed);
+				let mut stdout = std::io::stdout().lock();
+				let _ = stdout.write_all(text.as_bytes());
+				let _ = stdout.flush();
+			},
+			AgentEvent::ToolStarted { name, args_summary, .. } => {
+				eprintln!("[tool] {name} {}", args_summary.trim());
+			},
+			AgentEvent::ToolResult { call_id, ok, error, .. } => {
+				let status = if ok { "ok" } else { "error" };
+				let detail = error.map_or_else(String::new, |error| format!(": {}", error.message));
+				eprintln!("[tool] {call_id} {status}{detail}");
+			},
+			AgentEvent::TurnFinished { status, error, reason, .. } => {
+				if self.streamed.swap(false, Ordering::Relaxed) {
+					let mut stdout = std::io::stdout().lock();
+					let _ = stdout.write_all(b"\n");
+					let _ = stdout.flush();
+				}
+				let label = format!("{status:?}").to_lowercase();
+				let detail = error
+					.as_ref()
+					.map(|error| error.message.as_str())
+					.or(reason.as_deref())
+					.map_or_else(String::new, |detail| format!(": {detail}"));
+				eprintln!("[turn] {label}{detail}");
+				let sender = self
+					.turn_done
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner)
+					.take();
+				if let Some(sender) = sender {
+					let _ = sender.send(status);
+				}
+			},
+			_ => {},
+		}
+	}
+}
+
+struct StdinApproval;
+
+#[async_trait]
+impl ApprovalPort for StdinApproval {
+	async fn request(&self, prompt: ApprovalPrompt, mut cancel: CancelSignal) -> ApprovalDecision {
+		eprintln!(
+			"\n[approval] {} {}: {}\nAllow? [y/N]",
+			prompt.tool, prompt.call_id, prompt.summary
+		);
+		let mut read = tokio::task::spawn_blocking(read_decision);
+		tokio::select! {
+			result = &mut read => match result {
+				Ok(true) => ApprovalDecision::Allow,
+				_ => ApprovalDecision::Deny,
+			},
+			_ = wait_cancelled(&mut cancel) => ApprovalDecision::Cancelled,
+		}
+	}
+
+	fn respond(&self, _request_id: &str, _allow: bool) -> aragent_engine::Result<()> {
+		Err(ApiError::new(ErrorCode::NotFound, "approval request not found"))
+	}
+
+	fn set_foreground(&self, _active: bool) {}
+}
+
+fn read_decision() -> bool {
+	let mut line = String::new();
+	std::io::stdin()
+		.read_line(&mut line)
+		.is_ok_and(|_| matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
+}
+
+async fn read_prompt(prompt: Option<&str>) -> Result<String, Box<dyn std::error::Error>> {
+	if let Some(text) = prompt
+		&& text != "-"
+	{
+		return Ok(text.to_string());
+	}
+	if prompt.is_none() && std::io::stdin().is_terminal() {
+		return Err("prompt argument is required when stdin is a terminal".into());
+	}
+	let text = tokio::task::spawn_blocking(|| {
+		let mut text = String::new();
+		std::io::stdin().read_to_string(&mut text)?;
+		Ok::<String, std::io::Error>(text)
+	})
+	.await??;
+	if text.trim().is_empty() {
+		return Err("prompt from stdin is empty".into());
+	}
+	Ok(text)
+}
+
+fn resolve_api_key(explicit: Option<&str>) -> Result<String, Box<dyn std::error::Error>> {
+	let key = explicit
+		.map(str::to_string)
+		.or_else(|| std::env::var("ARAGENT_API_KEY").ok())
+		.unwrap_or_default();
+	if key.trim().is_empty() {
+		return Err("--api-key or ARAGENT_API_KEY is required".into());
+	}
+	Ok(key)
+}
