@@ -380,10 +380,10 @@ pub fn split_frontmatter(content: &str) -> Option<(&str, &str)> {
 }
 
 /// Read one skill's body on demand through the host [`SkillReader`] after
-/// lexical containment against its directory, its discovery root, and an
-/// optional container root. The reader re-checks canonical containment and
-/// opens the leaf without following symlinks; every failure is a fixed
-/// string: host paths never reach engine-visible errors.
+/// lexical containment against its discovery root and an optional
+/// container root. The reader re-checks canonical containment and opens
+/// the leaf without following symlinks; every failure is a fixed string:
+/// host paths never reach engine-visible errors.
 pub async fn open_skill(skill: &Skill, reader: &dyn SkillReader) -> Result<SkillContent> {
 	if skill
 		.path
@@ -396,12 +396,8 @@ pub async fn open_skill(skill: &Skill, reader: &dyn SkillReader) -> Result<Skill
 	if skill.root.as_os_str().is_empty() {
 		return Err(ApiError::new(ErrorCode::InvalidRequest, "skill path escapes the skills root"));
 	}
-	let base_dir = skill
-		.path
-		.parent()
-		.ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest, "invalid skill path"))?;
-	if !skill.path.starts_with(base_dir) {
-		return Err(ApiError::new(ErrorCode::InvalidRequest, "skill path escapes its directory"));
+	if skill.path.parent().is_none() {
+		return Err(ApiError::new(ErrorCode::InvalidRequest, "invalid skill path"));
 	}
 	if !skill.path.starts_with(&skill.root) {
 		return Err(ApiError::new(ErrorCode::InvalidRequest, "skill path escapes the skills root"));
@@ -629,7 +625,7 @@ mod tests {
 			.expect_err("container escape");
 		assert_eq!(error.message, "skill path escapes its container");
 		assert!(!error.message.contains("/host/private"));
-		let escaped = Skill { root: PathBuf::from("/nonexistent-root"), ..outside };
+		let escaped = Skill { root: PathBuf::from("/nonexistent-root"), ..outside.clone() };
 		let error = open_skill(&escaped, &reader)
 			.await
 			.expect_err("root escape");

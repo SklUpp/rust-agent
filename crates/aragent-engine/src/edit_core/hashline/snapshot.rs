@@ -609,11 +609,9 @@ mod tests {
 		let _ = std::fs::remove_dir_all(&dir);
 		std::fs::create_dir_all(dir.join("src")).expect("mkdir");
 		std::fs::write(dir.join("src/f.rs"), "x\n").expect("write");
-		let existing = std::fs::canonicalize(dir.join("src/f.rs")).expect("canon");
+		let existing = dir.join("src/f.rs");
 		assert_eq!(snapshot_key(Some(&dir), "src/f.rs"), existing.to_string_lossy().into_owned());
-		let missing = std::fs::canonicalize(dir.join("src"))
-			.expect("canon dir")
-			.join("missing.rs");
+		let missing = dir.join("src/missing.rs");
 		assert_eq!(
 			snapshot_key(Some(&dir), "src/missing.rs"),
 			missing.to_string_lossy().into_owned()
