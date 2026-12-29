@@ -32,6 +32,14 @@ use crate::{
 /// (or any computed backoff) must never park a turn unbounded.
 const MAX_RETRY_SLEEP: Duration = Duration::from_secs(60);
 
+/// Guidance journaled for tools skipped when a steer lands mid-batch:
+/// the call never ran, so its effect must not be assumed done or
+/// verified — the model has to re-emit it if still needed.
+const STEER_SKIPPED_GUIDANCE: &str = "tool call skipped: new user message arrived before this \
+                                      call ran; remaining tools in this batch were not executed; \
+                                      this call did NOT run and was NOT verified — do not assume \
+                                      its effect happened; re-emit it if still needed";
+
 /// Retry sleep for a 1-based `attempt`: exponential backoff
 /// (500ms doubling, exponent capped) plus jitter, floored by the
 /// provider's `Retry-After`, capped at [`MAX_RETRY_SLEEP`].
@@ -939,13 +947,11 @@ impl SessionActor {
 			// boundary as usual. The running tool is never aborted
 			// for a steer.
 			if call_index > 0 && self.has_pending_steer() {
-				let guidance = "tool call skipped: new user message arrived before this call ran; \
-				                remaining tools in this batch were not executed";
 				for remaining in &tool_calls[call_index..] {
 					let execution = ToolExecution {
 						ok:                  false,
-						content:             Some(guidance.to_string()),
-						error:               Some(ApiError::invalid_request(guidance)),
+						content:             Some(STEER_SKIPPED_GUIDANCE.to_string()),
+						error:               Some(ApiError::invalid_request(STEER_SKIPPED_GUIDANCE)),
 						truncated:           false,
 						edit_context_before: None,
 						edit_context_after:  None,
@@ -1000,8 +1006,6 @@ impl SessionActor {
 						final_call: ToolCall,
 						outcome:    SlotOutcome,
 					}
-					let steer_guidance = "tool call skipped: new user message arrived before this call \
-					                      ran; remaining tools in this batch were not executed";
 					let mut slots: Vec<Slot> = Vec::new();
 					for (offset, run_call) in tool_calls[call_index..run_end].iter().enumerate() {
 						if cancelled || is_cancelled(cancel) {
@@ -1015,8 +1019,10 @@ impl SessionActor {
 						if (call_index + offset > 0) && self.has_pending_steer() {
 							let execution = ToolExecution {
 								ok:                  false,
-								content:             Some(steer_guidance.to_string()),
-								error:               Some(ApiError::invalid_request(steer_guidance)),
+								content:             Some(STEER_SKIPPED_GUIDANCE.to_string()),
+								error:               Some(ApiError::invalid_request(
+									STEER_SKIPPED_GUIDANCE,
+								)),
 								truncated:           false,
 								edit_context_before: None,
 								edit_context_after:  None,
@@ -1151,8 +1157,10 @@ impl SessionActor {
 								if !matches!(remaining.outcome, SlotOutcome::Done(_)) {
 									remaining.outcome = SlotOutcome::Done(ToolExecution {
 										ok:                  false,
-										content:             Some(steer_guidance.to_string()),
-										error:               Some(ApiError::invalid_request(steer_guidance)),
+										content:             Some(STEER_SKIPPED_GUIDANCE.to_string()),
+										error:               Some(ApiError::invalid_request(
+											STEER_SKIPPED_GUIDANCE,
+										)),
 										truncated:           false,
 										edit_context_before: None,
 										edit_context_after:  None,
