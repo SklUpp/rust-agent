@@ -942,7 +942,7 @@ impl Bridge {
 		config.max_concurrent_read_only_tools = profile.read_only_window;
 		let queue = Arc::new(EventQueue::new());
 		let dropped = Arc::new(AtomicU64::new(0));
-		let overflow = dropped;
+		let overflow = dropped.clone();
 		let sink: Arc<dyn EventSink> =
 			Arc::new(ChannelSink { queue: Arc::clone(&queue), overflow: dropped.clone() });
 		let store: Arc<dyn SessionLog> =
