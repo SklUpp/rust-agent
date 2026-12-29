@@ -48,6 +48,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -576,6 +577,10 @@ internal fun agentStatusLabel(state: AgentChatUiState): String {
     }
 }
 
+/** Tri-state vision check; an absent model option permits images. */
+private fun ChatModelOption?.supportsImagesOrNullModelPermit(): Boolean =
+    this == null || supportsVision
+
 @Composable
 private fun ChatContent(
     state: AgentChatUiState,
@@ -594,8 +599,7 @@ private fun ChatContent(
     val currentModelForPicker = state.modelOptions.firstOrNull {
         it.modelId == state.model || it.label == state.model || "${it.provider}/${it.modelId}" == state.model
     }
-    val modelSupportsImagesForPicker = currentModelForPicker == null ||
-        currentModelForPicker.supportsVision
+    val modelSupportsImagesForPicker = currentModelForPicker.supportsImagesOrNullModelPermit()
     val pickImage = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri ->
@@ -603,7 +607,10 @@ private fun ChatContent(
             attachScope.launch {
                 val meta = withContext(Dispatchers.IO) { readPickedMeta(context, uri) }
                 if (meta != null) {
-                    viewModel.addPickedAttachmentStream(meta, canAcceptImages = true) {
+                    viewModel.addPickedAttachmentStream(
+                        meta,
+                        canAcceptImages = modelSupportsImagesForPicker,
+                    ) {
                         context.contentResolver.openInputStream(uri)
                     }
                 } else {
@@ -1313,11 +1320,12 @@ private fun ChatContent(
                     scaleIn(tween(JUMP_TO_LATEST_ANIMATION_MS), initialScale = JUMP_TO_LATEST_SCALE),
                 exit = fadeOut(tween(JUMP_TO_LATEST_ANIMATION_MS)) +
                     scaleOut(tween(JUMP_TO_LATEST_ANIMATION_MS), targetScale = JUMP_TO_LATEST_SCALE),
-                modifier = Modifier.padding(bottom = 8.dp),
+                modifier = Modifier.padding(bottom = LocalAragentSpacingTokens.current.sm),
             ) {
                 SmallFloatingActionButton(
                     shape = MaterialTheme.shapes.extraSmall,
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .size(32.dp)
                         .border(
                             1.dp,
@@ -1553,8 +1561,7 @@ private fun ChatContent(
         val currentModelOption = state.modelOptions.firstOrNull {
             it.modelId == state.model || it.label == state.model || "${it.provider}/${it.modelId}" == state.model
         }
-        val modelSupportsImages = currentModelOption == null ||
-            currentModelOption.supportsVision
+        val modelSupportsImages = currentModelOption.supportsImagesOrNullModelPermit()
         ChatComposerCore(
             draft = state.input,
             streaming = state.running,
