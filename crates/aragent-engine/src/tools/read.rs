@@ -353,7 +353,7 @@ fn outline_source(code: &str, path: &str) -> String {
 	};
 	let result = match pi_ast::summary::summarize_code(options) {
 		Ok(result) if result.parsed => result,
-		_ => return code.to_string(),
+		_ => return outline_source_linescan(code, path),
 	};
 	let mut entries: Vec<String> = Vec::new();
 	for (seg_idx, segment) in result.segments.iter().enumerate() {
@@ -389,11 +389,73 @@ fn outline_source(code: &str, path: &str) -> String {
 		}
 	}
 	if entries.is_empty() {
+		return outline_source_linescan(code, path);
+	}
+	let mut out = entries.join("\n");
+	out.push('\n');
+	out
+}
+
+/// Line-scan outline used when the summary parse is unavailable
+/// (unparsed source or no kept declaration segments): same
+/// declaration matcher and signature joining, with block ranges
+/// from `block_range_at` and a brace-balance fallback.
+fn outline_source_linescan(code: &str, path: &str) -> String {
+	let lines: Vec<&str> = code.lines().collect();
+	let mut entries: Vec<String> = Vec::new();
+	let mut offset = 0usize;
+	while offset < lines.len() {
+		let number = offset + 1;
+		let trimmed = lines[offset].trim();
+		if trimmed.is_empty() || !is_outline_declaration(trimmed) {
+			offset += 1;
+			continue;
+		}
+		let mut signature = trimmed.to_owned();
+		let mut next = offset + 1;
+		while outline_signature_continues(&signature) && next < lines.len() {
+			let continuation = lines[next].trim();
+			if continuation.is_empty() || is_outline_declaration(continuation) {
+				break;
+			}
+			signature.push(' ');
+			signature.push_str(continuation);
+			next += 1;
+		}
+		let mut end = outline_declaration_end(code, path, &[], 0, number);
+		if end == number {
+			end = brace_balance_end(&lines, offset);
+		}
+		entries.push(format!("[lines {number}-{end}] {signature}"));
+		offset = next.max(offset + 1);
+	}
+	if entries.is_empty() {
 		return code.to_string();
 	}
 	let mut out = entries.join("\n");
 	out.push('\n');
 	out
+}
+
+fn brace_balance_end(lines: &[&str], start: usize) -> usize {
+	let mut depth = 0i32;
+	let mut saw_open = false;
+	for (i, line) in lines.iter().enumerate().skip(start) {
+		for ch in line.chars() {
+			match ch {
+				'{' => {
+					depth += 1;
+					saw_open = true;
+				},
+				'}' => depth -= 1,
+				_ => {},
+			}
+		}
+		if depth <= 0 && (saw_open || i == start) {
+			return i + 1;
+		}
+	}
+	lines.len()
 }
 
 fn outline_declaration_end(
