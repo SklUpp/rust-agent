@@ -32,6 +32,7 @@ pub(crate) mod ports;
 pub mod protocol;
 pub(crate) mod queue;
 pub(crate) mod todo;
+pub(crate) mod tool_scheduler;
 pub(crate) mod tools;
 pub(crate) mod turn_loop;
 

@@ -1,0 +1,620 @@
+use std::{
+	future::Future,
+	pin::Pin,
+	sync::{Arc, Mutex},
+	time::Instant,
+};
+
+use serde_json::Value;
+
+use crate::{
+	args::{approval_prompt_text, summarize_tool},
+	domain::{AgentEvent, ApiError, ErrorCode, Result, ToolCall, now_ms},
+	edit_core::EditSettings,
+	engine::{SessionActor, elapsed_ms, prepare_depth0_call},
+	hooks::{AfterToolCall, BeforeToolCall, HookDecision, HookPipeline},
+	policy::PolicyAction,
+	ports::{
+		ApprovalDecision, ApprovalPort, ApprovalPrompt, CancelSignal, MAX_NESTED_DEPTH, Policy,
+		ToolContext, ToolExecution, ToolInvoker, ToolProgress, ValidatedCall, is_cancelled,
+		wait_cancelled,
+	},
+	tools::{execute_todo_with_state, prepare_call},
+};
+
+/// Buffered live-progress state for one bash call: the progress
+/// callback appends chunks and emits at most once per
+/// `TOOL_UPDATE_MIN_INTERVAL`; the engine flushes the tail after
+/// exec returns. Engine-local (no longer a `ToolContext` field):
+/// `make_tool_context` returns it alongside the context for the
+/// caller's post-exec flush.
+pub(crate) struct ToolProgressBuffer {
+	pub pending:   String,
+	pub last_emit: Option<Instant>,
+}
+
+/// One executed depth-0 call: its execution plus the final
+/// (post-mutator) arguments it ran with, so the journaled result
+/// (`append_tool_result`) and live consumers report the mutated
+/// call rather than the model's raw `ToolCall`.
+pub(crate) struct ExecutedCall {
+	pub execution: ToolExecution,
+	pub arguments: Value,
+}
+
+impl SessionActor {
+	pub(crate) async fn execute_call(
+		&mut self,
+		turn_id: &str,
+		call: &ToolCall,
+		cancel: &CancelSignal,
+		cancelled: &mut bool,
+	) -> Result<ExecutedCall> {
+		// L1/L2 tool hooks run before validation so a mutator can repair
+		// arguments and a gate can reject without side effects; the
+		// prepared call always sees the final (post-mutation) args, and
+		// the returned `ExecutedCall` carries them so the journaled
+		// result and live events report the mutated call.
+		let mut arguments = call.arguments.clone();
+		let mut blocked_reason: Option<String> = None;
+		if self.hooks.has_tool_hooks() {
+			let decision = self.hooks.before_tool_call(&mut BeforeToolCall {
+				session_id: &self.session_id,
+				turn_id,
+				call_id: &call.id,
+				tool: &call.name,
+				arguments: &mut arguments,
+			});
+			if let HookDecision::Block { reason } = decision {
+				blocked_reason = Some(reason);
+			}
+		}
+		// `ToolStarted` after the mutator pass but before
+		// validation/policy, carrying the final arguments, so denied
+		// or invalid calls pair start+result for live consumers too
+		// (journal unchanged; the concurrent read-only path emits its
+		// own starts and never reaches here).
+		self.emit(AgentEvent::ToolStarted {
+			session_id:   self.session_id.clone(),
+			call_id:      call.id.clone(),
+			name:         call.name.clone(),
+			arguments:    arguments.clone(),
+			args_summary: summarize_tool(&call.name, &arguments),
+			ts:           Some(now_ms()),
+		});
+		if call.id.trim().is_empty() {
+			return Ok(ExecutedCall {
+				execution: ToolExecution::failed(ApiError::invalid_request("missing tool call id")),
+				arguments,
+			});
+		}
+		if let Some(reason) = blocked_reason {
+			return Ok(ExecutedCall {
+				execution: ToolExecution::failed(ApiError::new(ErrorCode::Denied, reason)),
+				arguments,
+			});
+		}
+		let prepared = match prepare_depth0_call(&call.name, &arguments, &self.config) {
+			Ok(prepared) => prepared,
+			Err(error) => {
+				tracing::warn!(
+					ev = "tool.prepare_failed",
+					turn_id = %turn_id,
+					cid = %call.id,
+					tool = %call.name,
+					error_code = ?error.code,
+				);
+				return Ok(ExecutedCall { execution: ToolExecution::failed(error), arguments });
+			},
+		};
+		let action =
+			self
+				.policy
+				.evaluate_parsed(prepared.name(), prepared.parsed(), prepared.arguments());
+		match action {
+			PolicyAction::Deny => {
+				tracing::info!(
+					ev = "policy.deny",
+					turn_id = %turn_id,
+					cid = %call.id,
+					tool = %prepared.name(),
+				);
+				let message = match self
+					.policy
+					.denial_hint(prepared.name(), prepared.arguments())
+				{
+					Some(hint) => format!("tool denied by policy: {hint}"),
+					None => "tool denied by policy".to_string(),
+				};
+				return Ok(ExecutedCall {
+					execution: ToolExecution::failed(ApiError::new(ErrorCode::Denied, message)),
+					arguments,
+				});
+			},
+			PolicyAction::Ask => {
+				tracing::info!(
+					ev = "policy.ask",
+					turn_id = %turn_id,
+					cid = %call.id,
+					tool = %prepared.name(),
+				);
+				let execution = self
+					.execute_after_approval(prepared, turn_id, call, cancel, cancelled)
+					.await;
+				return Ok(ExecutedCall { execution, arguments });
+			},
+			PolicyAction::Allow => {},
+		}
+
+		// Started already emitted above (after the mutator pass).
+		let execution = self
+			.run_prepared(prepared, cancel, turn_id, &call.id, cancelled)
+			.await;
+		Ok(ExecutedCall { execution, arguments })
+	}
+
+	/// Runs one prepared call after an interactive approval (`Ask`
+	/// policy verdict): prompts through the approval port, then
+	/// executes on `Allow`. Shared by the sequential path and the
+	/// parallel-`Shared` pre-pass, where an `Ask` call executes
+	/// sequentially in place instead of joining the concurrent run.
+	pub(crate) async fn execute_after_approval(
+		&mut self,
+		prepared: ValidatedCall,
+		turn_id: &str,
+		call: &ToolCall,
+		cancel: &CancelSignal,
+		cancelled: &mut bool,
+	) -> ToolExecution {
+		let prompt = ApprovalPrompt {
+			session_id: self.session_id.clone(),
+			call_id:    call.id.clone(),
+			tool:       prepared.name().to_string(),
+			summary:    approval_prompt_text(prepared.name(), prepared.arguments()),
+			arguments:  prepared.arguments().clone(),
+		};
+		let decision = self.approval.request(prompt, cancel.clone()).await;
+		let decision_label = match &decision {
+			ApprovalDecision::Allow => "allow",
+			ApprovalDecision::Deny => "deny",
+			ApprovalDecision::Cancelled => "cancelled",
+		};
+		tracing::info!(
+			ev = "approval.decision",
+			turn_id = %turn_id,
+			cid = %call.id,
+			tool = %prepared.name(),
+			decision = decision_label,
+		);
+		match decision {
+			ApprovalDecision::Allow => {
+				self
+					.run_prepared(prepared, cancel, turn_id, &call.id, cancelled)
+					.await
+			},
+			ApprovalDecision::Deny => {
+				ToolExecution::failed(ApiError::new(ErrorCode::Denied, "approval denied"))
+			},
+			ApprovalDecision::Cancelled => {
+				*cancelled = true;
+				ToolExecution::failed(ApiError::cancelled())
+			},
+		}
+	}
+
+	/// Executes one prepared call and normalizes the outcome:
+	/// `Err` becomes a failed execution (cancelled when the outer
+	/// signal fired), and a missing duration is stamped with the
+	/// dispatch elapsed. A completed execution keeps its real result
+	/// even if cancel landed while it ran.
+	async fn run_prepared(
+		&mut self,
+		prepared: ValidatedCall,
+		cancel: &CancelSignal,
+		turn_id: &str,
+		call_id: &str,
+		cancelled: &mut bool,
+	) -> ToolExecution {
+		let started_at = Instant::now();
+		let mut execution = match self
+			.execute_validated(prepared, cancel, turn_id, call_id)
+			.await
+		{
+			Ok(execution) => execution,
+			Err(error) => {
+				if is_cancelled(cancel) || error.code == ErrorCode::Cancelled {
+					*cancelled = true;
+					ToolExecution::failed(ApiError::cancelled())
+				} else {
+					ToolExecution::failed(error)
+				}
+			},
+		};
+		if execution.duration_ms.is_none() {
+			execution.duration_ms = Some(elapsed_ms(started_at));
+		}
+		execution
+	}
+
+	/// Executes one preflighted run of consecutive read-only calls with at
+	/// most `MAX_CONCURRENT_READ_ONLY_TOOLS` in flight (sliding window over
+	/// a `JoinSet`). The caller has already validated every call into an
+	/// owned [`ValidatedCall`] (paired with its call id for the nested
+	/// `parent_call_id` wiring) and emitted `ToolStarted` for every call
+	/// in call order; results are returned indexed by call position
+	/// (not completion order) so the caller can journal them in call
+	/// order. No name re-resolution or argument re-validation happens
+	/// here. Each task races its port call against `wait_cancelled` on a
+	/// cloned `CancelSignal`: `FileSearch` methods also receive the signal
+	/// directly, while the `Workspace::read_text` port takes no signal, so
+	/// the race is what drops an in-flight read promptly on cancellation
+	/// (shutdown drops the `JoinSet`, aborting any stragglers).
+	pub(crate) async fn execute_read_only_run_concurrent(
+		ctx_template: ToolContext<'static>,
+		calls: Vec<(String, ValidatedCall)>,
+		cancel: &CancelSignal,
+		window: usize,
+	) -> Vec<ToolExecution> {
+		let window = window.clamp(1, 8);
+		let total = calls.len();
+		let mut results: Vec<Option<ToolExecution>> = (0..total).map(|_| None).collect();
+		let mut pending: std::collections::VecDeque<(String, ValidatedCall)> = calls.into();
+		let mut join_set = tokio::task::JoinSet::new();
+		let mut next_index = 0usize;
+		while next_index < total || !join_set.is_empty() {
+			while next_index < total && join_set.len() < window {
+				let index = next_index;
+				next_index += 1;
+				let Some((call_id, prepared)) = pending.pop_front() else {
+					break;
+				};
+				let mut ctx = ctx_template.clone();
+				ctx.parent_call_id = Some(call_id);
+				let mut cancel_wait = cancel.clone();
+				let tool_cancel = cancel.clone();
+				ctx.cancel = tool_cancel.clone();
+				join_set.spawn(async move {
+					let started_at = Instant::now();
+					let result = tokio::select! {
+						biased;
+						result = prepared.execute(&ctx) => result,
+						_ = wait_cancelled(&mut cancel_wait) => Err(ApiError::cancelled()),
+					};
+					let duration_ms = elapsed_ms(started_at);
+					let mut execution = match result {
+						Ok(execution) => execution,
+						Err(error) => {
+							if is_cancelled(&tool_cancel) || error.code == ErrorCode::Cancelled {
+								ToolExecution::failed(ApiError::cancelled())
+							} else {
+								ToolExecution::failed(error)
+							}
+						},
+					};
+					execution.duration_ms = Some(duration_ms);
+					(index, execution)
+				});
+			}
+			match join_set.join_next().await {
+				Some(Ok((index, execution))) => results[index] = Some(execution),
+				Some(Err(_join_error)) => {
+					// Panicked/aborted task: its slot stays `None` and is
+					// filled with an internal error below.
+				},
+				None => break,
+			}
+		}
+		results
+			.into_iter()
+			.map(|slot| {
+				slot.unwrap_or_else(|| {
+					ToolExecution::failed(ApiError::internal("read-only tool task failed"))
+				})
+			})
+			.collect()
+	}
+
+	pub(crate) async fn execute_tool(
+		&mut self,
+		name: &str,
+		args: &Value,
+		cancel: &CancelSignal,
+	) -> Result<ToolExecution> {
+		self.execute_tool_inner(name, args, cancel, "").await
+	}
+
+	/// Builds the `ToolContext` for one (possibly nested) tool call
+	/// plus its engine-local progress buffer: ports and shared
+	/// state cloned from the actor's single owners; a non-empty
+	/// `call_id` wires the buffered live-progress sink (the buffer
+	/// is flushed by `execute_tool_inner` after exec, so an update
+	/// always precedes its `tool.result`); direct callers without a
+	/// call id get `None`.
+	/// `turn_id` is captured into the nested invoker (the context
+	/// carries no turn field) so nested hook calls report the turn.
+	pub(crate) fn make_tool_context(
+		&self,
+		cancel: &CancelSignal,
+		call_id: Option<String>,
+		turn_id: &str,
+	) -> (ToolContext<'static>, Option<Arc<Mutex<ToolProgressBuffer>>>) {
+		let mut ctx = ToolContext::new(
+			Arc::clone(&self.workspace),
+			Arc::clone(&self.file_search),
+			cancel.clone(),
+			self.config.tool_limits(),
+		);
+		ctx.shell = Arc::clone(&self.shell);
+		ctx.ask = Arc::clone(&self.ask);
+		ctx.web_search = Arc::clone(&self.web_search);
+		ctx.web_fetch = Arc::clone(&self.web_fetch);
+		ctx.memory = Arc::clone(&self.memory);
+		ctx.artifact_store = Arc::clone(&self.artifact_store);
+		ctx.internal_urls = Arc::clone(&self.internal_urls);
+		ctx.eval_kernel = self.eval_kernel.clone();
+		ctx.snapshots = Arc::clone(&self.snapshots);
+		ctx.git = Arc::clone(&self.git);
+		ctx.todo_state = Arc::clone(&self.todo_phases);
+		ctx.staging_store = Arc::clone(&self.staging_store);
+		ctx.hashline_registers = Arc::clone(&self.hashline_registers);
+		ctx.edit_settings = EditSettings {
+			mode:               self.config.edit_mode,
+			enforce_seen_lines: self.config.enforce_seen_lines,
+		};
+		ctx.session_id = self.session_id.clone();
+		ctx.call_id = call_id.clone().filter(|id| !id.is_empty());
+		ctx.parent_call_id = ctx.call_id.clone();
+		ctx.cancel_slot = Some(Arc::clone(&self.cancel_slot));
+		ctx.invoker = Arc::new(ActorToolInvoker {
+			policy:   Arc::clone(&self.policy),
+			approval: Arc::clone(&self.approval),
+			hooks:    Arc::clone(&self.hooks),
+			turn_id:  turn_id.to_string(),
+		});
+		let buffer = match &ctx.call_id {
+			Some(id) => {
+				let (callback, buffer) = self.tool_progress_callback(id);
+				ctx.progress = ToolProgress::from_callback(callback);
+				Some(buffer)
+			},
+			None => None,
+		};
+		(ctx, buffer)
+	}
+
+	/// Registry dispatch for every tool (Phase 2b: the former
+	/// `execute_tool_inner` match arms live in `crate::tools`). A
+	/// non-empty `call_id` (the live `execute_call` path) wires shell
+	/// progress to `tool.update` events; direct callers pass "" and
+	/// keep the buffered path.
+	pub(crate) async fn execute_tool_inner(
+		&mut self,
+		name: &str,
+		args: &Value,
+		cancel: &CancelSignal,
+		call_id: &str,
+	) -> Result<ToolExecution> {
+		if is_cancelled(cancel) {
+			return Err(ApiError::cancelled());
+		}
+		let prepared = match crate::tools::prepare_call_with(
+			&self.registry,
+			name,
+			args,
+			self.config.tool_limits(),
+		) {
+			Ok(prepared) => prepared,
+			Err(error) => {
+				tracing::warn!(
+					ev = "tool.prepare_failed",
+					cid = %call_id,
+					tool = %name,
+					error_code = ?error.code,
+				);
+				return Err(error);
+			},
+		};
+		self.execute_validated(prepared, cancel, "", call_id).await
+	}
+
+	/// Dispatch an already-validated call: builds the per-call
+	/// context (wiring live progress for a non-empty `call_id`),
+	/// runs the prepared tool exactly once, flushes buffered
+	/// progress, and stamps the dispatch duration.
+	async fn execute_validated(
+		&mut self,
+		prepared: ValidatedCall,
+		cancel: &CancelSignal,
+		turn_id: &str,
+		call_id: &str,
+	) -> Result<ToolExecution> {
+		if is_cancelled(cancel) {
+			return Err(ApiError::cancelled());
+		}
+		let (ctx, buffer) = self.make_tool_context(
+			cancel,
+			Some(call_id.to_string()).filter(|id| !id.is_empty()),
+			turn_id,
+		);
+		let started_at = Instant::now();
+		let result = prepared.execute(&ctx).await;
+		if let Some(buffer) = &buffer {
+			self.flush_tool_progress(buffer, call_id);
+		}
+		result.map(|mut execution| {
+			execution.duration_ms = Some(elapsed_ms(started_at));
+			execution
+		})
+	}
+
+	/// Todo execution over the shared state (the `TodoTool` impl in
+	/// `crate::tools::todo`); kept for the actor tests that drive the
+	/// state machine directly.
+	pub(crate) fn execute_todo(&self, args: &Value) -> ToolExecution {
+		execute_todo_with_state(&self.todo_phases, args)
+	}
+}
+
+/// Engine-side `ToolInvoker` for `xd://` dispatch: the passed context
+/// already carries the actor's ports/state `Arc`s (built by
+/// `make_tool_context`). Beyond the registry lookup, argument
+/// validation, and the depth guard, every nested target re-runs the
+/// same tool-hook pass and policy/approval gate as a depth-0 call in
+/// `execute_call`: `before_tool_call` mutators/gates run on the
+/// nested target's arguments before validation and policy (a gate
+/// `Block` denies the nested call), policy/approval then judge the
+/// validated (post-mutation) args, and `after_tool_call` mutators
+/// revise a successful nested execution before it folds into the
+/// outer result. Nested early failures (depth/cancel/validation,
+/// gate/policy/approval denial, or `prepared.execute` returning
+/// `Err`) propagate as `Err` before `after_tool_call`; the outer
+/// call's own `after_tool_call` still sees the resulting failure.
+/// The outer call's approval of e.g. `write` must not
+/// silently authorize a nested `bash`. Observer `on_tool_result`
+/// does not fire for nested calls (their result is never journaled
+/// on its own; the outer `append_tool_result` fires it once), so no
+/// duplicate journal events arise. There is no staged-preview
+/// exemption: `xd://resolve`/`xd://reject` never reach this invoker
+/// (the write tool handles them directly over the staging store),
+/// and every nested target that does arrive — including a nested
+/// `ast_edit` ops call — runs hooks and the policy/approval gate.
+/// Depth bounds recursion: each nesting level clones this invoker
+/// (same `Arc` pipeline, same captured `turn_id`) with `depth + 1`.
+struct ActorToolInvoker {
+	policy:   Arc<dyn Policy>,
+	approval: Arc<dyn ApprovalPort>,
+	hooks:    Arc<HookPipeline>,
+	turn_id:  String,
+}
+
+impl ToolInvoker for ActorToolInvoker {
+	fn invoke<'a>(
+		&'a self,
+		name: &'a str,
+		args: Value,
+		ctx: ToolContext<'a>,
+	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
+		Box::pin(async move {
+			if ctx.depth >= MAX_NESTED_DEPTH {
+				return Err(ApiError::invalid_request(format!(
+					"xd:// nesting depth exceeds maximum ({MAX_NESTED_DEPTH})"
+				)));
+			}
+			if is_cancelled(&ctx.cancel) {
+				return Err(ApiError::cancelled());
+			}
+			// Nested calls carry no id of their own: hooks and the
+			// approval prompt report the outer call's id.
+			let nested_call_id = ctx
+				.call_id
+				.clone()
+				.or_else(|| ctx.parent_call_id.clone())
+				.unwrap_or_default();
+			let mut args = args;
+			if self.hooks.has_tool_hooks() {
+				let decision = self.hooks.before_tool_call(&mut BeforeToolCall {
+					session_id: &ctx.session_id,
+					turn_id:    &self.turn_id,
+					call_id:    &nested_call_id,
+					tool:       name,
+					arguments:  &mut args,
+				});
+				if let HookDecision::Block { reason } = decision {
+					return Err(ApiError::new(ErrorCode::Denied, reason));
+				}
+			}
+			let prepared = match prepare_call(name, &args, ctx.limits) {
+				Ok(prepared) => prepared,
+				Err(error) => {
+					tracing::warn!(
+						ev = "tool.prepare_failed",
+						turn_id = %self.turn_id,
+						cid = %nested_call_id,
+						tool = %name,
+						error_code = ?error.code,
+					);
+					return Err(error);
+				},
+			};
+			match self
+				.policy
+				.evaluate_parsed(name, prepared.parsed(), prepared.arguments())
+			{
+				PolicyAction::Deny => {
+					tracing::info!(
+						ev = "policy.deny",
+						turn_id = %self.turn_id,
+						cid = %nested_call_id,
+						tool = %name,
+					);
+					let message = match self.policy.denial_hint(name, prepared.arguments()) {
+						Some(hint) => format!("tool denied by policy: {hint}"),
+						None => "tool denied by policy".to_string(),
+					};
+					return Err(ApiError::new(ErrorCode::Denied, message));
+				},
+				PolicyAction::Ask => {
+					tracing::info!(
+						ev = "policy.ask",
+						turn_id = %self.turn_id,
+						cid = %nested_call_id,
+						tool = %name,
+					);
+					let prompt = ApprovalPrompt {
+						session_id: ctx.session_id.clone(),
+						call_id:    nested_call_id.clone(),
+						tool:       name.to_string(),
+						summary:    approval_prompt_text(name, prepared.arguments()),
+						arguments:  prepared.arguments().clone(),
+					};
+					match self.approval.request(prompt, ctx.cancel.clone()).await {
+						ApprovalDecision::Allow => {
+							tracing::info!(
+								ev = "approval.decision",
+								turn_id = %self.turn_id,
+								cid = %nested_call_id,
+								tool = %name,
+								decision = "allow",
+							);
+						},
+						ApprovalDecision::Deny => {
+							tracing::info!(
+								ev = "approval.decision",
+								turn_id = %self.turn_id,
+								cid = %nested_call_id,
+								tool = %name,
+								decision = "deny",
+							);
+							return Err(ApiError::new(ErrorCode::Denied, "approval denied"));
+						},
+						ApprovalDecision::Cancelled => {
+							tracing::info!(
+								ev = "approval.decision",
+								turn_id = %self.turn_id,
+								cid = %nested_call_id,
+								tool = %name,
+								decision = "cancelled",
+							);
+							return Err(ApiError::cancelled());
+						},
+					}
+				},
+				PolicyAction::Allow => {},
+			}
+			let mut child = ctx.clone();
+			child.depth = ctx.depth + 1;
+			child.parent_call_id = ctx.call_id.clone().or_else(|| ctx.parent_call_id.clone());
+			child.progress = ToolProgress::noop();
+			let mut execution = prepared.execute(&child).await?;
+			self.hooks.after_tool_call(&mut AfterToolCall {
+				session_id: &ctx.session_id,
+				turn_id:    &self.turn_id,
+				call_id:    &nested_call_id,
+				tool:       name,
+				arguments:  &args,
+				execution:  &mut execution,
+			});
+			Ok(execution)
+		})
+	}
+}
