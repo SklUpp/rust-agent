@@ -12,14 +12,12 @@ class ChatTurnFooterMetricsTest {
         tokensIn: Long? = 100L,
         tokensOut: Long? = 50L,
         requestDurationMs: Long? = null,
-        cacheWrite: Long? = null,
         hasAssistant: Boolean = true,
     ) = ChatTurnSummary(
         hasAssistant = hasAssistant,
         tokensIn = tokensIn,
         tokensOut = tokensOut,
         cacheRead = cacheRead,
-        cacheWrite = cacheWrite,
         requestDurationMs = requestDurationMs,
     )
 
@@ -50,10 +48,10 @@ class ChatTurnFooterMetricsTest {
     fun cacheValueIsBackendSummaryValueVerbatim() {
         assertEquals(2_048L, turnFooterCacheRead(summary(cacheRead = 2_048L)))
         assertEquals(1L, turnFooterCacheRead(summary(cacheRead = 1L)))
-        // Prompt/cacheWrite never fold into the cache value.
+        // Prompt tokens never fold into the cache value.
         assertEquals(
             512L,
-            turnFooterCacheRead(summary(cacheRead = 512L, tokensIn = 9_999L, cacheWrite = 777L)),
+            turnFooterCacheRead(summary(cacheRead = 512L, tokensIn = 9_999L)),
         )
     }
 
@@ -64,26 +62,10 @@ class ChatTurnFooterMetricsTest {
     }
 
     @Test
-    fun collapsedKeysShowInOutWhenOnlyCacheWriteKnown() {
-        // cacheWrite alone is a known prompt (OMP folds it into ↑):
-        // in/out show; cache joins only when cacheRead > 0.
-        assertEquals(
-            listOf("in", "out"),
-            turnFooterCollapsedSegmentKeys(summary(tokensIn = null, cacheWrite = 25L)),
-        )
-        assertEquals(
-            listOf("in", "out", "cache"),
-            turnFooterCollapsedSegmentKeys(
-                summary(tokensIn = null, cacheWrite = 25L, cacheRead = 512L),
-            ),
-        )
-    }
-
-    @Test
     fun collapsedKeysOmitInOutWhenPromptUnknown() {
         assertEquals(
             emptyList<String>(),
-            turnFooterCollapsedSegmentKeys(summary(tokensIn = null, cacheWrite = null)),
+            turnFooterCollapsedSegmentKeys(summary(tokensIn = null)),
         )
     }
 

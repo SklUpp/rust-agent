@@ -1928,9 +1928,6 @@ internal fun SessionInfoSheet(
                             stats.cacheReadTokens?.let {
                                 InfoRow(label = stringResource(R.string.chat_stats_cache_read), value = formatCompactCount(it))
                             }
-                            stats.cacheWriteTokens?.let {
-                                InfoRow(label = stringResource(R.string.chat_stats_cache_write), value = formatCompactCount(it))
-                            }
                             InfoRow(
                                 label = stringResource(R.string.chat_stats_tool_calls),
                                 value = formatCompactCount(stats.toolCalls),

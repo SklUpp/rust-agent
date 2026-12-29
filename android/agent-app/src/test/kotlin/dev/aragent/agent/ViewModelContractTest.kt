@@ -351,7 +351,6 @@ class ViewModelContractTest {
     fun assistantChatMessageSetsModelAndUsageFromDto() {
         val usage = ModelUsage(
             inputTokens = 10L,
-            cacheWriteTokens = 4L,
             ttftMs = 5L,
             durationMs = 50L,
             cost = 0.25,
@@ -369,7 +368,6 @@ class ViewModelContractTest {
         assertEquals("hi", message.text)
         assertEquals("think", message.thinking)
         assertEquals(10L, message.tokensIn)
-        assertEquals(4L, message.cacheWrite)
         assertEquals(5L, message.ttftMs)
         assertEquals(50L, message.durationMs)
         assertEquals(0.25, message.cost!!, 0.0)

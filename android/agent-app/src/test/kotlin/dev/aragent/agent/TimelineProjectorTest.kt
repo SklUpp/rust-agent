@@ -203,7 +203,7 @@ class TimelineProjectorTest {
             ChatMessage(
                 id = "a1", role = "assistant", text = "done",
                 tokensIn = 100L, tokensOut = 20L,
-                cacheRead = 30L, cacheWrite = 5L,
+                cacheRead = 30L,
                 durationMs = 40L, cost = 0.5, premiumRequests = 2L,
             ),
         ),
@@ -218,7 +218,7 @@ class TimelineProjectorTest {
                 UiTurnSummary(
                     turnId = "turn-1", status = "completed",
                     tokensIn = 0L, tokensOut = 0L,
-                    cacheReadTokens = 0L, cacheWriteTokens = 0L,
+                    cacheReadTokens = 0L,
                     durationMs = 0L, cost = 0.0, premiumRequests = 0L,
                 ),
             ),
@@ -227,7 +227,6 @@ class TimelineProjectorTest {
         assertEquals(0L, summary.tokensIn)
         assertEquals(0L, summary.tokensOut)
         assertEquals(0L, summary.cacheRead)
-        assertEquals(0L, summary.cacheWrite)
         assertEquals(0L, summary.requestDurationMs)
         assertEquals(0.0, summary.cost!!, 0.001)
         assertEquals(0L, summary.premiumRequests)
@@ -242,7 +241,7 @@ class TimelineProjectorTest {
                 UiTurnSummary(
                     turnId = "turn-1", status = "completed",
                     tokensIn = 999L, tokensOut = 888L,
-                    cacheReadTokens = 777L, cacheWriteTokens = 666L,
+                    cacheReadTokens = 777L,
                     durationMs = 555L, cost = 9.5, premiumRequests = 7L,
                 ),
             ),
@@ -251,7 +250,6 @@ class TimelineProjectorTest {
         assertEquals(999L, summary.tokensIn)
         assertEquals(888L, summary.tokensOut)
         assertEquals(777L, summary.cacheRead)
-        assertEquals(666L, summary.cacheWrite)
         assertEquals(555L, summary.requestDurationMs)
         assertEquals(9.5, summary.cost!!, 0.001)
         assertEquals(7L, summary.premiumRequests)
@@ -275,7 +273,6 @@ class TimelineProjectorTest {
         assertNull(summary.tokensIn)
         assertNull(summary.tokensOut)
         assertNull(summary.cacheRead)
-        assertNull(summary.cacheWrite)
         assertNull(summary.cost)
     }
 
@@ -334,7 +331,6 @@ class TimelineProjectorTest {
         assertEquals(100L, summary.tokensIn)
         assertEquals(20L, summary.tokensOut)
         assertEquals(30L, summary.cacheRead)
-        assertEquals(5L, summary.cacheWrite)
         assertEquals(40L, summary.requestDurationMs)
         assertEquals(0.5, summary.cost!!, 0.001)
         assertEquals(2L, summary.premiumRequests)

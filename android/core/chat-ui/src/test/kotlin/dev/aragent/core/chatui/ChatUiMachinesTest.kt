@@ -196,15 +196,11 @@ class ChatUiMachinesTest {
     // ---- per-message prompt token segment (footer formula) ----
 
     @Test
-    fun messagePromptTokensFoldsCacheWriteIntoInSegment() {
-        assertEquals(125L, messagePromptTokens(tokensIn = 100L, cacheWrite = 25L))
-        assertEquals(100L, messagePromptTokens(tokensIn = 100L, cacheWrite = null))
-        assertEquals(25L, messagePromptTokens(tokensIn = null, cacheWrite = 25L))
-        assertEquals(null, messagePromptTokens(tokensIn = null, cacheWrite = null))
-        assertTrue(messagePromptTokens(0L, 0L) == 0L)
-        assertEquals(100L, messagePromptTokens(tokensIn = 100L, cacheWrite = -25L))
-        assertEquals(10L, messagePromptTokens(tokensIn = -5L, cacheWrite = 10L))
-        assertEquals(0L, messagePromptTokens(tokensIn = null, cacheWrite = -25L))
+    fun messagePromptTokensClampsInputTokens() {
+        assertEquals(100L, messagePromptTokens(tokensIn = 100L))
+        assertEquals(null, messagePromptTokens(tokensIn = null))
+        assertEquals(0L, messagePromptTokens(0L))
+        assertEquals(0L, messagePromptTokens(tokensIn = -5L))
     }
 
 
@@ -317,16 +313,18 @@ class ChatUiMachinesTest {
     @Test
     fun footerCollapsedKeysIncludeCacheOnlyWhenPositive() {
         val base = ChatTurnSummary(
-            hasAssistant = true, tokensIn = 100L, tokensOut = 50L, cacheRead = null, cacheWrite = 25L,
+            hasAssistant = true, tokensIn = 100L, tokensOut = 50L, cacheRead = null,
         )
         assertEquals(listOf("in", "out"), turnFooterCollapsedSegmentKeys(base))
         assertEquals(listOf("in", "out"), turnFooterCollapsedSegmentKeys(base.copy(cacheRead = 0L)))
-        // Positive backend cacheRead shows one icon segment; cacheWrite
-        // alone counts as known prompt (↑) but never as cache.
+        // Positive backend cacheRead shows one icon segment.
         assertEquals(listOf("in", "out", "cache"), turnFooterCollapsedSegmentKeys(base.copy(cacheRead = 2_048L)))
-        assertEquals(listOf("in", "out"), turnFooterCollapsedSegmentKeys(base.copy(tokensIn = null)))
-        // No usage known -> no token segments.
-        assertEquals(emptyList<String>(), turnFooterCollapsedSegmentKeys(base.copy(tokensIn = null, cacheWrite = null)))
+        // No token input known -> no in/out segments.
+        assertEquals(emptyList<String>(), turnFooterCollapsedSegmentKeys(base.copy(tokensIn = null)))
+        assertEquals(
+            listOf("cache"),
+            turnFooterCollapsedSegmentKeys(base.copy(tokensIn = null, cacheRead = 2_048L)),
+        )
         // Package 6: hasAssistant no longer gates token segments.
         assertEquals(listOf("in", "out"), turnFooterCollapsedSegmentKeys(base.copy(hasAssistant = false)))
     }

@@ -68,7 +68,6 @@ data class ChatTurnSummary(
     val tokensIn: Long? = null,
     val tokensOut: Long? = null,
     val cacheRead: Long? = null,
-    val cacheWrite: Long? = null,
     /** Sum of per-request stream durations (ms) in this turn. */
     val requestDurationMs: Long? = null,
     /** Provider-reported cost summed over requests that reported one. */
@@ -95,7 +94,7 @@ internal fun turnFooterCollapsedSegmentKeys(
 ): List<String> {
     // Package 6: no hasAssistant gate — footer shows on any completion.
     return buildList {
-        if (messagePromptTokens(summary.tokensIn, summary.cacheWrite) != null) {
+        if (messagePromptTokens(summary.tokensIn) != null) {
             add("in")
             add("out")
         }
@@ -278,14 +277,14 @@ private fun TurnMetricsRow(
     val placeholder = stringResource(R.string.chat_metrics_placeholder)
     val segments = ArrayList<TurnMetricSegment>(8)
     // OMP turn footer shape (usage-row.ts TurnUsageSummary): turn input
-    // is billedInput summed over the turn's requests (input + cacheWrite
-    // folded in — no separate write segment, so displayed parts never
-    // double-count); cache reads stay OUT of the turn total (they
-    // re-read the context each request) and remain only on the
-    // per-message footer. In/out use vector arrows; clock/bolt are
-    // vectors. In/out render only when prompt usage is known
-    // (tokensIn or cacheWrite reported).
-    val promptTokens = messagePromptTokens(summary.tokensIn, summary.cacheWrite)
+    // is the model-reported input summed over the turn's requests
+    // (cache writes are folded into input upstream — no separate write
+    // segment, so displayed parts never double-count); cache reads stay
+    // OUT of the turn total (they re-read the context each request) and
+    // remain only on the per-message footer. In/out use vector arrows;
+    // clock/bolt are vectors. In/out render only when prompt usage is
+    // known (tokensIn reported).
+    val promptTokens = messagePromptTokens(summary.tokensIn)
     promptTokens?.let { prompt ->
         segments += TurnMetricSegment(
             AragentIcons.Outlined.ArrowUpward,

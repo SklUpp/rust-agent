@@ -12,7 +12,6 @@ data class ChatMessage(
     val tokensIn: Long? = null,
     val tokensOut: Long? = null,
     val cacheRead: Long? = null,
-    val cacheWrite: Long? = null,
     val durationMs: Long? = null,
     val tokensPerSecond: Double? = null,
     val ttftMs: Long? = null,

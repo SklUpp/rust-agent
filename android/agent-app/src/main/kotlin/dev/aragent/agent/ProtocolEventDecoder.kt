@@ -206,7 +206,6 @@ internal data class AssistantUsage(
     val inputTokens: Long? = null,
     val outputTokens: Long? = null,
     val cacheReadTokens: Long? = null,
-    val cacheWriteTokens: Long? = null,
     val reasoningTokens: Long? = null,
     val ttftMs: Long? = null,
     val durationMs: Long? = null,
@@ -243,7 +242,6 @@ internal fun ModelUsage.toAssistantUsage(): AssistantUsage = AssistantUsage(
     inputTokens = inputTokens,
     outputTokens = outputTokens,
     cacheReadTokens = cacheReadTokens,
-    cacheWriteTokens = cacheWriteTokens,
     reasoningTokens = reasoningTokens,
     ttftMs = ttftMs,
     durationMs = durationMs,
@@ -252,15 +250,15 @@ internal fun ModelUsage.toAssistantUsage(): AssistantUsage = AssistantUsage(
 )
 
 /** `totalTokens` contribution of one request, mirroring the engine
- *  SessionStats definition (input + output + cache-read + cache-write;
- *  reasoning is a subset of output and never added separately).
- *  Null when the usage carries no token fields at all. */
+ *  SessionStats definition (input + output + cache-read; cache writes
+ *  are folded into input upstream, and reasoning is a subset of output
+ *  and never added separately). Null when the usage carries no token
+ *  fields at all. */
 internal fun usageTotalTokens(usage: AssistantUsage): Long? {
     val parts = listOfNotNull(
         usage.inputTokens,
         usage.outputTokens,
         usage.cacheReadTokens,
-        usage.cacheWriteTokens,
     )
     return if (parts.isEmpty()) null else parts.sum()
 }
@@ -287,7 +285,6 @@ internal fun accumulateAssistantStats(
             tokensIn = addOptionalTokens(next.tokensIn, usage.inputTokens),
             tokensOut = addOptionalTokens(next.tokensOut, usage.outputTokens),
             cacheReadTokens = addOptionalTokens(next.cacheReadTokens, usage.cacheReadTokens),
-            cacheWriteTokens = addOptionalTokens(next.cacheWriteTokens, usage.cacheWriteTokens),
             reasoningTokens = addOptionalTokens(next.reasoningTokens, usage.reasoningTokens),
             totalTokens = addOptionalTokens(next.totalTokens, usageTotalTokens(usage)),
             cost = if (usage.cost != null) (next.cost ?: 0.0) + usage.cost else next.cost,

@@ -122,7 +122,6 @@ fun ChatStatusBar(
     tokensIn: Long? = null,
     tokensOut: Long? = null,
     cacheRead: Long? = null,
-    cacheWrite: Long? = null,
     onModelClick: (() -> Unit)? = null,
     onSessionInfoClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,

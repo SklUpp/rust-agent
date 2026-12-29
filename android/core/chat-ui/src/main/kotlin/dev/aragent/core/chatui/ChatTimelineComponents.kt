@@ -816,15 +816,11 @@ private fun LegacyMessageFooter(message: ChatMessage) {
 
 
 /** Prompt segment value shared with the turn footer (OMP usage-row):
- *  cache writes fold into the in segment, never a segment of their own;
- *  cache reads stay a separate segment. Known when either counter is
- *  reported: a lone cache write still shows as the in value. */
-internal fun messagePromptTokens(tokensIn: Long?, cacheWrite: Long?): Long? =
-    if (tokensIn == null && cacheWrite == null) {
-        null
-    } else {
-        (tokensIn ?: 0L).coerceAtLeast(0L) + (cacheWrite ?: 0L).coerceAtLeast(0L)
-    }
+ *  cache writes are folded into `tokens_in` upstream, so the prompt
+ *  segment is the reported input count clamped at zero; cache reads
+ *  stay a separate segment. */
+internal fun messagePromptTokens(tokensIn: Long?): Long? =
+    tokensIn?.coerceAtLeast(0L)
 
 @Composable
 private fun legacyMessageFooterMetrics(message: ChatMessage): String {
@@ -835,7 +831,7 @@ private fun legacyMessageFooterMetrics(message: ChatMessage): String {
         message.role != "compaction"
     val parts = ArrayList<String>(6)
     if (isAssistant) {
-        val promptTokens = messagePromptTokens(message.tokensIn, message.cacheWrite)
+        val promptTokens = messagePromptTokens(message.tokensIn)
         parts += stringResource(
             R.string.chat_metrics_in,
             promptTokens?.let { formatTokens(it) } ?: placeholder,
@@ -848,7 +844,7 @@ private fun legacyMessageFooterMetrics(message: ChatMessage): String {
             parts += stringResource(R.string.chat_metrics_cache_read, formatTokens(cacheRead))
         }
     } else {
-        messagePromptTokens(message.tokensIn, message.cacheWrite)?.let {
+        messagePromptTokens(message.tokensIn)?.let {
             parts += stringResource(R.string.chat_metrics_in, formatTokens(it))
         }
         message.tokensOut?.let { parts += stringResource(R.string.chat_metrics_out, formatTokens(it)) }

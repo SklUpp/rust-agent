@@ -232,7 +232,6 @@ class ProtocolEventDecoderTest {
         assertEquals(10L, usage!!.inputTokens)
         assertEquals(3L, usage.outputTokens)
         assertEquals(7L, usage.cacheReadTokens)
-        assertEquals(4L, usage.cacheWriteTokens)
         assertEquals(2L, usage.reasoningTokens)
         assertEquals(5L, usage.ttftMs)
         assertEquals(50L, usage.durationMs)
@@ -242,9 +241,11 @@ class ProtocolEventDecoderTest {
         assertEquals("c1", call.id)
         assertEquals("bash", call.name)
         assertEquals("""{"cmd":"ls"}""", call.arguments.toString())
-        // The DTO usage folds into the VM's accumulation shape.
+        // The DTO usage folds into the VM's accumulation shape; the
+        // legacy cache-write carrier never enters the totals (cache
+        // writes are folded into input upstream).
         val folded = usage.toAssistantUsage()
-        assertEquals(4L, folded.cacheWriteTokens)
+        assertEquals(20L, usageTotalTokens(folded))
         assertEquals(2L, folded.premiumRequests)
     }
 
@@ -542,11 +543,11 @@ class ProtocolEventDecoderTest {
     @Test
     fun usageTotalTokensSumsEngineTotalFieldsOnly() {
         assertEquals(
-            24L,
+            20L,
             usageTotalTokens(
                 AssistantUsage(
                     inputTokens = 10, outputTokens = 3, cacheReadTokens = 7,
-                    cacheWriteTokens = 4, reasoningTokens = 99,
+                    reasoningTokens = 99,
                 ),
             ),
         )
@@ -568,7 +569,6 @@ class ProtocolEventDecoderTest {
         assertNull(stats.tokensIn)
         assertNull(stats.tokensOut)
         assertNull(stats.cacheReadTokens)
-        assertNull(stats.cacheWriteTokens)
         assertNull(stats.reasoningTokens)
         assertNull(stats.totalTokens)
         assertNull(stats.cost)
@@ -582,7 +582,7 @@ class ProtocolEventDecoderTest {
             UiSessionStats(),
             AssistantUsage(
                 inputTokens = 10, outputTokens = 3, cacheReadTokens = 7,
-                cacheWriteTokens = 4, reasoningTokens = 5, durationMs = 50,
+                reasoningTokens = 5, durationMs = 50,
                 cost = 0.25, premiumRequests = 2,
             ),
             toolCallCount = 2,
@@ -592,10 +592,9 @@ class ProtocolEventDecoderTest {
         assertEquals(10L, first.tokensIn)
         assertEquals(3L, first.tokensOut)
         assertEquals(7L, first.cacheReadTokens)
-        assertEquals(4L, first.cacheWriteTokens)
         assertEquals(5L, first.reasoningTokens)
-        // totalTokens = in+out+cache-read+cache-write (no reasoning).
-        assertEquals(24L, first.totalTokens)
+        // totalTokens = in+out+cache-read (no reasoning).
+        assertEquals(20L, first.totalTokens)
         assertEquals(0.25, first.cost!!, 0.0)
         assertEquals(2L, first.premiumRequests)
         assertEquals(50L, first.durationMs)
@@ -610,7 +609,7 @@ class ProtocolEventDecoderTest {
         assertEquals(2L, second.toolCalls)
         assertEquals(15L, second.tokensIn)
         assertEquals(5L, second.tokensOut)
-        assertEquals(31L, second.totalTokens)
+        assertEquals(27L, second.totalTokens)
         assertEquals(0.25, second.cost!!, 0.0)
         assertEquals(2L, second.premiumRequests)
         assertEquals(50L, second.durationMs)
@@ -633,14 +632,13 @@ class ProtocolEventDecoderTest {
         // fields stay null instead of forcing zero.
         val first = accumulateAssistantStats(
             UiSessionStats(),
-            AssistantUsage(cacheReadTokens = 7, cacheWriteTokens = 4),
+            AssistantUsage(cacheReadTokens = 7),
             toolCallCount = 0,
         )
         assertNull(first.tokensIn)
         assertNull(first.tokensOut)
         assertEquals(7L, first.cacheReadTokens)
-        assertEquals(4L, first.cacheWriteTokens)
-        assertEquals(11L, first.totalTokens)
+        assertEquals(7L, first.totalTokens)
 
         val second = accumulateAssistantStats(
             first,
@@ -650,7 +648,6 @@ class ProtocolEventDecoderTest {
         assertEquals(10L, second.tokensIn)
         assertNull(second.tokensOut)
         assertEquals(10L, second.cacheReadTokens)
-        assertEquals(4L, second.cacheWriteTokens)
-        assertEquals(24L, second.totalTokens)
+        assertEquals(20L, second.totalTokens)
     }
 }
