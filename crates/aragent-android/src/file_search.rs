@@ -341,6 +341,12 @@ impl WalkerFileSearch {
 				format!("Path not found: {}", sub_path.unwrap_or(".")),
 			));
 		}
+		// Wave 2 W2-A9: a zero bound yields no entries even when the
+		// base itself is a file (the fast path below returns exactly
+		// one), matching the walker's limit==0 semantics.
+		if limit == 0 {
+			return Ok(GlobOutput::default());
+		}
 		if base.is_file() {
 			let display = self.display_rel(&base);
 			if let Some(pattern) = pattern {

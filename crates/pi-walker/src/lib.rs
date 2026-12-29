@@ -1085,6 +1085,87 @@ impl WalkRequest {
 		run_file_candidate_parallel(self, &sink, &heartbeat)
 	}
 
+	/// Streaming bounded top-K ranked collection (Wave 2 W2-A9) for
+	/// files-only filters: candidates are offered to a worst-on-top heap
+	/// of capacity `limit` as the parallel walker delivers them, so
+	/// retained memory is O(limit) regardless of tree size. The walk
+	/// itself still visits every entry (exact mtime order requires all
+	/// candidates), and the entry cache is bypassed (backend Fresh).
+	fn collect_ranked_streaming<E, H>(
+		&self,
+		rank: WalkRank,
+		limit: usize,
+		options: WalkOptions,
+		heartbeat: H,
+	) -> std::result::Result<WalkOutcome, WalkError<String>>
+	where
+		H: Fn() -> std::result::Result<(), E> + Sync,
+		E: fmt::Display + Send,
+	{
+		let comparator: fn(&CollectedEntry, &CollectedEntry) -> Ordering = match rank {
+			WalkRank::PathAsc => |left, right| left.path.cmp(&right.path),
+			WalkRank::MtimeDescPathAsc => Self::compare_mtime_desc_path_asc,
+		};
+		struct HeapState {
+			heap:      std::collections::BinaryHeap<RankedHeapEntry>,
+			delivered: usize,
+			accepted:  usize,
+		}
+		let state = std::sync::Mutex::new(HeapState {
+			heap:      std::collections::BinaryHeap::new(),
+			delivered: 0,
+			accepted:  0,
+		});
+		let filter = self.filter.clone();
+		let sink = |candidate: &FileCandidate| -> std::result::Result<ParallelWalkControl, E> {
+			let entry = CollectedEntry {
+				path:      candidate.relative.clone(),
+				file_type: FileType::File,
+				mtime:     candidate.mtime,
+				size:      candidate.size,
+			};
+			let mut state = state.lock().unwrap_or_else(|poison| poison.into_inner());
+			state.delivered += 1;
+			if !filter.accepts_collected(&entry) {
+				return Ok(ParallelWalkControl::Continue);
+			}
+			state.accepted += 1;
+			let ranked = RankedHeapEntry { entry, comparator };
+			if state.heap.len() < limit {
+				state.heap.push(ranked);
+			} else if let Some(worst) = state.heap.peek()
+				&& comparator(&ranked.entry, &worst.entry) == Ordering::Less
+			{
+				state.heap.pop();
+				state.heap.push(ranked);
+			}
+			Ok(ParallelWalkControl::Continue)
+		};
+		run_file_candidate_parallel_with_options(self, options, &sink, &heartbeat).map_err(
+			|error| match error {
+				WalkError::Interrupted(error) => WalkError::Interrupted(error.to_string()),
+				WalkError::InvalidData { path, message } => WalkError::InvalidData { path, message },
+			},
+		)?;
+		let state = state
+			.into_inner()
+			.unwrap_or_else(|poison| poison.into_inner());
+		let mut entries: Vec<CollectedEntry> =
+			state.heap.into_iter().map(|ranked| ranked.entry).collect();
+		Self::rank_entries(&mut entries, rank);
+		let limited_entries = state.accepted.saturating_sub(entries.len());
+		Ok(WalkOutcome {
+			entries,
+			backend: WalkBackend::Fresh,
+			stats: WalkStats {
+				cache_age_ms: 0,
+				scanned_entries: state.delivered,
+				filtered_entries: state.delivered.saturating_sub(state.accepted),
+				limited_entries,
+			},
+		})
+	}
+
 	fn collect_with_rank_and_limit<E, H>(
 		&self,
 		rank: Option<WalkRank>,
@@ -1098,6 +1179,19 @@ impl WalkRequest {
 		let mut options = self.effective_options();
 		if matches!(rank, Some(WalkRank::MtimeDescPathAsc)) {
 			options.detail = WalkDetail::Full;
+		}
+		// Wave 2 W2-A9: files-only ranked collection streams through a
+		// bounded top-K heap instead of materializing the whole tree
+		// (peak retention O(limit), not O(tree)). Semantics preserved:
+		// same filter, same total order, same limited_entries accounting;
+		// documented divergences are stats-only (scanned counts delivered
+		// candidates; backend is Fresh because the sink path bypasses
+		// the entry cache).
+		if let (Some(rank), Some(limit)) = (rank, limit)
+			&& limit > 0
+			&& self.filter.kind == WalkFilterKind::Files
+		{
+			return self.collect_ranked_streaming(rank, limit, options, heartbeat);
 		}
 		let mut scan = self.collect_entries_with_options(options, &heartbeat)?;
 		let mut backend = if scan.cache_age_ms == 0 {
@@ -1121,8 +1215,10 @@ impl WalkRequest {
 		// rank AND a limit are both present, partition once around the
 		// limit-th element (O(n)) and sort only the kept window —
 		// identical output to full sort + truncate, without the
-		// O(n log n) sort over a whole tree. Collection itself stays
-		// whole-tree (the mtime rank needs every entry to be correct).
+		// O(n log n) sort over a whole tree. Collection stays whole-tree
+		// on this path (non-files filters, limit == 0); files-only
+		// ranked collection streams through the bounded heap above
+		// (Wave 2 W2-A9).
 		let limited_entries = if let (Some(rank), Some(limit)) = (rank, limit) {
 			let limited_entries = scan.entries.len().saturating_sub(limit);
 			if limit == 0 {
@@ -1387,7 +1483,20 @@ where
 	S: Fn(&FileCandidate) -> std::result::Result<ParallelWalkControl, E> + Sync,
 	H: Fn() -> std::result::Result<(), E> + Sync,
 {
-	let mut options = request.effective_options();
+	run_file_candidate_parallel_with_options(request, request.effective_options(), sink, heartbeat)
+}
+
+fn run_file_candidate_parallel_with_options<E, S, H>(
+	request: &WalkRequest,
+	mut options: WalkOptions,
+	sink: &S,
+	heartbeat: &H,
+) -> std::result::Result<WalkStatus, WalkError<E>>
+where
+	E: Send,
+	S: Fn(&FileCandidate) -> std::result::Result<ParallelWalkControl, E> + Sync,
+	H: Fn() -> std::result::Result<(), E> + Sync,
+{
 	if options.min_depth > options.max_depth {
 		return Ok(WalkStatus::Complete);
 	}
@@ -1741,6 +1850,34 @@ pub enum ParallelWalkControl {
 	Continue,
 	/// Stop all workers as promptly as possible.
 	Stop,
+}
+
+/// Worst-on-top heap entry for bounded ranked collection (W2-A9):
+/// Ord is inverted so the BinaryHeap maximum is the worst retained
+/// entry — the candidate a strictly better newcomer replaces.
+struct RankedHeapEntry {
+	entry:      CollectedEntry,
+	comparator: fn(&CollectedEntry, &CollectedEntry) -> Ordering,
+}
+
+impl PartialEq for RankedHeapEntry {
+	fn eq(&self, other: &Self) -> bool {
+		(self.comparator)(&self.entry, &other.entry) == Ordering::Equal
+	}
+}
+
+impl Eq for RankedHeapEntry {}
+
+impl PartialOrd for RankedHeapEntry {
+	fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+		Some(self.cmp(other))
+	}
+}
+
+impl Ord for RankedHeapEntry {
+	fn cmp(&self, other: &Self) -> Ordering {
+		(self.comparator)(&other.entry, &self.entry)
+	}
 }
 
 /// Owned entry returned by [`collect_entries`].
