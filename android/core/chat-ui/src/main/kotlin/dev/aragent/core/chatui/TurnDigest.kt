@@ -222,6 +222,8 @@ internal fun summarizeTurnDigestWithPresentations(
         // (then again in ToolExecutionCard) doubles the parse cost.
         // Gated builds are kept for the matching card (see
         // [TurnDigestResult]); blank ids never key the map.
+        var settledTool = !tool.running
+        if (benignSkip || denied) settledTool = false
         val presentation = if (spec.needsPresentationForDigest(tool.running)) {
             buildToolPresentation(
                 tool,
@@ -249,21 +251,19 @@ internal fun summarizeTurnDigestWithPresentations(
         if (spec.digestBucket == ToolDigestBucket.Changed && changedInput != null) {
             changedFiles += changedInput
         }
-        if (presentation != null) {
-            when (spec.digestBucket) {
-                ToolDigestBucket.Read -> {
-                    val readPath = presentation.targetLine.ifBlank { presentation.collapsedInput }.trim()
-                    readPath.takeIf { it.isNotEmpty() }?.let { studiedFiles += it }
-                }
-                ToolDigestBucket.Grep ->
-                    studiedFiles += presentation.grepGroups.map { it.file.trim() }.filter { it.isNotEmpty() }
-                else -> Unit
-            }
+        val readPath = if (spec.digestBucket == ToolDigestBucket.Read && presentation != null) {
+            presentation.targetLine.ifBlank { presentation.collapsedInput }.trim()
+        } else {
+            ""
         }
-        if (spec.digestBucket == ToolDigestBucket.Shell && !tool.running && !benignSkip && !denied) {
+        readPath.takeIf { it.isNotEmpty() }?.let { studiedFiles += it }
+        if (spec.digestBucket == ToolDigestBucket.Grep && presentation != null) {
+            studiedFiles += presentation.grepGroups.map { it.file.trim() }.filter { it.isNotEmpty() }
+        }
+        if (spec.digestBucket == ToolDigestBucket.Shell && settledTool) {
             if (tool.isError || detailsFailed) bashFail++ else bashOk++
         }
-        if (spec.digestBucket == ToolDigestBucket.Eval && !tool.running && !benignSkip && !denied) {
+        if (spec.digestBucket == ToolDigestBucket.Eval && settledTool) {
             if (tool.isError || detailsFailed) codeFail++ else codeOk++
         }
         if (!tool.running) {
