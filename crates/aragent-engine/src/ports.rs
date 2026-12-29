@@ -673,6 +673,18 @@ pub trait Workspace: Send + Sync {
 	async fn external_context_files(&self) -> Vec<(String, String)> {
 		Vec::new()
 	}
+
+	/// `external_context_files` raced against `cancel`; a cancelled
+	/// walk yields no files (context files are best-effort). Hosts may
+	/// override with native cooperative checks inside the walk.
+	async fn external_context_files_cancelled(&self, cancel: CancelSignal) -> Vec<(String, String)> {
+		let mut cancel = cancel;
+		tokio::select! {
+			biased;
+			_ = wait_cancelled(&mut cancel) => Vec::new(),
+			files = self.external_context_files() => files,
+		}
+	}
 }
 
 /// Parameters for a text search, adapted from the legacy `grep` tool

@@ -264,11 +264,17 @@ impl AppPrivateWorkspace {
 		}
 	}
 
-	fn external_context_files_sync(&self) -> Vec<(String, String)> {
+	fn external_context_files_sync(&self, cancel: Option<&CancelSignal>) -> Vec<(String, String)> {
 		let mut seen: HashSet<PathBuf> = HashSet::new();
 		let mut out: Vec<(String, String)> = Vec::new();
+		if cancel.is_some_and(is_cancelled) {
+			return out;
+		}
 		if let Some(dir) = &self.user_context_dir {
 			for name in USER_CONTEXT_NAMES {
+				if cancel.is_some_and(is_cancelled) {
+					return out;
+				}
 				Self::push_external(&dir.join(name), &mut seen, &mut out);
 			}
 		}
@@ -286,7 +292,7 @@ impl AppPrivateWorkspace {
 		ancestors.reverse();
 		for dir in ancestors {
 			for name in ANCESTOR_CONTEXT_NAMES {
-				if out.len() >= MAX_EXTERNAL_CONTEXT_FILES {
+				if cancel.is_some_and(is_cancelled) || out.len() >= MAX_EXTERNAL_CONTEXT_FILES {
 					return out;
 				}
 				Self::push_external(&dir.join(name), &mut seen, &mut out);
@@ -725,7 +731,23 @@ impl Workspace for AppPrivateWorkspace {
 			user_context_dir: self.user_context_dir.clone(),
 			tmp_dir_path:     self.tmp_dir_path.clone(),
 		};
-		tokio::task::spawn_blocking(move || workspace.external_context_files_sync())
+		tokio::task::spawn_blocking(move || workspace.external_context_files_sync(None))
+			.await
+			.unwrap_or_default()
+	}
+
+	async fn external_context_files_cancelled(&self, cancel: CancelSignal) -> Vec<(String, String)> {
+		if is_cancelled(&cancel) {
+			return Vec::new();
+		}
+		let workspace = AppPrivateWorkspace {
+			contained:        self.contained.clone(),
+			user_context_dir: self.user_context_dir.clone(),
+			tmp_dir_path:     self.tmp_dir_path.clone(),
+		};
+		// Cooperative: the sync walk checks the signal between files
+		// and returns the partial set promptly on cancel.
+		tokio::task::spawn_blocking(move || workspace.external_context_files_sync(Some(&cancel)))
 			.await
 			.unwrap_or_default()
 	}
@@ -1179,6 +1201,21 @@ mod tests {
 			"ancestors far → near: {contents:?}"
 		);
 		assert!(!contents.contains(&"root-own"), "root file excluded: {contents:?}");
+	}
+
+	#[tokio::test]
+	async fn external_context_files_cancelled_returns_empty_when_pre_cancelled() {
+		let base = temp_root();
+		let proj = base.join("proj");
+		fs::create_dir_all(&proj).expect("mkdir proj");
+		fs::write(base.join("AGENTS.md"), "ancestor-content").expect("write");
+		let workspace =
+			AppPrivateWorkspace::with_user_context_dir(proj, Some(base.clone())).expect("workspace");
+		let (_tx, rx) = tokio::sync::watch::channel(true);
+		let files = workspace.external_context_files_cancelled(rx).await;
+		assert!(files.is_empty(), "pre-cancelled walk yields no files: {files:?}");
+		let live = workspace.external_context_files().await;
+		assert_eq!(live.len(), 1, "uncancelled walk still finds the file");
 	}
 
 	#[tokio::test]

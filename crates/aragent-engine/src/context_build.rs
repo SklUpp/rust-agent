@@ -154,7 +154,10 @@ impl SessionActor {
 		if context_files {
 			// Host-resolved external chain (user-level, then ancestors
 			// far → near); blank contents render as absent.
-			for (path, content) in workspace.external_context_files().await {
+			for (path, content) in workspace
+				.external_context_files_cancelled(cancel.clone())
+				.await
+			{
 				if !content.trim().is_empty() {
 					files.push((path, content));
 				}
