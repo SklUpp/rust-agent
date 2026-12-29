@@ -586,12 +586,30 @@ fn parse_read_request(args: &Value) -> Result<Vec<ParsedTarget>> {
 	Ok(vec![parse_read_request_single(&parts[0], request.offset, request.limit, false)?])
 }
 
-/// Sync approximation for validate/prepare only: never rejects combos
-/// the probed parse might accept as literal filenames (`x:10-20` with
-/// offset, `a;b` as one file). Targets feed policy subjects; the
-/// probed parse in execute/execute_parsed re-derives them exactly.
+/// Sync approximation for validate/prepare only: probe-independent
+/// failures (out-of-contract range args, summarize/offset-or-limit
+/// combos, internal-URL combos) always reject here; probe-dependent
+/// combos the probed parse might accept as literal filenames (`x:10-20`
+/// with offset, `a;b` as one file) stay lenient. Targets feed policy
+/// subjects; the probed parse in execute/execute_parsed re-derives them
+/// exactly.
 fn parse_read_request_unprobed(args: &Value) -> Result<Vec<ParsedTarget>> {
 	let request = read_request_input(args)?;
+	let summarize = summarize_arg(args)?;
+	let has_window = request.offset.is_some() || request.limit.is_some();
+	if has_window {
+		validate_read_range(request.offset, request.limit)?;
+		if summarize {
+			return Err(ApiError::invalid_request(
+				"summarize cannot be combined with offset/limit; read ranges instead",
+			));
+		}
+	}
+	if scheme_of(&request.raw).is_some() && (has_window || summarize) {
+		return Err(ApiError::invalid_request(
+			"internal URL read targets cannot be combined with offset/limit or summarize",
+		));
+	}
 	let parts = split_path_list_escaped(&request.raw);
 	if parts.len() > 1 {
 		let mut targets = Vec::with_capacity(parts.len());
@@ -1029,11 +1047,11 @@ impl Tool for ReadTool {
 	}
 
 	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {
-		// Unprobed stage: structural checks only. Combo rejections that
-		// depend on whether the literal path exists (selector-shaped
-		// filenames, `;` in names) fire in the probed execute parse.
+		// Unprobed stage: probe-independent checks only (range args,
+		// summarize/internal-URL combos). Combo rejections that depend
+		// on whether the literal path exists (selector-shaped filenames,
+		// `;` in names) fire in the probed execute parse.
 		parse_read_request_unprobed(args)?;
-		summarize_arg(args)?;
 		Ok(())
 	}
 
@@ -1250,22 +1268,31 @@ mod tests {
 		ReadTool.validate(&args, 0).is_ok()
 	}
 
-	#[test]
-	fn summarize_flag_validation_rules() {
+	#[tokio::test]
+	async fn summarize_flag_validation_rules() {
 		assert!(valid(json!({"path": "src/main.rs", "summarize": true})));
 		assert!(
-			invalid_strict(json!({"path": "src/main.rs", "summarize": true, "limit": 5}))
+			invalid(json!({"path": "src/main.rs", "summarize": true, "limit": 5}))
 				.contains("summarize cannot be combined")
 		);
 		assert!(
-			invalid_strict(json!({"path": "src/main.rs:10-20", "summarize": true}))
-				.contains("whole workspace files only")
+			invalid(json!({"path": "src/main.rs", "summarize": true, "offset": 1}))
+				.contains("summarize cannot be combined")
 		);
-		assert!(
-			invalid_strict(json!({"path": "artifact://0", "summarize": true}))
-				.contains("whole workspace files only")
-		);
+		assert!(invalid(json!({"path": "artifact://0", "summarize": true})).contains("internal URL"));
+		assert!(invalid(json!({"path": "artifact://0", "offset": 1})).contains("internal URL"));
+		assert!(invalid(json!({"path": "artifact://0", "limit": 5})).contains("internal URL"));
 		assert!(valid(json!({"path": "src/main.rs", "summarize": false})));
+
+		// Selector-shaped paths stay lenient until the literal probe:
+		// with no file literally named `src/main.rs:10-20`, execute
+		// rejects summarize.
+		let ctx = test_ctx(&[("src/main.rs", "fn main() {}\n")]);
+		let error = ReadTool
+			.execute(&ctx, json!({"path": "src/main.rs:10-20", "summarize": true}))
+			.await
+			.expect_err("summarize with selector must fail");
+		assert!(error.message.contains("whole workspace files only"), "{}", error.message);
 	}
 
 	#[test]
@@ -1291,21 +1318,6 @@ mod tests {
 			.validate(&args, 0)
 			.expect_err("must be rejected")
 			.message
-	}
-
-	/// Strict-layer rejection: the sync `validate`/`prepare` stage is
-	/// deliberately lenient (literal filenames may rescue combos);
-	/// authoritative rejection lives in the strict parse plus the
-	/// probed-target summarize check used by execute paths.
-	fn invalid_strict(args: Value) -> String {
-		match parse_read_request(&args) {
-			Err(error) => error.message,
-			Ok(targets) => {
-				read_summarize_flag(&args, &targets)
-					.expect_err("must be rejected")
-					.message
-			},
-		}
 	}
 
 	fn hashline_ctx(mut ctx: ToolContext<'static>) -> ToolContext<'static> {
@@ -1430,8 +1442,8 @@ mod tests {
 		assert!(invalid(json!({"path": "a.txt", "offset": 1, "limit": 0})).contains("at least 1"));
 	}
 
-	#[test]
-	fn inline_selectors_parse_and_conflict_with_explicit_args() {
+	#[tokio::test]
+	async fn inline_selectors_parse_and_conflict_with_explicit_args() {
 		for (path, offset, limit) in [
 			("a.txt:10", Some(10), Some(1)),
 			("a.txt:10-20", Some(10), Some(11)),
@@ -1446,11 +1458,26 @@ mod tests {
 			assert_eq!(parsed.limit, limit, "{path}");
 			assert!(valid(json!({"path": path})), "{path}");
 		}
-		assert!(invalid_strict(json!({"path": "a.txt:10-20", "offset": 5})).contains("selector"));
-		assert!(invalid_strict(json!({"path": "a.txt:10-20", "limit": 5})).contains("selector"));
+		// Static range checks fire even when a selector spelling is
+		// present; the probed parse cannot rescue invalid ranges.
+		assert!(invalid(json!({"path": "a.txt:10-20", "offset": 0})).contains("1-based"));
+		assert!(invalid(json!({"path": "a.txt:10-20", "limit": 0})).contains("at least 1"));
 		assert!(invalid(json!({"path": "a.txt:0-5"})).contains("1-based"));
 		assert!(invalid(json!({"path": "a.txt:5-3"})).contains("before its start"));
 		assert!(invalid(json!({"path": "a.txt:-0"})).contains("1-based"));
+		// Selector+offset/limit reject only when no literal file
+		// `a.txt:10-20` exists to rescue the spelling.
+		let ctx = test_ctx(&[("a.txt", "one\ntwo\n")]);
+		let offset = ReadTool
+			.execute(&ctx, json!({"path": "a.txt:10-20", "offset": 5}))
+			.await
+			.expect_err("selector with offset must fail");
+		assert!(offset.message.contains("selector"), "{}", offset.message);
+		let limit = ReadTool
+			.execute(&ctx, json!({"path": "a.txt:10-20", "limit": 5}))
+			.await
+			.expect_err("selector with limit must fail");
+		assert!(limit.message.contains("selector"), "{}", limit.message);
 	}
 
 	#[test]
@@ -1461,8 +1488,8 @@ mod tests {
 		}
 	}
 
-	#[test]
-	fn extended_selector_forms_parse_to_windows() {
+	#[tokio::test]
+	async fn extended_selector_forms_parse_to_windows() {
 		for (path, offset, limit) in [
 			("a.txt:10+5", Some(10), Some(5)),
 			("a.txt:10..20", Some(10), Some(11)),
@@ -1478,10 +1505,17 @@ mod tests {
 			assert_eq!(parsed.offset, offset, "{path}");
 			assert_eq!(parsed.limit, limit, "{path}");
 		}
+		assert!(invalid(json!({"path": "a.txt:10+5", "offset": 0})).contains("1-based"));
+		assert!(invalid(json!({"path": "a.txt:10+5", "limit": 0})).contains("at least 1"));
 		assert!(invalid(json!({"path": "a.txt:10+0"})).contains("at least 1"));
 		assert!(invalid(json!({"path": "a.txt:5-3,7"})).contains("before its start"));
 		assert!(invalid(json!({"path": "a.txt:0,5"})).contains("1-based"));
-		assert!(invalid_strict(json!({"path": "a.txt:1-2,9", "offset": 1})).contains("selector"));
+		let ctx = test_ctx(&[("a.txt", "one\ntwo\n")]);
+		let error = ReadTool
+			.execute(&ctx, json!({"path": "a.txt:1-2,9", "offset": 1}))
+			.await
+			.expect_err("range list with offset must fail");
+		assert!(error.message.contains("selector"), "{}", error.message);
 	}
 
 	#[test]
@@ -1506,8 +1540,8 @@ mod tests {
 		assert_eq!(single.limit, Some(3));
 	}
 
-	#[test]
-	fn semicolon_splitter_is_brace_and_escape_aware() {
+	#[tokio::test]
+	async fn semicolon_splitter_is_brace_and_escape_aware() {
 		assert_eq!(split_path_list_escaped("a.txt;b.txt"), vec!["a.txt", "b.txt"]);
 		assert_eq!(split_path_list_escaped("a{b;c};d"), vec!["a{b;c}", "d"]);
 		assert_eq!(split_path_list_escaped(r"a\;b;c"), vec!["a;b", "c"]);
@@ -1520,9 +1554,24 @@ mod tests {
 		let back = parse_read_request(&json!({"path": r"a\\b.txt"})).expect("parse");
 		assert_eq!(back.len(), 1);
 		assert_eq!(back[0].path, r"a\b.txt");
-		assert!(invalid_strict(json!({"path": "a.txt;;b.txt"})).contains("empty"));
-		assert!(invalid_strict(json!({"path": "a.txt;b.txt", "offset": 1})).contains("offset"));
+		// Static range checks fire even for a `;` list spelling.
+		assert!(invalid(json!({"path": "a.txt;b.txt", "offset": 0})).contains("1-based"));
+		assert!(invalid(json!({"path": "a.txt;b.txt", "limit": 0})).contains("at least 1"));
 		assert!(valid(json!({"path": "a.txt;b.txt:1-2"})));
+
+		// List-shape rejections wait for the literal probe (a file
+		// literally named `a.txt;b.txt` would win).
+		let ctx = test_ctx(&[("a.txt", "alpha\n"), ("b.txt", "beta\n")]);
+		let empty = ReadTool
+			.execute(&ctx, json!({"path": "a.txt;;b.txt"}))
+			.await
+			.expect_err("empty list entry must fail");
+		assert!(empty.message.contains("empty"), "{}", empty.message);
+		let offset = ReadTool
+			.execute(&ctx, json!({"path": "a.txt;b.txt", "offset": 1}))
+			.await
+			.expect_err("list with offset must fail");
+		assert!(offset.message.contains("offset"), "{}", offset.message);
 	}
 
 	#[tokio::test]
@@ -2121,19 +2170,25 @@ mod tests {
 		assert_eq!(fallback.content.as_deref(), Some("just prose\n"));
 	}
 
-	#[test]
-	fn outline_selector_rejects_offset_limit_and_summarize_combos() {
+	#[tokio::test]
+	async fn outline_selector_rejects_offset_limit_and_summarize_combos() {
 		assert!(valid(json!({"path": "fixture.rs:outline"})));
-		assert!(
-			invalid_strict(json!({"path": "fixture.rs:outline", "offset": 1})).contains("selector")
-		);
-		assert!(
-			invalid_strict(json!({"path": "fixture.rs:outline", "limit": 5})).contains("selector")
-		);
-		assert!(
-			invalid_strict(json!({"path": "fixture.rs:outline", "summarize": true}))
-				.contains("whole workspace files only")
-		);
+		let ctx = test_ctx(&[("fixture.rs", outline_fixture())]);
+		let offset = ReadTool
+			.execute(&ctx, json!({"path": "fixture.rs:outline", "offset": 1}))
+			.await
+			.expect_err("outline with offset must fail");
+		assert!(offset.message.contains("selector"), "{}", offset.message);
+		let limit = ReadTool
+			.execute(&ctx, json!({"path": "fixture.rs:outline", "limit": 5}))
+			.await
+			.expect_err("outline with limit must fail");
+		assert!(limit.message.contains("selector"), "{}", limit.message);
+		let summarize = ReadTool
+			.execute(&ctx, json!({"path": "fixture.rs:outline", "summarize": true}))
+			.await
+			.expect_err("outline with summarize must fail");
+		assert!(summarize.message.contains("whole workspace files only"), "{}", summarize.message);
 	}
 
 	struct ProbeWorkspace {
@@ -2214,5 +2269,17 @@ mod tests {
 			.await
 			.expect("prepared literal read with offset");
 		assert!(scheduled.ok, "{:?}", scheduled.error);
+
+		// Unprobed prepare is lenient for summarize+selector too; the
+		// probed re-parse sees the literal whole file and rescues it.
+		let prepared = ReadTool
+			.prepare(&json!({"path": "x:10-20", "summarize": true}), 0)
+			.expect("prepare accepts summarize combo pending probe");
+		let scheduled = ReadTool
+			.execute_parsed(&ctx, prepared, json!({"path": "x:10-20", "summarize": true}))
+			.await
+			.expect("prepared literal summarize");
+		assert!(scheduled.ok, "{:?}", scheduled.error);
+		assert_eq!(scheduled.content.as_deref(), Some("payload\n"));
 	}
 }
