@@ -743,9 +743,10 @@ mod tests {
 		let lines: Vec<String> = (1..=100).map(|index| format!("line-{index}")).collect();
 		let fragment = not_found_fragment(&lines, Some(79)).expect("fragment");
 		assert!(fragment.contains("80|line-80"), "{fragment}");
-		assert!(fragment.contains("90|line-90"), "{fragment}");
+		assert!(fragment.contains("89|line-89"), "{fragment}");
 		assert!(fragment.starts_with("70|line-70"), "{fragment}");
 		assert!(!fragment.contains("69|line-69"), "{fragment}");
+		assert!(!fragment.contains("90|line-90"), "{fragment}");
 		assert!(fragment.contains("fragment truncated"), "{fragment}");
 		let head = not_found_fragment(&lines, None).expect("fragment");
 		assert!(head.contains("1|line-1"), "{head}");
