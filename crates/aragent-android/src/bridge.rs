@@ -140,12 +140,22 @@ impl EventQueue {
 			if state.queue.len() >= limit {
 				return Admission::Full;
 			}
+			// Single-event parcel cap (audit A2 residual, plan re-review
+			// P2): an event whose parcel cost exceeds the binder-safe
+			// cap must never enter the queue — the drain would return
+			// it alone and unsplit, and the Kotlin side would lose it
+			// to TransactionTooLarge after the pop. Admission::Full
+			// turns it into an overflow drop + resync instead, which
+			// the snapshot path (384 KiB elision budget) can serve.
+			let cost = parcel_cost(&encoded);
+			if cost > MAX_EVENT_PARCEL_BYTES {
+				return Admission::Full;
+			}
 			// Byte budget (Wave 1 A1 + security review P1): ordinary
 			// events stop at the budget; control/durable events get
 			// the same budget plus the reserve allowance, so a flood
 			// of large ToolResults cannot retain unbounded RAM while
 			// a delta flood still cannot starve them.
-			let cost = parcel_cost(&encoded);
 			let byte_limit = if control {
 				EVENT_QUEUE_BYTE_BUDGET.saturating_add(CONTROL_BYTE_RESERVE)
 			} else {
@@ -316,6 +326,15 @@ fn overflow_marker(dropped: u64, durable_dropped: u64) -> String {
 /// not raw event `String::len`. Sized well under the ~1 MiB shared
 /// per-process Binder buffer, which concurrent `request()` calls also use.
 pub const MAX_EVENT_BATCH_PARCEL_BYTES: usize = 512 * 1024;
+
+/// Maximum parcel cost of ONE queued event (audit A2 residual):
+/// events above this are refused at admission (counted as overflow
+/// drops, recovered via snapshot resync) instead of being returned
+/// alone by the drain and lost to TransactionTooLarge. 384 KiB
+/// matches the snapshot elision budget
+/// (`SNAPSHOT_PARCEL_BUDGET_BYTES`), so any event the live tail
+/// refuses is guaranteed representable in the resync snapshot.
+pub const MAX_EVENT_PARCEL_BYTES: usize = 384 * 1024;
 
 /// Approximate Binder parcel cost of one event inside the drain envelope:
 /// 2 bytes per UTF-16 unit of its JSON-escaped form, plus quotes/comma.

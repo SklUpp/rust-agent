@@ -42,10 +42,13 @@ struct Inner {
 	git_bin: Option<PathBuf>,
 	/// Discovered repository, cached once found. A miss is re-probed on each
 	/// call so a later `git init` in the workspace is picked up.
-	/// (Audit A17 re-verified: `Repo` is an `Arc` over discovery paths —
-	/// no mmap/object cache is retained, and the number of ports is
-	/// bounded by the bridge workspace cache, so no size budget or
-	/// eviction is needed here.)
+	/// (Audit A17, corrected on review: pi-vcs `GitRepo` lazily retains
+	/// a `gix::ThreadSafeRepository` handle for its lifetime once an
+	/// object operation opens it — that retained size is per-handle
+	/// and unbounded here; the only bound is the bridge workspace
+	/// cache count (2 LOW / 4 HIGH ports), and open sessions can
+	/// outlive cache eviction. A reopen/LRU budget would need a
+	/// pi-vcs-level API; tracked as follow-up, not claimed solved.)
 	repo:    OnceLock<Repo>,
 	/// Wave 2 (audit A11): serializes every repository operation for
 	/// this workspace root. Concurrent tool calls share one port (and

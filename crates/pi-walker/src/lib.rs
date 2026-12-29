@@ -1125,7 +1125,11 @@ impl WalkRequest {
 		// whole-tree (the mtime rank needs every entry to be correct).
 		let limited_entries = if let (Some(rank), Some(limit)) = (rank, limit) {
 			let limited_entries = scan.entries.len().saturating_sub(limit);
-			if limit > 0 && scan.entries.len() > limit {
+			if limit == 0 {
+				// Zero bound means "no entries" (review P2): truncate
+				// to empty instead of returning the full sorted set.
+				scan.entries.clear();
+			} else if scan.entries.len() > limit {
 				let comparator: fn(&CollectedEntry, &CollectedEntry) -> Ordering = match rank {
 					WalkRank::PathAsc => |left, right| left.path.cmp(&right.path),
 					WalkRank::MtimeDescPathAsc => Self::compare_mtime_desc_path_asc,

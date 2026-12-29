@@ -232,3 +232,42 @@ pub extern "system" fn Java_dev_aragent_agent_AgentNative_nativeShutdown<'local>
 		}
 	});
 }
+
+// Characterization tests (Wave 3 re-review): the three pure wire
+// helpers need no JNI env — pin their exact JSON shapes (key order
+// follows json! insertion order) so a refactor cannot drift the
+// Kotlin-side parsers that consume them.
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn ok_json_shape() {
+		assert_eq!(ok_json(), r#"{"ok":true}"#);
+	}
+
+	#[test]
+	fn error_json_shape_and_escaping() {
+		assert_eq!(error_json("boom"), r#"{"ok":false,"error":"boom"}"#);
+		// Quotes/control chars are escaped by serde json!, never raw.
+		assert_eq!(error_json("a\"b\nc"), r#"{"ok":false,"error":"a\"b\nc"}"#);
+	}
+
+	#[test]
+	fn protocol_error_json_shape() {
+		assert_eq!(
+			protocol_error_json("req-1", "nope"),
+			r#"{"v":1,"id":"req-1","ok":false,"error":{"code":"Internal","message":"nope"}}"#
+		);
+	}
+
+	#[test]
+	fn empty_batch_fallback_matches_drain_wire_format() {
+		// EMPTY_EVENT_BATCH_JSON is the panic/no-bridge fallback: it
+		// must stay a valid EventBatch envelope for the Kotlin parser.
+		let parsed: serde_json::Value =
+			serde_json::from_str(EMPTY_EVENT_BATCH_JSON).expect("valid json");
+		assert_eq!(parsed["events"], serde_json::json!([]));
+		assert_eq!(parsed["hasMore"], false);
+	}
+}

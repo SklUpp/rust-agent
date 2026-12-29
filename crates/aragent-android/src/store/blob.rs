@@ -1,7 +1,7 @@
 use std::{
 	collections::HashSet,
 	fs,
-	path::PathBuf,
+	path::{Path, PathBuf},
 	sync::atomic::AtomicBool,
 	time::{Duration, SystemTime},
 };
@@ -55,6 +55,27 @@ impl BlobStore {
 		self.root.join(sha256)
 	}
 
+	/// Dedupe probe: true when the blob is present and its mtime was
+	/// refreshed. The refresh keeps the GC grace window covering a
+	/// concurrent writer re-putting an aged blob before its journal
+	/// append lands. Best-effort touch; if GC renamed the blob away
+	/// underneath us (trash protocol), the path is gone and the
+	/// caller falls through to store fresh instead of returning a
+	/// dangling digest.
+	fn blob_cached(&self, path: &Path) -> bool {
+		if !path.exists() {
+			return false;
+		}
+		let opened = fs::OpenOptions::new()
+			.write(true)
+			.open(path)
+			.map(|file| {
+				let _ = file.set_modified(SystemTime::now());
+			})
+			.is_ok();
+		opened && path.exists()
+	}
+
 	/// Stores `bytes` under their sha256 (no rewrite when already present)
 	/// via the shared atomic write (exclusive temp + sync + `0o600` +
 	/// rename + parent-dir sync), and returns the hex digest. Reads
@@ -63,6 +84,13 @@ impl BlobStore {
 	/// structure.
 	pub(crate) fn put(&self, bytes: &[u8]) -> Result<String> {
 		let sha256 = sha256_hex(bytes);
+		let path = self.blob_path(&sha256);
+		// Dedupe hit first (review P2): a re-put of an existing blob
+		// must not pay a full journal scan + CAS metadata sweep.
+		// Eviction runs only on the path that actually stores.
+		if self.blob_cached(&path) {
+			return Ok(sha256);
+		}
 		// Wave 3 (A16): keep the CAS under its total budget before
 		// storing. Referenced set comes from the journal scan of the
 		// sessions dir (CAS root's parent); if the scan fails, skip
@@ -73,25 +101,8 @@ impl BlobStore {
 				let _ = self.evict_to_budget(&referenced, MAX_BLOB_STORE_BYTES);
 			}
 		}
-		let path = self.blob_path(&sha256);
-		if path.exists() {
-			// Refresh mtime on a dedupe hit: the grace window in
-			// `gc_unreferenced` must also cover a concurrent writer
-			// re-putting an aged blob before its journal append lands.
-			// Best-effort; a failed touch just leaves the old mtime.
-			// If GC renamed the blob away underneath us (its trash
-			// protocol), the path is gone: fall through and store
-			// fresh instead of returning a dangling digest.
-			let opened = fs::OpenOptions::new()
-				.write(true)
-				.open(&path)
-				.map(|file| {
-					let _ = file.set_modified(SystemTime::now());
-				})
-				.is_ok();
-			if opened && path.exists() {
-				return Ok(sha256);
-			}
+		if self.blob_cached(&path) {
+			return Ok(sha256);
 		}
 		// No cancellation source on this path: a never-set flag
 		// satisfies the shared helper's chunk/commit checks. The
