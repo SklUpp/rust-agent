@@ -189,7 +189,7 @@ internal fun parseMarkdownBlocksCached(input: String): List<MarkdownBlock> {
  *  the exact-text cache (stable-prefix hits only cache complete parses). */
 private fun computeMarkdownBlocks(input: String): Pair<List<MarkdownBlock>, Boolean> {
     val stable = stablePrefixCache.find(input)
-    if (stable != null) {
+    val result = if (stable != null) {
         val boundary = stableBoundary(input, stable.stableLength)
         val prefixBlocks = if (boundary > stable.stableLength) {
             stable.stableBlocks + parseMarkdownBlocks(
@@ -201,19 +201,22 @@ private fun computeMarkdownBlocks(input: String): Pair<List<MarkdownBlock>, Bool
         val tail = parseMarkdownBlocks(input.substring(boundary))
         stablePrefixCache.record(StableMarkdownPrefix(input, boundary, prefixBlocks))
         val blocks = if (tail.isEmpty()) prefixBlocks else prefixBlocks + tail
-        return blocks to (boundary == input.length)
+        blocks to (boundary == input.length)
+    } else {
+        val boundary = stableBoundary(input, 0)
+        if (boundary == 0) {
+            val blocks = parseMarkdownBlocks(input)
+            stablePrefixCache.record(StableMarkdownPrefix(input, 0, emptyList()))
+            blocks to true
+        } else {
+            val prefixBlocks = parseMarkdownBlocks(input.substring(0, boundary))
+            val tail = parseMarkdownBlocks(input.substring(boundary))
+            val blocks = if (tail.isEmpty()) prefixBlocks else prefixBlocks + tail
+            stablePrefixCache.record(StableMarkdownPrefix(input, boundary, prefixBlocks))
+            blocks to true
+        }
     }
-    val boundary = stableBoundary(input, 0)
-    if (boundary == 0) {
-        val blocks = parseMarkdownBlocks(input)
-        stablePrefixCache.record(StableMarkdownPrefix(input, 0, emptyList()))
-        return blocks to true
-    }
-    val prefixBlocks = parseMarkdownBlocks(input.substring(0, boundary))
-    val tail = parseMarkdownBlocks(input.substring(boundary))
-    val blocks = if (tail.isEmpty()) prefixBlocks else prefixBlocks + tail
-    stablePrefixCache.record(StableMarkdownPrefix(input, boundary, prefixBlocks))
-    return blocks to true
+    return result
 }
 
 internal fun renderInlineMarkdownCached(

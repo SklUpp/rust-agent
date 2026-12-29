@@ -1984,18 +1984,18 @@ class AgentChatViewModel(
                     lastOverflowProbeMs = nowMs()
                 }
                 val pendingOverflowSessionId = pendingOverflowResyncSessionId
+                val pollState = _state.value
+                val pendingResyncReady = pendingOverflowSessionId != null &&
+                    !pollState.sessionBusy &&
+                    !pollState.running &&
+                    pollState.approval == null &&
+                    pollState.ask == null &&
+                    pollState.connected
                 if (pendingOverflowSessionId != null && pendingOverflowSessionId != _state.value.sessionId) {
                     // Session changed since the marker arrived: never
                     // resync against the wrong session.
                     pendingOverflowResyncSessionId = null
-                } else if (
-                    pendingOverflowSessionId != null &&
-                    !_state.value.sessionBusy &&
-                    !_state.value.running &&
-                    _state.value.approval == null &&
-                    _state.value.ask == null &&
-                    _state.value.connected
-                ) {
+                } else if (pendingResyncReady) {
                     // openSessionInternal surfaces backend failures via
                     // ok:false in state (authoritative corrupt/not-found,
                     // already shown to the user) instead of throwing.
