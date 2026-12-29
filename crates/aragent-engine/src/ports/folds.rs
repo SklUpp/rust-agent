@@ -27,9 +27,12 @@ pub(crate) fn add_usage(into: &mut Option<ModelUsage>, usage: &ModelUsage) {
 		}
 	};
 	add(&mut slot.input_tokens, usage.input_tokens);
+	// Legacy `.jsonl` journals stored cache writes separately; fold them
+	// into input so the two-counter invariant (total prompt = input +
+	// cache-read) holds. New folds never set `cache_write_tokens`.
+	add(&mut slot.input_tokens, usage.cache_write_tokens);
 	add(&mut slot.output_tokens, usage.output_tokens);
 	add(&mut slot.cache_read_tokens, usage.cache_read_tokens);
-	add(&mut slot.cache_write_tokens, usage.cache_write_tokens);
 	add(&mut slot.reasoning_tokens, usage.reasoning_tokens);
 	// TTFT is a latency, not a counter: a turn/session rollup keeps the
 	// first measured request's value (time to the turn's first token).
@@ -497,24 +500,18 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 		stats.tokens_in = total.input_tokens;
 		stats.tokens_out = total.output_tokens;
 		stats.cache_read_tokens = total.cache_read_tokens;
-		stats.cache_write_tokens = total.cache_write_tokens;
 		stats.reasoning_tokens = total.reasoning_tokens;
 		// Session total sums every disjoint counter the session
 		// rows show (OMP session-stats.ts:103): input + output +
-		// cache-read + cache-write. Reasoning stays excluded: it
-		// is already inside output.
-		let total_tokens = [
-			total.input_tokens,
-			total.output_tokens,
-			total.cache_read_tokens,
-			total.cache_write_tokens,
-		]
-		.into_iter()
-		.fold(None, |acc: Option<u64>, value| {
-			value
-				.map(|value| acc.unwrap_or(0).saturating_add(value))
-				.or(acc)
-		});
+		// cache-read. Cache writes are already folded into input.
+		// Reasoning stays excluded: it is already inside output.
+		let total_tokens = [total.input_tokens, total.output_tokens, total.cache_read_tokens]
+			.into_iter()
+			.fold(None, |acc: Option<u64>, value| {
+				value
+					.map(|value| acc.unwrap_or(0).saturating_add(value))
+					.or(acc)
+			});
 		stats.total_tokens = total_tokens;
 		stats.cost = total.cost;
 		stats.premium_requests = total.premium_requests;
@@ -1099,5 +1096,50 @@ mod tests {
 			"a3",
 		]);
 		assert_eq!(fold.stats.user_messages, 1, "reminder is not a real user message");
+	}
+
+	#[test]
+	fn legacy_cache_write_folds_into_input_and_never_emits_write_counter() {
+		let legacy = ModelUsage {
+			input_tokens: Some(10),
+			cache_write_tokens: Some(5),
+			cache_read_tokens: Some(2),
+			..ModelUsage::default()
+		};
+		let mut folded: Option<ModelUsage> = None;
+		add_usage(&mut folded, &legacy);
+		let folded = folded.expect("legacy usage folds");
+		assert_eq!(folded.input_tokens, Some(15));
+		assert_eq!(folded.cache_read_tokens, Some(2));
+		assert_eq!(folded.cache_write_tokens, None);
+
+		// A write-only legacy record still folds instead of being dropped.
+		let mut write_only: Option<ModelUsage> = None;
+		add_usage(&mut write_only, &ModelUsage {
+			cache_write_tokens: Some(5),
+			..ModelUsage::default()
+		});
+		let write_only = write_only.expect("write-only usage folds");
+		assert_eq!(write_only.input_tokens, Some(5));
+		assert_eq!(write_only.cache_write_tokens, None);
+
+		let events = vec![
+			user(1, "t1"),
+			event(2, 200, EventKind::AssistantMessage {
+				turn_id: "t1".to_string(),
+				data:    AssistantMessageData {
+					text:       "a2".to_string(),
+					tool_calls: Vec::new(),
+					reasoning:  String::new(),
+					usage:      Some(legacy),
+					model:      Some("m1".to_string()),
+					synthetic:  false,
+				},
+			}),
+		];
+		let stats = session_stats(&events);
+		assert_eq!(stats.tokens_in, Some(15));
+		assert_eq!(stats.cache_read_tokens, Some(2));
+		assert_eq!(stats.total_tokens, Some(17));
 	}
 }

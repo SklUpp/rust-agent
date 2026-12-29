@@ -4285,7 +4285,7 @@ fn project_journal_event_passes_ts_reasoning_and_usage() {
 		input_tokens: Some(10),
 		output_tokens: Some(5),
 		cache_read_tokens: Some(2),
-		cache_write_tokens: Some(1),
+		cache_write_tokens: None,
 		reasoning_tokens: None,
 		..Default::default()
 	};

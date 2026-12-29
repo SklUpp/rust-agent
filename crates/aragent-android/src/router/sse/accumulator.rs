@@ -146,9 +146,6 @@ fn merge_usage(slot: &mut Option<ModelUsage>, incoming: ModelUsage) {
 			if incoming.cache_read_tokens.is_some() {
 				slot.cache_read_tokens = incoming.cache_read_tokens;
 			}
-			if incoming.cache_write_tokens.is_some() {
-				slot.cache_write_tokens = incoming.cache_write_tokens;
-			}
 			if incoming.reasoning_tokens.is_some() {
 				slot.reasoning_tokens = incoming.reasoning_tokens;
 			}

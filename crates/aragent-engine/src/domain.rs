@@ -1229,14 +1229,13 @@ pub struct SessionStats {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub cache_read_tokens:  Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub cache_write_tokens: Option<u64>,
-	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub reasoning_tokens:   Option<u64>,
-	/// Input + output + cache-read + cache-write across the session
-	/// (OMP TS session-stats `totalTokens` = Σ `usage.totalTokens`,
+	/// Input + output + cache-read across the session, where cache-write
+	/// counts are already folded into input (two-counter invariant:
+	/// total_prompt = input + cache-read; OMP TS session-stats
+	/// `totalTokens` = Σ `usage.totalTokens`,
 	/// omp-work/packages/coding-agent/src/session/session-stats.ts:96-119).
 	/// Reasoning is a subset of output and never added separately.
-	/// The status-line surface keeps its own formula (in+out+W).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub total_tokens:       Option<u64>,
 	/// Provider-reported cost summed over requests that reported one;
@@ -1476,6 +1475,9 @@ pub struct ModelUsage {
 	pub output_tokens:      Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub cache_read_tokens:  Option<u64>,
+	/// Legacy-journal carrier only: parsers fold cache writes into
+	/// `input_tokens` and never set this; legacy `.jsonl` folds still
+	/// read it into `input_tokens` for backward compatibility.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub cache_write_tokens: Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1511,6 +1513,7 @@ impl ModelUsage {
 		self.input_tokens.is_some()
 			|| self.output_tokens.is_some()
 			|| self.cache_read_tokens.is_some()
+			// Legacy journals may carry a write count outside input.
 			|| self.cache_write_tokens.is_some()
 			|| self.reasoning_tokens.is_some()
 	}
@@ -1518,8 +1521,9 @@ impl ModelUsage {
 
 /// Prompt-token load of the latest assistant reply against the model's
 /// context window, computed by the engine so every UI renders the same
-/// percent. `used_tokens` is input + cache-read + cache-write of that
-/// reply's usage (post-normalization, disjoint counters).
+/// percent. `used_tokens` is input + cache-read of that reply's usage
+/// (two-counter invariant: total prompt = input + cache-read; legacy
+/// cache-write records are normalized into input here).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextUsage {
 	pub used_tokens: u64,
@@ -1531,11 +1535,13 @@ pub struct ContextUsage {
 
 impl ContextUsage {
 	pub fn from_usage(usage: &ModelUsage, window: Option<u64>) -> Self {
+		// Legacy normalization: older journals stored the write count
+		// separately (input' = input + write), so fold it back in.
 		let used_tokens = usage
 			.input_tokens
 			.unwrap_or(0)
-			.saturating_add(usage.cache_read_tokens.unwrap_or(0))
-			.saturating_add(usage.cache_write_tokens.unwrap_or(0));
+			.saturating_add(usage.cache_write_tokens.unwrap_or(0))
+			.saturating_add(usage.cache_read_tokens.unwrap_or(0));
 		let window = window.filter(|w| *w > 0);
 		let percent = window
 			.map(|w| u32::try_from((used_tokens.saturating_mul(100) / w).min(100)).unwrap_or(100));

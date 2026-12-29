@@ -59,10 +59,13 @@ fn nested_usage_count(object: &Map<String, Value>, details_key: &str, field: &st
 }
 
 pub(super) fn has_usage(usage: &ModelUsage) -> bool {
+	// `cache_write_tokens` is a legacy-journal-only carrier: parse folds
+	// write counts into `input_tokens` and never sets it, so it is not
+	// checked here. `ModelUsage::has_token_counts` still includes it so
+	// legacy journals remain readable.
 	usage.input_tokens.is_some()
 		|| usage.output_tokens.is_some()
 		|| usage.cache_read_tokens.is_some()
-		|| usage.cache_write_tokens.is_some()
 		|| usage.reasoning_tokens.is_some()
 		|| usage.cost.is_some()
 		|| usage.premium_requests.is_some()
@@ -109,11 +112,13 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 	// legacy `normalize_usage` (crates/pi-agent/src/provider.rs:1072-1129)
 	// and OMP `calculateOpenAIUsageAccounting` + `firstPositiveNumber`
 	// (openai-shared.ts:434-449, openai-completions.ts:166-171,1833-1845):
-	// OpenAI-style `prompt_tokens` already includes cache reads/writes:
-	// subtract the detail counters. DeepSeek-style hit/miss pairs subtract
-	// only the hit (the miss is already the uncached remainder). A
-	// miss-only report counts the miss as the write. Anthropic-style
-	// `input_tokens` excludes caches and is kept as-is.
+	// Two-counter invariant: total prompt = input + cache_read. OpenAI-style
+	// `prompt_tokens` already includes cache reads/writes: subtract only
+	// the read count (the write stays folded into `input`). DeepSeek-style
+	// hit/miss pairs subtract only the hit (the miss is already the
+	// uncached remainder inside `input`). A miss-only report counts the
+	// miss as the write, folded into `input`. Anthropic-style
+	// `input_tokens` excludes caches, so the write is added into `input`.
 	// Gemini-native `promptTokenCount` is inclusive like OpenAI's
 	// `prompt_tokens` (cached subset inside), so it joins the same
 	// first-positive chain and the cache subtraction below keeps the
@@ -209,7 +214,7 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 		},
 		_ => false,
 	};
-	let cache_write_tokens = if exclusive_prompt {
+	let cache_write_amount = if exclusive_prompt {
 		explicit_write
 	} else if deepseek_style {
 		None
@@ -234,23 +239,24 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 			.find(|value| *value > 0)
 			.or_else(|| explicit_write.or(miss_fallback))
 	};
-	// Wire shapes to disjoint (input, cache_read, cache_write), full
-	// prompt counted exactly once (H=hit/read, M=miss, W=write):
+	// Wire shapes to the two-counter invariant total_prompt = input +
+	// cache_read (H=hit/read, M=miss, W=write). The resolved write amount
+	// is folded into `input`, never returned as a separate counter:
 	//  A DeepSeek passthrough {prompt:H+M, hit, miss, details.cached=H}
-	//    -> (M, H, None); CPA openai_openai_response.go:38/:52 verbatim.
+	//    -> (M, H); CPA openai_openai_response.go:38/:52 verbatim.
 	//  B CPA Claude->OpenAI {prompt:M+H+W, details:{cached:H, cache_write:W}}
-	//    -> (M, H, W); claude_openai_response.go:96 synthesizes prompt.
+	//    -> (M+W, H); claude_openai_response.go:96 synthesizes prompt.
 	//  C CPA Codex->OpenAI {prompt:P, details:{cached:H, cache_write:W}}
-	//    -> (P-H-W, H, W); codex_openai_response.go:225-229.
+	//    -> (P-H, H); codex_openai_response.go:225-229.
 	//  D Anthropic exclusive {input:M, cache_read:H, cache_creation:W}
-	//    (no prompt) -> verbatim; disjoint by construction.
+	//    (no prompt) -> (M+W, H); write added into input.
 	//  E Responses native {input:P, input_tokens_details:{cached:H, cache_write:W}}
-	//    -> (P-H-W, H, W): input_tokens inclusive here, so subtract —
-	//    detected by counted fields inside input_tokens_details
+	//    -> (P-H, H): input_tokens inclusive here, so subtract only the
+	//    read — detected by counted fields inside input_tokens_details
 	//    (shape D carries top-level cache counters, never details;
 	//    an empty boilerplate details object must not flip shape D).
-	//  F exclusive {prompt:M, hit:H, miss:M} -> (M, H, explicit-or-None).
-	//  G miss-only {prompt:P, miss:M} -> (P-M, None, M) via fallback.
+	//  F exclusive {prompt:M, hit:H, miss:M} -> (M, H); unchanged.
+	//  G miss-only {prompt:P, miss:M} -> (P-H, H) (write inside prompt).
 	let responses_details_present = usage
 		.get("input_tokens_details")
 		.and_then(|value| value.as_object())
@@ -259,18 +265,23 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 				|| details.contains_key("cache_write_tokens")
 				|| details.contains_key("cache_creation_tokens")
 		});
-	let subtract_caches = |value: u64| {
-		value
-			.saturating_sub(cache_read_tokens.unwrap_or(0))
-			.saturating_sub(cache_write_tokens.unwrap_or(0))
-	};
+	let subtract_read = |value: u64| value.saturating_sub(cache_read_tokens.unwrap_or(0));
 	let input_tokens = match prompt_tokens {
 		Some(prompt) if exclusive_prompt => Some(prompt),
-		Some(prompt) if deepseek_style => Some(prompt.saturating_sub(cache_read_tokens.unwrap_or(0))),
-		Some(prompt) => Some(subtract_caches(prompt)),
-		None => match usage_count(usage, "input_tokens") {
-			Some(input) if responses_details_present => Some(subtract_caches(input)),
-			other => other,
+		// Inclusive OpenAI/Gemini/DeepSeek prompts already contain the
+		// cache write, so subtract only the read; write stays in input.
+		Some(prompt) => Some(subtract_read(prompt)),
+		None => {
+			let input = usage_count(usage, "input_tokens");
+			if responses_details_present {
+				input.map(subtract_read)
+			} else {
+				// Anthropic-exclusive input excludes both caches: fold
+				// the write amount in.
+				input
+					.map(|input| input.saturating_add(cache_write_amount.unwrap_or(0)))
+					.or(cache_write_amount)
+			}
 		},
 	};
 	let parsed = ModelUsage {
@@ -284,7 +295,8 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 			"candidatesTokenCount",
 		]),
 		cache_read_tokens,
-		cache_write_tokens,
+		// Legacy-journal carrier only: write is folded into input_tokens.
+		cache_write_tokens: None,
 		// Reasoning counters: chat-completions detail, then the
 		// Responses-API detail (`output_tokens_details`, emitted by
 		// CPA at openai_openai-responses_response.go:438), then the

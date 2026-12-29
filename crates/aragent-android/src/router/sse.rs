@@ -837,15 +837,15 @@ mod tests {
 		assert_eq!(response.text, "answer");
 		assert_eq!(response.reasoning, "plan");
 		// Frame 2 is Responses-inclusive shape E (input_tokens_details
-		// carries cached_tokens): input normalizes to 12 - 4 - 7 = 1,
-		// disjoint from cache_read=4 / cache_write=7.
+		// carries cached_tokens): input normalizes to 12 - 4 = 8
+		// (write folded into input), cache_read=4, no separate write.
 		assert_eq!(
 			response.usage,
 			Some(ModelUsage {
-				input_tokens: Some(1),
+				input_tokens: Some(8),
 				output_tokens: Some(6),
 				cache_read_tokens: Some(4),
-				cache_write_tokens: Some(7),
+				cache_write_tokens: None,
 				reasoning_tokens: None,
 				..Default::default()
 			})
@@ -884,10 +884,10 @@ mod tests {
 		assert_eq!(
 			response.usage,
 			Some(ModelUsage {
-				input_tokens: Some(5),
+				input_tokens: Some(7),
 				output_tokens: Some(5),
 				cache_read_tokens: Some(3),
-				cache_write_tokens: Some(2),
+				cache_write_tokens: None,
 				reasoning_tokens: Some(1),
 				..Default::default()
 			})
@@ -904,10 +904,10 @@ mod tests {
 		})))
 		.expect("anthropic usage");
 		assert_eq!(anthropic, ModelUsage {
-			input_tokens: Some(8),
+			input_tokens: Some(11),
 			output_tokens: Some(2),
 			cache_read_tokens: Some(9),
-			cache_write_tokens: Some(3),
+			cache_write_tokens: None,
 			reasoning_tokens: None,
 			..Default::default()
 		});
@@ -919,10 +919,10 @@ mod tests {
 		})))
 		.expect("alias usage");
 		assert_eq!(aliases, ModelUsage {
-			input_tokens: Some(4),
+			input_tokens: Some(10),
 			output_tokens: Some(5),
 			cache_read_tokens: Some(8),
-			cache_write_tokens: Some(6),
+			cache_write_tokens: None,
 			reasoning_tokens: None,
 			..Default::default()
 		});
@@ -934,10 +934,10 @@ mod tests {
 		})))
 		.expect("top-level cached usage");
 		assert_eq!(top_cached, ModelUsage {
-			input_tokens: Some(12),
+			input_tokens: Some(15),
 			output_tokens: Some(2),
 			cache_read_tokens: Some(5),
-			cache_write_tokens: Some(3),
+			cache_write_tokens: None,
 			reasoning_tokens: None,
 			..Default::default()
 		});
@@ -991,7 +991,7 @@ mod tests {
 			..Default::default()
 		});
 		// Compat-gateway top-level spellings: exclusive input_tokens
-		// stays verbatim; cache_read/cache_creation map disjoint.
+		// folds cache_creation into input; cache_read stays separate.
 		let aliases = parse_usage(Some(&json!({
 			"input_tokens": 4,
 			"output_tokens": 5,
@@ -1000,14 +1000,15 @@ mod tests {
 		})))
 		.expect("top-level cache alias usage");
 		assert_eq!(aliases, ModelUsage {
-			input_tokens: Some(4),
+			input_tokens: Some(10),
 			output_tokens: Some(5),
 			cache_read_tokens: Some(8),
-			cache_write_tokens: Some(6),
+			cache_write_tokens: None,
 			reasoning_tokens: None,
 			..Default::default()
 		});
-		// CamelCase cacheRead with an inclusive prompt: both subtracted.
+		// CamelCase cacheRead with an inclusive prompt: only the read is
+		// subtracted (write folded into input).
 		let camel = parse_usage(Some(&json!({
 			"prompt_tokens": 20,
 			"completion_tokens": 2,
@@ -1015,9 +1016,9 @@ mod tests {
 			"cache_creation": 3,
 		})))
 		.expect("camelCase cache alias usage");
-		assert_eq!(camel.input_tokens, Some(12));
+		assert_eq!(camel.input_tokens, Some(15));
 		assert_eq!(camel.cache_read_tokens, Some(5));
-		assert_eq!(camel.cache_write_tokens, Some(3));
+		assert_eq!(camel.cache_write_tokens, None);
 	}
 	#[test]
 	fn parse_usage_zero_skip_deepseek_and_miss_only_edges() {
@@ -1031,8 +1032,8 @@ mod tests {
 		})))
 		.expect("zero-skip usage");
 		assert_eq!(zero_skip.cache_read_tokens, Some(800));
-		assert_eq!(zero_skip.cache_write_tokens, Some(100));
-		assert_eq!(zero_skip.input_tokens, Some(100));
+		assert_eq!(zero_skip.cache_write_tokens, None);
+		assert_eq!(zero_skip.input_tokens, Some(200));
 		// DeepSeek hit+miss: only the hit is subtracted; the miss stays
 		// inside input (disjoint total still equals prompt).
 		let deepseek = parse_usage(Some(&json!({
@@ -1054,17 +1055,18 @@ mod tests {
 			"cache_creation_input_tokens": 50,
 		})))
 		.expect("deepseek-blocked usage");
-		assert_eq!(blocked.cache_write_tokens, Some(50));
-		assert_eq!(blocked.input_tokens, Some(150));
-		// Miss-only: the miss is the write counter.
+		assert_eq!(blocked.cache_write_tokens, None);
+		assert_eq!(blocked.input_tokens, Some(200));
+		// Miss-only: the miss is the write counter, folded into input so
+		// input stays the full prompt total.
 		let miss_only = parse_usage(Some(&json!({
 			"prompt_tokens": 1000,
 			"completion_tokens": 5,
 			"prompt_cache_miss_tokens": 200,
 		})))
 		.expect("miss-only usage");
-		assert_eq!(miss_only.cache_write_tokens, Some(200));
-		assert_eq!(miss_only.input_tokens, Some(800));
+		assert_eq!(miss_only.cache_write_tokens, None);
+		assert_eq!(miss_only.input_tokens, Some(1000));
 		// A zero detail write count must not block top-level fallback.
 		let zero_detail = parse_usage(Some(&json!({
 			"prompt_tokens": 1000,
@@ -1074,10 +1076,10 @@ mod tests {
 			"cache_creation_input_tokens": 100,
 		})))
 		.expect("zero-detail usage");
-		assert_eq!(zero_detail.cache_write_tokens, Some(100));
-		assert_eq!(zero_detail.input_tokens, Some(100));
+		assert_eq!(zero_detail.cache_write_tokens, None);
+		assert_eq!(zero_detail.input_tokens, Some(200));
 		// A defined zero detail write blocks the DeepSeek miss
-		// fallback: cache_write stays 0 and input is prompt-cached,
+		// fallback: write resolves to 0 and input is prompt-cached,
 		// not prompt-cached-miss ≈ 0.
 		let deepseek_zero_detail = parse_usage(Some(&json!({
 			"prompt_tokens": 1000,
@@ -1088,10 +1090,10 @@ mod tests {
 		})))
 		.expect("deepseek zero-detail usage");
 		assert_eq!(deepseek_zero_detail.cache_read_tokens, Some(800));
-		assert_eq!(deepseek_zero_detail.cache_write_tokens, Some(0));
+		assert_eq!(deepseek_zero_detail.cache_write_tokens, None);
 		assert_eq!(deepseek_zero_detail.input_tokens, Some(200));
 		// Mirror: a defined zero TOP-LEVEL write also blocks the
-		// miss fallback (reviewer P2) — write stays 0, input is
+		// miss fallback (reviewer P2) — write resolves to 0, input is
 		// prompt-hit, not prompt-hit-miss ≈ 0.
 		let deepseek_zero_top = parse_usage(Some(&json!({
 			"prompt_tokens": 1000,
@@ -1102,7 +1104,7 @@ mod tests {
 		})))
 		.expect("deepseek zero-top usage");
 		assert_eq!(deepseek_zero_top.cache_read_tokens, Some(800));
-		assert_eq!(deepseek_zero_top.cache_write_tokens, Some(0));
+		assert_eq!(deepseek_zero_top.cache_write_tokens, None);
 		assert_eq!(deepseek_zero_top.input_tokens, Some(200));
 		// Shape F (defense-in-depth): exclusive prompt == miss with a
 		// positive hit — input stays verbatim, never miss-as-write.
@@ -1117,7 +1119,8 @@ mod tests {
 		assert_eq!(exclusive.cache_write_tokens, None);
 		assert_eq!(exclusive.input_tokens, Some(200));
 		// Shape E: Responses-native inclusive input_tokens with
-		// input_tokens_details — subtract read+write.
+		// input_tokens_details — subtract only read; write is folded
+		// into input.
 		let responses = parse_usage(Some(&json!({
 			"input_tokens": 1000,
 			"output_tokens": 5,
@@ -1125,10 +1128,10 @@ mod tests {
 		})))
 		.expect("responses usage");
 		assert_eq!(responses.cache_read_tokens, Some(800));
-		assert_eq!(responses.cache_write_tokens, Some(100));
-		assert_eq!(responses.input_tokens, Some(100));
-		// Shape D guard: Anthropic exclusive trio (no details object)
-		// stays verbatim — input is already disjoint.
+		assert_eq!(responses.cache_write_tokens, None);
+		assert_eq!(responses.input_tokens, Some(200));
+		// Shape D guard: Anthropic exclusive trio (no details object):
+		// cache_creation folds into input_tokens.
 		let anthropic = parse_usage(Some(&json!({
 			"input_tokens": 200,
 			"output_tokens": 5,
@@ -1136,9 +1139,9 @@ mod tests {
 			"cache_creation_input_tokens": 100,
 		})))
 		.expect("anthropic usage");
-		assert_eq!(anthropic.input_tokens, Some(200));
+		assert_eq!(anthropic.input_tokens, Some(300));
 		assert_eq!(anthropic.cache_read_tokens, Some(800));
-		assert_eq!(anthropic.cache_write_tokens, Some(100));
+		assert_eq!(anthropic.cache_write_tokens, None);
 		// B2 variant: hit only inside prompt_tokens_details (top-level
 		// hit stripped) still selects the DeepSeek branch.
 		let details_hit = parse_usage(Some(&json!({
@@ -1185,8 +1188,7 @@ mod tests {
 	fn parse_usage_creation_detail_spelling_and_first_positive_output_reasoning() {
 		// Anthropic-dialect detail spelling `cache_creation_tokens`
 		// (CPA accepts it at openai_claude_response.go:1045): the
-		// write counter is subtracted and reported, like
-		// `cache_write_tokens`.
+		// write counter is folded into input, like `cache_write_tokens`.
 		let creation_detail = parse_usage(Some(&json!({
 			"prompt_tokens": 1000,
 			"completion_tokens": 5,
@@ -1194,21 +1196,22 @@ mod tests {
 		})))
 		.expect("creation-detail usage");
 		assert_eq!(creation_detail.cache_read_tokens, Some(800));
-		assert_eq!(creation_detail.cache_write_tokens, Some(100));
-		assert_eq!(creation_detail.input_tokens, Some(100));
+		assert_eq!(creation_detail.cache_write_tokens, None);
+		assert_eq!(creation_detail.input_tokens, Some(200));
 		// Same spelling inside `input_tokens_details` (Responses
-		// shape): inclusive input subtracts read+write.
+		// shape): inclusive input subtracts only read (write folded
+		// into input).
 		let responses_creation = parse_usage(Some(&json!({
 			"input_tokens": 1000,
 			"output_tokens": 5,
 			"input_tokens_details": {"cached_tokens": 800, "cache_creation_tokens": 100},
 		})))
 		.expect("responses-creation usage");
-		assert_eq!(responses_creation.cache_write_tokens, Some(100));
-		assert_eq!(responses_creation.input_tokens, Some(100));
+		assert_eq!(responses_creation.cache_write_tokens, None);
+		assert_eq!(responses_creation.input_tokens, Some(200));
 		// Responses shape with ONLY the creation detail (no cached
-		// key): detection must still flip to inclusive subtraction,
-		// or the write count double-counts inside input.
+		// key): detection must still flip to inclusive subtraction
+		// (read=0) and keep the write folded inside input.
 		let responses_creation_only = parse_usage(Some(&json!({
 			"input_tokens": 1000,
 			"output_tokens": 5,
@@ -1216,8 +1219,8 @@ mod tests {
 		})))
 		.expect("responses-creation-only usage");
 		assert_eq!(responses_creation_only.cache_read_tokens, None);
-		assert_eq!(responses_creation_only.cache_write_tokens, Some(100));
-		assert_eq!(responses_creation_only.input_tokens, Some(900));
+		assert_eq!(responses_creation_only.cache_write_tokens, None);
+		assert_eq!(responses_creation_only.input_tokens, Some(1000));
 		// First-positive output: a zero `completion_tokens` must not
 		// shadow a positive `output_tokens`.
 		let output_zero = parse_usage(Some(&json!({
@@ -1254,10 +1257,10 @@ mod tests {
 		assert_eq!(chunk.reasoning.as_deref(), Some("think"));
 		let usage = chunk.usage.clone().expect("usage");
 		assert_eq!(usage, ModelUsage {
-			input_tokens: Some(8),
+			input_tokens: Some(9),
 			output_tokens: Some(7),
 			cache_read_tokens: Some(2),
-			cache_write_tokens: Some(1),
+			cache_write_tokens: None,
 			reasoning_tokens: None,
 			..Default::default()
 		});
@@ -1427,10 +1430,10 @@ mod tests {
 			.expect("details")
 			.get("usage")
 			.expect("usage detail");
-		assert_eq!(usage["input_tokens"], 50);
+		assert_eq!(usage["input_tokens"], 60);
 		assert_eq!(usage["output_tokens"], 5);
 		assert_eq!(usage["cache_read_tokens"], 40);
-		assert_eq!(usage["cache_write_tokens"], 10);
+		assert!(usage.get("cache_write_tokens").is_none());
 	}
 
 	#[test]

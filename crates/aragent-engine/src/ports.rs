@@ -3323,8 +3323,10 @@ mod tests {
 		assert_eq!(turns[0].tool_errors, 1);
 		assert_eq!(turns[0].model.as_deref(), Some("m1"));
 		let usage0 = turns[0].usage.as_ref().expect("usage");
-		assert_eq!(usage0.input_tokens, Some(10));
-		assert_eq!(usage0.cache_write_tokens, Some(1));
+		// Legacy write count folds into input; the fold never emits a
+		// separate write counter.
+		assert_eq!(usage0.input_tokens, Some(11));
+		assert_eq!(usage0.cache_write_tokens, None);
 		assert_eq!(usage0.ttft_ms, Some(120));
 		assert_eq!(usage0.duration_ms, Some(800));
 		assert_eq!(usage0.cost, Some(0.25));
@@ -3338,11 +3340,10 @@ mod tests {
 		assert_eq!(stats.tool_results, 1);
 		assert_eq!(stats.tool_errors, 1);
 		assert_eq!(stats.tool_calls, 1);
-		assert_eq!(stats.tokens_in, Some(13));
+		assert_eq!(stats.tokens_in, Some(14));
 		assert_eq!(stats.tokens_out, Some(5));
 		assert_eq!(stats.cache_read_tokens, Some(2));
-		assert_eq!(stats.cache_write_tokens, Some(1));
-		// total = in(13) + out(5) + cache-read(2) + cache-write(1).
+		// total = in(14, incl. legacy write 1) + out(5) + cache-read(2).
 		assert_eq!(stats.total_tokens, Some(21));
 		assert_eq!(stats.ttft_ms, Some(120));
 		assert_eq!(stats.duration_ms, Some(1000));
