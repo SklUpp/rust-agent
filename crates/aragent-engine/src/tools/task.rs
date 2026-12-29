@@ -760,11 +760,12 @@ mod tests {
 			cancel_rx_empty,
 			ToolLimits::new(1024, 4096),
 		);
-		let error = tool
+		let execution = tool
 			.execute(&ctx, json!({"agent_type": "explorer", "prompt": "stall"}))
 			.await
-			.expect_err("empty partial stays a cancelled error");
-		assert_eq!(error.code, ErrorCode::Cancelled);
+			.expect("empty partial is a failed execution carrying usage");
+		assert!(!execution.ok);
+		assert_eq!(execution.error.map(|error| error.code), Some(ErrorCode::Cancelled));
 	}
 
 	#[test]
