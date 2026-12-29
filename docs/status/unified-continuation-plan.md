@@ -865,7 +865,10 @@ algorithms over `SessionActor`.
   при стриме; SSRF: спец-диапазоны v4 + local NAT64 + SIIT;
   skills: без symlink-dir и с cap 256 KiB; ast_grep:
   skip ≤ 10k, per-file матчи ограничены в pi-ast; UTF-8
-  truncate в memory index — panic устранён. Следующий шаг —
+  truncate в memory index — panic устранён. CI-зелёный прогон
+  `52454265919` на `9755ca6d`, APK
+  `~/apk/agent-9755ca6d/agent-app-release.apk` (64,681,140 bytes,
+  sha256 `ecb80184...0b759`, `sha256sum -c` OK). Следующий шаг —
   Волна 3 (unified contracts + god-file split после
   characterization-тестов); попутный follow-up — bounded ranked
   selection в pi-walker.
