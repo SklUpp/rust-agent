@@ -75,9 +75,37 @@ def _json_default(o: Any) -> Any:
         return f"<unrepr {type(o).__name__}>"
 
 
+# Mirror of the host-side cap (MAX_FRAME_BYTES in kernel.rs, Wave 0 G1).
+# The host enforces it during the read and drops oversized lines with a
+# visible note; eliding here keeps a giant display/result frame from
+# being dropped at all.
+_FRAME_BYTE_CAP = 8 * 1024 * 1024
+_ELIDE_STRING_LIMIT = 1024 * 1024
+
+
+def _elide_oversized(value: Any) -> Any:
+    if isinstance(value, str) and len(value) > _ELIDE_STRING_LIMIT:
+        return "blob:elided"
+    if isinstance(value, dict):
+        return {key: _elide_oversized(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_elide_oversized(item) for item in value]
+    return value
+
+
 def _emit(frame: dict) -> None:
     """Serialize a frame and write it to the host as a single NDJSON line."""
     line = json.dumps(frame, ensure_ascii=False, default=_json_default)
+    if len(line.encode("utf-8")) > _FRAME_BYTE_CAP:
+        line = json.dumps(_elide_oversized(frame), ensure_ascii=False, default=_json_default)
+    if len(line.encode("utf-8")) > _FRAME_BYTE_CAP:
+        rid = frame.get("id") if isinstance(frame, dict) else None
+        fallback = {
+            "id": rid,
+            "kind": "stdout",
+            "data": "[eval frame elided: exceeds 8 MiB cap]\n",
+        }
+        line = json.dumps(fallback, ensure_ascii=False, default=_json_default)
     with _OUT_LOCK:
         _RAW_STDOUT.write(line)
         _RAW_STDOUT.write("\n")

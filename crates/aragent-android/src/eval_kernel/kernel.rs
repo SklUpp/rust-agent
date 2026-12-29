@@ -52,6 +52,12 @@ enum KernelEvent {
 	/// Non-protocol line written to the protocol fd by a child. Surfaced as
 	/// cell output instead of being silently dropped.
 	Raw(String),
+	/// One protocol line exceeded `MAX_FRAME_BYTES` and was dropped by the
+	/// reader (Wave 0 G1). `approx_bytes` is the dropped line's total size
+	/// (retained prefix + drained tail). Emitted at most once per line.
+	OversizedFrame {
+		approx_bytes: usize,
+	},
 	Closed,
 }
 
@@ -338,6 +344,7 @@ impl Kernel {
 		let mut status = KernelStatus::Ok;
 		let mut error = None;
 		let mut cancelled = false;
+		let mut truncated = false;
 
 		let mut frames = self.frames.lock().await;
 		loop {
@@ -362,8 +369,8 @@ impl Kernel {
 					done.store(true, Ordering::SeqCst);
 					self.alive.store(false, Ordering::SeqCst);
 					return Ok(KernelExecuteResult {
-						status:        KernelStatus::Error,
-						error:         Some(KernelError {
+						status: KernelStatus::Error,
+						error: Some(KernelError {
 							name:      "KernelExited".to_string(),
 							value:     format!(
 								"{} kernel exited unexpectedly{}",
@@ -372,10 +379,21 @@ impl Kernel {
 							),
 							traceback: Vec::new(),
 						}),
-						cancelled:     true,
-						timed_out:     false,
+						cancelled: true,
+						timed_out: false,
 						kernel_killed: true,
+						truncated,
 					});
+				},
+				Some(KernelEvent::OversizedFrame { approx_bytes }) => {
+					// Wave 0 G1: name the drop in cell output; the cell
+					// itself still completes normally at its done frame.
+					truncated = true;
+					if let Some(on_chunk) = options.on_chunk.as_mut() {
+						on_chunk(&format!(
+							"[eval frame exceeds 8 MiB cap; dropped (~{approx_bytes} bytes)]\n"
+						));
+					}
 				},
 				Some(KernelEvent::Raw(text)) => {
 					if let Some(on_chunk) = options.on_chunk.as_mut()
@@ -445,6 +463,7 @@ impl Kernel {
 								cancelled,
 								timed_out: false,
 								kernel_killed: false,
+								truncated,
 							});
 						},
 						_ => {},
@@ -579,6 +598,7 @@ fn cancelled_result(timed_out: bool) -> KernelExecuteResult {
 		cancelled: true,
 		timed_out,
 		kernel_killed: false,
+		truncated: false,
 	}
 }
 
@@ -716,6 +736,9 @@ async fn read_frames(stdout: tokio::process::ChildStdout, sender: mpsc::Sender<K
 	loop {
 		line.clear();
 		oversized = false;
+		// Total bytes of the current line (retained prefix + drained tail),
+		// reported once if the line is dropped as oversized (Wave 0 G1).
+		let mut line_total: usize = 0;
 		// Accumulate one line, chunk by chunk, never past the cap.
 		loop {
 			let chunk = match reader.fill_buf().await {
@@ -724,12 +747,14 @@ async fn read_frames(stdout: tokio::process::ChildStdout, sender: mpsc::Sender<K
 			};
 			let consumed = chunk.len();
 			if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
+				line_total += pos + 1;
 				if !oversized {
 					append_capped(&mut line, &chunk[..=pos], MAX_FRAME_BYTES + 1);
 				}
 				reader.consume(pos + 1);
 				break;
 			}
+			line_total += consumed;
 			if !oversized {
 				append_capped(&mut line, &chunk, MAX_FRAME_BYTES + 1);
 				if line.len() > MAX_FRAME_BYTES {
@@ -743,6 +768,19 @@ async fn read_frames(stdout: tokio::process::ChildStdout, sender: mpsc::Sender<K
 			}
 		}
 		if oversized || line.len() > MAX_FRAME_BYTES {
+			// Wave 0 G1: surface the drop exactly once per oversized line
+			// instead of discarding it silently, and release the retained
+			// cap-sized buffer so the reader does not hold ~8 MiB for the
+			// kernel's whole life.
+			let approx_bytes = line_total.max(line.len());
+			line.shrink_to_fit();
+			if sender
+				.send(KernelEvent::OversizedFrame { approx_bytes })
+				.await
+				.is_err()
+			{
+				break;
+			}
 			continue;
 		}
 		if line.is_empty() {
@@ -848,6 +886,99 @@ while IFS= read -r line; do
       ;;
   esac
 done"#;
+
+	/// Emits one >8 MiB single-line frame, then a valid stdout frame and
+	/// done (Wave 0 G1): the reader must drop only the giant line, surface
+	/// the drop once, and keep parsing subsequent frames.
+	const FAKE_WIRE_OVERSIZED: &str = r#"trap '' INT
+while IFS= read -r line; do
+  case "$line" in
+    *'"id":"'*)
+      id=$(printf '%s' "$line" | sed -E 's/.*"id":"([^"]+)".*/\1/')
+      head -c 9000000 /dev/zero | tr '\0' 'x'
+      printf '\n'
+      printf '{"type":"stdout","id":"%s","data":"after-oversize"}\n' "$id"
+      printf '{"type":"done","id":"%s","status":"ok"}\n' "$id"
+      ;;
+  esac
+done"#;
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn oversized_frame_is_dropped_and_following_frames_parse() {
+		let env = test_env();
+		let mut kernel = Kernel::spawn_process(
+			EvalLanguage::Py,
+			&["sh".to_string(), "-c".to_string(), FAKE_WIRE_OVERSIZED.to_string()],
+			Path::new("."),
+			env,
+		)
+		.expect("fake kernel spawn");
+		let mut sink = String::new();
+		let env = HashMap::new();
+		let result = {
+			let on_chunk = |chunk: &str| sink.push_str(chunk);
+			kernel
+				.execute("ignored", KernelExecuteOptions {
+					run_id:        "run-oversize".to_string(),
+					cwd:           Path::new("."),
+					env:           &env,
+					silent:        false,
+					store_history: false,
+					cancellation:  CancellationToken::new(),
+					on_chunk:      Some(Box::new(on_chunk)),
+					on_display:    None,
+				})
+				.await
+				.expect("execute")
+		};
+		assert_eq!(result.status, KernelStatus::Ok, "done frame was recognized: {result:?}");
+		assert!(result.truncated, "oversized drop must flag truncated: {result:?}");
+		assert!(sink.contains("after-oversize"), "frame after oversize lost: {sink:?}");
+		assert_eq!(
+			sink.matches("eval frame exceeds 8 MiB cap").count(),
+			1,
+			"drop note must surface exactly once: {sink:?}"
+		);
+		kernel.shutdown().await;
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn oversized_frame_surfaces_drop_note() {
+		let env = test_env();
+		let mut kernel = Kernel::spawn_process(
+			EvalLanguage::Py,
+			&["sh".to_string(), "-c".to_string(), FAKE_WIRE_OVERSIZED.to_string()],
+			Path::new("."),
+			env,
+		)
+		.expect("fake kernel spawn");
+		let mut sink = String::new();
+		let env = HashMap::new();
+		let result = {
+			let on_chunk = |chunk: &str| sink.push_str(chunk);
+			kernel
+				.execute("ignored", KernelExecuteOptions {
+					run_id:        "run-oversize-note".to_string(),
+					cwd:           Path::new("."),
+					env:           &env,
+					silent:        false,
+					store_history: false,
+					cancellation:  CancellationToken::new(),
+					on_chunk:      Some(Box::new(on_chunk)),
+					on_display:    None,
+				})
+				.await
+				.expect("execute")
+		};
+		assert!(result.truncated, "oversized drop must flag truncated: {result:?}");
+		assert!(
+			sink.contains("[eval frame exceeds 8 MiB cap; dropped (~9"),
+			"drop note missing or approx size wrong: {sink:?}"
+		);
+		kernel.shutdown().await;
+	}
 
 	#[cfg(unix)]
 	#[tokio::test]

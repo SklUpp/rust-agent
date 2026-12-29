@@ -99,6 +99,10 @@ pub struct KernelExecuteResult {
 	pub cancelled:     bool,
 	pub timed_out:     bool,
 	pub kernel_killed: bool,
+	/// At least one protocol frame exceeded `MAX_FRAME_BYTES` and was
+	/// dropped by the reader (Wave 0 G1); the drop is also surfaced as
+	/// an on_chunk note so the cell output is never silently shorter.
+	pub truncated:     bool,
 }
 
 /// Callbacks for a single execution.
