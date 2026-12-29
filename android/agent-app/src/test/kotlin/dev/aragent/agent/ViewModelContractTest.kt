@@ -648,4 +648,133 @@ class ViewModelContractTest {
         assertFalse(overflowProbeEligible(229_999L, 0L, 200_000L, quiet))
         assertTrue(overflowProbeEligible(230_000L, 0L, 200_000L, quiet))
     }
+
+    // Fixture — live turn.finished summary upsert. Pins
+    // applyTurnFinishedSummary + TurnSummary.toUiTurnSummary: a settled
+    // backend summary replaces local bubble sums verbatim; a null summary
+    // keeps the local fallback list untouched.
+    private fun turnFinishedSummaryDto() = TurnSummary(
+        turnId = "turn-1",
+        startedAt = 10L,
+        finishedAt = 90L,
+        status = "completed",
+        usage = ModelUsage(
+            inputTokens = 999L,
+            outputTokens = 888L,
+            cacheReadTokens = 777L,
+            reasoningTokens = 66L,
+            ttftMs = 55L,
+            durationMs = 44L,
+            cost = 0.75,
+            premiumRequests = 3L,
+        ),
+        seqStart = 1L,
+        seqEnd = 12L,
+        toolCalls = 4L,
+        toolErrors = 1L,
+        model = "gpt-s",
+    )
+
+    private fun turnFinishedEvent(summary: TurnSummary?) = AgentEvent.TurnFinished(
+        sessionId = "s1",
+        seq = 7L,
+        ts = 200L,
+        turnId = "turn-1",
+        status = TurnStatus.Completed,
+        summary = summary,
+    )
+
+    private fun localBubbleTimeline() = listOf(
+        ChatTimelineItem.Message(
+            ChatMessage(id = "u1", role = "user", text = "hi", turnId = "turn-1"),
+        ),
+        ChatTimelineItem.Message(
+            ChatMessage(
+                id = "a1", role = "assistant", text = "done", turnId = "turn-1",
+                tokensIn = 100L, tokensOut = 20L, cacheRead = 30L,
+                durationMs = 40L, cost = 0.5, premiumRequests = 2L,
+            ),
+        ),
+    )
+
+    @Test
+    fun turnFinishedSummaryOverridesLocalBubbleSumsVerbatim() {
+        val event = turnFinishedEvent(turnFinishedSummaryDto())
+        val summaries = applyTurnFinishedSummary(emptyList(), event.summary)
+
+        assertEquals(
+            UiTurnSummary(
+                turnId = "turn-1",
+                status = "completed",
+                startedAt = 10L,
+                finishedAt = 90L,
+                tokensIn = 999L,
+                tokensOut = 888L,
+                cacheReadTokens = 777L,
+                reasoningTokens = 66L,
+                ttftMs = 55L,
+                durationMs = 44L,
+                cost = 0.75,
+                premiumRequests = 3L,
+                seqStart = 1L,
+                seqEnd = 12L,
+                toolCalls = 4L,
+                toolErrors = 1L,
+                model = "gpt-s",
+            ),
+            summaries.single(),
+        )
+
+        val localFooter = buildTimelineRows(
+            timeline = localBubbleTimeline(),
+            running = false,
+            summaries = emptyList(),
+        ).filterIsInstance<TimelineRow.TurnFooter>().single().summary
+        assertEquals(100L, localFooter.tokensIn)
+        assertEquals(20L, localFooter.tokensOut)
+
+        val backendFooter = buildTimelineRows(
+            timeline = localBubbleTimeline(),
+            running = false,
+            summaries = summaries,
+        ).filterIsInstance<TimelineRow.TurnFooter>().single().summary
+        assertEquals(999L, backendFooter.tokensIn)
+        assertEquals(888L, backendFooter.tokensOut)
+        assertEquals(777L, backendFooter.cacheRead)
+        assertEquals(44L, backendFooter.requestDurationMs)
+        assertEquals(0.75, backendFooter.cost!!, 0.0)
+        assertEquals(3L, backendFooter.premiumRequests)
+    }
+
+    @Test
+    fun turnFinishedSummaryReplacesSameTurnIdAndAppendsNewTurn() {
+        val event = turnFinishedEvent(turnFinishedSummaryDto())
+        val existing = listOf(
+            UiTurnSummary(turnId = "turn-0", status = "completed", tokensIn = 1L),
+            UiTurnSummary(turnId = "turn-1", status = "open", tokensIn = 111L, tokensOut = 222L),
+        )
+
+        val replaced = applyTurnFinishedSummary(existing, event.summary)
+        assertEquals(listOf("turn-0", "turn-1"), replaced.map { it.turnId })
+        assertEquals(1L, replaced[0].tokensIn)
+        assertEquals(999L, replaced[1].tokensIn)
+        assertEquals("completed", replaced[1].status)
+
+        val appended = applyTurnFinishedSummary(
+            listOf(UiTurnSummary(turnId = "turn-0", status = "completed")),
+            event.summary,
+        )
+        assertEquals(listOf("turn-0", "turn-1"), appended.map { it.turnId })
+    }
+
+    @Test
+    fun turnFinishedWithoutSummaryKeepsLocalFallbackUnchanged() {
+        val event = turnFinishedEvent(summary = null)
+        val existing = listOf(
+            UiTurnSummary(turnId = "turn-1", status = "open", tokensIn = 111L, tokensOut = 222L),
+        )
+
+        assertNull(event.summary)
+        assertEquals(existing, applyTurnFinishedSummary(existing, event.summary))
+    }
 }

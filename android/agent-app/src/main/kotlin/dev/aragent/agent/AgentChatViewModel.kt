@@ -251,6 +251,46 @@ data class UiTurnSummary(
     val model: String? = null,
 )
 
+/** Maps one engine [TurnSummary] to the UI summary shape. Shared by the
+ *  snapshot fold and the live turn.finished upsert so both paths carry
+ *  identical fields. */
+internal fun TurnSummary.toUiTurnSummary(): UiTurnSummary {
+    val usage = this.usage
+    return UiTurnSummary(
+        turnId = turnId,
+        status = status,
+        startedAt = startedAt,
+        finishedAt = finishedAt,
+        tokensIn = usage?.inputTokens,
+        tokensOut = usage?.outputTokens,
+        cacheReadTokens = usage?.cacheReadTokens,
+        reasoningTokens = usage?.reasoningTokens,
+        ttftMs = usage?.ttftMs,
+        durationMs = usage?.durationMs,
+        cost = usage?.cost,
+        premiumRequests = usage?.premiumRequests,
+        seqStart = seqStart,
+        seqEnd = seqEnd,
+        toolCalls = toolCalls,
+        toolErrors = toolErrors,
+        model = model,
+    )
+}
+
+/** Live turn.finished fold: a settled backend [summary] upserts by turn
+ *  id (replace in place, else append) so the projector sees it verbatim;
+ *  a null summary keeps the existing local-sum fallback list. */
+internal fun applyTurnFinishedSummary(
+    turnSummaries: List<UiTurnSummary>,
+    summary: TurnSummary?,
+): List<UiTurnSummary> {
+    if (summary == null) return turnSummaries
+    val mapped = summary.toUiTurnSummary()
+    val index = turnSummaries.indexOfFirst { it.turnId == mapped.turnId }
+    if (index < 0) return turnSummaries + mapped
+    return turnSummaries.toMutableList().also { it[index] = mapped }
+}
+
 data class AgentChatUiState(
     val connecting: Boolean = true,
     val connected: Boolean = false,
@@ -1460,28 +1500,7 @@ class AgentChatViewModel(
                         durationMs = stats.durationMs,
                     )
                 } ?: it.sessionStats,
-                turnSummaries = snapshot.turns.map { s ->
-                    val usage = s.usage
-                    UiTurnSummary(
-                        turnId = s.turnId,
-                        status = s.status,
-                        startedAt = s.startedAt,
-                        finishedAt = s.finishedAt,
-                        tokensIn = usage?.inputTokens,
-                        tokensOut = usage?.outputTokens,
-                        cacheReadTokens = usage?.cacheReadTokens,
-                        reasoningTokens = usage?.reasoningTokens,
-                        ttftMs = usage?.ttftMs,
-                        durationMs = usage?.durationMs,
-                        cost = usage?.cost,
-                        premiumRequests = usage?.premiumRequests,
-                        seqStart = s.seqStart,
-                        seqEnd = s.seqEnd,
-                        toolCalls = s.toolCalls,
-                        toolErrors = s.toolErrors,
-                        model = s.model,
-                    )
-                },
+                turnSummaries = snapshot.turns.map { it.toUiTurnSummary() },
                 phase = UiPhase.Ready,
             ).dismissSessionsDestination()
         }
@@ -3454,6 +3473,10 @@ class AgentChatViewModel(
                         },
                         askSubmitting = false,
                         timeline = nextTimeline,
+                        turnSummaries = applyTurnFinishedSummary(
+                            state.turnSummaries,
+                            event.summary,
+                        ),
                         rateLimitRetryAfterMs = if (turnStatus == TurnStatus.Failed) {
                             error?.retryAfterMs?.takeIf { it > 0L }
                         } else {

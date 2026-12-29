@@ -10,14 +10,12 @@
     <string name="cancelling_turn">Cancelling turn…</string>
     <string name="chat_metrics_cache">cache %1$s</string>
     <string name="chat_metrics_cache_read">cache %1$s</string>
-    <string name="chat_metrics_cache_write">cache w %1$s</string>
     <string name="chat_metrics_cost">$%1$s</string>
     <string name="chat_metrics_premium">★ %1$s</string>
     <string name="chat_metrics_in">in %1$s</string>
     <string name="chat_metrics_out">out %1$s</string>
     <string name="chat_metrics_placeholder">…</string>
     <string name="chat_metrics_duration">dur %1$s</string>
-    <string name="chat_metrics_rate">rate %1$s/s</string>
     <string name="chat_status_context">ctx %1$d%%</string>
     <string name="chat_status_context_under_one_percent">ctx &lt;1%</string>
     <string name="chat_status_context_unknown">ctx —</string>
@@ -35,7 +33,6 @@
     <string name="chat_thinking_collapse">Collapse thinking</string>
     <string name="chat_thinking_expand">Expand thinking</string>
     <string name="chat_expand_more">Show more</string>
-    <string name="chat_metrics_throughput">%1$s/s</string>
     <string name="attach_image">Attach image</string>
     <string name="attach_file">Attach file</string>
     <string name="composer_expand_input">Expand input</string>

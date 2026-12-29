@@ -76,10 +76,10 @@ class ChatTurnFooterMetricsTest {
         assertEquals(listOf("in", "out", "cache"), keys)
     }
 
-    // ---- single-line long metrics: cache sits between ↓ and rate ----
+    // ---- collapsed keys: no throughput rate segment ----
 
     @Test
-    fun collapsedKeysKeepRateWithCacheZero() {
+    fun collapsedKeysOmitRateEvenWithDurationAndCacheZero() {
         val keys = turnFooterCollapsedSegmentKeys(
             summary(
                 cacheRead = 0L,
@@ -88,11 +88,11 @@ class ChatTurnFooterMetricsTest {
                 requestDurationMs = 5_000L,
             ),
         )
-        assertEquals(listOf("in", "out", "rate"), keys)
+        assertEquals(listOf("in", "out"), keys)
     }
 
     @Test
-    fun collapsedKeysFullOrderWithRateAndCache() {
+    fun collapsedKeysFullOrderWithCacheNoRate() {
         val keys = turnFooterCollapsedSegmentKeys(
             summary(
                 cacheRead = 300_000L,
@@ -101,7 +101,7 @@ class ChatTurnFooterMetricsTest {
                 requestDurationMs = 5_000L,
             ),
         )
-        assertEquals(listOf("in", "out", "cache", "rate"), keys)
+        assertEquals(listOf("in", "out", "cache"), keys)
     }
 
     @Test

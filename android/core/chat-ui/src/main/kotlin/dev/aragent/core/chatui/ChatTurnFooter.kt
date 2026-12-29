@@ -39,7 +39,6 @@ import dev.aragent.core.ui.MetaDivider
 import dev.aragent.core.ui.formatChatTime
 import dev.aragent.core.ui.formatCost
 import dev.aragent.core.ui.formatDuration
-import dev.aragent.core.ui.formatRate
 import dev.aragent.core.ui.formatTokens
 import dev.aragent.core.ui.tnum
 import dev.aragent.core.ui.normalizedFontWeight
@@ -82,12 +81,10 @@ internal fun turnFooterCacheRead(summary: ChatTurnSummary): Long? =
     summary.cacheRead?.takeIf { it > 0L }
 
 /**
- * Pure collapsed-footer segment keys: in/out once usage is known,
- * `cache` when the backend reported a positive turn cache-read, plus
- * the throughput rate when computable. Duration is NOT a metric
- * segment anymore — it lives in the left time label next to the turn
- * start time (user QA: turn time must sit next to the time, and the
- * rate must never be ellipsized behind `...`).
+ * Pure collapsed-footer segment keys: in/out once usage is known, and
+ * `cache` when the backend reported a positive turn cache-read. Duration
+ * is NOT a metric segment — it lives in the left time label next to the
+ * turn start time (user QA: turn time must sit next to the time).
  */
 internal fun turnFooterCollapsedSegmentKeys(
     summary: ChatTurnSummary,
@@ -101,11 +98,6 @@ internal fun turnFooterCollapsedSegmentKeys(
         if (turnFooterCacheRead(summary) != null) {
             add("cache")
         }
-        val requestDurationMs = summary.requestDurationMs
-        val tokensOut = summary.tokensOut
-        if (requestDurationMs != null && requestDurationMs > 100L && tokensOut != null && tokensOut > 0L) {
-            add("rate")
-        }
     }
 }
 
@@ -116,7 +108,7 @@ internal fun turnFooterDetailSegmentKeys(@Suppress("UNUSED_PARAMETER") summary: 
 
 /**
  * Compact turn-level footer: local start time and wall-clock duration on the
- * left; collapsed metrics show token usage (in/out/rate)
+ * left; collapsed metrics show token usage (in/out/cache)
  * on one horizontally scrollable line, with the remaining aggregated
  * metrics behind the footer tap. Message cards carry no per-message
  * time/token footer.
@@ -159,7 +151,7 @@ fun ChatTurnFooter(
     // Duration ALWAYS sits next to the turn start time (user QA),
     // regardless of assistant presence; it is never part of the
     // metrics row (whose segments never ellipsize — neither may it).
-    // The two text segments are separated by MetaDivider, not a dot.
+    // The two text segments are joined by MetaDivider, not a dot.
     val durationLabel = durationMs?.takeIf { it > 0L }?.let(::formatDuration)
     val timeLabel = listOfNotNull(time, durationLabel).joinToString(" ")
     // Package 6 (owner): footer shows on any turn completion (even
@@ -278,11 +270,11 @@ private fun TurnMetricsRow(
     val segments = ArrayList<TurnMetricSegment>(8)
     // OMP turn footer shape (usage-row.ts TurnUsageSummary): turn input
     // is the model-reported input summed over the turn's requests
-    // (cache writes are folded into input upstream — no separate write
+    // (cache writes are folded into input upstream — no dedicated write
     // segment, so displayed parts never double-count); cache reads stay
     // OUT of the turn total (they re-read the context each request) and
-    // remain only on the per-message footer. In/out use vector arrows;
-    // clock/bolt are vectors. In/out render only when prompt usage is
+    // remain only on the per-message footer. In/out and cache use
+    // vector icons. In/out render only when prompt usage is
     // known (tokensIn reported).
     val promptTokens = messagePromptTokens(summary.tokensIn)
     promptTokens?.let { prompt ->
@@ -312,36 +304,18 @@ private fun TurnMetricsRow(
         )
     }
     // Duration lives in the left time label now (see ChatTurnFooter);
-    // no duration segment here. Rate is a collapsed segment (key list);
-    // cost/premium stay in expanded details.
-    // Throughput over summed per-request durations (OMP usage-row.ts:64-69:
-    // rate only when duration > 100ms), never over the whole multi-step
-    // turn wall-clock, which includes tool execution and idle gaps.
-    // Absent per-request durations hide the rate instead of fabricating it.
-    val requestDurationMs = summary.requestDurationMs
-    val tokensOut = summary.tokensOut
-    if (requestDurationMs != null && requestDurationMs > 100L && tokensOut != null && tokensOut > 0L) {
-        val rate = tokensOut * 1000.0 / requestDurationMs.toDouble()
-        val rateText = formatRate(rate)
-        segments += TurnMetricSegment(
-            AragentIcons.Outlined.Bolt,
-            stringResource(R.string.chat_metrics_throughput, rateText),
-            stringResource(R.string.chat_metrics_rate, rateText),
-            key = "rate",
-        )
-    }
+    // no duration segment here. Cost/premium stay in expanded details.
     // Package 6 (owner): cost/premium segments removed from UI.
     // Segment Row, NOT one ellipsizing Text (user QA: metrics cut to
     // `...`). Every collapsed segment renders at intrinsic width,
     // softWrap=false, overflow=Visible on ONE line: under pressure the
-    // row scrolls horizontally (starting scrolled to the end so the
-    // rate stays visible) instead of wrapping the rate to a second
-    // line or clipping it at the edge. The metrics column carries a
-    // weighted share of the footer row, so the time label keeps its
-    // own share. The detail row keeps wrapping content (no
-    // fillMaxWidth): inside the weighted share it stays bounded, and
-    // wrap-content keeps the starvation-proof shape from the
-    // unweighted variant (review blocker history).
+    // row scrolls horizontally instead of wrapping to a second line or
+    // clipping it at the edge. The metrics column carries a weighted
+    // share of the footer row, so the time label keeps its own share.
+    // The detail row keeps wrapping content (no fillMaxWidth): inside
+    // the weighted share it stays bounded, and wrap-content keeps the
+    // starvation-proof shape from the unweighted variant (review
+    // blocker history).
     // Footer tint sits one step dimmer than block fills (hierarchy
     // ladder: background < footer < ContainerLow < ...).
     val spacing = LocalAragentSpacingTokens.current
