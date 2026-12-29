@@ -328,7 +328,11 @@ impl CrossTurnLoopGuard {
 				if *previous == fingerprint
 					&& *previous_canonical == canonical
 					&& *previous_epoch == mutation_epoch
-					&& previous_tree.as_deref() == tree_oid =>
+					// A missing tree on the first observation is a
+					// wildcard: the actor only computes the lazy tree
+					// for repeat candidates, so storing None must not
+					// reset the streak when the tree appears.
+					&& (previous_tree.is_none() || previous_tree.as_deref() == tree_oid) =>
 			{
 				count.saturating_add(1)
 			},
@@ -356,6 +360,19 @@ mod tests {
 		let signal = guard
 			.observe(false, &exchanges, 7, Some("tree1"))
 			.expect("third equivalent turn trips");
+		assert_eq!(signal.repetitions, 3);
+	}
+
+	#[test]
+	fn cross_turn_missing_tree_on_first_turn_is_wildcard() {
+		let mut guard = CrossTurnLoopGuard::new(CrossTurnLimits::default());
+		let exchanges = vec!["read\0{\"path\":\"a\"}\0contents".to_string()];
+		// First turn: actor skips lazy write_tree (not a candidate).
+		assert!(guard.observe(false, &exchanges, 3, None).is_none());
+		assert!(guard.observe(false, &exchanges, 3, Some("tree1")).is_none());
+		let signal = guard
+			.observe(false, &exchanges, 3, Some("tree1"))
+			.expect("third equivalent turn trips despite None first tree");
 		assert_eq!(signal.repetitions, 3);
 	}
 
