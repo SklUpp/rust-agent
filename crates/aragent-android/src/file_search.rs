@@ -21,7 +21,7 @@
 //!   Grouped directory output is simplified to one `path:` header per file
 //!   instead of the legacy path-tree folding.
 //!
-//! Candidates for grep/ast_grep come from `list_files` (no pattern for
+//! ast_grep/ast_edit candidates come from an unranked walk (no pattern for
 //! ast_grep, filtered through `pi_ast::ops::is_supported_file` so grammars
 //! compiled out by the `android-grammars` feature set are never parsed),
 //! read with the legacy 4 MiB cap. ast_grep additionally caps supported
@@ -303,6 +303,36 @@ impl WalkerFileSearch {
 		Ok(outcome.entries)
 	}
 
+	/// Map collected walk entries to display-relative paths, preserving
+	/// the first occurrence and the directory trailing-`/` convention,
+	/// capped at `limit`.
+	fn entries_to_display_paths(
+		&self,
+		base: &Path,
+		entries: Vec<CollectedEntry>,
+		limit: usize,
+	) -> Vec<String> {
+		let mut seen = HashSet::new();
+		let mut paths: Vec<String> = Vec::new();
+		for entry in entries {
+			let absolute = entry.absolute_path(base);
+			let path = self.display_rel(&absolute);
+			if seen.insert(path.clone()) {
+				// Directories carry a trailing `/` so callers can tell
+				// entries apart from files without stat-ing each path.
+				paths.push(if entry.is_dir() && !path.is_empty() {
+					format!("{path}/")
+				} else {
+					path
+				});
+			}
+			if paths.len() >= limit {
+				break;
+			}
+		}
+		paths
+	}
+
 	/// Split a `path` argument that may itself be a glob into
 	/// (base sub-path, glob pattern) at the first glob segment (legacy
 	/// `parse_find_pattern` shape, crates/pi-agent/src/tools/mod.rs:3822).
@@ -380,30 +410,7 @@ impl WalkerFileSearch {
 			Instant::now() + GLOB_SCAN_TIMEOUT,
 			limit,
 		)?;
-		let ranked: Vec<(String, f64, bool)> = entries
-			.into_iter()
-			.map(|entry| {
-				let absolute = entry.absolute_path(&base);
-				(self.display_rel(&absolute), entry.mtime.unwrap_or(f64::NEG_INFINITY), entry.is_dir())
-			})
-			.collect();
-		let mut seen = HashSet::new();
-		let mut paths: Vec<String> = Vec::new();
-		for (path, _, is_dir) in ranked {
-			if seen.insert(path.clone()) {
-				// Directories carry a trailing `/` so callers can tell
-				// entries apart from files without stat-ing each path.
-				paths.push(if is_dir && !path.is_empty() {
-					format!("{path}/")
-				} else {
-					path
-				});
-			}
-			if paths.len() >= limit {
-				break;
-			}
-		}
-		Ok(GlobOutput { paths })
+		Ok(GlobOutput { paths: self.entries_to_display_paths(&base, entries, limit) })
 	}
 
 	fn grep_text_sync(&self, request: &GrepRequest, cancel: CancelSignal) -> Result<GrepOutput> {
@@ -488,11 +495,25 @@ impl WalkerFileSearch {
 			// lines never consume the match or per-file budgets.
 			let budget = match_limit.saturating_sub(matches).min(per_file_cap);
 			if request.multiline {
-				let hits: Vec<_> = regex.find_iter(&file_text).collect();
-				if !hits.is_empty() {
-					file_matched = true;
-				}
-				if !is_skipping_file {
+				if is_skipping_file {
+					file_matched = regex.is_match(&file_text);
+				} else {
+					// Collect at most budget + 1 matches: enough to fill
+					// the budget and still detect a capped file without
+					// materializing every match in a hot file.
+					let mut hits = Vec::new();
+					for matched in regex.find_iter(&file_text) {
+						if *cancel.borrow() {
+							return Err(ApiError::cancelled());
+						}
+						hits.push(matched);
+						if hits.len() > budget {
+							break;
+						}
+					}
+					if !hits.is_empty() {
+						file_matched = true;
+					}
 					for matched in hits.iter().take(budget) {
 						let line_no = file_text[..matched.start()]
 							.bytes()
@@ -836,10 +857,9 @@ impl WalkerFileSearch {
 		}
 		// First-seen dedupe via a HashSet<&str> built once over `owned`
 		// (was an O(N^2) `Vec::contains` scan per candidate), then a
-		// deterministic path sort: `ast_candidates_sync` inherits
-		// `list_files_sync`'s newest-first mtime ranking (a glob UI
-		// ranking), which must not decide rewrite preview order or
-		// which files fall past the MAX_AST_EDIT_FILES cap.
+		// deterministic path sort: walk order must not decide rewrite
+		// preview order or which files fall past the MAX_AST_EDIT_FILES
+		// cap.
 		let mut seen: HashSet<&str> = HashSet::new();
 		let mut candidates: Vec<&str> = Vec::new();
 		for file in &owned {
@@ -937,18 +957,27 @@ impl WalkerFileSearch {
 		Ok(AstEditPreview { files, files_searched, parse_errors })
 	}
 
-	/// ast_grep candidates through `list_files`: a plain file target is a
-	/// single candidate; dirs/globs list files (hidden included, legacy
-	/// ast walk), language filtering happens in the caller.
+	/// ast_grep/ast_edit candidates through an unranked walk: a plain
+	/// file target is a single candidate; dirs/globs list files (hidden
+	/// included, legacy ast walk) on the 30 s AST scan deadline instead
+	/// of the 5 s glob ranking pass. Language filtering happens in the
+	/// caller.
 	fn ast_candidates_sync(
 		&self,
 		sub_path: Option<&str>,
 		cancel: &CancelSignal,
 	) -> Result<(bool, Vec<String>)> {
+		let deadline = Instant::now() + AST_SCAN_TIMEOUT;
 		let Some(raw) = sub_path.filter(|value| !value.trim().is_empty()) else {
-			let files = self
-				.list_files_sync(None, None, true, true, usize::MAX, cancel.clone())?
-				.paths;
+			let base = self.resolve_sub(None)?;
+			if !base.exists() {
+				return Err(ApiError::new(ErrorCode::NotFound, "Path not found: .".to_string()));
+			}
+			if base.is_file() {
+				return Ok((false, vec![self.display_rel(&base)]));
+			}
+			let entries = self.walk_entries(&base, None, true, true, cancel, deadline)?;
+			let files = self.entries_to_display_paths(&base, entries, usize::MAX);
 			return Ok((false, files));
 		};
 		let (base_rel, pattern) = Self::split_glob_target(raw);
@@ -959,16 +988,24 @@ impl WalkerFileSearch {
 		if !base.exists() {
 			return Err(ApiError::new(ErrorCode::NotFound, format!("Path not found: {raw}")));
 		}
-		let files = self
-			.list_files_sync(
-				pattern.as_deref(),
-				Some(&base_rel),
-				true,
-				true,
-				usize::MAX,
-				cancel.clone(),
-			)?
-			.paths;
+		if base.is_file() {
+			let pattern = pattern.expect("file base with glob keeps its split glob pattern");
+			let display = self.display_rel(&base);
+			let relative = pattern.trim_start_matches('/');
+			let compiled = CompiledWalkGlob::new([relative.to_string()]).map_err(|error| {
+				ApiError::invalid_request(format!("Invalid glob pattern '{pattern}': {error}"))
+			})?;
+			let file_name = base
+				.file_name()
+				.map(|name| name.to_string_lossy().into_owned())
+				.unwrap_or_default();
+			if !compiled.is_match(&display) && !compiled.is_match(&file_name) {
+				return Ok((false, Vec::new()));
+			}
+			return Ok((false, vec![display]));
+		}
+		let entries = self.walk_entries(&base, pattern.as_deref(), true, true, cancel, deadline)?;
+		let files = self.entries_to_display_paths(&base, entries, usize::MAX);
 		Ok((false, files))
 	}
 }
@@ -1306,6 +1343,47 @@ mod tests {
 		let single = single_out.text;
 		assert_eq!(single.matches("hot1.txt:").count(), 25, "single uncapped: {single}");
 		assert!(!single.contains("capped at"), "no trailer: {single}");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn grep_multiline_respects_per_file_budget_and_skip() {
+		let dir = std::env::temp_dir()
+			.join(format!("aragent-file-search-test-{}", aragent_engine::unique_id("test")));
+		fs::create_dir_all(&dir).expect("dir");
+		fs::write(dir.join("hot.txt"), "needle\n".repeat(25)).expect("hot file");
+		let search = WalkerFileSearch::new(dir.clone()).expect("walker");
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let request = |sub_path: Option<&str>, skip: usize| GrepRequest {
+			pattern: "needle".to_string(),
+			sub_path: sub_path.map(str::to_string),
+			case_sensitive: true,
+			multiline: true,
+			context: 0,
+			limit: 100,
+			skip,
+			gitignore: true,
+		};
+		let multi = search
+			.grep_text(&request(None, 0), cancel.clone())
+			.await
+			.expect("multi grep");
+		assert_eq!(multi.matches, 20, "per-file budget caps multiline matches: {multi:?}");
+		assert_eq!(multi.capped_files, 1, "capped file counted: {multi:?}");
+		assert_eq!(multi.text.matches("hot.txt:").count(), 20, "capped lines: {}", multi.text);
+		let single = search
+			.grep_text(&request(Some("hot.txt"), 0), cancel.clone())
+			.await
+			.expect("single grep");
+		assert_eq!(single.matches, 25, "single-file multiline uncapped: {single:?}");
+		assert_eq!(single.capped_files, 0, "single-file not capped: {single:?}");
+		let skipped = search
+			.grep_text(&request(Some("hot.txt"), 1), cancel)
+			.await
+			.expect("skipped grep");
+		assert!(skipped.text.is_empty(), "skipped text: {skipped:?}");
+		assert_eq!(skipped.matches, 0, "skipped matches: {skipped:?}");
+		assert_eq!(skipped.matching_files, 1, "skipped file matched: {skipped:?}");
 		let _ = fs::remove_dir_all(&dir);
 	}
 

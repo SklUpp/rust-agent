@@ -148,7 +148,7 @@ impl EventQueue {
 			// to TransactionTooLarge after the pop. Admission::Full
 			// turns it into an overflow drop + resync instead, which
 			// the snapshot path (384 KiB elision budget) can serve.
-			let cost = parcel_cost(&encoded);
+			let cost = event_plain_cost(&encoded);
 			if cost > MAX_EVENT_PARCEL_BYTES {
 				return Admission::Full;
 			}
@@ -197,7 +197,9 @@ impl EventQueue {
 			.unwrap_or_else(std::sync::PoisonError::into_inner);
 		let popped = state.queue.pop_front();
 		if let Some(event) = &popped {
-			state.queued_bytes = state.queued_bytes.saturating_sub(parcel_cost(event.get()));
+			state.queued_bytes = state
+				.queued_bytes
+				.saturating_sub(event_plain_cost(event.get()));
 		}
 		if popped.is_some()
 			&& state.high_water_logged
@@ -390,33 +392,22 @@ fn cap_request_response(id: &str, encoded: String) -> String {
 /// refuses is guaranteed representable in the resync snapshot.
 pub const MAX_EVENT_PARCEL_BYTES: usize = 384 * 1024;
 
-/// Approximate Binder parcel cost of one event inside the drain envelope:
-/// 2 bytes per UTF-16 unit of its JSON-escaped form, plus quotes/comma.
-///
-/// Delegates to the engine's [`aragent_engine::json_string_utf16_units`]
-/// — the single escape accounting also used by snapshot elision —
-/// instead of a bridge-local copy. Behavior change vs the old copy:
-/// BS/FF were charged 6 units (conservative), now the exact 2 of
-/// their two-char escapes (`\b`/`\f`). Budget-safe: serialized wire
-/// events never contain raw BS/FF (serde emits the escapes), so real
-/// batches are counted identically; for raw text the lower charge is
-/// exact, never an underestimate of the re-serialized parcel, and
-/// the 512 KiB batch cap still sits well under the ~1 MiB shared
-/// Binder buffer.
-fn parcel_cost(event: &str) -> usize {
-	aragent_engine::json_string_utf16_units(event)
-		.saturating_mul(2)
-		.saturating_add(4)
-}
-
 /// Plain UTF-16 cost of a raw event: envelope embeds verbatim, so no
 /// second escape pass exists to double-count.
 fn plain_utf16_cost(text: &str) -> usize {
 	text.encode_utf16().count().saturating_mul(2)
 }
 
+/// Plain UTF-16 cost of one raw event plus the two bytes of separating
+/// comma overhead: the single accounting path shared by queue admission
+/// (`try_push`), pop refunds (`pop_front`) and drain batches
+/// (`batch_event_cost`).
+fn event_plain_cost(text: &str) -> usize {
+	plain_utf16_cost(text).saturating_add(2)
+}
+
 fn batch_event_cost(event: &RawValue) -> usize {
-	plain_utf16_cost(event.get()).saturating_add(2)
+	event_plain_cost(event.get())
 }
 
 /// Per-batch envelope skeleton headroom under plain accounting.
@@ -450,9 +441,10 @@ struct EventDrain {
 	/// Packed (durable, total) overflow drops counted by the sink
 	/// (`ChannelSink::overflow`); one take per burst.
 	overflow:         Arc<AtomicU64>,
-	/// Overflow marker held behind every queued real event; drained
-	/// only once the queue is empty (see `next_event`).
-	overflow_pending: Option<Box<RawValue>>,
+	/// Overflow marker held behind every queued real event as
+	/// `(dropped, durable_dropped)` counts; drained only once the queue
+	/// is empty (see `next_event`).
+	overflow_pending: Option<(u64, u64)>,
 }
 
 impl EventDrain {
@@ -473,7 +465,10 @@ impl EventDrain {
 		}
 		match self.queue.pop_front() {
 			Some(event) => Some(event),
-			None => self.overflow_pending.take(),
+			None => self
+				.overflow_pending
+				.take()
+				.map(|(dropped, durable_dropped)| raw_event(overflow_marker(dropped, durable_dropped))),
 		}
 	}
 
@@ -500,41 +495,52 @@ impl EventDrain {
 		// Plain UTF-16 batch accounting + envelope reserve.
 		let mut parcel_bytes = ENVELOPE_RESERVE_BYTES;
 		// Overflow marker: swap the drop counters exactly once per
-		// burst (drops landing after the swap form the next marker).
+		// drain (drops landing after the swap form the next marker).
 		// A durable-bearing marker (durable_dropped > 0) goes at the
 		// HEAD of this batch: the client resyncs its snapshot on
 		// sight and discards the stale backlog behind it, so waiting
-		// for the backlog to drain would only delay recovery. An
-		// ordinary marker keeps the old placement: appended when it
+		// for the backlog to drain would only delay recovery. The
+		// take still runs while an ordinary marker is parked in
+		// `overflow_pending`: its counters merge into the new marker
+		// so durable drops are never stranded behind the parked one.
+		// An ordinary marker keeps the old placement: appended when it
 		// fits without a held lookahead, else parked in
 		// `overflow_pending` behind every queued real event.
 		let mut head_marker: Option<Box<RawValue>> = None;
-		if self.overflow_pending.is_none() {
-			// One packed take: durable subset and total are read
-			// atomically, so no interleaving can lose or
-			// misattribute a durable drop.
-			let (dropped, durable_dropped) = overflow_take(&self.overflow);
-			if dropped > 0 {
-				if durable_dropped > 0 {
-					tracing::warn!(
-						ev = "bridge.overflow_drain",
-						dropped = dropped,
-						durable_dropped = durable_dropped,
-					);
-					head_marker = Some(raw_event(overflow_marker(dropped, durable_dropped)));
+		let had_pending = self.overflow_pending.is_some();
+		// One packed take: durable subset and total are read
+		// atomically, so no interleaving can lose or
+		// misattribute a durable drop.
+		let (new_dropped, new_durable_dropped) = overflow_take(&self.overflow);
+		if new_dropped > 0 {
+			let (dropped, durable_dropped) = match self.overflow_pending.take() {
+				Some((pending_dropped, pending_durable)) => (
+					pending_dropped.saturating_add(new_dropped),
+					pending_durable.saturating_add(new_durable_dropped),
+				),
+				None => (new_dropped, new_durable_dropped),
+			};
+			if durable_dropped > 0 {
+				tracing::warn!(
+					ev = "bridge.overflow_drain",
+					dropped = dropped,
+					durable_dropped = durable_dropped,
+				);
+				head_marker = Some(raw_event(overflow_marker(dropped, durable_dropped)));
+			} else if had_pending {
+				tracing::warn!(ev = "bridge.overflow_drain", dropped = dropped);
+				self.overflow_pending = Some((dropped, 0));
+			} else {
+				tracing::warn!(ev = "bridge.overflow_drain", dropped = dropped);
+				let marker = raw_event(overflow_marker(dropped, 0));
+				let cost = batch_event_cost(&marker);
+				if self.pending.is_none()
+					&& (events.is_empty() || parcel_bytes.saturating_add(cost) <= self.cap_parcel_bytes)
+				{
+					parcel_bytes = parcel_bytes.saturating_add(cost);
+					events.push(marker);
 				} else {
-					tracing::warn!(ev = "bridge.overflow_drain", dropped = dropped);
-					let marker = raw_event(overflow_marker(dropped, 0));
-					let cost = batch_event_cost(&marker);
-					if self.pending.is_none()
-						&& (events.is_empty()
-							|| parcel_bytes.saturating_add(cost) <= self.cap_parcel_bytes)
-					{
-						parcel_bytes = parcel_bytes.saturating_add(cost);
-						events.push(marker);
-					} else {
-						self.overflow_pending = Some(marker);
-					}
+					self.overflow_pending = Some((dropped, 0));
 				}
 			}
 		}
@@ -714,7 +720,7 @@ mod event_batch_tests {
 	use super::{
 		Admission, CONTROL_EVENT_RESERVE, ENVELOPE_RESERVE_BYTES, EVENT_CHANNEL_CAP, EventBatch,
 		EventDrain, EventQueue, MAX_EVENT_BATCH_PARCEL_BYTES, MAX_EVENT_PARCEL_BYTES,
-		NORMAL_EVENT_LIMIT, batch_event_cost, event_batch_envelope_json, parcel_cost, raw_event,
+		NORMAL_EVENT_LIMIT, batch_event_cost, event_batch_envelope_json, event_plain_cost, raw_event,
 	};
 
 	fn drain_with(payloads: Vec<String>, cap: usize) -> EventDrain {
@@ -768,10 +774,6 @@ mod event_batch_tests {
 		let quote_heavy = format!("{{\"d\":\"{}\"}}", "\\\"".repeat(40));
 		let raw = raw_event(quote_heavy.clone());
 		let per_event = batch_event_cost(&raw);
-		assert!(
-			parcel_cost(&quote_heavy) > per_event,
-			"escape-aware cost must exceed plain cost for quote-heavy JSON"
-		);
 		let cap = ENVELOPE_RESERVE_BYTES + 2 * per_event;
 		let mut drain = drain_with(vec![quote_heavy.clone(), quote_heavy], cap);
 		let batch = drain.drain_batch();
@@ -862,24 +864,35 @@ mod event_batch_tests {
 	}
 
 	#[test]
-	fn parcel_cost_counts_escaping_and_utf16_units() {
-		// 2 bytes per UTF-16 unit of the JSON-escaped form, +4 overhead.
-		assert_eq!(super::parcel_cost("ab"), 8);
-		assert_eq!(super::parcel_cost("\""), 8);
-		assert_eq!(super::parcel_cost("\\"), 8);
-		assert_eq!(super::parcel_cost("\n"), 8);
-		assert_eq!(super::parcel_cost("\u{1}"), 16);
-		assert_eq!(super::parcel_cost("\u{1F600}"), 8);
-		// BS/FF: the old bridge-local copy charged 6 units (16 bytes)
-		// conservatively; the shared engine helper charges the exact
-		// 2 units of the `\b`/`\f` escapes (8 bytes). Serialized wire
-		// events never carry raw BS/FF, so batch budgets are unchanged
-		// in practice — see the `parcel_cost` doc.
-		assert_eq!(super::parcel_cost("\u{8}"), 8);
-		assert_eq!(super::parcel_cost("\u{c}"), 8);
-		// Parity with the engine helper on a mixed string.
-		let mixed = "a\"\\\n\u{8}\u{c}\u{1}\u{1F600}";
-		assert_eq!(super::parcel_cost(mixed), aragent_engine::json_string_utf16_units(mixed) * 2 + 4);
+	fn admission_uses_plain_utf16_cost_for_single_accounting() {
+		let queue = EventQueue::new();
+		// Valid JSON string whose old escape-aware cost exceeded the
+		// single-event parcel cap while its plain UTF-16 cost fits.
+		let encoded = format!("\"{}\"", "\\\"".repeat(90_000));
+		let expected = event_plain_cost(&encoded);
+		assert!(expected <= MAX_EVENT_PARCEL_BYTES, "fixture fits plain cap: {expected}");
+		assert!(
+			aragent_engine::json_string_utf16_units(&encoded)
+				.saturating_mul(2)
+				.saturating_add(4)
+				> MAX_EVENT_PARCEL_BYTES,
+			"fixture would have been refused by escape-aware accounting"
+		);
+		assert_eq!(queue.try_push(encoded, false), Admission::Admitted);
+		{
+			let state = queue
+				.state
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			assert_eq!(state.queued_bytes, expected, "admission accounts plain cost");
+		}
+		let popped = queue.pop_front().expect("popped");
+		assert_eq!(batch_event_cost(&popped), expected, "drain accounts the same cost");
+		let state = queue
+			.state
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		assert_eq!(state.queued_bytes, 0, "pop refunds the same cost");
 	}
 
 	fn approval_event() -> aragent_engine::AgentEvent {
@@ -1119,6 +1132,38 @@ mod event_batch_tests {
 		let third = drain.drain_batch();
 		assert_eq!(third.events.len(), 2);
 		assert!(!third.has_more);
+	}
+
+	#[test]
+	fn drain_merges_parked_counter_into_raised_durable_marker() {
+		let mut drain = drain_with(vec!["1111111111".to_string()], MAX_EVENT_BATCH_PARCEL_BYTES);
+		drain.overflow_pending = Some((3, 0));
+		drain.overflow_store(2, 1);
+		let batch = drain.drain_batch();
+		assert_eq!(batch.events.len(), 2);
+		let head = batch.events[0].get();
+		assert!(head.contains(r#""type":"bridge.overflow""#), "{head}");
+		assert!(head.contains(r#""dropped":5"#), "parked drops merged: {head}");
+		assert!(head.contains(r#""durable_dropped":1"#), "{head}");
+		assert_eq!(batch.events[1].get(), "1111111111");
+		assert!(!batch.has_more, "parked marker is consumed by the merged durable marker");
+		let again = drain.drain_batch();
+		assert!(again.events.is_empty() && !again.has_more, "marker must not repeat");
+	}
+
+	#[test]
+	fn drain_merges_new_ordinary_drops_into_parked_marker() {
+		let mut drain = drain_with(vec!["1111111111".to_string()], MAX_EVENT_BATCH_PARCEL_BYTES);
+		drain.overflow_pending = Some((3, 0));
+		drain.overflow_store(2, 0);
+		let batch = drain.drain_batch();
+		assert_eq!(batch.events.len(), 2);
+		assert_eq!(batch.events[0].get(), "1111111111");
+		let marker = batch.events[1].get();
+		assert!(marker.contains(r#""type":"bridge.overflow""#), "{marker}");
+		assert!(marker.contains(r#""dropped":5"#), "parked marker stays behind events: {marker}");
+		assert!(marker.contains(r#""durable_dropped":0"#), "{marker}");
+		assert!(!batch.has_more);
 	}
 
 	#[test]
