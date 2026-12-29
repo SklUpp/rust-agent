@@ -572,7 +572,8 @@ impl SessionActor {
 				let mut definitions = self.registry.definitions();
 				// Hashline trap: outside Hashline mode the `edit`
 				// schema must not advertise the `{input}` form the
-				// runtime would reject.
+				// runtime would reject; inside it, drop the replace
+				// keys and describe only the hashline payload.
 				if self.config.edit_mode != EditMode::Hashline {
 					for definition in &mut definitions {
 						if definition.name == "edit" {
@@ -586,6 +587,22 @@ impl SessionActor {
 							if let Some(cut) = definition.description.find(" In Hashline mode") {
 								definition.description.truncate(cut);
 							}
+						}
+					}
+				} else {
+					for definition in &mut definitions {
+						if definition.name == "edit" {
+							if let Some(properties) = definition
+								.parameters
+								.get_mut("properties")
+								.and_then(Value::as_object_mut)
+							{
+								properties.remove("old");
+								properties.remove("new");
+								properties.remove("edits");
+							}
+							definition.description =
+								"Apply a hashline {input} payload of [PATH#TAG] sections.".to_string();
 						}
 					}
 				}

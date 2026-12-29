@@ -44,7 +44,6 @@ fn parse_form(args: &Value, max_text_bytes: usize) -> Result<EditForm> {
 		if input.len() > max_text_bytes {
 			return Err(ApiError::invalid_request("hashline input exceeds maximum size"));
 		}
-		let _ = parse_hashline(input)?;
 		let path = match args.get("path") {
 			None | Some(Value::Null) => None,
 			Some(_) => Some(required_nonempty_str(args, "path")?.to_string()),
@@ -624,7 +623,7 @@ mod tests {
 			AstGrepOutput, FileSearch, GlobOutput, GrepOutput, GrepRequest, ToolLimits, Workspace,
 			slice_read_text,
 		},
-		tools::ReadTool,
+		tools::{ReadTool, prepare_call},
 	};
 
 	struct MemoryWorkspace {
@@ -844,8 +843,8 @@ mod tests {
 		assert_eq!(file_text(&workspace, "a.txt"), "one\ntwo\n");
 	}
 
-	#[test]
-	fn validation_rejects_both_neither_empty_and_malformed_entries() {
+	#[tokio::test]
+	async fn validation_rejects_both_neither_empty_and_malformed_entries() {
 		let tool = EditTool;
 		let both =
 			json!({"path": "a.txt", "old": "a", "new": "b", "edits": [{"old": "a", "new": "b"}]});
@@ -917,9 +916,17 @@ mod tests {
 		assert!(
 			tool
 				.validate(&json!({"input": "not hashline"}), 1_000_000)
-				.is_err()
+				.is_ok(),
+			"malformed hashline is rejected at execute time, not validation"
 		);
 		assert!(tool.validate(&json!({"input": hashline}), 3).is_err());
+		let (base, _workspace, _tx) = test_ctx(&[("a.txt", "one\n")]);
+		let ctx = hashline_ctx(&base, false);
+		let error = EditTool
+			.execute(&ctx, json!({"input": "not hashline"}))
+			.await
+			.expect_err("malformed hashline rejected in Hashline mode");
+		assert!(error.message.contains("input must begin with"), "{}", error.message);
 	}
 
 	#[tokio::test]
@@ -1159,6 +1166,27 @@ mod tests {
 			"{}",
 			error.message
 		);
+		assert_eq!(file_text(&workspace, "a.txt"), "one\n");
+	}
+
+	#[tokio::test]
+	async fn edit_input_in_replace_mode_reports_mode_error_not_hashline_parse() {
+		let (ctx, workspace, _tx) = test_ctx(&[("a.txt", "one\n")]);
+		let limits = ToolLimits::new(64 * 1024, 1_000_000);
+		let call = prepare_call(
+			"edit",
+			&json!({"input": "*** Begin Patch\n*** Add File: b.txt\n+x\n*** End Patch\n"}),
+			limits,
+		)
+		.expect("replace mode prepares the payload without hashline parsing");
+		let error = call
+			.execute(&ctx)
+			.await
+			.expect_err("replace mode rejects input");
+		assert_eq!(error.code, ErrorCode::InvalidRequest);
+		assert!(error.message.contains("requires Hashline edit mode"), "{}", error.message);
+		assert!(error.message.contains("apply_patch"), "{}", error.message);
+		assert!(!error.message.contains("[PATH#"), "{}", error.message);
 		assert_eq!(file_text(&workspace, "a.txt"), "one\n");
 	}
 
