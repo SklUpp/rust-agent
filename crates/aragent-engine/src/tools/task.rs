@@ -403,15 +403,15 @@ impl Tool for TaskTool {
 				"agent_type": {
 					"type": "string",
 					"enum": ["explorer", "reviewer"],
-					"description": "Subagent role: explorer (fast read-only search/read) or reviewer (critical review, same read-only + git subset)"
+					"description": "Subagent role"
 				},
 				"prompt": {
 					"type": "string",
-					"description": "Self-contained task for the subagent to perform and report on"
+					"description": "Task the subagent should perform"
 				},
 				"context": {
 					"type": "string",
-					"description": "Optional extra context prepended to the subagent task"
+					"description": "Optional context prepended to the task"
 				}
 			},
 			"required": ["agent_type", "prompt"],

@@ -54,7 +54,7 @@ impl Tool for WebFetchTool {
 			"properties": {
 				"url": {
 					"type": "string",
-					"description": "http(s) URL with optional trailing line selector"
+					"description": "URL to fetch"
 				}
 			},
 			"required": ["url"],
