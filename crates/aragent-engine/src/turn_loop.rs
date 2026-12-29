@@ -15,7 +15,8 @@ use crate::{
 	context_build::prepended_first_user,
 	domain::{
 		AgentEvent, ApiError, AssistantMessageData, ErrorCode, EventKind, Message, ModelDelta,
-		ModelRequest, ModelResponse, ModelUsage, Result, ToolCall, TurnStatus, now_ms,
+		ModelRequest, ModelResponse, ModelUsage, Result, RosterLatch, ToolCall, TurnStatus, now_ms,
+		roster_fingerprint,
 	},
 	edit_core::EditMode,
 	engine::{SessionActor, is_shared_tool},
@@ -532,7 +533,7 @@ impl SessionActor {
 		context_blocks: &[String],
 		thinking_level: Option<&str>,
 		max_output_tokens: Option<u64>,
-	) -> ModelRequest<'static> {
+	) -> ModelRequest {
 		let system_messages: Vec<Message> = context_blocks
 			.iter()
 			.map(|block| Message::system(block.clone()))
@@ -544,31 +545,48 @@ impl SessionActor {
 		// `date-cwd-reminder.ts` behavior via `prepended_first_user`).
 		self.sync_history_messages();
 		let first_user_override = prepended_first_user(&self.history_messages, &self.workspace_name);
-		let mut definitions = self.registry.definitions();
-		// Hashline trap: outside Hashline mode the `edit` schema must
-		// not advertise the `{input}` form the runtime would reject.
-		if self.config.edit_mode != EditMode::Hashline {
-			for definition in &mut definitions {
-				if definition.name == "edit" {
-					if let Some(properties) = definition
-						.parameters
-						.get_mut("properties")
-						.and_then(Value::as_object_mut)
-					{
-						properties.remove("input");
-					}
-					if let Some(cut) = definition.description.find(" In Hashline mode") {
-						definition.description.truncate(cut);
+		// Latched roster: rebuilt only when the model changes, so
+		// steps share one `Arc` instead of re-serializing schemas.
+		let (tools, fingerprint) = match &self.roster_latch {
+			Some(latch) if latch.model == model => (Arc::clone(&latch.tools), latch.fingerprint),
+			_ => {
+				let mut definitions = self.registry.definitions();
+				// Hashline trap: outside Hashline mode the `edit`
+				// schema must not advertise the `{input}` form the
+				// runtime would reject.
+				if self.config.edit_mode != EditMode::Hashline {
+					for definition in &mut definitions {
+						if definition.name == "edit" {
+							if let Some(properties) = definition
+								.parameters
+								.get_mut("properties")
+								.and_then(Value::as_object_mut)
+							{
+								properties.remove("input");
+							}
+							if let Some(cut) = definition.description.find(" In Hashline mode") {
+								definition.description.truncate(cut);
+							}
+						}
 					}
 				}
-			}
-		}
+				let tools: Arc<[crate::domain::ToolDefinition]> = Arc::from(definitions);
+				let fingerprint = roster_fingerprint(&tools);
+				self.roster_latch = Some(RosterLatch {
+					model: model.to_string(),
+					tools: Arc::clone(&tools),
+					fingerprint,
+				});
+				(tools, fingerprint)
+			},
+		};
 		ModelRequest {
 			model: model.to_string(),
 			system_messages,
 			messages: Arc::clone(&self.history_messages),
 			first_user_override,
-			tools: std::borrow::Cow::Owned(definitions),
+			tools,
+			roster_fingerprint: fingerprint,
 			thinking_level: thinking_level.map(str::to_string),
 			max_output_tokens,
 		}
@@ -588,7 +606,7 @@ impl SessionActor {
 		stream_retries: u32,
 		turn_id: &str,
 		cancel: &CancelSignal,
-		request: &ModelRequest<'_>,
+		request: &ModelRequest,
 		state: &mut TurnState,
 	) -> AttemptOutcome {
 		// No `&self`: the actor future must stay `Send`, and

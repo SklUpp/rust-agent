@@ -365,7 +365,8 @@ impl SessionActor {
 					Message::user(user_prompt),
 				]),
 				first_user_override: None,
-				tools:               std::borrow::Cow::Borrowed(&[]),
+				tools:               Arc::default(),
+				roster_fingerprint:  0,
 				thinking_level:      None,
 				max_output_tokens:   Some(COMPACTION_MAX_OUTPUT_TOKENS),
 			};

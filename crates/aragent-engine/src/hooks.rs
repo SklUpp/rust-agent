@@ -111,7 +111,7 @@ pub struct ToolResultEvent<'a> {
 pub struct BeforeModelCall<'a> {
 	pub session_id: &'a str,
 	pub turn_id:    &'a str,
-	pub request:    &'a mut ModelRequest<'static>,
+	pub request:    &'a mut ModelRequest,
 }
 
 /// Payload for [`MutatorHook::before_tool_call`]: `arguments` is the
@@ -661,13 +661,14 @@ mod tests {
 		}
 	}
 
-	fn test_request() -> ModelRequest<'static> {
+	fn test_request() -> ModelRequest {
 		ModelRequest {
 			model:               "orig-model".to_string(),
 			system_messages:     Vec::new(),
 			messages:            Arc::new(vec![Message::user("hi")]),
 			first_user_override: None,
-			tools:               Cow::Borrowed(&[]),
+			tools:               Arc::default(),
+			roster_fingerprint:  0,
 			thinking_level:      None,
 			max_output_tokens:   None,
 		}

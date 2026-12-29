@@ -1969,7 +1969,7 @@ pub trait WorkspaceResolver: Send + Sync {
 pub trait ModelGateway: Send + Sync {
 	async fn stream(
 		&self,
-		request: ModelRequest<'_>,
+		request: ModelRequest,
 		cancel: CancelSignal,
 		on_delta: DeltaCallback,
 	) -> Result<ModelResponse>;
@@ -1979,7 +1979,7 @@ pub trait ModelGateway: Send + Sync {
 	/// summarization) use this instead of wiring a sink themselves.
 	async fn complete_oneshot(
 		&self,
-		request: ModelRequest<'_>,
+		request: ModelRequest,
 		cancel: CancelSignal,
 	) -> Result<ModelResponse> {
 		self.stream(request, cancel, Arc::new(|_| {})).await

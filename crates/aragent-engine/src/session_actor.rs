@@ -202,6 +202,9 @@ pub(crate) struct SessionActor {
 	pub(crate) policy: Arc<dyn Policy>,
 	pub(crate) approval: Arc<dyn ApprovalPort>,
 	pub(crate) registry: Arc<crate::ports::ToolRegistry>,
+	/// Latched tool roster for the current model (rebuilt only on
+	/// model change); see `build_model_request`.
+	pub(crate) roster_latch: Option<crate::domain::RosterLatch>,
 	pub(crate) ask: Arc<dyn AskPort>,
 	pub(crate) web_search: Arc<dyn WebSearchPort>,
 	pub(crate) web_fetch: Arc<dyn WebFetchPort>,
@@ -319,6 +322,7 @@ impl SessionActor {
 			policy,
 			approval,
 			registry,
+			roster_latch: None,
 			ask: Arc::new(UnavailableAskPort),
 			web_search: Arc::new(UnavailableWebSearchPort),
 			web_fetch: Arc::new(UnavailableWebFetchPort),
@@ -1578,6 +1582,15 @@ impl SessionActor {
 				turn_id,
 				request: &mut request,
 			});
+			// A hook may replace the roster; keep the fingerprint
+			// honest for the router cache (rare path only).
+			if self
+				.roster_latch
+				.as_ref()
+				.is_some_and(|latch| !Arc::ptr_eq(&request.tools, &latch.tools))
+			{
+				request.roster_fingerprint = crate::domain::roster_fingerprint(&request.tools);
+			}
 			effective_model = request.model.clone();
 			let outcome = Self::consume_attempt(
 				Arc::clone(&self.model),

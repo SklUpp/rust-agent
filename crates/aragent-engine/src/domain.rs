@@ -140,6 +140,40 @@ pub struct ToolDefinition {
 	pub description: String,
 	pub parameters:  Value,
 }
+
+/// FNV-1a 64 over name/description/parameters in roster order; `0`
+/// for an empty roster (the router treats `0` as "never cache").
+/// Deterministic across processes, unlike `DefaultHasher`.
+#[must_use]
+pub fn roster_fingerprint(tools: &[ToolDefinition]) -> u64 {
+	if tools.is_empty() {
+		return 0;
+	}
+	let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+	let mut mix = |bytes: &[u8]| {
+		for &byte in bytes {
+			hash ^= u64::from(byte);
+			hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+		}
+		hash ^= 0xff;
+		hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+	};
+	for tool in tools {
+		mix(tool.name.as_bytes());
+		mix(tool.description.as_bytes());
+		mix(tool.parameters.to_string().as_bytes());
+	}
+	hash
+}
+
+/// Latched per-actor tool roster: built once per model and reused
+/// across steps so per-step requests share one allocation.
+#[derive(Debug, Clone)]
+pub struct RosterLatch {
+	pub model:       String,
+	pub tools:       Arc<[ToolDefinition]>,
+	pub fingerprint: u64,
+}
 /// One user-prompt attachment (OMP TS `ImageContent` adapted to the
 /// minimal text+parts message model, `packages/ai/src/types.ts:759-782`):
 /// transport and journal shape are the same bounded inline payload —
@@ -1427,7 +1461,7 @@ pub struct ModelCost {
 }
 
 #[derive(Debug, Clone)]
-pub struct ModelRequest<'a> {
+pub struct ModelRequest {
 	pub model:               String,
 	/// Owned system-context prefix, sent before `messages`.
 	pub system_messages:     Vec<Message>,
@@ -1439,10 +1473,12 @@ pub struct ModelRequest<'a> {
 	/// user message): one additional cloned message, and the stored
 	/// history is never mutated for the wire.
 	pub first_user_override: Option<(usize, Message)>,
-	/// Tool definitions advertised to the model: borrowed from the
-	/// process-wide static slice (`ports::tool_definitions`) on the
-	/// per-step path, so no per-step clone is built.
-	pub tools:               std::borrow::Cow<'a, [ToolDefinition]>,
+	/// Tool definitions advertised to the model: the actor's latched
+	/// roster (`RosterLatch`), shared by `Arc` across steps of a turn.
+	pub tools:               Arc<[ToolDefinition]>,
+	/// `roster_fingerprint(tools)`; `0` when the roster is empty or
+	/// unset by a one-off caller (the router then never caches).
+	pub roster_fingerprint:  u64,
 	/// Per-prompt reasoning effort level, passed through verbatim
 	/// (already trimmed/validated by the engine prompt path); `None`
 	/// keeps the provider default and emits no wire field.
@@ -1452,7 +1488,7 @@ pub struct ModelRequest<'a> {
 	pub max_output_tokens:   Option<u64>,
 }
 
-impl<'a> ModelRequest<'a> {
+impl ModelRequest {
 	/// Wire-order messages: system prefix, then history with the
 	/// first-user override substituted at its index.
 	pub fn iter_messages(&self) -> impl Iterator<Item = &Message> {

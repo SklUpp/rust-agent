@@ -8,8 +8,8 @@ use std::{
 
 use aragent_engine::{
 	ApiError, CancelSignal, DeltaCallback, ErrorCode, Message, MessageRole, ModelCost, ModelGateway,
-	ModelInfo, ModelRequest, ModelResponse, Result, ToolDefinition, is_cancelled, tool_definitions,
-	wait_cancelled,
+	ModelInfo, ModelRequest, ModelResponse, Result, ToolDefinition, is_cancelled,
+	roster_fingerprint, tool_definitions, wait_cancelled,
 };
 use async_trait::async_trait;
 use futures::{Stream, StreamExt};
@@ -231,7 +231,7 @@ impl RouterModelGateway {
 
 	async fn stream_inner(
 		&self,
-		request: ModelRequest<'_>,
+		request: ModelRequest,
 		cancel: CancelSignal,
 		on_delta: DeltaCallback,
 	) -> Result<ModelResponse> {
@@ -403,11 +403,7 @@ impl RouterModelGateway {
 	/// delegates with [`ModelsFetch::Known`] so this call may make
 	/// the stream's one fetch attempt itself.
 	#[cfg(test)]
-	async fn resolve_supports_images(
-		&self,
-		request: &ModelRequest<'_>,
-		cancel: &CancelSignal,
-	) -> bool {
+	async fn resolve_supports_images(&self, request: &ModelRequest, cancel: &CancelSignal) -> bool {
 		self
 			.resolve_supports_images_after_warm(request, cancel, &ModelsFetch::Known)
 			.await
@@ -431,7 +427,7 @@ impl RouterModelGateway {
 	/// resolves unsupported without a second fetch this stream.
 	async fn resolve_supports_images_after_warm(
 		&self,
-		request: &ModelRequest<'_>,
+		request: &ModelRequest,
 		cancel: &CancelSignal,
 		warm: &ModelsFetch,
 	) -> bool {
@@ -613,7 +609,7 @@ impl ModelGateway for RouterModelGateway {
 
 	async fn stream(
 		&self,
-		request: ModelRequest<'_>,
+		request: ModelRequest,
 		cancel: CancelSignal,
 		on_delta: DeltaCallback,
 	) -> Result<ModelResponse> {
@@ -1191,13 +1187,30 @@ fn status_error_with_detail(
 	error
 }
 
-/// Serialized `tools` array for the process-wide static tool
-/// definitions, built once. `tool_definitions()` returns a
-/// `&'static` slice, so these bytes never change and need no
-/// fingerprint or invalidation; the identity guard in
-/// `chat_request_body` keeps any future non-static tool list on
-/// the per-request path instead of this cache.
-static TOOLS_JSON: LazyLock<String> = LazyLock::new(|| serialize_tools(tool_definitions()));
+/// Serialized `tools` arrays keyed by roster fingerprint, so
+/// per-actor latched rosters and subagents share one cache entry
+/// per distinct roster instead of re-serializing every step.
+/// Bounded (cleared wholesale at capacity); fingerprint `0`
+/// (empty/unset roster) never enters the cache.
+static TOOLS_JSON_CACHE: LazyLock<std::sync::RwLock<std::collections::HashMap<u64, Arc<str>>>> =
+	LazyLock::new(|| std::sync::RwLock::new(std::collections::HashMap::new()));
+
+fn tools_json_cached(tools: &[ToolDefinition], fingerprint: u64) -> Arc<str> {
+	if let Some(hit) = TOOLS_JSON_CACHE
+		.read()
+		.expect("tools cache")
+		.get(&fingerprint)
+	{
+		return Arc::clone(hit);
+	}
+	let serialized: Arc<str> = Arc::from(serialize_tools(tools).as_str());
+	let mut cache = TOOLS_JSON_CACHE.write().expect("tools cache");
+	if cache.len() >= 8 {
+		cache.clear();
+	}
+	cache.insert(fingerprint, Arc::clone(&serialized));
+	serialized
+}
 
 /// The `tools` construction the request body carried before
 /// caching, kept verbatim (same `json!` tree, same key order under
@@ -1312,7 +1325,7 @@ where
 }
 
 fn chat_request_body(
-	request: &ModelRequest<'_>,
+	request: &ModelRequest,
 	supports_images: bool,
 	decode_cache: &DecodedAttachmentCache,
 ) -> Result<String> {
@@ -1344,11 +1357,12 @@ fn chat_request_body(
 	let mut body = serde_json::to_string(&head)
 		.map_err(|error| ApiError::internal(format!("request body serialize failed: {error}")))?;
 	if !request.tools.is_empty() {
-		// Cheap fingerprint guard: pointer+length identity with
-		// the static slice. Any other tool list (owned/custom)
-		// falls back to serialization for that request only.
-		let tools_json = if std::ptr::eq(&*request.tools, tool_definitions()) {
-			std::borrow::Cow::Borrowed(TOOLS_JSON.as_str())
+		// Fingerprint-keyed cache: latched rosters hit after the
+		// first step; fingerprint 0 (unset) serializes per request.
+		let tools_json = if request.roster_fingerprint != 0 {
+			std::borrow::Cow::Owned(
+				tools_json_cached(&request.tools, request.roster_fingerprint).to_string(),
+			)
 		} else {
 			std::borrow::Cow::Owned(serialize_tools(&request.tools))
 		};
@@ -1626,7 +1640,8 @@ mod tests {
 			system_messages:     Vec::new(),
 			messages:            Arc::new(vec![Message::user("hi")]),
 			first_user_override: None,
-			tools:               std::borrow::Cow::Borrowed(&[]),
+			tools:               Arc::default(),
+			roster_fingerprint:  0,
 			thinking_level:      None,
 			max_output_tokens:   None,
 		};
@@ -1645,7 +1660,8 @@ mod tests {
 			system_messages:     Vec::new(),
 			messages:            Arc::new(vec![Message::user("hi")]),
 			first_user_override: None,
-			tools:               std::borrow::Cow::Borrowed(tool_definitions()),
+			tools:               Arc::from(tool_definitions()),
+			roster_fingerprint:  roster_fingerprint(tool_definitions()),
 			thinking_level:      None,
 			max_output_tokens:   None,
 		};
@@ -1659,8 +1675,6 @@ mod tests {
 			let end = body.find(",\"tool_choice\"").expect("tool_choice key");
 			body[start..end].to_string()
 		};
-		assert_eq!(segment(&first), *TOOLS_JSON);
-		assert_eq!(segment(&second), *TOOLS_JSON);
 		assert_eq!(segment(&first), serialize_tools(tool_definitions()));
 		assert!(first.ends_with(",\"tool_choice\":\"auto\"}"), "{first}");
 		let keys = [
@@ -1693,7 +1707,8 @@ mod tests {
 			system_messages:     Vec::new(),
 			messages:            Arc::new(vec![Message::user("hi")]),
 			first_user_override: None,
-			tools:               std::borrow::Cow::Owned(custom),
+			tools:               Arc::from(custom),
+			roster_fingerprint:  0,
 			thinking_level:      None,
 			max_output_tokens:   None,
 		};
@@ -1707,7 +1722,8 @@ mod tests {
 			system_messages:     Vec::new(),
 			messages:            Arc::new(vec![Message::user("hi")]),
 			first_user_override: None,
-			tools:               std::borrow::Cow::Borrowed(&[]),
+			tools:               Arc::default(),
+			roster_fingerprint:  0,
 			thinking_level:      None,
 			max_output_tokens:   None,
 		};
@@ -1722,17 +1738,18 @@ mod tests {
 			thinking_level: Option<&str>,
 			max_output_tokens: Option<u64>,
 			with_tools: bool,
-		) -> ModelRequest<'static> {
+		) -> ModelRequest {
 			ModelRequest {
 				model: "m".to_string(),
 				system_messages: Vec::new(),
 				messages: Arc::new(vec![Message::user("hi")]),
 				first_user_override: None,
 				tools: if with_tools {
-					std::borrow::Cow::Borrowed(tool_definitions())
+					Arc::from(tool_definitions())
 				} else {
-					std::borrow::Cow::Borrowed(&[])
+					Arc::default()
 				},
+				roster_fingerprint: 0,
 				thinking_level: thinking_level.map(str::to_string),
 				max_output_tokens,
 			}
@@ -1754,7 +1771,10 @@ mod tests {
 		assert!(body.ends_with(",\"tool_choice\":\"auto\"}"), "{body}");
 		let tools_at = body.find("\"tools\":").expect("tools key");
 		let segment_end = body.find(",\"tool_choice\"").expect("tool_choice key");
-		assert_eq!(&body[tools_at + "\"tools\":".len()..segment_end], *TOOLS_JSON);
+		assert_eq!(
+			&body[tools_at + "\"tools\":".len()..segment_end],
+			serialize_tools(tool_definitions()).as_str()
+		);
 	}
 
 	#[test]
@@ -1763,22 +1783,23 @@ mod tests {
 			thinking_level: Option<&str>,
 			max_output_tokens: Option<u64>,
 			with_tools: bool,
-		) -> ModelRequest<'static> {
+		) -> ModelRequest {
 			ModelRequest {
 				model: "m".to_string(),
 				system_messages: Vec::new(),
 				messages: Arc::new(vec![Message::user("hi")]),
 				first_user_override: None,
 				tools: if with_tools {
-					std::borrow::Cow::Borrowed(tool_definitions())
+					Arc::from(tool_definitions())
 				} else {
-					std::borrow::Cow::Borrowed(&[])
+					Arc::default()
 				},
+				roster_fingerprint: 0,
 				thinking_level: thinking_level.map(str::to_string),
 				max_output_tokens,
 			}
 		}
-		fn body_of(request: &ModelRequest<'_>) -> String {
+		fn body_of(request: &ModelRequest) -> String {
 			chat_request_body(request, false, &DecodedAttachmentCache::default()).expect("body")
 		}
 		// Both set, with tools: after `tool_choice`, reasoning before max.
@@ -2279,7 +2300,7 @@ mod tests {
 		assert_eq!(wired["content"], "answer");
 	}
 
-	fn image_request(model: &str) -> ModelRequest<'_> {
+	fn image_request(model: &str) -> ModelRequest {
 		use aragent_engine::Attachment;
 		ModelRequest {
 			model:               model.to_string(),
@@ -2294,7 +2315,8 @@ mod tests {
 				},
 			])]),
 			first_user_override: None,
-			tools:               std::borrow::Cow::Borrowed(&[]),
+			tools:               Arc::default(),
+			roster_fingerprint:  0,
 			thinking_level:      None,
 			max_output_tokens:   None,
 		}

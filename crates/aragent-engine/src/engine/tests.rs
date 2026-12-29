@@ -524,7 +524,7 @@ impl ScriptedModel {
 impl ModelGateway for ScriptedModel {
 	async fn stream(
 		&self,
-		request: ModelRequest<'_>,
+		request: ModelRequest,
 		cancel: CancelSignal,
 		on_delta: DeltaCallback,
 	) -> Result<ModelResponse> {
@@ -1438,7 +1438,7 @@ async fn context_window_warms_up_from_gateway_without_models_list() {
 	impl ModelGateway for WindowModel {
 		async fn stream(
 			&self,
-			_request: ModelRequest<'_>,
+			_request: ModelRequest,
 			_cancel: CancelSignal,
 			_on_delta: DeltaCallback,
 		) -> Result<ModelResponse> {
@@ -2446,7 +2446,7 @@ async fn retryable_error_after_emitted_delta_is_not_retried() {
 	impl ModelGateway for EmitThenFail {
 		async fn stream(
 			&self,
-			_request: ModelRequest<'_>,
+			_request: ModelRequest,
 			_cancel: CancelSignal,
 			on_delta: DeltaCallback,
 		) -> Result<ModelResponse> {
@@ -2510,7 +2510,7 @@ async fn conflict_error_is_retried() {
 	impl ModelGateway for ConflictThenOk {
 		async fn stream(
 			&self,
-			_request: ModelRequest<'_>,
+			_request: ModelRequest,
 			_cancel: CancelSignal,
 			_on_delta: DeltaCallback,
 		) -> Result<ModelResponse> {
@@ -2827,6 +2827,22 @@ async fn tool_turn_step_index_and_summary_are_exact() {
 	);
 	drop(live);
 	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn roster_latch_reuses_arc_until_model_changes() {
+	let mut actor = test_actor(&[]);
+	let first = actor.build_model_request("m1", &[], None, None);
+	let second = actor.build_model_request("m1", &[], None, None);
+	assert!(Arc::ptr_eq(&first.tools, &second.tools), "same model shares the latched roster");
+	assert_ne!(first.roster_fingerprint, 0, "non-empty roster is fingerprinted");
+	assert_eq!(first.roster_fingerprint, crate::domain::roster_fingerprint(&first.tools));
+	let rebuilt = actor.build_model_request("m2", &[], None, None);
+	assert!(!Arc::ptr_eq(&first.tools, &rebuilt.tools), "model change rebuilds the roster");
+	assert_eq!(
+		rebuilt.roster_fingerprint, first.roster_fingerprint,
+		"same registry, same fingerprint"
+	);
 }
 
 #[tokio::test]
@@ -3235,7 +3251,7 @@ async fn prompt_during_turn_steers_into_same_turn() {
 	impl ModelGateway for GatedFirstModel {
 		async fn stream(
 			&self,
-			request: ModelRequest<'_>,
+			request: ModelRequest,
 			_cancel: CancelSignal,
 			_on_delta: DeltaCallback,
 		) -> Result<ModelResponse> {
@@ -3401,7 +3417,7 @@ async fn cancel_during_steer_drops_queued_message_and_prompt_id_retryable() {
 	impl ModelGateway for GateFirstModel {
 		async fn stream(
 			&self,
-			request: ModelRequest<'_>,
+			request: ModelRequest,
 			_cancel: CancelSignal,
 			_on_delta: DeltaCallback,
 		) -> Result<ModelResponse> {
@@ -3552,7 +3568,7 @@ async fn queue_list_and_drop_remove_queued_steer_and_keep_fifo() {
 	impl ModelGateway for GateFirstModel {
 		async fn stream(
 			&self,
-			request: ModelRequest<'_>,
+			request: ModelRequest,
 			_cancel: CancelSignal,
 			_on_delta: DeltaCallback,
 		) -> Result<ModelResponse> {
@@ -3720,7 +3736,7 @@ async fn session_status_reports_idle_running_and_finished() {
 	impl ModelGateway for GatedModel {
 		async fn stream(
 			&self,
-			_request: ModelRequest<'_>,
+			_request: ModelRequest,
 			_cancel: CancelSignal,
 			_on_delta: DeltaCallback,
 		) -> Result<ModelResponse> {
@@ -3878,7 +3894,7 @@ async fn rename_during_turn_is_queued_and_applied_after() {
 	impl ModelGateway for GatedModel {
 		async fn stream(
 			&self,
-			_request: ModelRequest<'_>,
+			_request: ModelRequest,
 			_cancel: CancelSignal,
 			_on_delta: DeltaCallback,
 		) -> Result<ModelResponse> {
@@ -3978,7 +3994,7 @@ async fn rename_acked_mid_turn_is_applied_on_shutdown() {
 	impl ModelGateway for GatedModel {
 		async fn stream(
 			&self,
-			_request: ModelRequest<'_>,
+			_request: ModelRequest,
 			_cancel: CancelSignal,
 			_on_delta: DeltaCallback,
 		) -> Result<ModelResponse> {
@@ -4054,7 +4070,7 @@ async fn transient_stream_error_is_retried_before_journaling() {
 	impl ModelGateway for FlakyModel {
 		async fn stream(
 			&self,
-			_request: ModelRequest<'_>,
+			_request: ModelRequest,
 			_cancel: CancelSignal,
 			_on_delta: DeltaCallback,
 		) -> Result<ModelResponse> {
@@ -4127,7 +4143,7 @@ async fn invalid_request_stream_error_is_terminal_and_not_retried() {
 	impl ModelGateway for RejectingModel {
 		async fn stream(
 			&self,
-			request: ModelRequest<'_>,
+			request: ModelRequest,
 			_cancel: CancelSignal,
 			_on_delta: DeltaCallback,
 		) -> Result<ModelResponse> {
@@ -5176,7 +5192,7 @@ async fn rewind_running_turn_cancels_first_and_drops_queue() {
 	impl ModelGateway for GateFirstModel {
 		async fn stream(
 			&self,
-			request: ModelRequest<'_>,
+			request: ModelRequest,
 			_cancel: CancelSignal,
 			_on_delta: DeltaCallback,
 		) -> Result<ModelResponse> {
@@ -5411,7 +5427,7 @@ fn build_model_request_mirror_tracks_history_mutations() {
 	fn event(seq: u64, kind: EventKind) -> JournalEvent {
 		JournalEvent { seq, event_id: format!("ev-{seq}"), ts: seq, kind }
 	}
-	fn assert_mirrored(actor: &SessionActor, request: &ModelRequest<'_>) {
+	fn assert_mirrored(actor: &SessionActor, request: &ModelRequest) {
 		let expected: Vec<(MessageRole, String, Option<String>)> = actor
 			.history
 			.iter()
@@ -7790,7 +7806,7 @@ struct TtsrDeltaModel {
 impl ModelGateway for TtsrDeltaModel {
 	async fn stream(
 		&self,
-		request: ModelRequest<'_>,
+		request: ModelRequest,
 		_cancel: CancelSignal,
 		on_delta: DeltaCallback,
 	) -> Result<ModelResponse> {
@@ -8080,7 +8096,7 @@ struct CompactionScriptModel {
 impl ModelGateway for CompactionScriptModel {
 	async fn stream(
 		&self,
-		request: ModelRequest<'_>,
+		request: ModelRequest,
 		_cancel: CancelSignal,
 		_on_delta: DeltaCallback,
 	) -> Result<ModelResponse> {
