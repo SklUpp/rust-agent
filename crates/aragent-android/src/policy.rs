@@ -1398,27 +1398,21 @@ mod tests {
 	fn prompt_verdict_follows_matrix() {
 		// Prompt tier is a floor (E.2): even the YOLO Allow matrix
 		// cannot wave a Prompt-tier command through without approval.
-		let config = config_with("bash", PolicyAction::Allow);
-		assert_eq!(
-			policy(config).evaluate("bash", &json!({ "command": "rm -rf ~" })),
-			PolicyAction::Ask
-		);
+		let allow = policy(config_with("bash", PolicyAction::Allow));
+		assert_eq!(allow.evaluate("bash", &json!({ "command": "rm -rf ~" })), PolicyAction::Ask);
 		// Force-push to main is Deny (documented rail), not Prompt-Ask.
 		assert_eq!(
-			policy(config).evaluate("bash", &json!({ "command": "git push --force origin main" })),
+			allow.evaluate("bash", &json!({ "command": "git push --force origin main" })),
 			PolicyAction::Deny
 		);
 		assert_eq!(
-			policy(config).evaluate("bash", &json!({ "command": "git push --force origin feature" })),
+			allow.evaluate("bash", &json!({ "command": "git push --force origin feature" })),
 			PolicyAction::Ask
 		);
 
 		// An explicit Ask matrix still prompts for the same command.
-		let config = config_with("bash", PolicyAction::Ask);
-		assert_eq!(
-			policy(config).evaluate("bash", &json!({ "command": "rm -rf ~" })),
-			PolicyAction::Ask
-		);
+		let ask = policy(config_with("bash", PolicyAction::Ask));
+		assert_eq!(ask.evaluate("bash", &json!({ "command": "rm -rf ~" })), PolicyAction::Ask);
 	}
 
 	#[test]
