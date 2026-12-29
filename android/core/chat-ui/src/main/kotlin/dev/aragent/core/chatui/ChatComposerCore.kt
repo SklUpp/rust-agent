@@ -12,18 +12,23 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -33,26 +38,38 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentDimensTokens
@@ -62,6 +79,16 @@ import dev.aragent.core.ui.tnum
 
 /** Design standard §4: Send ↔ Stop crossfade/scale budget. */
 private const val SEND_STOP_ANIM_MS = 120
+
+/** Drag handle: Material bottom-sheet pill (32×4dp) with a 48dp touch strip. */
+private val DRAG_HANDLE_WIDTH = 32.dp
+private val DRAG_HANDLE_HEIGHT = 4.dp
+private val DRAG_HANDLE_DRAG_THRESHOLD = 24.dp
+
+/** Expanded editor window: at least 320dp, at most 75% of screen height;
+ *  past that the field scrolls internally. */
+private val EXPANDED_INPUT_MIN_HEIGHT = 320.dp
+private const val EXPANDED_INPUT_MAX_SCREEN_FRACTION = 0.75f
 
 private enum class ComposerAction { Send, Stop, Cancelling }
 
@@ -90,6 +117,8 @@ fun ChatComposerCore(
     maxLines: Int = 6,
     applyImePadding: Boolean = true,
     onAttachClick: (() -> Unit)? = null,
+    /** File-document import callback; null hides the menu item. */
+    onAttachFileClick: (() -> Unit)? = null,
     hasAttachments: Boolean = false,
     attachmentStrip: @Composable () -> Unit = {},
     /** Small caption under the editor (e.g. `default | <model>`); null hides it. */
@@ -137,17 +166,41 @@ fun ChatComposerCore(
         expandVertically(tween(animMs), expandFrom = Alignment.Bottom)
     val stripExit = fadeOut(tween(animMs)) +
         shrinkVertically(tween(animMs), shrinkTowards = Alignment.Bottom)
+    val collapsedMaxLines = maxLines.coerceAtLeast(1)
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    // Handle visibility is driven by the field's own layout result
+    // (see onTextLayout below): overflow flags catch hidden content
+    // on the state-based path, lineCount on the legacy String path.
+    var fieldOverflow by remember { mutableStateOf(false) }
+    var fieldLineCount by remember { mutableIntStateOf(1) }
+    val showDragHandle = expanded || fieldOverflow || fieldLineCount > collapsedMaxLines
+    LaunchedEffect(draft.isEmpty()) {
+        if (draft.isEmpty()) expanded = false
+    }
+    val expandedMaxHeight =
+        LocalConfiguration.current.screenHeightDp.dp * EXPANDED_INPUT_MAX_SCREEN_FRACTION
     Surface(
-        // Blended/transparent dock: no common filled rectangle behind
-        // the field pill and buttons; the pill keeps its own 28dp
-        // shape and focus-only outline.
-        color = androidx.compose.ui.graphics.Color.Transparent,
-        tonalElevation = 0.dp,
+        shape = RoundedCornerShape(
+            topStart = 28.dp,
+            topEnd = 28.dp,
+            bottomStart = 0.dp,
+            bottomEnd = 0.dp,
+        ),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 2.dp,
         modifier = modifier
             .fillMaxWidth()
             .then(if (applyImePadding) Modifier.imePadding() else Modifier),
     ) {
-        Column {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (showDragHandle) {
+                ComposerDragHandle(
+                    expanded = expanded,
+                    onToggle = { expanded = !expanded },
+                    onExpand = { expanded = true },
+                    onCollapse = { expanded = false },
+                )
+            }
             AnimatedVisibility(
                 visible = hasAttachments,
                 enter = stripEnter,
@@ -211,71 +264,102 @@ fun ChatComposerCore(
                     }
                 }
             }
-            Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.dense),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
-        ) {
-            if (onAttachClick != null) {
-                IconButton(
-                    onClick = onAttachClick,
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+            ) {
+                BasicTextField(
+                    value = draft,
+                    onValueChange = onDraftChange,
                     enabled = enabled,
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                ) {
-                    Icon(
-                        imageVector = AragentIcons.Outlined.AddPhotoAlternate,
-                        contentDescription = stringResource(R.string.attach_image),
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMdLg),
-                    )
-                }
-            }
-            OutlinedTextField(
-                value = draft,
-                onValueChange = onDraftChange,
-                enabled = enabled,
-                modifier = Modifier.weight(1f),
-                textStyle = MaterialTheme.typography.bodyMedium,
-                placeholder = if (placeholder.isNotBlank()) {
-                    { Text(text = placeholder) }
-                } else {
-                    null
-                },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(
-                    onSend = { submitDraft() },
-                ),
-                shape = RoundedCornerShape(24.dp),
-                // Package 7 (owner, mockup): filled L2 field, no border.
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    focusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
-                    unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
-                    disabledBorderColor = androidx.compose.ui.graphics.Color.Transparent,
-                ),
-                maxLines = maxLines.coerceAtLeast(1),
-                trailingIcon = if (draft.isNotEmpty()) {
-                    {
-                        IconButton(
-                            onClick = { onDraftChange("") },
-                            enabled = enabled,
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                    // Borderless field: the unified block owns the fill.
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(
+                            min = if (expanded) EXPANDED_INPUT_MIN_HEIGHT else Dp.Unspecified,
+                            max = if (expanded) expandedMaxHeight else Dp.Unspecified,
+                        ),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = if (enabled) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            LocalAragentColors.current.disabled
+                        },
+                    ),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                        onSend = { submitDraft() },
+                    ),
+                    maxLines = if (expanded) Int.MAX_VALUE else collapsedMaxLines,
+                    onTextLayout = {
+                        fieldOverflow = it.didExceedMaxLines || it.didOverflowHeight
+                        fieldLineCount = it.lineCount
+                    },
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    decorationBox = { innerTextField ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                                .padding(
+                                    horizontal = LocalAragentSpacingTokens.current.md,
+                                    vertical = LocalAragentSpacingTokens.current.sm,
+                                ),
+                            verticalAlignment = if (expanded) Alignment.Top else Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = stringResource(R.string.clear),
-                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd),
-                            )
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (draft.isEmpty() && placeholder.isNotBlank()) {
+                                    Text(
+                                        text = placeholder,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                innerTextField()
+                            }
+                            if (draft.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { onDraftChange("") },
+                                    enabled = enabled,
+                                    modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = stringResource(R.string.clear),
+                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd),
+                                    )
+                                }
+                            }
                         }
+                    },
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = LocalAragentSpacingTokens.current.dense),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
+                ) {
+                    if (onAttachClick != null || onAttachFileClick != null) {
+                        ComposerImportMenu(
+                            enabled = enabled,
+                            onAttachImage = onAttachClick,
+                            onAttachFile = onAttachFileClick,
+                        )
                     }
-                } else {
-                    null
-                },
-            )
-            Button(
+                    if (thinkingLevels.isNotEmpty() && onThinkingLevelChange != null) {
+                        ThinkingLevelChip(
+                            levels = thinkingLevels,
+                            selected = thinkingLevel,
+                            enabled = enabled,
+                            onSelect = onThinkingLevelChange,
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    Button(
                 onClick = when (action) {
                     ComposerAction.Cancelling -> ({})
                     ComposerAction.Stop -> onAbort
@@ -355,7 +439,7 @@ fun ChatComposerCore(
                             contentDescription = stringResource(R.string.stop_turn),
                         )
                         ComposerAction.Send -> Icon(
-                            AragentIcons.Outlined.ArrowUpward,
+                            Icons.AutoMirrored.Rounded.Send,
                             contentDescription = stringResource(
                                 if (streaming) R.string.steer_message else R.string.send,
                             ),
@@ -363,38 +447,124 @@ fun ChatComposerCore(
                     }
                 }
             }
+                }
+                if (!modelCaption.isNullOrBlank()) {
+                    Text(
+                        text = modelCaption,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .padding(bottom = LocalAragentSpacingTokens.current.xs)
+                            .then(
+                                if (onModelCaptionClick != null) {
+                                    Modifier.clickable { onModelCaptionClick() }
+                                } else {
+                                    Modifier
+                                },
+                        )
+                    )
+                }
             }
-            AnimatedVisibility(
-                visible = thinkingLevels.isNotEmpty() && onThinkingLevelChange != null,
-                enter = stripEnter,
-                exit = stripExit,
-            ) {
-                ThinkingLevelChip(
-                    levels = thinkingLevels,
-                    selected = thinkingLevel,
-                    enabled = enabled,
-                    onSelect = onThinkingLevelChange,
+        }
+    }
+}
+
+/** Centered drag pill above the editor; click toggles, vertical drag
+ *  expands on upward and collapses on downward past the threshold. */
+@Composable
+@Suppress("FunctionNaming")
+private fun ComposerDragHandle(
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onExpand: () -> Unit,
+    onCollapse: () -> Unit,
+) {
+    val description = stringResource(
+        if (expanded) R.string.composer_collapse_input else R.string.composer_expand_input,
+    )
+    val dragThreshold = with(LocalDensity.current) { DRAG_HANDLE_DRAG_THRESHOLD.toPx() }
+    val currentExpanded by rememberUpdatedState(expanded)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(LocalAragentDimensTokens.current.touchTarget)
+            .semantics { contentDescription = description }
+            .clickable(onClick = onToggle)
+            .pointerInput(Unit) {
+                var accumulated = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { accumulated = 0f },
+                    onDragEnd = { accumulated = 0f },
+                    onDragCancel = { accumulated = 0f },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        accumulated += dragAmount
+                        if (accumulated <= -dragThreshold && !currentExpanded) {
+                            onExpand()
+                            accumulated = 0f
+                        } else if (accumulated >= dragThreshold && currentExpanded) {
+                            onCollapse()
+                            accumulated = 0f
+                        }
+                    },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = DRAG_HANDLE_WIDTH, height = DRAG_HANDLE_HEIGHT)
+                .background(
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                    shape = RoundedCornerShape(DRAG_HANDLE_HEIGHT / 2),
+                ),
+        )
+    }
+}
+
+/** `+` import affordance: one menu item per available attachment source. */
+@Composable
+@Suppress("FunctionNaming")
+private fun ComposerImportMenu(
+    enabled: Boolean,
+    onAttachImage: (() -> Unit)?,
+    onAttachFile: (() -> Unit)?,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Box {
+        IconButton(
+            onClick = { menuOpen = true },
+            enabled = enabled,
+            modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+        ) {
+            Icon(
+                imageVector = AragentIcons.Outlined.Plus,
+                contentDescription = stringResource(R.string.attach),
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+            )
+        }
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+        ) {
+            if (onAttachImage != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.attach_image)) },
+                    onClick = {
+                        menuOpen = false
+                        onAttachImage()
+                    },
                 )
             }
-            if (!modelCaption.isNullOrBlank()) {
-                Text(
-                    text = modelCaption,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .padding(
-                            start = LocalAragentSpacingTokens.current.sm,
-                            bottom = LocalAragentSpacingTokens.current.xs,
-                        )
-                        .then(
-                            if (onModelCaptionClick != null) {
-                                Modifier.clickable { onModelCaptionClick() }
-                            } else {
-                                Modifier
-                            },
-                    )
+            if (onAttachFile != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.attach_file)) },
+                    onClick = {
+                        menuOpen = false
+                        onAttachFile()
+                    },
                 )
             }
         }
@@ -514,45 +684,35 @@ private fun ThinkingLevelChip(
     onSelect: (String?) -> Unit,
 ) {
     val effective = selected?.takeIf { it in levels } ?: levels.firstOrNull().orEmpty()
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(
-                start = LocalAragentSpacingTokens.current.sm,
-                top = LocalAragentSpacingTokens.current.xs,
-            ),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        FilterChip(
-            selected = true,
-            onClick = {
-                // Cycle off the raw selection (as /thinking does):
-                // unset/stale selection advances to the first level.
-                val next = if (levels.isEmpty()) {
-                    null
-                } else {
-                    levels[(levels.indexOf(selected) + 1).mod(levels.size)]
-                }
-                if (next != null) onSelect(next)
-            },
-            enabled = enabled && levels.size > 1,
-            label = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "${stringResource(R.string.thinking_level_label)}: $effective",
-                        style = MaterialTheme.typography.labelSmall.tnum,
-                        maxLines = 1,
-                    )
-                    Spacer(modifier = Modifier.size(LocalAragentSpacingTokens.current.xxs))
-                    Icon(
-                        imageVector = Icons.Outlined.KeyboardArrowDown,
-                        contentDescription = null,
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                    )
-                }
-            },
-        )
-    }
+    FilterChip(
+        selected = true,
+        onClick = {
+            // Cycle off the raw selection (as /thinking does):
+            // unset/stale selection advances to the first level.
+            val next = if (levels.isEmpty()) {
+                null
+            } else {
+                levels[(levels.indexOf(selected) + 1).mod(levels.size)]
+            }
+            if (next != null) onSelect(next)
+        },
+        enabled = enabled && levels.size > 1,
+        label = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "${stringResource(R.string.thinking_level_label)}: $effective",
+                    style = MaterialTheme.typography.labelSmall.tnum,
+                    maxLines = 1,
+                )
+                Spacer(modifier = Modifier.size(LocalAragentSpacingTokens.current.xxs))
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = null,
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                )
+            }
+        },
+    )
 }
 
 /** One queued prompt above the composer with a per-item remove ×. */

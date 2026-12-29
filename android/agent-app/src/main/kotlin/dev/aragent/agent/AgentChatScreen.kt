@@ -605,6 +605,25 @@ private fun ChatContent(
             }
         }
     }
+    val pickFile = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            attachScope.launch {
+                val picked = withContext(Dispatchers.IO) { readPickedImage(context, uri) }
+                if (picked != null) {
+                    val mime = picked.second.trim().lowercase()
+                    if (mime.startsWith("image/")) {
+                        viewModel.addPendingAttachment(picked.first, picked.second, picked.third)
+                    } else {
+                        viewModel.addPendingFile(picked.first, picked.second, picked.third)
+                    }
+                } else {
+                    viewModel.reportAttachmentError("could not read the selected file")
+                }
+            }
+        }
+    }
     val turnRows = remember(state.timeline, state.running, state.turnSummaries) {
         buildTimelineRows(state.timeline, state.running, state.turnSummaries)
     }
@@ -1561,6 +1580,26 @@ private fun ChatContent(
             } else {
                 null
             },
+            onAttachFileClick = if (state.connected && state.sessionId != null) {
+                {
+                    pickFile.launch(
+                        if (modelSupportsImages) {
+                            arrayOf(
+                                "image/png",
+                                "image/jpeg",
+                                "image/webp",
+                                "image/gif",
+                                "text/*",
+                                "application/json",
+                            )
+                        } else {
+                            arrayOf("text/*", "application/json")
+                        },
+                    )
+                }
+            } else {
+                null
+            },
             hasAttachments = state.pendingAttachments.isNotEmpty(),
             thinkingLevels = currentModelOption?.effectiveThinkingLevels() ?: emptyList(),
             thinkingLevel = state.thinkingLevel,
@@ -1600,9 +1639,9 @@ private fun ChatContent(
     }
 }
 
-/** Read a picked image off the main thread: display name and mime from
- *  the resolver, bytes bounded by the VM gate (a read failure surfaces
- *  through the same VM error path instead of vanishing). */
+/** Read a picked attachment (image or file) off the main thread: display
+ *  name and mime from the resolver, bytes bounded by the VM gate (a read
+ *  failure surfaces through the same VM error path instead of vanishing). */
 private fun readPickedImage(
     context: android.content.Context,
     uri: android.net.Uri,

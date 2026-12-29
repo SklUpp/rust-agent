@@ -23,6 +23,10 @@ import dev.aragent.core.json.longOrNull
 import dev.aragent.core.json.objectOrNull
 import dev.aragent.core.json.stringOrNull
 import dev.aragent.core.routerui.RouterUiState
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
+import java.nio.charset.StandardCharsets
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -656,6 +660,59 @@ class AgentChatViewModel(
     /** Stage one picked image (bytes already read by the caller on IO).
      *  Rejections surface as a clear VM error and stage nothing. */
     suspend fun addPendingAttachment(name: String, mime: String, bytes: ByteArray) {
+        stagePendingAttachment(
+            kind = "image",
+            noun = "image",
+            mimeError = {
+                if (mime.trim().lowercase() in SUPPORTED_IMAGE_MIMES) {
+                    null
+                } else {
+                    "unsupported image type '$mime': use PNG, JPEG, WebP or GIF"
+                }
+            },
+            name = name,
+            mime = mime,
+            bytes = bytes,
+        )
+    }
+
+    /** Stage one picked text document (bytes already read by the caller
+     *  on IO); mirrors [addPendingAttachment] with `kind = "file"`. */
+    suspend fun addPendingFile(name: String, mime: String, bytes: ByteArray) {
+        stagePendingAttachment(
+            kind = "file",
+            noun = "file",
+            mimeError = { cleanMime ->
+                if (cleanMime.startsWith("text/") || cleanMime == "application/json") {
+                    null
+                } else {
+                    "unsupported file type '$mime': use text/* or application/json"
+                }
+            },
+            name = name,
+            mime = mime,
+            bytes = bytes,
+        )
+    }
+
+    private fun isValidUtf8(bytes: ByteArray): Boolean = try {
+        StandardCharsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(bytes))
+        true
+    } catch (_: CharacterCodingException) {
+        false
+    }
+
+    private suspend fun stagePendingAttachment(
+        kind: String,
+        noun: String,
+        mimeError: (cleanMime: String) -> String?,
+        name: String,
+        mime: String,
+        bytes: ByteArray,
+    ) {
         val cleanMime = mime.trim().lowercase()
         val staged = bytes.size > STAGED_ATTACHMENT_THRESHOLD_BYTES
         val capBytes = if (staged) {
@@ -663,12 +720,13 @@ class AgentChatViewModel(
         } else {
             AttachmentLimitState.maxAttachmentBytes
         }
+        val mimeRejection = mimeError(cleanMime)
         val error = when {
-            cleanMime !in SUPPORTED_IMAGE_MIMES ->
-                "unsupported image type '$mime': use PNG, JPEG, WebP or GIF"
-            bytes.isEmpty() -> "selected image is empty"
+            mimeRejection != null -> mimeRejection
+            kind == "file" && !isValidUtf8(bytes) -> "selected file is not valid UTF-8 text"
+            bytes.isEmpty() -> "selected $noun is empty"
             bytes.size > capBytes ->
-                "image is ${bytes.size / 1024} KiB; the limit is ${capBytes / 1024} KiB per attachment"
+                "$noun is ${bytes.size / 1024} KiB; the limit is ${capBytes / 1024} KiB per attachment"
             _state.value.pendingAttachments.size >= AttachmentLimitState.maxAttachments ->
                 "at most ${AttachmentLimitState.maxAttachments} attachments per message"
             else -> null
@@ -694,7 +752,7 @@ class AgentChatViewModel(
             }
         }
         val attachment = UiAttachment(
-            kind = "image",
+            kind = kind,
             mime = cleanMime,
             name = name.trim().take(AttachmentLimitState.maxAttachmentNameChars),
             dataBase64 = dataBase64,
