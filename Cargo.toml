@@ -315,7 +315,7 @@ smallvec = { version = "1.15.1", features = ["serde", "write", "union", "const_n
 syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "default-themes", "regex-fancy", "yaml-load"] }
 tar = { version = "0.4", default-features = false }
 thiserror = "2"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "time", "sync", "fs", "io-util", "net", "process"] }
 tokio-util = { version = "0.7", features = ["full"] }
 toml = "1.1"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
