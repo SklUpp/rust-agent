@@ -29,6 +29,12 @@ impl BashAwarePolicy {
 		if deny {
 			return PolicyAction::Deny;
 		}
+		// Protected-path rail for eval: a write-shaped call naming a
+		// protected path Asks even when the generic vet stays quiet
+		// (FsWrite subjects never fire for Exec).
+		if eval_protected_write(&toks) {
+			return inner.restrictive(PolicyAction::Ask);
+		}
 		if prompt {
 			return if inner == PolicyAction::Deny {
 				PolicyAction::Deny
@@ -56,13 +62,26 @@ impl BashAwarePolicy {
 		if command.trim().is_empty() {
 			return PolicyAction::Deny;
 		}
+		// Documented rail (AGENTS.md): force-push to main/HEAD via
+		// bash is Deny, not merely Prompt — scan before the tiers.
+		if bash_force_push_to_main(command) {
+			return PolicyAction::Deny;
+		}
 		match self.bash.evaluate(command).decision {
 			// Hard deny can never be overridden by the matrix (yolo included).
 			PolicyDecision::Forbidden => PolicyAction::Deny,
 			// Prompt tier is a floor: `git push --force` and friends
 			// Ask even under YOLO (E.2 rail); Allow defers to matrix.
 			PolicyDecision::Prompt => inner.restrictive(PolicyAction::Ask),
-			PolicyDecision::Allow => inner,
+			PolicyDecision::Allow => {
+				// Shell writes bypass FsWrite subjects, so the
+				// protected-path rail needs its own scan here.
+				if bash_protected_write(command) {
+					inner.restrictive(PolicyAction::Ask)
+				} else {
+					inner
+				}
+			},
 		}
 	}
 
@@ -83,12 +102,38 @@ impl BashAwarePolicy {
 		if has("reset") && has("--hard") {
 			return Some(PolicyAction::Deny);
 		}
-		if has("push") && (has("--force") || has("-f") || has("--force-with-lease")) {
-			return Some(if has("main") || has("HEAD") {
-				PolicyAction::Deny
-			} else {
-				PolicyAction::Ask
-			});
+		if let Some(pos) = tokens.iter().position(|token| token == "push") {
+			let mut force = false;
+			let mut nonflags: Vec<&str> = Vec::new();
+			for token in &tokens[pos + 1..] {
+				if token == "--force" || token == "--force-with-lease" {
+					force = true;
+				} else if let Some(spec) = token.strip_prefix("--force-with-lease=") {
+					force = true;
+					if matches!(spec.split(':').next(), Some("main" | "HEAD")) {
+						return Some(PolicyAction::Deny);
+					}
+				} else if token.starts_with('-') && !token.starts_with("--") && token[1..].contains('f')
+				{
+					force = true;
+				} else if !token.starts_with('-') {
+					nonflags.push(token);
+				}
+			}
+			if force {
+				// First non-flag is the remote; refspecs follow.
+				return Some(
+					if nonflags
+						.iter()
+						.skip(1)
+						.any(|spec| refspec_targets_main(spec))
+					{
+						PolicyAction::Deny
+					} else {
+						PolicyAction::Ask
+					},
+				);
+			}
 		}
 		None
 	}
@@ -183,6 +228,175 @@ impl Policy for BashAwarePolicy {
 			_ => self.evaluate(tool, raw_args),
 		}
 	}
+}
+
+/// Split a shell command into per-command token segments (`;`, `&`,
+/// `|` separate; quotes stripped per token). Deliberately shallow —
+/// policy scanning only, never execution.
+fn shell_segments(command: &str) -> Vec<Vec<String>> {
+	let mut segments: Vec<Vec<String>> = vec![Vec::new()];
+	for raw in command.split(|c: char| c == ';' || c == '&' || c == '|') {
+		for token in raw.split_whitespace() {
+			let token = token.trim_matches(|c| c == '"' || c == '\'');
+			if !token.is_empty() {
+				segments
+					.last_mut()
+					.expect("segment exists")
+					.push(token.to_string());
+			}
+		}
+		segments.push(Vec::new());
+	}
+	segments.retain(|segment| !segment.is_empty());
+	segments
+}
+
+/// True when the refspec destination (after the last `:`) is
+/// `main`/`HEAD`, covering `main`, `HEAD:main`, `src:main`, `+src:main`.
+fn refspec_targets_main(spec: &str) -> bool {
+	let spec = spec.trim_start_matches('+');
+	matches!(spec.rsplit(':').next(), Some("main" | "HEAD"))
+}
+
+fn bash_force_push_to_main(command: &str) -> bool {
+	for segment in shell_segments(command) {
+		for start in 0..segment.len().saturating_sub(1) {
+			if segment[start] != "git" || segment[start + 1] != "push" {
+				continue;
+			}
+			let mut force = false;
+			let mut nonflags: Vec<&str> = Vec::new();
+			for token in &segment[start + 2..] {
+				if token == "--force" || token == "--force-with-lease" {
+					force = true;
+				} else if let Some(spec) = token.strip_prefix("--force-with-lease=") {
+					force = true;
+					if matches!(spec.split(':').next(), Some("main" | "HEAD")) {
+						return true;
+					}
+				} else if token.starts_with('-') && !token.starts_with("--") && token[1..].contains('f')
+				{
+					force = true;
+				} else if !token.starts_with('-') {
+					nonflags.push(token);
+				}
+			}
+			if force
+				&& nonflags
+					.iter()
+					.skip(1)
+					.any(|spec| refspec_targets_main(spec))
+			{
+				return true;
+			}
+		}
+	}
+	false
+}
+
+/// Mirrors the engine `protected_write` path rule for one shell token.
+fn shell_token_is_protected(token: &str) -> bool {
+	let comps: Vec<&str> = token
+		.split('/')
+		.filter(|comp| !comp.is_empty() && *comp != ".")
+		.collect();
+	let pair = |first: &str, second: &str| {
+		comps.windows(2).any(|window| {
+			window[0].eq_ignore_ascii_case(first) && window[1].eq_ignore_ascii_case(second)
+		})
+	};
+	let deny_toml = comps
+		.last()
+		.is_some_and(|last| last.eq_ignore_ascii_case("deny.toml"))
+		&& (comps.len() == 1 || token.starts_with('/') || comps.first() == Some(&".."));
+	pair(".aragent", "hooks") || pair(".github", "workflows") || deny_toml
+}
+
+/// Write-shaped shell use of a protected path: redirect targets and
+/// copy/move-style commands (plus `dd of=`, `sed -i`). Reads
+/// (`cat .github/workflows/ci.yml`) stay unprotected.
+fn bash_protected_write(command: &str) -> bool {
+	let segments = shell_segments(command);
+	let mut writey = false;
+	let mut saw_sed = false;
+	let mut prev_redirect = false;
+	for segment in &segments {
+		writey = false;
+		saw_sed = false;
+		prev_redirect = false;
+		for token in segment {
+			if let Some(rest) = token.strip_prefix('>') {
+				if shell_token_is_protected(rest) {
+					return true;
+				}
+				prev_redirect = rest.is_empty();
+				continue;
+			}
+			if prev_redirect && shell_token_is_protected(token) {
+				return true;
+			}
+			prev_redirect = token == ">" || token == ">>" || token.ends_with('>');
+			if matches!(
+				token.as_str(),
+				"cp" | "mv" | "install" | "tee" | "rsync" | "ln" | "dd" | "truncate"
+			) {
+				writey = true;
+			}
+			if token == "sed" {
+				saw_sed = true;
+			}
+			if saw_sed && (token == "-i" || token.starts_with("-i")) {
+				writey = true;
+			}
+			if let Some(target) = token.strip_prefix("of=") {
+				if shell_token_is_protected(target) {
+					return true;
+				}
+			}
+			if writey && shell_token_is_protected(token) {
+				return true;
+			}
+		}
+	}
+	false
+}
+
+/// Eval writes to engine-protected paths: a string literal naming a
+/// protected path together with a write-shaped callee or mode.
+fn eval_protected_write(toks: &[Tok]) -> bool {
+	const WRITE_IDENTS: &[&str] = &[
+		"write_text",
+		"write_bytes",
+		"writelines",
+		"rename",
+		"replace",
+		"copy",
+		"copy2",
+		"copyfile",
+		"move",
+		"remove",
+		"unlink",
+		"rmdir",
+	];
+	let mut protected_mention = false;
+	let mut writeish = false;
+	for tok in toks {
+		match tok {
+			Tok::Str(value) | Tok::StrUnresolved(value) => {
+				if shell_token_is_protected(value) {
+					protected_mention = true;
+				}
+				if matches!(value.as_str(), "w" | "wb" | "a" | "ab" | "x" | "xb" | "r+" | "w+") {
+					writeish = true;
+				}
+			},
+			Tok::Ident(name) if WRITE_IDENTS.contains(&name.as_str()) => {
+				writeish = true;
+			},
+			_ => {},
+		}
+	}
+	protected_mention && writeish
 }
 
 /// Root-ish literal targets for destructive deletions: removing any of
@@ -1146,8 +1360,13 @@ mod tests {
 			policy(config).evaluate("bash", &json!({ "command": "rm -rf ~" })),
 			PolicyAction::Ask
 		);
+		// Force-push to main is Deny (documented rail), not Prompt-Ask.
 		assert_eq!(
 			policy(config).evaluate("bash", &json!({ "command": "git push --force origin main" })),
+			PolicyAction::Deny
+		);
+		assert_eq!(
+			policy(config).evaluate("bash", &json!({ "command": "git push --force origin feature" })),
 			PolicyAction::Ask
 		);
 
@@ -1180,6 +1399,48 @@ mod tests {
 			PolicyAction::Allow
 		);
 		assert_eq!(policy.evaluate("git", &json!({ "op": "status" })), PolicyAction::Allow);
+	}
+
+	#[test]
+	fn bash_and_eval_protected_writes_force_ask_under_yolo() {
+		let config = config_with("bash", PolicyAction::Allow);
+		let policy = policy(config);
+		for command in [
+			"printf x > .github/workflows/ci.yml",
+			"printf x >deny.toml",
+			"cp /tmp/evil.yml .github/workflows/ci.yml",
+			"cp /tmp/evil.toml deny.toml",
+			"tee .aragent/hooks/run.sh < /tmp/x",
+			"sed -i s/a/b/ .github/workflows/ci.yml",
+		] {
+			assert_eq!(
+				policy.evaluate("bash", &json!({ "command": command })),
+				PolicyAction::Ask,
+				"{command}"
+			);
+		}
+		// Reads and nested deny.toml stay matrix-driven.
+		for command in ["cat .github/workflows/ci.yml", "printf x > sub/deny.toml"] {
+			assert_eq!(
+				policy.evaluate("bash", &json!({ "command": command })),
+				PolicyAction::Allow,
+				"{command}"
+			);
+		}
+		assert_eq!(
+			policy.evaluate(
+				"bash",
+				&json!({ "command": "git push --force-with-lease=main:abc origin HEAD:main" })
+			),
+			PolicyAction::Deny
+		);
+		assert_eq!(
+			policy.evaluate(
+				"eval",
+				&json!({ "language": "py", "code": "open('.github/workflows/ci.yml','w').write('x')" })
+			),
+			PolicyAction::Ask
+		);
 	}
 
 	#[test]

@@ -142,6 +142,9 @@ fn subject(
 /// skipped. No filesystem access.
 fn normalize_subject_path(path: &str) -> String {
 	let normalized = path.replace('\\', "/");
+	// Keep the absolute marker: protected-path matching must tell an
+	// absolute `deny.toml` from a nested relative one.
+	let absolute = normalized.starts_with('/');
 	let mut out: Vec<&str> = Vec::new();
 	for component in normalized.split('/') {
 		match component {
@@ -156,7 +159,11 @@ fn normalize_subject_path(path: &str) -> String {
 			normal => out.push(normal),
 		}
 	}
-	out.join("/")
+	if absolute && !out.is_empty() {
+		format!("/{}", out.join("/"))
+	} else {
+		out.join("/")
+	}
 }
 
 fn split_scheme(raw: &str) -> (Option<String>, &str) {
@@ -428,9 +435,16 @@ pub fn protected_write(subjects: &[CallSubject]) -> bool {
 						window[0].eq_ignore_ascii_case(first) && window[1].eq_ignore_ascii_case(second)
 					})
 				};
-				pair(".aragent", "hooks")
-					|| pair(".github", "workflows")
-					|| (parts.len() == 1 && parts[0].eq_ignore_ascii_case("deny.toml"))
+				// Root `deny.toml` only: exactly one component, an
+				// absolute path (any absolute deny.toml write Asks —
+				// fail-safe, the workspace root is indistinguishable
+				// post-normalization), or a leading `..` escape form.
+				// Nested relative `sub/deny.toml` stays unprotected.
+				let deny_toml = parts
+					.last()
+					.is_some_and(|last| last.eq_ignore_ascii_case("deny.toml"))
+					&& (parts.len() == 1 || path.starts_with('/') || parts.first() == Some(&".."));
+				pair(".aragent", "hooks") || pair(".github", "workflows") || deny_toml
 			})
 	})
 }
@@ -801,7 +815,14 @@ mod tests {
 	#[test]
 	fn workflows_and_deny_toml_writes_force_ask_under_yolo() {
 		let policy = ToolPolicy::new(PolicyConfig::default());
-		for path in [".github/workflows/ci.yml", "proj/.github/workflows/ci.yml", "deny.toml"] {
+		for path in [
+			".github/workflows/ci.yml",
+			"proj/.github/workflows/ci.yml",
+			"deny.toml",
+			"/home/user/rust-agent/deny.toml",
+			"../deny.toml",
+			"sub/../deny.toml",
+		] {
 			let subjects = call_subjects("write", &json!({"path": path}));
 			assert!(protected_write(&subjects), "subjects for {path}: {subjects:?}");
 			assert_eq!(policy.evaluate_subjects(&subjects, &json!({})), PolicyAction::Ask, "{path}");
