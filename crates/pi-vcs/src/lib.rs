@@ -143,6 +143,15 @@ impl Repo {
 	pub const fn as_git(&self) -> &Arc<git::GitRepo> {
 		&self.0
 	}
+
+	/// Releases the retained shared gitoxide handle (audit A17).
+	/// Thread-local clones already handed out stay valid until dropped;
+	/// the next operation transparently reopens. Hosts that serialize
+	/// operations (AndroidGitPort's per-repo lock) call this between
+	/// operations to bound retained pack-index/config memory.
+	pub fn release_gix_handle(&self) {
+		self.0.release_gix();
+	}
 }
 
 /// Detect the repository containing `dir`.

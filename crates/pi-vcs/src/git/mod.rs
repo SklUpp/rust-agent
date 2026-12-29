@@ -18,7 +18,7 @@ mod read;
 use std::{
 	ffi::OsStr,
 	path::{Path, PathBuf},
-	sync::OnceLock,
+	sync::Mutex,
 };
 
 pub use cli::{COMMAND_TIMEOUT, NETWORK_TIMEOUT, OUTPUT_LIMIT_BYTES, SYNC_TIMEOUT, clone};
@@ -48,7 +48,10 @@ pub struct GitRepo {
 	/// Lazily opened gitoxide repository. `None` until an operation needs
 	/// object database, index, or config access. Never populated for reftable
 	/// repositories (operations route through the CLI fallback instead).
-	pub(crate) gix: OnceLock<gix::ThreadSafeRepository>,
+	/// Behind a mutex (audit A17) so hosts can release the retained
+	/// handle between serialized operations; `OnceLock` could not be
+	/// taken through `Arc`.
+	pub(crate) gix: Mutex<Option<gix::ThreadSafeRepository>>,
 }
 
 impl std::fmt::Debug for GitRepo {
@@ -82,7 +85,7 @@ impl GitRepo {
 			return Ok(None);
 		};
 		let git_bin = resolve_git_bin(git_bin)?;
-		Ok(Some(Self { info, git_bin, gix: OnceLock::new() }))
+		Ok(Some(Self { info, git_bin, gix: Mutex::new(None) }))
 	}
 
 	/// Like [`GitRepo::discover`], but errors with [`Error::NotARepository`]

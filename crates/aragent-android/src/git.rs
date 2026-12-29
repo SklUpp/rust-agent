@@ -41,14 +41,11 @@ struct Inner {
 	/// `PI_GIT_BIN` is not (pi-vcs resolves `PI_GIT_BIN` itself).
 	git_bin: Option<PathBuf>,
 	/// Discovered repository, cached once found. A miss is re-probed on each
-	/// call so a later `git init` in the workspace is picked up.
-	/// (Audit A17, corrected on review: pi-vcs `GitRepo` lazily retains
-	/// a `gix::ThreadSafeRepository` handle for its lifetime once an
-	/// object operation opens it — that retained size is per-handle
-	/// and unbounded here; the only bound is the bridge workspace
-	/// cache count (2 LOW / 4 HIGH ports), and open sessions can
-	/// outlive cache eviction. A reopen/LRU budget would need a
-	/// pi-vcs-level API; tracked as follow-up, not claimed solved.)
+	/// call so a later `git init` in the workspace is picked up. The
+	/// pi-vcs discovery handle stays cached, but `run_blocking` releases
+	/// its retained gitoxide handle after every operation (audit A17):
+	/// between operations this port retains only discovery paths, and
+	/// pack indexes/config snapshots are reopened on demand.
 	repo:    OnceLock<Repo>,
 	/// Wave 2 (audit A11): serializes every repository operation for
 	/// this workspace root. Concurrent tool calls share one port (and
@@ -119,9 +116,18 @@ impl AndroidGitPort {
 		let port = self.clone();
 		// Wave 2 (A11): the per-repo lock is taken inside the blocking
 		// task so every GitPort call funnels through it exactly once.
-		tokio::task::spawn_blocking(move || port.with_op_lock(|| task(port.clone())))
-			.await
-			.map_err(|_| ApiError::internal("git worker task failed"))?
+		// Audit A17: still under that lock (so no same-port operation can
+		// be mid-flight), release the retained gitoxide handle after the
+		// operation; the next call reopens transparently.
+		tokio::task::spawn_blocking(move || {
+			let result = port.with_op_lock(|| task(port.clone()));
+			if let Some(repo) = port.inner.repo.get() {
+				repo.release_gix_handle();
+			}
+			result
+		})
+		.await
+		.map_err(|_| ApiError::internal("git worker task failed"))?
 	}
 
 	fn repo_info_sync(&self) -> Result<Option<RepoInfo>> {

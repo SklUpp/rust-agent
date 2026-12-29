@@ -26,16 +26,38 @@ impl GitRepo {
 				operation: "open reftable repository in-process".to_string(),
 			});
 		}
-		if let Some(repo) = self.gix.get() {
-			return Ok(repo.to_thread_local());
+		{
+			let cached = self
+				.gix
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			if let Some(repo) = cached.as_ref() {
+				return Ok(repo.to_thread_local());
+			}
 		}
 		let opened = open_options()
 			.open(self.root())
 			.map_err(|err| Error::backend("git open", err))?
 			.into_sync();
-		// A concurrent open may have won the race; either handle is equivalent.
-		let repo = self.gix.get_or_init(move || opened);
+		let mut cached = self
+			.gix
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		let repo = cached.get_or_insert(opened);
 		Ok(repo.to_thread_local())
+	}
+
+	/// Drops the retained shared handle (audit A17). Thread-local clones
+	/// already handed out stay valid until dropped; the shared store
+	/// (pack indexes, refs buffer, config/index snapshots) is freed once
+	/// the last clone drops. The next [`Self::gix`] call transparently
+	/// reopens — the same cost profile as [`Self::gix_fresh`].
+	pub(crate) fn release_gix(&self) {
+		let mut cached = self
+			.gix
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		*cached = None;
 	}
 
 	/// Freshly opened gitoxide repository, bypassing the cached handle.
