@@ -79,18 +79,30 @@ jobs:
               - '.github/scripts/**'
               - '.github/versions.env'
               - '.github/workflows/android-apk.yml'
-      - name: Force all areas on manual dispatch
+      - name: "Decide areas (fail-safe: empty filter output runs all)"
         id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          FILTER_RUST: ${{ steps.filter.outputs.rust }}
+          FILTER_KOTLIN: ${{ steps.filter.outputs.kotlin }}
+          FILTER_GO: ${{ steps.filter.outputs.go }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
             echo "kotlin=true" >> "$GITHUB_OUTPUT"
             echo "go=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "rust=${{ steps.filter.outputs.rust }}" >> "$GITHUB_OUTPUT"
-            echo "kotlin=${{ steps.filter.outputs.kotlin }}" >> "$GITHUB_OUTPUT"
-            echo "go=${{ steps.filter.outputs.go }}" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          for area in rust kotlin go; do
+            var="FILTER_$(echo "$area" | tr '[:lower:]' '[:upper:]')"
+            value="${!var:-}"
+            if [ -z "$value" ]; then
+              echo "::warning::paths-filter returned no output for '$area'; failing safe to true (run all tests)"
+              value=true
+            fi
+            echo "$area=$value" >> "$GITHUB_OUTPUT"
+            echo "$area=$value" >> "$GITHUB_STEP_SUMMARY"
+          done
 
   rust-host-tests:
     name: Rust host tests (${{ matrix.leg }})
