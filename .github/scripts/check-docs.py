@@ -299,7 +299,9 @@ def tracked_root_markdown() -> list[Path]:
 
 def check_root_markdown() -> None:
     for path in tracked_root_markdown():
-        if path.name == "README.md":
+        # Repo-root contract files for agent self-development (plan
+        # block E.3): README.md, PLAN.md and AGENTS.md live at root.
+        if path.name in {"README.md", "PLAN.md", "AGENTS.md"}:
             continue
         errors.append(
             f"{rel(path)}: root markdown outside docs/ is not allowed "
