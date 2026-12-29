@@ -11,6 +11,7 @@ mod harness;
 mod hooks;
 mod resolver;
 mod ttsr;
+mod turn_host;
 mod turn_loop_core;
 mod validation;
 mod xd_dispatch;
@@ -1058,1340 +1059,149 @@ async fn ast_edit_resolve_d7_stale_batch_writes_zero_files() {
 }
 
 #[tokio::test]
-async fn steer_skips_remaining_tools_in_batch() {
-	struct AskFirstThinkPolicy;
-	impl Policy for AskFirstThinkPolicy {
-		fn evaluate(&self, tool: &str, args: &Value) -> PolicyAction {
-			if tool == "think" && args.get("thoughts").and_then(Value::as_str) == Some("first") {
-				PolicyAction::Ask
-			} else {
-				PolicyAction::Allow
-			}
-		}
-	}
-	struct GatedApproval {
-		entered: Arc<AtomicBool>,
-		release: Arc<tokio::sync::Notify>,
-	}
-	#[async_trait::async_trait]
-	impl ApprovalPort for GatedApproval {
-		async fn request(&self, _prompt: ApprovalPrompt, _cancel: CancelSignal) -> ApprovalDecision {
-			self.entered.store(true, Ordering::SeqCst);
-			self.release.notified().await;
-			ApprovalDecision::Allow
-		}
-
-		fn respond(&self, _request_id: &str, _allow: bool) -> Result<()> {
-			Ok(())
-		}
-
-		fn set_foreground(&self, _active: bool) {}
-	}
+async fn empty_stop_retries_then_terminal_failure_and_next_prompt_is_not_blocked() {
 	let sink_events = Arc::new(Mutex::new(Vec::new()));
 	let requests = Arc::new(Mutex::new(Vec::new()));
-	let mut responses = std::collections::VecDeque::new();
-	responses.push_back(ModelResponse {
+	let empty = || ModelResponse {
 		text:          String::new(),
-		tool_calls:    vec![
-			ToolCall {
-				id:        "c1".to_string(),
-				name:      "think".to_string(),
-				arguments: json!({"thoughts": "first"}),
-			},
-			ToolCall {
-				id:        "c2".to_string(),
-				name:      "think".to_string(),
-				arguments: json!({"thoughts": "second"}),
-			},
-		],
-		reasoning:     String::new(),
-		usage:         None,
-		finish_reason: Some("stop".to_string()),
-	});
-	responses.push_back(ModelResponse {
-		text:          "after steer".to_string(),
 		tool_calls:    Vec::new(),
 		reasoning:     String::new(),
 		usage:         None,
-		finish_reason: Some("stop".to_string()),
-	});
-	let entered = Arc::new(AtomicBool::new(false));
-	let release = Arc::new(tokio::sync::Notify::new());
-	let store = Arc::new(MemorySessionLog::default());
-	let host = AppHost::new(
-		store.clone(),
-		Arc::new(ScriptedModel {
-			responses: Mutex::new(responses),
-			requests:  Arc::clone(&requests),
-			recorded:  Arc::new(Mutex::new(Vec::new())),
-			script:    Mutex::new(std::collections::VecDeque::new()),
-		}),
-		Arc::new(MemoryWorkspace::default()),
-		Arc::new(MemoryShell),
-		Arc::new(MemoryFileSearch::default()),
-		Arc::new(AskFirstThinkPolicy),
-		Arc::new(GatedApproval { entered: Arc::clone(&entered), release: Arc::clone(&release) }),
-		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
-		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
-	);
-	let created = host
-		.execute("session.create", json!({}))
-		.await
-		.expect("create session");
-	let session_id = created["session"]["header"]["session_id"]
-		.as_str()
-		.expect("session id")
-		.to_string();
-	host
-		.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
-		)
-		.await
-		.expect("prompt");
-	for _ in 0..200 {
-		if entered.load(Ordering::SeqCst) {
-			break;
-		}
-		tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-	}
-	assert!(entered.load(Ordering::SeqCst), "approval for first tool reached");
-	host
-		.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p2", "text": "steer now", "model": "m"}),
-		)
-		.await
-		.expect("steer accepted");
-	release.notify_one();
-	wait_for_completed(&sink_events, 1).await;
-	let events = stored_events(&store, &session_id);
-	let results: Vec<&ToolResultData> = events
-		.iter()
-		.filter_map(|event| match &event.kind {
-			EventKind::ToolResult { data, .. } => Some(data),
-			_ => None,
-		})
-		.collect();
-	assert_eq!(results.len(), 2, "both calls journaled: {events:?}");
-	assert!(results[0].ok, "first tool ran: {results:?}");
-	assert!(!results[1].ok, "second tool skipped");
-	assert!(
-		results[1].content.is_none(),
-		"skip leaves content empty so tool_result_text does not duplicate: {:?}",
-		results[1].content
-	);
-	assert!(
-		results[1]
-			.error
-			.as_ref()
-			.is_some_and(|error| error.message.contains("new user message")),
-		"skip error notes the steer: {:?}",
-		results[1].error
-	);
-	assert_eq!(requests.lock().expect("requests").len(), 2, "steer absorbed at loop top");
-	host.shutdown().await;
-}
-
-#[tokio::test]
-async fn cancel_after_bash_completes_keeps_real_result() {
-	struct GatedShell {
-		entered: Arc<AtomicBool>,
-		release: Arc<tokio::sync::Notify>,
-	}
-	#[async_trait::async_trait]
-	impl Shell for GatedShell {
-		async fn exec(
-			&self,
-			_command: &str,
-			_timeout: Option<Duration>,
-			_cancel: CancelSignal,
-		) -> Result<ShellOutput> {
-			self.entered.store(true, Ordering::SeqCst);
-			self.release.notified().await;
-			Ok(ShellOutput {
-				stdout:    "done-output".to_string(),
-				stderr:    String::new(),
-				exit_code: Some(0),
-				truncated: false,
-				timed_out: false,
-				cancelled: false,
-			})
-		}
-	}
-	let sink_events = Arc::new(Mutex::new(Vec::new()));
-	let requests = Arc::new(Mutex::new(Vec::new()));
-	let mut responses = std::collections::VecDeque::new();
-	responses.push_back(ModelResponse {
-		text:          String::new(),
-		tool_calls:    vec![ToolCall {
-			id:        "c1".to_string(),
-			name:      "bash".to_string(),
-			arguments: json!({"command": "echo hi"}),
-		}],
-		reasoning:     String::new(),
-		usage:         None,
-		finish_reason: Some("stop".to_string()),
-	});
-	let entered = Arc::new(AtomicBool::new(false));
-	let release = Arc::new(tokio::sync::Notify::new());
-	let store = Arc::new(MemorySessionLog::default());
-	let host = AppHost::new(
-		store.clone(),
-		Arc::new(ScriptedModel {
-			responses: Mutex::new(responses),
-			requests:  Arc::clone(&requests),
-			recorded:  Arc::new(Mutex::new(Vec::new())),
-			script:    Mutex::new(std::collections::VecDeque::new()),
-		}),
-		Arc::new(MemoryWorkspace::default()),
-		Arc::new(GatedShell { entered: Arc::clone(&entered), release: Arc::clone(&release) }),
-		Arc::new(MemoryFileSearch::default()),
-		Arc::new(AllowPolicy),
-		Arc::new(AllowApproval),
-		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
-		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
-	);
-	let created = host
-		.execute("session.create", json!({}))
-		.await
-		.expect("create session");
-	let session_id = created["session"]["header"]["session_id"]
-		.as_str()
-		.expect("session id")
-		.to_string();
-	host
-		.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
-		)
-		.await
-		.expect("prompt");
-	for _ in 0..200 {
-		if entered.load(Ordering::SeqCst) {
-			break;
-		}
-		tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-	}
-	assert!(entered.load(Ordering::SeqCst), "bash reached the gated shell");
-	host
-		.execute("turn.cancel", json!({"session_id": session_id}))
-		.await
-		.expect("cancel");
-	release.notify_one();
-	wait_for_terminal(&sink_events, 1).await;
-	let events = stored_events(&store, &session_id);
-	let result = events.iter().find_map(|event| match &event.kind {
-		EventKind::ToolResult { data, .. } => Some(data),
-		_ => None,
-	});
-	let result = result.expect("tool result journaled");
-	assert!(result.ok, "completed bash keeps its real result: {result:?}");
-	assert!(
-		result
-			.content
-			.as_deref()
-			.is_some_and(|text| text.contains("done-output")),
-		"real output journaled: {:?}",
-		result.content
-	);
-	let finished = events.iter().find_map(|event| match &event.kind {
-		EventKind::TurnFinished { data, .. } => Some(data),
-		_ => None,
-	});
-	assert_eq!(finished.expect("finished").status, TurnStatus::Cancelled);
-	host.shutdown().await;
-}
-
-#[tokio::test]
-async fn unavailable_ask_aborts_turn_and_skips_remaining_tools() {
-	let sink_events = Arc::new(Mutex::new(Vec::new()));
-	let requests = Arc::new(Mutex::new(Vec::new()));
-	let mut responses = std::collections::VecDeque::new();
-	responses.push_back(ModelResponse {
-		text: String::new(),
-		tool_calls: vec![
-			ToolCall {
-				id: "c1".to_string(),
-				name: "ask".to_string(),
-				arguments: json!({"questions": [{"id": "q1", "question": "Pick?", "options": [{"label": "A"}, {"label": "B"}]}]}),
-			},
-			ToolCall {
-				id: "c2".to_string(),
-				name: "think".to_string(),
-				arguments: json!({"thoughts": "later"}),
-			},
-		],
-		reasoning: String::new(),
-		usage: None,
-		finish_reason: Some("stop".to_string()),
-	});
-	let store = Arc::new(MemorySessionLog::default());
-	let host = AppHost::new(
-		store.clone(),
-		Arc::new(ScriptedModel {
-			responses: Mutex::new(responses),
-			requests:  Arc::clone(&requests),
-			recorded:  Arc::new(Mutex::new(Vec::new())),
-			script:    Mutex::new(std::collections::VecDeque::new()),
-		}),
-		Arc::new(MemoryWorkspace::default()),
-		Arc::new(MemoryShell),
-		Arc::new(MemoryFileSearch::default()),
-		Arc::new(AllowPolicy),
-		Arc::new(AllowApproval),
-		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
-		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
-	);
-	let created = host
-		.execute("session.create", json!({}))
-		.await
-		.expect("create session");
-	let session_id = created["session"]["header"]["session_id"]
-		.as_str()
-		.expect("session id")
-		.to_string();
-	host
-		.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
-		)
-		.await
-		.expect("prompt");
-	wait_for_terminal(&sink_events, 1).await;
-	assert_eq!(requests.lock().expect("requests").len(), 1, "ask abort ends the turn");
-	let events = stored_events(&store, &session_id);
-	let results: Vec<&ToolResultData> = events
-		.iter()
-		.filter_map(|event| match &event.kind {
-			EventKind::ToolResult { data, .. } => Some(data),
-			_ => None,
-		})
-		.collect();
-	assert_eq!(results.len(), 2, "both calls journaled: {events:?}");
-	assert!(!results[0].ok, "ask cancelled");
-	assert!(!results[1].ok, "remaining tool not executed after ask abort");
-	assert_eq!(
-		results[1].error.as_ref().expect("second error").code,
-		ErrorCode::Cancelled,
-		"second tool cancelled-filled: {results:?}"
-	);
-	let finished = events.iter().find_map(|event| match &event.kind {
-		EventKind::TurnFinished { data, .. } => Some(data),
-		_ => None,
-	});
-	assert_eq!(finished.expect("finished").status, TurnStatus::Cancelled);
-	host.shutdown().await;
-}
-
-#[tokio::test]
-async fn prompt_during_turn_steers_into_same_turn() {
-	struct GatedFirstModel {
-		release:  Arc<tokio::sync::Notify>,
-		calls:    Arc<Mutex<usize>>,
-		requests: Arc<Mutex<Vec<Vec<Message>>>>,
-	}
-	#[async_trait::async_trait]
-	impl ModelGateway for GatedFirstModel {
-		async fn stream(
-			&self,
-			request: ModelRequest,
-			_cancel: CancelSignal,
-			_on_delta: DeltaCallback,
-		) -> Result<ModelResponse> {
-			let call = {
-				let mut calls = self.calls.lock().expect("calls");
-				let call = *calls;
-				*calls += 1;
-				call
-			};
-			self
-				.requests
-				.lock()
-				.expect("requests")
-				.push(request.materialized_messages());
-			if call == 0 {
-				self.release.notified().await;
-			}
-			Ok(ModelResponse {
-				text:          if call == 0 {
-					"one".to_string()
-				} else {
-					"ok".to_string()
-				},
-				tool_calls:    Vec::new(),
-				reasoning:     String::new(),
-				usage:         None,
-				finish_reason: Some("stop".to_string()),
-			})
-		}
-
-		async fn list_models(&self) -> Result<Vec<ModelInfo>> {
-			Ok(Vec::new())
-		}
-	}
-	let sink_events = Arc::new(Mutex::new(Vec::new()));
-	let requests = Arc::new(Mutex::new(Vec::new()));
-	let release = Arc::new(tokio::sync::Notify::new());
-	let store = Arc::new(MemorySessionLog::default());
-	let store_dyn: Arc<dyn SessionLog> = store.clone();
-	let host = AppHost::new(
-		store_dyn,
-		Arc::new(GatedFirstModel {
-			release:  Arc::clone(&release),
-			calls:    Arc::new(Mutex::new(0)),
-			requests: Arc::clone(&requests),
-		}),
-		Arc::new(MemoryWorkspace::default()),
-		Arc::new(MemoryShell),
-		Arc::new(MemoryFileSearch::default()),
-		Arc::new(AllowPolicy),
-		Arc::new(AllowApproval),
-		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
-		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
-	);
-	let created = host
-		.execute("session.create", json!({}))
-		.await
-		.expect("create session");
-	let session_id = created["session"]["header"]["session_id"]
-		.as_str()
-		.expect("session id")
-		.to_string();
-	let first = host
-		.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "first", "model": "m"}),
-		)
-		.await
-		.expect("first prompt");
-	let running_turn_id = first["turn_id"]
-		.as_str()
-		.expect("first turn_id")
-		.to_string();
-	// Deterministic gate: wait until model call 0 has been recorded
-	// (it then blocks on the release notify, storing the permit).
-	let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-	while requests.lock().expect("requests").is_empty() {
-		assert!(std::time::Instant::now() < deadline, "first model call did not start");
-		tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-	}
-	// Second prompt while the first model call is gated: accepted
-	// immediately as a steer into the running turn.
-	let steer = host
-		.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
-		)
-		.await
-		.expect("steer prompt accepted");
-	assert_eq!(
-		steer["turn_id"].as_str(),
-		Some(running_turn_id.as_str()),
-		"steer replies with the running turn id: {steer}"
-	);
-	// Duplicate of the queued steer resolves idempotently.
-	host
-		.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
-		)
-		.await
-		.expect("duplicate steer prompt accepted");
-	assert_eq!(
-		requests.lock().expect("requests").len(),
-		1,
-		"steer must not start a parallel model call"
-	);
-	release.notify_one();
-	wait_for_completed(&sink_events, 1).await;
-	let recorded = requests.lock().expect("requests");
-	assert_eq!(recorded.len(), 2, "steer absorbed into exactly one extra model call");
-	assert!(
-		format!("{:?}", recorded[1]).contains("second"),
-		"second model call sees steer text: {:?}",
-		recorded[1]
-	);
-	assert!(
-		format!("{:?}", recorded[1]).contains("one"),
-		"second model call sees first answer: {:?}",
-		recorded[1]
-	);
-	drop(recorded);
-	// One turn total: both user messages journaled under the running
-	// turn id, exactly one turn.finished. Duplicate after absorption
-	// resolves to the same journaled steer (no re-journal).
-	host
-		.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
-		)
-		.await
-		.expect("post-absorption duplicate accepted");
-	let events = stored_events(&store, &session_id);
-	let user_turns: Vec<&str> = events
-		.iter()
-		.filter_map(|event| match &event.kind {
-			EventKind::UserMessage { turn_id, data } if data.text == "second" => {
-				Some(turn_id.as_str())
-			},
-			_ => None,
-		})
-		.collect();
-	assert_eq!(user_turns, vec![running_turn_id.as_str()], "steer journaled once, same turn");
-	assert_eq!(
-		events
-			.iter()
-			.filter(|event| matches!(event.kind, EventKind::TurnFinished { .. }))
-			.count(),
-		1,
-		"steer must not finish/start a second turn"
-	);
-	host.shutdown().await;
-}
-
-#[tokio::test]
-async fn cancel_during_steer_drops_queued_message_and_prompt_id_retryable() {
-	struct GateFirstModel {
-		release:  Arc<tokio::sync::Notify>,
-		calls:    Arc<Mutex<usize>>,
-		requests: Arc<Mutex<Vec<Vec<Message>>>>,
-	}
-	#[async_trait::async_trait]
-	impl ModelGateway for GateFirstModel {
-		async fn stream(
-			&self,
-			request: ModelRequest,
-			_cancel: CancelSignal,
-			_on_delta: DeltaCallback,
-		) -> Result<ModelResponse> {
-			let call = {
-				let mut calls = self.calls.lock().expect("calls");
-				let call = *calls;
-				*calls += 1;
-				call
-			};
-			self
-				.requests
-				.lock()
-				.expect("requests")
-				.push(request.materialized_messages());
-			if call == 0 {
-				self.release.notified().await;
-			}
-			Ok(ModelResponse {
-				text:          if call == 0 {
-					"one".to_string()
-				} else {
-					"ok".to_string()
-				},
-				tool_calls:    Vec::new(),
-				reasoning:     String::new(),
-				usage:         None,
-				finish_reason: Some("stop".to_string()),
-			})
-		}
-
-		async fn list_models(&self) -> Result<Vec<ModelInfo>> {
-			Ok(Vec::new())
-		}
-	}
-	let sink_events = Arc::new(Mutex::new(Vec::new()));
-	let requests = Arc::new(Mutex::new(Vec::new()));
-	let release = Arc::new(tokio::sync::Notify::new());
-	let store = Arc::new(MemorySessionLog::default());
-	let store_dyn: Arc<dyn SessionLog> = store.clone();
-	let host = AppHost::new(
-		store_dyn,
-		Arc::new(GateFirstModel {
-			release:  Arc::clone(&release),
-			calls:    Arc::new(Mutex::new(0)),
-			requests: Arc::clone(&requests),
-		}),
-		Arc::new(MemoryWorkspace::default()),
-		Arc::new(MemoryShell),
-		Arc::new(MemoryFileSearch::default()),
-		Arc::new(AllowPolicy),
-		Arc::new(AllowApproval),
-		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
-		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
-	);
-	let created = host
-		.execute("session.create", json!({}))
-		.await
-		.expect("create session");
-	let session_id = created["session"]["header"]["session_id"]
-		.as_str()
-		.expect("session id")
-		.to_string();
-	let first = host
-		.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "first", "model": "m"}),
-		)
-		.await
-		.expect("first prompt");
-	let running_turn_id = first["turn_id"]
-		.as_str()
-		.expect("first turn_id")
-		.to_string();
-	let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-	while requests.lock().expect("requests").is_empty() {
-		assert!(std::time::Instant::now() < deadline, "first model call did not start");
-		tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-	}
-	// Steer queued, then the user aborts the running turn before the
-	// gated model call returns: per OMP abort semantics
-	// (clearQueue({forInterrupt})) the queued steer is dropped, not
-	// executed as a follow-up, and its prompt_id becomes retryable.
-	host
-		.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
-		)
-		.await
-		.expect("steer prompt accepted");
-	host
-		.execute("turn.cancel", json!({"session_id": session_id}))
-		.await
-		.expect("cancel accepted");
-	release.notify_one();
-	wait_for_terminal(&sink_events, 1).await;
-	{
-		let recorded = requests.lock().expect("requests");
-		assert_eq!(recorded.len(), 1, "cancelled turn only; queued steer dropped");
-	}
-	// prompt_id p2 is retryable after the abort-drop: resend runs a fresh turn.
-	host
-		.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
-		)
-		.await
-		.expect("resend after abort-drop accepted");
-	wait_for_terminal(&sink_events, 2).await;
-	let recorded = requests.lock().expect("requests");
-	assert_eq!(recorded.len(), 2, "cancelled turn plus retried prompt call");
-	assert!(
-		format!("{:?}", recorded[1]).contains("second"),
-		"retried call sees steer text: {:?}",
-		recorded[1]
-	);
-	drop(recorded);
-	let events = stored_events(&store, &session_id);
-	let user_turns: Vec<&str> = events
-		.iter()
-		.filter_map(|event| match &event.kind {
-			EventKind::UserMessage { turn_id, data } if data.text == "second" => {
-				Some(turn_id.as_str())
-			},
-			_ => None,
-		})
-		.collect();
-	assert_eq!(user_turns.len(), 1, "steer journaled exactly once: {user_turns:?}");
-	assert_ne!(user_turns[0], running_turn_id.as_str(), "retried prompt runs as its own turn");
-	let statuses: Vec<TurnStatus> = events
-		.iter()
-		.filter_map(|event| match &event.kind {
-			EventKind::TurnFinished { data, .. } => Some(data.status),
-			_ => None,
-		})
-		.collect();
-	assert_eq!(statuses, vec![TurnStatus::Cancelled, TurnStatus::Completed]);
-	host.shutdown().await;
-}
-
-#[tokio::test]
-async fn queue_list_and_drop_remove_queued_steer_and_keep_fifo() {
-	struct GateFirstModel {
-		release:  Arc<tokio::sync::Notify>,
-		calls:    Arc<Mutex<usize>>,
-		requests: Arc<Mutex<Vec<Vec<Message>>>>,
-	}
-	#[async_trait::async_trait]
-	impl ModelGateway for GateFirstModel {
-		async fn stream(
-			&self,
-			request: ModelRequest,
-			_cancel: CancelSignal,
-			_on_delta: DeltaCallback,
-		) -> Result<ModelResponse> {
-			let call = {
-				let mut calls = self.calls.lock().expect("calls");
-				let call = *calls;
-				*calls += 1;
-				call
-			};
-			self
-				.requests
-				.lock()
-				.expect("requests")
-				.push(request.materialized_messages());
-			if call == 0 {
-				self.release.notified().await;
-			}
-			Ok(ModelResponse {
-				text:          if call == 0 {
-					"one".to_string()
-				} else {
-					"ok".to_string()
-				},
-				tool_calls:    Vec::new(),
-				reasoning:     String::new(),
-				usage:         None,
-				finish_reason: Some("stop".to_string()),
-			})
-		}
-
-		async fn list_models(&self) -> Result<Vec<ModelInfo>> {
-			Ok(Vec::new())
-		}
-	}
-	let sink_events = Arc::new(Mutex::new(Vec::new()));
-	let requests = Arc::new(Mutex::new(Vec::new()));
-	let release = Arc::new(tokio::sync::Notify::new());
-	let store = Arc::new(MemorySessionLog::default());
-	let store_dyn: Arc<dyn SessionLog> = store.clone();
-	let host = AppHost::new(
-		store_dyn,
-		Arc::new(GateFirstModel {
-			release:  Arc::clone(&release),
-			calls:    Arc::new(Mutex::new(0)),
-			requests: Arc::clone(&requests),
-		}),
-		Arc::new(MemoryWorkspace::default()),
-		Arc::new(MemoryShell),
-		Arc::new(MemoryFileSearch::default()),
-		Arc::new(AllowPolicy),
-		Arc::new(AllowApproval),
-		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
-		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
-	);
-	let created = host
-		.execute("session.create", json!({}))
-		.await
-		.expect("create session");
-	let session_id = created["session"]["header"]["session_id"]
-		.as_str()
-		.expect("session id")
-		.to_string();
-	host
-		.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "first", "model": "m"}),
-		)
-		.await
-		.expect("first prompt");
-	let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-	while requests.lock().expect("requests").is_empty() {
-		assert!(std::time::Instant::now() < deadline, "first model call did not start");
-		tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-	}
-	for (prompt_id, text) in [("p2", "drop-me"), ("p3", "keep-me")] {
-		host
-			.execute(
-				"turn.prompt",
-				json!({"session_id": session_id, "prompt_id": prompt_id, "text": text, "model": "m"}),
-			)
-			.await
-			.expect("steer prompt accepted");
-	}
-	let listed = host
-		.execute("queue.list", json!({"session_id": session_id}))
-		.await
-		.expect("queue.list");
-	let ids: Vec<&str> = listed["queue"]
-		.as_array()
-		.expect("queue array")
-		.iter()
-		.map(|entry| entry["prompt_id"].as_str().expect("prompt_id"))
-		.collect();
-	assert_eq!(ids, vec!["p2", "p3"], "queue.list is FIFO: {listed}");
-	assert_eq!(listed["queue"][0]["text"], "drop-me");
-	assert!(
-		listed["queue"][0]["turn_id"]
-			.as_str()
-			.is_some_and(|id| !id.is_empty())
-	);
-
-	let dropped = host
-		.execute("queue.drop", json!({"session_id": session_id, "prompt_id": "p2"}))
-		.await
-		.expect("queue.drop");
-	assert_eq!(dropped["dropped"], true, "queued steer dropped: {dropped}");
-	let dropped_again = host
-		.execute("queue.drop", json!({"session_id": session_id, "prompt_id": "p2"}))
-		.await
-		.expect("queue.drop again");
-	assert_eq!(dropped_again["dropped"], false, "second drop is a no-op: {dropped_again}");
-	// prompt_id p2 is retryable after the drop (seq-None record gone):
-	// it re-queues behind p3.
-	host
-		.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p2", "text": "drop-me", "model": "m"}),
-		)
-		.await
-		.expect("resend after drop accepted");
-	let listed = host
-		.execute("queue.list", json!({"session_id": session_id}))
-		.await
-		.expect("queue.list");
-	let ids: Vec<&str> = listed["queue"]
-		.as_array()
-		.expect("queue array")
-		.iter()
-		.map(|entry| entry["prompt_id"].as_str().expect("prompt_id"))
-		.collect();
-	assert_eq!(ids, vec!["p3", "p2"], "retry queued behind survivors: {listed}");
-
-	release.notify_one();
-	wait_for_completed(&sink_events, 1).await;
-	// Absorbed prompts are out of the queue: drop is a no-op now.
-	let late = host
-		.execute("queue.drop", json!({"session_id": session_id, "prompt_id": "p3"}))
-		.await
-		.expect("queue.drop after absorption");
-	assert_eq!(late["dropped"], false, "absorbed steer unaffected: {late}");
-	let listed = host
-		.execute("queue.list", json!({"session_id": session_id}))
-		.await
-		.expect("queue.list");
-	assert_eq!(listed["queue"].as_array().expect("queue array").len(), 0, "{listed}");
-	let events = stored_events(&store, &session_id);
-	for prompt_id in ["p2", "p3"] {
-		let journaled = events.iter().filter(|event| {
-			matches!(
-				&event.kind,
-				EventKind::UserMessage { data, .. } if data.prompt_id.as_deref() == Some(prompt_id)
-			)
-		});
-		assert_eq!(journaled.count(), 1, "{prompt_id} journaled exactly once");
-	}
-	host.shutdown().await;
-}
-
-#[tokio::test]
-async fn session_status_reports_idle_running_and_finished() {
-	struct GatedModel {
-		release: Arc<tokio::sync::Notify>,
-	}
-	#[async_trait::async_trait]
-	impl ModelGateway for GatedModel {
-		async fn stream(
-			&self,
-			_request: ModelRequest,
-			_cancel: CancelSignal,
-			_on_delta: DeltaCallback,
-		) -> Result<ModelResponse> {
-			self.release.notified().await;
-			Ok(ModelResponse {
-				text:          "ok".to_string(),
-				tool_calls:    Vec::new(),
-				reasoning:     String::new(),
-				usage:         None,
-				finish_reason: Some("stop".to_string()),
-			})
-		}
-
-		async fn list_models(&self) -> Result<Vec<ModelInfo>> {
-			Ok(Vec::new())
-		}
-	}
-	let sink_events = Arc::new(Mutex::new(Vec::new()));
-	let release = Arc::new(tokio::sync::Notify::new());
-	let store = Arc::new(MemorySessionLog::default());
-	let store_dyn: Arc<dyn SessionLog> = store.clone();
-	let host = AppHost::new(
-		store_dyn,
-		Arc::new(GatedModel { release: Arc::clone(&release) }),
-		Arc::new(MemoryWorkspace::default()),
-		Arc::new(MemoryShell),
-		Arc::new(MemoryFileSearch::default()),
-		Arc::new(AllowPolicy),
-		Arc::new(AllowApproval),
-		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
-		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
-	);
-	let created = host
-		.execute("session.create", json!({}))
-		.await
-		.expect("create session");
-	let session_id = created["session"]["header"]["session_id"]
-		.as_str()
-		.expect("session id")
-		.to_string();
-	let status = |id: &str| {
-		let host = Arc::clone(&host);
-		let id = id.to_string();
-		async move {
-			host
-				.execute("session.status", json!({"session_id": id}))
-				.await
-		}
+		finish_reason: None,
 	};
-	let idle = status(&session_id).await.expect("status idle");
-	// Idle matched actor: running=false WITH the active/match
-	// signal — the only shape that confirms a stale UI turn.
-	assert_eq!(idle["running"], false, "idle before prompt: {idle}");
-	assert_eq!(idle["active"], true, "idle actor answered: {idle}");
-	assert_eq!(idle["matched"], true, "idle actor is the requested session: {idle}");
-	let wrong = status("s-other").await.expect("status wrong session");
-	assert_eq!(
-		wrong,
-		json!({"running": false, "active": false, "matched": false}),
-		"mismatched session reads not running, without the active/match signal: {wrong}"
-	);
-
-	let prompted = host
-		.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
-		)
-		.await
-		.expect("prompt");
-	let turn_id = prompted["turn_id"].as_str().expect("turn id").to_string();
-	let busy = status(&session_id).await.expect("status busy");
-	assert_eq!(busy["running"], true, "running during gated turn: {busy}");
-	assert_eq!(busy["active"], true, "busy actor answered: {busy}");
-	assert_eq!(busy["matched"], true, "busy actor matched: {busy}");
-	assert_eq!(busy["turn_id"], turn_id, "busy status carries the running turn: {busy}");
-
-	release.notify_one();
-	wait_for_completed(&sink_events, 1).await;
-	// Poll: the finish event lands just before the actor returns to
-	// its idle loop, so one probe may still observe the tail.
-	let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-	loop {
-		let done = status(&session_id).await.expect("status after finish");
-		if done["running"] == false {
-			assert_eq!(done["turn_id"], Value::Null, "finished status has no turn: {done}");
-			assert_eq!(done["active"], true, "finished actor still answers: {done}");
-			assert_eq!(done["matched"], true, "finished actor still matched: {done}");
-			break;
-		}
-		assert!(std::time::Instant::now() < deadline, "status never returned to idle after finish");
-		tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-	}
-	host.shutdown().await;
-	// After shutdown there is no active actor at all: same
-	// running=false, but no active/match signal — inconclusive,
-	// never a stale confirmation.
-	let gone = status(&session_id).await.expect("status after shutdown");
-	assert_eq!(
-		gone,
-		json!({"running": false, "active": false, "matched": false}),
-		"no active session after shutdown: {gone}"
-	);
-}
-
-#[tokio::test]
-async fn status_view_with_timeout_bounds_wedged_actor_and_passes_reply() {
-	// Wedged actor: receives the command, holds the reply sender,
-	// and never replies. The bounded probe must return None
-	// promptly instead of hanging the session.status RPC (and the
-	// Android Binder call carrying it) forever.
-	let (tx, mut rx) = mpsc::channel::<ActorCommand>(1);
-	let wedged = tokio::spawn(async move {
-		let _command = rx.recv().await;
-		std::future::pending::<()>().await;
-	});
-	let started = std::time::Instant::now();
-	let view = status_view_with_timeout(&tx, std::time::Duration::from_millis(30)).await;
-	assert!(view.is_none(), "wedged actor probe must time out, not hang");
-	assert!(
-		started.elapsed() < std::time::Duration::from_secs(1),
-		"probe returned promptly: {:?}",
-		started.elapsed()
-	);
-	wedged.abort();
-
-	// Answering actor: the view passes through untouched.
-	let (tx, mut rx) = mpsc::channel::<ActorCommand>(1);
-	tokio::spawn(async move {
-		if let Some(ActorCommand::Status { reply }) = rx.recv().await {
-			let _ = reply.send(SessionStatusView { running: true, turn_id: Some("t1".to_string()) });
-		}
-	});
-	let view = status_view_with_timeout(&tx, std::time::Duration::from_secs(2))
-		.await
-		.expect("answered view");
-	assert!(view.running);
-	assert_eq!(view.turn_id.as_deref(), Some("t1"));
-
-	// Dead channel: send fails immediately, still None.
-	let (tx, rx) = mpsc::channel::<ActorCommand>(1);
-	drop(rx);
-	assert!(
-		status_view_with_timeout(&tx, std::time::Duration::from_secs(2))
-			.await
-			.is_none()
-	);
-}
-
-#[tokio::test]
-async fn rename_during_turn_is_queued_and_applied_after() {
-	struct GatedModel {
-		release: Arc<tokio::sync::Notify>,
-	}
-	#[async_trait::async_trait]
-	impl ModelGateway for GatedModel {
-		async fn stream(
-			&self,
-			_request: ModelRequest,
-			_cancel: CancelSignal,
-			_on_delta: DeltaCallback,
-		) -> Result<ModelResponse> {
-			self.release.notified().await;
-			Ok(ModelResponse {
-				text:          "ok".to_string(),
-				tool_calls:    Vec::new(),
-				reasoning:     String::new(),
-				usage:         None,
-				finish_reason: Some("stop".to_string()),
-			})
-		}
-
-		async fn list_models(&self) -> Result<Vec<ModelInfo>> {
-			Ok(Vec::new())
-		}
-	}
-	let sink_events = Arc::new(Mutex::new(Vec::new()));
-	let release = Arc::new(tokio::sync::Notify::new());
-	let store = Arc::new(MemorySessionLog::default());
-	let store_dyn: Arc<dyn SessionLog> = store.clone();
-	let host = AppHost::new(
-		store_dyn,
-		Arc::new(GatedModel { release: Arc::clone(&release) }),
-		Arc::new(MemoryWorkspace::default()),
-		Arc::new(MemoryShell),
-		Arc::new(MemoryFileSearch::default()),
-		Arc::new(AllowPolicy),
-		Arc::new(AllowApproval),
-		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
-		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
-	);
-	let created = host
-		.execute("session.create", json!({}))
-		.await
-		.expect("create session");
-	let session_id = created["session"]["header"]["session_id"]
-		.as_str()
-		.expect("session id")
-		.to_string();
-	host
-		.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
-		)
-		.await
-		.expect("prompt");
-	// Rename twice while the turn is gated: both answered immediately
-	// (before release), last wins.
-	for title in ["First", "Second"] {
-		let reply = host
-			.execute("session.rename", json!({"session_id": session_id, "title": title}))
-			.await
-			.expect("rename queued");
-		assert_eq!(reply["title"], title);
-	}
-	release.notify_one();
-	wait_for_completed(&sink_events, 1).await;
-	// Loop-top apply runs after TurnFinished; poll the journal.
-	let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-	loop {
-		let events = stored_events(&store, &session_id);
-		let titles: Vec<&str> = events
-			.iter()
-			.filter_map(|event| match &event.kind {
-				EventKind::SessionRenamed { title } => Some(title.as_str()),
-				_ => None,
-			})
-			.collect();
-		if !titles.is_empty() {
-			assert_eq!(titles, vec!["Second"]);
-			let renamed_seq = events
-				.iter()
-				.find(|event| matches!(event.kind, EventKind::SessionRenamed { .. }))
-				.expect("renamed")
-				.seq;
-			let finished_seq = events
-				.iter()
-				.find(|event| matches!(event.kind, EventKind::TurnFinished { .. }))
-				.expect("finished")
-				.seq;
-			assert!(renamed_seq > finished_seq, "rename applied after the turn finished");
-			break;
-		}
-		assert!(std::time::Instant::now() < deadline, "queued rename was not applied");
-		tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-	}
-	host.shutdown().await;
-}
-
-#[tokio::test]
-async fn rename_acked_mid_turn_is_applied_on_shutdown() {
-	struct GatedModel {
-		release: Arc<tokio::sync::Notify>,
-	}
-	#[async_trait::async_trait]
-	impl ModelGateway for GatedModel {
-		async fn stream(
-			&self,
-			_request: ModelRequest,
-			_cancel: CancelSignal,
-			_on_delta: DeltaCallback,
-		) -> Result<ModelResponse> {
-			self.release.notified().await;
-			Ok(ModelResponse {
-				text:          "ok".to_string(),
-				tool_calls:    Vec::new(),
-				reasoning:     String::new(),
-				usage:         None,
-				finish_reason: Some("stop".to_string()),
-			})
-		}
-
-		async fn list_models(&self) -> Result<Vec<ModelInfo>> {
-			Ok(Vec::new())
-		}
-	}
-	let sink_events = Arc::new(Mutex::new(Vec::new()));
-	let release = Arc::new(tokio::sync::Notify::new());
-	let store = Arc::new(MemorySessionLog::default());
-	let store_dyn: Arc<dyn SessionLog> = store.clone();
-	let host = AppHost::new(
-		store_dyn,
-		Arc::new(GatedModel { release: Arc::clone(&release) }),
-		Arc::new(MemoryWorkspace::default()),
-		Arc::new(MemoryShell),
-		Arc::new(MemoryFileSearch::default()),
-		Arc::new(AllowPolicy),
-		Arc::new(AllowApproval),
-		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
-		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
-	);
-	let created = host
-		.execute("session.create", json!({}))
-		.await
-		.expect("create session");
-	let session_id = created["session"]["header"]["session_id"]
-		.as_str()
-		.expect("session id")
-		.to_string();
-	host
-		.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
-		)
-		.await
-		.expect("prompt");
-	// Rename is acked immediately while the turn is gated (stashed);
-	// shutdown must journal it before the actor exits, not drop it.
-	let reply = host
-		.execute("session.rename", json!({"session_id": session_id, "title": "Shutdown Title"}))
-		.await
-		.expect("rename queued");
-	assert_eq!(reply["title"], "Shutdown Title");
-	host.shutdown().await;
-	let events = stored_events(&store, &session_id);
-	let titles: Vec<&str> = events
-		.iter()
-		.filter_map(|event| match &event.kind {
-			EventKind::SessionRenamed { title } => Some(title.as_str()),
-			_ => None,
-		})
-		.collect();
-	assert_eq!(titles, vec!["Shutdown Title"]);
-}
-
-#[tokio::test]
-async fn transient_stream_error_is_retried_before_journaling() {
-	struct FlakyModel {
-		calls: Arc<Mutex<usize>>,
-	}
-	#[async_trait::async_trait]
-	impl ModelGateway for FlakyModel {
-		async fn stream(
-			&self,
-			_request: ModelRequest,
-			_cancel: CancelSignal,
-			_on_delta: DeltaCallback,
-		) -> Result<ModelResponse> {
-			let call = {
-				let mut locked = self.calls.lock().expect("calls");
-				*locked += 1;
-				*locked
-			};
-			if call == 1 {
-				return Err(ApiError::new(ErrorCode::Network, "down"));
-			}
-			Ok(ModelResponse {
-				text:          "ok".to_string(),
-				tool_calls:    Vec::new(),
-				reasoning:     String::new(),
-				usage:         None,
-				finish_reason: Some("stop".to_string()),
-			})
-		}
-
-		async fn list_models(&self) -> Result<Vec<ModelInfo>> {
-			Ok(Vec::new())
-		}
-	}
-
-	let sink_events = Arc::new(Mutex::new(Vec::new()));
-	let calls = Arc::new(Mutex::new(0usize));
-	let host = AppHost::new(
-		Arc::new(MemorySessionLog::default()),
-		Arc::new(FlakyModel { calls: Arc::clone(&calls) }),
-		Arc::new(MemoryWorkspace::default()),
-		Arc::new(MemoryShell),
-		Arc::new(MemoryFileSearch::default()),
-		Arc::new(AllowPolicy),
-		Arc::new(AllowApproval),
-		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
-		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
-	);
-	let created = host
-		.execute("session.create", json!({}))
-		.await
-		.expect("create session");
-	let session_id = created["session"]["header"]["session_id"]
-		.as_str()
-		.expect("session id")
-		.to_string();
-	host
-		.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
-		)
-		.await
-		.expect("prompt");
-	wait_for_completed(&sink_events, 1).await;
-	assert_eq!(*calls.lock().expect("calls"), 2);
-	host.shutdown().await;
-}
-
-#[tokio::test]
-async fn invalid_request_stream_error_is_terminal_and_not_retried() {
-	// Provider HTTP 400 surfaces as `InvalidRequest` (router
-	// `status_error`); the turn retry predicate covers only
-	// transient codes, so even an error mentioning
-	// `reasoning_effort` must end the turn after one call.
-	struct RejectingModel {
-		calls: Arc<Mutex<usize>>,
-		seen:  Arc<Mutex<Vec<(Option<String>, Option<u64>)>>>,
-	}
-	#[async_trait::async_trait]
-	impl ModelGateway for RejectingModel {
-		async fn stream(
-			&self,
-			request: ModelRequest,
-			_cancel: CancelSignal,
-			_on_delta: DeltaCallback,
-		) -> Result<ModelResponse> {
-			*self.calls.lock().expect("calls") += 1;
-			self
-				.seen
-				.lock()
-				.expect("seen")
-				.push((request.thinking_level.clone(), request.max_output_tokens));
-			Err(ApiError::new(ErrorCode::InvalidRequest, "unsupported reasoning_effort value"))
-		}
-
-		async fn list_models(&self) -> Result<Vec<ModelInfo>> {
-			Ok(Vec::new())
-		}
-	}
-	let sink_events = Arc::new(Mutex::new(Vec::new()));
-	let calls = Arc::new(Mutex::new(0usize));
-	let seen = Arc::new(Mutex::new(Vec::new()));
-	let host = AppHost::new(
-		Arc::new(MemorySessionLog::default()),
-		Arc::new(RejectingModel { calls: Arc::clone(&calls), seen: Arc::clone(&seen) }),
-		Arc::new(MemoryWorkspace::default()),
-		Arc::new(MemoryShell),
-		Arc::new(MemoryFileSearch::default()),
-		Arc::new(AllowPolicy),
-		Arc::new(AllowApproval),
-		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
-		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
-	);
-	let created = host
-		.execute("session.create", json!({}))
-		.await
-		.expect("create session");
-	let session_id = created["session"]["header"]["session_id"]
-		.as_str()
-		.expect("session id")
-		.to_string();
-	host
-		.execute(
-			"turn.prompt",
-			json!({
-				"session_id": session_id,
-				"prompt_id": "p1",
-				"text": "hi",
-				"model": "m",
-				"thinking_level": "  high  ",
-				"max_output_tokens": 42
-			}),
-		)
-		.await
-		.expect("prompt");
-	wait_for_terminal(&sink_events, 1).await;
-	assert_eq!(*calls.lock().expect("calls"), 1, "invalid request must not be retried");
-	assert_eq!(
-		*seen.lock().expect("seen"),
-		vec![(Some("high".to_string()), Some(42))],
-		"trimmed per-prompt fields reach the gateway"
-	);
-	let finished = sink_events
-		.lock()
-		.expect("events")
-		.iter()
-		.find_map(|event| match event {
-			AgentEvent::TurnFinished { status, .. } => Some(*status),
-			_ => None,
-		});
-	assert_eq!(finished, Some(TurnStatus::Failed));
-	host.shutdown().await;
-}
-
-#[tokio::test]
-async fn length_truncated_tool_calls_are_skipped_not_executed() {
-	let sink_events = Arc::new(Mutex::new(Vec::new()));
-	let requests = Arc::new(Mutex::new(Vec::new()));
 	let mut responses = std::collections::VecDeque::new();
-	responses.push_back(ModelResponse {
-		text:          String::new(),
-		tool_calls:    vec![ToolCall {
-			id:        "c1".to_string(),
-			name:      "write".to_string(),
-			arguments: json!({"path": "a.txt", "content": "x"}),
-		}],
-		reasoning:     String::new(),
-		usage:         None,
-		finish_reason: Some("length".to_string()),
-	});
+	// Turn 1: two empty stops are retried, the third response answers.
+	responses.push_back(empty());
+	responses.push_back(empty());
 	responses.push_back(ModelResponse {
 		text:          "ok".to_string(),
 		tool_calls:    Vec::new(),
 		reasoning:     String::new(),
 		usage:         None,
-		finish_reason: Some("stop".to_string()),
+		finish_reason: None,
 	});
-	let workspace: Arc<dyn Workspace> = Arc::new(MemoryWorkspace::default());
+	// Turn 2: three empty stops hit the cap; the turn fails
+	// terminally (reason `empty_stop`), not a silent completion.
+	responses.push_back(empty());
+	responses.push_back(empty());
+	responses.push_back(empty());
+	let store = Arc::new(MemorySessionLog::default());
 	let host = AppHost::new(
-		Arc::new(MemorySessionLog::default()),
+		store.clone(),
 		Arc::new(ScriptedModel {
 			responses: Mutex::new(responses),
 			requests:  Arc::clone(&requests),
 			recorded:  Arc::new(Mutex::new(Vec::new())),
 			script:    Mutex::new(std::collections::VecDeque::new()),
 		}),
-		Arc::clone(&workspace),
+		Arc::new(MemoryWorkspace::default()),
+		Arc::new(MemoryShell),
+		Arc::new(MemoryFileSearch::default()),
+		Arc::new(AllowPolicy),
+		Arc::new(AllowApproval),
+		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+	);
+	let created = host
+		.execute("session.create", json!({}))
+		.await
+		.expect("create session");
+	let session_id = created["session"]["header"]["session_id"]
+		.as_str()
+		.expect("session id")
+		.to_string();
+	let first_prompt = host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
+		)
+		.await
+		.expect("first prompt");
+	assert_eq!(first_prompt["seq"], json!(1));
+	wait_for_completed(&sink_events, 1).await;
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p2", "text": "again", "model": "m"}),
+		)
+		.await
+		.expect("second prompt");
+	wait_for_terminal(&sink_events, 2).await;
+	let recorded = requests.lock().expect("requests");
+	assert_eq!(recorded.len(), 6);
+	let second_messages = &recorded[3];
+	assert!(
+		second_messages
+			.iter()
+			.any(|message| message.role == MessageRole::User
+				&& message.text.starts_with("Date (UTC): ")
+				&& message.text.ends_with("hello")),
+		"first user copy carries unconditional date/cwd prefix: {second_messages:?}"
+	);
+	assert!(
+		second_messages
+			.iter()
+			.any(|message| message.role == MessageRole::User && message.text == "again")
+	);
+	assert!(
+		second_messages
+			.iter()
+			.all(|message| !(message.role == MessageRole::Assistant
+				&& message.tool_calls.is_empty()
+				&& message.text.trim().is_empty()))
+	);
+	let events = stored_events(&store, &session_id);
+	let finished: Vec<&TurnFinishedData> = events
+		.iter()
+		.filter_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => Some(data),
+			_ => None,
+		})
+		.collect();
+	assert_eq!(finished.len(), 2, "both turns finished: {events:?}");
+	assert_eq!(finished[0].status, TurnStatus::Completed);
+	assert_eq!(finished[1].status, TurnStatus::Failed);
+	assert_eq!(finished[1].reason.as_deref(), Some("empty_stop"));
+	assert!(
+		finished[1]
+			.error
+			.as_ref()
+			.is_some_and(|error| error.message.contains("empty")),
+		"empty terminal carries error text: {:?}",
+		finished[1].error
+	);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn retryable_error_after_emitted_delta_is_not_retried() {
+	struct EmitThenFail {
+		calls: Arc<Mutex<usize>>,
+	}
+	#[async_trait::async_trait]
+	impl ModelGateway for EmitThenFail {
+		async fn stream(
+			&self,
+			_request: ModelRequest,
+			_cancel: CancelSignal,
+			on_delta: DeltaCallback,
+		) -> Result<ModelResponse> {
+			*self.calls.lock().expect("calls") += 1;
+			on_delta(ModelDelta::Text("partial".to_string()));
+			Err(ApiError::new(ErrorCode::RateLimited, "slow down"))
+		}
+
+		async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+			Ok(Vec::new())
+		}
+	}
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let calls = Arc::new(Mutex::new(0usize));
+	let store = Arc::new(MemorySessionLog::default());
+	let host = AppHost::new(
+		store.clone(),
+		Arc::new(EmitThenFail { calls: Arc::clone(&calls) }),
+		Arc::new(MemoryWorkspace::default()),
 		Arc::new(MemoryShell),
 		Arc::new(MemoryFileSearch::default()),
 		Arc::new(AllowPolicy),
@@ -2410,61 +1220,61 @@ async fn length_truncated_tool_calls_are_skipped_not_executed() {
 	host
 		.execute(
 			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
 		)
 		.await
 		.expect("prompt");
-	wait_for_completed(&sink_events, 1).await;
-	let events = sink_events.lock().expect("events");
-	assert!(
-		events.iter().any(|event| matches!(
-			event,
-			AgentEvent::ToolResult { ok, error, .. }
-				if !*ok && error.as_ref().is_some_and(|e| e.message.contains("skipped"))
-		)),
-		"skipped tool result journaled: {events:?}"
-	);
-	drop(events);
-	assert!(
-		workspace.read_text("a.txt", None, None).await.is_err(),
-		"truncated write must not execute"
-	);
+	wait_for_terminal(&sink_events, 1).await;
+	assert_eq!(*calls.lock().expect("calls"), 1, "emitted delta vetoes replay");
+	let events = stored_events(&store, &session_id);
+	let finished = events.iter().find_map(|event| match &event.kind {
+		EventKind::TurnFinished { data, .. } => Some(data),
+		_ => None,
+	});
+	let finished = finished.expect("turn finished");
+	assert_eq!(finished.status, TurnStatus::Failed);
+	assert_eq!(finished.error.as_ref().expect("error").code, ErrorCode::RateLimited);
 	host.shutdown().await;
 }
 
 #[tokio::test]
-async fn bash_progress_emits_tool_update_before_tool_result() {
+async fn conflict_error_is_retried() {
+	struct ConflictThenOk {
+		calls: Arc<Mutex<usize>>,
+	}
+	#[async_trait::async_trait]
+	impl ModelGateway for ConflictThenOk {
+		async fn stream(
+			&self,
+			_request: ModelRequest,
+			_cancel: CancelSignal,
+			_on_delta: DeltaCallback,
+		) -> Result<ModelResponse> {
+			let mut calls = self.calls.lock().expect("calls");
+			*calls += 1;
+			if *calls == 1 {
+				return Err(ApiError::conflict("409 from provider"));
+			}
+			Ok(ModelResponse {
+				text:          "ok".to_string(),
+				tool_calls:    Vec::new(),
+				reasoning:     String::new(),
+				usage:         None,
+				finish_reason: Some("stop".to_string()),
+			})
+		}
+
+		async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+			Ok(Vec::new())
+		}
+	}
 	let sink_events = Arc::new(Mutex::new(Vec::new()));
-	let requests = Arc::new(Mutex::new(Vec::new()));
-	let mut responses = std::collections::VecDeque::new();
-	responses.push_back(ModelResponse {
-		text:          String::new(),
-		tool_calls:    vec![ToolCall {
-			id:        "c1".to_string(),
-			name:      "bash".to_string(),
-			arguments: json!({"command": "printf hello"}),
-		}],
-		reasoning:     String::new(),
-		usage:         None,
-		finish_reason: Some("tool_calls".to_string()),
-	});
-	responses.push_back(ModelResponse {
-		text:          "done".to_string(),
-		tool_calls:    Vec::new(),
-		reasoning:     String::new(),
-		usage:         None,
-		finish_reason: Some("stop".to_string()),
-	});
+	let calls = Arc::new(Mutex::new(0usize));
 	let host = AppHost::new(
 		Arc::new(MemorySessionLog::default()),
-		Arc::new(ScriptedModel {
-			responses: Mutex::new(responses),
-			requests:  Arc::clone(&requests),
-			recorded:  Arc::new(Mutex::new(Vec::new())),
-			script:    Mutex::new(std::collections::VecDeque::new()),
-		}),
+		Arc::new(ConflictThenOk { calls: Arc::clone(&calls) }),
 		Arc::new(MemoryWorkspace::default()),
-		Arc::new(ProgressShell),
+		Arc::new(MemoryShell),
 		Arc::new(MemoryFileSearch::default()),
 		Arc::new(AllowPolicy),
 		Arc::new(AllowApproval),
@@ -2482,47 +1292,318 @@ async fn bash_progress_emits_tool_update_before_tool_result() {
 	host
 		.execute(
 			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
 		)
 		.await
 		.expect("prompt");
 	wait_for_completed(&sink_events, 1).await;
-	let events = sink_events.lock().expect("events");
-	let started = events
+	assert_eq!(*calls.lock().expect("calls"), 2, "409 retried once then succeeds");
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn scripted_delta_failure_after_emission_never_retries() {
+	let model = Arc::new(ScriptedModel::with_script(vec![
+		ScriptStep::FailAfter {
+			deltas: vec![
+				ModelDelta::Text("partial".to_string()),
+				ModelDelta::Reasoning("why".to_string()),
+			],
+			error:  ApiError::new(ErrorCode::RateLimited, "slow down"),
+		},
+		ScriptStep::Deltas { deltas: Vec::new(), response: scripted_response("late", None) },
+	]));
+	let recorded = Arc::clone(&model.recorded);
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let (host, store, session_id) = scripted_session(model, Arc::clone(&sink_events)).await;
+	scripted_prompt(&host, &session_id).await;
+	wait_for_terminal(&sink_events, 1).await;
+	assert_eq!(
+		recorded.lock().expect("recorded").len(),
+		1,
+		"emitted delta commits the attempt: no retry"
+	);
+	assert!(
+		sink_events
+			.lock()
+			.expect("sink")
+			.iter()
+			.any(|event| matches!(
+				event,
+				AgentEvent::AssistantDelta { text, .. } if text == "partial"
+			)),
+		"delta went live before the failure"
+	);
+	let events = stored_events(&store, &session_id);
+	let finished = events
 		.iter()
-		.position(|event| matches!(event, AgentEvent::ToolStarted { call_id, .. } if call_id == "c1"))
-		.expect("tool.started");
-	let result = events
+		.find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => Some(data),
+			_ => None,
+		})
+		.expect("turn finished");
+	assert_eq!(finished.status, TurnStatus::Failed);
+	assert_eq!(finished.error.as_ref().expect("error").code, ErrorCode::RateLimited);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn scripted_failure_before_delta_retries_then_succeeds() {
+	let model = Arc::new(ScriptedModel::with_script(vec![
+		ScriptStep::FailBefore(ApiError::conflict("409 from provider")),
+		ScriptStep::Deltas {
+			deltas:   vec![ModelDelta::Text("ok".to_string())],
+			response: scripted_response("ok", None),
+		},
+	]));
+	let recorded = Arc::clone(&model.recorded);
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let (host, _store, session_id) = scripted_session(model, Arc::clone(&sink_events)).await;
+	scripted_prompt(&host, &session_id).await;
+	wait_for_completed(&sink_events, 1).await;
+	let recorded = recorded.lock().expect("recorded");
+	assert_eq!(recorded.len(), 2, "pre-delta failure retried once then succeeds");
+	assert_eq!(recorded[0].model, "m");
+	assert!(
+		recorded[0]
+			.system_messages
+			.iter()
+			.all(|message| message.role == MessageRole::System),
+		"recorded system prefix carries only system messages"
+	);
+	assert_eq!(recorded[0].thinking_level, None);
+	assert_eq!(recorded[0].max_output_tokens, None);
+	assert!(recorded[0].tool_names.iter().any(|name| name == "bash"));
+	assert!(
+		recorded[0]
+			.messages
+			.iter()
+			.any(|message| message.text.ends_with("hello"))
+	);
+	drop(recorded);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn scripted_stall_ends_only_on_cancel() {
+	let model = Arc::new(ScriptedModel::with_script(vec![ScriptStep::Stall]));
+	let recorded = Arc::clone(&model.recorded);
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let (host, store, session_id) = scripted_session(model, Arc::clone(&sink_events)).await;
+	scripted_prompt(&host, &session_id).await;
+	for _ in 0..600 {
+		if recorded.lock().expect("recorded").len() == 1 {
+			break;
+		}
+		tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+	}
+	assert_eq!(recorded.lock().expect("recorded").len(), 1, "stall step reached the gateway");
+	host
+		.execute("turn.cancel", json!({"session_id": session_id}))
+		.await
+		.expect("cancel");
+	wait_for_terminal(&sink_events, 1).await;
+	assert_eq!(recorded.lock().expect("recorded").len(), 1, "cancel ends the stall without retry");
+	let events = stored_events(&store, &session_id);
+	let finished = events
 		.iter()
-		.position(|event| matches!(event, AgentEvent::ToolResult { call_id, .. } if call_id == "c1"))
-		.expect("tool.result");
-	let updates: Vec<(usize, &str)> = events
+		.find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => Some(data),
+			_ => None,
+		})
+		.expect("turn finished");
+	assert_eq!(finished.status, TurnStatus::Cancelled);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn tool_turn_step_index_and_summary_are_exact() {
+	let usage = |input: u64, output: u64, read: u64| {
+		Some(ModelUsage {
+			input_tokens: Some(input),
+			output_tokens: Some(output),
+			cache_read_tokens: Some(read),
+			cache_write_tokens: None,
+			reasoning_tokens: None,
+			..ModelUsage::default()
+		})
+	};
+	let model = Arc::new(ScriptedModel::with_script(vec![]));
+	model.responses.lock().expect("responses").extend([
+		ModelResponse {
+			text:          String::new(),
+			tool_calls:    vec![ToolCall {
+				id:        "c1".to_string(),
+				name:      "bash".to_string(),
+				arguments: json!({"command": "echo hi"}),
+			}],
+			reasoning:     String::new(),
+			usage:         usage(10, 3, 2),
+			finish_reason: Some("tool_calls".to_string()),
+		},
+		scripted_response("done", usage(20, 7, 5)),
+	]);
+	let recorded = Arc::clone(&model.recorded);
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let (host, store, session_id) = scripted_session(model, Arc::clone(&sink_events)).await;
+	scripted_prompt(&host, &session_id).await;
+	wait_for_completed(&sink_events, 1).await;
+
+	let recorded = recorded.lock().expect("recorded");
+	assert_eq!(recorded.len(), 2, "two LLM requests in the turn");
+	assert!(
+		recorded[1].messages.len() > recorded[0].messages.len(),
+		"second request carries the tool result"
+	);
+	drop(recorded);
+
+	let events = stored_events(&store, &session_id);
+	let assistant_steps: Vec<u32> = events
 		.iter()
-		.enumerate()
-		.filter_map(|(index, event)| match event {
-			AgentEvent::ToolUpdate { call_id, text, .. } if call_id == "c1" => {
-				Some((index, text.as_str()))
-			},
+		.filter_map(|event| match &event.kind {
+			EventKind::AssistantMessage { data, .. } => Some(data.step_index),
 			_ => None,
 		})
 		.collect();
-	assert!(!updates.is_empty(), "tool.update emitted: {events:?}");
-	assert_eq!(updates.iter().map(|(_, text)| *text).collect::<String>(), "hello");
-	assert!(
-		updates
-			.iter()
-			.all(|(index, _)| *index > started && *index < result),
-		"updates ordered between start and result: {events:?}"
+	assert_eq!(assistant_steps, vec![1, 2]);
+	let tool_steps: Vec<u32> = events
+		.iter()
+		.filter_map(|event| match &event.kind {
+			EventKind::ToolResult { data, .. } => Some(data.step_index),
+			_ => None,
+		})
+		.collect();
+	assert_eq!(tool_steps, vec![1]);
+	let finished = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => Some(data),
+			_ => None,
+		})
+		.expect("turn finished");
+	let summary = finished.summary.as_ref().expect("embedded turn summary");
+	let summary_usage = summary.usage.as_ref().expect("summary usage");
+	assert_eq!(summary_usage.input_tokens, Some(30));
+	assert_eq!(summary_usage.output_tokens, Some(10));
+	assert_eq!(summary_usage.cache_read_tokens, Some(7));
+	assert_eq!(
+		summary_usage.input_tokens.expect("input") + summary_usage.cache_read_tokens.expect("read"),
+		(10 + 2) + (20 + 5),
+		"total prompt invariant: input + cache_read"
 	);
+
+	let live = sink_events.lock().expect("sink");
+	let live_steps: Vec<u32> = live
+		.iter()
+		.filter_map(|event| match event {
+			AgentEvent::AssistantMessage { step_index, .. } => Some(*step_index),
+			_ => None,
+		})
+		.collect();
+	assert_eq!(live_steps, vec![1, 2]);
 	assert!(
-		events.iter().any(|event| matches!(
+		live.iter().any(|event| matches!(
 			event,
-			AgentEvent::ToolResult { call_id, ok, content: Some(content), .. }
-				if call_id == "c1" && *ok && content.contains("hello")
+			AgentEvent::ToolStarted { step_index, .. } if *step_index == 1
 		)),
-		"final result authoritative: {events:?}"
+		"live tool.started carries step 1: {live:?}"
 	);
-	drop(events);
+	assert!(
+		live
+			.iter()
+			.any(|event| matches!(event, AgentEvent::TurnFinished { summary: Some(_), .. })),
+		"live turn.finished embeds the summary"
+	);
+	drop(live);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn roster_latch_reuses_arc_until_model_changes() {
+	let mut actor = test_actor(&[]);
+	let first = actor.build_model_request("m1", &[], None, None);
+	let second = actor.build_model_request("m1", &[], None, None);
+	assert!(Arc::ptr_eq(&first.tools, &second.tools), "same model shares the latched roster");
+	assert_ne!(first.roster_fingerprint, 0, "non-empty roster is fingerprinted");
+	assert_eq!(first.roster_fingerprint, crate::domain::roster_fingerprint(&first.tools));
+	let rebuilt = actor.build_model_request("m2", &[], None, None);
+	assert!(!Arc::ptr_eq(&first.tools, &rebuilt.tools), "model change rebuilds the roster");
+	assert_eq!(
+		rebuilt.roster_fingerprint, first.roster_fingerprint,
+		"same registry, same fingerprint"
+	);
+}
+
+#[tokio::test]
+async fn reasoning_only_stops_are_empty_and_terminal_usage_is_journaled() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let requests = Arc::new(Mutex::new(Vec::new()));
+	let usage =
+		|| ModelUsage { input_tokens: Some(10), output_tokens: Some(2), ..ModelUsage::default() };
+	let mut responses = std::collections::VecDeque::new();
+	for reasoning in ["t1", "t2", "t3"] {
+		responses.push_back(ModelResponse {
+			text:          String::new(),
+			tool_calls:    Vec::new(),
+			reasoning:     reasoning.to_string(),
+			usage:         Some(usage()),
+			finish_reason: Some("stop".to_string()),
+		});
+	}
+	let store = Arc::new(MemorySessionLog::default());
+	let host = AppHost::new(
+		store.clone(),
+		Arc::new(ScriptedModel {
+			responses: Mutex::new(responses),
+			requests:  Arc::clone(&requests),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
+		}),
+		Arc::new(MemoryWorkspace::default()),
+		Arc::new(MemoryShell),
+		Arc::new(MemoryFileSearch::default()),
+		Arc::new(AllowPolicy),
+		Arc::new(AllowApproval),
+		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+	);
+	let created = host
+		.execute("session.create", json!({}))
+		.await
+		.expect("create session");
+	let session_id = created["session"]["header"]["session_id"]
+		.as_str()
+		.expect("session id")
+		.to_string();
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+	wait_for_terminal(&sink_events, 1).await;
+	assert_eq!(requests.lock().expect("requests").len(), 3, "reasoning-only retried to cap");
+	let events = stored_events(&store, &session_id);
+	let assistants: Vec<&AssistantMessageData> = events
+		.iter()
+		.filter_map(|event| match &event.kind {
+			EventKind::AssistantMessage { data, .. } => Some(data),
+			_ => None,
+		})
+		.collect();
+	assert_eq!(assistants.len(), 1, "terminal usage row journaled: {events:?}");
+	let usage = assistants[0].usage.as_ref().expect("usage");
+	assert_eq!(usage.input_tokens, Some(30), "empty attempts' billed input folded in");
+	assert_eq!(usage.output_tokens, Some(6));
+	assert_eq!(assistants[0].reasoning, "t3", "last reasoning preserved");
+	let finished = events.iter().find_map(|event| match &event.kind {
+		EventKind::TurnFinished { data, .. } => Some(data),
+		_ => None,
+	});
+	let finished = finished.expect("turn finished");
+	assert_eq!(finished.status, TurnStatus::Failed);
+	assert_eq!(finished.reason.as_deref(), Some("empty_stop"));
 	host.shutdown().await;
 }
 
