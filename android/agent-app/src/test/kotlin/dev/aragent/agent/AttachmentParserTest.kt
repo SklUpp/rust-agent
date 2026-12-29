@@ -19,6 +19,19 @@ class AttachmentParserTest {
     }
 
     @Test
+    fun pickerReadCeilingCoversStagedRange() {
+        // readPickedImage reads up to max(inline, staged) + 1 so
+        // 2-16 MiB picks reach the staging path (and its exact
+        // limit error) instead of failing as unreadable.
+        val readLimit = maxOf(
+            AttachmentLimitState.maxAttachmentBytes,
+            AttachmentLimitState.maxStagedAttachmentBytes,
+        ) + 1
+        assertEquals(MAX_STAGED_ATTACHMENT_BYTES + 1, readLimit)
+        assertTrue(readLimit > MAX_ATTACHMENT_BYTES)
+    }
+
+    @Test
     fun elidedSentinelKeepsShellWithEmptyDataForPlaceholder() {
         val parsed = Attachment(
             kind = "image",

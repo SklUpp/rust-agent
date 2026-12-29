@@ -1415,6 +1415,7 @@ impl SessionActor {
 				Arc::clone(&self.model),
 				Arc::clone(&self.sink),
 				Arc::clone(&self.hooks),
+				Arc::clone(&self.registry),
 				&self.session_id,
 				self.config.stream_retries,
 				turn_id,

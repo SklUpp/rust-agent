@@ -779,7 +779,29 @@ impl ReadTool {
 		}
 		if targets.len() == 1 {
 			let one = read_one(ctx, &targets[0], summarize).await?;
-			let (content, truncated) = truncate_head(&one.content, ctx.limits.max_output_bytes);
+			let (head, truncated) = truncate_head(&one.content, ctx.limits.max_output_bytes);
+			// Head-only emission preserves the snapshot line mapping;
+			// the full original still spills to an artifact (never for
+			// artifact:// reads, so spill cannot recurse).
+			let content = if truncated && !targets[0].raw.starts_with("artifact://") {
+				match ctx
+					.artifact_store
+					.put(
+						&ctx.session_id,
+						one.content.as_bytes(),
+						&crate::ports::ArtifactMeta::text(),
+						ctx.cancel.clone(),
+					)
+					.await
+				{
+					Ok(artifact_ref) => {
+						format!("{head}\n[full output: artifact://{}:raw]", artifact_ref.id)
+					},
+					Err(_) => head,
+				}
+			} else {
+				head
+			};
 			let emitted = emitted_whole_lines(&one.content, &content, truncated);
 			if let Some(snapshot) = one.snapshot.as_ref() {
 				let seen: Vec<u32> = one
@@ -840,7 +862,30 @@ impl ReadTool {
 		}
 		let contents: Vec<&str> = pieces.iter().map(|piece| piece.content.as_str()).collect();
 		let full = contents.join("\n\n");
-		let (content, truncated) = truncate_head(&full, ctx.limits.max_output_bytes);
+		let (head, truncated) = truncate_head(&full, ctx.limits.max_output_bytes);
+		let content = if truncated
+			&& !targets
+				.iter()
+				.any(|target| target.raw.starts_with("artifact://"))
+		{
+			match ctx
+				.artifact_store
+				.put(
+					&ctx.session_id,
+					full.as_bytes(),
+					&crate::ports::ArtifactMeta::text(),
+					ctx.cancel.clone(),
+				)
+				.await
+			{
+				Ok(artifact_ref) => {
+					format!("{head}\n[full output: artifact://{}:raw]", artifact_ref.id)
+				},
+				Err(_) => head,
+			}
+		} else {
+			head
+		};
 		let total_emitted = emitted_whole_lines(&full, &content, truncated);
 		let mut cursor = 0usize;
 		for (index, piece) in pieces.iter().enumerate() {

@@ -10,7 +10,7 @@ use std::{
 use tokio::sync::watch;
 
 use crate::{
-	args::summarize_tool,
+	args::summarize_tool_with,
 	context_build::prepended_first_user,
 	domain::{
 		AgentEvent, ApiError, AssistantMessageData, ErrorCode, EventKind, Message, ModelDelta,
@@ -21,9 +21,9 @@ use crate::{
 	policy::PolicyAction,
 	ports::{
 		CancelSignal, DeltaCallback, EventSink, ModelGateway, PromptRecord, ToolExecution,
-		ValidatedCall, add_usage, is_cancelled, wait_cancelled,
+		ToolRegistry, ValidatedCall, add_usage, is_cancelled, wait_cancelled,
 	},
-	tools::shared_registry,
+	tool_scheduler::subjects_for_call,
 };
 
 /// Hard cap on one retry sleep: a provider-supplied `Retry-After`
@@ -106,6 +106,7 @@ pub(crate) enum BatchOutcome {
 struct DeltaCollector {
 	sink:              Arc<dyn EventSink>,
 	hooks:             Arc<HookPipeline>,
+	registry:          Arc<ToolRegistry>,
 	session_id:        Arc<str>,
 	turn_id:           Arc<str>,
 	attempt_reasoning: Arc<Mutex<String>>,
@@ -146,11 +147,13 @@ impl DeltaCollector {
 		hooks: Arc<HookPipeline>,
 		session_id: Arc<str>,
 		turn_id: Arc<str>,
+		registry: Arc<ToolRegistry>,
 	) -> Self {
 		let (child_cancel, _rx) = watch::channel(false);
 		Self {
 			sink,
 			hooks,
+			registry,
 			session_id,
 			turn_id,
 			attempt_reasoning: Arc::new(Mutex::new(String::new())),
@@ -209,7 +212,7 @@ impl DeltaCollector {
 			self.run_check(Some(&reasoning), &entries);
 		}
 		for call in &response.tool_calls {
-			if let Some(tool) = shared_registry().by_name(&call.name) {
+			if let Some(tool) = self.registry.by_name(&call.name) {
 				let digest = tool.matcher_digest(&call.arguments);
 				let entries = tool.matcher_entries(&call.arguments);
 				self.run_check(digest.as_deref(), &entries);
@@ -542,6 +545,7 @@ impl SessionActor {
 		model: Arc<dyn ModelGateway>,
 		sink: Arc<dyn EventSink>,
 		hooks: Arc<HookPipeline>,
+		registry: Arc<ToolRegistry>,
 		session_id: &str,
 		stream_retries: u32,
 		turn_id: &str,
@@ -554,7 +558,8 @@ impl SessionActor {
 		// actor-borrowed may live across the stream await. The
 		// request shares the actor's `Arc` history snapshot
 		// instead, so it is `Send` outright.
-		let collector = DeltaCollector::new(sink, hooks, Arc::from(session_id), Arc::from(turn_id));
+		let collector =
+			DeltaCollector::new(sink, hooks, Arc::from(session_id), Arc::from(turn_id), registry);
 		let on_delta = collector.callback();
 		let mut attempt = 0u32;
 		let mut attempt_started_at = Instant::now();
@@ -940,9 +945,11 @@ impl SessionActor {
 			// observers) in original `tool_calls` order under the final
 			// post-mutation call. A run of one and non-`Shared` calls
 			// keep the unchanged sequential path below.
-			if is_shared_tool(&call.name) {
+			if is_shared_tool(&self.registry, &call.name) {
 				let mut run_end = call_index;
-				while run_end < tool_calls.len() && is_shared_tool(&tool_calls[run_end].name) {
+				while run_end < tool_calls.len()
+					&& is_shared_tool(&self.registry, &tool_calls[run_end].name)
+				{
 					run_end += 1;
 				}
 				if run_end - call_index > 1 {
@@ -1012,7 +1019,7 @@ impl SessionActor {
 							call_id:      run_call.id.clone(),
 							name:         run_call.name.clone(),
 							arguments:    arguments.clone(),
-							args_summary: summarize_tool(&run_call.name, &arguments),
+							args_summary: summarize_tool_with(&self.registry, &run_call.name, &arguments),
 							ts:           Some(now_ms()),
 						});
 						if run_call.id.trim().is_empty() {
@@ -1062,8 +1069,10 @@ impl SessionActor {
 							});
 							continue;
 						}
-						let outcome = match self.policy.evaluate_subjects(
-							&crate::policy::call_subjects(prepared.name(), prepared.arguments()),
+						let subjects = subjects_for_call(&prepared, &self.staging_store);
+						let outcome = match self.policy.evaluate_subjects_parsed(
+							&subjects,
+							prepared.parsed(),
 							prepared.arguments(),
 						) {
 							PolicyAction::Allow => SlotOutcome::Launch(prepared),
@@ -1272,6 +1281,7 @@ mod tests {
 			Arc::new(HookPipeline::new()),
 			Arc::from("s"),
 			Arc::from("t"),
+			Arc::new(ToolRegistry::new(vec![])),
 		);
 		let on_delta = collector.callback();
 		on_delta(ModelDelta::Text(String::new()));

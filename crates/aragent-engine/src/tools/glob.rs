@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::{
 	args::{
 		ensure_only_keys, optional_bool, optional_str, optional_usize, required_nonempty_str,
-		split_path_list, truncate_head,
+		split_path_list,
 	},
 	details::{GlobDetails, to_value},
 	domain::{ApiError, Result},
@@ -112,7 +112,15 @@ impl Tool for GlobTool {
 			} else {
 				files.join("\n")
 			};
-			let (content, truncated) = truncate_head(&joined, max);
+			let (content, truncated) = crate::output_sink::bound_output(
+				&joined,
+				&crate::output_sink::OutputLimits::from_budget(max),
+				ctx.artifact_store.as_ref(),
+				&ctx.session_id,
+				ctx.cancel.clone(),
+				true,
+			)
+			.await;
 			let details = to_value(&GlobDetails { count: Some(count), limit: Some(limit) });
 			Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
 		})

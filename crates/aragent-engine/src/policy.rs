@@ -62,6 +62,12 @@ pub struct CallSubject {
 	pub capability:     Capability,
 }
 
+/// Single filesystem-write subject for a staging-store file path
+/// (normalized like every other subject path).
+pub(crate) fn fs_write_subject(tool: &str, path: &str) -> CallSubject {
+	subject(tool, None, Some(normalize_subject_path(path)), Capability::FsWrite)
+}
+
 fn subject(
 	tool: &str,
 	scheme: Option<String>,
@@ -75,8 +81,9 @@ fn subject(
 /// previous normal component (retained at the root), empty components
 /// skipped. No filesystem access.
 fn normalize_subject_path(path: &str) -> String {
+	let normalized = path.replace('\\', "/");
 	let mut out: Vec<&str> = Vec::new();
-	for component in path.split('/') {
+	for component in normalized.split('/') {
 		match component {
 			"" | "." => {},
 			".." => {
@@ -130,16 +137,65 @@ fn path_capability(tool: &str, scheme: Option<&str>) -> Capability {
 }
 
 fn batch_subjects(tool: &str, raw_path: &str) -> Vec<CallSubject> {
-	raw_path
-		.split(';')
-		.map(str::trim)
-		.filter(|candidate| !candidate.is_empty())
+	crate::args::split_path_list_escaped(raw_path)
+		.iter()
+		.filter(|candidate| !candidate.trim().is_empty())
 		.map(|candidate| {
-			let (scheme, rest) = split_scheme(candidate);
+			let (scheme, rest) = split_scheme(candidate.trim());
 			let capability = path_capability(tool, scheme.as_deref());
 			subject(tool, scheme, Some(normalize_subject_path(rest)), capability)
 		})
 		.collect()
+}
+
+/// File headers of a hashline payload (`[path#TAG]` line starts),
+/// in order, deduplicated. Used when a multi-file edit carries no
+/// top-level `path` argument.
+fn hashline_header_paths(input: &str) -> Vec<String> {
+	let mut out: Vec<String> = Vec::new();
+	for line in input.lines() {
+		let Some(rest) = line.trim_start().strip_prefix('[') else {
+			continue;
+		};
+		let Some((path, _tag)) = rest.split_once('#') else {
+			continue;
+		};
+		let path = path.trim();
+		if !path.is_empty() && !out.iter().any(|seen| seen == path) {
+			out.push(path.to_string());
+		}
+	}
+	out
+}
+
+/// Target paths declared by an apply-patch payload: `*** Add File:`
+/// / `Update File:` / `Delete File:` / `Move to:` headers plus the
+/// `+++ b/` / `--- a/` diff headers as a fallback net.
+fn apply_patch_target_paths(text: &str) -> Vec<String> {
+	const HEADERS: [&str; 4] =
+		["*** Add File:", "*** Update File:", "*** Delete File:", "*** Move to:"];
+	let mut out: Vec<String> = Vec::new();
+	let mut push = |path: &str| {
+		let path = path.trim();
+		if !path.is_empty() && !out.iter().any(|seen| seen == path) {
+			out.push(path.to_string());
+		}
+	};
+	for line in text.lines() {
+		let trimmed = line.trim();
+		if let Some(path) = HEADERS
+			.iter()
+			.find_map(|header| trimmed.strip_prefix(header))
+		{
+			push(path);
+		} else if let Some(path) = trimmed
+			.strip_prefix("+++ b/")
+			.or_else(|| trimmed.strip_prefix("--- a/"))
+		{
+			push(path);
+		}
+	}
+	out
 }
 
 /// Extracts policy subjects from a raw tool call. Pure and total:
@@ -150,7 +206,7 @@ fn batch_subjects(tool: &str, raw_path: &str) -> Vec<CallSubject> {
 pub fn call_subjects(tool: &str, args: &Value) -> Vec<CallSubject> {
 	match tool {
 		"bash" | "eval" => vec![subject(tool, None, None, Capability::Exec)],
-		"read" | "write" | "edit" => match path_str(args, "path") {
+		"read" | "write" => match path_str(args, "path") {
 			Some(raw) => {
 				let subjects = batch_subjects(tool, raw);
 				if subjects.is_empty() {
@@ -160,6 +216,60 @@ pub fn call_subjects(tool: &str, args: &Value) -> Vec<CallSubject> {
 				}
 			},
 			None => vec![subject(tool, None, None, Capability::Meta)],
+		},
+		"edit" => match path_str(args, "path") {
+			Some(raw) => {
+				let subjects = batch_subjects(tool, raw);
+				if subjects.is_empty() {
+					vec![subject(tool, None, None, Capability::Meta)]
+				} else {
+					subjects
+				}
+			},
+			None => {
+				let mut subjects: Vec<CallSubject> = path_str(args, "input")
+					.map(hashline_header_paths)
+					.unwrap_or_default()
+					.iter()
+					.map(|path| {
+						subject(tool, None, Some(normalize_subject_path(path)), Capability::FsWrite)
+					})
+					.collect();
+				if subjects.is_empty() {
+					subjects.push(subject(tool, None, None, Capability::Meta));
+				}
+				subjects
+			},
+		},
+		"apply_patch" => {
+			let text = path_str(args, "input")
+				.or_else(|| path_str(args, "patch"))
+				.unwrap_or("");
+			let mut subjects: Vec<CallSubject> = apply_patch_target_paths(text)
+				.iter()
+				.map(|path| {
+					subject(tool, None, Some(normalize_subject_path(path)), Capability::FsWrite)
+				})
+				.collect();
+			if subjects.is_empty() {
+				subjects.push(subject(tool, None, None, Capability::Meta));
+			}
+			subjects
+		},
+		"ast_edit" => {
+			let mut subjects: Vec<CallSubject> = Vec::new();
+			if let Some(paths) = args.get("paths").and_then(Value::as_array) {
+				for path in paths.iter().filter_map(Value::as_str) {
+					subjects.extend(batch_subjects(tool, path));
+				}
+			}
+			if let Some(path) = path_str(args, "path") {
+				subjects.extend(batch_subjects(tool, path));
+			}
+			if subjects.is_empty() {
+				subjects.push(subject(tool, None, None, Capability::Meta));
+			}
+			subjects
 		},
 		"glob" | "grep" | "ast_grep" | "find" => {
 			let raw = path_str(args, "path")
@@ -174,7 +284,7 @@ pub fn call_subjects(tool: &str, args: &Value) -> Vec<CallSubject> {
 		},
 		"web_search" => vec![subject(tool, None, None, Capability::Net)],
 		"git" => {
-			let verb = [path_str(args, "operation"), path_str(args, "command")]
+			let verb = [path_str(args, "op"), path_str(args, "operation"), path_str(args, "command")]
 				.into_iter()
 				.flatten()
 				.collect::<Vec<_>>()
@@ -209,7 +319,9 @@ pub fn hooks_dir_write(subjects: &[CallSubject]) -> bool {
 		subject.capability == Capability::FsWrite
 			&& subject.canonical_path.as_deref().is_some_and(|path| {
 				let parts: Vec<&str> = path.split('/').collect();
-				parts.windows(2).any(|pair| pair == [".aragent", "hooks"])
+				parts.windows(2).any(|pair| {
+					pair[0].eq_ignore_ascii_case(".aragent") && pair[1].eq_ignore_ascii_case("hooks")
+				})
 			})
 	})
 }
@@ -251,10 +363,19 @@ impl PolicyConfig {
 	/// unknown tools without an override deny.
 	#[must_use]
 	pub fn action_for(&self, tool: &str) -> PolicyAction {
+		self.action_for_known(tool, crate::tools::shared_registry().by_name(tool).is_some())
+	}
+
+	/// [`PolicyConfig::action_for`] with the caller-supplied
+	/// known-tool fact (actor-registry membership), so tools that
+	/// exist only in a per-actor registry never hit the shared
+	/// registry.
+	#[must_use]
+	pub fn action_for_known(&self, tool: &str, known: bool) -> PolicyAction {
 		if let Some(action) = self.overrides.get(tool) {
 			return *action;
 		}
-		if crate::tools::shared_registry().by_name(tool).is_some() {
+		if known {
 			self.default
 		} else {
 			PolicyAction::Deny
@@ -477,5 +598,109 @@ mod tests {
 		// Explicit Deny matrix still beats the Ask floor (lattice fold).
 		let deny = ToolPolicy::new(config_with("write", PolicyAction::Deny));
 		assert_eq!(deny.evaluate_subjects(&subjects, &json!({})), PolicyAction::Deny);
+	}
+
+	#[test]
+	fn hooks_dir_bypasses_via_patch_ast_hashline_and_separators_force_ask() {
+		let policy = ToolPolicy::new(PolicyConfig::default());
+		let patch = "*** Begin Patch\n*** Add File: .aragent/hooks/hooks.json\n+{}\n*** End Patch";
+		for args in [
+			json!({"input": patch}),
+			json!({"patch": patch.replace("Add File", "Update File")}),
+			json!({"patch": patch.replace("Add File", "Move to")}),
+		] {
+			let subjects = call_subjects("apply_patch", &args);
+			assert!(
+				subjects.iter().any(
+					|subject| subject.canonical_path.as_deref() == Some(".aragent/hooks/hooks.json")
+				),
+				"apply_patch targets extracted: {subjects:?}"
+			);
+			assert_eq!(policy.evaluate_subjects(&subjects, &args), PolicyAction::Ask);
+		}
+		let ast = json!({"paths": ["src/a.rs", ".aragent/hooks/x.js"]});
+		let subjects = call_subjects("ast_edit", &ast);
+		assert_eq!(subjects.len(), 2, "{subjects:?}");
+		assert_eq!(policy.evaluate_subjects(&subjects, &ast), PolicyAction::Ask);
+
+		let hashline = json!({"input": "[.aragent/hooks/pre.js#ABCD]\nPUT 1.1 > x\n"});
+		let subjects = call_subjects("edit", &hashline);
+		assert_eq!(
+			subjects[0].canonical_path.as_deref(),
+			Some(".aragent/hooks/pre.js"),
+			"hashline header without top-level path: {subjects:?}"
+		);
+		assert_eq!(policy.evaluate_subjects(&subjects, &hashline), PolicyAction::Ask);
+
+		for args in [
+			json!({"path": ".aragent\\hooks\\pre.json"}),
+			json!({"path": "src/a.rs; .aragent/hooks/pre.json"}),
+			json!({"path": ".ARAGENT/HOOKS/pre.json"}),
+		] {
+			let subjects = call_subjects("write", &args);
+			assert!(hooks_dir_write(&subjects), "normalized: {subjects:?}");
+			assert_eq!(policy.evaluate_subjects(&subjects, &args), PolicyAction::Ask);
+		}
+	}
+
+	#[test]
+	fn git_subjects_read_op_first() {
+		let read = call_subjects("git", &json!({"op": "status"}));
+		assert_eq!(read[0].capability, Capability::VcsRead);
+		let write = call_subjects("git", &json!({"op": "push"}));
+		assert_eq!(write[0].capability, Capability::VcsWrite);
+	}
+
+	#[test]
+	fn actor_registry_drives_shared_summarize_and_known_paths() {
+		use std::sync::Arc;
+
+		use crate::{
+			engine::is_shared_tool,
+			ports::{ParsedArgs, ToolRegistry},
+			tools::ReadTool,
+		};
+
+		// A registry holding only `read` (absent from a minimal
+		// actor set): shared-batch eligibility, summarization and
+		// prepare all resolve through the supplied registry.
+		let registry = ToolRegistry::new(vec![Arc::new(ReadTool) as Arc<dyn crate::ports::Tool>]);
+		assert!(is_shared_tool(&registry, "read"), "read is a Shared tool");
+		assert!(!is_shared_tool(&registry, "bash"), "absent tools are not Shared");
+		let args = json!({"path": "src/main.rs"});
+		assert_eq!(
+			crate::args::summarize_tool_with(&registry, "read", &args),
+			crate::args::summarize_tool("read", &args)
+		);
+		assert_eq!(
+			crate::args::approval_prompt_text_with(&registry, "read", &args),
+			crate::args::approval_prompt_text("read", &args)
+		);
+		let prepared = crate::tools::prepare_call_with(
+			&registry,
+			"read",
+			&args,
+			&crate::ports::ToolLimits::default(),
+		)
+		.expect("custom registry prepares read");
+		assert!(matches!(prepared.parsed(), ParsedArgs::Read { .. }));
+		// Known-in-actor-registry tools never hit the shared deny.
+		assert_eq!(
+			PolicyConfig::default().action_for_known("read", registry.by_name("read").is_some()),
+			PolicyAction::Allow
+		);
+	}
+
+	#[test]
+	fn action_for_known_never_denies_actor_local_tools() {
+		let config = PolicyConfig::default();
+		assert_eq!(config.action_for_known("custom_tool", true), PolicyAction::Allow);
+		assert_eq!(config.action_for_known("custom_tool", false), PolicyAction::Deny);
+		let overridden = PolicyConfig {
+			default:   PolicyAction::Allow,
+			overrides: HashMap::from([("custom_tool".to_string(), PolicyAction::Ask)]),
+		};
+		assert_eq!(overridden.action_for_known("custom_tool", true), PolicyAction::Ask);
+		assert_eq!(overridden.action_for_known("custom_tool", false), PolicyAction::Ask);
 	}
 }

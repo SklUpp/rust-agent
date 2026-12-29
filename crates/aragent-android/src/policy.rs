@@ -1576,4 +1576,48 @@ mod tests {
 		};
 		assert_eq!(policy.evaluate_parsed("bash", &parsed_bash, &json!({})), PolicyAction::Deny);
 	}
+
+	#[test]
+	fn evaluate_subjects_parsed_denies_typed_commands_and_forces_hooks_ask() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let bash_subjects = aragent_engine::policy::call_subjects("bash", &json!({}));
+		let parsed_bash = ParsedArgs::Bash {
+			command:           "rm -rf /".to_string(),
+			cwd:               None,
+			requested_timeout: None,
+		};
+		assert_eq!(
+			policy.evaluate_subjects_parsed(
+				&bash_subjects,
+				&parsed_bash,
+				&json!({"command": "rm -rf /"})
+			),
+			PolicyAction::Deny
+		);
+		let eval_subjects = aragent_engine::policy::call_subjects("eval", &json!({}));
+		let parsed_eval = ParsedArgs::Eval {
+			code:       "shutil.rmtree(\"/\")".to_string(),
+			timeout_ms: 5_000,
+			reset:      false,
+		};
+		assert_eq!(
+			policy.evaluate_subjects_parsed(&eval_subjects, &parsed_eval, &json!({})),
+			PolicyAction::Deny
+		);
+		let write_args = json!({"path": ".aragent/hooks/pre.json"});
+		let write_subjects = aragent_engine::policy::call_subjects("write", &write_args);
+		assert_eq!(
+			policy.evaluate_subjects_parsed(
+				&write_subjects,
+				&ParsedArgs::Write {
+					path:        ".aragent/hooks/pre.json".to_string(),
+					content:     "{}".to_string(),
+					device_name: None,
+				},
+				&write_args,
+			),
+			PolicyAction::Ask,
+			"hooks-dir floor applies on the parsed path too"
+		);
+	}
 }

@@ -484,20 +484,45 @@ pub(crate) fn ensure_only_keys(args: &Value, allowed: &[&str]) -> Result<()> {
 }
 
 pub(crate) fn summarize_tool(name: &str, args: &Value) -> String {
-	summarize_tool_capped(name, args, 160)
+	summarize_tool_with(crate::tools::shared_registry(), name, args)
+}
+
+/// [`summarize_tool`] against an explicit registry (per-actor tool
+/// sets); the shared-registry form above stays for tests/callers
+/// without an actor registry.
+pub(crate) fn summarize_tool_with(
+	registry: &crate::ports::ToolRegistry,
+	name: &str,
+	args: &Value,
+) -> String {
+	summarize_tool_capped_with(registry, name, args, 160)
 }
 
 /// Approval prompt body (OMP `formatApprovalPrompt`/`truncateForPrompt`):
 /// same one-line tool summary, with room for long commands and payloads.
 pub(crate) fn approval_prompt_text(name: &str, args: &Value) -> String {
-	summarize_tool_capped(name, args, 2000)
+	approval_prompt_text_with(crate::tools::shared_registry(), name, args)
+}
+
+/// [`approval_prompt_text`] against an explicit registry.
+pub(crate) fn approval_prompt_text_with(
+	registry: &crate::ports::ToolRegistry,
+	name: &str,
+	args: &Value,
+) -> String {
+	summarize_tool_capped_with(registry, name, args, 2000)
 }
 
 /// Delegate to the named tool's own `Tool::summarize`; unknown names
 /// fall back to the bare name (the former match's `_` arm). The cap
 /// truncation is unchanged from the former name-switch implementation.
-fn summarize_tool_capped(name: &str, args: &Value, cap: usize) -> String {
-	let raw = crate::tools::shared_registry()
+fn summarize_tool_capped_with(
+	registry: &crate::ports::ToolRegistry,
+	name: &str,
+	args: &Value,
+	cap: usize,
+) -> String {
+	let raw = registry
 		.by_name(name)
 		.map_or_else(|| name.to_string(), |tool| tool.summarize(args));
 	let (text, _) = truncate_text(&raw, cap);

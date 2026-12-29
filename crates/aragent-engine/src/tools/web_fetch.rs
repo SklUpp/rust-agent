@@ -3,7 +3,7 @@ use std::{future::Future, pin::Pin};
 use serde_json::{Value, json};
 
 use crate::{
-	args::{ensure_only_keys, required_nonempty_str, truncate_head},
+	args::{ensure_only_keys, required_nonempty_str},
 	details::{WebFetchDetails, to_value},
 	domain::{ApiError, Result},
 	ports::{
@@ -124,7 +124,15 @@ impl Tool for WebFetchTool {
 					"URL: {final_url}\nContent-Type: {content_type}\nStatus: {status}\n---\n\n{body}"
 				)
 			};
-			let (content, byte_truncated) = truncate_head(&output, max);
+			let (content, byte_truncated) = crate::output_sink::bound_output(
+				&output,
+				&crate::output_sink::OutputLimits::from_budget(max),
+				ctx.artifact_store.as_ref(),
+				&ctx.session_id,
+				ctx.cancel.clone(),
+				true,
+			)
+			.await;
 			let truncated = line_truncated || byte_truncated;
 			let mut ranges: Vec<String> = target.ranges.iter().map(LineRange::selector).collect();
 			if let Some(count) = target.tail {

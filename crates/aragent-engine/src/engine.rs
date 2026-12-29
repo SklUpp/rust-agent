@@ -281,13 +281,8 @@ pub(crate) fn validate_prompt(input: &mut TurnPromptInput, max_text_bytes: usize
 /// Whether `name` is a migrated tool whose registry concurrency is
 /// `Shared` (replaces the former `is_read_only_tool` name list:
 /// eligibility is the tool's own declared class).
-pub(crate) fn is_shared_tool(name: &str) -> bool {
-	matches!(
-		shared_registry()
-			.by_name(name)
-			.map(|tool| tool.concurrency()),
-		Some(ToolConcurrency::Shared)
-	)
+pub(crate) fn is_shared_tool(registry: &ToolRegistry, name: &str) -> bool {
+	matches!(registry.by_name(name).map(|tool| tool.concurrency()), Some(ToolConcurrency::Shared))
 }
 
 /// Depth-0 preparation preserving the historical error ordering:

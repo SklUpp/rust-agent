@@ -44,6 +44,10 @@ impl OutputLimits {
 	pub fn from_budget(budget_bytes: usize) -> Self {
 		Self {
 			inline_max_bytes: budget_bytes.min(Self::default().inline_max_bytes),
+			// Wiring-site transport ceiling: the composed inline text
+			// plus its event envelope stays within 256 KiB of parcel
+			// cost, comfortably under the 384 KiB admission cap.
+			transport_max_bytes: 256 * 1024,
 			..Self::default()
 		}
 	}

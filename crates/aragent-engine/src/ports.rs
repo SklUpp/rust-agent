@@ -2352,6 +2352,39 @@ pub trait Policy: Send + Sync {
 		acc
 	}
 
+	/// Subject-based policy over pre-parsed arguments: the same
+	/// `hooks_dir_write` floor and `Deny > Ask > Allow` fold as
+	/// [`Policy::evaluate_subjects`], but each distinct subject tool
+	/// is judged through [`Policy::evaluate_parsed`] with the call's
+	/// typed payload (zero JSON re-parse). Hosts with typed checks
+	/// (command inspection) override the per-tool step only.
+	fn evaluate_subjects_parsed(
+		&self,
+		subjects: &[crate::policy::CallSubject],
+		parsed: &ParsedArgs,
+		raw_args: &Value,
+	) -> crate::policy::PolicyAction {
+		use crate::policy::PolicyAction;
+
+		let mut acc = if crate::policy::hooks_dir_write(subjects) {
+			PolicyAction::Ask
+		} else {
+			PolicyAction::Allow
+		};
+		let mut seen: Vec<&str> = Vec::new();
+		for subject in subjects {
+			if seen.contains(&subject.tool.as_str()) {
+				continue;
+			}
+			seen.push(subject.tool.as_str());
+			acc = acc.restrictive(self.evaluate_parsed(&subject.tool, parsed, raw_args));
+			if acc == PolicyAction::Deny {
+				break;
+			}
+		}
+		acc
+	}
+
 	/// Optional model-facing guidance appended to a `Deny` error.
 	fn denial_hint(&self, _tool: &str, _args: &Value) -> Option<&'static str> {
 		None

@@ -12,10 +12,7 @@ use pi_ast::{
 use serde_json::{Value, json};
 
 use crate::{
-	args::{
-		ensure_only_keys, optional_bool, optional_str, optional_usize, required_nonempty_str,
-		truncate_head,
-	},
+	args::{ensure_only_keys, optional_bool, optional_str, optional_usize, required_nonempty_str},
 	details::{FindDetails, to_value},
 	domain::{ApiError, ErrorCode, Result},
 	ports::{GitFileScope, Tool, ToolConcurrency, ToolContext, ToolExecution, is_cancelled},
@@ -425,7 +422,15 @@ impl Tool for FindTool {
 			} else {
 				formatted.join("\n")
 			};
-			let (content, truncated) = truncate_head(&body, max);
+			let (content, truncated) = crate::output_sink::bound_output(
+				&body,
+				&crate::output_sink::OutputLimits::from_budget(max),
+				ctx.artifact_store.as_ref(),
+				&ctx.session_id,
+				ctx.cancel.clone(),
+				true,
+			)
+			.await;
 			let details = to_value(&FindDetails {
 				query:      Some(parsed.query),
 				scope:      Some(parsed.scope.label()),

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::{
 	args::{
 		ensure_only_keys, optional_bool, optional_str, optional_usize, required_present_str,
-		split_path_list, truncate_head,
+		split_path_list,
 	},
 	details::{GrepDetails, to_value},
 	domain::{ApiError, Result},
@@ -253,7 +253,15 @@ impl Tool for GrepTool {
 				any_limit_reached,
 				skip,
 			);
-			let (content, truncated) = truncate_head(&text, max);
+			let (content, truncated) = crate::output_sink::bound_output(
+				&text,
+				&crate::output_sink::OutputLimits::from_budget(max),
+				ctx.artifact_store.as_ref(),
+				&ctx.session_id,
+				ctx.cancel.clone(),
+				true,
+			)
+			.await;
 			let details = to_value(&GrepDetails {
 				matches:            Some(total_matches),
 				matching_files:     Some(total_matching_files),

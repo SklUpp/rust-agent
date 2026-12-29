@@ -1583,7 +1583,14 @@ private fun readPickedImage(
             val read = input.read(chunk)
             if (read < 0) break
             total += read
-            if (total > AttachmentLimitState.maxAttachmentBytes) return@runCatching null
+            // Picker ceiling covers the staged range too: files past
+            // the inline cap still reach addPendingAttachment, which
+            // stages them (or reports the exact staged-limit error).
+            val readLimit = maxOf(
+                AttachmentLimitState.maxAttachmentBytes,
+                AttachmentLimitState.maxStagedAttachmentBytes,
+            ) + 1
+            if (total > readLimit) return@runCatching null
             out.write(chunk, 0, read)
         }
         out.toByteArray()
@@ -1599,6 +1606,7 @@ private fun PendingAttachmentStrip(
     onRemove: (Int) -> Unit,
 ) {
     if (attachments.isEmpty()) return
+    val context = LocalContext.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1607,9 +1615,44 @@ private fun PendingAttachmentStrip(
     ) {
         attachments.forEachIndexed { index, attachment ->
             Box {
-                val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, index, attachment.dataBase64.length, attachment.dataBase64.hashCode()) {
+                val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(
+                    null,
+                    index,
+                    attachment.dataBase64.length,
+                    attachment.dataBase64.hashCode(),
+                    attachment.stagedPath,
+                ) {
                     value = withContext(Dispatchers.Default) {
-                        decodeChatAttachmentBitmap(attachment.dataBase64, maxPx = 256)
+                        if (attachment.dataBase64.isNotBlank()) {
+                            decodeChatAttachmentBitmap(attachment.dataBase64, maxPx = 256)
+                        } else if (
+                            attachment.stagedPath.isNotBlank() &&
+                            !attachment.stagedPath.contains('/') &&
+                            !attachment.stagedPath.contains("..")
+                        ) {
+                            // Staged attachments carry no inline payload:
+                            // sampled-decode the private staging file.
+                            val file = java.io.File(context.filesDir, "agent/staging/${attachment.stagedPath}")
+                            if (!file.isFile) {
+                                null
+                            } else {
+                                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                android.graphics.BitmapFactory.decodeFile(file.absolutePath, bounds)
+                                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                                    null
+                                } else {
+                                    var sample = 1
+                                    while (bounds.outWidth / sample > 256 || bounds.outHeight / sample > 256) {
+                                        sample *= 2
+                                    }
+                                    val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                                    val decoded = android.graphics.BitmapFactory.decodeFile(file.absolutePath, options)
+                                    decoded?.let { androidx.compose.ui.graphics.ImageBitmap(it) }
+                                }
+                            }
+                        } else {
+                            null
+                        }
                     }
                 }
                 val bmp = bitmap

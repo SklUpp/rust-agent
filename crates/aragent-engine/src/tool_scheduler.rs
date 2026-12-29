@@ -8,19 +8,39 @@ use std::{
 use serde_json::Value;
 
 use crate::{
-	args::{approval_prompt_text, summarize_tool},
+	args::{approval_prompt_text_with, summarize_tool_with},
 	domain::{AgentEvent, ApiError, ErrorCode, Result, ToolCall, now_ms},
 	edit_core::EditSettings,
 	engine::{SessionActor, elapsed_ms, prepare_depth0_call},
 	hooks::{AfterToolCall, BeforeToolCall, HookDecision, HookPipeline},
 	policy::PolicyAction,
 	ports::{
-		ApprovalDecision, ApprovalPort, ApprovalPrompt, CancelSignal, MAX_NESTED_DEPTH, Policy,
-		ToolContext, ToolExecution, ToolInvoker, ToolProgress, ValidatedCall, is_cancelled,
+		ApprovalDecision, ApprovalPort, ApprovalPrompt, CancelSignal, MAX_NESTED_DEPTH, ParsedArgs,
+		Policy, ToolContext, ToolExecution, ToolInvoker, ToolProgress, ValidatedCall, is_cancelled,
 		wait_cancelled,
 	},
 	tools::{execute_todo_with_state, prepare_call_with},
 };
+
+/// Policy subjects for a prepared call: the plain extraction, plus
+/// — for a `write` resolving a staged batch (`xd://resolve`) — one
+/// `FsWrite` subject per file actually sitting in the staging
+/// store, so a staged write into a gated tree (hooks dir) is
+/// judged on its real targets, not the `xd://` scheme path.
+pub(crate) fn subjects_for_call(
+	prepared: &ValidatedCall,
+	staging: &crate::tools::StagingStore,
+) -> Vec<crate::policy::CallSubject> {
+	let mut subjects = crate::policy::call_subjects(prepared.name(), prepared.arguments());
+	if matches!(prepared.parsed(), ParsedArgs::Write { path, .. } if path == "xd://resolve") {
+		for batch in staging.snapshot() {
+			for file in &batch.files {
+				subjects.push(crate::policy::fs_write_subject(prepared.name(), &file.path));
+			}
+		}
+	}
+	subjects
+}
 
 /// Buffered live-progress state for one bash call: the progress
 /// callback appends chunks and emits at most once per
@@ -81,7 +101,7 @@ impl SessionActor {
 			call_id:      call.id.clone(),
 			name:         call.name.clone(),
 			arguments:    arguments.clone(),
-			args_summary: summarize_tool(&call.name, &arguments),
+			args_summary: summarize_tool_with(&self.registry, &call.name, &arguments),
 			ts:           Some(now_ms()),
 		});
 		if call.id.trim().is_empty() {
@@ -110,10 +130,11 @@ impl SessionActor {
 				return Ok(ExecutedCall { execution: ToolExecution::failed(error), arguments });
 			},
 		};
-		let action = self.policy.evaluate_subjects(
-			&crate::policy::call_subjects(prepared.name(), prepared.arguments()),
-			prepared.arguments(),
-		);
+		let subjects = subjects_for_call(&prepared, &self.staging_store);
+		let action =
+			self
+				.policy
+				.evaluate_subjects_parsed(&subjects, prepared.parsed(), prepared.arguments());
 		match action {
 			PolicyAction::Deny => {
 				tracing::info!(
@@ -173,7 +194,11 @@ impl SessionActor {
 			session_id: self.session_id.clone(),
 			call_id:    call.id.clone(),
 			tool:       prepared.name().to_string(),
-			summary:    approval_prompt_text(prepared.name(), prepared.arguments()),
+			summary:    approval_prompt_text_with(
+				&self.registry,
+				prepared.name(),
+				prepared.arguments(),
+			),
 			arguments:  prepared.arguments().clone(),
 		};
 		let decision = self.approval.request(prompt, cancel.clone()).await;
@@ -544,8 +569,10 @@ impl ToolInvoker for ActorToolInvoker {
 					return Err(error);
 				},
 			};
-			match self.policy.evaluate_subjects(
-				&crate::policy::call_subjects(name, prepared.arguments()),
+			let subjects = subjects_for_call(&prepared, &ctx.staging_store);
+			match self.policy.evaluate_subjects_parsed(
+				&subjects,
+				prepared.parsed(),
 				prepared.arguments(),
 			) {
 				PolicyAction::Deny => {
@@ -572,7 +599,7 @@ impl ToolInvoker for ActorToolInvoker {
 						session_id: ctx.session_id.clone(),
 						call_id:    nested_call_id.clone(),
 						tool:       name.to_string(),
-						summary:    approval_prompt_text(name, prepared.arguments()),
+						summary:    approval_prompt_text_with(&self.registry, name, prepared.arguments()),
 						arguments:  prepared.arguments().clone(),
 					};
 					match self.approval.request(prompt, ctx.cancel.clone()).await {
