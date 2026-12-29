@@ -86,19 +86,25 @@ private fun rememberMarkdownBlocks(text: String): List<MarkdownBlock>? {
     val syncBlocks = remember(text) {
         if (text.length <= MAX_SYNC_MARKDOWN_CHARS) parseMarkdownBlocksCached(text) else null
     }
-    // Keyed by text LENGTH + a stable prefix hash would still reset
-    // on growth; instead seed from the last produced blocks and
-    // never reset to null on text change (review F5): while the new
-    // parse runs, the previous rich blocks stay on screen — no
-    // plain-text flicker per streaming delta, no layout swap.
+    // Seed from the last produced blocks and never reset to null on
+    // growth of the SAME text (review F5): while the new parse runs,
+    // the previous rich blocks stay on screen — no plain-text flicker
+    // per streaming delta, no layout swap. Wave 2 W2-UI-LOCK: the seed
+    // is keyed by the exact text it was parsed from — a recycled row
+    // showing a DIFFERENT message must not inherit another text's
+    // blocks; only a grown successor (prefix extension) may reuse them.
     var lastBlocks by remember { mutableStateOf<List<MarkdownBlock>?>(null) }
-    val displayed = syncBlocks ?: lastBlocks
+    var lastBlocksText by remember { mutableStateOf<String?>(null) }
+    val inherited = lastBlocks?.takeIf { lastBlocksText != null && text.startsWith(lastBlocksText!!) }
+    val displayed = syncBlocks ?: inherited
     LaunchedEffect(text, syncBlocks) {
         if (syncBlocks == null) {
             val parsed = withContext(Dispatchers.Default) { parseMarkdownBlocksCached(text) }
             lastBlocks = parsed
+            lastBlocksText = text
         } else {
             lastBlocks = syncBlocks
+            lastBlocksText = text
         }
     }
     return displayed

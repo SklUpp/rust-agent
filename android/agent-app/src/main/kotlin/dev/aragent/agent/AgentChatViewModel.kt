@@ -784,7 +784,10 @@ class AgentChatViewModel(
                 model = restoredModel ?: it.model,
                 input = draftForOpen.first,
                 pendingAttachments = draftForOpen.second,
-                timeline = replay.timeline,
+                // Wave 2 W2-UI-LOCK: a restored snapshot can carry
+                // unbounded detailsJson; budget it once at load (the
+                // per-tool path budgets incrementally via upsertTool).
+                timeline = withDetailsRetentionBudget(replay.timeline, keepId = ""),
                 queuedPrompts = emptyList(),
                 approval = null,
                 pendingApprovals = emptyList(),

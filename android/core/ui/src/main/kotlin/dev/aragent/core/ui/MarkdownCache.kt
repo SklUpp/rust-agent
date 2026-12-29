@@ -170,40 +170,50 @@ private fun stableBoundary(input: String, from: Int): Int {
 internal fun parseMarkdownBlocksCached(input: String): List<MarkdownBlock> {
     if (input.isEmpty()) return emptyList()
     markdownBlockCache.get(input)?.let { return it }
+    // Wave 2 W2-UI-LOCK: compute OUTSIDE markdownCacheLock. The caches
+    // synchronize per-method internally, and parsing is a pure function
+    // of the input, so concurrent misses may duplicate work but never
+    // corrupt state — while a long background parse no longer blocks a
+    // synchronous Main-thread parse of a different text behind the lock.
+    val (blocks, cacheable) = computeMarkdownBlocks(input)
     synchronized(markdownCacheLock) {
         markdownBlockCache.get(input)?.let { return it }
-        val stable = stablePrefixCache.find(input)
-        if (stable != null) {
-            val boundary = stableBoundary(input, stable.stableLength)
-            val prefixBlocks = if (boundary > stable.stableLength) {
-                stable.stableBlocks + parseMarkdownBlocks(
-                    input.substring(stable.stableLength, boundary),
-                )
-            } else {
-                stable.stableBlocks
-            }
-            val tail = parseMarkdownBlocks(input.substring(boundary))
-            stablePrefixCache.record(StableMarkdownPrefix(input, boundary, prefixBlocks))
-            val blocks = if (tail.isEmpty()) prefixBlocks else prefixBlocks + tail
-            if (boundary == input.length) {
-                markdownBlockCache.put(input, input.length, blocks)
-            }
-            return blocks
-        }
-        val boundary = stableBoundary(input, 0)
-        if (boundary == 0) {
-            val blocks = parseMarkdownBlocks(input)
-            stablePrefixCache.record(StableMarkdownPrefix(input, 0, emptyList()))
+        if (cacheable) {
             markdownBlockCache.put(input, input.length, blocks)
-            return blocks
         }
-        val prefixBlocks = parseMarkdownBlocks(input.substring(0, boundary))
-        val tail = parseMarkdownBlocks(input.substring(boundary))
-        val blocks = if (tail.isEmpty()) prefixBlocks else prefixBlocks + tail
-        stablePrefixCache.record(StableMarkdownPrefix(input, boundary, prefixBlocks))
-        markdownBlockCache.put(input, input.length, blocks)
-        return blocks
     }
+    return blocks
+}
+
+/** Computes blocks for [input] plus whether the full result may enter
+ *  the exact-text cache (stable-prefix hits only cache complete parses). */
+private fun computeMarkdownBlocks(input: String): Pair<List<MarkdownBlock>, Boolean> {
+    val stable = stablePrefixCache.find(input)
+    if (stable != null) {
+        val boundary = stableBoundary(input, stable.stableLength)
+        val prefixBlocks = if (boundary > stable.stableLength) {
+            stable.stableBlocks + parseMarkdownBlocks(
+                input.substring(stable.stableLength, boundary),
+            )
+        } else {
+            stable.stableBlocks
+        }
+        val tail = parseMarkdownBlocks(input.substring(boundary))
+        stablePrefixCache.record(StableMarkdownPrefix(input, boundary, prefixBlocks))
+        val blocks = if (tail.isEmpty()) prefixBlocks else prefixBlocks + tail
+        return blocks to (boundary == input.length)
+    }
+    val boundary = stableBoundary(input, 0)
+    if (boundary == 0) {
+        val blocks = parseMarkdownBlocks(input)
+        stablePrefixCache.record(StableMarkdownPrefix(input, 0, emptyList()))
+        return blocks to true
+    }
+    val prefixBlocks = parseMarkdownBlocks(input.substring(0, boundary))
+    val tail = parseMarkdownBlocks(input.substring(boundary))
+    val blocks = if (tail.isEmpty()) prefixBlocks else prefixBlocks + tail
+    stablePrefixCache.record(StableMarkdownPrefix(input, boundary, prefixBlocks))
+    return blocks to true
 }
 
 internal fun renderInlineMarkdownCached(
