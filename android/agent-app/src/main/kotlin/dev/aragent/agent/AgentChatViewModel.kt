@@ -621,8 +621,10 @@ class AgentChatViewModel(
             val suggestions = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 fileIndex.suggestions(root, token.second)
             }
-            // Drop stale results when the draft moved on meanwhile.
-            if (atToken(_state.value.input) == token) {
+            // Drop stale results when the draft or workspace moved on.
+            if (atToken(_state.value.input) == token &&
+                _state.value.sessionInfo.workspace == root
+            ) {
                 _state.update { it.copy(fileSuggestions = suggestions) }
             }
         }
