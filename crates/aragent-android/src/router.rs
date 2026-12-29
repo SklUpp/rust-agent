@@ -16,6 +16,8 @@ use futures::{Stream, StreamExt};
 use reqwest::Url;
 use serde_json::{Value, json};
 
+use crate::memory_store::redact_secrets;
+
 mod sse;
 pub(crate) mod tls;
 
@@ -298,7 +300,7 @@ impl RouterModelGateway {
 		// `turn-recovery.ts:2086-2091` honors the server-asked delay).
 		let retry_after_ms = parse_retry_after_ms(response.headers());
 		let detail = match read_error_body(response, cancel).await? {
-			Some(body) => sanitize_error_detail(&body, &self.config.api_key),
+			Some(body) => sanitize_error_text(&body, &self.config.api_key),
 			None => None,
 		};
 		Ok(status_error_with_detail(status, detail, retry_after_ms))
@@ -716,6 +718,73 @@ const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const POST_FINISH_GRACE: Duration = Duration::from_millis(2500);
 const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// ASCII case-insensitive substring lookup used by the provider-error
+/// text classifiers.
+fn contains_ascii_case_insensitive(text: &str, needle: &str) -> bool {
+	!needle.is_empty()
+		&& text
+			.as_bytes()
+			.windows(needle.len())
+			.any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+/// Context-capacity evidence in provider error text: the message needles
+/// ported from omp2 `crates/ai/src/error.rs`
+/// (`has_context_overflow_evidence`, MIT, Copyright (c) 2026 Stencil Labs,
+/// Inc.; see THIRD-PARTY-NOTICES.txt), plus the common OpenAI
+/// `context_length_exceeded` / `context_window_exceeded` /
+/// `token_limit_exceeded` code spellings.
+/// The upstream helper is private; the list is copied verbatim apart from
+/// those three underscore aliases.
+pub(super) fn has_context_overflow_evidence(text: &str) -> bool {
+	const DIRECT: &[&str] = &[
+		"prompt is too long",
+		"input is too long for requested model",
+		"exceeds the context window",
+		"maximum context length",
+		"maximum prompt length",
+		"reduce the length of the messages",
+		"exceeds the available context size",
+		"context window exceeded",
+		"context window overflow",
+		"context window too small",
+		"context length exceeded",
+		"context length overflow",
+		"context length too small",
+		"context size exceeded",
+		"context size overflow",
+		"context size too small",
+		"too many tokens",
+		"token limit exceeded",
+		"model_context_window_exceeded",
+		"prompt filled the context window",
+		"context_length_exceeded",
+		"context_window_exceeded",
+		"token_limit_exceeded",
+	];
+	let contains = |needle: &str| contains_ascii_case_insensitive(text, needle);
+	DIRECT.iter().any(|needle| contains(needle))
+		|| (contains("request_too_large") && contains("token"))
+		|| (contains("requested token") && (contains("exceed") || contains("maximum")))
+		|| (contains("exceeds the limit of") && contains("token"))
+		|| (contains("chat history exceeds the") && contains("-message limit"))
+}
+
+/// Explicit context/token capacity words required before an HTTP 413
+/// (payload too large) is treated as a context overflow.
+fn has_explicit_context_or_token_words(text: &str) -> bool {
+	contains_ascii_case_insensitive(text, "token")
+		|| contains_ascii_case_insensitive(text, "context")
+}
+
+/// True when `status` + `text` identify a context-capacity overflow. A bare
+/// HTTP 413 stays `InvalidRequest` unless the body also names tokens or
+/// context explicitly.
+pub(super) fn is_context_overflow(status: Option<u16>, text: &str) -> bool {
+	has_context_overflow_evidence(text)
+		&& (status != Some(413) || has_explicit_context_or_token_words(text))
+}
+
 fn request_error(context: &str, error: reqwest::Error) -> ApiError {
 	let code = if error.is_timeout() {
 		ErrorCode::Timeout
@@ -830,10 +899,11 @@ async fn read_error_body(
 	}
 }
 
-/// Redact the API key before truncating, then collapse control characters and
-/// whitespace into single spaces so a provider body cannot forge log/error
-/// structure.
-fn sanitize_error_detail(body: &[u8], secret: &str) -> Option<String> {
+/// Redact the API key, then collapse control characters and whitespace into
+/// single spaces so a provider body cannot forge log/error structure. Returns
+/// the full collapsed text so callers can classify it before redacting the
+/// credential shapes and capping the stored detail.
+fn sanitize_error_text(body: &[u8], secret: &str) -> Option<String> {
 	let mut text = String::from_utf8_lossy(body).into_owned();
 	text = redact_text(secret, &text);
 	let mut collapsed = String::new();
@@ -854,6 +924,14 @@ fn sanitize_error_detail(body: &[u8], secret: &str) -> Option<String> {
 	if collapsed.is_empty() {
 		return None;
 	}
+	Some(collapsed)
+}
+
+/// Redact the API key and credential shapes before truncating, then collapse
+/// control characters and whitespace into single spaces so a provider body
+/// cannot forge log/error structure.
+fn sanitize_error_detail(body: &[u8], secret: &str) -> Option<String> {
+	let collapsed = redact_secrets(&sanitize_error_text(body, secret)?);
 	Some(collapsed.chars().take(MAX_ERROR_DETAIL_CHARS).collect())
 }
 
@@ -895,15 +973,9 @@ fn non_stream_error(mut error: ApiError, body: &[u8], secret: &str) -> ApiError 
 fn redact_error(error: ApiError, secret: &str) -> ApiError {
 	let ApiError { code, message, details, retry_after_ms } = error;
 	let message = redact_text(secret, &message);
+	let message = redact_secrets(&message);
 	let message = truncate_error_message(&message);
-	let details = details.map(|value| {
-		let value = if secret.is_empty() {
-			value
-		} else {
-			redact_value(value, secret)
-		};
-		sanitize_error_body_detail(value)
-	});
+	let details = details.map(|value| sanitize_error_body_detail(redact_value(value, secret)));
 	ApiError { code, message, details, retry_after_ms }
 }
 
@@ -929,7 +1001,7 @@ fn sanitize_error_body_detail(value: Value) -> Value {
 
 fn redact_value(value: Value, secret: &str) -> Value {
 	match value {
-		Value::String(text) => Value::String(redact_text(secret, &text)),
+		Value::String(text) => Value::String(redact_secrets(&redact_text(secret, &text))),
 		Value::Array(items) => Value::Array(
 			items
 				.into_iter()
@@ -1258,6 +1330,16 @@ fn status_error_with_detail(
 ) -> ApiError {
 	let mut error = status_error(status);
 	if let Some(detail) = detail {
+		// Classify on the full untruncated message before capping the
+		// stored detail so an overflow phrase past the 500-char cap
+		// still triggers reactive compaction.
+		if is_context_overflow(Some(status.as_u16()), &detail) {
+			error.code = ErrorCode::ContextOverflow;
+		}
+		let detail: String = redact_secrets(&detail)
+			.chars()
+			.take(MAX_ERROR_DETAIL_CHARS)
+			.collect();
 		error.details = Some(Value::String(detail));
 	}
 	error.retry_after_ms = retry_after_ms;
@@ -2364,6 +2446,81 @@ mod tests {
 		assert_eq!(plain.code, ErrorCode::Unavailable);
 		assert!(plain.details.is_none());
 		assert_eq!(plain.retry_after_ms, None);
+	}
+
+	#[test]
+	fn status_error_classifies_context_overflow_before_truncation() {
+		let overflow = "This model's maximum context length is 128000 tokens";
+		let error = status_error_with_detail(
+			reqwest::StatusCode::BAD_REQUEST,
+			Some(overflow.to_string()),
+			None,
+		);
+		assert_eq!(error.code, ErrorCode::ContextOverflow, "HTTP 400 overflow text");
+		// Overflow evidence past the detail cap must still classify.
+		let long = format!("{} {overflow}", "x".repeat(MAX_ERROR_DETAIL_CHARS + 20));
+		let error = status_error_with_detail(reqwest::StatusCode::BAD_REQUEST, Some(long), None);
+		assert_eq!(error.code, ErrorCode::ContextOverflow, "classified before truncation");
+		let detail = error.details.expect("detail");
+		assert_eq!(
+			detail.as_str().expect("string detail").chars().count(),
+			MAX_ERROR_DETAIL_CHARS,
+			"stored detail stays capped"
+		);
+		// 413 needs explicit token/context words; bare payload rejection
+		// stays InvalidRequest.
+		let error = status_error_with_detail(
+			reqwest::StatusCode::PAYLOAD_TOO_LARGE,
+			Some(overflow.to_string()),
+			None,
+		);
+		assert_eq!(error.code, ErrorCode::ContextOverflow, "413 with token/context words");
+		let error = status_error_with_detail(
+			reqwest::StatusCode::PAYLOAD_TOO_LARGE,
+			Some("request entity too large".to_string()),
+			None,
+		);
+		assert_eq!(error.code, ErrorCode::InvalidRequest, "bare 413 is not overflow");
+		let error = status_error_with_detail(
+			reqwest::StatusCode::PAYLOAD_TOO_LARGE,
+			Some("prompt is too long".to_string()),
+			None,
+		);
+		assert_eq!(
+			error.code,
+			ErrorCode::InvalidRequest,
+			"413 without explicit token/context words is not overflow"
+		);
+	}
+
+	#[test]
+	fn sanitize_error_detail_redacts_foreign_token_shapes() {
+		let foreign_sk = "sk-live_foreignsecret123456";
+		let foreign_ghp = "ghp_abcdefghijklmnopqrst";
+		let body = format!("provider echoed {foreign_sk} and {foreign_ghp} in body");
+		let detail = sanitize_error_detail(body.as_bytes(), "own-router-secret").expect("detail");
+		assert!(!detail.contains(foreign_sk), "sk- shape redacted: {detail}");
+		assert!(!detail.contains(foreign_ghp), "ghp_ shape redacted: {detail}");
+		assert!(detail.contains("[REDACTED]"), "{detail}");
+	}
+
+	#[test]
+	fn redact_error_redacts_foreign_token_shapes_before_truncation() {
+		let foreign_sk = "sk-live_foreignsecret123456";
+		let foreign_ghp = "ghp_abcdefghijklmnopqrst";
+		let message = format!("{} {foreign_sk} {foreign_ghp} {}", "a".repeat(480), "b".repeat(600));
+		let error = ApiError {
+			code: ErrorCode::Protocol,
+			message,
+			details: Some(json!({"note": format!("details {foreign_ghp}")})),
+			retry_after_ms: None,
+		};
+		let redacted = redact_error(error, "own-router-secret");
+		assert!(redacted.message.chars().count() <= MAX_ERROR_MESSAGE_CHARS);
+		assert!(!redacted.message.contains(foreign_sk), "{:?}", redacted.message);
+		assert!(!redacted.message.contains(foreign_ghp), "{:?}", redacted.message);
+		let details = redacted.details.expect("details").to_string();
+		assert!(!details.contains(foreign_ghp), "{details}");
 	}
 
 	#[test]

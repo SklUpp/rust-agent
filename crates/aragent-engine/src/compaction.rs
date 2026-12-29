@@ -203,25 +203,57 @@ impl SessionActor {
 		cancel: &CancelSignal,
 		system_tokens: u64,
 	) {
+		let _ = self
+			.compact_history(model_id, turn_id, cancel, system_tokens, false)
+			.await;
+	}
+
+	/// One-shot reactive compaction for a `ContextOverflow` rejection:
+	/// runs the same summarize+journal path as [`Self::maybe_compact_history`]
+	/// but bypasses the usage-percent threshold (the provider rejected the
+	/// request even when the last recorded usage sat below it). Returns `true`
+	/// only when the summarized cut was journaled (history actually shrank).
+	pub(crate) async fn force_compact_history(
+		&mut self,
+		model_id: &str,
+		turn_id: &str,
+		cancel: &CancelSignal,
+		system_tokens: u64,
+	) -> bool {
+		self
+			.compact_history(model_id, turn_id, cancel, system_tokens, true)
+			.await
+	}
+
+	async fn compact_history(
+		&mut self,
+		model_id: &str,
+		turn_id: &str,
+		cancel: &CancelSignal,
+		system_tokens: u64,
+		bypass_threshold: bool,
+	) -> bool {
 		if self.compaction_in_flight.load(Ordering::SeqCst) {
-			return;
+			return false;
 		}
 		if self
 			.compaction_cooldown_until
 			.is_some_and(|deadline| deadline > Instant::now())
 		{
-			return;
+			return false;
 		}
-		let Some(ctx) = self.last_context.clone() else {
-			return;
-		};
+		let ctx = self.last_context.clone();
+		if !bypass_threshold && ctx.is_none() {
+			return false;
+		}
 		// Window: the last reply's window when known, else whatever
 		// the gateway has already learned (a turn can stream before
 		// any `models.list` RPC populated the engine cache), else the
 		// legacy 128k fallback — without one of these compaction
 		// could never trigger on such a turn at all.
 		let window = ctx
-			.window
+			.as_ref()
+			.and_then(|ctx| ctx.window)
 			.filter(|w| *w > 0)
 			.or_else(|| {
 				self
@@ -234,14 +266,18 @@ impl SessionActor {
 			.unwrap_or(FALLBACK_CONTEXT_WINDOW_TOKENS);
 		// Cross-multiply instead of comparing the integer-floored
 		// display percent: 84.9% of the window must still trigger an
-		// 85% threshold only when it truly reaches it.
-		if ctx.used_tokens.saturating_mul(100)
-			< u64::from(self.config.compaction_threshold_percent).saturating_mul(window)
-		{
-			return;
+		// 85% threshold only when it truly reaches it. Reactive
+		// overflow compaction bypasses the threshold.
+		if !bypass_threshold {
+			let used_tokens = ctx.as_ref().map_or(0, |ctx| ctx.used_tokens);
+			if used_tokens.saturating_mul(100)
+				< u64::from(self.config.compaction_threshold_percent).saturating_mul(window)
+			{
+				return false;
+			}
 		}
 		if self.history.len() < 2 {
-			return;
+			return false;
 		}
 		let keep_recent = self
 			.config
@@ -255,7 +291,7 @@ impl SessionActor {
 		let Some((cut_idx, tail_tokens)) = find_compaction_cut(&self.history, keep_recent, false)
 			.or_else(|| find_compaction_cut(&self.history, keep_recent, true))
 		else {
-			return;
+			return false;
 		};
 		// Anti re-trigger loop: a prefix holding only the previous
 		// summary has nothing new to fold into it.
@@ -263,7 +299,7 @@ impl SessionActor {
 			.iter()
 			.any(|entry| !entry.message.text.starts_with(COMPACTION_SUMMARY_PREFIX));
 		if !dropped_has_real {
-			return;
+			return false;
 		}
 		let compacted_until_seq = self.history[cut_idx - 1].seq;
 		let mut previous_summary: Option<String> = None;
@@ -308,7 +344,17 @@ impl SessionActor {
 			}
 		}
 		let (conversation, _truncated) = truncate_from_head(&chunks, MAX_COMPACTION_INPUT_CHARS);
-		let tokens_before = ctx.used_tokens;
+		let tokens_before = ctx.as_ref().map_or_else(
+			|| {
+				self
+					.history
+					.iter()
+					.map(|entry| estimate_message_tokens(&entry.message))
+					.sum::<u64>()
+					.saturating_add(system_tokens)
+			},
+			|ctx| ctx.used_tokens,
+		);
 		tracing::info!(
 			ev = "compaction.start",
 			sid = %self.session_id,
@@ -323,7 +369,7 @@ impl SessionActor {
 		// summarize+journal call; its `Drop` resets the flag on every
 		// return path (no manual reset to forget).
 		let Some(_guard) = CompactionGuard::acquire(Arc::clone(&self.compaction_in_flight)) else {
-			return;
+			return false;
 		};
 		let todo_summary = {
 			let phases = self
@@ -346,7 +392,7 @@ impl SessionActor {
 				todo_summary,
 				conversation,
 			)
-			.await;
+			.await
 	}
 
 	/// Summarizes the dropped prefix and journals the compaction (or
@@ -357,6 +403,7 @@ impl SessionActor {
 	/// `ContextOverflow` halves the conversation (fresh tail kept)
 	/// and retries a bounded number of times. Failures stay silent
 	/// (history kept, cooldown set); billed usage is still journaled.
+	#[allow(clippy::too_many_arguments)]
 	async fn summarize_and_journal_compaction(
 		&mut self,
 		model_id: &str,
@@ -369,7 +416,7 @@ impl SessionActor {
 		previous_summary: Option<String>,
 		todo_summary: Option<String>,
 		conversation: String,
-	) {
+	) -> bool {
 		let summarizer_model = self
 			.config
 			.fast_model
@@ -423,7 +470,7 @@ impl SessionActor {
 							.await;
 					}
 					self.compaction_cooldown_until = Some(Instant::now() + COMPACTION_ERROR_COOLDOWN);
-					return;
+					return false;
 				},
 			}
 		};
@@ -437,7 +484,7 @@ impl SessionActor {
 				.journal_pending_attempt_usage(turn_id, &summarizer_model, &compaction_usage, "")
 				.await;
 			self.compaction_cooldown_until = Some(Instant::now() + COMPACTION_ERROR_COOLDOWN);
-			return;
+			return false;
 		}
 		self.compaction_cooldown_until = None;
 		// `estimate_message_tokens(compaction_summary_message(&summary))`
@@ -474,6 +521,9 @@ impl SessionActor {
 				compacted_until_seq = compacted_until_seq,
 			);
 			self.hooks.reset_session(&self.session_id);
+			true
+		} else {
+			false
 		}
 	}
 

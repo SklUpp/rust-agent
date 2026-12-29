@@ -275,3 +275,175 @@ async fn compaction_overflow_exhausted_sets_cooldown() {
 		.await;
 	assert_eq!(calls.lock().unwrap().len(), 3);
 }
+
+/// Builds a history large enough for a forced compaction cut with an
+/// 8000-token window (keep-recent budget 2000) while leaving
+/// `last_context` at 6% (below the 85% threshold).
+fn reactive_overflow_actor(
+	model: Arc<ScriptedModel>,
+	writer_events: Arc<Mutex<Vec<JournalEvent>>>,
+) -> SessionActor {
+	let big = "x".repeat(8000);
+	let history = vec![
+		Message::user(big.clone()),
+		Message::assistant(big.clone(), Vec::new()),
+		Message::user("second ask".to_string()),
+		Message::assistant(big, Vec::new()),
+		Message::user("third ask".to_string()),
+		Message::assistant("third answer".to_string(), Vec::new()),
+	];
+	SessionActor::new(
+		"s-reactive".to_string(),
+		TEST_SESSION_CREATED_AT,
+		Box::new(MemoryWriter { events: writer_events, seq: 10 }),
+		history_entries(history, &[1, 2, 3, 4, 5, 6]),
+		HashMap::new(),
+		Some(ContextUsage { used_tokens: 500, window: Some(8000), percent: Some(6) }),
+		Vec::new(),
+		model,
+		Arc::new(MemoryWorkspace::default()),
+		"test".to_string(),
+		Arc::new(MemoryShell),
+		Arc::new(MemoryFileSearch { files: Mutex::new(HashMap::new()) }),
+		Arc::new(AllowPolicy),
+		Arc::new(AllowApproval),
+		Arc::new(RecordingSink { events: Arc::new(Mutex::new(Vec::new())) }),
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		Arc::new(std::sync::RwLock::new(HashMap::new())),
+		Arc::new(Mutex::new(None)),
+		crate::tools::shared_registry_arc(),
+	)
+}
+
+#[tokio::test]
+async fn reactive_context_overflow_compacts_once_and_retries() {
+	let writer_events = Arc::new(Mutex::new(Vec::new()));
+	let requests = Arc::new(Mutex::new(Vec::new()));
+	let recorded = Arc::new(Mutex::new(Vec::new()));
+	let model = Arc::new(ScriptedModel {
+		responses: Mutex::new(std::collections::VecDeque::new()),
+		requests:  Arc::clone(&requests),
+		recorded:  Arc::clone(&recorded),
+		script:    Mutex::new(std::collections::VecDeque::from([
+			ScriptStep::FailBefore(ApiError::new(
+				ErrorCode::ContextOverflow,
+				"maximum context length is 128000 tokens",
+			)),
+			ScriptStep::Deltas {
+				deltas:   Vec::new(),
+				response: ModelResponse {
+					text:          "## Goals\nreactive summary".to_string(),
+					tool_calls:    Vec::new(),
+					reasoning:     String::new(),
+					usage:         None,
+					finish_reason: None,
+				},
+			},
+			ScriptStep::Deltas {
+				deltas:   vec![ModelDelta::Text("recovered".to_string())],
+				response: ModelResponse {
+					text:          "recovered".to_string(),
+					tool_calls:    Vec::new(),
+					reasoning:     String::new(),
+					usage:         None,
+					finish_reason: None,
+				},
+			},
+		])),
+	});
+	let mut actor = reactive_overflow_actor(model, Arc::clone(&writer_events));
+	let (_tx, cancel) = watch::channel(false);
+	let records: Arc<Mutex<HashMap<String, PromptRecord>>> = Arc::new(Mutex::new(HashMap::new()));
+	let input = TurnPromptInput {
+		prompt_id:         "p1".to_string(),
+		text:              "continue".to_string(),
+		model:             "m1".to_string(),
+		attachments:       Vec::new(),
+		thinking_level:    None,
+		max_output_tokens: None,
+	};
+	actor
+		.run_turn(&input, "t-reactive", 1, cancel, &records)
+		.await
+		.expect("turn completes after reactive compaction");
+	// Initial rejected call + summarizer call + retried step.
+	assert_eq!(requests.lock().expect("requests").len(), 3);
+	let recorded = recorded.lock().expect("recorded");
+	assert_eq!(recorded.len(), 3);
+	assert_eq!(
+		recorded[1].max_output_tokens,
+		Some(4096),
+		"second call is the bounded compaction summarizer"
+	);
+	assert!(
+		recorded[2]
+			.messages
+			.iter()
+			.any(|message| message.text.contains("reactive summary")),
+		"retried request carries the compacted summary: {:?}",
+		recorded[2].messages
+	);
+	assert!(recorded[2].messages.len() < recorded[0].messages.len(), "history shrank");
+	let journaled = writer_events.lock().expect("writer");
+	assert!(
+		journaled.iter().any(|event| matches!(
+			&event.kind,
+			EventKind::ContextCompacted { summary, .. } if summary == "## Goals\nreactive summary"
+		)),
+		"compaction journaled: {journaled:?}"
+	);
+	assert!(
+		journaled.iter().any(|event| matches!(
+			&event.kind,
+			EventKind::AssistantMessage { data, .. } if data.text == "recovered"
+		)),
+		"retried response journaled: {journaled:?}"
+	);
+}
+
+#[tokio::test]
+async fn reactive_context_overflow_does_not_retry_after_emitted_delta() {
+	let writer_events = Arc::new(Mutex::new(Vec::new()));
+	let requests = Arc::new(Mutex::new(Vec::new()));
+	let model = Arc::new(ScriptedModel {
+		responses: Mutex::new(std::collections::VecDeque::new()),
+		requests:  Arc::clone(&requests),
+		recorded:  Arc::new(Mutex::new(Vec::new())),
+		script:    Mutex::new(std::collections::VecDeque::from([ScriptStep::FailAfter {
+			deltas: vec![ModelDelta::Text("partial".to_string())],
+			error:  ApiError::new(ErrorCode::ContextOverflow, "maximum context length exceeded"),
+		}])),
+	});
+	let mut actor = reactive_overflow_actor(model, Arc::clone(&writer_events));
+	let (_tx, cancel) = watch::channel(false);
+	let records: Arc<Mutex<HashMap<String, PromptRecord>>> = Arc::new(Mutex::new(HashMap::new()));
+	let input = TurnPromptInput {
+		prompt_id:         "p1".to_string(),
+		text:              "continue".to_string(),
+		model:             "m1".to_string(),
+		attachments:       Vec::new(),
+		thinking_level:    None,
+		max_output_tokens: None,
+	};
+	actor
+		.run_turn(&input, "t-emitted", 1, cancel, &records)
+		.await
+		.expect("failed turn is journaled, not returned as an error");
+	assert_eq!(requests.lock().expect("requests").len(), 1, "emitted delta vetoes retry");
+	let journaled = writer_events.lock().expect("writer");
+	assert!(
+		!journaled
+			.iter()
+			.any(|event| matches!(event.kind, EventKind::ContextCompacted { .. })),
+		"no compaction after committed delta: {journaled:?}"
+	);
+	assert!(
+		journaled.iter().any(|event| matches!(
+			&event.kind,
+			EventKind::TurnFinished { data, .. }
+				if data.status == TurnStatus::Failed
+					&& data.error.as_ref().is_some_and(|error| error.code == ErrorCode::ContextOverflow)
+		)),
+		"turn fails with the overflow error: {journaled:?}"
+	);
+}

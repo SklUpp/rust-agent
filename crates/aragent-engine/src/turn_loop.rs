@@ -186,7 +186,7 @@ impl ResponseReceipt {
 pub(crate) enum AttemptOutcome {
 	Response(ResponseReceipt),
 	Cancelled,
-	Terminal { error: ApiError },
+	Terminal { error: ApiError, emitted: bool },
 	Ttsr { matches: Vec<StreamRuleMatch> },
 }
 
@@ -861,7 +861,8 @@ impl SessionActor {
 					);
 					let retry_after =
 						std::time::Duration::from_millis(error.retry_after_ms.unwrap_or(0));
-					if collector.emitted() || !retryable || attempt >= stream_retries {
+					let emitted = collector.emitted();
+					if emitted || !retryable || attempt >= stream_retries {
 						// Billed usage from earlier empty attempts and
 						// this failed attempt belongs in the journal.
 						tracing::warn!(
@@ -869,10 +870,10 @@ impl SessionActor {
 							turn_id = %turn_id,
 							attempt = attempt,
 							error_code = ?error.code,
-							emitted = collector.emitted(),
+							emitted = emitted,
 							retryable = retryable,
 						);
-						return AttemptOutcome::Terminal { error };
+						return AttemptOutcome::Terminal { error, emitted };
 					}
 					attempt += 1;
 					collector.note_retry(attempt);

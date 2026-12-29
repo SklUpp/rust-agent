@@ -9835,3 +9835,11 @@ Adapted repetition detector (MIT, attribution retained):
   Copyright (c) 2026 Stencil Labs, Inc.). No omp-* crate is linked; the
   detector was trimmed to the engine's string-unit guard and wired into
   the turn loop as a conservative warning.
+----------------------------------------------------------------------
+Adapted context-overflow classifier (MIT, attribution retained):
+- crates/aragent-android/src/router.rs — ContextOverflow text-evidence
+  needles and HTTP 413 token/context gating adapted from omp2
+  (can1357/oh-my-pi, Stencil Labs, MIT) crates/ai/src/error.rs
+  (`has_context_overflow_evidence`; donor license: MIT, Copyright
+  (c) 2026 Stencil Labs, Inc.). No omp-* crate is linked; the needles
+  were reimplemented in the router's HTTP/SSE error classification.

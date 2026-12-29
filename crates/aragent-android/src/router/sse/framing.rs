@@ -14,6 +14,7 @@ use super::{
 	ToolCallDelta,
 	usage::{integral_count, parse_usage},
 };
+use crate::router::is_context_overflow;
 
 pub(super) fn empty_chunk(is_done: bool) -> StreamChunk {
 	StreamChunk {
@@ -184,7 +185,7 @@ fn embedded_retry_after_ms(error: &Value) -> Option<u64> {
 /// 503-class, `TOO_MANY_REQUESTS` → 429-class, `REQUEST_TIMEOUT` →
 /// 408-class, numeric codes in 400..=599 pass through; anything else
 /// stays a non-retryable protocol/runtime error).
-fn embedded_error_code(object: &Map<String, Value>) -> ErrorCode {
+fn embedded_error_code(object: &Map<String, Value>, message: &str) -> ErrorCode {
 	let tokens: Vec<String> = ["type", "code", "status", "status_code", "kind"]
 		.into_iter()
 		.filter_map(|key| object.get(key))
@@ -194,6 +195,12 @@ fn embedded_error_code(object: &Map<String, Value>) -> ErrorCode {
 			_ => None,
 		})
 		.collect();
+	let status_413 = tokens
+		.iter()
+		.any(|token| token == "413" || token.contains("payload_too_large"));
+	if is_context_overflow(status_413.then_some(413), message) {
+		return ErrorCode::ContextOverflow;
+	}
 	for token in &tokens {
 		if token == "429"
 			|| token.contains("rate_limit")
@@ -232,7 +239,7 @@ fn embedded_error(object: &Map<String, Value>) -> Option<ApiError> {
 		let message =
 			describe_error(error).unwrap_or_else(|| "provider returned an error".to_string());
 		let mut api_error =
-			ApiError::new(embedded_error_code(error.as_object().unwrap_or(object)), message);
+			ApiError::new(embedded_error_code(error.as_object().unwrap_or(object), &message), message);
 		api_error.retry_after_ms = embedded_retry_after_ms(error);
 		return Some(api_error);
 	}
@@ -241,7 +248,8 @@ fn embedded_error(object: &Map<String, Value>) -> Option<ApiError> {
 		.and_then(Value::as_str)
 		.is_some_and(|kind| kind.eq_ignore_ascii_case("error"));
 	if error_type && !object.contains_key("choices") {
-		let mut api_error = ApiError::new(embedded_error_code(object), describe_error_object(object));
+		let message = describe_error_object(object);
+		let mut api_error = ApiError::new(embedded_error_code(object, &message), message);
 		api_error.retry_after_ms = embedded_retry_after_ms(&Value::Object(object.clone()));
 		return Some(api_error);
 	}
@@ -533,7 +541,12 @@ pub(crate) fn parse_completion_json(body: &[u8]) -> Result<StreamChunk> {
 			.into_iter()
 			.find_map(|key| nonempty_string(object.get(key)))
 		{
-			return Err(ApiError::new(ErrorCode::Protocol, format!("provider error: {message}")));
+			let code = if is_context_overflow(None, &message) {
+				ErrorCode::ContextOverflow
+			} else {
+				ErrorCode::Protocol
+			};
+			return Err(ApiError::new(code, format!("provider error: {message}")));
 		}
 		return Err(ApiError::new(ErrorCode::Protocol, "router JSON response has no choices"));
 	};
@@ -1135,6 +1148,42 @@ mod parser_tests {
 		assert_eq!(parsed.content.as_deref(), Some("hi"));
 		assert!(parsed.embedded_error.is_some());
 		assert!(frame_error(r#"{"type":"error","message":"bad","code":500}"#).contains("bad"));
+	}
+
+	#[test]
+	fn embedded_errors_classify_context_overflow() {
+		let error = parse_sse_data(
+			r#"{"error":{"message":"This model's maximum context length is 128000 tokens","type":"invalid_request_error","code":"context_length_exceeded"}}"#,
+		)
+		.expect("frame")
+		.expect_err("error");
+		assert_eq!(error.code, ErrorCode::ContextOverflow);
+		let error = parse_sse_data(r#"{"type":"error","message":"maximum prompt length exceeded"}"#)
+			.expect("frame")
+			.expect_err("error");
+		assert_eq!(error.code, ErrorCode::ContextOverflow);
+		// 413 without explicit token/context words stays non-overflow.
+		let error = parse_sse_data(
+			r#"{"error":{"message":"input is too long for requested model","code":"413"}}"#,
+		)
+		.expect("frame")
+		.expect_err("error");
+		assert_ne!(error.code, ErrorCode::ContextOverflow);
+		// 413 with token evidence is overflow.
+		let error = parse_sse_data(
+			r#"{"error":{"message":"maximum context length is 128000 tokens","code":"413"}}"#,
+		)
+		.expect("frame")
+		.expect_err("error");
+		assert_eq!(error.code, ErrorCode::ContextOverflow);
+		let error = parse_completion_json(
+			br#"{"error":{"message":"maximum context length is 128000 tokens"}}"#,
+		)
+		.expect_err("error");
+		assert_eq!(error.code, ErrorCode::ContextOverflow);
+		let error = parse_completion_json(br#"{"message":"input is too long for requested model"}"#)
+			.expect_err("error");
+		assert_eq!(error.code, ErrorCode::ContextOverflow);
 	}
 
 	#[test]

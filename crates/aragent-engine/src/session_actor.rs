@@ -1715,6 +1715,10 @@ impl SessionActor {
 		// pending-usage folds, and compaction accounting all stamp
 		// this, so a hook-revised model is what the journal records.
 		let mut effective_model = input.model.clone();
+		// One-shot reactive compaction for a context overflow rejection
+		// on a step that committed nothing: compact once and retry the
+		// same step; a second overflow fails the turn normally.
+		let mut reactive_compaction_tried = false;
 		loop {
 			if let Some(result) = self
 				.turn_step_boundary(
@@ -1790,7 +1794,18 @@ impl SessionActor {
 						.finish_cancelled(turn_id, &effective_model, &state)
 						.await;
 				},
-				AttemptOutcome::Terminal { error } => {
+				AttemptOutcome::Terminal { error, emitted } => {
+					if error.code == ErrorCode::ContextOverflow && !emitted && !reactive_compaction_tried
+					{
+						reactive_compaction_tried = true;
+						if self
+							.force_compact_history(&effective_model, turn_id, &cancel, system_tokens)
+							.await
+						{
+							state.refund_step();
+							continue;
+						}
+					}
 					return self
 						.finish_failed_pending(turn_id, &effective_model, &state, Some(error), None)
 						.await;

@@ -52,7 +52,9 @@ pub(crate) fn shared_rustls_config() -> rustls::ClientConfig {
 #[must_use]
 pub(crate) fn remote_client_builder() -> reqwest::ClientBuilder {
 	ensure_crypto_provider();
-	reqwest::Client::builder().use_preconfigured_tls(shared_rustls_config())
+	reqwest::Client::builder()
+		.use_preconfigured_tls(shared_rustls_config())
+		.redirect(reqwest::redirect::Policy::none())
 }
 
 /// Loopback-only client shape shared by the router gateway and web
@@ -60,9 +62,7 @@ pub(crate) fn remote_client_builder() -> reqwest::ClientBuilder {
 /// (connect vs per-request).
 #[must_use]
 pub(crate) fn loopback_client_builder() -> reqwest::ClientBuilder {
-	remote_client_builder()
-		.no_proxy()
-		.redirect(reqwest::redirect::Policy::none())
+	remote_client_builder().no_proxy()
 }
 
 #[cfg(test)]
@@ -87,5 +87,42 @@ mod tests {
 		assert_eq!(config.alpn_protocols, vec![b"http/1.1".to_vec()], "ALPN must be HTTP/1.1 only");
 		let client = remote_client_builder().build();
 		assert!(client.is_ok(), "Client build must succeed with ring + preconfigured TLS");
+	}
+
+	#[tokio::test]
+	async fn remote_client_does_not_follow_redirects() {
+		use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+			.await
+			.expect("bind redirect server");
+		let addr = listener.local_addr().expect("local addr");
+		let server = tokio::spawn(async move {
+			let (mut socket, _) = listener.accept().await.expect("accept");
+			let mut buf = [0u8; 512];
+			let _ = socket.read(&mut buf).await;
+			let response = concat!(
+				"HTTP/1.1 302 Found\r\n",
+				"Location: http://127.0.0.1:1/redirected\r\n",
+				"Content-Length: 0\r\n",
+				"Connection: close\r\n\r\n"
+			);
+			let _ = socket.write_all(response.as_bytes()).await;
+		});
+		let client = remote_client_builder()
+			.no_proxy()
+			.build()
+			.expect("remote client");
+		let response = client
+			.get(format!("http://{addr}/start"))
+			.send()
+			.await
+			.expect("redirect response");
+		assert_eq!(
+			response.status(),
+			reqwest::StatusCode::FOUND,
+			"remote client must not follow redirects"
+		);
+		server.abort();
 	}
 }
