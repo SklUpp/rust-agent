@@ -361,7 +361,13 @@ impl AndroidGitPort {
 
 	fn write_tree_sync(&self, _session_id: &str) -> Result<String> {
 		let repo = self.require_repo()?;
-		repo.as_git().write_tree(None).map_err(map_vcs_error)
+		// Worktree-aware snapshot: index-only write_tree misses
+		// unstaged bash mutations, which would false-trip the
+		// cross-turn loop guard on edit loops.
+		repo
+			.as_git()
+			.capture_worktree_tree_oid()
+			.map_err(map_vcs_error)
 	}
 }
 

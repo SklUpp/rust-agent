@@ -387,6 +387,16 @@ impl GitRepo {
 		Ok(())
 	}
 
+	/// OID of the current worktree tree: tracked path set from the
+	/// real index refreshed with current worktree contents (modified
+	/// and deleted tracked files reflected; untracked and ignored
+	/// files excluded — same capture policy as checkpoints). Unlike
+	/// [`Self::write_tree`], unstaged edits change the OID.
+	pub fn capture_worktree_tree_oid(&self) -> Result<String> {
+		let repo = self.gix()?;
+		Ok(capture_worktree_tree(self, &repo)?.to_string())
+	}
+
 	/// Capture the current working tree as a private checkpoint and return its
 	/// ref token (`refs/aragent/checkpoints/<session>/<turn_seq>`).
 	///
