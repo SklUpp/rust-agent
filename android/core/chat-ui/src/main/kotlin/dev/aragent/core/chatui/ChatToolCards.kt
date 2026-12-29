@@ -918,11 +918,12 @@ private fun FullTextDialog(
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50),
             )
         }
-        if (!(stackedPair && pairLines != null) && markdown) {
+        val showMarkdownBody = markdown && pair == null && !(stackedPair && pairLines != null)
+        if (showMarkdownBody) {
             Box(
                 modifier = Modifier.weight(1f).fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(LocalAragentSpacingTokens.current.lg),
+                    .padding(horizontal = LocalAragentSpacingTokens.current.sm),
             ) {
                 MarkdownText(
                     text = activeLines?.joinToString("\n") ?: text,
@@ -947,7 +948,7 @@ private fun FullTextDialog(
                             key = { index, _ -> "t-$activeTab-$index" },
                         ) { index, line ->
                             Row(modifier = Modifier.fillMaxWidth()) {
-                                if (tabs != null && pair == null) {
+                                if (tabs != null) {
                                     Text(
                                         text = (index + 1).toString(),
                                         style = AragentMono.body,
@@ -2974,6 +2975,32 @@ fun ToolExecutionCard(
                 subtitle = formatDiffStatsSuffix(diffStatsOf(lines)),
                 headerActions = {
                     IconButton(
+                        onClick = {
+                            clipboard.setText(
+                                AnnotatedString(
+                                    lines.joinToString("\n") { line ->
+                                        val sign = when (line.kind) {
+                                            DiffKind.Added -> "+"
+                                            DiffKind.Removed -> "-"
+                                            DiffKind.Context -> " "
+                                        }
+                                        sign + line.text
+                                    },
+                                ),
+                            )
+                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                            Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                    ) {
+                        Icon(
+                            imageVector = AragentIcons.Outlined.ContentCopy,
+                            contentDescription = stringResource(R.string.full_text_copy),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                        )
+                    }
+                    IconButton(
                         onClick = { diffWrap = !diffWrap },
                         modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
                     ) {
@@ -3810,6 +3837,10 @@ fun ApprovalArgsPreview(
         ).diffLines
     }
     var showFull by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
+    val copiedLabel = stringResource(R.string.tool_copied)
+    val approvalContext = LocalContext.current
     val viewerDescription = stringResource(R.string.tool_open_full_view)
     val fullTitle = stringResource(R.string.tool_full_view_title, toolName, label)
     // Write payloads are code, never markdown (mono gate, see
@@ -3888,6 +3919,34 @@ fun ApprovalArgsPreview(
                 title = fullTitle,
                 closeDescription = stringResource(R.string.diff_close),
                 onDismiss = { showFull = false },
+                headerActions = {
+                    IconButton(
+                        onClick = {
+                            clipboard.setText(
+                                AnnotatedString(
+                                    lines.orEmpty().joinToString("\n") { line ->
+                                        val sign = when (line.kind) {
+                                            DiffKind.Added -> "+"
+                                            DiffKind.Removed -> "-"
+                                            DiffKind.Context -> " "
+                                        }
+                                        sign + line.text
+                                    },
+                                ),
+                            )
+                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                            Toast.makeText(approvalContext, copiedLabel, Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                    ) {
+                        Icon(
+                            imageVector = AragentIcons.Outlined.ContentCopy,
+                            contentDescription = stringResource(R.string.full_text_copy),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                        )
+                    }
+                },
             ) {
                 Box(
                     modifier = Modifier.weight(1f).fillMaxWidth()

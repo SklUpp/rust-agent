@@ -2,7 +2,6 @@ package dev.aragent.core.chatui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -27,7 +26,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,9 +39,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
@@ -336,52 +331,28 @@ private fun ThinkingLevelSegment(
                 modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
             )
         }
-        if (showThinkingMenu) {
-            val popupDensity = LocalDensity.current
-            Popup(
-                onDismissRequest = { showThinkingMenu = false },
-                properties = PopupProperties(focusable = true),
-                offset = { IntOffset(0, with(popupDensity) { ChatStatusBarTouchMinHeight.roundToPx() }) },
-            ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    shape = MaterialTheme.shapes.extraSmall,
-                    shadowElevation = 6.dp,
-                ) {
-                    Column(modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.xxs)) {
-                        thinkingLevels.forEach { option ->
-                            Text(
-                                text = option,
-                                style = MaterialTheme.typography.labelMedium.tnum,
-                                color = labelColor,
-                                modifier = Modifier
-                                    .clickable {
-                                        showThinkingMenu = false
-                                        onThinkingLevelChange(option)
-                                    }
-                                    .padding(
-                                        horizontal = LocalAragentSpacingTokens.current.md,
-                                        vertical = LocalAragentSpacingTokens.current.sm,
-                                    ),
-                            )
-                        }
-                        Text(
-                            text = stringResource(R.string.thinking_custom_entry),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = labelColor,
-                            modifier = Modifier
-                                .clickable {
-                                    showThinkingMenu = false
-                                    showCustom = true
-                                }
-                                .padding(
-                                    horizontal = LocalAragentSpacingTokens.current.md,
-                                    vertical = LocalAragentSpacingTokens.current.sm,
-                                ),
-                        )
-                    }
-                }
+        DropdownMenu(expanded = showThinkingMenu, onDismissRequest = { showThinkingMenu = false }) {
+            thinkingLevels.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(text = option, style = MaterialTheme.typography.labelMedium.tnum) },
+                    onClick = {
+                        showThinkingMenu = false
+                        onThinkingLevelChange(option)
+                    },
+                )
             }
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = stringResource(R.string.thinking_custom_entry),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                },
+                onClick = {
+                    showThinkingMenu = false
+                    showCustom = true
+                },
+            )
         }
     }
     if (showCustom) {
