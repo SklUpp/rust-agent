@@ -181,6 +181,13 @@ internal fun highlightRanges(text: String, query: String?): List<IntRange> {
     return ranges
 }
 
+/**
+ * Grep truncation notice emitted by the host (`file_search.rs`
+ * `GREP_OUTPUT_TRUNCATED_MARKER`, Wave 3 W3-TRUNC+MARKER) — keep both
+ * sides in sync; the card hides this host-only line.
+ */
+internal const val GREP_OUTPUT_TRUNCATED_MARKER = "[grep output truncated]"
+
 /** Host-internal grep diagnostics (scan caps, oversized reads, per-file
  *  match caps, unreadable skips, past-the-end pagination) are model-facing
  *  only; the card shows its own truncation footer instead, so these lines
@@ -196,7 +203,7 @@ internal fun isGrepTechnicalNotice(line: String): Boolean {
         (text.startsWith("[") && text.contains("file(s) capped at ")) ||
         text.contains("file(s) skipped: unreadable") ||
         text.startsWith("Skipped missing paths:") ||
-        text == "[grep output truncated]" ||
+        text == GREP_OUTPUT_TRUNCATED_MARKER ||
         text.contains("grep timeout") ||
         (text.startsWith("No more results (") && text.contains("skip="))
 }

@@ -38,6 +38,7 @@ pub(crate) mod tool_scheduler;
 pub(crate) mod tools;
 pub(crate) mod turn_loop;
 
+pub use args::floor_char_boundary;
 pub use domain::*;
 pub use edit_core::{EditMode, EditSettings};
 pub use engine::{AppHost, EngineConfig};

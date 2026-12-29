@@ -168,11 +168,7 @@ fn truncate_bytes(text: &str, max: usize) -> &str {
 	if text.len() <= max {
 		return text;
 	}
-	let mut end = max;
-	while end > 0 && !text.is_char_boundary(end) {
-		end -= 1;
-	}
-	&text[..end]
+	&text[..crate::args::floor_char_boundary(text, max)]
 }
 
 /// Stable skill ordering used for prompt lists and collision resolution:

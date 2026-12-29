@@ -511,12 +511,10 @@ impl MemoryStore {
 			let mut line = format!("[{}] {}", record.id, record.body.replace('\n', " "));
 			// Char-boundary safe truncate (security review P2): a
 			// multi-byte body cut mid-character panicked every turn.
+			// Wave 3 W3-TRUNC: shared engine primitive.
 			let budget = max_bytes.saturating_sub(out.len());
 			if line.len() > budget {
-				let mut cut = budget;
-				while cut > 0 && !line.is_char_boundary(cut) {
-					cut -= 1;
-				}
+				let cut = aragent_engine::floor_char_boundary(&line, budget);
 				line.truncate(cut);
 			}
 			if !out.is_empty() {

@@ -267,14 +267,22 @@ pub(crate) fn command_timeout_notice(timeout: Option<Duration>) -> String {
 	}
 }
 
+/// Largest char boundary `<= max` (and `<= text.len()`): the shared
+/// floor for byte-budget truncation (Wave 3 W3-TRUNC). Total function:
+/// `max == 0` yields 0, `max >= len` yields `len`.
+pub fn floor_char_boundary(text: &str, max: usize) -> usize {
+	let mut end = max.min(text.len());
+	while end > 0 && !text.is_char_boundary(end) {
+		end -= 1;
+	}
+	end
+}
+
 pub(crate) fn truncate_text(text: &str, max: usize) -> (String, bool) {
 	if text.len() <= max {
 		return (text.to_string(), false);
 	}
-	let mut end = max;
-	while end > 0 && !text.is_char_boundary(end) {
-		end -= 1;
-	}
+	let end = floor_char_boundary(text, max);
 	let mut output = String::with_capacity(end + 16);
 	output.push_str(&text[..end]);
 	output.push_str("\n… [truncated]");
@@ -499,4 +507,26 @@ fn summarize_tool_capped(name: &str, args: &Value, cap: usize) -> String {
 		.map_or_else(|| name.to_string(), |tool| tool.summarize(args));
 	let (text, _) = truncate_text(&raw, cap);
 	text
+}
+
+#[cfg(test)]
+mod floor_char_boundary_tests {
+	use super::floor_char_boundary;
+
+	#[test]
+	fn floors_to_char_boundary_inside_multibyte_sequences() {
+		// "aé" = 'a' (1 B) + 'é' (2 B): budget 2 lands mid-é.
+		assert_eq!(floor_char_boundary("aé", 2), 1);
+		assert_eq!(floor_char_boundary("aé", 3), 3);
+		// 4-byte emoji after ASCII.
+		assert_eq!(floor_char_boundary("x😀y", 4), 1);
+		assert_eq!(floor_char_boundary("x😀y", 5), 5);
+	}
+
+	#[test]
+	fn zero_and_overflow_budgets_are_total() {
+		assert_eq!(floor_char_boundary("héllo", 0), 0);
+		assert_eq!(floor_char_boundary("héllo", usize::MAX), 6);
+		assert_eq!(floor_char_boundary("", 10), 0);
+	}
 }
