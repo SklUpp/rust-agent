@@ -238,7 +238,7 @@ too_many_lines = "allow"     # Arbitrary limits don't account for necessary comp
 anyhow = "1.0"
 ast-grep-core = { version = "0.39", default-features = false, features = ["tree-sitter"] }
 async-trait = "0.1"
-base64 = "0.22"
+base64 = "0.23"
 brush-core = { path = "crates/vendor/brush-core" }
 brush-parser = "0.3"
 bytes = "1"
@@ -286,7 +286,7 @@ ignore = "0.4"
 jni = "0.22"
 libc = "0.2"
 os_pipe = "1"
-parking_lot = "0.12.5"
+parking_lot = "0.13"
 pdf-inspector = { version = "1", default-features = false }
 phf = { version = "0.13", features = ["macros"] }
 pi-ast = { path = "crates/pi-ast" }

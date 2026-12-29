@@ -40,7 +40,7 @@ clap = { version = "4.6.0", features = ["cargo", "color", "derive", "env", "wrap
 fancy-regex = "0.17"
 futures = "0.3.32"
 itertools = "0.14.0"
-parking_lot = "0.12.5"
+parking_lot = "0.13"
 strum = "0.28.0"
 strum_macros = "0.28.0"
 thiserror = "2.0.18"
