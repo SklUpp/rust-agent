@@ -72,11 +72,34 @@ struct CellCollector {
 	inner: Mutex<Collected>,
 }
 
+/// Wave 0 G2: display outputs are bounded independently of the text
+/// cap — a fast `display()` loop with megabyte images must not grow
+/// host RSS without bound until the cell timeout fires.
+const MAX_DISPLAY_OUTPUTS: usize = 32;
+const MAX_DISPLAY_BYTES: usize = 16 * 1024 * 1024;
+
 #[derive(Default)]
 struct Collected {
-	text:      String,
-	truncated: bool,
-	displays:  Vec<EvalDisplayOutput>,
+	text:             String,
+	truncated:        bool,
+	displays:         Vec<EvalDisplayOutput>,
+	displays_bytes:   usize,
+	/// Non-Status outputs admitted under the count cap (Status pings
+	/// are always admitted and do not consume the budget).
+	budgeted_outputs: usize,
+}
+
+/// Retained-size cost of one display output for the G2 budget.
+/// Status events are control pings: zero cost, always admitted.
+fn display_cost(output: &EvalDisplayOutput) -> usize {
+	match output {
+		EvalDisplayOutput::Image { data, .. } => data.len(),
+		EvalDisplayOutput::Json(value) => {
+			serde_json::to_string(value).map_or(usize::MAX, |s| s.len())
+		},
+		EvalDisplayOutput::Markdown { text } => text.as_deref().map_or(0, str::len),
+		EvalDisplayOutput::Status(_) => 0,
+	}
 }
 
 impl CellCollector {
@@ -101,6 +124,22 @@ impl CellCollector {
 			.inner
 			.lock()
 			.unwrap_or_else(|poison| poison.into_inner());
+		// Wave 0 G2: bound count and retained bytes; Status pings are
+		// zero-cost and always admitted. Any rejection marks the cell
+		// truncated so the loss is visible in the outcome.
+		if matches!(output, EvalDisplayOutput::Status(_)) {
+			guard.displays.push(output);
+			return;
+		}
+		let cost = display_cost(&output);
+		if guard.budgeted_outputs >= MAX_DISPLAY_OUTPUTS
+			|| guard.displays_bytes.saturating_add(cost) > MAX_DISPLAY_BYTES
+		{
+			guard.truncated = true;
+			return;
+		}
+		guard.budgeted_outputs += 1;
+		guard.displays_bytes += cost;
 		guard.displays.push(output);
 	}
 
@@ -602,6 +641,55 @@ mod tests {
 		collector.push("ef");
 		assert!(collector.truncated());
 		assert_eq!(collector.text(), "cdef");
+	}
+
+	fn display_count(collector: &CellCollector) -> usize {
+		collector
+			.inner
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.displays
+			.len()
+	}
+
+	#[test]
+	fn cell_collector_caps_display_count_and_bytes() {
+		let collector = CellCollector::new(1024);
+		for index in 0..(MAX_DISPLAY_OUTPUTS + 3) {
+			collector.push_display(EvalDisplayOutput::Json(serde_json::json!(index)));
+		}
+		assert_eq!(display_count(&collector), MAX_DISPLAY_OUTPUTS);
+		assert!(collector.truncated(), "dropped displays must mark truncation");
+		// Byte budget: one oversized image is refused whole, not retained.
+		let cell = CellCollector::new(1024);
+		cell.push_display(EvalDisplayOutput::Image {
+			data:      "x".repeat(MAX_DISPLAY_BYTES + 1),
+			mime_type: "image/png".to_string(),
+		});
+		assert_eq!(display_count(&cell), 0);
+		assert!(cell.truncated());
+	}
+
+	#[test]
+	fn cell_collector_marks_truncated_on_display_overflow() {
+		let collector = CellCollector::new(1024);
+		// Two 10 MiB images: the second would exceed the 16 MiB budget.
+		for _ in 0..2 {
+			collector.push_display(EvalDisplayOutput::Image {
+				data:      "x".repeat(10 * 1024 * 1024),
+				mime_type: "image/png".to_string(),
+			});
+		}
+		assert_eq!(display_count(&collector), 1);
+		assert!(collector.truncated());
+		// Status pings are zero-cost and always admitted, even at the cap.
+		collector.push_display(EvalDisplayOutput::Status(
+			crate::eval_kernel::types::EvalStatusEvent {
+				op:     "progress".to_string(),
+				fields: serde_json::Map::new(),
+			},
+		));
+		assert_eq!(display_count(&collector), 2);
 	}
 
 	#[tokio::test]
