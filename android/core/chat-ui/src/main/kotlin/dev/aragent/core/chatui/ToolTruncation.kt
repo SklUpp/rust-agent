@@ -17,12 +17,6 @@ internal const val GREP_HEADER_LIMIT_CAP = 100
  *  package 3 keeps every positive duration (12ms shown like the mockup). */
 internal const val EVAL_DURATION_FACT_MIN_MS = 0L
 
-/**
- * Middle-truncate [text] to at most [maxChars]: head ~60% + `…` + tail ~40%
- * (OMP middle-truncation principle, edit/renderer.ts:243-256). For
- * path-like text the tail is extended (head shrunk) so the file extension
- * (`.ext` after the last `/`) survives whole. No-op when already short.
- */
 /** Head share of the middle-truncate budget (tail gets the rest). */
 private const val MIDDLE_TRUNCATE_HEAD_SHARE = 0.6
 
@@ -44,6 +38,12 @@ private fun hasExtensionAfter(lastDot: Int, lastSlash: Int, text: String): Boole
     return afterSlash && notLeading && notTrailing && extClean
 }
 
+/**
+ * Middle-truncate [text] to at most [maxChars]: head ~60% + `…` + tail ~40%
+ * (OMP middle-truncation principle, edit/renderer.ts:243-256). For
+ * path-like text the tail is extended (head shrunk) so the file extension
+ * (`.ext` after the last `/`) survives whole. No-op when already short.
+ */
 internal fun middleTruncate(text: String, maxChars: Int = COLLAPSED_INPUT_MAX_CHARS): String {
     val result = if (maxChars < MIDDLE_TRUNCATE_MIN_CHARS || text.length <= maxChars) {
         text
@@ -114,7 +114,7 @@ internal fun segmentStartTruncateKeepingExtension(
         val last = path.substringAfterLast('/')
         val extensionLen = last.lastIndexOf('.').takeIf { it > 0 && it < last.length - 1 }
             ?.let { last.length - it } ?: 0
-        val minChars = if (extensionLen > 0) extensionLen + 2 else 4
+        val minChars = if (extensionLen > 0) extensionLen + 2 else MIDDLE_TRUNCATE_MIN_CHARS
         if (last.length > minChars) {
             val prefix = if (hasDirs) "…/" else ""
             result = bestExtensionFit(segmented, last, prefix, minChars, fits)

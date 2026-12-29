@@ -7,7 +7,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{
 	domain::{ApiError, ErrorCode, EventKind, JournalEvent, Result},
-	engine::{CancelSlot, MAX_PENDING_FOLLOWUPS},
+	engine::{CancelSlot, MAX_PENDING_FOLLOWUPS, SessionStatusView},
 	ports::PromptRecord,
 };
 
