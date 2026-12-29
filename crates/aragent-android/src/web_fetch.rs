@@ -147,9 +147,9 @@ fn ipv6_is_blocked(ip: Ipv6Addr) -> bool {
 			return true;
 		}
 	}
-	// IPv4-translated `::ffff:0:a.b.c.d` (SIIT): neither mapped nor
-	// compatible pattern above matches it; reject the form outright.
-	if segments[..5] == [0, 0, 0, 0, 0] && segments[5] == 0xffff && segments[6] != 0 {
+	// IPv4-translated `::ffff:0:a.b.c.d` (SIIT, `::ffff:0:0/96`): segments
+	// [0, 0, 0, 0, 0xffff, 0] before the embedded v4; reject outright.
+	if segments[..6] == [0, 0, 0, 0, 0xffff, 0] {
 		return true;
 	}
 	segments[0] == 0x2001 && segments[1] == 0
@@ -466,6 +466,11 @@ mod tests {
 			"::ffff:169.254.169.254",
 			"::ffff:93.184.216.34",
 			"::127.0.0.1",
+			"::ffff:0:127.0.0.1",
+			"::ffff:0:169.254.169.254",
+			"64:ff9b::127.0.0.1",
+			"64:ff9b:1::10.0.0.1",
+			"2002:7f00:0001::1",
 		];
 		for text in blocked {
 			let ip: IpAddr = text.parse().expect("test ip");
