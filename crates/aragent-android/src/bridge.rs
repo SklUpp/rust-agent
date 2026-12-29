@@ -361,6 +361,30 @@ fn overflow_marker(dropped: u64, durable_dropped: u64) -> String {
 /// `request()` calls also use.
 pub const MAX_EVENT_BATCH_PARCEL_BYTES: usize = 512 * 1024;
 
+/// Wave 1 G5 (owner gate): maximum plain UTF-16 bytes of one
+/// `request()` response string. Responses cross Binder whole, so an
+/// oversized reply would otherwise surface as a generic
+/// `TransactionTooLarge` loss in Kotlin; capping here converts it to a
+/// structured TooLarge error instead. 512 KiB keeps a concurrent
+/// 512 KiB drain batch inside the ~1 MiB shared buffer.
+pub(crate) const REQUEST_RESPONSE_CAP_BYTES: usize = 512 * 1024;
+
+/// Apply the G5 cap to an encoded `request()` response: pass through
+/// at/under the cap, replace oversized payloads with a structured
+/// TooLarge error (protocol error shape, method id preserved).
+fn cap_request_response(id: &str, encoded: String) -> String {
+	if plain_utf16_cost(&encoded) <= REQUEST_RESPONSE_CAP_BYTES {
+		return encoded;
+	}
+	serde_json::json!({
+		"v": 1,
+		"id": id,
+		"ok": false,
+		"error": {"code": "TooLarge", "message": "response exceeds 512 KiB binder cap"},
+	})
+	.to_string()
+}
+
 /// Maximum parcel cost of ONE queued event (audit A2 residual):
 /// events above this are refused at admission (counted as overflow
 /// drops, recovered via snapshot resync) instead of being returned
@@ -582,6 +606,29 @@ mod wire_helper_tests {
 	#[test]
 	fn ok_json_shape() {
 		assert_eq!(ok_json(), r#"{"ok":true}"#);
+	}
+
+	#[test]
+	fn request_returns_structured_too_large_for_oversized_reply() {
+		// Wave 1 G5: at the cap the reply passes through untouched;
+		// one UTF-16 unit over it becomes a structured TooLarge error
+		// (never a truncated JSON body, never a Binder-level loss).
+		use super::{REQUEST_RESPONSE_CAP_BYTES, cap_request_response};
+
+		let at_cap = "x".repeat(REQUEST_RESPONSE_CAP_BYTES / 2);
+		assert_eq!(cap_request_response("r1", at_cap.clone()), at_cap);
+
+		let over_cap = "x".repeat(REQUEST_RESPONSE_CAP_BYTES / 2 + 1);
+		let capped = cap_request_response("r1", over_cap);
+		let parsed: serde_json::Value =
+			serde_json::from_str(&capped).expect("TooLarge reply is valid JSON");
+		assert_eq!(parsed["id"], serde_json::json!("r1"));
+		assert_eq!(parsed["ok"], serde_json::json!(false));
+		assert_eq!(parsed["error"]["code"], serde_json::json!("TooLarge"));
+
+		// Small replies are untouched.
+		let small = r#"{"v":1,"id":"r2","ok":true,"result":{}}"#;
+		assert_eq!(cap_request_response("r2", small.to_string()), small);
 	}
 
 	#[test]
@@ -1275,7 +1322,9 @@ impl Bridge {
 			},
 		};
 		let result = self.runtime.block_on(self.host.execute(&method, params));
-		encode_response(&id, result)
+		// Wave 1 G5: structured TooLarge instead of a Binder-level loss
+		// for oversized replies (see REQUEST_RESPONSE_CAP_BYTES).
+		cap_request_response(&id, encode_response(&id, result))
 	}
 
 	/// Returns the next capped batch of queued events (see
