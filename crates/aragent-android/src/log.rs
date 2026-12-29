@@ -1004,27 +1004,21 @@ impl LogWriter {
 		let next = next_archive_seq(&self.archive_dir, PROC);
 		let raw_path = self.archive_dir.join(format!("{PROC}.{next}.jsonl.raw"));
 		let gz_path = self.archive_dir.join(format!("{PROC}.{next}.jsonl.gz"));
-		let mut restored = false;
-		if fs::rename(&self.current_path, &raw_path).is_ok() {
+		// Never lose the rotated segment: if the rename to raw fails, the
+		// live file stays current (append-reopen below); if gzip fails, the
+		// raw bytes are renamed back (or left in the archive on double
+		// failure — visible to prune, never silently deleted).
+		let renamed = fs::rename(&self.current_path, &raw_path).is_ok();
+		let mut restored = !renamed;
+		if renamed {
 			if gzip_file(&raw_path, &gz_path).is_err() {
-				// Never lose the rotated segment: restore it as current.
-				// (A previous unconditional remove deleted it.)
 				let _ = fs::rename(&gz_path, &raw_path);
 				restored = fs::rename(&raw_path, &self.current_path).is_ok();
-				if restored {
-					// Keep the restored bytes as the live current file:
-					// reopen in append mode in the common tail below by
-					// signalling via len, not by truncating.
-				}
 			} else {
 				let _ = fs::remove_file(&raw_path);
 			}
 		}
-		if !restored {
-			let _ = fs::remove_file(&self.current_path);
-		} else {
-			// Restored segment stays as current; reopen appending so
-			// its bytes are the live file (see open tail).
+		if restored {
 			self.len = fs::metadata(&self.current_path)
 				.map(|m| m.len())
 				.unwrap_or(0);
@@ -1431,6 +1425,31 @@ mod tests {
 			decoder.read_to_string(&mut text).expect("gunzip archive");
 			assert!(text.contains("\"n\":"), "archive content: {text}");
 		}
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn rotation_rename_failure_keeps_live_segment() {
+		let dir = temp_dir("rotation-rename-fail");
+		let config = WriterConfig {
+			cap_bytes:        64,
+			archive_keep:     4,
+			logs_quota_bytes: 64 * 1024 * 1024,
+			crashes_keep:     20,
+		};
+		let mut writer = LogWriter::open(dir.join("logs").as_path(), config).expect("writer");
+		writer.write_line(r#"{"n":1,"pad":"xxxxxxxxxxxxxxxxxxxx"}"#);
+		// Sabotage the archive dir: rename(current -> archive/raw) must fail.
+		let archive_dir = dir.join("logs").join("archive");
+		fs::remove_dir_all(&archive_dir).expect("remove archive dir");
+		fs::write(&archive_dir, b"not a dir").expect("archive path as file");
+		// Next line crosses the cap and triggers rotate().
+		writer.write_line(r#"{"n":2,"pad":"yyyyyyyyyyyyyyyyyyyy"}"#);
+		assert!(writer.file.is_some(), "writer reopens current after failed rename");
+		let current = fs::read_to_string(dir.join("logs").join("current").join("server-rs.jsonl"))
+			.expect("current file survives");
+		assert!(current.contains(r#""n":1"#), "pre-rotation line kept: {current}");
+		assert!(current.contains(r#""n":2"#), "post-rotation line appended: {current}");
 		let _ = fs::remove_dir_all(&dir);
 	}
 
