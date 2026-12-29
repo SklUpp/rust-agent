@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.AlertDialog
@@ -185,12 +187,11 @@ fun ChatStatusBar(
                 contentAlignment = Alignment.Center,
             ) {
                 when {
-                    working -> CircularProgressIndicator(
+                    working -> Box(
                         modifier = Modifier
-                            .size(LocalAragentDimensTokens.current.iconSmMd)
+                            .size(LocalAragentSpacingTokens.current.sm)
+                            .background(color = statusTint, shape = CircleShape)
                             .semantics { contentDescription = statusDescription },
-                        strokeWidth = 2.dp,
-                        color = statusTint,
                     )
                     statusKind == ChatStatusKind.Ready -> Box(
                         modifier = Modifier
@@ -275,12 +276,11 @@ fun ChatStatusBar(
 val CHAT_PERMISSION_MODES: List<String> = listOf("yolo", "accept", "prompt", "readonly")
 
 /**
- * Thinking level shown next to the model chip, with a dropdown when
- * [onThinkingLevelChange] is present. The dropdown lists the model's
- * extracted levels plus, when [onThinkingLevelChange] accepts a
- * free-form value, a custom entry forwarded verbatim to the router as
- * `reasoning_effort`. Without a callback the level renders as plain
- * text.
+ * Thinking level shown next to the model as a button-like trigger:
+ * the current level plus a disclosure arrow; tapping opens a
+ * dropdown listing the model's extracted levels plus a custom entry
+ * forwarded verbatim to the router as `reasoning_effort`. Without a
+ * callback the level renders as plain text without the arrow.
  */
 @Composable
 @Suppress("FunctionNaming", "LongMethod")
@@ -305,20 +305,32 @@ private fun ThinkingLevelSegment(
     var showThinkingMenu by remember { mutableStateOf(false) }
     var showCustom by remember { mutableStateOf(false) }
     Box {
-        Text(
-            text = level,
-            style = labelStyle,
-            color = labelColor,
-            maxLines = 1,
-            softWrap = false,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
             modifier = Modifier
                 .heightIn(min = ChatStatusBarTouchMinHeight)
                 .clickable { showThinkingMenu = true }
-                .padding(
-                    horizontal = LocalAragentSpacingTokens.current.sm,
-                    vertical = LocalAragentSpacingTokens.current.md,
-                ),
-        )
+                .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+        ) {
+            Text(
+                text = level,
+                style = labelStyle,
+                color = labelColor,
+                maxLines = 1,
+                softWrap = false,
+            )
+            Icon(
+                imageVector = if (showThinkingMenu) {
+                    Icons.Outlined.KeyboardArrowUp
+                } else {
+                    Icons.Outlined.KeyboardArrowDown
+                },
+                contentDescription = null,
+                tint = labelColor,
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+            )
+        }
         DropdownMenu(expanded = showThinkingMenu, onDismissRequest = { showThinkingMenu = false }) {
             thinkingLevels.forEach { option ->
                 DropdownMenuItem(
