@@ -63,6 +63,19 @@ class ChatStateReducerTest {
     }
 
     @Test
+    fun capTailAppendMatchesCapTailConcatenation() {
+        assertEquals("abc", capTailAppend("ab", "c", 3))
+        assertEquals("bc", capTailAppend("ab", "c", 2))
+        assertEquals("c", capTailAppend("ab", "c", 1))
+        assertEquals("bcd", capTailAppend("a", "bcd", 3))
+        assertEquals("ab", capTailAppend("ab", "", 8))
+        assertEquals(
+            capTail("abcdef", 4),
+            capTailAppend("ab", "cdef", 4),
+        )
+    }
+
+    @Test
     fun upsertToolAppendsThenReplacesById() {
         val tool = ToolRun(id = "c1", name = "bash", args = "")
         val appended = upsertTool(emptyList(), tool)

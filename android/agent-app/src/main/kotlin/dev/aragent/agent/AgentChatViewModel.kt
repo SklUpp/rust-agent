@@ -356,7 +356,7 @@ class AgentChatViewModel(
     /** Pre-id `tool.arguments_delta` fragments buffered by
      *  `turn_id|attempt|slot` until the provider identity resolves;
      *  dropped when the call binds or the turn finishes. */
-    private val pendingPartialArgs = mutableMapOf<String, String>()
+    private val pendingPartialArgs = mutableMapOf<String, StringBuilder>()
     // Per-session composer drafts: see DraftStore.
     private val draftStore = DraftStore()
     // Approval/ask pending-state + respond round-trips: see AskCoordinator.
@@ -2543,13 +2543,11 @@ class AgentChatViewModel(
                         if (!tool.running) {
                             state
                         } else {
-                            val combined = tool.partialOutput + text
-                            val capped = if (combined.length <= MAX_PARTIAL_OUTPUT_CHARS) {
-                                combined
-                            } else {
-                                val tail = combined.takeLast(MAX_PARTIAL_OUTPUT_CHARS)
-                                if (tail.isNotEmpty() && tail[0].code in 0xDC00..0xDFFF) tail.substring(1) else tail
-                            }
+                            val capped = capTailAppend(
+                                tool.partialOutput,
+                                text,
+                                MAX_PARTIAL_OUTPUT_CHARS,
+                            )
                             state.copy(
                                 timeline = state.timeline.mapIndexed { i, entry ->
                                     if (i == index) {
@@ -2589,14 +2587,18 @@ class AgentChatViewModel(
                 val key = "$turnId|$attempt|$slot"
                 if (callId == null) {
                     if (fragment.isNotEmpty()) {
-                        pendingPartialArgs[key] = capTail(
-                            pendingPartialArgs[key].orEmpty() + fragment,
-                            MAX_ARGS_PREVIEW_CHARS,
-                        )
+                        val builder = pendingPartialArgs.getOrPut(key) { StringBuilder() }
+                        builder.append(fragment)
+                        if (builder.length > MAX_ARGS_PREVIEW_CHARS) {
+                            builder.delete(0, builder.length - MAX_ARGS_PREVIEW_CHARS)
+                            if (builder.isNotEmpty() && builder[0].code in 0xDC00..0xDFFF) {
+                                builder.delete(0, 1)
+                            }
+                        }
                     }
                     return true
                 }
-                val seeded = pendingPartialArgs.remove(key).orEmpty()
+                val seeded = pendingPartialArgs.remove(key)?.toString().orEmpty()
                 rememberToolCall(callId, name)
                 _state.update { state ->
                     val index = state.timeline.indexOfFirst {
@@ -2610,8 +2612,10 @@ class AgentChatViewModel(
                             // the preview is superseded.
                             state
                         } else {
-                            val preview = capTail(
-                                tool.argsPreview + seeded + fragment,
+                            val preview = capTailAppend3(
+                                tool.argsPreview,
+                                seeded,
+                                fragment,
                                 MAX_ARGS_PREVIEW_CHARS,
                             )
                             state.copy(
@@ -2630,7 +2634,7 @@ class AgentChatViewModel(
                             )
                         }
                     } else {
-                        val preview = capTail(seeded + fragment, MAX_ARGS_PREVIEW_CHARS)
+                        val preview = capTailAppend(seeded, fragment, MAX_ARGS_PREVIEW_CHARS)
                         // Identity-only first chunk (empty/blank fragment):
                         // don't create a row yet — a later fragment creates
                         // it, and if none arrives no phantom spinner row

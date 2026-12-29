@@ -82,6 +82,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.State
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
@@ -165,6 +166,27 @@ import kotlin.math.roundToInt
  */
 internal fun toolElapsedLabel(tool: ToolRun): String? =
     if (tool.running || tool.isError) null else toolPillLabel(tool, nowMs = 0L)
+
+/** Payload size above which a tool presentation is built off the Main
+ *  thread (A13 remainder): ordinary cards keep the synchronous digest
+ *  path; very large args/details/output payloads parse on Default
+ *  behind the previous (or minimal fallback) presentation. */
+private const val TOOL_PRESENTATION_ASYNC_MIN_CHARS = 64 * 1024
+
+private fun toolPresentationPayloadChars(tool: ToolRun): Int =
+    tool.args.length + tool.detailsJson.length + tool.output.length + tool.partialOutput.length +
+        tool.argsPreview.length + tool.editContextBefore.length + tool.editContextAfter.length
+
+private fun fallbackToolPresentation(tool: ToolRun): ToolPresentation = ToolPresentation(
+    header = tool.name,
+    inputText = tool.argsPreview.ifBlank { tool.args },
+    outputText = tool.partialOutput.ifBlank { tool.output },
+    diffLines = null,
+    primaryText = tool.output.ifBlank { tool.partialOutput },
+    collapsedInput = tool.argsPreview.ifBlank { tool.args },
+    argsText = tool.args,
+    canonicalToolName = tool.name.lowercase(),
+)
 
 /** Header title style for a tool card: the `think` tool renders italic
  *  (mirroring the inline thinking block); every other tool keeps [base]. */
@@ -1658,7 +1680,15 @@ fun ToolExecutionCard(
         .takeIf { tool.id.isNotEmpty() }
     val factsLabels = rememberDetailsFactsLabels()
     val customAnswerPrefix = stringResource(R.string.tool_ask_custom_answer)
-    val presentation = remember(
+    val buildFallbackPresentation: () -> ToolPresentation = {
+        buildToolPresentation(
+            tool,
+            grepSkippedLabel = { count -> resources.getQuantityString(R.plurals.tool_grep_skipped_count, count, count) },
+            customAnswerLabel = { text -> "$customAnswerPrefix $text" },
+            factsLabels = factsLabels,
+        )
+    }
+    val presentationKeys = arrayOf<Any?>(
         tool.name,
         tool.args,
         tool.output,
@@ -1673,13 +1703,37 @@ fun ToolExecutionCard(
         providedPresentation,
         customAnswerPrefix,
         factsLabels,
+    )
+    val asyncPresentation = providedPresentation == null &&
+        toolPresentationPayloadChars(tool) > TOOL_PRESENTATION_ASYNC_MIN_CHARS
+    val syncPresentation = remember(*presentationKeys) {
+        if (asyncPresentation) {
+            null
+        } else {
+            providedPresentation ?: buildToolPresentation(
+                tool,
+                grepSkippedLabel = { count ->
+                    resources.getQuantityString(R.plurals.tool_grep_skipped_count, count, count)
+                },
+                customAnswerLabel = { text -> "$customAnswerPrefix $text" },
+                factsLabels = factsLabels,
+            )
+        }
+    }
+    var lastPresentation by remember(tool.id) { mutableStateOf<ToolPresentation?>(null) }
+    val asyncState = produceState<ToolPresentation?>(
+        initialValue = syncPresentation,
+        tool.id,
+        *presentationKeys,
     ) {
-        providedPresentation ?: buildToolPresentation(
-            tool,
-            grepSkippedLabel = { count -> resources.getQuantityString(R.plurals.tool_grep_skipped_count, count, count) },
-            customAnswerLabel = { text -> "$customAnswerPrefix $text" },
-            factsLabels = factsLabels,
-        )
+        if (asyncPresentation) {
+            value = withContext(Dispatchers.Default) { buildFallbackPresentation() }
+        }
+    }
+    val readyPresentation = if (asyncPresentation) asyncState.value else syncPresentation
+    val presentation = readyPresentation ?: lastPresentation ?: fallbackToolPresentation(tool)
+    LaunchedEffect(readyPresentation) {
+        if (readyPresentation != null) lastPresentation = readyPresentation
     }
     val failed = tool.isError || presentation.detailsFailed
     val statusKind = toolStatusKind(tool, presentation.detailsFailed)
