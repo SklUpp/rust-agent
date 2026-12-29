@@ -37,6 +37,8 @@ data class ChatAttachment(
     val mime: String,
     val name: String = "",
     val dataBase64: String = "",
+    /** Host staging reference for large attachments; empty when inline. */
+    val stagedPath: String = "",
 )
 
 /** Actions exposed by the anchored message menu in redesigned chat surfaces. */

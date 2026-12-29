@@ -48,6 +48,18 @@ interface AgentRuntime {
     /** Whether the user-entered OpenCode Go plugin key is set (value never exposed). */
     suspend fun openCodeKeyPresent(): Boolean = false
 
+    /**
+     * Writes [bytes] into the private attachment staging dir and
+     * returns the staged file name (relative, containment-checked by
+     * the host bridge at prompt time), or null when staging is
+     * unavailable. Staged attachments are materialized host-side into
+     * the prompt; the file is deleted after acceptance.
+     */
+    suspend fun stageAttachment(bytes: ByteArray): String? = null
+
+    /** Best-effort delete of a previously staged attachment by name. */
+    fun deleteStagedAttachment(name: String) {}
+
     /** Persists (or clears, when blank) the OpenCode Go plugin key. */
     suspend fun setOpenCodeKey(value: String) = Unit
 

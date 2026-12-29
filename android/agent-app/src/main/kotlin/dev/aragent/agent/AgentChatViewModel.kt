@@ -334,12 +334,24 @@ data class UiAttachment(
     val mime: String,
     val name: String = "",
     val dataBase64: String = "",
+    /** Host staging file name for large attachments; empty when inline. */
+    val stagedPath: String = "",
 ) {
-    fun toChatAttachment(): ChatAttachment = ChatAttachment(kind, mime, name, dataBase64)
+    fun toChatAttachment(): ChatAttachment =
+        ChatAttachment(kind, mime, name, dataBase64, stagedPath)
 }
 
 const val MAX_PENDING_ATTACHMENTS = 4
 const val MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
+
+/** Mirror of engine `MAX_STAGED_ATTACHMENT_BYTES` (staged cap). */
+const val MAX_STAGED_ATTACHMENT_BYTES = 16 * 1024 * 1024
+
+/** Ceiling for accepting a hello-advertised staged cap. */
+const val MAX_STAGED_ATTACHMENT_CEILING = 64 * 1024 * 1024
+
+/** Attachments larger than this are staged to disk instead of inlined. */
+const val STAGED_ATTACHMENT_THRESHOLD_BYTES = 128 * 1024
 const val MAX_ATTACHMENT_NAME_CHARS = 255
 
 /** Effective attachment limits: engine-reported via `session.open`,
@@ -353,6 +365,9 @@ internal object AttachmentLimitState {
 
     @Volatile
     var maxAttachmentNameChars: Int = MAX_ATTACHMENT_NAME_CHARS
+
+    @Volatile
+    var maxStagedAttachmentBytes: Int = MAX_STAGED_ATTACHMENT_BYTES
 }
 private val SUPPORTED_IMAGE_MIMES = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
 
@@ -634,13 +649,18 @@ class AgentChatViewModel(
      *  Rejections surface as a clear VM error and stage nothing. */
     suspend fun addPendingAttachment(name: String, mime: String, bytes: ByteArray) {
         val cleanMime = mime.trim().lowercase()
+        val staged = bytes.size > STAGED_ATTACHMENT_THRESHOLD_BYTES
+        val capBytes = if (staged) {
+            AttachmentLimitState.maxStagedAttachmentBytes
+        } else {
+            AttachmentLimitState.maxAttachmentBytes
+        }
         val error = when {
             cleanMime !in SUPPORTED_IMAGE_MIMES ->
                 "unsupported image type '$mime': use PNG, JPEG, WebP or GIF"
             bytes.isEmpty() -> "selected image is empty"
-            bytes.size > AttachmentLimitState.maxAttachmentBytes ->
-                "image is ${bytes.size / 1024} KiB; the limit is " +
-                    "${AttachmentLimitState.maxAttachmentBytes / 1024} KiB per attachment"
+            bytes.size > capBytes ->
+                "image is ${bytes.size / 1024} KiB; the limit is ${capBytes / 1024} KiB per attachment"
             _state.value.pendingAttachments.size >= AttachmentLimitState.maxAttachments ->
                 "at most ${AttachmentLimitState.maxAttachments} attachments per message"
             else -> null
@@ -649,14 +669,28 @@ class AgentChatViewModel(
             _state.update { it.copy(error = error) }
             return
         }
-        val dataBase64 = withContext(Dispatchers.Default) {
-            Base64.encodeToString(bytes, Base64.NO_WRAP)
+        val stagedPath = if (staged) {
+            runtime.stageAttachment(bytes)
+        } else {
+            null
+        }
+        if (staged && stagedPath == null) {
+            _state.update { it.copy(error = "could not stage attachment file") }
+            return
+        }
+        val dataBase64 = if (staged) {
+            ""
+        } else {
+            withContext(Dispatchers.Default) {
+                Base64.encodeToString(bytes, Base64.NO_WRAP)
+            }
         }
         val attachment = UiAttachment(
             kind = "image",
             mime = cleanMime,
             name = name.trim().take(AttachmentLimitState.maxAttachmentNameChars),
             dataBase64 = dataBase64,
+            stagedPath = stagedPath.orEmpty(),
         )
         _state.update { state ->
             if (state.pendingAttachments.size >= AttachmentLimitState.maxAttachments) {
@@ -673,6 +707,10 @@ class AgentChatViewModel(
     }
 
     fun removePendingAttachment(index: Int) {
+        _state.value.pendingAttachments.getOrNull(index)
+            ?.stagedPath
+            ?.takeIf { it.isNotBlank() }
+            ?.let(runtime::deleteStagedAttachment)
         _state.update { state ->
             if (index !in state.pendingAttachments.indices) {
                 state
@@ -810,6 +848,9 @@ class AgentChatViewModel(
         obj["maxAttachmentNameChars"]?.jsonPrimitive?.intOrNull
             ?.takeIf { it in 1..1024 }
             ?.let { AttachmentLimitState.maxAttachmentNameChars = it }
+        obj["maxStagedAttachmentBytes"]?.jsonPrimitive?.intOrNull
+            ?.takeIf { it in 1..MAX_STAGED_ATTACHMENT_CEILING }
+            ?.let { AttachmentLimitState.maxStagedAttachmentBytes = it }
     }
 
     private suspend fun openSessionInternal(id: String) {
@@ -1361,6 +1402,7 @@ class AgentChatViewModel(
                                     mime = attachment.mime,
                                     name = attachment.name.takeIf { it.isNotBlank() },
                                     dataBase64 = attachment.dataBase64,
+                                    stagedPath = attachment.stagedPath.takeIf { it.isNotBlank() },
                                 )
                             },
                         ),

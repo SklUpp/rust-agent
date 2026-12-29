@@ -135,6 +135,26 @@ internal class AndroidAgentRuntime(
     private val _disconnected = MutableStateFlow(false)
     override val disconnected: StateFlow<Boolean> = _disconnected.asStateFlow()
 
+    /** Private attachment staging dir (sibling of sessions/workspaces
+     *  under filesDir/agent): the native bridge derives the same path
+     *  from the sessions dir parent and sweeps it at startup. */
+    private val stagingDir: File = File(appContext.filesDir, "agent/staging")
+
+    override suspend fun stageAttachment(bytes: ByteArray): String? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                stagingDir.mkdirs()
+                val name = "att-${java.util.UUID.randomUUID()}.bin"
+                File(stagingDir, name).writeBytes(bytes)
+                name
+            }.getOrNull()
+        }
+
+    override fun deleteStagedAttachment(name: String) {
+        if (name.isBlank() || name.contains('/') || name.contains("..")) return
+        runCatching { File(stagingDir, name).delete() }
+    }
+
     override suspend fun connect(): Result<Unit> = withContext(Dispatchers.IO) {
         stateMutex.withLock {
             if (service != null) return@withLock Result.success(Unit)
