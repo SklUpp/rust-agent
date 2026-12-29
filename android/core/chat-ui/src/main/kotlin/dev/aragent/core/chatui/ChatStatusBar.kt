@@ -356,7 +356,7 @@ private fun StatusModeSegment(
                         onDismiss = { showCustom = false },
                         onSubmit = { value ->
                             showCustom = false
-                            onThinkingLevelChange(value)
+                            onThinkingLevelChange(value.orEmpty())
                         },
                     )
                 }
