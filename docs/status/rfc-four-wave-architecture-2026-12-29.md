@@ -263,6 +263,18 @@ TTSR borrowed без клонов (`hooks.rs:485` `check_buffer`, матчеры
 | PR 4.4 (qjs+hooks) | Security Gate, затем loader | Реализация за флагом до гейта | **Гейт** — инвариант §I.6 нерушим |
 | Release-подпись (A20) | Владелец: keystore+secrets, затем код | Остаться на debug-подписи | **A**; до этого релиз помечать debug-signed |
 
+**Решения гейта (владелец, 2026-12-29):** G4 = вариант A (RawValue-конверт,
+`parcel_cost` батча — plain UTF-16 без двойного escape-пересчёта,
+JSON-инвариант тестами). G5 = вариант A, порог **512 KiB** (не 768 —
+не бить общий 1 MiB Binder-буфер параллельно с `drainEvents`). A8:
+наивный StringBuilder отклонён; вместо W2-A8 — **W2-UI-LOCK** (MarkdownCache
+double-checked вне лока, DetailsRetention на пути снапшота, ключ `lastBlocks`
+по идентичному входу). G3: latch **1.0–1.5 с**. A9: bounded top-K heap после
+W2-TEST + фикс `limit == 0` при `is_file()`. В W2-TEST включён аудит
+`read_only=true` в pi-vcs git CLI. A3 отложен до замеров на устройстве.
+PR 4.4 стоп до Security Gate; A20 вне код-цикла. Старт Фазы 3: DOC-FIX →
+W0-G1 → W0-G2 → W0-G3 последовательными коммитами.
+
 Гейт: реализация (Фаза 3) начинается только после явного выбора пользователя
 по развилкам и стартовому PR. Рекомендуемый старт: DOC-FIX + W0-G1.
 

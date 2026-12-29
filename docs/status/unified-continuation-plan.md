@@ -924,3 +924,20 @@ algorithms over `SessionActor`.
   (qjs + hooks.json) остаётся на стопе до Security Gate; PR 4.0
   `AgentRole`/read-only `TaskTool` целиком не реализованы (Block 4
   закрыл только 4.1 ArtifactStore/InternalUrlRouter и 4.2a/b срезы).
+- Исправления статусов по сверке с кодом (DOC-FIX, 2026-12-29; полный
+  разбор — `rfc-four-wave-architecture-2026-12-29.md`): A5 JNI re-escape
+  конверта НЕ устранён (`jni.rs:174`, хвост W1-G4); A6 текстовый
+  double-parse остался (конверт в runtime + событие в VM
+  `AgentChatViewModel.kt:1880`; закрыт только fence DTO-decode);
+  A8 ассистент-дельта по-прежнему `text + delta`
+  (`ChatStateReducer.kt:81,122`) — закрыты только tool-буферы;
+  A9 ranked действует в адаптере, walker внутри всё ещё материализует
+  дерево (`pi-walker/lib.rs:793-822`); A2 oversized `request()`-ответы
+  по-прежнему теряются (верхний кап 1 MiB в `engine.rs:106` не снижен,
+  сплита в артефакт нет). Гейт RFC пройден (решения владельца):
+  G4 = RawValue + plain UTF-16 `parcel_cost`; G5 порог 512 KiB;
+  A8 → W2-UI-LOCK (MarkdownCache double-checked, DetailsRetention на
+  пути снапшота, ключ `lastBlocks`); G3 latch 1.0–1.5 с; A9 heap после
+  W2-TEST (+ `limit==0` при `is_file()`); аудит `read_only` в W2-TEST;
+  A3 отложен до замеров; PR 4.4 стоп; A20 вне код-цикла. Фаза 3:
+  DOC-FIX → W0-G1 → W0-G2 → W0-G3.
