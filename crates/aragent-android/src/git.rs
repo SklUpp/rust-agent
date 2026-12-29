@@ -58,7 +58,7 @@ struct Inner {
 	/// inside `spawn_blocking` tasks, never across an await point.
 	/// Read-only CLI calls already pass `--no-optional-locks` in
 	/// pi-vcs (`cli.rs`), so the mutex is the missing half.
-	op_lock:              Mutex<()>,
+	op_lock:              Arc<Mutex<()>>,
 }
 
 /// [`GitPort`] rooted at one workspace directory. Cheap to clone: clones
@@ -76,7 +76,7 @@ impl AndroidGitPort {
 				git_bin: configured_git_bin(),
 				release_gix_after_op: true,
 				repo: OnceLock::new(),
-				op_lock: Mutex::new(()),
+				op_lock: Arc::new(Mutex::new(())),
 			}),
 		}
 	}
@@ -96,7 +96,9 @@ impl AndroidGitPort {
 			git_bin,
 			release_gix_after_op,
 			repo: OnceLock::new(),
-			op_lock: Mutex::new(()),
+			// Share the lock: clones made before this builder call
+			// must keep serializing against the same operation lock.
+			op_lock: Arc::clone(&self.inner.op_lock),
 		});
 		self
 	}
