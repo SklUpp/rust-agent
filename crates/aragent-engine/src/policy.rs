@@ -14,6 +14,207 @@ pub enum PolicyAction {
 	Deny,
 }
 
+impl PolicyAction {
+	/// Lattice rank for subject folding: `Deny > Ask > Allow`.
+	#[must_use]
+	pub fn rank(self) -> u8 {
+		match self {
+			Self::Deny => 0,
+			Self::Ask => 1,
+			Self::Allow => 2,
+		}
+	}
+
+	/// Most restrictive of two actions.
+	#[must_use]
+	pub fn restrictive(self, other: Self) -> Self {
+		if self.rank() <= other.rank() {
+			self
+		} else {
+			other
+		}
+	}
+}
+
+/// Capability a tool call exercises, for subject-based policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Capability {
+	FsRead,
+	FsWrite,
+	Exec,
+	Net,
+	VcsRead,
+	VcsWrite,
+	Memory,
+	Mcp,
+	Meta,
+}
+
+/// One policy subject extracted from a tool call: the capability it
+/// exercises against an optional canonical (scheme-stripped,
+/// lexically normalized) path. Batched calls (`;` path lists) yield
+/// one subject per candidate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallSubject {
+	pub tool:           String,
+	pub scheme:         Option<String>,
+	pub canonical_path: Option<String>,
+	pub capability:     Capability,
+}
+
+fn subject(
+	tool: &str,
+	scheme: Option<String>,
+	canonical_path: Option<String>,
+	capability: Capability,
+) -> CallSubject {
+	CallSubject { tool: tool.to_string(), scheme, canonical_path, capability }
+}
+
+/// Lexical normalization for subject paths: `.` dropped, `..` pops the
+/// previous normal component (retained at the root), empty components
+/// skipped. No filesystem access.
+fn normalize_subject_path(path: &str) -> String {
+	let mut out: Vec<&str> = Vec::new();
+	for component in path.split('/') {
+		match component {
+			"" | "." => {},
+			".." => {
+				if matches!(out.last(), Some(last) if *last != "..") {
+					out.pop();
+				} else {
+					out.push(component);
+				}
+			},
+			normal => out.push(normal),
+		}
+	}
+	out.join("/")
+}
+
+fn split_scheme(raw: &str) -> (Option<String>, &str) {
+	match raw.split_once("://") {
+		Some((scheme, rest)) if !scheme.is_empty() && !scheme.contains('/') => {
+			(Some(scheme.to_lowercase()), rest)
+		},
+		_ => (None, raw),
+	}
+}
+
+fn path_str(args: &Value, key: &str) -> Option<&str> {
+	args.get(key).and_then(Value::as_str)
+}
+
+/// Capability for a path-bearing tool given its scheme.
+fn path_capability(tool: &str, scheme: Option<&str>) -> Capability {
+	match scheme {
+		Some("http") | Some("https") => Capability::Net,
+		Some("memory") => Capability::Memory,
+		Some("git") => Capability::VcsRead,
+		Some("mcp") => Capability::Mcp,
+		Some(_) => {
+			if matches!(tool, "write" | "edit" | "apply_patch" | "ast_edit") {
+				Capability::FsWrite
+			} else {
+				Capability::FsRead
+			}
+		},
+		None => {
+			if matches!(tool, "write" | "edit" | "apply_patch" | "ast_edit") {
+				Capability::FsWrite
+			} else {
+				Capability::FsRead
+			}
+		},
+	}
+}
+
+fn batch_subjects(tool: &str, raw_path: &str) -> Vec<CallSubject> {
+	raw_path
+		.split(';')
+		.map(str::trim)
+		.filter(|candidate| !candidate.is_empty())
+		.map(|candidate| {
+			let (scheme, rest) = split_scheme(candidate);
+			let capability = path_capability(tool, scheme.as_deref());
+			subject(tool, scheme, Some(normalize_subject_path(rest)), capability)
+		})
+		.collect()
+}
+
+/// Extracts policy subjects from a raw tool call. Pure and total:
+/// unknown tools yield one `Meta` subject; `;`-batched path lists
+/// yield one subject per candidate so a single dangerous entry
+/// cannot hide behind safe ones.
+#[must_use]
+pub fn call_subjects(tool: &str, args: &Value) -> Vec<CallSubject> {
+	match tool {
+		"bash" | "eval" => vec![subject(tool, None, None, Capability::Exec)],
+		"read" | "write" | "edit" => match path_str(args, "path") {
+			Some(raw) => {
+				let subjects = batch_subjects(tool, raw);
+				if subjects.is_empty() {
+					vec![subject(tool, None, None, Capability::Meta)]
+				} else {
+					subjects
+				}
+			},
+			None => vec![subject(tool, None, None, Capability::Meta)],
+		},
+		"glob" | "grep" | "ast_grep" | "find" => {
+			let raw = path_str(args, "path")
+				.or_else(|| path_str(args, "pattern"))
+				.unwrap_or(".");
+			batch_subjects(tool, raw)
+		},
+		"web_fetch" => {
+			let url = path_str(args, "url").unwrap_or("");
+			let (scheme, rest) = split_scheme(url);
+			vec![subject(tool, scheme, Some(normalize_subject_path(rest)), Capability::Net)]
+		},
+		"web_search" => vec![subject(tool, None, None, Capability::Net)],
+		"git" => {
+			let verb = [path_str(args, "operation"), path_str(args, "command")]
+				.into_iter()
+				.flatten()
+				.collect::<Vec<_>>()
+				.join(" ");
+			let write = ["push", "commit", "checkout", "merge", "rebase", "reset", "add", "apply"]
+				.iter()
+				.any(|verb| verb == &verb.split([' ', ';']).next().unwrap_or_default());
+			let capability = if write {
+				Capability::VcsWrite
+			} else {
+				Capability::VcsRead
+			};
+			vec![subject(tool, None, None, capability)]
+		},
+		"retain" | "recall" | "reflect" | "memory_edit" | "session_search" | "session_export" => {
+			vec![subject(tool, Some("memory".to_string()), None, Capability::Memory)]
+		},
+		_ => vec![subject(
+			tool,
+			None,
+			path_str(args, "path").map(normalize_subject_path),
+			Capability::Meta,
+		)],
+	}
+}
+
+/// Hard gate (above YOLO and any user matrix): a filesystem write
+/// whose canonical path contains a `.aragent/hooks` segment pair
+/// always requires explicit approval.
+#[must_use]
+pub fn hooks_dir_write(subjects: &[CallSubject]) -> bool {
+	subjects.iter().any(|subject| {
+		subject.capability == Capability::FsWrite
+			&& subject.canonical_path.as_deref().is_some_and(|path| {
+				let parts: Vec<&str> = path.split('/').collect();
+				parts.windows(2).any(|pair| pair == [".aragent", "hooks"])
+			})
+	})
+}
+
 // "Known" means registered in the shared tool registry
 // (`crate::tools::shared_registry`): the matrix `default` applies
 // to registered tools, and only those, unless an explicit
@@ -226,5 +427,49 @@ mod tests {
 
 		let empty: PolicyConfig = serde_json::from_str("{}").expect("empty object parses");
 		assert_eq!(empty, PolicyConfig::default());
+	}
+
+	#[test]
+	fn call_subjects_extracts_batches_schemes_and_capabilities() {
+		let subjects = call_subjects(
+			"read",
+			&json!({"path": "src/a.txt; https://example.com/x; artifact://3:raw"}),
+		);
+		assert_eq!(subjects.len(), 3, "one subject per batch candidate: {subjects:?}");
+		assert_eq!(subjects[0].capability, Capability::FsRead);
+		assert_eq!(subjects[0].canonical_path.as_deref(), Some("src/a.txt"));
+		assert_eq!(subjects[1].scheme.as_deref(), Some("https"));
+		assert_eq!(subjects[1].capability, Capability::Net);
+		assert_eq!(subjects[2].scheme.as_deref(), Some("artifact"));
+
+		let write = call_subjects("write", &json!({"path": "./sub/../.aragent/hooks/x.sh"}));
+		assert_eq!(write[0].capability, Capability::FsWrite);
+		assert_eq!(
+			write[0].canonical_path.as_deref(),
+			Some(".aragent/hooks/x.sh"),
+			"lexical normalization resolves . and .."
+		);
+		assert!(hooks_dir_write(&write));
+
+		let exec = call_subjects("bash", &json!({"command": "ls"}));
+		assert_eq!(exec[0].capability, Capability::Exec);
+		let meta = call_subjects("todo", &json!({"op": "view"}));
+		assert_eq!(meta[0].capability, Capability::Meta);
+	}
+
+	#[test]
+	fn hooks_dir_rule_forces_ask_under_yolo_and_deny_still_wins() {
+		// Default YOLO ToolPolicy: hooks-dir write must Ask, not Allow.
+		let policy = ToolPolicy::new(PolicyConfig::default());
+		let subjects = call_subjects("write", &json!({"path": ".aragent/hooks/pre.json"}));
+		assert_eq!(policy.evaluate_subjects(&subjects, &json!({})), PolicyAction::Ask);
+		// A subdir write also trips; a read of the same tree does not.
+		let nested = call_subjects("edit", &json!({"path": "proj/.aragent/hooks/x"}));
+		assert_eq!(policy.evaluate_subjects(&nested, &json!({})), PolicyAction::Ask);
+		let read = call_subjects("read", &json!({"path": ".aragent/hooks/pre.json"}));
+		assert_eq!(policy.evaluate_subjects(&read, &json!({})), PolicyAction::Allow);
+		// Explicit Deny matrix still beats the Ask floor (lattice fold).
+		let deny = ToolPolicy::new(config_with("write", PolicyAction::Deny));
+		assert_eq!(deny.evaluate_subjects(&subjects, &json!({})), PolicyAction::Deny);
 	}
 }

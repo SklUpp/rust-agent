@@ -64,6 +64,7 @@ impl SessionActor {
 				call_id: &call.id,
 				tool: &call.name,
 				arguments: &mut arguments,
+				subjects: crate::policy::call_subjects(&call.name, &arguments),
 			});
 			if let HookDecision::Block { reason } = decision {
 				blocked_reason = Some(reason);
@@ -108,10 +109,10 @@ impl SessionActor {
 				return Ok(ExecutedCall { execution: ToolExecution::failed(error), arguments });
 			},
 		};
-		let action =
-			self
-				.policy
-				.evaluate_parsed(prepared.name(), prepared.parsed(), prepared.arguments());
+		let action = self.policy.evaluate_subjects(
+			&crate::policy::call_subjects(prepared.name(), prepared.arguments()),
+			prepared.arguments(),
+		);
 		match action {
 			PolicyAction::Deny => {
 				tracing::info!(
@@ -522,6 +523,7 @@ impl ToolInvoker for ActorToolInvoker {
 					call_id:    &nested_call_id,
 					tool:       name,
 					arguments:  &mut args,
+					subjects:   crate::policy::call_subjects(name, &args),
 				});
 				if let HookDecision::Block { reason } = decision {
 					return Err(ApiError::new(ErrorCode::Denied, reason));
@@ -540,10 +542,10 @@ impl ToolInvoker for ActorToolInvoker {
 					return Err(error);
 				},
 			};
-			match self
-				.policy
-				.evaluate_parsed(name, prepared.parsed(), prepared.arguments())
-			{
+			match self.policy.evaluate_subjects(
+				&crate::policy::call_subjects(name, prepared.arguments()),
+				prepared.arguments(),
+			) {
 				PolicyAction::Deny => {
 					tracing::info!(
 						ev = "policy.deny",

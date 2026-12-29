@@ -124,6 +124,10 @@ pub struct BeforeToolCall<'a> {
 	pub call_id:    &'a str,
 	pub tool:       &'a str,
 	pub arguments:  &'a mut Value,
+	/// Policy subjects extracted from the pre-mutation arguments;
+	/// schedulers recompute subjects from the final arguments after
+	/// mutators run (policy always sees post-mutation subjects).
+	pub subjects:   Vec<crate::policy::CallSubject>,
 }
 
 /// Payload for [`GateHook::before_tool_call`]: read-only view of the
@@ -135,6 +139,8 @@ pub struct ToolGateEvent<'a> {
 	pub call_id:    &'a str,
 	pub tool:       &'a str,
 	pub arguments:  &'a Value,
+	/// Subjects recomputed from the final (post-mutation) arguments.
+	pub subjects:   Vec<crate::policy::CallSubject>,
 }
 
 /// Payload for [`MutatorHook::after_tool_call`]: `execution` is the
@@ -356,7 +362,14 @@ impl HookPipeline {
 		tool: &str,
 		arguments: &Value,
 	) -> HookDecision {
-		let event = ToolGateEvent { session_id, turn_id, call_id, tool, arguments };
+		let event = ToolGateEvent {
+			session_id,
+			turn_id,
+			call_id,
+			tool,
+			arguments,
+			subjects: crate::policy::call_subjects(tool, arguments),
+		};
 		for gate in &self.gates {
 			let decision = gate.before_tool_call(&event);
 			if matches!(decision, HookDecision::Block { .. }) {
@@ -767,6 +780,7 @@ mod tests {
 			call_id:    "c1",
 			tool:       "read",
 			arguments:  &mut arguments,
+			subjects:   Vec::new(),
 		};
 		let decision = pipeline.before_tool_call(&mut call);
 
@@ -799,6 +813,7 @@ mod tests {
 			call_id:    "c1",
 			tool:       "read",
 			arguments:  &mut arguments,
+			subjects:   Vec::new(),
 		};
 		assert_eq!(pipeline.before_tool_call(&mut call), HookDecision::Continue);
 		assert_eq!(arguments["path"], json!("mutated"));
@@ -835,6 +850,7 @@ mod tests {
 				call_id:    "c1",
 				tool:       "read",
 				arguments:  &mut arguments,
+				subjects:   Vec::new(),
 			};
 			pipeline.run_before_mutators(&mut call);
 		}
@@ -1019,6 +1035,7 @@ mod tests {
 			call_id:    "c1",
 			tool:       "read",
 			arguments:  &mut arguments,
+			subjects:   Vec::new(),
 		};
 		assert_eq!(pipeline.before_tool_call(&mut call), HookDecision::Continue);
 		assert!(

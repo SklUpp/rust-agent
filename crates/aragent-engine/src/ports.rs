@@ -2316,6 +2316,42 @@ pub trait Policy: Send + Sync {
 		self.evaluate(tool, raw_args)
 	}
 
+	/// Subject-based policy: folds per-subject verdicts through the
+	/// lattice (`Deny > Ask > Allow`) after the hard hooks-dir rule —
+	/// any `FsWrite` under `.aragent/hooks/**` is `Ask` regardless of
+	/// the matrix (including YOLO). The default implementation
+	/// delegates to [`Policy::evaluate`] once per distinct subject
+	/// tool, preserving existing host behavior; hosts overriding
+	/// this method own the hard rule themselves.
+	fn evaluate_subjects(
+		&self,
+		subjects: &[crate::policy::CallSubject],
+		raw_args: &Value,
+	) -> crate::policy::PolicyAction {
+		use crate::policy::PolicyAction;
+
+		if crate::policy::hooks_dir_write(subjects) {
+			// Fold continues below; Ask is the floor the rule sets.
+			let folded = subjects.iter().fold(PolicyAction::Ask, |acc, subject| {
+				acc.restrictive(self.evaluate(&subject.tool, raw_args))
+			});
+			return folded;
+		}
+		let mut seen: Vec<&str> = Vec::new();
+		let mut acc = PolicyAction::Allow;
+		for subject in subjects {
+			if seen.contains(&subject.tool.as_str()) {
+				continue;
+			}
+			seen.push(subject.tool.as_str());
+			acc = acc.restrictive(self.evaluate(&subject.tool, raw_args));
+			if acc == PolicyAction::Deny {
+				break;
+			}
+		}
+		acc
+	}
+
 	/// Optional model-facing guidance appended to a `Deny` error.
 	fn denial_hint(&self, _tool: &str, _args: &Value) -> Option<&'static str> {
 		None

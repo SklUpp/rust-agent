@@ -998,6 +998,7 @@ impl SessionActor {
 								call_id: &run_call.id,
 								tool: &run_call.name,
 								arguments: &mut arguments,
+								subjects: crate::policy::call_subjects(&run_call.name, &arguments),
 							});
 						}
 						let final_call = ToolCall {
@@ -1060,9 +1061,8 @@ impl SessionActor {
 							});
 							continue;
 						}
-						let outcome = match self.policy.evaluate_parsed(
-							prepared.name(),
-							prepared.parsed(),
+						let outcome = match self.policy.evaluate_subjects(
+							&crate::policy::call_subjects(prepared.name(), prepared.arguments()),
 							prepared.arguments(),
 						) {
 							PolicyAction::Allow => SlotOutcome::Launch(prepared),
