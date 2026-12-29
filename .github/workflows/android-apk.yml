@@ -32,8 +32,57 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changes:
+    name: Detect changed areas
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      rust: ${{ steps.decide.outputs.rust }}
+      kotlin: ${{ steps.decide.outputs.kotlin }}
+      go: ${{ steps.decide.outputs.go }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            rust:
+              - 'crates/**'
+              - 'crates/**/Cargo.toml'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - '.github/actions/setup-rust/**'
+              - '.github/versions.env'
+              - '.github/workflows/android-apk.yml'
+              - 'scripts/**'
+            kotlin:
+              - 'android/**'
+              - '.github/versions.env'
+              - '.github/workflows/android-apk.yml'
+            go:
+              - 'router-android/**'
+              - 'patches/**'
+              - '.github/versions.env'
+              - '.github/workflows/android-apk.yml'
+      - name: Force all areas on manual dispatch
+        id: decide
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            echo "kotlin=true" >> "$GITHUB_OUTPUT"
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rust=${{ steps.filter.outputs.rust }}" >> "$GITHUB_OUTPUT"
+            echo "kotlin=${{ steps.filter.outputs.kotlin }}" >> "$GITHUB_OUTPUT"
+            echo "go=${{ steps.filter.outputs.go }}" >> "$GITHUB_OUTPUT"
+          fi
+
   rust-host-tests:
     name: Rust host tests (${{ matrix.leg }})
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -76,6 +125,8 @@ jobs:
 
   agent-engine-tests:
     name: Agent engine host tests
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -117,6 +168,8 @@ jobs:
 
   rust-lint:
     name: Rust format and clippy
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # Gating: formatting and clippy findings fail the run.
@@ -148,6 +201,8 @@ jobs:
 
   kotlin-lint:
     name: Kotlin format and lint
+    needs: [changes]
+    if: needs.changes.outputs.kotlin == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # Gating since 32801670: ktlint/detekt passed on the green run, so
@@ -193,6 +248,8 @@ jobs:
 
   router-android:
     name: Go router tests & 16 KB librouter.so
+    needs: [changes]
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -279,6 +336,8 @@ jobs:
 
   build-native-python:
     name: Build Python eval runtime
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -459,6 +518,8 @@ jobs:
 
   build-native-qjs:
     name: Build QuickJS eval runtime
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -538,6 +599,8 @@ jobs:
 
   build-native-git:
     name: Build native bionic git (D83)
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -1056,6 +1119,8 @@ jobs:
 
   kotlin-compile:
     name: Kotlin compile (fail-fast)
+    needs: [changes]
+    if: needs.changes.outputs.kotlin == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -1095,11 +1160,20 @@ jobs:
             "$ANDROID_HOME/platforms/android-37.1" \
             "$ANDROID_HOME/build-tools/37.0.0" \
             "$ANDROID_HOME/licenses" || true
+      - name: Restore Gradle cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.gradle/native
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/**/gradle.lockfile') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
-          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
-          cache-cleanup: on-success
+          cache-disabled: true
       - name: Compile Kotlin modules
         run: |
           set -euo pipefail
@@ -1115,6 +1189,8 @@ jobs:
 
   android-unit-tests:
     name: Android JVM unit tests (${{ matrix.label }})
+    needs: [changes]
+    if: needs.changes.outputs.kotlin == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
@@ -1166,11 +1242,20 @@ jobs:
             "$ANDROID_HOME/platforms/android-37.1" \
             "$ANDROID_HOME/build-tools/37.0.0" \
             "$ANDROID_HOME/licenses" || true
+      - name: Restore Gradle cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.gradle/native
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/**/gradle.lockfile') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
-          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
-          cache-cleanup: on-success
+          cache-disabled: true
       - name: Run Android JVM unit tests
         run: |
           set -euo pipefail
@@ -1181,6 +1266,8 @@ jobs:
 
   android-lint:
     name: Android lint
+    needs: [changes]
+    if: needs.changes.outputs.kotlin == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -1218,11 +1305,20 @@ jobs:
             "$ANDROID_HOME/platforms/android-37.1" \
             "$ANDROID_HOME/build-tools/37.0.0" \
             "$ANDROID_HOME/licenses" || true
+      - name: Restore Gradle cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.gradle/native
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/**/gradle.lockfile') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
-          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
-          cache-cleanup: on-success
+          cache-disabled: true
       - name: Run Android lint
         run: |
           set -euo pipefail
@@ -1243,7 +1339,12 @@ jobs:
 
   agent-apk:
     name: Build Aragent APK
-    needs: [rust-host-tests, agent-engine-tests, license-audit, router-android, build-native-python, build-native-qjs, build-native-git, kotlin-compile, android-unit-tests, android-lint]
+    needs: [changes, rust-host-tests, agent-engine-tests, rust-lint, kotlin-lint, license-audit, router-android, build-native-python, build-native-qjs, build-native-git, kotlin-compile, android-unit-tests, android-lint]
+    if: >-
+      always() &&
+      needs.changes.result == 'success' &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -1288,11 +1389,20 @@ jobs:
             "$ANDROID_HOME/platforms/android-37.1" \
             "$ANDROID_HOME/build-tools/37.0.0" \
             "$ANDROID_HOME/licenses" || true
+      - name: Restore Gradle cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.gradle/native
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/**/gradle.lockfile') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
-          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
-          cache-cleanup: on-success
+          cache-disabled: true
       - name: Setup Rust toolchain
         id: setup-rust
         uses: ./.github/actions/setup-rust
