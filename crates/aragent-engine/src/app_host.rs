@@ -1088,47 +1088,43 @@ impl AppHost {
 		};
 		let (tx, rx) = mpsc::channel(16);
 		let cancel_slot: CancelSlot = Arc::new(Mutex::new(None));
-		let mut actor = SessionActor::new(
-			session_id.to_string(),
-			snapshot.header.created_at,
-			writer,
-			history,
-			prompt_records,
-			actor_context,
-			todo_phases,
-			self.model.clone(),
-			workspace,
-			workspace_name,
-			shell,
-			file_search,
-			self.policy.clone(),
-			self.approval.clone(),
-			self.sink.clone(),
-			self.config.clone(),
-			self.model_windows.clone(),
-			cancel_slot.clone(),
-			self.tool_registry_port(),
+		let session_ports = SessionPorts {
+			ask: self.ask.clone(),
+			web_search: self.web_search.clone(),
+			web_fetch: self.web_fetch.clone(),
+			memory: self.memory_port(),
+			skills: self.skills_snapshot(),
+			artifact_store,
+			internal_urls,
+			eval_kernel,
+			git,
+			session_search: self.session_search_port(),
+			hooks: self.hooks_snapshot(),
+		};
+		let actor = open_session_actor(
+			SessionActor::new(
+				session_id.to_string(),
+				snapshot.header.created_at,
+				writer,
+				history,
+				prompt_records,
+				actor_context,
+				todo_phases,
+				self.model.clone(),
+				workspace,
+				workspace_name,
+				shell,
+				file_search,
+				self.policy.clone(),
+				self.approval.clone(),
+				self.sink.clone(),
+				self.config.clone(),
+				self.model_windows.clone(),
+				cancel_slot.clone(),
+				self.tool_registry_port(),
+			),
+			session_ports,
 		);
-		actor.ask = self.ask.clone();
-		actor.web_search = self.web_search.clone();
-		actor.web_fetch = self.web_fetch.clone();
-		actor.memory = self.memory_port();
-		actor.skills = self.skills_snapshot();
-		actor.artifact_store = artifact_store;
-		mount_internal_url_handlers(
-			&internal_urls,
-			&actor.skills,
-			&actor.artifact_store,
-			&git,
-			&actor.memory,
-			&actor.workspace,
-			&actor.web_fetch,
-		);
-		actor.internal_urls = internal_urls;
-		actor.eval_kernel = eval_kernel;
-		actor.git = git;
-		actor.session_search = self.session_search_port();
-		actor.hooks = self.hooks_snapshot();
 		actor
 			.rewind_tracker
 			.lock()
@@ -1139,6 +1135,64 @@ impl AppHost {
 		*self.active.lock().await = Some(active);
 		Ok(snapshot)
 	}
+}
+
+/// Extension ports installed onto a freshly constructed [`SessionActor`].
+/// Collected in one place so the normal session-open path and isolated
+/// subagent children mount the same built-in URL handlers and port set.
+struct SessionPorts {
+	ask:            Arc<dyn AskPort>,
+	web_search:     Arc<dyn WebSearchPort>,
+	web_fetch:      Arc<dyn WebFetchPort>,
+	memory:         Arc<dyn MemoryPort>,
+	skills:         Arc<std::sync::RwLock<crate::skills::SkillSnapshot>>,
+	artifact_store: Arc<dyn ArtifactStore>,
+	internal_urls:  Arc<InternalUrlRouter>,
+	eval_kernel:    Option<Arc<dyn EvalKernelPort>>,
+	git:            Arc<dyn GitPort>,
+	session_search: Arc<dyn SessionSearchPort>,
+	hooks:          Arc<HookPipeline>,
+}
+
+/// Single construction path for every `SessionActor`: installs the
+/// [`SessionPorts`] extension ports and mounts the built-in internal-URL
+/// handlers over them. Both `AppHost::open_session_with_bundle` and
+/// `supervise_subagent` funnel through here.
+fn open_session_actor(mut actor: SessionActor, ports: SessionPorts) -> SessionActor {
+	let SessionPorts {
+		ask,
+		web_search,
+		web_fetch,
+		memory,
+		skills,
+		artifact_store,
+		internal_urls,
+		eval_kernel,
+		git,
+		session_search,
+		hooks,
+	} = ports;
+	actor.ask = ask;
+	actor.web_search = web_search;
+	actor.web_fetch = web_fetch;
+	actor.memory = memory;
+	actor.skills = skills;
+	actor.artifact_store = artifact_store;
+	mount_internal_url_handlers(
+		&internal_urls,
+		&actor.skills,
+		&actor.artifact_store,
+		&git,
+		&actor.memory,
+		&actor.workspace,
+		&actor.web_fetch,
+	);
+	actor.internal_urls = internal_urls;
+	actor.eval_kernel = eval_kernel;
+	actor.git = git;
+	actor.session_search = session_search;
+	actor.hooks = hooks;
+	actor
 }
 
 /// Mount the built-in internal-URL handlers over one session's ports.
@@ -1430,6 +1484,25 @@ impl SubagentBridgeState {
 	}
 }
 
+/// Byte budget for one child tool progress line's summary (~120 bytes on
+/// a UTF-8 char boundary).
+const SUBAGENT_PROGRESS_SUMMARY_MAX_BYTES: usize = 120;
+
+/// Formats one child tool progress line: `[{child_id}] {summary}`. The
+/// tool's own `args_summary` already starts with its name and is preferred;
+/// when it is empty (or unknown tool) fall back to the bare tool name, never
+/// concatenating both. Truncation lands on a char boundary near 120 bytes.
+pub(crate) fn subagent_progress_line(child_id: &str, name: &str, args_summary: &str) -> String {
+	let summary = args_summary.trim();
+	let text = if summary.is_empty() {
+		name.trim()
+	} else {
+		summary
+	};
+	let end = crate::args::floor_char_boundary(text, SUBAGENT_PROGRESS_SUMMARY_MAX_BYTES);
+	format!("[{child_id}] {}\n", &text[..end])
+}
+
 struct SubagentBridgeSink {
 	state: Arc<Mutex<SubagentBridgeState>>,
 }
@@ -1457,13 +1530,13 @@ impl EventSink for SubagentBridgeSink {
 					state.last_text = text;
 				}
 			},
-			AgentEvent::ToolStarted { name, .. } => {
+			AgentEvent::ToolStarted { name, args_summary, .. } => {
 				let state = self
 					.state
 					.lock()
 					.unwrap_or_else(std::sync::PoisonError::into_inner);
-				let child_id = &state.child_id;
-				state.progress.report(format!("[{child_id}] {name}\n"));
+				let line = subagent_progress_line(&state.child_id, &name, &args_summary);
+				state.progress.report(line);
 			},
 			AgentEvent::TurnFinished { status, error, summary, .. } => {
 				let mut state = self
@@ -1704,47 +1777,43 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 		},
 	};
 	let OpenedSession { writer, .. } = opened;
-	let mut actor = SessionActor::new(
-		child_id.clone(),
-		now_ms(),
-		writer,
-		Vec::new(),
-		HashMap::new(),
-		None,
-		Vec::new(),
-		model_gateway,
-		Arc::clone(&ports.workspace),
-		workspace_name,
-		Arc::clone(&ports.shell),
-		Arc::clone(&ports.file_search),
-		policy,
-		approval,
-		Arc::clone(&sink),
-		config,
-		model_windows,
-		Arc::clone(&cancel_slot),
-		registry,
+	let session_ports = SessionPorts {
+		ask: Arc::clone(&ports.ask),
+		web_search: Arc::clone(&ports.web_search),
+		web_fetch: Arc::clone(&ports.web_fetch),
+		memory: Arc::clone(&ports.memory),
+		skills,
+		artifact_store: Arc::clone(&ports.artifact_store),
+		internal_urls: Arc::clone(&ports.internal_urls),
+		eval_kernel: ports.eval_kernel.clone(),
+		git: Arc::clone(&ports.git),
+		session_search: Arc::clone(&ports.session_search),
+		hooks,
+	};
+	let actor = open_session_actor(
+		SessionActor::new(
+			child_id.clone(),
+			now_ms(),
+			writer,
+			Vec::new(),
+			HashMap::new(),
+			None,
+			Vec::new(),
+			model_gateway,
+			Arc::clone(&ports.workspace),
+			workspace_name,
+			Arc::clone(&ports.shell),
+			Arc::clone(&ports.file_search),
+			policy,
+			approval,
+			Arc::clone(&sink),
+			config,
+			model_windows,
+			Arc::clone(&cancel_slot),
+			registry,
+		),
+		session_ports,
 	);
-	actor.ask = Arc::clone(&ports.ask);
-	actor.web_search = Arc::clone(&ports.web_search);
-	actor.web_fetch = Arc::clone(&ports.web_fetch);
-	actor.memory = Arc::clone(&ports.memory);
-	actor.skills = Arc::clone(&skills);
-	actor.artifact_store = Arc::clone(&ports.artifact_store);
-	mount_internal_url_handlers(
-		&ports.internal_urls,
-		&actor.skills,
-		&actor.artifact_store,
-		&ports.git,
-		&actor.memory,
-		&actor.workspace,
-		&actor.web_fetch,
-	);
-	actor.internal_urls = Arc::clone(&ports.internal_urls);
-	actor.eval_kernel = ports.eval_kernel.clone();
-	actor.git = Arc::clone(&ports.git);
-	actor.session_search = Arc::clone(&ports.session_search);
-	actor.hooks = Arc::clone(&hooks);
 	let (tx, rx) = mpsc::channel(16);
 	let mut join = tokio::spawn(actor.run(rx));
 	let (reply_tx, reply_rx) = oneshot::channel();

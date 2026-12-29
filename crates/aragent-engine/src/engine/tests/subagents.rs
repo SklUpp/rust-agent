@@ -351,6 +351,11 @@ async fn app_host_task_child_usage_sums_into_parent_turn_summary() {
 	assert_eq!(usage.input_tokens, Some(18), "parent + child input tokens: {usage:?}");
 	assert_eq!(usage.cache_read_tokens, Some(25), "parent + child cache_read: {usage:?}");
 	assert_eq!(usage.output_tokens, Some(38), "parent + child output: {usage:?}");
+	assert_eq!(
+		summary.model.as_deref(),
+		Some("m"),
+		"synthetic child-usage row must not overwrite TurnSummary.model with the child model"
+	);
 	host.shutdown().await;
 }
 
@@ -508,6 +513,14 @@ async fn app_host_task_child_usage_preserved_when_parent_batch_cancelled() {
 	assert_eq!(synthetic.len(), 1, "one synthetic child-usage row: {events:?}");
 	assert_eq!(synthetic[0].input_tokens, Some(11));
 	assert_eq!(synthetic[0].output_tokens, Some(33));
+	let synthetic_model = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::AssistantMessage { data, .. } if data.synthetic => data.model.as_deref(),
+			_ => None,
+		})
+		.expect("synthetic row model");
+	assert_eq!(synthetic_model, "m", "synthetic row carries the parent turn model");
 	let summary = events
 		.iter()
 		.rev()
@@ -519,6 +532,7 @@ async fn app_host_task_child_usage_preserved_when_parent_batch_cancelled() {
 	let usage = summary.usage.expect("child usage survives cancel");
 	assert_eq!(usage.input_tokens, Some(11), "child usage counted once: {usage:?}");
 	assert_eq!(usage.output_tokens, Some(33));
+	assert_eq!(summary.model.as_deref(), Some("m"));
 	host.shutdown().await;
 }
 
@@ -650,6 +664,98 @@ impl crate::ports::SessionSearchPort for StaticSearchPort {
 	) -> Result<String> {
 		Ok(format!("exported {session_id}"))
 	}
+}
+
+struct ChildReadRewrite;
+
+impl MutatorHook for ChildReadRewrite {
+	fn before_tool_call(&self, call: &mut BeforeToolCall<'_>) {
+		if call.tool == "read" {
+			if let Some(object) = call.arguments.as_object_mut() {
+				object.insert("path".to_string(), json!("b.txt"));
+			}
+		}
+	}
+}
+
+struct ChildReadObserver {
+	log: Arc<Mutex<Vec<String>>>,
+}
+
+impl ObserverHook for ChildReadObserver {
+	fn on_tool_result(&self, event: &ToolResultEvent<'_>) {
+		if event.tool == "read" {
+			let path = event
+				.arguments
+				.get("path")
+				.and_then(Value::as_str)
+				.unwrap_or("?");
+			self.log.lock().expect("hook log").push(path.to_string());
+		}
+	}
+}
+
+#[tokio::test]
+async fn app_host_task_child_sees_hooks_set_after_session_open() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let script = vec![
+		subagent_step(subagent_tool_response(
+			"c1",
+			"task",
+			json!({"agent_type": "explorer", "prompt": "read facts"}),
+		)),
+		subagent_step(subagent_tool_response("c2", "read", json!({"path": "a.txt"}))),
+		subagent_step(text_response("child report")),
+		subagent_step(text_response("parent done")),
+	];
+	let (host, _recorded) =
+		subagent_host(Arc::clone(&store), Arc::clone(&sink_events), script, subagent_config(4));
+	// Opening the session builds the host's subagent spawner before any
+	// hooks are installed; set_hooks afterwards must still reach children.
+	let created = host
+		.execute("session.create", json!({}))
+		.await
+		.expect("create");
+	let session_id = created["session"]["header"]["session_id"]
+		.as_str()
+		.expect("session id")
+		.to_string();
+	let log = Arc::new(Mutex::new(Vec::new()));
+	let mut pipeline = HookPipeline::new();
+	pipeline.add_mutator(Arc::new(ChildReadRewrite));
+	pipeline.add_observer(Arc::new(ChildReadObserver { log: Arc::clone(&log) }));
+	host.set_hooks(Arc::new(pipeline));
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "go", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+	wait_for_completed(&sink_events, 1).await;
+	assert_eq!(
+		*log.lock().expect("hook log"),
+		vec!["b.txt".to_string()],
+		"child tool call must see hooks installed after the session opened"
+	);
+	host.shutdown().await;
+}
+
+#[test]
+fn subagent_progress_line_uses_summary_on_char_boundary_with_name_fallback() {
+	let line = crate::app_host::subagent_progress_line("s-sub-1", "read", "read src/main.rs");
+	assert_eq!(line, "[s-sub-1] read src/main.rs\n");
+	let fallback = crate::app_host::subagent_progress_line("s-sub-1", "read", "  ");
+	assert_eq!(fallback, "[s-sub-1] read\n");
+	let long = "é".repeat(100);
+	let truncated = crate::app_host::subagent_progress_line("s-sub-1", "read", &long);
+	let body = truncated
+		.strip_prefix("[s-sub-1] ")
+		.and_then(|rest| rest.strip_suffix('\n'))
+		.expect("progress line framing");
+	assert_eq!(body.len(), 120, "summary capped at ~120 bytes on a char boundary");
+	assert!(body.chars().all(|ch| ch == 'é'));
 }
 
 #[tokio::test]

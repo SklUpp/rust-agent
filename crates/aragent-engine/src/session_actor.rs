@@ -1538,10 +1538,13 @@ impl SessionActor {
 	/// Journals composed-tool (subagent) usage as an accounting-only
 	/// synthetic assistant row: folds count it in turn/session totals,
 	/// while history replay, timeline, context usage, and `last_usage`
-	/// skip synthetic rows. No-op for an empty usage record.
+	/// skip synthetic rows. The row carries the parent turn model (never
+	/// the child's), so turn-summary model attribution stays on the
+	/// parent. No-op for an empty usage record.
 	pub(crate) async fn append_synthetic_usage(
 		&mut self,
 		turn_id: &str,
+		model: &str,
 		usage: &ModelUsage,
 	) -> Result<()> {
 		let mut probe: Option<ModelUsage> = None;
@@ -1557,7 +1560,7 @@ impl SessionActor {
 					tool_calls: Vec::new(),
 					reasoning:  String::new(),
 					usage:      Some(usage.clone()),
-					model:      None,
+					model:      (!model.is_empty()).then(|| model.to_string()),
 					synthetic:  true,
 					step_index: self.current_step_index,
 				},

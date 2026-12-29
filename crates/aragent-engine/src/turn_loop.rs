@@ -1138,6 +1138,7 @@ impl SessionActor {
 				self
 					.append_step_tool_result(
 						turn_id,
+						model,
 						call,
 						&ToolExecution::failed(ApiError::invalid_request(guidance)),
 						state,
@@ -1156,6 +1157,7 @@ impl SessionActor {
 				self
 					.append_step_tool_result(
 						turn_id,
+						model,
 						call,
 						&ToolExecution::failed(ApiError::cancelled()),
 						state,
@@ -1177,6 +1179,7 @@ impl SessionActor {
 					self
 						.append_step_tool_result(
 							turn_id,
+							model,
 							remaining,
 							&ToolExecution::failed(ApiError::invalid_request(STEER_SKIPPED_GUIDANCE)),
 							state,
@@ -1474,7 +1477,7 @@ impl SessionActor {
 							cancelled = true;
 						}
 						self
-							.append_step_tool_result(turn_id, &slot.final_call, execution, state)
+							.append_step_tool_result(turn_id, model, &slot.final_call, execution, state)
 							.await?;
 					}
 					call_index = run_end;
@@ -1493,7 +1496,7 @@ impl SessionActor {
 				arguments: executed.arguments,
 			};
 			self
-				.append_step_tool_result(turn_id, &final_call, &executed.execution, state)
+				.append_step_tool_result(turn_id, model, &final_call, &executed.execution, state)
 				.await?;
 			call_index += 1;
 		}
@@ -1509,6 +1512,7 @@ impl SessionActor {
 	async fn append_step_tool_result(
 		&mut self,
 		turn_id: &str,
+		model: &str,
 		call: &ToolCall,
 		execution: &ToolExecution,
 		state: &mut TurnState,
@@ -1517,11 +1521,13 @@ impl SessionActor {
 		// Composed tools (`task`) return child model usage. Journal it
 		// immediately as an accounting-only synthetic row so turn/session
 		// totals include it, parent ContextUsage never inflates from it,
-		// and batch cancel/max_steps cannot drop it. Other tools keep the
-		// pending fold onto the next assistant row.
+		// and batch cancel/max_steps cannot drop it. The row carries the
+		// parent turn model, never the child's, so `TurnSummary.model`
+		// stays the parent's. Other tools keep the pending fold onto the
+		// next assistant row.
 		if let Some(usage) = &execution.usage {
 			if call.name == "task" {
-				self.append_synthetic_usage(turn_id, usage).await?;
+				self.append_synthetic_usage(turn_id, model, usage).await?;
 			} else {
 				add_usage(&mut state.pending_usage, usage);
 			}
