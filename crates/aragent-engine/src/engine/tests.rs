@@ -1134,6 +1134,7 @@ fn batch_a_actor(
 		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 		Arc::new(std::sync::RwLock::new(HashMap::new())),
 		Arc::new(Mutex::new(None)),
+		crate::tools::shared_registry_arc(),
 	)
 }
 
@@ -1652,6 +1653,7 @@ async fn rewind_clears_staging_store_and_hashline_registers() {
 		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 		Arc::new(std::sync::RwLock::new(HashMap::new())),
 		Arc::new(Mutex::new(None)),
+		crate::tools::shared_registry_arc(),
 	);
 	actor
 		.writer
@@ -4993,6 +4995,7 @@ fn test_actor_with_external(
 		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 		Arc::new(std::sync::RwLock::new(HashMap::new())),
 		Arc::new(Mutex::new(None)),
+		crate::tools::shared_registry_arc(),
 	)
 }
 
@@ -5212,6 +5215,7 @@ async fn compaction_at_threshold_journals_once_and_keeps_tail() {
 		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 		Arc::new(std::sync::RwLock::new(HashMap::new())),
 		Arc::new(Mutex::new(None)),
+		crate::tools::shared_registry_arc(),
 	);
 	let (_cancel_tx, cancel_rx) = watch::channel(false);
 	actor
@@ -5299,6 +5303,7 @@ async fn compaction_empty_summary_journals_billed_usage_only() {
 		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 		Arc::new(std::sync::RwLock::new(HashMap::new())),
 		Arc::new(Mutex::new(None)),
+		crate::tools::shared_registry_arc(),
 	);
 	let (_cancel_tx, cancel_rx) = watch::channel(false);
 	actor
@@ -6186,6 +6191,47 @@ async fn executed_tool_stamps_duration_ms_sequential_and_error_paths() {
 	assert!(failed.duration_ms.is_some(), "error-path execution must carry duration");
 }
 
+#[test]
+fn subset_registry_blocks_excluded_tool_at_depth0() {
+	let mut actor = test_actor(&[("a.txt", "hi")]);
+	actor.registry = Arc::new(
+		crate::tools::shared_registry()
+			.subset(&["read"])
+			.expect("read-only subset"),
+	);
+	assert!(
+		prepare_depth0_call(
+			&actor.registry,
+			"write",
+			&json!({"path": "b.txt", "content": "x"}),
+			&actor.config
+		)
+		.is_err(),
+		"excluded tool cannot prepare at depth 0"
+	);
+	assert!(
+		prepare_depth0_call(&actor.registry, "read", &json!({"path": "a.txt"}), &actor.config)
+			.is_ok(),
+		"included tool still prepares"
+	);
+}
+
+#[tokio::test]
+async fn subset_registry_blocks_excluded_tool_nested() {
+	let mut actor = test_actor(&[("a.txt", "hi")]);
+	actor.registry = Arc::new(
+		crate::tools::shared_registry()
+			.subset(&["read"])
+			.expect("read-only subset"),
+	);
+	let (_tx, cancel) = watch::channel(false);
+	let error = actor
+		.execute_tool_inner("write", &json!({"path": "b.txt", "content": "x"}), &cancel, "")
+		.await
+		.expect_err("excluded tool must fail nested too");
+	assert!(error.message.contains("unknown tool"), "nested exclusion error: {error:?}");
+}
+
 #[tokio::test]
 async fn concurrent_read_only_run_stamps_duration_ms() {
 	let actor = test_actor(&[]);
@@ -6193,13 +6239,23 @@ async fn concurrent_read_only_run_stamps_duration_ms() {
 	let calls = vec![
 		(
 			"g1".to_string(),
-			prepare_depth0_call("glob", &json!({"pattern": "**/*.rs"}), &actor.config)
-				.expect("glob g1 prepares"),
+			prepare_depth0_call(
+				&actor.registry,
+				"glob",
+				&json!({"pattern": "**/*.rs"}),
+				&actor.config,
+			)
+			.expect("glob g1 prepares"),
 		),
 		(
 			"g2".to_string(),
-			prepare_depth0_call("glob", &json!({"pattern": "**/*.toml"}), &actor.config)
-				.expect("glob g2 prepares"),
+			prepare_depth0_call(
+				&actor.registry,
+				"glob",
+				&json!({"pattern": "**/*.toml"}),
+				&actor.config,
+			)
+			.expect("glob g2 prepares"),
 		),
 	];
 	let call_count = calls.len();
@@ -7708,6 +7764,7 @@ fn compaction_test_actor(
 		config,
 		Arc::new(std::sync::RwLock::new(HashMap::new())),
 		Arc::new(Mutex::new(None)),
+		crate::tools::shared_registry_arc(),
 	)
 }
 

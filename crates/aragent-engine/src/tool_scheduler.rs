@@ -94,7 +94,8 @@ impl SessionActor {
 				arguments,
 			});
 		}
-		let prepared = match prepare_depth0_call(&call.name, &arguments, &self.config) {
+		let prepared = match prepare_depth0_call(&self.registry, &call.name, &arguments, &self.config)
+		{
 			Ok(prepared) => prepared,
 			Err(error) => {
 				tracing::warn!(
@@ -370,6 +371,7 @@ impl SessionActor {
 			policy:   Arc::clone(&self.policy),
 			approval: Arc::clone(&self.approval),
 			hooks:    Arc::clone(&self.hooks),
+			registry: Arc::clone(&self.registry),
 			turn_id:  turn_id.to_string(),
 		});
 		let buffer = match &ctx.call_id {
@@ -485,6 +487,7 @@ struct ActorToolInvoker {
 	policy:   Arc<dyn Policy>,
 	approval: Arc<dyn ApprovalPort>,
 	hooks:    Arc<HookPipeline>,
+	registry: Arc<crate::ports::ToolRegistry>,
 	turn_id:  String,
 }
 
@@ -524,7 +527,7 @@ impl ToolInvoker for ActorToolInvoker {
 					return Err(ApiError::new(ErrorCode::Denied, reason));
 				}
 			}
-			let prepared = match prepare_call(name, &args, ctx.limits) {
+			let prepared = match prepare_call_with(&self.registry, name, &args, ctx.limits) {
 				Ok(prepared) => prepared,
 				Err(error) => {
 					tracing::warn!(

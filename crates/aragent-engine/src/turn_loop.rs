@@ -1023,6 +1023,7 @@ impl SessionActor {
 							continue;
 						}
 						let prepared = match crate::engine::prepare_depth0_call(
+							&self.registry,
 							&run_call.name,
 							&arguments,
 							&self.config,

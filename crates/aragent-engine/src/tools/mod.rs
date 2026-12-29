@@ -97,6 +97,14 @@ pub fn shared_registry() -> &'static ToolRegistry {
 	&REGISTRY
 }
 
+/// Owned handle to a fresh full registry (host/test default for
+/// per-actor injection; `shared_registry()` remains the borrowed
+/// static used by validation helpers).
+#[must_use]
+pub fn shared_registry_arc() -> Arc<ToolRegistry> {
+	Arc::new(default_registry())
+}
+
 /// Resolve and validate one tool call exactly once: object-shape
 /// check, registry lookup, then the tool's own `validate` under
 /// `limits`. There is no internal `ast_edit` `op` form: the write

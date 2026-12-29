@@ -181,6 +181,7 @@ impl SessionActor {
 		config: EngineConfig,
 		model_windows: Arc<std::sync::RwLock<HashMap<String, u64>>>,
 		cancel_slot: CancelSlot,
+		registry: Arc<crate::ports::ToolRegistry>,
 	) -> Self {
 		// Sanitize-once at open: the journal fold (snapshot /
 		// `apply_history_event`) stays journal-true, and the actor's
@@ -220,7 +221,7 @@ impl SessionActor {
 			model_windows,
 			policy,
 			approval,
-			registry: Arc::new(crate::tools::default_registry()),
+			registry,
 			ask: Arc::new(UnavailableAskPort),
 			web_search: Arc::new(UnavailableWebSearchPort),
 			web_fetch: Arc::new(UnavailableWebFetchPort),

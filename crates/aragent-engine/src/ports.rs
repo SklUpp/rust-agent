@@ -1317,6 +1317,32 @@ impl ToolRegistry {
 	pub fn definitions(&self) -> Vec<crate::domain::ToolDefinition> {
 		self.tools.iter().map(|tool| tool.definition()).collect()
 	}
+
+	/// Fail-closed named subset: every name must resolve in this
+	/// registry, in the caller's order; duplicates collapse via
+	/// [`ToolRegistry::new`]. Unknown names are an error, never a
+	/// silently widened registry.
+	pub fn subset(&self, allowed: &[&str]) -> Result<ToolRegistry> {
+		let mut tools = Vec::with_capacity(allowed.len());
+		for name in allowed {
+			match self.by_name(name) {
+				Some(tool) => tools.push(tool),
+				None => {
+					return Err(ApiError::invalid_request(format!(
+						"unknown tool in registry subset: {name}"
+					)));
+				},
+			}
+		}
+		Ok(Self::new(tools))
+	}
+}
+
+/// Tool definitions for one specific (possibly subset) registry;
+/// contrast [`tool_definitions`] over the shared registry.
+#[must_use]
+pub fn tool_definitions_for(registry: &ToolRegistry) -> Vec<crate::domain::ToolDefinition> {
+	registry.definitions()
 }
 
 /// One file an `ast_edit` preview would rewrite, with the hash of the bytes
@@ -3040,6 +3066,30 @@ mod tests {
 			.collect();
 		assert_eq!(names, ["read", "write"], "later duplicates dropped, order kept");
 		assert!(registry.by_name("read").is_some());
+	}
+
+	#[test]
+	fn registry_subset_is_fail_closed_and_ordered() {
+		let full = crate::tools::shared_registry();
+		let subset = full.subset(&["read", "write"]).expect("subset resolves");
+		let names: Vec<String> = subset
+			.definitions()
+			.iter()
+			.map(|tool| tool.name.clone())
+			.collect();
+		assert_eq!(names, ["read", "write"], "subset keeps caller order");
+		assert_eq!(tool_definitions_for(&subset).len(), 2);
+		let err = full
+			.subset(&["read", "no_such_tool"])
+			.expect_err("unknown name fails closed");
+		assert!(err.message.contains("no_such_tool"), "error names the tool: {err:?}");
+		assert!(
+			full
+				.subset(&[])
+				.expect("empty subset")
+				.definitions()
+				.is_empty()
+		);
 	}
 
 	#[test]

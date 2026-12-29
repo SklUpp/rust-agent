@@ -58,6 +58,7 @@ pub struct AppHost {
 	eval_kernel:        Mutex<Option<Arc<dyn EvalKernelPort>>>,
 	git:                Mutex<Option<Arc<dyn GitPort>>>,
 	session_search:     Mutex<Option<Arc<dyn SessionSearchPort>>>,
+	registry:           Mutex<Option<Arc<crate::ports::ToolRegistry>>>,
 	workspace_resolver: Mutex<Option<Arc<dyn WorkspaceResolver>>>,
 	sink:               Arc<dyn EventSink>,
 	config:             EngineConfig,
@@ -131,6 +132,7 @@ impl AppHost {
 			skills: Mutex::new(None),
 			git: Mutex::new(None),
 			session_search: Mutex::new(None),
+			registry: Mutex::new(None),
 			artifact_store: Mutex::new(None),
 			internal_urls: Mutex::new(None),
 			workspace_resolver: Mutex::new(None),
@@ -197,6 +199,25 @@ impl AppHost {
 			.session_search
 			.lock()
 			.unwrap_or_else(|poison| poison.into_inner()) = port;
+	}
+
+	/// Install (or clear) the per-session tool registry override.
+	/// Actors opened afterwards snapshot it; `None` restores the
+	/// host default (full shared registry).
+	pub fn set_tool_registry(&self, registry: Option<Arc<crate::ports::ToolRegistry>>) {
+		*self
+			.registry
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner()) = registry;
+	}
+
+	fn tool_registry_port(&self) -> Arc<crate::ports::ToolRegistry> {
+		let configured = self
+			.registry
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.clone();
+		configured.unwrap_or_else(crate::tools::shared_registry_arc)
 	}
 
 	fn session_search_port(&self) -> Arc<dyn SessionSearchPort> {
@@ -936,6 +957,7 @@ impl AppHost {
 			self.config.clone(),
 			self.model_windows.clone(),
 			cancel_slot.clone(),
+			self.tool_registry_port(),
 		);
 		actor.ask = self.ask.clone();
 		actor.web_search = self.web_search.clone();

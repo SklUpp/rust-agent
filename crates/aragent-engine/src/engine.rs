@@ -297,15 +297,18 @@ pub(crate) fn is_shared_tool(name: &str) -> bool {
 /// closed-schema validation like any other unknown key, at every
 /// depth; staged batches resolve via `write xd://resolve|reject`.
 pub(crate) fn prepare_depth0_call(
+	registry: &crate::ports::ToolRegistry,
 	name: &str,
 	args: &Value,
 	config: &EngineConfig,
 ) -> Result<ValidatedCall> {
-	ensure_known_tool(name)?;
+	if registry.by_name(name).is_none() {
+		return Err(ApiError::invalid_request(format!("unknown tool: {name}")));
+	}
 	if !args.is_object() {
 		return Err(ApiError::invalid_request("tool arguments must be an object"));
 	}
-	prepare_call(name, args, config.tool_limits())
+	prepare_call_with(registry, name, args, config.tool_limits())
 }
 
 /// Test-only shorthand for depth-0 argument validation (the
@@ -314,7 +317,7 @@ pub(crate) fn prepare_depth0_call(
 /// does not move to `tool_scheduler`.
 #[cfg(test)]
 fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> Result<()> {
-	prepare_depth0_call(name, args, config).map(|_| ())
+	prepare_depth0_call(shared_registry(), name, args, config).map(|_| ())
 }
 
 pub use crate::app_host::AppHost;
