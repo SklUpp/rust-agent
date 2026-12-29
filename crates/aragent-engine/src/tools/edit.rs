@@ -895,8 +895,9 @@ mod tests {
 				.validate(&json!({"path": "a.txt", "old": "a", "new": "b", "bogus": 1}), 1_000_000)
 				.is_err()
 		);
-		// Hashline form: input alone (or with path) validates
-		// syntactically; mixing forms and malformed payloads fail.
+		// Hashline form: input alone (or with path) validates by
+		// shape/size only; mixing forms fails here, malformed
+		// payloads fail at execute time.
 		let hashline = "[a.txt#AB12]\nPUT 1.=1:\n+x\n";
 		assert!(
 			tool
