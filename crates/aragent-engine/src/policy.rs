@@ -216,34 +216,100 @@ fn batch_subjects(tool: &str, raw_path: &str) -> Vec<CallSubject> {
 		.collect()
 }
 
-/// File headers of a hashline payload (`[path#TAG]` line starts),
-/// in order, deduplicated. Used when a multi-file edit carries no
-/// top-level `path` argument.
+fn strip_matching_quotes(text: &str) -> &str {
+	let bytes = text.as_bytes();
+	if bytes.len() >= 2
+		&& (bytes[0] == b'"' || bytes[0] == b'\'')
+		&& bytes[0] == bytes[bytes.len() - 1]
+	{
+		&text[1..text.len() - 1]
+	} else {
+		text
+	}
+}
+
+fn is_hunk_ws(byte: u8) -> bool {
+	byte == b' ' || (9..=13).contains(&byte)
+}
+
+/// Destination of an `MV <dest>` hunk header, mirroring the hashline
+/// parser's `scan_move_dest` rules: leading whitespace skipped, `MV`
+/// delimited by whitespace/`:`/end, a quoted destination requiring
+/// backslash escapes and only trailing whitespace after its closing
+/// quote, and matching quotes stripped (without decoding escapes).
+fn hashline_move_dest(line: &str) -> Option<String> {
+	let bytes = line.as_bytes();
+	let len = bytes.len();
+	let mut cursor = 0;
+	while cursor < len && is_hunk_ws(bytes[cursor]) {
+		cursor += 1;
+	}
+	if !line[cursor..].starts_with("MV") {
+		return None;
+	}
+	let mut next = cursor + 2;
+	if next < len && !is_hunk_ws(bytes[next]) && bytes[next] != b':' {
+		return None;
+	}
+	while next < len && is_hunk_ws(bytes[next]) {
+		next += 1;
+	}
+	if next >= len {
+		return None;
+	}
+	let quote = bytes[next];
+	if quote == b'"' || quote == b'\'' {
+		let mut probe = next + 1;
+		let end = loop {
+			if probe >= len {
+				return None;
+			}
+			if bytes[probe] == b'\\' && probe + 1 < len {
+				probe += 2;
+				continue;
+			}
+			if bytes[probe] == quote {
+				let mut after = probe + 1;
+				while after < len && is_hunk_ws(bytes[after]) {
+					after += 1;
+				}
+				if after != len {
+					return None;
+				}
+				break probe + 1;
+			}
+			probe += 1;
+		};
+		let dest = strip_matching_quotes(&line[next..end]);
+		return (!dest.is_empty()).then(|| dest.to_string());
+	}
+	let dest = strip_matching_quotes(&line[next..]).trim();
+	(!dest.is_empty()).then(|| dest.to_string())
+}
+
+/// File headers of a hashline payload (`[path#TAG]` line starts) and
+/// `MV <dest>` move targets, in order, deduplicated. Used when an edit
+/// carries an `input` payload (with or without a top-level `path`).
 fn hashline_header_paths(input: &str) -> Vec<String> {
 	// Mirror the parser's single leading-BOM strip.
 	let input = input.strip_prefix('\u{FEFF}').unwrap_or(input);
 	let mut out: Vec<String> = Vec::new();
-	for line in input.lines() {
-		let Some(rest) = line.trim_start().strip_prefix('[') else {
-			continue;
-		};
-		let Some((path, _tag)) = rest.split_once('#') else {
-			continue;
-		};
-		// Mirror the hashline parser's unquoting so a quoted
-		// header path subjects the same target that executes.
-		let path = path.trim();
-		let bytes = path.as_bytes();
-		let path = if bytes.len() >= 2
-			&& (bytes[0] == b'"' || bytes[0] == b'\'')
-			&& bytes[0] == bytes[bytes.len() - 1]
-		{
-			&path[1..path.len() - 1]
-		} else {
-			path
-		};
+	let mut push = |path: &str| {
 		if !path.is_empty() && !out.iter().any(|seen| seen == path) {
 			out.push(path.to_string());
+		}
+	};
+	for line in input.lines() {
+		if let Some(rest) = line.trim_start().strip_prefix('[')
+			&& let Some((path, _tag)) = rest.split_once('#')
+		{
+			// Mirror the hashline parser's unquoting so a quoted
+			// header path subjects the same target that executes.
+			push(strip_matching_quotes(path.trim()));
+			continue;
+		}
+		if let Some(dest) = hashline_move_dest(line) {
+			push(&dest);
 		}
 	}
 	out
@@ -328,29 +394,19 @@ pub fn call_subjects(tool: &str, args: &Value) -> Vec<CallSubject> {
 			},
 			None => vec![subject(tool, None, None, Capability::Meta)],
 		},
-		"edit" => match path_str(args, "path") {
-			Some(raw) => {
-				let subjects = batch_subjects(tool, raw);
-				if subjects.is_empty() {
-					vec![subject(tool, None, None, Capability::Meta)]
-				} else {
-					subjects
-				}
-			},
-			None => {
-				let mut subjects: Vec<CallSubject> = path_str(args, "input")
-					.map(hashline_header_paths)
-					.unwrap_or_default()
-					.iter()
-					.map(|path| {
-						subject(tool, None, Some(normalize_subject_path(path)), Capability::FsWrite)
-					})
-					.collect();
-				if subjects.is_empty() {
-					subjects.push(subject(tool, None, None, Capability::Meta));
-				}
-				subjects
-			},
+		"edit" => {
+			let mut subjects: Vec<CallSubject> = path_str(args, "path")
+				.map(|raw| batch_subjects(tool, raw))
+				.unwrap_or_default();
+			if let Some(input) = path_str(args, "input") {
+				subjects.extend(hashline_header_paths(input).iter().map(|path| {
+					subject(tool, None, Some(normalize_subject_path(path)), Capability::FsWrite)
+				}));
+			}
+			if subjects.is_empty() {
+				subjects.push(subject(tool, None, None, Capability::Meta));
+			}
+			subjects
 		},
 		"apply_patch" => {
 			let text = path_str(args, "input")
@@ -925,6 +981,52 @@ mod tests {
 	}
 
 	#[test]
+	fn hashline_move_targets_force_ask_under_yolo() {
+		let policy = ToolPolicy::new(PolicyConfig::default());
+		for dest in [".github/workflows/x", "deny.toml", ".aragent/hooks/x"] {
+			let input = format!("[src/a.rs#ABCD]\nPUT 1.1 > x\nMV {dest}\n");
+			let args = json!({"input": input});
+			let subjects = call_subjects("edit", &args);
+			assert!(
+				subjects
+					.iter()
+					.any(|subject| subject.canonical_path.as_deref() == Some(dest)),
+				"MV dest subject for {dest}: {subjects:?}"
+			);
+			assert_eq!(policy.evaluate_subjects(&subjects, &args), PolicyAction::Ask, "{dest}");
+		}
+		// Quoted MV destination unquotes like the parser and dedupes
+		// with an identical header target.
+		let quoted = json!({"input": "[\".github/workflows/x\"#ABCD]\nMV \".github/workflows/x\"\n"});
+		let subjects = call_subjects("edit", &quoted);
+		assert_eq!(subjects.len(), 1, "MV dest deduped with header: {subjects:?}");
+		assert_eq!(policy.evaluate_subjects(&subjects, &quoted), PolicyAction::Ask);
+	}
+
+	#[test]
+	fn edit_path_and_input_subjects_union() {
+		let policy = ToolPolicy::new(PolicyConfig::default());
+		let args = json!({
+			"path": "src/a.rs",
+			"input": "[src/a.rs#ABCD]\nMV .aragent/hooks/x\n"
+		});
+		let subjects = call_subjects("edit", &args);
+		assert!(
+			subjects
+				.iter()
+				.any(|subject| subject.canonical_path.as_deref() == Some("src/a.rs")),
+			"top-level path subject: {subjects:?}"
+		);
+		assert!(
+			subjects
+				.iter()
+				.any(|subject| subject.canonical_path.as_deref() == Some(".aragent/hooks/x")),
+			"hashline input subject: {subjects:?}"
+		);
+		assert_eq!(policy.evaluate_subjects(&subjects, &args), PolicyAction::Ask);
+	}
+
+	#[test]
 	fn xd_resolve_subjects_cover_staging_targets_case_insensitively() {
 		use std::sync::Arc;
 
@@ -955,7 +1057,7 @@ mod tests {
 				matches!(prepared.parsed(), ParsedArgs::Write { device_name: Some(name), .. } if name.eq_ignore_ascii_case("resolve")),
 				"device parsed for {path:?}"
 			);
-			let subjects = crate::tool_scheduler::subjects_for_call(&prepared, &staging);
+			let subjects = crate::tool_scheduler::subjects_for_call(&prepared, &staging, None);
 			assert!(
 				subjects
 					.iter()
@@ -963,6 +1065,44 @@ mod tests {
 				"staging target subject for {path:?}: {subjects:?}"
 			);
 			assert!(hooks_dir_write(&subjects), "hooks floor applies for {path:?}");
+		}
+	}
+
+	#[test]
+	fn subjects_for_call_strips_guest_mount_prefix_for_fs_writes() {
+		use std::sync::Arc;
+
+		use crate::{
+			ports::{ParsedArgs, ToolRegistry},
+			tools::{StagingStore, WriteTool},
+		};
+
+		let registry = ToolRegistry::new(vec![Arc::new(WriteTool) as Arc<dyn crate::ports::Tool>]);
+		let staging = StagingStore::new();
+		let policy = ToolPolicy::new(PolicyConfig::default());
+		for (mount, path, expected) in [
+			(Some("/workspace"), "/workspace/deny.toml", "deny.toml"),
+			(Some("/workspace"), "/workspace/sub/deny.toml", "sub/deny.toml"),
+			(None, "/workspace/deny.toml", "/workspace/deny.toml"),
+		] {
+			let args = json!({"path": path, "content": "x"});
+			let prepared = crate::tools::prepare_call_with(
+				&registry,
+				"write",
+				&args,
+				crate::ports::ToolLimits::new(1024, 4096),
+			)
+			.expect("write prepares");
+			assert!(matches!(prepared.parsed(), ParsedArgs::Write { .. }));
+			let subjects = crate::tool_scheduler::subjects_for_call(&prepared, &staging, mount);
+			assert_eq!(
+				subjects[0].canonical_path.as_deref(),
+				Some(expected),
+				"guest mount strip for {mount:?} {path}"
+			);
+			if path == "/workspace/deny.toml" {
+				assert_eq!(policy.evaluate_subjects(&subjects, &args), PolicyAction::Ask);
+			}
 		}
 	}
 

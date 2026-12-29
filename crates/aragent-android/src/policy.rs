@@ -62,9 +62,10 @@ impl BashAwarePolicy {
 		if command.trim().is_empty() {
 			return PolicyAction::Deny;
 		}
-		// Documented rail (AGENTS.md): force-push to main/HEAD via
-		// bash is Deny, not merely Prompt — scan before the tiers.
-		if bash_force_push_to_main(command) {
+		// Documented rail (AGENTS.md): force-push to main/HEAD and
+		// `reset --hard` via bash are Deny, not merely Prompt — scan
+		// before the tiers.
+		if bash_git_hard_deny(command) {
 			return PolicyAction::Deny;
 		}
 		match self.bash.evaluate(command).decision {
@@ -102,38 +103,10 @@ impl BashAwarePolicy {
 		if has("reset") && has("--hard") {
 			return Some(PolicyAction::Deny);
 		}
-		if let Some(pos) = tokens.iter().position(|token| token == "push") {
-			let mut force = false;
-			let mut nonflags: Vec<&str> = Vec::new();
-			for token in &tokens[pos + 1..] {
-				if token == "--force" || token == "--force-with-lease" {
-					force = true;
-				} else if let Some(spec) = token.strip_prefix("--force-with-lease=") {
-					force = true;
-					if matches!(spec.split(':').next(), Some("main" | "HEAD")) {
-						return Some(PolicyAction::Deny);
-					}
-				} else if token.starts_with('-') && !token.starts_with("--") && token[1..].contains('f')
-				{
-					force = true;
-				} else if !token.starts_with('-') {
-					nonflags.push(token);
-				}
-			}
-			if force {
-				// First non-flag is the remote; refspecs follow (a sole
-				// non-flag reads as a no-remote refspec).
-				let refspecs: &[&str] = if nonflags.len() == 1 {
-					&nonflags
-				} else {
-					&nonflags[1..]
-				};
-				return Some(if refspecs.iter().any(|spec| refspec_targets_main(spec)) {
-					PolicyAction::Deny
-				} else {
-					PolicyAction::Ask
-				});
-			}
+		if let Some(pos) = tokens.iter().position(|token| token == "push")
+			&& let Some(action) = forced_push_action(&tokens[pos + 1..])
+		{
+			return Some(action);
 		}
 		None
 	}
@@ -230,88 +203,176 @@ impl Policy for BashAwarePolicy {
 	}
 }
 
-/// Split a shell command into per-command token segments (`;`, `&`,
-/// `|` separate; quotes stripped per token). Deliberately shallow —
-/// policy scanning only, never execution.
+/// Split a shell command into per-command token segments (`;`, `&&`,
+/// `||`, `|`, single `&`, and newlines separate outside quotes; quote
+/// state is tracked and quotes are stripped per token). Deliberately
+/// shallow — policy scanning only, never execution.
 fn shell_segments(command: &str) -> Vec<Vec<String>> {
-	let mut segments: Vec<Vec<String>> = vec![Vec::new()];
-	for raw in command.split(|c: char| c == ';' || c == '&' || c == '|') {
-		for token in raw.split_whitespace() {
-			let token = token.trim_matches(|c| c == '"' || c == '\'');
-			if !token.is_empty() {
-				segments
-					.last_mut()
-					.expect("segment exists")
-					.push(token.to_string());
-			}
+	let mut segments: Vec<Vec<String>> = Vec::new();
+	let mut segment: Vec<String> = Vec::new();
+	let mut token = String::new();
+	let mut quote: Option<char> = None;
+	let mut chars = command.chars().peekable();
+	fn flush_token(segment: &mut Vec<String>, token: &mut String) {
+		if !token.is_empty() {
+			segment.push(std::mem::take(token));
 		}
-		segments.push(Vec::new());
 	}
-	segments.retain(|segment| !segment.is_empty());
+	fn flush_segment(
+		segments: &mut Vec<Vec<String>>,
+		segment: &mut Vec<String>,
+		token: &mut String,
+	) {
+		flush_token(segment, token);
+		if !segment.is_empty() {
+			segments.push(std::mem::take(segment));
+		}
+	}
+	while let Some(ch) = chars.next() {
+		if let Some(active) = quote {
+			match ch {
+				'\\' if active == '"' => {
+					if let Some(escaped) = chars.next() {
+						token.push(escaped);
+					}
+				},
+				quote_char if quote_char == active => quote = None,
+				other => token.push(other),
+			}
+			continue;
+		}
+		match ch {
+			'\'' | '"' => quote = Some(ch),
+			'\\' => {
+				if let Some(escaped) = chars.next() {
+					token.push(escaped);
+				}
+			},
+			'\n' | ';' => flush_segment(&mut segments, &mut segment, &mut token),
+			'&' => {
+				if chars.peek() == Some(&'&') {
+					chars.next();
+				}
+				flush_segment(&mut segments, &mut segment, &mut token);
+			},
+			'|' => {
+				if chars.peek() == Some(&'|') {
+					chars.next();
+				}
+				flush_segment(&mut segments, &mut segment, &mut token);
+			},
+			other if other.is_whitespace() => flush_token(&mut segment, &mut token),
+			other => token.push(other),
+		}
+	}
+	flush_segment(&mut segments, &mut segment, &mut token);
 	segments
 }
 
-/// True when the refspec destination (after the last `:`) is
-/// `main`/`HEAD`, covering `main`, `HEAD:main`, `src:main`, `+src:main`.
-fn refspec_targets_main(spec: &str) -> bool {
-	let spec = spec.trim_start_matches('+');
-	matches!(spec.rsplit(':').next(), Some("main" | "HEAD"))
+/// True when a ref name is `main`, `HEAD`, or `refs/heads/main`.
+fn is_main_ref(name: &str) -> bool {
+	matches!(name, "main" | "HEAD" | "refs/heads/main")
 }
 
-fn bash_force_push_to_main(command: &str) -> bool {
+/// True when the refspec destination (after the last `:`) is
+/// `main`/`HEAD`/`refs/heads/main`, covering `main`, `HEAD:main`,
+/// `src:main`, `+src:main`.
+fn refspec_targets_main(spec: &str) -> bool {
+	let spec = spec.trim_start_matches('+');
+	spec.rsplit(':').next().is_some_and(is_main_ref)
+}
+
+/// True when a `--force-with-lease=<spec>` ref (before `:`) targets
+/// `main`/`HEAD`/`refs/heads/main`.
+fn lease_spec_targets_main(spec: &str) -> bool {
+	spec
+		.trim_start_matches('+')
+		.split(':')
+		.next()
+		.is_some_and(is_main_ref)
+}
+
+/// Action for a forced `git push` given the tokens after `push`:
+/// `Some(Deny)` when forcing `main`/`HEAD`/`refs/heads/main`,
+/// `Some(Ask)` for any other forced push, `None` when not forced.
+fn forced_push_action(tokens: &[String]) -> Option<PolicyAction> {
+	let mut force = false;
+	let mut nonflags: Vec<&str> = Vec::new();
+	for token in tokens {
+		let token = token.as_str();
+		if token == "--force" || token == "--force-with-lease" {
+			force = true;
+		} else if let Some(spec) = token.strip_prefix("--force-with-lease=") {
+			force = true;
+			if lease_spec_targets_main(spec) {
+				return Some(PolicyAction::Deny);
+			}
+		} else if token.starts_with('-') && !token.starts_with("--") && token[1..].contains('f') {
+			force = true;
+		} else if !token.starts_with('-') {
+			if token.starts_with('+') {
+				force = true;
+			}
+			nonflags.push(token);
+		}
+	}
+	if !force {
+		return None;
+	}
+	// Sole non-flag main/HEAD reads as a no-remote refspec
+	// (`git push --force main`); otherwise first is the remote.
+	let refspecs: &[&str] = if nonflags.len() == 1 {
+		&nonflags
+	} else {
+		&nonflags[1..]
+	};
+	Some(if refspecs.iter().any(|spec| refspec_targets_main(spec)) {
+		PolicyAction::Deny
+	} else {
+		PolicyAction::Ask
+	})
+}
+
+/// Subcommand token after `git` and its index, skipping git-global
+/// options that take a value (`-C`, `-c`, `--git-dir`, `--work-tree`,
+/// `--namespace`) as well as their argument.
+fn git_subcommand(segment: &[String], mut index: usize) -> Option<(&str, usize)> {
+	while index < segment.len() {
+		let token = segment[index].as_str();
+		if matches!(token, "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace") {
+			index += 2;
+		} else if token.starts_with('-') {
+			index += 1;
+		} else {
+			return Some((token, index));
+		}
+	}
+	None
+}
+
+/// Bash rail: any `git reset --hard` segment or force-push to
+/// `main`/`HEAD`/`refs/heads/main` is Deny before the pi-shell tiers.
+fn bash_git_hard_deny(command: &str) -> bool {
 	for segment in shell_segments(command) {
 		for start in 0..segment.len() {
 			if segment[start] != "git" {
 				continue;
 			}
-			// Allow git-global flags between `git` and the subcommand
-			// (`git -C <path> push`, `git --no-pager push`): value-taking
-			// flags skip their argument too.
-			let mut push_at = None;
-			let mut i = start + 1;
-			while i < segment.len() && i <= start + 8 {
-				let token = &segment[i];
-				if token == "push" {
-					push_at = Some(i);
-					break;
-				}
-				if matches!(token.as_str(), "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace") {
-					i += 2;
-				} else if token.starts_with('-') {
-					i += 1;
-				} else {
-					break;
-				}
-			}
-			let Some(start) = push_at else {
+			let Some((subcommand, at)) = git_subcommand(&segment, start + 1) else {
 				continue;
 			};
-			let mut force = false;
-			let mut nonflags: Vec<&str> = Vec::new();
-			for token in &segment[start + 1..] {
-				if token == "--force" || token == "--force-with-lease" {
-					force = true;
-				} else if let Some(spec) = token.strip_prefix("--force-with-lease=") {
-					force = true;
-					if matches!(spec.split(':').next(), Some("main" | "HEAD")) {
+			match subcommand {
+				"reset" => {
+					if segment[at + 1..].iter().any(|token| token == "--hard") {
 						return true;
 					}
-				} else if token.starts_with('-') && !token.starts_with("--") && token[1..].contains('f')
-				{
-					force = true;
-				} else if !token.starts_with('-') {
-					nonflags.push(token);
-				}
-			}
-			// Sole non-flag main/HEAD reads as a no-remote refspec
-			// (`git push --force main`); otherwise first is the remote.
-			let refspecs: &[&str] = if nonflags.len() == 1 {
-				&nonflags
-			} else {
-				&nonflags[1..]
-			};
-			if force && refspecs.iter().any(|spec| refspec_targets_main(spec)) {
-				return true;
+				},
+				"push" => {
+					if forced_push_action(&segment[at + 1..]) == Some(PolicyAction::Deny) {
+						return true;
+					}
+				},
+				_ => {},
 			}
 		}
 	}
@@ -1400,9 +1461,14 @@ mod tests {
 		// cannot wave a Prompt-tier command through without approval.
 		let allow = policy(config_with("bash", PolicyAction::Allow));
 		assert_eq!(allow.evaluate("bash", &json!({ "command": "rm -rf ~" })), PolicyAction::Ask);
-		// Force-push to main is Deny (documented rail), not Prompt-Ask.
+		// Force-push to main and reset --hard are Deny (documented
+		// rails), not Prompt-Ask.
 		assert_eq!(
 			allow.evaluate("bash", &json!({ "command": "git push --force origin main" })),
+			PolicyAction::Deny
+		);
+		assert_eq!(
+			allow.evaluate("bash", &json!({ "command": "git reset --hard" })),
 			PolicyAction::Deny
 		);
 		assert_eq!(
@@ -1428,6 +1494,24 @@ mod tests {
 			PolicyAction::Deny
 		);
 		assert_eq!(
+			policy.evaluate(
+				"git",
+				&json!({ "op": "push", "args": ["--force", "origin", "refs/heads/main"] })
+			),
+			PolicyAction::Deny
+		);
+		assert_eq!(
+			policy.evaluate("git", &json!({ "op": "push", "args": ["origin", "+main"] })),
+			PolicyAction::Deny
+		);
+		assert_eq!(
+			policy.evaluate(
+				"git",
+				&json!({ "op": "push", "args": ["--force-with-lease=refs/heads/main:x", "origin", "feature"] })
+			),
+			PolicyAction::Deny
+		);
+		assert_eq!(
 			policy.evaluate("git", &json!({ "op": "push", "args": ["--force", "origin", "feature"] })),
 			PolicyAction::Ask
 		);
@@ -1436,6 +1520,39 @@ mod tests {
 			PolicyAction::Allow
 		);
 		assert_eq!(policy.evaluate("git", &json!({ "op": "status" })), PolicyAction::Allow);
+	}
+
+	#[test]
+	fn bash_git_hard_denies_force_push_and_reset() {
+		let allow = policy(config_with("bash", PolicyAction::Allow));
+		for command in [
+			"git push -f origin HEAD:main",
+			"git push origin +main",
+			"git push --force-with-lease=refs/heads/main:x origin main",
+			"git push --force origin refs/heads/main",
+			"git -C repo reset --hard",
+			"git -c core.x=y reset --hard",
+		] {
+			assert_eq!(
+				allow.evaluate("bash", &json!({ "command": command })),
+				PolicyAction::Deny,
+				"{command}"
+			);
+		}
+		// Force-push elsewhere stays Ask from the prompt floor.
+		assert_eq!(
+			allow.evaluate("bash", &json!({ "command": "git push origin +feature" })),
+			PolicyAction::Ask
+		);
+		// Separators are quote-aware: text inside quotes is not a git
+		// segment for our scan (pi-shell tiers are separate).
+		let quoted = "echo 'git push --force origin main'";
+		assert!(!bash_git_hard_deny(quoted), "quoted text is not a git segment");
+		assert_ne!(
+			allow.evaluate("bash", &json!({ "command": quoted })),
+			PolicyAction::Deny,
+			"quoted echo must not hit the bash git scan Deny"
+		);
 	}
 
 	#[test]

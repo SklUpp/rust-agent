@@ -1220,7 +1220,11 @@ impl SessionActor {
 							});
 							continue;
 						}
-						let subjects = subjects_for_call(&prepared, &self.staging_store);
+						let subjects = subjects_for_call(
+							&prepared,
+							&self.staging_store,
+							self.workspace.guest_mount(),
+						);
 						let outcome = match self.policy.evaluate_subjects_parsed_known(
 							&subjects,
 							prepared.parsed(),

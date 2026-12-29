@@ -27,9 +27,13 @@ use crate::{
 /// `FsWrite` subject per file actually sitting in the staging
 /// store, so a staged write into a gated tree (hooks dir) is
 /// judged on its real targets, not the `xd://` scheme path.
+/// `FsWrite` paths under the guest mount root (e.g.
+/// `/workspace/deny.toml`) are stripped to workspace-relative form
+/// before any policy consumer sees them.
 pub(crate) fn subjects_for_call(
 	prepared: &ValidatedCall,
 	staging: &crate::tools::StagingStore,
+	guest_mount: Option<&str>,
 ) -> Vec<crate::policy::CallSubject> {
 	let mut subjects = crate::policy::call_subjects(prepared.name(), prepared.arguments());
 	if matches!(prepared.parsed(), ParsedArgs::Write { device_name: Some(name), .. } if name.eq_ignore_ascii_case("resolve"))
@@ -37,6 +41,25 @@ pub(crate) fn subjects_for_call(
 		for batch in staging.snapshot() {
 			for file in &batch.files {
 				subjects.push(crate::policy::fs_write_subject(prepared.name(), &file.path));
+			}
+		}
+	}
+	if let Some(mount) = guest_mount
+		.map(|mount| mount.trim_end_matches('/'))
+		.filter(|mount| !mount.is_empty())
+	{
+		let prefix = format!("{mount}/");
+		for subject in &mut subjects {
+			if subject.capability != crate::policy::Capability::FsWrite {
+				continue;
+			}
+			let stripped = subject
+				.canonical_path
+				.as_deref()
+				.and_then(|path| path.strip_prefix(&prefix))
+				.map(str::to_string);
+			if let Some(stripped) = stripped {
+				subject.canonical_path = Some(stripped);
 			}
 		}
 	}
@@ -132,7 +155,8 @@ impl SessionActor {
 				return Ok(ExecutedCall { execution: ToolExecution::failed(error), arguments });
 			},
 		};
-		let subjects = subjects_for_call(&prepared, &self.staging_store);
+		let subjects =
+			subjects_for_call(&prepared, &self.staging_store, self.workspace.guest_mount());
 		let action = self.policy.evaluate_subjects_parsed_known(
 			&subjects,
 			prepared.parsed(),
@@ -574,7 +598,8 @@ impl ToolInvoker for ActorToolInvoker {
 					return Err(error);
 				},
 			};
-			let subjects = subjects_for_call(&prepared, &ctx.staging_store);
+			let subjects =
+				subjects_for_call(&prepared, &ctx.staging_store, ctx.workspace.guest_mount());
 			match self.policy.evaluate_subjects_parsed_known(
 				&subjects,
 				prepared.parsed(),
