@@ -18,11 +18,11 @@ use crate::{
 	hooks::HookPipeline,
 	ports::{
 		ARTIFACT_SCHEME, ApprovalPort, ArtifactStore, ArtifactUrlHandler, AskPort, EvalKernelPort,
-		EventSink, FileSearch, GitPort, InternalUrlHandler, InternalUrlRouter, MemoryPort,
-		ModelGateway, OpenedSession, Policy, SessionLog, Shell, SkillUrlHandler,
-		UnavailableArtifactStore, UnavailableAskPort, UnavailableGitPort, UnavailableMemoryPort,
-		UnavailableWebFetchPort, UnavailableWebSearchPort, WebFetchPort, WebSearchPort, Workspace,
-		WorkspaceBundle, WorkspaceResolver,
+		EventSink, FileSearch, GitPort, GitUrlHandler, HttpUrlHandler, InternalUrlHandler,
+		InternalUrlRouter, MemoryPort, ModelGateway, OpenedSession, Policy, SessionLog, Shell,
+		SkillUrlHandler, UnavailableArtifactStore, UnavailableAskPort, UnavailableGitPort,
+		UnavailableMemoryPort, UnavailableWebFetchPort, UnavailableWebSearchPort, WebFetchPort,
+		WebSearchPort, Workspace, WorkspaceBundle, WorkspaceResolver,
 	},
 	protocol::{
 		ApprovalRespondParams, AskRespondParams, EmptyResult, ModelsListResult, QueueDropParams,
@@ -935,6 +935,21 @@ impl AppHost {
 			let _ = internal_urls
 				.mount_builtin(Arc::new(ArtifactUrlHandler::new(Arc::clone(&actor.artifact_store)))
 					as Arc<dyn InternalUrlHandler>);
+		}
+		// Built-in git/http handlers over the actor's ports; a
+		// host-provided bundle router may already carry its own.
+		if internal_urls.get_handler("git").is_none() {
+			let _ = internal_urls.mount_builtin(
+				Arc::new(GitUrlHandler::new(Arc::clone(&git))) as Arc<dyn InternalUrlHandler>
+			);
+		}
+		for scheme in ["http", "https"] {
+			if internal_urls.get_handler(scheme).is_none() {
+				let _ = internal_urls.mount_builtin(Arc::new(HttpUrlHandler::new(
+					if scheme == "http" { "http" } else { "https" },
+					Arc::clone(&actor.web_fetch),
+				)) as Arc<dyn InternalUrlHandler>);
+			}
 		}
 		actor.internal_urls = internal_urls;
 		actor.eval_kernel = eval_kernel;

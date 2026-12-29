@@ -554,6 +554,189 @@ impl InternalUrlHandler for SkillUrlHandler {
 	}
 }
 
+/// Built-in `git://` handler over [`GitPort`]: `git://info|status|log|diff`
+/// plus `git://show/<rev>:<path>`. Verbs render workspace-relative text
+/// only — no host paths cross this seam.
+pub struct GitUrlHandler {
+	git: Arc<dyn crate::ports::GitPort>,
+}
+
+impl GitUrlHandler {
+	#[must_use]
+	pub fn new(git: Arc<dyn crate::ports::GitPort>) -> Self {
+		Self { git }
+	}
+
+	fn path_filter(url: &InternalUrl) -> Option<String> {
+		let path = url.path.trim_start_matches('/');
+		(!path.is_empty()).then(|| path.to_string())
+	}
+
+	fn render_file_list(label: &str, files: &[String], out: &mut String) {
+		const MAX_RENDERED_FILES: usize = 100;
+		out.push_str(&format!("{label} ({}):\n", files.len()));
+		for file in files.iter().take(MAX_RENDERED_FILES) {
+			out.push_str(&format!("  {file}\n"));
+		}
+		if files.len() > MAX_RENDERED_FILES {
+			out.push_str(&format!("  ... and {} more\n", files.len() - MAX_RENDERED_FILES));
+		}
+	}
+}
+
+#[async_trait::async_trait]
+impl InternalUrlHandler for GitUrlHandler {
+	fn scheme(&self) -> &str {
+		"git"
+	}
+
+	fn selectors(&self) -> UrlSelectors {
+		// `show/<rev>:<path>` owns its colon syntax; no peeling.
+		UrlSelectors::Opaque
+	}
+
+	async fn resolve(
+		&self,
+		url: &InternalUrl,
+		_context: &InternalUrlContext,
+		cancel: CancelSignal,
+	) -> Result<InternalResource> {
+		let _ = cancel;
+		let content = match url.host.as_str() {
+			"info" => match self.git.repo_info().await? {
+				Some(info) => {
+					let root_name = info.root.file_name().map_or_else(
+						|| info.root.to_string_lossy().into_owned(),
+						|name| name.to_string_lossy().into_owned(),
+					);
+					let head = match &info.head_state {
+						crate::ports::HeadState::Ref { branch, commit, .. } => {
+							let branch = branch.as_deref().unwrap_or("<ref>");
+							match commit {
+								Some(sha) => format!("{branch} @ {}", &sha[..sha.len().min(12)]),
+								None => format!("{branch} (unborn)"),
+							}
+						},
+						crate::ports::HeadState::Detached(commit) => match commit {
+							Some(sha) => format!("detached @ {}", &sha[..sha.len().min(12)]),
+							None => "detached (unreadable)".to_string(),
+						},
+					};
+					format!("root: {root_name}\nhead: {head}\nreftable: {}\n", info.is_reftable)
+				},
+				None => "not a git repository\n".to_string(),
+			},
+			"status" => {
+				let status = self.git.status().await?;
+				let mut out = String::new();
+				Self::render_file_list("staged", &status.staged_files, &mut out);
+				Self::render_file_list("unstaged", &status.unstaged_files, &mut out);
+				Self::render_file_list("untracked", &status.untracked_files, &mut out);
+				out
+			},
+			"log" => {
+				let request =
+					crate::ports::GitLogRequest { path: Self::path_filter(url), ..Default::default() };
+				let commits = self.git.log(&request).await?;
+				let mut out = String::new();
+				for commit in commits {
+					let subject = commit.message.lines().next().unwrap_or("");
+					let short = &commit.sha[..commit.sha.len().min(12)];
+					out.push_str(&format!("{short} {subject} <{}>\n", commit.author_email));
+				}
+				out
+			},
+			"diff" => {
+				let request = crate::ports::GitDiffRequest {
+					paths: Self::path_filter(url).into_iter().collect(),
+					..Default::default()
+				};
+				self.git.diff(&request).await?
+			},
+			"show" => {
+				let spec = url.path.trim_start_matches('/');
+				let Some((rev, path)) = spec.split_once(':') else {
+					return Err(ApiError::invalid_request(format!(
+						"git://show expects git://show/<rev>:<path>, got {}",
+						url.href
+					)));
+				};
+				let bytes = self.git.read_blob(rev, path).await?;
+				match String::from_utf8(bytes) {
+					Ok(text) => text,
+					Err(_) => {
+						return Err(ApiError::invalid_request(format!(
+							"git blob {rev}:{path} is not valid UTF-8 text"
+						)));
+					},
+				}
+			},
+			verb => {
+				return Err(ApiError::invalid_request(format!(
+					"unknown git:// verb '{verb}'; use info, status, log, diff, or show/<rev>:<path>"
+				)));
+			},
+		};
+		Ok(InternalResource::text(url.href.clone(), content))
+	}
+}
+
+/// Built-in `http://`/`https://` handler over [`WebFetchPort`]: resolves
+/// through the host fetch port (SSRF policy stays host-side); line-range
+/// selectors are peeled by the router and applied by the read tool.
+pub struct HttpUrlHandler {
+	scheme: &'static str,
+	fetch:  Arc<dyn crate::ports::WebFetchPort>,
+}
+
+impl HttpUrlHandler {
+	#[must_use]
+	pub fn new(scheme: &'static str, fetch: Arc<dyn crate::ports::WebFetchPort>) -> Self {
+		Self { scheme, fetch }
+	}
+}
+
+#[async_trait::async_trait]
+impl InternalUrlHandler for HttpUrlHandler {
+	fn scheme(&self) -> &str {
+		self.scheme
+	}
+
+	fn selectors(&self) -> UrlSelectors {
+		UrlSelectors::Lines
+	}
+
+	async fn resolve(
+		&self,
+		url: &InternalUrl,
+		_context: &InternalUrlContext,
+		cancel: CancelSignal,
+	) -> Result<InternalResource> {
+		let response = self
+			.fetch
+			.fetch(
+				&crate::ports::WebFetchRequest {
+					url:    url.href.clone(),
+					ranges: Vec::new(),
+					raw:    false,
+				},
+				cancel,
+			)
+			.await?;
+		Ok(InternalResource {
+			url:          url.href.clone(),
+			content:      response.text,
+			content_type: if response.content_type.is_empty() {
+				"text/plain".to_string()
+			} else {
+				response.content_type
+			},
+			immutable:    false,
+			is_directory: false,
+		})
+	}
+}
+
 #[async_trait]
 impl InternalUrlHandler for ArtifactUrlHandler {
 	fn scheme(&self) -> &str {
@@ -801,6 +984,157 @@ mod tests {
 			.expect_err("unknown scheme");
 		assert_eq!(error.code, crate::domain::ErrorCode::InvalidRequest);
 		assert_eq!(error.message, "Unknown protocol: nope://\nSupported: custom://");
+	}
+
+	struct FakeGitPort;
+
+	#[async_trait]
+	impl crate::ports::GitPort for FakeGitPort {
+		async fn repo_info(&self) -> crate::domain::Result<Option<crate::ports::RepoInfo>> {
+			Ok(Some(crate::ports::RepoInfo {
+				root:           std::path::PathBuf::from("/home/user/project"),
+				git_entry_path: std::path::PathBuf::from("/home/user/project/.git"),
+				git_dir:        std::path::PathBuf::from("/home/user/project/.git"),
+				common_dir:     std::path::PathBuf::from("/home/user/project/.git"),
+				head_path:      std::path::PathBuf::from("/home/user/project/.git/HEAD"),
+				head_state:     crate::ports::HeadState::Ref {
+					ref_name: "refs/heads/main".to_string(),
+					branch:   Some("main".to_string()),
+					commit:   Some("abcdef0123456789".to_string()),
+				},
+				is_reftable:    false,
+			}))
+		}
+
+		async fn status(&self) -> crate::domain::Result<crate::ports::RepoStatus> {
+			Ok(crate::ports::RepoStatus {
+				staged:          1,
+				unstaged:        0,
+				untracked:       2,
+				staged_files:    vec!["src/main.rs".to_string()],
+				unstaged_files:  Vec::new(),
+				untracked_files: vec!["notes.txt".to_string(), "target/".to_string()],
+			})
+		}
+
+		async fn diff(
+			&self,
+			request: &crate::ports::GitDiffRequest,
+		) -> crate::domain::Result<String> {
+			Ok(format!("diff for {:?}", request.paths))
+		}
+
+		async fn log(
+			&self,
+			_request: &crate::ports::GitLogRequest,
+		) -> crate::domain::Result<Vec<crate::ports::GitCommit>> {
+			Ok(vec![crate::ports::GitCommit {
+				sha:          "abcdef0123456789".to_string(),
+				parents:      Vec::new(),
+				author_name:  "A U Thor".to_string(),
+				author_email: "a@example.com".to_string(),
+				message:      "subject line\n\nbody".to_string(),
+			}])
+		}
+
+		async fn read_blob(&self, rev: &str, path: &str) -> crate::domain::Result<Vec<u8>> {
+			Ok(format!("blob at {rev}:{path}").into_bytes())
+		}
+
+		async fn tracked_and_changed_files(&self) -> crate::domain::Result<Vec<String>> {
+			Ok(Vec::new())
+		}
+
+		async fn create_checkpoint(
+			&self,
+			_checkpoint: &crate::ports::CheckpointRef,
+		) -> crate::domain::Result<()> {
+			Ok(())
+		}
+
+		async fn restore_checkpoint(
+			&self,
+			_checkpoint: &crate::ports::CheckpointRef,
+		) -> crate::domain::Result<()> {
+			Ok(())
+		}
+	}
+
+	struct FakeFetchPort;
+
+	#[async_trait]
+	impl crate::ports::WebFetchPort for FakeFetchPort {
+		async fn fetch(
+			&self,
+			request: &crate::ports::WebFetchRequest,
+			_cancel: CancelSignal,
+		) -> crate::domain::Result<crate::ports::WebFetchResponse> {
+			Ok(crate::ports::WebFetchResponse {
+				text:         format!("fetched {}", request.url),
+				final_url:    request.url.clone(),
+				content_type: "text/markdown".to_string(),
+				status:       200,
+			})
+		}
+	}
+
+	#[tokio::test]
+	async fn git_info_renders_head_without_host_paths() {
+		let handler = GitUrlHandler::new(Arc::new(FakeGitPort));
+		let (_tx, cancel) = cancel();
+		let url = InternalUrl::parse("git://info").expect("parse");
+		let resource = handler
+			.resolve(&url, &InternalUrlContext::default(), cancel)
+			.await
+			.expect("info resolves");
+		assert!(resource.content.contains("root: project"), "{}", resource.content);
+		assert!(resource.content.contains("main @ abcdef012345"), "{}", resource.content);
+		assert!(!resource.content.contains("/home/user"), "host path leaked: {}", resource.content);
+	}
+
+	#[tokio::test]
+	async fn git_show_splits_rev_and_path() {
+		let handler = GitUrlHandler::new(Arc::new(FakeGitPort));
+		let (_tx, cancel) = cancel();
+		let url = InternalUrl::parse("git://show/HEAD:src/main.rs").expect("parse");
+		let resource = handler
+			.resolve(&url, &InternalUrlContext::default(), cancel)
+			.await
+			.expect("show resolves");
+		assert_eq!(resource.content, "blob at HEAD:src/main.rs");
+		let bad = InternalUrl::parse("git://show/HEAD").expect("parse");
+		let error = handler
+			.resolve(&bad, &InternalUrlContext::default(), cancel)
+			.await
+			.expect_err("colon-less show must fail");
+		assert_eq!(error.code, crate::domain::ErrorCode::InvalidRequest);
+	}
+
+	#[tokio::test]
+	async fn git_unknown_verb_is_invalid_request() {
+		let handler = GitUrlHandler::new(Arc::new(FakeGitPort));
+		let (_tx, cancel) = cancel();
+		let url = InternalUrl::parse("git://frobnicate").expect("parse");
+		let error = handler
+			.resolve(&url, &InternalUrlContext::default(), cancel)
+			.await
+			.expect_err("unknown verb must fail");
+		assert_eq!(error.code, crate::domain::ErrorCode::InvalidRequest);
+		assert!(error.message.contains("unknown git:// verb"), "{}", error.message);
+	}
+
+	#[tokio::test]
+	async fn http_handler_fetches_and_carries_content_type() {
+		let handler = HttpUrlHandler::new("https", Arc::new(FakeFetchPort));
+		assert_eq!(handler.selectors(), UrlSelectors::Lines);
+		let (_tx, cancel) = cancel();
+		let url = InternalUrl::parse("https://example.com/page").expect("parse");
+		let resource = handler
+			.resolve(&url, &InternalUrlContext::default(), cancel)
+			.await
+			.expect("fetch resolves");
+		assert_eq!(resource.content, "fetched https://example.com/page");
+		assert_eq!(resource.content_type, "text/markdown");
 	}
 
 	#[tokio::test]

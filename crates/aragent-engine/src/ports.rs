@@ -42,9 +42,10 @@ pub use crate::edit_core::hashline::snapshot::SnapshotStore;
 /// and re-exported here with the other port-adjacent types so hosts can
 /// name them at the crate root without reaching into `tools`.
 pub use crate::internal_url::{
-	ARTIFACT_SCHEME, ArtifactUrlHandler, InternalResource, InternalUrl, InternalUrlContext,
-	InternalUrlHandler, InternalUrlRouter, RESERVED_SCHEMES, Sel, SkillUrlHandler, UrlSelectors,
-	parse_selector, scheme_of, split_internal_selector, unknown_protocol_error,
+	ARTIFACT_SCHEME, ArtifactUrlHandler, GitUrlHandler, HttpUrlHandler, InternalResource,
+	InternalUrl, InternalUrlContext, InternalUrlHandler, InternalUrlRouter, RESERVED_SCHEMES, Sel,
+	SkillUrlHandler, UrlSelectors, parse_selector, scheme_of, split_internal_selector,
+	unknown_protocol_error,
 };
 pub use crate::tools::{ByteEdit, ReadParsedTarget, StagedBatch, StagingStore, TargetKind};
 
