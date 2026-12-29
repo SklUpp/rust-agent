@@ -1990,7 +1990,7 @@ fn todo_init_allows_empty_phase_name_but_not_empty_items() {
 		.is_err(),
 		"empty items still rejected"
 	);
-	let mut actor = batch_a_actor(
+	let actor = batch_a_actor(
 		Arc::new(MemoryWorkspace::default()),
 		Arc::new(MemoryShell),
 		Arc::new(MemoryFileSearch::default()),

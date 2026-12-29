@@ -10,8 +10,8 @@ use crate::{
 	args::{ensure_only_keys, optional_usize, required_nonempty_str},
 	domain::{ApiError, Result},
 	ports::{
-		SessionExportFormat, SessionHit, SessionSearchPort, Tool, ToolConcurrency, ToolContext,
-		ToolExecution, is_cancelled,
+		SessionExportFormat, SessionHit, Tool, ToolConcurrency, ToolContext, ToolExecution,
+		is_cancelled,
 	},
 };
 
@@ -34,7 +34,7 @@ fn parse_search_args(args: &Value) -> Result<(String, usize)> {
 		},
 		Some(value) => value.min(MAX_SEARCH_LIMIT),
 	};
-	Ok((query, limit))
+	Ok((query.to_string(), limit))
 }
 
 fn format_hits(query: &str, hits: &[SessionHit]) -> String {
@@ -138,7 +138,7 @@ fn parse_export_args(args: &Value) -> Result<(String, SessionExportFormat)> {
 			return Err(ApiError::invalid_request("format must be \"markdown\" or \"jsonl\""));
 		},
 	};
-	Ok((session_id, format))
+	Ok((session_id.to_string(), format))
 }
 
 /// `session_export` tool: render one session journal as Markdown/JSONL.
@@ -217,7 +217,7 @@ impl Tool for SessionExportTool {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::ports::UnavailableSessionSearchPort;
+	use crate::ports::{SessionSearchPort, UnavailableSessionSearchPort};
 
 	#[test]
 	fn search_args_validation_rules() {

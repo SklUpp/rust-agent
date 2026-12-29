@@ -21,7 +21,7 @@ pub(crate) fn add_usage(into: &mut Option<ModelUsage>, usage: &ModelUsage) {
 		return;
 	}
 	let slot = into.get_or_insert_with(ModelUsage::default);
-	let mut add = |field: &mut Option<u64>, value: Option<u64>| {
+	let add = |field: &mut Option<u64>, value: Option<u64>| {
 		if let Some(value) = value {
 			*field = Some(field.unwrap_or(0).saturating_add(value));
 		}

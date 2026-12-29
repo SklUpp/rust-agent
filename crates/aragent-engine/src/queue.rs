@@ -216,6 +216,8 @@ impl RewindTracker {
 
 #[cfg(test)]
 mod tests {
+	use std::sync::Mutex;
+
 	use super::{QueuedPrompt, TurnPromptInput, drop_queued, snapshot_queue, try_enqueue_followup};
 
 	fn queued(index: usize) -> QueuedPrompt {

@@ -617,7 +617,7 @@ impl InternalUrlHandler for GitUrlHandler {
 								None => format!("{branch} (unborn)"),
 							}
 						},
-						crate::ports::HeadState::Detached(commit) => match commit {
+						crate::ports::HeadState::Detached { commit } => match commit {
 							Some(sha) => format!("detached @ {}", &sha[..sha.len().min(12)]),
 							None => "detached (unreadable)".to_string(),
 						},
@@ -677,7 +677,7 @@ impl InternalUrlHandler for GitUrlHandler {
 				)));
 			},
 		};
-		Ok(InternalResource::text(url.href.clone(), content))
+		Ok(InternalResource::text(&url.href, content))
 	}
 }
 
@@ -1084,7 +1084,7 @@ mod tests {
 		let (_tx, cancel) = cancel();
 		let url = InternalUrl::parse("git://info").expect("parse");
 		let resource = handler
-			.resolve(&url, &InternalUrlContext::default(), cancel)
+			.resolve(&url, &InternalUrlContext::default(), cancel.clone())
 			.await
 			.expect("info resolves");
 		assert!(resource.content.contains("root: project"), "{}", resource.content);
@@ -1098,7 +1098,7 @@ mod tests {
 		let (_tx, cancel) = cancel();
 		let url = InternalUrl::parse("git://show/HEAD:src/main.rs").expect("parse");
 		let resource = handler
-			.resolve(&url, &InternalUrlContext::default(), cancel)
+			.resolve(&url, &InternalUrlContext::default(), cancel.clone())
 			.await
 			.expect("show resolves");
 		assert_eq!(resource.content, "blob at HEAD:src/main.rs");
@@ -1130,7 +1130,7 @@ mod tests {
 		let (_tx, cancel) = cancel();
 		let url = InternalUrl::parse("https://example.com/page").expect("parse");
 		let resource = handler
-			.resolve(&url, &InternalUrlContext::default(), cancel)
+			.resolve(&url, &InternalUrlContext::default(), cancel.clone())
 			.await
 			.expect("fetch resolves");
 		assert_eq!(resource.content, "fetched https://example.com/page");
