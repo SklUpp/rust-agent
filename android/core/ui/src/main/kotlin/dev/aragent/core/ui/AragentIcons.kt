@@ -1433,6 +1433,174 @@ object AragentIcons {
             }
         }
 
+        // Feather-style stroke glyphs traced from the PR-D mockup
+        // SVG set (MIT, per pr-d-assets-sourcing): pencil line,
+        // play triangle, plain check, search lens, download, trash.
+        val Pencil: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.Pencil") {
+                moveTo(12.0f, 20.0f)
+                horizontalLineToRelative(9.0f)
+                moveTo(16.5f, 3.5f)
+                curveToRelative(-0.53f, -0.53f, -1.24f, -0.82f, -2.0f, -0.82f)
+                curveToRelative(-0.76f, 0.0f, -1.47f, 0.29f, -2.0f, 0.82f)
+                lineToRelative(-8.5f, 9.5f)
+                lineToRelative(-2.0f, 5.5f)
+                lineToRelative(5.5f, -2.0f)
+                lineToRelative(9.5f, -9.5f)
+                curveToRelative(0.53f, -0.53f, 0.82f, -1.24f, 0.82f, -2.0f)
+                curveToRelative(0.0f, -0.76f, -0.29f, -1.47f, -0.82f, -2.0f)
+                close()
+            }
+        }
+
+        // Owner-directed tool glyphs (stroke, Feather set): folder
+        // outline, search+A (find), globe+download (web_fetch),
+        // double pencil (apply_patch), A+pencil (ast_edit),
+        // wrench+question (unknown fallback), wrap-text (full view).
+        val FolderStroke: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.FolderStroke") {
+                moveTo(3.0f, 7.0f)
+                curveToRelative(0.0f, -1.1f, 0.9f, -2.0f, 2.0f, -2.0f)
+                horizontalLineToRelative(4.0f)
+                lineToRelative(2.0f, 2.0f)
+                horizontalLineToRelative(8.0f)
+                curveToRelative(1.1f, 0.0f, 2.0f, 0.9f, 2.0f, 2.0f)
+                verticalLineToRelative(9.0f)
+                curveToRelative(0.0f, 1.1f, -0.9f, 2.0f, -2.0f, 2.0f)
+                horizontalLineTo(5.0f)
+                curveToRelative(-1.1f, 0.0f, -2.0f, -0.9f, -2.0f, -2.0f)
+                close()
+            }
+        }
+
+        val FindLetter: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.FindLetter") {
+                moveTo(11.0f, 19.0f)
+                curveTo(15.42f, 19.0f, 19.0f, 15.42f, 19.0f, 11.0f)
+                curveTo(19.0f, 6.58f, 15.42f, 3.0f, 11.0f, 3.0f)
+                curveTo(6.58f, 3.0f, 3.0f, 6.58f, 3.0f, 11.0f)
+                curveTo(3.0f, 15.42f, 6.58f, 19.0f, 11.0f, 19.0f)
+                close()
+                moveTo(21.0f, 21.0f)
+                lineTo(16.65f, 16.65f)
+                moveTo(8.0f, 14.0f)
+                lineTo(11.0f, 8.0f)
+                lineTo(14.0f, 14.0f)
+                moveTo(9.2f, 12.0f)
+                horizontalLineToRelative(3.6f)
+            }
+        }
+
+        val GlobeDownload: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.GlobeDownload") {
+                moveTo(12.0f, 2.0f)
+                curveTo(17.52f, 2.0f, 22.0f, 6.48f, 22.0f, 12.0f)
+                curveTo(22.0f, 17.52f, 17.52f, 22.0f, 12.0f, 22.0f)
+                curveTo(6.48f, 22.0f, 2.0f, 17.52f, 2.0f, 12.0f)
+                curveTo(2.0f, 6.48f, 6.48f, 2.0f, 12.0f, 2.0f)
+                close()
+                moveTo(2.0f, 12.0f)
+                horizontalLineToRelative(20.0f)
+                moveTo(12.0f, 2.0f)
+                curveToRelative(2.67f, 2.67f, 4.0f, 6.0f, 4.0f, 10.0f)
+                curveToRelative(0.0f, 4.0f, -1.33f, 7.33f, -4.0f, 10.0f)
+                curveToRelative(-2.67f, -2.67f, -4.0f, -6.0f, -4.0f, -10.0f)
+                curveToRelative(0.0f, -4.0f, 1.33f, -7.33f, 4.0f, -10.0f)
+                close()
+                moveTo(12.0f, 13.0f)
+                verticalLineToRelative(7.0f)
+                moveTo(9.0f, 17.0f)
+                lineToRelative(3.0f, 3.0f)
+                lineToRelative(3.0f, -3.0f)
+            }
+        }
+
+        val DoublePencil: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.DoublePencil") {
+                moveTo(12.0f, 3.0f)
+                lineTo(15.0f, 6.0f)
+                lineTo(7.5f, 13.5f)
+                lineTo(4.0f, 14.0f)
+                lineTo(4.5f, 10.5f)
+                close()
+                moveTo(19.0f, 4.5f)
+                lineTo(21.5f, 7.0f)
+                lineTo(15.0f, 13.5f)
+                lineTo(12.5f, 14.0f)
+                lineTo(13.0f, 11.5f)
+                close()
+                moveTo(16.0f, 7.5f)
+                lineTo(18.5f, 10.0f)
+            }
+        }
+
+        val LetterPencil: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.LetterPencil") {
+                moveTo(3.0f, 4.0f)
+                curveToRelative(0.0f, -1.1f, 0.9f, -2.0f, 2.0f, -2.0f)
+                horizontalLineToRelative(14.0f)
+                verticalLineToRelative(18.0f)
+                horizontalLineToRelative(-16.0f)
+                close()
+                moveTo(7.0f, 16.0f)
+                lineTo(10.0f, 6.0f)
+                lineTo(13.0f, 16.0f)
+                moveTo(8.2f, 12.0f)
+                horizontalLineToRelative(3.6f)
+                moveTo(14.0f, 20.5f)
+                lineTo(16.2f, 20.2f)
+                lineTo(20.8f, 15.6f)
+                lineTo(19.0f, 13.7f)
+                lineTo(14.4f, 18.3f)
+                close()
+            }
+        }
+
+        val WrenchQuestion: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.WrenchQuestion") {
+                moveTo(15.0f, 3.0f)
+                lineTo(20.0f, 8.0f)
+                lineTo(9.5f, 18.5f)
+                curveToRelative(-1.0f, 1.0f, -2.6f, 1.0f, -3.6f, 0.0f)
+                curveToRelative(-1.0f, -1.0f, -1.0f, -2.6f, 0.0f, -3.6f)
+                lineToRelative(9.5f, -9.5f)
+                moveTo(17.0f, 6.0f)
+                lineTo(19.5f, 8.5f)
+                moveTo(17.5f, 4.5f)
+                curveToRelative(1.5f, 0.2f, 2.8f, 1.5f, 3.0f, 3.0f)
+                curveToRelative(0.2f, 1.2f, -0.3f, 2.0f, -1.2f, 2.9f)
+                lineTo(19.0f, 12.0f)
+                curveToRelative(-0.4f, 0.4f, -1.1f, 0.4f, -1.6f, 0.0f)
+                curveToRelative(-0.5f, -0.5f, -0.5f, -1.2f, 0.0f, -1.6f)
+                moveTo(18.0f, 15.0f)
+                lineTo(18.1f, 15.1f)
+            }
+        }
+
+        val WrapText: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.WrapText") {
+                moveTo(3.0f, 5.0f)
+                horizontalLineToRelative(18.0f)
+                moveTo(3.0f, 11.0f)
+                horizontalLineToRelative(10.0f)
+                curveToRelative(3.0f, 0.0f, 4.0f, 1.0f, 4.0f, 3.0f)
+                curveToRelative(0.0f, 2.0f, -1.0f, 3.0f, -4.0f, 3.0f)
+                horizontalLineToRelative(-6.0f)
+                lineToRelative(4.0f, -3.0f)
+                moveTo(3.0f, 19.0f)
+                horizontalLineToRelative(18.0f)
+            }
+        }
+
+        val Plus: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.Plus") {
+                moveTo(12.0f, 5.0f)
+                verticalLineToRelative(14.0f)
+                moveTo(5.0f, 12.0f)
+                horizontalLineToRelative(14.0f)
+            }
+        }
+
         val Refresh: ImageVector by lazy {
             aragentIcon("Outlined.Refresh") {
                 moveTo(17.65f, 6.35f)

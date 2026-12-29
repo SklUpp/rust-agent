@@ -16,22 +16,22 @@ internal enum class ToolCardArchetype {
 /** Card icon facet: mapped to a concrete `ImageVector` only by
  *  [toolIconFor] in ChatToolCards, so this file stays Compose-free. */
 internal enum class ToolIconKind {
-    Terminal,
-    Description,
     Edit,
     Todo,
     Search,
-    Code,
-    Chat,
-    Build,
-    Folder,
     Globe,
-    Branch,
     Help,
     FileText,
     TerminalPrompt,
     CodeBrackets,
     Psychology,
+    FolderStroke,
+    FindLetter,
+    GlobeDownload,
+    DoublePencil,
+    LetterPencil,
+    WrenchQuestion,
+    Pencil,
 }
 
 /** Expanded-body branch facet selected by name in ExpandedToolPreview;
@@ -121,7 +121,10 @@ internal data class ToolSpec(
  *  xd:// name keeps its full name and misses every row, taking
  *  [fallback] exactly like any unknown tool. */
 internal object ToolRendererRegistry {
-    val fallback = ToolSpec(iconKind = ToolIconKind.Build, archetype = ToolCardArchetype.StructuredCard)
+    val fallback = ToolSpec(
+        iconKind = ToolIconKind.WrenchQuestion,
+        archetype = ToolCardArchetype.StructuredCard,
+    )
 
     private val shellSpec = ToolSpec(
         iconKind = ToolIconKind.TerminalPrompt,
@@ -138,7 +141,7 @@ internal object ToolRendererRegistry {
         showExpandedTarget = false,
     )
     private val editSpec = ToolSpec(
-        iconKind = ToolIconKind.Edit,
+        iconKind = ToolIconKind.Pencil,
         archetype = ToolCardArchetype.DiffCard,
         bodyKind = ToolBodyKind.DiffEdit,
         digestBucket = ToolDigestBucket.Changed,
@@ -149,8 +152,14 @@ internal object ToolRendererRegistry {
         digestBucket = ToolDigestBucket.Changed,
         payloadWrap = true,
     )
+    private val applyPatchSpec = ToolSpec(
+        iconKind = ToolIconKind.DoublePencil,
+        archetype = ToolCardArchetype.DiffCard,
+        bodyKind = ToolBodyKind.DiffEdit,
+        digestBucket = ToolDigestBucket.Changed,
+    )
     private val astEditSpec = ToolSpec(
-        iconKind = ToolIconKind.CodeBrackets,
+        iconKind = ToolIconKind.LetterPencil,
         archetype = ToolCardArchetype.DiffCard,
         bodyKind = ToolBodyKind.AstEdit,
         digestBucket = ToolDigestBucket.Changed,
@@ -164,7 +173,7 @@ internal object ToolRendererRegistry {
         showHeaderValueTokens = true,
     )
     private val globSpec = ToolSpec(
-        iconKind = ToolIconKind.Folder,
+        iconKind = ToolIconKind.FolderStroke,
         archetype = ToolCardArchetype.FilePreview,
         digestBucket = ToolDigestBucket.SearchContext,
         splitInJoiner = true,
@@ -202,7 +211,7 @@ internal object ToolRendererRegistry {
         showExpandedTarget = false,
     )
     private val webFetchSpec = ToolSpec(
-        iconKind = ToolIconKind.Globe,
+        iconKind = ToolIconKind.GlobeDownload,
         archetype = ToolCardArchetype.FilePreview,
         showHeaderValueTokens = true,
     )
@@ -213,7 +222,7 @@ internal object ToolRendererRegistry {
         titleItalic = true,
     )
     private val findSpec = ToolSpec(
-        iconKind = ToolIconKind.Build,
+        iconKind = ToolIconKind.FindLetter,
         archetype = ToolCardArchetype.MatchList,
         isListBody = true,
     )
@@ -224,7 +233,7 @@ internal object ToolRendererRegistry {
         "read" to readSpec,
         "edit" to editSpec,
         "write" to writeSpec,
-        "apply_patch" to editSpec,
+        "apply_patch" to applyPatchSpec,
         "ast_edit" to astEditSpec,
         "ast_grep" to searchListSpec,
         "glob" to globSpec,

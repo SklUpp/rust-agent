@@ -1,7 +1,6 @@
 package dev.aragent.core.chatui
 
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Search
 import dev.aragent.core.ui.AragentIcons
 import org.junit.Assert.assertEquals
@@ -29,7 +28,7 @@ class ToolRendererRegistryTest {
     fun specTableMatchesLegacyCardDispatches() {
         val shell = spec("bash")
         assertEquals(shell, spec("shell"))
-        assertEquals(ToolIconKind.Terminal, shell.iconKind)
+        assertEquals(ToolIconKind.TerminalPrompt, shell.iconKind)
         assertEquals(ToolCardArchetype.CodeOutput, shell.archetype)
         assertEquals(ToolCommandMode.Shell, shell.commandMode)
         assertEquals(ToolDigestBucket.Shell, shell.digestBucket)
@@ -37,13 +36,15 @@ class ToolRendererRegistryTest {
         assertTrue(shell.payloadMarkdown)
 
         val read = spec("read")
-        assertEquals(ToolIconKind.Description, read.iconKind)
+        assertEquals(ToolIconKind.FileText, read.iconKind)
         assertEquals(ToolCardArchetype.FilePreview, read.archetype)
         assertEquals(ToolBodyKind.Read, read.bodyKind)
         assertEquals(ToolDigestBucket.Read, read.digestBucket)
         assertFalse(read.showExpandedTarget)
 
-        assertEquals(ToolIconKind.Edit, spec("edit").iconKind)
+        assertEquals(ToolIconKind.Pencil, spec("edit").iconKind)
+        assertEquals(ToolIconKind.DoublePencil, spec("apply_patch").iconKind)
+        assertEquals(ToolIconKind.LetterPencil, spec("ast_edit").iconKind)
         assertEquals(ToolCardArchetype.DiffCard, spec("edit").archetype)
         assertEquals(ToolCardArchetype.DiffCard, spec("apply_patch").archetype)
         assertEquals(ToolCardArchetype.DiffCard, spec("write").archetype)
@@ -66,7 +67,7 @@ class ToolRendererRegistryTest {
             assertTrue(spec(name).isListBody)
             assertTrue(spec(name).showHeaderValueTokens)
         }
-        assertEquals(ToolIconKind.Folder, spec("glob").iconKind)
+        assertEquals(ToolIconKind.FolderStroke, spec("glob").iconKind)
         assertEquals(ToolCardArchetype.FilePreview, spec("glob").archetype)
         assertEquals(ToolDigestBucket.SearchContext, spec("glob").digestBucket)
         assertTrue(spec("glob").splitInJoiner)
@@ -79,7 +80,7 @@ class ToolRendererRegistryTest {
         assertTrue(spec("grep").showHeaderValueTokens)
 
         val eval = spec("eval")
-        assertEquals(ToolIconKind.Code, eval.iconKind)
+        assertEquals(ToolIconKind.CodeBrackets, eval.iconKind)
         assertEquals(ToolCardArchetype.CodeOutput, eval.archetype)
         assertEquals(ToolCommandMode.Eval, eval.commandMode)
         assertEquals(ToolDigestBucket.Eval, eval.digestBucket)
@@ -107,9 +108,9 @@ class ToolRendererRegistryTest {
         assertFalse(spec("web_search").showHeaderValueTokens)
         assertEquals(ToolDigestBucket.None, spec("web_search").digestBucket)
         assertTrue(spec("think").titleItalic)
-        assertEquals(ToolIconKind.Edit, spec("think").iconKind)
+        assertEquals(ToolIconKind.Psychology, spec("think").iconKind)
         assertEquals(ToolCardArchetype.StructuredCard, spec("think").archetype)
-        assertEquals(ToolIconKind.Build, spec("find").iconKind)
+        assertEquals(ToolIconKind.FindLetter, spec("find").iconKind)
         assertEquals(ToolCardArchetype.MatchList, spec("find").archetype)
         assertTrue(spec("find").isListBody)
         assertEquals(ToolDigestBucket.None, spec("find").digestBucket)
@@ -117,25 +118,29 @@ class ToolRendererRegistryTest {
 
     @Test
     fun toolIconForMapsEveryIconKind() {
-        assertEquals(AragentIcons.Outlined.Terminal, toolIconFor("shell"))
-        assertEquals(AragentIcons.Outlined.Description, toolIconFor("read"))
+        assertEquals(AragentIcons.Outlined.TerminalPrompt, toolIconFor("shell"))
+        assertEquals(AragentIcons.Outlined.FileText, toolIconFor("read"))
         assertEquals(AragentIcons.Outlined.EditNote, toolIconFor("write"))
         assertEquals(AragentIcons.Outlined.TodoChecklist, toolIconFor("todo"))
         assertEquals(Icons.Outlined.Search, toolIconFor("grep"))
-        assertEquals(AragentIcons.Outlined.Folder, toolIconFor("glob"))
+        assertEquals(AragentIcons.Outlined.FolderStroke, toolIconFor("glob"))
         assertEquals(AragentIcons.Outlined.GitBranch, toolIconFor("git"))
-        assertEquals(AragentIcons.Outlined.Code, toolIconFor("eval"))
+        assertEquals(AragentIcons.Outlined.CodeBrackets, toolIconFor("eval"))
         assertEquals(AragentIcons.Outlined.HelpOutline, toolIconFor("ask"))
         assertEquals(AragentIcons.Outlined.Language, toolIconFor("web_search"))
-        assertEquals(AragentIcons.Outlined.EditNote, toolIconFor("think"))
-        assertEquals(Icons.Outlined.Build, toolIconFor("find"))
-        assertEquals(Icons.Outlined.Build, toolIconFor("custom_tool"))
+        assertEquals(AragentIcons.Outlined.Psychology, toolIconFor("think"))
+        assertEquals(AragentIcons.Outlined.FindLetter, toolIconFor("find"))
+        assertEquals(AragentIcons.Outlined.Pencil, toolIconFor("edit"))
+        assertEquals(AragentIcons.Outlined.DoublePencil, toolIconFor("apply_patch"))
+        assertEquals(AragentIcons.Outlined.LetterPencil, toolIconFor("ast_edit"))
+        assertEquals(AragentIcons.Outlined.GlobeDownload, toolIconFor("web_fetch"))
+        assertEquals(AragentIcons.Outlined.WrenchQuestion, toolIconFor("custom_tool"))
     }
 
     @Test
     fun specLookupIsExactLowercaseFullNameWithGenericFallback() {
         val fallback = ToolRendererRegistry.fallback
-        assertEquals(ToolIconKind.Build, fallback.iconKind)
+        assertEquals(ToolIconKind.WrenchQuestion, fallback.iconKind)
         assertEquals(ToolBodyKind.Standard, fallback.bodyKind)
         assertEquals(ToolCommandMode.None, fallback.commandMode)
         assertEquals(ToolDigestBucket.None, fallback.digestBucket)
@@ -166,11 +171,15 @@ class ToolRendererRegistryTest {
         val webFetch = spec("web_fetch")
         assertNotEquals(fallback, webFetch)
         assertEquals(
-            fallback.copy(showHeaderValueTokens = true, archetype = ToolCardArchetype.FilePreview),
+            fallback.copy(
+                iconKind = ToolIconKind.GlobeDownload,
+                showHeaderValueTokens = true,
+                archetype = ToolCardArchetype.FilePreview,
+            ),
             webFetch,
         )
         assertEquals(ToolCardArchetype.FilePreview, webFetch.archetype)
-        assertEquals(ToolIconKind.Build, webFetch.iconKind)
+        assertEquals(ToolIconKind.GlobeDownload, webFetch.iconKind)
         assertEquals(ToolBodyKind.Standard, webFetch.bodyKind)
         assertEquals(ToolCommandMode.None, webFetch.commandMode)
         assertEquals(ToolDigestBucket.None, webFetch.digestBucket)
