@@ -1097,7 +1097,7 @@ impl WalkRequest {
 	) -> std::result::Result<WalkOutcome, WalkError<String>>
 	where
 		H: Fn() -> std::result::Result<(), E> + Sync,
-		E: fmt::Display + Send,
+		E: fmt::Display,
 	{
 		let comparator: fn(&CollectedEntry, &CollectedEntry) -> Ordering = match rank {
 			WalkRank::PathAsc => |left, right| left.path.cmp(&right.path),
@@ -1114,7 +1114,7 @@ impl WalkRequest {
 			accepted:  0,
 		});
 		let filter = self.filter.clone();
-		let sink = |candidate: &FileCandidate| -> std::result::Result<ParallelWalkControl, E> {
+		let sink = |candidate: &FileCandidate| -> std::result::Result<ParallelWalkControl, String> {
 			let entry = CollectedEntry {
 				path:      candidate.relative.clone(),
 				file_type: FileType::File,
@@ -1138,12 +1138,11 @@ impl WalkRequest {
 			}
 			Ok(ParallelWalkControl::Continue)
 		};
-		run_file_candidate_parallel_with_options(self, options, &sink, &heartbeat).map_err(
-			|error| match error {
-				WalkError::Interrupted(error) => WalkError::Interrupted(error.to_string()),
-				WalkError::InvalidData { path, message } => WalkError::InvalidData { path, message },
-			},
-		)?;
+		// Stringify heartbeat errors at this boundary: the parallel
+		// runner transports them across threads (E: Send), while this
+		// method's contract is WalkError<String> like the collect path.
+		let heartbeat = || heartbeat().map_err(|error| error.to_string());
+		run_file_candidate_parallel_with_options(self, options, &sink, &heartbeat)?;
 		let state = state
 			.into_inner()
 			.unwrap_or_else(|poison| poison.into_inner());
