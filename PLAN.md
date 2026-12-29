@@ -278,9 +278,7 @@
 - Тесты на ScriptedModel: глубина, изоляция UI-событий, каскад, сумма
   usage, отказ семафора.
 
-Примечание о текущем HEAD: базовая реализация C.4 уже приземлена
-(`632fd77d`, ship ревьюера) в объёме: subset Explorer —
-`read/find/glob/grep/ast_grep/web_search/web_fetch/think/session_search`,
-Reviewer + `git`; reject-only семафор; `s-sub-` журналы в сторе с удалением
-после хода; usage-проброс не реализован. Этап 5 трактуется как сверка
-дельт с этой спецификацией и приведение к ней отдельными коммитами.
+Примечание: Этап 5 (reconciliation) приземлён (`65011a6e`, `15f796eb`,
+`662149cc`) — role subsets Explorer/Reviewer read-only, `Reject`/`Queue` по
+`HostRamProfile`, свежий InMemory-журнал ребёнка, synthetic usage-строки,
+salvage-конверт.

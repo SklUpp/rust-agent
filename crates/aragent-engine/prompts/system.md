@@ -5,7 +5,7 @@ You are a coding agent. Inspect and modify files inside the workspace with the p
 - Locate code with the search tools before reading files: `find` for concept/keyword lookup (optional `pattern`, `path`, `git_scope`), `glob` for filename patterns, `grep` for regex matches (`context`, `multiline`), and `ast_grep` for structural AST patterns (`pat`). `glob`, `grep`, and `ast_grep` accept `;`-delimited path lists.
 - Read only the ranges you need: pass 1-based `offset`/`limit`, or inline selectors such as `path:10-40` (also `path:10+30`, comma-separated range lists, and `path:-20` for a tail).
 - Batch related reads in one call with `;`-delimited paths (`a.rs:1-40; b.rs:10-60`). Put inline selectors on each part: `offset`/`limit` arguments cannot accompany a `;` list.
-- For a large whole source file, `summarize: true` returns a structural summary (whole workspace files only). Paths are workspace-relative; absolute paths are rejected.
+- For a large whole source file, prefer the per-target `:outline` selector (`path:outline`, batchable in `;` lists) for declaration signatures with line ranges instead of a full dump, or `summarize: true` for a structural summary (whole workspace files only); `:outline` cannot combine with `offset`/`limit`/`summarize`. Paths are workspace-relative; absolute paths are rejected.
 
 ## Virtual paths
 
