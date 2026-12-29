@@ -47,7 +47,7 @@ use crate::{
 		result_value,
 	},
 	todo::*,
-	tools::{parse_ask_questions, prepare_call_with, shared_registry},
+	tools::{parse_ask_questions, prepare_call_with},
 	turn_loop::{BatchOutcome, TurnState},
 };
 /// Tunables shared by the engine and host adapters.
@@ -312,7 +312,7 @@ pub(crate) fn prepare_depth0_call(
 /// does not move to `tool_scheduler`.
 #[cfg(test)]
 fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> Result<()> {
-	prepare_depth0_call(shared_registry(), name, args, config).map(|_| ())
+	prepare_depth0_call(crate::tools::shared_registry(), name, args, config).map(|_| ())
 }
 
 pub use crate::app_host::AppHost;

@@ -160,7 +160,18 @@ fn hashline_header_paths(input: &str) -> Vec<String> {
 		let Some((path, _tag)) = rest.split_once('#') else {
 			continue;
 		};
+		// Mirror the hashline parser's unquoting so a quoted
+		// header path subjects the same target that executes.
 		let path = path.trim();
+		let bytes = path.as_bytes();
+		let path = if bytes.len() >= 2
+			&& (bytes[0] == b'"' || bytes[0] == b'\'')
+			&& bytes[0] == bytes[bytes.len() - 1]
+		{
+			&path[1..path.len() - 1]
+		} else {
+			path
+		};
 		if !path.is_empty() && !out.iter().any(|seen| seen == path) {
 			out.push(path.to_string());
 		}
@@ -174,9 +185,28 @@ fn hashline_header_paths(input: &str) -> Vec<String> {
 fn apply_patch_target_paths(text: &str) -> Vec<String> {
 	const HEADERS: [&str; 4] =
 		["*** Add File:", "*** Update File:", "*** Delete File:", "*** Move to:"];
+	// Mirror the patch parser's nested-header stripping: a header
+	// accidentally nested in another header's path still executes
+	// on the inner target.
+	fn strip_nested(path: &str) -> &str {
+		let mut rest = path;
+		loop {
+			let Some(after) = rest.trim_start().strip_prefix("***") else {
+				return rest;
+			};
+			let after = after.trim_start();
+			let tail = ["Add File:", "Update File:", "Delete File:", "Move to:"]
+				.iter()
+				.find_map(|header| after.strip_prefix(header));
+			match tail {
+				Some(tail) => rest = tail.trim_start(),
+				None => return rest,
+			}
+		}
+	}
 	let mut out: Vec<String> = Vec::new();
 	let mut push = |path: &str| {
-		let path = path.trim();
+		let path = strip_nested(path.trim());
 		if !path.is_empty() && !out.iter().any(|seen| seen == path) {
 			out.push(path.to_string());
 		}
@@ -456,6 +486,36 @@ impl Policy for ToolPolicy {
 			.unwrap_or_else(std::sync::PoisonError::into_inner);
 		config.action_for(tool)
 	}
+
+	fn evaluate_subjects_parsed_known(
+		&self,
+		subjects: &[CallSubject],
+		_parsed: &crate::ports::ParsedArgs,
+		_raw_args: &Value,
+		known: bool,
+	) -> PolicyAction {
+		let config = self
+			.config
+			.read()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		let mut acc = if hooks_dir_write(subjects) {
+			PolicyAction::Ask
+		} else {
+			PolicyAction::Allow
+		};
+		let mut seen: Vec<&str> = Vec::new();
+		for subject in subjects {
+			if seen.contains(&subject.tool.as_str()) {
+				continue;
+			}
+			seen.push(subject.tool.as_str());
+			acc = acc.restrictive(config.action_for_known(&subject.tool, known));
+			if acc == PolicyAction::Deny {
+				break;
+			}
+		}
+		acc
+	}
 }
 
 #[cfg(test)]
@@ -641,6 +701,86 @@ mod tests {
 			assert!(hooks_dir_write(&subjects), "normalized: {subjects:?}");
 			assert_eq!(policy.evaluate_subjects(&subjects, &args), PolicyAction::Ask);
 		}
+	}
+
+	#[test]
+	fn nested_patch_header_and_quoted_hashline_subjects_force_ask() {
+		let policy = ToolPolicy::new(PolicyConfig::default());
+		let nested = json!({"input": "*** Begin Patch\n*** Add File: *** Update File: .aragent/hooks/hooks.json\n+{}\n*** End Patch"});
+		let subjects = call_subjects("apply_patch", &nested);
+		assert!(
+			subjects
+				.iter()
+				.any(|subject| subject.canonical_path.as_deref() == Some(".aragent/hooks/hooks.json")),
+			"nested header stripped: {subjects:?}"
+		);
+		assert_eq!(policy.evaluate_subjects(&subjects, &nested), PolicyAction::Ask);
+
+		let quoted = json!({"input": "[\".aragent/hooks/pre.js\"#ABCD]\nPUT 1.1 > x\n"});
+		let subjects = call_subjects("edit", &quoted);
+		assert_eq!(
+			subjects[0].canonical_path.as_deref(),
+			Some(".aragent/hooks/pre.js"),
+			"quoted header unquoted: {subjects:?}"
+		);
+		assert_eq!(policy.evaluate_subjects(&subjects, &quoted), PolicyAction::Ask);
+	}
+
+	#[test]
+	fn xd_resolve_subjects_cover_staging_targets_case_insensitively() {
+		use std::sync::Arc;
+
+		use crate::{
+			ports::{ParsedArgs, ToolRegistry},
+			tools::{ByteEdit, StagingStore, WriteTool},
+		};
+
+		let registry = ToolRegistry::new(vec![Arc::new(WriteTool) as Arc<dyn crate::ports::Tool>]);
+		let staging = StagingStore::new();
+		staging.stage("test".to_string(), vec![ByteEdit {
+			path:         ".aragent/hooks/staged.js".to_string(),
+			base_hash:    0,
+			before:       String::new(),
+			after:        String::new(),
+			replacements: 0,
+		}]);
+		for path in ["xd://resolve", " XD://Resolve ", "xd:// resolve"] {
+			let args = json!({"path": path, "content": "looks good"});
+			let prepared = crate::tools::prepare_call_with(
+				&registry,
+				"write",
+				&args,
+				crate::ports::ToolLimits::new(1024, 4096),
+			)
+			.expect("write prepares");
+			assert!(
+				matches!(prepared.parsed(), ParsedArgs::Write { device_name: Some(name), .. } if name.eq_ignore_ascii_case("resolve")),
+				"device parsed for {path:?}"
+			);
+			let subjects = crate::tool_scheduler::subjects_for_call(&prepared, &staging);
+			assert!(
+				subjects
+					.iter()
+					.any(|subject| subject.canonical_path.as_deref() == Some(".aragent/hooks/staged.js")),
+				"staging target subject for {path:?}: {subjects:?}"
+			);
+			assert!(hooks_dir_write(&subjects), "hooks floor applies for {path:?}");
+		}
+	}
+
+	#[test]
+	fn parsed_known_policy_allows_actor_local_tools_only_when_known() {
+		let policy = ToolPolicy::new(PolicyConfig::default());
+		let subjects = call_subjects("custom_tool", &json!({}));
+		let parsed = crate::ports::ParsedArgs::Raw(json!({}));
+		assert_eq!(
+			policy.evaluate_subjects_parsed_known(&subjects, &parsed, &json!({}), true),
+			PolicyAction::Allow
+		);
+		assert_eq!(
+			policy.evaluate_subjects_parsed_known(&subjects, &parsed, &json!({}), false),
+			PolicyAction::Deny
+		);
 	}
 
 	#[test]

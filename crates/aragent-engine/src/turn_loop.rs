@@ -1070,10 +1070,11 @@ impl SessionActor {
 							continue;
 						}
 						let subjects = subjects_for_call(&prepared, &self.staging_store);
-						let outcome = match self.policy.evaluate_subjects_parsed(
+						let outcome = match self.policy.evaluate_subjects_parsed_known(
 							&subjects,
 							prepared.parsed(),
 							prepared.arguments(),
+							true,
 						) {
 							PolicyAction::Allow => SlotOutcome::Launch(prepared),
 							PolicyAction::Deny => {

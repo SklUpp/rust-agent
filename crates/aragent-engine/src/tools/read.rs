@@ -783,7 +783,10 @@ impl ReadTool {
 			// Head-only emission preserves the snapshot line mapping;
 			// the full original still spills to an artifact (never for
 			// artifact:// reads, so spill cannot recurse).
-			let content = if truncated && !targets[0].raw.starts_with("artifact://") {
+			let content = if truncated
+				&& crate::internal_url::scheme_of(&targets[0].raw).as_deref()
+					!= Some(crate::internal_url::ARTIFACT_SCHEME)
+			{
 				match ctx
 					.artifact_store
 					.put(
@@ -864,10 +867,10 @@ impl ReadTool {
 		let full = contents.join("\n\n");
 		let (head, truncated) = truncate_head(&full, ctx.limits.max_output_bytes);
 		let content = if truncated
-			&& !targets
-				.iter()
-				.any(|target| target.raw.starts_with("artifact://"))
-		{
+			&& !targets.iter().any(|target| {
+				crate::internal_url::scheme_of(&target.raw).as_deref()
+					== Some(crate::internal_url::ARTIFACT_SCHEME)
+			}) {
 			match ctx
 				.artifact_store
 				.put(

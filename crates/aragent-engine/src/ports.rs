@@ -2385,6 +2385,21 @@ pub trait Policy: Send + Sync {
 		acc
 	}
 
+	/// [`Policy::evaluate_subjects_parsed`] with the caller-supplied
+	/// known-tool fact: production sites pass `known = true`
+	/// because the call was already prepared against the actor's
+	/// registry, so actor-local tools never fall into the shared
+	/// registry's unknown-tool deny. Default delegates unchanged.
+	fn evaluate_subjects_parsed_known(
+		&self,
+		subjects: &[crate::policy::CallSubject],
+		parsed: &ParsedArgs,
+		raw_args: &Value,
+		_known: bool,
+	) -> crate::policy::PolicyAction {
+		self.evaluate_subjects_parsed(subjects, parsed, raw_args)
+	}
+
 	/// Optional model-facing guidance appended to a `Deny` error.
 	fn denial_hint(&self, _tool: &str, _args: &Value) -> Option<&'static str> {
 		None

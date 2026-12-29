@@ -32,7 +32,8 @@ pub(crate) fn subjects_for_call(
 	staging: &crate::tools::StagingStore,
 ) -> Vec<crate::policy::CallSubject> {
 	let mut subjects = crate::policy::call_subjects(prepared.name(), prepared.arguments());
-	if matches!(prepared.parsed(), ParsedArgs::Write { path, .. } if path == "xd://resolve") {
+	if matches!(prepared.parsed(), ParsedArgs::Write { device_name: Some(name), .. } if name.eq_ignore_ascii_case("resolve"))
+	{
 		for batch in staging.snapshot() {
 			for file in &batch.files {
 				subjects.push(crate::policy::fs_write_subject(prepared.name(), &file.path));
@@ -131,10 +132,12 @@ impl SessionActor {
 			},
 		};
 		let subjects = subjects_for_call(&prepared, &self.staging_store);
-		let action =
-			self
-				.policy
-				.evaluate_subjects_parsed(&subjects, prepared.parsed(), prepared.arguments());
+		let action = self.policy.evaluate_subjects_parsed_known(
+			&subjects,
+			prepared.parsed(),
+			prepared.arguments(),
+			true,
+		);
 		match action {
 			PolicyAction::Deny => {
 				tracing::info!(
@@ -570,10 +573,11 @@ impl ToolInvoker for ActorToolInvoker {
 				},
 			};
 			let subjects = subjects_for_call(&prepared, &ctx.staging_store);
-			match self.policy.evaluate_subjects_parsed(
+			match self.policy.evaluate_subjects_parsed_known(
 				&subjects,
 				prepared.parsed(),
 				prepared.arguments(),
+				true,
 			) {
 				PolicyAction::Deny => {
 					tracing::info!(

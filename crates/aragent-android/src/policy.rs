@@ -1,7 +1,7 @@
 //! Shell-aware policy wrapper combining the aragent-engine approval matrix with
 //! `pi_shell::policy::BashPolicy` destructive-command checks.
 
-use aragent_engine::{ParsedArgs, Policy, PolicyAction, ToolPolicy};
+use aragent_engine::{CallSubject, ParsedArgs, Policy, PolicyAction, ToolPolicy, hooks_dir_write};
 use pi_shell::policy::{BashPolicy, PolicyDecision};
 use serde_json::Value;
 
@@ -79,6 +79,42 @@ impl Policy for BashAwarePolicy {
 		};
 		let inner = self.inner.evaluate(tool, args);
 		self.evaluate_bash_command(command, inner)
+	}
+
+	fn evaluate_subjects_parsed_known(
+		&self,
+		subjects: &[CallSubject],
+		parsed: &ParsedArgs,
+		raw_args: &Value,
+		known: bool,
+	) -> PolicyAction {
+		let mut acc = if hooks_dir_write(subjects) {
+			PolicyAction::Ask
+		} else {
+			PolicyAction::Allow
+		};
+		let mut seen: Vec<&str> = Vec::new();
+		for (index, subject) in subjects.iter().enumerate() {
+			if seen.contains(&subject.tool.as_str()) {
+				continue;
+			}
+			seen.push(subject.tool.as_str());
+			let action = if matches!(subject.tool.as_str(), "bash" | "eval") {
+				self.evaluate_parsed(&subject.tool, parsed, raw_args)
+			} else {
+				self.inner.evaluate_subjects_parsed_known(
+					&subjects[index..=index],
+					parsed,
+					raw_args,
+					known,
+				)
+			};
+			acc = acc.restrictive(action);
+			if acc == PolicyAction::Deny {
+				break;
+			}
+		}
+		acc
 	}
 
 	fn evaluate_parsed(&self, tool: &str, parsed: &ParsedArgs, raw_args: &Value) -> PolicyAction {
