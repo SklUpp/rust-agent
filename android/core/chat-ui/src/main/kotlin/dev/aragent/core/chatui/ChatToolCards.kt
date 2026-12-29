@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -114,7 +113,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import dev.aragent.core.ui.AragentAlpha
@@ -133,7 +131,6 @@ import dev.aragent.core.ui.tnum
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.AragentCopyButton
-import dev.aragent.core.ui.AragentCopyButtonVariant
 
 import dev.aragent.core.ui.FullScreenDialog
 import dev.aragent.core.ui.formatDuration
@@ -787,6 +784,41 @@ private fun FullTextDialog(
                         modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                     )
                 }
+            } else {
+                pairLines.first?.let { inputLines ->
+                    IconButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(inputLines.joinToString("\n")))
+                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                            Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                    ) {
+                        Icon(
+                            imageVector = AragentIcons.Outlined.ContentCopy,
+                            contentDescription = stringResource(R.string.tool_copy_input),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                        )
+                    }
+                }
+                pairLines.second?.let { outputLines ->
+                    IconButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(outputLines.joinToString("\n")))
+                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                            Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                    ) {
+                        Icon(
+                            imageVector = AragentIcons.Outlined.ContentCopy,
+                            contentDescription = stringResource(R.string.tool_copy_output),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                        )
+                    }
+                }
             }
             if (!markdown && headerAction != null) {
                 headerAction.invoke()
@@ -815,9 +847,7 @@ private fun FullTextDialog(
             val spacingPair = LocalAragentSpacingTokens.current
             val pairTextPadding = PaddingValues(
                 start = spacingPair.md,
-                top = spacingPair.sm,
                 end = spacingPair.md,
-                bottom = spacingPair.sm,
             )
             val pairMeasurer = rememberTextMeasurer()
             val pairContentWidth = remember(
@@ -848,7 +878,6 @@ private fun FullTextDialog(
                     measured + spacingPair.md * 2
                 }
             }
-            val pairListState = rememberLazyListState()
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
@@ -860,20 +889,11 @@ private fun FullTextDialog(
                     maxOf(maxWidth, pairContentWidth)
                 }
                 LazyColumn(
-                    state = pairListState,
                     modifier = Modifier
                         .then(if (wrap) Modifier.fillMaxWidth() else Modifier.horizontalScroll(pairHScroll))
                         .width(listWidth),
                 ) {
                     pairLines.first?.let { inputLines ->
-                        item(key = "pair-input-header") {
-                            FullTextSectionHeader(
-                                label = stringResource(R.string.tool_input),
-                                bodyCopyText = inputLines.joinToString("\n"),
-                                copyDescription = stringResource(R.string.tool_copy_input),
-                                pinnedEnd = !wrap,
-                            )
-                        }
                         itemsIndexed(
                             items = inputLines,
                             key = { index, _ -> "pair-in-$index" },
@@ -887,19 +907,15 @@ private fun FullTextDialog(
                     }
                     if (pairLines.first != null && pairLines.second != null) {
                         item(key = "pair-divider") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(spacingPair.md),
+                            )
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                         }
                     }
                     pairLines.second?.let { outputLines ->
-                        item(key = "pair-output-header") {
-                            FullTextSectionHeader(
-                                label = stringResource(R.string.tool_output),
-                                bodyCopyText = outputLines.joinToString("\n"),
-                                copyDescription = stringResource(R.string.tool_copy_output),
-                                background = MaterialTheme.colorScheme.surfaceContainerLow,
-                                pinnedEnd = !wrap,
-                            )
-                        }
                         itemsIndexed(
                             items = outputLines,
                             key = { index, _ -> "pair-out-$index" },
@@ -910,37 +926,6 @@ private fun FullTextDialog(
                                 textPadding = pairTextPadding,
                                 background = MaterialTheme.colorScheme.surfaceContainerLow,
                             )
-                        }
-                    }
-                }
-                if (!wrap) {
-                    // Copy actions pinned outside the horizontal scroll,
-                    // aligned with their visible section headers.
-                    val visibleHeaders = pairListState.layoutInfo.visibleItemsInfo
-                    pairLines.first?.let { inputLines ->
-                        visibleHeaders.firstOrNull { it.key == "pair-input-header" }?.let { headerItem ->
-                            if (headerItem.offset >= 0) {
-                                FullTextCopyPin(
-                                    text = inputLines.joinToString("\n"),
-                                    copyDescription = stringResource(R.string.tool_copy_input),
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .offset { IntOffset(0, headerItem.offset) },
-                                )
-                            }
-                        }
-                    }
-                    pairLines.second?.let { outputLines ->
-                        visibleHeaders.firstOrNull { it.key == "pair-output-header" }?.let { headerItem ->
-                            if (headerItem.offset >= 0) {
-                                FullTextCopyPin(
-                                    text = outputLines.joinToString("\n"),
-                                    copyDescription = stringResource(R.string.tool_copy_output),
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .offset { IntOffset(0, headerItem.offset) },
-                                )
-                            }
                         }
                     }
                 }
@@ -1115,84 +1100,6 @@ private fun FullTextTabStrip(tabs: List<FullTextTab>, active: Int, onSelect: (In
                         ),
                 )
             }
-        }
-    }
-}
-
-@Composable
-@Suppress("FunctionNaming")
-private fun FullTextCopyPin(
-    text: String,
-    copyDescription: String,
-    modifier: Modifier = Modifier,
-) {
-    AragentCopyButton(
-        text = text,
-        variant = AragentCopyButtonVariant.Icon,
-        contentDescription = copyDescription,
-        modifier = modifier,
-    )
-}
-
-@Composable
-@Suppress("FunctionNaming", "LongParameterList")
-private fun FullTextSectionHeader(
-    label: String,
-    bodyCopyText: String,
-    copyDescription: String,
-    background: Color? = null,
-    pinnedEnd: Boolean = false,
-) {
-    val spacing = LocalAragentSpacingTokens.current
-    if (pinnedEnd) {
-        // Nowrap: header actions stay at the viewport edge while the
-        // body scrolls under them; label reserves the same strip.
-        val endReserve = LocalAragentDimensTokens.current.touchTarget + spacing.sm
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 28.dp)
-                .then(
-                    if (background != null) Modifier.background(background) else Modifier,
-                )
-                .padding(start = spacing.sm, end = endReserve),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
-        }
-        return
-    }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 28.dp)
-            .then(
-                if (background != null) Modifier.background(background) else Modifier,
-            )
-            .padding(horizontal = spacing.sm),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                modifier = Modifier.weight(1f),
-            )
-            AragentCopyButton(
-                text = bodyCopyText,
-                variant = AragentCopyButtonVariant.Icon,
-                contentDescription = copyDescription,
-            )
         }
     }
 }
@@ -2100,7 +2007,7 @@ fun ToolExecutionCard(
         preDiffText != null -> true
         else -> false
     }) || presentation.images.isNotEmpty() || tool.truncated
-    val outputTitle = stringResource(R.string.tool_full_view_title, displayName, stringResource(R.string.tool_output))
+    val outputTitle = displayName
     val inputTitle = stringResource(R.string.tool_full_view_title, displayName, stringResource(R.string.tool_args))
     val viewerDescription = stringResource(R.string.tool_open_full_view)
     val overallLineNumbers = remember(presentation.diffLines) { diffLineNumbers(presentation.diffLines.orEmpty()) }
