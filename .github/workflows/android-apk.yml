@@ -117,10 +117,10 @@ jobs:
         include:
           - leg: a
             crates: "-p pi-builtins -p pi-ast"
-            cache-key: android-apk-host-a-v2
+            cache-key: host-shared-v1
           - leg: b
             crates: "-p pi-vcs"
-            cache-key: android-apk-host-b-v2
+            cache-key: host-shared-v1
     steps:
       - uses: actions/checkout@v7
       - name: Load shared toolchain versions
@@ -185,7 +185,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           rustup-cache-suffix: x86_64
-          cargo-cache-key: agent-engine-host-v1
+          cargo-cache-key: host-shared-v1
           cache-workspace-crates: "true"
           with-nextest: "true"
       - name: Engine dependency isolation gate
@@ -229,7 +229,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           rustup-cache-suffix: lint
-          cargo-cache-key: agent-ci-lint-v1
+          cargo-cache-key: host-shared-v1
       - name: Install rustfmt and clippy
         run: rustup component add rustfmt clippy --toolchain "$RUST_TOOLCHAIN"
       - name: Check Rust formatting
@@ -1359,7 +1359,10 @@ jobs:
             :core:router-bridge:lintDebug
   agent-apk:
     name: Build Aragent APK
-    needs: [changes, rust-host-tests, agent-engine-tests, rust-lint, kotlin-lint, license-audit, router-android, build-native-python, build-native-qjs, build-native-git, kotlin-compile, android-unit-tests, android-lint]
+    # Only artifact producers gate the APK build; test/lint jobs run
+    # in parallel and still report independently (workflow stays red
+    # if any of them fails).
+    needs: [changes, license-audit, router-android, build-native-python, build-native-qjs, build-native-git]
     if: >-
       always() &&
       needs.changes.result == 'success' &&
