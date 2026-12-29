@@ -671,6 +671,21 @@ internal fun fullTextTabs(
     }
 }
 
+/** Header title color: pending and italic titles mute; failed cards
+ *  keep the monochrome name (`syntax.title`) so only the leading icon
+ *  carries the error color. Pure for unit tests. */
+internal fun toolTitleColor(
+    statusKind: ToolStatusKind,
+    titleItalic: Boolean,
+    syntax: ToolSyntaxColors,
+    pendingColor: Color,
+    mutedColor: Color,
+): Color = when {
+    statusKind == ToolStatusKind.Pending -> pendingColor
+    titleItalic -> mutedColor
+    else -> syntax.title
+}
+
 /** Length of the ` in ` joiner (space + word + space) for italic preview spans. */
 private const val IN_JOINER_LEN = 4
 
@@ -729,7 +744,17 @@ private fun FullTextDialog(
         mutableIntStateOf(initialTab.coerceIn(0, (tabs?.size ?: 1) - 1))
     }
     val activeLines = tabs?.getOrNull(activeTab)?.lines
-    val copyText = activeLines?.joinToString("\n") ?: text
+    // Stacked pairs render both sections with no tab strip (activeLines
+    // is null); the dialog-level Copy copies both sections in display
+    // order, while each section header copies only its own lines.
+    val copyText = activeLines?.joinToString("\n")
+        ?: pair?.takeIf { stackedPair }?.let { (input, output) ->
+            listOfNotNull(
+                input.takeIf { it.isNotEmpty() },
+                output.takeIf { it.isNotEmpty() },
+            ).flatten().joinToString("\n")
+        }
+        ?: text
     val lineNumberWidth = LocalAragentDimensTokens.current.iconLg * 2
     val hScroll = rememberScrollState()
     // No-wrap content width from REAL measurement: the 0.601 heuristic
@@ -861,6 +886,12 @@ private fun FullTextDialog(
                             .width(listWidth),
                     ) {
                         pairLines.first?.let { inputLines ->
+                            item(key = "pair-in-header") {
+                                FullTextPairSectionHeader(
+                                    label = stringResource(R.string.tool_input),
+                                    lines = inputLines,
+                                )
+                            }
                             itemsIndexed(
                                 items = inputLines,
                                 key = { index, _ -> "pair-in-$index" },
@@ -878,6 +909,13 @@ private fun FullTextDialog(
                             }
                         }
                         pairLines.second?.let { outputLines ->
+                            item(key = "pair-out-header") {
+                                FullTextPairSectionHeader(
+                                    label = stringResource(R.string.tool_output),
+                                    lines = outputLines,
+                                    background = MaterialTheme.colorScheme.surfaceContainerLow,
+                                )
+                            }
                             itemsIndexed(
                                 items = outputLines,
                                 key = { index, _ -> "pair-out-$index" },
@@ -1068,6 +1106,53 @@ private fun FullTextTabStrip(tabs: List<FullTextTab>, active: Int, onSelect: (In
     }
 }
 
+/** Section header for a stacked input/output pair: localized label plus
+ *  its own Copy button that copies exactly that section's lines. */
+@Composable
+@Suppress("FunctionNaming")
+private fun FullTextPairSectionHeader(
+    label: String,
+    lines: List<String>,
+    background: Color? = null,
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
+    val copiedLabel = stringResource(R.string.tool_copied)
+    val spacing = LocalAragentSpacingTokens.current
+    val dimens = LocalAragentDimensTokens.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (background != null) Modifier.background(background) else Modifier)
+            .padding(start = spacing.md, end = spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            softWrap = false,
+            modifier = Modifier.weight(1f),
+        )
+        IconButton(
+            onClick = {
+                clipboard.setText(AnnotatedString(lines.joinToString("\n")))
+                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
+            },
+            modifier = Modifier.size(dimens.touchTarget),
+        ) {
+            Icon(
+                imageVector = AragentIcons.Outlined.ContentCopy,
+                contentDescription = stringResource(R.string.full_text_copy),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(dimens.iconMd),
+            )
+        }
+    }
+}
+
 @Composable
 @Suppress("FunctionNaming")
 private fun FullTextPairRow(
@@ -1238,22 +1323,29 @@ internal fun UnifiedBlockCard(
                 )
             }
             if (!factsText.isNullOrBlank()) {
-                if (factsIcon != null) {
-                    Icon(
-                        imageVector = factsIcon,
-                        contentDescription = null,
-                        tint = factsColor ?: MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(dimens.iconSm),
+                // Stat cluster (`.stat`): icon + text sit as one unit
+                // with a tighter gap than the header row's spacedBy.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
+                ) {
+                    if (factsIcon != null) {
+                        Icon(
+                            imageVector = factsIcon,
+                            contentDescription = null,
+                            tint = factsColor ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(dimens.iconSm),
+                        )
+                    }
+                    Text(
+                        text = factsText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = factsColor ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                        softWrap = false,
+                        overflow = TextOverflow.Clip,
+                        maxLines = 1,
                     )
                 }
-                Text(
-                    text = factsText,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = factsColor ?: MaterialTheme.colorScheme.onSurfaceVariant,
-                    softWrap = false,
-                    overflow = TextOverflow.Clip,
-                    maxLines = 1,
-                )
             }
             if (hasExpandable) {
                 // Chevron carries its own content description; the
@@ -1622,18 +1714,22 @@ private fun filePathIcon(path: String, modifier: Modifier = Modifier) {
  *  path left, diff stats right. No chevron of its own — the
  *  card header chevron is the only toggle. */
 @Composable
+@Suppress("FunctionNaming")
 internal fun EditPathRow(
     path: String,
     stats: DiffStats,
     modifier: Modifier = Modifier,
     staged: Boolean = false,
+    showIcon: Boolean = true,
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
     ) {
-        filePathIcon(path)
+        if (showIcon) {
+            filePathIcon(path)
+        }
         StartTruncatingPathText(path = path, modifier = Modifier.weight(1f))
         DiffStatsText(stats = stats, staged = staged)
     }
@@ -1832,14 +1928,13 @@ fun ToolExecutionCard(
     } else {
         MaterialTheme.colorScheme.onSurface
     }
-    val titleColor = when {
-        statusKind == ToolStatusKind.Pending ->
-            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
-        failed -> MaterialTheme.colorScheme.error
-        // Italic titles (think, §1.5) stay muted.
-        spec.titleItalic -> MaterialTheme.colorScheme.onSurfaceVariant
-        else -> syntax.title
-    }
+    val titleColor = toolTitleColor(
+        statusKind = statusKind,
+        titleItalic = spec.titleItalic,
+        syntax = syntax,
+        pendingColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60),
+        mutedColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
     // No trailing colon after the tool name (Write/xd resolve alike).
     val headerTitle = presentation.headerName.removeSuffix(":").ifBlank { displayName }
     // Compact header meta restored from the pre-unification header:
@@ -1873,15 +1968,20 @@ fun ToolExecutionCard(
         }
         parts.joinToString(" ").takeIf { it.isNotBlank() }
     }
+    val readTargetLines = presentation.readTargets.ifEmpty {
+        listOfNotNull(presentation.readBodyLine.takeIf { it.isNotBlank() })
+    }
     // Read/edit-family headers suppress generic facts (file count /
     // `N modified` + diff stats live in headerExtra); their compact
     // details facts (notes count, failed/applied, parse errors, …)
     // still surface here. Todo progress stays headerExtra-only.
+    // Multi-read puts its file count in the facts slot (slot3); a
+    // single read has no count (range rides the target).
     val factsText = when {
         isTodo -> null
         // Cards+Cleanup (package 4): Ask slot3 empty per mockup.
         isAsk -> null
-        isRead -> null
+        isRead -> readTargetLines.size.takeIf { it > 1 }?.toString()
         isEditFamily -> presentation.detailsFacts.joinToString(" ").takeIf { it.isNotBlank() }
         isWriteCard -> if (isSingleWrite && presentation.xdDevice == null) {
             writeLineCount.takeIf { it > 0 }?.let(::lineCountLabel)
@@ -1919,9 +2019,6 @@ fun ToolExecutionCard(
     // output and the numbered answers are never rendered as
     // separate containers. Hint lines render muted.
     val askHintSet = remember(presentation.askHints) { presentation.askHints.toSet() }
-    val readTargetLines = presentation.readTargets.ifEmpty {
-        listOfNotNull(presentation.readBodyLine.takeIf { it.isNotBlank() })
-    }
     val webSources = presentation.sources
     val readErrorLines = remember(presentation.primaryText, readTargetLines) {
         val targetSet = readTargetLines.toSet()
@@ -1993,11 +2090,12 @@ fun ToolExecutionCard(
     val inputTitle = stringResource(R.string.tool_full_view_title, displayName, stringResource(R.string.tool_args))
     val viewerDescription = stringResource(R.string.tool_open_full_view)
     val overallLineNumbers = remember(presentation.diffLines) { diffLineNumbers(presentation.diffLines.orEmpty()) }
-    val editPathRow: @Composable () -> Unit = {
+    val editPathRow: @Composable (Boolean) -> Unit = { showIcon ->
         EditPathRow(
             path = singleEditPath,
             stats = overallStats,
             staged = showsStagedDiffChip(presentation.isStaged, overallStats),
+            showIcon = showIcon,
         )
     }
     val singleWritePathRow: @Composable (Modifier) -> Unit = { rowModifier ->
@@ -2007,7 +2105,6 @@ fun ToolExecutionCard(
             horizontalArrangement = Arrangement.spacedBy(spacing.sm),
         ) {
             if (singleWritePath.isNotBlank()) {
-                filePathIcon(singleWritePath)
                 StartTruncatingPathText(
                     path = singleWritePath,
                     modifier = Modifier.weight(1f, fill = false),
@@ -2040,27 +2137,17 @@ fun ToolExecutionCard(
     val collapsedInputContent: (@Composable () -> Unit)? = when {
         isTodo || isRead || useMultiEdit -> null
         isWriteMulti || isSingleWrite -> null
-        isEditFamily -> editPathRow
+        isEditFamily -> ({ editPathRow(false) })
         collapsedText.isNotBlank() -> ({
             if (canonicalToolName == "write") {
                 StartTruncatingPathText(path = collapsedText)
             } else if (canonicalToolName == "glob") {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-                ) {
-                    filePathIcon(
-                        presentation.targetLine
-                            .substringAfter(" in ", missingDelimiterValue = presentation.targetLine)
-                            .ifBlank { collapsedText },
-                    )
-                    OneLinePreviewText(
-                        text = collapsedText,
-                        color = containerColor,
-                        modifier = Modifier.weight(1f),
-                        italicInJoiner = previewUsesItalicInJoiner(canonicalToolName),
-                    )
-                }
+                OneLinePreviewText(
+                    text = collapsedText,
+                    color = containerColor,
+                    modifier = Modifier.weight(1f),
+                    italicInJoiner = previewUsesItalicInJoiner(canonicalToolName),
+                )
             } else {
                 OneLinePreviewText(
                     text = collapsedText,
@@ -2074,7 +2161,7 @@ fun ToolExecutionCard(
     val expandedInputContent: (@Composable () -> Unit)? = when {
         isAsk -> ({})
         useMultiEdit -> null
-        isEditFamily -> editPathRow
+        isEditFamily -> ({ editPathRow(true) })
         isWriteMulti -> ({
             // Cards+Cleanup (package 4): per-file accordions like
             // multi-edit, with numbered content lines like single write.
@@ -2136,6 +2223,7 @@ fun ToolExecutionCard(
                                 stateKey = "${tool.id}:${file.path}",
                             ) {
                                 val writeLines = remember(file.content) { splitVerbatimLines(file.content) }
+                                val gutterWidth = rememberLineNumberGutterWidth(writeLines.size)
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     writeLines.forEachIndexed { lineIndex, line ->
                                         Row(modifier = Modifier.fillMaxWidth()) {
@@ -2145,7 +2233,7 @@ fun ToolExecutionCard(
                                                 color = syntax.gutter,
                                                 softWrap = false,
                                                 textAlign = TextAlign.End,
-                                                modifier = Modifier.width(LocalAragentDimensTokens.current.iconLg * 2),
+                                                modifier = Modifier.width(gutterWidth),
                                             )
                                             Spacer(modifier = Modifier.width(LocalAragentSpacingTokens.current.dense))
                                             Text(
@@ -2526,6 +2614,7 @@ fun ToolExecutionCard(
                         stateKey = tool.id,
                     ) {
                         val writeLines = remember(content) { splitVerbatimLines(content) }
+                        val gutterWidth = rememberLineNumberGutterWidth(writeLines.size)
                         Column(modifier = Modifier.fillMaxWidth()) {
                             writeLines.forEachIndexed { index, line ->
                                 Row(modifier = Modifier.fillMaxWidth()) {
@@ -2535,7 +2624,7 @@ fun ToolExecutionCard(
                                         color = syntax.gutter,
                                         softWrap = false,
                                         textAlign = TextAlign.End,
-                                        modifier = Modifier.width(LocalAragentDimensTokens.current.iconLg * 2),
+                                        modifier = Modifier.width(gutterWidth),
                                     )
                                     Spacer(modifier = Modifier.width(LocalAragentSpacingTokens.current.dense))
                                     Text(
@@ -2650,7 +2739,7 @@ fun ToolExecutionCard(
                 menuExpanded = true
             },
             headerIcon = toolIconFor(canonicalToolName),
-            headerIconTint = titleColor,
+            headerIconTint = if (failed) MaterialTheme.colorScheme.error else titleColor,
             headerSpinner = tool.running,
             titleItalic = spec.titleItalic,
             titleColor = titleColor,
@@ -2708,7 +2797,6 @@ fun ToolExecutionCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(spacing.sm),
                         ) {
-                            filePathIcon(path)
                             StartTruncatingPathText(
                                 path = path,
                                 modifier = Modifier.weight(1f),
@@ -2717,17 +2805,13 @@ fun ToolExecutionCard(
                     }
                     isRead && readTargetLines.isNotEmpty() -> {
                         Row(
+                            modifier = Modifier.weight(HEADER_PATH_WEIGHT, fill = false),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
                         ) {
-                            filePathIcon(readTargetLines.first())
-                            Text(
-                                text = "[doc] ${readTargetLines.size}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                softWrap = false,
-                                overflow = TextOverflow.Clip,
-                                maxLines = 1,
+                            StartTruncatingPathText(
+                                path = readTargetLines.joinToString(", "),
+                                modifier = Modifier.weight(1f),
                             )
                         }
                     }
@@ -2748,7 +2832,6 @@ fun ToolExecutionCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(spacing.sm),
                         ) {
-                            filePathIcon(presentation.writeFiles.firstOrNull()?.path.orEmpty())
                             Text(
                                 text = "[doc] ${presentation.writeFiles.size}",
                                 style = MaterialTheme.typography.labelMedium,
@@ -3583,6 +3666,33 @@ internal fun diffLineNumbers(lines: List<DiffLine>): List<String?> {
  *  formula stays pure and unit-testable. */
 internal fun diffGutterWidthDp(digitWidthDp: Dp, gutterDigits: Int): Dp =
     maxOf(digitWidthDp * 2, digitWidthDp * gutterDigits)
+
+/** Write line-number gutter width: measured digit width × digits of
+ *  the last line number, floored at two digits (same compact formula
+ *  as [diffGutterWidthDp]; the gap before code is a row spacer). */
+internal fun writeGutterWidthDp(digitWidthDp: Dp, lineCount: Int): Dp =
+    diffGutterWidthDp(digitWidthDp, lineCount.coerceAtLeast(1).toString().length)
+
+/** Write line-number gutter measured from the active mono font's `0`
+ *  glyph; recomputes when the digit count changes. */
+@Composable
+private fun rememberLineNumberGutterWidth(lineCount: Int): Dp {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    return remember(lineCount, measurer, density) {
+        val digitWidthDp = with(density) {
+            measurer.measure(
+                text = AnnotatedString("0"),
+                style = AragentMono.label,
+                overflow = TextOverflow.Clip,
+                softWrap = false,
+                maxLines = 1,
+                constraints = Constraints(),
+            ).size.width.toDp()
+        }
+        writeGutterWidthDp(digitWidthDp, lineCount)
+    }
+}
 
 @Composable
 private fun DiffLinesView(

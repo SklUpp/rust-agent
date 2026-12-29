@@ -1,5 +1,7 @@
 package dev.aragent.core.chatui
 
+import androidx.compose.ui.graphics.Color
+import dev.aragent.core.ui.ToolSyntaxColors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -351,7 +353,7 @@ class ToolCardQaTest {
     }
 
     @Test
-    fun readMultiUsesDocCountAndSingleUsesLineCount() {
+    fun readMultiUsesNamesAndCountAndSingleUsesLineCount() {
         val single = presentation("read", """{"path":"src/Foo.kt"}""", output = "a\nb\nc")
         // Package 4: single read carries no NL meta segment; the range
         // (when the args carry offset/limit) rides the target itself.
@@ -361,8 +363,40 @@ class ToolCardQaTest {
             """{"files":["a.kt","b.kt"]}""",
             output = "Note: interpreted as 2 paths: a.kt, b.kt\n\n[a.kt#t]\nx\n\n[b.kt#t]\ny\nz",
         )
-        assertEquals(listOf("[doc] 2"), multi.headerSegments)
+        assertEquals(listOf("a.kt, b.kt", "2"), multi.headerSegments)
         assertEquals(null, multi.readLineCount)
+    }
+
+    @Test
+    fun failedToolNameStaysMonochrome() {
+        val syntax = ToolSyntaxColors(
+            title = Color(0xFF112233),
+            value = Color.Black,
+            dim = Color.Gray,
+            meta = Color.Gray,
+            output = Color.DarkGray,
+            label = Color.Black,
+            gutter = Color.Gray,
+            success = Color.Green,
+            error = Color.Red,
+        )
+        val failed = toolTitleColor(
+            statusKind = ToolStatusKind.Failed,
+            titleItalic = false,
+            syntax = syntax,
+            pendingColor = Color.LightGray,
+            mutedColor = Color.Gray,
+        )
+        assertEquals(syntax.title, failed)
+        assertFalse(failed == syntax.error)
+        assertEquals(
+            Color.LightGray,
+            toolTitleColor(ToolStatusKind.Pending, false, syntax, Color.LightGray, Color.Gray),
+        )
+        assertEquals(
+            Color.Gray,
+            toolTitleColor(ToolStatusKind.Succeeded, true, syntax, Color.LightGray, Color.Gray),
+        )
     }
 
     @Test

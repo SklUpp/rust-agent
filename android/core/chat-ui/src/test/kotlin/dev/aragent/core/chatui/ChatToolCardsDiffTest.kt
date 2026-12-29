@@ -33,4 +33,13 @@ class ChatToolCardsDiffTest {
         assertEquals(35.dp, grepGutterWidthDp(digitWidthDp = 7.dp, maxGutterChars = 5))
         assertEquals(14.dp, grepGutterWidthDp(digitWidthDp = 7.dp, maxGutterChars = 0))
     }
+
+    @Test
+    fun writeGutterWidthScalesWithLastLineDigits() {
+        assertEquals(14.dp, writeGutterWidthDp(digitWidthDp = 7.dp, lineCount = 0))
+        assertEquals(14.dp, writeGutterWidthDp(digitWidthDp = 7.dp, lineCount = 9))
+        assertEquals(14.dp, writeGutterWidthDp(digitWidthDp = 7.dp, lineCount = 99))
+        assertEquals(21.dp, writeGutterWidthDp(digitWidthDp = 7.dp, lineCount = 100))
+        assertEquals(28.dp, writeGutterWidthDp(digitWidthDp = 7.dp, lineCount = 1000))
+    }
 }
