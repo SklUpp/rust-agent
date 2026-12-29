@@ -543,7 +543,11 @@ impl SessionActor {
 		// from them as-is. The date/cwd reminder is unconditional (OMP
 		// `date-cwd-reminder.ts` behavior via `prepended_first_user`).
 		self.sync_history_messages();
-		let first_user_override = prepended_first_user(&self.history_messages, &self.workspace_name);
+		let first_user_override = prepended_first_user(
+			&self.history_messages,
+			&self.workspace_name,
+			self.session_created_at,
+		);
 		let mut definitions = self.registry.definitions();
 		// Hashline trap: outside Hashline mode the `edit` schema must
 		// not advertise the `{input}` form the runtime would reject.

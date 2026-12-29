@@ -958,6 +958,7 @@ impl AppHost {
 		let cancel_slot: CancelSlot = Arc::new(Mutex::new(None));
 		let mut actor = SessionActor::new(
 			session_id.to_string(),
+			snapshot.header.created_at,
 			writer,
 			history,
 			prompt_records,
