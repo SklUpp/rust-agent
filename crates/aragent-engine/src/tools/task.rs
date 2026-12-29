@@ -305,8 +305,15 @@ impl TaskTool {
 		}
 		// The permit travels into the spawner's detached supervisor and
 		// is released after child cleanup; Reject fails fast, Queue waits
-		// cancellably.
-		let permit = self.semaphore.acquire(&ctx.cancel).await?;
+		// cancellably. Nested spawns (depth > 0) never queue: ancestor
+		// permits are held by their own supervisors for the whole child
+		// turn, so queued descendants could self-deadlock until the
+		// finish-wait timeout.
+		let permit = if self.depth > 0 {
+			self.semaphore.try_acquire()?
+		} else {
+			self.semaphore.acquire(&ctx.cancel).await?
+		};
 		let child_depth = self.depth.saturating_add(1);
 		let allowed_tools = role.allowed_tool_names(child_depth, self.max_depth);
 		let child_task = allowed_tools.iter().any(|name| name == "task").then(|| {
@@ -356,7 +363,7 @@ impl TaskTool {
 							.error
 							.unwrap_or_else(|| ApiError::internal("subagent turn failed")),
 					};
-					return Err(error);
+					return Ok(ToolExecution::failed(error).with_usage(usage));
 				}
 				let reason = outcome
 					.error
@@ -678,6 +685,28 @@ mod tests {
 			.await
 			.expect("permit returned after cancel");
 		drop(permit);
+	}
+
+	#[tokio::test]
+	async fn nested_spawn_under_queue_policy_rejects_instead_of_queueing() {
+		let semaphore = Arc::new(SubagentSemaphore::with_policy(1, SubagentSemaphorePolicy::Queue));
+		let (_hold_tx, hold_rx) = watch::channel(false);
+		let _held = semaphore.acquire(&hold_rx).await.expect("first slot");
+		// Depth-1 (nested) spawns must fail fast: queueing behind the
+		// ancestor's own permit would self-deadlock until timeout.
+		let tool = TaskTool::new(1, MAX_SPAWN_DEPTH, Arc::new(UnusedSpawner), Arc::clone(&semaphore));
+		let (_cancel_tx, cancel_rx) = watch::channel(false);
+		let ctx = ToolContext::new(
+			Arc::new(StubWorkspace),
+			Arc::new(StubFileSearch),
+			cancel_rx,
+			ToolLimits::new(1024, 4096),
+		);
+		let error = tool
+			.execute(&ctx, json!({"agent_type": "explorer", "prompt": "find the parser"}))
+			.await
+			.expect_err("nested spawn must reject, not queue");
+		assert_eq!(error.code, ErrorCode::Unavailable);
 	}
 
 	#[tokio::test]

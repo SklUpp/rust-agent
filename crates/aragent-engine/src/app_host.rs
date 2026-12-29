@@ -1303,11 +1303,14 @@ impl SessionLog for InMemorySessionLog {
 
 	async fn create(&self, session_id: &str, workspace: &str) -> Result<SessionHeader> {
 		let header = SessionHeader::new(session_id, workspace);
-		self
+		let mut sessions = self
 			.sessions
 			.lock()
-			.unwrap_or_else(std::sync::PoisonError::into_inner)
-			.insert(session_id.to_string(), (header.clone(), Arc::new(Mutex::new(Vec::new()))));
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		if sessions.contains_key(session_id) {
+			return Err(ApiError::conflict("session already exists"));
+		}
+		sessions.insert(session_id.to_string(), (header.clone(), Arc::new(Mutex::new(Vec::new()))));
 		Ok(header)
 	}
 
@@ -1340,9 +1343,8 @@ impl SessionLog for InMemorySessionLog {
 			.sessions
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
-			.remove(session_id)
-			.map(|_| ())
-			.ok_or_else(|| ApiError::new(ErrorCode::NotFound, "session not found"))
+			.remove(session_id);
+		Ok(())
 	}
 
 	async fn fork(
