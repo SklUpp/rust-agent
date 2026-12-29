@@ -636,7 +636,7 @@ internal fun splitFullTextSections(text: String): List<Pair<String?, List<String
 
 /** One tab of a full-text dialog: `label` strip text (`1/3`, file name)
  *  plus the tab body verbatim lines. */
-internal data class FullTextTab(val label: String, val lines: List<String>)
+internal data class FullTextTab(val label: String, val title: String, val lines: List<String>)
 
 /** Tabs for a full-text dialog, pure: an explicit input/output pair
  *  wins ([pair] non-null); otherwise multi-file sections become one
@@ -657,11 +657,15 @@ internal fun fullTextTabs(
     if (pair != null && stackPair) return null
     return when {
         pair != null -> listOfNotNull(
-            pair.first.takeIf { it.isNotEmpty() }?.let { FullTextTab(PAIR_INPUT_LABEL, it) },
-            pair.second.takeIf { it.isNotEmpty() }?.let { FullTextTab(PAIR_OUTPUT_LABEL, it) },
+            pair.first.takeIf { it.isNotEmpty() }?.let { FullTextTab(PAIR_INPUT_LABEL, PAIR_INPUT_LABEL, it) },
+            pair.second.takeIf { it.isNotEmpty() }?.let { FullTextTab(PAIR_OUTPUT_LABEL, PAIR_OUTPUT_LABEL, it) },
         ).takeIf { it.size == 2 }
         sections.size > 1 -> sections.map { (path, lines) ->
-            FullTextTab(label = path?.substringAfterLast('/') ?: path.orEmpty(), lines = lines)
+            FullTextTab(
+                label = path?.substringAfterLast('/') ?: path.orEmpty(),
+                title = path.orEmpty(),
+                lines = lines,
+            )
         }
         else -> null
     }
@@ -698,6 +702,7 @@ private fun FullTextDialog(
     markdown: Boolean,
     multiFile: Boolean = false,
     pair: Pair<List<String>, List<String>>? = null,
+    explicitTabs: List<FullTextTab>? = null,
     initialTab: Int = 0,
     stackedPair: Boolean = false,
     headerAction: (@Composable () -> Unit)? = null,
@@ -711,7 +716,7 @@ private fun FullTextDialog(
     val sections = remember(text, multiFile) {
         if (multiFile) splitFullTextSections(text) else listOf(null to splitVerbatimLines(text))
     }
-    val tabs = remember(text, multiFile, pair, stackedPair) {
+    val tabs = explicitTabs?.takeIf { it.size > 1 } ?: remember(text, multiFile, pair, stackedPair) {
         fullTextTabs(text, multiFile, pair, stackPair = stackedPair)
     }
     var activeTab by rememberSaveable(tabs?.size ?: 0, initialTab) {
@@ -763,7 +768,7 @@ private fun FullTextDialog(
         tabs
     }
     FullScreenDialog(
-        title = title,
+        title = localizedTabs?.getOrNull(activeTab)?.title?.takeIf { it.isNotBlank() } ?: title,
         wrapTitle = true,
         showHeaderDivider = false,
         subtitle = if (pairLines != null) {
@@ -1703,6 +1708,9 @@ fun ToolExecutionCard(
     var showInputFull by rememberSaveable(tool.id + "-in") { mutableStateOf(false) }
     var showOutputFull by rememberSaveable(tool.id + "-out") { mutableStateOf(false) }
     var showReadFull by rememberSaveable(tool.id + "-read") { mutableStateOf(false) }
+    var writeFullPath by rememberSaveable(tool.id + "-writepath") { mutableStateOf<String?>(null) }
+    var multiDiffPath by rememberSaveable(tool.id + "-multidiffpath") { mutableStateOf<String?>(null) }
+    var showGrepFull by rememberSaveable(tool.id + "-grep") { mutableStateOf(false) }
     var diffDialogPath by rememberSaveable(tool.id + "-diffpath") { mutableStateOf<String?>(null) }
     var diffWrap by rememberSaveable(tool.id + "-diffwrap") { mutableStateOf(true) }
     var writeFullContent by rememberSaveable(tool.id + "-writefull") { mutableStateOf<String?>(null) }
@@ -2173,7 +2181,7 @@ fun ToolExecutionCard(
                                 initialScrollToBottom = tool.running,
                                 softFollow = tool.running,
                                 previewOnly = !tool.running && isLongOutputPreview(file.content),
-                                onPreviewClick = { writeFullContent = file.content },
+                                onPreviewClick = { writeFullPath = file.path },
                                 stateKey = "${tool.id}:${file.path}",
                             ) {
                                 val writeLines = remember(file.content) { splitVerbatimLines(file.content) }
@@ -2385,7 +2393,7 @@ fun ToolExecutionCard(
                                 OutputBlockSlot(truncated = tool.truncated, failed = failed,
                                     softFollow = tool.running,
                                     viewerContentDescription = viewerDescription,
-                                    onViewerClick = { diffDialogPath = file.path },
+                                    onViewerClick = { multiDiffPath = file.path },
                                 ) {
                                     DiffLinesView(
                                         lines = fileLines,
@@ -2433,7 +2441,9 @@ fun ToolExecutionCard(
                     OutputBlockSlot(truncated = tool.truncated, failed = failed,
                         softFollow = tool.running,
                         previewOnly = previewLong,
-                        onPreviewClick = { showOutputFull = true },
+                        onPreviewClick = {
+                            if (presentation.grepGroups.size > 1) showGrepFull = true else showOutputFull = true
+                        },
                         stateKey = tool.id,
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
@@ -2457,7 +2467,13 @@ fun ToolExecutionCard(
                                         TOOL_INLINE_MATCH_CAP,
                                         totalMatches,
                                     ),
-                                    onOpen = { showOutputFull = true },
+                                    onOpen = {
+                                        if (presentation.grepGroups.size > 1) {
+                                            showGrepFull = true
+                                        } else {
+                                            showOutputFull = true
+                                        }
+                                    },
                                 )
                             }
                         }
@@ -2695,10 +2711,13 @@ fun ToolExecutionCard(
             // Single external-open affordance lives in the header;
             // output slots below carry no floating viewer button.
             headerExternalAction = if (expanded) {
-                if (isEditFamily && !useMultiEdit) {
-                    { diffDialogPath = singleEditPath }
-                } else {
-                    { showOutputFull = true }
+                when {
+                    useMultiEdit -> ({ multiDiffPath = presentation.editFiles.firstOrNull()?.path })
+                    isEditFamily -> ({ diffDialogPath = singleEditPath })
+                    isWriteMulti -> ({ writeFullPath = presentation.writeFiles.firstOrNull()?.path })
+                    isRead && readTargetLines.size > 1 -> ({ showReadFull = true })
+                    presentation.grepGroups.size > 1 -> ({ showGrepFull = true })
+                    else -> ({ showOutputFull = true })
                 }
             } else {
                 null
@@ -2865,6 +2884,48 @@ fun ToolExecutionCard(
                 )
             }
         }
+        if (multiDiffPath != null) {
+            val path = multiDiffPath.orEmpty()
+            val files = presentation.editFiles
+            val initial = files.indexOfFirst { it.path == path }.coerceAtLeast(0)
+            val tabs = files.map { file ->
+                FullTextTab(
+                    label = file.path.substringAfterLast('/'),
+                    title = file.path.withoutWorkspaceRoot(LocalWorkspaceRoot.current),
+                    lines = file.diffLines.orEmpty().map { line ->
+                        val num = line.number?.let { "$it|" } ?: ""
+                        when (line.kind) {
+                            DiffKind.Added -> "+$num${line.text}"
+                            DiffKind.Removed -> "-$num${line.text}"
+                            DiffKind.Context -> " $num${line.text}"
+                        }
+                    },
+                )
+            }
+            FullTextDialog(
+                title = displayName,
+                text = tabs.getOrNull(initial)?.lines?.joinToString("\n").orEmpty(),
+                markdown = false,
+                explicitTabs = tabs.takeIf { it.size > 1 },
+                initialTab = initial,
+            ) { multiDiffPath = null }
+        }
+        if (showGrepFull && presentation.grepGroups.size > 1) {
+            val tabs = presentation.grepGroups.map { group ->
+                FullTextTab(
+                    label = group.file.substringAfterLast('/'),
+                    title = group.file.withoutWorkspaceRoot(LocalWorkspaceRoot.current),
+                    lines = group.matches.map { match -> "${match.lineNo}${match.marker} ${match.text}" },
+                )
+            }
+            FullTextDialog(
+                title = displayName,
+                text = tabs.firstOrNull()?.lines?.joinToString("\n").orEmpty(),
+                markdown = false,
+                explicitTabs = tabs,
+                initialTab = 0,
+            ) { showGrepFull = false }
+        }
         val openedFromOutput = showOutputFull && !showInputFull
         val showPairFull = (showInputFull && expandedText.isNotBlank()) ||
             (showOutputFull && outputFullText.isNotBlank())
@@ -2884,6 +2945,24 @@ fun ToolExecutionCard(
         }
         writeFullContent?.let { content ->
             FullTextDialog(title = inputTitle, text = content, markdown = false) { writeFullContent = null }
+        }
+        writeFullPath?.let { path ->
+            val files = presentation.writeFiles
+            val initial = files.indexOfFirst { it.path == path }.coerceAtLeast(0)
+            val tabs = files.map { file ->
+                FullTextTab(
+                    label = file.path.substringAfterLast('/'),
+                    title = file.path.withoutWorkspaceRoot(LocalWorkspaceRoot.current),
+                    lines = splitVerbatimLines(file.content),
+                )
+            }
+            FullTextDialog(
+                title = inputTitle,
+                text = files.getOrNull(initial)?.content.orEmpty(),
+                markdown = false,
+                explicitTabs = tabs.takeIf { it.size > 1 },
+                initialTab = initial,
+            ) { writeFullPath = null }
         }
         if (showReadFull) {
             val sectionCount = readSections.count { it.first != null }
