@@ -26,19 +26,11 @@
     <ID>ComplexCondition:ReadWritePresentation.kt$headerPath != null &amp;&amp; (AST_EDIT_SECTION_HEADER_REGEX.matches(trimmed) || (!trimmed.startsWith("+") &amp;&amp; !trimmed.startsWith("-")))</ID>
     <ID>ComplexCondition:RouterScreen.kt$AragentPanelBridge$current != null &amp;&amp; RouterUrlGuard.isExpectedOrigin(current, expectedPort) &amp;&amp; RouterUrlGuard.isLocalManagementNavigation(current, expectedPort) &amp;&amp; RouterUrlGuard.isExternalHttps(url)</ID>
     <ID>ComplexCondition:TodoPresentation.kt$trimmed.contains("[in_progress]") || trimmed.contains("[blocked]") || trimmed.contains("(in progress)") || TODO_BLOCKED_REGEX.containsMatchIn(trimmed)</ID>
-    <ID>ComplexCondition:ToolPresentation.kt$!cancelled &amp;&amp; structured.isEmpty() &amp;&amp; (outputText.isBlank() || engineAnswerProse)</ID>
-    <ID>ComplexCondition:ToolPresentation.kt$!detailsJson.contains("exitCode") &amp;&amp; !detailsJson.contains("exit_code") &amp;&amp; !detailsJson.contains("timedOut") &amp;&amp; !detailsJson.contains("timed_out") &amp;&amp; !detailsJson.contains("cancelled") &amp;&amp; !detailsJson.contains("canceled")</ID>
-    <ID>ComplexCondition:ToolPresentation.kt$firstKey.isNotEmpty() &amp;&amp; value != null &amp;&amp; !value.contains('\n') &amp;&amp; value.length &lt;= 60 &amp;&amp; collapsedInput == "$firstKey: $value"</ID>
-    <ID>ComplexCondition:ToolPresentation.kt$headerPath != null &amp;&amp; (AST_EDIT_SECTION_HEADER_REGEX.matches(trimmed) || (!trimmed.startsWith("+") &amp;&amp; !trimmed.startsWith("-")))</ID>
     <ID>ComplexCondition:ToolPresentation.kt$isShell || name == "read" || name == "bash" || name == "shell" || name == "ask" || name == "todo"</ID>
-    <ID>ComplexCondition:ToolPresentation.kt$lastDot &gt; lastSlash &amp;&amp; lastDot &gt; 0 &amp;&amp; lastDot &lt; text.length - 1 &amp;&amp; text.substring(lastDot + 1).none { it.isWhitespace() || it == '/' }</ID>
     <ID>ComplexCondition:ToolPresentation.kt$line.isNotEmpty() &amp;&amp; (line[0] == '+' || line[0] == '-' || line[0] == ' ')</ID>
-    <ID>ComplexCondition:ToolPresentation.kt$trimmed.contains("[in_progress]") || trimmed.contains("[blocked]") || trimmed.contains("(in progress)") || TODO_BLOCKED_REGEX.containsMatchIn(trimmed)</ID>
     <ID>ComplexCondition:ToolPresentation.kt$xdDevice == XdDevice.Resolve &amp;&amp; toolName == "apply_patch" &amp;&amp; detailsDiff == null &amp;&amp; astEditDiff == null</ID>
     <ID>ComplexCondition:WorkspaceSafRepository.kt$WorkspaceSafRepository.Companion$trimmed.any { it == '/' || it == '\\' || it == '\u0000' || it.isISOControl() }</ID>
-    <ID>CyclomaticComplexMethod:AgentChatScreen.kt$@Composable fun AgentChatScreen( viewModel: AgentChatViewModel, blockMaxHeight: Dp = AragentDimens.Default.blockMaxHeight, /** Overrides the theme's vertical-stripe palette; null keeps the * [AragentTheme] default. Future settings pass their values here. */ stripeColors: AragentStripeColors? = null, )</ID>
     <ID>CyclomaticComplexMethod:AgentChatScreen.kt$@Composable private fun ChatContent( state: AgentChatUiState, viewModel: AgentChatViewModel, menuActions: MessageMenuActions, onOpenSidebar: () -&gt; Unit, statusBar: @Composable () -&gt; Unit, onOpenModelPicker: () -&gt; Unit = {}, onOpenSessionInfo: () -&gt; Unit = {}, otherSheetOpen: Boolean = false, )</ID>
-    <ID>CyclomaticComplexMethod:AgentChatScreen.kt$@Composable private fun TodoFloatingBar(items: List&lt;TodoUiItem&gt;, sessionKey: String = "", modifier: Modifier = Modifier)</ID>
     <ID>CyclomaticComplexMethod:AgentChatViewModel.kt$AgentChatViewModel$fun dropQueuedPrompt(promptId: String)</ID>
     <ID>CyclomaticComplexMethod:AgentChatViewModel.kt$AgentChatViewModel$fun sendMessage()</ID>
     <ID>CyclomaticComplexMethod:AgentChatViewModel.kt$AgentChatViewModel$private fun applyEvent(event: AgentEvent): Boolean</ID>
@@ -55,7 +47,6 @@
     <ID>CyclomaticComplexMethod:AgentSheets.kt$@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun SessionsSheet( state: AgentChatUiState, viewModel: AgentChatViewModel, onOpenSessionInfo: () -&gt; Unit, )</ID>
     <ID>CyclomaticComplexMethod:AndroidAgentRuntime.kt$AndroidAgentRuntime$override suspend fun connect(): Result&lt;Unit&gt;</ID>
     <ID>CyclomaticComplexMethod:AppNavHost.kt$@OptIn(ExperimentalMaterial3Api::class) @Composable fun AppNavHost( connection: AgentConnection, factory: AppViewModelFactory, deepLink: AragentDeepLink? = null, deepLinkDelivery: Long = 0L, )</ID>
-    <ID>CyclomaticComplexMethod:AragentTheme.kt$@Composable fun AragentTheme( themeMode: String = "dark", toolSyntaxColors: ToolSyntaxColors? = null, stripeColors: AragentStripeColors? = null, content: @Composable () -&gt; Unit, )</ID>
     <ID>CyclomaticComplexMethod:AskPresentation.kt$internal fun askAnswersOf( tool: ToolRun, customAnswerLabel: (String) -&gt; String, detailsRoot: JsonValue.Obj?, ): List&lt;String&gt;</ID>
     <ID>CyclomaticComplexMethod:AskPresentation.kt$internal fun askCardText( tool: ToolRun, questions: List&lt;AskQuestionView&gt;, detailsRoot: JsonValue.Obj?, customAnswerLabel: (String) -&gt; String = { text -&gt; "✓ Custom answer: $text" }, outputText: String = tool.output, ): String</ID>
     <ID>CyclomaticComplexMethod:AskPresentation.kt$internal fun askQuestionsOf(args: Map&lt;String, JsonValue&gt;?, tool: ToolRun): List&lt;AskQuestionView&gt;</ID>
@@ -77,7 +68,6 @@
     <ID>CyclomaticComplexMethod:ChatTimelineComponents.kt$@OptIn(ExperimentalFoundationApi::class) @Composable fun UserMessageBubble( message: ChatMessage, onContextRequest: (ChatMessage) -&gt; Unit = {}, menuActions: MessageMenuActions? = null, )</ID>
     <ID>CyclomaticComplexMethod:ChatToolCards.kt$@Composable @OptIn(ExperimentalLayoutApi::class) private fun TodoBodyView( presentation: ToolPresentation, color: Color, dialogTitle: String, )</ID>
     <ID>CyclomaticComplexMethod:ChatToolCards.kt$@Composable private fun DiffLinesView( lines: List&lt;DiffLine&gt;, modifier: Modifier = Modifier, foldContext: Boolean = true, gapExpanded: Map&lt;Int, Int&gt; = emptyMap(), onGapExpanded: ((Int) -&gt; Unit)? = null, softWrap: Boolean = true, lineNumbers: List&lt;String?&gt;? = null, )</ID>
-    <ID>CyclomaticComplexMethod:ChatToolCards.kt$@OptIn(ExperimentalFoundationApi::class) @Composable @Suppress("LongMethod", "CyclomaticComplexMethod", "FunctionNaming", "LongParameterList") internal fun UnifiedBlockCard( borderColor: Color, expanded: Boolean, onToggle: () -&gt; Unit, title: String, modifier: Modifier = Modifier, bordered: Boolean = true, containerFill: Color? = null, bodyRailColor: Color? = null, compactHeader: Boolean = false, onLongClick: (() -&gt; Unit)? = null, headerIcon: ImageVector? = null, headerIconTint: Color = Color.Unspecified, headerSpinner: Boolean = false, titleItalic: Boolean = false, titleColor: Color = Color.Unspecified, headerExtra: @Composable RowScope.() -&gt; Unit = {}, headerExtraWeighted: Boolean = false, factsText: String? = null, factsIcon: ImageVector? = null, factsColor: Color? = null, warningBadge: Int = 0, headerExternalAction: (() -&gt; Unit)? = null, expandStateDescription: String? = null, collapsedInput: (@Composable () -&gt; Unit)? = null, expandedInput: (@Composable () -&gt; Unit)? = null, expandedOutput: (@Composable () -&gt; Unit)? = null, )</ID>
     <ID>CyclomaticComplexMethod:ChatToolCards.kt$@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class) @Composable fun ToolExecutionCard( tool: ToolRun, @Suppress("UNUSED_PARAMETER") showTimestamp: Boolean = true, /** Legacy turn-stop hook, retained for caller compatibility only: * the card never renders a stop button (the turn-level stop lives * in the chrome/status bar). */ @Suppress("UNUSED_PARAMETER") onStopTurn: (() -&gt; Unit)? = null, /** Legacy list-context flag, retained for caller compatibility: * every tool card now renders the flat expanded-body model (see * [UnifiedBlockCard] `flat`), inside or outside an actions list. */ @Suppress("UNUSED_PARAMETER") inList: Boolean = false, )</ID>
     <ID>CyclomaticComplexMethod:ChatToolCards.kt$internal fun diffLineNumbers(lines: List&lt;DiffLine&gt;): List&lt;String?&gt;</ID>
     <ID>CyclomaticComplexMethod:ChatToolCards.kt$internal fun toolImagesFromDetails(root: JsonValue.Obj?): List&lt;ToolImageBlock&gt;</ID>
@@ -125,39 +115,18 @@
     <ID>CyclomaticComplexMethod:TodoPresentation.kt$internal fun todoLineState(line: String, beforeDoneTitles: Set&lt;String&gt;): TodoLineState</ID>
     <ID>CyclomaticComplexMethod:TodoPresentation.kt$private fun structuredTodoText(root: JsonValue.Obj?): String?</ID>
     <ID>CyclomaticComplexMethod:ToolPresentation.kt$@Suppress("LongParameterList") internal fun headerPartsPresentation( toolName: String, displayName: String, args: Map&lt;String, JsonValue&gt;?, tool: ToolRun, collapsedInput: String, targetLine: String, outputText: String, grepMatchCount: Int = 0, grepSkippedLabel: (Int) -&gt; String = { count -&gt; "$count skipped" }, readTargets: List&lt;String&gt; = emptyList(), writeFiles: List&lt;WriteFileDisplay&gt; = emptyList(), detailsRoot: JsonValue.Obj? = null, ): HeaderParts</ID>
-    <ID>CyclomaticComplexMethod:ToolPresentation.kt$internal fun askAnswersOf( tool: ToolRun, customAnswerLabel: (String) -&gt; String, detailsRoot: JsonValue.Obj?, ): List&lt;String&gt;</ID>
-    <ID>CyclomaticComplexMethod:ToolPresentation.kt$internal fun askCardText( tool: ToolRun, questions: List&lt;AskQuestionView&gt;, detailsRoot: JsonValue.Obj?, customAnswerLabel: (String) -&gt; String = { text -&gt; "✓ Custom answer: $text" }, outputText: String = tool.output, ): String</ID>
-    <ID>CyclomaticComplexMethod:ToolPresentation.kt$internal fun askQuestionsOf(args: Map&lt;String, JsonValue&gt;?, tool: ToolRun): List&lt;AskQuestionView&gt;</ID>
     <ID>CyclomaticComplexMethod:ToolPresentation.kt$internal fun astEditDiffLines(detailsRoot: JsonValue.Obj?, outputText: String): List&lt;DiffLine&gt;?</ID>
-    <ID>CyclomaticComplexMethod:ToolPresentation.kt$internal fun astGrepGroupsOf(text: String): GrepGroups</ID>
     <ID>CyclomaticComplexMethod:ToolPresentation.kt$internal fun buildToolPresentation( tool: ToolRun, grepSkippedLabel: (Int) -&gt; String = { count -&gt; "$count skipped" }, customAnswerLabel: (String) -&gt; String = { text -&gt; "✓ Custom answer: $text" }, factsLabels: DetailsFactsLabels = DetailsFactsLabels.Default, ): ToolPresentation</ID>
     <ID>CyclomaticComplexMethod:ToolPresentation.kt$internal fun detailsDiffLines(root: JsonValue.Obj?): List&lt;DiffLine&gt;?</ID>
-    <ID>CyclomaticComplexMethod:ToolPresentation.kt$internal fun detailsFactsOf( toolName: String, root: JsonValue.Obj?, labels: DetailsFactsLabels = DetailsFactsLabels.Default, args: Map&lt;String, JsonValue&gt;? = null, ): List&lt;String&gt;</ID>
     <ID>CyclomaticComplexMethod:ToolPresentation.kt$internal fun diffDisplayRows( lines: List&lt;DiffLine&gt;, gapExpanded: Map&lt;Int, Int&gt; = emptyMap(), ): List&lt;DiffDisplayRow&gt;</ID>
-    <ID>CyclomaticComplexMethod:ToolPresentation.kt$internal fun editFilesOf( tool: ToolRun, args: Map&lt;String, JsonValue&gt;?, overallDiffLines: List&lt;DiffLine&gt;?, detailsRoot: JsonValue.Obj?, ): List&lt;EditFileDisplay&gt;</ID>
-    <ID>CyclomaticComplexMethod:ToolPresentation.kt$internal fun headerDeclaredArgKeys( toolName: String, args: Map&lt;String, JsonValue&gt;?, collapsedInput: String, ): Set&lt;String&gt;</ID>
-    <ID>CyclomaticComplexMethod:ToolPresentation.kt$internal fun readBodyLineOf( args: Map&lt;String, JsonValue&gt;?, pathHint: String?, collapsedInput: String, outputText: String, strippedText: String, ): String</ID>
     <ID>CyclomaticComplexMethod:ToolPresentation.kt$internal fun shouldShowExpandedTarget( presentation: ToolPresentation, isShell: Boolean, toolName: String = "", ): Boolean</ID>
-    <ID>CyclomaticComplexMethod:ToolPresentation.kt$internal fun todoCountsOf( root: JsonValue.Obj?, bodyText: String, beforeDoneTitles: Set&lt;String&gt;, ): TodoCounts?</ID>
-    <ID>CyclomaticComplexMethod:ToolPresentation.kt$internal fun todoFailureTarget(tool: ToolRun): String</ID>
-    <ID>CyclomaticComplexMethod:ToolPresentation.kt$internal fun todoLineState(line: String, beforeDoneTitles: Set&lt;String&gt;): TodoLineState</ID>
     <ID>CyclomaticComplexMethod:ToolPresentation.kt$internal fun toolTargetSummary(toolName: String, args: Map&lt;String, JsonValue&gt;?): String?</ID>
-    <ID>CyclomaticComplexMethod:ToolPresentation.kt$internal fun writeFilesOf( args: Map&lt;String, JsonValue&gt;?, detailsRoot: JsonValue.Obj?, ): List&lt;WriteFileDisplay&gt;</ID>
     <ID>CyclomaticComplexMethod:ToolPresentation.kt$private fun collapsedInputLine( toolName: String, args: Map&lt;String, JsonValue&gt;?, tool: ToolRun, detailsPath: String?, ): String</ID>
     <ID>CyclomaticComplexMethod:ToolPresentation.kt$private fun factsPresentation( toolName: String, args: Map&lt;String, JsonValue&gt;?, collapsedInput: String, detailsRoot: JsonValue.Obj?, ): List&lt;String&gt;</ID>
-    <ID>CyclomaticComplexMethod:ToolPresentation.kt$private fun partialArgsPreviewText(tool: ToolRun): String?</ID>
-    <ID>CyclomaticComplexMethod:ToolPresentation.kt$private fun partialStringField(raw: String, vararg keys: String): String?</ID>
-    <ID>CyclomaticComplexMethod:ToolPresentation.kt$private fun readTargetRangesOf(obj: JsonValue.Obj): List&lt;IntRange&gt;</ID>
-    <ID>CyclomaticComplexMethod:ToolPresentation.kt$private fun structuredAskAnswersInOrder(root: JsonValue.Obj?): List&lt;JsonValue&gt;</ID>
-    <ID>CyclomaticComplexMethod:ToolPresentation.kt$private fun structuredTodoText(root: JsonValue.Obj?): String?</ID>
-    <ID>CyclomaticComplexMethod:ToolPresentation.kt$private fun todoExpandedText( root: JsonValue.Obj?, args: Map&lt;String, JsonValue&gt;?, rawArgs: String, ): String?</ID>
-    <ID>CyclomaticComplexMethod:ToolPresentation.kt$private fun toolTargetSummary(toolName: String, args: Map&lt;String, JsonValue&gt;?): String?</ID>
     <ID>CyclomaticComplexMethod:TurnDigest.kt$internal fun summarizeTurnDigestWithPresentations( tools: List&lt;ToolRun&gt;, durationMs: Long? = null, grepSkippedLabel: (Int) -&gt; String = { count -&gt; "$count skipped" }, customAnswerLabel: (String) -&gt; String = { text -&gt; "✓ Custom answer: $text" }, factsLabels: DetailsFactsLabels = DetailsFactsLabels.Default, ): TurnDigestResult</ID>
     <ID>CyclomaticComplexMethod:WorkspaceFileIndex.kt$WorkspaceFileIndex$suspend fun scan( root: File, maxFiles: Int = MAX_FILES, maxDepth: Int = MAX_DEPTH, ): List&lt;String&gt;</ID>
     <ID>CyclomaticComplexMethod:WorkspaceSafRepository.kt$WorkspaceSafRepository$private fun copyDirectory( source: DocumentFile, destination: File, depth: Int, budget: WorkspaceCopy.Budget, counters: Counters, )</ID>
     <ID>DestructuringDeclarationWithTooManyEntries:GrepWebPresentation.kt$val (file, no, marker, text) = match.destructured</ID>
-    <ID>DestructuringDeclarationWithTooManyEntries:ToolPresentation.kt$val (file, no, marker, text) = match.destructured</ID>
-    <ID>FunctionNaming:AgentChatScreen.kt$@Composable fun AgentChatScreen( viewModel: AgentChatViewModel, blockMaxHeight: Dp = AragentDimens.Default.blockMaxHeight, /** Overrides the theme's vertical-stripe palette; null keeps the * [AragentTheme] default. Future settings pass their values here. */ stripeColors: AragentStripeColors? = null, )</ID>
     <ID>FunctionNaming:AgentChatScreen.kt$@Composable private fun ChatContent( state: AgentChatUiState, viewModel: AgentChatViewModel, menuActions: MessageMenuActions, onOpenSidebar: () -&gt; Unit, statusBar: @Composable () -&gt; Unit, onOpenModelPicker: () -&gt; Unit = {}, onOpenSessionInfo: () -&gt; Unit = {}, otherSheetOpen: Boolean = false, )</ID>
     <ID>FunctionNaming:AgentChatScreen.kt$@Composable private fun CorruptBanner(state: AgentChatUiState)</ID>
     <ID>FunctionNaming:AgentChatScreen.kt$@Composable private fun InterruptedBanner(state: AgentChatUiState)</ID>
@@ -210,7 +179,6 @@
     <ID>FunctionNaming:AgentSheets.kt$@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun AskSheet( ask: UiAsk, error: String?, submitting: Boolean, onRespond: (List&lt;UiAskAnswer&gt;, Boolean) -&gt; Unit, onDismiss: () -&gt; Unit, )</ID>
     <ID>FunctionNaming:AgentSheets.kt$@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun SessionInfoSheet( state: AgentChatUiState, onDismiss: () -&gt; Unit, )</ID>
     <ID>FunctionNaming:AgentSheets.kt$@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun SessionsSheet( state: AgentChatUiState, viewModel: AgentChatViewModel, onOpenSessionInfo: () -&gt; Unit, )</ID>
-    <ID>FunctionNaming:AgentSidebar.kt$@Composable internal fun AgentSidebar( state: AgentChatUiState, canMutateSession: Boolean, onSessions: () -&gt; Unit, onProviders: () -&gt; Unit, )</ID>
     <ID>FunctionNaming:AppNavHost.kt$@Composable private fun AppNavigationSuite( currentRoute: Route, chatStreaming: Boolean, routerRunning: Boolean, routerError: Boolean, layoutType: NavigationSuiteType, onNavigate: (Route) -&gt; Unit, content: @Composable () -&gt; Unit, )</ID>
     <ID>FunctionNaming:AppNavHost.kt$@Composable private fun RouteNavIcon( route: Route, selected: Boolean, chatStreaming: Boolean, routerRunning: Boolean, routerError: Boolean, )</ID>
     <ID>FunctionNaming:AppNavHost.kt$@Composable private fun SettingsSheetOverlay( visible: Boolean, chatVm: ChatViewModel, approvalMode: String, serviceConnected: Boolean, themeMode: String, diagnosticsProvider: () -&gt; Map&lt;String, String&gt;, onSelectApprovalMode: (String) -&gt; Unit, onRestartAgent: () -&gt; Unit, onDismiss: () -&gt; Unit, onSelectThemeMode: (String) -&gt; Unit, settingsCatalog: JsonElement?, settingsLoading: Boolean, settingsError: String?, onLoadSettings: () -&gt; Unit, onSetSetting: (String, String) -&gt; Unit, blobGcResult: JsonElement?, blobGcLoading: Boolean, onRunBlobGc: (Boolean) -&gt; Unit, initialTab: String?, initialInspectorSection: InspectorSection?, )</ID>
@@ -265,7 +233,6 @@
     <ID>FunctionNaming:ChatStatus.kt$@OptIn(ExperimentalFoundationApi::class) @Composable internal fun TodoTrackerBanner( phases: List&lt;RpcTodoPhase&gt;, onUpdate: (List&lt;RpcTodoPhase&gt;) -&gt; Unit = {}, )</ID>
     <ID>FunctionNaming:ChatStatus.kt$@OptIn(ExperimentalFoundationApi::class) @Composable private fun TodoTaskRow(task: RpcTodoItem, onLongPress: () -&gt; Unit = {})</ID>
     <ID>FunctionNaming:ChatStatusBar.kt$@Composable @Suppress("UnusedParameter") fun ChatStatusBar( status: String, active: Boolean, model: String, session: String, tokensIn: Long? = null, tokensOut: Long? = null, cacheRead: Long? = null, cacheWrite: Long? = null, onModelClick: (() -&gt; Unit)? = null, onSessionInfoClick: (() -&gt; Unit)? = null, modifier: Modifier = Modifier, trailing: @Composable () -&gt; Unit = {}, statusKind: ChatStatusKind = if (active) ChatStatusKind.Working else ChatStatusKind.Ready, workspace: String = "", contextPercent: Int? = null, contextUsedTokens: Long? = null, )</ID>
-    <ID>FunctionNaming:ChatStatusBar.kt$@Composable private fun StatusSeparator(color: androidx.compose.ui.graphics.Color)</ID>
     <ID>FunctionNaming:ChatTimeline.kt$@Composable internal fun CompactionDividerCard(card: CompactionCard)</ID>
     <ID>FunctionNaming:ChatTimeline.kt$@Composable internal fun LoadMoreMessagesRow( loading: Boolean, enabled: Boolean = true, onClick: () -&gt; Unit, )</ID>
     <ID>FunctionNaming:ChatTimeline.kt$@OptIn(ExperimentalFoundationApi::class) @Composable internal fun TerminalAssistantBlock( message: ChatMessage, onContextRequest: (ChatMessage) -&gt; Unit = {}, )</ID>
@@ -282,7 +249,6 @@
     <ID>FunctionNaming:ChatTimelineComponents.kt$@OptIn(ExperimentalFoundationApi::class) @Composable fun AssistantMessageCard( message: ChatMessage, onCopyRequest: (ChatMessage) -&gt; Unit = {}, onContextRequest: (ChatMessage) -&gt; Unit = {}, menuActions: MessageMenuActions? = null, /** True only for the last text part of a completed turn: renders the * weak model/duration/copy meta line under the text. */ showTurnMeta: Boolean = false, /** Current session model name for the meta line; blank hides it. */ modelName: String? = null, /** Merged consecutive-thinking parts (one stripe segment each in the * expanded body); null falls back to the single [ChatMessage.thinking]. */ thinkingParts: List&lt;String&gt;? = null, /** Bright/active thinking rendering while any part streams; callers * with a merged group pass `parts.any { streaming }` via the merged * message's streaming flag (default derivation here). */ thinkingActive: Boolean = message.streaming, )</ID>
     <ID>FunctionNaming:ChatTimelineComponents.kt$@OptIn(ExperimentalFoundationApi::class) @Composable fun UserMessageBubble( message: ChatMessage, onContextRequest: (ChatMessage) -&gt; Unit = {}, menuActions: MessageMenuActions? = null, )</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@Composable @OptIn(ExperimentalLayoutApi::class) private fun TodoBodyView( presentation: ToolPresentation, color: Color, dialogTitle: String, )</ID>
-    <ID>FunctionNaming:ChatToolCards.kt$@Composable @Suppress("LongParameterList", "FunctionNaming") internal fun OutputBlockSlot( modifier: Modifier = Modifier, followTail: Boolean = false, initialScrollToBottom: Boolean = false, nestedScrollGate: Boolean = true, containerFill: Color? = null, forceViewer: Boolean = false, viewerContentDescription: String? = null, onViewerClick: (() -&gt; Unit)? = null, truncated: Boolean = false, softFollow: Boolean = false, previewOnly: Boolean = false, onPreviewClick: (() -&gt; Unit)? = null, stateKey: Any? = null, content: @Composable () -&gt; Unit, )</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@Composable fun ApprovalArgsPreview( toolName: String, args: String, label: String, copyDescription: String, modifier: Modifier = Modifier, )</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@Composable fun ChevronGlyph(expanded: Boolean, modifier: Modifier = Modifier)</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@Composable fun TodoStatusIcon(status: String, modifier: Modifier = Modifier)</ID>
@@ -297,14 +263,11 @@
     <ID>FunctionNaming:ChatToolCards.kt$@Composable internal fun TerminalBashLine(bash: ChatTimelineItem.BashResult)</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@Composable internal fun TerminalToolLine(tool: ToolRun)</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@Composable internal fun TextBlockBody( text: String, color: Color, modifier: Modifier = Modifier, style: TextStyle = AragentMono.label, markdown: Boolean = false, fontStyle: FontStyle = FontStyle.Normal, followTail: Boolean = false, initialScrollToBottom: Boolean = false, viewerContentDescription: String? = null, onViewerClick: (() -&gt; Unit)? = null, softFollow: Boolean = false, previewOnly: Boolean = false, onPreviewClick: (() -&gt; Unit)? = null, stateKey: Any? = null, )</ID>
-    <ID>FunctionNaming:ChatToolCards.kt$@Composable internal fun TimePill( label: String, modifier: Modifier = Modifier, )</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@Composable private fun BashContextBadge(excluded: Boolean)</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@Composable private fun DiffLinesView( lines: List&lt;DiffLine&gt;, modifier: Modifier = Modifier, foldContext: Boolean = true, gapExpanded: Map&lt;Int, Int&gt; = emptyMap(), onGapExpanded: ((Int) -&gt; Unit)? = null, softWrap: Boolean = true, lineNumbers: List&lt;String?&gt;? = null, )</ID>
-    <ID>FunctionNaming:ChatToolCards.kt$@Composable private fun FullTextDialog( title: String, text: String, markdown: Boolean, multiFile: Boolean = false, onDismiss: () -&gt; Unit, )</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@Composable private fun GrepGroupsView( groups: List&lt;GrepFileGroup&gt;, trailer: List&lt;String&gt;, query: String?, color: Color, searchPath: String? = null, )</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@Composable private fun ToolResultImage(image: ToolImageBlock)</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@Composable private fun TruncatedFooter(label: String, onOpen: () -&gt; Unit)</ID>
-    <ID>FunctionNaming:ChatToolCards.kt$@OptIn(ExperimentalFoundationApi::class) @Composable @Suppress("LongMethod", "CyclomaticComplexMethod", "FunctionNaming", "LongParameterList") internal fun UnifiedBlockCard( borderColor: Color, expanded: Boolean, onToggle: () -&gt; Unit, title: String, modifier: Modifier = Modifier, bordered: Boolean = true, containerFill: Color? = null, bodyRailColor: Color? = null, compactHeader: Boolean = false, onLongClick: (() -&gt; Unit)? = null, headerIcon: ImageVector? = null, headerIconTint: Color = Color.Unspecified, headerSpinner: Boolean = false, titleItalic: Boolean = false, titleColor: Color = Color.Unspecified, headerExtra: @Composable RowScope.() -&gt; Unit = {}, headerExtraWeighted: Boolean = false, factsText: String? = null, factsIcon: ImageVector? = null, factsColor: Color? = null, warningBadge: Int = 0, headerExternalAction: (() -&gt; Unit)? = null, expandStateDescription: String? = null, collapsedInput: (@Composable () -&gt; Unit)? = null, expandedInput: (@Composable () -&gt; Unit)? = null, expandedOutput: (@Composable () -&gt; Unit)? = null, )</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class) @Composable fun ToolExecutionCard( tool: ToolRun, @Suppress("UNUSED_PARAMETER") showTimestamp: Boolean = true, /** Legacy turn-stop hook, retained for caller compatibility only: * the card never renders a stop button (the turn-level stop lives * in the chrome/status bar). */ @Suppress("UNUSED_PARAMETER") onStopTurn: (() -&gt; Unit)? = null, /** Legacy list-context flag, retained for caller compatibility: * every tool card now renders the flat expanded-body model (see * [UnifiedBlockCard] `flat`), inside or outside an actions list. */ @Suppress("UNUSED_PARAMETER") inList: Boolean = false, )</ID>
     <ID>FunctionNaming:ChatTurnFooter.kt$@Composable fun ChatTurnFooter( summary: ChatTurnSummary, modifier: Modifier = Modifier, )</ID>
     <ID>FunctionNaming:ChatTurnFooter.kt$@OptIn(ExperimentalLayoutApi::class) @Composable private fun TurnMetricsRow( summary: ChatTurnSummary, showDetails: Boolean = false, modifier: Modifier = Modifier, )</ID>
@@ -347,7 +310,6 @@
     <ID>FunctionNaming:StatusComponents.kt$@Composable fun NoticeBanner( text: String, onDismiss: () -&gt; Unit, modifier: Modifier = Modifier, )</ID>
     <ID>FunctionNaming:StatusComponents.kt$@Composable fun StatusPill( label: String, tone: StatusTone, modifier: Modifier = Modifier, leadingDot: Boolean = true, loading: Boolean = false, )</ID>
     <ID>FunctionNaming:Templates.kt$@Composable fun AragentCopyButton( text: String, modifier: Modifier = Modifier, variant: AragentCopyButtonVariant = AragentCopyButtonVariant.Icon, contentDescription: String? = null, copiedDescription: String? = null, enabled: Boolean = true, tint: Color? = null, contentColor: Color? = null, labelStyle: TextStyle? = null, resetDelayMs: Long = 2_000L, )</ID>
-    <ID>FunctionNaming:Templates.kt$@Composable fun FullScreenDialog( title: String, closeDescription: String, onDismiss: () -&gt; Unit, subtitle: String? = null, headerActions: @Composable RowScope.() -&gt; Unit = {}, content: @Composable ColumnScope.() -&gt; Unit, )</ID>
     <ID>FunctionNaming:Theme.kt$@Composable fun AragentTheme( themeMode: String = "system", content: @Composable () -&gt; Unit, )</ID>
     <ID>FunctionNaming:TurnDigest.kt$@Composable fun DigestToolRow( tool: ToolRun, forcedExpandedToolIds: Set&lt;String&gt;, onExpansionChange: (String, Boolean) -&gt; Unit, /** Whole-group active state (any tool in the run running): * the group stripe takes this single color for every row. */ groupRunning: Boolean, isLastInGroup: Boolean = false, modifier: Modifier = Modifier, /** Whole-group size; ≥8 rows in an expanded group render the compact * `Collapse (N)` row after the last tool. */ groupToolCount: Int = 0, onCollapseGroup: () -&gt; Unit = {}, )</ID>
     <ID>FunctionNaming:TurnDigest.kt$@Composable fun StandaloneToolCard( tool: ToolRun, forcedExpandedToolIds: Set&lt;String&gt;, onExpansionChange: (String, Boolean) -&gt; Unit, modifier: Modifier = Modifier, )</ID>
@@ -361,7 +323,6 @@
     <ID>LargeClass:SessionsViewModel.kt$SessionsViewModel : ViewModel</ID>
     <ID>LargeClass:SessionsViewModelTest.kt$SessionsViewModelTest</ID>
     <ID>LargeClass:ToolPresentationTest.kt$ToolPresentationTest</ID>
-    <ID>LongMethod:AgentChatScreen.kt$@Composable fun AgentChatScreen( viewModel: AgentChatViewModel, blockMaxHeight: Dp = AragentDimens.Default.blockMaxHeight, /** Overrides the theme's vertical-stripe palette; null keeps the * [AragentTheme] default. Future settings pass their values here. */ stripeColors: AragentStripeColors? = null, )</ID>
     <ID>LongMethod:AgentChatScreen.kt$@Composable private fun ChatContent( state: AgentChatUiState, viewModel: AgentChatViewModel, menuActions: MessageMenuActions, onOpenSidebar: () -&gt; Unit, statusBar: @Composable () -&gt; Unit, onOpenModelPicker: () -&gt; Unit = {}, onOpenSessionInfo: () -&gt; Unit = {}, otherSheetOpen: Boolean = false, )</ID>
     <ID>LongMethod:AgentChatScreen.kt$@Composable private fun PendingAttachmentStrip( attachments: List&lt;UiAttachment&gt;, onRemove: (Int) -&gt; Unit, )</ID>
     <ID>LongMethod:AgentChatScreen.kt$@Composable private fun TimelineNotice(message: ChatMessage)</ID>
@@ -425,9 +386,7 @@
     <ID>LongMethod:ChatToolCards.kt$@Composable internal fun TerminalBashLine(bash: ChatTimelineItem.BashResult)</ID>
     <ID>LongMethod:ChatToolCards.kt$@Composable internal fun TerminalToolLine(tool: ToolRun)</ID>
     <ID>LongMethod:ChatToolCards.kt$@Composable private fun DiffLinesView( lines: List&lt;DiffLine&gt;, modifier: Modifier = Modifier, foldContext: Boolean = true, gapExpanded: Map&lt;Int, Int&gt; = emptyMap(), onGapExpanded: ((Int) -&gt; Unit)? = null, softWrap: Boolean = true, lineNumbers: List&lt;String?&gt;? = null, )</ID>
-    <ID>LongMethod:ChatToolCards.kt$@Composable private fun FullTextDialog( title: String, text: String, markdown: Boolean, multiFile: Boolean = false, onDismiss: () -&gt; Unit, )</ID>
     <ID>LongMethod:ChatToolCards.kt$@Composable private fun GrepGroupsView( groups: List&lt;GrepFileGroup&gt;, trailer: List&lt;String&gt;, query: String?, color: Color, searchPath: String? = null, )</ID>
-    <ID>LongMethod:ChatToolCards.kt$@OptIn(ExperimentalFoundationApi::class) @Composable @Suppress("LongMethod", "CyclomaticComplexMethod", "FunctionNaming", "LongParameterList") internal fun UnifiedBlockCard( borderColor: Color, expanded: Boolean, onToggle: () -&gt; Unit, title: String, modifier: Modifier = Modifier, bordered: Boolean = true, containerFill: Color? = null, bodyRailColor: Color? = null, compactHeader: Boolean = false, onLongClick: (() -&gt; Unit)? = null, headerIcon: ImageVector? = null, headerIconTint: Color = Color.Unspecified, headerSpinner: Boolean = false, titleItalic: Boolean = false, titleColor: Color = Color.Unspecified, headerExtra: @Composable RowScope.() -&gt; Unit = {}, headerExtraWeighted: Boolean = false, factsText: String? = null, factsIcon: ImageVector? = null, factsColor: Color? = null, warningBadge: Int = 0, headerExternalAction: (() -&gt; Unit)? = null, expandStateDescription: String? = null, collapsedInput: (@Composable () -&gt; Unit)? = null, expandedInput: (@Composable () -&gt; Unit)? = null, expandedOutput: (@Composable () -&gt; Unit)? = null, )</ID>
     <ID>LongMethod:ChatToolCards.kt$@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class) @Composable fun ToolExecutionCard( tool: ToolRun, @Suppress("UNUSED_PARAMETER") showTimestamp: Boolean = true, /** Legacy turn-stop hook, retained for caller compatibility only: * the card never renders a stop button (the turn-level stop lives * in the chrome/status bar). */ @Suppress("UNUSED_PARAMETER") onStopTurn: (() -&gt; Unit)? = null, /** Legacy list-context flag, retained for caller compatibility: * every tool card now renders the flat expanded-body model (see * [UnifiedBlockCard] `flat`), inside or outside an actions list. */ @Suppress("UNUSED_PARAMETER") inList: Boolean = false, )</ID>
     <ID>LongMethod:ChatTurnFooter.kt$@Composable fun ChatTurnFooter( summary: ChatTurnSummary, modifier: Modifier = Modifier, )</ID>
     <ID>LongMethod:ChatTurnFooter.kt$@OptIn(ExperimentalLayoutApi::class) @Composable private fun TurnMetricsRow( summary: ChatTurnSummary, showDetails: Boolean = false, modifier: Modifier = Modifier, )</ID>
@@ -450,7 +409,6 @@
     <ID>LongMethod:RichContent.kt$@Composable fun CodeBlockCard( code: String, language: String = "", modifier: Modifier = Modifier, selectable: Boolean = true, )</ID>
     <ID>LongMethod:RichContent.kt$@Composable fun MarkdownText( text: String, modifier: Modifier = Modifier, blockLimit: Int = Int.MAX_VALUE, selectable: Boolean = true, onTruncated: (Boolean) -&gt; Unit = {}, )</ID>
     <ID>LongMethod:RichContent.kt$@Composable private fun TableBlock( table: MarkdownBlock.Table, inlineCodeBg: androidx.compose.ui.graphics.Color, inlineCodeFg: androidx.compose.ui.graphics.Color, selectable: Boolean = true, )</ID>
-    <ID>LongMethod:RichContent.kt$private fun AnnotatedString.Builder.appendInlineSegment( text: String, codeBg: androidx.compose.ui.graphics.Color, codeFg: androidx.compose.ui.graphics.Color, bold: Boolean, italic: Boolean, fontWeightAdjustment: Int = 0, )</ID>
     <ID>LongMethod:RouterScreen.kt$&lt;no name provided&gt;$override fun onCreateWindow( view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?, ): Boolean</ID>
     <ID>LongMethod:RouterScreen.kt$@Composable private fun OpenCodeKeyCard( present: Boolean, onSave: (String) -&gt; Unit, onClear: () -&gt; Unit, )</ID>
     <ID>LongMethod:RouterScreen.kt$@OptIn(ExperimentalLayoutApi::class) @Composable fun RouterScreen( state: RouterUiState, managementKey: String, onStart: () -&gt; Unit, onStop: () -&gt; Unit, onRefresh: () -&gt; Unit, onDismissError: () -&gt; Unit, onSaveOpenCodeKey: ((String) -&gt; Unit)? = null, onClearOpenCodeKey: (() -&gt; Unit)? = null, modifier: Modifier = Modifier, )</ID>
@@ -467,14 +425,8 @@
     <ID>LongMethod:TodoPresentation.kt$internal fun todoCountsOf( root: JsonValue.Obj?, bodyText: String, beforeDoneTitles: Set&lt;String&gt;, ): TodoCounts?</ID>
     <ID>LongMethod:TodoPresentation.kt$internal fun todoExpandedText( root: JsonValue.Obj?, args: Map&lt;String, JsonValue&gt;?, rawArgs: String, ): String?</ID>
     <ID>LongMethod:ToolPresentation.kt$@Suppress("LongParameterList") internal fun headerPartsPresentation( toolName: String, displayName: String, args: Map&lt;String, JsonValue&gt;?, tool: ToolRun, collapsedInput: String, targetLine: String, outputText: String, grepMatchCount: Int = 0, grepSkippedLabel: (Int) -&gt; String = { count -&gt; "$count skipped" }, readTargets: List&lt;String&gt; = emptyList(), writeFiles: List&lt;WriteFileDisplay&gt; = emptyList(), detailsRoot: JsonValue.Obj? = null, ): HeaderParts</ID>
-    <ID>LongMethod:ToolPresentation.kt$fun filesOf(value: JsonValue?): List&lt;EditFileDisplay&gt;</ID>
-    <ID>LongMethod:ToolPresentation.kt$internal fun askCardText( tool: ToolRun, questions: List&lt;AskQuestionView&gt;, detailsRoot: JsonValue.Obj?, customAnswerLabel: (String) -&gt; String = { text -&gt; "✓ Custom answer: $text" }, outputText: String = tool.output, ): String</ID>
     <ID>LongMethod:ToolPresentation.kt$internal fun buildToolPresentation( tool: ToolRun, grepSkippedLabel: (Int) -&gt; String = { count -&gt; "$count skipped" }, customAnswerLabel: (String) -&gt; String = { text -&gt; "✓ Custom answer: $text" }, factsLabels: DetailsFactsLabels = DetailsFactsLabels.Default, ): ToolPresentation</ID>
-    <ID>LongMethod:ToolPresentation.kt$internal fun editFilesOf( tool: ToolRun, args: Map&lt;String, JsonValue&gt;?, overallDiffLines: List&lt;DiffLine&gt;?, detailsRoot: JsonValue.Obj?, ): List&lt;EditFileDisplay&gt;</ID>
-    <ID>LongMethod:ToolPresentation.kt$internal fun todoCountsOf( root: JsonValue.Obj?, bodyText: String, beforeDoneTitles: Set&lt;String&gt;, ): TodoCounts?</ID>
     <ID>LongMethod:ToolPresentation.kt$private fun factsPresentation( toolName: String, args: Map&lt;String, JsonValue&gt;?, collapsedInput: String, detailsRoot: JsonValue.Obj?, ): List&lt;String&gt;</ID>
-    <ID>LongMethod:ToolPresentation.kt$private fun partialStringField(raw: String, vararg keys: String): String?</ID>
-    <ID>LongMethod:ToolPresentation.kt$private fun todoExpandedText( root: JsonValue.Obj?, args: Map&lt;String, JsonValue&gt;?, rawArgs: String, ): String?</ID>
     <ID>LongMethod:ToolPresentationTest.kt$ToolPresentationTest$@Test fun detailsFactsUseCustomLabelsNotHardcodedEnglish()</ID>
     <ID>LongMethod:ToolRendererRegistryTest.kt$ToolRendererRegistryTest$@Test fun specTableMatchesLegacyCardDispatches()</ID>
     <ID>LongMethod:TurnDigest.kt$@Composable fun DigestToolRow( tool: ToolRun, forcedExpandedToolIds: Set&lt;String&gt;, onExpansionChange: (String, Boolean) -&gt; Unit, /** Whole-group active state (any tool in the run running): * the group stripe takes this single color for every row. */ groupRunning: Boolean, isLastInGroup: Boolean = false, modifier: Modifier = Modifier, /** Whole-group size; ≥8 rows in an expanded group render the compact * `Collapse (N)` row after the last tool. */ groupToolCount: Int = 0, onCollapseGroup: () -&gt; Unit = {}, )</ID>
@@ -514,9 +466,7 @@
     <ID>LongParameterList:ChatStatusBar.kt$( status: String, active: Boolean, model: String, session: String, tokensIn: Long? = null, tokensOut: Long? = null, cacheRead: Long? = null, cacheWrite: Long? = null, onModelClick: (() -&gt; Unit)? = null, onSessionInfoClick: (() -&gt; Unit)? = null, modifier: Modifier = Modifier, trailing: @Composable () -&gt; Unit = {}, statusKind: ChatStatusKind = if (active) ChatStatusKind.Working else ChatStatusKind.Ready, workspace: String = "", contextPercent: Int? = null, contextUsedTokens: Long? = null, )</ID>
     <ID>LongParameterList:ChatTimelineComponents.kt$( expanded: Boolean, message: ChatMessage, menuActions: MessageMenuActions?, onDismiss: () -&gt; Unit, onCopy: () -&gt; Unit, onSelectFragment: () -&gt; Unit, )</ID>
     <ID>LongParameterList:ChatTimelineComponents.kt$( message: ChatMessage, onCopyRequest: (ChatMessage) -&gt; Unit = {}, onContextRequest: (ChatMessage) -&gt; Unit = {}, menuActions: MessageMenuActions? = null, /** True only for the last text part of a completed turn: renders the * weak model/duration/copy meta line under the text. */ showTurnMeta: Boolean = false, /** Current session model name for the meta line; blank hides it. */ modelName: String? = null, /** Merged consecutive-thinking parts (one stripe segment each in the * expanded body); null falls back to the single [ChatMessage.thinking]. */ thinkingParts: List&lt;String&gt;? = null, /** Bright/active thinking rendering while any part streams; callers * with a merged group pass `parts.any { streaming }` via the merged * message's streaming flag (default derivation here). */ thinkingActive: Boolean = message.streaming, )</ID>
-    <ID>LongParameterList:ChatToolCards.kt$( borderColor: Color, expanded: Boolean, onToggle: () -&gt; Unit, title: String, modifier: Modifier = Modifier, bordered: Boolean = true, containerFill: Color? = null, bodyRailColor: Color? = null, compactHeader: Boolean = false, onLongClick: (() -&gt; Unit)? = null, headerIcon: ImageVector? = null, headerIconTint: Color = Color.Unspecified, headerSpinner: Boolean = false, titleItalic: Boolean = false, titleColor: Color = Color.Unspecified, headerExtra: @Composable RowScope.() -&gt; Unit = {}, headerExtraWeighted: Boolean = false, factsText: String? = null, factsIcon: ImageVector? = null, factsColor: Color? = null, warningBadge: Int = 0, headerExternalAction: (() -&gt; Unit)? = null, expandStateDescription: String? = null, collapsedInput: (@Composable () -&gt; Unit)? = null, expandedInput: (@Composable () -&gt; Unit)? = null, expandedOutput: (@Composable () -&gt; Unit)? = null, )</ID>
     <ID>LongParameterList:ChatToolCards.kt$( lines: List&lt;DiffLine&gt;, modifier: Modifier = Modifier, foldContext: Boolean = true, gapExpanded: Map&lt;Int, Int&gt; = emptyMap(), onGapExpanded: ((Int) -&gt; Unit)? = null, softWrap: Boolean = true, lineNumbers: List&lt;String?&gt;? = null, )</ID>
-    <ID>LongParameterList:ChatToolCards.kt$( modifier: Modifier = Modifier, followTail: Boolean = false, initialScrollToBottom: Boolean = false, nestedScrollGate: Boolean = true, containerFill: Color? = null, forceViewer: Boolean = false, viewerContentDescription: String? = null, onViewerClick: (() -&gt; Unit)? = null, truncated: Boolean = false, softFollow: Boolean = false, previewOnly: Boolean = false, onPreviewClick: (() -&gt; Unit)? = null, stateKey: Any? = null, content: @Composable () -&gt; Unit, )</ID>
     <ID>LongParameterList:ChatToolCards.kt$( text: String, color: Color, modifier: Modifier = Modifier, style: TextStyle = AragentMono.label, markdown: Boolean = false, fontStyle: FontStyle = FontStyle.Normal, followTail: Boolean = false, initialScrollToBottom: Boolean = false, viewerContentDescription: String? = null, onViewerClick: (() -&gt; Unit)? = null, softFollow: Boolean = false, previewOnly: Boolean = false, onPreviewClick: (() -&gt; Unit)? = null, stateKey: Any? = null, )</ID>
     <ID>LongParameterList:ChatToolCardsTurnDigestTest.kt$ChatToolCardsTurnDigestTest$( id: String = "t1", name: String, args: String = "{}", output: String = "", running: Boolean = false, isError: Boolean = false, detailsJson: String = "", errorCode: String = "", startedAt: Long? = null, finishedAt: Long? = null, durationMs: Long? = null, )</ID>
     <ID>LongParameterList:ChatTurnFooterMetricsTest.kt$ChatTurnFooterMetricsTest$( cacheRead: Long? = null, tokensIn: Long? = 100L, tokensOut: Long? = 50L, requestDurationMs: Long? = null, cacheWrite: Long? = null, hasAssistant: Boolean = true, )</ID>
@@ -534,7 +484,6 @@
     <ID>LongParameterList:ProjectsScreen.kt$( state: ProjectUiState, activeWorkspace: File?, onImport: (Uri, String) -&gt; Unit, onCreateWorkspace: (String) -&gt; Unit, onOpenLocalPath: (String) -&gt; Unit, onSelect: (File) -&gt; Unit, onOpenFile: (String) -&gt; Unit, onClearPreview: () -&gt; Unit, onExport: (Uri) -&gt; Unit, onRefresh: () -&gt; Unit, onOpenChat: () -&gt; Unit, onDismissError: () -&gt; Unit, onDismissStatus: () -&gt; Unit, onAskAboutPath: (String) -&gt; Unit = {}, modifier: Modifier = Modifier, )</ID>
     <ID>LongParameterList:PrototypeLogicTest.kt$PrototypeLogicTest$( id: String, name: String, args: String = "{}", output: String = "ok", running: Boolean = false, isError: Boolean = false, errorCode: String = "", startedAt: Long? = null, finishedAt: Long? = null, durationMs: Long? = null, )</ID>
     <ID>LongParameterList:RichContent.kt$( cells: List&lt;String&gt;, widths: List&lt;Dp&gt;, isHeader: Boolean, borderColor: androidx.compose.ui.graphics.Color, headerColor: androidx.compose.ui.graphics.Color, inlineCodeBg: androidx.compose.ui.graphics.Color, inlineCodeFg: androidx.compose.ui.graphics.Color, )</ID>
-    <ID>LongParameterList:RichContent.kt$( text: String, codeBg: androidx.compose.ui.graphics.Color, codeFg: androidx.compose.ui.graphics.Color, bold: Boolean, italic: Boolean, fontWeightAdjustment: Int = 0, )</ID>
     <ID>LongParameterList:RouterConfigs.kt$RouterConfigs$( stateDir: File, apiKey: String, managementSecret: String, port: Int, openCodeKey: String? = null, fallbackDns: List&lt;String&gt; = emptyList(), )</ID>
     <ID>LongParameterList:RouterScreen.kt$( panelUrl: String, expectedPort: Int, managementKey: String, panelReloadTick: Int = 0, appDark: Boolean, onProgress: (Int) -&gt; Unit, onStarted: () -&gt; Unit, onCanGoBackChange: (Boolean) -&gt; Unit, onWebViewCreated: (WebView?) -&gt; Unit, onFailure: (RouterPanelFailure) -&gt; Unit, modifier: Modifier = Modifier, )</ID>
     <ID>LongParameterList:RouterScreen.kt$( panelUrl: String, expectedPort: Int, managementKey: String, routerRunning: Boolean, routerBusy: Boolean, appDark: Boolean, onWebViewCreated: (WebView?) -&gt; Unit, onCanGoBackChange: (Boolean) -&gt; Unit, onFailure: (RouterPanelFailure) -&gt; Unit, modifier: Modifier = Modifier, )</ID>
@@ -543,11 +492,9 @@
     <ID>LongParameterList:SessionsScreen.kt$( state: SessionsUiState, onNewSession: () -&gt; Unit, onSwitchSession: (String) -&gt; Unit, onSetModel: (String, String) -&gt; Unit, onBranch: (String) -&gt; Unit, onRefresh: () -&gt; Unit, onLoadModels: () -&gt; Unit, onSelectSession: (String) -&gt; Unit, onResumeSelected: () -&gt; Unit, onForkSelected: () -&gt; Unit, onOpenChat: () -&gt; Unit, onDismissError: () -&gt; Unit, onDismissStatus: () -&gt; Unit, onRenameSession: (String) -&gt; Unit = {}, onDeleteSession: (String) -&gt; Unit = {}, onExportHtml: () -&gt; Unit = {}, onCompactSession: () -&gt; Unit = {}, onHandoff: (String?) -&gt; Unit = {}, onToggleWorkspaceFilter: (Boolean) -&gt; Unit = {}, onSearchQueryChange: (String) -&gt; Unit = {}, onTogglePin: (String) -&gt; Unit = {}, onMoveSession: (String) -&gt; Unit = {}, onExportZip: (suspend (File) -&gt; Unit) -&gt; Unit = {}, modifier: Modifier = Modifier, )</ID>
     <ID>LongParameterList:StatusComponents.kt$( icon: ImageVector, title: String, subtitle: String, modifier: Modifier = Modifier, actionLabel: String? = null, onAction: (() -&gt; Unit)? = null, content: (@Composable ColumnScope.() -&gt; Unit)? = null, )</ID>
     <ID>LongParameterList:Templates.kt$( text: String, modifier: Modifier = Modifier, variant: AragentCopyButtonVariant = AragentCopyButtonVariant.Icon, contentDescription: String? = null, copiedDescription: String? = null, enabled: Boolean = true, tint: Color? = null, contentColor: Color? = null, labelStyle: TextStyle? = null, resetDelayMs: Long = 2_000L, )</ID>
-    <ID>LongParameterList:Templates.kt$( title: String, closeDescription: String, onDismiss: () -&gt; Unit, subtitle: String? = null, headerActions: @Composable RowScope.() -&gt; Unit = {}, content: @Composable ColumnScope.() -&gt; Unit, )</ID>
     <ID>LongParameterList:TimelineProjector.kt$( callId: String, knownName: String?, knownArgs: String, ok: Boolean, truncated: Boolean, text: String, errorCode: String, detailsJson: String, editContextBefore: String, editContextAfter: String, ts: Long?, fallbackTs: Long, durationMs: Long? = null, )</ID>
     <ID>LongParameterList:TimelineProjector.kt$TimelineProjector$( status: String, errorCode: String?, errorMessage: String?, reason: String?, id: String, createdAt: Long? = null, )</ID>
     <ID>LongParameterList:ToolCardQaTest.kt$ToolCardQaTest$( name: String, args: String, output: String = "", running: Boolean = false, detailsJson: String = "", isError: Boolean = false, )</ID>
-    <ID>LongParameterList:ToolPresentation.kt$( toolName: String, displayName: String, args: Map&lt;String, JsonValue&gt;?, tool: ToolRun, collapsedInput: String, targetLine: String, outputText: String, grepMatchCount: Int = 0, grepSkippedLabel: (Int) -&gt; String = { count -&gt; "$count skipped" }, readTargets: List&lt;String&gt; = emptyList(), writeFiles: List&lt;WriteFileDisplay&gt; = emptyList(), detailsRoot: JsonValue.Obj? = null, readLineCount: Int? = null, )</ID>
     <ID>LongParameterList:TurnDigest.kt$( activeColor: Color, idleColor: Color, active: Boolean, extendTop: Boolean, extendBottom: Boolean, roundTop: Boolean, roundBottom: Boolean, )</ID>
     <ID>LongParameterList:TurnDigest.kt$( tool: ToolRun, forcedExpandedToolIds: Set&lt;String&gt;, onExpansionChange: (String, Boolean) -&gt; Unit, /** Whole-group active state (any tool in the run running): * the group stripe takes this single color for every row. */ groupRunning: Boolean, isLastInGroup: Boolean = false, modifier: Modifier = Modifier, /** Whole-group size; ≥8 rows in an expanded group render the compact * `Collapse (N)` row after the last tool. */ groupToolCount: Int = 0, onCollapseGroup: () -&gt; Unit = {}, )</ID>
     <ID>LongParameterList:WorkspaceSafRepository.kt$ExportSwap$( hasExisting: Boolean, name: String, stagingName: String, renameExisting: (String) -&gt; Boolean, renameTemp: (String) -&gt; Boolean, restoreExisting: (String) -&gt; Boolean, )</ID>
@@ -567,7 +514,6 @@
     <ID>LoopWithTooManyJumpStatements:TimelineProjector.kt$for</ID>
     <ID>LoopWithTooManyJumpStatements:TodoPresentation.kt$for</ID>
     <ID>LoopWithTooManyJumpStatements:ToolPresentation.kt$for</ID>
-    <ID>LoopWithTooManyJumpStatements:ToolPresentation.kt$while</ID>
     <ID>LoopWithTooManyJumpStatements:WorkspaceFileIndex.kt$WorkspaceFileIndex$for</ID>
     <ID>MagicNumber:AgentChatScreen.kt$0.55f</ID>
     <ID>MagicNumber:AgentChatScreen.kt$0.85f</ID>
@@ -1103,118 +1049,7 @@
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$9.87f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$9.99f</ID>
     <ID>MagicNumber:AragentJni.kt$AragentJni$493</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF000000</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF005F00</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF005F5F</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF005F87</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF060606</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF0B0B0B</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF0C2A45</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF0E2B2B</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF101010</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF121212</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF123F12</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF16231A</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF171717</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF17263C</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF1A1A1A</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF1C1C1C</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF1C1C1E</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF1D1D1D</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF1E4E6B</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF242424</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF2A2D33</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF2E1240</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF2E2708</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF2E2E2E</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF2E7D32</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF2F5E8F</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF322F35</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF34618C</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF381E72</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF3A2A00</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF3B6FD8</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF3F6262</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF3F6B3F</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF411010</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF46597A</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF4A4458</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF4A5059</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF4F378B</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF4F4F4F</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF4FD1D1</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF547DA7</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF5A5F66</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF5C3F72</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF5F5F87</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF5F6673</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF601410</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF633B48</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF665D96</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF666666</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF6B4D86</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF6BB4FF</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF6FD0D0</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF737373</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF767676</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF7A4F7A</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF7A5A0F</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF7AA2F7</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF7D5260</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF808080</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF89D281</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF8A6500</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF8A8A8A</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF8AB4F8</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF8C1D18</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF8C3B3B</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF9A5B00</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF9CDCFE</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF9E9EC6</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFF9ECFC8</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFA3A3A3</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFA6A6A6</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFA8A8A8</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFA9BEDF</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFAA5555</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFB0B0B0</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFB3261E</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFB3B3B3</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFB6F0AE</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFC2DAFF</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFC8C8C8</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFCCC2DC</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFCFE6E2</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFD0BCFF</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFD787AF</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFDCE8F6</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFDCEFDC</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFDDE4EA</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFE0E0E0</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFE4C00F</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFE5C1FF</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFE6E0E9</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFE8E8E8</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFE8E8EE</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFE8E8F0</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFEADDFF</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFECEEF2</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFEDE0F7</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFEFB8C8</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFF2B8B5</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFF2F2F2</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFF2F4F6</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFF7E6E6</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFF7ECC8</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFF8F8F8</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFF9DEDC</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFFC3A4B</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFFEBC38</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFFFD8E4</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFFFE58A</ID>
-    <ID>MagicNumber:AragentTheme.kt$0xFFFFFFFF</ID>
     <ID>MagicNumber:AragentTheme.kt$100</ID>
-    <ID>MagicNumber:AragentTheme.kt$31</ID>
     <ID>MagicNumber:AragentTheme.kt$900</ID>
     <ID>MagicNumber:BaselineProfileGenerator.kt$BaselineProfileGenerator$10_000</ID>
     <ID>MagicNumber:BaselineProfileGenerator.kt$BaselineProfileGenerator$2_000</ID>
@@ -1261,7 +1096,6 @@
     <ID>MagicNumber:ChatSheets.kt$90</ID>
     <ID>MagicNumber:ChatStateReducer.kt$0xDC00</ID>
     <ID>MagicNumber:ChatStateReducer.kt$0xDFFF</ID>
-    <ID>MagicNumber:ChatTimelineComponents.kt$0.85f</ID>
     <ID>MagicNumber:ChatTimelineComponents.kt$6</ID>
     <ID>MagicNumber:ChatToolCards.kt$0.15f</ID>
     <ID>MagicNumber:ChatToolCards.kt$0.3f</ID>
@@ -1269,7 +1103,6 @@
     <ID>MagicNumber:ChatToolCards.kt$0.55f</ID>
     <ID>MagicNumber:ChatToolCards.kt$0.65f</ID>
     <ID>MagicNumber:ChatToolCards.kt$0.85f</ID>
-    <ID>MagicNumber:ChatToolCards.kt$1_000</ID>
     <ID>MagicNumber:ChatTurnFooter.kt$1.2f</ID>
     <ID>MagicNumber:ChatTurnFooter.kt$1000.0</ID>
     <ID>MagicNumber:ChatTurnFooter.kt$100L</ID>
@@ -1350,18 +1183,9 @@
     <ID>MagicNumber:TodoPresentation.kt$200</ID>
     <ID>MagicNumber:TodoPresentation.kt$240</ID>
     <ID>MagicNumber:TodoPresentation.kt$3</ID>
-    <ID>MagicNumber:ToolPresentation.kt$0.6</ID>
-    <ID>MagicNumber:ToolPresentation.kt$0xDC00</ID>
-    <ID>MagicNumber:ToolPresentation.kt$0xDFFF</ID>
-    <ID>MagicNumber:ToolPresentation.kt$120</ID>
-    <ID>MagicNumber:ToolPresentation.kt$16</ID>
     <ID>MagicNumber:ToolPresentation.kt$20</ID>
     <ID>MagicNumber:ToolPresentation.kt$200</ID>
-    <ID>MagicNumber:ToolPresentation.kt$240</ID>
     <ID>MagicNumber:ToolPresentation.kt$3</ID>
-    <ID>MagicNumber:ToolPresentation.kt$4</ID>
-    <ID>MagicNumber:ToolPresentation.kt$6</ID>
-    <ID>MagicNumber:ToolPresentation.kt$60</ID>
     <ID>MagicNumber:TurnDigest.kt$180f</ID>
     <ID>MagicNumber:TurnDigest.kt$90f</ID>
     <ID>MagicNumber:WorkspaceCopy.kt$WorkspaceCopy$1024</ID>
@@ -1373,7 +1197,6 @@
     <ID>MatchingDeclarationName:AppNavHost.kt$Route</ID>
     <ID>MatchingDeclarationName:ChatStatusBar.kt$ChatStatusKind</ID>
     <ID>MatchingDeclarationName:DetailsFacts.kt$DetailsFactsLabels</ID>
-    <ID>MatchingDeclarationName:MarkdownParser.kt$MarkdownBlock</ID>
     <ID>MatchingDeclarationName:SessionTreeModels.kt$SessionTreeEntry</ID>
     <ID>MaxLineLength:AgentChatScreen.kt$.</ID>
     <ID>MaxLineLength:AgentChatScreen.kt$if (toolId in expandedDigestKeys) expandedDigestKeys else expandedDigestKeys + toolId</ID>
@@ -1382,10 +1205,7 @@
     <ID>MaxLineLength:AgentChatScreen.kt$modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs).fillMaxWidth()</ID>
     <ID>MaxLineLength:AgentChatScreen.kt$text = if (item.blocker.isNotBlank()) "${item.content} — ${item.blocker}" else item.content</ID>
     <ID>MaxLineLength:AgentChatScreen.kt$val</ID>
-    <ID>MaxLineLength:AgentChatScreen.kt$val toggleDescription = stringResource(if (listExpanded) R.string.chat_todo_collapse else R.string.chat_todo_expand)</ID>
     <ID>MaxLineLength:AgentChatViewModel.kt$AgentChatViewModel$"${responseError(response)} (some attachments could not be restored: limit $MAX_PENDING_ATTACHMENTS)"</ID>
-    <ID>MaxLineLength:AgentChatViewModel.kt$AgentChatViewModel$Log.e(TAG, "turn.finished failed status=$status error=${errorMessage.orEmpty()} reason=${reason.orEmpty()}")</ID>
-    <ID>MaxLineLength:AgentChatViewModel.kt$AgentChatViewModel$Log.w(TAG, "poll: bridge overflow left stale running; session.status confirms no running turn")</ID>
     <ID>MaxLineLength:AgentChatViewModel.kt$AgentChatViewModel$_state.update { it.copy(approval = null, pendingApprovals = emptyList(), approvalReceipt = null, approvalSubmitting = false, ask = null, askSubmitting = false) }</ID>
     <ID>MaxLineLength:AgentChatViewModel.kt$AgentChatViewModel$error</ID>
     <ID>MaxLineLength:AgentChatViewModel.kt$AgentChatViewModel$val headRemoved = remainingApprovals.firstOrNull()?.requestId != effectiveApprovals.firstOrNull()?.requestId</ID>
@@ -1426,7 +1246,6 @@
     <ID>MaxLineLength:ChatTimelineComponents.kt$contentDescription = stringResource(if (textExpanded) R.string.tool_show_less else R.string.chat_expand_more)</ID>
     <ID>MaxLineLength:ChatTimelineComponents.kt$imageVector = if (textExpanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore</ID>
     <ID>MaxLineLength:ChatTimelineComponents.kt$val</ID>
-    <ID>MaxLineLength:ChatToolCards.kt$"abandoned" -&gt; AragentIcons.Outlined.CheckBoxOutline to colors.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)</ID>
     <ID>MaxLineLength:ChatToolCards.kt$CodeBlockCard(code = stripSnapshotHeaderF(tool.output, tool.argsSummary), language = "output")</ID>
     <ID>MaxLineLength:ChatToolCards.kt$DiffLinesView(lines = lines, foldContext = false, softWrap = false, lineNumbers = lineNumbers)</ID>
     <ID>MaxLineLength:ChatToolCards.kt$grepSkippedLabel = { count -&gt; resources.getQuantityString(R.plurals.tool_grep_skipped_count, count, count) }</ID>
@@ -1434,12 +1253,9 @@
     <ID>MaxLineLength:ChatToolCards.kt$label = stringResource(R.string.tool_truncated_earlier_lines, allLines.size - TOOL_INLINE_LINE_CAP, TOOL_INLINE_LINE_CAP, allLines.size)</ID>
     <ID>MaxLineLength:ChatToolCards.kt$modifier = Modifier.fillMaxWidth().padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm)</ID>
     <ID>MaxLineLength:ChatToolCardsTurnDigestTest.kt$ChatToolCardsTurnDigestTest$val nested = """{"xdev":{"inner":{"action":"apply","sourceToolName":"ast_edit","sourceResultDetails":{"applied":["a.kt","b.kt"],"failed":["c.kt: stale"]}}}}"""</ID>
-    <ID>MaxLineLength:ChatUiMachinesTest.kt$ChatUiMachinesTest$assertEquals("2 actions", turnDigestHeaderText(noFiles, actionsLabel = "2 actions", filesChangedLabel = null, expanded = true))</ID>
     <ID>MaxLineLength:ChatUiMachinesTest.kt$ChatUiMachinesTest$detailsJson</ID>
     <ID>MaxLineLength:ChatUiMachinesTest.kt$ChatUiMachinesTest$detailsJson = """{"files":["src/A.kt","src/B.kt"],"diff":"src/A.kt\n-1|old\n+1|new\n\nsrc/B.kt\n-2|gone\n+2|fresh\n+3|extra"}"""</ID>
     <ID>MaxLineLength:ChatUiMachinesTest.kt$ChatUiMachinesTest$detailsJson = """{"perFileResults":[{"path":"src/A.kt","diff":"-1|old\n+1|new\n+2|newer"},{"path":"src/B.kt","insertions":3,"deletions":1}]}"""</ID>
-    <ID>MaxLineLength:ChatUiMachinesTest.kt$ChatUiMachinesTest$turnDigestHeaderText(live, actionsLabel = "3 actions", filesChangedLabel = "1 file changed", expanded = false)</ID>
-    <ID>MaxLineLength:ChatUiMachinesTest.kt$ChatUiMachinesTest$turnDigestHeaderText(withFiles, actionsLabel = "2 actions", filesChangedLabel = "1 file changed", expanded = true)</ID>
     <ID>MaxLineLength:ChatViewModel.kt$ChatViewModel$item.tool.copy(output = output, running = false, isError = isError, finishedAt = System.currentTimeMillis())</ID>
     <ID>MaxLineLength:Components.kt$CircularProgressIndicator(modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd), strokeWidth = 2.dp)</ID>
     <ID>MaxLineLength:DetailsFacts.kt$if</ID>
@@ -1474,7 +1290,6 @@
     <ID>MaxLineLength:RichContent.kt$.</ID>
     <ID>MaxLineLength:RichContent.kt$fontWeight = if (isHeader) normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment) else null</ID>
     <ID>MaxLineLength:RichContent.kt$modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs)</ID>
-    <ID>MaxLineLength:RichContent.kt$text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, fontWeightAdjustment)</ID>
     <ID>MaxLineLength:RouterConfigsTest.kt$RouterConfigsTest$"""{"stateDir":"/data/local/tmp/agent-router-test-state","port":8299,"config":{"host":"127.0.0.1","port":8299,"api-keys":["test-api-key"],"request-retry":0,"logging-to-file":true,"logs-max-total-size-mb":5,"remote-management":{"secret-key":"test-management","allow-remote":false,"disable-auto-update-panel":true}},"openCodeKey":"test-opencode-key"}"""</ID>
     <ID>MaxLineLength:RouterConfigsTest.kt$RouterConfigsTest$"""{"stateDir":"/data/user/0/dev.aragent/files/router","port":8199,"config":{"host":"127.0.0.1","port":8199,"api-keys":["api-key"],"request-retry":0,"logging-to-file":true,"logs-max-total-size-mb":5,"remote-management":{"secret-key":"management-secret","allow-remote":false,"disable-auto-update-panel":true}}}"""</ID>
     <ID>MaxLineLength:RouterConfigsTest.kt$RouterConfigsTest$"""{"stateDir":"/data/user/0/dev.aragent/files/router","port":8199,"fallbackDNS":["1.1.1.1","8.8.8.8"],"config":{"host":"127.0.0.1","port":8199,"api-keys":["api-key"],"request-retry":0,"logging-to-file":true,"logs-max-total-size-mb":5,"remote-management":{"secret-key":"management-secret","allow-remote":false,"disable-auto-update-panel":true}}}"""</ID>
@@ -1505,17 +1320,10 @@
     <ID>MaxLineLength:TodoPresentation.kt$lines += if (task.blocker != null) "$branch $glyph ${task.content} — ${task.blocker}" else "$branch $glyph ${task.content}"</ID>
     <ID>MaxLineLength:TodoPresentation.kt$val content = (task.entries["content"] as? JsonValue.Str)?.value?.takeIf { it.isNotBlank() } ?: return@mapNotNull null</ID>
     <ID>MaxLineLength:ToolCardQaTest.kt$ToolCardQaTest$assertEquals("hello\n Note: x\nworld", stripOutputNoise("\nok\nNote: interpreted as 2 paths\nhello\n Note: x\nworld\n"))</ID>
-    <ID>MaxLineLength:ToolPresentation.kt$(AST_EDIT_SECTION_HEADER_REGEX.matches(trimmed) || (!trimmed.startsWith("+") &amp;&amp; !trimmed.startsWith("-")))</ID>
     <ID>MaxLineLength:ToolPresentation.kt$*</ID>
     <ID>MaxLineLength:ToolPresentation.kt$.</ID>
     <ID>MaxLineLength:ToolPresentation.kt$?:</ID>
-    <ID>MaxLineLength:ToolPresentation.kt$grepSkippedCount(outputText).takeIf { it &gt; 0 }?.let { HeaderToken(grepSkippedLabel(it), HeaderTokenKind.Meta) }</ID>
-    <ID>MaxLineLength:ToolPresentation.kt$if</ID>
-    <ID>MaxLineLength:ToolPresentation.kt$lines += if (task.blocker != null) "$branch $glyph ${task.content} — ${task.blocker}" else "$branch $glyph ${task.content}"</ID>
     <ID>MaxLineLength:ToolPresentation.kt$listOf("oldText", "old_string", "old_text", "old", "oldStr", "newText", "new_string", "new_text", "new", "newStr")</ID>
-    <ID>MaxLineLength:ToolPresentation.kt$paths.firstOrNull { path -&gt; trimmed == path || trimmed.startsWith("$path ") || trimmed.startsWith("$path:") }</ID>
-    <ID>MaxLineLength:ToolPresentation.kt$sections += EditFileDisplay(path = path, stats = diffStatsOf(currentLines), diffLines = currentLines.toList())</ID>
-    <ID>MaxLineLength:ToolPresentation.kt$val content = (task.entries["content"] as? JsonValue.Str)?.value?.takeIf { it.isNotBlank() } ?: return@mapNotNull null</ID>
     <ID>MaxLineLength:ToolPresentation.kt$val count = splitVerbatimLines(outputText).count { it.isNotBlank() &amp;&amp; it.trim() != "No files found matching pattern" }</ID>
     <ID>MaxLineLength:ToolPresentation.kt$val number = if (pipe &gt; 1) line.substring(1, pipe).trim().takeIf { it.isNotEmpty() &amp;&amp; it.all(Char::isDigit) } else null</ID>
     <ID>MaxLineLength:ToolPresentation.kt$val pipe = if (line.isNotEmpty() &amp;&amp; (line[0] == '+' || line[0] == '-' || line[0] == ' ')) line.indexOf('|', 1) else -1</ID>
@@ -1560,13 +1368,7 @@
     <ID>NestedBlockDepth:TodoPresentation.kt$internal fun todoCountsOf( root: JsonValue.Obj?, bodyText: String, beforeDoneTitles: Set&lt;String&gt;, ): TodoCounts?</ID>
     <ID>NestedBlockDepth:TodoPresentation.kt$internal fun todoExpandedText( root: JsonValue.Obj?, args: Map&lt;String, JsonValue&gt;?, rawArgs: String, ): String?</ID>
     <ID>NestedBlockDepth:TodoPresentation.kt$private fun todoJustCompletedTitles( tool: ToolRun, args: Map&lt;String, JsonValue&gt;?, detailsRoot: JsonValue.Obj?, ): Set&lt;String&gt;</ID>
-    <ID>NestedBlockDepth:ToolPresentation.kt$internal fun editFilesOf( tool: ToolRun, args: Map&lt;String, JsonValue&gt;?, overallDiffLines: List&lt;DiffLine&gt;?, detailsRoot: JsonValue.Obj?, ): List&lt;EditFileDisplay&gt;</ID>
-    <ID>NestedBlockDepth:ToolPresentation.kt$internal fun todoCountsOf( root: JsonValue.Obj?, bodyText: String, beforeDoneTitles: Set&lt;String&gt;, ): TodoCounts?</ID>
-    <ID>NestedBlockDepth:ToolPresentation.kt$private fun partialStringField(raw: String, vararg keys: String): String?</ID>
     <ID>NestedBlockDepth:ToolPresentation.kt$private fun pathFromPatch(raw: String): String?</ID>
-    <ID>NestedBlockDepth:ToolPresentation.kt$private fun readTargetRangesOf(obj: JsonValue.Obj): List&lt;IntRange&gt;</ID>
-    <ID>NestedBlockDepth:ToolPresentation.kt$private fun todoExpandedText( root: JsonValue.Obj?, args: Map&lt;String, JsonValue&gt;?, rawArgs: String, ): String?</ID>
-    <ID>NestedBlockDepth:ToolPresentation.kt$private fun todoJustCompletedTitles( tool: ToolRun, args: Map&lt;String, JsonValue&gt;?, detailsRoot: JsonValue.Obj?, ): Set&lt;String&gt;</ID>
     <ID>NestedBlockDepth:WorkspaceSafRepository.kt$WorkspaceSafRepository$private fun copyDirectory( source: DocumentFile, destination: File, depth: Int, budget: WorkspaceCopy.Budget, counters: Counters, )</ID>
     <ID>ReturnCount:AgentChatViewModel.kt$AgentChatViewModel$fun cancelTurn()</ID>
     <ID>ReturnCount:AgentChatViewModel.kt$AgentChatViewModel$fun restoreDestination(destination: AppDestination)</ID>
@@ -1654,49 +1456,20 @@
     <ID>ReturnCount:TodoPresentation.kt$internal fun todoLineState(line: String, beforeDoneTitles: Set&lt;String&gt;): TodoLineState</ID>
     <ID>ReturnCount:TodoPresentation.kt$private fun structuredTodoText(root: JsonValue.Obj?): String?</ID>
     <ID>ReturnCount:TodoPresentation.kt$private fun todoCompletedGlyph(line: String): Boolean</ID>
-    <ID>ReturnCount:ToolPresentation.kt$fun structuredAnswerText(answer: JsonValue.Obj): String?</ID>
-    <ID>ReturnCount:ToolPresentation.kt$internal fun String.withoutWorkspaceRoot(root: String): String</ID>
-    <ID>ReturnCount:ToolPresentation.kt$internal fun askAnswersOf( tool: ToolRun, customAnswerLabel: (String) -&gt; String, detailsRoot: JsonValue.Obj?, ): List&lt;String&gt;</ID>
-    <ID>ReturnCount:ToolPresentation.kt$internal fun askCardText( tool: ToolRun, questions: List&lt;AskQuestionView&gt;, detailsRoot: JsonValue.Obj?, customAnswerLabel: (String) -&gt; String = { text -&gt; "✓ Custom answer: $text" }, outputText: String = tool.output, ): String</ID>
     <ID>ReturnCount:ToolPresentation.kt$internal fun astEditDiffLines(detailsRoot: JsonValue.Obj?, outputText: String): List&lt;DiffLine&gt;?</ID>
     <ID>ReturnCount:ToolPresentation.kt$internal fun detailsDiffLines(root: JsonValue.Obj?): List&lt;DiffLine&gt;?</ID>
-    <ID>ReturnCount:ToolPresentation.kt$internal fun detailsFailureOf(toolName: String, detailsJson: String): Boolean</ID>
-    <ID>ReturnCount:ToolPresentation.kt$internal fun detailsFailureOf(toolName: String, root: JsonValue.Obj?): Boolean</ID>
-    <ID>ReturnCount:ToolPresentation.kt$internal fun editFilesOf( tool: ToolRun, args: Map&lt;String, JsonValue&gt;?, overallDiffLines: List&lt;DiffLine&gt;?, detailsRoot: JsonValue.Obj?, ): List&lt;EditFileDisplay&gt;</ID>
     <ID>ReturnCount:ToolPresentation.kt$internal fun embeddedDiffLine(line: String): Triple&lt;DiffKind, String?, String&gt;?</ID>
-    <ID>ReturnCount:ToolPresentation.kt$internal fun endTruncate(text: String, maxChars: Int = COLLAPSED_INPUT_MAX_CHARS): String</ID>
     <ID>ReturnCount:ToolPresentation.kt$internal fun expandedInputText(toolName: String, presentation: ToolPresentation): String</ID>
-    <ID>ReturnCount:ToolPresentation.kt$internal fun formatReadTarget(path: String, ranges: List&lt;IntRange&gt; = emptyList()): String</ID>
-    <ID>ReturnCount:ToolPresentation.kt$internal fun grepQueryOf(args: Map&lt;String, JsonValue&gt;?, tool: ToolRun): String?</ID>
-    <ID>ReturnCount:ToolPresentation.kt$internal fun isAstEditStaged(tool: ToolRun, detailsRoot: JsonValue.Obj?): Boolean</ID>
-    <ID>ReturnCount:ToolPresentation.kt$internal fun parseToolArgs(raw: String): Map&lt;String, JsonValue&gt;?</ID>
-    <ID>ReturnCount:ToolPresentation.kt$internal fun readTargetsOf( tool: ToolRun, args: Map&lt;String, JsonValue&gt;?, fallbackLine: String, detailsRoot: JsonValue.Obj?, ): List&lt;String&gt;</ID>
-    <ID>ReturnCount:ToolPresentation.kt$internal fun segmentStartTruncate(path: String, fits: (String) -&gt; Boolean): String</ID>
-    <ID>ReturnCount:ToolPresentation.kt$internal fun shouldHideGrepGroupHeader(groupCount: Int, file: String, searchPath: String?): Boolean</ID>
     <ID>ReturnCount:ToolPresentation.kt$internal fun shouldShowExpandedTarget( presentation: ToolPresentation, isShell: Boolean, toolName: String = "", ): Boolean</ID>
     <ID>ReturnCount:ToolPresentation.kt$internal fun startTruncatePath(text: String, maxChars: Int): String</ID>
     <ID>ReturnCount:ToolPresentation.kt$internal fun stripAstEditSectionHeaders(text: String): String</ID>
-    <ID>ReturnCount:ToolPresentation.kt$internal fun stripReadSnapshotHeader(text: String, pathHint: String?): String</ID>
-    <ID>ReturnCount:ToolPresentation.kt$internal fun todoLineDepth(line: String, beforeDoneTitles: Set&lt;String&gt; = emptySet()): Int</ID>
-    <ID>ReturnCount:ToolPresentation.kt$internal fun todoLineState(line: String, beforeDoneTitles: Set&lt;String&gt;): TodoLineState</ID>
     <ID>ReturnCount:ToolPresentation.kt$internal fun toolDisplayName(toolName: String): String</ID>
     <ID>ReturnCount:ToolPresentation.kt$internal fun toolTargetSummary(toolName: String, args: Map&lt;String, JsonValue&gt;?): String?</ID>
     <ID>ReturnCount:ToolPresentation.kt$internal fun xdAppliedTargetsOf(detailsJson: String): List&lt;String&gt;</ID>
-    <ID>ReturnCount:ToolPresentation.kt$private fun cleanGrepLine(line: String): String?</ID>
     <ID>ReturnCount:ToolPresentation.kt$private fun detailsStringField(root: JsonValue.Obj?, vararg keys: String): String?</ID>
     <ID>ReturnCount:ToolPresentation.kt$private fun editPath( args: Map&lt;String, JsonValue&gt;?, rawArgs: String, ): String?</ID>
-    <ID>ReturnCount:ToolPresentation.kt$private fun embeddedDiffLine(line: String): Triple&lt;DiffKind, String?, String&gt;?</ID>
-    <ID>ReturnCount:ToolPresentation.kt$private fun parseGrepLine(line: String): GrepLineParts?</ID>
-    <ID>ReturnCount:ToolPresentation.kt$private fun partialArgsPreviewText(tool: ToolRun): String?</ID>
     <ID>ReturnCount:ToolPresentation.kt$private fun pathFromPatch(raw: String): String?</ID>
-    <ID>ReturnCount:ToolPresentation.kt$private fun stripTrailingUnbalancedRemoval(text: String): String</ID>
-    <ID>ReturnCount:ToolPresentation.kt$private fun structuredAskAnswersInOrder(root: JsonValue.Obj?): List&lt;JsonValue&gt;</ID>
-    <ID>ReturnCount:ToolPresentation.kt$private fun structuredTodoText(root: JsonValue.Obj?): String?</ID>
     <ID>ReturnCount:ToolPresentation.kt$private fun targetLinePresentation( toolName: String, args: Map&lt;String, JsonValue&gt;?, collapsedInput: String, ): String</ID>
-    <ID>ReturnCount:ToolPresentation.kt$private fun todoCompletedGlyph(line: String): Boolean</ID>
-    <ID>ReturnCount:ToolPresentation.kt$private fun todoExpandedText( root: JsonValue.Obj?, args: Map&lt;String, JsonValue&gt;?, rawArgs: String, ): String?</ID>
-    <ID>ReturnCount:ToolPresentation.kt$private fun toolTargetSummary(toolName: String, args: Map&lt;String, JsonValue&gt;?): String?</ID>
-    <ID>ReturnCount:ToolPresentation.kt$private fun verbatimStringArg(args: Map&lt;String, JsonValue&gt;?, vararg keys: String): String?</ID>
     <ID>ReturnCount:WorkspaceCopy.kt$WorkspaceTransaction.Companion$fun recoverInterruptedSwap(destination: java.io.File): Boolean</ID>
     <ID>ReturnCount:WorkspaceFileIndex.kt$WorkspaceFileIndex$fun applyAtCompletion(draft: String, path: String): String</ID>
     <ID>ReturnCount:WorkspaceFileIndex.kt$WorkspaceFileIndex$fun extractAtToken(draft: String): AtToken?</ID>
@@ -1709,14 +1482,9 @@
     <ID>SpreadOperator:ToolPresentation.kt$(tool.args, *pathKeys, "pattern", "pat", "query")</ID>
     <ID>SpreadOperator:ToolPresentation.kt$(tool.argsPreview, *pathKeys, "pat", "pattern", "query")</ID>
     <ID>SpreadOperator:ToolPresentation.kt$(tool.argsPreview, *pathKeys, "pattern", "pat", "query")</ID>
-    <ID>SwallowedException:AgentPreferences.kt$AgentPreferences$error: IOException</ID>
-    <ID>SwallowedException:AndroidAgentRuntime.kt$AndroidAgentRuntime$error: RemoteException</ID>
-    <ID>SwallowedException:AndroidAgentRuntime.kt$AndroidAgentRuntime$error: Throwable</ID>
     <ID>SwallowedException:AndroidAgentRuntime.kt$AndroidAgentRuntime$timeout: TimeoutCancellationException</ID>
-    <ID>SwallowedException:RouterCredentials.kt$RouterCredentials$error: IOException</ID>
     <ID>TooGenericExceptionCaught:AgentChatViewModel.kt$AgentChatViewModel$failure: Exception</ID>
     <ID>TooGenericExceptionCaught:AgentConnection.kt$AgentConnection$t: Throwable</ID>
-    <ID>TooGenericExceptionCaught:AndroidAgentRuntime.kt$AndroidAgentRuntime$error: Throwable</ID>
     <ID>TooGenericExceptionCaught:RouterService.kt$RouterService$t: Throwable</ID>
     <ID>TooGenericExceptionCaught:SessionsViewModel.kt$SessionsViewModel$error: Throwable</ID>
     <ID>TooGenericExceptionCaught:WorkspaceSafRepository.kt$WorkspaceSafRepository$failure: Throwable</ID>
@@ -1767,21 +1535,14 @@
     <ID>UnusedParameter:ChatScreen.kt$onSetSteeringMode: (String) -&gt; Unit = {}</ID>
     <ID>UnusedParameter:ChatScreen.kt$onSetSubagentSubscription: (String) -&gt; Unit = {}</ID>
     <ID>UnusedParameter:ChatScreen.kt$onToggleAutoCompaction: () -&gt; Unit = {}</ID>
-    <ID>UnusedParameter:ChatStatusBar.kt$cacheRead: Long? = null</ID>
-    <ID>UnusedParameter:ChatStatusBar.kt$cacheWrite: Long? = null</ID>
-    <ID>UnusedParameter:ChatStatusBar.kt$status: String</ID>
-    <ID>UnusedParameter:ChatStatusBar.kt$tokensIn: Long? = null</ID>
-    <ID>UnusedParameter:ChatStatusBar.kt$tokensOut: Long? = null</ID>
     <ID>UnusedParameter:ChatTimelineComponents.kt$onCopyRequest: (ChatMessage) -&gt; Unit = {}</ID>
     <ID>UnusedParameter:ReadWritePresentation.kt$tool: ToolRun</ID>
-    <ID>UnusedParameter:RichContent.kt$language: String = ""</ID>
     <ID>UnusedParameter:SessionsScreen.kt$onLoadModels: () -&gt; Unit</ID>
     <ID>UnusedParameter:SessionsScreen.kt$onResumeSelected: () -&gt; Unit</ID>
     <ID>UnusedParameter:SessionsScreen.kt$onSetModel: (String, String) -&gt; Unit</ID>
     <ID>UnusedParameter:TimelineProjector.kt$summaries: List&lt;UiTurnSummary&gt; = emptyList()</ID>
     <ID>UnusedParameter:ToolPresentation.kt$tool: ToolRun</ID>
     <ID>UnusedPrivateMember:ChatViewModel.kt$ChatViewModel$private fun refreshSessionState()</ID>
-    <ID>UnusedPrivateMember:ToolPresentation.kt$private fun JsonValue.Obj.arrayFieldOf(vararg keys: String): List&lt;JsonValue&gt;?</ID>
     <ID>VariableNaming:ChatViewModel.kt$ChatViewModel$private val SESSION_TRANSITION_COMMANDS = setOf( "switch_session", "new_session", "fork", "branch", )</ID>
   </CurrentIssues>
 </SmellBaseline>

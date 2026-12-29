@@ -311,6 +311,29 @@ impl EventSink for ChannelSink {
 	}
 }
 
+/// Empty drain payload in the current wire format; also the JNI
+/// panic/no-bridge fallback. Lives here (not in the Android-only JNI
+/// module) so its shape is pinned by host-runnable tests.
+pub(crate) const EMPTY_EVENT_BATCH_JSON: &str = r#"{"events":[],"hasMore":false}"#;
+
+pub(crate) fn error_json(message: &str) -> String {
+	serde_json::json!({"ok": false, "error": message}).to_string()
+}
+
+pub(crate) fn protocol_error_json(id: &str, message: &str) -> String {
+	serde_json::json!({
+		"v": 1,
+		"id": id,
+		"ok": false,
+		"error": {"code": "Internal", "message": message},
+	})
+	.to_string()
+}
+
+pub(crate) fn ok_json() -> String {
+	serde_json::json!({"ok": true}).to_string()
+}
+
 /// Wire shape of the overflow marker queued by the drain: the generated
 /// ephemeral [`AgentEvent::BridgeOverflow`] variant encoded through
 /// `encode_event` (no `seq`/`session_id`, so watermark/replay paths
@@ -414,8 +437,9 @@ impl EventDrain {
 
 	/// Pop events in order until the next one would push the summed parcel
 	/// cost past `cap_parcel_bytes`. A single event larger than the cap is
-	/// returned alone (never split mid-JSON); see the residual-risk note on
-	/// [`Bridge::events`].
+	/// returned alone (never split mid-JSON) — a defensive fallback:
+	/// admission refuses events over [`MAX_EVENT_PARCEL_BYTES`], so via
+	/// `try_push` every queued event fits the production batch cap alone.
 	fn drain_batch(&mut self) -> EventBatch {
 		let mut events = Vec::new();
 		let mut parcel_bytes = 0_usize;
@@ -506,6 +530,41 @@ mod ram_profile_tests {
 }
 
 #[cfg(test)]
+mod wire_helper_tests {
+	use super::{EMPTY_EVENT_BATCH_JSON, error_json, ok_json, protocol_error_json};
+
+	// Characterization (fresh review): these pure helpers back the
+	// whole JNI response surface; pin exact shapes so Kotlin parsers
+	// cannot drift. Host-runnable (no JNI env).
+	#[test]
+	fn ok_json_shape() {
+		assert_eq!(ok_json(), r#"{"ok":true}"#);
+	}
+
+	#[test]
+	fn error_json_shape_and_escaping() {
+		assert_eq!(error_json("boom"), r#"{"ok":false,"error":"boom"}"#);
+		assert_eq!(error_json("a\"b\nc"), r#"{"ok":false,"error":"a\"b\nc"}"#);
+	}
+
+	#[test]
+	fn protocol_error_json_shape() {
+		assert_eq!(
+			protocol_error_json("req-1", "nope"),
+			r#"{"v":1,"id":"req-1","ok":false,"error":{"code":"Internal","message":"nope"}}"#
+		);
+	}
+
+	#[test]
+	fn empty_batch_fallback_matches_drain_wire_format() {
+		let parsed: serde_json::Value =
+			serde_json::from_str(EMPTY_EVENT_BATCH_JSON).expect("valid json");
+		assert_eq!(parsed["events"], serde_json::json!([]));
+		assert_eq!(parsed["hasMore"], false);
+	}
+}
+
+#[cfg(test)]
 mod event_batch_tests {
 	use std::sync::{
 		Arc,
@@ -541,6 +600,23 @@ mod event_batch_tests {
 	}
 
 	#[test]
+	fn oversized_event_refused_at_admission_without_accounting() {
+		// Audit A2 residual: a >384 KiB parcel must never enter the
+		// queue (the drain would return it alone and Binder would
+		// drop it after the pop). Refusal = Admission::Full (overflow
+		// drop + resync) and must not touch queued_bytes accounting.
+		let queue = EventQueue::new();
+		let huge = "z".repeat(MAX_EVENT_PARCEL_BYTES);
+		assert_eq!(queue.try_push(huge, true), Admission::Full);
+		let state = queue
+			.state
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		assert_eq!(state.queued_bytes, 0);
+		assert!(state.queue.is_empty());
+	}
+
+	#[test]
 	fn splits_past_cap_preserving_order_and_content() {
 		let payloads = vec!["a".repeat(10), "b".repeat(10), "c".repeat(10), "d".repeat(10)];
 		let mut drain = drain_with(payloads, 48);
@@ -566,9 +642,12 @@ mod event_batch_tests {
 
 	#[test]
 	fn oversized_single_event_returned_alone_unsplit() {
-		let big = "z".repeat(MAX_EVENT_BATCH_PARCEL_BYTES + 1);
-		let mut drain =
-			drain_with(vec![big.clone(), "after".to_string()], MAX_EVENT_BATCH_PARCEL_BYTES);
+		// Parcel cost ~200_004 B: admitted under the 384 KiB single-event
+		// cap (review fix: the old 512 KiB+1 fixture is now REFUSED at
+		// admission) but over this drain's custom batch cap, exercising
+		// the defensive returned-alone branch.
+		let big = "z".repeat(100_000);
+		let mut drain = drain_with(vec![big.clone(), "after".to_string()], 128 * 1024);
 
 		let first = drain.drain_batch();
 		assert_eq!(first.events.len(), 1);
@@ -1086,15 +1165,13 @@ impl Bridge {
 	/// treat it as resync: reload the authoritative session snapshot
 	/// instead of trusting the live tail.
 	///
-	/// Residual risk: a single event whose parcel cost exceeds the cap is
-	/// returned alone, unsplit (truncating it would corrupt its JSON).
-	/// The batch cap (512 KiB) sits at half the shared Binder buffer
-	/// and upstream payload caps (256 KiB tool output, 1 MiB assistant
-	/// text) keep real events far below it; if a pathological event
-	/// still trips `TransactionTooLarge`, the Kotlin drain returns a
-	/// transport-lost batch, which the poll loop turns into a resync
-	/// (Wave 1: `request()` likewise preserves the connection on TTL
-	/// instead of tearing the session down).
+	/// Residual risk: none from oversized singles — admission refuses
+	/// events over [`MAX_EVENT_PARCEL_BYTES`] (384 KiB parcel cost),
+	/// counted as overflow drops recovered by snapshot resync, so
+	/// every queued event fits the 512 KiB batch cap alone and no
+	/// drain batch can trip `TransactionTooLarge` from a single event.
+	/// The drain's returned-alone branch is unreachable in production
+	/// via `try_push` and retained only as a defensive fallback.
 	#[must_use]
 	pub fn events(&self) -> EventBatch {
 		let mut drain = self

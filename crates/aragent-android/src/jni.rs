@@ -13,13 +13,13 @@ use jni::{
 };
 use serde_json::json;
 
-use crate::{Bridge, log::log_error};
+use crate::{
+	Bridge,
+	bridge::{EMPTY_EVENT_BATCH_JSON, error_json, ok_json, protocol_error_json},
+	log::log_error,
+};
 
 static BRIDGE: Mutex<Option<Arc<Bridge>>> = Mutex::new(None);
-
-/// Empty drain payload in the current wire format (see
-/// [`crate::bridge::EventBatch`]); also the panic/no-bridge fallback.
-const EMPTY_EVENT_BATCH_JSON: &str = r#"{"events":[],"hasMore":false}"#;
 
 /// Installs (once) a panic hook that mirrors every panic to logcat via
 /// [`log_error`], chaining the previously installed hook. Runtime init
@@ -40,24 +40,6 @@ fn install_panic_hook() {
 			previous(info);
 		}));
 	});
-}
-
-fn error_json(message: &str) -> String {
-	json!({"ok": false, "error": message}).to_string()
-}
-
-fn protocol_error_json(id: &str, message: &str) -> String {
-	json!({
-		"v": 1,
-		"id": id,
-		"ok": false,
-		"error": {"code": "Internal", "message": message},
-	})
-	.to_string()
-}
-
-fn ok_json() -> String {
-	json!({"ok": true}).to_string()
 }
 
 fn string_arg(env: &mut Env<'_>, value: &JString<'_>) -> std::result::Result<String, String> {
@@ -231,43 +213,4 @@ pub extern "system" fn Java_dev_aragent_agent_AgentNative_nativeShutdown<'local>
 			bridge.shutdown();
 		}
 	});
-}
-
-// Characterization tests (Wave 3 re-review): the three pure wire
-// helpers need no JNI env — pin their exact JSON shapes (key order
-// follows json! insertion order) so a refactor cannot drift the
-// Kotlin-side parsers that consume them.
-#[cfg(test)]
-mod tests {
-	use super::*;
-
-	#[test]
-	fn ok_json_shape() {
-		assert_eq!(ok_json(), r#"{"ok":true}"#);
-	}
-
-	#[test]
-	fn error_json_shape_and_escaping() {
-		assert_eq!(error_json("boom"), r#"{"ok":false,"error":"boom"}"#);
-		// Quotes/control chars are escaped by serde json!, never raw.
-		assert_eq!(error_json("a\"b\nc"), r#"{"ok":false,"error":"a\"b\nc"}"#);
-	}
-
-	#[test]
-	fn protocol_error_json_shape() {
-		assert_eq!(
-			protocol_error_json("req-1", "nope"),
-			r#"{"v":1,"id":"req-1","ok":false,"error":{"code":"Internal","message":"nope"}}"#
-		);
-	}
-
-	#[test]
-	fn empty_batch_fallback_matches_drain_wire_format() {
-		// EMPTY_EVENT_BATCH_JSON is the panic/no-bridge fallback: it
-		// must stay a valid EventBatch envelope for the Kotlin parser.
-		let parsed: serde_json::Value =
-			serde_json::from_str(EMPTY_EVENT_BATCH_JSON).expect("valid json");
-		assert_eq!(parsed["events"], serde_json::json!([]));
-		assert_eq!(parsed["hasMore"], false);
-	}
 }
