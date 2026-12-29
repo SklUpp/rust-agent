@@ -133,7 +133,10 @@ pub fn bound_output_text(text: &str, limits: &OutputLimits, spill_allowed: bool)
 		}
 	}
 	for line in clamped.iter().rev() {
-		if head.last().is_some_and(|last| std::ptr::eq(*last, line)) {
+		if head
+			.last()
+			.is_some_and(|last| std::ptr::eq(*last, line.as_str()))
+		{
 			break;
 		}
 		let cost = line.len() + 1;

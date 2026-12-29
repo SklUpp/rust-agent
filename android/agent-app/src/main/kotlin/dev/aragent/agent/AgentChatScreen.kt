@@ -1625,33 +1625,8 @@ private fun PendingAttachmentStrip(
                     value = withContext(Dispatchers.Default) {
                         if (attachment.dataBase64.isNotBlank()) {
                             decodeChatAttachmentBitmap(attachment.dataBase64, maxPx = 256)
-                        } else if (
-                            attachment.stagedPath.isNotBlank() &&
-                            !attachment.stagedPath.contains('/') &&
-                            !attachment.stagedPath.contains("..")
-                        ) {
-                            // Staged attachments carry no inline payload:
-                            // sampled-decode the private staging file.
-                            val file = java.io.File(context.filesDir, "agent/staging/${attachment.stagedPath}")
-                            if (!file.isFile) {
-                                null
-                            } else {
-                                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                                android.graphics.BitmapFactory.decodeFile(file.absolutePath, bounds)
-                                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-                                    null
-                                } else {
-                                    var sample = 1
-                                    while (bounds.outWidth / sample > 256 || bounds.outHeight / sample > 256) {
-                                        sample *= 2
-                                    }
-                                    val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
-                                    val decoded = android.graphics.BitmapFactory.decodeFile(file.absolutePath, options)
-                                    decoded?.let { androidx.compose.ui.graphics.ImageBitmap(it) }
-                                }
-                            }
                         } else {
-                            null
+                            decodeStagedThumbnail(context, attachment.stagedPath)
                         }
                     }
                 }

@@ -31,7 +31,7 @@ use crate::{
 		DEFAULT_SNAPSHOT_CAP_BYTES, DeltaCallback, EvalKernelPort, EventSink, FileSearch, GitPort,
 		GrepRequest, InternalUrlHandler, InternalUrlRouter, MemoryPort, ModelGateway, OpenedSession,
 		Policy, PromptRecord, SessionLog, SessionWriter, Shell, ShellProgressCallback,
-		SkillUrlHandler, SnapshotStore, ToolConcurrency, ToolExecution, ToolLimits,
+		SkillUrlHandler, SnapshotStore, ToolConcurrency, ToolExecution, ToolLimits, ToolRegistry,
 		UnavailableArtifactStore, UnavailableAskPort, UnavailableGitPort, UnavailableMemoryPort,
 		UnavailableWebFetchPort, UnavailableWebSearchPort, ValidatedCall, WebFetchPort,
 		WebSearchPort, WebSearchRequest, Workspace, WorkspaceBundle, WorkspaceResolver,
