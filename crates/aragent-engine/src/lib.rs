@@ -12,6 +12,7 @@
 // re-exports below plus `protocol` (the one module path external
 // crates name directly, e.g. `aragent_engine::protocol::parse_id_only`
 // from the Android JNI bridge).
+pub(crate) mod app_host;
 pub(crate) mod args;
 pub(crate) mod compaction;
 pub(crate) mod context_build;
