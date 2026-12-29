@@ -152,6 +152,8 @@ fn batch_subjects(tool: &str, raw_path: &str) -> Vec<CallSubject> {
 /// in order, deduplicated. Used when a multi-file edit carries no
 /// top-level `path` argument.
 fn hashline_header_paths(input: &str) -> Vec<String> {
+	// Mirror the parser's single leading-BOM strip.
+	let input = input.strip_prefix('\u{FEFF}').unwrap_or(input);
 	let mut out: Vec<String> = Vec::new();
 	for line in input.lines() {
 		let Some(rest) = line.trim_start().strip_prefix('[') else {
@@ -183,6 +185,7 @@ fn hashline_header_paths(input: &str) -> Vec<String> {
 /// / `Update File:` / `Delete File:` / `Move to:` headers plus the
 /// `+++ b/` / `--- a/` diff headers as a fallback net.
 fn apply_patch_target_paths(text: &str) -> Vec<String> {
+	let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
 	const HEADERS: [&str; 4] =
 		["*** Add File:", "*** Update File:", "*** Delete File:", "*** Move to:"];
 	// Mirror the patch parser's nested-header stripping: a header
@@ -195,13 +198,23 @@ fn apply_patch_target_paths(text: &str) -> Vec<String> {
 				return rest;
 			};
 			let after = after.trim_start();
-			let tail = ["Add File:", "Update File:", "Delete File:", "Move to:"]
-				.iter()
-				.find_map(|header| after.strip_prefix(header));
-			match tail {
-				Some(tail) => rest = tail.trim_start(),
-				None => return rest,
+			// Mirror the executed parser's tokenization: verb,
+			// whitespace, noun (File|to), optional whitespace, ':'.
+			let verb_end = after.find(char::is_whitespace).unwrap_or(after.len());
+			if !matches!(&after[..verb_end], "Add" | "Update" | "Delete" | "Move") {
+				return rest;
 			}
+			let after_noun = after[verb_end..].trim_start();
+			let noun_end = after_noun
+				.find(|c: char| c.is_whitespace() || c == ':')
+				.unwrap_or(after_noun.len());
+			if !matches!(&after_noun[..noun_end], "File" | "to") {
+				return rest;
+			}
+			let Some(tail) = after_noun[noun_end..].trim_start().strip_prefix(':') else {
+				return rest;
+			};
+			rest = tail.trim_start();
 		}
 	}
 	let mut out: Vec<String> = Vec::new();
@@ -716,6 +729,16 @@ mod tests {
 		);
 		assert_eq!(policy.evaluate_subjects(&subjects, &nested), PolicyAction::Ask);
 
+		let spaced = json!({"input": "*** Begin Patch\n*** Add File: *** Update   File : .aragent/hooks/hooks.json\n+{}\n*** End Patch"});
+		let subjects = call_subjects("apply_patch", &spaced);
+		assert!(
+			subjects
+				.iter()
+				.any(|subject| subject.canonical_path.as_deref() == Some(".aragent/hooks/hooks.json")),
+			"spaced nested header tokenized: {subjects:?}"
+		);
+		assert_eq!(policy.evaluate_subjects(&subjects, &spaced), PolicyAction::Ask);
+
 		let quoted = json!({"input": "[\".aragent/hooks/pre.js\"#ABCD]\nPUT 1.1 > x\n"});
 		let subjects = call_subjects("edit", &quoted);
 		assert_eq!(
@@ -724,6 +747,15 @@ mod tests {
 			"quoted header unquoted: {subjects:?}"
 		);
 		assert_eq!(policy.evaluate_subjects(&subjects, &quoted), PolicyAction::Ask);
+
+		let bom = json!({"input": "\u{FEFF}[.aragent/hooks/pre.js#ABCD]\nPUT 1.1 > x\n"});
+		let subjects = call_subjects("edit", &bom);
+		assert_eq!(
+			subjects[0].canonical_path.as_deref(),
+			Some(".aragent/hooks/pre.js"),
+			"BOM-prefixed first section subject: {subjects:?}"
+		);
+		assert_eq!(policy.evaluate_subjects(&subjects, &bom), PolicyAction::Ask);
 	}
 
 	#[test]
