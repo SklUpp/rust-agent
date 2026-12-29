@@ -106,6 +106,7 @@ private fun isAnimatorDurationScaleZero(context: Context): Boolean = runCatching
     ) == 0f
 }.getOrDefault(false)
 @Composable
+@Suppress("LongParameterList", "LongMethod", "CyclomaticComplexMethod", "FunctionNaming")
 fun ChatComposerCore(
     draft: String,
     streaming: Boolean,

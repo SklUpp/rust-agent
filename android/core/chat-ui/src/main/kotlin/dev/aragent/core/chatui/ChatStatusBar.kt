@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -369,7 +368,7 @@ private fun PermissionModePill(
     onPermissionModeChange: ((String) -> Unit)?,
 ) {
     var showPermissionMenu by remember { mutableStateOf(false) }
-    val pillShape = RoundedCornerShape(50)
+    val pillShape = CircleShape
     val pillColor = MaterialTheme.colorScheme.surfaceContainerHighest
     val labelStyle = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
     Box {
