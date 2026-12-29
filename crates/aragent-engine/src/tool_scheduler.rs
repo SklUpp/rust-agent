@@ -399,7 +399,8 @@ impl SessionActor {
 			Arc::clone(&self.file_search),
 			cancel.clone(),
 			self.config.tool_limits(),
-		);
+		)
+		.with_model(self.turn_model.clone());
 		ctx.shell = Arc::clone(&self.shell);
 		ctx.ask = Arc::clone(&self.ask);
 		ctx.web_search = Arc::clone(&self.web_search);

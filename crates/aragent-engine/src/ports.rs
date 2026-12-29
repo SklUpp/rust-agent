@@ -950,6 +950,9 @@ pub struct ToolContext<'a> {
 	pub hashline_registers: Arc<std::sync::Mutex<std::collections::BTreeMap<String, Vec<String>>>>,
 	pub edit_settings:      crate::edit_core::EditSettings,
 	pub session_id:         String,
+	/// Model id of the turn that built this context (empty when
+	/// unknown); `task` passes it to subagents as their fallback model.
+	pub model:              String,
 	/// Canonical workspace id of the owning session (bundle
 	/// `workspace_id` or stored header workspace), used by `task` to
 	/// create child sessions in the parent's workspace.
@@ -991,6 +994,7 @@ impl<'a> ToolContext<'a> {
 			hashline_registers: Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new())),
 			edit_settings: crate::edit_core::EditSettings::default(),
 			session_id: String::new(),
+			model: String::new(),
 			workspace_name: String::new(),
 			call_id: None,
 			cancel_slot: None,
@@ -1002,6 +1006,13 @@ impl<'a> ToolContext<'a> {
 			limits,
 			_marker: PhantomData,
 		}
+	}
+
+	/// Sets the current turn's model id on this context.
+	#[must_use]
+	pub fn with_model(mut self, model: impl Into<String>) -> Self {
+		self.model = model.into();
+		self
 	}
 }
 

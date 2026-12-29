@@ -99,7 +99,7 @@ pub struct AppHost {
 	prompt_gate:        tokio::sync::Mutex<()>,
 	lifecycle_gate:     tokio::sync::Mutex<()>,
 	model_windows:      Arc<std::sync::RwLock<HashMap<String, u64>>>,
-	hooks:              Mutex<Arc<HookPipeline>>,
+	hooks:              Arc<Mutex<Arc<HookPipeline>>>,
 	subagent_semaphore: Arc<SubagentSemaphore>,
 	subagent_spawner:   OnceLock<Arc<dyn SubagentSpawner>>,
 }
@@ -181,7 +181,7 @@ impl AppHost {
 			prompt_gate: tokio::sync::Mutex::new(()),
 			lifecycle_gate: tokio::sync::Mutex::new(()),
 			model_windows: Arc::new(std::sync::RwLock::new(HashMap::new())),
-			hooks: Mutex::new(Arc::new(HookPipeline::default())),
+			hooks: Arc::new(Mutex::new(Arc::new(HookPipeline::default()))),
 			subagent_semaphore,
 			subagent_spawner: OnceLock::new(),
 		})
@@ -272,7 +272,7 @@ impl AppHost {
 				policy:        Arc::clone(&self.policy),
 				approval:      Arc::clone(&self.approval),
 				skills:        self.skills_snapshot(),
-				hooks:         self.hooks_snapshot(),
+				hooks:         Arc::clone(&self.hooks),
 				config:        self.config.clone(),
 				model_windows: Arc::clone(&self.model_windows),
 				eval_kernel:   self.eval_kernel_port(),
@@ -1393,7 +1393,9 @@ struct AppHostSpawner {
 	policy:        Arc<dyn Policy>,
 	approval:      Arc<dyn ApprovalPort>,
 	skills:        Arc<std::sync::RwLock<crate::skills::SkillSnapshot>>,
-	hooks:         Arc<HookPipeline>,
+	/// Shared with `AppHost::hooks` so `set_hooks` after the spawner was
+	/// created still applies to subsequent subagent spawns.
+	hooks:         Arc<Mutex<Arc<HookPipeline>>>,
 	config:        EngineConfig,
 	model_windows: Arc<std::sync::RwLock<HashMap<String, u64>>>,
 	eval_kernel:   Option<Arc<dyn EvalKernelPort>>,
@@ -1513,6 +1515,7 @@ impl SubagentSpawner for AppHostSpawner {
 	async fn spawn(&self, request: SubagentRequest) -> Result<SubagentOutcome> {
 		let SubagentRequest {
 			parent_session_id,
+			parent_model,
 			role,
 			prompt,
 			context,
@@ -1536,15 +1539,18 @@ impl SubagentSpawner for AppHostSpawner {
 		};
 		let allowed: Vec<&str> = allowed_tools.iter().map(String::as_str).collect();
 		let registry = Arc::new(base.subset(&allowed)?);
-		// Explorer rides the configured fast slot; Reviewer uses the
-		// gateway's default (first listed) model.
+		// Explorer rides the configured fast slot; both roles fall back to
+		// the parent turn's model before asking the gateway for its
+		// default (first listed) model.
+		let parent_model = parent_model.trim();
 		let model = match role {
 			AgentRole::Explorer => self
 				.config
 				.fast_model
 				.clone()
-				.filter(|id| !id.trim().is_empty()),
-			_ => None,
+				.filter(|id| !id.trim().is_empty())
+				.or_else(|| (!parent_model.is_empty()).then(|| parent_model.to_string())),
+			_ => (!parent_model.is_empty()).then(|| parent_model.to_string()),
 		};
 		let model = match model {
 			Some(model) => model,
@@ -1600,6 +1606,11 @@ impl SubagentSpawner for AppHostSpawner {
 		let sink: Arc<dyn EventSink> =
 			Arc::new(SubagentBridgeSink { state: Arc::clone(&bridge_state) });
 		let cancel_slot: CancelSlot = Arc::new(Mutex::new(None));
+		let hooks = self
+			.hooks
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.clone();
 		let supervisor = SubagentSupervisor {
 			child_id,
 			workspace_name,
@@ -1618,7 +1629,7 @@ impl SubagentSpawner for AppHostSpawner {
 			parent_cancel,
 			permit,
 			skills: Arc::clone(&self.skills),
-			hooks: Arc::clone(&self.hooks),
+			hooks,
 		};
 		let (outcome_tx, outcome_rx) = oneshot::channel::<Result<SubagentOutcome>>();
 		tokio::spawn(async move {

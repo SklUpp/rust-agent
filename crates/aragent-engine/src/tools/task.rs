@@ -113,6 +113,9 @@ pub struct SubagentPorts {
 pub struct SubagentRequest {
 	/// Parent session id (diagnostics and parent-scoped ports).
 	pub parent_session_id: String,
+	/// Parent turn's current model id (empty when unknown); roles inherit
+	/// it when they have no more specific configured model.
+	pub parent_model:      String,
 	pub role:              AgentRole,
 	pub prompt:            String,
 	pub context:           Option<String>,
@@ -326,6 +329,7 @@ impl TaskTool {
 		});
 		let request = SubagentRequest {
 			parent_session_id: ctx.session_id.clone(),
+			parent_model: ctx.model.clone(),
 			role,
 			prompt,
 			context,

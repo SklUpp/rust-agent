@@ -1101,6 +1101,7 @@ impl SessionActor {
 		truncated: bool,
 		state: &mut TurnState,
 	) -> Result<BatchOutcome> {
+		self.turn_model = model.to_string();
 		if truncated {
 			// OMP parity: a length-truncated response may carry partial
 			// tool calls — never execute them; journal skipped results
@@ -1492,12 +1493,17 @@ impl SessionActor {
 		state: &mut TurnState,
 	) -> Result<()> {
 		self.append_tool_result(turn_id, call, execution).await?;
-		// Composed tools (`task`) return child model usage; fold it into
-		// the parent turn's billed-usage accumulator so it lands on the
-		// next journaled assistant row (or the synthetic terminal row on
-		// cancel/failure) and reaches `TurnFinished.summary.usage`.
+		// Composed tools (`task`) return child model usage. Journal it
+		// immediately as an accounting-only synthetic row so turn/session
+		// totals include it, parent ContextUsage never inflates from it,
+		// and batch cancel/max_steps cannot drop it. Other tools keep the
+		// pending fold onto the next assistant row.
 		if let Some(usage) = &execution.usage {
-			add_usage(&mut state.pending_usage, usage);
+			if call.name == "task" {
+				self.append_synthetic_usage(turn_id, usage).await?;
+			} else {
+				add_usage(&mut state.pending_usage, usage);
+			}
 		}
 		let result_text = self
 			.history

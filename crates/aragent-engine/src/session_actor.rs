@@ -264,6 +264,10 @@ pub(crate) struct SessionActor {
 	/// 1-based ordinal of the LLM request most recently issued for the
 	/// current turn; stamped on tool events of that request's batch.
 	pub(crate) current_step_index: u32,
+	/// Model id of the turn owning the current tool batch, stamped into
+	/// every `ToolContext` built while it runs (empty before the first
+	/// batch).
+	pub(crate) turn_model: String,
 	/// Monotonic workspace-mutation counter (0 at open): bumped on every
 	/// successfully committed `FsWrite`/`VcsWrite` tool result, on
 	/// applied compaction, and on rewind. Repeat-call detection compares
@@ -369,6 +373,7 @@ impl SessionActor {
 			hooks: Arc::new(HookPipeline::default()),
 			turn_accounting: None,
 			current_step_index: 0,
+			turn_model: String::new(),
 			mutation_epoch: 0,
 			exec_since_tree: false,
 			cross_turn_guard: crate::repetition::CrossTurnLoopGuard::new(
@@ -662,6 +667,7 @@ impl SessionActor {
 		self.last_context = None;
 		self.turn_accounting = None;
 		self.current_step_index = 0;
+		self.cross_turn_warning_pending = false;
 		self
 			.compaction_in_flight
 			.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1527,6 +1533,37 @@ impl SessionActor {
 			serde_json::from_value(error.details.as_ref()?.get("usage")?.clone()).ok()?;
 		(usage.has_token_counts() || usage.cost.is_some() || usage.premium_requests.is_some())
 			.then_some(usage)
+	}
+
+	/// Journals composed-tool (subagent) usage as an accounting-only
+	/// synthetic assistant row: folds count it in turn/session totals,
+	/// while history replay, timeline, context usage, and `last_usage`
+	/// skip synthetic rows. No-op for an empty usage record.
+	pub(crate) async fn append_synthetic_usage(
+		&mut self,
+		turn_id: &str,
+		usage: &ModelUsage,
+	) -> Result<()> {
+		let mut probe: Option<ModelUsage> = None;
+		add_usage(&mut probe, usage);
+		if probe.is_none() {
+			return Ok(());
+		}
+		self
+			.append_event(EventKind::AssistantMessage {
+				turn_id: turn_id.to_string(),
+				data:    AssistantMessageData {
+					text:       String::new(),
+					tool_calls: Vec::new(),
+					reasoning:  String::new(),
+					usage:      Some(usage.clone()),
+					model:      None,
+					synthetic:  true,
+					step_index: self.current_step_index,
+				},
+			})
+			.await
+			.map(|_| ())
 	}
 
 	/// Journals billed usage (and any reasoning) accumulated from

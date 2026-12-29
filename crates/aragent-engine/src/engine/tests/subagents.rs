@@ -39,13 +39,23 @@ fn subagent_host(
 	script: Vec<ScriptStep>,
 	config: EngineConfig,
 ) -> (Arc<AppHost>, Arc<Mutex<Vec<RecordedRequest>>>) {
+	subagent_host_with_shell(Arc::new(MemoryShell), store, sink_events, script, config)
+}
+
+fn subagent_host_with_shell(
+	shell: Arc<dyn Shell>,
+	store: Arc<MemorySessionLog>,
+	sink_events: Arc<Mutex<Vec<AgentEvent>>>,
+	script: Vec<ScriptStep>,
+	config: EngineConfig,
+) -> (Arc<AppHost>, Arc<Mutex<Vec<RecordedRequest>>>) {
 	let model = Arc::new(ScriptedModel::with_script(script));
 	let recorded = Arc::clone(&model.recorded);
 	let host = AppHost::new(
 		store,
 		model,
 		Arc::new(MemoryWorkspace::default()),
-		Arc::new(MemoryShell),
+		shell,
 		Arc::new(MemoryFileSearch::default()),
 		Arc::new(AllowPolicy),
 		Arc::new(AllowApproval),
@@ -53,6 +63,21 @@ fn subagent_host(
 		config,
 	);
 	(host, recorded)
+}
+
+struct StallShell;
+
+#[async_trait::async_trait]
+impl Shell for StallShell {
+	async fn exec(
+		&self,
+		_command: &str,
+		_timeout: Option<Duration>,
+		mut cancel: CancelSignal,
+	) -> Result<crate::ports::ShellOutput> {
+		crate::ports::wait_cancelled(&mut cancel).await;
+		Err(ApiError::cancelled())
+	}
 }
 
 async fn wait_for_model_requests(recorded: &Arc<Mutex<Vec<RecordedRequest>>>, count: usize) {
@@ -326,6 +351,174 @@ async fn app_host_task_child_usage_sums_into_parent_turn_summary() {
 	assert_eq!(usage.input_tokens, Some(18), "parent + child input tokens: {usage:?}");
 	assert_eq!(usage.cache_read_tokens, Some(25), "parent + child cache_read: {usage:?}");
 	assert_eq!(usage.output_tokens, Some(38), "parent + child output: {usage:?}");
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_host_task_reviewer_inherits_parent_turn_model() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let script = vec![
+		subagent_step(subagent_tool_response(
+			"c1",
+			"task",
+			json!({"agent_type": "reviewer", "prompt": "review facts"}),
+		)),
+		subagent_step(text_response("review report")),
+		subagent_step(text_response("parent done")),
+	];
+	let (host, recorded) =
+		subagent_host(Arc::clone(&store), Arc::clone(&sink_events), script, subagent_config(4));
+	let _session_id = create_and_prompt(&host, "go", "parent-m").await;
+	wait_for_completed(&sink_events, 1).await;
+	let recorded = recorded.lock().expect("recorded");
+	assert_eq!(recorded.len(), 3, "parent toolcall, child turn, parent final");
+	assert_eq!(recorded[0].model, "parent-m");
+	assert_eq!(
+		recorded[1].model, recorded[0].model,
+		"reviewer inherits the parent turn's model instead of fast_model"
+	);
+	assert_ne!(recorded[1].model, "child-m");
+	drop(recorded);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_host_task_child_usage_excluded_from_context_usage_fold() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let child_usage = ModelUsage {
+		input_tokens: Some(11),
+		output_tokens: Some(33),
+		cache_read_tokens: Some(22),
+		..ModelUsage::default()
+	};
+	let parent_usage = ModelUsage {
+		input_tokens: Some(7),
+		output_tokens: Some(5),
+		cache_read_tokens: Some(3),
+		..ModelUsage::default()
+	};
+	let script = vec![
+		subagent_step(subagent_tool_response(
+			"c1",
+			"task",
+			json!({"agent_type": "explorer", "prompt": "gather facts"}),
+		)),
+		subagent_step(scripted_response("child report", Some(child_usage))),
+		subagent_step(scripted_response("parent done", Some(parent_usage))),
+	];
+	let (host, _recorded) =
+		subagent_host(Arc::clone(&store), Arc::clone(&sink_events), script, subagent_config(4));
+	let session_id = create_and_prompt(&host, "go", "m").await;
+	wait_for_completed(&sink_events, 1).await;
+	let events = stored_events(&store, &session_id);
+	let fold = crate::ports::fold_open_session(&events, None);
+	let (last_usage, last_model, _) = fold.last_usage.expect("parent usage folded");
+	assert_eq!(last_model.as_deref(), Some("m"));
+	assert_eq!(
+		last_usage.input_tokens,
+		Some(7),
+		"synthetic child usage must not become last_usage: {last_usage:?}"
+	);
+	assert_eq!(last_usage.output_tokens, Some(5));
+	assert_eq!(last_usage.cache_read_tokens, Some(3));
+	let context = ContextUsage::from_usage(&last_usage, None);
+	assert_eq!(context.used_tokens, 10, "context usage excludes child usage: {context:?}");
+	let summary = events
+		.iter()
+		.rev()
+		.find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => data.summary.clone(),
+			_ => None,
+		})
+		.expect("finished turn summary");
+	let usage = summary.usage.expect("turn summary usage");
+	assert_eq!(usage.input_tokens, Some(18), "turn totals still include child usage");
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_host_task_child_usage_preserved_when_parent_batch_cancelled() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let child_usage = ModelUsage {
+		input_tokens: Some(11),
+		output_tokens: Some(33),
+		cache_read_tokens: Some(22),
+		..ModelUsage::default()
+	};
+	let parent_calls = ModelResponse {
+		text:          String::new(),
+		tool_calls:    vec![
+			ToolCall {
+				id:        "c1".to_string(),
+				name:      "task".to_string(),
+				arguments: json!({"agent_type": "explorer", "prompt": "gather facts"}),
+			},
+			ToolCall {
+				id:        "c2".to_string(),
+				name:      "bash".to_string(),
+				arguments: json!({"command": "sleep 99"}),
+			},
+		],
+		reasoning:     String::new(),
+		usage:         None,
+		finish_reason: Some("tool_calls".to_string()),
+	};
+	let script = vec![
+		subagent_step(parent_calls),
+		subagent_step(scripted_response("child report", Some(child_usage))),
+	];
+	let (host, _recorded) = subagent_host_with_shell(
+		Arc::new(StallShell),
+		Arc::clone(&store),
+		Arc::clone(&sink_events),
+		script,
+		subagent_config(4),
+	);
+	let session_id = create_and_prompt(&host, "go", "m").await;
+	let mut bash_started = false;
+	for _ in 0..600 {
+		if sink_events
+			.lock()
+			.expect("events")
+			.iter()
+			.any(|event| matches!(event, AgentEvent::ToolStarted { call_id, .. } if call_id == "c2"))
+		{
+			bash_started = true;
+			break;
+		}
+		tokio::time::sleep(Duration::from_millis(5)).await;
+	}
+	assert!(bash_started, "second tool call must start after the task result");
+	host
+		.execute("turn.cancel", json!({"session_id": session_id}))
+		.await
+		.expect("cancel");
+	wait_for_terminal(&sink_events, 1).await;
+	let events = stored_events(&store, &session_id);
+	let synthetic: Vec<&ModelUsage> = events
+		.iter()
+		.filter_map(|event| match &event.kind {
+			EventKind::AssistantMessage { data, .. } if data.synthetic => data.usage.as_ref(),
+			_ => None,
+		})
+		.collect();
+	assert_eq!(synthetic.len(), 1, "one synthetic child-usage row: {events:?}");
+	assert_eq!(synthetic[0].input_tokens, Some(11));
+	assert_eq!(synthetic[0].output_tokens, Some(33));
+	let summary = events
+		.iter()
+		.rev()
+		.find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => data.summary.clone(),
+			_ => None,
+		})
+		.expect("cancelled turn summary");
+	let usage = summary.usage.expect("child usage survives cancel");
+	assert_eq!(usage.input_tokens, Some(11), "child usage counted once: {usage:?}");
+	assert_eq!(usage.output_tokens, Some(33));
 	host.shutdown().await;
 }
 
