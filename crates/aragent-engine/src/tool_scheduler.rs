@@ -420,6 +420,7 @@ impl SessionActor {
 			enforce_seen_lines: self.config.enforce_seen_lines,
 		};
 		ctx.session_id = self.session_id.clone();
+		ctx.session_max_steps = Some(self.config.max_steps.max(1));
 		ctx.workspace_name = self.workspace_name.clone();
 		ctx.call_id = call_id.clone().filter(|id| !id.is_empty());
 		ctx.parent_call_id = ctx.call_id.clone();

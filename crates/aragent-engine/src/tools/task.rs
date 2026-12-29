@@ -135,6 +135,10 @@ pub struct SubagentRequest {
 	/// Parent turn's current model id (empty when unknown); roles inherit
 	/// it when they have no more specific configured model.
 	pub parent_model:      String,
+	/// Effective `max_steps` of the invoking session, when known; the
+	/// spawner caps the child by it so nested spawns cannot exceed the
+	/// parent session's own step budget.
+	pub parent_max_steps:  Option<usize>,
 	pub role:              AgentRole,
 	pub prompt:            String,
 	pub context:           Option<String>,
@@ -349,6 +353,7 @@ impl TaskTool {
 		let request = SubagentRequest {
 			parent_session_id: ctx.session_id.clone(),
 			parent_model: ctx.model.clone(),
+			parent_max_steps: ctx.session_max_steps,
 			role,
 			prompt,
 			context,
@@ -563,6 +568,26 @@ mod tests {
 		}
 	}
 
+	struct RecordingSpawner(Arc<std::sync::Mutex<Vec<Option<usize>>>>);
+
+	#[async_trait::async_trait]
+	impl SubagentSpawner for RecordingSpawner {
+		async fn spawn(&self, request: SubagentRequest) -> Result<SubagentOutcome> {
+			self
+				.0
+				.lock()
+				.expect("record")
+				.push(request.parent_max_steps);
+			Ok(SubagentOutcome {
+				status:       TurnStatus::Completed,
+				error:        None,
+				text:         "done".to_string(),
+				partial_text: String::new(),
+				usage:        None,
+			})
+		}
+	}
+
 	fn task_tool(depth: u32) -> TaskTool {
 		TaskTool::new(
 			depth,
@@ -730,6 +755,45 @@ mod tests {
 			.await
 			.expect_err("nested spawn must reject, not queue");
 		assert_eq!(error.code, ErrorCode::Unavailable);
+	}
+
+	#[tokio::test]
+	async fn spawn_request_carries_parent_session_max_steps() {
+		let recorded = Arc::new(std::sync::Mutex::new(Vec::<Option<usize>>::new()));
+		let tool = TaskTool::new(
+			1,
+			MAX_SPAWN_DEPTH,
+			Arc::new(RecordingSpawner(Arc::clone(&recorded))),
+			Arc::new(SubagentSemaphore::new(2)),
+		);
+		let (_tx, rx) = watch::channel(false);
+		let mut ctx = ToolContext::new(
+			Arc::new(StubWorkspace),
+			Arc::new(StubFileSearch),
+			rx,
+			ToolLimits::new(1024, 4096),
+		);
+		// Depth-1 session already capped by its role (Explorer 25);
+		// its reviewer grandchild must inherit that cap, not the host's.
+		ctx.session_max_steps = Some(25);
+		let execution = tool
+			.execute(&ctx, json!({"agent_type": "reviewer", "prompt": "review the change"}))
+			.await
+			.expect("spawn ok");
+		assert!(execution.ok, "{:?}", execution.error);
+		let (_tx2, rx2) = watch::channel(false);
+		let ctx2 = ToolContext::new(
+			Arc::new(StubWorkspace),
+			Arc::new(StubFileSearch),
+			rx2,
+			ToolLimits::new(1024, 4096),
+		);
+		let execution = tool
+			.execute(&ctx2, json!({"agent_type": "reviewer", "prompt": "review the change"}))
+			.await
+			.expect("spawn ok");
+		assert!(execution.ok, "{:?}", execution.error);
+		assert_eq!(*recorded.lock().expect("record"), vec![Some(25), None]);
 	}
 
 	#[tokio::test]

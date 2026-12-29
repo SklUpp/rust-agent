@@ -1599,6 +1599,7 @@ impl SubagentSpawner for AppHostSpawner {
 		let SubagentRequest {
 			parent_session_id,
 			parent_model,
+			parent_max_steps,
 			role,
 			prompt,
 			context,
@@ -1657,7 +1658,8 @@ impl SubagentSpawner for AppHostSpawner {
 		let mut config = self.config.clone();
 		config.system_prompt = role.system_prompt().to_string();
 		if let Some(role_cap) = role.max_steps() {
-			config.max_steps = config.max_steps.min(role_cap);
+			let parent_cap = parent_max_steps.unwrap_or(self.config.max_steps);
+			config.max_steps = config.max_steps.min(role_cap).min(parent_cap);
 		}
 		tracing::info!(
 			ev = "subagent.spawn",

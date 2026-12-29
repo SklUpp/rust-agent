@@ -953,6 +953,10 @@ pub struct ToolContext<'a> {
 	/// Model id of the turn that built this context (empty when
 	/// unknown); `task` passes it to subagents as their fallback model.
 	pub model:              String,
+	/// Effective `max_steps` of the owning session (invalid/unknown
+	/// sessions leave `None`); `task` forwards it as the parent cap so
+	/// nested spawns never exceed the invoking session's own budget.
+	pub session_max_steps:  Option<usize>,
 	/// Canonical workspace id of the owning session (bundle
 	/// `workspace_id` or stored header workspace), used by `task` to
 	/// create child sessions in the parent's workspace.
@@ -995,6 +999,7 @@ impl<'a> ToolContext<'a> {
 			edit_settings: crate::edit_core::EditSettings::default(),
 			session_id: String::new(),
 			model: String::new(),
+			session_max_steps: None,
 			workspace_name: String::new(),
 			call_id: None,
 			cancel_slot: None,
