@@ -24,9 +24,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -142,7 +140,6 @@ import dev.aragent.core.ui.AragentPill
 import dev.aragent.core.ui.MarkdownText
 import dev.aragent.core.ui.LocalToolSyntaxColors
 import dev.aragent.core.ui.ToolSyntaxColors
-import androidx.compose.foundation.layout.BoxWithConstraints
 import dev.aragent.core.ui.normalizedFontWeight
 import dev.aragent.core.ui.rememberReduceMotion
 import dev.aragent.core.ui.systemFontWeightAdjustment
@@ -155,6 +152,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
+
+private const val FULLTEXT_ASCII_LIMIT = 128
+private const val FULLTEXT_MEASURE_CANDIDATES = 3
+private const val WIDE_GLYPH_WEIGHT = 2
 
 
 /**
@@ -726,9 +727,9 @@ private fun FullTextDialog(
         val candidates = allLines
             .distinct()
             .sortedByDescending { line ->
-                line.sumOf { ch -> if (ch.code < 128) 1 else 2 }
+                line.sumOf { ch -> if (ch.code < FULLTEXT_ASCII_LIMIT) 1 else WIDE_GLYPH_WEIGHT }
             }
-            .take(3)
+            .take(FULLTEXT_MEASURE_CANDIDATES)
         val measured = candidates.maxOfOrNull { line ->
             with(density) {
                 measurer.measure(
@@ -818,7 +819,7 @@ private fun FullTextDialog(
             )
             val pairMeasurer = rememberTextMeasurer()
             val pairContentWidth = remember(
-                pairLines, pairMeasurer, density2,
+                pairLines, pairMeasurer, density2, wrap,
             ) {
                 if (wrap) {
                     0.dp
@@ -827,9 +828,9 @@ private fun FullTextDialog(
                         .flatten()
                         .distinct()
                         .sortedByDescending { line ->
-                            line.sumOf { ch -> if (ch.code < 128) 1 else 2 }
+                            line.sumOf { ch -> if (ch.code < FULLTEXT_ASCII_LIMIT) 1 else WIDE_GLYPH_WEIGHT }
                         }
-                        .take(3)
+                        .take(FULLTEXT_MEASURE_CANDIDATES)
                     val measured = candidates.maxOfOrNull { line ->
                         with(density2) {
                             pairMeasurer.measure(
@@ -855,6 +856,24 @@ private fun FullTextDialog(
                 } else {
                     maxOf(maxWidth, pairContentWidth)
                 }
+                if (!wrap) {
+                    // Copy actions pinned outside the horizontal scroll:
+                    // headers inside the list keep only their labels.
+                    pairLines.first?.let { inputLines ->
+                        FullTextCopyPin(
+                            text = inputLines.joinToString("\n"),
+                            copyDescription = stringResource(R.string.tool_copy_input),
+                            modifier = Modifier.align(Alignment.TopEnd),
+                        )
+                    }
+                    pairLines.second?.let { outputLines ->
+                        FullTextCopyPin(
+                            text = outputLines.joinToString("\n"),
+                            copyDescription = stringResource(R.string.tool_copy_output),
+                            modifier = Modifier.align(Alignment.TopEnd),
+                        )
+                    }
+                }
                 LazyColumn(
                     modifier = Modifier
                         .then(if (wrap) Modifier.fillMaxWidth() else Modifier.horizontalScroll(pairHScroll))
@@ -866,6 +885,7 @@ private fun FullTextDialog(
                                 label = stringResource(R.string.tool_input),
                                 bodyCopyText = inputLines.joinToString("\n"),
                                 copyDescription = stringResource(R.string.tool_copy_input),
+                                pinnedEnd = !wrap,
                             )
                         }
                         itemsIndexed(
@@ -891,6 +911,7 @@ private fun FullTextDialog(
                                 bodyCopyText = outputLines.joinToString("\n"),
                                 copyDescription = stringResource(R.string.tool_copy_output),
                                 background = MaterialTheme.colorScheme.surfaceContainerLow,
+                                pinnedEnd = !wrap,
                             )
                         }
                         itemsIndexed(
@@ -1083,17 +1104,56 @@ private fun FullTextTabStrip(tabs: List<FullTextTab>, active: Int, onSelect: (In
 
 @Composable
 @Suppress("FunctionNaming")
+private fun FullTextCopyPin(
+    text: String,
+    copyDescription: String,
+    modifier: Modifier = Modifier,
+) {
+    AragentCopyButton(
+        text = text,
+        variant = AragentCopyButtonVariant.Icon,
+        contentDescription = copyDescription,
+        modifier = modifier,
+    )
+}
+
+@Composable
+@Suppress("FunctionNaming", "LongParameterList")
 private fun FullTextSectionHeader(
     label: String,
     bodyCopyText: String,
     copyDescription: String,
     background: Color? = null,
+    pinnedEnd: Boolean = false,
 ) {
     val spacing = LocalAragentSpacingTokens.current
+    if (pinnedEnd) {
+        // Nowrap: header actions stay at the viewport edge while the
+        // body scrolls under them; label reserves the same strip.
+        val endReserve = LocalAragentDimensTokens.current.touchTarget + spacing.sm
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 28.dp)
+                .then(
+                    if (background != null) Modifier.background(background) else Modifier,
+                )
+                .padding(start = spacing.sm, end = endReserve),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+        return
+    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(28.dp)
+            .heightIn(min = 28.dp)
             .then(
                 if (background != null) Modifier.background(background) else Modifier,
             )

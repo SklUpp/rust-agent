@@ -62,6 +62,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -179,10 +183,7 @@ fun ChatComposerCore(
     // the draft actually has hidden content. onTextLayout survives
     // rotation via recomposition; the cap check needs both signals
     // because lineCount is capped at maxLines on the String path.
-    var fieldLineCount by remember { mutableIntStateOf(1) }
-    val draftHardLines = remember(draft) { draft.count { it == '\n' } + 1 }
-    val fieldHasHiddenContent = fieldLineCount >= collapsedMaxLines &&
-        draftHardLines > collapsedMaxLines
+    var fieldHasHiddenContent by remember { mutableStateOf(false) }
     val showDragHandle = expanded || fieldHasHiddenContent
     LaunchedEffect(draft) {
         if (draft.isEmpty()) expanded = false
@@ -200,6 +201,8 @@ fun ChatComposerCore(
     }
     val expandedMaxHeight =
         LocalConfiguration.current.screenHeightDp.dp * EXPANDED_INPUT_MAX_SCREEN_FRACTION
+    // animateContentSize is intentionally NOT used on this container:
+    // animating the text field's parent fights IME layout on 90 Hz.
     Surface(
         shape = RoundedCornerShape(
             topStart = 28.dp,
@@ -314,7 +317,11 @@ fun ChatComposerCore(
                         onSend = { submitDraft() },
                     ),
                     maxLines = if (expanded) Int.MAX_VALUE else collapsedMaxLines,
-                    onTextLayout = { fieldLineCount = it.lineCount },
+                    onTextLayout = { result ->
+                        fieldHasHiddenContent = !expanded &&
+                            result.lineCount >= collapsedMaxLines &&
+                            result.getLineEnd(result.lineCount - 1) < draft.length
+                    },
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     decorationBox = { innerTextField ->
                         Row(
@@ -490,6 +497,56 @@ fun ChatComposerCore(
     }
 }
 
+@Suppress("FunctionNaming")
+private fun Modifier.composerHandleGesture(
+    dragThreshold: Float,
+    isExpanded: () -> Boolean,
+    onToggle: () -> Unit,
+    onExpand: () -> Unit,
+    onCollapse: () -> Unit,
+): Modifier = pointerInput(dragThreshold) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        down.consume()
+        composerDragY(down.id, down.position.y) { released ->
+            if (kotlin.math.abs(released) < viewConfiguration.touchSlop) {
+                onToggle()
+            } else if (released <= -dragThreshold && !isExpanded()) {
+                onExpand()
+            } else if (released >= dragThreshold && isExpanded()) {
+                onCollapse()
+            }
+        }
+    }
+}
+
+@Suppress("FunctionNaming")
+private suspend fun PointerInputScope.composerDragY(
+    pointerId: PointerId,
+    startY: Float,
+    onReleased: (Float) -> Unit,
+) {
+    var dragY = 0f
+    var lastY = startY
+    var released = false
+    while (!released) {
+        val event = awaitPointerEvent()
+        val change = event.changes.firstOrNull { it.id == pointerId }
+        if (change == null) {
+            released = true
+        } else if (!change.pressed) {
+            dragY += change.position.y - lastY
+            change.consume()
+            released = true
+        } else {
+            dragY += change.position.y - lastY
+            lastY = change.position.y
+            change.consume()
+        }
+    }
+    onReleased(dragY)
+}
+
 /** Centered drag pill above the editor; click toggles, vertical drag
  *  expands on upward and collapses on downward past the threshold. */
 @Composable
@@ -509,37 +566,6 @@ private fun ComposerDragHandle(
     val currentToggle by rememberUpdatedState(onToggle)
     val currentExpand by rememberUpdatedState(onExpand)
     val currentCollapse by rememberUpdatedState(onCollapse)
-    // One gesture detector owns tap and drag: releasing under touch slop
-    // is a tap (toggle); crossing the 24.dp threshold expands/collapses
-    // by drag sign. clickable + detectVerticalDragGestures would leave a
-    // dead zone between slop and threshold and race the ripple.
-    val handleGesture = Modifier.pointerInput(Unit) {
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            down.consume()
-            var dragY = 0f
-            var lastY = down.position.y
-            while (true) {
-                val event = awaitPointerEvent()
-                val change = event.changes.firstOrNull() ?: break
-                if (!change.pressed) {
-                    change.consume()
-                    if (kotlin.math.abs(dragY) < viewConfiguration.touchSlop) {
-                        currentToggle()
-                    } else if (dragY <= -dragThreshold && !currentExpanded) {
-                        currentExpand()
-                    } else if (dragY >= dragThreshold && currentExpanded) {
-                        currentCollapse()
-                    }
-                    break
-                }
-                val delta = change.position.y - lastY
-                lastY = change.position.y
-                dragY += delta
-                change.consume()
-            }
-        }
-    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -552,7 +578,13 @@ private fun ComposerDragHandle(
                     true
                 }
             }
-            .then(handleGesture),
+            .composerHandleGesture(
+                dragThreshold = dragThreshold,
+                isExpanded = { currentExpanded },
+                onToggle = { currentToggle() },
+                onExpand = { currentExpand() },
+                onCollapse = { currentCollapse() },
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Box(

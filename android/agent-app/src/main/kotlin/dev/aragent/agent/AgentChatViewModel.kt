@@ -29,6 +29,7 @@ import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.nio.charset.CharsetDecoder
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +42,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -386,6 +388,11 @@ internal object AttachmentLimitState {
 }
 private val SUPPORTED_IMAGE_MIMES = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
 
+private const val STAGED_VALIDATE_CHUNK_BYTES = 16 * 1024
+private const val SNIFF_HEAD_BYTES = 16 * 1024
+private const val SNIFF_MAGIC_BYTES = 12
+private const val MAX_TRUNCATED_UTF8_TAIL = 3
+
 /** One picked attachment without its content yet: display name and
  *  resolver-reported mime (sniffing happens while streaming). */
 internal data class PickedMeta(val name: String, val mime: String)
@@ -394,20 +401,33 @@ internal data class PickedMeta(val name: String, val mime: String)
  *  and resolver mime as tie-break; null means undecidable/binary. */
 internal enum class PickedKind { IMAGE_PNG, IMAGE_JPEG, IMAGE_WEBP, IMAGE_GIF, TEXT, JSON, BINARY }
 
+@Suppress("MagicNumber")
+private val PNG_MAGIC = intArrayOf(0x89, 0x50, 0x4E, 0x47)
+@Suppress("MagicNumber")
+private val JPEG_MAGIC = intArrayOf(0xFF, 0xD8, 0xFF)
+@Suppress("MagicNumber")
+private val GIF_MAGIC = intArrayOf(0x47, 0x49, 0x46, 0x38)
+private const val RIFF_MAGIC_SIZE = 12
+private const val UTF8_MASK = 0xFF
+
+@Suppress("CyclomaticComplexMethod", "MagicNumber")
 internal fun sniffPickedKind(magic: ByteArray, resolverMime: String): PickedKind {
-    fun startsWith(vararg bytes: Int): Boolean =
-        magic.size >= bytes.size && bytes.indices.all { magic[it].toInt() and 0xFF == bytes[it] }
+    fun startsWith(expected: IntArray): Boolean =
+        magic.size >= expected.size &&
+            expected.indices.all { idx -> (magic[idx].toInt() and UTF8_MASK) == expected[idx] }
+    val cleanMime = resolverMime.trim().lowercase()
     return when {
-        startsWith(0x89, 0x50, 0x4E, 0x47) -> PickedKind.IMAGE_PNG
-        startsWith(0xFF, 0xD8, 0xFF) -> PickedKind.IMAGE_JPEG
-        startsWith(0x52, 0x49, 0x46, 0x46) && magic.size >= 12 &&
+        startsWith(PNG_MAGIC) -> PickedKind.IMAGE_PNG
+        startsWith(JPEG_MAGIC) -> PickedKind.IMAGE_JPEG
+        startsWith(GIF_MAGIC) -> PickedKind.IMAGE_GIF
+        magic.size >= RIFF_MAGIC_SIZE &&
+            startsWith(intArrayOf(0x52, 0x49, 0x46, 0x46)) &&
             magic[8] == 'W'.code.toByte() && magic[9] == 'E'.code.toByte() &&
             magic[10] == 'B'.code.toByte() && magic[11] == 'P'.code.toByte() ->
             PickedKind.IMAGE_WEBP
-        startsWith(0x47, 0x49, 0x46, 0x38) -> PickedKind.IMAGE_GIF
-        resolverMime.trim().lowercase() == "application/json" -> PickedKind.JSON
-        resolverMime.trim().lowercase().startsWith("text/") -> PickedKind.TEXT
-        resolverMime.trim().lowercase() in SUPPORTED_IMAGE_MIMES -> when (resolverMime.trim().lowercase()) {
+        cleanMime == "application/json" -> PickedKind.JSON
+        cleanMime.startsWith("text/") -> PickedKind.TEXT
+        cleanMime in SUPPORTED_IMAGE_MIMES -> when (cleanMime) {
             "image/png" -> PickedKind.IMAGE_PNG
             "image/jpeg" -> PickedKind.IMAGE_JPEG
             "image/webp" -> PickedKind.IMAGE_WEBP
@@ -427,15 +447,23 @@ internal fun pickedMimeFor(kind: PickedKind): String = when (kind) {
     PickedKind.BINARY -> "application/octet-stream"
 }
 
-/** True only for valid UTF-8 with no NUL bytes (binary sentinel). */
-internal fun isTextLikeBytes(bytes: ByteArray): Boolean {
+/** True only for valid UTF-8 with no NUL bytes (binary sentinel).
+ *  A truncated trailing multi-byte sequence is tolerated when
+ *  [allowTruncatedTail] (head-of-stream classification). */
+internal fun isTextLikeBytes(bytes: ByteArray, allowTruncatedTail: Boolean = false): Boolean {
     if (bytes.any { it == 0.toByte() }) return false
+    val decoder = StandardCharsets.UTF_8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
     return try {
-        StandardCharsets.UTF_8.newDecoder()
-            .onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT)
-            .decode(ByteBuffer.wrap(bytes))
-        true
+        val input = ByteBuffer.wrap(bytes)
+        val out = ByteBuffer.allocate(bytes.size + 1)
+        decoder.decode(input, out, false)
+        if (allowTruncatedTail) {
+            input.remaining() <= MAX_TRUNCATED_UTF8_TAIL
+        } else {
+            !input.hasRemaining()
+        }
     } catch (_: CharacterCodingException) {
         false
     }
@@ -720,25 +748,28 @@ class AgentChatViewModel(
      *  the fly, and stages via the runtime so peak RAM stays bounded
      *  by the inline threshold regardless of source size. [openStream]
      *  is invoked on IO and must return a fresh stream (or null). */
+    @Suppress("LongMethod", "CyclomaticComplexMethod", "LongParameterList", "TooGenericExceptionCaught")
     suspend fun addPickedAttachmentStream(
         meta: PickedMeta,
         canAcceptImages: Boolean,
-        openStream: () -> java.io.InputStream?,
+        openStream: () -> InputStream?,
     ) {
-        val result = withContext(Dispatchers.IO) {
-            val input = openStream() ?: return@withContext null
-            input.use { stream ->
-                val sniffBuffer = ByteArray(16 * 1024)
+        val result = try {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val input = openStream() ?: return@runCatching null
+                    input.use { stream ->
+                val sniffBuffer = ByteArray(SNIFF_HEAD_BYTES)
                 var sniffed = 0
                 while (sniffed < sniffBuffer.size) {
                     val read = stream.read(sniffBuffer, sniffed, sniffBuffer.size - sniffed)
                     if (read < 0) break
                     sniffed += read
                 }
-                val magic = sniffBuffer.copyOf(minOf(sniffed, 12))
+                val magic = sniffBuffer.copyOf(minOf(sniffed, SNIFF_MAGIC_BYTES))
                 var kind = sniffPickedKind(magic, meta.mime)
                 val head = sniffBuffer.copyOf(sniffed)
-                if (kind == PickedKind.BINARY && sniffed > 0 && isTextLikeBytes(head)) {
+                if (kind == PickedKind.BINARY && sniffed > 0 && isTextLikeBytes(head, allowTruncatedTail = true)) {
                     kind = if (meta.name.lowercase().endsWith(".json")) {
                         PickedKind.JSON
                     } else {
@@ -761,8 +792,10 @@ class AgentChatViewModel(
                 }
                 val combined = object : java.io.InputStream() {
                     private var headPos = 0
+                    @Suppress("MagicNumber")
                     override fun read(): Int =
-                        if (headPos < head.size) head[headPos++].toInt() and 0xFF else stream.read()
+                        if (headPos < head.size) head[headPos++].toInt() and UTF8_MASK else stream.read()
+                    @Suppress("ReturnCount")
                     override fun read(b: ByteArray, off: Int, len: Int): Int {
                         if (len == 0) return 0
                         if (headPos < head.size) {
@@ -801,6 +834,7 @@ class AgentChatViewModel(
                     }
                     is StreamedAttachment.Staged -> {
                         if (!isImage && !validateStagedTextFile(streamed.name)) {
+                            runtime.deleteStagedAttachment(streamed.name)
                             "selected file is not valid UTF-8 text"
                         } else {
                             registerStagedAttachment(
@@ -815,51 +849,70 @@ class AgentChatViewModel(
                         }
                     }
                 }
+                    }
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
-        if (result != null) {
-            _state.update { it.copy(error = result) }
+        val errorText = result.exceptionOrNull()?.let {
+            "could not read the selected attachment"
+        } ?: result.getOrNull()
+        if (errorText != null) {
+            _state.update { it.copy(error = errorText) }
         }
     }
 
+    @Suppress("ReturnCount", "NestedBlockDepth")
     private fun validateStagedTextFile(name: String): Boolean {
-        val dir = runtime.stagingDir()
+        val dir = runtime.stagingDir() ?: return false
         val file = File(dir, name)
         if (!file.isFile) return false
         val decoder: CharsetDecoder = StandardCharsets.UTF_8.newDecoder()
             .onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT)
-        val buffer = ByteBuffer.allocate(16 * 1024)
+        val buffer = ByteBuffer.allocate(STAGED_VALIDATE_CHUNK_BYTES)
+        var valid = true
         file.inputStream().use { input ->
             var pending = ByteArray(0)
-            while (true) {
-                val chunk = ByteArray(16 * 1024)
+            var done = false
+            while (!done && valid) {
+                val chunk = ByteArray(STAGED_VALIDATE_CHUNK_BYTES)
                 val read = input.read(chunk)
-                if (read < 0) break
-                if (chunk.copyOf(read).any { it == 0.toByte() }) return false
-                val joined = pending + chunk.copyOf(read)
-                buffer.clear()
-                val bb = ByteBuffer.wrap(joined)
-                try {
-                    decoder.decode(bb, buffer, false)
-                } catch (_: CharacterCodingException) {
-                    return false
+                if (read < 0) {
+                    done = true
+                } else if (chunk.copyOf(read).any { it == 0.toByte() }) {
+                    valid = false
+                } else {
+                    val joined = pending + chunk.copyOf(read)
+                    buffer.clear()
+                    val bb = ByteBuffer.wrap(joined)
+                    valid = try {
+                        decoder.decode(bb, buffer, false)
+                        true
+                    } catch (_: CharacterCodingException) {
+                        false
+                    }
+                    if (valid) pending = joined.copyOfRange(bb.position(), joined.size)
                 }
-                val consumed = bb.position()
-                pending = joined.copyOfRange(consumed, joined.size)
             }
-            buffer.clear()
-            val tail = ByteBuffer.wrap(pending)
-            try {
-                decoder.decode(tail, buffer, true)
-                decoder.flush(buffer)
-            } catch (_: CharacterCodingException) {
-                return false
+            if (valid) {
+                buffer.clear()
+                valid = try {
+                    decoder.decode(ByteBuffer.wrap(pending), buffer, true)
+                    decoder.flush(buffer)
+                    true
+                } catch (_: CharacterCodingException) {
+                    false
+                }
             }
         }
-        return true
+        return valid
     }
 
+    @Suppress("LongParameterList")
     private fun registerStagedAttachment(
         kind: String,
         noun: String,
@@ -877,9 +930,7 @@ class AgentChatViewModel(
             else -> null
         }
         if (error != null) {
-            if (error.startsWith("selected") || size > stagedCap) {
-                runtime.deleteStagedAttachment(stagedName)
-            }
+            runtime.deleteStagedAttachment(stagedName)
             _state.update { it.copy(error = error) }
             return
         }
@@ -890,18 +941,21 @@ class AgentChatViewModel(
             dataBase64 = "",
             stagedPath = stagedName,
         )
+        var registered = false
         _state.update { state ->
             if (state.pendingAttachments.size >= AttachmentLimitState.maxAttachments) {
                 state.copy(
                     error = "at most ${AttachmentLimitState.maxAttachments} attachments per message",
                 )
             } else {
+                registered = true
                 state.copy(
                     pendingAttachments = state.pendingAttachments + attachment,
                     error = null,
                 )
             }
         }
+        if (!registered) runtime.deleteStagedAttachment(stagedName)
     }
 
     /** Stage one picked image (bytes already read by the caller on IO).

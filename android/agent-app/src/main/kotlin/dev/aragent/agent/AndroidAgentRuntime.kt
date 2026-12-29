@@ -152,6 +152,7 @@ internal class AndroidAgentRuntime(
 
     override fun stagingDir(): File = stagingDir
 
+    @Suppress("MagicNumber")
     override suspend fun stageAttachmentStream(
         input: java.io.InputStream,
         inlineThresholdBytes: Int,
@@ -197,6 +198,10 @@ internal class AndroidAgentRuntime(
                 } else {
                     StreamedAttachment.Inline(buffer.toByteArray())
                 }
+            } catch (t: CancellationException) {
+                spillOut?.close()
+                spillFile?.delete()
+                throw t
             } catch (t: Throwable) {
                 spillOut?.close()
                 spillFile?.delete()
