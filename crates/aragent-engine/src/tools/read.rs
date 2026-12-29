@@ -356,7 +356,7 @@ fn outline_source(code: &str, path: &str) -> String {
 		_ => return code.to_string(),
 	};
 	let mut entries: Vec<String> = Vec::new();
-	for segment in &result.segments {
+	for (seg_idx, segment) in result.segments.iter().enumerate() {
 		if segment.kind != "kept" {
 			continue;
 		}
@@ -383,7 +383,7 @@ fn outline_source(code: &str, path: &str) -> String {
 				signature.push_str(continuation);
 				next += 1;
 			}
-			let end = outline_declaration_end(code, path, number);
+			let end = outline_declaration_end(code, path, &result.segments, seg_idx, number);
 			entries.push(format!("[lines {number}-{end}] {signature}"));
 			offset = next.max(offset + 1);
 		}
@@ -396,17 +396,52 @@ fn outline_source(code: &str, path: &str) -> String {
 	out
 }
 
-fn outline_declaration_end(code: &str, path: &str, line: usize) -> usize {
+fn outline_declaration_end(
+	code: &str,
+	path: &str,
+	segments: &[pi_ast::summary::SummarySegment],
+	kept_index: usize,
+	line: usize,
+) -> usize {
 	let options = pi_ast::block::BlockRangeOptions {
 		code: code.to_string(),
 		lang: None,
 		path: Some(path.to_string()),
 		line: line as u32,
 	};
-	match pi_ast::block::block_range_at(options) {
-		Ok(Some(range)) if range.start_line as usize <= line => (range.end_line as usize).max(line),
-		_ => line,
+	if let Ok(Some(range)) = pi_ast::block::block_range_at(options)
+		&& range.start_line as usize <= line
+	{
+		return (range.end_line as usize).max(line);
 	}
+	// Decorated declarations (`@Composable fun …`) start their AST
+	// node on the annotation row, so block_range_at misses the
+	// declaration line: restore the segment-based end (elided body
+	// span plus closer) for that shape.
+	let Some(segment) = segments.get(kept_index) else {
+		return line;
+	};
+	let Some(next) = segments.get(kept_index + 1) else {
+		return line;
+	};
+	if next.kind != "elided" || next.start_line != segment.end_line.saturating_add(1) {
+		return line;
+	}
+	let mut end = next.end_line as usize;
+	if let Some(after) = segments.get(kept_index + 2)
+		&& after.kind == "kept"
+		&& after.start_line == next.end_line.saturating_add(1)
+		&& let Some(text) = &after.text
+		&& let Some(first) = text.lines().next()
+		&& is_outline_closer(first.trim())
+	{
+		end = after.start_line as usize;
+	}
+	end.max(line)
+}
+
+fn is_outline_closer(trimmed: &str) -> bool {
+	trimmed.starts_with('}') || trimmed.starts_with(')') || trimmed.starts_with(']')
 }
 
 fn outline_signature_continues(signature: &str) -> bool {
@@ -471,6 +506,11 @@ fn is_outline_declaration(trimmed: &str) -> bool {
 	];
 	DECLARATION_KEYWORDS.iter().any(|keyword| {
 		rest.strip_prefix(keyword).is_some_and(|tail| {
+			if *keyword == "func" {
+				// Genuine Go/Swift declarations are `func Name(…)` or
+				// `func (recv) Name(…)`; a bare `func()` call is not.
+				return tail.starts_with(char::is_whitespace);
+			}
 			tail.is_empty() || tail.starts_with(|c: char| !(c.is_alphanumeric() || c == '_'))
 		})
 	})
