@@ -10,6 +10,7 @@ import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatAttachment
 import dev.aragent.core.chatui.ChatModelCost
 import dev.aragent.core.chatui.ChatModelOption
+import dev.aragent.core.chatui.effectiveThinkingLevels
 import dev.aragent.core.chatui.ChatStatusKind
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ToolRun
@@ -259,6 +260,9 @@ data class AgentChatUiState(
     /** Metadata-carrying picker options from the last models.list fetch. */
     val modelOptions: List<ChatModelOption> = emptyList(),
     val model: String = "",
+    /** Selected thinking effort for the next prompt; null = unset
+     *  (send path falls back to the model's first effective level). */
+    val thinkingLevel: String? = null,
     val modelsLoading: Boolean = false,
     val timeline: List<ChatTimelineItem> = emptyList(),
     val input: String = "",
@@ -666,7 +670,31 @@ class AgentChatViewModel(
     fun selectModel(model: String) {
         val selected = model.trim()
         if (selected.isEmpty()) return
-        _state.update { it.copy(model = selected) }
+        _state.update { state ->
+            val option = state.modelOptions.firstOrNull {
+                it.modelId == selected || it.label == selected ||
+                    "${it.provider}/${it.modelId}" == selected
+            }
+            val levels = option?.effectiveThinkingLevels().orEmpty()
+            val level = state.thinkingLevel?.takeIf { it in levels } ?: levels.firstOrNull()
+            state.copy(model = selected, thinkingLevel = level)
+        }
+    }
+
+    fun selectThinkingLevel(level: String?) {
+        val normalized = level?.trim()?.takeIf { it.isNotEmpty() }
+        _state.update { it.copy(thinkingLevel = normalized) }
+    }
+
+    /** Thinking level to send now: the selection when it belongs to
+     *  the current model's ladder, else the ladder's first entry. */
+    private fun effectiveThinkingLevel(snapshot: AgentChatUiState): String? {
+        val levels = snapshot.modelOptions.firstOrNull {
+            it.modelId == snapshot.model || it.label == snapshot.model ||
+                "${it.provider}/${it.modelId}" == snapshot.model
+        }?.effectiveThinkingLevels().orEmpty()
+        if (levels.isEmpty()) return null
+        return snapshot.thinkingLevel?.takeIf { it in levels } ?: levels.firstOrNull()
     }
 
     fun newSession() {
@@ -1226,6 +1254,7 @@ class AgentChatViewModel(
         }
         val promptId = UUID.randomUUID().toString()
         val model = snapshot.model.trim()
+        val thinkingLevel = effectiveThinkingLevel(snapshot)
         val queuedWhileRunning = snapshot.running
         if (snapshot.running) {
             // Steer queued in the engine while a turn runs: no optimistic
@@ -1292,6 +1321,7 @@ class AgentChatViewModel(
                             promptId = promptId,
                             text = text,
                             model = model,
+                            thinkingLevel = thinkingLevel,
                             attachments = attachments.map { attachment ->
                                 Attachment(
                                     kind = attachment.kind,
@@ -1734,6 +1764,10 @@ class AgentChatViewModel(
                 modelId = id,
                 displayName = displayName,
                 reasoning = model.reasoning,
+                thinkingLevels = model.thinkingLevels.orEmpty()
+                    .map { it.trim().lowercase() }
+                    .filter { it.isNotEmpty() }
+                    .distinct(),
                 inputModalities = model.input.orEmpty()
                     .map { it.trim() }.filter { it.isNotEmpty() },
                 contextWindow = model.contextWindow,

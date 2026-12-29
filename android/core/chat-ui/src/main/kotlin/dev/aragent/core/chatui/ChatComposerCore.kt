@@ -10,6 +10,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -88,6 +91,11 @@ fun ChatComposerCore(
     /** Small caption under the editor (e.g. `default | <model>`); null hides it. */
     modelCaption: String? = null,
     onModelCaptionClick: (() -> Unit)? = null,
+    /** Thinking effort ladder for the selected model; the selector
+     *  row renders only when non-empty and a change callback exists. */
+    thinkingLevels: List<String> = emptyList(),
+    thinkingLevel: String? = null,
+    onThinkingLevelChange: ((String?) -> Unit)? = null,
 ) {
     val canSend = enabled && sendEnabled && (draft.isNotBlank() || hasAttachments)
     val cancellingDescription = stringResource(R.string.cancelling_turn)
@@ -297,6 +305,14 @@ fun ChatComposerCore(
                 }
             }
             }
+            if (thinkingLevels.isNotEmpty() && onThinkingLevelChange != null) {
+                ThinkingLevelRow(
+                    levels = thinkingLevels,
+                    selected = thinkingLevel,
+                    enabled = enabled,
+                    onSelect = onThinkingLevelChange,
+                )
+            }
             if (!modelCaption.isNullOrBlank()) {
                 Text(
                     text = modelCaption,
@@ -318,6 +334,42 @@ fun ChatComposerCore(
                     )
                 )
             }
+        }
+    }
+}
+
+/** Thinking-effort selector row: horizontally scrollable level chips. */
+@Composable
+private fun ThinkingLevelRow(
+    levels: List<String>,
+    selected: String?,
+    enabled: Boolean,
+    onSelect: (String?) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(
+                start = LocalAragentSpacingTokens.current.sm,
+                top = LocalAragentSpacingTokens.current.xs,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+    ) {
+        Text(
+            text = stringResource(R.string.thinking_level_label),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+        levels.forEach { level ->
+            FilterChip(
+                selected = level == (selected ?: levels.firstOrNull()),
+                onClick = { onSelect(level) },
+                enabled = enabled,
+                label = { Text(text = level, maxLines = 1) },
+            )
         }
     }
 }

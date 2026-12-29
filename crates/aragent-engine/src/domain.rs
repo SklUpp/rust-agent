@@ -1320,6 +1320,12 @@ pub struct ModelInfo {
 	/// so absence renders as absence instead of a fabricated `false`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub reasoning:         Option<bool>,
+	/// Declared thinking/reasoning effort levels when upstream sends
+	/// them (`thinking.levels` on the wire; normalized lowercase,
+	/// `"off"` mapped to `"none"`, capped at 8). `None` = undeclared —
+	/// consumers fall back to `reasoning` alone.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub thinking_levels:   Option<Vec<String>>,
 	/// Input modalities when declared (`input` on the wire; legacy
 	/// catalog `input`, crates/aragent/src/catalog.rs:39; OMP TS
 	/// config/model-registry.ts:2770). `input_modalities`/`modalities`

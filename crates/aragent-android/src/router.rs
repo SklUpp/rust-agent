@@ -971,6 +971,38 @@ fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>> {
 		};
 		(!items.is_empty()).then_some(items)
 	}
+	/// Thinking effort levels from `thinking.levels[]` (or a bare
+	/// `thinking[]` array): normalized lowercase, `"off"` mapped to
+	/// `"none"`, deduped in declaration order, capped at 8.
+	fn parse_thinking_levels(value: Option<&Value>) -> Option<Vec<String>> {
+		let items = match value {
+			Some(Value::Array(items)) => items,
+			Some(Value::Object(map)) => map.get("levels")?.as_array()?,
+			_ => return None,
+		};
+		let mut levels: Vec<String> = Vec::new();
+		for item in items {
+			let Some(text) = item.as_str() else {
+				continue;
+			};
+			let level = text.trim().to_lowercase();
+			if level.is_empty() {
+				continue;
+			}
+			let level = if level == "off" {
+				"none".to_string()
+			} else {
+				level
+			};
+			if !levels.contains(&level) {
+				levels.push(level);
+			}
+			if levels.len() >= 8 {
+				break;
+			}
+		}
+		(!levels.is_empty()).then_some(levels)
+	}
 	fn rate(value: Option<&Value>) -> Option<f64> {
 		let raw = match value? {
 			Value::Number(number) => number.as_f64()?,
@@ -1060,6 +1092,7 @@ fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>> {
 				input = Some(vec!["image".to_string()]);
 			}
 			let cost = parse_cost(get("cost")).or_else(|| parse_cost(get("pricing")));
+			let thinking_levels = parse_thinking_levels(get("thinking"));
 			Some(ModelInfo {
 				id,
 				context_window,
@@ -1067,6 +1100,7 @@ fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>> {
 				display_name: text(get("display_name")).or_else(|| text(get("name"))),
 				owned_by: text(get("owned_by")),
 				reasoning,
+				thinking_levels,
 				input,
 				cost,
 			})
@@ -1534,7 +1568,8 @@ mod tests {
 				{"id":"b","reasoning":"false","input_modalities":"text,image","pricing":{"prompt":"0.000003","completion":"0.000015","image":"-1"}},
 				{"id":"c","capabilities":{"vision":true,"reasoning":true}},
 				{"id":"d","reasoning":"yes","input":[],"cost":{"input":-2,"output":"junk"}},
-				{"id":"e","thinking":{"levels":["low","high"]},"supportedInputModalities":["text","image"]}
+				{"id":"e","thinking":{"levels":["low","high"]},"supportedInputModalities":["text","image"]},
+				{"id":"f","thinking":["off"," Medium ","low","low",""]}
 			]}"#,
 		)
 		.expect("models");
@@ -1571,6 +1606,16 @@ mod tests {
 		assert_eq!(
 			models[4].input.as_deref(),
 			Some(["text".to_string(), "image".to_string()].as_slice())
+		);
+		assert_eq!(
+			models[4].thinking_levels.as_deref(),
+			Some(["low".to_string(), "high".to_string()].as_slice())
+		);
+		assert_eq!(models[0].thinking_levels, None);
+		// "off" normalizes to "none"; trim/lowercase/dedupe applied.
+		assert_eq!(
+			models[5].thinking_levels.as_deref(),
+			Some(["none".to_string(), "medium".to_string(), "low".to_string()].as_slice())
 		);
 	}
 

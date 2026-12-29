@@ -102,6 +102,8 @@ data class ChatModelOption(
     val displayName: String = "",
     /** Upstream-declared reasoning capability; null when undeclared. */
     val reasoning: Boolean? = null,
+    /** Upstream-declared thinking effort levels; empty when undeclared. */
+    val thinkingLevels: List<String> = emptyList(),
     /** Upstream input modalities ("text", "image", ...); empty when undeclared. */
     val inputModalities: List<String> = emptyList(),
     val contextWindow: Long? = null,
@@ -118,6 +120,22 @@ data class ChatModelOption(
 
     val supportsVision: Boolean
         get() = inputModalities.any { it.equals("image", ignoreCase = true) }
+}
+
+/** Fallback ladder for reasoning-capable models without declared levels. */
+val DEFAULT_THINKING_LEVELS: List<String> = listOf("none", "low", "medium", "high")
+
+/**
+ * Selector levels for this model: hidden (empty) when reasoning is
+ * explicitly unsupported; declared levels win; reasoning-capable
+ * models without declared levels fall back to [DEFAULT_THINKING_LEVELS];
+ * undeclared reasoning stays hidden (no evidence either way).
+ */
+fun ChatModelOption.effectiveThinkingLevels(): List<String> = when {
+    reasoning == false -> emptyList()
+    thinkingLevels.isNotEmpty() -> thinkingLevels
+    reasoning == true -> DEFAULT_THINKING_LEVELS
+    else -> emptyList()
 }
 
 /** Logic-only benign-skip signal (digest failure counts, ask-body

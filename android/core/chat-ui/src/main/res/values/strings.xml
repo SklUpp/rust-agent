@@ -66,6 +66,7 @@
     <string name="send">Send</string>
     <string name="steer_message">Steer message</string>
     <string name="stopping_turn">Stopping…</string>
+    <string name="thinking_level_label">Thinking</string>
     <string name="queued_prompt_label">Queued: %1$s</string>
     <string name="queued_prompt_remove">Remove queued message</string>
     <string name="chat_status_session_info_description" formatted="false">Session info: %1$s</string>

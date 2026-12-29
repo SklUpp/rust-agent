@@ -107,6 +107,7 @@ import dev.aragent.core.chatui.ChevronGlyph
 import dev.aragent.core.chatui.ChatComposerCore
 import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatModelOption
+import dev.aragent.core.chatui.effectiveThinkingLevels
 import dev.aragent.core.chatui.ChatStatusBar
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ChatTurnFooter
@@ -1518,6 +1519,9 @@ private fun ChatContent(
                 null
             },
             hasAttachments = state.pendingAttachments.isNotEmpty(),
+            thinkingLevels = currentModelOption?.effectiveThinkingLevels() ?: emptyList(),
+            thinkingLevel = state.thinkingLevel,
+            onThinkingLevelChange = viewModel::selectThinkingLevel,
             attachmentStrip = {
                 PendingAttachmentStrip(
                     attachments = state.pendingAttachments,

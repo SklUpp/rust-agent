@@ -169,6 +169,11 @@ data class ModelInfo(
     // config/model-registry.ts:2768). Tri-state: `None` = undeclared,
     // so absence renders as absence instead of a fabricated `false`.
     val reasoning: Boolean? = null,
+    // Declared thinking/reasoning effort levels when upstream sends
+    // them (`thinking.levels` on the wire; normalized lowercase,
+    // `"off"` mapped to `"none"`, capped at 8). `None` = undeclared —
+    // consumers fall back to `reasoning` alone.
+    @SerialName("thinking_levels") val thinkingLevels: List<String>? = null,
     // Input modalities when declared (`input` on the wire; legacy
     // catalog `input`, crates/aragent/src/catalog.rs:39; OMP TS
     // config/model-registry.ts:2770). `input_modalities`/`modalities`

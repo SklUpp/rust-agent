@@ -66,6 +66,7 @@
     <string name="send">Отправить</string>
     <string name="steer_message">Сообщение с корректировкой</string>
     <string name="stopping_turn">Остановка…</string>
+    <string name="thinking_level_label">Мышление</string>
     <string name="queued_prompt_label">В очереди: %1$s</string>
     <string name="queued_prompt_remove">Удалить сообщение из очереди</string>
     <string name="chat_status_session_info_description" formatted="false">Информация о сессии: %1$s</string>

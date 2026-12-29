@@ -23,6 +23,32 @@ class ModelPickerLogicTest {
     }
 
     @Test
+    fun effectiveThinkingLevelsRules() {
+        fun option(reasoning: Boolean?, levels: List<String> = emptyList()) =
+            ChatModelOption(
+                provider = "prov",
+                modelId = "m",
+                reasoning = reasoning,
+                thinkingLevels = levels,
+            )
+        // explicitly unsupported reasoning hides the selector entirely
+        assertEquals(emptyList<String>(), option(false, listOf("low")).effectiveThinkingLevels())
+        // declared levels win over the fallback ladder
+        assertEquals(
+            listOf("none", "high"),
+            option(true, listOf("none", "high")).effectiveThinkingLevels(),
+        )
+        assertEquals(
+            listOf("low"),
+            option(null, listOf("low")).effectiveThinkingLevels(),
+        )
+        // reasoning-capable without declared levels uses the default ladder
+        assertEquals(DEFAULT_THINKING_LEVELS, option(true).effectiveThinkingLevels())
+        // undeclared reasoning with no levels stays hidden (no evidence)
+        assertEquals(emptyList<String>(), option(null).effectiveThinkingLevels())
+    }
+
+    @Test
     fun toggleFavoriteAddsAndRemoves() {
         val added = toggleFavoriteModel(emptySet(), "a")
         assertEquals(setOf("a"), added)
