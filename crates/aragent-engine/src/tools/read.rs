@@ -1254,15 +1254,15 @@ mod tests {
 	fn summarize_flag_validation_rules() {
 		assert!(valid(json!({"path": "src/main.rs", "summarize": true})));
 		assert!(
-			invalid(json!({"path": "src/main.rs", "summarize": true, "limit": 5}))
+			invalid_strict(json!({"path": "src/main.rs", "summarize": true, "limit": 5}))
 				.contains("summarize cannot be combined")
 		);
 		assert!(
-			invalid(json!({"path": "src/main.rs:10-20", "summarize": true}))
+			invalid_strict(json!({"path": "src/main.rs:10-20", "summarize": true}))
 				.contains("whole workspace files only")
 		);
 		assert!(
-			invalid(json!({"path": "artifact://0", "summarize": true}))
+			invalid_strict(json!({"path": "artifact://0", "summarize": true}))
 				.contains("whole workspace files only")
 		);
 		assert!(valid(json!({"path": "src/main.rs", "summarize": false})));
@@ -1291,6 +1291,21 @@ mod tests {
 			.validate(&args, 0)
 			.expect_err("must be rejected")
 			.message
+	}
+
+	/// Strict-layer rejection: the sync `validate`/`prepare` stage is
+	/// deliberately lenient (literal filenames may rescue combos);
+	/// authoritative rejection lives in the strict parse plus the
+	/// probed-target summarize check used by execute paths.
+	fn invalid_strict(args: Value) -> String {
+		match parse_read_request(&args) {
+			Err(error) => error.message,
+			Ok(targets) => {
+				read_summarize_flag(&args, &targets)
+					.expect_err("must be rejected")
+					.message
+			},
+		}
 	}
 
 	fn hashline_ctx(mut ctx: ToolContext<'static>) -> ToolContext<'static> {
@@ -1431,8 +1446,8 @@ mod tests {
 			assert_eq!(parsed.limit, limit, "{path}");
 			assert!(valid(json!({"path": path})), "{path}");
 		}
-		assert!(invalid(json!({"path": "a.txt:10-20", "offset": 5})).contains("selector"));
-		assert!(invalid(json!({"path": "a.txt:10-20", "limit": 5})).contains("selector"));
+		assert!(invalid_strict(json!({"path": "a.txt:10-20", "offset": 5})).contains("selector"));
+		assert!(invalid_strict(json!({"path": "a.txt:10-20", "limit": 5})).contains("selector"));
 		assert!(invalid(json!({"path": "a.txt:0-5"})).contains("1-based"));
 		assert!(invalid(json!({"path": "a.txt:5-3"})).contains("before its start"));
 		assert!(invalid(json!({"path": "a.txt:-0"})).contains("1-based"));
@@ -1466,7 +1481,7 @@ mod tests {
 		assert!(invalid(json!({"path": "a.txt:10+0"})).contains("at least 1"));
 		assert!(invalid(json!({"path": "a.txt:5-3,7"})).contains("before its start"));
 		assert!(invalid(json!({"path": "a.txt:0,5"})).contains("1-based"));
-		assert!(invalid(json!({"path": "a.txt:1-2,9", "offset": 1})).contains("selector"));
+		assert!(invalid_strict(json!({"path": "a.txt:1-2,9", "offset": 1})).contains("selector"));
 	}
 
 	#[test]
@@ -1505,8 +1520,8 @@ mod tests {
 		let back = parse_read_request(&json!({"path": r"a\\b.txt"})).expect("parse");
 		assert_eq!(back.len(), 1);
 		assert_eq!(back[0].path, r"a\b.txt");
-		assert!(invalid(json!({"path": "a.txt;;b.txt"})).contains("empty"));
-		assert!(invalid(json!({"path": "a.txt;b.txt", "offset": 1})).contains("offset"));
+		assert!(invalid_strict(json!({"path": "a.txt;;b.txt"})).contains("empty"));
+		assert!(invalid_strict(json!({"path": "a.txt;b.txt", "offset": 1})).contains("offset"));
 		assert!(valid(json!({"path": "a.txt;b.txt:1-2"})));
 	}
 
@@ -2109,10 +2124,14 @@ mod tests {
 	#[test]
 	fn outline_selector_rejects_offset_limit_and_summarize_combos() {
 		assert!(valid(json!({"path": "fixture.rs:outline"})));
-		assert!(invalid(json!({"path": "fixture.rs:outline", "offset": 1})).contains("selector"));
-		assert!(invalid(json!({"path": "fixture.rs:outline", "limit": 5})).contains("selector"));
 		assert!(
-			invalid(json!({"path": "fixture.rs:outline", "summarize": true}))
+			invalid_strict(json!({"path": "fixture.rs:outline", "offset": 1})).contains("selector")
+		);
+		assert!(
+			invalid_strict(json!({"path": "fixture.rs:outline", "limit": 5})).contains("selector")
+		);
+		assert!(
+			invalid_strict(json!({"path": "fixture.rs:outline", "summarize": true}))
 				.contains("whole workspace files only")
 		);
 	}
