@@ -1357,6 +1357,11 @@ jobs:
         with:
           name: android-git-cacert
           path: native-git-libs/cacert
+      - name: Download APK third-party notices (audit A4/D83)
+        uses: actions/download-artifact@v8
+        with:
+          name: android-apk-notices
+          path: third-party-notices
       - name: Assemble release APK
         run: |
           set -euo pipefail
@@ -1385,6 +1390,11 @@ jobs:
           cp native-git-libs/cacert/cacert.pem \
             android/agent-app/src/main/assets/cacert.pem
           test -s android/agent-app/src/main/assets/cacert.pem
+          cp third-party-notices/THIRD-PARTY-NOTICES.apk.txt \
+            android/agent-app/src/main/assets/THIRD-PARTY-NOTICES.apk.txt
+          test -s android/agent-app/src/main/assets/THIRD-PARTY-NOTICES.apk.txt
+          grep -q 'CLIProxyAPI' \
+            android/agent-app/src/main/assets/THIRD-PARTY-NOTICES.apk.txt
           chmod 0755 "$jnilibs/libaragent_py.so" "$jnilibs/libaragent_qjs.so"
           chmod 0755 "$jnilibs/libaragent_git.so" "$jnilibs/libaragent_git_https.so"
           chmod 0755 "$jnilibs/libaragent_android.so" "$jnilibs/librouter.so"
@@ -1409,6 +1419,7 @@ jobs:
               lib/arm64-v8a/libaragent_git_https.so \
               assets/python314.zip \
               assets/cacert.pem \
+              assets/THIRD-PARTY-NOTICES.apk.txt \
               classes.dex; do
               grep -qF "$entry" <<<"$listing" \
                 || { echo "FAIL: $APK missing $entry"; exit 1; }
