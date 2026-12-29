@@ -121,18 +121,18 @@ impl BashAwarePolicy {
 				}
 			}
 			if force {
-				// First non-flag is the remote; refspecs follow.
-				return Some(
-					if nonflags
-						.iter()
-						.skip(1)
-						.any(|spec| refspec_targets_main(spec))
-					{
-						PolicyAction::Deny
-					} else {
-						PolicyAction::Ask
-					},
-				);
+				// First non-flag is the remote; refspecs follow (a sole
+				// non-flag reads as a no-remote refspec).
+				let refspecs: &[&str] = if nonflags.len() == 1 {
+					&nonflags
+				} else {
+					&nonflags[1..]
+				};
+				return Some(if refspecs.iter().any(|spec| refspec_targets_main(spec)) {
+					PolicyAction::Deny
+				} else {
+					PolicyAction::Ask
+				});
 			}
 		}
 		None
@@ -260,10 +260,32 @@ fn refspec_targets_main(spec: &str) -> bool {
 
 fn bash_force_push_to_main(command: &str) -> bool {
 	for segment in shell_segments(command) {
-		for start in 0..segment.len().saturating_sub(1) {
-			if segment[start] != "git" || segment[start + 1] != "push" {
+		for start in 0..segment.len() {
+			if segment[start] != "git" {
 				continue;
 			}
+			// Allow git-global flags between `git` and the subcommand
+			// (`git -C <path> push`, `git --no-pager push`): value-taking
+			// flags skip their argument too.
+			let mut push_at = None;
+			let mut i = start + 1;
+			while i < segment.len() && i <= start + 8 {
+				let token = &segment[i];
+				if token == "push" {
+					push_at = Some(i);
+					break;
+				}
+				if matches!(token.as_str(), "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace") {
+					i += 2;
+				} else if token.starts_with('-') {
+					i += 1;
+				} else {
+					break;
+				}
+			}
+			let Some(start) = push_at else {
+				continue;
+			};
 			let mut force = false;
 			let mut nonflags: Vec<&str> = Vec::new();
 			for token in &segment[start + 2..] {
@@ -281,12 +303,14 @@ fn bash_force_push_to_main(command: &str) -> bool {
 					nonflags.push(token);
 				}
 			}
-			if force
-				&& nonflags
-					.iter()
-					.skip(1)
-					.any(|spec| refspec_targets_main(spec))
-			{
+			// Sole non-flag main/HEAD reads as a no-remote refspec
+			// (`git push --force main`); otherwise first is the remote.
+			let refspecs: &[&str] = if nonflags.len() == 1 {
+				&nonflags
+			} else {
+				&nonflags[1..]
+			};
+			if force && refspecs.iter().any(|spec| refspec_targets_main(spec)) {
 				return true;
 			}
 		}
@@ -294,12 +318,23 @@ fn bash_force_push_to_main(command: &str) -> bool {
 	false
 }
 
-/// Mirrors the engine `protected_write` path rule for one shell token.
+/// Mirrors the engine `protected_write` path rule for one shell token
+/// (including its `..` normalization).
 fn shell_token_is_protected(token: &str) -> bool {
-	let comps: Vec<&str> = token
-		.split('/')
-		.filter(|comp| !comp.is_empty() && *comp != ".")
-		.collect();
+	let mut comps: Vec<&str> = Vec::new();
+	for comp in token.split('/') {
+		match comp {
+			"" | "." => {},
+			".." => {
+				if matches!(comps.last(), Some(last) if *last != "..") {
+					comps.pop();
+				} else {
+					comps.push(comp);
+				}
+			},
+			normal => comps.push(normal),
+		}
+	}
 	let pair = |first: &str, second: &str| {
 		comps.windows(2).any(|window| {
 			window[0].eq_ignore_ascii_case(first) && window[1].eq_ignore_ascii_case(second)
@@ -325,11 +360,13 @@ fn bash_protected_write(command: &str) -> bool {
 		saw_sed = false;
 		prev_redirect = false;
 		for token in segment {
-			if let Some(rest) = token.strip_prefix('>') {
+			// Attached redirects: `>file`, `>>file`, `2>file`.
+			if token.contains('>') {
+				let rest = token.trim_start_matches(|c: char| c == '>' || c.is_ascii_digit());
 				if shell_token_is_protected(rest) {
 					return true;
 				}
-				prev_redirect = rest.is_empty();
+				prev_redirect = rest.is_empty() || token.ends_with('>');
 				continue;
 			}
 			if prev_redirect && shell_token_is_protected(token) {
@@ -1412,6 +1449,9 @@ mod tests {
 			"cp /tmp/evil.toml deny.toml",
 			"tee .aragent/hooks/run.sh < /tmp/x",
 			"sed -i s/a/b/ .github/workflows/ci.yml",
+			"echo x >>.github/workflows/ci.yml",
+			"echo x 2>deny.toml",
+			"printf x > sub/../deny.toml",
 		] {
 			assert_eq!(
 				policy.evaluate("bash", &json!({ "command": command })),
@@ -1432,6 +1472,14 @@ mod tests {
 				"bash",
 				&json!({ "command": "git push --force-with-lease=main:abc origin HEAD:main" })
 			),
+			PolicyAction::Deny
+		);
+		assert_eq!(
+			policy.evaluate("bash", &json!({ "command": "git -C repo push --force origin main" })),
+			PolicyAction::Deny
+		);
+		assert_eq!(
+			policy.evaluate("bash", &json!({ "command": "git push --force main" })),
 			PolicyAction::Deny
 		);
 		assert_eq!(
