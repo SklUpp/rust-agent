@@ -398,6 +398,23 @@ impl AppPrivateWorkspace {
 		slice_read_text(&text, offset, limit)
 	}
 
+	/// Literal-path existence probe used by `read` before selector
+	/// splitting. Missing, escaping, or non-file paths answer `false`
+	/// (selector parsing then runs as before); only cancellation
+	/// surfaces as an error.
+	fn probe_literal_path_sync(&self, path: &str, cancel: Option<&CancelSignal>) -> Result<bool> {
+		if cancel.is_some_and(is_cancelled) {
+			return Err(ApiError::cancelled());
+		}
+		if path.is_empty() || path.contains('\0') {
+			return Ok(false);
+		}
+		match self.contained.resolve_existing(path, AbsPath::Reject) {
+			Ok(canonical) => Ok(canonical.is_file()),
+			Err(_) => Ok(false),
+		}
+	}
+
 	fn read_whole_sync(&self, path: &str, cancel: Option<&CancelSignal>) -> Result<BoundedFile> {
 		if cancel.is_some_and(is_cancelled) {
 			return Err(ApiError::cancelled());
@@ -657,6 +674,28 @@ impl Workspace for AppPrivateWorkspace {
 		let mut wait_cancel = cancel.clone();
 		let mut handle =
 			tokio::task::spawn_blocking(move || workspace.read_whole_sync(&path, Some(&cancel)));
+		tokio::select! {
+			biased;
+			_ = wait_cancelled(&mut wait_cancel) => Err(ApiError::cancelled()),
+			joined = &mut handle => joined.map_err(blocking_error)?,
+		}
+	}
+
+	async fn probe_literal_path(&self, path: &str, cancel: &CancelSignal) -> Result<bool> {
+		if is_cancelled(cancel) {
+			return Err(ApiError::cancelled());
+		}
+		let workspace = AppPrivateWorkspace {
+			contained:        self.contained.clone(),
+			user_context_dir: self.user_context_dir.clone(),
+			tmp_dir_path:     self.tmp_dir_path.clone(),
+		};
+		let path = path.to_owned();
+		let signal = cancel.clone();
+		let mut wait_cancel = cancel.clone();
+		let mut handle = tokio::task::spawn_blocking(move || {
+			workspace.probe_literal_path_sync(&path, Some(&signal))
+		});
 		tokio::select! {
 			biased;
 			_ = wait_cancelled(&mut wait_cancel) => Err(ApiError::cancelled()),

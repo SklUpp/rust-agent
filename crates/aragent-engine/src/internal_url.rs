@@ -193,6 +193,7 @@ pub enum Sel {
 	#[default]
 	None,
 	Raw,
+	Outline,
 	Lines {
 		ranges: Vec<LineRange>,
 		raw:    bool,
@@ -211,6 +212,9 @@ pub fn parse_selector(sel: Option<&str>) -> Result<Sel> {
 		let chunk = chunks[0];
 		if chunk.eq_ignore_ascii_case("raw") {
 			return Ok(Sel::Raw);
+		}
+		if chunk.eq_ignore_ascii_case("outline") {
+			return Ok(Sel::Outline);
 		}
 		if is_unsupported_selector_keyword(chunk) || is_tail_candidate(chunk) {
 			return Err(invalid_selector(sel));
@@ -240,8 +244,8 @@ pub fn parse_selector(sel: Option<&str>) -> Result<Sel> {
 
 fn invalid_selector(sel: &str) -> ApiError {
 	ApiError::invalid_request(format!(
-		"Invalid internal URL selector ':{sel}'. Use :N, :N-M, :raw, or :raw:N-M (a range combined \
-		 with raw, either side)."
+		"Invalid internal URL selector ':{sel}'. Use :N, :N-M, :raw, :outline, or :raw:N-M (a range \
+		 combined with raw, either side)."
 	))
 }
 
@@ -298,6 +302,7 @@ fn is_range_list_candidate(chunk: &str) -> bool {
 fn is_selector_chunk(chunk: &str) -> bool {
 	let lower = chunk.to_ascii_lowercase();
 	lower == "raw"
+		|| lower == "outline"
 		|| is_unsupported_selector_keyword(chunk)
 		|| is_tail_candidate(chunk)
 		|| is_range_list_candidate(chunk)
@@ -1060,7 +1065,7 @@ impl InternalUrlHandler for ArtifactUrlHandler {
 /// yields the whole resource (`1-`).
 pub(crate) fn selector_ranges(sel: &Sel) -> (Vec<LineRange>, bool) {
 	match sel {
-		Sel::None => (vec![LineRange { start: 1, end: None }], false),
+		Sel::None | Sel::Outline => (vec![LineRange { start: 1, end: None }], false),
 		Sel::Raw => (vec![LineRange { start: 1, end: None }], true),
 		Sel::Lines { ranges, raw } => (ranges.clone(), *raw),
 	}

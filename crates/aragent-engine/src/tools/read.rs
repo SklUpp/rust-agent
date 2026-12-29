@@ -19,9 +19,9 @@ use crate::{
 		split_internal_selector, unknown_protocol_error,
 	},
 	ports::{
-		BoundedFile, LineRange, MAX_INLINE_ARTIFACT_BYTES, ReadRangesResult, Tool, ToolConcurrency,
-		ToolContext, ToolExecution, is_cancelled, parse_line_ranges, read_window, slice_read_ranges,
-		slice_read_text, validate_read_range,
+		BoundedFile, CancelSignal, LineRange, MAX_INLINE_ARTIFACT_BYTES, ReadRangesResult, Tool,
+		ToolConcurrency, ToolContext, ToolExecution, Workspace, is_cancelled, parse_line_ranges,
+		read_window, slice_read_ranges, slice_read_text, validate_read_range,
 	},
 };
 
@@ -46,6 +46,10 @@ use crate::{
 ///   `Workspace::read_ranges`, with past-EOF ranges reported as `[Range ... is
 ///   beyond end of file ...]` notices (OMP TS `read.ts:976`), never silently
 ///   dropped. A list merging to one range keeps the exact D3 window semantics.
+/// - `path:outline` — declaration-signature outline (`[lines start-end]
+///   signature` per declaration, body elided) built from pi-ast summary
+///   segments; unsupported languages or parse failures fall back to the plain
+///   text read, head-truncated like every other read.
 ///
 /// A semicolon-delimited path list (`a.txt;b.txt:1-2;c.txt`) reads
 /// each part in order through the same single-target helper: the
@@ -61,9 +65,9 @@ use crate::{
 /// rejects absolutes). A `:` only starts a selector when the suffix
 /// matches the grammar exactly, so colon-containing paths like
 /// `a:b.txt` or `dir/a:1x` are read literally; a file literally
-/// named `x:10-20` therefore cannot be addressed by this spelling
-/// (the OMP literal-file `lstat` probe is deferred — no `Workspace`
-/// existence probe exists yet). All numbers are 1-based; `0`
+/// named `x:10-20` stays addressable because `execute` probes the
+/// full literal target via `Workspace::probe_literal_path` before
+/// selector/list splitting (literal wins). All numbers are 1-based; `0`
 /// anywhere in a selector is an error. A selector or a path list
 /// combined with explicit `offset`/`limit` arguments is an error
 /// (never silently widened). Every execution carries
@@ -78,6 +82,7 @@ pub struct ReadTool;
 pub enum TargetKind {
 	Window { offset: Option<i64>, limit: Option<usize> },
 	Ranges(Vec<LineRange>),
+	Outline,
 	Internal { href: String, url: InternalUrl, sel: Sel },
 }
 
@@ -98,6 +103,7 @@ impl ParsedTarget {
 		let display_internal = |href: &str, sel: &Sel| match sel {
 			Sel::None => href.to_string(),
 			Sel::Raw => format!("{href}:raw"),
+			Sel::Outline => format!("{href}:outline"),
 			Sel::Lines { ranges, raw } => {
 				let joined = ranges
 					.iter()
@@ -121,6 +127,7 @@ impl ParsedTarget {
 					.join(",");
 				format!("{}:{joined}", self.path)
 			},
+			TargetKind::Outline => format!("{}:outline", self.path),
 			TargetKind::Window { offset, limit } => match offset {
 				Some(value) if *value < 0 => format!("{}:-{}", self.path, value.unsigned_abs()),
 				Some(value) => {
@@ -199,7 +206,8 @@ fn range_to_window(path: &str, raw: &str, range: &LineRange) -> ParsedTarget {
 /// path); matching-but-invalid suffixes (`:0`, `:5-3`, overflow)
 /// are errors. A tail suffix (`:-N`) keeps its D3 window form; a
 /// single merged range becomes a window; a comma list surviving
-/// as more than one range becomes [`TargetKind::Ranges`].
+/// as more than one range becomes [`TargetKind::Ranges`]; the literal
+/// suffix `outline` becomes [`TargetKind::Outline`].
 fn split_read_target(raw: &str) -> Result<Option<ParsedTarget>> {
 	let Some(colon) = raw.rfind(':') else {
 		return Ok(None);
@@ -207,6 +215,13 @@ fn split_read_target(raw: &str) -> Result<Option<ParsedTarget>> {
 	let (base, suffix) = (&raw[..colon], &raw[colon + 1..]);
 	if base.is_empty() || suffix.is_empty() {
 		return Ok(None);
+	}
+	if suffix.eq_ignore_ascii_case("outline") {
+		return Ok(Some(ParsedTarget {
+			raw:  raw.to_owned(),
+			path: base.to_owned(),
+			kind: TargetKind::Outline,
+		}));
 	}
 	if let Some(tail) = suffix.strip_prefix('-') {
 		if !tail.is_empty() && tail.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -248,17 +263,12 @@ fn split_read_selector(raw: &str) -> Result<Option<ReadArgs>> {
 			"read path selector contains multiple ranges, which a single offset/limit window cannot \
 			 represent",
 		)),
+		TargetKind::Outline => Err(ApiError::invalid_request(
+			"outline selectors are not single-range offset/limit windows",
+		)),
 		TargetKind::Internal { .. } => Err(ApiError::invalid_request(
 			"internal URL targets are not single-range offset/limit windows",
 		)),
-	}
-}
-
-fn literal_target(raw: &str) -> ParsedTarget {
-	ParsedTarget {
-		raw:  raw.to_owned(),
-		path: raw.to_owned(),
-		kind: TargetKind::Window { offset: None, limit: None },
 	}
 }
 
@@ -323,32 +333,197 @@ fn summarize_source(code: &str, path: &str) -> String {
 	}
 }
 
-fn parse_read_request(args: &Value) -> Result<Vec<ParsedTarget>> {
+/// Declaration-signature outline (`:outline`): uses the same pi-ast
+/// summary segments as [`summarize_source`], but keeps only declaration
+/// lines, each annotated with its source range (`[lines start-end]
+/// signature`). Unsupported language or parse failure falls back to the
+/// unchanged source text, same as `summarize_source`.
+fn outline_source(code: &str, path: &str) -> String {
+	let options = pi_ast::summary::SummaryOptions {
+		code:               code.to_string(),
+		lang:               None,
+		path:               Some(path.to_string()),
+		min_body_lines:     Some(2),
+		min_comment_lines:  None,
+		unfold_until_lines: None,
+		unfold_limit_lines: None,
+	};
+	let result = match pi_ast::summary::summarize_code(options) {
+		Ok(result) if result.parsed => result,
+		_ => return code.to_string(),
+	};
+	let mut entries: Vec<String> = Vec::new();
+	for (index, segment) in result.segments.iter().enumerate() {
+		if segment.kind != "kept" {
+			continue;
+		}
+		let Some(text) = &segment.text else {
+			continue;
+		};
+		let lines: Vec<&str> = text.lines().collect();
+		let mut offset = 0usize;
+		while offset < lines.len() {
+			let number = segment.start_line as usize + offset;
+			let trimmed = lines[offset].trim();
+			if trimmed.is_empty() || !is_outline_declaration(trimmed) {
+				offset += 1;
+				continue;
+			}
+			let mut signature = trimmed.to_owned();
+			let mut next = offset + 1;
+			while outline_signature_continues(&signature) && next < lines.len() {
+				let continuation = lines[next].trim();
+				if continuation.is_empty() || is_outline_declaration(continuation) {
+					break;
+				}
+				signature.push(' ');
+				signature.push_str(continuation);
+				next += 1;
+			}
+			let end = outline_declaration_end(&result.segments, index, number);
+			entries.push(format!("[lines {number}-{end}] {signature}"));
+			offset = next.max(offset + 1);
+		}
+	}
+	if entries.is_empty() {
+		return code.to_string();
+	}
+	let mut out = entries.join("\n");
+	out.push('\n');
+	out
+}
+
+fn outline_declaration_end(
+	segments: &[pi_ast::summary::SummarySegment],
+	kept_index: usize,
+	line: usize,
+) -> usize {
+	let Some(segment) = segments.get(kept_index) else {
+		return line;
+	};
+	let Some(next) = segments.get(kept_index + 1) else {
+		return line;
+	};
+	if next.kind != "elided" || next.start_line != segment.end_line.saturating_add(1) {
+		return line;
+	}
+	let mut end = next.end_line as usize;
+	if let Some(after) = segments.get(kept_index + 2)
+		&& after.kind == "kept"
+		&& after.start_line == next.end_line.saturating_add(1)
+		&& let Some(text) = &after.text
+		&& let Some(first) = text.lines().next()
+		&& is_outline_closer(first.trim())
+	{
+		end = after.start_line as usize;
+	}
+	end.max(line)
+}
+
+fn outline_signature_continues(signature: &str) -> bool {
+	let trimmed = signature.trim_end();
+	trimmed.ends_with('(') || trimmed.ends_with(',') || trimmed.ends_with("->")
+}
+
+fn is_outline_closer(trimmed: &str) -> bool {
+	trimmed.starts_with('}') || trimmed.starts_with(')') || trimmed.starts_with(']')
+}
+
+fn is_outline_declaration(trimmed: &str) -> bool {
+	let mut rest = trimmed;
+	loop {
+		let Some((token, tail)) = rest.split_once(char::is_whitespace) else {
+			break;
+		};
+		let modifier =
+			matches!(
+				token,
+				"pub"
+					| "export" | "async"
+					| "unsafe" | "const"
+					| "static" | "default"
+					| "override"
+					| "final" | "abstract"
+					| "private"
+					| "protected"
+					| "internal"
+					| "open" | "sealed"
+					| "suspend"
+					| "inline" | "extern"
+					| "declare"
+					| "virtual"
+					| "public"
+			) || token.starts_with("pub(")
+				|| token.starts_with('"');
+		if !modifier {
+			break;
+		}
+		rest = tail.trim_start();
+	}
+	if rest.starts_with("macro_rules!") {
+		return true;
+	}
+	const DECLARATION_KEYWORDS: [&str; 17] = [
+		"fn",
+		"struct",
+		"enum",
+		"trait",
+		"impl",
+		"type",
+		"mod",
+		"class",
+		"interface",
+		"def",
+		"function",
+		"object",
+		"record",
+		"namespace",
+		"protocol",
+		"fun",
+		"union",
+	];
+	DECLARATION_KEYWORDS.iter().any(|keyword| {
+		rest.strip_prefix(keyword).is_some_and(|tail| {
+			tail.is_empty() || tail.starts_with(|c: char| !(c.is_alphanumeric() || c == '_'))
+		})
+	})
+}
+
+struct ReadRequestInput {
+	raw:    String,
+	offset: Option<i64>,
+	limit:  Option<usize>,
+}
+
+fn read_request_input(args: &Value) -> Result<ReadRequestInput> {
 	ensure_only_keys(args, &["path", "offset", "limit", "summarize"])?;
 	let raw = required_nonempty_str(args, "path")?;
 	let offset = optional_i64(args, "offset")?;
 	let limit = optional_usize(args, "limit")?;
-	let parts = split_path_list_escaped(raw);
-	if parts.len() > 1 {
-		if offset.is_some() || limit.is_some() {
-			return Err(ApiError::invalid_request(
-				"offset/limit arguments cannot be combined with a semicolon-delimited read path list",
-			));
-		}
-		let mut targets = Vec::with_capacity(parts.len());
-		for part in &parts {
-			if part.is_empty() {
-				return Err(ApiError::invalid_request("read path list contains an empty entry"));
-			}
-			if let Some(internal) = internal_target(part)? {
-				targets.push(internal);
-				continue;
-			}
-			targets.push(split_read_target(part)?.unwrap_or_else(|| literal_target(part)));
-		}
-		return Ok(targets);
+	Ok(ReadRequestInput { raw: raw.to_owned(), offset, limit })
+}
+
+fn literal_window(raw: &str, offset: Option<i64>, limit: Option<usize>) -> Result<ParsedTarget> {
+	validate_read_range(offset, limit)?;
+	Ok(ParsedTarget {
+		raw:  raw.to_owned(),
+		path: raw.to_owned(),
+		kind: TargetKind::Window { offset, limit },
+	})
+}
+
+/// Parse one single-target spelling. `literal` short-circuits selector
+/// and internal-URL parsing (the workspace probe confirmed an existing
+/// file under that exact name); explicit offset/limit still window it.
+fn parse_read_request_single(
+	single: &str,
+	offset: Option<i64>,
+	limit: Option<usize>,
+	literal: bool,
+) -> Result<ParsedTarget> {
+	if literal {
+		return literal_window(single, offset, limit);
 	}
-	let single = &parts[0];
 	if let Some(selected) = internal_target(single)? {
 		if offset.is_some() || limit.is_some() {
 			let selector = !matches!(&selected.kind, TargetKind::Internal { sel: Sel::None, .. });
@@ -362,7 +537,7 @@ fn parse_read_request(args: &Value) -> Result<Vec<ParsedTarget>> {
 				"offset/limit arguments cannot be combined with an internal URL read target",
 			));
 		}
-		return Ok(vec![selected]);
+		return Ok(selected);
 	}
 	if let Some(selected) = split_read_target(single)? {
 		if offset.is_some() || limit.is_some() {
@@ -370,14 +545,66 @@ fn parse_read_request(args: &Value) -> Result<Vec<ParsedTarget>> {
 				"inline line selector in path cannot be combined with offset/limit arguments",
 			));
 		}
-		return Ok(vec![selected]);
+		return Ok(selected);
 	}
-	validate_read_range(offset, limit)?;
-	Ok(vec![ParsedTarget {
-		raw:  single.clone(),
-		path: single.clone(),
-		kind: TargetKind::Window { offset, limit },
-	}])
+	literal_window(single, offset, limit)
+}
+
+fn parse_read_request(args: &Value) -> Result<Vec<ParsedTarget>> {
+	let request = read_request_input(args)?;
+	let parts = split_path_list_escaped(&request.raw);
+	if parts.len() > 1 {
+		if request.offset.is_some() || request.limit.is_some() {
+			return Err(ApiError::invalid_request(
+				"offset/limit arguments cannot be combined with a semicolon-delimited read path list",
+			));
+		}
+		let mut targets = Vec::with_capacity(parts.len());
+		for part in &parts {
+			if part.is_empty() {
+				return Err(ApiError::invalid_request("read path list contains an empty entry"));
+			}
+			targets.push(parse_read_request_single(part, None, None, false)?);
+		}
+		return Ok(targets);
+	}
+	Ok(vec![parse_read_request_single(&parts[0], request.offset, request.limit, false)?])
+}
+
+/// Async pre-pass used by `execute`/`execute_parsed`: probe the FULL
+/// literal target string before any selector or `;` list splitting.
+/// A confirmed literal file wins (`no split`); otherwise the exact sync
+/// split/selector path runs unchanged (per-part probes also keep files
+/// named `x:10-20` readable inside `;` batches).
+async fn parse_read_request_probed(
+	args: &Value,
+	workspace: &dyn Workspace,
+	cancel: &CancelSignal,
+) -> Result<Vec<ParsedTarget>> {
+	let request = read_request_input(args)?;
+	if workspace.probe_literal_path(&request.raw, cancel).await? {
+		return Ok(vec![literal_window(&request.raw, request.offset, request.limit)?]);
+	}
+	let parts = split_path_list_escaped(&request.raw);
+	if parts.len() > 1 {
+		if request.offset.is_some() || request.limit.is_some() {
+			return Err(ApiError::invalid_request(
+				"offset/limit arguments cannot be combined with a semicolon-delimited read path list",
+			));
+		}
+		let mut targets = Vec::with_capacity(parts.len());
+		for part in &parts {
+			if part.is_empty() {
+				return Err(ApiError::invalid_request("read path list contains an empty entry"));
+			}
+			let literal = workspace.probe_literal_path(part, cancel).await?;
+			targets.push(parse_read_request_single(part, None, None, literal)?);
+		}
+		return Ok(targets);
+	}
+	let single = &parts[0];
+	let literal = workspace.probe_literal_path(single, cancel).await?;
+	Ok(vec![parse_read_request_single(single, request.offset, request.limit, literal)?])
 }
 
 /// Binder-budget cap for warning lists in `details` (owner plan):
@@ -569,6 +796,13 @@ async fn read_internal(
 	};
 	let (content, note) = if raw {
 		(result.content(), None)
+	} else if matches!(sel, Sel::Outline) {
+		let outline_path = if url.path.is_empty() {
+			href
+		} else {
+			url.path.as_str()
+		};
+		(outline_source(&result.content(), outline_path), None)
 	} else if matches!(sel, Sel::Lines { .. }) && result.slices.len() > 1 {
 		let (content, note, _) = render_ranges(&result);
 		(content, note)
@@ -623,11 +857,15 @@ async fn read_one(
 	{
 		let normalized = decoded.to_lf_string();
 		let tag = decoded.content_tag();
-		if summarize {
-			// Whole-file structural summary: no line map / snapshot —
-			// summarized lines do not correspond to source lines, so a
+		if summarize || matches!(target.kind, TargetKind::Outline) {
+			// Whole-file structural summary/outline: no line map / snapshot
+			// — summarized lines do not correspond to source lines, so a
 			// later edit must re-read for a fresh tag.
-			let body = summarize_source(&normalized, &target.path);
+			let body = if matches!(target.kind, TargetKind::Outline) {
+				outline_source(&normalized, &target.path)
+			} else {
+				summarize_source(&normalized, &target.path)
+			};
 			let header = format_header(&target.path, &tag);
 			return Ok(OneRead {
 				content:  format!("{header}\n{body}"),
@@ -646,6 +884,7 @@ async fn read_one(
 				let result = slice_read_ranges(&raw, ranges)?;
 				render_ranges(&result)
 			},
+			TargetKind::Outline => unreachable!("outline handled above"),
 			TargetKind::Internal { .. } => unreachable!("internal targets return above"),
 		};
 		let header = format_header(&target.path, &tag);
@@ -690,6 +929,19 @@ async fn read_one(
 			let (content, note, line_map) = render_ranges(&result);
 			Ok(OneRead { content, display: target.display_spec(), note, line_map, snapshot: None })
 		},
+		TargetKind::Outline => {
+			let text = ctx
+				.workspace
+				.read_text_cancelled(&target.path, None, None, ctx.cancel.clone())
+				.await?;
+			Ok(OneRead {
+				content:  outline_source(&text, &target.path),
+				display:  target.display_spec(),
+				note:     None,
+				line_map: Vec::new(),
+				snapshot: None,
+			})
+		},
 		TargetKind::Internal { .. } => unreachable!("internal targets return above"),
 	}
 }
@@ -709,7 +961,7 @@ impl Tool for ReadTool {
 			"properties": {
 				"path": {
 					"type": "string",
-					"description": "path or URL (artifact://<id>); selectors path:N, N-M, N-, N+K, N..M, -N (tail), :raw, :raw:N-M, comma list; semicolon-separated paths"
+					"description": "path or URL (artifact://<id>); selectors path:N, N-M, N-, N+K, N..M, -N (tail), :raw, :raw:N-M, :outline, comma list; semicolon-separated paths"
 				},
 				"offset": {
 					"type": "integer",
@@ -752,7 +1004,8 @@ impl Tool for ReadTool {
 		args: Value,
 	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
 		Box::pin(async move {
-			let targets = parse_read_request(&args)?;
+			let targets =
+				parse_read_request_probed(&args, ctx.workspace.as_ref(), &ctx.cancel).await?;
 			let summarize = read_summarize_flag(&args, &targets)?;
 			self.execute_targets(ctx, targets, summarize).await
 		})
@@ -762,12 +1015,14 @@ impl Tool for ReadTool {
 		&'a self,
 		ctx: &'a ToolContext<'a>,
 		parsed: crate::ports::ParsedArgs,
-		_raw_args: Value,
+		raw_args: Value,
 	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
 		Box::pin(async move {
-			let crate::ports::ParsedArgs::Read { targets, summarize } = parsed else {
+			let crate::ports::ParsedArgs::Read { targets: _, summarize } = parsed else {
 				return Err(ApiError::internal("mismatched parsed arguments for read"));
 			};
+			let targets =
+				parse_read_request_probed(&raw_args, ctx.workspace.as_ref(), &ctx.cancel).await?;
 			self.execute_targets(ctx, targets, summarize).await
 		})
 	}
@@ -1759,5 +2014,126 @@ mod tests {
 			.expect_err("missing artifact");
 		assert_eq!(missing.code, ErrorCode::NotFound);
 		assert!(missing.message.contains("Artifact 9 not found"), "{}", missing.message);
+	}
+
+	fn outline_fixture() -> &'static str {
+		"fn alpha() -> u32 {\n    let one = 1;\n    let two = 2;\n    let three = 3;\n    one + two \
+		 + three\n}\n\nfn beta(a: u32) -> u32 {\n    let x = a + 1;\n    let y = a + 2;\n    let z = \
+		 a + 3;\n    x + y + z\n}\n"
+	}
+
+	#[tokio::test]
+	async fn outline_selector_renders_signatures_and_ranges() {
+		let ctx = test_ctx(&[("fixture.rs", outline_fixture()), ("plain.txt", "just prose\n")]);
+		let execution = ReadTool
+			.execute(&ctx, json!({"path": "fixture.rs:outline"}))
+			.await
+			.expect("outline");
+		assert!(execution.ok, "{:?}", execution.error);
+		let content = execution.content.expect("content");
+		assert!(content.contains("fn alpha() -> u32"), "{content}");
+		assert!(content.contains("fn beta(a: u32) -> u32"), "{content}");
+		assert!(content.contains("[lines 1-"), "range header: {content}");
+		assert!(content.contains("[lines 8-"), "second range header: {content}");
+		assert!(!content.contains("let one"), "body elided: {content}");
+		assert_eq!(
+			execution.details.expect("details")["displayReadTargets"],
+			json!(["fixture.rs:outline"])
+		);
+
+		let batch = ReadTool
+			.execute(&ctx, json!({"path": "fixture.rs:outline;plain.txt:1"}))
+			.await
+			.expect("outline batch");
+		assert!(batch.ok, "{:?}", batch.error);
+		let content = batch.content.expect("content");
+		assert!(content.contains("fn alpha()"), "{content}");
+		assert!(content.contains("just prose"), "{content}");
+
+		let fallback = ReadTool
+			.execute(&ctx, json!({"path": "plain.txt:outline"}))
+			.await
+			.expect("outline fallback");
+		assert_eq!(fallback.content.as_deref(), Some("just prose\n"));
+	}
+
+	#[test]
+	fn outline_selector_rejects_offset_limit_and_summarize_combos() {
+		assert!(valid(json!({"path": "fixture.rs:outline"})));
+		assert!(invalid(json!({"path": "fixture.rs:outline", "offset": 1})).contains("selector"));
+		assert!(invalid(json!({"path": "fixture.rs:outline", "limit": 5})).contains("selector"));
+		assert!(
+			invalid(json!({"path": "fixture.rs:outline", "summarize": true}))
+				.contains("whole workspace files only")
+		);
+	}
+
+	struct ProbeWorkspace {
+		files:   HashMap<String, String>,
+		literal: Vec<String>,
+	}
+
+	#[async_trait]
+	impl Workspace for ProbeWorkspace {
+		async fn read_text(
+			&self,
+			path: &str,
+			offset: Option<i64>,
+			limit: Option<usize>,
+		) -> Result<String> {
+			let text = self
+				.files
+				.get(path)
+				.cloned()
+				.ok_or_else(|| ApiError::new(ErrorCode::NotFound, "file not found"))?;
+			slice_read_text(&text, offset, limit)
+		}
+
+		async fn write_text(&self, _path: &str, _content: &str) -> Result<()> {
+			Err(ApiError::internal("unused"))
+		}
+
+		async fn edit_text(&self, _path: &str, _old: &str, _new: &str) -> Result<()> {
+			Err(ApiError::internal("unused"))
+		}
+
+		async fn probe_literal_path(
+			&self,
+			path: &str,
+			_cancel: &crate::ports::CancelSignal,
+		) -> Result<bool> {
+			Ok(self.literal.iter().any(|entry| entry == path))
+		}
+	}
+
+	#[tokio::test]
+	async fn literal_probe_keeps_colon_file_readable() {
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		std::mem::forget(_tx);
+		let ctx = ToolContext::new(
+			Arc::new(ProbeWorkspace {
+				files:   HashMap::from([("x:10-20".to_owned(), "payload\n".to_owned())]),
+				literal: vec!["x:10-20".to_owned()],
+			}),
+			Arc::new(FakeFileSearch),
+			rx,
+			ToolLimits::new(64 * 1024, 1_048_576),
+		);
+		let execution = ReadTool
+			.execute(&ctx, json!({"path": "x:10-20"}))
+			.await
+			.expect("literal read");
+		assert!(execution.ok, "{:?}", execution.error);
+		assert_eq!(execution.content.as_deref(), Some("payload\n"));
+		assert_eq!(execution.details.expect("details")["displayReadTargets"], json!(["x:10-20"]));
+
+		let prepared = ReadTool
+			.prepare(&json!({"path": "x:10-20"}), 0)
+			.expect("prepare");
+		let scheduled = ReadTool
+			.execute_parsed(&ctx, prepared, json!({"path": "x:10-20"}))
+			.await
+			.expect("prepared literal read");
+		assert_eq!(scheduled.content.as_deref(), Some("payload\n"));
 	}
 }

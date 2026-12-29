@@ -520,6 +520,15 @@ pub trait Workspace: Send + Sync {
 	async fn read_whole(&self, path: &str) -> Result<BoundedFile> {
 		Ok(BoundedFile::Whole(self.read_text(path, None, None).await?))
 	}
+	/// Whether `path` names an existing regular workspace file as a
+	/// literal string. `read` probes the full target string before
+	/// peeling `:selector` suffixes and `;` path lists, so a file
+	/// literally named `x:10-20` stays readable. Hosts without a
+	/// filesystem probe keep the `Ok(false)` default (selector parsing
+	/// unchanged); a cancelled probe reports [`ApiError::cancelled`].
+	async fn probe_literal_path(&self, _path: &str, _cancel: &CancelSignal) -> Result<bool> {
+		Ok(false)
+	}
 	async fn write_text(&self, path: &str, content: &str) -> Result<()>;
 	/// POSIX permission bits (`mode & 0o7777`) of an existing file for
 	/// staging/rollback mode restoration. Hosts without POSIX modes
