@@ -1183,6 +1183,7 @@ mod tests {
 					usage:      None,
 					model:      None,
 					synthetic:  false,
+					step_index: 0,
 				},
 			},
 			EventKind::ToolResult {
@@ -1198,6 +1199,7 @@ mod tests {
 					edit_context_after:  None,
 					details:             None,
 					duration_ms:         None,
+					step_index:          0,
 				},
 			},
 			EventKind::SessionRenamed { title: "t".to_string() },
@@ -1207,7 +1209,12 @@ mod tests {
 		}
 		assert!(append_requires_sync(&EventKind::TurnFinished {
 			turn_id: "t-1".to_string(),
-			data:    TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+			data:    TurnFinishedData {
+				status:  TurnStatus::Completed,
+				error:   None,
+				reason:  None,
+				summary: None,
+			},
 		}));
 		assert!(append_requires_sync(&EventKind::ContextCompacted {
 			summary:             "s".to_string(),

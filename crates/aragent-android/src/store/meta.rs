@@ -347,6 +347,7 @@ mod tests {
 				usage: None,
 				model: model.map(str::to_string),
 				synthetic,
+				step_index: 0,
 			},
 		}
 	}
@@ -406,7 +407,12 @@ mod tests {
 	fn turn_finished_tracks_latest_status_in_turn_status_wire_form() {
 		let finished = |status: TurnStatus| EventKind::TurnFinished {
 			turn_id: "t-1".to_string(),
-			data:    aragent_engine::TurnFinishedData { status, error: None, reason: None },
+			data:    aragent_engine::TurnFinishedData {
+				status,
+				error: None,
+				reason: None,
+				summary: None,
+			},
 		};
 		let mut meta = SessionMeta::empty(0);
 		meta.apply(&finished(TurnStatus::Completed), 3);

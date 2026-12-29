@@ -2495,7 +2495,12 @@ mod tests {
 			}),
 			event(2, EventKind::TurnFinished {
 				turn_id: "t1".to_string(),
-				data:    TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+				data:    TurnFinishedData {
+					status:  TurnStatus::Completed,
+					error:   None,
+					reason:  None,
+					summary: None,
+				},
 			}),
 			event(3, EventKind::UserMessage {
 				turn_id: "t2".to_string(),
@@ -2531,7 +2536,12 @@ mod tests {
 			event(2, EventKind::SessionRenamed { title: "Pretty name".to_string() }),
 			event(3, EventKind::TurnFinished {
 				turn_id: "t1".to_string(),
-				data:    TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+				data:    TurnFinishedData {
+					status:  TurnStatus::Completed,
+					error:   None,
+					reason:  None,
+					summary: None,
+				},
 			}),
 		];
 		let history = history_from_events(&events);
@@ -2566,6 +2576,7 @@ mod tests {
 					usage:      None,
 					model:      None,
 					synthetic:  false,
+					step_index: 0,
 				},
 			}),
 			event(3, EventKind::ToolResult {
@@ -2581,6 +2592,7 @@ mod tests {
 					edit_context_after:  None,
 					details:             None,
 					duration_ms:         None,
+					step_index:          0,
 				},
 			}),
 			event(4, EventKind::ToolResult {
@@ -2596,11 +2608,17 @@ mod tests {
 					edit_context_after:  None,
 					details:             None,
 					duration_ms:         None,
+					step_index:          0,
 				},
 			}),
 			event(5, EventKind::TurnFinished {
 				turn_id: "t1".to_string(),
-				data:    TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+				data:    TurnFinishedData {
+					status:  TurnStatus::Completed,
+					error:   None,
+					reason:  None,
+					summary: None,
+				},
 			}),
 			event(6, EventKind::SessionRenamed { title: "Pretty name".to_string() }),
 			// Repeat prompt_id: fold is last-wins on replay.
@@ -2811,6 +2829,7 @@ mod tests {
 					usage:      None,
 					model:      None,
 					synthetic:  false,
+					step_index: 0,
 				},
 			}),
 			event(3, EventKind::UserMessage {
@@ -2838,6 +2857,7 @@ mod tests {
 					usage:      None,
 					model:      None,
 					synthetic:  false,
+					step_index: 0,
 				},
 			}),
 		];
@@ -2936,6 +2956,7 @@ mod tests {
 					usage:      None,
 					model:      None,
 					synthetic:  false,
+					step_index: 0,
 				},
 			})
 		};
@@ -3298,6 +3319,7 @@ mod tests {
 					}),
 					model:      Some("m1".to_string()),
 					synthetic:  false,
+					step_index: 0,
 				},
 			}),
 			event(3, EventKind::ToolResult {
@@ -3313,11 +3335,17 @@ mod tests {
 					edit_context_after:  None,
 					details:             None,
 					duration_ms:         None,
+					step_index:          0,
 				},
 			}),
 			event(4, EventKind::TurnFinished {
 				turn_id: "t1".to_string(),
-				data:    TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+				data:    TurnFinishedData {
+					status:  TurnStatus::Completed,
+					error:   None,
+					reason:  None,
+					summary: None,
+				},
 			}),
 			event(5, EventKind::UserMessage {
 				turn_id: "t2".to_string(),
@@ -3346,6 +3374,7 @@ mod tests {
 					}),
 					model:      None,
 					synthetic:  false,
+					step_index: 0,
 				},
 			}),
 		];
@@ -3421,6 +3450,7 @@ mod tests {
 					usage:      None,
 					model:      None,
 					synthetic:  false,
+					step_index: 0,
 				},
 			}),
 			event(3, EventKind::ToolResult {
@@ -3436,11 +3466,17 @@ mod tests {
 					edit_context_after:  None,
 					details:             None,
 					duration_ms:         None,
+					step_index:          0,
 				},
 			}),
 			event(4, EventKind::TurnFinished {
 				turn_id: "t1".to_string(),
-				data:    TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+				data:    TurnFinishedData {
+					status:  TurnStatus::Completed,
+					error:   None,
+					reason:  None,
+					summary: None,
+				},
 			}),
 		];
 		let items = project_timeline(&events);
@@ -3495,6 +3531,7 @@ mod tests {
 					usage:      None,
 					model:      None,
 					synthetic:  false,
+					step_index: 0,
 				},
 			}),
 		];
@@ -3525,7 +3562,12 @@ mod tests {
 			events[0].clone(),
 			event(2, EventKind::TurnFinished {
 				turn_id: "t1".to_string(),
-				data:    TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+				data:    TurnFinishedData {
+					status:  TurnStatus::Completed,
+					error:   None,
+					reason:  None,
+					summary: None,
+				},
 			}),
 		];
 		let finished_turns = turn_summaries_forked(&finished_events, 2);
@@ -3555,6 +3597,7 @@ mod tests {
 					edit_context_after: None,
 					details,
 					duration_ms: None,
+					step_index: 0,
 				},
 			})
 		}

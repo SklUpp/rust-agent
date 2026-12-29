@@ -344,6 +344,7 @@ pub(crate) fn project_journal_event(
 			usage: data.usage.clone(),
 			model: data.model.clone(),
 			context,
+			step_index: data.step_index,
 		}),
 		EventKind::ToolResult { data, .. } => Some(AgentEvent::ToolResult {
 			session_id:          session_id.to_string(),
@@ -358,6 +359,7 @@ pub(crate) fn project_journal_event(
 			edit_context_after:  data.edit_context_after.clone(),
 			details:             data.details.clone(),
 			duration_ms:         data.duration_ms,
+			step_index:          data.step_index,
 		}),
 		EventKind::TurnFinished { turn_id, data } => Some(AgentEvent::TurnFinished {
 			session_id: session_id.to_string(),
@@ -367,6 +369,7 @@ pub(crate) fn project_journal_event(
 			status:     data.status,
 			error:      data.error.clone(),
 			reason:     data.reason.clone(),
+			summary:    data.summary.clone(),
 		}),
 		EventKind::SessionRenamed { title } => Some(AgentEvent::SessionRenamed {
 			session_id: session_id.to_string(),

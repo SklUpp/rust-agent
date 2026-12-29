@@ -665,6 +665,7 @@ mod tests {
 				usage: (input > 0).then(|| usage(input)),
 				model: (!model.is_empty()).then(|| model.to_string()),
 				synthetic,
+				step_index: 0,
 			},
 		})
 	}
@@ -689,6 +690,7 @@ mod tests {
 				edit_context_after: None,
 				details,
 				duration_ms: None,
+				step_index: 0,
 			},
 		})
 	}
@@ -696,7 +698,12 @@ mod tests {
 	fn finished(seq: u64, turn_id: &str) -> JournalEvent {
 		event(seq, seq * 100, EventKind::TurnFinished {
 			turn_id: turn_id.to_string(),
-			data:    TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+			data:    TurnFinishedData {
+				status:  TurnStatus::Completed,
+				error:   None,
+				reason:  None,
+				summary: None,
+			},
 		})
 	}
 
@@ -953,6 +960,7 @@ mod tests {
 					usage:      None,
 					model:      Some("m".to_string()),
 					synthetic:  false,
+					step_index: 0,
 				},
 			}),
 			event(3, 300, EventKind::ToolResult {
@@ -968,6 +976,7 @@ mod tests {
 					edit_context_after:  None,
 					details:             None,
 					duration_ms:         None,
+					step_index:          0,
 				},
 			}),
 			event(4, 400, EventKind::AssistantMessage {
@@ -979,6 +988,7 @@ mod tests {
 					usage:      None,
 					model:      None,
 					synthetic:  true,
+					step_index: 0,
 				},
 			}),
 		];
@@ -1134,6 +1144,7 @@ mod tests {
 					usage:      Some(legacy),
 					model:      Some("m1".to_string()),
 					synthetic:  false,
+					step_index: 0,
 				},
 			}),
 		];

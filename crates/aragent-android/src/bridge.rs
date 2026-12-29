@@ -913,6 +913,7 @@ mod event_batch_tests {
 			status:     aragent_engine::TurnStatus::Completed,
 			error:      None,
 			reason:     None,
+			summary:    None,
 		}
 	}
 

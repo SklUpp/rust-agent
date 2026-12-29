@@ -580,9 +580,10 @@ mod tests {
 			.append(EventKind::TurnFinished {
 				turn_id: "t-one".to_string(),
 				data:    aragent_engine::TurnFinishedData {
-					status: aragent_engine::TurnStatus::Completed,
-					error:  None,
-					reason: None,
+					status:  aragent_engine::TurnStatus::Completed,
+					error:   None,
+					reason:  None,
+					summary: None,
 				},
 			})
 			.await
@@ -846,6 +847,7 @@ mod tests {
 				usage:      None,
 				model:      model.map(str::to_string),
 				synthetic:  false,
+				step_index: 0,
 			},
 		}
 	}
@@ -1161,9 +1163,10 @@ mod tests {
 			.append(EventKind::TurnFinished {
 				turn_id: "t-1".to_string(),
 				data:    aragent_engine::TurnFinishedData {
-					status: aragent_engine::TurnStatus::Completed,
-					error:  None,
-					reason: None,
+					status:  aragent_engine::TurnStatus::Completed,
+					error:   None,
+					reason:  None,
+					summary: None,
 				},
 			})
 			.await
@@ -1438,9 +1441,10 @@ mod tests {
 			.append(EventKind::TurnFinished {
 				turn_id: "t-1".to_string(),
 				data:    aragent_engine::TurnFinishedData {
-					status: aragent_engine::TurnStatus::Completed,
-					error:  None,
-					reason: None,
+					status:  aragent_engine::TurnStatus::Completed,
+					error:   None,
+					reason:  None,
+					summary: None,
 				},
 			})
 			.await
@@ -1483,9 +1487,10 @@ mod tests {
 			.append(EventKind::TurnFinished {
 				turn_id: "t-2".to_string(),
 				data:    aragent_engine::TurnFinishedData {
-					status: aragent_engine::TurnStatus::Failed,
-					error:  None,
-					reason: None,
+					status:  aragent_engine::TurnStatus::Failed,
+					error:   None,
+					reason:  None,
+					summary: None,
 				},
 			})
 			.await
@@ -1532,9 +1537,10 @@ mod tests {
 			.append(EventKind::TurnFinished {
 				turn_id: "t-1".to_string(),
 				data:    aragent_engine::TurnFinishedData {
-					status: aragent_engine::TurnStatus::Cancelled,
-					error:  None,
-					reason: None,
+					status:  aragent_engine::TurnStatus::Cancelled,
+					error:   None,
+					reason:  None,
+					summary: None,
 				},
 			})
 			.await
@@ -1746,6 +1752,7 @@ mod tests {
 					usage:      None,
 					model:      Some("m".to_string()),
 					synthetic:  false,
+					step_index: 0,
 				},
 			})
 			.await
@@ -1794,6 +1801,7 @@ mod tests {
 					edit_context_after:  None,
 					details:             Some(serde_json::json!({"readings": readings})),
 					duration_ms:         None,
+					step_index:          0,
 				},
 			})
 			.await
@@ -1866,6 +1874,7 @@ mod tests {
 					usage:      None,
 					model:      Some("m".to_string()),
 					synthetic:  false,
+					step_index: 0,
 				},
 			})
 			.await
@@ -1937,6 +1946,7 @@ mod tests {
 					usage: None,
 					model: None,
 					synthetic: false,
+					step_index: 0,
 				},
 			})
 			.await;
