@@ -454,7 +454,11 @@ impl MemoryStore {
 		let now = now_seconds();
 		values.insert(0, Value::Text(fts_query(&tokens)));
 		values.push(Value::Integer(now));
-		let connection = self.lock();
+		// Wave 3 W3-RECALL: SELECT + access-bump in ONE Immediate
+		// transaction — a failure mid-bump rolls every count back
+		// instead of leaving a partially bumped result set.
+		let mut connection = self.lock();
+		let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
 		let sql = format!(
 			"WITH hits AS ( SELECT rowid, bm25(memories_fts) AS rank FROM memories_fts WHERE \
 			 memories_fts MATCH ? ) SELECT {RECORD_COLUMNS} FROM memories JOIN hits ON hits.rowid = \
@@ -462,14 +466,16 @@ impl MemoryStore {
 			 created_at + ttl_secs > ? OR origin = 'asserted') ORDER BY hits.rank ASC, updated_at \
 			 DESC, memories.rowid ASC LIMIT {limit}"
 		);
-		let mut statement = connection.prepare(&sql)?;
-		let rows = statement.query_map(params_from_iter(values.iter()), row_to_record)?;
 		let mut records = Vec::new();
-		for row in rows {
-			records.push(row?);
+		{
+			let mut statement = transaction.prepare(&sql)?;
+			let rows = statement.query_map(params_from_iter(values.iter()), row_to_record)?;
+			for row in rows {
+				records.push(row?);
+			}
 		}
 		if !records.is_empty() {
-			let mut update = connection.prepare_cached(
+			let mut update = transaction.prepare_cached(
 				"UPDATE memories SET access_count = access_count + 1, last_accessed_at = ?1 WHERE id \
 				 = ?2",
 			)?;
@@ -479,6 +485,7 @@ impl MemoryStore {
 				record.last_accessed_at = Some(now);
 			}
 		}
+		transaction.commit()?;
 		Ok(records)
 	}
 
@@ -1604,6 +1611,43 @@ mod tests {
 			)
 			.expect("fts table");
 		assert_eq!(fts, 1);
+	}
+
+	#[test]
+	fn recall_bump_is_atomic_when_update_fails() {
+		// Wave 3 W3-RECALL: SELECT + bump run in one Immediate
+		// transaction, so an abort on the second record's UPDATE rolls
+		// back the first record's bump too (no partial counts).
+		let store = MemoryStore::open_in_memory().expect("memory store");
+		let first = store
+			.add(&input(Scope::User, None, "rocket launch window alpha"))
+			.expect("add first");
+		let second = store
+			.add(&input(Scope::User, None, "rocket launch window beta"))
+			.expect("add second");
+		{
+			let connection = store.lock();
+			connection
+				.execute_batch(&format!(
+					"CREATE TRIGGER sabotage_recall BEFORE UPDATE ON memories WHEN NEW.id = '{}' BEGIN \
+					 SELECT RAISE(ABORT, 'sabotaged'); END;",
+					second.id
+				))
+				.expect("install sabotage trigger");
+		}
+		let outcome = store.recall("rocket launch", None, Some(2));
+		assert!(outcome.is_err(), "recall must fail when a bump aborts: {outcome:?}");
+		let connection = store.lock();
+		for record in [&first, &second] {
+			let count: i64 = connection
+				.query_row(
+					"SELECT access_count FROM memories WHERE id = ?1",
+					params![record.id],
+					|row| row.get(0),
+				)
+				.expect("read access_count");
+			assert_eq!(count, 0, "bump for {} must roll back with the transaction", record.id);
+		}
 	}
 
 	#[test]
