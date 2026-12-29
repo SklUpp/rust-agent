@@ -29,7 +29,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.Dispatchers
@@ -87,12 +86,22 @@ private fun rememberMarkdownBlocks(text: String): List<MarkdownBlock>? {
     val syncBlocks = remember(text) {
         if (text.length <= MAX_SYNC_MARKDOWN_CHARS) parseMarkdownBlocksCached(text) else null
     }
-    val asyncBlocks by produceState<List<MarkdownBlock>?>(syncBlocks, text) {
+    // Keyed by text LENGTH + a stable prefix hash would still reset
+    // on growth; instead seed from the last produced blocks and
+    // never reset to null on text change (review F5): while the new
+    // parse runs, the previous rich blocks stay on screen — no
+    // plain-text flicker per streaming delta, no layout swap.
+    var lastBlocks by remember { mutableStateOf<List<MarkdownBlock>?>(null) }
+    val displayed = syncBlocks ?: lastBlocks
+    LaunchedEffect(text, syncBlocks) {
         if (syncBlocks == null) {
-            value = withContext(Dispatchers.Default) { parseMarkdownBlocksCached(text) }
+            val parsed = withContext(Dispatchers.Default) { parseMarkdownBlocksCached(text) }
+            lastBlocks = parsed
+        } else {
+            lastBlocks = syncBlocks
         }
     }
-    return asyncBlocks
+    return displayed
 }
 
 @Composable

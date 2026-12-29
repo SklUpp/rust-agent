@@ -27,18 +27,18 @@ use crate::{
 	},
 	policy::PolicyAction,
 	ports::{
-		ApprovalDecision, ApprovalPort, ApprovalPrompt, ArtifactStore, AskOutcome, AskPort,
-		AskPrompt, CancelSignal, CheckpointRef, DEFAULT_SNAPSHOT_CAP_BYTES, DeltaCallback,
-		EvalKernelPort, EventSink, FileSearch, GitPort, GrepRequest, InternalUrlHandler,
-		InternalUrlRouter, MAX_NESTED_DEPTH, MemoryPort, ModelGateway, OpenedSession, Policy,
-		PromptRecord, SessionLog, SessionWriter, Shell, ShellProgressCallback, SkillUrlHandler,
-		SnapshotStore, ToolConcurrency, ToolContext, ToolExecution, ToolInvoker, ToolLimits,
-		ToolProgress, UnavailableArtifactStore, UnavailableAskPort, UnavailableGitPort,
-		UnavailableMemoryPort, UnavailableWebFetchPort, UnavailableWebSearchPort, ValidatedCall,
-		WebFetchPort, WebSearchPort, WebSearchRequest, Workspace, WorkspaceBundle, WorkspaceResolver,
-		apply_history_event, ensure_known_tool, evict_oldest_prompt_records,
-		history_snapshot_from_events, is_cancelled, sanitize_history_entries, stable_text_hash,
-		todo_phases_from_events, wait_cancelled,
+		ARTIFACT_SCHEME, ApprovalDecision, ApprovalPort, ApprovalPrompt, ArtifactStore,
+		ArtifactUrlHandler, AskOutcome, AskPort, AskPrompt, CancelSignal, CheckpointRef,
+		DEFAULT_SNAPSHOT_CAP_BYTES, DeltaCallback, EvalKernelPort, EventSink, FileSearch, GitPort,
+		GrepRequest, InternalUrlHandler, InternalUrlRouter, MAX_NESTED_DEPTH, MemoryPort,
+		ModelGateway, OpenedSession, Policy, PromptRecord, SessionLog, SessionWriter, Shell,
+		ShellProgressCallback, SkillUrlHandler, SnapshotStore, ToolConcurrency, ToolContext,
+		ToolExecution, ToolInvoker, ToolLimits, ToolProgress, UnavailableArtifactStore,
+		UnavailableAskPort, UnavailableGitPort, UnavailableMemoryPort, UnavailableWebFetchPort,
+		UnavailableWebSearchPort, ValidatedCall, WebFetchPort, WebSearchPort, WebSearchRequest,
+		Workspace, WorkspaceBundle, WorkspaceResolver, apply_history_event, ensure_known_tool,
+		evict_oldest_prompt_records, history_snapshot_from_events, is_cancelled,
+		sanitize_history_entries, stable_text_hash, todo_phases_from_events, wait_cancelled,
 	},
 	protocol::{
 		ApprovalRespondParams, AskRespondParams, EmptyResult, ModelsListResult, QueueDropParams,
@@ -3498,6 +3498,16 @@ impl AppHost {
 		let _ = internal_urls
 			.mount_builtin(Arc::new(SkillUrlHandler::new(Arc::clone(&actor.skills)))
 				as Arc<dyn InternalUrlHandler>);
+		// Review F3: the no-resolver fallback also needs the artifact
+		// handler mounted onto the (possibly fresh empty) router —
+		// read gates on handler presence before touching the store, so
+		// set_artifact_store alone would leave spill refs unreadable.
+		// A host-provided bundle router already carries its handler.
+		if internal_urls.get_handler(ARTIFACT_SCHEME).is_none() {
+			let _ = internal_urls
+				.mount_builtin(Arc::new(ArtifactUrlHandler::new(Arc::clone(&actor.artifact_store)))
+					as Arc<dyn InternalUrlHandler>);
+		}
 		actor.internal_urls = internal_urls;
 		actor.eval_kernel = eval_kernel;
 		actor.git = git;

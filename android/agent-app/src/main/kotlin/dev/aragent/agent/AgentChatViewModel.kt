@@ -1780,13 +1780,17 @@ class AgentChatViewModel(
     /** Idle fence shared by every immediate overflow resync: the mark
      *  must name the active session, no snapshot open may be in
      *  flight, no approval/ask gate may be up, and the runtime must
-     *  be connected. The stale-running quiet-window probe handles
-     *  the `running` case separately. */
+     *  be connected. Review F3: also `!running` and no turn RPC in
+     *  flight — a mid-turn resync would clear the running flags over
+     *  a snapshot with no partial deltas and freeze the stream; the
+     *  stale-running quiet-window probe handles the `running` case. */
     private fun canResyncOverflowNow(sessionId: String?): Boolean {
         val state = _state.value
         return sessionId != null &&
             sessionId == state.sessionId &&
             !state.sessionBusy &&
+            !state.running &&
+            inFlightTurnRpcs == 0 &&
             state.approval == null &&
             state.ask == null &&
             state.connected
@@ -1932,6 +1936,7 @@ class AgentChatViewModel(
                 // the pending-overflow path below (never mid-open,
                 // never against a different session); a failed resync
                 // leaves the pending mark for the quiet-window probe.
+                var durableResyncDone = false
                 val durableResyncTarget =
                     if (durableOverflow && canResyncOverflowNow(overflowSessionId)) overflowSessionId else null
                 if (durableResyncTarget != null) {
@@ -1942,6 +1947,7 @@ class AgentChatViewModel(
                     )
                     if (resyncSessionFromPoll(durableResyncTarget, "bridge overflow (durable)")) {
                         pendingOverflowResyncSessionId = null
+                        durableResyncDone = true
                     }
                 }
                 // Wave 1 single-parse: the fence used to run a full DTO
@@ -1950,7 +1956,14 @@ class AgentChatViewModel(
                 // strings of durableSeqOrNull's five kinds; sniffing
                 // the already-parsed JsonObject is equivalent for the
                 // fence and decodes each surviving event exactly once.
-                val fencedLiveEvents = if (ephemeralAfterSnapshotOpen(_state.value.sessionBusy)) {
+                // Review F1: a just-completed durable resync cleared
+                // sessionBusy, so the fence must also engage on
+                // durableResyncDone — otherwise ephemeral backlog
+                // events (turn.started, deltas, tool.started) replay
+                // onto the fresh snapshot with no seq fence to stop them.
+                val fencedLiveEvents = if (
+                    durableResyncDone || ephemeralAfterSnapshotOpen(_state.value.sessionBusy)
+                ) {
                     liveEvents.filter { event -> isDurableOrOverflowRaw(event) }
                 } else {
                     liveEvents
@@ -1962,7 +1975,11 @@ class AgentChatViewModel(
                 if (_state.value.running && foreground) {
                     tickerMs.value = System.currentTimeMillis()
                 }
-                if (overflowSessionId != null) {
+                // Review F2: when the durable resync above already
+                // succeeded this poll, do not restamp the pending mark
+                // (the block below would immediately re-open the same
+                // session a second time in this very iteration).
+                if (overflowSessionId != null && !durableResyncDone) {
                     // Every marker (also for the already-pending
                     // session) restarts the probe window at receipt
                     // time: drops are still occurring, so the turn is

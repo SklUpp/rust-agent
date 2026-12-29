@@ -21,29 +21,34 @@ internal fun retainedDetailsChars(timeline: List<ChatTimelineItem>): Int =
         if (entry is ChatTimelineItem.Tool) acc + entry.tool.detailsJson.length else acc
     }
 
-/** Applies the retention budget: while the total exceeds
- *  [MAX_RETAINED_DETAILS_CHARS], clear `detailsJson` on the oldest
- *  finished tool row that still has one (never [keepId]). */
+/** Applies the retention budget in ONE pass (review F4): compute the
+ *  total once, walk oldest-first subtracting evicted lengths until
+ *  under budget, then rebuild with a single mapIndexed. Previously
+ *  each eviction rescanned + recopied the whole timeline, making a
+ *  4 MiB image result on a full budget O(n·k) inside one Main-thread
+ *  state update. Never evicts [keepId] or running rows. */
 internal fun withDetailsRetentionBudget(
     timeline: List<ChatTimelineItem>,
     keepId: String,
 ): List<ChatTimelineItem> {
-    var entries = timeline
-    while (retainedDetailsChars(entries) > MAX_RETAINED_DETAILS_CHARS) {
-        val evictIndex = entries.indexOfFirst { entry ->
-            entry is ChatTimelineItem.Tool &&
-                entry.tool.id != keepId &&
-                !entry.tool.running &&
-                entry.tool.detailsJson.isNotEmpty()
-        }
-        if (evictIndex < 0) break
-        entries = entries.mapIndexed { i, entry ->
-            if (i == evictIndex && entry is ChatTimelineItem.Tool) {
-                ChatTimelineItem.Tool(entry.tool.copy(detailsJson = ""))
-            } else {
-                entry
-            }
+    var total = retainedDetailsChars(timeline)
+    if (total <= MAX_RETAINED_DETAILS_CHARS) return timeline
+    val evict = BooleanArray(timeline.size)
+    for (index in timeline.indices) {
+        if (total <= MAX_RETAINED_DETAILS_CHARS) break
+        val entry = timeline[index]
+        if (entry !is ChatTimelineItem.Tool) continue
+        val tool = entry.tool
+        if (tool.id == keepId || tool.running || tool.detailsJson.isEmpty()) continue
+        evict[index] = true
+        total -= tool.detailsJson.length
+    }
+    if (evict.none { it }) return timeline
+    return timeline.mapIndexed { index, entry ->
+        if (evict[index] && entry is ChatTimelineItem.Tool) {
+            ChatTimelineItem.Tool(entry.tool.copy(detailsJson = ""))
+        } else {
+            entry
         }
     }
-    return entries
 }

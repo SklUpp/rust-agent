@@ -1201,6 +1201,26 @@ impl SqliteMemoryPort {
 	fn open(&self) -> Result<MemoryStore> {
 		MemoryStore::open(&self.agent_dir).map_err(port_error)
 	}
+
+	/// Runs one synchronous store operation on the blocking pool
+	/// (review F4): every port call opens the DB and runs the
+	/// idempotent schema-repair transaction, which stalled async
+	/// workers on the low-RAM tier (2 workers). Sibling adapters
+	/// (git/artifacts/file_search) already funnel through
+	/// `spawn_blocking`; memory was the outlier.
+	async fn run_blocking<T, F>(&self, task: F) -> Result<T>
+	where
+		T: Send + 'static,
+		F: FnOnce(&MemoryStore) -> Result<T> + Send + 'static,
+	{
+		let agent_dir = self.agent_dir.clone();
+		tokio::task::spawn_blocking(move || {
+			let store = MemoryStore::open(&agent_dir).map_err(port_error)?;
+			task(&store)
+		})
+		.await
+		.map_err(|_| ApiError::internal("memory worker task failed"))?
+	}
 }
 
 fn port_error(error: MemoryStoreError) -> ApiError {
@@ -1260,37 +1280,41 @@ impl MemoryPort for SqliteMemoryPort {
 			return Err(ApiError::cancelled());
 		}
 		let cwd = cwd_text(cwd);
-		let store = self.open()?;
-		let mut stored = 0usize;
-		for item in items {
-			let content = item.content.trim();
-			if content.is_empty() {
-				continue;
-			}
-			let context = item
-				.context
-				.as_deref()
-				.map(str::trim)
-				.filter(|c| !c.is_empty());
-			let (scope, cwd_value) = match cwd.as_deref() {
-				Some(cwd) => (Scope::Project, Some(cwd)),
-				None => (Scope::User, None),
-			};
-			store
-				.add(&AddInput {
-					scope,
-					cwd: cwd_value,
-					body: content,
-					context,
-					origin: Origin::Inferred,
-					actor: Some("agent"),
-					source: Some("retain"),
-					dedupe: true,
-				})
-				.map_err(port_error)?;
-			stored += 1;
-		}
-		Ok(stored)
+		let items: Vec<MemoryItem> = items.to_vec();
+		self
+			.run_blocking(move |store| {
+				let mut stored = 0usize;
+				for item in &items {
+					let content = item.content.trim();
+					if content.is_empty() {
+						continue;
+					}
+					let context = item
+						.context
+						.as_deref()
+						.map(str::trim)
+						.filter(|c| !c.is_empty());
+					let (scope, cwd_value) = match cwd.as_deref() {
+						Some(cwd) => (Scope::Project, Some(cwd)),
+						None => (Scope::User, None),
+					};
+					store
+						.add(&AddInput {
+							scope,
+							cwd: cwd_value,
+							body: content,
+							context,
+							origin: Origin::Inferred,
+							actor: Some("agent"),
+							source: Some("retain"),
+							dedupe: true,
+						})
+						.map_err(port_error)?;
+					stored += 1;
+				}
+				Ok(stored)
+			})
+			.await
 	}
 
 	async fn recall(
@@ -1303,11 +1327,15 @@ impl MemoryPort for SqliteMemoryPort {
 			return Err(ApiError::cancelled());
 		}
 		let cwd = cwd_text(cwd);
-		let store = self.open()?;
-		let records = store
-			.recall(query, cwd.as_deref(), None)
-			.map_err(port_error)?;
-		Ok(records.into_iter().map(record_to_hit).collect())
+		let query = query.to_string();
+		self
+			.run_blocking(move |store| {
+				let records = store
+					.recall(&query, cwd.as_deref(), None)
+					.map_err(port_error)?;
+				Ok(records.into_iter().map(record_to_hit).collect())
+			})
+			.await
 	}
 
 	async fn reflect(
@@ -1325,12 +1353,15 @@ impl MemoryPort for SqliteMemoryPort {
 			None => query.trim().to_string(),
 		};
 		let cwd = cwd_text(cwd);
-		let store = self.open()?;
-		let records = store
-			.recall(&combined, cwd.as_deref(), None)
-			.map_err(port_error)?;
-		let hits: Vec<MemoryHit> = records.into_iter().map(record_to_hit).collect();
-		Ok(format_reflect_hits(&hits))
+		self
+			.run_blocking(move |store| {
+				let records = store
+					.recall(&combined, cwd.as_deref(), None)
+					.map_err(port_error)?;
+				let hits: Vec<MemoryHit> = records.into_iter().map(record_to_hit).collect();
+				Ok(format_reflect_hits(&hits))
+			})
+			.await
 	}
 
 	async fn index(&self, cwd: Option<&Path>, cancel: CancelSignal) -> Result<String> {
@@ -1338,10 +1369,13 @@ impl MemoryPort for SqliteMemoryPort {
 			return Err(ApiError::cancelled());
 		}
 		let cwd = cwd_text(cwd);
-		let store = self.open()?;
-		store
-			.recent_index(cwd.as_deref(), 4 * 1024)
-			.map_err(port_error)
+		self
+			.run_blocking(move |store| {
+				store
+					.recent_index(cwd.as_deref(), 4 * 1024)
+					.map_err(port_error)
+			})
+			.await
 	}
 
 	async fn memory_edit(
@@ -1358,47 +1392,55 @@ impl MemoryPort for SqliteMemoryPort {
 			return Err(ApiError::cancelled());
 		}
 		let cwd = cwd_text(cwd);
-		let store = self.open()?;
-		match op {
-			MemoryEditOp::Update => {
-				if content.is_none() && importance.is_none() {
-					return Err(ApiError::invalid_request(
-						"memory_edit update requires content or importance",
-					));
-				}
-				if let Some(body) = content {
-					store
-						.update_visible(id, cwd.as_deref(), body)
-						.map_err(port_error)?;
-				}
-				if let Some(importance) = importance {
-					if !importance.is_finite() {
-						return Err(ApiError::invalid_request("importance must be a finite number"));
+		let id = id.to_string();
+		let content = content.map(str::to_string);
+		let replacement_id = replacement_id.map(str::to_string);
+		self
+			.run_blocking(move |store| match op {
+				MemoryEditOp::Update => {
+					if content.is_none() && importance.is_none() {
+						return Err(ApiError::invalid_request(
+							"memory_edit update requires content or importance",
+						));
 					}
+					if let Some(body) = content.as_deref() {
+						store
+							.update_visible(&id, cwd.as_deref(), body)
+							.map_err(port_error)?;
+					}
+					if let Some(importance) = importance {
+						if !importance.is_finite() {
+							return Err(ApiError::invalid_request("importance must be a finite number"));
+						}
+						store
+							.set_confidence_visible(&id, cwd.as_deref(), importance.clamp(0.0, 1.0))
+							.map_err(port_error)?;
+					}
+					Ok(format!("Memory {id} updated."))
+				},
+				MemoryEditOp::Forget => {
 					store
-						.set_confidence_visible(id, cwd.as_deref(), importance.clamp(0.0, 1.0))
+						.delete_visible(&id, cwd.as_deref())
 						.map_err(port_error)?;
-				}
-				Ok(format!("Memory {id} updated."))
-			},
-			MemoryEditOp::Forget => {
-				store
-					.delete_visible(id, cwd.as_deref())
-					.map_err(port_error)?;
-				Ok(format!("Memory {id} forgotten."))
-			},
-			MemoryEditOp::Invalidate => {
-				let Some(replacement) = replacement_id.map(str::trim).filter(|s| !s.is_empty()) else {
-					return Err(ApiError::invalid_request(
-						"memory_edit invalidate requires replacement_id",
-					));
-				};
-				store
-					.set_consolidated_into_visible(id, cwd.as_deref(), Some(replacement))
-					.map_err(port_error)?;
-				Ok(format!("Memory {id} invalidated (consolidated into {replacement})."))
-			},
-		}
+					Ok(format!("Memory {id} forgotten."))
+				},
+				MemoryEditOp::Invalidate => {
+					let Some(replacement) = replacement_id
+						.as_deref()
+						.map(str::trim)
+						.filter(|s| !s.is_empty())
+					else {
+						return Err(ApiError::invalid_request(
+							"memory_edit invalidate requires replacement_id",
+						));
+					};
+					store
+						.set_consolidated_into_visible(&id, cwd.as_deref(), Some(replacement))
+						.map_err(port_error)?;
+					Ok(format!("Memory {id} invalidated (consolidated into {replacement})."))
+				},
+			})
+			.await
 	}
 }
 

@@ -358,9 +358,15 @@ impl EventDrain {
 		// `overflow_pending` behind every queued real event.
 		let mut head_marker: Option<String> = None;
 		if self.overflow_pending.is_none() {
+			// Swap order (review F2): durable first, then total. A
+			// producer increments durable BEFORE total (SeqCst), so any
+			// drop visible in the total swap is also visible in the
+			// durable swap, and a drop landing between the swaps lands
+			// wholly in the next marker — durable_dropped <= dropped
+			// always holds per marker.
+			let durable_dropped = self.durable_dropped.swap(0, Ordering::SeqCst);
 			let dropped = self.dropped.swap(0, Ordering::SeqCst);
 			if dropped > 0 {
-				let durable_dropped = self.durable_dropped.swap(0, Ordering::SeqCst);
 				if durable_dropped > 0 {
 					tracing::warn!(
 						ev = "bridge.overflow_drain",
