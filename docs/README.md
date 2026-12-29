@@ -46,6 +46,10 @@ domain: meta
 | `status/sync-brief-chat1-ui-2026-12-29.md` | Sync Brief Чату 1 (UI): размеры, шип thinking/slash/@, 90 Hz-статус, PR-D 23 хвоста (a/b/c), ToolWarnings, готовность группировки 10с/+2с |
 | `status/sync-brief-chat2-code-2026-12-29.md` | Sync Brief Чату 2 (код): волны 0–3 по коду, PR-L диагностика, Post-Wave-2 таблица, lifecycle/RAM (NO_DEVICE), пороги G3/G5 |
 | `status/sync-brief-chat3-rnd-2026-12-29.md` | Sync Brief Чату 3 (R&D): влитое из PR 4.0–4.5, VFS-схемы и OutputSink-шов, детерминизм/sidecar, PR 4.7a/4.4 gate, Git/CPA v8.1.38 |
+| `status/behavior-ux-architecture-audit-2026-12-29.md` | Поведенческий/UX аудит: band/slot промпт и KV-латч, state machines (steer/subagent/hooks), event contract + Hot vs latched, функциональная карта UI по 5 сценариям, рекомендации |
+| `status/scout-behavior-a.md` | Полный verbatim-отчёт scout-а Behavior A: промпты/KV, state machines, события, конфиг |
+| `status/scout-behavior-b.md` | Полный verbatim-отчёт scout-а Behavior B: Agent Hub, displays[], Approval/Ask, сессии/fork, grouping |
+
 | `status/reuse-first-donor-audit-2026-12-29.md` | Reuse-First аудит доноров (omp2/blyzer `~/tmp/omp2-blyzer`, OMP TS, legacy): D83-инвентарь, матрица A/B/C по открытым подсистемам, детализация P1-1/P1-2/P1-3, развилки |
 | `status/scout-sync-chat1.md` | Полный verbatim-отчёт scout-а Sync Chat 1 (UI): размеры, PR-D 23, 90 Hz, ToolWarnings, группировка |
 | `status/scout-sync-chat2.md` | Полный verbatim-отчёт scout-а Sync Chat 2 (код): волны 0–3, PR-L, Post-Wave-2 таблица, lifecycle |
