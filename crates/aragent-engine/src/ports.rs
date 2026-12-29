@@ -3007,6 +3007,7 @@ mod tests {
 			mime:        "image/png".to_string(),
 			name:        None,
 			data_base64: "AAAA".into(),
+			staged_path: None,
 		});
 		assert_eq!(estimate_message_tokens(&message), 21 + 1200);
 		message.attachments.push(Attachment {
@@ -3014,6 +3015,7 @@ mod tests {
 			mime:        "text/plain".to_string(),
 			name:        Some("a.txt".to_string()),
 			data_base64: "MDEyMzQ1Njc4OWFiY2RlZg==".into(),
+			staged_path: None,
 		});
 		// 16 decoded bytes / 4 = 4 tokens.
 		assert_eq!(estimate_message_tokens(&message), 21 + 1200 + 4);
@@ -3095,11 +3097,8 @@ mod tests {
 			Arc::new(WriteTool),
 			Arc::new(ReadTool),
 		]);
-		let names: Vec<&str> = registry
-			.definitions()
-			.iter()
-			.map(|tool| tool.name.as_str())
-			.collect();
+		let definitions = registry.definitions();
+		let names: Vec<&str> = definitions.iter().map(|tool| tool.name.as_str()).collect();
 		assert_eq!(names, ["read", "write"], "later duplicates dropped, order kept");
 		assert!(registry.by_name("read").is_some());
 	}
@@ -3115,9 +3114,10 @@ mod tests {
 			.collect();
 		assert_eq!(names, ["read", "write"], "subset keeps caller order");
 		assert_eq!(tool_definitions_for(&subset).len(), 2);
-		let err = full
-			.subset(&["read", "no_such_tool"])
-			.expect_err("unknown name fails closed");
+		let err = match full.subset(&["read", "no_such_tool"]) {
+			Ok(_) => panic!("unknown name must fail closed"),
+			Err(error) => error,
+		};
 		assert!(err.message.contains("no_such_tool"), "error names the tool: {err:?}");
 		assert!(
 			full

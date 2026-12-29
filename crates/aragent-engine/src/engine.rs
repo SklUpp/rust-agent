@@ -47,7 +47,7 @@ use crate::{
 		result_value,
 	},
 	todo::*,
-	tools::{parse_ask_questions, prepare_call, shared_registry},
+	tools::{parse_ask_questions, prepare_call_with, shared_registry},
 	turn_loop::{BatchOutcome, TurnState},
 };
 /// Tunables shared by the engine and host adapters.

@@ -101,7 +101,7 @@ fn split_scheme(raw: &str) -> (Option<String>, &str) {
 	}
 }
 
-fn path_str(args: &Value, key: &str) -> Option<&str> {
+fn path_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 	args.get(key).and_then(Value::as_str)
 }
 

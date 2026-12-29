@@ -58,13 +58,14 @@ impl SessionActor {
 		let mut arguments = call.arguments.clone();
 		let mut blocked_reason: Option<String> = None;
 		if self.hooks.has_tool_hooks() {
+			let subjects = crate::policy::call_subjects(&call.name, &arguments);
 			let decision = self.hooks.before_tool_call(&mut BeforeToolCall {
 				session_id: &self.session_id,
 				turn_id,
 				call_id: &call.id,
 				tool: &call.name,
 				arguments: &mut arguments,
-				subjects: crate::policy::call_subjects(&call.name, &arguments),
+				subjects,
 			});
 			if let HookDecision::Block { reason } = decision {
 				blocked_reason = Some(reason);
@@ -517,13 +518,14 @@ impl ToolInvoker for ActorToolInvoker {
 				.unwrap_or_default();
 			let mut args = args;
 			if self.hooks.has_tool_hooks() {
+				let subjects = crate::policy::call_subjects(name, &args);
 				let decision = self.hooks.before_tool_call(&mut BeforeToolCall {
 					session_id: &ctx.session_id,
-					turn_id:    &self.turn_id,
-					call_id:    &nested_call_id,
-					tool:       name,
-					arguments:  &mut args,
-					subjects:   crate::policy::call_subjects(name, &args),
+					turn_id: &self.turn_id,
+					call_id: &nested_call_id,
+					tool: name,
+					arguments: &mut args,
+					subjects,
 				});
 				if let HookDecision::Block { reason } = decision {
 					return Err(ApiError::new(ErrorCode::Denied, reason));

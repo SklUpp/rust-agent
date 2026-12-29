@@ -992,13 +992,14 @@ impl SessionActor {
 						}
 						let mut arguments = run_call.arguments.clone();
 						if self.hooks.has_tool_hooks() {
+							let subjects = crate::policy::call_subjects(&run_call.name, &arguments);
 							self.hooks.run_before_mutators(&mut BeforeToolCall {
 								session_id: &self.session_id,
 								turn_id,
 								call_id: &run_call.id,
 								tool: &run_call.name,
 								arguments: &mut arguments,
-								subjects: crate::policy::call_subjects(&run_call.name, &arguments),
+								subjects,
 							});
 						}
 						let final_call = ToolCall {
