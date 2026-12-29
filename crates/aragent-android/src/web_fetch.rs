@@ -134,20 +134,16 @@ fn ipv6_is_blocked(ip: Ipv6Addr) -> bool {
 			return true;
 		}
 	}
-	// Local-use NAT64 `64:ff9b:1::/48`: block
-	// when the embedded IPv4 (segments[6..8]) is blocked.
+	// Local-use NAT64 `64:ff9b:1::/48` (RFC 8215, non-globally
+	// reachable): embedding position is prefix-length dependent
+	// (RFC 6052 /48 splits the IPv4 across segments[3..5]), so
+	// extraction from the last 32 bits would miss canonical /48
+	// encodings. Reject the prefix outright like the other
+	// translation forms.
 	if segments[0] == 0x64 && segments[1] == 0xff9b && segments[2] == 1 {
-		let v4 = std::net::Ipv4Addr::new(
-			(segments[6] >> 8) as u8,
-			(segments[6] & 0xff) as u8,
-			(segments[7] >> 8) as u8,
-			(segments[7] & 0xff) as u8,
-		);
-		if ipv4_is_blocked(v4) {
-			return true;
-		}
+		return true;
 	}
-	// IPv4-translated `::ffff:0:a.b.c.d` (SIIT, `::ffff:0:0/96`): segments
+	// IPv4-translated `::ffff:0:a.b.c.d` (SIIT, `::ffff:0:0:0/96`): segments
 	// [0, 0, 0, 0, 0xffff, 0] before the embedded v4; reject outright.
 	if segments[..6] == [0, 0, 0, 0, 0xffff, 0] {
 		return true;
@@ -470,6 +466,7 @@ mod tests {
 			"::ffff:0:169.254.169.254",
 			"64:ff9b::127.0.0.1",
 			"64:ff9b:1::10.0.0.1",
+			"64:ff9b:1:a00:0:100:808:808",
 			"2002:7f00:0001::1",
 		];
 		for text in blocked {
