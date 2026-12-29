@@ -238,13 +238,68 @@ fn normalize_unit(unit: &str, limit: usize) -> Option<String> {
 	(!normalized.is_empty()).then_some(normalized)
 }
 
-fn stable_hash(bytes: &[u8]) -> u64 {
-	let mut hash = 0xcbf29ce484222325_u64;
+fn fnv_update(mut hash: u64, bytes: &[u8]) -> u64 {
 	for byte in bytes {
 		hash ^= u64::from(*byte);
 		hash = hash.wrapping_mul(0x100000001b3);
 	}
 	hash
+}
+
+fn stable_hash(bytes: &[u8]) -> u64 {
+	fnv_update(0xcbf29ce484222325_u64, bytes)
+}
+
+/// Cap for the retained prefix of one normalized exchange.
+const EXCHANGE_PREFIX_BYTES: usize = 16 * 1024;
+
+/// Streaming fingerprint of one `name\0arguments\0result` exchange:
+/// the whitespace-normalized unit is hashed in full while only its
+/// first `EXCHANGE_PREFIX_BYTES` bytes are retained. Long exchanges
+/// therefore stay distinguishable by `(hash, normalized_len, prefix)`
+/// instead of collapsing to an empty canonical string.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct NormalizedExchange {
+	pub(crate) hash:           u64,
+	pub(crate) normalized_len: usize,
+	pub(crate) prefix:         String,
+}
+
+impl NormalizedExchange {
+	/// Normalizes `unit` in one streaming pass without materializing
+	/// the full normalized string.
+	pub(crate) fn from_unit(unit: &str) -> Self {
+		let mut hash = 0xcbf29ce484222325_u64;
+		let mut normalized_len = 0usize;
+		let mut prefix = String::new();
+		for word in unit.split_ascii_whitespace() {
+			if normalized_len != 0 {
+				hash = fnv_update(hash, b" ");
+				normalized_len += 1;
+				push_exchange_prefix(&mut prefix, " ");
+			}
+			hash = fnv_update(hash, word.as_bytes());
+			normalized_len += word.len();
+			push_exchange_prefix(&mut prefix, word);
+		}
+		Self { hash, normalized_len, prefix }
+	}
+}
+
+fn push_exchange_prefix(prefix: &mut String, text: &str) {
+	let remaining = EXCHANGE_PREFIX_BYTES.saturating_sub(prefix.len());
+	if remaining == 0 {
+		return;
+	}
+	if text.len() <= remaining {
+		prefix.push_str(text);
+		return;
+	}
+	let mut end = remaining;
+	while end > 0 && !text.is_char_boundary(end) {
+		end -= 1;
+	}
+	prefix.push_str(&text[..end]);
 }
 
 /// Configuration for cross-turn repetition detection (donor
@@ -268,17 +323,17 @@ impl Default for CrossTurnLimits {
 /// a `name\0arguments\0result` unit (donor `fingerprint_turn`,
 /// trimmed: raw structural triples instead of the donor's
 /// intent-metadata-stripped canonical JSON).
-pub(crate) fn fingerprint_exchanges(exchanges: &[String]) -> (u64, Vec<String>) {
-	let canonical: Vec<String> = exchanges
-		.iter()
-		.map(|unit| normalize_unit(unit, 16 * 1024).unwrap_or_default())
-		.collect();
-	let mut bytes = Vec::new();
-	for unit in &canonical {
-		bytes.extend_from_slice(unit.as_bytes());
-		bytes.push(0);
+pub(crate) fn fingerprint_exchanges(
+	exchanges: &[NormalizedExchange],
+) -> (u64, Vec<NormalizedExchange>) {
+	let mut hash = 0xcbf29ce484222325_u64;
+	for exchange in exchanges {
+		hash = fnv_update(hash, &exchange.hash.to_le_bytes());
+		hash = fnv_update(hash, &(exchange.normalized_len as u64).to_le_bytes());
+		hash = fnv_update(hash, exchange.prefix.as_bytes());
+		hash = fnv_update(hash, &[0]);
 	}
-	(stable_hash(&bytes), canonical)
+	(hash, exchanges.to_vec())
 }
 
 /// One accumulated cross-turn observation: the previous exchange
@@ -287,7 +342,7 @@ pub(crate) fn fingerprint_exchanges(exchanges: &[String]) -> (u64, Vec<String>) 
 #[derive(Debug)]
 struct CrossTurnObservation {
 	fingerprint:    u64,
-	canonical:      Vec<String>,
+	canonical:      Vec<NormalizedExchange>,
 	repetitions:    u32,
 	mutation_epoch: u32,
 	last_tree:      Option<String>,
@@ -316,7 +371,7 @@ impl CrossTurnLoopGuard {
 
 	/// True when these exchanges would continue the current streak;
 	/// the actor then computes the lazy tree OID for the gate.
-	pub(crate) fn is_candidate(&self, exchanges: &[String]) -> bool {
+	pub(crate) fn is_candidate(&self, exchanges: &[NormalizedExchange]) -> bool {
 		let Some(last) = &self.last else {
 			return false;
 		};
@@ -333,7 +388,7 @@ impl CrossTurnLoopGuard {
 	pub(crate) fn observe(
 		&mut self,
 		textual_progress: bool,
-		exchanges: &[String],
+		exchanges: &[NormalizedExchange],
 		mutation_epoch: u32,
 		tree_oid: Option<&str>,
 		exec_since_tree: bool,
@@ -392,10 +447,14 @@ impl CrossTurnLoopGuard {
 
 #[cfg(test)]
 mod tests {
+	fn exchange(unit: &str) -> NormalizedExchange {
+		NormalizedExchange::from_unit(unit)
+	}
+
 	#[test]
 	fn cross_turn_trips_after_consecutive_equivalent_turns() {
 		let mut guard = CrossTurnLoopGuard::new(CrossTurnLimits::default());
-		let exchanges = vec!["read\0{\"path\":\"a\"}\0contents".to_string()];
+		let exchanges = vec![exchange("read\0{\"path\":\"a\"}\0contents")];
 		assert!(guard.observe(false, &exchanges, 7, None, false).is_none());
 		assert!(guard.observe(false, &exchanges, 7, None, false).is_none());
 		let signal = guard
@@ -407,7 +466,7 @@ mod tests {
 	#[test]
 	fn cross_turn_three_identical_bash_steps_without_tree_change_trip() {
 		let mut guard = CrossTurnLoopGuard::new(CrossTurnLimits::default());
-		let exchanges = vec!["bash\0{\"command\":\"ls\"}\0".to_string()];
+		let exchanges = vec![exchange("bash\0{\"command\":\"ls\"}\0")];
 		// First step is not a candidate, so the actor skips write_tree.
 		assert!(guard.observe(false, &exchanges, 4, None, true).is_none());
 		assert!(
@@ -424,7 +483,7 @@ mod tests {
 	#[test]
 	fn cross_turn_bash_steps_that_change_the_tree_do_not_trip() {
 		let mut guard = CrossTurnLoopGuard::new(CrossTurnLimits::default());
-		let exchanges = vec!["bash\0{\"command\":\"touch f\"}\0".to_string()];
+		let exchanges = vec![exchange("bash\0{\"command\":\"touch f\"}\0")];
 		assert!(
 			guard
 				.observe(false, &exchanges, 4, Some("t1"), true)
@@ -451,7 +510,7 @@ mod tests {
 	#[test]
 	fn cross_turn_missing_tree_on_first_turn_is_wildcard() {
 		let mut guard = CrossTurnLoopGuard::new(CrossTurnLimits::default());
-		let exchanges = vec!["read\0{\"path\":\"a\"}\0contents".to_string()];
+		let exchanges = vec![exchange("read\0{\"path\":\"a\"}\0contents")];
 		// First observation attaches no tree baseline; the first Some
 		// attachment later never resets the streak.
 		assert!(guard.observe(false, &exchanges, 3, None, true).is_none());
@@ -473,7 +532,7 @@ mod tests {
 		// contents, so the tree OID differs every time and the streak
 		// must never reach the limit.
 		let mut guard = CrossTurnLoopGuard::new(CrossTurnLimits::default());
-		let exchanges = vec!["bash\0{\"command\":\"printf x >> tracked\"}\0ok".to_string()];
+		let exchanges = vec![exchange("bash\0{\"command\":\"printf x >> tracked\"}\0ok")];
 		assert!(guard.observe(false, &exchanges, 3, None, true).is_none());
 		for tree in ["t2", "t3", "t4", "t5"] {
 			assert!(
@@ -488,7 +547,7 @@ mod tests {
 	#[test]
 	fn cross_turn_resets_on_progress_epoch_tree_and_change() {
 		let mut guard = CrossTurnLoopGuard::new(CrossTurnLimits::default());
-		let exchanges = vec!["read\0{}\0x".to_string()];
+		let exchanges = vec![exchange("read\0{}\0x")];
 		assert!(
 			guard
 				.observe(false, &exchanges, 1, Some("t"), true)
@@ -523,12 +582,68 @@ mod tests {
 				.observe(false, &exchanges, 2, Some("t2"), true)
 				.is_none()
 		);
-		let other = vec!["write\0{}\0y".to_string()];
+		let other = vec![exchange("write\0{}\0y")];
 		assert!(
 			guard.observe(false, &other, 2, Some("t2"), true).is_none(),
 			"changed exchanges reset"
 		);
 		assert!(guard.observe(false, &[], 2, None, false).is_none(), "empty exchanges reset");
+	}
+
+	#[test]
+	fn cross_turn_distinct_long_exchanges_do_not_trip() {
+		let mut guard = CrossTurnLoopGuard::new(CrossTurnLimits::default());
+		// All three exceed 16 KiB and share the retained prefix, so
+		// only the streaming full hash distinguishes them. The old
+		// >16 KiB collapse mapped every one of them to "" and tripped.
+		let prefix = "x".repeat(EXCHANGE_PREFIX_BYTES + 100);
+		for suffix in ["a", "b", "c"] {
+			let exchanges = vec![exchange(&format!("{prefix}{suffix}"))];
+			assert!(
+				exchanges[0].normalized_len > EXCHANGE_PREFIX_BYTES,
+				"fixture must exceed the prefix cap"
+			);
+			assert!(
+				guard
+					.observe(false, &exchanges, 1, Some("t"), true)
+					.is_none(),
+				"distinct long exchange {suffix} must not trip"
+			);
+		}
+	}
+
+	#[test]
+	fn cross_turn_identical_long_exchanges_trip() {
+		let mut guard = CrossTurnLoopGuard::new(CrossTurnLimits::default());
+		let unit = format!("bash\0{}\0{}", "a".repeat(20 * 1024), "b".repeat(20 * 1024));
+		let exchanges = vec![exchange(&unit)];
+		assert!(exchanges[0].normalized_len > EXCHANGE_PREFIX_BYTES);
+		assert!(exchanges[0].prefix.len() <= EXCHANGE_PREFIX_BYTES);
+		assert!(
+			guard
+				.observe(false, &exchanges, 1, Some("t"), true)
+				.is_none()
+		);
+		assert!(
+			guard
+				.observe(false, &exchanges, 1, Some("t"), true)
+				.is_none()
+		);
+		let signal = guard
+			.observe(false, &exchanges, 1, Some("t"), true)
+			.expect("third identical long exchange trips");
+		assert_eq!(signal.repetitions, 3);
+	}
+
+	#[test]
+	fn normalized_exchange_collapses_whitespace_and_bounds_prefix() {
+		let spaced = exchange("  alpha\tbeta\n gamma  ");
+		let plain = exchange("alpha beta gamma");
+		assert_eq!(spaced, plain);
+		assert_eq!(spaced.normalized_len, "alpha beta gamma".len());
+		let long = exchange(&format!("{} tail", "z".repeat(EXCHANGE_PREFIX_BYTES + 50)));
+		assert_eq!(long.prefix.len(), EXCHANGE_PREFIX_BYTES);
+		assert!(long.normalized_len > EXCHANGE_PREFIX_BYTES);
 	}
 	use std::str;
 

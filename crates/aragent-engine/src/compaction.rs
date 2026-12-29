@@ -10,6 +10,7 @@ use crate::{
 	domain::{ErrorCode, EventKind, HistoryEntry, Message, MessageRole, ModelRequest},
 	engine::SessionActor,
 	ports::{COMPACTION_SUMMARY_PREFIX, CancelSignal, ModelGateway, estimate_message_tokens},
+	todo::format_todo_summary,
 };
 
 /// Default compaction trigger percent (`EngineConfig` override wins).
@@ -111,10 +112,15 @@ fn truncate_from_head(chunks: &[String], max_chars: usize) -> (String, bool) {
 	(format!("{COMPACTION_TRUNCATED_MARKER}{}", parts.concat()), true)
 }
 
-/// Builds the summarizer user prompt from the (raw) previous summary
-/// and the conversation text, escaping closing fences so recovered
-/// content cannot terminate the fenced blocks early.
-fn build_compaction_user_prompt(previous_summary: Option<&str>, conversation: &str) -> String {
+/// Builds the summarizer user prompt from the (raw) previous summary,
+/// the conversation text, and the non-empty todo summary when present,
+/// escaping closing fences so recovered content cannot terminate the
+/// fenced blocks early.
+fn build_compaction_user_prompt(
+	previous_summary: Option<&str>,
+	conversation: &str,
+	todo_summary: Option<&str>,
+) -> String {
 	let conversation = conversation.replace("</conversation>", "<\\/conversation>");
 	let mut user_prompt = String::new();
 	if let Some(previous) = previous_summary {
@@ -122,6 +128,13 @@ fn build_compaction_user_prompt(previous_summary: Option<&str>, conversation: &s
 		user_prompt.push_str(&format!(
 			"<previous-summary>\n{previous}\n</previous-summary>\n\nUpdate that summary with the new \
 			 conversation below: merge, do not nest headings.\n\n"
+		));
+	}
+	if let Some(todo) = todo_summary {
+		let todo = todo.replace("</todo-summary>", "<\\/todo-summary>");
+		user_prompt.push_str(&format!(
+			"<todo-summary>\n{todo}\n</todo-summary>\n\nPreserve this current todo state in the \
+			 summary and keep Next steps consistent with it.\n\n"
 		));
 	}
 	user_prompt.push_str(&format!(
@@ -312,6 +325,14 @@ impl SessionActor {
 		let Some(_guard) = CompactionGuard::acquire(Arc::clone(&self.compaction_in_flight)) else {
 			return;
 		};
+		let todo_summary = {
+			let phases = self
+				.todo_phases
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			(!phases.is_empty() && phases.iter().any(|phase| !phase.tasks.is_empty()))
+				.then(|| format_todo_summary(&phases, &[], true))
+		};
 		self
 			.summarize_and_journal_compaction(
 				model_id,
@@ -322,6 +343,7 @@ impl SessionActor {
 				tokens_before,
 				tail_tokens,
 				previous_summary,
+				todo_summary,
 				conversation,
 			)
 			.await;
@@ -345,6 +367,7 @@ impl SessionActor {
 		tokens_before: u64,
 		tail_tokens: u64,
 		previous_summary: Option<String>,
+		todo_summary: Option<String>,
 		conversation: String,
 	) {
 		let summarizer_model = self
@@ -356,7 +379,11 @@ impl SessionActor {
 		let mut conversation = conversation;
 		let mut retries_left = COMPACTION_OVERFLOW_RETRIES;
 		let (summary, compaction_usage) = loop {
-			let user_prompt = build_compaction_user_prompt(previous_summary.as_deref(), &conversation);
+			let user_prompt = build_compaction_user_prompt(
+				previous_summary.as_deref(),
+				&conversation,
+				todo_summary.as_deref(),
+			);
 			let request = ModelRequest {
 				model:               summarizer_model.clone(),
 				system_messages:     Vec::new(),
@@ -522,5 +549,19 @@ mod tests {
 		assert!(text.ends_with(suffix));
 		assert!(!suffix.is_empty());
 		assert_eq!(suffix, "é");
+	}
+
+	#[test]
+	fn compaction_prompt_includes_todo_summary_only_when_present() {
+		let todo = "- fix loop [in_progress] (Tasks)\nOverall: 0/1 done, 1 open.";
+		let with_todo = build_compaction_user_prompt(None, "tail", Some(todo));
+		assert!(with_todo.contains(&format!("<todo-summary>\n{todo}\n</todo-summary>")));
+		assert!(with_todo.contains("<conversation>\ntail\n</conversation>"));
+		let without = build_compaction_user_prompt(None, "tail", None);
+		assert!(!without.contains("<todo-summary>"));
+		assert!(without.contains("<conversation>\ntail\n</conversation>"));
+		let escaped = build_compaction_user_prompt(None, "tail", Some("</todo-summary> evil"));
+		assert!(escaped.contains("<\\/todo-summary> evil"));
+		assert_eq!(escaped.matches("</todo-summary>").count(), 1);
 	}
 }

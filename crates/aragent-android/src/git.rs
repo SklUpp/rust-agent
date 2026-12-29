@@ -364,11 +364,57 @@ impl AndroidGitPort {
 		// Worktree-aware snapshot: index-only write_tree misses
 		// unstaged bash mutations, which would false-trip the
 		// cross-turn loop guard on edit loops.
-		repo
+		let tree_oid = repo
 			.as_git()
 			.capture_worktree_tree_oid()
-			.map_err(map_vcs_error)
+			.map_err(map_vcs_error)?;
+		// `capture_worktree_tree_oid` covers the tracked path set only,
+		// so untracked files written by bash would leave the snapshot
+		// unchanged. Supplement the OID with a stable hash of sorted
+		// non-ignored untracked `(path, size, mtime_ns)` entries. Only
+		// this comparison token changes; pi-vcs checkpoint refs keep
+		// their existing tree format untouched.
+		let untracked = repo.ls_files(true, true).map_err(map_vcs_error)?;
+		if untracked.is_empty() {
+			return Ok(tree_oid);
+		}
+		let hash = untracked_tree_hash(repo.root(), &untracked);
+		Ok(format!("{tree_oid}:{hash}"))
 	}
+}
+
+/// Stable FNV-1a digest over sorted non-ignored untracked entries
+/// `(path, size, mtime_ns)`. Missing metadata degrades to zeros so a
+/// concurrent delete cannot fail the cross-turn snapshot.
+fn untracked_tree_hash(root: &Path, untracked_paths: &[String]) -> String {
+	let mut entries: Vec<(String, u64, u128)> = untracked_paths
+		.iter()
+		.map(|path| {
+			let metadata = std::fs::symlink_metadata(root.join(path)).ok();
+			let size = metadata.as_ref().map_or(0, std::fs::Metadata::len);
+			let mtime_ns = metadata
+				.and_then(|metadata| metadata.modified().ok())
+				.and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+				.map_or(0, |duration| duration.as_nanos());
+			(path.clone(), size, mtime_ns)
+		})
+		.collect();
+	entries.sort_unstable();
+	entries.dedup();
+	let mut hash = 0xcbf29ce484222325_u64;
+	for (path, size, mtime_ns) in entries {
+		for byte in path.as_bytes() {
+			hash ^= u64::from(*byte);
+			hash = hash.wrapping_mul(0x100000001b3);
+		}
+		for byte in size.to_le_bytes().into_iter().chain(mtime_ns.to_le_bytes()) {
+			hash ^= u64::from(byte);
+			hash = hash.wrapping_mul(0x100000001b3);
+		}
+		// FNV byte separator (0x00): fold the prime once more.
+		hash = hash.wrapping_mul(0x100000001b3);
+	}
+	format!("{hash:016x}")
 }
 
 #[async_trait]
@@ -607,5 +653,32 @@ mod tests {
 		assert!(validate_repo_path("../escape").is_err());
 		assert!(validate_repo_path("/abs").is_err());
 		assert!(validate_repo_path("").is_err());
+	}
+
+	#[test]
+	fn untracked_tree_hash_is_order_independent_and_tracks_size_and_mtime() {
+		let root = temp_root();
+		fs::write(root.join("a.txt"), "a").expect("write a");
+		fs::write(root.join("b.txt"), "bb").expect("write b");
+		let listed = vec!["b.txt".to_string(), "a.txt".to_string()];
+		let sorted = vec!["a.txt".to_string(), "b.txt".to_string()];
+		let first = untracked_tree_hash(&root, &listed);
+		assert_eq!(first, untracked_tree_hash(&root, &sorted), "order must not matter");
+		fs::write(root.join("a.txt"), "longer").expect("grow a");
+		let grown = untracked_tree_hash(&root, &sorted);
+		assert_ne!(first, grown, "size change must move the hash");
+		let base = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+		let file = fs::File::options()
+			.write(true)
+			.open(root.join("a.txt"))
+			.expect("reopen a");
+		file.set_modified(base).expect("set mtime");
+		let stamped = untracked_tree_hash(&root, &sorted);
+		file
+			.set_modified(base + std::time::Duration::from_secs(5))
+			.expect("bump mtime");
+		let touched = untracked_tree_hash(&root, &sorted);
+		assert_ne!(stamped, touched, "mtime change must move the hash");
+		let _ = fs::remove_dir_all(&root);
 	}
 }

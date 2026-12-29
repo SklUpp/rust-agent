@@ -26,7 +26,7 @@ use crate::{
 		CancelSignal, DeltaCallback, EventSink, ModelGateway, PromptRecord, ToolExecution,
 		ToolRegistry, ValidatedCall, add_usage, is_cancelled, wait_cancelled,
 	},
-	repetition::{LoopGuard, RepetitionLimits, TOOL_LOOP_REDIRECT},
+	repetition::{LoopGuard, NormalizedExchange, RepetitionLimits, TOOL_LOOP_REDIRECT},
 	tool_scheduler::subjects_for_call,
 };
 
@@ -88,7 +88,7 @@ pub(crate) struct TurnState {
 	pending_loop_warnings: VecDeque<PendingLoopWarning>,
 	/// Tool exchanges (`name\0arguments\0result`) accumulated for the
 	/// current step, observed by the cross-turn guard after the batch.
-	step_exchanges:        Vec<String>,
+	step_exchanges:        Vec<NormalizedExchange>,
 }
 
 impl TurnState {
@@ -110,13 +110,14 @@ impl TurnState {
 	/// Records one tool exchange for the cross-turn guard, in step
 	/// order, from the journaled tool result text.
 	pub(crate) fn record_step_exchange(&mut self, call: &ToolCall, result_text: &str) {
+		let unit = format!("{}\u{0}{}\u{0}{result_text}", call.name, call.arguments);
 		self
 			.step_exchanges
-			.push(format!("{}\u{0}{}\u{0}{result_text}", call.name, call.arguments));
+			.push(NormalizedExchange::from_unit(&unit));
 	}
 
 	/// Takes the exchanges accumulated for the completed step.
-	pub(crate) fn take_step_exchanges(&mut self) -> Vec<String> {
+	pub(crate) fn take_step_exchanges(&mut self) -> Vec<NormalizedExchange> {
 		std::mem::take(&mut self.step_exchanges)
 	}
 
@@ -608,27 +609,47 @@ impl SessionActor {
 		thinking_level: Option<&str>,
 		max_output_tokens: Option<u64>,
 	) -> ModelRequest {
-		let mut system_messages: Vec<Message> = context_blocks
+		let system_messages: Vec<Message> = context_blocks
 			.iter()
 			.map(|block| Message::system(block.clone()))
 			.collect();
-		if self.cross_turn_warning_pending {
-			// Donor cross-turn surface: warn once on the first
-			// request after the streak trips, never block the call.
-			self.cross_turn_warning_pending = false;
-			system_messages.push(Message::system(TOOL_LOOP_REDIRECT));
-		}
 		// Sanitize-once gate is the caller's (`run_turn`): the stored
 		// entries are sanitized at open and re-sanitized in place only
 		// after a dirtying live append, so this build syncs the mirror
 		// from them as-is. The date/cwd reminder is unconditional (OMP
 		// `date-cwd-reminder.ts` behavior via `prepended_first_user`).
 		self.sync_history_messages();
-		let first_user_override = prepended_first_user(
-			&self.history_messages,
-			&self.workspace_name,
-			self.session_created_at,
-		);
+		let mut messages = Arc::clone(&self.history_messages);
+		if self.cross_turn_warning_pending {
+			// Donor cross-turn surface: warn once on the first
+			// request after the streak trips, never block the call.
+			// Attach to the last Tool (fallback User) message on a
+			// copy so the system prefix and `messages[0]` stay stable
+			// for the provider KV cache.
+			self.cross_turn_warning_pending = false;
+			let messages = Arc::make_mut(&mut messages);
+			let target = messages
+				.iter()
+				.rposition(|message| message.role == MessageRole::Tool)
+				.or_else(|| {
+					messages
+						.iter()
+						.rposition(|message| message.role == MessageRole::User)
+				});
+			if let Some(index) = target {
+				let message = &mut messages[index];
+				if !message.text.contains(TOOL_LOOP_REDIRECT) {
+					if !message.text.is_empty() {
+						message.text.push('\n');
+					}
+					message.text.push_str(TOOL_LOOP_REDIRECT);
+				}
+			}
+		}
+		// Derive the first-user override from the request snapshot so a
+		// redirect attached to that slot is not dropped on the wire.
+		let first_user_override =
+			prepended_first_user(&messages, &self.workspace_name, self.session_created_at);
 		// Latched roster: rebuilt only when the model changes, so
 		// steps share one `Arc` instead of re-serializing schemas.
 		let (tools, fingerprint) = match &self.roster_latch {
@@ -684,7 +705,7 @@ impl SessionActor {
 		ModelRequest {
 			model: model.to_string(),
 			system_messages,
-			messages: Arc::clone(&self.history_messages),
+			messages,
 			first_user_override,
 			tools,
 			roster_fingerprint: fingerprint,
@@ -1685,19 +1706,30 @@ mod tests {
 		assert_eq!(state.pending_loop_warnings.len(), 1);
 		let request = ModelRequest {
 			model:               "m".to_string(),
-			system_messages:     Vec::new(),
-			messages:            Arc::new(vec![Message::tool("c1".to_string(), "ok".to_string())]),
+			system_messages:     vec![Message::system("ctx")],
+			messages:            Arc::new(vec![
+				Message::user("ask"),
+				Message::tool("c1".to_string(), "ok".to_string()),
+			]),
 			first_user_override: None,
 			tools:               Arc::from(Vec::<crate::domain::ToolDefinition>::new()),
 			roster_fingerprint:  0,
 			thinking_level:      None,
 			max_output_tokens:   None,
 		};
+		let original_first = request.messages[0].text.clone();
+		let original_system = request.system_messages[0].text.clone();
 		let patched = SessionActor::request_with_loop_warnings(&request, &mut state)
 			.expect("pending warning patches the request");
-		assert!(patched.messages[0].text.contains("tool_loop_detected"));
+		assert!(patched.messages[1].text.contains("tool_loop_detected"));
+		assert_eq!(patched.messages[0].text, original_first, "messages[0] must stay byte-stable");
+		assert_eq!(
+			patched.system_messages[0].text, original_system,
+			"pending warning must not touch system_messages"
+		);
+		assert_eq!(patched.system_messages.len(), request.system_messages.len());
 		assert!(
-			!request.messages[0].text.contains("tool_loop_detected"),
+			!request.messages[1].text.contains("tool_loop_detected"),
 			"the shared history snapshot must stay untouched"
 		);
 		assert!(state.pending_loop_warnings.is_empty());
