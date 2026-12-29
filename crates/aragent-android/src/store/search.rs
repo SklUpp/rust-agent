@@ -83,15 +83,34 @@ fn extract_text(value: &Value) -> Option<(String, String)> {
 fn make_snippet(text: &str, query_lower: &str) -> Option<String> {
 	let scan_len = floor_char_boundary(text, MAX_TEXT_SCAN_BYTES.min(text.len()));
 	let scan = &text[..scan_len];
-	let lower = scan.to_lowercase();
-	let byte_pos = lower.find(query_lower)?;
-	// Map the lowercase byte offset back to a char window in the
-	// original text (case folding can change byte lengths, so work in
-	// char space on both sides).
-	let char_pos = lower[..byte_pos].chars().count();
+	// Per-character fold map: `folded[i]` is a lowercased char and
+	// `origin[i]` the index of the source char it came from. Whole-
+	// string lowercasing can expand one char into several (`İ` →
+	// `i̇`), which shifts byte/char offsets between the folded and
+	// original text; mapping through `origin` keeps the snippet
+	// window exact and in bounds.
 	let chars: Vec<char> = scan.chars().collect();
+	let mut folded: Vec<char> = Vec::with_capacity(chars.len());
+	let mut origin: Vec<usize> = Vec::with_capacity(chars.len());
+	for (index, ch) in chars.iter().enumerate() {
+		for lowered in ch.to_lowercase() {
+			folded.push(lowered);
+			origin.push(index);
+		}
+	}
+	let query_chars: Vec<char> = query_lower.chars().collect();
+	if query_chars.is_empty() || query_chars.len() > folded.len() {
+		return None;
+	}
+	let fold_start = folded
+		.windows(query_chars.len())
+		.position(|w| w == query_chars.as_slice())?;
+	let char_pos = origin[fold_start];
+	let query_end_pos = origin[fold_start + query_chars.len() - 1] + 1;
 	let start = char_pos.saturating_sub(SNIPPET_CONTEXT_CHARS);
-	let end = (char_pos + query_lower.chars().count() + SNIPPET_CONTEXT_CHARS).min(chars.len());
+	let end = (query_end_pos + SNIPPET_CONTEXT_CHARS)
+		.min(chars.len())
+		.max(start);
 	let mut snippet: String = chars[start..end]
 		.iter()
 		.collect::<String>()
@@ -352,5 +371,12 @@ mod tests {
 		let text = "héllo wörld — needle — ünïcode tail";
 		let snippet = make_snippet(text, "needle").expect("match");
 		assert!(snippet.contains("needle"));
+		// Case-expanding folds (İ → i̇) before the match must not
+		// panic or mis-window (char_pos from a whole-string lowercase
+		// would exceed the original char count here).
+		let text = format!("{}needle tail", "İ".repeat(200));
+		let snippet = make_snippet(&text, "needle").expect("match after expanding folds");
+		assert!(snippet.contains("needle"), "snippet: {snippet}");
+		assert!(snippet.ends_with('…'), "window clamped at tail: {snippet}");
 	}
 }
