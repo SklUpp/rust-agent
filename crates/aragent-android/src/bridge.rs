@@ -656,7 +656,7 @@ mod event_batch_tests {
 			.recv_timeout(Duration::from_secs(2))
 			.expect("emit must not block on a full queue");
 		emitter.join().expect("emitter thread");
-		assert_eq!(dropped.load(Ordering::SeqCst), 6, "6 ordinary emits past the watermark");
+		assert_eq!(super::overflow_total(&dropped), 6, "6 ordinary emits past the watermark");
 		assert_eq!(queue.len(), NORMAL_EVENT_LIMIT, "reserve slots stay free for control");
 	}
 
@@ -671,14 +671,14 @@ mod event_batch_tests {
 		sink.emit(approval_event());
 		sink.emit(ask_event());
 		sink.emit(turn_finished_event());
-		assert_eq!(dropped.load(Ordering::SeqCst), 0, "control events admitted into reserve");
+		assert_eq!(super::overflow_total(&dropped), 0, "control events admitted into reserve");
 		assert_eq!(queue.len(), NORMAL_EVENT_LIMIT + 3);
 		// Ordinary events still count drops while the reserve is in use.
 		sink.emit(aragent_engine::AgentEvent::TurnStarted {
 			session_id: "s".to_string(),
 			turn_id:    "t".to_string(),
 		});
-		assert_eq!(dropped.load(Ordering::SeqCst), 1);
+		assert_eq!(super::overflow_total(&dropped), 1);
 
 		let queued: Vec<String> = std::iter::from_fn(|| queue.pop_front()).collect();
 		assert_eq!(queued.len(), NORMAL_EVENT_LIMIT + 3);
@@ -735,17 +735,17 @@ mod event_batch_tests {
 			sink.emit(approval_event());
 		}
 		assert_eq!(queue.len(), EVENT_CHANNEL_CAP);
-		assert_eq!(dropped.load(Ordering::SeqCst), 0, "reserve admits control up to total cap");
+		assert_eq!(super::overflow_total(&dropped), 0, "reserve admits control up to total cap");
 		sink.emit(approval_event());
-		assert_eq!(dropped.load(Ordering::SeqCst), 1, "control past the total cap drops+counts");
+		assert_eq!(super::overflow_total(&dropped), 1, "control past the total cap drops+counts");
 		assert!(queue.pop_front().is_some(), "drain one event frees a slot");
 		sink.emit(aragent_engine::AgentEvent::TurnStarted {
 			session_id: "s".to_string(),
 			turn_id:    "t".to_string(),
 		});
-		assert_eq!(dropped.load(Ordering::SeqCst), 2, "ordinary emit still reserve-guarded");
+		assert_eq!(super::overflow_total(&dropped), 2, "ordinary emit still reserve-guarded");
 		sink.emit(turn_finished_event());
-		assert_eq!(dropped.load(Ordering::SeqCst), 2, "control readmitted after drain");
+		assert_eq!(super::overflow_total(&dropped), 2, "control readmitted after drain");
 		assert_eq!(queue.len(), EVENT_CHANNEL_CAP);
 	}
 
@@ -762,7 +762,7 @@ mod event_batch_tests {
 			turn_id:    "t".to_string(),
 		});
 		sink.emit(approval_event());
-		assert_eq!(dropped.load(Ordering::SeqCst), 0, "shutdown drops are not overflow drops");
+		assert_eq!(super::overflow_total(&dropped), 0, "shutdown drops are not overflow drops");
 		assert_eq!(queue.pop_front(), None);
 		assert_eq!(queue.try_push("x".to_string(), true), Admission::Closed);
 	}
