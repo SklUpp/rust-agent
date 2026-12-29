@@ -203,6 +203,30 @@ jobs:
           cargo nextest run --no-fail-fast --locked -p aragent-engine -p aragent-android -p aragent-cli
       - name: Smoke aragent-cli binary
         run: cargo run --locked -p aragent-cli -- --version
+      - name: Build aragent-cli binary artifact
+        run: cargo build --locked -p aragent-cli
+      - name: Upload aragent-cli binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: aragent-cli-linux
+          path: target/debug/aragent-cli
+          if-no-files-found: error
+      # E.3 live control run (ATT-20 Phase 2) — only when the owner
+      # configured ARAGENT_E3_API_KEY/URL secrets and ARAGENT_E3_MODEL var.
+      - name: E.3 live smoke via aragent-cli (optional, needs secrets)
+        if: env.ARAGENT_E3_API_KEY != ''
+        env:
+          ARAGENT_E3_API_KEY: ${{ secrets.ARAGENT_E3_API_KEY }}
+          ARAGENT_E3_API_URL: ${{ secrets.ARAGENT_E3_API_URL }}
+          ARAGENT_E3_MODEL: ${{ vars.ARAGENT_E3_MODEL }}
+        run: |
+          timeout 180 ./target/debug/aragent-cli \
+            --workspace "$GITHUB_WORKSPACE" \
+            --model "$ARAGENT_E3_MODEL" \
+            --api-url "$ARAGENT_E3_API_URL" \
+            --api-key "$ARAGENT_E3_API_KEY" \
+            --permission-mode yolo \
+            "Reply with exactly: OK" < /dev/null
 
   rust-lint:
     name: Rust format and clippy
