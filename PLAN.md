@@ -282,3 +282,103 @@
 `662149cc`) — role subsets Explorer/Reviewer read-only, `Reject`/`Queue` по
 `HostRamProfile`, свежий InMemory-журнал ребёнка, synthetic usage-строки,
 salvage-конверт.
+
+## Дополнение 2: целевые исправления поверх `662149cc` (ATT 19, 2026-12-30)
+
+Атомарные коммиты (1 группа = 1 коммит, Conventional Commits), строго по
+`AGENTS.md`: без сущностей вне плана и без отложенных модулей
+(`aragent-host`, `aragent-daemon`, `aragent-mcp`, `aragent-ssh`,
+`SettingsCatalog`, `PR 4.7b` не трогать); `aragent-engine` 100% переносим
+(0 `std::fs` в `crates/aragent-engine/src/`); криптография строго
+`rustls-no-provider` + `ring`; в Kotlin не переименовывать и не перемещать
+между файлами функции из `.github/detekt-baseline.xml`.
+
+1. **[P0/P1] Policy & Git rails** (`aragent-engine/src/policy.rs`,
+   `aragent-android/src/policy.rs`, `crates/pi-shell/src/policy.rs`):
+   единый `pub fn is_protected_path` (hooks/workflows/deny.toml incl.
+   абсолютных и `..` форм) для `protected_write` и
+   `shell_token_is_protected` без дубля; `MV:<dest>` — пропускать `:`
+   в `hashline_move_dest` по образцу `scan_move_dest`;
+   `forced_push_action` — `nonflags.get(1..).unwrap_or(&[])` (нет паники
+   на голом `--force`), `--all`/`--mirror` с force → `Deny`;
+   `bash_git_action -> Option<PolicyAction>` со сворачиванием ВСЕХ
+   сегментов (`Deny > Ask`, без раннего Ask-возврата); basename бинарника
+   git через `rsplit('/')`; `git_guard_action` не зависит от порядка
+   ключей JSON (`op` отдельно, `reset`+`--hard` → `Deny`,
+   `push` → `forced_push_action`); `bash_protected_write` — состояние
+   внутри сегмента + `rm`/`unlink` как пишущие команды; pi-shell
+   `git_decision` распознаёт `+refspec` и `--force-with-lease=<spec>`
+   (уровень Prompt). Тесты на все перечисленные обходы.
+2. **[P1] Субагенты** (engine `ports/tool_scheduler/task/app_host/
+   turn_loop/session_actor`, `engine/tests/subagents.rs`): модель родителя
+   `ToolContext → SubagentRequest.parent_model` (Explorer:
+   `fast_model`→parent; Reviewer: parent, `list_models()` только если
+   пуст); `AppHost.hooks` как `Arc<Mutex<Arc<HookPipeline>>>`, свежий
+   снапшот в spawn; usage субагента — отдельная синтетическая строка
+   (`synthetic: true`, `model: None`/parent, не затирая
+   `TurnSummary.model`) сразу в `append_step_tool_result` (пробросить
+   `model: &str`); прогресс `[{child_id}] {summary}` (~120 байт
+   char-boundary из `args_summary`, фолбэк на имя, без дублирования);
+   рефакторинг `SessionPorts` для `SessionActor::new` и присваиваний
+   (единый путь `open_session_actor`/`supervise_subagent`);
+   `apply_rewind` сбрасывает `cross_turn_warning_pending`. Тесты:
+   наследование модели Reviewer, не-раздувание `last_context`,
+   сохранение usage при отмене, `set_hooks` после открытия виден ребёнку.
+3. **[P1] LoopGuard, KV-кэш, untracked, компактизация todo**
+   (`repetition.rs`, `turn_loop.rs`, `compaction.rs`, android `git.rs`):
+   потоковый `NormalizedExchange { hash, normalized_len, prefix ≤16 KiB }`
+   вместо схлопывания >16 KiB в `""` (строить в
+   `TurnState::record_step_exchange`); `TOOL_LOOP_REDIRECT` не в
+   `system_messages`, а к последнему Tool/User сообщению через
+   `Arc::make_mut` на копии (KV-кэш `messages[0]` не сбрасывается);
+   `AndroidGitPort::write_tree_sync` дополняет tree_oid хешем
+   отсортированных неигнорируемых untracked `(path, size, mtime_ns)`
+   без изменения формата чекпоинтов; компактизация прокидывает сводку
+   непустого todo в промпт суммаризатора. Тесты: 3 разных >16 KiB не
+   триггерят, 3 одинаковых — триггерят; warning не меняет `messages[0]`.
+4. **[P1] pi-walker, output_sink, pi-ast outline, syntax_check**:
+   walker — `limit: None` проба + тест точного совпадения
+   (`limited_entries == 0`); `bound_output_text` — двухпроходная
+   потоковая схема без материализации (CRLF/trailing `\n`/пустые строки/
+   20 KiB строка); `pi-ast::outline_code(code, path)` однопроходная по
+   распарсенному дереву (fallback на текст при `!parsed`/пустом списке,
+   все тесты read.rs зелёные, Go-фича `android-grammars` сверена) +
+   тесты на `// fn fake()` и многострочные сигнатуры; `syntax_check` —
+   первая *новая* ошибочная строка (мультимножество after vs before у
+   `first_changed_line`); `syntax_delta` подключён к обычным
+   workspace-записям `write` (исключая `xd://`).
+5. **[P1] aragent-cli, router, web_search**: `remote_client_builder()`
+   на rustls+ring+webpki при `allow_remote_api_url` (loopback без
+   изменений); `validate_base_url` разрешает чистый путь (`/v1`,
+   `/api/v1`, `/v1beta/openai`), отклоняет query/fragment/userinfo/`..`,
+   сборка без дубля `/v1`; CLI — `SqliteMemoryPort`+`scan_skills`,
+   `Queue`, флаги `--fast-model/--thinking/--resume` (session.open),
+   StdoutSink (`streamed.swap(false)`, статистика хода в TurnFinished),
+   StdinApproval при не-TTY — warn + сразу `Deny`; DDG-парсер достаёт
+   `href` из всего тега `<a …result__a…>` вне зависимости от порядка
+   атрибутов.
+6. **[P1/P2] Android UI**: DetailsFacts (`read`: badge=число warnings,
+   lines=warnings+notes; `write`: поддержать `details.warnings`);
+   TimelineProjector (summary по `turnId`; инкрементальное кэширование
+   завершённых ходов при стриминге с инвалидацией по префиксу/
+   `turnSummaries`/`running` + тесты streaming/steer/rewind/поздний
+   summary); AgentChatScreen — тонкий `HorizontalDivider` на границе
+   хода; SessionInfoSheet — секции «Текущий контекст» и «Суммарный
+   расход сессии» с cache hit rate; `chat_status_context_under_one`
+   без `%%`; ChatToolCards (`headerExternalAction` write/read,
+   убрать `"[doc] "`, `isAsk` → `expandedInputContent = null`,
+   презентация `task`: роль+prompt в слоте 2, Markdown-отчёт когда
+   готово); ChatTurnFooter без тикера на завершённых ходах;
+   AgentChatViewModel (`ContextCompacted.usage` в sessionStats,
+   `reasoning == false` → без `customThinkingLevel`).
+7. **[P3] Промпт, схемы, документация**: `:outline` в
+   `prompts/system.md` («Search first, then read narrowly»); убрать
+   дубли `description()`/`schema()` в `task.rs` и `web_fetch.rs`;
+   актуализировать `task` в `docs/contracts/execution-contract.md`;
+   убрать устаревшее примечание про C.4/`632fd77d` в PLAN.md.
+
+После каждого коммита и перед пушем: Termux-гейты (`rustfmt --check`
+тронутых `.rs`, `ktlint` тронутых `.kt`, `gen-protocol-dto.py --check`,
+`enumerate-contracts.py --check`, `check-docs.py`, `git diff --check`);
+на CI/host: `cargo test --locked` затронутых крейтов, clippy, gradle
+тесты и detekt (недоступное локально — CI-pending).
