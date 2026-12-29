@@ -360,7 +360,9 @@ const FUZZY_DOMINANT_MIN: f64 = 0.97;
 const FUZZY_DOMINANT_DELTA: f64 = 0.08;
 
 enum FuzzyOutcome {
-	Miss,
+	/// No match; carries the best-scoring window start (0-based)
+	/// when one exists, to center the not-found fragment there.
+	Miss(Option<usize>),
 	Ambiguous(Vec<usize>),
 	Hit(Candidate),
 }
@@ -474,7 +476,7 @@ fn fuzzy_adjust(old_lines: &[String], actual_window: &[String], new_lf: &str) ->
 fn fuzzy_candidate(lines: &[String], old_lf: &str, new_lf: &str) -> FuzzyOutcome {
 	let (old_lines, old_ends_with_newline) = payload_lines(old_lf);
 	if old_lines.is_empty() || old_lines.len() > lines.len() {
-		return FuzzyOutcome::Miss;
+		return FuzzyOutcome::Miss(None);
 	}
 	let mut scores = fuzzy_window_scores(lines, &old_lines, true);
 	let (best, best_score, second_best, above) = fuzzy_best(&scores);
@@ -493,7 +495,7 @@ fn fuzzy_candidate(lines: &[String], old_lf: &str, new_lf: &str) -> FuzzyOutcome
 		};
 	drop(scores);
 	let Some(start) = best else {
-		return FuzzyOutcome::Miss;
+		return FuzzyOutcome::Miss(None);
 	};
 	if above.len() == 1
 		|| (above.len() > 1
@@ -514,7 +516,7 @@ fn fuzzy_candidate(lines: &[String], old_lf: &str, new_lf: &str) -> FuzzyOutcome
 	if above.len() > 1 {
 		return FuzzyOutcome::Ambiguous(above.iter().map(|start| start + 1).collect());
 	}
-	FuzzyOutcome::Miss
+	FuzzyOutcome::Miss(Some(start))
 }
 
 /// Apply one candidate, refusing a no-op result on every rung:
@@ -533,11 +535,18 @@ fn applied_or_noop(text: &DecodedText, candidate: &Candidate) -> Result<DecodedT
 const NOT_FOUND_FRAGMENT_MAX_LINES: usize = 20;
 const NOT_FOUND_FRAGMENT_MAX_CHARS: usize = 1024;
 
-fn not_found_fragment(lines: &[String]) -> Option<String> {
+fn not_found_fragment(lines: &[String], center: Option<usize>) -> Option<String> {
+	// Window around the best fuzzy window (`center`), else the head.
+	let start = center.map_or(0, |index| index.saturating_sub(NOT_FOUND_FRAGMENT_MAX_LINES / 2));
+	let window: Vec<&String> = lines
+		.iter()
+		.skip(start)
+		.take(NOT_FOUND_FRAGMENT_MAX_LINES)
+		.collect();
 	let mut fragment = String::new();
 	let mut used = 0usize;
-	for (index, line) in lines.iter().take(NOT_FOUND_FRAGMENT_MAX_LINES).enumerate() {
-		let row = format!("{}|{}", index + 1, line);
+	for (offset, line) in window.iter().enumerate() {
+		let row = format!("{}|{}", start + offset + 1, line);
 		let separator = usize::from(!fragment.is_empty());
 		let row_chars = row.chars().count();
 		if used + separator + row_chars > NOT_FOUND_FRAGMENT_MAX_CHARS {
@@ -555,7 +564,7 @@ fn not_found_fragment(lines: &[String]) -> Option<String> {
 		fragment.push_str(&row);
 		used += separator + row_chars;
 	}
-	if lines.len() > NOT_FOUND_FRAGMENT_MAX_LINES {
+	if start > 0 || lines.len() > start + NOT_FOUND_FRAGMENT_MAX_LINES {
 		fragment.push_str("\n… [fragment truncated]");
 	}
 	(!fragment.is_empty()).then_some(fragment)
@@ -608,18 +617,18 @@ pub(crate) fn apply_replace_once(text: &DecodedText, old: &str, new: &str) -> Re
 		}
 	}
 
-	match fuzzy_candidate(&lines, &old_lf, &new_lf) {
+	let best_window = match fuzzy_candidate(&lines, &old_lf, &new_lf) {
 		FuzzyOutcome::Hit(candidate) => return applied_or_noop(text, &candidate),
 		FuzzyOutcome::Ambiguous(line_numbers) => {
 			return Err(ambiguous(MatchRung::Fuzzy, &line_numbers));
 		},
-		FuzzyOutcome::Miss => {},
-	}
+		FuzzyOutcome::Miss(best) => best,
+	};
 
 	let mut message = String::from(
 		"old text not found: no match in file (tried exact, trailing-space, uniform-indent, fuzzy)",
 	);
-	if let Some(fragment) = not_found_fragment(&lines) {
+	if let Some(fragment) = not_found_fragment(&lines, best_window) {
 		message.push_str("\n\nActual file fragment:\n");
 		message.push_str(&fragment);
 	}
@@ -727,6 +736,19 @@ mod tests {
 		let error = apply_replace_once(&decoded, "missing", "y").expect_err("not found");
 		assert!(error.message.chars().count() < 2000, "{}", error.message.chars().count());
 		assert!(error.message.contains("fragment truncated"), "{}", error.message);
+	}
+
+	#[test]
+	fn not_found_fragment_centers_on_best_fuzzy_window() {
+		let lines: Vec<String> = (1..=100).map(|index| format!("line-{index}")).collect();
+		let fragment = not_found_fragment(&lines, Some(79)).expect("fragment");
+		assert!(fragment.contains("80|line-80"), "{fragment}");
+		assert!(fragment.contains("90|line-90"), "{fragment}");
+		assert!(!fragment.contains("1|line-1"), "{fragment}");
+		assert!(fragment.contains("fragment truncated"), "{fragment}");
+		let head = not_found_fragment(&lines, None).expect("fragment");
+		assert!(head.contains("1|line-1"), "{head}");
+		assert!(!head.contains("21|line-21"), "{head}");
 	}
 
 	#[test]

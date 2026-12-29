@@ -91,14 +91,26 @@ pub(crate) struct CommitFailure {
 
 /// Staged prepare-all workspace over one tool call's edits.
 pub(crate) struct VirtualWorkspace<'a> {
-	workspace: &'a dyn Workspace,
-	cancel:    CancelSignal,
-	staged:    Vec<StagedFile>,
+	workspace:    &'a dyn Workspace,
+	cancel:       CancelSignal,
+	staged:       Vec<StagedFile>,
+	/// Synchronous prepare→commit batches (`edit`/`apply_patch`)
+	/// already hold the staged bytes from this same call; the
+	/// commit-phase CAS re-read would be a second full read of
+	/// every changed file, so those paths set this and skip it.
+	/// Staged `ast_edit` resolve keeps its own re-read+hash check.
+	assume_fresh: bool,
 }
 
 impl<'a> VirtualWorkspace<'a> {
 	pub(crate) fn new(workspace: &'a dyn Workspace, cancel: CancelSignal) -> Self {
-		Self { workspace, cancel, staged: Vec::new() }
+		Self { workspace, cancel, staged: Vec::new(), assume_fresh: false }
+	}
+
+	/// Skip the commit-phase CAS re-read (see `assume_fresh`).
+	pub(crate) fn with_assume_fresh(mut self) -> Self {
+		self.assume_fresh = true;
+		self
 	}
 
 	/// Host workspace root when it has one (`None` for relative-only hosts).
@@ -338,12 +350,14 @@ impl<'a> VirtualWorkspace<'a> {
 			let content = self.staged[index].working.as_ref().map(DecodedText::encode);
 			let expected = self.staged[index].before.as_ref().map(DecodedText::encode);
 			let before_too_large = self.staged[index].before_too_large.is_some();
-			if let Err(error) = self
-				.check_expected(&path, expected.as_deref(), before_too_large)
-				.await
-			{
-				failure = Some((error, Some(path)));
-				break;
+			if !self.assume_fresh {
+				if let Err(error) = self
+					.check_expected(&path, expected.as_deref(), before_too_large)
+					.await
+				{
+					failure = Some((error, Some(path)));
+					break;
+				}
 			}
 			let result = match &content {
 				Some(content) => {
@@ -829,6 +843,30 @@ mod tests {
 		assert!(failure.report.applied.is_empty());
 		assert!(failure.report.rolled_back.is_empty());
 		assert!(failure.report.not_rolled_back.is_empty());
+	}
+
+	#[tokio::test]
+	async fn assume_fresh_commit_skips_cas_reread() {
+		// Synchronous edit/apply_patch batches stage and commit in
+		// one call: external bytes landing in between are the
+		// staged replacement's to overwrite (no second disk read).
+		let workspace = Arc::new(MemoryWorkspace::new(&[("a.txt", "a\n")]));
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		let mut vw = VirtualWorkspace::new(&*workspace, rx).with_assume_fresh();
+		let mut next = vw.load("a.txt").await.expect("load").clone();
+		next.splice_lines(0, 1, vec!["changed".to_string()]);
+		vw.set_working("a.txt", Some(next)).expect("stage");
+		workspace
+			.files
+			.lock()
+			.expect("files lock")
+			.insert("a.txt".to_string(), "external\n".to_string());
+		let report = vw
+			.commit()
+			.await
+			.expect("assume_fresh commits without CAS re-read");
+		assert_eq!(report.applied, ["a.txt"]);
+		assert_eq!(workspace.file_text("a.txt").as_deref(), Some("changed\n"));
 	}
 
 	#[tokio::test]

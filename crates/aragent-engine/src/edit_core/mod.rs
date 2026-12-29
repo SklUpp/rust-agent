@@ -129,7 +129,7 @@ impl<'a> EditEngine<'a> {
 		settings: EditSettings,
 	) -> Self {
 		Self {
-			vw: VirtualWorkspace::new(workspace, cancel.clone()),
+			vw: VirtualWorkspace::new(workspace, cancel.clone()).with_assume_fresh(),
 			settings,
 			cancel,
 			hashline_registers: Arc::new(Mutex::new(BTreeMap::new())),
