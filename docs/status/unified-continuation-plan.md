@@ -832,6 +832,23 @@ algorithms over `SessionActor`.
   зелёный прогон `52402497572` на `f7041a76`, APK
   `~/apk/agent-f7041a76/agent-app-release.apk` (64,665,128 bytes,
   sha256 `5941e551...44b17f`, `sha256sum -c` OK). Следующий шаг —
-  Волна 2 (CPU/RAM хотспоты: A7 TTSR cursor, A8 detailsJson cap,
-  A9 walker cap, A10 Tokio threads, A11 Shared window, A13 git
-  mutex) и измерение Go RAM перед любыми GOMEMLIMIT-правками.
+  Волна 2 закрыта `0558dc27..40afba9b` + `f09b886f` (docs):
+  A7 TTSR — borrowed-buffer check без клонов на токен
+  (`check_buffer`, срезы без аллокаций); A8 — бюджет удержания
+  `detailsJson` 8 Mi chars в `upsertTool` (эвикция старых finished,
+  файл `DetailsRetention.kt`); A9 — `WalkRequest.limit` cap в
+  walker-адаптере (glob limit×8+256, grep ×2 headroom); A10 —
+  worker/blocking threads по профилю (LOW 2/16, HIGH 4/32); A11 —
+  per-repo git mutex в `AndroidGitPort` (serialize внутри
+  spawn_blocking; `--no-optional-locks` уже был в pi-vcs); A13 —
+  long markdown parse на Dispatchers.Default с plain fallback
+  (>8 Ki chars, `rememberMarkdownBlocks`). A3 — только runbook
+  замеров (`docs/status/go-router-ram-measurement-a3.md`): лимиты
+  Go не тронуты до данных с устройства (`dumpsys meminfo` +
+  `GODEBUG=gctrace=1`); найдены два расходящихся источника
+  (192MiB прямой путь / 64MiB shim) — свести после замеров.
+  CI-зелёный прогон `52412056994` на `40afba9b`, APK
+  `~/apk/agent-40afba9b/agent-app-release.apk` (64,668,768 bytes,
+  sha256 `b1a0d100...5f627`, `sha256sum -c` OK). Следующий шаг —
+  Волна 3 (unified contracts + god-file split после
+  characterization-тестов).
