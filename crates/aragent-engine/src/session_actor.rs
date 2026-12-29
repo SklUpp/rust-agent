@@ -10,7 +10,7 @@ use tokio::sync::{mpsc, watch};
 use crate::{
 	context_build::LatchedBands,
 	domain::{
-		AgentEvent, ApiError, AssistantMessageData, ContextUsage, EventKind, HistoryEntry,
+		AgentEvent, ApiError, AssistantMessageData, ContextUsage, ErrorCode, EventKind, HistoryEntry,
 		JournalEvent, Message, MessageRole, ModelUsage, Result, ToolCall, ToolResultData,
 		TurnFinishedData, TurnStatus, TurnSummary, UserMessageData, now_ms, unique_id,
 	},

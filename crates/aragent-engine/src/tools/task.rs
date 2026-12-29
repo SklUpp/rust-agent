@@ -481,8 +481,9 @@ mod tests {
 	use tokio::sync::watch;
 
 	use super::{
-		AgentRole, MAX_SPAWN_DEPTH, SubagentOutcome, SubagentRequest, SubagentSemaphore,
-		SubagentSemaphorePolicy, SubagentSpawner, TaskTool, depth_limit_message,
+		AgentRole, EXPLORER_MAX_STEPS, MAX_SPAWN_DEPTH, REVIEWER_MAX_STEPS, SubagentOutcome,
+		SubagentRequest, SubagentSemaphore, SubagentSemaphorePolicy, SubagentSpawner, TaskTool,
+		depth_limit_message,
 	};
 	use crate::{
 		domain::{ApiError, ErrorCode, Result, TurnStatus},
