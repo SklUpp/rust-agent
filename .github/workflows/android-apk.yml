@@ -200,7 +200,9 @@ jobs:
           echo "OK: aragent-engine dependency graph is portable"
       - name: Test agent engine crates
         run: |
-          cargo nextest run --no-fail-fast --locked -p aragent-engine -p aragent-android
+          cargo nextest run --no-fail-fast --locked -p aragent-engine -p aragent-android -p aragent-cli
+      - name: Smoke aragent-cli binary
+        run: cargo run --locked -p aragent-cli -- --version
 
   rust-lint:
     name: Rust format and clippy
@@ -231,9 +233,9 @@ jobs:
       - name: Install rustfmt and clippy
         run: rustup component add rustfmt clippy --toolchain "$RUST_TOOLCHAIN"
       - name: Check Rust formatting
-        run: cargo fmt -p aragent-engine -p aragent-android -- --check
+        run: cargo fmt -p aragent-engine -p aragent-android -p aragent-cli -- --check
       - name: Run clippy (deny groups only)
-        run: cargo clippy --locked -p aragent-engine -p aragent-android --all-targets
+        run: cargo clippy --locked -p aragent-engine -p aragent-android -p aragent-cli --all-targets
 
   kotlin-lint:
     name: Kotlin format and lint

@@ -140,6 +140,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aragent-cli"
+version = "0.2.0-dev.1"
+dependencies = [
+ "aragent-android",
+ "aragent-engine",
+ "async-trait",
+ "clap",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "aragent-engine"
 version = "0.2.0-dev.1"
 dependencies = [
