@@ -5,7 +5,7 @@ Ground truth (from Rust source, declaration order preserved):
 
 * protocol methods -- the string-literal match arms of
   ``AppHost::execute`` dispatch in
-  ``crates/aragent-engine/src/engine.rs`` (``session.*``, ``turn.*``,
+  ``crates/aragent-engine/src/app_host.rs`` (``session.*``, ``turn.*``,
   ``queue.*``, ``approval.respond``, ``ask.respond``, ``models.list``);
 * builtin tools -- the registration order of ``default_registry()`` in
   ``crates/aragent-engine/src/tools/mod.rs``, mapped from each
@@ -55,7 +55,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ENGINE_RS = ROOT / "crates" / "aragent-engine" / "src" / "engine.rs"
+DISPATCH_RS = ROOT / "crates" / "aragent-engine" / "src" / "app_host.rs"
 PROTOCOL_RS = ROOT / "crates" / "aragent-engine" / "src" / "protocol.rs"
 TOOLS_MOD_RS = ROOT / "crates" / "aragent-engine" / "src" / "tools" / "mod.rs"
 TOOLS_DIR = TOOLS_MOD_RS.parent
@@ -112,10 +112,10 @@ class ExtractionError(Exception):
 
 
 def ground_truth_methods() -> list[str]:
-    text = ENGINE_RS.read_text(encoding="utf-8")
+    text = DISPATCH_RS.read_text(encoding="utf-8")
     match = MATCH_RE.search(text)
     if match is None:
-        raise ExtractionError(f"no `match method` dispatch in {ENGINE_RS}")
+        raise ExtractionError(f"no `match method` dispatch in {DISPATCH_RS}")
     stop = OTHER_ARM_RE.search(text, match.end())
     if stop is None:
         raise ExtractionError("dispatch match has no `other =>` arm terminator")
@@ -196,8 +196,8 @@ def _brace_block(text: str, open_brace_idx: int) -> str:
 
 
 def ground_truth_method_schemas() -> dict[str, tuple[list[str], list[str]]]:
-    """Map method -> (all_fields, required_fields) from engine.rs + protocol.rs."""
-    engine_text = ENGINE_RS.read_text(encoding="utf-8")
+    """Map method -> (all_fields, required_fields) from app_host.rs + protocol.rs."""
+    engine_text = DISPATCH_RS.read_text(encoding="utf-8")
     match = MATCH_RE.search(engine_text)
     stop = OTHER_ARM_RE.search(engine_text, match.end()) if match else None
     if match is None or stop is None:
@@ -371,7 +371,7 @@ def main(argv: list[str] | None = None) -> int:
         + schema_errors
     )
 
-    print(f"protocol methods (engine.rs dispatch): {len(methods)}")
+    print(f"protocol methods (app_host.rs dispatch): {len(methods)}")
     print(f"builtin tools (default_registry order): {len(tools)}")
     print(f"method schemas verified: {len(method_schemas)}/{len(methods)}")
     print(f"tool schemas verified: {len(tool_schemas)}/{len(tools)}")
