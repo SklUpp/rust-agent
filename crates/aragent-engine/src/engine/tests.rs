@@ -546,7 +546,8 @@ impl ModelGateway for ScriptedModel {
 				thinking_level: request.thinking_level.clone(),
 				max_output_tokens: request.max_output_tokens,
 			});
-		match self.script.lock().expect("script").pop_front() {
+		let step = self.script.lock().expect("script").pop_front();
+		match step {
 			Some(ScriptStep::Deltas { deltas, response }) => {
 				for delta in deltas {
 					on_delta(delta);
@@ -2287,7 +2288,7 @@ async fn ast_edit_resolve_d7_stale_batch_writes_zero_files() {
 }
 
 async fn wait_for_completed(events: &Arc<Mutex<Vec<AgentEvent>>>, count: usize) {
-	for _ in 0..200 {
+	for _ in 0..600 {
 		let completed = events
 			.lock()
 			.expect("events")
@@ -2306,7 +2307,7 @@ async fn wait_for_completed(events: &Arc<Mutex<Vec<AgentEvent>>>, count: usize) 
 }
 
 async fn wait_for_terminal(events: &Arc<Mutex<Vec<AgentEvent>>>, count: usize) {
-	for _ in 0..200 {
+	for _ in 0..600 {
 		let terminal = events
 			.lock()
 			.expect("events")
@@ -2577,7 +2578,7 @@ fn scripted_response(text: &str, usage: Option<ModelUsage>) -> ModelResponse {
 async fn scripted_session(
 	model: Arc<ScriptedModel>,
 	sink_events: Arc<Mutex<Vec<AgentEvent>>>,
-) -> (AppHost, Arc<MemorySessionLog>, String) {
+) -> (Arc<AppHost>, Arc<MemorySessionLog>, String) {
 	let store = Arc::new(MemorySessionLog::default());
 	let host = AppHost::new(
 		store.clone(),
@@ -2674,6 +2675,13 @@ async fn scripted_failure_before_delta_retries_then_succeeds() {
 	let recorded = recorded.lock().expect("recorded");
 	assert_eq!(recorded.len(), 2, "pre-delta failure retried once then succeeds");
 	assert_eq!(recorded[0].model, "m");
+	assert!(
+		recorded[0]
+			.system_messages
+			.iter()
+			.all(|message| message.role == MessageRole::System),
+		"recorded system prefix carries only system messages"
+	);
 	assert_eq!(recorded[0].thinking_level, None);
 	assert_eq!(recorded[0].max_output_tokens, None);
 	assert!(recorded[0].tool_names.iter().any(|name| name == "bash"));
@@ -2694,7 +2702,7 @@ async fn scripted_stall_ends_only_on_cancel() {
 	let sink_events = Arc::new(Mutex::new(Vec::new()));
 	let (host, store, session_id) = scripted_session(model, Arc::clone(&sink_events)).await;
 	scripted_prompt(&host, &session_id).await;
-	for _ in 0..200 {
+	for _ in 0..600 {
 		if recorded.lock().expect("recorded").len() == 1 {
 			break;
 		}

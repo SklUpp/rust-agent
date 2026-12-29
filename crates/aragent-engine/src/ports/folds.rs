@@ -976,7 +976,9 @@ mod tests {
 		let forked = fold_open_session(&events, Some(7));
 		assert_eq!(shape(&forked.history.entries), shape(&plain.history.entries));
 		assert_eq!(forked.history.prompt_records, plain.history.prompt_records);
-		assert!(!forked.interrupted_turns.contains(&"t1".to_string()));
+		assert!(plain.interrupted_turns.contains(&"t2".to_string()));
+		let forked_t2 = fold_open_session(&events, Some(9));
+		assert!(!forked_t2.interrupted_turns.contains(&"t2".to_string()));
 	}
 
 	fn event(seq: u64, ts: u64, kind: EventKind) -> JournalEvent {

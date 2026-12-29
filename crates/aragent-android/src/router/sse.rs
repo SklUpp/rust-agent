@@ -1118,6 +1118,20 @@ mod tests {
 		assert_eq!(exclusive.cache_read_tokens, Some(800));
 		assert_eq!(exclusive.cache_write_tokens, None);
 		assert_eq!(exclusive.input_tokens, Some(200));
+		// Shape F+explicit write: an Anthropic-mapped exclusive prompt
+		// carrying cache_creation folds the write into input (never
+		// dropped, never a separate counter).
+		let exclusive_write = parse_usage(Some(&json!({
+			"prompt_tokens": 200,
+			"completion_tokens": 5,
+			"prompt_cache_hit_tokens": 800,
+			"prompt_cache_miss_tokens": 200,
+			"cache_creation_input_tokens": 50,
+		})))
+		.expect("exclusive-prompt explicit-write usage");
+		assert_eq!(exclusive_write.cache_read_tokens, Some(800));
+		assert_eq!(exclusive_write.cache_write_tokens, None);
+		assert_eq!(exclusive_write.input_tokens, Some(250));
 		// Shape E: Responses-native inclusive input_tokens with
 		// input_tokens_details — subtract only read; write is folded
 		// into input.
