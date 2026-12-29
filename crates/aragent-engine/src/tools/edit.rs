@@ -377,7 +377,7 @@ fn replace_commit_failure(
 	} else {
 		format!("\n{}", warnings.join("\n"))
 	};
-	let content = if is_batch {
+	let content = if is_batch && !still_applied {
 		format!(
 			"{message}\n{note}Entries 1-{total} NOT applied; re-read the file before \
 			 retrying.{warning_suffix}"
@@ -823,6 +823,38 @@ mod tests {
 		assert_eq!(details["appliedCount"], 0);
 		assert_eq!(details["diff"].as_str().expect("diff").contains("-2|two"), false);
 		assert_eq!(details["diff"].as_str().expect("diff").contains("+1|1"), false);
+	}
+
+	#[test]
+	fn replace_commit_failure_omits_not_applied_note_when_entry_stayed_applied() {
+		let entries = vec![("a\n".to_string(), "b\n".to_string())];
+		let still_applied = CommitFailure {
+			error:       ApiError::internal("disk full"),
+			report:      crate::edit_core::r#virtual::CommitReport {
+				applied:         vec!["a.txt".to_string()],
+				rolled_back:     Vec::new(),
+				not_rolled_back: vec!["a.txt".to_string()],
+			},
+			failed_path: Some("a.txt".to_string()),
+		};
+		let execution = replace_commit_failure("a.txt", &entries, true, "a\n", "b\n", &still_applied);
+		let content = execution.content.expect("content");
+		assert!(!content.contains("NOT applied"), "content: {content}");
+		assert!(content.contains("NOT rolled back: a.txt"), "content: {content}");
+		assert!(content.contains("re-read the file before retrying"), "content: {content}");
+
+		let rolled_back = CommitFailure {
+			error:       ApiError::internal("disk full"),
+			report:      crate::edit_core::r#virtual::CommitReport {
+				applied:         Vec::new(),
+				rolled_back:     vec!["a.txt".to_string()],
+				not_rolled_back: Vec::new(),
+			},
+			failed_path: Some("a.txt".to_string()),
+		};
+		let execution = replace_commit_failure("a.txt", &entries, true, "a\n", "b\n", &rolled_back);
+		let content = execution.content.expect("content");
+		assert!(content.contains("Entries 1-1 NOT applied;"), "content: {content}");
 	}
 
 	#[tokio::test]

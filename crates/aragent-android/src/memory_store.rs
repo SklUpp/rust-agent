@@ -506,16 +506,20 @@ impl MemoryStore {
 		let mut out = String::new();
 		for row in rows {
 			let record = row?;
+			let sep = usize::from(!out.is_empty());
+			let budget = max_bytes.saturating_sub(out.len().saturating_add(sep));
+			if budget == 0 {
+				break;
+			}
 			let mut line = format!("[{}] {}", record.id, record.body.replace('\n', " "));
 			// Char-boundary safe truncate: a
 			// multi-byte body cut mid-character panicked every turn.
 			// Shared engine primitive.
-			let budget = max_bytes.saturating_sub(out.len());
 			if line.len() > budget {
 				let cut = aragent_engine::floor_char_boundary(&line, budget);
 				line.truncate(cut);
 			}
-			if !out.is_empty() {
+			if sep == 1 {
 				out.push('\n');
 			}
 			out.push_str(&line);
@@ -1191,18 +1195,29 @@ fn bound_chars(text: &str, max_chars: usize) -> String {
 // Engine MemoryPort implementation
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// SQLite-backed [`MemoryPort`] bound to the host-owned agent dir. Each call
-/// opens the store at `<agent_dir>/memory.db` (paths never come from tool
-/// arguments or guest mounts).
-#[derive(Debug, Clone)]
+/// SQLite-backed [`MemoryPort`] bound to the host-owned agent dir
+/// (`<agent_dir>/memory.db`, paths never come from tool arguments or guest
+/// mounts). The store opens lazily on the first call and is reused for the
+/// port's lifetime, so schema initialization/repair runs once instead of on
+/// every operation; a failed open is not cached.
+#[derive(Clone)]
 pub struct SqliteMemoryPort {
 	agent_dir: PathBuf,
+	store:     Arc<Mutex<Option<Arc<MemoryStore>>>>,
+}
+
+impl fmt::Debug for SqliteMemoryPort {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.debug_struct("SqliteMemoryPort")
+			.field("agent_dir", &self.agent_dir)
+			.finish_non_exhaustive()
+	}
 }
 
 impl SqliteMemoryPort {
 	#[must_use]
 	pub fn new(agent_dir: PathBuf) -> Self {
-		Self { agent_dir }
+		Self { agent_dir, store: Arc::new(Mutex::new(None)) }
 	}
 
 	#[must_use]
@@ -1210,24 +1225,30 @@ impl SqliteMemoryPort {
 		&self.agent_dir
 	}
 
-	fn open(&self) -> Result<MemoryStore> {
-		MemoryStore::open(&self.agent_dir).map_err(port_error)
+	/// Open the store once per port and reuse it across calls: initial
+	/// open, schema init/repair and every operation stay on the blocking
+	/// pool (per-call opens stalled the 2-worker low-RAM async runtime).
+	/// A failed open is not cached, so the next call retries with the same
+	/// path derivation.
+	fn open_store(&self) -> Result<Arc<MemoryStore>> {
+		let mut slot = lock_unpoisoned(&self.store);
+		if let Some(store) = slot.as_ref() {
+			return Ok(Arc::clone(store));
+		}
+		let store = Arc::new(MemoryStore::open(&self.agent_dir).map_err(port_error)?);
+		*slot = Some(Arc::clone(&store));
+		Ok(store)
 	}
 
-	/// Runs one synchronous store operation on the blocking pool
-	/// Every port call opens the DB and runs the
-	/// idempotent schema-repair transaction, which stalled async
-	/// workers on the low-RAM tier (2 workers). Sibling adapters
-	/// (git/artifacts/file_search) already funnel through
-	/// `spawn_blocking`; memory was the outlier.
+	/// Runs one synchronous store operation on the blocking pool.
 	async fn run_blocking<T, F>(&self, task: F) -> Result<T>
 	where
 		T: Send + 'static,
 		F: FnOnce(&MemoryStore) -> Result<T> + Send + 'static,
 	{
-		let agent_dir = self.agent_dir.clone();
+		let port = self.clone();
 		tokio::task::spawn_blocking(move || {
-			let store = MemoryStore::open(&agent_dir).map_err(port_error)?;
+			let store = port.open_store()?;
 			task(&store)
 		})
 		.await
@@ -1802,6 +1823,55 @@ mod tests {
 			.expect_err("cancelled retain");
 		assert_eq!(error.code, ErrorCode::Cancelled);
 
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn recent_index_keeps_separator_within_byte_budget() {
+		let store = MemoryStore::open_in_memory().expect("memory store");
+		store
+			.add(&input(Scope::User, None, "alpha body one"))
+			.expect("first");
+		store
+			.add(&input(Scope::User, None, "beta body two"))
+			.expect("second");
+		let max_bytes = 90;
+		let out = store.recent_index(None, max_bytes).expect("recent index");
+		assert!(out.len() <= max_bytes, "len {} > {max_bytes}: {out:?}", out.len());
+		assert!(out.contains('\n'), "second line included: {out:?}");
+	}
+
+	#[test]
+	fn memory_port_reuses_store_lazily_and_retries_failed_open() {
+		let dir = temp_dir();
+		let port = SqliteMemoryPort::new(dir.clone());
+		assert!(
+			!MemoryStore::database_path(&dir).exists(),
+			"database must not be created before the first operation"
+		);
+		let first = port.open_store().expect("first open");
+		assert!(MemoryStore::database_path(&dir).is_file(), "db created on demand");
+		let second = port.open_store().expect("reused open");
+		assert!(Arc::ptr_eq(&first, &second), "port must reuse its open store");
+		drop(first);
+		drop(second);
+
+		// Failed opens are not cached: fixing the path lets the next call open.
+		let blocked = dir.join("blocked");
+		fs::write(&blocked, b"not a directory").expect("blocking file");
+		let failing = SqliteMemoryPort::new(blocked.clone());
+		let error = failing
+			.open_store()
+			.err()
+			.expect("open must fail on a file path");
+		assert_eq!(error.code, ErrorCode::Internal);
+		fs::remove_file(&blocked).expect("remove blocking file");
+		fs::create_dir_all(&blocked).expect("unblock dir");
+		let recovered = failing.open_store().expect("retry after fixing path");
+		assert!(
+			Arc::ptr_eq(&recovered, &failing.open_store().expect("reused after retry")),
+			"successful retry is cached"
+		);
 		let _ = fs::remove_dir_all(&dir);
 	}
 
