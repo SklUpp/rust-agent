@@ -13,3 +13,4 @@ credentials.json
 __pycache__/
 *.pyc
 design-patterns.local.md
+/repomix-out/
