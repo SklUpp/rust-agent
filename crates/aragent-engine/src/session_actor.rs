@@ -16,18 +16,18 @@ use crate::{
 	},
 	engine::{
 		CancelSlot, EngineConfig, SHUTDOWN_TURN_GRACE, SessionStatusView, TOOL_UPDATE_CAP,
-		TOOL_UPDATE_MIN_INTERVAL, signal_cancel, validate_prompt,
+		TOOL_UPDATE_MIN_INTERVAL, project_journal_event, signal_cancel, validate_prompt,
 	},
 	hooks::{
 		AfterToolCall, BeforeModelCall, HookPipeline, ToolResultEvent, TurnEndEvent, TurnStartEvent,
 	},
 	ports::{
 		ApprovalPort, ArtifactStore, AskPort, CancelSignal, CheckpointRef, EvalKernelPort, EventSink,
-		FileSearch, GitPort, MemoryPort, ModelGateway, Policy, PromptRecord, SessionWriter, Shell,
-		ShellProgressCallback, SnapshotStore, ToolExecution, UnavailableArtifactStore,
-		UnavailableAskPort, UnavailableGitPort, UnavailableMemoryPort, UnavailableWebFetchPort,
-		UnavailableWebSearchPort, WebFetchPort, WebSearchPort, Workspace, apply_history_event,
-		evict_oldest_prompt_records, history_snapshot_from_events, is_cancelled,
+		FileSearch, GitPort, InternalUrlRouter, MemoryPort, ModelGateway, Policy, PromptRecord,
+		SessionWriter, Shell, ShellProgressCallback, SnapshotStore, ToolExecution,
+		UnavailableArtifactStore, UnavailableAskPort, UnavailableGitPort, UnavailableMemoryPort,
+		UnavailableWebFetchPort, UnavailableWebSearchPort, WebFetchPort, WebSearchPort, Workspace,
+		apply_history_event, evict_oldest_prompt_records, history_snapshot_from_events, is_cancelled,
 		sanitize_history_entries, todo_phases_from_events,
 	},
 	queue::{

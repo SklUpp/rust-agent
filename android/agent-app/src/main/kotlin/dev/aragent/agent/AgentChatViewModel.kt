@@ -2130,7 +2130,7 @@ class AgentChatViewModel(
                 // A capped batch with hasMore still queued drains again
                 // immediately; only an exhausted batch sleeps. An empty
                 // batch never spins even if hasMore is (incorrectly) set.
-                if (!drained.hasMore || rawEvents.isEmpty()) {
+                if (!drained.hasMore || events.isEmpty()) {
                     awaitPollDelay()
                 }
             }

@@ -8,7 +8,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{
 	domain::{
-		ApiError, ContextUsage, ErrorCode, EventKind, Result, SessionSnapshot, TodoPhase, unique_id,
+		ApiError, ContextUsage, ErrorCode, EventKind, Result, SessionSnapshot, unique_id,
 		validate_session_id,
 	},
 	engine::{
@@ -34,6 +34,7 @@ use crate::{
 		parse_params, result_value,
 	},
 	queue::{ActiveSession, ActorCommand, QueuedPromptView, TurnPromptInput},
+	todo::TodoPhase,
 };
 
 /// Application service: owns session lifecycle and dispatches protocol
