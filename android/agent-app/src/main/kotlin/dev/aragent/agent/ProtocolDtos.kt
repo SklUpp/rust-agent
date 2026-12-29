@@ -592,10 +592,8 @@ data class SessionListResult(
 @Serializable
 data class SessionResult(
     val session: SessionSnapshot,
-    // Attachment limits (Wave 3 W3-ATTACH): single source of truth for
-    // UI-side validation, replacing mirrored Kotlin constants.
-    // `#[serde(default)]` only drives the Kotlin DTO generator default
-    // (absent-field decode tolerance); Rust never deserializes this.
+    // Attachment limits (SSOT for UI validation).
+    // `#[serde(default)]` drives only the Kotlin DTO generator default.
     val limits: JsonElement = JsonNull
 )
 

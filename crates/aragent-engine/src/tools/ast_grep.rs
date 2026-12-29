@@ -14,7 +14,7 @@ use crate::{
 
 const DEFAULT_AST_LIMIT: usize = 50;
 
-/// Upper bound for the `skip` paging argument (security review P2):
+/// Upper bound for the `skip` paging argument:
 /// keeps the adapter's retained-heap capacity bounded.
 const MAX_AST_SKIP: usize = 10_000;
 
@@ -112,7 +112,7 @@ impl Tool for AstGrepTool {
 			}
 			let max = ctx.limits.max_output_bytes;
 			let pat = required_str(&args, "pat")?.trim().to_string();
-			// Clamped (security review P2): unbounded skip made the
+			// Clamped: unbounded skip made the
 			// adapter retained-heap capacity unbounded, defeating
 			// the display limit and retaining every match.
 			let skip = optional_usize(&args, "skip")?

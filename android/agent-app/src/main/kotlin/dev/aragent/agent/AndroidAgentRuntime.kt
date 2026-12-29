@@ -57,7 +57,7 @@ internal const val AGENT_ROUTER_PORT = 8299
 internal fun parseEventBatch(raw: String): EventBatch {
     val root = runCatching { Json.parseToJsonElement(raw) }.getOrNull()
         ?: return EventBatch(emptyList(), hasMore = false)
-    // Wave 1 G4: events embed as raw JSON objects in the envelope, so
+    // Events embed as raw JSON objects in the envelope, so
     // this single parse yields the JsonObjects directly — downstream
     // never re-parses per-event text. Non-object elements (impossible
     // from our Rust encoder) are skipped, preserving batch order.
@@ -327,7 +327,7 @@ internal class AndroidAgentRuntime(
         try {
             proxy.request(raw)
         } catch (error: RemoteException) {
-            // Wave 1 (audit A2): an oversized reply (e.g. models list)
+            // An oversized reply (e.g. models list)
             // hits TransactionTooLarge — the connection is healthy, so
             // keep it (same semantics as drainEvents) instead of
             // tearing the session down as "connection lost".

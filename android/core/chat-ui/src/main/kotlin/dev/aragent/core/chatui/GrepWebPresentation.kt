@@ -4,9 +4,8 @@ import androidx.compose.runtime.Immutable
 
 /*
  * Grep/web output parsing and display helpers extracted from
- * ToolPresentation.kt (Wave 3 decomposition slice K4, scout
- * EffectiveMagpie): pure functions; internal visibility is module-wide
- * in Kotlin, so the move changes zero call sites. Public
+ * ToolPresentation.kt: pure functions; internal visibility is
+ * module-wide in Kotlin, so the move changes zero call sites. Public
  * [isContextToolName]/[CONTEXT_TOOL_NAMES] delegate to
  * ToolRendererRegistry.
  */
@@ -183,7 +182,7 @@ internal fun highlightRanges(text: String, query: String?): List<IntRange> {
 
 /**
  * Grep truncation notice emitted by the host (`file_search.rs`
- * `GREP_OUTPUT_TRUNCATED_MARKER`, Wave 3 W3-TRUNC+MARKER) — keep both
+ * `GREP_OUTPUT_TRUNCATED_MARKER`) — keep both
  * sides in sync; the card hides this host-only line.
  */
 internal const val GREP_OUTPUT_TRUNCATED_MARKER = "[grep output truncated]"

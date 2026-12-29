@@ -92,8 +92,8 @@ pub struct EngineConfig {
 	/// hosts on 8+ GB devices raise this to 24 MiB).
 	pub snapshot_cap_bytes: usize,
 	/// Max consecutive read-only tool calls in flight in one shared
-	/// run (Wave 2 A11): hosts pick by footprint tier (2 on low-RAM
-	/// devices, 4 on high-RAM). Clamped to 1..=8 at use.
+	/// run: hosts pick by footprint tier (2 on low-RAM devices,
+	/// 4 on high-RAM). Clamped to 1..=8 at use.
 	pub max_concurrent_read_only_tools: usize,
 }
 

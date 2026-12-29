@@ -315,7 +315,7 @@ class ProtocolEventDecoderTest {
 
     @Test
     fun durableBridgeOverflowIsDetected() {
-        // Wave 1: durable_dropped > 0 must trigger the immediate
+        // durable_dropped > 0 must trigger the immediate
         // resync path; ordinary-only and fieldless markers must not.
         assertTrue(
             hasDurableBridgeOverflow(
@@ -336,7 +336,7 @@ class ProtocolEventDecoderTest {
 
     @Test
     fun durableRawSniffMatchesWatermarkSet() {
-        // Wave 1: the fence sniff must classify exactly the five
+        // The fence sniff must classify exactly the five
         // watermarked kinds plus the overflow marker as durable.
         val durableTypes = listOf(
             "assistant.message",

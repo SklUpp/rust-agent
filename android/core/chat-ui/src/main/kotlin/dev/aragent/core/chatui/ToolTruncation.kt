@@ -1,9 +1,8 @@
 package dev.aragent.core.chatui
 
 /*
- * Tool-string truncation helpers extracted from ToolPresentation.kt
- * (Wave 3 decomposition slice K1, scout EffectiveMagpie): pure
- * functions with no Compose dependency; internal visibility is
+ * Tool-string truncation helpers extracted from ToolPresentation.kt:
+ * pure functions with no Compose dependency; internal visibility is
  * module-wide in Kotlin, so the move changes zero call sites.
  */
 

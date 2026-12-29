@@ -67,12 +67,12 @@ internal fun eventSessionIgnored(
 internal fun durableSeqIgnored(seq: Long?, lastReplayedSeq: Long): Boolean =
     seq != null && seq <= lastReplayedSeq
 
-/** Pure gap check (Block 1 F2/F6): true when [seq] jumps past the
+/** Pure gap check: true when [seq] jumps past the
  *  contiguous next value after [lastReplayedSeq]. */
 internal fun durableSeqGap(seq: Long?, lastReplayedSeq: Long): Boolean =
     seq != null && lastReplayedSeq >= 0 && seq > lastReplayedSeq + 1
 
-/** Block 1 F1 pure fence: ephemeral events drained after a snapshot
+/** Pure fence: ephemeral events drained after a snapshot
  *  whose watermark already passed their turn must not replay. The
  *  caller drops ephemerals while a snapshot open is in flight
  *  (`sessionBusy` window); durable kinds still flow via watermark. */
@@ -145,7 +145,7 @@ internal fun stripBridgeOverflowMarkers(events: List<JsonObject>): Pair<List<Jso
 }
 
 /** True when any marker in [events] reports dropped durable/control
- *  events (`durable_dropped > 0`, Wave 1): the bridge delivers such a
+ *  events (`durable_dropped > 0`): the bridge delivers such a
  *  marker at the head of the batch, and the caller must resync the
  *  authoritative snapshot immediately instead of applying the stale
  *  backlog behind it. Markers without the field (older engine) and

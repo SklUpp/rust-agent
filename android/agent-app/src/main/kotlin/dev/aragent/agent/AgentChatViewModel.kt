@@ -820,7 +820,7 @@ class AgentChatViewModel(
                 model = restoredModel ?: it.model,
                 input = draftForOpen.first,
                 pendingAttachments = draftForOpen.second,
-                // W2-UI-LOCK: budget restored detailsJson once at load.
+                // Budget restored detailsJson once at load.
                 timeline = withDetailsRetentionBudget(replay.timeline, keepId = ""),
                 queuedPrompts = emptyList(),
                 approval = null,
@@ -844,7 +844,7 @@ class AgentChatViewModel(
                 rateLimitDeadlineMs = null,
                 contextPercent = snapshotContext?.first,
                 contextUsedTokens = snapshotContext?.second ?: 0L,
-                // Block 1 F8: null stats must not wipe live counters;
+                // Null stats must not wipe live counters;
                 // keep the previous stats (folds resume on them).
                 sessionStats = snapshot.stats?.let { stats ->
                     UiSessionStats(
@@ -1907,10 +1907,10 @@ class AgentChatViewModel(
                 val batchEpoch = rewindController.epoch
                 val batchSessionId = _state.value.sessionId
                 val drained = runtime.drainEvents()
-                // G4: events arrive parsed (single envelope parse);
+                // Events arrive parsed (single envelope parse);
                 // malformed envelope surfaces as transportLost below.
                 val events = drained.events
-                // Block 1 F2: popped batch lost in transport (TooLarge/
+                // Popped batch lost in transport (TooLarge/
                 // malformed envelope/AIDL failure) must resync, not
                 // masquerade as an exhausted empty batch.
                 if (drained.transportLost && batchSessionId != null) {
@@ -1942,11 +1942,11 @@ class AgentChatViewModel(
                 // observed in the batch but rejected (stale epoch,
                 // suppressed, duplicate durable seq, other session,
                 // unfenced delta) must not defer the probe.
-                // Block 1 F1: while a snapshot open is in flight the
+                // While a snapshot open is in flight the
                 // batch predates the snapshot; ephemeral kinds in it
                 // would replay on top of the watermark. Durable kinds
                 // (watermarked in acceptDurableEvent) may still flow.
-                // Wave 1: a durable-bearing marker leads this batch by
+                // A durable-bearing marker leads this batch by
                 // bridge construction. Resync the authoritative
                 // snapshot NOW, before applying any backlog event: the
                 // snapshot already includes the dropped durable events,
@@ -1969,7 +1969,7 @@ class AgentChatViewModel(
                         durableResyncDone = true
                     }
                 }
-                // Wave 1 single-parse: the fence used to run a full DTO
+                // The fence used to run a full DTO
                 // decode per event here and again inside applyEvents.
                 // The durable watermark set is exactly the raw `type`
                 // strings of durableSeqOrNull's five kinds; sniffing
@@ -2204,7 +2204,7 @@ class AgentChatViewModel(
         val seq = event.durableSeqOrNull()
         if (sessionId != null && state.connected && lastReplayedSessionId == sessionId) {
             if (durableSeqIgnored(seq, lastReplayedSeq)) return false
-            // Block 1 F2/F6: a durable seq jump (gap) means events were
+            // A durable seq jump (gap) means events were
             // lost in transport (popped then dropped). Queue a resync
             // instead of silently jumping the watermark.
             if (durableSeqGap(seq, lastReplayedSeq)) {

@@ -249,7 +249,7 @@ mod tests {
 
 	#[test]
 	fn drop_queued_removes_match_only_and_preserves_fifo() {
-		// Wave 3 W3-TESTS characterization of the queue primitives.
+		// Characterization of the queue primitives.
 		let queue = queue_of(4);
 		assert!(drop_queued(&queue, "p1"));
 		assert_eq!(queued_ids(&queue), vec!["p0", "p2", "p3"]);

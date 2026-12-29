@@ -3,7 +3,7 @@ package dev.aragent.agent
 import dev.aragent.core.chatui.ChatTimelineItem
 
 /*
- * Wave 2 (audit A8): retention budget for per-card `detailsJson`.
+ * Retention budget for per-card `detailsJson`.
  * Every card re-parses its details on each recomposition, and a long
  * session accumulated unbounded JSON strings (images details alone
  * allow 4 MiB per card). Over budget, the OLDEST finished tool rows
@@ -21,7 +21,7 @@ internal fun retainedDetailsChars(timeline: List<ChatTimelineItem>): Int =
         if (entry is ChatTimelineItem.Tool) acc + entry.tool.detailsJson.length else acc
     }
 
-/** Applies the retention budget in ONE pass (review F4): compute the
+/** Applies the retention budget in ONE pass: compute the
  *  total once, walk oldest-first subtracting evicted lengths until
  *  under budget, then rebuild with a single mapIndexed. Previously
  *  each eviction rescanned + recopied the whole timeline, making a

@@ -181,8 +181,8 @@ fn tool_argument_validation_rejects_unknown_and_malformed_args() {
 		)
 		.is_err()
 	);
-	// Optionless (free-text) questions are valid since the
-	// Post-Wave-2 ask hardening; duplicate question ids are not.
+	// Optionless (free-text) questions are valid; duplicate
+	// question ids are not.
 	assert!(
 		validate_tool_arguments(
 			"ask",

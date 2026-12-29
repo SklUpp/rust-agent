@@ -545,7 +545,7 @@ fn ceil_char_boundary(text: &str, mut index: usize) -> usize {
 	index
 }
 
-/// Local name over the shared engine primitive (W3-TRUNC).
+/// Local name over the shared engine primitive.
 fn floor_char_boundary(text: &str, index: usize) -> usize {
 	aragent_engine::floor_char_boundary(text, index)
 }

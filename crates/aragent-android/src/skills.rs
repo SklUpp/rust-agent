@@ -23,8 +23,8 @@ use aragent_engine::{
 
 use crate::paths::{AbsPath, ContainedRoot};
 
-/// Max SKILL.md bytes materialized during the startup scan
-/// (security review P2). Frontmatter lives at the head; anything
+/// Max SKILL.md bytes materialized during the startup scan.
+/// Frontmatter lives at the head; anything
 /// larger is not a skill file this host will index.
 const MAX_SKILL_SCAN_BYTES: u64 = 256 * 1024;
 
@@ -95,7 +95,7 @@ fn scan_root(root: &Path, out: &mut Vec<Skill>) {
 			else {
 				continue;
 			};
-			// symlink_metadata (security review P2): symlinked
+			// symlink_metadata: symlinked
 			// directories are never followed — an in-root link cycle
 			// (`a -> .`, `b -> .`) otherwise branches the walk
 			// exponentially at startup. Real subdirectories only.
@@ -113,7 +113,7 @@ fn scan_root(root: &Path, out: &mut Vec<Skill>) {
 			if !file_type.is_file() || file_name != "SKILL.md" {
 				continue;
 			}
-			// Bounded read (security review P2): frontmatter parsing
+			// Bounded read: frontmatter parsing
 			// needs only the head; cap by metadata length instead of
 			// materializing a hostile multi-hundred-MiB SKILL.md.
 			if metadata.len() > MAX_SKILL_SCAN_BYTES {

@@ -963,7 +963,7 @@ impl LogWriter {
 	}
 
 	fn write_line(&mut self, line: &str) {
-		// Block 1 G7: external clear (clearLogs) may have unlinked the
+		// External clear (clearLogs) may have unlinked the
 		// open current file; reopen append instead of writing to a
 		// deleted inode.
 		if self.file.is_some() && !self.current_path.exists() {
@@ -1008,7 +1008,7 @@ impl LogWriter {
 		if fs::rename(&self.current_path, &raw_path).is_ok() {
 			if gzip_file(&raw_path, &gz_path).is_err() {
 				// Never lose the rotated segment: restore it as current.
-				// (Block 1: previous unconditional remove deleted it.)
+				// (A previous unconditional remove deleted it.)
 				let _ = fs::rename(&gz_path, &raw_path);
 				restored = fs::rename(&raw_path, &self.current_path).is_ok();
 				if restored {

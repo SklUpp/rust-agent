@@ -236,7 +236,7 @@ pub struct SessionListResult {
 #[derive(Debug, Serialize)]
 pub struct SessionResult {
 	pub session: SessionSnapshot,
-	/// Attachment limits (W3-ATTACH SSOT for UI validation).
+	/// Attachment limits (SSOT for UI validation).
 	/// `#[serde(default)]` drives only the Kotlin DTO generator default.
 	#[serde(default)]
 	pub limits:  SessionLimits,

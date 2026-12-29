@@ -191,7 +191,7 @@ impl FsArtifactStore {
 		stop.store(true, std::sync::atomic::Ordering::Relaxed);
 		let _ = watcher.join();
 		// Live cancellation during the write reports Cancelled, not
-		// Internal (review F5): the watcher flag is the same signal
+		// Internal: the watcher flag is the same signal
 		// the atomic writer aborted on.
 		write_result.map_err(|_| {
 			if cancelled.load(std::sync::atomic::Ordering::Relaxed) {

@@ -99,7 +99,7 @@ pub struct KernelExecuteResult {
 	pub cancelled:     bool,
 	pub timed_out:     bool,
 	pub kernel_killed: bool,
-	/// A >cap frame was dropped by the reader (G1; also noted on_chunk).
+	/// A >cap frame was dropped by the reader (also noted on_chunk).
 	pub truncated:     bool,
 }
 

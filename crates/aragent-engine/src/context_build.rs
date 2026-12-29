@@ -271,10 +271,9 @@ impl SessionActor {
 	}
 }
 
-// Characterization tests (Wave 3): pin the pure helpers — reminder
-// placement rules (compaction-summary skip), char-boundary truncate,
-// fence-aware paragraph split — before any god-file split touches
-// this module.
+// Characterization tests: pin the pure helpers — reminder placement
+// rules (compaction-summary skip), char-boundary truncate, and the
+// fence-aware paragraph split.
 #[cfg(test)]
 mod tests {
 	use super::*;

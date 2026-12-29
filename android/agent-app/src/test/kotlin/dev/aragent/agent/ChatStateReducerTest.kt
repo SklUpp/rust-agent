@@ -89,7 +89,7 @@ class ChatStateReducerTest {
 
     @Test
     fun detailsRetentionBudgetEvictsOldestFinishedFirst() {
-        // Wave 2 A8: over-budget timelines shed detailsJson from the
+        // Over-budget timelines shed detailsJson from the
         // oldest finished rows; the just-written row always keeps its.
         fun toolRow(id: String, detailsChars: Int, running: Boolean = false) =
             ChatTimelineItem.Tool(

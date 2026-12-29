@@ -409,8 +409,7 @@ fun AssistantMessageCard(
                     // Thinking text is not inline-selectable when a
                     // long-press owns the card gesture (menu path);
                     // the menu copies message text only, so thinking
-                    // copy is not offered there (owner decision
-                    // recorded in the audit pass).
+                    // copy is not offered there (owner decision).
                     ThinkingBlock(
                         message = message,
                         selectable = !compact && longPressAction == null,

@@ -98,7 +98,7 @@ mod tests {
 
 	#[test]
 	fn context_marks_anchors_and_bridges_gaps() {
-		// Wave 3 W3-TESTS characterization: ±2 window per anchor,
+		// ±2 window per anchor,
 		// `*` on anchors, `...` bridging non-adjacent runs.
 		let file = lines(10);
 		let refs: Vec<&str> = file.iter().map(String::as_str).collect();

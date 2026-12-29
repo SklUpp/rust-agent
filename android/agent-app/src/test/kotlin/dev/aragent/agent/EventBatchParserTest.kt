@@ -22,7 +22,7 @@ class EventBatchParserTest {
 
     @Test
     fun parseEventBatch_returnsJsonObjects() {
-        // Wave 1 G4: one envelope parse yields event JsonObjects directly;
+        // One envelope parse yields event JsonObjects directly;
         // escaped characters in payloads survive exactly once (no double
         // escape layer from the old string-list wire format).
         val batch = parseEventBatch(

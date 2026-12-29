@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Wave 3 W3-TESTS: pin the `:router` Messenger IPC wire constants.
+ * Pin the `:router` Messenger IPC wire constants.
  * RouterClient and the Go side speak these exact keys/payloads; a
  * silent rename would break router start/stop with no compile error.
  */

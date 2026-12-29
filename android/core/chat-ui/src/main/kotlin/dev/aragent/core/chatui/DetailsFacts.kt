@@ -4,10 +4,9 @@ import dev.aragent.core.ui.formatDuration
 
 /*
  * Details-derived header facts, failure flags, warnings, and arg-key
- * filtering extracted from ToolPresentation.kt (Wave 3 decomposition
- * slice K5, scout EffectiveMagpie). Pure functions over details JSON;
- * `rememberDetailsFactsLabels` stays in the hub because it is
- * Compose-bound.
+ * filtering extracted from ToolPresentation.kt. Pure functions over
+ * details JSON; `rememberDetailsFactsLabels` stays in the hub
+ * because it is Compose-bound.
  */
 
 /** Localized wording for the compact [detailsFactsOf] header facts.

@@ -1,5 +1,4 @@
-//! Session actor: the single writer-owning actor for one open session,
-//! extracted from `engine.rs` (Wave 3 decomposition).
+//! Session actor: the single writer-owning actor for one open session.
 use std::{
 	collections::{HashMap, HashSet},
 	sync::{Arc, Mutex},

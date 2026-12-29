@@ -188,7 +188,7 @@ impl WalkerFileSearch {
 	/// Walk `base` (files and dirs for a glob pattern, files only without
 	/// one), honoring hidden/gitignore like the legacy walks. The heartbeat
 	/// maps the engine cancel signal onto walker interruption.
-	/// Bounded ranked walk (Wave 3, audit A9 follow-up): the walker
+	/// Bounded ranked walk: the walker
 	/// ranks newest-first and keeps only the top `limit` entries
 	/// (select_nth partition inside pi-walker), so glob no longer
 	/// materializes + sorts the whole tree to keep a page. Ranking
@@ -261,7 +261,7 @@ impl WalkerFileSearch {
 			.depth(1, depth_bound)
 			.directory_errors(DirectoryErrorMode::SkipSkippable)
 			.empty_recheck(EmptyRecheck::Configured)
-			// No WalkRequest.limit here (review F1): the walker applies
+			// No WalkRequest.limit here: the walker applies
 			// it as a post-filter truncate on path-ordered entries,
 			// which would silently drop newest matches on large trees
 			// before callers rank by mtime. Collection stays whole;
@@ -345,7 +345,7 @@ impl WalkerFileSearch {
 				format!("Path not found: {}", sub_path.unwrap_or(".")),
 			));
 		}
-		// W2-A9: limit 0 yields nothing even for a file base.
+		// Limit 0 yields nothing even for a file base.
 		if limit == 0 {
 			return Ok(GlobOutput::default());
 		}
@@ -366,7 +366,7 @@ impl WalkerFileSearch {
 			}
 			return Ok(GlobOutput { paths: vec![display] });
 		}
-		// Bounded ranked walk (Wave 3): the walker already returned the
+		// Bounded ranked walk: the walker already returned the
 		// newest-`limit` entries in mtime-desc/path-asc order
 		// (legacy RankedGlobEntry order, crates/pi-agent/src/tools/mod.rs
 		// glob ranking) via its internal select_nth partition — the
@@ -1117,7 +1117,7 @@ impl Eq for RetainedAstMatch {}
 /// Primary-pattern-first dedupe (legacy `collect_deduped_matches` in
 /// crates/pi-agent/src/tools/ast_grep.rs): later patterns (the Rust
 /// contextual fallback) only contribute matches at new start positions.
-/// Per-file match collection cap (security review P2): a 4 MiB file
+/// Per-file match collection cap: a 4 MiB file
 /// with a ubiquitous pattern must not materialize an unbounded
 /// match vec before the retained-heap bound applies.
 const MAX_AST_MATCHES_PER_FILE: usize = 8192;

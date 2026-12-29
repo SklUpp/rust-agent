@@ -16,7 +16,7 @@ private const val MAX_STREAM_SNAPSHOT_CHARS = 256 * 1024
 private const val MAX_CACHED_INLINE_ENTRIES = 256
 private const val MAX_CACHED_INLINE_CHARS = 64 * 1024
 
-/** Wave 2 (audit A13): texts up to this length parse synchronously
+/** Texts up to this length parse synchronously
  *  in composition; longer ones parse on Dispatchers.Default behind a
  *  plain-text fallback (see MarkdownText). */
 internal const val MAX_SYNC_MARKDOWN_CHARS = 8 * 1024
@@ -170,7 +170,7 @@ private fun stableBoundary(input: String, from: Int): Int {
 internal fun parseMarkdownBlocksCached(input: String): List<MarkdownBlock> {
     if (input.isEmpty()) return emptyList()
     markdownBlockCache.get(input)?.let { return it }
-    // W2-UI-LOCK: compute outside the lock (caches lock per-method;
+    // Compute outside the lock (caches lock per-method;
     // duplicate compute under race is harmless, blocking is not).
     val (blocks, cacheable) = computeMarkdownBlocks(input)
     synchronized(markdownCacheLock) {

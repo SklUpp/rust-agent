@@ -43,11 +43,11 @@ struct Inner {
 	/// Discovered repository, cached once found. A miss is re-probed on each
 	/// call so a later `git init` in the workspace is picked up. The
 	/// pi-vcs discovery handle stays cached, but `run_blocking` releases
-	/// its retained gitoxide handle after every operation (audit A17):
+	/// its retained gitoxide handle after every operation:
 	/// between operations this port retains only discovery paths, and
 	/// pack indexes/config snapshots are reopened on demand.
 	repo:    OnceLock<Repo>,
-	/// Wave 2 (audit A11): serializes every repository operation for
+	/// Serializes every repository operation for
 	/// this workspace root. Concurrent tool calls share one port (and
 	/// one gix/CLI process pool), so without it parallel checkpoints,
 	/// restores and status reads raced each other — including on
@@ -77,7 +77,7 @@ impl AndroidGitPort {
 		}
 	}
 
-	/// Serializes one repository operation (Wave 2 A11). Callers are the
+	/// Serializes one repository operation. Callers are the
 	/// synchronous `*_sync` bodies running on `spawn_blocking`, so a
 	/// plain mutex never blocks a Tokio worker. Poison is recovered:
 	/// a panicked operation must not wedge the port forever.
@@ -114,10 +114,10 @@ impl AndroidGitPort {
 		F: FnOnce(AndroidGitPort) -> Result<T> + Send + 'static,
 	{
 		let port = self.clone();
-		// Wave 2 (A11): the per-repo lock is taken inside the blocking
-		// task so every GitPort call funnels through it exactly once.
-		// Audit A17: still under that lock (so no same-port operation can
-		// be mid-flight), release the retained gitoxide handle after the
+		// The per-repo lock is taken inside the blocking task so
+		// every GitPort call funnels through it exactly once. Still
+		// under that lock (so no same-port operation can be
+		// mid-flight), release the retained gitoxide handle after the
 		// operation; the next call reopens transparently.
 		tokio::task::spawn_blocking(move || {
 			port.with_op_lock(|| {

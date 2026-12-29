@@ -72,7 +72,7 @@ struct CellCollector {
 	inner: Mutex<Collected>,
 }
 
-/// G2: displays are bounded independently of the text cap.
+/// Displays are bounded independently of the text cap.
 const MAX_DISPLAY_OUTPUTS: usize = 32;
 const MAX_DISPLAY_BYTES: usize = 16 * 1024 * 1024;
 
@@ -86,7 +86,7 @@ struct Collected {
 	budgeted_outputs: usize,
 }
 
-/// Retained-size cost for the G2 budget; Status always admitted.
+/// Retained-size cost for the display budget; Status always admitted.
 fn display_cost(output: &EvalDisplayOutput) -> usize {
 	match output {
 		EvalDisplayOutput::Image { data, .. } => data.len(),
@@ -120,7 +120,7 @@ impl CellCollector {
 			.inner
 			.lock()
 			.unwrap_or_else(|poison| poison.into_inner());
-		// G2: bound count/bytes; rejections mark truncated.
+		// Bound count/bytes; rejections mark truncated.
 		if matches!(output, EvalDisplayOutput::Status(_)) {
 			guard.displays.push(output);
 			return;
@@ -582,7 +582,7 @@ async fn execute_on(
 		exit_code,
 		timed_out: false,
 		cancelled: false,
-		// G1: reader drops surface here, not only in the note text.
+		// Reader drops surface here, not only in the note text.
 		truncated: collector.truncated() || result.truncated,
 		persistent,
 	})

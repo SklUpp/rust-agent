@@ -23,7 +23,7 @@ pub(crate) const BLOB_THRESHOLD_BYTES: usize = 1024;
 /// into `data_base64` on load; sibling fields (kind/mime/name) stay.
 pub(crate) const BLOB_MARKER_PREFIX: &str = "blob:";
 
-/// Total CAS budget (Wave 3, audit A16): attachments extracted over a
+/// Total CAS budget: attachments extracted over a
 /// session lifetime are otherwise unbounded on disk. At `put`, aged
 /// unreferenced blobs are evicted oldest-first until the store is
 /// under budget; referenced blobs are never evicted (the caller
@@ -91,7 +91,7 @@ impl BlobStore {
 		if self.blob_cached(&path) {
 			return Ok(sha256);
 		}
-		// Wave 3 (A16): keep the CAS under its total budget before
+		// Keep the CAS under its total budget before
 		// storing. Referenced set comes from the journal scan of the
 		// sessions dir (CAS root's parent); if the scan fails, skip
 		// eviction entirely — never evict on an unknown reference set.
@@ -435,7 +435,7 @@ mod tests {
 
 	#[test]
 	fn evict_to_budget_evicts_aged_unreferenced_oldest_first() {
-		// Wave 2 W2-TEST characterization: aged unreferenced blobs are
+		// Aged unreferenced blobs are
 		// evicted oldest-first until the total fits the budget;
 		// referenced blobs and blobs inside the grace window survive.
 		use std::time::{Duration, SystemTime};

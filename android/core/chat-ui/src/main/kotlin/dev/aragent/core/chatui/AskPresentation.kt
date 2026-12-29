@@ -2,7 +2,7 @@ package dev.aragent.core.chatui
 
 /*
  * Ask card and answer-formatting presentation extracted from
- * ToolPresentation.kt (Wave 3 decomposition slice K7a).
+ * ToolPresentation.kt.
  */
 
 /** Cancelled-ask signal shared by both body containers (raw output and

@@ -408,8 +408,8 @@ pub(crate) struct MemoryEditDetails {
 	pub(crate) id: Option<String>,
 }
 
-// Characterization tests (Wave 3): pin the wire shape every typed
-// details struct promises — renames, None-skipping, and the
+// Characterization tests: pin the wire shape every typed details
+// struct promises — renames, None-skipping, and the
 // Option<Option<T>> null-present rule — so a future field edit
 // cannot silently drift journal replay (see module doc).
 #[cfg(test)]

@@ -476,7 +476,7 @@ impl HookPipeline {
 }
 
 /// Slice form of [`HookPipeline::check_stream_rules`] for the streaming
-/// hot path (Wave 2, audit A7): the accumulated buffer acts as both
+/// hot path: the accumulated buffer acts as both
 /// digest and sole entry, compared against rule digests/entries by
 /// equality — the same semantics as the `&[String]` form without
 /// cloning the whole buffer (and allocating a one-element `Vec`) on

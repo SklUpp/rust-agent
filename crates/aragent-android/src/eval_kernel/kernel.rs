@@ -52,7 +52,7 @@ enum KernelEvent {
 	/// Non-protocol line written to the protocol fd by a child. Surfaced as
 	/// cell output instead of being silently dropped.
 	Raw(String),
-	/// Dropped >cap protocol line (G1); `approx_bytes` = retained +
+	/// Dropped >cap protocol line; `approx_bytes` = retained +
 	/// drained bytes. Emitted at most once per line.
 	OversizedFrame {
 		approx_bytes: usize,
@@ -385,7 +385,7 @@ impl Kernel {
 					});
 				},
 				Some(KernelEvent::OversizedFrame { approx_bytes }) => {
-					// G1: name the drop; the cell still completes at done.
+					// Name the drop; the cell still completes at done.
 					truncated = true;
 					if let Some(on_chunk) = options.on_chunk.as_mut() {
 						on_chunk(&format!(
@@ -713,7 +713,7 @@ fn signal_group(pid: Option<u32>, signal: i32) {
 	}
 }
 
-/// Append at most up to `cap` total bytes (Wave 0 A12 helper).
+/// Append at most up to `cap` total bytes.
 fn append_capped(dst: &mut Vec<u8>, src: &[u8], cap: usize) {
 	let room = cap.saturating_sub(dst.len());
 	if room == 0 {
@@ -723,7 +723,7 @@ fn append_capped(dst: &mut Vec<u8>, src: &[u8], cap: usize) {
 }
 
 async fn read_frames(stdout: tokio::process::ChildStdout, sender: mpsc::Sender<KernelEvent>) {
-	// Wave 0 A12 (P0): consume the pipe in bounded chunks and only
+	// Consume the pipe in bounded chunks and only
 	// retain up to MAX_FRAME_BYTES + 1 per line. A single unbounded
 	// line from the child (e.g. print("x" * 200_000_000)) must never
 	// buffer fully into RAM before the cap is checked; the rest of an
@@ -734,7 +734,7 @@ async fn read_frames(stdout: tokio::process::ChildStdout, sender: mpsc::Sender<K
 	loop {
 		line.clear();
 		oversized = false;
-		// Current line total (retained + drained) for the G1 drop event.
+		// Current line total (retained + drained) for the drop event.
 		let mut line_total: usize = 0;
 		// Accumulate one line, chunk by chunk, never past the cap.
 		loop {
@@ -765,7 +765,7 @@ async fn read_frames(stdout: tokio::process::ChildStdout, sender: mpsc::Sender<K
 			}
 		}
 		if oversized || line.len() > MAX_FRAME_BYTES {
-			// G1: surface the drop once; release the cap-sized buffer.
+			// Surface the drop once; release the cap-sized buffer.
 			let approx_bytes = line_total.max(line.len());
 			line.clear();
 			line.shrink_to_fit();
@@ -882,7 +882,7 @@ while IFS= read -r line; do
   esac
 done"#;
 
-	/// Emits one >8 MiB line, then valid stdout + done (G1).
+	/// Emits one >8 MiB line, then valid stdout + done.
 	const FAKE_WIRE_OVERSIZED: &str = r#"trap '' INT
 while IFS= read -r line; do
   case "$line" in

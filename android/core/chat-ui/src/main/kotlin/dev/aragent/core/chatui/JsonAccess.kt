@@ -9,8 +9,7 @@ import kotlinx.serialization.json.JsonPrimitive
 
 /*
  * JSON core and tool-argument access helpers extracted from
- * ToolPresentation.kt (Wave 3 decomposition slice K3, scout
- * EffectiveMagpie): JsonValue, tool details/args parsing, diff line
+ * ToolPresentation.kt: JsonValue, tool details/args parsing, diff line
  * types/stats, JsonValue.Obj field accessors, and the streamed-args
  * preview helpers. Pure functions; only [DiffLine]'s `@Immutable`
  * annotation comes from Compose.

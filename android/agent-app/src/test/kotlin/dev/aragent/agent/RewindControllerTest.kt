@@ -25,7 +25,7 @@ class RewindControllerTest {
         override suspend fun request(raw: String): String = ""
         override suspend fun drainEvents(): EventBatch {
             drainCalls++
-            // Scripted tokens become opaque JsonObjects (Wave 1 G4 wire
+            // Scripted tokens become opaque JsonObjects (wire
             // shape); only batch non-emptiness matters to the controller.
             fun token(name: String) = buildJsonObject { put("type", name) }
             if (neverEmpty) return EventBatch(listOf(token("stale")), hasMore = true)

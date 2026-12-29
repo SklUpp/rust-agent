@@ -1737,7 +1737,7 @@ pub enum AgentEvent {
 	/// count and emit time, no `seq`/`session_id`, never journaled.
 	/// Consumers strip it before decoding and resync the authoritative
 	/// session snapshot instead of watermarking or rendering it.
-	/// `durable_dropped` (Wave 1) counts only dropped events from the
+	/// `durable_dropped` counts only dropped events from the
 	/// durable watermark set (`ToolResult`/`AssistantMessage`/
 	/// `UserMessage`/`ContextCompacted` plus control kinds); when it
 	/// is non-zero the marker is delivered at the head of the next

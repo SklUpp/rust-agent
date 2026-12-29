@@ -80,7 +80,7 @@ class AgentService : Service() {
                     """{"ok":false,"error":"native runtime initialization failed"}"""
                 }
                 runtimeInitialized = isInitSuccess(result)
-                // Block 1 G1: adopt the cross-process verbose window for
+                // Adopt the cross-process verbose window for
                 // the Rust subscriber in this (:server) process.
                 if (runtimeInitialized) {
                     runCatching {
@@ -102,7 +102,7 @@ class AgentService : Service() {
             AgentNative.drainEvents()
         }.getOrElse {
             logFailure("drain_events_failed", "drainEvents failed", it)
-            // Block 1 F2: surface transport loss; empty envelope hides it.
+            // Surface transport loss; empty envelope hides it.
             """{"events":[],"hasMore":false,"transportLost":true}"""
         }
 

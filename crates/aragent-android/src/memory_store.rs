@@ -454,7 +454,7 @@ impl MemoryStore {
 		let now = now_seconds();
 		values.insert(0, Value::Text(fts_query(&tokens)));
 		values.push(Value::Integer(now));
-		// W3-RECALL: SELECT + bump in one Immediate transaction.
+		// SELECT + bump in one Immediate transaction.
 		let mut connection = self.lock();
 		let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
 		let sql = format!(
@@ -507,9 +507,9 @@ impl MemoryStore {
 		for row in rows {
 			let record = row?;
 			let mut line = format!("[{}] {}", record.id, record.body.replace('\n', " "));
-			// Char-boundary safe truncate (security review P2): a
+			// Char-boundary safe truncate: a
 			// multi-byte body cut mid-character panicked every turn.
-			// W3-TRUNC: shared engine primitive.
+			// Shared engine primitive.
 			let budget = max_bytes.saturating_sub(out.len());
 			if line.len() > budget {
 				let cut = aragent_engine::floor_char_boundary(&line, budget);
@@ -1215,7 +1215,7 @@ impl SqliteMemoryPort {
 	}
 
 	/// Runs one synchronous store operation on the blocking pool
-	/// (review F4): every port call opens the DB and runs the
+	/// Every port call opens the DB and runs the
 	/// idempotent schema-repair transaction, which stalled async
 	/// workers on the low-RAM tier (2 workers). Sibling adapters
 	/// (git/artifacts/file_search) already funnel through
@@ -1611,7 +1611,7 @@ mod tests {
 
 	#[test]
 	fn recall_bump_is_atomic_when_update_fails() {
-		// W3-RECALL: abort on record 2 must roll back record 1's bump.
+		// Abort on record 2 must roll back record 1's bump.
 		let store = MemoryStore::open_in_memory().expect("memory store");
 		let first = store
 			.add(&input(Scope::User, None, "rocket launch window alpha"))

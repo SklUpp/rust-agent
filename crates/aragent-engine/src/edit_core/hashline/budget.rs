@@ -51,7 +51,7 @@ mod tests {
 
 	#[test]
 	fn charge_edits_rejects_over_max_batch() {
-		// Wave 3 W3-TESTS characterization: at-cap charges pass,
+		// At-cap charges pass,
 		// cumulative overflow is refused with the split-call guidance.
 		let mut budget = Budget::default();
 		assert!(budget.charge_edits(MAX_BATCH_EXPANDED_EDITS).is_ok());

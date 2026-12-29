@@ -257,10 +257,9 @@ impl DeltaCollector {
 				}
 			}
 			// L3 check on the accumulated buffer (digest + sole entry)
-			// before anything is emitted for this delta. Wave 2 (A7):
-			// the check runs on the borrowed buffer under the same
-			// lock — no whole-buffer clone and no entries allocation
-			// per token.
+			// before anything is emitted for this delta: the check
+			// runs on the borrowed buffer under the same lock — no
+			// whole-buffer clone and no entries allocation per token.
 			match delta {
 				ModelDelta::Text(text) => {
 					if !text.is_empty() {

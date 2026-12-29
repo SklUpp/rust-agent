@@ -73,7 +73,7 @@ private fun MaybeSelectableContainer(
 }
 
 /**
- * Wave 2 (audit A13): parsing long markdown on the Main thread
+ * Parsing long markdown on the Main thread
  * janked the first frame of a big tool output. Short texts parse
  * synchronously (no visible delay); long ones parse on
  * Dispatchers.Default behind a plain-text fallback, then swap to

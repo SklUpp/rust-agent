@@ -377,7 +377,7 @@ pub fn open_skill(skill: &Skill) -> Result<SkillContent> {
 	if !canonical.is_file() {
 		return Err(ApiError::new(ErrorCode::InvalidRequest, "skill is not a file"));
 	}
-	// Bounded read (security review P2): reject oversized files by
+	// Bounded read: reject oversized files by
 	// metadata length before materializing them into a String.
 	let metadata = fs::metadata(&canonical).map_err(|_| ApiError::internal("cannot read skill"))?;
 	if metadata.len() > MAX_SKILL_CONTENT_BYTES {

@@ -173,7 +173,7 @@ pub extern "system" fn Java_dev_aragent_agent_AgentNative_nativeDrainEvents<'loc
 			return EMPTY_EVENT_BATCH_JSON.to_string();
 		};
 		let batch = bridge.events();
-		// G4: raw envelope, no re-escape.
+		// Raw envelope, no re-escape.
 		event_batch_envelope_json(&batch.events, batch.has_more)
 	})
 }

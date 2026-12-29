@@ -278,7 +278,7 @@ impl SessionWriter for JsonlSessionWriter {
 		// but the journal line extracts large attachments to the CAS blob
 		// store and is truncate-bounded to MAX_EVENT_LINE_BYTES, so a
 		// session can never append a line its own reader would reject.
-		// Fast path (Wave 1): events that cannot need extraction skip
+		// Fast path: events that cannot need extraction skip
 		// the `serde_json::to_value` round-trip and serialize straight
 		// from the typed event — byte-identical under `preserve_order`
 		// (asserted in tests). Extraction/truncation keep the Value

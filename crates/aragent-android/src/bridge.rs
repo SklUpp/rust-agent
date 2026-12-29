@@ -47,11 +47,11 @@ pub const CONTROL_EVENT_RESERVE: usize = 64;
 /// Admission watermark for non-control events.
 const NORMAL_EVENT_LIMIT: usize = EVENT_CHANNEL_CAP - CONTROL_EVENT_RESERVE;
 
-/// Byte budget for the whole buffered queue (Wave 1, audit A1):
+/// Byte budget for the whole buffered queue:
 /// 4 MiB of encoded events worst-case in `:server` RAM regardless of
 /// payload sizes (previously a paused drain could hold ~960 × 256 KiB
 /// of ordinary tool payloads). Control/durable events share the same
-/// budget plus a reserve allowance (security review P1): they bypass
+/// budget plus a reserve allowance: they bypass
 /// the ordinary watermark but not the byte accounting, so a paused
 /// client cannot retain ~1024 × 256 KiB of durable payloads either.
 pub const EVENT_QUEUE_BYTE_BUDGET: usize = 4 * 1024 * 1024;
@@ -65,9 +65,9 @@ pub const CONTROL_BYTE_RESERVE: usize = 4 * 1024 * 1024;
 /// Interactive control + durable events that must not be crowded out
 /// by a backlog of ordinary (delta/tool-progress) events. Durable
 /// kinds mirror the Kotlin watermark set in `durableSeqOrNull`
-/// (Owner/Wave 1: a dropped `ToolResult`/`AssistantMessage` left the
-/// UI card stuck `running` until turn end; with reserve admission
-/// the only remaining drop path is the total count cap).
+/// (a dropped `ToolResult`/`AssistantMessage` left the UI card
+/// stuck `running` until turn end; with reserve admission the only
+/// remaining drop path is the total count cap).
 fn is_control_event(event: &AgentEvent) -> bool {
 	matches!(
 		event,
@@ -141,8 +141,8 @@ impl EventQueue {
 			if state.queue.len() >= limit {
 				return Admission::Full;
 			}
-			// Single-event parcel cap (audit A2 residual, plan re-review
-			// P2): an event whose parcel cost exceeds the binder-safe
+			// Single-event parcel cap: an event whose parcel cost
+			// exceeds the binder-safe
 			// cap must never enter the queue — the drain would return
 			// it alone and unsplit, and the Kotlin side would lose it
 			// to TransactionTooLarge after the pop. Admission::Full
@@ -152,8 +152,8 @@ impl EventQueue {
 			if cost > MAX_EVENT_PARCEL_BYTES {
 				return Admission::Full;
 			}
-			// Byte budget (Wave 1 A1 + security review P1): ordinary
-			// events stop at the budget; control/durable events get
+			// Byte budget: ordinary events stop at the budget;
+			// control/durable events get
 			// the same budget plus the reserve allowance, so a flood
 			// of large ToolResults cannot retain unbounded RAM while
 			// a delta flood still cannot starve them.
@@ -165,8 +165,8 @@ impl EventQueue {
 			if state.queued_bytes.saturating_add(cost) > byte_limit {
 				return Admission::Full;
 			}
-			// G4: retained as RawValue so the envelope embeds it
-			// verbatim; invalid JSON is refused like an oversized event.
+			// Retained as RawValue so the envelope embeds it verbatim;
+			// invalid JSON is refused like an oversized event.
 			let raw = match RawValue::from_string(encoded) {
 				Ok(raw) => raw,
 				Err(_) => return Admission::Full,
@@ -234,9 +234,9 @@ const OVERFLOW_DURABLE_SHIFT: u32 = 32;
 const OVERFLOW_COUNT_MASK: u64 = 0xffff_ffff;
 
 /// Packs (durable, total) drop counts into one atomic word so drain
-/// and producer observe a consistent pair (security review P2: two
-/// separate counters could lose or misattribute a durable drop in
-/// either swap order). High half = durable subset, low = total;
+/// and producer observe a consistent pair (two separate counters
+/// could lose or misattribute a durable drop in either swap order).
+/// High half = durable subset, low = total;
 /// counts saturate per half (32-bit overflow of a drop counter is
 /// unreachable in practice).
 fn overflow_add(word: &AtomicU64, durable: bool) {
@@ -306,8 +306,8 @@ impl EventSink for ChannelSink {
 		match self.queue.try_push(encode_event(&event), control) {
 			Admission::Admitted | Admission::Closed => {},
 			Admission::Full => {
-				// Packed single-word increment (security review P2):
-				// drain take and producer add observe one consistent
+				// Packed single-word increment: drain take and
+				// producer add observe one consistent
 				// (durable, total) pair in every interleaving.
 				overflow_add(&self.overflow, control);
 				if overflow_total(&self.overflow) == 1 {
@@ -356,18 +356,18 @@ fn overflow_marker(dropped: u64, durable_dropped: u64) -> String {
 }
 
 /// Maximum estimated Binder parcel bytes of one [`Bridge::events`] batch.
-/// Wave 1 G4: events embed in the envelope as raw JSON (no second escape
+/// Events embed in the envelope as raw JSON (no second escape
 /// pass), so the batch cap is accounted in plain UTF-16 bytes of the raw
 /// texts (`batch_event_cost`), not raw event `String::len`. Sized well
 /// under the ~1 MiB shared per-process Binder buffer, which concurrent
 /// `request()` calls also use.
 pub const MAX_EVENT_BATCH_PARCEL_BYTES: usize = 512 * 1024;
 
-/// Max plain UTF-16 bytes of one `request()` response (G5): oversized
+/// Max plain UTF-16 bytes of one `request()` response: oversized
 /// replies become a structured TooLarge error, not a Binder loss.
 pub(crate) const REQUEST_RESPONSE_CAP_BYTES: usize = 512 * 1024;
 
-/// At/under the G5 cap: unchanged. Over: structured TooLarge.
+/// At/under the cap: unchanged. Over: structured TooLarge.
 fn cap_request_response(id: &str, encoded: String) -> String {
 	if plain_utf16_cost(&encoded) <= REQUEST_RESPONSE_CAP_BYTES {
 		return encoded;
@@ -381,7 +381,7 @@ fn cap_request_response(id: &str, encoded: String) -> String {
 	.to_string()
 }
 
-/// Maximum parcel cost of ONE queued event (audit A2 residual):
+/// Maximum parcel cost of ONE queued event:
 /// events above this are refused at admission (counted as overflow
 /// drops, recovered via snapshot resync) instead of being returned
 /// alone by the drain and lost to TransactionTooLarge. 384 KiB
@@ -409,8 +409,8 @@ fn parcel_cost(event: &str) -> usize {
 		.saturating_add(4)
 }
 
-/// Plain UTF-16 cost of a raw event (G4): envelope embeds verbatim,
-/// so no second escape pass exists to double-count.
+/// Plain UTF-16 cost of a raw event: envelope embeds verbatim, so no
+/// second escape pass exists to double-count.
 fn plain_utf16_cost(text: &str) -> usize {
 	text.encode_utf16().count().saturating_mul(2)
 }
@@ -428,7 +428,7 @@ fn raw_event(encoded: String) -> Box<RawValue> {
 	RawValue::from_string(encoded).expect("internally serialized event is valid JSON")
 }
 
-/// Drain-batch wire envelope: raw event objects, no re-escape (G4).
+/// Drain-batch wire envelope: raw event objects, no re-escape.
 pub(crate) fn event_batch_envelope_json(events: &[Box<RawValue>], has_more: bool) -> String {
 	serde_json::json!({ "events": events, "hasMore": has_more }).to_string()
 }
@@ -497,7 +497,7 @@ impl EventDrain {
 	/// `try_push` every queued event fits the production batch cap alone.
 	fn drain_batch(&mut self) -> EventBatch {
 		let mut events = Vec::new();
-		// G4: plain UTF-16 batch accounting + envelope reserve.
+		// Plain UTF-16 batch accounting + envelope reserve.
 		let mut parcel_bytes = ENVELOPE_RESERVE_BYTES;
 		// Overflow marker: swap the drop counters exactly once per
 		// burst (drops landing after the swap form the next marker).
@@ -510,9 +510,9 @@ impl EventDrain {
 		// `overflow_pending` behind every queued real event.
 		let mut head_marker: Option<Box<RawValue>> = None;
 		if self.overflow_pending.is_none() {
-			// One packed take (security review P2): durable subset and
-			// total are read atomically, so no interleaving can lose
-			// or misattribute a durable drop.
+			// One packed take: durable subset and total are read
+			// atomically, so no interleaving can lose or
+			// misattribute a durable drop.
 			let (dropped, durable_dropped) = overflow_take(&self.overflow);
 			if dropped > 0 {
 				if durable_dropped > 0 {
@@ -574,12 +574,12 @@ mod ram_profile_tests {
 		assert_eq!(HostRamProfile::LOW.max_cached_workspaces, 2);
 		assert_eq!(HostRamProfile::HIGH.snapshot_cap_bytes, 24 * 1024 * 1024);
 		assert_eq!(HostRamProfile::HIGH.max_cached_workspaces, 4);
-		// Wave 2 A10: explicit thread budgets per tier.
+		// Explicit thread budgets per tier.
 		assert_eq!(HostRamProfile::LOW.worker_threads, 2);
 		assert_eq!(HostRamProfile::LOW.max_blocking_threads, 16);
 		assert_eq!(HostRamProfile::HIGH.worker_threads, 4);
 		assert_eq!(HostRamProfile::HIGH.max_blocking_threads, 32);
-		// Wave 2 A11: adaptive read-only concurrency window per tier.
+		// Adaptive read-only concurrency window per tier.
 		assert_eq!(HostRamProfile::LOW.read_only_window, 2);
 		assert_eq!(HostRamProfile::HIGH.read_only_window, 4);
 	}
@@ -599,7 +599,7 @@ mod wire_helper_tests {
 
 	#[test]
 	fn respond_text_returns_panic_response_on_panic() {
-		// Wave 3 W3-TESTS: the JNI panic guard returns the fallback
+		// The JNI panic guard returns the fallback
 		// response instead of unwinding, and passes values through.
 		use super::panic_guarded_text;
 
@@ -609,7 +609,7 @@ mod wire_helper_tests {
 
 	#[test]
 	fn request_returns_structured_too_large_for_oversized_reply() {
-		// Wave 1 G5: at the cap the reply passes through untouched;
+		// At the cap the reply passes through untouched;
 		// one UTF-16 unit over it becomes a structured TooLarge error
 		// (never a truncated JSON body, never a Binder-level loss).
 		use super::{REQUEST_RESPONSE_CAP_BYTES, cap_request_response};
@@ -690,7 +690,7 @@ mod event_batch_tests {
 
 	#[test]
 	fn drain_envelope_events_are_raw_objects() {
-		// G4: events embed verbatim; one parse recovers the values.
+		// Events embed verbatim; one parse recovers the values.
 		let event = r#"{"type":"assistant.delta","data":"a\"b\\c\nd"}"#;
 		let mut drain = drain_with(vec![event.to_string()], MAX_EVENT_BATCH_PARCEL_BYTES);
 		let batch = drain.drain_batch();
@@ -712,7 +712,7 @@ mod event_batch_tests {
 
 	#[test]
 	fn plain_utf16_batch_accounting_admits_quote_heavy_events() {
-		// G4: plain accounting fits quote-heavy events the old
+		// Plain accounting fits quote-heavy events the old
 		// escape-aware accounting would split.
 		let quote_heavy = format!("{{\"d\":\"{}\"}}", "\\\"".repeat(40));
 		let raw = raw_event(quote_heavy.clone());
@@ -730,7 +730,7 @@ mod event_batch_tests {
 
 	#[test]
 	fn oversized_event_refused_at_admission_without_accounting() {
-		// Audit A2 residual: a >384 KiB parcel must never enter the
+		// A >384 KiB parcel must never enter the
 		// queue (the drain would return it alone and Binder would
 		// drop it after the pop). Refusal = Admission::Full (overflow
 		// drop + resync) and must not touch queued_bytes accounting.
@@ -1014,9 +1014,9 @@ mod event_batch_tests {
 		drain.overflow_store(3, 0);
 		let batch = drain.drain_batch();
 		assert_eq!(batch.events.len(), 2);
-		// Wave 1: the swap runs before the backlog loop, so an ordinary
-		// marker lands first in the batch it is swapped in (it still
-		// trails the events already queued in earlier batches).
+		// The swap runs before the backlog loop, so an ordinary marker
+		// lands first in the batch it is swapped in (it still trails
+		// the events already queued in earlier batches).
 		assert!(
 			batch.events[0]
 				.get()
@@ -1044,10 +1044,10 @@ mod event_batch_tests {
 		let mut drain = drain_with(payloads, ENVELOPE_RESERVE_BYTES + 44);
 		drain.overflow_store(2, 0);
 
-		// Wave 1: the swap precedes the backlog loop, so the marker
-		// leads the first batch (its plain cost alone exceeds this
-		// cap, so it travels alone); queued events follow in order
-		// across the remaining batches.
+		// The swap precedes the backlog loop, so the marker leads the
+		// first batch (its plain cost alone exceeds this cap, so it
+		// travels alone); queued events follow in order across the
+		// remaining batches.
 		let first = drain.drain_batch();
 		assert_eq!(first.events.len(), 1, "marker travels alone under this cap");
 		assert!(
@@ -1137,8 +1137,8 @@ const HIGH_RAM_THRESHOLD_MB: u64 = 8 * 1024;
 const HIGH_RAM_SNAPSHOT_CAP_BYTES: usize = 24 * 1024 * 1024;
 const LOW_RAM_MAX_CACHED_WORKSPACES: usize = 2;
 const HIGH_RAM_MAX_CACHED_WORKSPACES: usize = 4;
-/// Wave 2 (audit A10): explicit thread budgets instead of Tokio
-/// defaults (worker = core count, blocking = 512). The engine runs
+/// Explicit thread budgets instead of Tokio defaults (worker =
+/// core count, blocking = 512). The engine runs
 /// at most JoinSet-wide tool concurrency (4 on HIGH by workspace
 /// window; turn loop itself is sequential per session), so 2/16
 /// (LOW) and 4/32 (HIGH) worker/blocking threads cover every
@@ -1147,7 +1147,7 @@ const LOW_WORKER_THREADS: usize = 2;
 const LOW_MAX_BLOCKING_THREADS: usize = 16;
 const HIGH_WORKER_THREADS: usize = 4;
 const HIGH_MAX_BLOCKING_THREADS: usize = 32;
-/// Wave 2 (audit A11): read-only tool concurrency window per tier.
+/// Read-only tool concurrency window per tier.
 const LOW_READ_ONLY_WINDOW: usize = 2;
 const HIGH_READ_ONLY_WINDOW: usize = 4;
 
@@ -1318,7 +1318,7 @@ impl Bridge {
 			},
 		};
 		let result = self.runtime.block_on(self.host.execute(&method, params));
-		// G5: structured TooLarge for oversized replies.
+		// Oversized replies become structured TooLarge errors.
 		cap_request_response(&id, encode_response(&id, result))
 	}
 
@@ -1330,7 +1330,7 @@ impl Bridge {
 	/// drain, one ephemeral `bridge.overflow` marker (carrying the
 	/// dropped count and the durable subset count, no `seq`) is
 	/// delivered: at the head of the batch when the burst dropped
-	/// durable/control events (Wave 1 immediate resync), otherwise at
+	/// durable/control events (immediate resync), otherwise at
 	/// the end of the drain that empties the queue. The consumer must
 	/// treat it as resync: reload the authoritative session snapshot
 	/// instead of trusting the live tail.

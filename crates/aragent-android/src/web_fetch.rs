@@ -80,7 +80,7 @@ fn ipv4_is_blocked(ip: Ipv4Addr) -> bool {
 		|| (a == 192 && b == 168)
 		|| a >= 224
 		// IETF special-purpose / documentation / benchmarking ranges
-		// (security review P2): never valid fetch targets, and
+		// Never valid fetch targets, and
 		// 198.18.0.0/15 is TUN fake-IP space on Android.
 		|| (a == 192 && b == 0 && c == 0)
 		|| (a == 192 && b == 0 && c == 2)
@@ -134,7 +134,7 @@ fn ipv6_is_blocked(ip: Ipv6Addr) -> bool {
 			return true;
 		}
 	}
-	// Local-use NAT64 `64:ff9b:1::/48` (security review P2): block
+	// Local-use NAT64 `64:ff9b:1::/48`: block
 	// when the embedded IPv4 (segments[6..8]) is blocked.
 	if segments[0] == 0x64 && segments[1] == 0xff9b && segments[2] == 1 {
 		let v4 = std::net::Ipv4Addr::new(

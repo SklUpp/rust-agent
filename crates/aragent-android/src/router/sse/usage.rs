@@ -202,7 +202,7 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 	// synthesize inclusive prompts) — closes the hypothetical at ~6 lines.
 	// Hit may live only in prompt_tokens_details.cached_tokens
 	// (top-level stripped variant) — include it so shape F is
-	// detected there too (pass-2 tokens audit residual).
+	// detected there too (pass-2 tokens accounting).
 	let exclusive_prompt = match (prompt_tokens, hit_any, deepseek_miss) {
 		(Some(prompt), Some(hit), Some(miss)) => {
 			prompt == miss && hit > 0 && prompt != hit.saturating_add(miss)

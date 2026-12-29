@@ -83,7 +83,7 @@ object DiagnosticsExporter {
             DiagLog.flush()
             DiagLog.clearFlightRecorder()
             val logsDir = File(context.applicationContext.filesDir, "logs")
-            // Block 1 G7: crashes/ and router/logs/ also cleared; Rust
+            // crashes/ and router/logs/ also cleared; Rust
             // writer reopens a missing current path on next write.
             listOf("current", "archive", "exports", "crashes", "router/logs").forEach { sub ->
                 val dir = File(logsDir, sub)
