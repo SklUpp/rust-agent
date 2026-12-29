@@ -680,7 +680,7 @@ mod tests {
 			&registry,
 			"read",
 			&args,
-			&crate::ports::ToolLimits::new(1024, 4096),
+			crate::ports::ToolLimits::new(1024, 4096),
 		)
 		.expect("custom registry prepares read");
 		assert!(matches!(prepared.parsed(), ParsedArgs::Read { .. }));

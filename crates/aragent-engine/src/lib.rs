@@ -48,5 +48,5 @@ pub use hooks::{
 	MutatorHook, ObserverHook, StreamRule, StreamRuleMatch, ToolGateEvent, ToolResultEvent,
 	TurnEndEvent, TurnStartEvent,
 };
-pub use policy::{PolicyAction, PolicyConfig, ToolPolicy};
+pub use policy::{PolicyAction, PolicyConfig, ToolPolicy, call_subjects};
 pub use ports::*;
