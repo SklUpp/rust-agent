@@ -32,8 +32,18 @@ pub fn outline_code(code: &str, path: &str) -> Option<String> {
 		if is_declaration_node(language, node.kind()) {
 			let start = node_start_line(node) as usize;
 			let end = node_content_end_line(node) as usize;
-			if let Some(signature) = signature_at(&lines, start.saturating_sub(1)) {
-				entries.push(format!("[lines {start}-{end}] {signature}"));
+			// Decorated declarations start their AST node on the
+			// annotation row; skip annotation lines so the signature
+			// and range begin at the declaration line itself.
+			let mut sig = start;
+			while lines.get(sig - 1).is_some_and(|l| {
+				let t = l.trim();
+				t.starts_with('@') || t.starts_with("#[")
+			}) {
+				sig += 1;
+			}
+			if let Some(signature) = signature_at(&lines, sig.saturating_sub(1)) {
+				entries.push(format!("[lines {sig}-{end}] {signature}"));
 			}
 		}
 		let mut cursor = node.walk();

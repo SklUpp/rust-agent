@@ -2319,6 +2319,23 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn outline_decorated_kotlin_declarations_skip_annotations() {
+		let source = "@Composable\nfun Greeting(name: String) {\n    \
+		              Text(name)\n}\n\n@Override\nfun describe(): String { return name }\n";
+		let ctx = test_ctx(&[("screen.kt", source)]);
+		let execution = ReadTool
+			.execute(&ctx, json!({"path": "screen.kt:outline"}))
+			.await
+			.expect("outline");
+		assert!(execution.ok, "{:?}", execution.error);
+		let content = execution.content.expect("content");
+		assert!(content.contains("[lines 2-4] fun Greeting(name: String) {"), "{content}");
+		assert!(content.contains("[lines 7-7] fun describe(): String { return name }"), "{content}");
+		assert!(!content.contains("@Composable"), "{content}");
+		assert!(!content.contains("@Override"), "{content}");
+	}
+
+	#[tokio::test]
 	async fn outline_go_func_declarations() {
 		let source = "func short() int {\n    return 1\n}\n\nfunc long(a int) int {\n    x := a + \
 		              1\n    y := a + 2\n    z := x + y\n    w := z + 1\n    return w\n}\n";
