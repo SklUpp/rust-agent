@@ -970,14 +970,25 @@ internal fun headerPartsPresentation(
             }
         }
         "read" -> {
-            val files = readTargets.size.takeIf { it > 0 }
-                ?: (args?.get("files") as? JsonValue.Arr)?.items?.size
-                ?: (args?.get("paths") as? JsonValue.Arr)?.items?.size
-            val count = files ?: if (collapsedInput.isNotBlank() || targetLine.isNotBlank()) 1 else 0
+            val argTargets = (args?.get("files") as? JsonValue.Arr)
+                ?: (args?.get("paths") as? JsonValue.Arr)
+            val names = readTargets.ifEmpty {
+                argTargets?.items
+                    ?.mapNotNull { (it as? JsonValue.Str)?.value?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                    .orEmpty()
+            }
+            val count = readTargets.size.takeIf { it > 0 }
+                ?: argTargets?.items?.size?.takeIf { it > 0 }
+                ?: if (collapsedInput.isNotBlank() || targetLine.isNotBlank()) 1 else 0
             when {
-                count > 1 -> HeaderParts(displayName, listOf("[doc] $count"), " ", listOf(HeaderTokenKind.Meta))
+                count > 1 -> namedTokens(
+                    listOfNotNull(
+                        blank(names.joinToString(", "))?.let { HeaderToken(it, HeaderTokenKind.Value) },
+                        HeaderToken(count.toString(), HeaderTokenKind.Meta),
+                    ),
+                )
                 count == 1 -> {
-                    val target = blank(readTargets.firstOrNull())
+                    val target = blank(names.firstOrNull())
                         ?: blank(collapsedInput)
                         ?: blank(targetLine.substringBefore("; "))
                     namedTokens(
@@ -1041,6 +1052,30 @@ internal fun headerPartsPresentation(
                 head.map { HeaderToken(it, HeaderTokenKind.Value) } + listOfNotNull(
                     countText?.let { HeaderToken(it, HeaderTokenKind.Meta) },
                     skipped?.let { HeaderToken(grepSkippedLabel(it), HeaderTokenKind.Meta) },
+                ),
+            )
+        }
+        "find" -> {
+            val query = blank(verbatimStringArg(args, "query")) ?: blank(collapsedInput)
+            val noMatches = outputText.contains("No matches", ignoreCase = true)
+            val outputCount = splitVerbatimLines(outputText).count {
+                it.isNotBlank() && !it.trimStart().startsWith("No matches", ignoreCase = true)
+            }
+            val count = detailsRoot?.longFieldOf(
+                "count", "matches", "match_count", "matchCount", "totalMatches", "total_matches",
+            )?.toInt()?.takeIf { it >= 0 } ?: outputCount
+            val truncated = detailsRoot?.anyBoolFieldOf(
+                "truncated", "limitReached", "limit_reached", "outputTruncated", "output_truncated",
+            ) == true
+            val showCount = count > 0 || noMatches
+            namedTokens(
+                listOfNotNull(
+                    query?.let { HeaderToken(it, HeaderTokenKind.Value) },
+                    if (showCount) {
+                        HeaderToken("$count${if (truncated) "+" else ""}", HeaderTokenKind.Meta)
+                    } else {
+                        null
+                    },
                 ),
             )
         }
@@ -1403,6 +1438,9 @@ private fun collapsedInputLine(
         "read", "write", "glob", "grep", "ast_grep" -> toolTargetSummary(toolName, args)
             ?: partialStringField(tool.argsPreview, *pathKeys, "pattern", "pat", "query")
             ?: partialStringField(tool.args, *pathKeys, "pattern", "pat", "query")
+        "find" -> verbatimStringArg(args, "query")
+            ?: partialStringField(tool.args, "query")
+            ?: partialStringField(tool.argsPreview, "query")
         "git" -> verbatimStringArg(args, "op")
             ?: partialStringField(tool.args, "op")
             ?: partialStringField(tool.argsPreview, "op")
@@ -1426,6 +1464,7 @@ internal fun toolTargetSummary(toolName: String, args: Map<String, JsonValue>?):
         "ast_edit" -> verbatimStringArg(args, "path", "file_path", "file", "filename")
             ?: verbatimStringArg(args, "pat", "pattern", "query")
         "glob" -> verbatimStringArg(args, "pattern")
+        "find" -> verbatimStringArg(args, "query")
         "grep" -> {
             val pattern = verbatimStringArg(args, "pattern") ?: return null
             val path = verbatimStringArg(args, "path")?.takeIf { it.isNotBlank() }

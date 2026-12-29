@@ -1116,10 +1116,11 @@ class ToolPresentationTest {
             "read",
             parseToolJsonObject("""{"notes":["a","b"],"warnings":["w"]}"""),
         )
-        assertEquals(1, read.badgeCount)
-        assertEquals(listOf("w"), read.lines)
+        assertEquals(0, read.badgeCount)
+        assertEquals(listOf("a", "b", "w"), read.lines)
         val readNotesOnly = buildToolWarnings("read", parseToolJsonObject("""{"notes":["a","b"]}"""))
         assertEquals(0, readNotesOnly.badgeCount)
+        assertEquals(listOf("a", "b"), readNotesOnly.lines)
 
         val glob = buildToolWarnings("glob", parseToolJsonObject("""{"count":200,"limit":200}"""))
         assertTrue(glob.isTruncated)
@@ -1933,13 +1934,20 @@ class ToolPresentationTest {
         assertEquals(listOf("src/Foo.kt"), edit.headerSegments)
         assertEquals(" ", edit.headerFirstJoiner)
         assertEquals("Edit src/Foo.kt +1/-1", edit.header)
-        // read single: path only (no NL meta, package 4); multi: [doc] N
+        // read single: path only (no NL meta, package 4); multi: names in
+        // slot 2 (Value), count in slot 3 (Meta), no [doc] literal.
         val read1 = presentation("read", """{"path":"src/Foo.kt"}""", output = "content")
         assertEquals("Read", read1.headerName)
         assertEquals(listOf("src/Foo.kt"), read1.headerSegments)
         assertEquals("Read src/Foo.kt", read1.header)
         val read2 = presentation("read", """{"files":["a.kt","b.kt"]}""", output = "content")
-        assertEquals(listOf("[doc] 2"), read2.headerSegments)
+        assertEquals(listOf("a.kt, b.kt", "2"), read2.headerSegments)
+        assertEquals(
+            listOf(HeaderTokenKind.Value, HeaderTokenKind.Meta),
+            read2.headerTokens.map { it.kind },
+        )
+        assertEquals("Read a.kt, b.kt 2", read2.header)
+        assertFalse(read2.header.contains("[doc]"))
         // glob: target in slot 2, count in slot 3
         val glob = presentation("glob", """{"pattern":"*.kt","path":"src"}""", output = "a.kt\nb.kt\n")
         assertEquals("Glob", glob.headerName)
@@ -1981,6 +1989,48 @@ class ToolPresentationTest {
         )
         assertEquals("Todo", todo.headerName)
         assertEquals(emptyList<String>(), todo.headerSegments)
+    }
+
+    @Test
+    fun findHeaderUsesQueryAndCountNotLimit() {
+        val p = presentation(
+            "find",
+            """{"query":"needle","limit":20}""",
+            output = "src/a.kt:1: needle",
+            detailsJson = """{"count":7,"truncated":false}""",
+        )
+        assertEquals("Find", p.headerName)
+        assertEquals(listOf("needle", "7"), p.headerSegments)
+        assertEquals(
+            listOf(HeaderTokenKind.Value, HeaderTokenKind.Meta),
+            p.headerTokens.map { it.kind },
+        )
+        assertEquals("Find needle 7", p.header)
+        assertEquals("needle", p.collapsedInput)
+        assertFalse(p.header.contains("limit"))
+        val truncated = presentation(
+            "find",
+            """{"query":"needle","limit":20}""",
+            output = "src/a.kt:1: needle",
+            detailsJson = """{"count":20,"truncated":true}""",
+        )
+        assertEquals(listOf("needle", "20+"), truncated.headerSegments)
+    }
+
+    @Test
+    fun findHeaderFallsBackToNonBlankOutputLines() {
+        val p = presentation(
+            "find",
+            """{"query":"needle"}""",
+            output = "src/a.kt:1: needle\nsrc/b.kt:2: needle\n",
+        )
+        assertEquals(listOf("needle", "2"), p.headerSegments)
+        val none = presentation(
+            "find",
+            """{"query":"needle"}""",
+            output = "No matches for 'needle'",
+        )
+        assertEquals(listOf("needle", "0"), none.headerSegments)
     }
 
     @Test

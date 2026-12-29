@@ -54,7 +54,13 @@ class ToolDetailsProjectionTest {
             ),
         )
         assertEquals(listOf("tmp.txt:130-150", "missing.txt"), p.readTargets)
-        assertEquals("Read [doc] 2", p.header)
+        assertEquals(listOf("tmp.txt:130-150, missing.txt", "2"), p.headerSegments)
+        assertEquals(
+            listOf(HeaderTokenKind.Value, HeaderTokenKind.Meta),
+            p.headerTokens.map { it.kind },
+        )
+        assertEquals("Read tmp.txt:130-150, missing.txt 2", p.header)
+        assertEquals(false, p.header.contains("[doc]"))
     }
 
     @Test
