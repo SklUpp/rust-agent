@@ -255,7 +255,8 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 	//    read — detected by counted fields inside input_tokens_details
 	//    (shape D carries top-level cache counters, never details;
 	//    an empty boilerplate details object must not flip shape D).
-	//  F exclusive {prompt:M, hit:H, miss:M} -> (M, H); unchanged.
+	//  F exclusive {prompt:M, hit:H, miss:M} -> (M, H); an explicit
+	//    cache write folds into input when a gateway sends one.
 	//  G miss-only {prompt:P, miss:M} -> (P-H, H) (write inside prompt).
 	let responses_details_present = usage
 		.get("input_tokens_details")
@@ -267,7 +268,9 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 		});
 	let subtract_read = |value: u64| value.saturating_sub(cache_read_tokens.unwrap_or(0));
 	let input_tokens = match prompt_tokens {
-		Some(prompt) if exclusive_prompt => Some(prompt),
+		Some(prompt) if exclusive_prompt => {
+			Some(prompt.saturating_add(cache_write_amount.unwrap_or(0)))
+		},
 		// Inclusive OpenAI/Gemini/DeepSeek prompts already contain the
 		// cache write, so subtract only the read; write stays in input.
 		Some(prompt) => Some(subtract_read(prompt)),
