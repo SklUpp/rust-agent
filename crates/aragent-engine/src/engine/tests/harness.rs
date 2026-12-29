@@ -10,18 +10,30 @@ pub(super) struct MemoryWriter {
 	pub(super) seq:    u64,
 }
 
+impl MemoryWriter {
+	fn append_stamped(&mut self, seq: u64, ts: u64, kind: EventKind) -> Result<JournalEvent> {
+		self.seq = seq;
+		let event = JournalEvent { seq, event_id: unique_id("ev"), ts, kind };
+		self.events.lock().expect("events").push(event.clone());
+		Ok(event)
+	}
+}
+
 #[async_trait::async_trait]
 impl SessionWriter for MemoryWriter {
 	async fn append(&mut self, kind: EventKind) -> Result<JournalEvent> {
-		self.seq += 1;
-		let event = JournalEvent {
-			seq: self.seq,
-			event_id: unique_id("ev"),
-			ts: crate::domain::now_ms(),
-			kind,
-		};
-		self.events.lock().expect("events").push(event.clone());
-		Ok(event)
+		let seq = self.seq + 1;
+		let ts = crate::domain::now_ms();
+		self.append_stamped(seq, ts, kind)
+	}
+
+	async fn append_prepared(
+		&mut self,
+		prepare: Box<dyn FnOnce(u64, u64) -> EventKind + Send>,
+	) -> Result<JournalEvent> {
+		let seq = self.seq + 1;
+		let ts = crate::domain::now_ms();
+		self.append_stamped(seq, ts, prepare(seq, ts))
 	}
 
 	async fn flush(&mut self) -> Result<()> {

@@ -264,16 +264,11 @@ impl JsonlSessionWriter {
 			},
 		}
 	}
-}
 
-#[async_trait]
-impl SessionWriter for JsonlSessionWriter {
-	async fn append(&mut self, kind: EventKind) -> Result<JournalEvent> {
+	async fn append_event(&mut self, event: JournalEvent) -> Result<JournalEvent> {
 		if let Some(reason) = &self.poisoned {
 			return Err(ApiError::internal(format!("session journal writer is poisoned: {reason}")));
 		}
-		let event =
-			JournalEvent { seq: self.next_seq, event_id: unique_id("ev"), ts: now_ms(), kind };
 		// Persistence intercept: the returned event keeps inline payloads,
 		// but the journal line extracts large attachments to the CAS blob
 		// store and is truncate-bounded to MAX_EVENT_LINE_BYTES, so a
@@ -353,6 +348,25 @@ impl SessionWriter for JsonlSessionWriter {
 		self.meta.apply(&event.kind, event.ts);
 		self.meta.journal_len = self.size;
 		Ok(event)
+	}
+}
+
+#[async_trait]
+impl SessionWriter for JsonlSessionWriter {
+	async fn append(&mut self, kind: EventKind) -> Result<JournalEvent> {
+		let event =
+			JournalEvent { seq: self.next_seq, event_id: unique_id("ev"), ts: now_ms(), kind };
+		self.append_event(event).await
+	}
+
+	async fn append_prepared(
+		&mut self,
+		prepare: Box<dyn FnOnce(u64, u64) -> EventKind + Send>,
+	) -> Result<JournalEvent> {
+		let seq = self.next_seq;
+		let ts = now_ms();
+		let event = JournalEvent { seq, event_id: unique_id("ev"), ts, kind: prepare(seq, ts) };
+		self.append_event(event).await
 	}
 
 	async fn flush(&mut self) -> Result<()> {
@@ -809,6 +823,13 @@ pub(crate) struct ReadOnlyWriter {
 #[async_trait]
 impl SessionWriter for ReadOnlyWriter {
 	async fn append(&mut self, _kind: EventKind) -> Result<JournalEvent> {
+		Err(ApiError::new(ErrorCode::Corrupt, "session journal is corrupt; session is read-only"))
+	}
+
+	async fn append_prepared(
+		&mut self,
+		_prepare: Box<dyn FnOnce(u64, u64) -> EventKind + Send>,
+	) -> Result<JournalEvent> {
 		Err(ApiError::new(ErrorCode::Corrupt, "session journal is corrupt; session is read-only"))
 	}
 

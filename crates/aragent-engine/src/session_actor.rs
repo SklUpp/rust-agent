@@ -49,7 +49,6 @@ pub(crate) struct TurnAccumulator {
 	turn_id:     String,
 	started_at:  u64,
 	seq_start:   u64,
-	seq_end:     Option<u64>,
 	usage:       Option<ModelUsage>,
 	tool_calls:  u64,
 	tool_errors: u64,
@@ -62,7 +61,6 @@ impl TurnAccumulator {
 			turn_id,
 			started_at,
 			seq_start,
-			seq_end: None,
 			usage: None,
 			tool_calls: 0,
 			tool_errors: 0,
@@ -72,13 +70,9 @@ impl TurnAccumulator {
 
 	pub(crate) fn record_event(&mut self, event: &JournalEvent) {
 		match &event.kind {
-			EventKind::UserMessage { turn_id, .. } if turn_id.as_str() == self.turn_id.as_str() => {
-				self.seq_end = Some(event.seq);
-			},
 			EventKind::AssistantMessage { turn_id, data }
 				if turn_id.as_str() == self.turn_id.as_str() =>
 			{
-				self.seq_end = Some(event.seq);
 				if let Some(usage) = &data.usage {
 					add_usage(&mut self.usage, usage);
 				}
@@ -90,15 +84,9 @@ impl TurnAccumulator {
 					.saturating_add(u64::try_from(data.tool_calls.len()).unwrap_or(u64::MAX));
 			},
 			EventKind::ToolResult { turn_id, data } if turn_id.as_str() == self.turn_id.as_str() => {
-				self.seq_end = Some(event.seq);
 				if !data.ok {
 					self.tool_errors = self.tool_errors.saturating_add(1);
 				}
-			},
-			EventKind::TtsrInjection { turn_id, injection, .. }
-				if turn_id.as_str() == self.turn_id.as_str() && !injection.is_empty() =>
-			{
-				self.seq_end = Some(event.seq);
 			},
 			EventKind::ContextCompacted { usage: Some(usage), model, .. } => {
 				// Folds attribute compaction usage to the latest turn; live,
@@ -112,7 +100,15 @@ impl TurnAccumulator {
 		}
 	}
 
-	pub(crate) fn into_summary(self, status: TurnStatus, finished_at: u64) -> TurnSummary {
+	/// Stamps the rollup with the closing `TurnFinished` event's position:
+	/// folds count that event as part of the turn, so `seq_end` and
+	/// `finished_at` come from the same journal stamp.
+	pub(crate) fn into_summary(
+		self,
+		status: TurnStatus,
+		seq_end: u64,
+		finished_at: u64,
+	) -> TurnSummary {
 		TurnSummary {
 			turn_id:     self.turn_id,
 			started_at:  self.started_at,
@@ -125,7 +121,7 @@ impl TurnAccumulator {
 			.to_string(),
 			usage:       self.usage,
 			seq_start:   self.seq_start,
-			seq_end:     self.seq_end,
+			seq_end:     Some(seq_end),
 			tool_calls:  self.tool_calls,
 			tool_errors: self.tool_errors,
 			model:       self.model,
@@ -1158,6 +1154,24 @@ impl SessionActor {
 		context_usage: Option<ModelUsage>,
 	) -> Result<JournalEvent> {
 		let event = self.writer.append(kind).await?;
+		self.after_append(event, context_usage).await
+	}
+
+	/// Journals an event whose payload depends on the exact journal
+	/// position `(seq, ts)` the writer stamps on it.
+	async fn append_prepared_event(
+		&mut self,
+		prepare: Box<dyn FnOnce(u64, u64) -> EventKind + Send>,
+	) -> Result<JournalEvent> {
+		let event = self.writer.append_prepared(prepare).await?;
+		self.after_append(event, None).await
+	}
+
+	async fn after_append(
+		&mut self,
+		event: JournalEvent,
+		context_usage: Option<ModelUsage>,
+	) -> Result<JournalEvent> {
 		self.apply_history(&event);
 		if matches!(&event.kind, EventKind::ContextCompacted { .. }) {
 			// Compaction is a Dynamic-band boundary: refresh only the
@@ -1350,16 +1364,6 @@ impl SessionActor {
 		self.current_step_index = 0;
 	}
 
-	/// Consumes the turn rollup for `TurnFinishedData.summary`.
-	fn finish_turn_accounting(&mut self, turn_id: &str, status: TurnStatus) -> TurnSummary {
-		let finished_at = now_ms();
-		let accounting = match self.turn_accounting.take() {
-			Some(accounting) if accounting.turn_id.as_str() == turn_id => accounting,
-			_ => TurnAccumulator::new(turn_id.to_string(), 0, finished_at),
-		};
-		accounting.into_summary(status, finished_at)
-	}
-
 	pub(crate) async fn finish_turn(
 		&mut self,
 		turn_id: &str,
@@ -1387,12 +1391,27 @@ impl SessionActor {
 			stop_reason = %stop_reason,
 			has_error = error.is_some(),
 		);
-		let summary = self.finish_turn_accounting(turn_id, status);
+		let accounting = self
+			.turn_accounting
+			.take()
+			.filter(|accounting| accounting.turn_id.as_str() == turn_id);
+		let turn_id = turn_id.to_string();
 		self
-			.append_event(EventKind::TurnFinished {
-				turn_id: turn_id.to_string(),
-				data:    TurnFinishedData { status, error, reason, summary: Some(summary) },
-			})
+			.append_prepared_event(Box::new(move |seq: u64, ts: u64| {
+				let accounting = match accounting {
+					Some(accounting) => accounting,
+					None => TurnAccumulator::new(turn_id.clone(), seq, ts),
+				};
+				EventKind::TurnFinished {
+					turn_id,
+					data: TurnFinishedData {
+						status,
+						error,
+						reason,
+						summary: Some(accounting.into_summary(status, seq, ts)),
+					},
+				}
+			}))
 			.await
 			.map(|_| ())
 	}

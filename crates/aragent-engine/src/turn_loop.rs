@@ -1623,7 +1623,7 @@ mod tests {
 			};
 			accounting.record_event(&event);
 		}
-		let summary = accounting.into_summary(TurnStatus::Completed, 2000);
+		let summary = accounting.into_summary(TurnStatus::Completed, 3, 2000);
 		assert_eq!(summary.turn_id, "t-1");
 		assert_eq!(summary.status, "completed");
 		assert_eq!(summary.started_at, 1000);

@@ -131,6 +131,15 @@ pub trait SessionWriter: Send {
 	/// the last critical-kind sync or [`flush`](SessionWriter::flush)
 	/// may be lost. `flush` forces all prior appends to stable storage.
 	async fn append(&mut self, kind: EventKind) -> Result<JournalEvent>;
+	/// Append one event whose payload is built from the exact journal
+	/// position `(seq, ts)` the writer stamps on it. Self-referential
+	/// payloads (e.g. `TurnFinishedData.summary`'s `seq_end` and
+	/// `finished_at`) must use this so the embedded rollup matches what
+	/// folding the journal produces.
+	async fn append_prepared(
+		&mut self,
+		prepare: Box<dyn FnOnce(u64, u64) -> EventKind + Send>,
+	) -> Result<JournalEvent>;
 	/// Sync all previously appended events to stable storage.
 	async fn flush(&mut self) -> Result<()>;
 	/// Truncate the journal in place, dropping the user message at `seq`

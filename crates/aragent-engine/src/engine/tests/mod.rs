@@ -1519,6 +1519,67 @@ async fn tool_turn_step_index_and_summary_are_exact() {
 }
 
 #[tokio::test]
+async fn turn_finished_summary_matches_fold_open_session() {
+	let usage = |input: u64, output: u64, read: u64| {
+		Some(ModelUsage {
+			input_tokens: Some(input),
+			output_tokens: Some(output),
+			cache_read_tokens: Some(read),
+			cache_write_tokens: None,
+			reasoning_tokens: None,
+			..ModelUsage::default()
+		})
+	};
+	let model = Arc::new(ScriptedModel::with_script(vec![]));
+	model.responses.lock().expect("responses").extend([
+		ModelResponse {
+			text:          String::new(),
+			tool_calls:    vec![ToolCall {
+				id:        "c1".to_string(),
+				name:      "bash".to_string(),
+				arguments: json!({"command": "echo hi"}),
+			}],
+			reasoning:     String::new(),
+			usage:         usage(10, 3, 2),
+			finish_reason: Some("tool_calls".to_string()),
+		},
+		scripted_response("done", usage(20, 7, 5)),
+	]);
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let (host, store, session_id) = scripted_session(model, Arc::clone(&sink_events)).await;
+	scripted_prompt(&host, &session_id).await;
+	wait_for_completed(&sink_events, 1).await;
+
+	let events = stored_events(&store, &session_id);
+	let (finished_event, finished) = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => Some((event, data)),
+			_ => None,
+		})
+		.expect("turn finished event");
+	let live = finished.summary.as_ref().expect("embedded turn summary");
+	assert_eq!(
+		live.seq_end,
+		Some(finished_event.seq),
+		"seq_end includes the closing TurnFinished event, like the fold"
+	);
+	assert_eq!(
+		live.finished_at,
+		Some(finished_event.ts),
+		"finished_at shares the TurnFinished event stamp"
+	);
+	let folded = crate::ports::turn_summaries(&events);
+	assert_eq!(folded.len(), 1);
+	assert_eq!(
+		serde_json::to_value(live).expect("live summary json"),
+		serde_json::to_value(&folded[0]).expect("folded summary json"),
+		"live TurnFinished.summary must equal the folded turn summary"
+	);
+	host.shutdown().await;
+}
+
+#[tokio::test]
 async fn roster_latch_reuses_arc_until_model_changes() {
 	let mut actor = test_actor(&[]);
 	let first = actor.build_model_request("m1", &[], None, None);
