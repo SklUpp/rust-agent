@@ -9,8 +9,8 @@ use std::{
 
 use aragent_engine::{
 	AgentEvent, ApiError, AppHost, ApprovalPort, AskPort, EngineConfig, EventSink, FileSearch,
-	MemoryPort, ModelGateway, Policy, Result, SessionLog, Shell, WebFetchPort, WebSearchPort,
-	Workspace, now_ms,
+	MAX_STAGED_ATTACHMENT_BYTES, MemoryPort, ModelGateway, Policy, Result, SessionLog, Shell,
+	WebFetchPort, WebSearchPort, Workspace, encode_base64, now_ms,
 	protocol::{encode_error, encode_event, encode_response, parse_command, parse_id_only},
 };
 use serde_json::value::RawValue;
@@ -587,7 +587,57 @@ mod ram_profile_tests {
 
 #[cfg(test)]
 mod wire_helper_tests {
-	use super::{EMPTY_EVENT_BATCH_JSON, error_json, ok_json, protocol_error_json};
+	use super::{
+		EMPTY_EVENT_BATCH_JSON, error_json, materialize_staged_attachments, ok_json,
+		protocol_error_json,
+	};
+
+	fn staging_dir(label: &str) -> std::path::PathBuf {
+		let dir = std::env::temp_dir().join(format!(
+			"omp-staged-{label}-{}-{}",
+			std::process::id(),
+			std::time::SystemTime::now()
+				.duration_since(std::time::UNIX_EPOCH)
+				.map(|d| d.as_nanos())
+				.unwrap_or(0)
+		));
+		std::fs::create_dir_all(&dir).expect("staging dir");
+		dir
+	}
+
+	#[test]
+	fn materialize_fills_base64_and_reports_files() {
+		let dir = staging_dir("ok");
+		std::fs::write(dir.join("att-1.png"), b"hello").expect("staged bytes");
+		let mut params = serde_json::json!({
+			"attachments": [
+				{"kind": "image", "mime": "image/png", "staged_path": "att-1.png"},
+				{"kind": "file", "mime": "text/plain", "data_base64": "aGk="}
+			]
+		});
+		let done = materialize_staged_attachments(&dir, &mut params).expect("materialize");
+		assert_eq!(done, vec!["att-1.png".to_string()]);
+		assert_eq!(params["attachments"][0]["data_base64"], "aGVsbG8=");
+		assert_eq!(params["attachments"][1]["data_base64"], "aGk=", "inline untouched");
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn materialize_rejects_escape_and_missing() {
+		let dir = staging_dir("bad");
+		let outside = dir.parent().expect("parent").join("omp-staged-outside.bin");
+		std::fs::write(&outside, b"x").expect("outside file");
+		let mut escape = serde_json::json!({
+			"attachments": [{"kind": "image", "mime": "image/png", "staged_path": "../omp-staged-outside.bin"}]
+		});
+		assert!(materialize_staged_attachments(&dir, &mut escape).is_err(), "escape rejected");
+		let mut missing = serde_json::json!({
+			"attachments": [{"kind": "image", "mime": "image/png", "staged_path": "nope.png"}]
+		});
+		assert!(materialize_staged_attachments(&dir, &mut missing).is_err(), "missing rejected");
+		let _ = std::fs::remove_file(&outside);
+		let _ = std::fs::remove_dir_all(&dir);
+	}
 
 	// Characterization (fresh review): these pure helpers back the
 	// whole JNI response surface; pin exact shapes so Kotlin parsers
@@ -1191,11 +1241,72 @@ impl HostRamProfile {
 
 /// Testable host boundary with no Android dependencies.
 pub struct Bridge {
-	runtime:  tokio::runtime::Runtime,
-	host:     Arc<AppHost>,
-	approval: Arc<ApprovalQueue>,
-	ask:      Arc<AskQueue>,
-	events:   Mutex<EventDrain>,
+	runtime:     tokio::runtime::Runtime,
+	host:        Arc<AppHost>,
+	approval:    Arc<ApprovalQueue>,
+	ask:         Arc<AskQueue>,
+	events:      Mutex<EventDrain>,
+	staging_dir: PathBuf,
+}
+
+/// Resolves `staged_path` attachments in a `turn.prompt` params value:
+/// reads each contained staging file (canonical path must stay under
+/// the canonical staging root, size-capped) and fills `data_base64`.
+/// Returns the staged file names materialized, for deletion after the
+/// prompt is accepted (the journal then persists the inline bytes).
+fn materialize_staged_attachments(
+	staging_dir: &Path,
+	params: &mut serde_json::Value,
+) -> std::result::Result<Vec<String>, String> {
+	let Some(attachments) = params
+		.get_mut("attachments")
+		.and_then(|value| value.as_array_mut())
+	else {
+		return Ok(Vec::new());
+	};
+	if attachments
+		.iter()
+		.all(|att| att.get("staged_path").is_none())
+	{
+		return Ok(Vec::new());
+	}
+	let root = std::fs::canonicalize(staging_dir)
+		.map_err(|_| "attachment staging directory unavailable".to_string())?;
+	let mut done = Vec::new();
+	for att in attachments.iter_mut() {
+		let Some(staged) = att
+			.get("staged_path")
+			.and_then(|value| value.as_str())
+			.map(str::to_owned)
+		else {
+			continue;
+		};
+		let already = att
+			.get("data_base64")
+			.and_then(|value| value.as_str())
+			.is_some_and(|data| !data.is_empty());
+		if already {
+			continue;
+		}
+		let candidate = staging_dir.join(&staged);
+		let canonical = std::fs::canonicalize(&candidate)
+			.map_err(|_| format!("staged attachment not found: {staged}"))?;
+		if !canonical.starts_with(&root) || !canonical.is_file() {
+			return Err(format!("staged attachment escapes staging directory: {staged}"));
+		}
+		let meta = std::fs::metadata(&canonical)
+			.map_err(|_| format!("staged attachment unreadable: {staged}"))?;
+		if meta.len() > MAX_STAGED_ATTACHMENT_BYTES as u64 {
+			return Err(format!(
+				"staged attachment exceeds {MAX_STAGED_ATTACHMENT_BYTES}-byte limit: {staged}"
+			));
+		}
+		let bytes = std::fs::read(&canonical)
+			.map_err(|_| format!("staged attachment unreadable: {staged}"))?;
+		att["data_base64"] = serde_json::Value::String(encode_base64(&bytes));
+		done.push(staged);
+	}
+	Ok(done)
 }
 
 impl Bridge {
@@ -1215,6 +1326,20 @@ impl Bridge {
 		let overflow = dropped.clone();
 		let sink: Arc<dyn EventSink> =
 			Arc::new(ChannelSink { queue: Arc::clone(&queue), overflow: dropped.clone() });
+		// Attachment staging dir: sibling of the sessions dir under the
+		// host config root the Kotlin runtime owns. Swept at startup —
+		// staged files only ever reference in-flight prompts of the
+		// previous process.
+		let staging_dir = PathBuf::from(&sessions_dir)
+			.parent()
+			.map(|parent| parent.join("staging"))
+			.unwrap_or_else(|| PathBuf::from(&sessions_dir).join("staging"));
+		let _ = std::fs::create_dir_all(&staging_dir);
+		if let Ok(entries) = std::fs::read_dir(&staging_dir) {
+			for entry in entries.flatten() {
+				let _ = std::fs::remove_file(entry.path());
+			}
+		}
 		let search_store = Arc::new(JsonlSessionStore::new(PathBuf::from(&sessions_dir))?);
 		let store: Arc<dyn SessionLog> = search_store.clone();
 		// User-level context files resolve from the host support dir: the
@@ -1305,12 +1430,13 @@ impl Bridge {
 				overflow: overflow.clone(),
 				overflow_pending: None,
 			}),
+			staging_dir,
 		})
 	}
 
 	/// Executes one protocol command frame and returns one response frame.
 	pub fn request(&self, raw: &str) -> String {
-		let (id, method, params) = match parse_command(raw) {
+		let (id, method, mut params) = match parse_command(raw) {
 			Ok(command) => (command.id, command.method, command.params),
 			Err((id, error)) => {
 				let id = if id.is_empty() {
@@ -1321,7 +1447,24 @@ impl Bridge {
 				return encode_error(&id, error);
 			},
 		};
+		// Staged attachments materialize host-side before the engine
+		// validates/journals (their bytes never cross a Binder parcel);
+		// staging files are deleted once the prompt is accepted.
+		let mut staged_files: Vec<String> = Vec::new();
+		if method == "turn.prompt" {
+			match materialize_staged_attachments(&self.staging_dir, &mut params) {
+				Ok(files) => staged_files = files,
+				Err(message) => {
+					return encode_error(&id, ApiError::invalid_request(message));
+				},
+			}
+		}
 		let result = self.runtime.block_on(self.host.execute(&method, params));
+		if result.is_ok() {
+			for name in &staged_files {
+				let _ = std::fs::remove_file(self.staging_dir.join(name));
+			}
+		}
 		// Oversized replies become structured TooLarge errors.
 		cap_request_response(&id, encode_response(&id, result))
 	}
