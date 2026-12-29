@@ -237,7 +237,7 @@ ast-grep-core = { version = "0.39", default-features = false, features = ["tree-
 async-trait = "0.1"
 base64 = "0.23"
 brush-core = { path = "crates/vendor/brush-core" }
-brush-parser = "0.3"
+brush-parser = "0.4.0"
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
 dashmap = "6.1"

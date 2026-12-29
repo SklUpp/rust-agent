@@ -36,7 +36,7 @@ use std::{
 };
 
 use brush_parser::{
-	Parser, ParserOptions, SourceInfo,
+	Parser, ParserOptions,
 	ast::{
 		AndOr, Command, CommandPrefixOrSuffixItem, CompoundCommand, CompoundList, IoFileRedirectKind,
 		IoFileRedirectTarget, IoRedirect, Pipeline, Program, SimpleCommand, Word,
@@ -616,7 +616,14 @@ impl Inspection {
 					}
 				}
 			},
-			Command::ExtendedTest(test) => self.collect_text(&test.expr.to_string()),
+			Command::ExtendedTest(test, redirects) => {
+				self.collect_text(&test.expr.to_string());
+				if let Some(redirects) = redirects {
+					for redirect in &redirects.0 {
+						self.walk_redirect(redirect);
+					}
+				}
+			},
 		}
 	}
 
@@ -678,6 +685,12 @@ impl Inspection {
 			},
 			CompoundCommand::Arithmetic(expression) => {
 				self.collect_text(&expression.to_string());
+			},
+			CompoundCommand::Coprocess(coprocess) => {
+				if let Some(name) = &coprocess.name {
+					self.collect_word(name);
+				}
+				self.walk_command(&coprocess.body);
 			},
 		}
 	}
@@ -883,8 +896,7 @@ fn redirect_target_decision(target: &str) -> Option<(PolicyDecision, &'static st
 
 fn parse_program(command: &str) -> Option<Program> {
 	let options = ParserOptions::default();
-	let source_info = SourceInfo::default();
-	let mut parser = Parser::new(std::io::Cursor::new(command.as_bytes()), &options, &source_info);
+	let mut parser = Parser::new(std::io::Cursor::new(command.as_bytes()), &options);
 	parser.parse_program().ok()
 }
 
