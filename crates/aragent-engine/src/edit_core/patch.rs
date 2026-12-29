@@ -901,42 +901,93 @@ pub(crate) fn apply_hunks(text: &DecodedText, hunks: &[Hunk], path: &str) -> Res
 				cursor = found + 1;
 			}
 		}
-		let old_sequence: Vec<String> = hunk
-			.lines
-			.iter()
-			.filter_map(|line| match line {
-				HunkLine::Context(text) | HunkLine::Remove(text) => Some(text.clone()),
-				HunkLine::Add(_) => None,
-			})
-			.collect();
-		let new_pattern: Vec<String> = hunk
-			.lines
-			.iter()
-			.filter_map(|line| match line {
-				HunkLine::Context(text) | HunkLine::Add(text) => Some(text.clone()),
-				HunkLine::Remove(_) => None,
-			})
-			.collect();
-		let found = if old_sequence.is_empty() {
-			if hunk.change_context.is_some() || hunk.old_start_line.or(hunk.new_start_line).is_some() {
+		let mut old_sequence: Vec<String> = Vec::new();
+		let mut new_pattern: Vec<String> = Vec::new();
+		let mut context_pairs: Vec<(usize, usize)> = Vec::new();
+		for line in &hunk.lines {
+			match line {
+				HunkLine::Context(text) => {
+					context_pairs.push((old_sequence.len(), new_pattern.len()));
+					old_sequence.push(text.clone());
+					new_pattern.push(text.clone());
+				},
+				HunkLine::Remove(text) => old_sequence.push(text.clone()),
+				HunkLine::Add(text) => new_pattern.push(text.clone()),
+			}
+		}
+		let (pattern_len, new_len, found) = if old_sequence.is_empty() {
+			let found = if hunk.change_context.is_some()
+				|| hunk.old_start_line.or(hunk.new_start_line).is_some()
+			{
 				cursor
 			} else {
 				lines_snapshot.len()
-			}
+			};
+			(0, new_pattern.len(), found)
 		} else {
-			seek_apply_patch_sequence(&lines_snapshot, &old_sequence, cursor, hunk.end_of_file)
-				.ok_or_else(|| {
-					ApiError::conflict(format!(
-						"{path}: hunk {} does not match (expected near: {})",
-						hunk_index + 1,
-						snippet(old_sequence.first().map_or("", String::as_str))
-					))
-				})?
+			let mut pattern_len = old_sequence.len();
+			let mut new_len = new_pattern.len();
+			let found = match seek_apply_patch_sequence(
+				&lines_snapshot,
+				&old_sequence,
+				cursor,
+				hunk.end_of_file,
+			) {
+				Some(found) => Some(found),
+				// A trailing empty pattern line stands for the
+				// final newline of the region; file lines carry
+				// their terminators separately, so retry without
+				// it (upstream codex `compute_replacements`).
+				None if old_sequence.last().is_some_and(String::is_empty) => {
+					pattern_len -= 1;
+					if new_pattern.last().is_some_and(String::is_empty) {
+						new_len -= 1;
+					}
+					seek_apply_patch_sequence(
+						&lines_snapshot,
+						&old_sequence[..pattern_len],
+						cursor,
+						hunk.end_of_file,
+					)
+				},
+				None => None,
+			};
+			let found = found.ok_or_else(|| {
+				ApiError::conflict(format!(
+					"{path}: hunk {} does not match (expected near: {})",
+					hunk_index + 1,
+					snippet(old_sequence.first().map_or("", String::as_str))
+				))
+			})?;
+			(pattern_len, new_len, found)
 		};
-		let actual = &lines_snapshot[found..found + old_sequence.len()];
-		let new_sequence = adjust_lines_indentation(&old_sequence, actual, &new_pattern);
-		let new_len = new_sequence.len();
-		result.splice_lines(found, old_sequence.len(), new_sequence);
+		let actual = &lines_snapshot[found..found + pattern_len];
+		let aligned =
+			adjust_lines_indentation(&old_sequence[..pattern_len], actual, &new_pattern[..new_len]);
+		// Identity split (upstream codex `compute_replacements`):
+		// keep context lines untouched, rewriting only the -/+
+		// segments between them so their bytes and endings
+		// survive verbatim.
+		let mut segments: Vec<(usize, usize, usize, usize)> = Vec::new();
+		let mut old_start = 0usize;
+		let mut new_start = 0usize;
+		for &(old_context, new_context) in &context_pairs {
+			if old_context >= pattern_len || new_context >= new_len {
+				break;
+			}
+			if old_start != old_context || new_start != new_context {
+				segments.push((old_start, old_context - old_start, new_start, new_context - new_start));
+			}
+			old_start = old_context + 1;
+			new_start = new_context + 1;
+		}
+		if old_start != pattern_len || new_start != new_len {
+			segments.push((old_start, pattern_len - old_start, new_start, new_len - new_start));
+		}
+		for &(old_start, old_len, new_start, new_len) in segments.iter().rev() {
+			let replacement = aligned[new_start..new_start + new_len].to_vec();
+			result.splice_lines(found + old_start, old_len, replacement);
+		}
 		cursor = found + new_len;
 	}
 	Ok(result)
@@ -1410,6 +1461,75 @@ mod tests {
 		let out =
 			apply_hunks(&decoded("def f():\n    return 1\n"), &hunks, "f.txt").expect("applies");
 		assert_eq!(out.encode(), "def f():\n    return 2\n");
+	}
+
+	#[test]
+	fn context_lines_keep_original_bytes_and_endings() {
+		// Identity split: context lines stay verbatim (indent,
+		// trailing whitespace, EOL) even when the hunk matched
+		// through a trim rank and the replaced line changed.
+		let text = decoded("  alpha \r\n  beta\n  gamma\t\r\n");
+		let hunks = vec![hunk(
+			vec![
+				HunkLine::Context("  alpha".to_string()),
+				HunkLine::Remove("  beta".to_string()),
+				HunkLine::Add("  beta2".to_string()),
+				HunkLine::Context("  gamma".to_string()),
+			],
+			false,
+			None,
+		)];
+		let out = apply_hunks(&text, &hunks, "f.txt").expect("applies");
+		assert_eq!(out.encode(), "  alpha \r\n  beta2\n  gamma\t\r\n");
+	}
+
+	#[test]
+	fn context_line_ending_survives_insertion_before_it() {
+		let text = decoded("a\r\nb\nc\r\n");
+		let hunks = vec![hunk(
+			vec![
+				HunkLine::Context("a".to_string()),
+				HunkLine::Add("z".to_string()),
+				HunkLine::Context("b".to_string()),
+				HunkLine::Context("c".to_string()),
+			],
+			false,
+			None,
+		)];
+		let out = apply_hunks(&text, &hunks, "f.txt").expect("applies");
+		assert_eq!(out.encode(), "a\r\nz\nb\nc\r\n");
+	}
+
+	#[test]
+	fn trailing_empty_pattern_line_retries_at_eof() {
+		let ops = parse_patch(concat!(
+			"*** Begin Patch\n",
+			"*** Update File: f.txt\n",
+			"@@\n",
+			" keep\n",
+			"-old\n",
+			"+new\n",
+			" \n",
+			"*** End Patch",
+		))
+		.expect("parses");
+		let PatchOp::Update { hunks, .. } = &ops[0] else {
+			panic!("expected Update");
+		};
+		let out = apply_hunks(&decoded("keep\nold\n"), hunks, "f.txt").expect("retries at EOF");
+		assert_eq!(out.encode(), "keep\nnew\n");
+		let trailing_removed = vec![hunk(
+			vec![
+				HunkLine::Remove("old".to_string()),
+				HunkLine::Remove(String::new()),
+				HunkLine::Add("new".to_string()),
+			],
+			false,
+			None,
+		)];
+		let out = apply_hunks(&decoded("old\n"), &trailing_removed, "f.txt")
+			.expect("retries without trailing empty remove");
+		assert_eq!(out.encode(), "new\n");
 	}
 
 	#[test]
