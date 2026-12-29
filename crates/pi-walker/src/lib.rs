@@ -4964,4 +4964,70 @@ mod tests {
 			"FollowLinks::Never should not traverse a symlink root, got: {paths:?}"
 		);
 	}
+
+	// Wave 2 W2-TEST characterization for the bounded ranked selection
+	// (collect_with_rank_and_limit): pins limit==0, mtime-desc order with
+	// path tie-break, and limited_entries accounting before W2-A9
+	// replaces collect-then-partition with a bounded heap.
+	fn ranked_outcome(root: &Path, rank: WalkRank, limit: usize) -> (Vec<String>, usize, usize) {
+		let outcome = WalkRequest::from_options(root, test_options())
+			.filter(WalkFilter::files_only())
+			.collect_ranked(rank, limit)
+			.expect("ranked collect should succeed");
+		let paths = outcome
+			.entries
+			.into_iter()
+			.map(|entry| entry.path)
+			.collect();
+		(paths, outcome.stats.limited_entries, outcome.stats.scanned_entries)
+	}
+
+	fn write_with_mtime(root: &Path, name: &str, secs_since_epoch: u64) {
+		let path = root.join(name);
+		fs::write(&path, "x").expect("test file should be written");
+		let file = fs::OpenOptions::new()
+			.write(true)
+			.open(&path)
+			.expect("open for mtime");
+		file
+			.set_modified(UNIX_EPOCH + Duration::from_secs(secs_since_epoch))
+			.expect("set mtime");
+	}
+
+	#[test]
+	fn ranked_limit_zero_returns_empty_and_counts_limited() {
+		let tree = temp_tree("ranked-limit-zero");
+		for name in ["a.txt", "b.txt", "c.txt"] {
+			write_with_mtime(tree.path(), name, 1_700_000_000);
+		}
+		let (paths, limited, scanned) = ranked_outcome(tree.path(), WalkRank::MtimeDescPathAsc, 0);
+		assert!(paths.is_empty(), "limit 0 must yield no entries, got {paths:?}");
+		assert_eq!(limited, 3, "every scanned entry counts as limited at bound 0");
+		assert_eq!(scanned, 3);
+	}
+
+	#[test]
+	fn ranked_mtime_desc_path_asc_top_n_and_tie_break() {
+		let tree = temp_tree("ranked-mtime-topn");
+		write_with_mtime(tree.path(), "b.txt", 1_700_000_300);
+		write_with_mtime(tree.path(), "a.txt", 1_700_000_300);
+		write_with_mtime(tree.path(), "c.txt", 1_700_000_100);
+		let (top2, limited, _) = ranked_outcome(tree.path(), WalkRank::MtimeDescPathAsc, 2);
+		assert_eq!(top2, vec!["a.txt", "b.txt"], "equal mtime must tie-break by path asc");
+		assert_eq!(limited, 1);
+		let (all, limited_all, _) = ranked_outcome(tree.path(), WalkRank::MtimeDescPathAsc, 10);
+		assert_eq!(all, vec!["a.txt", "b.txt", "c.txt"]);
+		assert_eq!(limited_all, 0);
+	}
+
+	#[test]
+	fn ranked_path_asc_limit() {
+		let tree = temp_tree("ranked-path-asc");
+		for name in ["z.txt", "a.txt", "m.txt"] {
+			write_with_mtime(tree.path(), name, 1_700_000_000);
+		}
+		let (paths, limited, _) = ranked_outcome(tree.path(), WalkRank::PathAsc, 2);
+		assert_eq!(paths, vec!["a.txt", "m.txt"]);
+		assert_eq!(limited, 1);
+	}
 }

@@ -433,6 +433,42 @@ mod tests {
 		let _ = fs::remove_dir_all(&dir);
 	}
 
+	#[test]
+	fn evict_to_budget_evicts_aged_unreferenced_oldest_first() {
+		// Wave 2 W2-TEST characterization: aged unreferenced blobs are
+		// evicted oldest-first until the total fits the budget;
+		// referenced blobs and blobs inside the grace window survive.
+		use std::time::{Duration, SystemTime};
+
+		let dir = temp_root("aragent-blob-evict");
+		let store = BlobStore::new(dir.join("blobs")).expect("blob store");
+		let now = SystemTime::now();
+		let put_aged = |byte: u8, age: Duration| {
+			let sha = store.put(&vec![byte; 100]).expect("put");
+			let file = fs::OpenOptions::new()
+				.write(true)
+				.open(store.blob_path(&sha))
+				.expect("open blob");
+			file.set_modified(now - age).expect("set mtime");
+			sha
+		};
+		let aged1 = put_aged(1, Duration::from_secs(7200));
+		let aged2 = put_aged(2, Duration::from_secs(3600));
+		let aged_referenced = put_aged(3, Duration::from_secs(7200));
+		let young = store.put(&vec![4u8; 100]).expect("put young");
+		let referenced: std::collections::HashSet<String> =
+			[aged_referenced.clone()].into_iter().collect();
+
+		// Total is 400 B; budget 250 B forces both aged unreferenced out.
+		let deleted = store.evict_to_budget(&referenced, 250).expect("evict");
+		assert_eq!(deleted, 2, "both aged unreferenced blobs must be evicted");
+		assert!(!store.exists(&aged1), "oldest aged blob must be evicted");
+		assert!(!store.exists(&aged2), "second aged blob must be evicted");
+		assert!(store.exists(&aged_referenced), "referenced blob must survive");
+		assert!(store.exists(&young), "young blob inside grace must survive");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
 	#[cfg(unix)]
 	#[test]
 	fn put_lands_blob_with_private_file_mode() {

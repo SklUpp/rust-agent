@@ -694,6 +694,27 @@ mod clone_validation_tests {
 		assert!(!temp.path().join("nested").exists());
 	}
 
+	#[test]
+	fn hardened_args_adds_no_optional_locks_only_for_reads() {
+		// Wave 2 W2-TEST audit pin: the async CLI runner serves only
+		// write/network operations (push/fetch/clone) which must NOT get
+		// the flag, while the sync read path (run_sync) hardcodes
+		// read_only=true. GIT_OPTIONAL_LOCKS=0 is set env-side for all.
+		let read = hardened_args(&["status".to_owned()], true);
+		assert!(read.contains(&"--no-optional-locks".to_owned()), "read args: {read:?}");
+		let write = hardened_args(&["push".to_owned()], false);
+		assert!(!write.contains(&"--no-optional-locks".to_owned()), "write args: {write:?}");
+		let deduped = hardened_args(&["--no-optional-locks".to_owned(), "status".to_owned()], true);
+		assert_eq!(
+			deduped
+				.iter()
+				.filter(|arg| *arg == "--no-optional-locks")
+				.count(),
+			1,
+			"flag must not duplicate: {deduped:?}"
+		);
+	}
+
 	#[tokio::test]
 	async fn run_requires_a_resolved_git_bin() {
 		let err = run(Path::new("."), &["status".to_owned()], &RunOptions::default())
