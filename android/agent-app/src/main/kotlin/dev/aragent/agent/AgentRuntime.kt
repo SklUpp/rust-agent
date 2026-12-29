@@ -73,8 +73,12 @@ interface AgentRuntime {
      *  `prompt`/`readonly`); `"yolo"` when unset. */
     suspend fun permissionMode(): String = "yolo"
 
-    /** Persists [mode] and applies it to the live engine policy. */
-    suspend fun setPermissionMode(mode: String) = Unit
+    /**
+     * Applies [mode] to the live engine policy and persists it
+     * only after the engine acknowledges `policy.set`; false when
+     * the push was not acknowledged (disconnected/failed).
+     */
+    suspend fun setPermissionMode(mode: String): Boolean = true
 
     /** Persisted custom (free-form) thinking level, or null. */
     suspend fun customThinkingLevel(): String? = null

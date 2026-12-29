@@ -49,6 +49,7 @@ pub use hooks::{
 	TurnEndEvent, TurnStartEvent,
 };
 pub use policy::{
-	CallSubject, PolicyAction, PolicyConfig, ToolPolicy, call_subjects, hooks_dir_write,
+	CallSubject, PermissionMode, PolicyAction, PolicyConfig, ToolPolicy, call_subjects,
+	hooks_dir_write,
 };
 pub use ports::*;

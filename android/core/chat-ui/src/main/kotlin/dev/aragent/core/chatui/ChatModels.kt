@@ -146,6 +146,44 @@ fun ChatModelOption.effectiveThinkingLevels(): List<String> = when {
     else -> emptyList()
 }
 
+/** Maximum length of a custom thinking level (mirrors the engine
+ *  `turn.prompt` validation bound). */
+const val MAX_CUSTOM_THINKING_LEVEL_CHARS = 64
+
+/**
+ * Normalizes a free-form thinking level: trimmed, or null when
+ * blank, longer than [MAX_CUSTOM_THINKING_LEVEL_CHARS], or
+ * containing control characters (the engine rejects all three).
+ */
+fun normalizeCustomThinkingLevel(level: String?): String? {
+    val value = level?.trim()?.takeIf { it.isNotEmpty() }
+    val valid = value != null &&
+        value.length <= MAX_CUSTOM_THINKING_LEVEL_CHARS &&
+        value.none { it.isISOControl() }
+    return if (valid) value else null
+}
+
+/**
+ * Single current-level resolution shared by status bar, model
+ * picker and ViewModel: a valid declared selection wins, then a
+ * valid custom level (kept only while declared or while the model
+ * declares no ladder), then the ladder's first entry. Invalid
+ * custom values never surface.
+ */
+fun resolveCurrentThinkingLevel(
+    thinkingLevel: String?,
+    customThinkingLevel: String?,
+    levels: List<String>,
+): String? {
+    val selected = thinkingLevel?.trim()?.takeIf { it.isNotEmpty() }
+    val custom = normalizeCustomThinkingLevel(customThinkingLevel)
+    return when {
+        selected != null && selected in levels -> selected
+        custom != null && (custom in levels || levels.isEmpty()) -> custom
+        else -> levels.firstOrNull()
+    }
+}
+
 /** Logic-only benign-skip signal (digest failure counts, ask-body
  *  suppression): presentation treats every error — benign skips
  *  included — as a failure (red border, error body). */

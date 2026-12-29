@@ -15,8 +15,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -108,6 +111,7 @@ fun ChatStatusBar(
     session: String,
     permissionMode: String = "yolo",
     thinkingLevel: String? = null,
+    customThinkingLevel: String? = null,
     thinkingLevels: List<String> = emptyList(),
     onPermissionModeChange: ((String) -> Unit)? = null,
     onThinkingLevelChange: ((String) -> Unit)? = null,
@@ -230,7 +234,11 @@ fun ChatStatusBar(
         Box(modifier = Modifier.weight(1f))
         StatusModeSegment(
             permissionMode = permissionMode,
-            thinkingLevel = thinkingLevel,
+            thinkingLevel = resolveCurrentThinkingLevel(
+                thinkingLevel,
+                customThinkingLevel,
+                thinkingLevels,
+            ),
             thinkingLevels = thinkingLevels,
             onPermissionModeChange = onPermissionModeChange,
             onThinkingLevelChange = onThinkingLevelChange,
@@ -300,7 +308,7 @@ private fun StatusModeSegment(
                 softWrap = false,
             )
         }
-        val level = thinkingLevel?.takeIf { it.isNotBlank() }
+        val level = normalizeCustomThinkingLevel(thinkingLevel)
         if ((permissionMode.isNotBlank() || onPermissionModeChange != null) && level != null) {
             Text(
                 text = ":",
@@ -311,7 +319,7 @@ private fun StatusModeSegment(
         }
         if (level != null) {
             var showCustom by remember { mutableStateOf(false) }
-            if (onThinkingLevelChange != null && thinkingLevels.isNotEmpty()) {
+            if (onThinkingLevelChange != null) {
                 Box {
                     Text(
                         text = level,
@@ -334,7 +342,7 @@ private fun StatusModeSegment(
                             )
                         }
                         DropdownMenuItem(
-                            text = { Text(text = "custom…", style = modeStyle) },
+                            text = { Text(text = stringResource(R.string.thinking_custom_entry), style = modeStyle) },
                             onClick = {
                                 showThinkingMenu = false
                                 showCustom = true
@@ -365,40 +373,48 @@ private fun StatusModeSegment(
     }
 }
 
-/** Free-form thinking level entry (forwarded verbatim to the
- *  router as `reasoning_effort`); trimmed, empty submission is a
- *  no-op handled by the caller. */
+/**
+ * Shared free-form thinking level dialog: localized labels, an
+ * always-reachable clear action (blank submit also clears), input
+ * normalized via [normalizeCustomThinkingLevel] so values the
+ * engine would reject never reach the caller as valid submits.
+ */
 @Composable
 @Suppress("FunctionNaming")
-private fun CustomThinkingDialog(
+fun CustomThinkingDialog(
     initial: String,
     onDismiss: () -> Unit,
-    onSubmit: (String) -> Unit,
+    onSubmit: (String?) -> Unit,
 ) {
     var value by remember { mutableStateOf(initial) }
-    androidx.compose.material3.AlertDialog(
+    AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
-            androidx.compose.material3.TextButton(
-                onClick = {
-                    val trimmed = value.trim()
-                    if (trimmed.isNotEmpty()) onSubmit(trimmed) else onDismiss()
-                },
+            TextButton(
+                onClick = { onSubmit(normalizeCustomThinkingLevel(value)) },
             ) {
-                Text(text = "OK", style = MaterialTheme.typography.labelMedium)
+                Text(text = stringResource(R.string.action_ok), style = MaterialTheme.typography.labelMedium)
             }
         },
         dismissButton = {
-            androidx.compose.material3.TextButton(onClick = onDismiss) {
-                Text(text = "Cancel", style = MaterialTheme.typography.labelMedium)
+            Row {
+                TextButton(onClick = { onSubmit(null) }) {
+                    Text(
+                        text = stringResource(R.string.thinking_custom_clear),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(text = stringResource(R.string.action_cancel), style = MaterialTheme.typography.labelMedium)
+                }
             }
         },
         text = {
-            androidx.compose.material3.OutlinedTextField(
+            OutlinedTextField(
                 value = value,
                 onValueChange = { value = it },
                 singleLine = true,
-                label = { Text(text = "custom thinking level") },
+                label = { Text(text = stringResource(R.string.thinking_custom_label)) },
             )
         },
     )

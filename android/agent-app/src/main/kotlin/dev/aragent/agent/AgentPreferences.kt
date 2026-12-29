@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import dev.aragent.core.chatui.normalizeCustomThinkingLevel
 import dev.aragent.core.diagnostics.DiagLog
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -202,9 +203,9 @@ internal class AgentPreferences(
      *  the router as `reasoning_effort`); null when unset. */
     suspend fun customThinkingLevel(): String? =
         try {
-            lastSessionStore.data.first()[KEY_CUSTOM_THINKING]
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
+            normalizeCustomThinkingLevel(
+                lastSessionStore.data.first()[KEY_CUSTOM_THINKING],
+            )
         } catch (error: CancellationException) {
             throw error
         } catch (error: IOException) {
@@ -221,11 +222,11 @@ internal class AgentPreferences(
     suspend fun setCustomThinkingLevel(level: String?) {
         try {
             lastSessionStore.edit { preferences ->
-                val trimmed = level?.trim().orEmpty()
-                if (trimmed.isEmpty()) {
+                val normalized = normalizeCustomThinkingLevel(level)
+                if (normalized.isNullOrEmpty()) {
                     preferences.remove(KEY_CUSTOM_THINKING)
                 } else {
-                    preferences[KEY_CUSTOM_THINKING] = trimmed
+                    preferences[KEY_CUSTOM_THINKING] = normalized
                 }
             }
         } catch (error: CancellationException) {

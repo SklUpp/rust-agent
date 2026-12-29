@@ -518,10 +518,12 @@ private fun ModelPickerRow(
             trailing = {
             if (selected) {
                 val levels = model.effectiveThinkingLevels()
-                val currentLevel = thinkingLevel?.takeIf { it.isNotBlank() }
-                    ?: customThinkingLevel?.takeIf { it.isNotBlank() }
-                    ?: levels.firstOrNull()
-                if (onThinkingLevelChange != null && levels.isNotEmpty()) {
+                val currentLevel = resolveCurrentThinkingLevel(
+                    thinkingLevel,
+                    customThinkingLevel,
+                    levels,
+                )
+                if (onThinkingLevelChange != null) {
                     var showLevels by remember { mutableStateOf(false) }
                     var showCustom by remember { mutableStateOf(false) }
                     Box {
@@ -556,7 +558,7 @@ private fun ModelPickerRow(
                             androidx.compose.material3.DropdownMenuItem(
                                 text = {
                                     androidx.compose.material3.Text(
-                                        text = "custom…",
+                                        text = stringResource(R.string.thinking_custom_entry),
                                         style = MaterialTheme.typography.labelMedium,
                                     )
                                 },
@@ -568,32 +570,12 @@ private fun ModelPickerRow(
                         }
                     }
                     if (showCustom) {
-                        var customValue by remember { mutableStateOf(currentLevel.orEmpty()) }
-                        androidx.compose.material3.AlertDialog(
-                            onDismissRequest = { showCustom = false },
-                            confirmButton = {
-                                androidx.compose.material3.TextButton(
-                                    onClick = {
-                                        val trimmed = customValue.trim()
-                                        showCustom = false
-                                        if (trimmed.isNotEmpty()) onThinkingLevelChange(trimmed)
-                                    },
-                                ) {
-                                    androidx.compose.material3.Text(text = "OK")
-                                }
-                            },
-                            dismissButton = {
-                                androidx.compose.material3.TextButton(onClick = { showCustom = false }) {
-                                    androidx.compose.material3.Text(text = "Cancel")
-                                }
-                            },
-                            text = {
-                                androidx.compose.material3.OutlinedTextField(
-                                    value = customValue,
-                                    onValueChange = { customValue = it },
-                                    singleLine = true,
-                                    label = { androidx.compose.material3.Text(text = "custom thinking level") },
-                                )
+                        CustomThinkingDialog(
+                            initial = currentLevel.orEmpty(),
+                            onDismiss = { showCustom = false },
+                            onSubmit = { value ->
+                                showCustom = false
+                                onThinkingLevelChange(value)
                             },
                         )
                     }

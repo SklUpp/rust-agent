@@ -12,6 +12,8 @@ import dev.aragent.core.chatui.ChatModelCost
 import dev.aragent.core.chatui.ChatModelOption
 import dev.aragent.core.chatui.atToken
 import dev.aragent.core.chatui.effectiveThinkingLevels
+import dev.aragent.core.chatui.normalizeCustomThinkingLevel
+import dev.aragent.core.chatui.resolveCurrentThinkingLevel
 import dev.aragent.core.chatui.ChatStatusKind
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ToolRun
@@ -754,7 +756,11 @@ class AgentChatViewModel(
             }
             val levels = option?.effectiveThinkingLevels().orEmpty()
             val custom = resolveCustomThinkingLevel(state.customThinkingLevel, levels)
-            val level = state.thinkingLevel?.takeIf { it in levels } ?: custom ?: levels.firstOrNull()
+            val level = resolveCurrentThinkingLevel(
+                state.thinkingLevel,
+                custom,
+                levels,
+            )
             state.copy(model = selected, thinkingLevel = level, customThinkingLevel = custom)
         }
         // Persist the reset so a mismatched custom level never
@@ -777,7 +783,7 @@ class AgentChatViewModel(
      * null (provider default) — never forwarded blindly.
      */
     private fun resolveCustomThinkingLevel(custom: String?, levels: List<String>): String? {
-        val value = custom?.trim()?.takeIf { it.isNotEmpty() }
+        val value = normalizeCustomThinkingLevel(custom)
         return when {
             value == null -> null
             value in levels || levels.isEmpty() -> value
@@ -787,34 +793,78 @@ class AgentChatViewModel(
     }
 
     fun selectThinkingLevel(level: String?) {
-        val normalized = level?.trim()?.takeIf { it.isNotEmpty() }
+        val requested = level?.trim()?.takeIf { it.isNotEmpty() }
         val levels = currentModelLevels(_state.value)
-        // A value outside the current model's extracted ladder is
-        // the custom entry: persist it so it survives restarts.
-        // Blank/cleared input resets the custom slot.
-        if (normalized == null) {
+        // Blank/cleared input resets the custom slot. Invalid
+        // (over-long / control-char) input also resets instead of
+        // persisting a value the engine would reject on every send.
+        // Selecting a declared level clears the stale custom slot.
+        val cleared = when {
+            requested == null -> null
+            normalizeCustomThinkingLevel(requested) == null -> null
+            requested in levels -> null
+            else -> requested
+        }
+        if (cleared == null && requested != null &&
+            normalizeCustomThinkingLevel(requested) == null
+        ) {
             _state.update { state ->
                 state.copy(
-                    thinkingLevel = if ("high" in levels) "high" else null,
+                    thinkingLevel = resolveCurrentThinkingLevel(
+                        state.thinkingLevel,
+                        null,
+                        levels,
+                    ),
                     customThinkingLevel = null,
                 )
             }
             viewModelScope.launch { runtime.setCustomThinkingLevel(null) }
             return
         }
-        _state.update { it.copy(thinkingLevel = normalized) }
-        if (normalized !in levels) {
-            _state.update { it.copy(customThinkingLevel = normalized) }
-            viewModelScope.launch { runtime.setCustomThinkingLevel(normalized) }
+        if (requested == null) {
+            _state.update { state ->
+                state.copy(
+                    thinkingLevel = if ("high" in levels) "high" else levels.firstOrNull(),
+                    customThinkingLevel = null,
+                )
+            }
+            viewModelScope.launch { runtime.setCustomThinkingLevel(null) }
+            return
+        }
+        _state.update { state ->
+            state.copy(
+                thinkingLevel = requested,
+                customThinkingLevel = cleared,
+            )
+        }
+        if (requested in levels) {
+            viewModelScope.launch { runtime.setCustomThinkingLevel(null) }
+        } else {
+            viewModelScope.launch { runtime.setCustomThinkingLevel(cleared) }
         }
     }
 
-    /** Applies a permission mode: updates state, persists, and
-     *  pushes the preset to the live engine policy (`policy.set`).
-     *  Unknown modes normalize to `yolo` host-side. */
+    /**
+     * Applies a permission mode only after the engine acknowledges
+     * `policy.set`: state and persistence stay on the previous mode
+     * when the push fails, and the failure surfaces as `error`.
+     * Unknown modes normalize to `yolo` host-side.
+     */
     fun selectPermissionMode(mode: String) {
-        _state.update { it.copy(permissionMode = mode) }
-        viewModelScope.launch { runtime.setPermissionMode(mode) }
+        val previous = _state.value.permissionMode
+        viewModelScope.launch {
+            val applied = runtime.setPermissionMode(mode)
+            if (applied) {
+                _state.update { it.copy(permissionMode = mode) }
+            } else {
+                _state.update {
+                    it.copy(
+                        permissionMode = previous,
+                        error = "permission mode '$mode' was not applied by the engine",
+                    )
+                }
+            }
+        }
     }
 
     /** Loads persisted permission mode + custom thinking level and
@@ -827,23 +877,27 @@ class AgentChatViewModel(
                 customThinkingLevel = runtime.customThinkingLevel(),
             )
         }
+        // Cold-start re-apply: a failed push keeps the persisted
+        // mode for the next connect instead of silently diverging.
         runtime.setPermissionMode(mode)
     }
 
     /** Thinking level to send now: the selection when it belongs to
-     *  the current model's ladder, else the ladder's first entry. */
+     *  the current model's ladder, else the ladder's first entry.
+     *  Custom levels are re-resolved against the current ladder on
+     *  every send: kept while declared (or undeclared), reset on
+     *  mismatch — never forwarded blindly. */
     private fun effectiveThinkingLevel(snapshot: AgentChatUiState): String? {
         val levels = currentModelLevels(snapshot)
         val selected = snapshot.thinkingLevel?.trim()?.takeIf { it.isNotEmpty() }
-        // Custom levels are re-resolved against the current ladder
-        // on every send: kept while declared (or undeclared), reset
-        // to `high`/null on mismatch — never forwarded blindly.
-        return when {
-            selected != null && selected !in levels ->
-                resolveCustomThinkingLevel(selected, levels)
-            levels.isEmpty() -> null
-            else -> selected ?: levels.firstOrNull()
+        if (selected != null && selected !in levels) {
+            return resolveCustomThinkingLevel(selected, levels)
         }
+        return resolveCurrentThinkingLevel(
+            snapshot.thinkingLevel,
+            snapshot.customThinkingLevel,
+            levels,
+        )
     }
 
     fun newSession() {

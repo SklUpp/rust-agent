@@ -479,7 +479,8 @@ fun AgentChatScreen(
                                 },
                                 onSessionInfoClick = { sessionInfoOpen = true },
                                 permissionMode = state.permissionMode,
-                                thinkingLevel = state.thinkingLevel ?: state.customThinkingLevel,
+                                thinkingLevel = state.thinkingLevel,
+                                customThinkingLevel = state.customThinkingLevel,
                                 thinkingLevels = (state.modelOptions.firstOrNull { option ->
                                     option.modelId == state.model ||
                                         option.label == state.model ||

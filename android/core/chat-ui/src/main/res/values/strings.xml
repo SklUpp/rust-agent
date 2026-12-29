@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="active">Active</string>
+    <string name="action_ok">OK</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="thinking_custom_entry">custom…</string>
+    <string name="thinking_custom_label">custom thinking level</string>
+    <string name="thinking_custom_clear">Clear</string>
     <string name="cancelled">Cancelled</string>
     <string name="cancelling_turn">Cancelling turn…</string>
     <string name="chat_metrics_cache">cache %1$s</string>

@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="active">Активно</string>
+    <string name="action_ok">ОК</string>
+    <string name="action_cancel">Отмена</string>
+    <string name="thinking_custom_entry">своё…</string>
+    <string name="thinking_custom_label">своё значение уровня</string>
+    <string name="thinking_custom_clear">Сбросить</string>
     <string name="cancelled">Отменено</string>
     <string name="cancelling_turn">Отмена хода…</string>
     <string name="chat_metrics_cache">кэш %1$s</string>

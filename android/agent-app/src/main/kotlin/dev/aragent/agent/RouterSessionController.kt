@@ -1,6 +1,9 @@
 package dev.aragent.agent
 
 import dev.aragent.core.chatui.ChatModelOption
+import dev.aragent.core.chatui.effectiveThinkingLevels
+import dev.aragent.core.chatui.normalizeCustomThinkingLevel
+import dev.aragent.core.chatui.resolveCurrentThinkingLevel
 import dev.aragent.core.routerui.RouterErrorCodes
 import dev.aragent.core.routerui.RouterStatusParser
 import dev.aragent.core.routerui.RouterStatusSnapshot
@@ -384,7 +387,36 @@ internal class RouterSessionController(
 
     fun applyModelOptions(options: List<ChatModelOption>) {
         state.update { current ->
-            val next = withModelOptions(current, options)
+            var next = withModelOptions(current, options)
+            // Resolve a restored custom thinking level against the
+            // landed model's ladder exactly once options arrive:
+            // invalid values are dropped, mismatches reset to the
+            // ladder preference, so the status bar and the send
+            // path agree from the first frame.
+            val landed = next.modelOptions.firstOrNull { it.modelId == next.model }
+            val landedLevels = landed?.effectiveThinkingLevels().orEmpty()
+            val restoredCustom = normalizeCustomThinkingLevel(next.customThinkingLevel)
+            if (restoredCustom != next.customThinkingLevel || restoredCustom != null) {
+                val resolvedCustom = when {
+                    restoredCustom == null -> null
+                    restoredCustom in landedLevels || landedLevels.isEmpty() -> restoredCustom
+                    "high" in landedLevels -> "high"
+                    else -> null
+                }
+                next = next.copy(
+                    customThinkingLevel = resolvedCustom,
+                    thinkingLevel = resolveCurrentThinkingLevel(
+                        next.thinkingLevel,
+                        resolvedCustom,
+                        landedLevels,
+                    ),
+                )
+                if (resolvedCustom != restoredCustom ||
+                    restoredCustom != current.customThinkingLevel
+                ) {
+                    scope.launch { runtime.setCustomThinkingLevel(resolvedCustom) }
+                }
+            }
             // The engine may have had no window for the last model
             // when it computed context (snapshot/live percent null);
             // now that the picker knows the selected model's window,

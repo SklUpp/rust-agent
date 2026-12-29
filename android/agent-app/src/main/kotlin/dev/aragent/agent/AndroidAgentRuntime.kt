@@ -532,8 +532,7 @@ internal class AndroidAgentRuntime(
 
     override suspend fun permissionMode(): String = preferences.permissionMode()
 
-    override suspend fun setPermissionMode(mode: String) {
-        preferences.setPermissionMode(mode)
+    override suspend fun setPermissionMode(mode: String): Boolean {
         val applied = mode.takeIf { it in AgentPreferences.PERMISSION_MODES } ?: "yolo"
         val response = request(
             buildJsonObject {
@@ -544,9 +543,13 @@ internal class AndroidAgentRuntime(
             }.toString(),
         )
         val result = runCatching { Json.parseToJsonElement(response).jsonObject }.getOrNull()
-        if (result?.get("ok")?.jsonPrimitive?.content != "true") {
+        val acknowledged = result?.get("ok")?.jsonPrimitive?.content == "true"
+        if (!acknowledged) {
             NativeLog.w("policy.set ($applied) not applied: $response")
+            return false
         }
+        preferences.setPermissionMode(applied)
+        return true
     }
 
     override suspend fun customThinkingLevel(): String? = preferences.customThinkingLevel()

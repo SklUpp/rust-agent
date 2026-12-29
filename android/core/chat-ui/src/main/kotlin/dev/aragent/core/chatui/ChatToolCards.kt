@@ -2626,7 +2626,11 @@ fun ToolExecutionCard(
             // Single external-open affordance lives in the header;
             // output slots below carry no floating viewer button.
             headerExternalAction = if (expanded) {
-                { showOutputFull = true }
+                if (isEditFamily && !useMultiEdit) {
+                    { diffDialogPath = singleEditPath }
+                } else {
+                    { showOutputFull = true }
+                }
             } else {
                 null
             },

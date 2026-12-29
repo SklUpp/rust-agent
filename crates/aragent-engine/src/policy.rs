@@ -82,10 +82,11 @@ impl PermissionMode {
 					"web_search",
 					"web_fetch",
 					"think",
-					"todo",
 					"ask",
-					"memory_edit",
+					"recall",
+					"reflect",
 					"session_search",
+					"session_export",
 				] {
 					config.overrides.insert(tool.to_string(), Allow);
 				}
