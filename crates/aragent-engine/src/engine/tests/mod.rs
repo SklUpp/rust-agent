@@ -2218,12 +2218,17 @@ async fn steer_skips_remaining_tools_in_batch() {
 	assert!(results[0].ok, "first tool ran: {results:?}");
 	assert!(!results[1].ok, "second tool skipped");
 	assert!(
-		results[1]
-			.content
-			.as_deref()
-			.is_some_and(|text| text.contains("new user message")),
-		"skip content notes the steer: {:?}",
+		results[1].content.is_none(),
+		"skip leaves content empty so tool_result_text does not duplicate: {:?}",
 		results[1].content
+	);
+	assert!(
+		results[1]
+			.error
+			.as_ref()
+			.is_some_and(|error| error.message.contains("new user message")),
+		"skip error notes the steer: {:?}",
+		results[1].error
 	);
 	assert_eq!(requests.lock().expect("requests").len(), 2, "steer absorbed at loop top");
 	host.shutdown().await;
@@ -4837,6 +4842,105 @@ async fn context_blocks_include_rules_agents_append_in_order() {
 	assert!(!block.contains(".omp/AGENTS.md"), "contained earlier agents file deduped: {block}");
 }
 
+struct CancellingMemory {
+	cancel_tx:   Arc<Mutex<watch::Sender<bool>>>,
+	cancel_next: AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl MemoryPort for CancellingMemory {
+	async fn retain(
+		&self,
+		_cwd: Option<&std::path::Path>,
+		_items: &[crate::ports::MemoryItem],
+		_cancel: CancelSignal,
+	) -> Result<usize> {
+		Ok(0)
+	}
+
+	async fn recall(
+		&self,
+		_cwd: Option<&std::path::Path>,
+		_query: &str,
+		_cancel: CancelSignal,
+	) -> Result<Vec<crate::ports::MemoryHit>> {
+		Ok(Vec::new())
+	}
+
+	async fn reflect(
+		&self,
+		_cwd: Option<&std::path::Path>,
+		_query: &str,
+		_context: Option<&str>,
+		_cancel: CancelSignal,
+	) -> Result<String> {
+		Ok(String::new())
+	}
+
+	async fn memory_edit(
+		&self,
+		_cwd: Option<&std::path::Path>,
+		_op: crate::ports::MemoryEditOp,
+		_id: &str,
+		_content: Option<&str>,
+		_importance: Option<f64>,
+		_replacement_id: Option<&str>,
+		_cancel: CancelSignal,
+	) -> Result<String> {
+		Ok(String::new())
+	}
+
+	async fn index(&self, _cwd: Option<&std::path::Path>, _cancel: CancelSignal) -> Result<String> {
+		if self.cancel_next.swap(false, Ordering::SeqCst) {
+			let _ = self.cancel_tx.lock().expect("cancel tx").send(true);
+		}
+		Ok("- [m1] remembered".to_string())
+	}
+}
+
+#[tokio::test]
+async fn cancelled_turn_does_not_latch_context_bands() {
+	let mut actor = test_actor(&[]);
+	actor.model = Arc::new(ScriptedModel {
+		responses: Mutex::new(vec![text_response("done")].into()),
+		requests:  Arc::new(Mutex::new(Vec::new())),
+		recorded:  Arc::new(Mutex::new(Vec::new())),
+		script:    Mutex::new(std::collections::VecDeque::new()),
+	});
+	let (first_tx, first_rx) = watch::channel(false);
+	let cancel_tx = Arc::new(Mutex::new(first_tx));
+	actor.memory = Arc::new(CancellingMemory {
+		cancel_tx:   Arc::clone(&cancel_tx),
+		cancel_next: AtomicBool::new(true),
+	});
+	let input = TurnPromptInput {
+		prompt_id:         "p-cancel".to_string(),
+		text:              "hello".to_string(),
+		model:             "m1".to_string(),
+		attachments:       Vec::new(),
+		thinking_level:    None,
+		max_output_tokens: None,
+	};
+	let records: Arc<Mutex<HashMap<String, PromptRecord>>> = Arc::new(Mutex::new(HashMap::new()));
+	actor
+		.run_turn(&input, "t-cancel", 1, first_rx, &records)
+		.await
+		.expect("cancelled turn completes");
+	assert!(
+		actor.latched_bands.is_none(),
+		"cancelled turn must not latch Frozen/Stable/Dynamic bands"
+	);
+	// The next turn rebuilds and latches the full band set.
+	let (second_tx, second_rx) = watch::channel(false);
+	*cancel_tx.lock().expect("cancel tx") = second_tx;
+	actor
+		.run_turn(&input, "t-next", 2, second_rx, &records)
+		.await
+		.expect("next turn completes");
+	assert!(actor.latched_bands.is_some(), "next turn latches full bands");
+	assert!(!actor.latched_context_blocks().is_empty());
+}
+
 #[tokio::test]
 async fn context_blocks_truncate_oversize_file() {
 	let actor = test_actor(&[]);
@@ -6664,9 +6768,9 @@ async fn parallel_shared_batch_excludes_ask_deny_invalid_in_position() {
 			arguments: json!({"path": "b.txt"}),
 		},
 	];
-	let state = TurnState::new(10);
+	let mut state = TurnState::new(10);
 	let outcome = actor
-		.run_tool_batch("t-batch", "m1", &cancel, &calls, false, &state)
+		.run_tool_batch("t-batch", "m1", &cancel, &calls, false, &mut state)
 		.await
 		.expect("batch completes");
 	assert!(matches!(outcome, BatchOutcome::Continue));

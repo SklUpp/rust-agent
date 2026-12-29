@@ -281,17 +281,31 @@ pub(crate) fn fingerprint_exchanges(exchanges: &[String]) -> (u64, Vec<String>) 
 	(stable_hash(&bytes), canonical)
 }
 
+/// One accumulated cross-turn observation: the previous exchange
+/// cycle, streak count, mutation epoch, and last attached tree
+/// baseline.
+#[derive(Debug)]
+struct CrossTurnObservation {
+	fingerprint:    u64,
+	canonical:      Vec<String>,
+	repetitions:    u32,
+	mutation_epoch: u32,
+	last_tree:      Option<String>,
+}
+
 /// Detects equivalent tool-call cycles repeating across consecutive
-/// committed turns without textual progress (donor
+/// committed steps without textual progress (donor
 /// `CrossTurnLoopGuard`). A streak only continues while the
-/// workspace was not mutated between turns: same `mutation_epoch`
-/// and same lazy `write_tree` OID (both `None` when git is
-/// unavailable degrades the gate to epoch-only).
+/// workspace was not mutated between steps: same `mutation_epoch`,
+/// and when an `Exec` ran since the last tree snapshot, the same
+/// lazy `write_tree` OID. The first attached tree baseline never
+/// resets the streak (subsuming the donor's missing-tree wildcard);
+/// a later differing tree does.
 #[derive(Debug)]
 pub(crate) struct CrossTurnLoopGuard {
 	limits:  CrossTurnLimits,
 	history: VecDeque<u64>,
-	last:    Option<(u64, Vec<String>, u32, u32, Option<String>)>,
+	last:    Option<CrossTurnObservation>,
 }
 
 impl CrossTurnLoopGuard {
@@ -303,43 +317,70 @@ impl CrossTurnLoopGuard {
 	/// True when these exchanges would continue the current streak;
 	/// the actor then computes the lazy tree OID for the gate.
 	pub(crate) fn is_candidate(&self, exchanges: &[String]) -> bool {
-		let Some((fingerprint, canonical, ..)) = &self.last else {
+		let Some(last) = &self.last else {
 			return false;
 		};
 		let (next_fingerprint, next_canonical) = fingerprint_exchanges(exchanges);
-		next_fingerprint == *fingerprint && next_canonical == *canonical
+		next_fingerprint == last.fingerprint && next_canonical == last.canonical
 	}
 
-	/// Consumes one committed turn observation.
+	/// Consumes one committed step observation. `tree_oid` is only
+	/// supplied when `exec_since_tree` is set and the step is a repeat
+	/// candidate; otherwise it is `None` and an unchanged epoch counts
+	/// as an unchanged tree. A `None` tree on the first observation is
+	/// never a reset: the first attached baseline only sets the
+	/// comparison point for later steps.
 	pub(crate) fn observe(
 		&mut self,
 		textual_progress: bool,
 		exchanges: &[String],
 		mutation_epoch: u32,
 		tree_oid: Option<&str>,
+		exec_since_tree: bool,
 	) -> Option<LoopSignal> {
 		if textual_progress || exchanges.is_empty() {
 			self.last = None;
 			return None;
 		}
 		let (fingerprint, canonical) = fingerprint_exchanges(exchanges);
-		let repetitions = match self.last.as_ref() {
-			Some((previous, previous_canonical, count, previous_epoch, previous_tree))
-				if *previous == fingerprint
-					&& *previous_canonical == canonical
-					&& *previous_epoch == mutation_epoch
-					// A missing tree on the first observation is a
-					// wildcard: the actor only computes the lazy tree
-					// for repeat candidates, so storing None must not
-					// reset the streak when the tree appears.
-					&& (previous_tree.is_none() || previous_tree.as_deref() == tree_oid) =>
+		let (repetitions, last_tree) = match &self.last {
+			Some(previous)
+				if previous.fingerprint == fingerprint
+					&& previous.canonical == canonical
+					&& previous.mutation_epoch == mutation_epoch =>
 			{
-				count.saturating_add(1)
+				// Without an Exec since the last snapshot and with an
+				// unchanged epoch the worktree cannot have moved, so a
+				// skipped snapshot (None) is treated as unchanged. With
+				// an Exec, compare the baseline; a first baseline never
+				// resets the streak.
+				let tree_unchanged = !exec_since_tree
+					|| !matches!(
+						(&previous.last_tree, tree_oid),
+						(Some(previous_tree), Some(current))
+							if previous_tree.as_str() != current
+					);
+				if tree_unchanged {
+					(
+						previous.repetitions.saturating_add(1),
+						previous
+							.last_tree
+							.clone()
+							.or_else(|| tree_oid.map(str::to_string)),
+					)
+				} else {
+					(1, tree_oid.map(str::to_string))
+				}
 			},
-			_ => 1,
+			_ => (1, tree_oid.map(str::to_string)),
 		};
-		self.last =
-			Some((fingerprint, canonical, repetitions, mutation_epoch, tree_oid.map(str::to_string)));
+		self.last = Some(CrossTurnObservation {
+			fingerprint,
+			canonical,
+			repetitions,
+			mutation_epoch,
+			last_tree,
+		});
 		self.history.push_back(fingerprint);
 		while self.history.len() > self.limits.history_limit {
 			self.history.pop_front();
@@ -355,23 +396,72 @@ mod tests {
 	fn cross_turn_trips_after_consecutive_equivalent_turns() {
 		let mut guard = CrossTurnLoopGuard::new(CrossTurnLimits::default());
 		let exchanges = vec!["read\0{\"path\":\"a\"}\0contents".to_string()];
-		assert!(guard.observe(false, &exchanges, 7, Some("tree1")).is_none());
-		assert!(guard.observe(false, &exchanges, 7, Some("tree1")).is_none());
+		assert!(guard.observe(false, &exchanges, 7, None, false).is_none());
+		assert!(guard.observe(false, &exchanges, 7, None, false).is_none());
 		let signal = guard
-			.observe(false, &exchanges, 7, Some("tree1"))
+			.observe(false, &exchanges, 7, None, false)
 			.expect("third equivalent turn trips");
 		assert_eq!(signal.repetitions, 3);
+	}
+
+	#[test]
+	fn cross_turn_three_identical_bash_steps_without_tree_change_trip() {
+		let mut guard = CrossTurnLoopGuard::new(CrossTurnLimits::default());
+		let exchanges = vec!["bash\0{\"command\":\"ls\"}\0".to_string()];
+		// First step is not a candidate, so the actor skips write_tree.
+		assert!(guard.observe(false, &exchanges, 4, None, true).is_none());
+		assert!(
+			guard
+				.observe(false, &exchanges, 4, Some("t1"), true)
+				.is_none()
+		);
+		let signal = guard
+			.observe(false, &exchanges, 4, Some("t1"), true)
+			.expect("third identical bash step trips when the tree is unchanged");
+		assert_eq!(signal.repetitions, 3);
+	}
+
+	#[test]
+	fn cross_turn_bash_steps_that_change_the_tree_do_not_trip() {
+		let mut guard = CrossTurnLoopGuard::new(CrossTurnLimits::default());
+		let exchanges = vec!["bash\0{\"command\":\"touch f\"}\0".to_string()];
+		assert!(
+			guard
+				.observe(false, &exchanges, 4, Some("t1"), true)
+				.is_none()
+		);
+		assert!(
+			guard
+				.observe(false, &exchanges, 4, Some("t2"), true)
+				.is_none()
+		);
+		assert!(
+			guard
+				.observe(false, &exchanges, 4, Some("t3"), true)
+				.is_none()
+		);
+		assert!(
+			guard
+				.observe(false, &exchanges, 4, Some("t4"), true)
+				.is_none(),
+			"every step moved the tree, so the streak never reaches the limit"
+		);
 	}
 
 	#[test]
 	fn cross_turn_missing_tree_on_first_turn_is_wildcard() {
 		let mut guard = CrossTurnLoopGuard::new(CrossTurnLimits::default());
 		let exchanges = vec!["read\0{\"path\":\"a\"}\0contents".to_string()];
-		// First turn: actor skips lazy write_tree (not a candidate).
-		assert!(guard.observe(false, &exchanges, 3, None).is_none());
-		assert!(guard.observe(false, &exchanges, 3, Some("tree1")).is_none());
+		// First observation attaches no tree baseline; the first Some
+		// attachment later never resets the streak.
+		assert!(guard.observe(false, &exchanges, 3, None, true).is_none());
+		assert!(
+			guard
+				.observe(false, &exchanges, 3, Some("tree1"), true)
+				.is_none()
+		);
 		let signal = guard
-			.observe(false, &exchanges, 3, Some("tree1"))
+			.observe(false, &exchanges, 3, Some("tree1"), true)
 			.expect("third equivalent turn trips despite None first tree");
 		assert_eq!(signal.repetitions, 3);
 	}
@@ -380,15 +470,46 @@ mod tests {
 	fn cross_turn_resets_on_progress_epoch_tree_and_change() {
 		let mut guard = CrossTurnLoopGuard::new(CrossTurnLimits::default());
 		let exchanges = vec!["read\0{}\0x".to_string()];
-		assert!(guard.observe(false, &exchanges, 1, Some("t")).is_none());
-		assert!(guard.observe(true, &exchanges, 1, Some("t")).is_none(), "progress resets");
-		assert!(guard.observe(false, &exchanges, 1, Some("t")).is_none());
-		assert!(guard.observe(false, &exchanges, 2, Some("t")).is_none(), "new epoch resets");
-		assert!(guard.observe(false, &exchanges, 2, Some("t2")).is_none(), "new tree resets");
-		assert!(guard.observe(false, &exchanges, 2, Some("t2")).is_none());
+		assert!(
+			guard
+				.observe(false, &exchanges, 1, Some("t"), true)
+				.is_none()
+		);
+		assert!(
+			guard
+				.observe(true, &exchanges, 1, Some("t"), true)
+				.is_none(),
+			"progress resets"
+		);
+		assert!(
+			guard
+				.observe(false, &exchanges, 1, Some("t"), true)
+				.is_none()
+		);
+		assert!(
+			guard
+				.observe(false, &exchanges, 2, Some("t"), true)
+				.is_none(),
+			"new epoch resets"
+		);
+		// Baseline is now `t`; a different tree resets the count.
+		assert!(
+			guard
+				.observe(false, &exchanges, 2, Some("t2"), true)
+				.is_none(),
+			"new tree resets"
+		);
+		assert!(
+			guard
+				.observe(false, &exchanges, 2, Some("t2"), true)
+				.is_none()
+		);
 		let other = vec!["write\0{}\0y".to_string()];
-		assert!(guard.observe(false, &other, 2, Some("t2")).is_none(), "changed exchanges reset");
-		assert!(guard.observe(false, &[], 2, Some("t2")).is_none(), "empty exchanges reset");
+		assert!(
+			guard.observe(false, &other, 2, Some("t2"), true).is_none(),
+			"changed exchanges reset"
+		);
+		assert!(guard.observe(false, &[], 2, None, false).is_none(), "empty exchanges reset");
 	}
 	use std::str;
 

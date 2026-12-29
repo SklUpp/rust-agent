@@ -269,20 +269,22 @@ pub(crate) struct SessionActor {
 	/// current turn; stamped on tool events of that request's batch.
 	pub(crate) current_step_index: u32,
 	/// Monotonic workspace-mutation counter (0 at open): bumped on every
-	/// successfully committed mutating tool result, on applied
-	/// compaction, and on rewind. Repeat-call detection compares it with
-	/// a lazy `GitPort::write_tree` OID to gate on an unchanged tree.
+	/// successfully committed `FsWrite`/`VcsWrite` tool result, on
+	/// applied compaction, and on rewind. Repeat-call detection compares
+	/// it with a lazy `GitPort::write_tree` OID to gate on an unchanged
+	/// tree.
 	pub(crate) mutation_epoch: u32,
+	/// Set when a committed `Exec` tool result may have changed the
+	/// worktree without bumping [`Self::mutation_epoch`]; cleared once a
+	/// lazy tree snapshot is handed to the cross-turn guard.
+	pub(crate) exec_since_tree: bool,
 	/// Cross-turn repetition detector (donor `CrossTurnLoopGuard`):
 	/// trips when equivalent tool cycles repeat across consecutive
-	/// committed turns without textual progress or mutation.
+	/// committed steps without textual progress or mutation.
 	pub(crate) cross_turn_guard: crate::repetition::CrossTurnLoopGuard,
 	/// Set when the cross-turn guard trips; surfaced once as a
 	/// system warning on the next request, then cleared.
 	pub(crate) cross_turn_warning_pending: bool,
-	/// History length at current-turn start: turn exchanges for the
-	/// cross-turn guard are the entries appended after this index.
-	pub(crate) turn_start_history_len: usize,
 }
 
 impl SessionActor {
@@ -372,11 +374,11 @@ impl SessionActor {
 			turn_accounting: None,
 			current_step_index: 0,
 			mutation_epoch: 0,
+			exec_since_tree: false,
 			cross_turn_guard: crate::repetition::CrossTurnLoopGuard::new(
 				crate::repetition::CrossTurnLimits::default(),
 			),
 			cross_turn_warning_pending: false,
-			turn_start_history_len: 0,
 		}
 	}
 
@@ -677,6 +679,7 @@ impl SessionActor {
 			.clear();
 		self.snapshots.clear();
 		self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+		self.exec_since_tree = false;
 		// Rewind is a Dynamic-band boundary: re-read the memory index
 		// without touching the latched Frozen/Stable bands.
 		self.refresh_latched_dynamic().await;
@@ -1384,33 +1387,6 @@ impl SessionActor {
 			stop_reason = %stop_reason,
 			has_error = error.is_some(),
 		);
-		if status != TurnStatus::Cancelled {
-			// Cross-turn loop surface (donor `SurfaceCommitted`): the
-			// call itself is never blocked; the next request carries
-			// the redirect warning once.
-			let exchanges = self.turn_tool_exchanges();
-			let textual_progress = self.turn_made_textual_progress();
-			let tree_oid = if !textual_progress && self.cross_turn_guard.is_candidate(&exchanges) {
-				// Lazy tree snapshot only on a repeat candidate.
-				self.git.write_tree(&self.session_id).await.ok()
-			} else {
-				None
-			};
-			if let Some(signal) = self.cross_turn_guard.observe(
-				textual_progress,
-				&exchanges,
-				self.mutation_epoch,
-				tree_oid.as_deref(),
-			) {
-				tracing::warn!(
-					ev = "loop.cross_turn_repetition",
-					turn_id = %turn_id,
-					repetitions = signal.repetitions,
-					fingerprint = signal.fingerprint,
-				);
-				self.cross_turn_warning_pending = true;
-			}
-		}
 		let summary = self.finish_turn_accounting(turn_id, status);
 		self
 			.append_event(EventKind::TurnFinished {
@@ -1419,35 +1395,6 @@ impl SessionActor {
 			})
 			.await
 			.map(|_| ())
-	}
-
-	/// This turn's tool exchanges (`name\0arguments\0result`) in
-	/// journal order, from history entries appended since turn start.
-	fn turn_tool_exchanges(&self) -> Vec<String> {
-		let start = self.turn_start_history_len.min(self.history.len());
-		let mut calls: HashMap<String, (String, String)> = HashMap::new();
-		let mut exchanges = Vec::new();
-		for entry in &self.history[start..] {
-			for call in &entry.message.tool_calls {
-				calls.insert(call.id.clone(), (call.name.clone(), call.arguments.to_string()));
-			}
-			if let Some(call_id) = &entry.message.tool_call_id {
-				let (name, arguments) = calls.get(call_id).cloned().unwrap_or_default();
-				exchanges.push(format!("{name}\u{0}{arguments}\u{0}{}", entry.message.text));
-			}
-		}
-		exchanges
-	}
-
-	/// Whether this turn produced visible assistant text (donor
-	/// `made_textual_progress`): any non-empty assistant entry since
-	/// turn start resets the cross-turn streak.
-	fn turn_made_textual_progress(&self) -> bool {
-		let start = self.turn_start_history_len.min(self.history.len());
-		self.history[start..].iter().any(|entry| {
-			entry.message.role == crate::domain::MessageRole::Assistant
-				&& !entry.message.text.trim().is_empty()
-		})
 	}
 
 	/// Journals every queued steer into history under the running turn
@@ -1615,6 +1562,12 @@ impl SessionActor {
 				.index(memory_root.as_deref(), cancel.clone())
 				.await
 				.unwrap_or_default();
+			if is_cancelled(cancel) {
+				// A cancelled turn must not latch bands: leave
+				// `latched_bands` empty so the next turn rebuilds the
+				// full Frozen/Stable/Dynamic set.
+				return Vec::new();
+			}
 			let bands = Self::build_bands(
 				Arc::clone(&self.workspace),
 				&self.config,
@@ -1625,6 +1578,9 @@ impl SessionActor {
 				&memory_index,
 			)
 			.await;
+			if is_cancelled(cancel) {
+				return Vec::new();
+			}
 			self.latched_bands = Some(Arc::new(LatchedBands::new(bands)));
 		} else if let Some(latched) = self.latched_bands.as_mut() {
 			Arc::make_mut(latched).refresh_volatile(model);
@@ -1671,7 +1627,6 @@ impl SessionActor {
 		cancel: CancelSignal,
 		shared_records: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
 	) -> Result<()> {
-		self.turn_start_history_len = self.history.len();
 		let mut state = TurnState::new(self.config.max_steps.max(1));
 		self.begin_turn_accounting(turn_id, user_seq);
 		tracing::info!(
@@ -1729,6 +1684,7 @@ impl SessionActor {
 			if !self.history_clean {
 				self.sanitize_in_place();
 			}
+			state.resolve_pending_loop_warnings(&self.history);
 			let mut request = self.build_model_request(
 				&input.model,
 				&context_blocks,
@@ -1811,6 +1767,7 @@ impl SessionActor {
 					continue;
 				},
 			};
+			let step_textual_progress = receipt.textual_progress();
 			match self
 				.journal_assistant_response(
 					receipt,
@@ -1823,8 +1780,24 @@ impl SessionActor {
 				)
 				.await?
 			{
-				AssistantOutcome::Continue => continue,
-				AssistantOutcome::Finished(result) => return result,
+				AssistantOutcome::Continue => {
+					if !is_cancelled(&cancel) {
+						self
+							.observe_cross_turn_step(&mut state, step_textual_progress, turn_id)
+							.await;
+					}
+					continue;
+				},
+				AssistantOutcome::Finished(result) => {
+					if is_cancelled(&cancel) {
+						state.take_step_exchanges();
+					} else {
+						self
+							.observe_cross_turn_step(&mut state, step_textual_progress, turn_id)
+							.await;
+					}
+					return result;
+				},
 				AssistantOutcome::Tools { tool_calls, truncated } => {
 					match self
 						.run_tool_batch(
@@ -1833,12 +1806,20 @@ impl SessionActor {
 							&cancel,
 							&tool_calls,
 							truncated,
-							&state,
+							&mut state,
 						)
 						.await?
 					{
-						BatchOutcome::Continue => continue,
-						BatchOutcome::Finished(result) => return result,
+						BatchOutcome::Continue => {
+							self
+								.observe_cross_turn_step(&mut state, step_textual_progress, turn_id)
+								.await;
+							continue;
+						},
+						BatchOutcome::Finished(result) => {
+							state.take_step_exchanges();
+							return result;
+						},
 					}
 				},
 			}
@@ -1896,22 +1877,29 @@ impl SessionActor {
 			})
 			.await
 			.map(|_| ());
-		// A successfully committed mutating call (fs write, exec, or vcs
-		// write) may have changed the worktree: advance the epoch so
-		// repeat-call gating sees fresh state.
-		if committed.is_ok()
-			&& execution.ok
-			&& crate::policy::call_subjects(&call.name, &call.arguments)
+		// A successfully committed `FsWrite`/`VcsWrite` result may have
+		// changed the worktree through a tracked mutation path: advance
+		// the epoch so repeat-call gating sees fresh state. `Exec`
+		// results are untracked: they flag `exec_since_tree` so the
+		// cross-turn guard compares a lazy tree snapshot instead of
+		// bumping the epoch.
+		if committed.is_ok() && execution.ok {
+			let capabilities = crate::policy::call_subjects(&call.name, &call.arguments);
+			let writes = capabilities.iter().any(|subject| {
+				matches!(
+					subject.capability,
+					crate::policy::Capability::FsWrite | crate::policy::Capability::VcsWrite
+				)
+			});
+			let execs = capabilities
 				.iter()
-				.any(|subject| {
-					matches!(
-						subject.capability,
-						crate::policy::Capability::FsWrite
-							| crate::policy::Capability::Exec
-							| crate::policy::Capability::VcsWrite
-					)
-				}) {
-			self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+				.any(|subject| subject.capability == crate::policy::Capability::Exec);
+			if writes {
+				self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+				self.exec_since_tree = false;
+			} else if execs {
+				self.exec_since_tree = true;
+			}
 		}
 		committed
 	}

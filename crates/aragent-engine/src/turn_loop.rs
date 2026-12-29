@@ -51,6 +51,21 @@ fn retry_sleep(attempt: u32, retry_after: Duration, jitter_ms: u64) -> Duration 
 		.min(MAX_RETRY_SLEEP)
 }
 
+/// A repeated-call warning awaiting attachment to the tool result of
+/// the next model request. Anchored to the assistant entry's journal
+/// seq and the call's position inside that message so
+/// `sanitize_in_place` id rewrites (`c1` -> `c1#2`) resolve to the
+/// post-sanitize call id.
+struct PendingLoopWarning {
+	/// Journal seq of the assistant entry that emitted the repeated call.
+	seq_index:  u64,
+	/// Position of the call within the assistant message's `tool_calls`.
+	call_index: usize,
+	/// Call id to look up in the model request; refreshed to the
+	/// post-sanitize id before the next request is built.
+	call_id:    String,
+}
+
 /// Mutable per-turn bookkeeping folded across steps/attempts of one
 /// `run_turn`: step and empty-stop counters plus billed usage/reasoning
 /// from failed or empty attempts awaiting a journal fold.
@@ -66,9 +81,14 @@ pub(crate) struct TurnState {
 	/// Consecutive identical tool-call detector (donor repetition guard);
 	/// lives with the turn so rewind/turn-end starts it fresh.
 	loop_guard:            LoopGuard,
-	/// Tool-call ids whose repeat warning has not yet been attached to
-	/// their tool result message in a model request.
-	pending_loop_warnings: VecDeque<String>,
+	/// Mutation epoch last observed by [`Self::loop_guard`]; a change
+	/// resets the guard so a mutating tool result restarts detection.
+	loop_guard_epoch:      Option<u32>,
+	/// Repeated calls awaiting their warning line in the next request.
+	pending_loop_warnings: VecDeque<PendingLoopWarning>,
+	/// Tool exchanges (`name\0arguments\0result`) accumulated for the
+	/// current step, observed by the cross-turn guard after the batch.
+	step_exchanges:        Vec<String>,
 }
 
 impl TurnState {
@@ -81,7 +101,36 @@ impl TurnState {
 			pending_reasoning: String::new(),
 			step_index: 0,
 			loop_guard: LoopGuard::new(RepetitionLimits::default()),
+			loop_guard_epoch: None,
 			pending_loop_warnings: VecDeque::new(),
+			step_exchanges: Vec::new(),
+		}
+	}
+
+	/// Records one tool exchange for the cross-turn guard, in step
+	/// order, from the journaled tool result text.
+	pub(crate) fn record_step_exchange(&mut self, call: &ToolCall, result_text: &str) {
+		self
+			.step_exchanges
+			.push(format!("{}\u{0}{}\u{0}{result_text}", call.name, call.arguments));
+	}
+
+	/// Takes the exchanges accumulated for the completed step.
+	pub(crate) fn take_step_exchanges(&mut self) -> Vec<String> {
+		std::mem::take(&mut self.step_exchanges)
+	}
+
+	/// Resolves pending loop warnings to their post-sanitize call ids
+	/// by looking each anchored assistant entry up in `history`.
+	pub(crate) fn resolve_pending_loop_warnings(&mut self, history: &[crate::domain::HistoryEntry]) {
+		for warning in &mut self.pending_loop_warnings {
+			let Some(entry) = history.iter().find(|entry| entry.seq == warning.seq_index) else {
+				continue;
+			};
+			let Some(call) = entry.message.tool_calls.get(warning.call_index) else {
+				continue;
+			};
+			warning.call_id = call.id.clone();
 		}
 	}
 
@@ -105,6 +154,14 @@ pub(crate) struct ResponseReceipt {
 	attempt_reasoning:  String,
 	first_delta_at:     Option<Instant>,
 	attempt_started_at: Instant,
+}
+
+impl ResponseReceipt {
+	/// Per-step textual progress: any visible assistant text in this
+	/// step's response resets the cross-turn repetition streak.
+	pub(crate) fn textual_progress(&self) -> bool {
+		!self.response.text.trim().is_empty()
+	}
 }
 
 /// Outcome of the retry/backoff stream loop for one step.
@@ -695,7 +752,6 @@ impl SessionActor {
 						}
 						return AttemptOutcome::Ttsr { matches };
 					}
-					Self::note_tool_call_repetitions(&response.tool_calls, state);
 					return AttemptOutcome::Response(ResponseReceipt {
 						response,
 						attempt_reasoning: collector.reasoning_snapshot(),
@@ -807,10 +863,10 @@ impl SessionActor {
 		}
 		let mut patched = request.clone();
 		let messages = Arc::make_mut(&mut patched.messages);
-		state.pending_loop_warnings.retain(|call_id| {
+		state.pending_loop_warnings.retain(|warning| {
 			let Some(message) = messages.iter_mut().rev().find(|message| {
 				message.role == MessageRole::Tool
-					&& message.tool_call_id.as_deref() == Some(call_id.as_str())
+					&& message.tool_call_id.as_deref() == Some(warning.call_id.as_str())
 			}) else {
 				return true;
 			};
@@ -826,12 +882,22 @@ impl SessionActor {
 	}
 
 	/// Observes one response's tool calls through the donor guard: the
-	/// unit is the tool name plus its serialized arguments, so
-	/// consecutive identical calls trip at the donor threshold and the
-	/// tripping call's result gets the warning line on the next request.
-	fn note_tool_call_repetitions(tool_calls: &[ToolCall], state: &mut TurnState) {
-		for call in tool_calls {
-			let unit = format!("{}\u{0}{}", call.name, call.arguments);
+	/// unit is the tool name, serialized arguments and mutation epoch,
+	/// so consecutive identical calls trip at the donor threshold and
+	/// the tripping call's result gets the warning line on the next
+	/// request. A changed epoch resets the guard.
+	fn note_tool_call_repetitions(
+		tool_calls: &[ToolCall],
+		state: &mut TurnState,
+		mutation_epoch: u32,
+		assistant_seq: u64,
+	) {
+		if state.loop_guard_epoch != Some(mutation_epoch) {
+			state.loop_guard.reset();
+			state.loop_guard_epoch = Some(mutation_epoch);
+		}
+		for (call_index, call) in tool_calls.iter().enumerate() {
+			let unit = format!("{}\u{0}{}\u{0}{mutation_epoch}", call.name, call.arguments);
 			if let Some(signal) = state.loop_guard.observe(&unit) {
 				tracing::warn!(
 					ev = "loop.tool_repetition",
@@ -840,7 +906,11 @@ impl SessionActor {
 					repetitions = signal.repetitions,
 					fingerprint = signal.fingerprint,
 				);
-				state.pending_loop_warnings.push_back(call.id.clone());
+				state.pending_loop_warnings.push_back(PendingLoopWarning {
+					seq_index: assistant_seq,
+					call_index,
+					call_id: call.id.clone(),
+				});
 			}
 		}
 	}
@@ -963,7 +1033,7 @@ impl SessionActor {
 		}
 		state.pending_reasoning.clear();
 		state.empty_stops = 0;
-		self
+		let assistant_event = self
 			.append_event_with_context(
 				EventKind::AssistantMessage {
 					turn_id: turn_id.to_string(),
@@ -972,6 +1042,14 @@ impl SessionActor {
 				response_usage,
 			)
 			.await?;
+		if !assistant_data.tool_calls.is_empty() {
+			Self::note_tool_call_repetitions(
+				&assistant_data.tool_calls,
+				state,
+				self.mutation_epoch,
+				assistant_event.seq,
+			);
+		}
 
 		if assistant_data.tool_calls.is_empty() {
 			// Post-assistant compaction check (last usage just
@@ -1013,7 +1091,7 @@ impl SessionActor {
 		cancel: &CancelSignal,
 		tool_calls: &[ToolCall],
 		truncated: bool,
-		state: &TurnState,
+		state: &mut TurnState,
 	) -> Result<BatchOutcome> {
 		if truncated {
 			// OMP parity: a length-truncated response may carry partial
@@ -1028,10 +1106,11 @@ impl SessionActor {
 			                re-emit the same large payload — split it into smaller pieces";
 			for call in tool_calls {
 				self
-					.append_tool_result(
+					.append_step_tool_result(
 						turn_id,
 						call,
 						&ToolExecution::failed(ApiError::invalid_request(guidance)),
+						state,
 					)
 					.await?;
 			}
@@ -1045,7 +1124,12 @@ impl SessionActor {
 			if cancelled || is_cancelled(cancel) {
 				cancelled = true;
 				self
-					.append_tool_result(turn_id, call, &ToolExecution::failed(ApiError::cancelled()))
+					.append_step_tool_result(
+						turn_id,
+						call,
+						&ToolExecution::failed(ApiError::cancelled()),
+						state,
+					)
 					.await?;
 				call_index += 1;
 				continue;
@@ -1060,18 +1144,13 @@ impl SessionActor {
 			// for a steer.
 			if call_index > 0 && self.has_pending_steer() {
 				for remaining in &tool_calls[call_index..] {
-					let execution = ToolExecution {
-						ok:                  false,
-						content:             Some(STEER_SKIPPED_GUIDANCE.to_string()),
-						error:               Some(ApiError::invalid_request(STEER_SKIPPED_GUIDANCE)),
-						truncated:           false,
-						edit_context_before: None,
-						edit_context_after:  None,
-						details:             None,
-						duration_ms:         None,
-					};
 					self
-						.append_tool_result(turn_id, remaining, &execution)
+						.append_step_tool_result(
+							turn_id,
+							remaining,
+							&ToolExecution::failed(ApiError::invalid_request(STEER_SKIPPED_GUIDANCE)),
+							state,
+						)
 						.await?;
 				}
 				break;
@@ -1129,21 +1208,11 @@ impl SessionActor {
 							continue;
 						}
 						if (call_index + offset > 0) && self.has_pending_steer() {
-							let execution = ToolExecution {
-								ok:                  false,
-								content:             Some(STEER_SKIPPED_GUIDANCE.to_string()),
-								error:               Some(ApiError::invalid_request(
-									STEER_SKIPPED_GUIDANCE,
-								)),
-								truncated:           false,
-								edit_context_before: None,
-								edit_context_after:  None,
-								details:             None,
-								duration_ms:         None,
-							};
 							slots.push(Slot {
 								final_call: run_call.clone(),
-								outcome:    SlotOutcome::Done(execution),
+								outcome:    SlotOutcome::Done(ToolExecution::failed(
+									ApiError::invalid_request(STEER_SKIPPED_GUIDANCE),
+								)),
 							});
 							continue;
 						}
@@ -1271,18 +1340,9 @@ impl SessionActor {
 						{
 							for remaining in &mut slots[slot_index..] {
 								if !matches!(remaining.outcome, SlotOutcome::Done(_)) {
-									remaining.outcome = SlotOutcome::Done(ToolExecution {
-										ok:                  false,
-										content:             Some(STEER_SKIPPED_GUIDANCE.to_string()),
-										error:               Some(ApiError::invalid_request(
-											STEER_SKIPPED_GUIDANCE,
-										)),
-										truncated:           false,
-										edit_context_before: None,
-										edit_context_after:  None,
-										details:             None,
-										duration_ms:         None,
-									});
+									remaining.outcome = SlotOutcome::Done(ToolExecution::failed(
+										ApiError::invalid_request(STEER_SKIPPED_GUIDANCE),
+									));
 								}
 							}
 							break;
@@ -1384,7 +1444,7 @@ impl SessionActor {
 							cancelled = true;
 						}
 						self
-							.append_tool_result(turn_id, &slot.final_call, execution)
+							.append_step_tool_result(turn_id, &slot.final_call, execution, state)
 							.await?;
 					}
 					call_index = run_end;
@@ -1403,7 +1463,7 @@ impl SessionActor {
 				arguments: executed.arguments,
 			};
 			self
-				.append_tool_result(turn_id, &final_call, &executed.execution)
+				.append_step_tool_result(turn_id, &final_call, &executed.execution, state)
 				.await?;
 			call_index += 1;
 		}
@@ -1412,6 +1472,73 @@ impl SessionActor {
 			return Ok(BatchOutcome::Finished(self.finish_cancelled(turn_id, model, state).await));
 		}
 		Ok(BatchOutcome::Continue)
+	}
+
+	/// Journals one tool result then records the journaled exchange
+	/// (`name\0arguments\0result`) for the cross-turn guard.
+	async fn append_step_tool_result(
+		&mut self,
+		turn_id: &str,
+		call: &ToolCall,
+		execution: &ToolExecution,
+		state: &mut TurnState,
+	) -> Result<()> {
+		self.append_tool_result(turn_id, call, execution).await?;
+		let result_text = self
+			.history
+			.last()
+			.map(|entry| entry.message.text.clone())
+			.unwrap_or_default();
+		state.record_step_exchange(call, &result_text);
+		Ok(())
+	}
+
+	/// Cross-turn loop observation for one completed step (donor
+	/// `SurfaceCommitted`): the call itself is never blocked; a trip
+	/// surfaces the redirect warning once on the next request. The
+	/// lazy `write_tree` snapshot runs only for a repeat candidate
+	/// after an `Exec` tool result.
+	pub(crate) async fn observe_cross_turn_step(
+		&mut self,
+		state: &mut TurnState,
+		textual_progress: bool,
+		turn_id: &str,
+	) {
+		let exchanges = state.take_step_exchanges();
+		if textual_progress || exchanges.is_empty() {
+			let _ = self.cross_turn_guard.observe(
+				textual_progress,
+				&exchanges,
+				self.mutation_epoch,
+				None,
+				self.exec_since_tree,
+			);
+			return;
+		}
+		let exec_since_tree = self.exec_since_tree;
+		let tree_oid = if exec_since_tree && self.cross_turn_guard.is_candidate(&exchanges) {
+			self.git.write_tree(&self.session_id).await.ok()
+		} else {
+			None
+		};
+		if tree_oid.is_some() {
+			self.exec_since_tree = false;
+		}
+		if let Some(signal) = self.cross_turn_guard.observe(
+			false,
+			&exchanges,
+			self.mutation_epoch,
+			tree_oid.as_deref(),
+			exec_since_tree,
+		) {
+			tracing::warn!(
+				ev = "loop.cross_turn_repetition",
+				turn_id = %turn_id,
+				repetitions = signal.repetitions,
+				fingerprint = signal.fingerprint,
+			);
+			self.cross_turn_warning_pending = true;
+		}
 	}
 }
 
@@ -1515,7 +1642,7 @@ mod tests {
 			arguments: serde_json::json!({"command": "ls"}),
 		};
 		for call_index in 0..4 {
-			SessionActor::note_tool_call_repetitions(std::slice::from_ref(&call), &mut state);
+			SessionActor::note_tool_call_repetitions(std::slice::from_ref(&call), &mut state, 3, 7);
 			if call_index < 3 {
 				assert!(state.pending_loop_warnings.is_empty(), "call {call_index} must not trip");
 			}
