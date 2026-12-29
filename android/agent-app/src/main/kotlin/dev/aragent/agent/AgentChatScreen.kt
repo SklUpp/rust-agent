@@ -1554,7 +1554,7 @@ private fun readPickedImage(
             val read = input.read(chunk)
             if (read < 0) break
             total += read
-            if (total > MAX_ATTACHMENT_BYTES) return@runCatching null
+            if (total > AttachmentLimitState.maxAttachmentBytes) return@runCatching null
             out.write(chunk, 0, read)
         }
         out.toByteArray()

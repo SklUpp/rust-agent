@@ -236,6 +236,28 @@ pub struct SessionListResult {
 #[derive(Debug, Serialize)]
 pub struct SessionResult {
 	pub session: SessionSnapshot,
+	/// Attachment limits (Wave 3 W3-ATTACH): single source of truth for
+	/// UI-side validation, replacing mirrored Kotlin constants.
+	pub limits:  SessionLimits,
+}
+
+/// Attachment caps reported to clients on session open/create/fork.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionLimits {
+	pub max_attachments:           usize,
+	pub max_attachment_bytes:      usize,
+	pub max_attachment_name_chars: usize,
+}
+
+impl SessionLimits {
+	pub fn current() -> Self {
+		Self {
+			max_attachments:           crate::domain::MAX_ATTACHMENTS,
+			max_attachment_bytes:      crate::domain::MAX_ATTACHMENT_BYTES,
+			max_attachment_name_chars: crate::domain::MAX_ATTACHMENT_NAME_CHARS,
+		}
+	}
 }
 
 #[derive(Debug, Serialize)]
@@ -781,10 +803,14 @@ mod tests {
 			r#"{"header":{"type":"session.header","v":2,"session_id":"s1","created_at":1,"workspace":"w"},"interrupted_calls":[]}"#,
 		)
 		.expect("minimal snapshot");
-		let expected =
-			format!("{{\"session\":{}}}", serde_json::to_string(&snapshot).expect("encode snapshot"));
+		let expected = format!(
+			"{{\"session\":{},\"limits\":{}}}",
+			serde_json::to_string(&snapshot).expect("encode snapshot"),
+			serde_json::to_string(&SessionLimits::current()).expect("encode limits")
+		);
 		let encoded = serde_json::to_string(
-			&result_value(SessionResult { session: snapshot }).expect("session result"),
+			&result_value(SessionResult { session: snapshot, limits: SessionLimits::current() })
+				.expect("session result"),
 		)
 		.expect("encode result");
 		assert_eq!(encoded, expected);

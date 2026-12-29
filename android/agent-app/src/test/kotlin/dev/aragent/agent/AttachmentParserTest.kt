@@ -8,6 +8,17 @@ import org.junit.Test
 class AttachmentParserTest {
 
     @Test
+    fun attachmentLimitDefaultsMatchEngineContract() {
+        // Wave 3 W3-ATTACH parity pin: engine SSOT in domain.rs is
+        // MAX_ATTACHMENTS=4, MAX_ATTACHMENT_BYTES=2 MiB,
+        // MAX_ATTACHMENT_NAME_CHARS=255 (reported via session.open
+        // limits); these Kotlin defaults must not drift from it.
+        assertEquals(4, MAX_PENDING_ATTACHMENTS)
+        assertEquals(2 * 1024 * 1024, MAX_ATTACHMENT_BYTES)
+        assertEquals(255, MAX_ATTACHMENT_NAME_CHARS)
+    }
+
+    @Test
     fun elidedSentinelKeepsShellWithEmptyDataForPlaceholder() {
         val parsed = Attachment(
             kind = "image",

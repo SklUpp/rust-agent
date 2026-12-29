@@ -591,7 +591,10 @@ data class SessionListResult(
 
 @Serializable
 data class SessionResult(
-    val session: SessionSnapshot
+    val session: SessionSnapshot,
+    // Attachment limits (Wave 3 W3-ATTACH): single source of truth for
+    // UI-side validation, replacing mirrored Kotlin constants.
+    val limits: JsonElement
 )
 
 @Serializable

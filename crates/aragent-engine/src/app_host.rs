@@ -27,11 +27,11 @@ use crate::{
 	protocol::{
 		ApprovalRespondParams, AskRespondParams, EmptyResult, ModelsListResult, QueueDropParams,
 		QueueDropResult, QueueEntryResult, QueueListParams, QueueListResult, SessionCreateParams,
-		SessionDeleteParams, SessionDeleteResult, SessionForkParams, SessionListResult,
-		SessionOpenParams, SessionRenameParams, SessionRenameResult, SessionResult,
-		SessionRewindParams, SessionRewindResult, SessionStatusParams, SessionStatusResult,
-		TurnCancelParams, TurnPromptParams, TurnPromptResult, invalid_method, parse_params,
-		result_value,
+		SessionDeleteParams, SessionDeleteResult, SessionForkParams, SessionLimits,
+		SessionListResult, SessionOpenParams, SessionRenameParams, SessionRenameResult,
+		SessionResult, SessionRewindParams, SessionRewindResult, SessionStatusParams,
+		SessionStatusResult, TurnCancelParams, TurnPromptParams, TurnPromptResult, invalid_method,
+		parse_params, result_value,
 	},
 	queue::{ActiveSession, ActorCommand, QueuedPromptView, TurnPromptInput},
 };
@@ -324,7 +324,7 @@ impl AppHost {
 				let session_id = unique_id("s");
 				self.store.create(&session_id, &stored_workspace).await?;
 				let snapshot = self.open_session_with_bundle(&session_id, bundle).await?;
-				result_value(SessionResult { session: snapshot })
+				result_value(SessionResult { session: snapshot, limits: SessionLimits::current() })
 			},
 			"session.open" => {
 				let params: SessionOpenParams = parse_params(params)?;
@@ -332,7 +332,7 @@ impl AppHost {
 				let _lifecycle = self.lifecycle_gate.lock().await;
 				self.close_active().await;
 				let snapshot = self.open_session(&params.session_id).await?;
-				result_value(SessionResult { session: snapshot })
+				result_value(SessionResult { session: snapshot, limits: SessionLimits::current() })
 			},
 			"session.delete" => {
 				let params: SessionDeleteParams = parse_params(params)?;
@@ -396,7 +396,7 @@ impl AppHost {
 				}
 				self.close_active().await;
 				let snapshot = self.open_session(&new_session_id).await?;
-				result_value(SessionResult { session: snapshot })
+				result_value(SessionResult { session: snapshot, limits: SessionLimits::current() })
 			},
 			"session.rewind" => {
 				let params: SessionRewindParams = parse_params(params)?;

@@ -38,10 +38,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
@@ -330,6 +333,24 @@ data class UiAttachment(
 
 const val MAX_PENDING_ATTACHMENTS = 4
 const val MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
+const val MAX_ATTACHMENT_NAME_CHARS = 255
+
+/**
+ * Wave 3 W3-ATTACH: effective attachment limits. Defaults mirror the
+ * engine constants; `session.open` replaces them from the snapshot's
+ * `limits` block (single source of truth in `domain.rs`), clamped to
+ * sane ranges so a malformed payload can never widen or zero them.
+ */
+internal object AttachmentLimitState {
+    @Volatile
+    var maxAttachments: Int = MAX_PENDING_ATTACHMENTS
+
+    @Volatile
+    var maxAttachmentBytes: Int = MAX_ATTACHMENT_BYTES
+
+    @Volatile
+    var maxAttachmentNameChars: Int = MAX_ATTACHMENT_NAME_CHARS
+}
 private val SUPPORTED_IMAGE_MIMES = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
 
 
@@ -584,10 +605,11 @@ class AgentChatViewModel(
             cleanMime !in SUPPORTED_IMAGE_MIMES ->
                 "unsupported image type '$mime': use PNG, JPEG, WebP or GIF"
             bytes.isEmpty() -> "selected image is empty"
-            bytes.size > MAX_ATTACHMENT_BYTES ->
-                "image is ${bytes.size / 1024} KiB; the limit is ${MAX_ATTACHMENT_BYTES / 1024} KiB per attachment"
-            _state.value.pendingAttachments.size >= MAX_PENDING_ATTACHMENTS ->
-                "at most $MAX_PENDING_ATTACHMENTS attachments per message"
+            bytes.size > AttachmentLimitState.maxAttachmentBytes ->
+                "image is ${bytes.size / 1024} KiB; the limit is " +
+                    "${AttachmentLimitState.maxAttachmentBytes / 1024} KiB per attachment"
+            _state.value.pendingAttachments.size >= AttachmentLimitState.maxAttachments ->
+                "at most ${AttachmentLimitState.maxAttachments} attachments per message"
             else -> null
         }
         if (error != null) {
@@ -600,12 +622,14 @@ class AgentChatViewModel(
         val attachment = UiAttachment(
             kind = "image",
             mime = cleanMime,
-            name = name.trim().take(255),
+            name = name.trim().take(AttachmentLimitState.maxAttachmentNameChars),
             dataBase64 = dataBase64,
         )
         _state.update { state ->
-            if (state.pendingAttachments.size >= MAX_PENDING_ATTACHMENTS) {
-                state.copy(error = "at most $MAX_PENDING_ATTACHMENTS attachments per message")
+            if (state.pendingAttachments.size >= AttachmentLimitState.maxAttachments) {
+                state.copy(
+                    error = "at most ${AttachmentLimitState.maxAttachments} attachments per message",
+                )
             } else {
                 state.copy(
                     pendingAttachments = state.pendingAttachments + attachment,
@@ -717,6 +741,25 @@ class AgentChatViewModel(
         }
     }
 
+    /**
+     * Wave 3 W3-ATTACH: adopt engine-reported attachment limits from
+     * the `session.open` result. Out-of-range or malformed values are
+     * ignored (previous effective/default values stay), so a corrupt
+     * payload can neither zero nor inflate the caps.
+     */
+    private fun applyEngineAttachmentLimits(limits: JsonElement?) {
+        val obj = limits as? JsonObject ?: return
+        obj["maxAttachments"]?.jsonPrimitive?.intOrNull
+            ?.takeIf { it in 1..16 }
+            ?.let { AttachmentLimitState.maxAttachments = it }
+        obj["maxAttachmentBytes"]?.jsonPrimitive?.intOrNull
+            ?.takeIf { it in 1..(16 * 1024 * 1024) }
+            ?.let { AttachmentLimitState.maxAttachmentBytes = it }
+        obj["maxAttachmentNameChars"]?.jsonPrimitive?.intOrNull
+            ?.takeIf { it in 1..1024 }
+            ?.let { AttachmentLimitState.maxAttachmentNameChars = it }
+    }
+
     private suspend fun openSessionInternal(id: String) {
         val response = sendRequest(
             "session.open",
@@ -745,12 +788,14 @@ class AgentChatViewModel(
             }
             return
         }
-        val snapshot = response.resultOrNull<SessionResult>()?.session
+        val sessionResult = response.resultOrNull<SessionResult>()
+        val snapshot = sessionResult?.session
         val header = snapshot?.header?.takeIf { it.sessionId.isNotBlank() }
         if (snapshot == null || header == null) {
             _state.update { it.copy(error = "session.open returned no session") }
             return
         }
+        applyEngineAttachmentLimits(sessionResult?.limits)
         val interrupted = snapshot.interruptedCalls
         val interruptedTurns = snapshot.interruptedTurns
         val replay = timelineProjector.mapTimelineItems(
