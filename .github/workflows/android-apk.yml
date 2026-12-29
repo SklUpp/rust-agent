@@ -34,6 +34,9 @@ env:
 jobs:
   changes:
     name: Detect changed areas
+    permissions:
+      contents: read
+      pull-requests: read
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     outputs:
@@ -54,16 +57,26 @@ jobs:
               - 'Cargo.toml'
               - 'Cargo.lock'
               - '.github/actions/setup-rust/**'
+              - '.github/scripts/**'
               - '.github/versions.env'
               - '.github/workflows/android-apk.yml'
               - 'scripts/**'
+              - 'rustfmt.toml'
+              - '.config/nextest.toml'
+              - 'android/agent-app/src/main/cpp/aragent_py_launcher.c'
             kotlin:
               - 'android/**'
+              - 'scripts/gen-protocol-dto.py'
+              - 'crates/aragent-engine/src/protocol.rs'
+              - 'crates/aragent-engine/src/domain.rs'
+              - '.github/detekt-baseline.xml'
+              - '.editorconfig'
               - '.github/versions.env'
               - '.github/workflows/android-apk.yml'
             go:
               - 'router-android/**'
               - 'patches/**'
+              - '.github/scripts/**'
               - '.github/versions.env'
               - '.github/workflows/android-apk.yml'
       - name: Force all areas on manual dispatch
@@ -248,8 +261,6 @@ jobs:
 
   router-android:
     name: Go router tests & 16 KB librouter.so
-    needs: [changes]
-    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -336,8 +347,6 @@ jobs:
 
   build-native-python:
     name: Build Python eval runtime
-    needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -518,8 +527,6 @@ jobs:
 
   build-native-qjs:
     name: Build QuickJS eval runtime
-    needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -599,8 +606,6 @@ jobs:
 
   build-native-git:
     name: Build native bionic git (D83)
-    needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -1167,7 +1172,7 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.gradle/native
-          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/**/gradle.lockfile') }}
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/**/gradle.lockfile', 'android/gradle/libs.versions.toml', 'android/gradle.properties') }}
           restore-keys: |
             ${{ runner.os }}-gradle-
       - name: Set up Gradle
@@ -1249,7 +1254,7 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.gradle/native
-          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/**/gradle.lockfile') }}
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/**/gradle.lockfile', 'android/gradle/libs.versions.toml', 'android/gradle.properties') }}
           restore-keys: |
             ${{ runner.os }}-gradle-
       - name: Set up Gradle
@@ -1312,7 +1317,7 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.gradle/native
-          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/**/gradle.lockfile') }}
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/**/gradle.lockfile', 'android/gradle/libs.versions.toml', 'android/gradle.properties') }}
           restore-keys: |
             ${{ runner.os }}-gradle-
       - name: Set up Gradle
@@ -1396,7 +1401,7 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.gradle/native
-          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/**/gradle.lockfile') }}
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/**/gradle.lockfile', 'android/gradle/libs.versions.toml', 'android/gradle.properties') }}
           restore-keys: |
             ${{ runner.os }}-gradle-
       - name: Set up Gradle
