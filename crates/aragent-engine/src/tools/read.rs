@@ -605,12 +605,14 @@ fn parse_read_request_unprobed(args: &Value) -> Result<Vec<ParsedTarget>> {
 			));
 		}
 	}
-	if scheme_of(&request.raw).is_some() && (has_window || summarize) {
+	let parts = split_path_list_escaped(&request.raw);
+	// Per-part scheme check: a scheme in a non-first list position (or
+	// behind leading space, trimmed by the splitter) must reject too.
+	if (has_window || summarize) && parts.iter().any(|part| scheme_of(part.trim()).is_some()) {
 		return Err(ApiError::invalid_request(
 			"internal URL read targets cannot be combined with offset/limit or summarize",
 		));
 	}
-	let parts = split_path_list_escaped(&request.raw);
 	if parts.len() > 1 {
 		let mut targets = Vec::with_capacity(parts.len());
 		for part in &parts {
@@ -1280,6 +1282,8 @@ mod tests {
 				.contains("summarize cannot be combined")
 		);
 		assert!(invalid(json!({"path": "artifact://0", "summarize": true})).contains("internal URL"));
+		assert!(invalid(json!({"path": "a.txt;artifact://0", "offset": 1})).contains("internal URL"));
+		assert!(invalid(json!({"path": " artifact://0", "offset": 1})).contains("internal URL"));
 		assert!(invalid(json!({"path": "artifact://0", "offset": 1})).contains("internal URL"));
 		assert!(invalid(json!({"path": "artifact://0", "limit": 5})).contains("internal URL"));
 		assert!(valid(json!({"path": "src/main.rs", "summarize": false})));
