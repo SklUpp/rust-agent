@@ -89,9 +89,17 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
 	let api_key = resolve_api_key(args.api_key.as_deref())?;
 	let workspace = std::fs::canonicalize(&args.workspace)
 		.map_err(|error| format!("workspace {}: {error}", args.workspace.display()))?;
-	let (router_config, loopback) = match RouterConfig::new(args.api_url.clone(), api_key.clone()) {
-		Ok(config) => (config, true),
-		Err(_) => (RouterConfig::with_remote_api_url(args.api_url.clone(), api_key.clone())?, false),
+	let api_url = args.api_url.trim().trim_end_matches('/');
+	let loopback = is_loopback_url(api_url);
+	let router_url = if loopback {
+		api_url.strip_suffix("/v1").unwrap_or(api_url)
+	} else {
+		api_url
+	};
+	let router_config = if loopback {
+		RouterConfig::new(router_url, api_key.clone())?
+	} else {
+		RouterConfig::with_remote_api_url(router_url, api_key.clone())?
 	};
 	let mut config = EngineConfig::default();
 	config.max_steps = args.max_steps;
@@ -187,6 +195,7 @@ async fn drive(
 		.and_then(Value::as_str)
 		.ok_or("session.create/session.open response is missing session.header.session_id")?
 		.to_owned();
+	eprintln!("[session] {session_id}");
 	let cancel_host = Arc::clone(host);
 	let cancel_session = session_id.clone();
 	let cancel_task = tokio::spawn(async move {
@@ -375,6 +384,24 @@ impl ApprovalPort for StdinApproval {
 	}
 
 	fn set_foreground(&self, _active: bool) {}
+}
+
+fn is_loopback_url(url: &str) -> bool {
+	let Some((_, rest)) = url.split_once("://") else {
+		return false;
+	};
+	let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+	let host_port = authority
+		.rsplit_once('@')
+		.map_or(authority, |(_, host_port)| host_port);
+	let host = host_port.strip_prefix('[').map_or_else(
+		|| host_port.split(':').next().unwrap_or_default(),
+		|rest| rest.split_once(']').map_or(rest, |(host, _)| host),
+	);
+	host.eq_ignore_ascii_case("localhost")
+		|| host
+			.parse::<std::net::IpAddr>()
+			.is_ok_and(|ip| ip.is_loopback())
 }
 
 fn read_decision() -> bool {
