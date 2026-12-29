@@ -36,17 +36,20 @@ const MAX_BLOB_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RECENT_SCOPE_COMMITS: usize = 100;
 
 struct Inner {
-	root:    PathBuf,
+	root:                 PathBuf,
 	/// Explicit pin passed to pi-vcs when `ARAGENT_GIT_BIN` is configured and
 	/// `PI_GIT_BIN` is not (pi-vcs resolves `PI_GIT_BIN` itself).
-	git_bin: Option<PathBuf>,
+	git_bin:              Option<PathBuf>,
+	/// Release the retained gitoxide handle after each operation. Default
+	/// `true` (bounded memory between calls); disabling keeps it warm.
+	release_gix_after_op: bool,
 	/// Discovered repository, cached once found. A miss is re-probed on each
 	/// call so a later `git init` in the workspace is picked up. The
 	/// pi-vcs discovery handle stays cached, but `run_blocking` releases
 	/// its retained gitoxide handle after every operation:
 	/// between operations this port retains only discovery paths, and
 	/// pack indexes/config snapshots are reopened on demand.
-	repo:    OnceLock<Repo>,
+	repo:                 OnceLock<Repo>,
 	/// Serializes every repository operation for
 	/// this workspace root. Concurrent tool calls share one port (and
 	/// one gix/CLI process pool), so without it parallel checkpoints,
@@ -55,7 +58,7 @@ struct Inner {
 	/// inside `spawn_blocking` tasks, never across an await point.
 	/// Read-only CLI calls already pass `--no-optional-locks` in
 	/// pi-vcs (`cli.rs`), so the mutex is the missing half.
-	op_lock: Mutex<()>,
+	op_lock:              Mutex<()>,
 }
 
 /// [`GitPort`] rooted at one workspace directory. Cheap to clone: clones
@@ -71,10 +74,31 @@ impl AndroidGitPort {
 			inner: Arc::new(Inner {
 				root,
 				git_bin: configured_git_bin(),
+				release_gix_after_op: true,
 				repo: OnceLock::new(),
 				op_lock: Mutex::new(()),
 			}),
 		}
+	}
+
+	/// Builder: toggle releasing the retained gitoxide handle after each
+	/// operation (default `true`).
+	#[must_use]
+	pub fn with_release_gix_after_op(mut self, release_gix_after_op: bool) -> Self {
+		if let Some(inner) = Arc::get_mut(&mut self.inner) {
+			inner.release_gix_after_op = release_gix_after_op;
+			return self;
+		}
+		let root = self.inner.root.clone();
+		let git_bin = self.inner.git_bin.clone();
+		self.inner = Arc::new(Inner {
+			root,
+			git_bin,
+			release_gix_after_op,
+			repo: OnceLock::new(),
+			op_lock: Mutex::new(()),
+		});
+		self
 	}
 
 	/// Serializes one repository operation. Callers are the
@@ -122,7 +146,9 @@ impl AndroidGitPort {
 		tokio::task::spawn_blocking(move || {
 			port.with_op_lock(|| {
 				let result = task(port.clone());
-				if let Some(repo) = port.inner.repo.get() {
+				if port.inner.release_gix_after_op
+					&& let Some(repo) = port.inner.repo.get()
+				{
 					repo.release_gix_handle();
 				}
 				result

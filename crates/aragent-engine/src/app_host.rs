@@ -1005,6 +1005,15 @@ impl AppHost {
 				Arc::new(GitUrlHandler::new(Arc::clone(&git))) as Arc<dyn InternalUrlHandler>
 			);
 		}
+		// Built-in memory handler bound to the workspace cwd; `memory` is
+		// not reserved so a host-provided handler wins (`get_handler` guard).
+		if internal_urls.get_handler("memory").is_none() {
+			let cwd = actor.workspace.root().map(std::path::Path::to_path_buf);
+			let _ = internal_urls.register(Arc::new(crate::internal_url::MemoryUrlHandler::new(
+				self.memory_port(),
+				cwd,
+			)) as Arc<dyn InternalUrlHandler>);
+		}
 		for scheme in ["http", "https"] {
 			if internal_urls.get_handler(scheme).is_none() {
 				let _ = internal_urls.mount_builtin(Arc::new(HttpUrlHandler::new(

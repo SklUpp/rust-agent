@@ -565,6 +565,22 @@ impl ArtifactStore for FsArtifactStore {
 		.await
 		.map_err(|_| ApiError::internal("artifact read failed"))?
 	}
+
+	async fn list(&self, session_id: &str) -> Result<Vec<String>> {
+		let store = self.clone();
+		let session_id = session_id.to_string();
+		tokio::task::spawn_blocking(move || match store.contained_session(&session_id) {
+			Ok(contained) => {
+				let mut ids = list_artifact_ids(contained.root())?;
+				ids.sort_by_key(|value| value.parse::<u64>().unwrap_or(u64::MAX));
+				Ok(ids)
+			},
+			Err(error) if error.code == ErrorCode::NotFound => Ok(Vec::new()),
+			Err(error) => Err(error),
+		})
+		.await
+		.map_err(|_| ApiError::internal("artifact storage is unavailable"))?
+	}
 }
 
 #[cfg(test)]

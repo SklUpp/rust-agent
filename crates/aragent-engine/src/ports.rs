@@ -44,9 +44,9 @@ pub use crate::edit_core::hashline::snapshot::SnapshotStore;
 /// name them at the crate root without reaching into `tools`.
 pub use crate::internal_url::{
 	ARTIFACT_SCHEME, ArtifactUrlHandler, GitUrlHandler, HttpUrlHandler, InternalResource,
-	InternalUrl, InternalUrlContext, InternalUrlHandler, InternalUrlRouter, RESERVED_SCHEMES, Sel,
-	SkillUrlHandler, UrlSelectors, parse_selector, scheme_of, split_internal_selector,
-	unknown_protocol_error,
+	InternalUrl, InternalUrlContext, InternalUrlHandler, InternalUrlRouter, MemoryUrlHandler,
+	RESERVED_SCHEMES, Sel, SkillUrlHandler, UrlSelectors, parse_selector, scheme_of,
+	split_internal_selector, unknown_protocol_error,
 };
 pub use crate::tools::{ByteEdit, ReadParsedTarget, StagedBatch, StagingStore, TargetKind};
 
@@ -1857,6 +1857,12 @@ pub trait ArtifactStore: Send + Sync {
 
 	/// Drop state retained for `session_id`. Default: retain nothing.
 	async fn dispose_session(&self, _session_id: &str) {}
+
+	/// List artifact ids retained for `session_id`, sorted. Default: empty
+	/// so hosts without listing keep compiling.
+	async fn list(&self, _session_id: &str) -> Result<Vec<String>> {
+		Ok(Vec::new())
+	}
 }
 
 /// Default artifact port for hosts without artifact storage: every call

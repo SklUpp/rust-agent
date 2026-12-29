@@ -9,8 +9,8 @@
 //! the engine [`CancelSignal`], returns [`ApiError`] instead of raw strings,
 //! and drops the donor's built-in `ssh`/`mcp`/`github`/`agent`/`local`
 //! handlers: hosts mount handlers per scheme, with the reserved namespaces
-//! limited to engine-provided built-ins (`artifact` now; `git`, `skill`,
-//! `memory`, `http`/`https` later).
+//! limited to engine-provided built-ins (`artifact`, `git`, `skill`,
+//! `http`/`https`; `memory` is mounted from the host `MemoryPort`).
 //!
 //! No host path ever crosses this seam: [`InternalResource`] carries only
 //! URL/text identity, `locate` returns a workspace-relative display path, and
@@ -19,26 +19,27 @@
 
 use std::{
 	collections::BTreeMap,
+	path::PathBuf,
 	sync::{Arc, Mutex, MutexGuard},
 };
 
 use async_trait::async_trait;
 
 use crate::{
-	domain::{ApiError, Result},
+	domain::{ApiError, ErrorCode, Result},
 	ports::{
-		ArtifactStore, CancelSignal, LineRange, MAX_INLINE_ARTIFACT_BYTES, SkillReader,
-		merge_line_ranges, parse_line_ranges,
+		ArtifactStore, CancelSignal, LineRange, MAX_INLINE_ARTIFACT_BYTES, MemoryHit, MemoryPort,
+		SkillReader, merge_line_ranges, parse_line_ranges,
 	},
 };
 
 /// Scheme for spilled tool output.
 pub const ARTIFACT_SCHEME: &str = "artifact";
 
-/// Aragent-owned namespaces a host may never replace. `artifact` is mounted by
-/// the engine/bridge; `git`, `skill`, `memory`, `http`, and `https` are
-/// reserved for future slices.
-pub const RESERVED_SCHEMES: [&str; 6] = ["artifact", "git", "http", "https", "memory", "skill"];
+/// Aragent-owned namespaces a host may never replace. `artifact`, `git`,
+/// `skill`, `http`, and `https` are engine-provided built-ins. `memory` is
+/// mounted from the host `MemoryPort` (a host may replace it).
+pub const RESERVED_SCHEMES: [&str; 5] = ["artifact", "git", "http", "https", "skill"];
 
 /// Selector grammar a scheme accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,9 +153,38 @@ pub trait InternalUrlHandler: Send + Sync {
 		cancel: CancelSignal,
 	) -> Result<InternalResource>;
 
+	/// Bounded directory listing for an empty-host URL (`scheme://`).
+	/// Default: no entries.
+	async fn list(
+		&self,
+		_context: &InternalUrlContext,
+		_cancel: &CancelSignal,
+	) -> Result<Vec<String>> {
+		Ok(Vec::new())
+	}
+
 	fn locate(&self, _url: &InternalUrl) -> Option<String> {
 		None
 	}
+}
+
+/// Router cap for empty-host directory listings.
+pub(crate) const MAX_LIST_ENTRIES: usize = 100;
+
+/// Render one empty-host listing, capped at [`MAX_LIST_ENTRIES`].
+fn render_list_entries(entries: &[String]) -> String {
+	if entries.is_empty() {
+		return "No entries.\n".to_string();
+	}
+	let mut out = String::new();
+	for entry in entries.iter().take(MAX_LIST_ENTRIES) {
+		out.push_str(entry);
+		out.push('\n');
+	}
+	if entries.len() > MAX_LIST_ENTRIES {
+		out.push_str(&format!("... and {} more\n", entries.len() - MAX_LIST_ENTRIES));
+	}
+	out
 }
 
 /// Selector parsed from an internal URL's trailing `:...` suffix.
@@ -390,7 +420,7 @@ impl InternalUrlRouter {
 
 	/// Register one host-supplied handler. Reserved namespaces are refused so
 	/// a host can never displace an engine built-in (`artifact`, `git`,
-	/// `skill`, `memory`, `http`, `https`).
+	/// `skill`, `http`, `https`).
 	pub fn register(
 		&self,
 		handler: Arc<dyn InternalUrlHandler>,
@@ -465,6 +495,16 @@ impl InternalUrlRouter {
 		let handler = self.get_handler(&url.scheme).ok_or_else(|| {
 			ApiError::invalid_request(unknown_protocol_error(&url.scheme, &self.schemes()))
 		})?;
+		if url.host.is_empty() && (url.path.is_empty() || url.path == "/") {
+			let entries = handler.list(context, &cancel).await?;
+			return Ok(InternalResource {
+				url:          url.href,
+				content:      render_list_entries(&entries),
+				content_type: "text/plain".to_string(),
+				immutable:    handler.immutable(),
+				is_directory: true,
+			});
+		}
 		let mut resource = handler.resolve(&url, context, cancel).await?;
 		if resource.url.is_empty() {
 			resource.url = url.href;
@@ -576,6 +616,190 @@ impl InternalUrlHandler for SkillUrlHandler {
 			immutable:    true,
 			is_directory: false,
 		})
+	}
+
+	async fn list(
+		&self,
+		_context: &InternalUrlContext,
+		_cancel: &CancelSignal,
+	) -> Result<Vec<String>> {
+		let snapshot = self
+			.snapshot
+			.read()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		Ok(snapshot
+			.entries()
+			.iter()
+			.take(MAX_LIST_ENTRIES)
+			.map(|skill| format!("skill://{}", skill.name))
+			.collect())
+	}
+}
+
+const MEMORY_MAX_BYTES: usize = 1024 * 1024;
+const MEMORY_TRUNCATION_MARKER: &str = "... [memory output truncated]\n";
+
+fn bounded_memory_output(text: &str, max_entries: usize) -> String {
+	if text.is_empty() {
+		return String::new();
+	}
+	let budget = MEMORY_MAX_BYTES.saturating_sub(MEMORY_TRUNCATION_MARKER.len() + 1);
+	let mut out = String::new();
+	let mut entries = 0usize;
+	let mut truncated = false;
+	for line in text.lines() {
+		if entries >= max_entries {
+			truncated = true;
+			break;
+		}
+		let sep = usize::from(!out.is_empty());
+		if out.len().saturating_add(sep).saturating_add(line.len()) > budget {
+			let available = budget.saturating_sub(out.len()).saturating_sub(sep);
+			let cut = crate::args::floor_char_boundary(line, available);
+			if cut > 0 {
+				if sep == 1 {
+					out.push('\n');
+				}
+				out.push_str(&line[..cut]);
+			}
+			truncated = true;
+			break;
+		}
+		if sep == 1 {
+			out.push('\n');
+		}
+		out.push_str(line);
+		entries += 1;
+	}
+	if truncated {
+		if !out.is_empty() {
+			out.push('\n');
+		}
+		out.push_str(MEMORY_TRUNCATION_MARKER);
+	}
+	out
+}
+
+fn render_memory_hit(hit: &MemoryHit) -> String {
+	let mut out = format!("# Memory {}\n\n- scope: {}\n", hit.id, hit.scope);
+	if let Some(context) = hit.context.as_deref() {
+		out.push_str(&format!("- context: {}\n", context.replace('\n', " ")));
+	}
+	out.push('\n');
+	out.push_str(&hit.body);
+	out.push('\n');
+	out
+}
+
+/// Built-in `memory://` handler over [`MemoryPort`]: `memory://root` renders
+/// the bounded memory index and `memory://<id>` renders one recallable
+/// record. Output is capped at 100 entries / 1 MiB with a truncation marker.
+pub struct MemoryUrlHandler {
+	memory: Arc<dyn MemoryPort>,
+	cwd:    Option<PathBuf>,
+}
+
+impl MemoryUrlHandler {
+	#[must_use]
+	pub fn new(memory: Arc<dyn MemoryPort>, cwd: Option<PathBuf>) -> Self {
+		Self { memory, cwd }
+	}
+
+	async fn list_ids(&self, cancel: CancelSignal) -> Result<Vec<String>> {
+		let index = self.memory.index(self.cwd.as_deref(), cancel).await?;
+		let mut entries = vec!["memory://root".to_string()];
+		for line in index.lines() {
+			let Some(rest) = line.trim_start().strip_prefix('[') else {
+				continue;
+			};
+			let Some((id, _)) = rest.split_once(']') else {
+				continue;
+			};
+			let id = id.trim();
+			if id.is_empty() {
+				continue;
+			}
+			entries.push(format!("memory://{id}"));
+			if entries.len() >= MAX_LIST_ENTRIES {
+				break;
+			}
+		}
+		Ok(entries)
+	}
+}
+
+#[async_trait::async_trait]
+impl InternalUrlHandler for MemoryUrlHandler {
+	fn scheme(&self) -> &str {
+		"memory"
+	}
+
+	fn selectors(&self) -> UrlSelectors {
+		UrlSelectors::Lines
+	}
+
+	async fn resolve(
+		&self,
+		url: &InternalUrl,
+		context: &InternalUrlContext,
+		cancel: CancelSignal,
+	) -> Result<InternalResource> {
+		if url.host.is_empty() && (url.path.is_empty() || url.path == "/") {
+			let entries = self.list(context, &cancel).await?;
+			return Ok(InternalResource {
+				url:          url.href.clone(),
+				content:      render_list_entries(&entries),
+				content_type: "text/plain".to_string(),
+				immutable:    false,
+				is_directory: true,
+			});
+		}
+		if url.host == "root" && (url.path.is_empty() || url.path == "/") {
+			let index = self.memory.index(self.cwd.as_deref(), cancel).await?;
+			let content = bounded_memory_output(&index, MAX_LIST_ENTRIES);
+			let content = if content.trim().is_empty() {
+				"No memory entries.\n".to_string()
+			} else {
+				content
+			};
+			return Ok(InternalResource {
+				url: url.href.clone(),
+				content,
+				content_type: "text/markdown".to_string(),
+				immutable: false,
+				is_directory: false,
+			});
+		}
+		if !url.path.trim_matches('/').is_empty() {
+			return Err(ApiError::invalid_request(format!(
+				"memory:// URL supports memory://root or memory://<id>, got {}",
+				url.href
+			)));
+		}
+		let id = url.host.as_str();
+		let hits = self.memory.recall(self.cwd.as_deref(), id, cancel).await?;
+		let hit = hits
+			.into_iter()
+			.find(|hit| hit.id.eq_ignore_ascii_case(id))
+			.ok_or_else(|| {
+				ApiError::new(ErrorCode::NotFound, format!("memory record not found: {id}"))
+			})?;
+		let content = bounded_memory_output(&render_memory_hit(&hit), usize::MAX);
+		Ok(InternalResource {
+			url: url.href.clone(),
+			content,
+			content_type: "text/markdown".to_string(),
+			immutable: false,
+			is_directory: false,
+		})
+	}
+
+	async fn list(
+		&self,
+		_context: &InternalUrlContext,
+		cancel: &CancelSignal,
+	) -> Result<Vec<String>> {
+		self.list_ids(cancel.clone()).await
 	}
 }
 
@@ -782,6 +1006,16 @@ impl InternalUrlHandler for ArtifactUrlHandler {
 		context: &InternalUrlContext,
 		cancel: CancelSignal,
 	) -> Result<InternalResource> {
+		if url.host.is_empty() && (url.path.is_empty() || url.path == "/") {
+			let entries = self.list(context, &cancel).await?;
+			return Ok(InternalResource {
+				url:          url.href.clone(),
+				content:      render_list_entries(&entries),
+				content_type: "text/plain".to_string(),
+				immutable:    true,
+				is_directory: true,
+			});
+		}
 		let id = validate_artifact_id(url)?;
 		let resolved = self.store.resolve(&context.session_id, id).await?;
 		if resolved.size > MAX_INLINE_ARTIFACT_BYTES {
@@ -803,6 +1037,18 @@ impl InternalUrlHandler for ArtifactUrlHandler {
 			immutable: true,
 			is_directory: false,
 		})
+	}
+
+	async fn list(
+		&self,
+		context: &InternalUrlContext,
+		_cancel: &CancelSignal,
+	) -> Result<Vec<String>> {
+		let ids = self.store.list(&context.session_id).await?;
+		Ok(ids
+			.into_iter()
+			.map(|id| format!("{ARTIFACT_SCHEME}://{id}"))
+			.collect())
 	}
 
 	fn locate(&self, _url: &InternalUrl) -> Option<String> {
@@ -1181,5 +1427,217 @@ mod tests {
 			.await
 			.expect_err("read unavailable");
 		assert_eq!(error.code, crate::domain::ErrorCode::Unavailable);
+	}
+
+	struct FakeMemoryPort {
+		index: String,
+		hits:  Vec<MemoryHit>,
+	}
+
+	#[async_trait]
+	impl MemoryPort for FakeMemoryPort {
+		async fn retain(
+			&self,
+			_cwd: Option<&std::path::Path>,
+			_items: &[crate::ports::MemoryItem],
+			_cancel: CancelSignal,
+		) -> Result<usize> {
+			Ok(0)
+		}
+
+		async fn recall(
+			&self,
+			_cwd: Option<&std::path::Path>,
+			query: &str,
+			_cancel: CancelSignal,
+		) -> Result<Vec<MemoryHit>> {
+			Ok(self
+				.hits
+				.iter()
+				.filter(|hit| hit.id.eq_ignore_ascii_case(query))
+				.cloned()
+				.collect())
+		}
+
+		async fn reflect(
+			&self,
+			_cwd: Option<&std::path::Path>,
+			_query: &str,
+			_context: Option<&str>,
+			_cancel: CancelSignal,
+		) -> Result<String> {
+			Ok(String::new())
+		}
+
+		async fn memory_edit(
+			&self,
+			_cwd: Option<&std::path::Path>,
+			_op: crate::ports::MemoryEditOp,
+			_id: &str,
+			_content: Option<&str>,
+			_importance: Option<f64>,
+			_replacement_id: Option<&str>,
+			_cancel: CancelSignal,
+		) -> Result<String> {
+			Ok(String::new())
+		}
+
+		async fn index(
+			&self,
+			_cwd: Option<&std::path::Path>,
+			_cancel: CancelSignal,
+		) -> Result<String> {
+			Ok(self.index.clone())
+		}
+	}
+
+	#[tokio::test]
+	async fn memory_handler_bounds_root_lists_ids_and_resolves_records() {
+		let mut index = String::new();
+		for i in 0..150 {
+			index.push_str(&format!("[{i:032}] body {i}\n"));
+		}
+		let record_id = format!("{:032}", 0);
+		let hits = vec![MemoryHit {
+			id:      record_id.clone(),
+			body:    "x".repeat(MEMORY_MAX_BYTES + 10),
+			context: Some("ctx\nline".to_string()),
+			scope:   "global".to_string(),
+		}];
+		let handler = MemoryUrlHandler::new(Arc::new(FakeMemoryPort { index, hits }), None);
+		let (_tx, cancel) = cancel();
+		let context = InternalUrlContext::new("s1");
+
+		let root = handler
+			.resolve(&InternalUrl::parse("memory://root").expect("parse"), &context, cancel.clone())
+			.await
+			.expect("root index");
+		assert!(root.content.contains("body 0"), "{}", root.content);
+		assert!(!root.content.contains("body 149"), "root capped at 100 entries");
+		assert!(root.content.contains("truncated"), "{}", root.content);
+		assert!(root.content.len() <= MEMORY_MAX_BYTES);
+
+		let entries = handler.list(&context, &cancel).await.expect("list");
+		assert_eq!(entries.len(), MAX_LIST_ENTRIES);
+		assert_eq!(entries[0], "memory://root");
+		assert_eq!(entries[1], format!("memory://{record_id}"));
+
+		let record = handler
+			.resolve(
+				&InternalUrl::parse(&format!("memory://{record_id}")).expect("parse"),
+				&context,
+				cancel.clone(),
+			)
+			.await
+			.expect("record");
+		assert!(record.content.contains("scope: global"), "{}", record.content);
+		assert!(record.content.contains("context: ctx line"), "{}", record.content);
+		assert!(record.content.len() <= MEMORY_MAX_BYTES);
+		assert!(record.content.contains("truncated"));
+
+		let missing = handler
+			.resolve(
+				&InternalUrl::parse("memory://ffffffffffffffffffffffffffffffff").expect("parse"),
+				&context,
+				cancel,
+			)
+			.await
+			.expect_err("missing record");
+		assert_eq!(missing.code, crate::domain::ErrorCode::NotFound);
+	}
+
+	struct ListHandler {
+		scheme:  &'static str,
+		entries: Vec<String>,
+	}
+
+	#[async_trait]
+	impl InternalUrlHandler for ListHandler {
+		fn scheme(&self) -> &str {
+			self.scheme
+		}
+
+		async fn resolve(
+			&self,
+			url: &InternalUrl,
+			_context: &InternalUrlContext,
+			_cancel: CancelSignal,
+		) -> Result<InternalResource> {
+			Ok(InternalResource::text(&url.href, "resolved".to_string()))
+		}
+
+		async fn list(
+			&self,
+			_context: &InternalUrlContext,
+			_cancel: &CancelSignal,
+		) -> Result<Vec<String>> {
+			Ok(self.entries.clone())
+		}
+	}
+
+	#[tokio::test]
+	async fn router_empty_host_dispatches_to_bounded_list() {
+		let router = InternalUrlRouter::new();
+		let entries = (0..150).map(|i| format!("custom://{i}")).collect();
+		router
+			.register(Arc::new(ListHandler { scheme: "custom", entries }))
+			.expect("register");
+		let (_tx, cancel) = cancel();
+		let resource = router
+			.resolve("custom://", &InternalUrlContext::default(), cancel)
+			.await
+			.expect("list");
+		assert!(resource.is_directory);
+		assert!(resource.content.contains("custom://0"));
+		assert!(resource.content.contains("custom://99"));
+		assert!(!resource.content.contains("custom://100"));
+		assert!(resource.content.contains("... and 50 more"), "{}", resource.content);
+	}
+
+	#[tokio::test]
+	async fn skill_and_artifact_empty_host_list_through_router() {
+		let root = std::path::PathBuf::from("/skills");
+		let skill = |name: &str| crate::skills::Skill {
+			name:         name.to_string(),
+			description:  String::new(),
+			path:         root.join(name).join("SKILL.md"),
+			hide:         false,
+			contain_root: None,
+			root:         root.clone(),
+		};
+		let snapshot =
+			Arc::new(std::sync::RwLock::new(crate::skills::SkillSnapshot::from_entries(vec![
+				skill("beta"),
+				skill("alpha"),
+			])));
+		let router = InternalUrlRouter::new();
+		router
+			.mount_builtin(Arc::new(SkillUrlHandler::new(snapshot)) as Arc<dyn InternalUrlHandler>)
+			.expect("mount skill");
+		router
+			.mount_builtin(Arc::new(ArtifactUrlHandler::new(Arc::new(UnavailableArtifactStore)))
+				as Arc<dyn InternalUrlHandler>)
+			.expect("mount artifact");
+		let (_tx, cancel) = cancel();
+		let context = InternalUrlContext::new("s1");
+
+		let skills = router
+			.resolve("skill://", &context, cancel.clone())
+			.await
+			.expect("skill list");
+		assert!(skills.is_directory);
+		assert!(skills.content.contains("skill://alpha"));
+		assert!(skills.content.contains("skill://beta"));
+		assert!(
+			skills.content.find("skill://alpha").expect("alpha")
+				< skills.content.find("skill://beta").expect("beta")
+		);
+
+		let artifacts = router
+			.resolve("artifact://", &context, cancel)
+			.await
+			.expect("artifact list");
+		assert!(artifacts.is_directory);
+		assert_eq!(artifacts.content, "No entries.\n");
 	}
 }
