@@ -760,10 +760,8 @@ private fun FullTextDialog(
         } ?: 0.dp
         measured + lineNumberWidth + spacingTokens.lg * 2
     }
-    val pairLines: Pair<List<String>?, List<String>?>? = if (stackedPair && pair != null) {
-        pair.first.takeIf { it.isNotEmpty() } to pair.second.takeIf { it.isNotEmpty() }
-    } else {
-        null
+    val pairLines: Pair<List<String>?, List<String>?>? = pair?.let {
+        it.first.takeIf { lines -> lines.isNotEmpty() } to it.second.takeIf { lines -> lines.isNotEmpty() }
     }
     val localizedTabs = if (pair != null && tabs != null) {
         listOf(
@@ -781,65 +779,24 @@ private fun FullTextDialog(
         },
         wrapTitle = true,
         showHeaderDivider = false,
-        subtitle = if (pairLines != null) {
-            null
-        } else {
-            fullTextTabPosition(activeTab, localizedTabs?.size ?: 0).takeIf { it.isNotEmpty() }
-        },
+        subtitle = fullTextTabPosition(activeTab, localizedTabs?.size ?: 0).takeIf { it.isNotEmpty() },
         closeDescription = stringResource(R.string.tool_close_full_view),
         onDismiss = onDismiss,
         headerActions = {
-            if (pairLines == null) {
-                IconButton(
-                    onClick = {
-                        clipboard.setText(AnnotatedString(copyText))
-                        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                        Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
-                    },
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                ) {
-                    Icon(
-                        imageVector = AragentIcons.Outlined.ContentCopy,
-                        contentDescription = stringResource(R.string.full_text_copy),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                    )
-                }
-            } else {
-                pairLines.first?.let { inputLines ->
-                    IconButton(
-                        onClick = {
-                            clipboard.setText(AnnotatedString(inputLines.joinToString("\n")))
-                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                            Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                    ) {
-                        Icon(
-                            imageVector = AragentIcons.Outlined.ContentCopy,
-                            contentDescription = stringResource(R.string.tool_copy_input),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                        )
-                    }
-                }
-                pairLines.second?.let { outputLines ->
-                    IconButton(
-                        onClick = {
-                            clipboard.setText(AnnotatedString(outputLines.joinToString("\n")))
-                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                            Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                    ) {
-                        Icon(
-                            imageVector = AragentIcons.Outlined.ContentCopy,
-                            contentDescription = stringResource(R.string.tool_copy_output),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                        )
-                    }
-                }
+            IconButton(
+                onClick = {
+                    clipboard.setText(AnnotatedString(copyText))
+                    haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                    Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+            ) {
+                Icon(
+                    imageVector = AragentIcons.Outlined.ContentCopy,
+                    contentDescription = stringResource(R.string.full_text_copy),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                )
             }
             if (!markdown && headerAction != null) {
                 headerAction.invoke()
@@ -858,7 +815,7 @@ private fun FullTextDialog(
             }
         },
     ) {
-        if (pairLines != null) {
+        if (stackedPair && pairLines != null) {
             val pairHScroll = rememberScrollState()
             val density2 = LocalDensity.current
             val spacingPair = LocalAragentSpacingTokens.current
@@ -961,7 +918,7 @@ private fun FullTextDialog(
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50),
             )
         }
-        if (pairLines == null && markdown) {
+        if (!(stackedPair && pairLines != null) && markdown) {
             Box(
                 modifier = Modifier.weight(1f).fillMaxWidth()
                     .verticalScroll(rememberScrollState())
@@ -972,7 +929,7 @@ private fun FullTextDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-        } else if (pairLines == null && activeLines != null) {
+        } else if (!(stackedPair && pairLines != null) && activeLines != null) {
             Box(
                 modifier = Modifier.weight(1f).fillMaxWidth()
                     .then(
@@ -983,7 +940,7 @@ private fun FullTextDialog(
                     LazyColumn(
                         modifier = Modifier
                             .then(if (wrap) Modifier.fillMaxWidth() else Modifier.width(nowrapContentWidth))
-                            .padding(LocalAragentSpacingTokens.current.lg),
+                            .padding(horizontal = LocalAragentSpacingTokens.current.sm),
                     ) {
                         itemsIndexed(
                             items = activeLines,
@@ -1016,7 +973,7 @@ private fun FullTextDialog(
                     }
                 }
             }
-        } else if (pairLines == null) {
+        } else if (!(stackedPair && pairLines != null)) {
             Box(
                 modifier = Modifier.weight(1f).fillMaxWidth()
                     .then(
@@ -1027,7 +984,7 @@ private fun FullTextDialog(
                     LazyColumn(
                         modifier = Modifier
                             .then(if (wrap) Modifier.fillMaxWidth() else Modifier.width(nowrapContentWidth))
-                            .padding(LocalAragentSpacingTokens.current.lg),
+                            .padding(horizontal = LocalAragentSpacingTokens.current.sm),
                     ) {
                         sections.forEachIndexed { sectionIndex, section ->
                             val (title, lines) = section
@@ -2954,7 +2911,7 @@ fun ToolExecutionCard(
                 markdown = inputMarkdown && !openedFromOutput,
                 pair = pair,
                 initialTab = if (openedFromOutput) 1 else 0,
-                stackedPair = !inputMarkdown,
+                stackedPair = false,
             ) {
                 showInputFull = false
                 showOutputFull = false

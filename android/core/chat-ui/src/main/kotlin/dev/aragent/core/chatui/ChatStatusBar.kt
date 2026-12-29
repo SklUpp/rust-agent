@@ -2,6 +2,7 @@ package dev.aragent.core.chatui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -26,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +41,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
@@ -331,28 +336,52 @@ private fun ThinkingLevelSegment(
                 modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
             )
         }
-        DropdownMenu(expanded = showThinkingMenu, onDismissRequest = { showThinkingMenu = false }) {
-            thinkingLevels.forEach { option ->
-                DropdownMenuItem(
-                    text = { Text(text = option, style = MaterialTheme.typography.labelMedium.tnum) },
-                    onClick = {
-                        showThinkingMenu = false
-                        onThinkingLevelChange(option)
-                    },
-                )
+        if (showThinkingMenu) {
+            val popupDensity = LocalDensity.current
+            Popup(
+                onDismissRequest = { showThinkingMenu = false },
+                properties = PopupProperties(focusable = true),
+                offset = { IntOffset(0, with(popupDensity) { ChatStatusBarTouchMinHeight.roundToPx() }) },
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    shape = MaterialTheme.shapes.extraSmall,
+                    shadowElevation = 6.dp,
+                ) {
+                    Column(modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.xxs)) {
+                        thinkingLevels.forEach { option ->
+                            Text(
+                                text = option,
+                                style = MaterialTheme.typography.labelMedium.tnum,
+                                color = labelColor,
+                                modifier = Modifier
+                                    .clickable {
+                                        showThinkingMenu = false
+                                        onThinkingLevelChange(option)
+                                    }
+                                    .padding(
+                                        horizontal = LocalAragentSpacingTokens.current.md,
+                                        vertical = LocalAragentSpacingTokens.current.sm,
+                                    ),
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.thinking_custom_entry),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = labelColor,
+                            modifier = Modifier
+                                .clickable {
+                                    showThinkingMenu = false
+                                    showCustom = true
+                                }
+                                .padding(
+                                    horizontal = LocalAragentSpacingTokens.current.md,
+                                    vertical = LocalAragentSpacingTokens.current.sm,
+                                ),
+                        )
+                    }
+                }
             }
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        text = stringResource(R.string.thinking_custom_entry),
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                },
-                onClick = {
-                    showThinkingMenu = false
-                    showCustom = true
-                },
-            )
         }
     }
     if (showCustom) {
@@ -368,10 +397,11 @@ private fun ThinkingLevelSegment(
 }
 
 /**
- * Right-side permission-mode pill: the action-permission mechanism,
- * visually separate from the thinking level next to the model. With
+ * Right-side permission-mode trigger: the action-permission mechanism
+ * as a plain text button with a disclosure arrow, visually separate
+ * from the thinking level next to the model. With
  * [onPermissionModeChange] it opens the [CHAT_PERMISSION_MODES]
- * dropdown; without a callback it renders as a non-clickable pill.
+ * dropdown; without a callback it renders as plain text.
  */
 @Composable
 @Suppress("FunctionNaming")
@@ -380,14 +410,11 @@ private fun PermissionModePill(
     onPermissionModeChange: ((String) -> Unit)?,
 ) {
     var showPermissionMenu by remember { mutableStateOf(false) }
-    val pillShape = CircleShape
-    val pillColor = MaterialTheme.colorScheme.surfaceContainerHighest
     val labelStyle = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
     Box {
         Row(
             modifier = Modifier
                 .heightIn(min = ChatStatusBarTouchMinHeight)
-                .background(color = pillColor, shape = pillShape)
                 .then(
                     if (onPermissionModeChange != null) {
                         Modifier.clickable { showPermissionMenu = true }
@@ -395,11 +422,9 @@ private fun PermissionModePill(
                         Modifier
                     },
                 )
-                .padding(
-                    horizontal = LocalAragentSpacingTokens.current.md,
-                    vertical = LocalAragentSpacingTokens.current.sm,
-                ),
+                .padding(horizontal = LocalAragentSpacingTokens.current.sm),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
         ) {
             Text(
                 text = permissionMode,
@@ -408,6 +433,18 @@ private fun PermissionModePill(
                 maxLines = 1,
                 softWrap = false,
             )
+            if (onPermissionModeChange != null) {
+                Icon(
+                    imageVector = if (showPermissionMenu) {
+                        Icons.Outlined.KeyboardArrowUp
+                    } else {
+                        Icons.Outlined.KeyboardArrowDown
+                    },
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                )
+            }
         }
         if (onPermissionModeChange != null) {
             DropdownMenu(expanded = showPermissionMenu, onDismissRequest = { showPermissionMenu = false }) {

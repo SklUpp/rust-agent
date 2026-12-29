@@ -1196,7 +1196,7 @@ private fun ChatContent(
                                 },
                             )
                         }
-                        else -> Modifier.padding(top = LocalAragentSpacingTokens.current.md)
+                        else -> Modifier.padding(top = LocalAragentSpacingTokens.current.xs)
                     }
                     Box(modifier = rowModifier) {
                     when (row) {

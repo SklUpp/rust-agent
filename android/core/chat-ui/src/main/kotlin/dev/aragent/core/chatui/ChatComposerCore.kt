@@ -283,88 +283,12 @@ fun ChatComposerCore(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = LocalAragentSpacingTokens.current.lg),
+                    .padding(horizontal = LocalAragentSpacingTokens.current.sm),
             ) {
-                BasicTextField(
-                    value = draft,
-                    onValueChange = onDraftChange,
-                    enabled = enabled,
-                    // Borderless field: the unified block owns the fill.
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(
-                            min = if (expanded) EXPANDED_INPUT_MIN_HEIGHT else Dp.Unspecified,
-                            max = if (expanded) expandedMaxHeight else Dp.Unspecified,
-                        ),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        color = if (enabled) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            LocalAragentColors.current.disabled
-                        },
-                    ),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(
-                        onSend = { submitDraft() },
-                    ),
-                    maxLines = if (expanded) Int.MAX_VALUE else collapsedMaxLines,
-                    onTextLayout = { result ->
-                        fieldHasHiddenContent = !expanded && (
-                            result.lineCount > collapsedMaxLines ||
-                                (
-                                    result.lineCount >= collapsedMaxLines &&
-                                        result.lineCount > 0 &&
-                                        result.getLineEnd(result.lineCount - 1) < draft.length
-                                    ) ||
-                                draft.count { it == '\n' } + 1 > collapsedMaxLines
-                            )
-                    },
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
-                    decorationBox = { innerTextField ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
-                                .padding(
-                                    horizontal = LocalAragentSpacingTokens.current.md,
-                                    vertical = LocalAragentSpacingTokens.current.sm,
-                                ),
-                            verticalAlignment = if (expanded) Alignment.Top else Alignment.CenterVertically,
-                        ) {
-                            Box(modifier = Modifier.weight(1f)) {
-                                if (draft.isEmpty() && placeholder.isNotBlank()) {
-                                    Text(
-                                        text = placeholder,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                innerTextField()
-                            }
-                            if (draft.isNotEmpty()) {
-                                IconButton(
-                                    onClick = { onDraftChange("") },
-                                    enabled = enabled,
-                                    modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Close,
-                                        contentDescription = stringResource(R.string.clear),
-                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd),
-                                    )
-                                }
-                            }
-                        }
-                    },
-                )
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = LocalAragentSpacingTokens.current.sm),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = if (expanded) Alignment.Top else Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
                 ) {
                     if (onAttachClick != null || onAttachFileClick != null) {
                         ComposerImportMenu(
@@ -373,95 +297,167 @@ fun ChatComposerCore(
                             onAttachFile = onAttachFileClick,
                         )
                     }
-                    Spacer(modifier = Modifier.weight(1f))
-                    Button(
-                onClick = when (action) {
-                    ComposerAction.Cancelling -> ({})
-                    ComposerAction.Stop -> onAbort
-                    ComposerAction.Send -> submitDraft
-                },
-                enabled = when (action) {
-                    ComposerAction.Cancelling -> false
-                    ComposerAction.Stop -> enabled
-                    ComposerAction.Send -> canSend
-                },
-                modifier = Modifier
-                    .then(
-                        if (action == ComposerAction.Cancelling) {
-                            Modifier.height(LocalAragentDimensTokens.current.touchTarget)
-                        } else {
-                            Modifier.size(LocalAragentDimensTokens.current.touchTarget)
-                        },
-                    )
-                    .then(
-                        if (action == ComposerAction.Cancelling) {
-                            Modifier.semantics {
-                                contentDescription = cancellingDescription
-                            }
-                        } else {
-                            Modifier
-                        },
-                    ),
-                // Stop/cancelling: neutral fill with the semantic error
-                // accent; Send/Steer uses the full primary accent.
-                colors = if (action == ComposerAction.Send) {
-                    ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.onSurface,
-                        contentColor = MaterialTheme.colorScheme.surface,
-                    )
-                } else {
-                    ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = MaterialTheme.colorScheme.error,
-                        disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        disabledContentColor = LocalAragentColors.current.disabled,
-                    )
-                },
-                contentPadding = if (action == ComposerAction.Cancelling) {
-                    PaddingValues(horizontal = LocalAragentSpacingTokens.current.md)
-                } else {
-                    PaddingValues(0.dp)
-                },
-            ) {
-                AnimatedContent(
-                    targetState = action,
-                    transitionSpec = {
-                        (fadeIn(tween(animMs)) + scaleIn(tween(animMs), initialScale = 0.88f))
-                            .togetherWith(
-                                fadeOut(tween(animMs)) + scaleOut(tween(animMs), targetScale = 0.88f),
-                            )
-                    },
-                    label = "composerAction",
-                ) { state ->
-                    when (state) {
-                        ComposerAction.Cancelling -> Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = stringResource(R.string.stopping_turn),
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                            )
-                        }
-                        ComposerAction.Stop -> Icon(
-                            AragentIcons.Outlined.Stop,
-                            contentDescription = stringResource(R.string.stop_turn),
-                        )
-                        ComposerAction.Send -> Icon(
-                            Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = stringResource(
-                                if (streaming) R.string.steer_message else R.string.send,
+                    BasicTextField(
+                        value = draft,
+                        onValueChange = onDraftChange,
+                        enabled = enabled,
+                        // Borderless field between attach and send: the
+                        // unified block owns the fill, the field owns
+                        // only the middle of the one row.
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(
+                                min = if (expanded) EXPANDED_INPUT_MIN_HEIGHT else Dp.Unspecified,
+                                max = if (expanded) expandedMaxHeight else Dp.Unspecified,
                             ),
-                        )
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = if (enabled) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                LocalAragentColors.current.disabled
+                            },
+                        ),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(
+                            onSend = { submitDraft() },
+                        ),
+                        maxLines = if (expanded) Int.MAX_VALUE else collapsedMaxLines,
+                        onTextLayout = { result ->
+                            fieldHasHiddenContent = !expanded && (
+                                result.lineCount > collapsedMaxLines ||
+                                    (
+                                        result.lineCount >= collapsedMaxLines &&
+                                            result.lineCount > 0 &&
+                                            result.getLineEnd(result.lineCount - 1) < draft.length
+                                        ) ||
+                                    draft.count { it == '\n' } + 1 > collapsedMaxLines
+                                )
+                        },
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
+                        decorationBox = { innerTextField ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                                    .padding(vertical = LocalAragentSpacingTokens.current.sm),
+                                verticalAlignment = if (expanded) Alignment.Top else Alignment.CenterVertically,
+                            ) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    if (draft.isEmpty() && placeholder.isNotBlank()) {
+                                        Text(
+                                            text = placeholder,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    innerTextField()
+                                }
+                                if (draft.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { onDraftChange("") },
+                                        enabled = enabled,
+                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Close,
+                                            contentDescription = stringResource(R.string.clear),
+                                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    Button(
+                        onClick = when (action) {
+                            ComposerAction.Cancelling -> ({})
+                            ComposerAction.Stop -> onAbort
+                            ComposerAction.Send -> submitDraft
+                        },
+                        enabled = when (action) {
+                            ComposerAction.Cancelling -> false
+                            ComposerAction.Stop -> enabled
+                            ComposerAction.Send -> canSend
+                        },
+                        modifier = Modifier
+                            .then(
+                                if (action == ComposerAction.Cancelling) {
+                                    Modifier.height(LocalAragentDimensTokens.current.touchTarget)
+                                } else {
+                                    Modifier.size(LocalAragentDimensTokens.current.touchTarget)
+                                },
+                            )
+                            .then(
+                                if (action == ComposerAction.Cancelling) {
+                                    Modifier.semantics {
+                                        contentDescription = cancellingDescription
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                        // Stop/cancelling: neutral fill with the semantic error
+                        // accent; Send/Steer uses the full primary accent.
+                        colors = if (action == ComposerAction.Send) {
+                            ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.onSurface,
+                                contentColor = MaterialTheme.colorScheme.surface,
+                            )
+                        } else {
+                            ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.error,
+                                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                disabledContentColor = LocalAragentColors.current.disabled,
+                            )
+                        },
+                        contentPadding = if (action == ComposerAction.Cancelling) {
+                            PaddingValues(horizontal = LocalAragentSpacingTokens.current.md)
+                        } else {
+                            PaddingValues(0.dp)
+                        },
+                    ) {
+                        AnimatedContent(
+                            targetState = action,
+                            transitionSpec = {
+                                (fadeIn(tween(animMs)) + scaleIn(tween(animMs), initialScale = 0.88f))
+                                    .togetherWith(
+                                        fadeOut(tween(animMs)) + scaleOut(tween(animMs), targetScale = 0.88f),
+                                    )
+                            },
+                            label = "composerAction",
+                        ) { state ->
+                            when (state) {
+                                ComposerAction.Cancelling -> Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.stopping_turn),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                    )
+                                }
+                                ComposerAction.Stop -> Icon(
+                                    AragentIcons.Outlined.Stop,
+                                    contentDescription = stringResource(R.string.stop_turn),
+                                )
+                                ComposerAction.Send -> Icon(
+                                    Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = stringResource(
+                                        if (streaming) R.string.steer_message else R.string.send,
+                                    ),
+                                )
+                            }
+                        }
                     }
-                }
-            }
                 }
                 if (!modelCaption.isNullOrBlank()) {
                     Text(
@@ -478,7 +474,7 @@ fun ChatComposerCore(
                                 } else {
                                     Modifier
                                 },
-                        )
+                            ),
                     )
                 }
             }
