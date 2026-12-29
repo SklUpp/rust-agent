@@ -620,8 +620,7 @@ const ALREADY_APPLIED_MIN_TRIMMED_BYTES: usize = 12;
 /// for identical `old`/`new` (a no-op is rejected before matching anyway).
 fn already_applied_hint(lf: &str, old: &str, new: &str, new_lf: &str) -> Option<String> {
 	let trimmed = new.trim();
-	let non_trivial = trimmed.len() >= ALREADY_APPLIED_MIN_TRIMMED_BYTES
-		|| (!trimmed.is_empty() && new.contains('\n'));
+	let non_trivial = trimmed.len() >= ALREADY_APPLIED_MIN_TRIMMED_BYTES || trimmed.contains('\n');
 	if !non_trivial || new == old {
 		return None;
 	}
