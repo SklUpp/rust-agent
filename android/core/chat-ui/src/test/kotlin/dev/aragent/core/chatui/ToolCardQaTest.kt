@@ -58,8 +58,10 @@ class ToolCardQaTest {
             output = "Successfully wrote 6 bytes to a.kt",
         )
         assertEquals("Write", p.headerName)
-        assertEquals(listOf("[doc] 2"), p.headerSegments)
-        assertEquals("Write [doc] 2", p.header)
+        assertEquals(listOf("2"), p.headerSegments)
+        assertEquals("Write 2", p.header)
+        assertEquals(listOf(HeaderTokenKind.Meta), p.headerTokens.map { it.kind })
+        assertFalse(p.header.contains("[doc]"))
         assertEquals("", p.collapsedInput)
         assertEquals(listOf("a.kt", "b.kt"), p.writeFiles.map { it.path })
         assertEquals(listOf("x\ny", "z"), p.writeFiles.map { it.content })
@@ -86,7 +88,8 @@ class ToolCardQaTest {
             output = "Applied: edit",
             detailsJson = """{"applied":["a.kt","b.kt"],"failed":[]}""",
         )
-        assertEquals("Apply AST [doc] 2", multi.header)
+        assertEquals("Apply AST 2", multi.header)
+        assertFalse(multi.header.contains("[doc]"))
         assertEquals("", multi.collapsedInput)
         assertEquals(listOf("a.kt", "b.kt"), multi.writeFiles.map { it.path })
     }
@@ -502,5 +505,38 @@ class ToolCardQaTest {
                 ),
             ),
         )
+    }
+
+    @Test
+    fun multiFileToolHeadersNeverCarryDocMarker() {
+        val multiWrite = presentation(
+            "write",
+            """{"files":[{"path":"a.kt","content":"x"},{"path":"b.kt","content":"y"}]}""",
+        )
+        assertEquals("Write 2", multiWrite.header)
+        assertEquals(listOf("2"), multiWrite.headerSegments)
+        assertEquals(listOf(HeaderTokenKind.Meta), multiWrite.headerTokens.map { it.kind })
+
+        val multiRead = presentation("read", """{"files":["a.kt","b.kt"]}""")
+        assertEquals(listOf("a.kt, b.kt", "2"), multiRead.headerSegments)
+        assertEquals(
+            listOf(HeaderTokenKind.Value, HeaderTokenKind.Meta),
+            multiRead.headerTokens.map { it.kind },
+        )
+
+        val multiGlob = presentation("glob", """{"pattern":"*.kt","path":"src"}""", output = "a.kt\nb.kt\n")
+        assertEquals(listOf("*.kt in src", "2"), multiGlob.headerSegments)
+
+        val multiXd = presentation(
+            "write",
+            """{"path":"xd://resolve","content":"ok"}""",
+            output = "Applied: edit",
+            detailsJson = """{"applied":["a.kt","b.kt"],"failed":[]}""",
+        )
+        assertEquals("Apply AST 2", multiXd.header)
+
+        for (p in listOf(multiWrite, multiRead, multiGlob, multiXd)) {
+            assertFalse("header must not contain [doc]: ${p.header}", p.header.contains("[doc]"))
+        }
     }
 }

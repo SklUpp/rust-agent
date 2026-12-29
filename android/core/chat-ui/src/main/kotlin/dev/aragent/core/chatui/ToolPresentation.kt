@@ -948,14 +948,14 @@ internal fun headerPartsPresentation(
         }
         "write" -> {
             // No colon after the tool name: `Write <path>` /
-            // `Write N files` (xd resolve/reject likewise) — the
+            // `Write N` (xd resolve/reject likewise) — the
             // header carries the file name(s); the body never
             // repeats the path again for a single write.
             val files = writeFiles.ifEmpty { writeFilesOf(args, null) }
             when {
                 files.size > 1 -> HeaderParts(
                     displayName,
-                    listOf("[doc] ${files.size}"),
+                    listOf(files.size.toString()),
                     " ",
                     listOf(HeaderTokenKind.Meta),
                 )
