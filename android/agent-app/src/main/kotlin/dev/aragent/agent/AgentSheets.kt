@@ -2015,12 +2015,14 @@ internal fun SessionInfoSheet(
     }
 }
 
+private const val CACHE_HIT_PERCENT_WHOLE = 100L
+
 /** Session cache-hit percentage over uncached input + cache reads;
  *  null when both are zero (nothing to rate). */
 internal fun cacheHitRatePercent(stats: UiSessionStats): Int? {
     val cacheRead = stats.cacheReadTokens ?: 0L
     val total = (stats.tokensIn ?: 0L) + cacheRead
-    return if (total > 0L) (cacheRead * 100 / total).toInt() else null
+    return if (total > 0L) (cacheRead * CACHE_HIT_PERCENT_WHOLE / total).toInt() else null
 }
 
 @Composable

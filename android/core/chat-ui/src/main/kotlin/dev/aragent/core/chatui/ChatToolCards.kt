@@ -226,7 +226,7 @@ private fun taskReportUsesMarkdown(
 /** Output body for a settled `task` report (Markdown) vs every other
  *  output (verbatim monospace). */
 @Composable
-private fun TaskReportBody(
+private fun taskReportBody(
     text: String,
     markdown: Boolean,
     modifier: Modifier = Modifier,
@@ -2717,7 +2717,7 @@ fun ToolExecutionCard(
                         stateKey = tool.id,
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            TaskReportBody(
+                            taskReportBody(
                                 text = presentation.primaryText,
                                 markdown = taskReportUsesMarkdown(canonicalToolName, tool.running, failed),
                                 modifier = Modifier.fillMaxWidth(),
