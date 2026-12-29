@@ -65,8 +65,12 @@ impl BashAwarePolicy {
 		// Documented rail (AGENTS.md): force-push to main/HEAD and
 		// `reset --hard` via bash are Deny, not merely Prompt — scan
 		// before the tiers.
-		if bash_git_hard_deny(command) {
-			return PolicyAction::Deny;
+		if let Some(action) = bash_git_action(command) {
+			return if action == PolicyAction::Deny {
+				PolicyAction::Deny
+			} else {
+				inner.restrictive(PolicyAction::Ask)
+			};
 		}
 		match self.bash.evaluate(command).decision {
 			// Hard deny can never be overridden by the matrix (yolo included).
@@ -332,7 +336,7 @@ fn forced_push_action(tokens: &[String]) -> Option<PolicyAction> {
 	let refspecs: &[&str] = if nonflags.len() == 1 {
 		&nonflags
 	} else {
-		&nonflags[1..]
+		nonflags.get(1..).unwrap_or(&[])
 	};
 	Some(if refspecs.iter().any(|spec| refspec_targets_main(spec)) {
 		PolicyAction::Deny
@@ -358,33 +362,36 @@ fn git_subcommand(segment: &[String], mut index: usize) -> Option<(&str, usize)>
 	None
 }
 
-/// Bash rail: any `git reset --hard` segment or force-push to
-/// `main`/`HEAD`/`refs/heads/main` is Deny before the pi-shell tiers.
-fn bash_git_hard_deny(command: &str) -> bool {
+/// Bash rail: any `git reset --hard` or force-push to
+/// `main`/`HEAD`/`refs/heads/main` segment is Deny before the
+/// pi-shell tiers; a force-push elsewhere is Ask.
+fn bash_git_action(command: &str) -> Option<PolicyAction> {
+	let mut action = None;
 	for segment in shell_segments(command) {
 		for start in 0..segment.len() {
-			if segment[start] != "git" {
+			if segment[start].rsplit('/').next() != Some("git") {
 				continue;
 			}
 			let Some((subcommand, at)) = git_subcommand(&segment, start + 1) else {
 				continue;
 			};
-			match subcommand {
-				"reset" => {
-					if segment[at + 1..].iter().any(|token| token == "--hard") {
-						return true;
-					}
-				},
-				"push" => {
-					if forced_push_action(&segment[at + 1..]) == Some(PolicyAction::Deny) {
-						return true;
-					}
-				},
-				_ => {},
+			let found = match subcommand {
+				"reset" => segment[at + 1..]
+					.iter()
+					.any(|token| token == "--hard")
+					.then_some(PolicyAction::Deny),
+				"push" => forced_push_action(&segment[at + 1..]),
+				_ => None,
+			};
+			if let Some(found) = found {
+				if found == PolicyAction::Deny {
+					return Some(PolicyAction::Deny);
+				}
+				action = Some(PolicyAction::Ask);
 			}
 		}
 	}
-	false
+	action
 }
 
 /// Mirrors the engine `protected_write` path rule for one shell token
@@ -421,13 +428,10 @@ fn shell_token_is_protected(token: &str) -> bool {
 /// (`cat .github/workflows/ci.yml`) stay unprotected.
 fn bash_protected_write(command: &str) -> bool {
 	let segments = shell_segments(command);
-	let mut writey = false;
-	let mut saw_sed = false;
-	let mut prev_redirect = false;
 	for segment in &segments {
-		writey = false;
-		saw_sed = false;
-		prev_redirect = false;
+		let mut writey = false;
+		let mut saw_sed = false;
+		let mut prev_redirect = false;
 		for token in segment {
 			// Attached redirects: `>file`, `>>file`, `2>file`, and
 			// mid-token `word>file` (target after the first `>`).
@@ -1549,14 +1553,26 @@ mod tests {
 			);
 		}
 		// Force-push elsewhere stays Ask from the prompt floor.
+		for command in [
+			"git push origin +feature",
+			"git push --force",
+			"git push --force-with-lease=refs/heads/feature origin feature",
+		] {
+			assert_eq!(
+				allow.evaluate("bash", &json!({ "command": command })),
+				PolicyAction::Ask,
+				"{command}"
+			);
+		}
+		// Force-push through an absolute git path is still a git segment.
 		assert_eq!(
-			allow.evaluate("bash", &json!({ "command": "git push origin +feature" })),
-			PolicyAction::Ask
+			allow.evaluate("bash", &json!({ "command": "/usr/bin/git push --force origin main" })),
+			PolicyAction::Deny
 		);
 		// Separators are quote-aware: text inside quotes is not a git
 		// segment for our scan (pi-shell tiers are separate).
 		let quoted = "echo 'git push --force origin main'";
-		assert!(!bash_git_hard_deny(quoted), "quoted text is not a git segment");
+		assert!(bash_git_action(quoted).is_none(), "quoted text is not a git segment");
 		assert_ne!(
 			allow.evaluate("bash", &json!({ "command": quoted })),
 			PolicyAction::Deny,
