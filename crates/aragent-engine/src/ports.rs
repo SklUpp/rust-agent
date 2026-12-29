@@ -2256,7 +2256,7 @@ pub trait MemoryPort: Send + Sync {
 		cancel: CancelSignal,
 	) -> Result<Option<MemoryHit>> {
 		let hits = self.recall(cwd, id, cancel).await?;
-		Ok(hits.into_iter().find(|hit| hit.id == id))
+		Ok(hits.into_iter().find(|hit| hit.id.eq_ignore_ascii_case(id)))
 	}
 
 	async fn reflect(
