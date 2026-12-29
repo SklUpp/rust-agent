@@ -87,3 +87,45 @@ pub fn mismatch_message(
 
 /// Four hex characters, for callers formatting tag examples in diagnostics.
 pub const TAG_LENGTH: usize = HASH_LENGTH;
+
+#[cfg(test)]
+mod tests {
+	use super::{format_anchored_context, mismatch_message};
+
+	fn lines(n: usize) -> Vec<String> {
+		(1..=n).map(|i| format!("l{i}")).collect()
+	}
+
+	#[test]
+	fn context_marks_anchors_and_bridges_gaps() {
+		// Wave 3 W3-TESTS characterization: ±2 window per anchor,
+		// `*` on anchors, `...` bridging non-adjacent runs.
+		let file = lines(10);
+		let refs: Vec<&str> = file.iter().map(String::as_str).collect();
+		let rows = format_anchored_context(&[1, 9], &refs);
+		assert_eq!(rows, vec![
+			"*1:l1", " 2:l2", " 3:l3", "...", " 7:l7", " 8:l8", "*9:l9", " 10:l10"
+		]);
+	}
+
+	#[test]
+	fn context_clips_out_of_range_anchors() {
+		let file = lines(3);
+		let refs: Vec<&str> = file.iter().map(String::as_str).collect();
+		assert!(format_anchored_context(&[0, 99], &refs).is_empty());
+		// Window clips at file edges instead of wrapping.
+		let rows = format_anchored_context(&[3], &refs);
+		assert_eq!(rows, vec![" 1:l1", " 2:l2", "*3:l3"]);
+	}
+
+	#[test]
+	fn message_headers_distinguish_recognized_and_foreign_hashes() {
+		let file = lines(3);
+		let refs: Vec<&str> = file.iter().map(String::as_str).collect();
+		let recognized = mismatch_message("a.txt", "aaaa", "bbbb", true, &[2], &refs);
+		assert!(recognized.contains("file changed between read and edit"), "{recognized}");
+		assert!(recognized.contains("*2:l2"), "{recognized}");
+		let foreign = mismatch_message("a.txt", "aaaa", "bbbb", false, &[2], &refs);
+		assert!(foreign.contains("is not from this session"), "{foreign}");
+	}
+}

@@ -345,6 +345,14 @@ pub(crate) fn ok_json() -> String {
 	serde_json::json!({"ok": true}).to_string()
 }
 
+/// Wave 3 W3-TESTS: the panic guard behind every JNI entry reply,
+/// extracted as a pure host-testable helper (no `Env` needed).
+/// A panicking `run` yields `panic_response` instead of unwinding
+/// across the JNI boundary.
+pub(crate) fn panic_guarded_text(panic_response: String, run: impl FnOnce() -> String) -> String {
+	std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or(panic_response)
+}
+
 /// Wire shape of the overflow marker queued by the drain: the generated
 /// ephemeral [`AgentEvent::BridgeOverflow`] variant encoded through
 /// `encode_event` (no `seq`/`session_id`, so watermark/replay paths
@@ -606,6 +614,16 @@ mod wire_helper_tests {
 	#[test]
 	fn ok_json_shape() {
 		assert_eq!(ok_json(), r#"{"ok":true}"#);
+	}
+
+	#[test]
+	fn respond_text_returns_panic_response_on_panic() {
+		// Wave 3 W3-TESTS: the JNI panic guard returns the fallback
+		// response instead of unwinding, and passes values through.
+		use super::panic_guarded_text;
+
+		assert_eq!(panic_guarded_text("fallback".to_string(), || "value".to_string()), "value");
+		assert_eq!(panic_guarded_text("fallback".to_string(), || panic!("boom")), "fallback");
 	}
 
 	#[test]

@@ -213,3 +213,60 @@ impl RewindTracker {
 		))
 	}
 }
+
+#[cfg(test)]
+mod tests {
+	use super::{QueuedPrompt, TurnPromptInput, drop_queued, snapshot_queue, try_enqueue_followup};
+
+	fn queued(index: usize) -> QueuedPrompt {
+		QueuedPrompt {
+			input:   TurnPromptInput {
+				prompt_id:         format!("p{index}"),
+				text:              format!("text {index}"),
+				model:             "m".to_string(),
+				attachments:       Vec::new(),
+				thinking_level:    None,
+				max_output_tokens: None,
+			},
+			turn_id: format!("t{index}"),
+		}
+	}
+
+	fn queue_of(count: usize) -> Mutex<std::collections::VecDeque<QueuedPrompt>> {
+		let queue = Mutex::new(std::collections::VecDeque::new());
+		for index in 0..count {
+			assert!(try_enqueue_followup(&queue, queued(index)));
+		}
+		queue
+	}
+
+	fn queued_ids(queue: &Mutex<std::collections::VecDeque<QueuedPrompt>>) -> Vec<String> {
+		snapshot_queue(queue)
+			.iter()
+			.map(|view| view.prompt_id.clone())
+			.collect()
+	}
+
+	#[test]
+	fn drop_queued_removes_match_only_and_preserves_fifo() {
+		// Wave 3 W3-TESTS characterization of the queue primitives.
+		let queue = queue_of(4);
+		assert!(drop_queued(&queue, "p1"));
+		assert_eq!(queued_ids(&queue), vec!["p0", "p2", "p3"]);
+		assert!(!drop_queued(&queue, "p1"), "second drop of the same id must miss");
+		assert!(!drop_queued(&queue, "nope"), "unknown id must miss");
+		assert_eq!(queued_ids(&queue), vec!["p0", "p2", "p3"], "misses must not mutate");
+	}
+
+	#[test]
+	fn snapshot_queue_does_not_drain() {
+		let queue = queue_of(3);
+		let first = snapshot_queue(&queue);
+		assert_eq!(first.len(), 3);
+		assert_eq!(first[1].text, "text 1");
+		assert_eq!(first[1].turn_id, "t1");
+		// A second snapshot sees the same queue: snapshot is read-only.
+		assert_eq!(snapshot_queue(&queue).len(), 3);
+		assert_eq!(queued_ids(&queue), vec!["p0", "p1", "p2"]);
+	}
+}

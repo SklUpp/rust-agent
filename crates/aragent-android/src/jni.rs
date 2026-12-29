@@ -56,7 +56,8 @@ fn respond<'local>(
 ) -> JString<'local> {
 	unowned
 		.with_env(|env| -> JniResult<JString<'local>> {
-			let text = catch_unwind(AssertUnwindSafe(|| run(env))).unwrap_or(panic_response);
+			// Wave 3 W3-TESTS: shared pure guard (host-tested in bridge.rs).
+			let text = crate::bridge::panic_guarded_text(panic_response, || run(env));
 			env.new_string(text)
 		})
 		.resolve::<ThrowRuntimeExAndDefault>()

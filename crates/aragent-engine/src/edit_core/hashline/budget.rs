@@ -44,3 +44,32 @@ impl Budget {
 		Ok(())
 	}
 }
+
+#[cfg(test)]
+mod tests {
+	use super::{Budget, MAX_BATCH_BYTES, MAX_BATCH_EXPANDED_EDITS};
+
+	#[test]
+	fn charge_edits_rejects_over_max_batch() {
+		// Wave 3 W3-TESTS characterization: at-cap charges pass,
+		// cumulative overflow is refused with the split-call guidance.
+		let mut budget = Budget::default();
+		assert!(budget.charge_edits(MAX_BATCH_EXPANDED_EDITS).is_ok());
+		let error = budget
+			.charge_edits(1)
+			.expect_err("one edit over the cap must fail");
+		assert!(error.contains("split it into smaller edit calls"), "{error}");
+	}
+
+	#[test]
+	fn charge_bytes_rejects_over_max_batch() {
+		let mut budget = Budget::default();
+		assert!(budget.charge_bytes(MAX_BATCH_BYTES).is_ok());
+		let error = budget
+			.charge_bytes(1)
+			.expect_err("one byte over the cap must fail");
+		assert!(error.contains("MiB of file/register text"), "{error}");
+		// Independent counters: edits still chargeable after bytes refuse.
+		assert!(budget.charge_edits(1).is_ok());
+	}
+}
