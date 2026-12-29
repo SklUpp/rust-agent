@@ -42,6 +42,10 @@ struct Inner {
 	git_bin: Option<PathBuf>,
 	/// Discovered repository, cached once found. A miss is re-probed on each
 	/// call so a later `git init` in the workspace is picked up.
+	/// (Audit A17 re-verified: `Repo` is an `Arc` over discovery paths —
+	/// no mmap/object cache is retained, and the number of ports is
+	/// bounded by the bridge workspace cache, so no size budget or
+	/// eviction is needed here.)
 	repo:    OnceLock<Repo>,
 	/// Wave 2 (audit A11): serializes every repository operation for
 	/// this workspace root. Concurrent tool calls share one port (and
