@@ -43,11 +43,14 @@ fn retry_sleep(attempt: u32, retry_after: Duration, jitter_ms: u64) -> Duration 
 /// `run_turn`: step and empty-stop counters plus billed usage/reasoning
 /// from failed or empty attempts awaiting a journal fold.
 pub(crate) struct TurnState {
-	steps:             usize,
-	max_steps:         usize,
-	empty_stops:       usize,
-	pending_usage:     Option<ModelUsage>,
-	pending_reasoning: String,
+	steps:                 usize,
+	max_steps:             usize,
+	empty_stops:           usize,
+	pending_usage:         Option<ModelUsage>,
+	pending_reasoning:     String,
+	/// 1-based LLM-request ordinal within the current turn (0 before the
+	/// first request; increments per issued request including retries).
+	pub(crate) step_index: u32,
 }
 
 impl TurnState {
@@ -58,6 +61,7 @@ impl TurnState {
 			empty_stops: 0,
 			pending_usage: None,
 			pending_reasoning: String::new(),
+			step_index: 0,
 		}
 	}
 
@@ -65,6 +69,12 @@ impl TurnState {
 	/// attempt must not consume the step it is retrying).
 	pub(crate) fn refund_step(&mut self) {
 		self.steps = self.steps.saturating_sub(1);
+	}
+
+	/// Marks one LLM request as issued and returns its 1-based ordinal.
+	pub(crate) fn begin_request(&mut self) -> u32 {
+		self.step_index = self.step_index.saturating_add(1);
+		self.step_index
 	}
 }
 
@@ -564,6 +574,7 @@ impl SessionActor {
 		let mut attempt = 0u32;
 		let mut attempt_started_at = Instant::now();
 		loop {
+			state.begin_request();
 			attempt_started_at = collector.begin_attempt();
 			// Per-attempt child cancel: the gateway sees this signal,
 			// a forwarder mirrors the outer cancel into it, and a
@@ -753,6 +764,7 @@ impl SessionActor {
 			usage:      response.usage,
 			model:      Some(model.to_string()),
 			synthetic:  false,
+			step_index: state.step_index,
 		};
 		// Actionable = visible text or tool calls (OMP TS
 		// `turn-recovery.ts:666-674`): reasoning alone is an empty
@@ -1021,6 +1033,7 @@ impl SessionActor {
 							arguments:    arguments.clone(),
 							args_summary: summarize_tool_with(&self.registry, &run_call.name, &arguments),
 							ts:           Some(now_ms()),
+							step_index:   state.step_index,
 						});
 						if run_call.id.trim().is_empty() {
 							slots.push(Slot {
@@ -1273,6 +1286,53 @@ mod tests {
 		assert_eq!(retry_sleep(1, Duration::from_secs(3600), 0), Duration::from_secs(60));
 		assert_eq!(retry_sleep(1, Duration::from_secs(5), 0), Duration::from_secs(5));
 		assert_eq!(retry_sleep(5, Duration::ZERO, 250), Duration::from_millis(8250));
+	}
+
+	#[test]
+	fn step_index_increments_per_request_and_turn_summary_sums_usage() {
+		use crate::{
+			domain::{JournalEvent, TurnStatus},
+			session_actor::TurnAccumulator,
+		};
+
+		let mut state = TurnState::new(4);
+		let mut accounting = TurnAccumulator::new("t-1".to_string(), 1, 1000);
+		for (step, input) in [(1u32, 10u64), (2, 20)] {
+			let step_index = state.begin_request();
+			assert_eq!(step_index, step);
+			let event = JournalEvent {
+				seq:      u64::from(step) + 1,
+				event_id: format!("e-{step}"),
+				ts:       1000 + u64::from(step),
+				kind:     EventKind::AssistantMessage {
+					turn_id: "t-1".to_string(),
+					data:    AssistantMessageData {
+						text: "answer".to_string(),
+						tool_calls: Vec::new(),
+						reasoning: String::new(),
+						usage: Some(ModelUsage {
+							input_tokens: Some(input),
+							output_tokens: Some(5),
+							..Default::default()
+						}),
+						model: Some("m-1".to_string()),
+						synthetic: false,
+						step_index,
+					},
+				},
+			};
+			accounting.record_event(&event);
+		}
+		let summary = accounting.into_summary(TurnStatus::Completed, 2000);
+		assert_eq!(summary.turn_id, "t-1");
+		assert_eq!(summary.status, "completed");
+		assert_eq!(summary.started_at, 1000);
+		assert_eq!(summary.finished_at, Some(2000));
+		assert_eq!(summary.seq_start, 1);
+		assert_eq!(summary.seq_end, Some(3));
+		let usage = summary.usage.expect("summed usage");
+		assert_eq!(usage.input_tokens, Some(30));
+		assert_eq!(usage.output_tokens, Some(10));
 	}
 
 	#[test]

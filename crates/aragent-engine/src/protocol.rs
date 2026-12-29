@@ -485,11 +485,13 @@ mod tests {
 				window:      Some(1000),
 				percent:     Some(1),
 			}),
+			step_index: 2,
 		};
 		let value: Value = serde_json::from_str(&encode_event(&event)).expect("parse event");
 		assert_eq!(value["type"], "assistant.message");
 		assert_eq!(value["ts"], 1234);
 		assert_eq!(value["reasoning"], "thinking");
+		assert_eq!(value["step_index"], 2);
 		assert_eq!(value["usage"]["input_tokens"], 10);
 		assert_eq!(value["usage"]["cache_read_tokens"], 2);
 		assert!(value.get("tool_calls").is_none());
@@ -507,11 +509,13 @@ mod tests {
 			usage:      None,
 			model:      None,
 			context:    None,
+			step_index: 0,
 		};
 		let value: Value = serde_json::from_str(&encode_event(&minimal)).expect("parse event");
 		assert!(value.get("reasoning").is_none());
 		assert!(value.get("usage").is_none());
 		assert!(value.get("model").is_none());
+		assert!(value.get("step_index").is_none(), "zero step_index omitted");
 
 		let delta = AgentEvent::AssistantReasoningDelta {
 			session_id: "s-1".into(),
@@ -535,12 +539,14 @@ mod tests {
 			edit_context_after:  None,
 			details:             Some(serde_json::json!({"phases": [{"name": "P"}]})),
 			duration_ms:         Some(7),
+			step_index:          2,
 		};
 		let value: Value = serde_json::from_str(&encode_event(&tool)).expect("parse event");
 		assert_eq!(value["type"], "tool.result");
 		assert_eq!(value["ts"], 1235);
 		assert_eq!(value["details"]["phases"][0]["name"], "P");
 		assert_eq!(value["duration_ms"], 7);
+		assert_eq!(value["step_index"], 2);
 
 		let started = AgentEvent::ToolStarted {
 			session_id:   "s-1".to_string(),
@@ -549,12 +555,14 @@ mod tests {
 			arguments:    serde_json::json!({"command": "ls"}),
 			args_summary: "bash ls".to_string(),
 			ts:           Some(999),
+			step_index:   2,
 		};
 		let value: Value = serde_json::from_str(&encode_event(&started)).expect("parse event");
 		assert_eq!(value["type"], "tool.started");
 		assert_eq!(value["arguments"]["command"], "ls");
 		assert_eq!(value["args_summary"], "bash ls");
 		assert_eq!(value["ts"], 999);
+		assert_eq!(value["step_index"], 2);
 
 		let update = AgentEvent::ToolUpdate {
 			session_id: "s-1".to_string(),
@@ -624,10 +632,24 @@ mod tests {
 			status:     TurnStatus::Completed,
 			error:      None,
 			reason:     None,
+			summary:    Some(crate::domain::TurnSummary {
+				turn_id:     "t-1".to_string(),
+				started_at:  1230,
+				finished_at: Some(1236),
+				status:      "completed".to_string(),
+				usage:       None,
+				seq_start:   1,
+				seq_end:     Some(4),
+				tool_calls:  0,
+				tool_errors: 0,
+				model:       Some("m-1".to_string()),
+			}),
 		};
 		let value: Value = serde_json::from_str(&encode_event(&finished)).expect("parse event");
 		assert_eq!(value["type"], "turn.finished");
 		assert_eq!(value["ts"], 1236);
+		assert_eq!(value["summary"]["turn_id"], "t-1");
+		assert_eq!(value["summary"]["status"], "completed");
 	}
 
 	#[test]
@@ -639,6 +661,7 @@ mod tests {
 			serde_json::from_str(r#"{"call_id":"c1","ok":true,"content":"done"}"#)
 				.expect("legacy tool result");
 		assert_eq!(legacy.duration_ms, None);
+		assert_eq!(legacy.step_index, 0);
 		let journal: JournalEvent = serde_json::from_str(
 			r#"{"seq":3,"event_id":"ev-3","ts":300,"type":"tool.result","turn_id":"t1","data":{"call_id":"c1","ok":true}}"#,
 		)
@@ -662,9 +685,11 @@ mod tests {
 		] {
 			let event: AgentEvent = serde_json::from_str(json).expect("legacy live event");
 			let ts = match &event {
-				AgentEvent::ToolStarted { ts, .. }
-				| AgentEvent::ApprovalRequested { ts, .. }
-				| AgentEvent::AskRequested { ts, .. } => *ts,
+				AgentEvent::ToolStarted { ts, step_index, .. } => {
+					assert_eq!(*step_index, 0, "{expected} legacy step_index");
+					*ts
+				},
+				AgentEvent::ApprovalRequested { ts, .. } | AgentEvent::AskRequested { ts, .. } => *ts,
 				other => panic!("unexpected event {other:?}"),
 			};
 			assert_eq!(ts, None, "{expected} legacy ts");
@@ -685,6 +710,12 @@ mod tests {
 		// Absent optionals serialize as absent (never fabricated keys).
 		let encoded = serde_json::to_string(&legacy).expect("encode legacy");
 		assert!(!encoded.contains("duration_ms"), "encoded: {encoded}");
+		assert!(!encoded.contains("step_index"), "encoded: {encoded}");
+
+		// Legacy finish without `summary` decodes to `None`.
+		let finish: crate::domain::TurnFinishedData =
+			serde_json::from_str(r#"{"status":"completed"}"#).expect("legacy turn finished");
+		assert!(finish.summary.is_none());
 	}
 
 	/// Wire snapshots: typed `*Result` structs must serialize

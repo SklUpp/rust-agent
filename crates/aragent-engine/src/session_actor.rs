@@ -11,7 +11,7 @@ use crate::{
 	domain::{
 		AgentEvent, ApiError, AssistantMessageData, ContextUsage, EventKind, HistoryEntry,
 		JournalEvent, Message, MessageRole, ModelUsage, Result, ToolCall, ToolResultData,
-		TurnFinishedData, TurnStatus, UserMessageData, unique_id,
+		TurnFinishedData, TurnStatus, TurnSummary, UserMessageData, now_ms, unique_id,
 	},
 	engine::{
 		CancelSlot, EngineConfig, SHUTDOWN_TURN_GRACE, SessionStatusView, TOOL_UPDATE_CAP,
@@ -26,9 +26,9 @@ use crate::{
 		SessionSearchPort, SessionWriter, Shell, ShellProgressCallback, SnapshotStore, ToolExecution,
 		UnavailableArtifactStore, UnavailableAskPort, UnavailableGitPort, UnavailableMemoryPort,
 		UnavailableSessionSearchPort, UnavailableWebFetchPort, UnavailableWebSearchPort,
-		WebFetchPort, WebSearchPort, Workspace, apply_history_event, evict_oldest_prompt_records,
-		history_snapshot_from_events, is_cancelled, sanitize_history_entries,
-		todo_phases_from_events,
+		WebFetchPort, WebSearchPort, Workspace, add_usage, apply_history_event,
+		evict_oldest_prompt_records, history_snapshot_from_events, is_cancelled,
+		sanitize_history_entries, todo_phases_from_events,
 	},
 	queue::{
 		ActorCommand, QueuedPrompt, RewindTracker, TurnInterrupt, TurnPromptInput, drop_queued,
@@ -39,6 +39,98 @@ use crate::{
 	tools::StagingStore,
 	turn_loop::{AssistantOutcome, AttemptOutcome, BatchOutcome, TurnState},
 };
+
+/// Per-turn rollup accumulated from live journal appends so
+/// `TurnFinishedData.summary` matches what `ports::turn_summaries` would
+/// fold from the same journal prefix.
+#[derive(Debug, Clone)]
+pub(crate) struct TurnAccumulator {
+	turn_id:     String,
+	started_at:  u64,
+	seq_start:   u64,
+	seq_end:     Option<u64>,
+	usage:       Option<ModelUsage>,
+	tool_calls:  u64,
+	tool_errors: u64,
+	model:       Option<String>,
+}
+
+impl TurnAccumulator {
+	pub(crate) fn new(turn_id: String, seq_start: u64, started_at: u64) -> Self {
+		Self {
+			turn_id,
+			started_at,
+			seq_start,
+			seq_end: None,
+			usage: None,
+			tool_calls: 0,
+			tool_errors: 0,
+			model: None,
+		}
+	}
+
+	pub(crate) fn record_event(&mut self, event: &JournalEvent) {
+		match &event.kind {
+			EventKind::UserMessage { turn_id, .. } if turn_id.as_str() == self.turn_id.as_str() => {
+				self.seq_end = Some(event.seq);
+			},
+			EventKind::AssistantMessage { turn_id, data }
+				if turn_id.as_str() == self.turn_id.as_str() =>
+			{
+				self.seq_end = Some(event.seq);
+				if let Some(usage) = &data.usage {
+					add_usage(&mut self.usage, usage);
+				}
+				if data.model.is_some() {
+					self.model = data.model.clone();
+				}
+				self.tool_calls = self
+					.tool_calls
+					.saturating_add(u64::try_from(data.tool_calls.len()).unwrap_or(u64::MAX));
+			},
+			EventKind::ToolResult { turn_id, data } if turn_id.as_str() == self.turn_id.as_str() => {
+				self.seq_end = Some(event.seq);
+				if !data.ok {
+					self.tool_errors = self.tool_errors.saturating_add(1);
+				}
+			},
+			EventKind::TtsrInjection { turn_id, injection, .. }
+				if turn_id.as_str() == self.turn_id.as_str() && !injection.is_empty() =>
+			{
+				self.seq_end = Some(event.seq);
+			},
+			EventKind::ContextCompacted { usage: Some(usage), model, .. } => {
+				// Folds attribute compaction usage to the latest turn; live,
+				// this accumulator is that turn.
+				add_usage(&mut self.usage, usage);
+				if model.is_some() {
+					self.model = model.clone();
+				}
+			},
+			_ => {},
+		}
+	}
+
+	pub(crate) fn into_summary(self, status: TurnStatus, finished_at: u64) -> TurnSummary {
+		TurnSummary {
+			turn_id:     self.turn_id,
+			started_at:  self.started_at,
+			finished_at: Some(finished_at),
+			status:      match status {
+				TurnStatus::Completed => "completed",
+				TurnStatus::Cancelled => "cancelled",
+				TurnStatus::Failed => "failed",
+			}
+			.to_string(),
+			usage:       self.usage,
+			seq_start:   self.seq_start,
+			seq_end:     self.seq_end,
+			tool_calls:  self.tool_calls,
+			tool_errors: self.tool_errors,
+			model:       self.model,
+		}
+	}
+}
 
 /// One active session actor. It is the only owner of the writable journal
 /// writer, so switching or deleting a session deterministically releases the
@@ -160,6 +252,11 @@ pub(crate) struct SessionActor {
 	/// Layered extension points snapshotted from `AppHost::set_hooks`
 	/// when the actor is opened (same lifetime rule as `eval_kernel`).
 	pub(crate) hooks: Arc<HookPipeline>,
+	/// Live rollup of the current turn, emitted in `TurnFinished`.
+	turn_accounting: Option<TurnAccumulator>,
+	/// 1-based ordinal of the LLM request most recently issued for the
+	/// current turn; stamped on tool events of that request's batch.
+	pub(crate) current_step_index: u32,
 }
 
 impl SessionActor {
@@ -242,6 +339,8 @@ impl SessionActor {
 			pending_followups: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
 			pending_rename: Arc::new(std::sync::Mutex::new(None)),
 			hooks: Arc::new(HookPipeline::default()),
+			turn_accounting: None,
+			current_step_index: 0,
 		}
 	}
 
@@ -521,6 +620,8 @@ impl SessionActor {
 		// (pending batch of the discarded tail must not leak).
 		self.sanitize_in_place();
 		self.last_context = None;
+		self.turn_accounting = None;
+		self.current_step_index = 0;
 		self
 			.compaction_in_flight
 			.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1009,6 +1110,7 @@ impl SessionActor {
 	) -> Result<JournalEvent> {
 		let event = self.writer.append(kind).await?;
 		self.apply_history(&event);
+		self.record_turn_accounting(&event);
 		let context = match &event.kind {
 			EventKind::AssistantMessage { data, .. } => match &context_usage {
 				Some(usage) if !data.synthetic => self.context_for_usage(usage, data.model.as_deref()),
@@ -1140,6 +1242,69 @@ impl SessionActor {
 		}
 	}
 
+	/// Folds a freshly journaled event into the live per-turn rollup.
+	fn record_turn_accounting(&mut self, event: &JournalEvent) {
+		match &event.kind {
+			EventKind::UserMessage { turn_id, .. } => {
+				let same_turn = self
+					.turn_accounting
+					.as_ref()
+					.is_some_and(|accounting| accounting.turn_id.as_str() == turn_id.as_str());
+				if !same_turn {
+					self.turn_accounting =
+						Some(TurnAccumulator::new(turn_id.clone(), event.seq, event.ts));
+				}
+				if let Some(accounting) = self.turn_accounting.as_mut() {
+					accounting.record_event(event);
+				}
+			},
+			EventKind::AssistantMessage { turn_id, .. }
+			| EventKind::ToolResult { turn_id, .. }
+			| EventKind::TtsrInjection { turn_id, .. } => {
+				let same_turn = self
+					.turn_accounting
+					.as_ref()
+					.is_some_and(|accounting| accounting.turn_id.as_str() == turn_id.as_str());
+				if !same_turn {
+					self.turn_accounting =
+						Some(TurnAccumulator::new(turn_id.clone(), event.seq, event.ts));
+				}
+				if let Some(accounting) = self.turn_accounting.as_mut() {
+					accounting.record_event(event);
+				}
+			},
+			EventKind::ContextCompacted { .. } => {
+				if let Some(accounting) = self.turn_accounting.as_mut() {
+					accounting.record_event(event);
+				}
+			},
+			_ => {},
+		}
+	}
+
+	/// Starts live rollup bookkeeping for one turn; the user message may
+	/// already have initialized it with its journal seq/ts.
+	fn begin_turn_accounting(&mut self, turn_id: &str, user_seq: u64) {
+		let same_turn = self
+			.turn_accounting
+			.as_ref()
+			.is_some_and(|accounting| accounting.turn_id.as_str() == turn_id);
+		if !same_turn {
+			self.turn_accounting = Some(TurnAccumulator::new(turn_id.to_string(), user_seq, now_ms()));
+		}
+		self.current_step_index = 0;
+	}
+
+	/// Consumes the turn rollup for `TurnFinishedData.summary`.
+	fn finish_turn_accounting(&mut self, turn_id: &str, status: TurnStatus) -> TurnSummary {
+		let finished_at = now_ms();
+		let accounting = match self.turn_accounting.take() {
+			Some(accounting) if accounting.turn_id.as_str() == turn_id => accounting,
+			_ => TurnAccumulator::new(turn_id.to_string(), 0, finished_at),
+		};
+		accounting.into_summary(status, finished_at)
+	}
+
 	pub(crate) async fn finish_turn(
 		&mut self,
 		turn_id: &str,
@@ -1167,10 +1332,11 @@ impl SessionActor {
 			stop_reason = %stop_reason,
 			has_error = error.is_some(),
 		);
+		let summary = self.finish_turn_accounting(turn_id, status);
 		self
 			.append_event(EventKind::TurnFinished {
 				turn_id: turn_id.to_string(),
-				data:    TurnFinishedData { status, error, reason },
+				data:    TurnFinishedData { status, error, reason, summary: Some(summary) },
 			})
 			.await
 			.map(|_| ())
@@ -1317,6 +1483,7 @@ impl SessionActor {
 					usage:      usage.clone(),
 					model:      Some(model.to_string()),
 					synthetic:  true,
+					step_index: self.current_step_index,
 				},
 			})
 			.await
@@ -1332,6 +1499,7 @@ impl SessionActor {
 		shared_records: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
 	) -> Result<()> {
 		let mut state = TurnState::new(self.config.max_steps.max(1));
+		self.begin_turn_accounting(turn_id, user_seq);
 		tracing::info!(
 			ev = "turn.start",
 			sid = %self.session_id,
@@ -1424,6 +1592,7 @@ impl SessionActor {
 				&mut state,
 			)
 			.await;
+			self.current_step_index = state.step_index;
 			// Release the shared snapshot before journalling mutates
 			// the mirror, so the next sync stays copy-free (`make_mut`
 			// clones only while a snapshot is still shared).
@@ -1551,6 +1720,7 @@ impl SessionActor {
 					edit_context_after:  execution.edit_context_after.clone(),
 					details:             execution.details.clone(),
 					duration_ms:         execution.duration_ms,
+					step_index:          self.current_step_index,
 				},
 			})
 			.await

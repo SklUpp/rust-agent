@@ -506,6 +506,9 @@ pub struct AssistantMessageData {
 	pub model:      Option<String>,
 	#[serde(default, skip_serializing_if = "is_false")]
 	pub synthetic:  bool,
+	/// 1-based LLM-request ordinal within `turn_id` (0 = legacy/absent).
+	#[serde(default, skip_serializing_if = "is_zero_u32")]
+	pub step_index: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -532,6 +535,10 @@ pub struct ToolResultData {
 	/// elapsed, which is ~0 when cancellation lands before dispatch.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub duration_ms:         Option<u64>,
+	/// 1-based LLM-request ordinal within `turn_id` that produced this
+	/// call (0 = legacy/absent).
+	#[serde(default, skip_serializing_if = "is_zero_u32")]
+	pub step_index:          u32,
 }
 /// One selectable answer in an `ask` question (OMP TS
 /// `~/omp-work/packages/coding-agent/src/tools/ask.ts:54-67` OptionItem;
@@ -576,11 +583,15 @@ pub struct AskAnswer {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnFinishedData {
-	pub status: TurnStatus,
+	pub status:  TurnStatus,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub error:  Option<ApiError>,
+	pub error:   Option<ApiError>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub reason: Option<String>,
+	pub reason:  Option<String>,
+	/// Engine-accumulated turn rollup so live consumers do not have to
+	/// re-derive it from events.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub summary: Option<TurnSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1607,6 +1618,9 @@ pub enum AgentEvent {
 		model:      Option<String>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		context:    Option<ContextUsage>,
+		/// 1-based LLM-request ordinal within `turn_id` (0 = legacy/absent).
+		#[serde(default, skip_serializing_if = "is_zero_u32")]
+		step_index: u32,
 	},
 	#[serde(rename = "user.message")]
 	UserMessage {
@@ -1631,6 +1645,9 @@ pub enum AgentEvent {
 		args_summary: String,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		ts:           Option<u64>,
+		/// 1-based LLM-request ordinal within the turn (0 = legacy/absent).
+		#[serde(default, skip_serializing_if = "is_zero_u32")]
+		step_index:   u32,
 	},
 	/// Incremental output chunk from a still-running tool (bash via the
 	/// `Shell::exec_with_progress` port): delta semantics like
@@ -1694,6 +1711,10 @@ pub enum AgentEvent {
 		details:             Option<Value>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		duration_ms:         Option<u64>,
+		/// 1-based LLM-request ordinal within the turn that produced the
+		/// call (0 = legacy/absent).
+		#[serde(default, skip_serializing_if = "is_zero_u32")]
+		step_index:          u32,
 	},
 	#[serde(rename = "approval.requested")]
 	ApprovalRequested {
@@ -1732,6 +1753,9 @@ pub enum AgentEvent {
 		error:      Option<ApiError>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		reason:     Option<String>,
+		/// Engine-accumulated turn rollup (absent on legacy events).
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		summary:    Option<TurnSummary>,
 	},
 	#[serde(rename = "session.renamed")]
 	SessionRenamed { session_id: String, seq: u64, ts: u64, title: String },
@@ -1948,8 +1972,10 @@ mod tests {
 			}),
 			model:      Some("m-1".to_string()),
 			synthetic:  false,
+			step_index: 0,
 		};
 		let value = serde_json::to_value(&data).expect("serialize");
+		assert!(value.get("step_index").is_none(), "zero step_index is omitted");
 		assert_eq!(value["text"], "hi");
 		assert_eq!(value["reasoning"], "think");
 		assert_eq!(value["usage"]["input_tokens"], 10);
@@ -1969,6 +1995,7 @@ mod tests {
 		assert!(minimal.usage.is_none());
 		assert!(minimal.model.is_none());
 		assert!(!minimal.synthetic, "legacy rows default to non-synthetic");
+		assert_eq!(minimal.step_index, 0, "legacy rows have no step ordinal");
 
 		let empty = AssistantMessageData {
 			text:       "legacy".to_string(),
@@ -1977,11 +2004,13 @@ mod tests {
 			usage:      None,
 			model:      None,
 			synthetic:  true,
+			step_index: 2,
 		};
 		let value = serde_json::to_value(&empty).expect("serialize");
 		assert!(value.get("reasoning").is_none());
 		assert!(value.get("usage").is_none());
 		assert_eq!(value["synthetic"], true, "synthetic rows serialize the flag");
+		assert_eq!(value["step_index"], 2);
 	}
 
 	#[test]
@@ -2648,12 +2677,15 @@ mod tests {
 			edit_context_after:  None,
 			details:             None,
 			duration_ms:         Some(123),
+			step_index:          4,
 		};
 		let value: serde_json::Value =
 			serde_json::from_str(&serde_json::to_string(&data).expect("encode")).expect("parse");
 		assert_eq!(value["duration_ms"], 123);
+		assert_eq!(value["step_index"], 4);
 		let back: ToolResultData = serde_json::from_value(value).expect("decode");
 		assert_eq!(back.duration_ms, Some(123));
+		assert_eq!(back.step_index, 4);
 
 		// Snapshot timeline row carries duration + finished_at together.
 		let row = TimelineItem::Tool {
@@ -2695,6 +2727,7 @@ mod tests {
 				arguments:    serde_json::Value::Null,
 				args_summary: String::new(),
 				ts:           Some(42),
+				step_index:   3,
 			},
 			AgentEvent::ApprovalRequested {
 				request_id: "r1".to_string(),
@@ -2735,9 +2768,11 @@ mod tests {
 			arguments:    serde_json::Value::Null,
 			args_summary: String::new(),
 			ts:           None,
+			step_index:   0,
 		};
 		let value: serde_json::Value =
 			serde_json::from_str(&serde_json::to_string(&bare).expect("encode")).expect("parse");
 		assert!(value.get("ts").is_none(), "bare event: {value}");
+		assert!(value.get("step_index").is_none(), "zero step_index omitted: {value}");
 	}
 }

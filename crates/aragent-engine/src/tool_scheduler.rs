@@ -104,6 +104,7 @@ impl SessionActor {
 			arguments:    arguments.clone(),
 			args_summary: summarize_tool_with(&self.registry, &call.name, &arguments),
 			ts:           Some(now_ms()),
+			step_index:   self.current_step_index,
 		});
 		if call.id.trim().is_empty() {
 			return Ok(ExecutedCall {
