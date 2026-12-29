@@ -719,7 +719,7 @@ private fun FullTextDialog(
     val tabs = explicitTabs?.takeIf { it.size > 1 } ?: remember(text, multiFile, pair, stackedPair) {
         fullTextTabs(text, multiFile, pair, stackPair = stackedPair)
     }
-    var activeTab by rememberSaveable(tabs?.size ?: 0, initialTab) {
+    var activeTab by remember(tabs?.size ?: 0, initialTab) {
         mutableIntStateOf(initialTab.coerceIn(0, (tabs?.size ?: 1) - 1))
     }
     val activeLines = tabs?.getOrNull(activeTab)?.lines
@@ -768,7 +768,11 @@ private fun FullTextDialog(
         tabs
     }
     FullScreenDialog(
-        title = localizedTabs?.getOrNull(activeTab)?.title?.takeIf { it.isNotBlank() } ?: title,
+        title = if (pair != null) {
+            title
+        } else {
+            localizedTabs?.getOrNull(activeTab)?.title?.takeIf { it.isNotBlank() } ?: title
+        },
         wrapTitle = true,
         showHeaderDivider = false,
         subtitle = if (pairLines != null) {
@@ -915,12 +919,14 @@ private fun FullTextDialog(
                         }
                         if (pairLines.first != null && pairLines.second != null) {
                             item(key = "pair-divider") {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(spacingPair.md),
-                                )
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                                Column {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(spacingPair.md),
+                                    )
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                                }
                             }
                         }
                         pairLines.second?.let { outputLines ->
@@ -2870,7 +2876,14 @@ fun ToolExecutionCard(
                     textStyle = MaterialTheme.typography.labelLarge,
                     onClick = {
                         menuExpanded = false
-                        showOutputFull = true
+                        when {
+                            failed -> showOutputFull = true
+                            useMultiEdit -> multiDiffPath = presentation.editFiles.firstOrNull()?.path
+                            isWriteMulti -> writeFullPath = presentation.writeFiles.firstOrNull()?.path
+                            isRead && readTargetLines.size > 1 -> showReadFull = true
+                            presentation.grepGroups.size > 1 -> showGrepFull = true
+                            else -> showOutputFull = true
+                        }
                     },
                     modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
                 )
