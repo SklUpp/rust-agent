@@ -95,6 +95,12 @@ pub struct EngineConfig {
 	/// run: hosts pick by footprint tier (2 on low-RAM devices,
 	/// 4 on high-RAM). Clamped to 1..=8 at use.
 	pub max_concurrent_read_only_tools: usize,
+	/// Maximum subagent spawn nesting depth (PLAN C.4 `MAX_SPAWN_DEPTH`).
+	/// A child at this depth never receives `task` in its registry subset.
+	pub max_spawn_depth: u32,
+	/// Maximum concurrently running subagents; overflow spawn requests
+	/// are rejected with a tool error rather than queued.
+	pub max_concurrent_subagents: usize,
 }
 
 impl Default for EngineConfig {
@@ -114,6 +120,8 @@ impl Default for EngineConfig {
 			enforce_seen_lines: false,
 			snapshot_cap_bytes: DEFAULT_SNAPSHOT_CAP_BYTES,
 			max_concurrent_read_only_tools: MAX_CONCURRENT_READ_ONLY_TOOLS,
+			max_spawn_depth: crate::tools::MAX_SPAWN_DEPTH,
+			max_concurrent_subagents: crate::tools::DEFAULT_MAX_CONCURRENT_SUBAGENTS,
 			fast_model: None,
 		}
 	}

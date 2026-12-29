@@ -1,29 +1,31 @@
 use std::{
 	collections::HashMap,
-	sync::{Arc, Mutex},
+	sync::{Arc, Mutex, OnceLock},
+	time::Duration,
 };
 
+use async_trait::async_trait;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
 	domain::{
-		ApiError, ContextUsage, ErrorCode, EventKind, Result, SessionSnapshot, unique_id,
-		validate_session_id,
+		AgentEvent, ApiError, ContextUsage, ErrorCode, EventKind, Result, SessionSnapshot,
+		TurnStatus, now_ms, unique_id, validate_session_id,
 	},
 	engine::{
 		CancelSlot, EngineConfig, SESSION_STATUS_TIMEOUT, SessionActor, clean_title,
-		close_active_session, project_journal_event, status_view_with_timeout,
+		close_active_session, project_journal_event, signal_cancel, status_view_with_timeout,
 	},
 	hooks::HookPipeline,
 	ports::{
 		ARTIFACT_SCHEME, ApprovalPort, ArtifactStore, ArtifactUrlHandler, AskPort, EvalKernelPort,
 		EventSink, FileSearch, GitPort, GitUrlHandler, HttpUrlHandler, InternalUrlHandler,
-		InternalUrlRouter, MemoryPort, ModelGateway, OpenedSession, Policy, SessionLog,
-		SessionSearchPort, Shell, SkillUrlHandler, UnavailableArtifactStore, UnavailableAskPort,
-		UnavailableGitPort, UnavailableMemoryPort, UnavailableSessionSearchPort,
-		UnavailableWebFetchPort, UnavailableWebSearchPort, WebFetchPort, WebSearchPort, Workspace,
-		WorkspaceBundle, WorkspaceResolver,
+		InternalUrlRouter, MemoryPort, ModelGateway, OpenedSession, Policy, SessionExportFormat,
+		SessionHit, SessionLog, SessionSearchPort, Shell, SkillUrlHandler, ToolProgress,
+		UnavailableArtifactStore, UnavailableAskPort, UnavailableGitPort, UnavailableMemoryPort,
+		UnavailableSessionSearchPort, UnavailableWebFetchPort, UnavailableWebSearchPort,
+		WebFetchPort, WebSearchPort, Workspace, WorkspaceBundle, WorkspaceResolver, wait_cancelled,
 	},
 	protocol::{
 		ApprovalRespondParams, AskRespondParams, EmptyResult, ModelsListResult, PolicySetParams,
@@ -36,7 +38,35 @@ use crate::{
 	},
 	queue::{ActiveSession, ActorCommand, QueuedPromptView, TurnPromptInput},
 	todo::TodoPhase,
+	tools::{
+		AgentRole, SubagentPorts, SubagentRequest, SubagentSemaphore, SubagentSpawner, TaskTool,
+	},
 };
+
+/// Reserved session-id prefix for ephemeral subagent sessions. Normal
+/// sessions use `unique_id("s")` (`s-<uuid>`); child ids are `s-sub-<uuid>`,
+/// so `s-sub-` can never collide with a user-visible session id.
+const SUBAGENT_SESSION_PREFIX: &str = "s-sub-";
+/// Upper bound for waiting on a child turn's `TurnFinished` event: a child
+/// turn may run long, but a failed `TurnFinished` journal append must not
+/// wedge the spawn forever.
+const SUBAGENT_FINISH_WAIT: Duration = Duration::from_secs(300);
+/// Bound for stopping/joining a child actor during supervisor cleanup.
+const SUBAGENT_SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
+
+/// Whether `id` names an ephemeral subagent session that must stay hidden
+/// from `session.list`, `session_search`, and session RPCs while running.
+#[must_use]
+pub(crate) fn is_subagent_session_id(id: &str) -> bool {
+	id.starts_with(SUBAGENT_SESSION_PREFIX)
+}
+
+fn reject_subagent_session_id(id: &str) -> Result<()> {
+	if is_subagent_session_id(id) {
+		return Err(ApiError::new(ErrorCode::NotFound, "session not found"));
+	}
+	Ok(())
+}
 
 /// Application service: owns session lifecycle and dispatches protocol
 /// commands.
@@ -67,6 +97,8 @@ pub struct AppHost {
 	lifecycle_gate:     tokio::sync::Mutex<()>,
 	model_windows:      Arc<std::sync::RwLock<HashMap<String, u64>>>,
 	hooks:              Mutex<Arc<HookPipeline>>,
+	subagent_semaphore: Arc<SubagentSemaphore>,
+	subagent_spawner:   OnceLock<Arc<dyn SubagentSpawner>>,
 }
 
 impl AppHost {
@@ -116,6 +148,7 @@ impl AppHost {
 		sink: Arc<dyn EventSink>,
 		config: EngineConfig,
 	) -> Arc<Self> {
+		let subagent_semaphore = Arc::new(SubagentSemaphore::new(config.max_concurrent_subagents));
 		Arc::new(Self {
 			store,
 			model,
@@ -143,6 +176,8 @@ impl AppHost {
 			lifecycle_gate: tokio::sync::Mutex::new(()),
 			model_windows: Arc::new(std::sync::RwLock::new(HashMap::new())),
 			hooks: Mutex::new(Arc::new(HookPipeline::default())),
+			subagent_semaphore,
+			subagent_spawner: OnceLock::new(),
 		})
 	}
 
@@ -217,7 +252,30 @@ impl AppHost {
 			.lock()
 			.unwrap_or_else(|poison| poison.into_inner())
 			.clone();
-		configured.unwrap_or_else(crate::tools::shared_registry_arc)
+		if let Some(registry) = configured {
+			return registry;
+		}
+		// `task` is host-constructed (spawner seam + host-wide semaphore)
+		// and deliberately absent from the stateless `default_registry()`.
+		// Both are hoisted once onto the host so every actor/session shares
+		// the same concurrency gate and spawner.
+		let semaphore = Arc::clone(&self.subagent_semaphore);
+		let spawner = Arc::clone(self.subagent_spawner.get_or_init(|| {
+			Arc::new(AppHostSpawner {
+				store:         Arc::clone(&self.store),
+				model:         Arc::clone(&self.model),
+				policy:        Arc::clone(&self.policy),
+				approval:      Arc::clone(&self.approval),
+				skills:        self.skills_snapshot(),
+				hooks:         self.hooks_snapshot(),
+				config:        self.config.clone(),
+				model_windows: Arc::clone(&self.model_windows),
+				eval_kernel:   self.eval_kernel_port(),
+			}) as Arc<dyn SubagentSpawner>
+		}));
+		let task: Arc<dyn crate::ports::Tool> =
+			Arc::new(TaskTool::new(0, self.config.max_spawn_depth, spawner, semaphore));
+		Arc::new(crate::tools::default_registry().with_tool(task))
 	}
 
 	fn session_search_port(&self) -> Arc<dyn SessionSearchPort> {
@@ -226,7 +284,9 @@ impl AppHost {
 			.lock()
 			.unwrap_or_else(|poison| poison.into_inner())
 			.clone();
-		configured.unwrap_or_else(|| Arc::new(UnavailableSessionSearchPort))
+		let inner: Arc<dyn SessionSearchPort> =
+			configured.unwrap_or_else(|| Arc::new(UnavailableSessionSearchPort));
+		Arc::new(FilteredSessionSearchPort { inner })
 	}
 
 	fn git_port(&self) -> Arc<dyn GitPort> {
@@ -333,9 +393,13 @@ impl AppHost {
 	}
 
 	pub async fn execute(&self, method: &str, params: Value) -> Result<Value> {
+		if let Some(session_id) = params.get("session_id").and_then(Value::as_str) {
+			reject_subagent_session_id(session_id)?;
+		}
 		match method {
 			"session.list" => {
-				let sessions = self.store.list().await?;
+				let mut sessions = self.store.list().await?;
+				sessions.retain(|summary| !is_subagent_session_id(&summary.id));
 				result_value(SessionListResult { sessions })
 			},
 			"session.create" => {
@@ -983,45 +1047,15 @@ impl AppHost {
 		actor.memory = self.memory_port();
 		actor.skills = self.skills_snapshot();
 		actor.artifact_store = artifact_store;
-		// Reviewer F2: mount the built-in skill handler so `skill://`
-		// reads resolve through the same snapshot handle the actor sees.
-		let _ = internal_urls
-			.mount_builtin(Arc::new(SkillUrlHandler::new(Arc::clone(&actor.skills)))
-				as Arc<dyn InternalUrlHandler>);
-		// Review F3: the no-resolver fallback also needs the artifact
-		// handler mounted onto the (possibly fresh empty) router —
-		// read gates on handler presence before touching the store, so
-		// set_artifact_store alone would leave spill refs unreadable.
-		// A host-provided bundle router already carries its handler.
-		if internal_urls.get_handler(ARTIFACT_SCHEME).is_none() {
-			let _ = internal_urls
-				.mount_builtin(Arc::new(ArtifactUrlHandler::new(Arc::clone(&actor.artifact_store)))
-					as Arc<dyn InternalUrlHandler>);
-		}
-		// Built-in git/http handlers over the actor's ports; a
-		// host-provided bundle router may already carry its own.
-		if internal_urls.get_handler("git").is_none() {
-			let _ = internal_urls.mount_builtin(
-				Arc::new(GitUrlHandler::new(Arc::clone(&git))) as Arc<dyn InternalUrlHandler>
-			);
-		}
-		// Built-in memory handler bound to the workspace cwd; `memory` is
-		// not reserved so a host-provided handler wins (`get_handler` guard).
-		if internal_urls.get_handler("memory").is_none() {
-			let cwd = actor.workspace.root().map(std::path::Path::to_path_buf);
-			let _ = internal_urls.register(Arc::new(crate::internal_url::MemoryUrlHandler::new(
-				self.memory_port(),
-				cwd,
-			)) as Arc<dyn InternalUrlHandler>);
-		}
-		for scheme in ["http", "https"] {
-			if internal_urls.get_handler(scheme).is_none() {
-				let _ = internal_urls.mount_builtin(Arc::new(HttpUrlHandler::new(
-					if scheme == "http" { "http" } else { "https" },
-					Arc::clone(&actor.web_fetch),
-				)) as Arc<dyn InternalUrlHandler>);
-			}
-		}
+		mount_internal_url_handlers(
+			&internal_urls,
+			&actor.skills,
+			&actor.artifact_store,
+			&git,
+			&actor.memory,
+			&actor.workspace,
+			&actor.web_fetch,
+		);
 		actor.internal_urls = internal_urls;
 		actor.eval_kernel = eval_kernel;
 		actor.git = git;
@@ -1036,5 +1070,469 @@ impl AppHost {
 		let active = ActiveSession { session_id: session_id.to_string(), tx, join, cancel_slot };
 		*self.active.lock().await = Some(active);
 		Ok(snapshot)
+	}
+}
+
+/// Mount the built-in internal-URL handlers over one session's ports.
+/// Shared by the normal session open path and subagent children so both
+/// resolve `skill://`, `artifact://`, `git://`, `memory://`, and
+/// `http(s)://` identically. Unconditional skill mount mirrors the parent
+/// open path; the rest keep host-provided handlers when already present.
+fn mount_internal_url_handlers(
+	internal_urls: &Arc<InternalUrlRouter>,
+	skills: &Arc<std::sync::RwLock<crate::skills::SkillSnapshot>>,
+	artifact_store: &Arc<dyn ArtifactStore>,
+	git: &Arc<dyn GitPort>,
+	memory: &Arc<dyn MemoryPort>,
+	workspace: &Arc<dyn Workspace>,
+	web_fetch: &Arc<dyn WebFetchPort>,
+) {
+	let _ = internal_urls.mount_builtin(
+		Arc::new(SkillUrlHandler::new(Arc::clone(skills))) as Arc<dyn InternalUrlHandler>
+	);
+	if internal_urls.get_handler(ARTIFACT_SCHEME).is_none() {
+		let _ = internal_urls
+			.mount_builtin(Arc::new(ArtifactUrlHandler::new(Arc::clone(artifact_store)))
+				as Arc<dyn InternalUrlHandler>);
+	}
+	if internal_urls.get_handler("git").is_none() {
+		let _ = internal_urls.mount_builtin(
+			Arc::new(GitUrlHandler::new(Arc::clone(git))) as Arc<dyn InternalUrlHandler>
+		);
+	}
+	if internal_urls.get_handler("memory").is_none() {
+		let cwd = workspace.root().map(std::path::Path::to_path_buf);
+		let _ = internal_urls
+			.register(Arc::new(crate::internal_url::MemoryUrlHandler::new(Arc::clone(memory), cwd))
+				as Arc<dyn InternalUrlHandler>);
+	}
+	for scheme in ["http", "https"] {
+		if internal_urls.get_handler(scheme).is_none() {
+			let _ = internal_urls.mount_builtin(Arc::new(HttpUrlHandler::new(
+				if scheme == "http" { "http" } else { "https" },
+				Arc::clone(web_fetch),
+			)) as Arc<dyn InternalUrlHandler>);
+		}
+	}
+}
+
+/// Session-search decorator hiding ephemeral subagent journals from
+/// `session_search` results and `session_export` while they run.
+pub(crate) struct FilteredSessionSearchPort {
+	pub(crate) inner: Arc<dyn SessionSearchPort>,
+}
+
+#[async_trait]
+impl SessionSearchPort for FilteredSessionSearchPort {
+	async fn search(
+		&self,
+		query: &str,
+		limit: usize,
+		cancel: crate::ports::CancelSignal,
+	) -> Result<Vec<SessionHit>> {
+		let fetch_limit = limit.saturating_mul(4).max(limit).min(512);
+		let mut hits = self.inner.search(query, fetch_limit, cancel).await?;
+		hits.retain(|hit| !is_subagent_session_id(&hit.session_id));
+		hits.truncate(limit);
+		Ok(hits)
+	}
+
+	async fn export(
+		&self,
+		session_id: &str,
+		format: SessionExportFormat,
+		cancel: crate::ports::CancelSignal,
+	) -> Result<String> {
+		reject_subagent_session_id(session_id)?;
+		self.inner.export(session_id, format, cancel).await
+	}
+}
+
+/// Host implementation of the `task` spawner seam: runs one isolated
+/// child `SessionActor` turn (fresh session/journal in the parent's
+/// workspace bundle, registry subset, role system prompt, parent cancel
+/// cascade) and returns its final assistant text. Child events are not
+/// forwarded to the parent UI; only `[<child-id>] <tool>` progress lines
+/// reach the parent `ToolProgress`.
+struct AppHostSpawner {
+	store:         Arc<dyn SessionLog>,
+	model:         Arc<dyn ModelGateway>,
+	policy:        Arc<dyn Policy>,
+	approval:      Arc<dyn ApprovalPort>,
+	skills:        Arc<std::sync::RwLock<crate::skills::SkillSnapshot>>,
+	hooks:         Arc<HookPipeline>,
+	config:        EngineConfig,
+	model_windows: Arc<std::sync::RwLock<HashMap<String, u64>>>,
+	eval_kernel:   Option<Arc<dyn EvalKernelPort>>,
+}
+
+struct SubagentTurnOutcome {
+	status: TurnStatus,
+	error:  Option<ApiError>,
+	text:   String,
+}
+
+struct SubagentBridgeState {
+	child_id:  String,
+	progress:  ToolProgress,
+	last_text: String,
+	finish_tx: Option<oneshot::Sender<SubagentTurnOutcome>>,
+}
+
+struct SubagentBridgeSink {
+	state: Arc<Mutex<SubagentBridgeState>>,
+}
+
+impl EventSink for SubagentBridgeSink {
+	fn emit(&self, event: AgentEvent) {
+		match event {
+			AgentEvent::AssistantMessage { text, .. } => {
+				if !text.trim().is_empty() {
+					let mut state = self
+						.state
+						.lock()
+						.unwrap_or_else(std::sync::PoisonError::into_inner);
+					state.last_text = text;
+				}
+			},
+			AgentEvent::ToolStarted { name, .. } => {
+				let state = self
+					.state
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner);
+				let child_id = &state.child_id;
+				state.progress.report(format!("[{child_id}] {name}\n"));
+			},
+			AgentEvent::TurnFinished { status, error, .. } => {
+				let mut state = self
+					.state
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner);
+				let outcome =
+					SubagentTurnOutcome { status, error, text: std::mem::take(&mut state.last_text) };
+				if let Some(tx) = state.finish_tx.take() {
+					let _ = tx.send(outcome);
+				}
+			},
+			_ => {},
+		}
+	}
+}
+
+#[async_trait]
+impl SubagentSpawner for AppHostSpawner {
+	async fn spawn(&self, request: SubagentRequest) -> Result<String> {
+		let SubagentRequest {
+			parent_session_id,
+			role,
+			prompt,
+			context,
+			spawn_depth,
+			allowed_tools,
+			child_task,
+			cancel: parent_cancel,
+			progress,
+			mut ports,
+			permit,
+		} = request;
+		// Host fallback only for the optional eval kernel; every parent
+		// workspace port arrives from the invoking ToolContext.
+		ports.eval_kernel = ports
+			.eval_kernel
+			.clone()
+			.or_else(|| self.eval_kernel.clone());
+		let base = match child_task {
+			Some(task) => crate::tools::default_registry().with_tool(task),
+			None => crate::tools::default_registry(),
+		};
+		let allowed: Vec<&str> = allowed_tools.iter().map(String::as_str).collect();
+		let registry = Arc::new(base.subset(&allowed)?);
+		// Explorer rides the configured fast slot; Reviewer uses the
+		// gateway's default (first listed) model.
+		let model = match role {
+			AgentRole::Explorer => self
+				.config
+				.fast_model
+				.clone()
+				.filter(|id| !id.trim().is_empty()),
+			_ => None,
+		};
+		let model = match model {
+			Some(model) => model,
+			None => {
+				let models = self.model.list_models().await?;
+				models
+					.into_iter()
+					.find(|info| !info.id.trim().is_empty())
+					.map(|info| info.id)
+					.ok_or_else(|| {
+						ApiError::new(ErrorCode::Unavailable, "no model available for subagent")
+					})?
+			},
+		};
+		let child_id = unique_id("s-sub");
+		let workspace_name = if ports.workspace_name.trim().is_empty() {
+			self.config.default_workspace.clone()
+		} else {
+			ports.workspace_name.clone()
+		};
+		let mut config = self.config.clone();
+		config.system_prompt = role.system_prompt().to_string();
+		tracing::info!(
+			ev = "subagent.spawn",
+			parent = %parent_session_id,
+			child = %child_id,
+			role = role.as_str(),
+			depth = spawn_depth,
+		);
+		let prompt_text = match context {
+			Some(context) if !context.trim().is_empty() => {
+				format!("Context:\n{context}\n\nTask:\n{prompt}")
+			},
+			_ => prompt,
+		};
+		let prompt = TurnPromptInput {
+			prompt_id: unique_id("p"),
+			text: prompt_text,
+			model,
+			attachments: Vec::new(),
+			thinking_level: None,
+			max_output_tokens: None,
+		};
+		let (finish_tx, finish_rx) = oneshot::channel();
+		let bridge_state = Arc::new(Mutex::new(SubagentBridgeState {
+			child_id: child_id.clone(),
+			progress,
+			last_text: String::new(),
+			finish_tx: Some(finish_tx),
+		}));
+		let sink: Arc<dyn EventSink> =
+			Arc::new(SubagentBridgeSink { state: Arc::clone(&bridge_state) });
+		let cancel_slot: CancelSlot = Arc::new(Mutex::new(None));
+		let supervisor = SubagentSupervisor {
+			store: Arc::clone(&self.store),
+			child_id,
+			workspace_name,
+			ports,
+			config,
+			model_gateway: Arc::clone(&self.model),
+			policy: Arc::clone(&self.policy),
+			approval: Arc::clone(&self.approval),
+			sink,
+			finish_rx,
+			cancel_slot,
+			model_windows: Arc::clone(&self.model_windows),
+			registry,
+			prompt,
+			parent_cancel,
+			permit,
+			skills: Arc::clone(&self.skills),
+			hooks: Arc::clone(&self.hooks),
+		};
+		let (outcome_tx, outcome_rx) = oneshot::channel::<Result<String>>();
+		tokio::spawn(async move {
+			let outcome = supervise_subagent(supervisor).await;
+			let _ = outcome_tx.send(outcome);
+		});
+		outcome_rx
+			.await
+			.map_err(|_| ApiError::internal("subagent supervisor dropped outcome"))?
+	}
+}
+
+struct SubagentSupervisor {
+	store:          Arc<dyn SessionLog>,
+	child_id:       String,
+	workspace_name: String,
+	ports:          SubagentPorts,
+	config:         EngineConfig,
+	model_gateway:  Arc<dyn ModelGateway>,
+	policy:         Arc<dyn Policy>,
+	approval:       Arc<dyn ApprovalPort>,
+	sink:           Arc<dyn EventSink>,
+	finish_rx:      oneshot::Receiver<SubagentTurnOutcome>,
+	cancel_slot:    CancelSlot,
+	model_windows:  Arc<std::sync::RwLock<HashMap<String, u64>>>,
+	registry:       Arc<crate::ports::ToolRegistry>,
+	prompt:         TurnPromptInput,
+	parent_cancel:  crate::ports::CancelSignal,
+	permit:         tokio::sync::OwnedSemaphorePermit,
+	skills:         Arc<std::sync::RwLock<crate::skills::SkillSnapshot>>,
+	hooks:          Arc<HookPipeline>,
+}
+
+/// Detached child lifecycle: create journal, build actor, prompt, bounded
+/// finish/cancel/join race, shutdown join, delete child journal, release
+/// the semaphore permit. Dropping the caller's spawn future never skips
+/// cleanup; the caller only loses the outcome oneshot receiver.
+async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<String> {
+	let SubagentSupervisor {
+		store,
+		child_id,
+		workspace_name,
+		ports,
+		config,
+		model_gateway,
+		policy,
+		approval,
+		sink,
+		finish_rx,
+		cancel_slot,
+		model_windows,
+		registry,
+		prompt,
+		parent_cancel,
+		permit,
+		skills,
+		hooks,
+	} = supervisor;
+	if let Err(error) = store.create(&child_id, &workspace_name).await {
+		drop(permit);
+		return Err(error);
+	}
+	let opened = match store.open_writer(&child_id).await {
+		Ok(opened) => opened,
+		Err(error) => {
+			let _ = store.delete(&child_id).await;
+			drop(permit);
+			return Err(error);
+		},
+	};
+	let OpenedSession { writer, .. } = opened;
+	let mut actor = SessionActor::new(
+		child_id.clone(),
+		now_ms(),
+		writer,
+		Vec::new(),
+		HashMap::new(),
+		None,
+		Vec::new(),
+		model_gateway,
+		Arc::clone(&ports.workspace),
+		workspace_name,
+		Arc::clone(&ports.shell),
+		Arc::clone(&ports.file_search),
+		policy,
+		approval,
+		Arc::clone(&sink),
+		config,
+		model_windows,
+		Arc::clone(&cancel_slot),
+		registry,
+	);
+	actor.ask = Arc::clone(&ports.ask);
+	actor.web_search = Arc::clone(&ports.web_search);
+	actor.web_fetch = Arc::clone(&ports.web_fetch);
+	actor.memory = Arc::clone(&ports.memory);
+	actor.skills = Arc::clone(&skills);
+	actor.artifact_store = Arc::clone(&ports.artifact_store);
+	mount_internal_url_handlers(
+		&ports.internal_urls,
+		&actor.skills,
+		&actor.artifact_store,
+		&ports.git,
+		&actor.memory,
+		&actor.workspace,
+		&actor.web_fetch,
+	);
+	actor.internal_urls = Arc::clone(&ports.internal_urls);
+	actor.eval_kernel = ports.eval_kernel.clone();
+	actor.git = Arc::clone(&ports.git);
+	actor.session_search = Arc::clone(&ports.session_search);
+	actor.hooks = Arc::clone(&hooks);
+	let (tx, rx) = mpsc::channel(16);
+	let mut join = tokio::spawn(actor.run(rx));
+	let (reply_tx, reply_rx) = oneshot::channel();
+	let prompt_result = match tx
+		.send(ActorCommand::Prompt { input: prompt, reply: reply_tx })
+		.await
+	{
+		Ok(()) => match reply_rx.await {
+			Ok(result) => result.map(|_| ()),
+			Err(_) => Err(ApiError::internal("subagent actor dropped prompt reply")),
+		},
+		Err(_) => Err(ApiError::internal("subagent actor is not running")),
+	};
+	let mut finish_rx = finish_rx;
+	let (outcome, join_finished) = match prompt_result {
+		Ok(()) => {
+			wait_for_subagent_turn(&mut finish_rx, &mut join, &cancel_slot, parent_cancel).await
+		},
+		Err(error) => (Err(error), false),
+	};
+	if !join_finished {
+		signal_cancel(&cancel_slot);
+		let (shutdown_tx, shutdown_rx) = oneshot::channel();
+		if tx
+			.send(ActorCommand::Shutdown { reply: shutdown_tx })
+			.await
+			.is_ok()
+		{
+			let _ = tokio::time::timeout(SUBAGENT_SHUTDOWN_WAIT, shutdown_rx).await;
+		}
+		if tokio::time::timeout(SUBAGENT_SHUTDOWN_WAIT, &mut join)
+			.await
+			.is_err()
+		{
+			join.abort();
+			let _ = join.await;
+		}
+	}
+	let converted = match outcome {
+		Ok(outcome) => match outcome.status {
+			TurnStatus::Completed => Ok(outcome.text),
+			TurnStatus::Cancelled => Err(ApiError::cancelled()),
+			TurnStatus::Failed => Err(
+				outcome
+					.error
+					.unwrap_or_else(|| ApiError::internal("subagent turn failed")),
+			),
+		},
+		Err(error) => Err(error),
+	};
+	let _ = store.delete(&child_id).await;
+	drop(permit);
+	converted
+}
+
+/// Bounded race for the child turn outcome: `TurnFinished`, unexpected
+/// actor exit (`join`), parent cancel forwarding, and a finite deadline.
+async fn wait_for_subagent_turn(
+	finish_rx: &mut oneshot::Receiver<SubagentTurnOutcome>,
+	join: &mut tokio::task::JoinHandle<()>,
+	cancel_slot: &CancelSlot,
+	mut parent_cancel: crate::ports::CancelSignal,
+) -> (Result<SubagentTurnOutcome>, bool) {
+	let deadline = tokio::time::Instant::now() + SUBAGENT_FINISH_WAIT;
+	let mut cancel_forwarded = false;
+	loop {
+		tokio::select! {
+			finished = &mut *finish_rx => {
+				return (match finished {
+					Ok(outcome) => Ok(outcome),
+					Err(_) => Err(ApiError::internal("subagent turn ended without a result")),
+				}, false);
+			},
+			_ = &mut *join => {
+				return (
+					Err(ApiError::internal("subagent actor exited without a result")),
+					true,
+				);
+			},
+			_ = wait_cancelled(&mut parent_cancel), if !cancel_forwarded => {
+				cancel_forwarded = true;
+				signal_cancel(cancel_slot);
+			},
+			_ = tokio::time::sleep_until(deadline) => {
+				signal_cancel(cancel_slot);
+				return (
+					Err(ApiError::new(
+						ErrorCode::Timeout,
+						"subagent turn timed out waiting for finish",
+					)),
+					false,
+				);
+			},
+		}
 	}
 }

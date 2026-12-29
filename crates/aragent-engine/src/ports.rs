@@ -941,6 +941,10 @@ pub struct ToolContext<'a> {
 	pub hashline_registers: Arc<std::sync::Mutex<std::collections::BTreeMap<String, Vec<String>>>>,
 	pub edit_settings:      crate::edit_core::EditSettings,
 	pub session_id:         String,
+	/// Canonical workspace id of the owning session (bundle
+	/// `workspace_id` or stored header workspace), used by `task` to
+	/// create child sessions in the parent's workspace.
+	pub workspace_name:     String,
 	pub call_id:            Option<String>,
 	pub cancel_slot:        Option<Arc<std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>>>,
 	pub cancel:             CancelSignal,
@@ -978,6 +982,7 @@ impl<'a> ToolContext<'a> {
 			hashline_registers: Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new())),
 			edit_settings: crate::edit_core::EditSettings::default(),
 			session_id: String::new(),
+			workspace_name: String::new(),
 			call_id: None,
 			cancel_slot: None,
 			cancel,
@@ -1325,6 +1330,17 @@ impl ToolRegistry {
 	#[must_use]
 	pub fn definitions(&self) -> Vec<crate::domain::ToolDefinition> {
 		self.tools.iter().map(|tool| tool.definition()).collect()
+	}
+
+	/// Appends `tool` when its name is not already registered (first
+	/// registration wins, matching [`ToolRegistry::new`]). Hosts use
+	/// this to add actor-local tools without rebuilding the shared
+	/// default registry.
+	pub fn with_tool(mut self, tool: Arc<dyn Tool>) -> Self {
+		if self.by_name(tool.name()).is_none() {
+			self.tools.push(tool);
+		}
+		self
 	}
 
 	/// Fail-closed named subset: every name must resolve in this

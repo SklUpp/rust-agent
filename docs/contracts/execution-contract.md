@@ -99,7 +99,7 @@ Edit, formatter и merge используют один контракт верс
 | `models.list` | Модели с metadata (context window, display name, owner) |
 | `policy.set` | Установить permission-mode пресет (`yolo`/`accept`/`prompt`/`readonly`) на живой policy; неизвестный режим отклоняется |
 
-Встроенные инструменты — в порядке регистрации `default_registry()`:
+Встроенные инструменты — в порядке регистрации `default_registry()`, затем хост-регистрируемые (вне `default_registry()`, allow-list в `scripts/enumerate-contracts.py`):
 
 | Инструмент | Назначение |
 |---|---|
@@ -125,6 +125,7 @@ Edit, formatter и merge используют один контракт верс
 | `ask` | Запрос уточнения или ввода у пользователя в ходе задачи |
 | `ast_edit` | AST-переписывание; closed schema `{ops,paths}` (внутренней формы `{op}` нет: неизвестный ключ отклоняется); staging — `StagingStore` cap 4, монотонная generation, stop-on-stale (resolve предпроверяет хэши всех файлов до первой записи); применение/отброс — только прямой диспетч `write xd://resolve|reject` без nested-invoker/policy round-trip |
 | `eval` | Python-ячейка (session-mode по умолчанию; stateless fallback остаётся в контракте хоста); stdout/stderr, IPython-магики удалены |
+| `task` | Хост-регистрируемый (не в `default_registry()`): запуск изолированного read-only субагента `explorer`/`reviewer` в свежем контексте и в workspace-бандле родителя; `agent_type`/`prompt`/`context` (closed schema); роль-промпт (`prompts/explorer.md`/`reviewer.md`), подмножество инструментов, лимит глубины `MAX_SPAWN_DEPTH=2` (на пределе `task` исключён из subset) и host-wide семафор `max_concurrent_subagents` с reject-on-overflow |
 
 ### PR 2.3 edit details (один источник для model/UI)
 

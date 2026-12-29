@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::json;
 
 use super::*;
-use crate::ports::{AstGrepOutput, GlobOutput, GrepOutput};
+use crate::ports::{AstGrepOutput, GlobOutput, GrepOutput, SessionSearchPort as _};
 
 /// 2024-01-15T23:59:59Z: one second before UTC midnight, so the date
 /// reminder's rollover immunity is pinned by tests.
@@ -381,7 +381,10 @@ impl SessionWriter for MemoryWriter {
 
 #[derive(Default)]
 struct MemorySessionLog {
-	sessions: Arc<Mutex<HashMap<String, (SessionHeader, Arc<Mutex<Vec<JournalEvent>>>)>>>,
+	sessions:          Arc<Mutex<HashMap<String, (SessionHeader, Arc<Mutex<Vec<JournalEvent>>>)>>>,
+	created:           Arc<Mutex<Vec<String>>>,
+	created_workspace: Arc<Mutex<HashMap<String, String>>>,
+	deleted:           Arc<Mutex<Vec<String>>>,
 }
 
 #[async_trait::async_trait]
@@ -417,6 +420,16 @@ impl SessionLog for MemorySessionLog {
 			.lock()
 			.expect("sessions")
 			.insert(session_id.to_string(), (header.clone(), Arc::new(Mutex::new(Vec::new()))));
+		self
+			.created
+			.lock()
+			.expect("created")
+			.push(session_id.to_string());
+		self
+			.created_workspace
+			.lock()
+			.expect("created_workspace")
+			.insert(session_id.to_string(), workspace.to_string());
 		Ok(header)
 	}
 
@@ -439,11 +452,15 @@ impl SessionLog for MemorySessionLog {
 	}
 
 	async fn delete(&self, session_id: &str) -> Result<()> {
-		self
-			.sessions
-			.lock()
-			.expect("sessions")
-			.remove(session_id)
+		let removed = self.sessions.lock().expect("sessions").remove(session_id);
+		if removed.is_some() {
+			self
+				.deleted
+				.lock()
+				.expect("deleted")
+				.push(session_id.to_string());
+		}
+		removed
 			.map(|_| ())
 			.ok_or_else(|| ApiError::new(ErrorCode::NotFound, "session not found"))
 	}
@@ -8315,4 +8332,368 @@ async fn compaction_overflow_exhausted_sets_cooldown() {
 		.maybe_compact_history("m1", "test-turn", &cancel, 0)
 		.await;
 	assert_eq!(calls.lock().unwrap().len(), 3);
+}
+
+fn subagent_tool_response(id: &str, name: &str, arguments: Value) -> ModelResponse {
+	ModelResponse {
+		text:          String::new(),
+		tool_calls:    vec![ToolCall { id: id.to_string(), name: name.to_string(), arguments }],
+		reasoning:     String::new(),
+		usage:         None,
+		finish_reason: Some("tool_calls".to_string()),
+	}
+}
+
+fn subagent_step(response: ModelResponse) -> ScriptStep {
+	ScriptStep::Deltas { deltas: Vec::new(), response }
+}
+
+fn subagent_config(max_concurrent_subagents: usize) -> EngineConfig {
+	EngineConfig {
+		system_prompt: String::new(),
+		fast_model: Some("child-m".to_string()),
+		max_concurrent_subagents,
+		..EngineConfig::default()
+	}
+}
+
+fn subagent_host(
+	store: Arc<MemorySessionLog>,
+	sink_events: Arc<Mutex<Vec<AgentEvent>>>,
+	script: Vec<ScriptStep>,
+	config: EngineConfig,
+) -> (Arc<AppHost>, Arc<Mutex<Vec<RecordedRequest>>>) {
+	let model = Arc::new(ScriptedModel::with_script(script));
+	let recorded = Arc::clone(&model.recorded);
+	let host = AppHost::new(
+		store,
+		model,
+		Arc::new(MemoryWorkspace::default()),
+		Arc::new(MemoryShell),
+		Arc::new(MemoryFileSearch::default()),
+		Arc::new(AllowPolicy),
+		Arc::new(AllowApproval),
+		Arc::new(RecordingSink { events: sink_events }),
+		config,
+	);
+	(host, recorded)
+}
+
+async fn wait_for_model_requests(recorded: &Arc<Mutex<Vec<RecordedRequest>>>, count: usize) {
+	for _ in 0..600 {
+		if recorded.lock().expect("recorded").len() >= count {
+			return;
+		}
+		tokio::time::sleep(Duration::from_millis(5)).await;
+	}
+	panic!("timed out waiting for {count} model requests");
+}
+
+async fn wait_for_subagent_cleanup(store: &MemorySessionLog) {
+	for _ in 0..600 {
+		let live = store
+			.sessions
+			.lock()
+			.expect("sessions")
+			.keys()
+			.any(|id| crate::app_host::is_subagent_session_id(id));
+		if !live {
+			return;
+		}
+		tokio::time::sleep(Duration::from_millis(5)).await;
+	}
+	panic!("timed out waiting for subagent cleanup");
+}
+
+fn subagent_lifecycle(store: &MemorySessionLog) -> (Vec<String>, Vec<String>) {
+	let created = store
+		.created
+		.lock()
+		.expect("created")
+		.iter()
+		.filter(|id| crate::app_host::is_subagent_session_id(id))
+		.cloned()
+		.collect();
+	let deleted = store
+		.deleted
+		.lock()
+		.expect("deleted")
+		.iter()
+		.filter(|id| crate::app_host::is_subagent_session_id(id))
+		.cloned()
+		.collect();
+	(created, deleted)
+}
+
+fn recorded_contains(recorded: &[RecordedRequest], needle: &str) -> bool {
+	recorded.iter().any(|request| {
+		request
+			.messages
+			.iter()
+			.chain(request.system_messages.iter())
+			.any(|message| message.text.contains(needle))
+	})
+}
+
+fn subagent_created_workspaces(store: &MemorySessionLog) -> Vec<String> {
+	let workspaces = store.created_workspace.lock().expect("created_workspace");
+	workspaces
+		.iter()
+		.filter(|(id, _)| crate::app_host::is_subagent_session_id(id))
+		.map(|(_, workspace)| workspace.clone())
+		.collect()
+}
+
+fn listed_session_ids(value: &Value) -> Vec<String> {
+	value["sessions"]
+		.as_array()
+		.expect("sessions array")
+		.iter()
+		.filter_map(|summary| summary["id"].as_str().map(str::to_string))
+		.collect()
+}
+
+#[tokio::test]
+async fn app_host_task_completed_spawn_returns_text_and_deletes_child_session() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let script = vec![
+		subagent_step(subagent_tool_response(
+			"c1",
+			"task",
+			json!({"agent_type": "explorer", "prompt": "gather facts"}),
+		)),
+		subagent_step(text_response("child report")),
+		subagent_step(text_response("parent done")),
+	];
+	let (host, recorded) =
+		subagent_host(Arc::clone(&store), Arc::clone(&sink_events), script, subagent_config(4));
+	let session_id = create_and_prompt(&host, "go", "m").await;
+	wait_for_completed(&sink_events, 1).await;
+	wait_for_subagent_cleanup(&store).await;
+	let events = stored_events(&store, &session_id);
+	let result = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::ToolResult { data, .. } if data.name.as_deref() == Some("task") => Some(data),
+			_ => None,
+		})
+		.expect("task tool result journaled");
+	assert!(result.ok, "{result:?}");
+	assert_eq!(result.content.as_deref(), Some("child report"));
+	let (created, deleted) = subagent_lifecycle(&store);
+	assert_eq!(created.len(), 1, "one child session created");
+	assert_eq!(deleted, created, "child session deleted after completion");
+	let listed = host.execute("session.list", json!({})).await.expect("list");
+	assert_eq!(listed_session_ids(&listed), vec![session_id.clone()]);
+	let recorded = recorded.lock().expect("recorded");
+	assert_eq!(recorded.len(), 3, "parent toolcall, child turn, parent final");
+	assert!(recorded_contains(&recorded, "Explorer"), "child runs explorer role prompt");
+	assert!(recorded.iter().any(|request| request.model == "child-m"), "explorer rides fast_model");
+	drop(recorded);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_host_task_parent_cancel_cancels_child_and_deletes_session() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let script = vec![
+		subagent_step(subagent_tool_response(
+			"c1",
+			"task",
+			json!({"agent_type": "explorer", "prompt": "stall"}),
+		)),
+		ScriptStep::Stall,
+		subagent_step(text_response("canceled")),
+	];
+	let (host, recorded) =
+		subagent_host(Arc::clone(&store), Arc::clone(&sink_events), script, subagent_config(4));
+	let session_id = create_and_prompt(&host, "go", "m").await;
+	wait_for_model_requests(&recorded, 2).await;
+	let (created, _) = subagent_lifecycle(&store);
+	assert_eq!(created.len(), 1, "child session created before cancel");
+	let child_id = created[0].clone();
+	let listed = host.execute("session.list", json!({})).await.expect("list");
+	assert_eq!(listed_session_ids(&listed), vec![session_id.clone()]);
+	let open_error = host
+		.execute("session.open", json!({"session_id": child_id}))
+		.await
+		.expect_err("ephemeral child session cannot be opened");
+	assert_eq!(open_error.code, ErrorCode::NotFound);
+	assert_eq!(
+		store.sessions.lock().expect("sessions").len(),
+		2,
+		"child journal still present while running"
+	);
+	host
+		.execute("turn.cancel", json!({"session_id": session_id}))
+		.await
+		.expect("cancel");
+	wait_for_terminal(&sink_events, 1).await;
+	wait_for_subagent_cleanup(&store).await;
+	let (created, deleted) = subagent_lifecycle(&store);
+	assert_eq!(deleted, created, "cancelled child session is still deleted");
+	let listed = host.execute("session.list", json!({})).await.expect("list");
+	assert_eq!(listed_session_ids(&listed), vec![session_id.clone()]);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_host_task_nested_spawn_at_cap_rejects_without_deadlock() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let script = vec![
+		subagent_step(subagent_tool_response(
+			"c1",
+			"task",
+			json!({"agent_type": "explorer", "prompt": "outer"}),
+		)),
+		subagent_step(subagent_tool_response(
+			"c2",
+			"task",
+			json!({"agent_type": "explorer", "prompt": "inner"}),
+		)),
+		subagent_step(text_response("child done")),
+		subagent_step(text_response("parent done")),
+	];
+	let (host, recorded) =
+		subagent_host(Arc::clone(&store), Arc::clone(&sink_events), script, subagent_config(1));
+	let session_id = create_and_prompt(&host, "go", "m").await;
+	wait_for_completed(&sink_events, 1).await;
+	wait_for_subagent_cleanup(&store).await;
+	let events = stored_events(&store, &session_id);
+	let result = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::ToolResult { data, .. } if data.name.as_deref() == Some("task") => Some(data),
+			_ => None,
+		})
+		.expect("outer task result journaled");
+	assert!(result.ok, "{result:?}");
+	assert_eq!(result.content.as_deref(), Some("child done"));
+	let recorded = recorded.lock().expect("recorded");
+	assert_eq!(recorded.len(), 4, "nested attempt did not spawn a grandchild");
+	assert!(
+		recorded_contains(&recorded, "subagent concurrency limit reached (max 1)"),
+		"nested spawn rejected with overflow error: {recorded:?}"
+	);
+	drop(recorded);
+	let (created, deleted) = subagent_lifecycle(&store);
+	assert_eq!(created.len(), 1, "only outer child created");
+	assert_eq!(deleted, created);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_host_task_child_uses_parent_workspace_bundle_ports() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let script = vec![
+		subagent_step(subagent_tool_response(
+			"c1",
+			"task",
+			json!({"agent_type": "explorer", "prompt": "read marker"}),
+		)),
+		subagent_step(subagent_tool_response("c2", "read", json!({"path": "marker.txt"}))),
+		subagent_step(text_response("marker report")),
+		subagent_step(text_response("parent done")),
+	];
+	let (host, recorded) =
+		subagent_host(Arc::clone(&store), Arc::clone(&sink_events), script, subagent_config(4));
+	let resolver = fake_resolver();
+	host.set_workspace_resolver(Some(Arc::clone(&resolver)));
+	let created = host
+		.execute("session.create", json!({"workspace": "/ws/b"}))
+		.await
+		.expect("create in workspace B");
+	let session_id = created["session"]["header"]["session_id"]
+		.as_str()
+		.expect("session id")
+		.to_string();
+	assert_eq!(created["session"]["header"]["workspace"], json!("/ws/b"));
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "go", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+	wait_for_completed(&sink_events, 1).await;
+	wait_for_subagent_cleanup(&store).await;
+	let recorded = recorded.lock().expect("recorded");
+	assert_eq!(recorded.len(), 4, "parent, child taskcall, child read step, parent final");
+	assert!(
+		recorded_contains(&recorded, "marker:/ws/b"),
+		"child read parent workspace B rather than host default: {recorded:?}"
+	);
+	drop(recorded);
+	let (created_ids, deleted) = subagent_lifecycle(&store);
+	assert_eq!(deleted, created_ids);
+	assert_eq!(
+		subagent_created_workspaces(&store),
+		vec!["/ws/b".to_string()],
+		"child session header is created in parent workspace B"
+	);
+	host.shutdown().await;
+}
+
+struct StaticSearchPort;
+
+#[async_trait::async_trait]
+impl crate::ports::SessionSearchPort for StaticSearchPort {
+	async fn search(
+		&self,
+		_query: &str,
+		_limit: usize,
+		_cancel: CancelSignal,
+	) -> Result<Vec<crate::ports::SessionHit>> {
+		Ok(vec![
+			crate::ports::SessionHit {
+				session_id: "s-sub-hidden".to_string(),
+				seq:        1,
+				ts:         1,
+				kind:       "user.message".to_string(),
+				snippet:    "hidden child".to_string(),
+			},
+			crate::ports::SessionHit {
+				session_id: "s-visible".to_string(),
+				seq:        2,
+				ts:         2,
+				kind:       "user.message".to_string(),
+				snippet:    "visible parent".to_string(),
+			},
+		])
+	}
+
+	async fn export(
+		&self,
+		session_id: &str,
+		_format: crate::ports::SessionExportFormat,
+		_cancel: CancelSignal,
+	) -> Result<String> {
+		Ok(format!("exported {session_id}"))
+	}
+}
+
+#[tokio::test]
+async fn ephemeral_subagent_sessions_are_filtered_from_search_and_export() {
+	let port: Arc<dyn crate::ports::SessionSearchPort> =
+		Arc::new(crate::app_host::FilteredSessionSearchPort { inner: Arc::new(StaticSearchPort) });
+	let (_cancel_tx, cancel) = watch::channel(false);
+	let hits = port.search("q", 10, cancel.clone()).await.expect("search");
+	assert_eq!(hits.len(), 1);
+	assert_eq!(hits[0].session_id, "s-visible");
+	let error = port
+		.export("s-sub-hidden", crate::ports::SessionExportFormat::Markdown, cancel.clone())
+		.await
+		.expect_err("child export hidden");
+	assert_eq!(error.code, ErrorCode::NotFound);
+	assert_eq!(
+		port
+			.export("s-visible", crate::ports::SessionExportFormat::Markdown, cancel)
+			.await
+			.expect("export"),
+		"exported s-visible"
+	);
 }

@@ -87,6 +87,7 @@ impl PermissionMode {
 					"reflect",
 					"session_search",
 					"session_export",
+					"task",
 				] {
 					config.overrides.insert(tool.to_string(), Allow);
 				}
@@ -411,6 +412,7 @@ pub fn call_subjects(tool: &str, args: &Value) -> Vec<CallSubject> {
 		"retain" | "recall" | "reflect" | "memory_edit" | "session_search" | "session_export" => {
 			vec![subject(tool, Some("memory".to_string()), None, Capability::Memory)]
 		},
+		"task" => vec![subject(tool, None, None, Capability::Meta)],
 		_ => vec![subject(
 			tool,
 			None,
@@ -773,6 +775,7 @@ mod tests {
 		assert_eq!(readonly.default, PolicyAction::Deny);
 		assert_eq!(readonly.overrides["read"], PolicyAction::Allow);
 		assert_eq!(readonly.overrides["git"], PolicyAction::Allow);
+		assert_eq!(readonly.overrides["task"], PolicyAction::Allow);
 		assert!(!readonly.overrides.contains_key("write"));
 		let policy = ToolPolicy::new(PermissionMode::ReadOnly.config());
 		assert_eq!(policy.evaluate("write", &serde_json::json!({})), PolicyAction::Deny);

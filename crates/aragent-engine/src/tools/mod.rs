@@ -19,6 +19,7 @@ mod recall;
 mod reflect;
 mod retain;
 mod session_search;
+mod task;
 mod think;
 mod todo;
 mod web_fetch;
@@ -49,6 +50,10 @@ pub use reflect::ReflectTool;
 pub use retain::RetainTool;
 use serde_json::Value;
 pub use session_search::{SessionExportTool, SessionSearchTool};
+pub use task::{
+	AgentRole, DEFAULT_MAX_CONCURRENT_SUBAGENTS, MAX_SPAWN_DEPTH, SubagentPorts, SubagentRequest,
+	SubagentSemaphore, SubagentSpawner, TaskTool,
+};
 pub use think::ThinkTool;
 pub use todo::TodoTool;
 pub(crate) use todo::execute_todo_with_state;

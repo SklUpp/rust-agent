@@ -10,7 +10,9 @@ Ground truth (from Rust source, declaration order preserved):
 * builtin tools -- the registration order of ``default_registry()`` in
   ``crates/aragent-engine/src/tools/mod.rs``, mapped from each
   ``Arc::new(XxxTool)`` to its wire name via that tool's
-  ``impl Tool ... fn name()`` literal.
+  ``impl Tool ... fn name()`` literal, followed by the explicit
+  ``HOST_REGISTERED_TOOLS`` allow-list for tools the host constructs
+  outside the stateless default registry (``task``).
 
 Documented names are extracted from ``docs/contracts/*.md`` mentions in
 inline code spans (backticks) and in table rows.  Extraction judgment
@@ -81,6 +83,9 @@ PROP_SECTION_RE = re.compile(r'"properties"\s*:\s*\{')
 PROP_KEY_RE = re.compile(r'^[ \t]*"([a-zA-Z_][a-zA-Z0-9_]*)"\s*:\s*(?:\{|json!)', re.MULTILINE)
 REQ_TOP_RE = re.compile(r'^\t\t\t"required"\s*:\s*\[([^\]]*)\]', re.MULTILINE)
 REGISTRY_RE = re.compile(r"Arc::new\((\w+Tool)\)")
+# Tools deliberately absent from `default_registry()` because they carry
+# host state (spawner seam + semaphore) and are injected by AppHost.
+HOST_REGISTERED_TOOLS = ["TaskTool"]
 IMPL_TOOL_RE = re.compile(r"impl\s+(?:crate::ports::|crate::)?Tool\s+for\s+(\w+)")
 FN_NAME_RE = re.compile(r'fn\s+name\(&self\)[^/{]*\{\s*"([^"]+)"', re.DOTALL)
 SPAN_RE = re.compile(r"`([^`\n]+)`")
@@ -166,6 +171,11 @@ def ground_truth_tools() -> list[str]:
         wire = wire_names.get(struct)
         if wire is None:
             raise ExtractionError(f"no `impl Tool ... fn name()` for {struct}")
+        tools.append(wire)
+    for struct in HOST_REGISTERED_TOOLS:
+        wire = wire_names.get(struct)
+        if wire is None:
+            raise ExtractionError(f"no `impl Tool ... fn name()` for host-registered {struct}")
         tools.append(wire)
     return list(dict.fromkeys(tools))
 
