@@ -414,19 +414,32 @@ pub fn call_subjects(tool: &str, args: &Value) -> Vec<CallSubject> {
 }
 
 /// Hard gate (above YOLO and any user matrix): a filesystem write
-/// whose canonical path contains a `.aragent/hooks` segment pair
-/// always requires explicit approval.
+/// to a protected path always requires explicit approval —
+/// `.aragent/hooks/**`, `.github/workflows/**`, and root
+/// `deny.toml` (the cargo-deny supply-chain policy CI enforces).
 #[must_use]
-pub fn hooks_dir_write(subjects: &[CallSubject]) -> bool {
+pub fn protected_write(subjects: &[CallSubject]) -> bool {
 	subjects.iter().any(|subject| {
 		subject.capability == Capability::FsWrite
 			&& subject.canonical_path.as_deref().is_some_and(|path| {
 				let parts: Vec<&str> = path.split('/').collect();
-				parts.windows(2).any(|pair| {
-					pair[0].eq_ignore_ascii_case(".aragent") && pair[1].eq_ignore_ascii_case("hooks")
-				})
+				let pair = |first: &str, second: &str| {
+					parts.windows(2).any(|window| {
+						window[0].eq_ignore_ascii_case(first) && window[1].eq_ignore_ascii_case(second)
+					})
+				};
+				pair(".aragent", "hooks")
+					|| pair(".github", "workflows")
+					|| (parts.len() == 1 && parts[0].eq_ignore_ascii_case("deny.toml"))
 			})
 	})
+}
+
+/// Backwards-compatible name for the hooks-dir subset of
+/// [`protected_write`].
+#[must_use]
+pub fn hooks_dir_write(subjects: &[CallSubject]) -> bool {
+	protected_write(subjects)
 }
 
 // "Known" means registered in the shared tool registry
@@ -783,6 +796,23 @@ mod tests {
 		// Explicit Deny matrix still beats the Ask floor (lattice fold).
 		let deny = ToolPolicy::new(config_with("write", PolicyAction::Deny));
 		assert_eq!(deny.evaluate_subjects(&subjects, &json!({})), PolicyAction::Deny);
+	}
+
+	#[test]
+	fn workflows_and_deny_toml_writes_force_ask_under_yolo() {
+		let policy = ToolPolicy::new(PolicyConfig::default());
+		for path in [".github/workflows/ci.yml", "proj/.github/workflows/ci.yml", "deny.toml"] {
+			let subjects = call_subjects("write", &json!({"path": path}));
+			assert!(protected_write(&subjects), "subjects for {path}: {subjects:?}");
+			assert_eq!(policy.evaluate_subjects(&subjects, &json!({})), PolicyAction::Ask, "{path}");
+		}
+		// Nested deny.toml and reads stay unprotected; hooks rule unchanged.
+		for path in ["sub/deny.toml", ".github/dependabot.yml"] {
+			let subjects = call_subjects("write", &json!({"path": path}));
+			assert!(!protected_write(&subjects), "{path}");
+		}
+		let read = call_subjects("read", &json!({"path": ".github/workflows/ci.yml"}));
+		assert_eq!(policy.evaluate_subjects(&read, &json!({})), PolicyAction::Allow);
 	}
 
 	#[test]

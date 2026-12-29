@@ -1,7 +1,7 @@
 //! Shell-aware policy wrapper combining the aragent-engine approval matrix with
 //! `pi_shell::policy::BashPolicy` destructive-command checks.
 
-use aragent_engine::{CallSubject, ParsedArgs, Policy, PolicyAction, ToolPolicy, hooks_dir_write};
+use aragent_engine::{CallSubject, ParsedArgs, Policy, PolicyAction, ToolPolicy, protected_write};
 use pi_shell::policy::{BashPolicy, PolicyDecision};
 use serde_json::Value;
 
@@ -59,9 +59,45 @@ impl BashAwarePolicy {
 		match self.bash.evaluate(command).decision {
 			// Hard deny can never be overridden by the matrix (yolo included).
 			PolicyDecision::Forbidden => PolicyAction::Deny,
-			// Prompt tier defers to the matrix: default config is Allow
-			// (yolo), an explicit Ask config still prompts.
-			PolicyDecision::Prompt | PolicyDecision::Allow => inner,
+			// Prompt tier is a floor: `git push --force` and friends
+			// Ask even under YOLO (E.2 rail); Allow defers to matrix.
+			PolicyDecision::Prompt => inner.restrictive(PolicyAction::Ask),
+			PolicyDecision::Allow => inner,
+		}
+	}
+
+	/// Typed `git` tool rail (E.2): `reset --hard` always Deny;
+	/// force-push to `main`/`HEAD` Deny, force-push elsewhere Ask.
+	fn git_guard_action(&self, args: &Value) -> Option<PolicyAction> {
+		fn collect(value: &Value, tokens: &mut Vec<String>) {
+			match value {
+				Value::String(text) => tokens.extend(text.split_whitespace().map(str::to_string)),
+				Value::Array(items) => items.iter().for_each(|item| collect(item, tokens)),
+				Value::Object(map) => map.values().for_each(|item| collect(item, tokens)),
+				_ => {},
+			}
+		}
+		let mut tokens = Vec::new();
+		collect(args, &mut tokens);
+		let has = |token: &str| tokens.iter().any(|candidate| candidate == token);
+		if has("reset") && has("--hard") {
+			return Some(PolicyAction::Deny);
+		}
+		if has("push") && (has("--force") || has("-f") || has("--force-with-lease")) {
+			return Some(if has("main") || has("HEAD") {
+				PolicyAction::Deny
+			} else {
+				PolicyAction::Ask
+			});
+		}
+		None
+	}
+
+	fn apply_git_guard(&self, args: &Value, inner: PolicyAction) -> PolicyAction {
+		match self.git_guard_action(args) {
+			Some(PolicyAction::Deny) => PolicyAction::Deny,
+			Some(PolicyAction::Ask) => inner.restrictive(PolicyAction::Ask),
+			_ => inner,
 		}
 	}
 }
@@ -75,6 +111,10 @@ impl Policy for BashAwarePolicy {
 	fn evaluate(&self, tool: &str, args: &Value) -> PolicyAction {
 		if tool == "eval" {
 			return self.evaluate_eval(args);
+		}
+		if tool == "git" {
+			let inner = self.inner.evaluate(tool, args);
+			return self.apply_git_guard(args, inner);
 		}
 		if tool != "bash" {
 			return self.inner.evaluate(tool, args);
@@ -93,7 +133,7 @@ impl Policy for BashAwarePolicy {
 		raw_args: &Value,
 		known: bool,
 	) -> PolicyAction {
-		let mut acc = if hooks_dir_write(subjects) {
+		let mut acc = if protected_write(subjects) {
 			PolicyAction::Ask
 		} else {
 			PolicyAction::Allow
@@ -104,7 +144,15 @@ impl Policy for BashAwarePolicy {
 				continue;
 			}
 			seen.push(subject.tool.as_str());
-			let action = if matches!(subject.tool.as_str(), "bash" | "eval") {
+			let action = if subject.tool == "git" {
+				let inner = self.inner.evaluate_subjects_parsed_known(
+					&subjects[index..=index],
+					parsed,
+					raw_args,
+					known,
+				);
+				self.apply_git_guard(raw_args, inner)
+			} else if matches!(subject.tool.as_str(), "bash" | "eval") {
 				self.evaluate_parsed(&subject.tool, parsed, raw_args)
 			} else {
 				self.inner.evaluate_subjects_parsed_known(
@@ -1091,11 +1139,16 @@ mod tests {
 
 	#[test]
 	fn prompt_verdict_follows_matrix() {
-		// YOLO default: matrix Allow lets a Prompt-tier command through.
+		// Prompt tier is a floor (E.2): even the YOLO Allow matrix
+		// cannot wave a Prompt-tier command through without approval.
 		let config = config_with("bash", PolicyAction::Allow);
 		assert_eq!(
 			policy(config).evaluate("bash", &json!({ "command": "rm -rf ~" })),
-			PolicyAction::Allow
+			PolicyAction::Ask
+		);
+		assert_eq!(
+			policy(config).evaluate("bash", &json!({ "command": "git push --force origin main" })),
+			PolicyAction::Ask
 		);
 
 		// An explicit Ask matrix still prompts for the same command.
@@ -1104,6 +1157,29 @@ mod tests {
 			policy(config).evaluate("bash", &json!({ "command": "rm -rf ~" })),
 			PolicyAction::Ask
 		);
+	}
+
+	#[test]
+	fn git_tool_guard_denies_reset_hard_and_force_push_to_main() {
+		let config = config_with("git", PolicyAction::Allow);
+		let policy = policy(config);
+		assert_eq!(
+			policy.evaluate("git", &json!({ "op": "reset", "args": ["--hard"] })),
+			PolicyAction::Deny
+		);
+		assert_eq!(
+			policy.evaluate("git", &json!({ "op": "push", "args": ["--force", "origin", "main"] })),
+			PolicyAction::Deny
+		);
+		assert_eq!(
+			policy.evaluate("git", &json!({ "op": "push", "args": ["--force", "origin", "feature"] })),
+			PolicyAction::Ask
+		);
+		assert_eq!(
+			policy.evaluate("git", &json!({ "op": "push", "args": ["origin", "main"] })),
+			PolicyAction::Allow
+		);
+		assert_eq!(policy.evaluate("git", &json!({ "op": "status" })), PolicyAction::Allow);
 	}
 
 	#[test]
