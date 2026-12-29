@@ -32,23 +32,33 @@ internal fun withDetailsRetentionBudget(
     keepId: String,
 ): List<ChatTimelineItem> {
     var total = retainedDetailsChars(timeline)
-    if (total <= MAX_RETAINED_DETAILS_CHARS) return timeline
-    val evict = BooleanArray(timeline.size)
-    for (index in timeline.indices) {
-        if (total <= MAX_RETAINED_DETAILS_CHARS) break
-        val entry = timeline[index]
-        if (entry !is ChatTimelineItem.Tool) continue
-        val tool = entry.tool
-        if (tool.id == keepId || tool.running || tool.detailsJson.isEmpty()) continue
-        evict[index] = true
-        total -= tool.detailsJson.length
-    }
-    if (evict.none { it }) return timeline
-    return timeline.mapIndexed { index, entry ->
-        if (evict[index] && entry is ChatTimelineItem.Tool) {
-            ChatTimelineItem.Tool(entry.tool.copy(detailsJson = ""))
+    val result = if (total <= MAX_RETAINED_DETAILS_CHARS) {
+        timeline
+    } else {
+        val evict = BooleanArray(timeline.size)
+        for (index in timeline.indices) {
+            val entry = timeline[index]
+            val tool = (entry as? ChatTimelineItem.Tool)?.tool
+            val evictable = tool != null &&
+                tool.id != keepId &&
+                !tool.running &&
+                tool.detailsJson.isNotEmpty()
+            if (total > MAX_RETAINED_DETAILS_CHARS && evictable) {
+                evict[index] = true
+                total -= tool!!.detailsJson.length
+            }
+        }
+        if (evict.any { it }) {
+            timeline.mapIndexed { index, entry ->
+                if (evict[index] && entry is ChatTimelineItem.Tool) {
+                    ChatTimelineItem.Tool(entry.tool.copy(detailsJson = ""))
+                } else {
+                    entry
+                }
+            }
         } else {
-            entry
+            timeline
         }
     }
+    return result
 }

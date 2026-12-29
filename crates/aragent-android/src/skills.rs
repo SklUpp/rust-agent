@@ -23,6 +23,11 @@ use aragent_engine::{
 
 use crate::paths::{AbsPath, ContainedRoot};
 
+/// Max SKILL.md bytes materialized during the startup scan
+/// (security review P2). Frontmatter lives at the head; anything
+/// larger is not a skill file this host will index.
+const MAX_SKILL_SCAN_BYTES: u64 = 256 * 1024;
+
 /// Scan the two contracted skill roots for `workspace_root` and an optional
 /// host config dir. Missing directories are skipped silently.
 #[must_use]
@@ -90,14 +95,28 @@ fn scan_root(root: &Path, out: &mut Vec<Skill>) {
 			else {
 				continue;
 			};
-			let Ok(metadata) = fs::metadata(&canonical) else {
+			// symlink_metadata (security review P2): symlinked
+			// directories are never followed — an in-root link cycle
+			// (`a -> .`, `b -> .`) otherwise branches the walk
+			// exponentially at startup. Real subdirectories only.
+			let Ok(metadata) = fs::symlink_metadata(&canonical) else {
 				continue;
 			};
-			if metadata.is_dir() {
+			let file_type = metadata.file_type();
+			if file_type.is_symlink() {
+				continue;
+			}
+			if file_type.is_dir() {
 				pending.push(relative_text.into_owned());
 				continue;
 			}
-			if !metadata.is_file() || file_name != "SKILL.md" {
+			if !file_type.is_file() || file_name != "SKILL.md" {
+				continue;
+			}
+			// Bounded read (security review P2): frontmatter parsing
+			// needs only the head; cap by metadata length instead of
+			// materializing a hostile multi-hundred-MiB SKILL.md.
+			if metadata.len() > MAX_SKILL_SCAN_BYTES {
 				continue;
 			}
 			let Ok(content) = fs::read_to_string(&canonical) else {

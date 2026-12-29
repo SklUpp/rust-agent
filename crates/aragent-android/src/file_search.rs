@@ -1075,17 +1075,36 @@ impl Eq for RetainedAstMatch {}
 /// Primary-pattern-first dedupe (legacy `collect_deduped_matches` in
 /// crates/pi-agent/src/tools/ast_grep.rs): later patterns (the Rust
 /// contextual fallback) only contribute matches at new start positions.
+/// Per-file match collection cap (security review P2): a 4 MiB file
+/// with a ubiquitous pattern must not materialize an unbounded
+/// match vec before the retained-heap bound applies.
+const MAX_AST_MATCHES_PER_FILE: usize = 8192;
+
 fn collect_deduped_ast_matches(ast: &SourceAst, patterns: &[Pattern]) -> Vec<AstMatch> {
 	let Some((first, rest)) = patterns.split_first() else {
 		return Vec::new();
 	};
-	let mut matches = collect_matches_in(ast, std::slice::from_ref(first));
+	let mut matches = pi_ast::collect_matches_limited_in(
+		ast,
+		std::slice::from_ref(first),
+		MAX_AST_MATCHES_PER_FILE,
+	);
 	let mut starts: HashSet<(usize, usize)> = matches
 		.iter()
 		.map(|matched| (matched.line, matched.column))
 		.collect();
 	for pattern in rest {
-		for matched in collect_matches_in(ast, std::slice::from_ref(pattern)) {
+		if matches.len() >= MAX_AST_MATCHES_PER_FILE {
+			break;
+		}
+		for matched in pi_ast::collect_matches_limited_in(
+			ast,
+			std::slice::from_ref(pattern),
+			MAX_AST_MATCHES_PER_FILE,
+		) {
+			if matches.len() >= MAX_AST_MATCHES_PER_FILE {
+				break;
+			}
 			if starts.insert((matched.line, matched.column)) {
 				matches.push(matched);
 			}

@@ -502,7 +502,16 @@ impl MemoryStore {
 		for row in rows {
 			let record = row?;
 			let mut line = format!("[{}] {}", record.id, record.body.replace('\n', " "));
-			line.truncate(max_bytes.saturating_sub(out.len()));
+			// Char-boundary safe truncate (security review P2): a
+			// multi-byte body cut mid-character panicked every turn.
+			let budget = max_bytes.saturating_sub(out.len());
+			if line.len() > budget {
+				let mut cut = budget;
+				while cut > 0 && !line.is_char_boundary(cut) {
+					cut -= 1;
+				}
+				line.truncate(cut);
+			}
 			if !out.is_empty() {
 				out.push('\n');
 			}

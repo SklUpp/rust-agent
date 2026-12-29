@@ -14,6 +14,10 @@ use crate::{
 
 const DEFAULT_AST_LIMIT: usize = 50;
 
+/// Upper bound for the `skip` paging argument (security review P2):
+/// keeps the adapter's retained-heap capacity bounded.
+const MAX_AST_SKIP: usize = 10_000;
+
 /// Parse-issue section for a root with no emitted match lines, matching
 /// the legacy no-match wording. Clean "No matches found" stays global.
 fn parse_error_diagnostics(out: &AstGrepOutput, skip: usize) -> Option<String> {
@@ -108,7 +112,12 @@ impl Tool for AstGrepTool {
 			}
 			let max = ctx.limits.max_output_bytes;
 			let pat = required_str(&args, "pat")?.trim().to_string();
-			let skip = optional_usize(&args, "skip")?.unwrap_or(0);
+			// Clamped (security review P2): unbounded skip made the
+			// adapter retained-heap capacity unbounded, defeating
+			// the display limit and retaining every match.
+			let skip = optional_usize(&args, "skip")?
+				.unwrap_or(0)
+				.min(MAX_AST_SKIP);
 			let limit = DEFAULT_AST_LIMIT;
 			let mut sections: Vec<String> = Vec::new();
 			let mut total_matches = 0usize;

@@ -69,7 +69,8 @@ pub(crate) fn ip_is_blocked(ip: IpAddr) -> bool {
 }
 
 fn ipv4_is_blocked(ip: Ipv4Addr) -> bool {
-	let [a, b, ..] = ip.octets();
+	let octets = ip.octets();
+	let (a, b, c) = (octets[0], octets[1], octets[2]);
 	a == 0
 		|| a == 10
 		|| a == 127
@@ -78,6 +79,15 @@ fn ipv4_is_blocked(ip: Ipv4Addr) -> bool {
 		|| (a == 172 && (b & 0xf0) == 16)
 		|| (a == 192 && b == 168)
 		|| a >= 224
+		// IETF special-purpose / documentation / benchmarking ranges
+		// (security review P2): never valid fetch targets, and
+		// 198.18.0.0/15 is TUN fake-IP space on Android.
+		|| (a == 192 && b == 0 && c == 0)
+		|| (a == 192 && b == 0 && c == 2)
+		|| (a == 192 && b == 88 && c == 99)
+		|| (a == 198 && (b == 18 || b == 19))
+		|| (a == 198 && b == 51 && c == 100)
+		|| (a == 203 && b == 0 && c == 113)
 }
 
 fn ipv6_is_blocked(ip: Ipv6Addr) -> bool {
@@ -123,6 +133,24 @@ fn ipv6_is_blocked(ip: Ipv6Addr) -> bool {
 		if ipv4_is_blocked(v4) {
 			return true;
 		}
+	}
+	// Local-use NAT64 `64:ff9b:1::/48` (security review P2): block
+	// when the embedded IPv4 (segments[6..8]) is blocked.
+	if segments[0] == 0x64 && segments[1] == 0xff9b && segments[2] == 1 {
+		let v4 = std::net::Ipv4Addr::new(
+			(segments[6] >> 8) as u8,
+			(segments[6] & 0xff) as u8,
+			(segments[7] >> 8) as u8,
+			(segments[7] & 0xff) as u8,
+		);
+		if ipv4_is_blocked(v4) {
+			return true;
+		}
+	}
+	// IPv4-translated `::ffff:0:a.b.c.d` (SIIT): neither mapped nor
+	// compatible pattern above matches it; reject the form outright.
+	if segments[..5] == [0, 0, 0, 0, 0] && segments[5] == 0xffff && segments[6] != 0 {
+		return true;
 	}
 	segments[0] == 0x2001 && segments[1] == 0
 }

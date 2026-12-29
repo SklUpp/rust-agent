@@ -4,11 +4,13 @@ use std::{
 };
 
 use anyhow::{Result, anyhow};
+pub use ast_grep_core::matcher::Pattern;
 use ast_grep_core::{
-	AstGrep, MatchStrictness, matcher::PatternError, source::Edit,
+	AstGrep, MatchStrictness,
+	matcher::PatternError,
+	source::Edit,
 	tree_sitter::{LanguageExt, StrDoc},
 };
-pub use ast_grep_core::matcher::Pattern;
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use ignore::WalkBuilder;
 
@@ -277,26 +279,42 @@ pub fn collect_matches(source: &str, language: SupportLang, patterns: &[Pattern]
 /// across diagnostics and several patterns.
 #[must_use]
 pub fn collect_matches_in(ast: &SourceAst, patterns: &[Pattern]) -> Vec<AstMatch> {
+	collect_matches_limited_in(ast, patterns, usize::MAX)
+}
+
+/// Bounded variant (security review P2): stops materializing matches
+/// past `limit`, so a ubiquitous pattern in a large file cannot grow
+/// an unbounded vec before caller-side bounds apply. A tiny reserve
+/// past the limit is kept so callers can still detect "more existed".
+#[must_use]
+pub fn collect_matches_limited_in(
+	ast: &SourceAst,
+	patterns: &[Pattern],
+	limit: usize,
+) -> Vec<AstMatch> {
+	let hard_cap = limit.saturating_add(1);
 	let mut matches = Vec::new();
 	for pattern in patterns {
 		for matched in ast.root().find_all(pattern.clone()) {
+			if matches.len() >= hard_cap {
+				return matches;
+			}
 			let start = matched.start_pos();
 			let end = matched.end_pos();
 			let range = matched.range();
 			let node = matched.get_node();
-			let meta_variables = std::collections::HashMap::<String, String>::from(
-				matched.get_env().clone(),
-			)
-			.into_iter()
-			.collect();
+			let meta_variables =
+				std::collections::HashMap::<String, String>::from(matched.get_env().clone())
+					.into_iter()
+					.collect();
 			matches.push(AstMatch {
-				line:       start.line() + 1,
-				column:     start.column(node) + 1,
-				end_line:   end.line() + 1,
+				line: start.line() + 1,
+				column: start.column(node) + 1,
+				end_line: end.line() + 1,
 				end_column: end.column(node) + 1,
 				byte_start: range.start,
-				byte_end:   range.end,
-				text:       matched.text().into_owned(),
+				byte_end: range.end,
+				text: matched.text().into_owned(),
 				meta_variables,
 			});
 		}

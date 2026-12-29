@@ -30,6 +30,10 @@ pub const SKILL_INDEX_MAX_BYTES: usize = 4 * 1024;
 /// description cannot crowd out every other skill.
 const MAX_INDEX_DESCRIPTION_BYTES: usize = 512;
 
+/// Max SKILL.md bytes materialized by [`open_skill`] (security
+/// review P2); larger files are rejected before reading.
+const MAX_SKILL_CONTENT_BYTES: u64 = 256 * 1024;
+
 /// One discovered skill (metadata only; the body is read lazily through
 /// [`open_skill`] / [`SkillSnapshot::resolve_uri`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -376,6 +380,12 @@ pub fn open_skill(skill: &Skill) -> Result<SkillContent> {
 	}
 	if !canonical.is_file() {
 		return Err(ApiError::new(ErrorCode::InvalidRequest, "skill is not a file"));
+	}
+	// Bounded read (security review P2): reject oversized files by
+	// metadata length before materializing them into a String.
+	let metadata = fs::metadata(&canonical).map_err(|_| ApiError::internal("cannot read skill"))?;
+	if metadata.len() > MAX_SKILL_CONTENT_BYTES {
+		return Err(ApiError::new(ErrorCode::InvalidRequest, "skill is too large"));
 	}
 	let content =
 		fs::read_to_string(&canonical).map_err(|_| ApiError::internal("cannot read skill"))?;
