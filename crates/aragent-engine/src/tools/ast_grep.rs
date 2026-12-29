@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::{
 	args::{
 		ensure_only_keys, optional_str, optional_usize, required_nonempty_str, required_str,
-		split_path_list, truncate_head,
+		split_path_list,
 	},
 	details::{AstGrepDetails, to_value},
 	domain::{ApiError, Result},
@@ -162,7 +162,15 @@ impl Tool for AstGrepTool {
 			} else {
 				sections.join("\n")
 			};
-			let (content, truncated) = truncate_head(&text, max);
+			let (content, truncated) = crate::output_sink::bound_output(
+				&text,
+				&crate::output_sink::OutputLimits::from_budget(max),
+				ctx.artifact_store.as_ref(),
+				&ctx.session_id,
+				ctx.cancel.clone(),
+				true,
+			)
+			.await;
 			let details = to_value(&AstGrepDetails {
 				total_matches:      Some(total_matches),
 				matches_returned:   Some(total_returned),

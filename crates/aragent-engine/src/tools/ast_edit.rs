@@ -3,7 +3,7 @@ use std::{future::Future, pin::Pin, sync::Mutex};
 use serde_json::{Value, json};
 
 use crate::{
-	args::{ensure_only_keys, required_nonempty_str, truncate_head},
+	args::{ensure_only_keys, required_nonempty_str},
 	details::{AstEditStageDetails, AstEditStagedDetails, to_value},
 	diff::{diff_lines_from_ops, diff_ops, numbered_diff, numbered_diff_from_ops},
 	domain::{ApiError, ErrorCode, Result},
@@ -290,7 +290,7 @@ impl AstEditTool {
 			.file_search
 			.ast_edit_preview(&ops, &paths, ctx.cancel.clone())
 			.await?;
-		Ok(stage_ast_edit(&ctx.staging_store, preview, ctx.limits.max_output_bytes))
+		Ok(stage_ast_edit(ctx, preview, ctx.limits.max_output_bytes).await)
 	}
 }
 
@@ -298,7 +298,11 @@ impl AstEditTool {
 /// (legacy preview_pending_notice + plain-line rendering,
 /// crates/pi-agent/src/tools/ast_edit.rs:60-66,814-859 narrowed: no
 /// hashline tags). An unchanged preview stages nothing.
-fn stage_ast_edit(store: &StagingStore, preview: AstEditPreview, max: usize) -> ToolExecution {
+async fn stage_ast_edit(
+	ctx: &ToolContext<'_>,
+	preview: AstEditPreview,
+	max: usize,
+) -> ToolExecution {
 	let total_replacements: u32 = preview.files.iter().map(|f| f.replacements).sum();
 	let mut details = AstEditStageDetails {
 		applied: Some(false),
@@ -376,10 +380,19 @@ fn stage_ast_edit(store: &StagingStore, preview: AstEditPreview, max: usize) -> 
 			lines.push(format!("- {error}"));
 		}
 	}
-	let generation = store.stage(label, staged_files);
+	let generation = ctx.staging_store.stage(label, staged_files);
 	details.generation = Some(generation);
 	details.pending = Some(true);
-	let (content, truncated) = truncate_head(&lines.join("\n"), max);
+	let body = lines.join("\n");
+	let (content, truncated) = crate::output_sink::bound_output(
+		&body,
+		&crate::output_sink::OutputLimits::from_budget(max),
+		ctx.artifact_store.as_ref(),
+		&ctx.session_id,
+		ctx.cancel.clone(),
+		true,
+	)
+	.await;
 	ToolExecution::success(content, truncated).with_details(Some(to_value(&details)))
 }
 

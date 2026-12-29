@@ -3,10 +3,7 @@ use std::{future::Future, path::Component, pin::Pin};
 use serde_json::{Value, json};
 
 use crate::{
-	args::{
-		ensure_only_keys, optional_bool, optional_str, optional_usize, required_nonempty_str,
-		truncate_head,
-	},
+	args::{ensure_only_keys, optional_bool, optional_str, optional_usize, required_nonempty_str},
 	domain::{ApiError, Result},
 	ports::{
 		GitCommit, GitDiffRequest, GitLogRequest, HeadState, RepoInfo, Tool, ToolConcurrency,
@@ -316,7 +313,15 @@ async fn execute_status(ctx: &ToolContext<'_>, max: usize) -> Result<ToolExecuti
 		push_status_section(&mut lines, "untracked", status.untracked, &status.untracked_files);
 		lines.join("\n")
 	};
-	let (content, truncated) = truncate_head(&content, max);
+	let (content, truncated) = crate::output_sink::bound_output(
+		&content,
+		&crate::output_sink::OutputLimits::from_budget(max),
+		ctx.artifact_store.as_ref(),
+		&ctx.session_id,
+		ctx.cancel.clone(),
+		true,
+	)
+	.await;
 	let details = json!({
 		"op": "status",
 		"staged": status.staged,
@@ -339,7 +344,15 @@ async fn execute_files(ctx: &ToolContext<'_>, max: usize) -> Result<ToolExecutio
 	} else {
 		files.join("\n")
 	};
-	let (content, truncated) = truncate_head(&joined, max);
+	let (content, truncated) = crate::output_sink::bound_output(
+		&joined,
+		&crate::output_sink::OutputLimits::from_budget(max),
+		ctx.artifact_store.as_ref(),
+		&ctx.session_id,
+		ctx.cancel.clone(),
+		true,
+	)
+	.await;
 	let details = json!({"op": "files", "count": count});
 	Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
 }
@@ -367,7 +380,15 @@ async fn execute_diff(
 	} else {
 		text
 	};
-	let (content, truncated) = truncate_head(&body, max);
+	let (content, truncated) = crate::output_sink::bound_output(
+		&body,
+		&crate::output_sink::OutputLimits::from_budget(max),
+		ctx.artifact_store.as_ref(),
+		&ctx.session_id,
+		ctx.cancel.clone(),
+		true,
+	)
+	.await;
 	let details = json!({
 		"op": "diff",
 		"base": base,
@@ -397,7 +418,15 @@ async fn execute_log(
 			.collect::<Vec<_>>()
 			.join("\n")
 	};
-	let (content, truncated) = truncate_head(&body, max);
+	let (content, truncated) = crate::output_sink::bound_output(
+		&body,
+		&crate::output_sink::OutputLimits::from_budget(max),
+		ctx.artifact_store.as_ref(),
+		&ctx.session_id,
+		ctx.cancel.clone(),
+		true,
+	)
+	.await;
 	let shas: Vec<&str> = commits.iter().map(|commit| commit.sha.as_str()).collect();
 	let details = json!({
 		"op": "log",
@@ -431,7 +460,15 @@ async fn execute_show(
 	let byte_count = bytes.len();
 	let (content, truncated, binary) = match String::from_utf8(bytes) {
 		Ok(text) => {
-			let (content, truncated) = truncate_head(&text, max);
+			let (content, truncated) = crate::output_sink::bound_output(
+				&text,
+				&crate::output_sink::OutputLimits::from_budget(max),
+				ctx.artifact_store.as_ref(),
+				&ctx.session_id,
+				ctx.cancel.clone(),
+				true,
+			)
+			.await;
 			(content, truncated, false)
 		},
 		Err(_) => (format!("[binary blob: {byte_count} bytes]"), false, true),

@@ -122,8 +122,19 @@ impl Tool for SessionSearchTool {
 				.session_search
 				.search(&query, limit, ctx.cancel.clone())
 				.await?;
+			let body = format_hits(&query, &hits);
+			let max = ctx.limits.max_output_bytes;
+			let (content, truncated) = crate::output_sink::bound_output(
+				&body,
+				&crate::output_sink::OutputLimits::from_budget(max),
+				ctx.artifact_store.as_ref(),
+				&ctx.session_id,
+				ctx.cancel.clone(),
+				true,
+			)
+			.await;
 			let details = serde_json::to_value(&hits).unwrap_or(Value::Null);
-			Ok(ToolExecution::success(format_hits(&query, &hits), false).with_details(Some(details)))
+			Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
 		})
 	}
 }
