@@ -1316,8 +1316,8 @@ internal fun UnifiedBlockCard(
     ) {
         Box(
             modifier = Modifier.padding(
-                top = if (compactHeader) 0.dp else spacing.xs,
-                bottom = if (compactHeader || expanded) 0.dp else spacing.xs,
+                top = if (compactHeader) 0.dp else spacing.sm,
+                bottom = if (compactHeader || expanded) 0.dp else spacing.sm,
             ),
         ) {
             headerRow()
@@ -1343,9 +1343,10 @@ internal fun UnifiedBlockCard(
                                 },
                             )
                             .padding(
+                                top = spacing.sm,
                                 start = if (bodyRailColor != null) 11.dp else 0.dp,
                                 end = spacing.xs,
-                                bottom = if (bodyRailColor != null) spacing.sm else 0.dp,
+                                bottom = if (bodyRailColor != null) spacing.md else spacing.sm,
                             ),
                     ) {
                         Column {
@@ -1355,7 +1356,17 @@ internal fun UnifiedBlockCard(
                                 (expandedInput ?: collapsedInput)?.invoke()
                             }
                             if (expandedInput != null && expandedOutput != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(spacing.md),
+                                )
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(spacing.md),
+                                )
                             }
                             expandedOutput?.invoke()
                         }
@@ -1495,7 +1506,7 @@ internal fun OutputBlockSlot(
     BlockSlot(
         role = BlockRole.Output,
         modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(start = spacing.sm, end = spacing.sm, top = spacing.sm, bottom = spacing.sm),
+        contentPadding = PaddingValues(start = spacing.md, end = spacing.md, top = spacing.md, bottom = spacing.md),
         containerFill = slotFill,
     ) {
         ScrollableBlockBody(
@@ -2093,10 +2104,20 @@ fun ToolExecutionCard(
             Column(modifier = Modifier.fillMaxWidth()) {
                 presentation.writeFiles.forEachIndexed { index, file ->
                     if (index > 0) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(LocalAragentSpacingTokens.current.md),
+                        )
                         HorizontalDivider(
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50),
                             thickness = 1.dp,
                             modifier = Modifier.fillMaxWidth(),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(LocalAragentSpacingTokens.current.sm),
                         )
                     }
                     val fileExpanded = editFileExpanded(
@@ -2116,8 +2137,8 @@ fun ToolExecutionCard(
                                     )
                                 }
                                 .padding(
-                                    horizontal = LocalAragentSpacingTokens.current.sm,
-                                    vertical = LocalAragentSpacingTokens.current.xs,
+                                    horizontal = LocalAragentSpacingTokens.current.md,
+                                    vertical = LocalAragentSpacingTokens.current.sm,
                                 ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
@@ -2309,10 +2330,20 @@ fun ToolExecutionCard(
                         // the diff in its own tonal output container with
                         // only the standard green/red row stripes.
                         if (fileIndex > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(LocalAragentSpacingTokens.current.md),
+                            )
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50),
                                 thickness = 1.dp,
                                 modifier = Modifier.fillMaxWidth(),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(LocalAragentSpacingTokens.current.sm),
                             )
                         }
                         Column(modifier = Modifier.fillMaxWidth()) {
@@ -2321,8 +2352,8 @@ fun ToolExecutionCard(
                                     .fillMaxWidth()
                                     .background(MaterialTheme.colorScheme.surfaceContainerLow)
                                     .padding(
-                                        horizontal = LocalAragentSpacingTokens.current.sm,
-                                        vertical = LocalAragentSpacingTokens.current.xs,
+                                        horizontal = LocalAragentSpacingTokens.current.md,
+                                        vertical = LocalAragentSpacingTokens.current.sm,
                                     ),
                             ) {
                                 EditPathRow(
@@ -3187,8 +3218,8 @@ private fun GrepGroupsView(
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
                         .clickable { groupOpen = !groupOpen }
                         .padding(
-                            horizontal = LocalAragentSpacingTokens.current.sm,
-                            vertical = LocalAragentSpacingTokens.current.xs,
+                            horizontal = LocalAragentSpacingTokens.current.md,
+                            vertical = LocalAragentSpacingTokens.current.sm,
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
