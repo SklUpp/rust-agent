@@ -1597,9 +1597,6 @@ private fun ChatContent(
                 null
             },
             hasAttachments = state.pendingAttachments.isNotEmpty(),
-            thinkingLevels = currentModelOption?.effectiveThinkingLevels() ?: emptyList(),
-            thinkingLevel = state.thinkingLevel,
-            onThinkingLevelChange = viewModel::selectThinkingLevel,
             slashCommands = listOf(
                 ChatSlashCommand("new", stringResource(R.string.slash_new_description)),
                 ChatSlashCommand("model", stringResource(R.string.slash_model_description)),

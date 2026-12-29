@@ -33,13 +33,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -83,7 +81,6 @@ import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentColors
 import dev.aragent.core.ui.LocalAragentSpacingTokens
-import dev.aragent.core.ui.tnum
 
 /** Design standard §4: Send ↔ Stop crossfade/scale budget. */
 private const val SEND_STOP_ANIM_MS = 120
@@ -132,11 +129,6 @@ fun ChatComposerCore(
     /** Small caption under the editor (e.g. `default | <model>`); null hides it. */
     modelCaption: String? = null,
     onModelCaptionClick: (() -> Unit)? = null,
-    /** Thinking effort ladder for the selected model; the selector
-     *  row renders only when non-empty and a change callback exists. */
-    thinkingLevels: List<String> = emptyList(),
-    thinkingLevel: String? = null,
-    onThinkingLevelChange: ((String?) -> Unit)? = null,
     /** Slash-menu entries; the bar renders while the draft is a bare `/query`. */
     slashCommands: List<ChatSlashCommand> = emptyList(),
     onSlashCommand: ((ChatSlashCommand) -> Unit)? = null,
@@ -290,7 +282,7 @@ fun ChatComposerCore(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+                    .padding(horizontal = LocalAragentSpacingTokens.current.lg),
             ) {
                 BasicTextField(
                     value = draft,
@@ -316,11 +308,17 @@ fun ChatComposerCore(
                     ),
                     maxLines = if (expanded) Int.MAX_VALUE else collapsedMaxLines,
                     onTextLayout = { result ->
-                        fieldHasHiddenContent = !expanded &&
-                            result.lineCount >= collapsedMaxLines &&
-                            result.getLineEnd(result.lineCount - 1) < draft.length
+                        fieldHasHiddenContent = !expanded && (
+                            result.lineCount > collapsedMaxLines ||
+                                (
+                                    result.lineCount >= collapsedMaxLines &&
+                                        result.lineCount > 0 &&
+                                        result.getLineEnd(result.lineCount - 1) < draft.length
+                                    ) ||
+                                draft.count { it == '\n' } + 1 > collapsedMaxLines
+                            )
                     },
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
                     decorationBox = { innerTextField ->
                         Row(
                             modifier = Modifier
@@ -363,7 +361,7 @@ fun ChatComposerCore(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = LocalAragentSpacingTokens.current.dense),
+                        .padding(vertical = LocalAragentSpacingTokens.current.sm),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
                 ) {
@@ -372,14 +370,6 @@ fun ChatComposerCore(
                             enabled = enabled,
                             onAttachImage = onAttachClick,
                             onAttachFile = onAttachFileClick,
-                        )
-                    }
-                    if (thinkingLevels.isNotEmpty() && onThinkingLevelChange != null) {
-                        ThinkingLevelChip(
-                            levels = thinkingLevels,
-                            selected = thinkingLevel,
-                            enabled = enabled,
-                            onSelect = onThinkingLevelChange,
                         )
                     }
                     Spacer(modifier = Modifier.weight(1f))
@@ -677,7 +667,7 @@ private fun SlashAutocompleteBar(
                     Text(
                         text = "/${command.name.removePrefix("/")}",
                         style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                     )
                     if (command.description.isNotBlank()) {
@@ -728,52 +718,6 @@ private fun AtFileAutocompleteBar(
             }
         }
     }
-}
-
-/**
- * Compact cycling thinking selector: one chip showing the current
- * level; tapping advances to the next level (same cycle as the
- * `/thinking` slash command). Replaces the full-width chip row,
- * which cost a whole composer line (~48 dp) on every screen.
- */
-@Composable
-@Suppress("FunctionNaming")
-private fun ThinkingLevelChip(
-    levels: List<String>,
-    selected: String?,
-    enabled: Boolean,
-    onSelect: (String?) -> Unit,
-) {
-    val effective = selected?.takeIf { it in levels } ?: levels.firstOrNull().orEmpty()
-    FilterChip(
-        selected = true,
-        onClick = {
-            // Cycle off the raw selection (as /thinking does):
-            // unset/stale selection advances to the first level.
-            val next = if (levels.isEmpty()) {
-                null
-            } else {
-                levels[(levels.indexOf(selected) + 1).mod(levels.size)]
-            }
-            if (next != null) onSelect(next)
-        },
-        enabled = enabled && levels.size > 1,
-        label = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "${stringResource(R.string.thinking_level_label)}: $effective",
-                    style = MaterialTheme.typography.labelSmall.tnum,
-                    maxLines = 1,
-                )
-                Spacer(modifier = Modifier.size(LocalAragentSpacingTokens.current.xxs))
-                Icon(
-                    imageVector = Icons.Outlined.KeyboardArrowDown,
-                    contentDescription = null,
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                )
-            }
-        },
-    )
 }
 
 /** One queued prompt above the composer with a per-item remove ×. */
