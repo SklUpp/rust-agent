@@ -20,6 +20,7 @@ pub(crate) use crate::io_error;
 mod blob;
 mod journal;
 mod meta;
+mod search;
 
 pub(crate) use blob::BlobStore;
 pub(crate) use journal::{JsonlSessionWriter, ReadOnlyWriter, read_journal};

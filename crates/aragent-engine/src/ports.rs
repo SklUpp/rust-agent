@@ -897,6 +897,10 @@ pub struct ToolContext<'a> {
 	/// Workspace-rooted git seam (default [`UnavailableGitPort`]); the
 	/// actor clones the bundle's port into every context.
 	pub git:                Arc<dyn GitPort>,
+	/// Cross-session journal search/export seam (default
+	/// [`UnavailableSessionSearchPort`]); the actor clones the bundle's
+	/// port into every context like `git`.
+	pub session_search:     Arc<dyn SessionSearchPort>,
 	/// Session-scoped spilled-output store (`artifact://<id>`); default
 	/// [`UnavailableArtifactStore`].
 	pub artifact_store:     Arc<dyn ArtifactStore>,
@@ -944,6 +948,7 @@ impl<'a> ToolContext<'a> {
 			eval_kernel: None,
 			snapshots: Arc::new(SnapshotStore::with_capacity(DEFAULT_SNAPSHOT_CAP_BYTES)),
 			git: Arc::new(UnavailableGitPort),
+			session_search: Arc::new(UnavailableSessionSearchPort),
 			artifact_store: Arc::new(UnavailableArtifactStore),
 			internal_urls: Arc::new(InternalUrlRouter::new()),
 			todo_state: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -1561,6 +1566,72 @@ impl CheckpointRef {
 
 fn git_unavailable<T>() -> Result<T> {
 	Err(ApiError::new(ErrorCode::Unavailable, "git is not configured in this host"))
+}
+
+/// One `session_search` hit: the journal event whose extracted text
+/// contained the query, with a bounded snippet around the match.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionHit {
+	pub session_id: String,
+	pub seq:        u64,
+	pub ts:         u64,
+	/// Journal kind wire name (`user.message`, `assistant.message`, …).
+	pub kind:       String,
+	pub snippet:    String,
+}
+
+/// Output shape for a `session_export` call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionExportFormat {
+	Markdown,
+	Jsonl,
+}
+
+/// Host seam behind the `session_search` / `session_export` tools:
+/// streaming access to every session journal on disk (the host owns
+/// the journal files; the engine only sees hits and rendered text).
+#[async_trait]
+pub trait SessionSearchPort: Send + Sync {
+	/// Streaming substring search across journals; implementations stop
+	/// at `limit` hits and honour `cancel` between lines. Recent
+	/// sessions are searched first.
+	async fn search(
+		&self,
+		query: &str,
+		limit: usize,
+		cancel: CancelSignal,
+	) -> Result<Vec<SessionHit>>;
+	/// Render one session journal as Markdown or raw JSONL event lines.
+	async fn export(
+		&self,
+		session_id: &str,
+		format: SessionExportFormat,
+		cancel: CancelSignal,
+	) -> Result<String>;
+}
+
+/// Default session-search seam for hosts without a journal store.
+pub struct UnavailableSessionSearchPort;
+
+#[async_trait]
+impl SessionSearchPort for UnavailableSessionSearchPort {
+	async fn search(
+		&self,
+		_query: &str,
+		_limit: usize,
+		_cancel: CancelSignal,
+	) -> Result<Vec<SessionHit>> {
+		Err(ApiError::new(ErrorCode::Unavailable, "session search is not configured in this host"))
+	}
+
+	async fn export(
+		&self,
+		_session_id: &str,
+		_format: SessionExportFormat,
+		_cancel: CancelSignal,
+	) -> Result<String> {
+		Err(ApiError::new(ErrorCode::Unavailable, "session export is not configured in this host"))
+	}
 }
 
 /// File universe selected by a `find` call's `git_scope`

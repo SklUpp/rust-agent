@@ -23,11 +23,12 @@ use crate::{
 	ports::{
 		ApprovalPort, ArtifactStore, AskPort, CancelSignal, CheckpointRef, EvalKernelPort, EventSink,
 		FileSearch, GitPort, InternalUrlRouter, MemoryPort, ModelGateway, Policy, PromptRecord,
-		SessionWriter, Shell, ShellProgressCallback, SnapshotStore, ToolExecution,
+		SessionSearchPort, SessionWriter, Shell, ShellProgressCallback, SnapshotStore, ToolExecution,
 		UnavailableArtifactStore, UnavailableAskPort, UnavailableGitPort, UnavailableMemoryPort,
-		UnavailableWebFetchPort, UnavailableWebSearchPort, WebFetchPort, WebSearchPort, Workspace,
-		apply_history_event, evict_oldest_prompt_records, history_snapshot_from_events, is_cancelled,
-		sanitize_history_entries, todo_phases_from_events,
+		UnavailableSessionSearchPort, UnavailableWebFetchPort, UnavailableWebSearchPort,
+		WebFetchPort, WebSearchPort, Workspace, apply_history_event, evict_oldest_prompt_records,
+		history_snapshot_from_events, is_cancelled, sanitize_history_entries,
+		todo_phases_from_events,
 	},
 	queue::{
 		ActorCommand, QueuedPrompt, RewindTracker, TurnInterrupt, TurnPromptInput, drop_queued,
@@ -126,6 +127,10 @@ pub(crate) struct SessionActor {
 	/// Workspace-rooted git seam (defaults to [`UnavailableGitPort`];
 	/// `session.open` replaces it with the bundle's port).
 	pub(crate) git: Arc<dyn GitPort>,
+	/// Cross-session journal search/export seam (defaults to
+	/// [`UnavailableSessionSearchPort`]; `session.open` replaces it
+	/// with the host's port).
+	pub(crate) session_search: Arc<dyn SessionSearchPort>,
 	/// Staged ast_edit preview batches awaiting write xd://resolve|reject
 	/// (session-scoped like the legacy PendingStore; newest applies first —
 	/// legacy `crates/pi-agent/src/tools/pending.rs:267,291-295`). Owned
@@ -226,6 +231,7 @@ impl SessionActor {
 			eval_kernel: None,
 			snapshots,
 			git: Arc::new(UnavailableGitPort),
+			session_search: Arc::new(UnavailableSessionSearchPort),
 			staging_store: Arc::new(StagingStore::new()),
 			hashline_registers: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
 			sink,

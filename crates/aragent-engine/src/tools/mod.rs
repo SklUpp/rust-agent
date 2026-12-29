@@ -1,4 +1,4 @@
-//! Migrated tools (Phases 2a/2b): all 21 builtin tools as
+//! Migrated tools (Phases 2a/2b): all 23 builtin tools as
 //! [`crate::ports::Tool`] impls over the port traits. Per-call state
 //! (todo phases, staged ast_edit previews) arrives via the shared
 //! `Arc<Mutex<…>>` handles on `ToolContext`.
@@ -18,6 +18,7 @@ mod read;
 mod recall;
 mod reflect;
 mod retain;
+mod session_search;
 mod think;
 mod todo;
 mod web_fetch;
@@ -47,6 +48,7 @@ pub use recall::RecallTool;
 pub use reflect::ReflectTool;
 pub use retain::RetainTool;
 use serde_json::Value;
+pub use session_search::{SessionExportTool, SessionSearchTool};
 pub use think::ThinkTool;
 pub use todo::TodoTool;
 pub(crate) use todo::execute_todo_with_state;
@@ -83,6 +85,8 @@ pub fn default_registry() -> ToolRegistry {
 		Arc::new(RecallTool),
 		Arc::new(ReflectTool),
 		Arc::new(MemoryEditTool),
+		Arc::new(SessionSearchTool),
+		Arc::new(SessionExportTool),
 	])
 }
 
@@ -261,7 +265,7 @@ mod tests {
 	fn all_seventeen_schemas_closed_and_reject_unknown_args() {
 		let registry = default_registry();
 		let definitions = registry.definitions();
-		assert_eq!(definitions.len(), 21, "21 builtin definitions");
+		assert_eq!(definitions.len(), 23, "23 builtin definitions");
 		let names: Vec<&str> = definitions.iter().map(|d| d.name.as_str()).collect();
 		assert_eq!(names, [
 			"read",
@@ -285,6 +289,8 @@ mod tests {
 			"recall",
 			"reflect",
 			"memory_edit",
+			"session_search",
+			"session_export",
 		]);
 
 		for definition in &definitions {

@@ -19,10 +19,11 @@ use crate::{
 	ports::{
 		ARTIFACT_SCHEME, ApprovalPort, ArtifactStore, ArtifactUrlHandler, AskPort, EvalKernelPort,
 		EventSink, FileSearch, GitPort, GitUrlHandler, HttpUrlHandler, InternalUrlHandler,
-		InternalUrlRouter, MemoryPort, ModelGateway, OpenedSession, Policy, SessionLog, Shell,
-		SkillUrlHandler, UnavailableArtifactStore, UnavailableAskPort, UnavailableGitPort,
-		UnavailableMemoryPort, UnavailableWebFetchPort, UnavailableWebSearchPort, WebFetchPort,
-		WebSearchPort, Workspace, WorkspaceBundle, WorkspaceResolver,
+		InternalUrlRouter, MemoryPort, ModelGateway, OpenedSession, Policy, SessionLog,
+		SessionSearchPort, Shell, SkillUrlHandler, UnavailableArtifactStore, UnavailableAskPort,
+		UnavailableGitPort, UnavailableMemoryPort, UnavailableSessionSearchPort,
+		UnavailableWebFetchPort, UnavailableWebSearchPort, WebFetchPort, WebSearchPort, Workspace,
+		WorkspaceBundle, WorkspaceResolver,
 	},
 	protocol::{
 		ApprovalRespondParams, AskRespondParams, EmptyResult, ModelsListResult, QueueDropParams,
@@ -56,6 +57,7 @@ pub struct AppHost {
 	internal_urls:      Mutex<Option<Arc<InternalUrlRouter>>>,
 	eval_kernel:        Mutex<Option<Arc<dyn EvalKernelPort>>>,
 	git:                Mutex<Option<Arc<dyn GitPort>>>,
+	session_search:     Mutex<Option<Arc<dyn SessionSearchPort>>>,
 	workspace_resolver: Mutex<Option<Arc<dyn WorkspaceResolver>>>,
 	sink:               Arc<dyn EventSink>,
 	config:             EngineConfig,
@@ -128,6 +130,7 @@ impl AppHost {
 			memory: Mutex::new(None),
 			skills: Mutex::new(None),
 			git: Mutex::new(None),
+			session_search: Mutex::new(None),
 			artifact_store: Mutex::new(None),
 			internal_urls: Mutex::new(None),
 			workspace_resolver: Mutex::new(None),
@@ -184,6 +187,25 @@ impl AppHost {
 	/// `WorkspaceBundle`); actors opened afterwards snapshot the port.
 	pub fn set_git(&self, port: Option<Arc<dyn GitPort>>) {
 		*self.git.lock().unwrap_or_else(|poison| poison.into_inner()) = port;
+	}
+
+	/// Install (or clear) the host session-search port used by the
+	/// `session_search` / `session_export` tools. Hosts call this once
+	/// after construction; actors opened afterwards snapshot the port.
+	pub fn set_session_search(&self, port: Option<Arc<dyn SessionSearchPort>>) {
+		*self
+			.session_search
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner()) = port;
+	}
+
+	fn session_search_port(&self) -> Arc<dyn SessionSearchPort> {
+		let configured = self
+			.session_search
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.clone();
+		configured.unwrap_or_else(|| Arc::new(UnavailableSessionSearchPort))
 	}
 
 	fn git_port(&self) -> Arc<dyn GitPort> {
@@ -954,6 +976,7 @@ impl AppHost {
 		actor.internal_urls = internal_urls;
 		actor.eval_kernel = eval_kernel;
 		actor.git = git;
+		actor.session_search = self.session_search_port();
 		actor.hooks = self.hooks_snapshot();
 		actor
 			.rewind_tracker

@@ -115,6 +115,8 @@ Edit, formatter и merge используют один контракт верс
 | `web_search` | Веб-поиск актуальной информации |
 | `web_fetch` | Загрузка http(s)-URL в процессе хоста: HTML→markdown (fallback-конвертер `eval_kernel/output.rs`, без новой зависимости), ручной redirect-loop (cap 5), post-DNS SSRF-проверка каждого hop (loopback/private/link-local/multicast/unspecified/CGNAT/metadata/IPv4-mapped IPv6), тело ≤4 MiB; URL-селекторы строк `:N`/`:N-M`/`:N+K`/`:N-`/`:-N`/списки/`:raw`/`:raw:N-M`, превью 300 строк по умолчанию; `details`: `url`, `finalUrl`, `contentType`, `status`, `raw`, `ranges`, `truncated` |
 | `memory_edit` | Правка/удаление/инвалидация записи по id (`update`/`forget`/`invalidate`, closed schema; видимость записи проверяется в банке) |
+| `session_search` | Подстрочный поиск (без учёта регистра) по всем журналам сессий: потоковый line-capped скан (≤512 сессий, ≤500k строк, свежие первыми), `query`/`limit` (1–100, default 20, clamp); `details.hits[]`: `session_id`/`seq`/`ts`/`kind`/`snippet`; хост-порт `SessionSearchPort`, на Android — `JsonlSessionStore` на `spawn_blocking` |
+| `session_export` | Экспорт одного журнала сессии: `session_id`, `format` (`markdown` default|`jsonl`); Markdown — транскрипт по событиям (tool-результаты в fence, обрезка 8 KiB), JSONL — сырые строки событий без заголовка; потолок вывода 16 MiB |
 | `reflect` | Синтез ответа из памяти детерминированно из `recall` (без вызова LLM) |
 | `recall` | Поиск по памяти (FTS5/BM25 в пределах банков user + текущего проекта); возвращает id/scope/body/context |
 | `retain` | Запись факта в долговременную память (closed schema `{items:[{content,context?}]}`); хост-порт `MemoryPort`, на Android — SQLite `memory.db` в app-private каталоге агента (банки user/project) |

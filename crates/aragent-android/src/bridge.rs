@@ -1212,8 +1212,8 @@ impl Bridge {
 		let overflow = dropped.clone();
 		let sink: Arc<dyn EventSink> =
 			Arc::new(ChannelSink { queue: Arc::clone(&queue), overflow: dropped.clone() });
-		let store: Arc<dyn SessionLog> =
-			Arc::new(JsonlSessionStore::new(PathBuf::from(&sessions_dir))?);
+		let search_store = Arc::new(JsonlSessionStore::new(PathBuf::from(&sessions_dir))?);
+		let store: Arc<dyn SessionLog> = search_store.clone();
 		// User-level context files resolve from the host support dir: the
 		// sessions dir's parent (Kotlin passes `configDir/sessions`, see
 		// AgentConnection.kt:195-196), never a hardcoded home path.
@@ -1279,6 +1279,7 @@ impl Bridge {
 			config,
 		);
 		host.set_git(Some(initial.git.clone()));
+		host.set_session_search(Some(search_store));
 		host.set_memory(memory);
 		host.set_skills(skills);
 		host.set_workspace_resolver(Some(manager));

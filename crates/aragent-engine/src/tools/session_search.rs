@@ -1,0 +1,314 @@
+//! `session_search` / `session_export` tools over the host-owned
+//! journal seam ([`crate::ports::SessionSearchPort`]): streaming
+//! substring search across session journals and whole-session render.
+
+use std::{future::Future, pin::Pin};
+
+use serde_json::{Value, json};
+
+use crate::{
+	args::{ensure_only_keys, optional_usize, required_nonempty_str},
+	domain::{ApiError, Result},
+	ports::{
+		SessionExportFormat, SessionHit, SessionSearchPort, Tool, ToolConcurrency, ToolContext,
+		ToolExecution, is_cancelled,
+	},
+};
+
+/// Default / maximum hit count for `session_search`.
+const DEFAULT_SEARCH_LIMIT: usize = 20;
+const MAX_SEARCH_LIMIT: usize = 100;
+/// Query length cap (chars) — journal search is a substring scan.
+const MAX_QUERY_CHARS: usize = 500;
+
+fn parse_search_args(args: &Value) -> Result<(String, usize)> {
+	ensure_only_keys(args, &["query", "limit"])?;
+	let query = required_nonempty_str(args, "query")?;
+	if query.chars().count() > MAX_QUERY_CHARS {
+		return Err(ApiError::invalid_request("query is too long"));
+	}
+	let limit = match optional_usize(args, "limit")? {
+		None => DEFAULT_SEARCH_LIMIT,
+		Some(0) => {
+			return Err(ApiError::invalid_request("limit must be at least 1"));
+		},
+		Some(value) => value.min(MAX_SEARCH_LIMIT),
+	};
+	Ok((query, limit))
+}
+
+fn format_hits(query: &str, hits: &[SessionHit]) -> String {
+	if hits.is_empty() {
+		return format!("No sessions matched `{query}`.");
+	}
+	let mut out = format!(
+		"Found {} matching event{} for `{query}`:\n",
+		hits.len(),
+		if hits.len() == 1 { "" } else { "s" }
+	);
+	for hit in hits {
+		out.push_str(&format!(
+			"- [{}] seq {} {} {}: {}\n",
+			hit.session_id,
+			hit.seq,
+			hit.ts,
+			hit.kind,
+			hit.snippet.replace('\n', " ")
+		));
+	}
+	out.pop();
+	out
+}
+
+/// `session_search` tool: substring-search every session journal.
+pub struct SessionSearchTool;
+
+impl Tool for SessionSearchTool {
+	fn name(&self) -> &str {
+		"session_search"
+	}
+
+	fn description(&self) -> &str {
+		"Search all session journals for text and return matching events with snippets"
+	}
+
+	fn schema(&self) -> Value {
+		json!({
+			"type": "object",
+			"properties": {
+				"query": {
+					"type": "string",
+					"description": "case-insensitive substring to find in user/assistant/tool messages"
+				},
+				"limit": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 100,
+					"description": "maximum hits to return (default 20, clamped to 100)"
+				}
+			},
+			"required": ["query"],
+			"additionalProperties": false
+		})
+	}
+
+	fn concurrency(&self) -> ToolConcurrency {
+		ToolConcurrency::Shared
+	}
+
+	fn summarize(&self, args: &Value) -> String {
+		match args.get("query").and_then(Value::as_str) {
+			Some(query) => format!("session_search {query}"),
+			None => self.name().to_string(),
+		}
+	}
+
+	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {
+		parse_search_args(args)?;
+		Ok(())
+	}
+
+	fn execute<'a>(
+		&'a self,
+		ctx: &'a ToolContext<'a>,
+		args: Value,
+	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
+		Box::pin(async move {
+			let (query, limit) = parse_search_args(&args)?;
+			if is_cancelled(&ctx.cancel) {
+				return Err(ApiError::cancelled());
+			}
+			let hits = ctx
+				.session_search
+				.search(&query, limit, ctx.cancel.clone())
+				.await?;
+			let details = serde_json::to_value(&hits).unwrap_or(Value::Null);
+			Ok(ToolExecution::success(format_hits(&query, &hits), false).with_details(Some(details)))
+		})
+	}
+}
+
+fn parse_export_args(args: &Value) -> Result<(String, SessionExportFormat)> {
+	ensure_only_keys(args, &["session_id", "format"])?;
+	let session_id = required_nonempty_str(args, "session_id")?;
+	let format = match args.get("format").and_then(Value::as_str) {
+		None | Some("markdown") => SessionExportFormat::Markdown,
+		Some("jsonl") => SessionExportFormat::Jsonl,
+		Some(_) => {
+			return Err(ApiError::invalid_request("format must be \"markdown\" or \"jsonl\""));
+		},
+	};
+	Ok((session_id, format))
+}
+
+/// `session_export` tool: render one session journal as Markdown/JSONL.
+pub struct SessionExportTool;
+
+impl Tool for SessionExportTool {
+	fn name(&self) -> &str {
+		"session_export"
+	}
+
+	fn description(&self) -> &str {
+		"Export one session journal as Markdown transcript or raw JSONL events"
+	}
+
+	fn schema(&self) -> Value {
+		json!({
+			"type": "object",
+			"properties": {
+				"session_id": {
+					"type": "string",
+					"description": "session identifier (from session_search hits or session list)"
+				},
+				"format": {
+					"type": "string",
+					"enum": ["markdown", "jsonl"],
+					"description": "rendering format (default markdown)"
+				}
+			},
+			"required": ["session_id"],
+			"additionalProperties": false
+		})
+	}
+
+	fn concurrency(&self) -> ToolConcurrency {
+		ToolConcurrency::Shared
+	}
+
+	fn summarize(&self, args: &Value) -> String {
+		match args.get("session_id").and_then(Value::as_str) {
+			Some(id) => format!("session_export {id}"),
+			None => self.name().to_string(),
+		}
+	}
+
+	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {
+		parse_export_args(args)?;
+		Ok(())
+	}
+
+	fn execute<'a>(
+		&'a self,
+		ctx: &'a ToolContext<'a>,
+		args: Value,
+	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
+		Box::pin(async move {
+			let (session_id, format) = parse_export_args(&args)?;
+			if is_cancelled(&ctx.cancel) {
+				return Err(ApiError::cancelled());
+			}
+			let rendered = ctx
+				.session_search
+				.export(&session_id, format, ctx.cancel.clone())
+				.await?;
+			let details = json!({
+				"session_id": session_id,
+				"format": match format {
+					SessionExportFormat::Markdown => "markdown",
+					SessionExportFormat::Jsonl => "jsonl",
+				},
+			});
+			Ok(ToolExecution::success(rendered, false).with_details(Some(details)))
+		})
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::ports::UnavailableSessionSearchPort;
+
+	#[test]
+	fn search_args_validation_rules() {
+		assert!(
+			SessionSearchTool
+				.validate(&json!({"query": "rust"}), 0)
+				.is_ok()
+		);
+		assert_eq!(parse_search_args(&json!({"query": "x"})).unwrap().1, 20);
+		assert_eq!(
+			parse_search_args(&json!({"query": "x", "limit": 9999}))
+				.unwrap()
+				.1,
+			100
+		);
+		assert!(
+			SessionSearchTool
+				.validate(&json!({"query": "x", "limit": 0}), 0)
+				.is_err()
+		);
+		assert!(
+			SessionSearchTool
+				.validate(&json!({"query": "  "}), 0)
+				.is_err()
+		);
+		assert!(
+			SessionSearchTool
+				.validate(&json!({"query": "x", "bogus": 1}), 0)
+				.is_err()
+		);
+		let long = "q".repeat(MAX_QUERY_CHARS + 1);
+		assert!(
+			SessionSearchTool
+				.validate(&json!({"query": long}), 0)
+				.is_err()
+		);
+	}
+
+	#[test]
+	fn export_args_validation_rules() {
+		assert!(
+			SessionExportTool
+				.validate(&json!({"session_id": "s1"}), 0)
+				.is_ok()
+		);
+		assert!(
+			SessionExportTool
+				.validate(&json!({"session_id": "s1", "format": "jsonl"}), 0)
+				.is_ok()
+		);
+		assert!(
+			SessionExportTool
+				.validate(&json!({"session_id": "s1", "format": "yaml"}), 0)
+				.is_err()
+		);
+		assert!(
+			SessionExportTool
+				.validate(&json!({"format": "jsonl"}), 0)
+				.is_err()
+		);
+		assert_eq!(
+			parse_export_args(&json!({"session_id": "s1"})).unwrap().1,
+			SessionExportFormat::Markdown
+		);
+	}
+
+	#[test]
+	fn format_hits_rendering() {
+		assert_eq!(format_hits("rust", &[]), "No sessions matched `rust`.");
+		let hits = vec![SessionHit {
+			session_id: "s1".to_string(),
+			seq:        7,
+			ts:         42,
+			kind:       "user.message".to_string(),
+			snippet:    "hello\nrust world".to_string(),
+		}];
+		let rendered = format_hits("rust", &hits);
+		assert!(rendered.contains("- [s1] seq 7 42 user.message: hello rust world"));
+		assert!(!rendered.ends_with('\n'));
+	}
+
+	#[tokio::test]
+	async fn unavailable_port_reports_unavailable() {
+		let (_, rx) = tokio::sync::watch::channel(false);
+		let port = UnavailableSessionSearchPort;
+		let search_err = port.search("q", 1, rx.clone()).await.unwrap_err();
+		assert_eq!(search_err.code, crate::domain::ErrorCode::Unavailable);
+		let export_err = port
+			.export("s1", SessionExportFormat::Jsonl, rx)
+			.await
+			.unwrap_err();
+		assert_eq!(export_err.code, crate::domain::ErrorCode::Unavailable);
+	}
+}
