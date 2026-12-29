@@ -73,13 +73,27 @@ fn utf16_bytes(text: &str) -> usize {
 /// Marker appended to a line clamped to `max_line_bytes`.
 const LINE_TRUNCATED_MARKER: &str = "… [line truncated]";
 
-fn clamp_line(line: &str, max_line_bytes: usize) -> (String, bool) {
+/// Clamped byte length, clamped UTF-16 byte cost, and whether the line
+/// needed clamping — allocation-free, for the sizing pass.
+fn line_metrics(line: &str, max_line_bytes: usize) -> (usize, usize, bool) {
 	if line.len() <= max_line_bytes {
-		(line.to_string(), false)
+		(line.len(), utf16_bytes(line), false)
 	} else {
-		let mut clamped = line[..floor_char_boundary(line, max_line_bytes)].to_string();
-		clamped.push_str(LINE_TRUNCATED_MARKER);
-		(clamped, true)
+		let boundary = floor_char_boundary(line, max_line_bytes);
+		(
+			boundary + LINE_TRUNCATED_MARKER.len(),
+			utf16_bytes(&line[..boundary]) + utf16_bytes(LINE_TRUNCATED_MARKER),
+			true,
+		)
+	}
+}
+
+fn push_clamped_line(out: &mut String, line: &str, max_line_bytes: usize) {
+	if line.len() <= max_line_bytes {
+		out.push_str(line);
+	} else {
+		out.push_str(&line[..floor_char_boundary(line, max_line_bytes)]);
+		out.push_str(LINE_TRUNCATED_MARKER);
 	}
 }
 
@@ -92,9 +106,25 @@ fn clamp_line(line: &str, max_line_bytes: usize) -> (String, bool) {
 /// artifact reads pass false so spill never recurses.
 #[must_use]
 pub fn bound_output_text(text: &str, limits: &OutputLimits, spill_allowed: bool) -> BoundText {
-	let total_lines = text.lines().count();
-	let needs_clamp = text.lines().any(|line| line.len() > limits.max_line_bytes);
-	if !needs_clamp
+	// Pass 1: sizes only, zero allocations over `lines()`. Lines are
+	// never materialized; the clamped length/UTF-16 totals decide
+	// which pass-2 shape (clamped whole vs head/tail) is needed.
+	let mut total_lines = 0usize;
+	let mut clamped_any = false;
+	let mut clamped_len = 0usize;
+	let mut clamped_utf16 = 0usize;
+	for line in text.lines() {
+		if total_lines > 0 {
+			clamped_len += 1;
+			clamped_utf16 += 2;
+		}
+		let (line_len, line_utf16, was_clamped) = line_metrics(line, limits.max_line_bytes);
+		clamped_len += line_len;
+		clamped_utf16 += line_utf16;
+		clamped_any |= was_clamped;
+		total_lines += 1;
+	}
+	if !clamped_any
 		&& text.len() <= limits.inline_max_bytes
 		&& utf16_bytes(text) <= limits.transport_max_bytes
 	{
@@ -105,65 +135,66 @@ pub fn bound_output_text(text: &str, limits: &OutputLimits, spill_allowed: bool)
 			total_lines,
 		};
 	}
-	let mut clamped_any = false;
-	let clamped: Vec<String> = text
-		.lines()
-		.map(|line| {
-			let (line, was_clamped) = clamp_line(line, limits.max_line_bytes);
-			clamped_any |= was_clamped;
-			line
-		})
-		.collect();
-	let clamped_text = clamped.join("\n");
-	if clamped_text.len() <= limits.inline_max_bytes
-		&& utf16_bytes(&clamped_text) <= limits.transport_max_bytes
-	{
+	if clamped_len <= limits.inline_max_bytes && clamped_utf16 <= limits.transport_max_bytes {
+		let mut inline = String::with_capacity(clamped_len);
+		let mut first = true;
+		for line in text.lines() {
+			if !first {
+				inline.push('\n');
+			}
+			first = false;
+			push_clamped_line(&mut inline, line, limits.max_line_bytes);
+		}
 		return BoundText {
-			inline: clamped_text,
+			inline,
 			needs_spill: clamped_any && spill_allowed,
 			truncated: clamped_any,
 			total_lines,
 		};
 	}
 	// Middle elision: 60% head / 25% tail of the inline budget at line
-	// boundaries (OMP TS proportions), remainder elided.
+	// boundaries (OMP TS proportions), remainder elided. Pass 2 gathers
+	// only the kept head and tail lines; the elided middle is never
+	// clamped or stored.
 	let head_budget = limits.inline_max_bytes * 60 / 100;
 	let tail_budget = limits.inline_max_bytes * 25 / 100;
-	let mut head: Vec<&str> = Vec::new();
-	let mut head_bytes = 0usize;
-	let mut tail: Vec<&str> = Vec::new();
-	let mut tail_bytes = 0usize;
-	for line in &clamped {
-		let cost = line.len() + 1;
-		if head_bytes + cost <= head_budget {
-			head.push(line);
-			head_bytes += cost;
-		} else {
-			break;
-		}
-	}
-	for (idx, line) in clamped.iter().enumerate().rev() {
-		if idx < head.len() {
-			break;
-		}
-		let cost = line.len() + 1;
-		if tail_bytes + cost > tail_budget {
-			break;
-		}
-		tail.push(line);
-		tail_bytes += cost;
-	}
-	tail.reverse();
-	let kept_lines = head.len() + tail.len();
-	let elided_lines = total_lines.saturating_sub(kept_lines);
-	let elided_bytes = clamped_text.len().saturating_sub(head_bytes + tail_bytes);
 	let mut inline = String::new();
-	for line in &head {
+	let mut head_count = 0usize;
+	let mut head_bytes = 0usize;
+	for line in text.lines() {
+		let (line_len, ..) = line_metrics(line, limits.max_line_bytes);
+		let cost = line_len + 1;
+		if head_bytes + cost > head_budget {
+			break;
+		}
+		head_bytes += cost;
 		if !inline.is_empty() {
 			inline.push('\n');
 		}
-		inline.push_str(line);
+		push_clamped_line(&mut inline, line, limits.max_line_bytes);
+		head_count += 1;
 	}
+	let mut tail: Vec<String> = Vec::new();
+	let mut tail_bytes = 0usize;
+	for (rev_index, line) in text.lines().rev().enumerate() {
+		let index = total_lines.saturating_sub(rev_index + 1);
+		if index < head_count {
+			break;
+		}
+		let (line_len, ..) = line_metrics(line, limits.max_line_bytes);
+		let cost = line_len + 1;
+		if tail_bytes + cost > tail_budget {
+			break;
+		}
+		tail_bytes += cost;
+		let mut clamped = String::with_capacity(line_len);
+		push_clamped_line(&mut clamped, line, limits.max_line_bytes);
+		tail.push(clamped);
+	}
+	tail.reverse();
+	let kept_lines = head_count + tail.len();
+	let elided_lines = total_lines.saturating_sub(kept_lines);
+	let elided_bytes = clamped_len.saturating_sub(head_bytes + tail_bytes);
 	if elided_lines > 0 {
 		if !inline.is_empty() {
 			inline.push('\n');
@@ -349,6 +380,60 @@ mod tests {
 			bound.inline
 		);
 		assert!(bound.inline.ends_with("t16"), "tail kept: {}", bound.inline);
+	}
+
+	#[test]
+	fn crlf_and_trailing_newline_stream_without_phantom_lines() {
+		let limits = OutputLimits {
+			inline_max_bytes:    50 * 1024,
+			max_line_bytes:      8,
+			transport_max_bytes: 384 * 1024,
+		};
+		let text = "0123456789\r\nshort\r\n";
+		let bound = bound_output_text(text, &limits, true);
+		assert_eq!(bound.total_lines, 2, "trailing CRLF adds no phantom line");
+		assert_eq!(
+			bound.inline,
+			format!("01234567{LINE_TRUNCATED_MARKER}\nshort"),
+			"CRLF normalizes to LF and the clamped line keeps its marker"
+		);
+		assert!(bound.needs_spill && bound.truncated);
+		assert!(!bound.inline.contains('\r'));
+	}
+
+	#[test]
+	fn trailing_newline_does_not_change_elided_output() {
+		let limits = OutputLimits {
+			inline_max_bytes:    100,
+			max_line_bytes:      512,
+			transport_max_bytes: 384 * 1024,
+		};
+		let body = (1..=50)
+			.map(|i| format!("line-{i:02}"))
+			.collect::<Vec<_>>()
+			.join("\n");
+		let with_newline = format!("{body}\n");
+		let plain = bound_output_text(&body, &limits, true);
+		let terminated = bound_output_text(&with_newline, &limits, true);
+		assert_eq!(plain.total_lines, 50);
+		assert_eq!(terminated.total_lines, 50);
+		assert_eq!(plain.inline, terminated.inline);
+		assert!(terminated.truncated && terminated.needs_spill);
+	}
+
+	#[test]
+	fn clamped_20kib_line_keeps_marker_and_single_line_accounting() {
+		let line = "x".repeat(20 * 1024);
+		let limits = OutputLimits {
+			inline_max_bytes:    100,
+			max_line_bytes:      512,
+			transport_max_bytes: 384 * 1024,
+		};
+		let bound = bound_output_text(&line, &limits, true);
+		assert_eq!(bound.total_lines, 1);
+		assert!(bound.truncated && bound.needs_spill);
+		assert!(bound.inline.contains("lines elided]"), "{}", bound.inline);
+		assert!(bound.inline.contains("bytes,"), "{}", bound.inline);
 	}
 
 	#[test]

@@ -336,70 +336,18 @@ fn summarize_source(code: &str, path: &str) -> String {
 	}
 }
 
-/// Declaration-signature outline (`:outline`): uses the same pi-ast
-/// summary segments as [`summarize_source`], but keeps only declaration
-/// lines, each annotated with its source range (`[lines start-end]
-/// signature`). Unsupported language or parse failure falls back to the
-/// unchanged source text, same as `summarize_source`.
+/// Declaration-signature outline (`:outline`): one-pass pi-ast tree
+/// outline with declaration ranges (`[lines start-end] signature`),
+/// falling back to the text line scan when the language is unsupported,
+/// parsing fails, or no declarations are found.
 fn outline_source(code: &str, path: &str) -> String {
-	let options = pi_ast::summary::SummaryOptions {
-		code:               code.to_string(),
-		lang:               None,
-		path:               Some(path.to_string()),
-		min_body_lines:     Some(2),
-		min_comment_lines:  None,
-		unfold_until_lines: None,
-		unfold_limit_lines: None,
-	};
-	let result = match pi_ast::summary::summarize_code(options) {
-		Ok(result) if result.parsed => result,
-		_ => return outline_source_linescan(code, path),
-	};
-	let mut entries: Vec<String> = Vec::new();
-	for (seg_idx, segment) in result.segments.iter().enumerate() {
-		if segment.kind != "kept" {
-			continue;
-		}
-		let Some(text) = &segment.text else {
-			continue;
-		};
-		let lines: Vec<&str> = text.lines().collect();
-		let mut offset = 0usize;
-		while offset < lines.len() {
-			let number = segment.start_line as usize + offset;
-			let trimmed = lines[offset].trim();
-			if trimmed.is_empty() || !is_outline_declaration(trimmed) {
-				offset += 1;
-				continue;
-			}
-			let mut signature = trimmed.to_owned();
-			let mut next = offset + 1;
-			while outline_signature_continues(&signature) && next < lines.len() {
-				let continuation = lines[next].trim();
-				if continuation.is_empty() || is_outline_declaration(continuation) {
-					break;
-				}
-				signature.push(' ');
-				signature.push_str(continuation);
-				next += 1;
-			}
-			let end = outline_declaration_end(code, path, &result.segments, seg_idx, number);
-			entries.push(format!("[lines {number}-{end}] {signature}"));
-			offset = next.max(offset + 1);
-		}
-	}
-	if entries.is_empty() {
-		return outline_source_linescan(code, path);
-	}
-	let mut out = entries.join("\n");
-	out.push('\n');
-	out
+	pi_ast::outline_code(code, path).unwrap_or_else(|| outline_source_linescan(code, path))
 }
 
-/// Line-scan outline used when the summary parse is unavailable
-/// (unparsed source or no kept declaration segments): same
-/// declaration matcher and signature joining, with block ranges
-/// from `block_range_at` and a brace-balance fallback.
+/// Text fallback outline used when the pi-ast outline is unavailable
+/// (unsupported language, unparsed source, or no declaration nodes):
+/// declaration matcher and signature joining, with block ranges from
+/// `block_range_at` and a brace-balance fallback.
 fn outline_source_linescan(code: &str, path: &str) -> String {
 	let lines: Vec<&str> = code.lines().collect();
 	let mut entries: Vec<String> = Vec::new();
@@ -422,7 +370,7 @@ fn outline_source_linescan(code: &str, path: &str) -> String {
 			signature.push_str(continuation);
 			next += 1;
 		}
-		let mut end = outline_declaration_end(code, path, &[], 0, number);
+		let mut end = outline_declaration_end(code, path, number);
 		if end == number {
 			end = brace_balance_end(&lines, offset);
 		}
@@ -458,13 +406,7 @@ fn brace_balance_end(lines: &[&str], start: usize) -> usize {
 	lines.len()
 }
 
-fn outline_declaration_end(
-	code: &str,
-	path: &str,
-	segments: &[pi_ast::summary::SummarySegment],
-	kept_index: usize,
-	line: usize,
-) -> usize {
+fn outline_declaration_end(code: &str, path: &str, line: usize) -> usize {
 	let options = pi_ast::block::BlockRangeOptions {
 		code: code.to_string(),
 		lang: None,
@@ -476,34 +418,7 @@ fn outline_declaration_end(
 	{
 		return (range.end_line as usize).max(line);
 	}
-	// Decorated declarations (`@Composable fun …`) start their AST
-	// node on the annotation row, so block_range_at misses the
-	// declaration line: restore the segment-based end (elided body
-	// span plus closer) for that shape.
-	let Some(segment) = segments.get(kept_index) else {
-		return line;
-	};
-	let Some(next) = segments.get(kept_index + 1) else {
-		return line;
-	};
-	if next.kind != "elided" || next.start_line != segment.end_line.saturating_add(1) {
-		return line;
-	}
-	let mut end = next.end_line as usize;
-	if let Some(after) = segments.get(kept_index + 2)
-		&& after.kind == "kept"
-		&& after.start_line == next.end_line.saturating_add(1)
-		&& let Some(text) = &after.text
-		&& let Some(first) = text.lines().next()
-		&& is_outline_closer(first.trim())
-	{
-		end = after.start_line as usize;
-	}
-	end.max(line)
-}
-
-fn is_outline_closer(trimmed: &str) -> bool {
-	trimmed.starts_with('}') || trimmed.starts_with(')') || trimmed.starts_with(']')
+	line
 }
 
 fn outline_signature_continues(signature: &str) -> bool {
@@ -2432,6 +2347,21 @@ mod tests {
 		assert!(content.contains("[lines 1-4] def outer():"), "{content}");
 		assert!(content.contains("[lines 4-4] def inner(): return x"), "{content}");
 		assert!(content.contains("[lines 6-10] def long_fn(a, b):"), "{content}");
+	}
+
+	#[tokio::test]
+	async fn outline_ignores_commented_declarations_and_joins_multiline_signature() {
+		let source =
+			"// fn fake() {}\nfn real(\n    a: u32,\n    b: u32,\n) -> u32 {\n    a + b\n}\n";
+		let ctx = test_ctx(&[("real.rs", source)]);
+		let execution = ReadTool
+			.execute(&ctx, json!({"path": "real.rs:outline"}))
+			.await
+			.expect("outline");
+		assert!(execution.ok, "{:?}", execution.error);
+		let content = execution.content.expect("content");
+		assert!(content.contains("[lines 2-7] fn real( a: u32, b: u32, ) -> u32 {"), "{content}");
+		assert!(!content.contains("fake"), "commented declaration omitted: {content}");
 	}
 
 	struct ProbeWorkspace {

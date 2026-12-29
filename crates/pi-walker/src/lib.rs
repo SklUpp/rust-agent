@@ -5158,6 +5158,29 @@ mod tests {
 		);
 	}
 
+	#[test]
+	fn collect_limit_equal_to_entry_count_has_no_limited_entries() {
+		let tree = temp_tree("bounded-collect-exact");
+		for index in 0..3 {
+			fs::write(tree.path().join(format!("file-{index}.txt")), "x")
+				.expect("file should be written");
+		}
+		let outcome = WalkRequest::from_options(tree.path(), test_options())
+			.filter(WalkFilter::files_only())
+			.limit(3)
+			.collect_with_heartbeat(|| Ok::<(), Infallible>(()))
+			.expect("exact collection should not fail");
+		assert_eq!(outcome.entries.len(), 3, "all entries kept at an exact limit");
+		assert_eq!(
+			outcome.stats.scanned_entries, 3,
+			"no overflow entry exists to probe past the limit"
+		);
+		assert_eq!(
+			outcome.stats.limited_entries, 0,
+			"limit equal to the entry count must not report limited entries"
+		);
+	}
+
 	struct PruneVisitor {
 		seen: Vec<String>,
 	}

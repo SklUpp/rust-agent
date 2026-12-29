@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::{
 	args::{ensure_only_keys, required_nonempty_str, required_str, truncate_head},
-	diff::details_with_diff,
+	diff::details_with_diff_warnings,
 	domain::{ApiError, Result},
 	edit_core::{hashline::strip_hashline_prefixes, publish_snapshot, text::DecodedText},
 	ports::{BoundedFile, Tool, ToolContext, ToolExecution, WHOLE_FILE_READ_LIMIT, is_cancelled},
@@ -200,17 +200,40 @@ impl WriteTool {
 			.write_text_cancelled(path, content, ctx.cancel.clone())
 			.await?;
 		publish_snapshot(ctx.snapshots.as_ref(), ctx.workspace.root(), path, content);
-		let ok_content = if was_stripped {
+		let warnings =
+			crate::syntax_check::syntax_delta(path, pre_write.as_deref().unwrap_or(""), content);
+		let warning_suffix = if warnings.is_empty() {
+			String::new()
+		} else {
+			format!("\n{}", warnings.join("\n"))
+		};
+		let (warnings_wire, warnings_truncated) = if warnings.is_empty() {
+			(None, None)
+		} else {
+			let (kept, dropped) = crate::tools::read::cap_warning_list(&warnings);
+			(Some(kept), (dropped > 0).then_some(dropped))
+		};
+		let mut ok_content = if was_stripped {
 			"ok\nNote: auto-stripped hashline display prefixes from content before writing."
 				.to_string()
 		} else {
 			"ok".to_string()
 		};
-		Ok(match pre_write {
-			Some(pre_write) => ToolExecution::success(ok_content, false)
-				.with_details(Some(details_with_diff(path, &pre_write, content))),
-			None => ToolExecution::success(ok_content, false),
-		})
+		ok_content.push_str(&warning_suffix);
+		let details = match pre_write {
+			Some(pre_write) => Some(details_with_diff_warnings(
+				path,
+				&pre_write,
+				content,
+				warnings_wire,
+				warnings_truncated,
+			)),
+			None if warnings_wire.is_some() => {
+				Some(details_with_diff_warnings(path, "", content, warnings_wire, warnings_truncated))
+			},
+			None => None,
+		};
+		Ok(ToolExecution::success(ok_content, false).with_details(details))
 	}
 }
 
@@ -515,5 +538,60 @@ mod tests {
 		assert!(result.ok, "error: {:?}", result.error);
 		assert_eq!(file_text(&workspace, "a.txt").as_deref(), Some(""));
 		assert_eq!(result.content.as_deref(), Some("ok"));
+	}
+
+	#[tokio::test]
+	async fn creating_valid_source_file_keeps_details_none() {
+		let (ctx, workspace) = test_ctx(&[]);
+		let result = WriteTool
+			.execute(&ctx, json!({"path": "src/new.rs", "content": "fn main() {}\n"}))
+			.await
+			.expect("write executes");
+		assert!(result.ok, "error: {:?}", result.error);
+		assert_eq!(file_text(&workspace, "src/new.rs").as_deref(), Some("fn main() {}\n"));
+		assert_eq!(result.content.as_deref(), Some("ok"));
+		assert!(result.details.is_none(), "valid create keeps details None: {:?}", result.details);
+	}
+
+	#[tokio::test]
+	async fn creating_broken_source_file_warns_and_keeps_details() {
+		let (ctx, _workspace) = test_ctx(&[]);
+		let result = WriteTool
+			.execute(&ctx, json!({"path": "src/broken.rs", "content": "fn main( {}\n"}))
+			.await
+			.expect("write executes");
+		assert!(result.ok, "error: {:?}", result.error);
+		let content = result.content.expect("content");
+		assert!(content.starts_with("ok\n"), "{content}");
+		assert!(content.contains("src/broken.rs:1:"), "{content}");
+		assert!(content.contains("syntax delta"), "{content}");
+		let details = result.details.expect("syntax details");
+		let warning = details["warnings"][0].as_str().expect("warning");
+		assert!(warning.contains("syntax delta"), "{warning}");
+	}
+
+	#[tokio::test]
+	async fn overwriting_with_broken_source_warns_alongside_diff() {
+		let (ctx, _workspace) = test_ctx(&[("src/a.rs", "fn a() {}\n")]);
+		let result = WriteTool
+			.execute(&ctx, json!({"path": "src/a.rs", "content": "fn a( {}\n"}))
+			.await
+			.expect("write executes");
+		assert!(result.ok, "error: {:?}", result.error);
+		let content = result.content.expect("content");
+		assert!(content.contains("syntax delta"), "{content}");
+		let details = result.details.expect("details");
+		assert!(
+			details["diff"]
+				.as_str()
+				.is_some_and(|diff| !diff.is_empty()),
+			"{details}"
+		);
+		assert!(
+			details["warnings"][0]
+				.as_str()
+				.is_some_and(|warning| warning.contains("syntax delta")),
+			"{details}"
+		);
 	}
 }
