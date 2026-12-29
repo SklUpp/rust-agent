@@ -23,32 +23,56 @@ internal const val EVAL_DURATION_FACT_MIN_MS = 0L
  * path-like text the tail is extended (head shrunk) so the file extension
  * (`.ext` after the last `/`) survives whole. No-op when already short.
  */
-internal fun middleTruncate(text: String, maxChars: Int = COLLAPSED_INPUT_MAX_CHARS): String {
-    if (maxChars < 4 || text.length <= maxChars) return text
-    val budget = maxChars - 1 // reserve the ellipsis
-    var headLen = (budget * 0.6).toInt()
-    var tailLen = budget - headLen
+/** Head share of the middle-truncate budget (tail gets the rest). */
+private const val MIDDLE_TRUNCATE_HEAD_SHARE = 0.6
+
+/** Smallest [middleTruncate] bound that still shows head + `…` + tail. */
+private const val MIDDLE_TRUNCATE_MIN_CHARS = 4
+
+private fun extensionStartOf(text: String): Int {
     val lastSlash = text.lastIndexOf('/')
     val lastDot = text.lastIndexOf('.')
-    val extStart = if (lastDot > lastSlash && lastDot > 0 && lastDot < text.length - 1 &&
-        text.substring(lastDot + 1).none { it.isWhitespace() || it == '/' }
-    ) lastDot else -1
-    if (extStart >= 0) {
-        val extLen = text.length - extStart
-        if (extLen > tailLen) {
-            tailLen = extLen.coerceAtMost(budget - 1)
-            headLen = budget - tailLen
+    val extStart = if (hasExtensionAfter(lastDot, lastSlash, text)) lastDot else -1
+    return extStart
+}
+
+private fun hasExtensionAfter(lastDot: Int, lastSlash: Int, text: String): Boolean {
+    val afterSlash = lastDot > lastSlash
+    val notLeading = lastDot > 0
+    val notTrailing = lastDot < text.length - 1
+    val extClean = text.substring(lastDot + 1).none { it.isWhitespace() || it == '/' }
+    return afterSlash && notLeading && notTrailing && extClean
+}
+
+internal fun middleTruncate(text: String, maxChars: Int = COLLAPSED_INPUT_MAX_CHARS): String {
+    val result = if (maxChars < MIDDLE_TRUNCATE_MIN_CHARS || text.length <= maxChars) {
+        text
+    } else {
+        val budget = maxChars - 1 // reserve the ellipsis
+        var headLen = (budget * MIDDLE_TRUNCATE_HEAD_SHARE).toInt()
+        var tailLen = budget - headLen
+        val extStart = extensionStartOf(text)
+        if (extStart >= 0) {
+            val extLen = text.length - extStart
+            if (extLen > tailLen) {
+                tailLen = extLen.coerceAtMost(budget - 1)
+                headLen = budget - tailLen
+            }
         }
+        text.substring(0, headLen) + "…" + text.substring(text.length - tailLen)
     }
-    return text.substring(0, headLen) + "…" + text.substring(text.length - tailLen)
+    return result
 }
 /** End-truncate [text] to at most [maxChars] (`head…`): the ellipsis is
  *  always trailing, never leading. Used for the todo segment so a long
  *  task/phase line keeps its start instead of a middle-cut head+tail. */
 internal fun endTruncate(text: String, maxChars: Int = COLLAPSED_INPUT_MAX_CHARS): String {
-    if (maxChars < 1 || text.length <= maxChars) return text
-    if (maxChars == 1) return "…"
-    return text.take(maxChars - 1) + "…"
+    val result = when {
+        maxChars < 1 || text.length <= maxChars -> text
+        maxChars == 1 -> "…"
+        else -> text.take(maxChars - 1) + "…"
+    }
+    return result
 }
 
 /** Segment-based start truncation for paths: drop whole leading
@@ -58,14 +82,21 @@ internal fun endTruncate(text: String, maxChars: Int = COLLAPSED_INPUT_MAX_CHARS
  *  alone does not fit, returns `…/<last segment>` (the caller clips).
  *  Paths without a `/` are returned unchanged. */
 internal fun segmentStartTruncate(path: String, fits: (String) -> Boolean): String {
-    if (fits(path)) return path
     val segments = path.split('/').filter { it.isNotEmpty() }
-    if (segments.size < 2) return path
-    for (start in 1 until segments.size) {
-        val candidate = "…/" + segments.subList(start, segments.size).joinToString("/")
-        if (fits(candidate)) return candidate
+    var result = path
+    val needsCut = !fits(path) && segments.size >= 2
+    if (needsCut) {
+        result = "…/" + segments.last()
+        var found = false
+        for (start in 1 until segments.size) {
+            val candidate = "…/" + segments.subList(start, segments.size).joinToString("/")
+            if (!found && fits(candidate)) {
+                result = candidate
+                found = true
+            }
+        }
     }
-    return "…/" + segments.last()
+    return result
 }
 
 /** Segment-based start truncation with an extension-preserving fallback:
@@ -119,12 +150,13 @@ private fun bestExtensionFit(
 
 /** Strips a leading workspace root (plus separator) for display. */
 internal fun String.withoutWorkspaceRoot(root: String): String {
-    if (root.isBlank()) return this
     val prefix = root.trimEnd('/')
-    if (prefix.isEmpty()) return this
-    return when {
+    val result = when {
+        root.isBlank() -> this
+        prefix.isEmpty() -> this
         startsWith("$prefix/") -> removePrefix("$prefix/")
         this == prefix -> ""
         else -> this
     }
+    return result
 }
