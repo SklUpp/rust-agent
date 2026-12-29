@@ -638,12 +638,12 @@ private fun ChatContent(
             }
         }
     }
-    val turns = remember(state.timeline, state.running, state.turnSummaries) {
-        buildTurns(state.timeline, state.running, state.turnSummaries)
+    val feedProjector = remember { TimelineProjector() }
+    val feed = remember(state.timeline, state.running, state.turnSummaries) {
+        feedProjector.projectFeed(state.timeline, state.running, state.turnSummaries)
     }
-    val turnRows = remember(turns, state.running) {
-        buildTimelineRows(turns, state.running)
-    }
+    val turns = feed.turns
+    val turnRows = feed.rows
     // Turn boundary: every turn after the first opens with its user
     // bubble, so those row keys get the larger top gap.
     val turnStartRowKeys = remember(turns) {
@@ -1192,6 +1192,7 @@ private fun ChatContent(
                     val sameDigestGroup = previousRow != null &&
                         groupKey != null &&
                         groupKey == previousRow.digestGroupKey()
+                    val isTurnStart = row is TimelineRow.Entry && row.key in turnStartRowKeys
                     // Top inset keys only off the PREVIOUS row: keying
                     // off this row's own expansion made its header jump
                     // by (sm - xs) on every toggle. The air under an
@@ -1211,11 +1212,20 @@ private fun ChatContent(
                                 },
                             )
                         }
-                        row is TimelineRow.Entry && row.key in turnStartRowKeys ->
+                        isTurnStart ->
                             Modifier.padding(top = LocalAragentSpacingTokens.current.md)
                         else -> Modifier.padding(top = LocalAragentSpacingTokens.current.xs)
                     }
-                    Box(modifier = rowModifier) {
+                    Column(modifier = rowModifier) {
+                    if (isTurnStart && index > 0) {
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(
+                                alpha = AragentAlpha.alpha45,
+                            ),
+                            modifier = Modifier.padding(bottom = LocalAragentSpacingTokens.current.md),
+                        )
+                    }
                     when (row) {
                         is TimelineRow.Entry -> when (val entry = row.entry) {
                             is ChatTimelineItem.Message -> TimelineMessage(

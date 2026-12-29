@@ -215,6 +215,35 @@ internal fun payloadUsesMarkdown(
         argsText.isNotBlank() &&
         expandedText == argsText
 
+/** Final `task` subagent report renders as Markdown once the call
+ *  settled successfully; running partials and failures stay mono. */
+private fun taskReportUsesMarkdown(
+    canonicalToolName: String,
+    running: Boolean,
+    failed: Boolean,
+): Boolean = canonicalToolName == "task" && !running && !failed
+
+/** Output body for a settled `task` report (Markdown) vs every other
+ *  output (verbatim monospace). */
+@Composable
+private fun TaskReportBody(
+    text: String,
+    markdown: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    if (markdown) {
+        MarkdownText(text = text, modifier = modifier)
+    } else {
+        Text(
+            text = text,
+            style = AragentMono.label,
+            color = MaterialTheme.colorScheme.onSurface,
+            softWrap = true,
+            modifier = modifier,
+        )
+    }
+}
+
 /** Start instant for running elapsed arithmetic: [ToolRun.startedAt]
  *  when known, else the creation stamp. Settled tools never use it. */
 private fun ToolRun.toolStartMs(): Long? = startedAt ?: createdAt
@@ -2688,11 +2717,9 @@ fun ToolExecutionCard(
                         stateKey = tool.id,
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            Text(
+                            TaskReportBody(
                                 text = presentation.primaryText,
-                                style = AragentMono.label,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                softWrap = true,
+                                markdown = taskReportUsesMarkdown(canonicalToolName, tool.running, failed),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             OutputWarnFooter(presentation.warnings)

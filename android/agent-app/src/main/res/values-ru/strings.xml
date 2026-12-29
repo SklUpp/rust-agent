@@ -42,6 +42,7 @@
     <string name="chat_stats_reasoning">Токены размышлений</string>
     <string name="chat_stats_total_tokens">Всего токенов</string>
     <string name="chat_stats_cache_read">Токены чтения из кэша</string>
+    <string name="chat_stats_cache_hit">Доля попаданий в кэш</string>
     <string name="chat_stats_cost">Стоимость</string>
     <string name="chat_stats_premium">Премиум-запросы</string>
     <string name="chat_stats_size">Размер сессии</string>

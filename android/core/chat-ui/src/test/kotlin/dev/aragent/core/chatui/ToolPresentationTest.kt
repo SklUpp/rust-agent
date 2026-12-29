@@ -1150,6 +1150,67 @@ class ToolPresentationTest {
         )
         assertEquals(1, edit.badgeCount)
         assertEquals(listOf("w1"), edit.lines)
+
+        val write = buildToolWarnings(
+            "write",
+            parseToolJsonObject("""{"warnings":["new syntax error"]}"""),
+        )
+        assertEquals(1, write.badgeCount)
+        assertEquals(listOf("new syntax error"), write.lines)
+
+        val writePerFile = buildToolWarnings(
+            "write",
+            parseToolJsonObject("""{"perFileResults":[{"path":"a","warnings":["w1","w2"]}]}"""),
+        )
+        assertEquals(2, writePerFile.badgeCount)
+        assertEquals(listOf("w1", "w2"), writePerFile.lines)
+    }
+
+    @Test
+    fun taskHeaderShowsRoleTitleAndShortPrompt() {
+        val explorer = presentation(
+            "task",
+            """{"agent_type":"explorer","prompt":"find the parser"}""",
+            output = "Report",
+        )
+        assertEquals("Explorer", explorer.headerName)
+        assertEquals(listOf("find the parser"), explorer.headerSegments)
+        assertEquals("Explorer find the parser", explorer.header)
+        assertEquals("find the parser", explorer.collapsedInput)
+        assertEquals(emptyList<String>(), explorer.factsLines)
+
+        val reviewer = presentation(
+            "task",
+            """{"agent_type":"Reviewer","prompt":"review\n the   diff"}""",
+        )
+        assertEquals("Reviewer", reviewer.headerName)
+        assertEquals(listOf("review the diff"), reviewer.headerSegments)
+
+        val longPrompt = "a".repeat(80)
+        val truncated = presentation(
+            "task",
+            """{"agent_type":"explorer","prompt":"$longPrompt"}""",
+        )
+        assertEquals(listOf("a".repeat(51) + "…"), truncated.headerSegments)
+
+        val unknownRole = presentation("task", """{"prompt":"no role"}""")
+        assertEquals("Task", unknownRole.headerName)
+        assertEquals(listOf("no role"), unknownRole.headerSegments)
+    }
+
+    @Test
+    fun streamingTaskArgsPreviewStillCarriesRoleAndPrompt() {
+        val streaming = buildToolPresentation(
+            ToolRun(
+                id = "task-1",
+                name = "task",
+                args = "",
+                argsPreview = """{"agent_type":"explorer","prompt":"find the par""",
+                running = true,
+            ),
+        )
+        assertEquals("Explorer", streaming.headerName)
+        assertEquals("find the par", streaming.collapsedInput)
     }
 
     @Test

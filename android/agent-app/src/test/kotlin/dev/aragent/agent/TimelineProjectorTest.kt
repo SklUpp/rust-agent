@@ -5,7 +5,9 @@ import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ChatTurnOutcome
 import dev.aragent.core.chatui.ToolRun
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -488,5 +490,167 @@ class TimelineProjectorTest {
             .filterIsInstance<TimelineRow.Entry>()
             .mapNotNull { (it.entry as? ChatTimelineItem.Tool)?.tool?.id }
         assertEquals(listOf("todo1", "todo2"), toolIds)
+    }
+
+    private fun feedTurn(
+        turnId: String,
+        userText: String,
+        assistantText: String,
+    ) = listOf(
+        ChatTimelineItem.Message(
+            ChatMessage(
+                id = "u-$turnId", role = "user", text = userText,
+                turnId = turnId, createdAt = 10L,
+            ),
+        ),
+        ChatTimelineItem.Message(
+            ChatMessage(
+                id = "a-$turnId", role = "assistant", text = assistantText,
+                turnId = turnId, createdAt = 20L,
+            ),
+        ),
+    )
+
+    @Test
+    fun projectFeedStreamingReusesHistoricalTurnsAndRows() {
+        val history = feedTurn("turn-1", "first", "done one")
+        val user2 = ChatTimelineItem.Message(
+            ChatMessage(
+                id = "u-turn-2", role = "user", text = "second",
+                turnId = "turn-2", createdAt = 30L,
+            ),
+        )
+        fun assistant2(text: String) = ChatTimelineItem.Message(
+            ChatMessage(
+                id = "a-turn-2", role = "assistant", text = text,
+                turnId = "turn-2", createdAt = 40L,
+            ),
+        )
+        val first = projector.projectFeed(
+            history + listOf(user2, assistant2("stream")),
+            running = true,
+        )
+        val secondTimeline = history + listOf(user2, assistant2("stream more"))
+        val second = projector.projectFeed(secondTimeline, running = true)
+
+        assertEquals(2, second.turns.size)
+        assertSame(first.turns[0], second.turns[0])
+        assertSame(first.rows[0], second.rows[0])
+        assertNotSame(first.turns[1], second.turns[1])
+        val lastText = (second.rows.last() as? TimelineRow.Entry)
+            ?.let { (it.entry as? ChatTimelineItem.Message)?.message?.text }
+        assertEquals("stream more", lastText)
+        assertEquals(buildTimelineRows(secondTimeline, running = true), second.rows)
+    }
+
+    @Test
+    fun projectFeedSteerKeepsHistoryCachedAndProjectsSteerEntry() {
+        val history = feedTurn("turn-1", "first", "done one")
+        val turn2 = feedTurn("turn-2", "second", "working")
+        val first = projector.projectFeed(history + turn2, running = true)
+        val steer = ChatTimelineItem.Message(
+            ChatMessage(
+                id = "steer-1", role = "user", text = "also check docs",
+                turnId = "turn-2", createdAt = 30L,
+            ),
+        )
+        val updated = listOf(turn2[0]) + ChatTimelineItem.Message(
+            ChatMessage(
+                id = "a-turn-2", role = "assistant", text = "working on both",
+                turnId = "turn-2", createdAt = 40L,
+            ),
+        ) + steer
+        val secondTimeline = history + updated
+        val second = projector.projectFeed(secondTimeline, running = true)
+
+        assertEquals(2, second.turns.size)
+        assertSame(first.turns[0], second.turns[0])
+        assertSame(first.rows[0], second.rows[0])
+        assertTrue(
+            second.rows.filterIsInstance<TimelineRow.Entry>().any {
+                (it.entry as? ChatTimelineItem.Message)?.message?.id == "steer-1"
+            },
+        )
+        assertEquals(buildTimelineRows(secondTimeline, running = true), second.rows)
+    }
+
+    @Test
+    fun projectFeedRewindInvalidatesStaleHistory() {
+        val turn1 = feedTurn("turn-1", "first", "done one")
+        val turn2 = feedTurn("turn-2", "second", "done two")
+        val before = projector.projectFeed(turn1 + turn2, running = false)
+        assertEquals(2, before.turns.size)
+
+        val rewound = turn1
+        val after = projector.projectFeed(rewound, running = false)
+        assertEquals(1, after.turns.size)
+        assertEquals("turn-1", after.turns.single().turnId)
+        assertEquals(buildTimelineRows(rewound, running = false), after.rows)
+        assertNotSame(before.turns[0], after.turns[0])
+    }
+
+    @Test
+    fun projectFeedLateTurnSummaryInvalidatesHistoryAndUpdatesFooter() {
+        val turn1 = feedTurn("turn-1", "first", "done one")
+        val turn2 = feedTurn("turn-2", "second", "done two")
+        val turn3 = listOf(
+            ChatTimelineItem.Message(
+                ChatMessage(
+                    id = "u-turn-3", role = "user", text = "third",
+                    turnId = "turn-3", createdAt = 50L,
+                ),
+            ),
+            ChatTimelineItem.Message(
+                ChatMessage(
+                    id = "a-turn-3", role = "assistant", text = "working",
+                    turnId = "turn-3", createdAt = 60L,
+                ),
+            ),
+        )
+        val timeline = turn1 + turn2 + turn3
+        val before = projector.projectFeed(timeline, running = true)
+        assertEquals(3, before.turns.size)
+
+        val summary = UiTurnSummary(
+            turnId = "turn-1",
+            status = "completed",
+            tokensIn = 111L,
+            tokensOut = 22L,
+            cacheReadTokens = 33L,
+            durationMs = 44L,
+            cost = 5.5,
+            premiumRequests = 6L,
+        )
+        val after = projector.projectFeed(timeline, running = true, summaries = listOf(summary))
+        assertEquals(111L, after.turns[0].summary?.tokensIn)
+        assertEquals(22L, after.turns[0].summary?.tokensOut)
+        assertEquals(33L, after.turns[0].summary?.cacheRead)
+        assertNotSame(before.turns[0], after.turns[0])
+        assertEquals(
+            buildTimelineRows(timeline, running = true, summaries = listOf(summary)),
+            after.rows,
+        )
+
+        val finished = projector.projectFeed(
+            timeline,
+            running = false,
+            summaries = listOf(
+                summary,
+                UiTurnSummary(turnId = "turn-3", status = "completed", tokensIn = 77L),
+            ),
+        )
+        assertEquals(111L, finished.turns.first().summary?.tokensIn)
+        assertEquals(77L, finished.turns.last().summary?.tokensIn)
+    }
+
+    @Test
+    fun projectFeedRunningFlagChangeInvalidatesHistoryCache() {
+        val timeline = feedTurn("turn-1", "first", "done one") +
+            feedTurn("turn-2", "second", "done two")
+        val streaming = projector.projectFeed(timeline, running = true)
+        val idle = projector.projectFeed(timeline, running = false)
+
+        assertNotSame(streaming.turns[0], idle.turns[0])
+        assertEquals(buildTimelineRows(timeline, running = false), idle.rows)
     }
 }

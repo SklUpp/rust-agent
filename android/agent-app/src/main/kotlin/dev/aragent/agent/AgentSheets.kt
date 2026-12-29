@@ -1970,6 +1970,12 @@ internal fun SessionInfoSheet(
                             stats.cacheReadTokens?.let {
                                 InfoRow(label = stringResource(R.string.chat_stats_cache_read), value = formatCompactCount(it))
                             }
+                            cacheHitRatePercent(stats)?.let { rate ->
+                                InfoRow(
+                                    label = stringResource(R.string.chat_stats_cache_hit),
+                                    value = "$rate%",
+                                )
+                            }
                             InfoRow(
                                 label = stringResource(R.string.chat_stats_tool_calls),
                                 value = formatCompactCount(stats.toolCalls),
@@ -2007,6 +2013,14 @@ internal fun SessionInfoSheet(
             }
         }
     }
+}
+
+/** Session cache-hit percentage over uncached input + cache reads;
+ *  null when both are zero (nothing to rate). */
+internal fun cacheHitRatePercent(stats: UiSessionStats): Int? {
+    val cacheRead = stats.cacheReadTokens ?: 0L
+    val total = (stats.tokensIn ?: 0L) + cacheRead
+    return if (total > 0L) (cacheRead * 100 / total).toInt() else null
 }
 
 @Composable

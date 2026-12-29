@@ -143,7 +143,7 @@ internal fun buildToolWarnings(toolName: String, root: JsonValue.Obj?): ToolWarn
             val notes = stringsOf("notes")
             ToolWarnings(badgeCount = warnings.size, lines = warnings + notes)
         }
-        "edit", "apply_patch" -> {
+        "edit", "apply_patch", "write" -> {
             val perFile = (root.entries["perFileResults"] as? JsonValue.Arr)?.items.orEmpty()
             var total = 0
             val lines = ArrayList<String>()

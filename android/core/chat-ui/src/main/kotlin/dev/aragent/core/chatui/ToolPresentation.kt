@@ -1120,6 +1120,7 @@ internal fun headerPartsPresentation(
         // [todoHeaderProgress]); the current item lives in the body.
         "todo" -> HeaderParts(displayName)
         "think" -> HeaderParts(displayName)
+        "task" -> taskHeaderParts(args, tool, displayName, collapsedInput)
         "web_search" -> {
             val failed = tool.isError || toolDetailsFailed(tool)
             val detailCount = detailsRoot
@@ -1430,6 +1431,7 @@ private fun collapsedInputLine(
         "ask" -> toolTargetSummary(toolName, args)
             ?: partialStringField(tool.args, "question")
             ?: partialStringField(tool.argsPreview, "question")
+        "task" -> taskPromptShort(args, tool)
         "edit", "apply_patch", "ast_edit" -> detailsPath
             ?: editPath(args, tool.args)
             ?: partialStringField(tool.argsPreview, *pathKeys, "pat", "pattern", "query")
@@ -1449,6 +1451,47 @@ private fun collapsedInputLine(
             ?: partialStringField(tool.args, "path", "pattern", "query", "pat")
     }
     return raw?.replace('\n', ' ')?.trim().orEmpty()
+}
+
+/** `task` subagent role title from `agent_type` (`explorer` ->
+ *  `Explorer`, `reviewer` -> `Reviewer`); null when absent/unknown
+ *  (caller keeps the generic `Task` display name). */
+private fun taskRoleTitle(args: Map<String, JsonValue>?, tool: ToolRun): String? {
+    val role = verbatimStringArg(args, "agent_type")
+        ?: partialStringField(tool.args, "agent_type")
+        ?: partialStringField(tool.argsPreview, "agent_type")
+        ?: return null
+    return when (role.trim().lowercase()) {
+        "explorer" -> "Explorer"
+        "reviewer" -> "Reviewer"
+        else -> null
+    }
+}
+
+/** Short single-line prompt preview for a `task` call: the header
+ *  carries role + prompt in slot 2, never the raw args JSON. */
+private fun taskPromptShort(args: Map<String, JsonValue>?, tool: ToolRun): String {
+    val raw = verbatimStringArg(args, "prompt")
+        ?: partialStringField(tool.args, "prompt")
+        ?: partialStringField(tool.argsPreview, "prompt")
+        ?: return ""
+    return endTruncate(raw.replace(WHITESPACE_RUN_REGEX, " ").trim())
+}
+
+/** Header parts for a `task` call: role title + short prompt in slot 2. */
+private fun taskHeaderParts(
+    args: Map<String, JsonValue>?,
+    tool: ToolRun,
+    displayName: String,
+    collapsedInput: String,
+): HeaderParts {
+    val title = taskRoleTitle(args, tool) ?: displayName
+    val prompt = collapsedInput.trim().takeIf { it.isNotEmpty() }
+    return if (prompt == null) {
+        HeaderParts(title)
+    } else {
+        HeaderParts(title, listOf(prompt), " ", listOf(HeaderTokenKind.Value))
+    }
 }
 
 internal val WHITESPACE_RUN_REGEX = Regex("\\s+")
@@ -1653,7 +1696,7 @@ private fun factsPresentation(
         // Ask carries no N/multi facts; the first question is the
         // collapsed facts container itself.
         "ask" -> emptyList()
-        "edit", "apply_patch", "ast_edit", "write", "think" -> emptyList()
+        "edit", "apply_patch", "ast_edit", "write", "think", "task" -> emptyList()
         else -> {
             val declared = headerDeclaredArgKeys(toolName, args, collapsedInput)
             args.entries

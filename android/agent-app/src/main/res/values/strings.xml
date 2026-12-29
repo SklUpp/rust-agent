@@ -45,6 +45,7 @@
     <string name="chat_stats_reasoning">Reasoning tokens</string>
     <string name="chat_stats_total_tokens">Total tokens</string>
     <string name="chat_stats_cache_read">Cache read tokens</string>
+    <string name="chat_stats_cache_hit">Cache hit rate</string>
     <string name="chat_stats_cost">Cost</string>
     <string name="chat_stats_premium">Premium requests</string>
     <string name="chat_stats_size">Session size</string>

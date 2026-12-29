@@ -37,6 +37,65 @@ internal fun nowMs(): Long = System.currentTimeMillis()
 internal class TimelineProjector(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) {
+    /** Cached historical feed prefix for [projectFeed]: every turn
+     *  before the last one, reused while the active tail streams. */
+    private var cachedHistoryKey: FeedHistoryKey? = null
+    private var cachedHistoryTurns: List<Turn> = emptyList()
+    private var cachedHistoryRows: List<TimelineRow> = emptyList()
+
+    private data class FeedHistoryKey(
+        val prefix: List<ChatTimelineItem>,
+        val summaries: List<UiTurnSummary>,
+        val running: Boolean,
+    )
+
+    /**
+     * Projects [timeline] into turns and flat rows while reusing the
+     * completed historical prefix (all turns before the last) during
+     * streaming. The cache invalidates whenever the prefix, the turn
+     * summaries, or the running flag changes (rewind, a new turn/steer
+     * segment, late TurnSummary, turn start/finish); only the active
+     * tail turn is recomputed per streamed update.
+     */
+    fun projectFeed(
+        timeline: List<ChatTimelineItem>,
+        running: Boolean,
+        summaries: List<UiTurnSummary> = emptyList(),
+    ): TimelineFeed {
+        val segments = splitTimelineTurns(timeline)
+        if (segments.isEmpty()) {
+            cachedHistoryKey = null
+            cachedHistoryTurns = emptyList()
+            cachedHistoryRows = emptyList()
+            return TimelineFeed(emptyList(), emptyList())
+        }
+        val summaryByTurnId = summaryIndexByTurnId(summaries)
+        val tail = segments.last()
+        val historyPrefix = timeline.subList(0, timeline.size - tail.size)
+        val cached = cachedHistoryKey
+        val historyValid = cached != null &&
+            cached.running == running &&
+            cached.summaries == summaries &&
+            cached.prefix == historyPrefix
+        if (!historyValid) {
+            cachedHistoryTurns = segments.dropLast(1).map { segment ->
+                buildTurnFromSegment(segment, active = false, summaryByTurnId)
+            }
+            cachedHistoryRows = buildTimelineRows(cachedHistoryTurns, running = false)
+            cachedHistoryKey = FeedHistoryKey(
+                prefix = historyPrefix.toList(),
+                summaries = summaries.toList(),
+                running = running,
+            )
+        }
+        val tailTurn = buildTurnFromSegment(tail, active = running, summaryByTurnId)
+        val tailRows = buildTimelineRows(listOf(tailTurn), running)
+        return TimelineFeed(
+            turns = cachedHistoryTurns + tailTurn,
+            rows = cachedHistoryRows + tailRows,
+        )
+    }
+
     /** Maps the engine-folded snapshot timeline (`project_timeline`) to chat
      *  rows: empty assistant bubbles are skipped, plain completed notices
      *  disappear via [turnNotice], unresolved tool rows become interrupted
@@ -253,6 +312,12 @@ internal data class ReplayTimelineResult(
     val timeline: List<ChatTimelineItem>,
     val maxSeq: Long,
     val messageSeqById: Map<String, Long> = emptyMap(),
+)
+
+/** Feed projection result: grouped turns plus their flat feed rows. */
+internal data class TimelineFeed(
+    val turns: List<Turn>,
+    val rows: List<TimelineRow>,
 )
 
 /** Typed-attachment mapping (blank kind/mime/data skipped, elided
@@ -721,43 +786,61 @@ internal fun buildTurns(
 ): List<Turn> {
     val segments = splitTimelineTurns(timeline)
     if (segments.isEmpty()) return emptyList()
-    // First summary per turn id wins (mirrors the former
-    // firstOrNull lookup); the map keeps per-turn lookup O(1)
-    // instead of rescanning summaries for every turn.
+    val summaryByTurnId = summaryIndexByTurnId(summaries)
+    return segments.mapIndexed { index, originalTurn ->
+        val active = running && index == segments.lastIndex
+        buildTurnFromSegment(originalTurn, active, summaryByTurnId)
+    }
+}
+
+/** First summary per turn id wins (mirrors the former firstOrNull
+ *  lookup); the map keeps per-turn lookup O(1) instead of rescanning
+ *  summaries for every turn. */
+private fun summaryIndexByTurnId(
+    summaries: List<UiTurnSummary>,
+): Map<String, UiTurnSummary> {
     val summaryByTurnId = HashMap<String, UiTurnSummary>(summaries.size)
     for (summary in summaries) {
         if (summary.turnId !in summaryByTurnId) summaryByTurnId[summary.turnId] = summary
     }
-    return segments.mapIndexed { index, originalTurn ->
-        val active = running && index == segments.lastIndex
-        val turn = coalesceConsecutiveTodoTools(originalTurn)
-        val userEntryIndex = turn.indexOfFirst {
-            it is ChatTimelineItem.Message && it.message.role == "user"
-        }
-        val userMessage = (turn.getOrNull(userEntryIndex) as? ChatTimelineItem.Message)?.message
-        val stepEntries = if (userEntryIndex >= 0) {
-            turn.filterIndexed { entryIndex, _ -> entryIndex != userEntryIndex }
-        } else {
-            turn
-        }
-        val userTurnId = userMessage?.turnId.orEmpty()
-        val turnId = userTurnId.takeIf { it.isNotBlank() }
-            ?: turn.firstNotNullOfOrNull { entry ->
-                (entry as? ChatTimelineItem.Message)?.message?.turnId?.takeIf { it.isNotBlank() }
-            }.orEmpty()
-        val backend = if (active) {
-            null
-        } else {
-            turnId.takeIf { it.isNotBlank() }?.let { summaryByTurnId[it] }
-        }
-        val summary = if (active) null else summarizeTurn(turn, backend)
-        Turn(
-            turnId = turnId,
-            userMessage = userMessage,
-            steps = groupSteps(turnId, stepEntries),
-            summary = summary,
-        )
+    return summaryByTurnId
+}
+
+/** Builds one [Turn] from a user-message-delimited timeline segment.
+ *  [active] suppresses its footer summary while the turn streams; a
+ *  settled turn looks up the engine summary by its resolved turn id. */
+private fun buildTurnFromSegment(
+    originalTurn: List<ChatTimelineItem>,
+    active: Boolean,
+    summaryByTurnId: Map<String, UiTurnSummary>,
+): Turn {
+    val turn = coalesceConsecutiveTodoTools(originalTurn)
+    val userEntryIndex = turn.indexOfFirst {
+        it is ChatTimelineItem.Message && it.message.role == "user"
     }
+    val userMessage = (turn.getOrNull(userEntryIndex) as? ChatTimelineItem.Message)?.message
+    val stepEntries = if (userEntryIndex >= 0) {
+        turn.filterIndexed { entryIndex, _ -> entryIndex != userEntryIndex }
+    } else {
+        turn
+    }
+    val userTurnId = userMessage?.turnId.orEmpty()
+    val turnId = userTurnId.takeIf { it.isNotBlank() }
+        ?: turn.firstNotNullOfOrNull { entry ->
+            (entry as? ChatTimelineItem.Message)?.message?.turnId?.takeIf { it.isNotBlank() }
+        }.orEmpty()
+    val backend = if (active) {
+        null
+    } else {
+        turnId.takeIf { it.isNotBlank() }?.let { summaryByTurnId[it] }
+    }
+    val summary = if (active) null else summarizeTurn(turn, backend)
+    return Turn(
+        turnId = turnId,
+        userMessage = userMessage,
+        steps = groupSteps(turnId, stepEntries),
+        summary = summary,
+    )
 }
 
 /** Strict step-key grouping within one turn: every positive `stepIndex`
