@@ -885,21 +885,42 @@ algorithms over `SessionActor`.
   Baseline detekt очищен от 239 stale ID (1781 → 1542), локальный
   verify и ktlint зелёные; финальный CI/APK по `32355fc8` —
   CI-pending на момент записи.
-- Остатки Волны 3 (не закрыты, не имитировать): E3
-  `session_actor.rs` требует ctor/builder вместо прямых присваиваний
-  полей `SessionActor` в `open_session_with_bundle`; E4 лучше делать
-  одним `app_host.rs` (scout: `rpc_dispatch` отдельно не отделяется
-  без смены dispatch-контракта); перенос 7956 строк тестов из
-  `engine.rs` — отдельное решение по видимости test fixtures.
-  A8 remainder: reducer всё ещё делает `partialOutput + text` /
-  `argsPreview + seeded + fragment` per flush (bounded caps 32Ki/8Ki,
-  но не persistent accumulator); A13 remainder: markdown уже off-Main,
-  но `buildToolPresentation` может запускаться в композиции при
-  отсутствии digest-provided presentation. A15: дубли в основном
-  транзитивные (`phf`, `bitflags`, `gix-error`, `nom`, `foldhash`,
-  `rand/rand_core`, `winnow`, `syn`); workspace direct deps уже
-  централизованы, слепая унификация upstream-версий не делается.
-  A20: release signing всё ещё `debug` (`build.gradle.kts:49`);
-  нужен release keystore вне репо и CI secrets — внешнее действие
-  владельца, кодом не закрывается. PR 4.4 остаётся на стопе до
-  Security Gate.
+- Волна 3 закрыта по коду (CI/APK — прогон после пуша HEAD):
+  E4 `app_host.rs` (952 строки, `c280c7b8`), E3 `session_actor.rs`
+  (1552 строки, `47d77f45`; `engine.rs` — production-hub 423 строки +
+  `engine/tests.rs` 7826 строк, `f4f491e3`). A8 remainder:
+  `capTailAppend`/`capTailAppend3` без материализации
+  `current + addition` при переполнении cap, хелперы вынесены в
+  `StreamBufferCaps.kt` (detekt TooManyFunctions). A13 remainder:
+  large-card presentation off-Main с fallback (`f3247cfd`; фикс
+  CI-падения `52466475300` — `ecca83c1`: дубль импорта
+  `Dispatchers`, spread-ключи `remember`/`produceState` заменены
+  явными 14 ключами, baseline ID исправлен на
+  `private fun applyEvent`). A17: `release_gix_handle` в pi-vcs
+  (`Mutex<Option<ThreadSafeRepository>>` вместо `OnceLock`), Android
+  релизит handle внутри `op_lock` после каждой операции
+  (`dc7ce19f` + P1-фикс `def265d3`, независимый ревьюер ship); между
+  операциями порт удерживает только discovery-пути. A15: единым
+  движением переведены пины base64 0.23 (workspace), sha2 0.11
+  (только `aragent-android`), parking_lot 0.13 (workspace +
+  `pi-builtins`) — `186faa96`; дубли-группы 85 → 85 (без новых),
+  пары старых версий удерживают вне-writeset транзитивные
+  (`jaq-std` → base64 0.22, `pi-builtins` sha2 0.10+asm и `uucore`
+  0.8 → sha2 0.10, `cached`/`prodash` → parking_lot 0.12) — все
+  workspace-edges переведены. Декомпозиция Kotlin K1–K7a: hub
+  `ToolPresentation.kt` 4301 → 1813 строк (сверено HEAD).
+  План↔код сверка (HEAD `186faa96`): engine deps чисты (только
+  facade `tracing`, без Android/JNI/HTTP/SQLite/gix), профиль
+  minSdk 26/targetSdk 28/arm64-v8a/useLegacyPackaging точен,
+  Binder-константы 512 KiB/384 KiB/1024 точны, `settings.catalog`
+  отсутствует в коде (BLOCKED как записано).
+- Честные остатки (не имитировать закрытыми): A20 release signing
+  всё ещё `debug` (`build.gradle.kts:49`) — нужен release keystore
+  владельца вне репо + CI secrets, внешнее действие владельца;
+  A3 GOMEMLIMIT — только runbook замеров, лимиты не тронуты до
+  `dumpsys meminfo` + `GODEBUG=gctrace=1` с устройства (в коде shim
+  64 MiB по умолчанию, прямой путь 192 MiB — свести после замеров;
+  нормативные 128/48 MiB из §I.3 кодом не достигнуты); PR 4.4
+  (qjs + hooks.json) остаётся на стопе до Security Gate; PR 4.0
+  `AgentRole`/read-only `TaskTool` целиком не реализованы (Block 4
+  закрыл только 4.1 ArtifactStore/InternalUrlRouter и 4.2a/b срезы).
