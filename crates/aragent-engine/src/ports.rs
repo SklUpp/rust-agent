@@ -1282,7 +1282,11 @@ pub struct ToolRegistry {
 }
 
 impl ToolRegistry {
-	pub fn new(tools: Vec<Arc<dyn Tool>>) -> Self {
+	/// Builds a registry keyed by tool name: later duplicates are
+	/// dropped (first registration wins), so `by_name` is unambiguous.
+	pub fn new(mut tools: Vec<Arc<dyn Tool>>) -> Self {
+		let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+		tools.retain(|tool| seen.insert(tool.name().to_string()));
 		Self { tools }
 	}
 
@@ -3003,6 +3007,27 @@ mod tests {
 		assert_eq!(snapshot.entries[0].message.text, COMPACTION_SUMMARY_UNAVAILABLE);
 		assert_eq!(snapshot.seqs(), vec![2]);
 		assert_eq!(snapshot.entries[0].parent_seq, Some(1));
+	}
+
+	#[test]
+	fn registry_new_deduplicates_by_name_keep_first() {
+		use std::sync::Arc;
+
+		use crate::tools::{ReadTool, WriteTool};
+
+		let registry = ToolRegistry::new(vec![
+			Arc::new(ReadTool) as Arc<dyn Tool>,
+			Arc::new(ReadTool),
+			Arc::new(WriteTool),
+			Arc::new(ReadTool),
+		]);
+		let names: Vec<&str> = registry
+			.definitions()
+			.iter()
+			.map(|tool| tool.name.as_str())
+			.collect();
+		assert_eq!(names, ["read", "write"], "later duplicates dropped, order kept");
+		assert!(registry.by_name("read").is_some());
 	}
 
 	#[test]

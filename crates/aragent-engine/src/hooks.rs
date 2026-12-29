@@ -269,8 +269,18 @@ impl HookPipeline {
 		self.gates.push(gate);
 	}
 
+	/// Registers a stream rule by name: re-registering the same name
+	/// replaces the previous rule in place (order and `last_fired`
+	/// continuity preserved), so two rules never share one name.
 	pub fn add_stream_rule(&mut self, rule: StreamRule) {
-		self.stream_rules.push(rule);
+		match self
+			.stream_rules
+			.iter_mut()
+			.find(|existing| existing.name == rule.name)
+		{
+			Some(existing) => *existing = rule,
+			None => self.stream_rules.push(rule),
+		}
 	}
 
 	/// No observers, mutators, gates, or stream rules registered.
@@ -924,6 +934,45 @@ mod tests {
 		// `None` digest + no entries matches nothing (no `None`==`None`
 		// false positive against digest-less or digest-ful rules).
 		assert_eq!(pipeline.check_stream_rules("s1", "t6", None, &[]), Vec::<StreamRuleMatch>::new());
+	}
+
+	#[test]
+	fn stream_rule_same_name_replaces_and_keeps_last_fired() {
+		let mut pipeline = HookPipeline::new();
+		pipeline.add_stream_rule(StreamRule {
+			name:            "r".to_string(),
+			matcher_digest:  None,
+			matcher_entries: vec!["a".to_string()],
+			injection:       "first".to_string(),
+			repeat_gap:      None,
+		});
+		let hit = pipeline.check_stream_rules("s1", "t1", None, &["a".to_string()]);
+		assert_eq!(hit.len(), 1);
+		assert_eq!(hit[0].injection, "first");
+		// Re-registering the same name replaces in place: still one rule,
+		// new matcher/injection, and the fired state carries over.
+		pipeline.add_stream_rule(StreamRule {
+			name:            "r".to_string(),
+			matcher_digest:  None,
+			matcher_entries: vec!["b".to_string()],
+			injection:       "second".to_string(),
+			repeat_gap:      None,
+		});
+		assert_eq!(pipeline.stream_rules.len(), 1, "same-name registration replaces");
+		assert!(
+			pipeline
+				.check_stream_rules("s1", "t1", None, &["b".to_string()])
+				.is_empty()
+		);
+		assert!(
+			pipeline
+				.check_stream_rules("s1", "t1", None, &["a".to_string()])
+				.is_empty()
+		);
+		pipeline.reset_session("s1");
+		let hit = pipeline.check_stream_rules("s1", "t2", None, &["b".to_string()]);
+		assert_eq!(hit.len(), 1);
+		assert_eq!(hit[0].injection, "second", "replacement rule fires with new injection");
 	}
 
 	#[test]
