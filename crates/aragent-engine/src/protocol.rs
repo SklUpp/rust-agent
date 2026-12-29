@@ -236,10 +236,8 @@ pub struct SessionListResult {
 #[derive(Debug, Serialize)]
 pub struct SessionResult {
 	pub session: SessionSnapshot,
-	/// Attachment limits (Wave 3 W3-ATTACH): single source of truth for
-	/// UI-side validation, replacing mirrored Kotlin constants.
-	/// `#[serde(default)]` only drives the Kotlin DTO generator default
-	/// (absent-field decode tolerance); Rust never deserializes this.
+	/// Attachment limits (W3-ATTACH SSOT for UI validation).
+	/// `#[serde(default)]` drives only the Kotlin DTO generator default.
 	#[serde(default)]
 	pub limits:  SessionLimits,
 }

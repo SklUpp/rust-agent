@@ -52,9 +52,8 @@ enum KernelEvent {
 	/// Non-protocol line written to the protocol fd by a child. Surfaced as
 	/// cell output instead of being silently dropped.
 	Raw(String),
-	/// One protocol line exceeded `MAX_FRAME_BYTES` and was dropped by the
-	/// reader (Wave 0 G1). `approx_bytes` is the dropped line's total size
-	/// (retained prefix + drained tail). Emitted at most once per line.
+	/// Dropped >cap protocol line (G1); `approx_bytes` = retained +
+	/// drained bytes. Emitted at most once per line.
 	OversizedFrame {
 		approx_bytes: usize,
 	},
@@ -386,8 +385,7 @@ impl Kernel {
 					});
 				},
 				Some(KernelEvent::OversizedFrame { approx_bytes }) => {
-					// Wave 0 G1: name the drop in cell output; the cell
-					// itself still completes normally at its done frame.
+					// G1: name the drop; the cell still completes at done.
 					truncated = true;
 					if let Some(on_chunk) = options.on_chunk.as_mut() {
 						on_chunk(&format!(
@@ -736,8 +734,7 @@ async fn read_frames(stdout: tokio::process::ChildStdout, sender: mpsc::Sender<K
 	loop {
 		line.clear();
 		oversized = false;
-		// Total bytes of the current line (retained prefix + drained tail),
-		// reported once if the line is dropped as oversized (Wave 0 G1).
+		// Current line total (retained + drained) for the G1 drop event.
 		let mut line_total: usize = 0;
 		// Accumulate one line, chunk by chunk, never past the cap.
 		loop {
@@ -768,10 +765,7 @@ async fn read_frames(stdout: tokio::process::ChildStdout, sender: mpsc::Sender<K
 			}
 		}
 		if oversized || line.len() > MAX_FRAME_BYTES {
-			// Wave 0 G1: surface the drop exactly once per oversized line
-			// instead of discarding it silently, and release the retained
-			// cap-sized buffer so the reader does not hold ~8 MiB for the
-			// kernel's whole life.
+			// G1: surface the drop once; release the cap-sized buffer.
 			let approx_bytes = line_total.max(line.len());
 			line.clear();
 			line.shrink_to_fit();
@@ -888,9 +882,7 @@ while IFS= read -r line; do
   esac
 done"#;
 
-	/// Emits one >8 MiB single-line frame, then a valid stdout frame and
-	/// done (Wave 0 G1): the reader must drop only the giant line, surface
-	/// the drop once, and keep parsing subsequent frames.
+	/// Emits one >8 MiB line, then valid stdout + done (G1).
 	const FAKE_WIRE_OVERSIZED: &str = r#"trap '' INT
 while IFS= read -r line; do
   case "$line" in

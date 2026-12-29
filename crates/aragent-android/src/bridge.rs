@@ -165,12 +165,8 @@ impl EventQueue {
 			if state.queued_bytes.saturating_add(cost) > byte_limit {
 				return Admission::Full;
 			}
-			// Wave 1 G4: validate once at admission and retain the raw
-			// JSON, so the drain envelope embeds it verbatim instead of
-			// re-escaping every event string a second time in JNI.
-			// Engine-serialized events are valid by construction; an
-			// invalid payload is refused exactly like an oversized one
-			// (overflow drop + resync), never queued.
+			// G4: retained as RawValue so the envelope embeds it
+			// verbatim; invalid JSON is refused like an oversized event.
 			let raw = match RawValue::from_string(encoded) {
 				Ok(raw) => raw,
 				Err(_) => return Admission::Full,
@@ -345,10 +341,8 @@ pub(crate) fn ok_json() -> String {
 	serde_json::json!({"ok": true}).to_string()
 }
 
-/// Wave 3 W3-TESTS: the panic guard behind every JNI entry reply,
-/// extracted as a pure host-testable helper (no `Env` needed).
-/// A panicking `run` yields `panic_response` instead of unwinding
-/// across the JNI boundary.
+/// JNI reply panic guard (pure, host-tested): a panicking `run`
+/// yields `panic_response` instead of unwinding across JNI.
 pub(crate) fn panic_guarded_text(panic_response: String, run: impl FnOnce() -> String) -> String {
 	std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or(panic_response)
 }
@@ -369,17 +363,11 @@ fn overflow_marker(dropped: u64, durable_dropped: u64) -> String {
 /// `request()` calls also use.
 pub const MAX_EVENT_BATCH_PARCEL_BYTES: usize = 512 * 1024;
 
-/// Wave 1 G5 (owner gate): maximum plain UTF-16 bytes of one
-/// `request()` response string. Responses cross Binder whole, so an
-/// oversized reply would otherwise surface as a generic
-/// `TransactionTooLarge` loss in Kotlin; capping here converts it to a
-/// structured TooLarge error instead. 512 KiB keeps a concurrent
-/// 512 KiB drain batch inside the ~1 MiB shared buffer.
+/// Max plain UTF-16 bytes of one `request()` response (G5): oversized
+/// replies become a structured TooLarge error, not a Binder loss.
 pub(crate) const REQUEST_RESPONSE_CAP_BYTES: usize = 512 * 1024;
 
-/// Apply the G5 cap to an encoded `request()` response: pass through
-/// at/under the cap, replace oversized payloads with a structured
-/// TooLarge error (protocol error shape, method id preserved).
+/// At/under the G5 cap: unchanged. Over: structured TooLarge.
 fn cap_request_response(id: &str, encoded: String) -> String {
 	if plain_utf16_cost(&encoded) <= REQUEST_RESPONSE_CAP_BYTES {
 		return encoded;
@@ -421,10 +409,8 @@ fn parcel_cost(event: &str) -> usize {
 		.saturating_add(4)
 }
 
-/// Wave 1 G4: plain UTF-16 cost of an event already serialized as raw
-/// JSON. The drain envelope embeds each event verbatim (RawValue), so
-/// its Binder cost is the UTF-16 encoding of the raw text plus the
-/// separating comma — no second escape pass to double-count.
+/// Plain UTF-16 cost of a raw event (G4): envelope embeds verbatim,
+/// so no second escape pass exists to double-count.
 fn plain_utf16_cost(text: &str) -> usize {
 	text.encode_utf16().count().saturating_mul(2)
 }
@@ -433,20 +419,16 @@ fn batch_event_cost(event: &RawValue) -> usize {
 	plain_utf16_cost(event.get()).saturating_add(2)
 }
 
-/// Fixed headroom for the envelope skeleton (`{"events":[],"hasMore":false}`
-/// plus separators) charged once per batch under plain accounting.
+/// Per-batch envelope skeleton headroom under plain accounting.
 const ENVELOPE_RESERVE_BYTES: usize = 64;
 
-/// Wrap an internally serialized event (overflow markers) as raw JSON.
-/// The input is produced by `encode_event`/`json!` in this module, so
-/// validation cannot fail; the expect pins that invariant.
+/// Wrap an internally serialized event as raw JSON (input is
+/// `encode_event` output here, hence valid by construction).
 fn raw_event(encoded: String) -> Box<RawValue> {
 	RawValue::from_string(encoded).expect("internally serialized event is valid JSON")
 }
 
-/// Serialize one drain batch as the wire envelope. Events embed as raw
-/// JSON objects (Wave 1 G4: no re-escape of already-serialized strings,
-/// and the Kotlin side parses the envelope exactly once into objects).
+/// Drain-batch wire envelope: raw event objects, no re-escape (G4).
 pub(crate) fn event_batch_envelope_json(events: &[Box<RawValue>], has_more: bool) -> String {
 	serde_json::json!({ "events": events, "hasMore": has_more }).to_string()
 }
@@ -515,8 +497,7 @@ impl EventDrain {
 	/// `try_push` every queued event fits the production batch cap alone.
 	fn drain_batch(&mut self) -> EventBatch {
 		let mut events = Vec::new();
-		// Wave 1 G4: plain UTF-16 accounting (events embed raw), with a
-		// fixed envelope reserve charged once per batch.
+		// G4: plain UTF-16 batch accounting + envelope reserve.
 		let mut parcel_bytes = ENVELOPE_RESERVE_BYTES;
 		// Overflow marker: swap the drop counters exactly once per
 		// burst (drops landing after the swap form the next marker).
@@ -709,9 +690,7 @@ mod event_batch_tests {
 
 	#[test]
 	fn drain_envelope_events_are_raw_objects() {
-		// Wave 1 G4: events embed verbatim (no re-escape), and the
-		// envelope stays valid JSON whose objects decode to the
-		// original event values in a single parse.
+		// G4: events embed verbatim; one parse recovers the values.
 		let event = r#"{"type":"assistant.delta","data":"a\"b\\c\nd"}"#;
 		let mut drain = drain_with(vec![event.to_string()], MAX_EVENT_BATCH_PARCEL_BYTES);
 		let batch = drain.drain_batch();
@@ -733,9 +712,8 @@ mod event_batch_tests {
 
 	#[test]
 	fn plain_utf16_batch_accounting_admits_quote_heavy_events() {
-		// Wave 1 G4: batch admission uses plain UTF-16 of the raw texts,
-		// so quote-heavy events cost their real envelope bytes — under
-		// the old escape-aware accounting this pair would not fit.
+		// G4: plain accounting fits quote-heavy events the old
+		// escape-aware accounting would split.
 		let quote_heavy = format!("{{\"d\":\"{}\"}}", "\\\"".repeat(40));
 		let raw = raw_event(quote_heavy.clone());
 		let per_event = batch_event_cost(&raw);
@@ -1340,8 +1318,7 @@ impl Bridge {
 			},
 		};
 		let result = self.runtime.block_on(self.host.execute(&method, params));
-		// Wave 1 G5: structured TooLarge instead of a Binder-level loss
-		// for oversized replies (see REQUEST_RESPONSE_CAP_BYTES).
+		// G5: structured TooLarge for oversized replies.
 		cap_request_response(&id, encode_response(&id, result))
 	}
 

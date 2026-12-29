@@ -545,8 +545,7 @@ fn ceil_char_boundary(text: &str, mut index: usize) -> usize {
 	index
 }
 
-/// Wave 3 W3-TRUNC: local name over the shared engine primitive so
-/// existing call sites keep their shape.
+/// Local name over the shared engine primitive (W3-TRUNC).
 fn floor_char_boundary(text: &str, index: usize) -> usize {
 	aragent_engine::floor_char_boundary(text, index)
 }

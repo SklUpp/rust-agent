@@ -27,10 +27,7 @@ class RouterService : Service() {
     @Volatile
     private var loadError: String? = null
 
-    /**
-     * Stop seam for tests: production delegates to [RouterJni.stop].
-     * Wave 0 G3 keeps the invocation itself on the handler thread.
-     */
+    /** Stop seam for tests; production delegates to [RouterJni.stop]. */
     internal var routerStopper: () -> Int = { RouterJni.stop() }
 
     override fun onCreate() {
@@ -73,11 +70,8 @@ class RouterService : Service() {
 
     override fun onDestroy() {
         NativeLog.i("RouterService.onDestroy")
-        // Wave 0 A18 + G3: stop the Go router BEFORE quitting the handler
-        // thread (posting then quitting races the stop away and can orphan
-        // the Go process), but run the stop itself on the handler thread
-        // with a short latch — RouterJni.stop() must not block Main and
-        // may otherwise wait out its full native timeout.
+        // A18+G3: stop BEFORE quitSafely, on the handler thread with a
+        // short latch — RouterJni.stop() must not block Main.
         stopRouterBounded()
         if (::handlerThread.isInitialized) {
             handlerThread.quitSafely()
@@ -143,7 +137,7 @@ class RouterService : Service() {
     }
 
     private companion object {
-        /** Owner gate (Wave 0 G3): latch budget inside the 1.0–1.5 s band. */
+        /** G3 latch budget (owner band 1.0–1.5 s). */
         const val STOP_LATCH_TIMEOUT_MS = 1_250L
     }
 

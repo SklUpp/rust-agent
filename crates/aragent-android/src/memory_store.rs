@@ -454,9 +454,7 @@ impl MemoryStore {
 		let now = now_seconds();
 		values.insert(0, Value::Text(fts_query(&tokens)));
 		values.push(Value::Integer(now));
-		// Wave 3 W3-RECALL: SELECT + access-bump in ONE Immediate
-		// transaction — a failure mid-bump rolls every count back
-		// instead of leaving a partially bumped result set.
+		// W3-RECALL: SELECT + bump in one Immediate transaction.
 		let mut connection = self.lock();
 		let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
 		let sql = format!(
@@ -511,7 +509,7 @@ impl MemoryStore {
 			let mut line = format!("[{}] {}", record.id, record.body.replace('\n', " "));
 			// Char-boundary safe truncate (security review P2): a
 			// multi-byte body cut mid-character panicked every turn.
-			// Wave 3 W3-TRUNC: shared engine primitive.
+			// W3-TRUNC: shared engine primitive.
 			let budget = max_bytes.saturating_sub(out.len());
 			if line.len() > budget {
 				let cut = aragent_engine::floor_char_boundary(&line, budget);
@@ -1613,9 +1611,7 @@ mod tests {
 
 	#[test]
 	fn recall_bump_is_atomic_when_update_fails() {
-		// Wave 3 W3-RECALL: SELECT + bump run in one Immediate
-		// transaction, so an abort on the second record's UPDATE rolls
-		// back the first record's bump too (no partial counts).
+		// W3-RECALL: abort on record 2 must roll back record 1's bump.
 		let store = MemoryStore::open_in_memory().expect("memory store");
 		let first = store
 			.add(&input(Scope::User, None, "rocket launch window alpha"))

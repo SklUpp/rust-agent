@@ -335,12 +335,8 @@ const val MAX_PENDING_ATTACHMENTS = 4
 const val MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
 const val MAX_ATTACHMENT_NAME_CHARS = 255
 
-/**
- * Wave 3 W3-ATTACH: effective attachment limits. Defaults mirror the
- * engine constants; `session.open` replaces them from the snapshot's
- * `limits` block (single source of truth in `domain.rs`), clamped to
- * sane ranges so a malformed payload can never widen or zero them.
- */
+/** Effective attachment limits: engine-reported via `session.open`,
+ *  clamped; defaults mirror engine constants. */
 internal object AttachmentLimitState {
     @Volatile
     var maxAttachments: Int = MAX_PENDING_ATTACHMENTS
@@ -741,12 +737,7 @@ class AgentChatViewModel(
         }
     }
 
-    /**
-     * Wave 3 W3-ATTACH: adopt engine-reported attachment limits from
-     * the `session.open` result. Out-of-range or malformed values are
-     * ignored (previous effective/default values stay), so a corrupt
-     * payload can neither zero nor inflate the caps.
-     */
+    /** Adopt engine limits from `session.open`; bad values ignored. */
     private fun applyEngineAttachmentLimits(limits: JsonElement?) {
         val obj = limits as? JsonObject ?: return
         obj["maxAttachments"]?.jsonPrimitive?.intOrNull
@@ -829,9 +820,7 @@ class AgentChatViewModel(
                 model = restoredModel ?: it.model,
                 input = draftForOpen.first,
                 pendingAttachments = draftForOpen.second,
-                // Wave 2 W2-UI-LOCK: a restored snapshot can carry
-                // unbounded detailsJson; budget it once at load (the
-                // per-tool path budgets incrementally via upsertTool).
+                // W2-UI-LOCK: budget restored detailsJson once at load.
                 timeline = withDetailsRetentionBudget(replay.timeline, keepId = ""),
                 queuedPrompts = emptyList(),
                 approval = null,
@@ -1918,11 +1907,8 @@ class AgentChatViewModel(
                 val batchEpoch = rewindController.epoch
                 val batchSessionId = _state.value.sessionId
                 val drained = runtime.drainEvents()
-                // Wave 1 G4: envelope parsed exactly once on the runtime
-                // side into JsonObjects. A malformed envelope fails that
-                // parse wholesale and surfaces as drained.transportLost
-                // below (F2 resync path), so no per-event malformed
-                // durable detection remains — or is needed.
+                // G4: events arrive parsed (single envelope parse);
+                // malformed envelope surfaces as transportLost below.
                 val events = drained.events
                 // Block 1 F2: popped batch lost in transport (TooLarge/
                 // malformed envelope/AIDL failure) must resync, not

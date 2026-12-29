@@ -56,7 +56,7 @@ fn respond<'local>(
 ) -> JString<'local> {
 	unowned
 		.with_env(|env| -> JniResult<JString<'local>> {
-			// Wave 3 W3-TESTS: shared pure guard (host-tested in bridge.rs).
+			// Shared pure guard (host-tested in bridge.rs).
 			let text = crate::bridge::panic_guarded_text(panic_response, || run(env));
 			env.new_string(text)
 		})
@@ -173,8 +173,7 @@ pub extern "system" fn Java_dev_aragent_agent_AgentNative_nativeDrainEvents<'loc
 			return EMPTY_EVENT_BATCH_JSON.to_string();
 		};
 		let batch = bridge.events();
-		// Wave 1 G4: events embed as raw JSON objects — no re-escape of
-		// already-serialized event strings, and Kotlin parses once.
+		// G4: raw envelope, no re-escape.
 		event_batch_envelope_json(&batch.events, batch.has_more)
 	})
 }

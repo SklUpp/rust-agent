@@ -72,9 +72,7 @@ struct CellCollector {
 	inner: Mutex<Collected>,
 }
 
-/// Wave 0 G2: display outputs are bounded independently of the text
-/// cap — a fast `display()` loop with megabyte images must not grow
-/// host RSS without bound until the cell timeout fires.
+/// G2: displays are bounded independently of the text cap.
 const MAX_DISPLAY_OUTPUTS: usize = 32;
 const MAX_DISPLAY_BYTES: usize = 16 * 1024 * 1024;
 
@@ -84,13 +82,11 @@ struct Collected {
 	truncated:        bool,
 	displays:         Vec<EvalDisplayOutput>,
 	displays_bytes:   usize,
-	/// Non-Status outputs admitted under the count cap (Status pings
-	/// are always admitted and do not consume the budget).
+	/// Non-Status outputs admitted under the count cap.
 	budgeted_outputs: usize,
 }
 
-/// Retained-size cost of one display output for the G2 budget.
-/// Status events are control pings: zero cost, always admitted.
+/// Retained-size cost for the G2 budget; Status always admitted.
 fn display_cost(output: &EvalDisplayOutput) -> usize {
 	match output {
 		EvalDisplayOutput::Image { data, .. } => data.len(),
@@ -124,9 +120,7 @@ impl CellCollector {
 			.inner
 			.lock()
 			.unwrap_or_else(|poison| poison.into_inner());
-		// Wave 0 G2: bound count and retained bytes; Status pings are
-		// zero-cost and always admitted. Any rejection marks the cell
-		// truncated so the loss is visible in the outcome.
+		// G2: bound count/bytes; rejections mark truncated.
 		if matches!(output, EvalDisplayOutput::Status(_)) {
 			guard.displays.push(output);
 			return;
@@ -588,8 +582,7 @@ async fn execute_on(
 		exit_code,
 		timed_out: false,
 		cancelled: false,
-		// Wave 0 G1 review: a frame dropped by the kernel reader must
-		// surface in the structured outcome, not only in the note text.
+		// G1: reader drops surface here, not only in the note text.
 		truncated: collector.truncated() || result.truncated,
 		persistent,
 	})

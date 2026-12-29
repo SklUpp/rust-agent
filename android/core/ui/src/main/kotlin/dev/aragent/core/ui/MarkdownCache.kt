@@ -170,11 +170,8 @@ private fun stableBoundary(input: String, from: Int): Int {
 internal fun parseMarkdownBlocksCached(input: String): List<MarkdownBlock> {
     if (input.isEmpty()) return emptyList()
     markdownBlockCache.get(input)?.let { return it }
-    // Wave 2 W2-UI-LOCK: compute OUTSIDE markdownCacheLock. The caches
-    // synchronize per-method internally, and parsing is a pure function
-    // of the input, so concurrent misses may duplicate work but never
-    // corrupt state — while a long background parse no longer blocks a
-    // synchronous Main-thread parse of a different text behind the lock.
+    // W2-UI-LOCK: compute outside the lock (caches lock per-method;
+    // duplicate compute under race is harmless, blocking is not).
     val (blocks, cacheable) = computeMarkdownBlocks(input)
     synchronized(markdownCacheLock) {
         markdownBlockCache.get(input)?.let { return it }
@@ -185,8 +182,7 @@ internal fun parseMarkdownBlocksCached(input: String): List<MarkdownBlock> {
     return blocks
 }
 
-/** Computes blocks for [input] plus whether the full result may enter
- *  the exact-text cache (stable-prefix hits only cache complete parses). */
+/** Blocks for [input] + whether full result may enter exact-text cache. */
 private fun computeMarkdownBlocks(input: String): Pair<List<MarkdownBlock>, Boolean> {
     val stable = stablePrefixCache.find(input)
     val result = if (stable != null) {

@@ -75,10 +75,8 @@ def _json_default(o: Any) -> Any:
         return f"<unrepr {type(o).__name__}>"
 
 
-# Mirror of the host-side cap (MAX_FRAME_BYTES in kernel.rs, Wave 0 G1).
-# The host enforces it during the read and drops oversized lines with a
-# visible note; eliding here keeps a giant display/result frame from
-# being dropped at all.
+# Mirror of host MAX_FRAME_BYTES (kernel.rs): elide here so a giant
+# frame is shrunk instead of dropped whole by the host.
 _FRAME_BYTE_CAP = 8 * 1024 * 1024
 _ELIDE_STRING_LIMIT = 1024 * 1024
 

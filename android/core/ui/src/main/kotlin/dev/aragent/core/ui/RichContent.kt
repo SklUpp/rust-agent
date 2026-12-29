@@ -86,13 +86,9 @@ private fun rememberMarkdownBlocks(text: String): List<MarkdownBlock>? {
     val syncBlocks = remember(text) {
         if (text.length <= MAX_SYNC_MARKDOWN_CHARS) parseMarkdownBlocksCached(text) else null
     }
-    // Seed from the last produced blocks and never reset to null on
-    // growth of the SAME text (review F5): while the new parse runs,
-    // the previous rich blocks stay on screen — no plain-text flicker
-    // per streaming delta, no layout swap. Wave 2 W2-UI-LOCK: the seed
-    // is keyed by the exact text it was parsed from — a recycled row
-    // showing a DIFFERENT message must not inherit another text's
-    // blocks; only a grown successor (prefix extension) may reuse them.
+    // Seed blocks only from the exact text they were parsed from:
+    // grown-successor reuse avoids flicker; a different text (recycled
+    // row) falls back to plain instead of inheriting foreign blocks.
     var lastBlocks by remember { mutableStateOf<List<MarkdownBlock>?>(null) }
     var lastBlocksText by remember { mutableStateOf<String?>(null) }
     val inherited = lastBlocks?.takeIf { lastBlocksText != null && text.startsWith(lastBlocksText!!) }

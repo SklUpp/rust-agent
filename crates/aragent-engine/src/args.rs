@@ -267,9 +267,7 @@ pub(crate) fn command_timeout_notice(timeout: Option<Duration>) -> String {
 	}
 }
 
-/// Largest char boundary `<= max` (and `<= text.len()`): the shared
-/// floor for byte-budget truncation (Wave 3 W3-TRUNC). Total function:
-/// `max == 0` yields 0, `max >= len` yields `len`.
+/// Largest char boundary `<= max` (shared truncation floor, W3-TRUNC).
 pub fn floor_char_boundary(text: &str, max: usize) -> usize {
 	let mut end = max.min(text.len());
 	while end > 0 && !text.is_char_boundary(end) {

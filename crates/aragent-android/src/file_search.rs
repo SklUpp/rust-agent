@@ -62,10 +62,8 @@ const MAX_GREP_MATCHES: usize = 100;
 const MAX_GREP_MATCHES_PER_FILE: usize = 20;
 const MAX_GREP_OUTPUT_BYTES: usize = 32 * 1024;
 
-/// Truncation notice line appended to capped grep output. Wave 3
-/// W3-TRUNC+MARKER: the Kotlin card presentation matches this exact
-/// string (`GREP_OUTPUT_TRUNCATED_MARKER` in GrepWebPresentation.kt)
-/// to hide the host-only line — keep both sides in sync.
+/// Capped-grep truncation notice; Kotlin matches this exact string
+/// (`GREP_OUTPUT_TRUNCATED_MARKER`) — keep both sides in sync.
 pub(crate) const GREP_OUTPUT_TRUNCATED_MARKER: &str = "[grep output truncated]";
 const MAX_GREP_LINE_CHARS: usize = 200;
 /// Legacy grep context clamp (crates/pi-agent/src/tools/mod.rs:4415
@@ -347,9 +345,7 @@ impl WalkerFileSearch {
 				format!("Path not found: {}", sub_path.unwrap_or(".")),
 			));
 		}
-		// Wave 2 W2-A9: a zero bound yields no entries even when the
-		// base itself is a file (the fast path below returns exactly
-		// one), matching the walker's limit==0 semantics.
+		// W2-A9: limit 0 yields nothing even for a file base.
 		if limit == 0 {
 			return Ok(GlobOutput::default());
 		}

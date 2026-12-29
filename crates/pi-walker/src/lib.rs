@@ -1085,12 +1085,9 @@ impl WalkRequest {
 		run_file_candidate_parallel(self, &sink, &heartbeat)
 	}
 
-	/// Streaming bounded top-K ranked collection (Wave 2 W2-A9) for
-	/// files-only filters: candidates are offered to a worst-on-top heap
-	/// of capacity `limit` as the parallel walker delivers them, so
-	/// retained memory is O(limit) regardless of tree size. The walk
-	/// itself still visits every entry (exact mtime order requires all
-	/// candidates), and the entry cache is bypassed (backend Fresh).
+	/// Streaming bounded top-K ranked collection (W2-A9), files-only:
+	/// retention O(limit); walk still visits all (exact order), entry
+	/// cache bypassed (backend Fresh, scanned = delivered candidates).
 	fn collect_ranked_streaming<E, H>(
 		&self,
 		rank: WalkRank,
@@ -1180,13 +1177,9 @@ impl WalkRequest {
 		if matches!(rank, Some(WalkRank::MtimeDescPathAsc)) {
 			options.detail = WalkDetail::Full;
 		}
-		// Wave 2 W2-A9: files-only ranked collection streams through a
-		// bounded top-K heap instead of materializing the whole tree
-		// (peak retention O(limit), not O(tree)). Semantics preserved:
-		// same filter, same total order, same limited_entries accounting;
-		// documented divergences are stats-only (scanned counts delivered
-		// candidates; backend is Fresh because the sink path bypasses
-		// the entry cache).
+		// W2-A9: files-only ranked collection streams via bounded heap
+		// (retention O(limit)); divergences are stats-only (see
+		// collect_ranked_streaming).
 		if let (Some(rank), Some(limit)) = (rank, limit)
 			&& limit > 0
 			&& self.filter.kind == WalkFilterKind::Files
@@ -1852,9 +1845,8 @@ pub enum ParallelWalkControl {
 	Stop,
 }
 
-/// Worst-on-top heap entry for bounded ranked collection (W2-A9):
-/// Ord is inverted so the BinaryHeap maximum is the worst retained
-/// entry — the candidate a strictly better newcomer replaces.
+/// Worst-on-top heap entry (W2-A9): inverted Ord puts the worst
+/// retained entry at the BinaryHeap maximum.
 struct RankedHeapEntry {
 	entry:      CollectedEntry,
 	comparator: fn(&CollectedEntry, &CollectedEntry) -> Ordering,
@@ -5102,10 +5094,8 @@ mod tests {
 		);
 	}
 
-	// Wave 2 W2-TEST characterization for the bounded ranked selection
-	// (collect_with_rank_and_limit): pins limit==0, mtime-desc order with
-	// path tie-break, and limited_entries accounting before W2-A9
-	// replaces collect-then-partition with a bounded heap.
+	// W2-TEST characterization: limit==0, mtime order + tie-break,
+	// limited_entries accounting (both collection paths).
 	fn ranked_outcome(root: &Path, rank: WalkRank, limit: usize) -> (Vec<String>, usize, usize) {
 		let outcome = WalkRequest::from_options(root, test_options())
 			.filter(WalkFilter::files_only())
