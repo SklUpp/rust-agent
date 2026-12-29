@@ -1983,6 +1983,7 @@ mod tests {
 						mime:        "image/png".to_string(),
 						name:        None,
 						data_base64: encoded.into(),
+						staged_path: None,
 					}],
 				},
 			})
