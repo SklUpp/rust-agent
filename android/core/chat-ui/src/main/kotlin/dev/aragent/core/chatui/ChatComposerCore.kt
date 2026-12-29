@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
@@ -96,6 +97,11 @@ fun ChatComposerCore(
     thinkingLevels: List<String> = emptyList(),
     thinkingLevel: String? = null,
     onThinkingLevelChange: ((String?) -> Unit)? = null,
+    /** Slash-menu entries; the bar renders while the draft is a bare `/query`. */
+    slashCommands: List<ChatSlashCommand> = emptyList(),
+    onSlashCommand: ((ChatSlashCommand) -> Unit)? = null,
+    /** Pre-filtered `@` file suggestions for the trailing `@token`. */
+    fileSuggestions: List<String> = emptyList(),
 ) {
     val canSend = enabled && sendEnabled && (draft.isNotBlank() || hasAttachments)
     val cancellingDescription = stringResource(R.string.cancelling_turn)
@@ -134,6 +140,28 @@ fun ChatComposerCore(
     ) {
         Column {
             attachmentStrip()
+            val slashQ = slashQuery(draft)
+            if (slashQ != null && onSlashCommand != null) {
+                val matches = slashCommands
+                    .filter { it.name.startsWith(slashQ, ignoreCase = true) }
+                    .take(MAX_SLASH_SUGGESTIONS)
+                if (matches.isNotEmpty()) {
+                    SlashAutocompleteBar(
+                        suggestions = matches,
+                        onSelect = { command ->
+                            onSlashCommand(command)
+                            onDraftChange("")
+                        },
+                    )
+                }
+            }
+            val atTok = atToken(draft)
+            if (atTok != null && fileSuggestions.isNotEmpty()) {
+                AtFileAutocompleteBar(
+                    suggestions = fileSuggestions,
+                    onSelect = { path -> onDraftChange(replaceAtToken(draft, atTok.first, path)) },
+                )
+            }
             if (queuedPrompts.isNotEmpty()) {
                 Column(
                     modifier = Modifier
@@ -333,6 +361,104 @@ fun ChatComposerCore(
                             },
                     )
                 )
+            }
+        }
+    }
+}
+
+/** Max slash-menu rows shown above the editor. */
+private const val MAX_SLASH_SUGGESTIONS = 5
+
+/** Trailing `@token` query for slash detection: the whole draft is
+ *  `/query` (no spaces/newlines); returns the query without `/`. */
+fun slashQuery(draft: String): String? =
+    if (draft.startsWith("/") && draft.none { it.isWhitespace() }) draft.substring(1) else null
+
+/** Trailing `@token` in [draft]: `(atIndex, token)` when the last `@`
+ *  starts a whitespace-free tail token at a word boundary. */
+fun atToken(draft: String): Pair<Int, String>? {
+    val at = draft.lastIndexOf('@')
+    val token = if (at >= 0) draft.substring(at + 1) else ""
+    val boundary = at == 0 || (at > 0 && draft[at - 1].isWhitespace())
+    return if (at >= 0 && boundary && token.none { it.isWhitespace() }) at to token else null
+}
+
+/** Replaces the `@token` at [atIndex] with `@path ` (trailing space). */
+fun replaceAtToken(draft: String, atIndex: Int, path: String): String =
+    draft.substring(0, atIndex) + "@" + path + " "
+
+/** Slash-menu rows above the editor (max 5 matches). */
+@Composable
+private fun SlashAutocompleteBar(
+    suggestions: List<ChatSlashCommand>,
+    onSelect: (ChatSlashCommand) -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 4.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+            suggestions.forEach { command ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelect(command) }
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "/${command.name.removePrefix("/")}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                    )
+                    if (command.description.isNotBlank()) {
+                        Text(
+                            text = command.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** `@`-file suggestion rows above the editor. */
+@Composable
+private fun AtFileAutocompleteBar(
+    suggestions: List<String>,
+    onSelect: (String) -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 4.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+            suggestions.forEach { path ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelect(path) }
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = "@$path",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

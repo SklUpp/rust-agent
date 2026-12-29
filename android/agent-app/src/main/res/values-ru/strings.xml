@@ -58,6 +58,9 @@
     <string name="menu_refresh_models">Обновить модели</string>
     <string name="connecting_content_description">Подключение к роутеру и серверу</string>
     <string name="connecting_text">Подключение к роутеру и серверу…</string>
+    <string name="slash_new_description">Начать новую сессию</string>
+    <string name="slash_model_description">Выбрать или показать активную модель</string>
+    <string name="slash_thinking_description">Сменить уровень мышления</string>
     <string name="connection_lost_title">Соединение потеряно</string>
     <string name="server_unreachable">Сервер недоступен</string>
     <string name="assistant_responding">Ассистент отвечает</string>

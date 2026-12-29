@@ -107,6 +107,7 @@ import dev.aragent.core.chatui.ChevronGlyph
 import dev.aragent.core.chatui.ChatComposerCore
 import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatModelOption
+import dev.aragent.core.chatui.ChatSlashCommand
 import dev.aragent.core.chatui.effectiveThinkingLevels
 import dev.aragent.core.chatui.ChatStatusBar
 import dev.aragent.core.chatui.ChatTimelineItem
@@ -1522,6 +1523,30 @@ private fun ChatContent(
             thinkingLevels = currentModelOption?.effectiveThinkingLevels() ?: emptyList(),
             thinkingLevel = state.thinkingLevel,
             onThinkingLevelChange = viewModel::selectThinkingLevel,
+            slashCommands = listOf(
+                ChatSlashCommand("new", stringResource(R.string.slash_new_description)),
+                ChatSlashCommand("model", stringResource(R.string.slash_model_description)),
+                ChatSlashCommand(
+                    "thinking",
+                    stringResource(R.string.slash_thinking_description),
+                ),
+            ),
+            onSlashCommand = { command ->
+                when (command.name) {
+                    "new" -> viewModel.newSession()
+                    "model" -> modelPickerOpen = true
+                    "thinking" -> {
+                        val levels = currentModelOption?.effectiveThinkingLevels().orEmpty()
+                        if (levels.isNotEmpty()) {
+                            val next = levels[
+                                (levels.indexOf(state.thinkingLevel) + 1).mod(levels.size)
+                            ]
+                            viewModel.selectThinkingLevel(next)
+                        }
+                    }
+                }
+            },
+            fileSuggestions = state.fileSuggestions,
             attachmentStrip = {
                 PendingAttachmentStrip(
                     attachments = state.pendingAttachments,

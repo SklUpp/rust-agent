@@ -10,6 +10,7 @@ import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatAttachment
 import dev.aragent.core.chatui.ChatModelCost
 import dev.aragent.core.chatui.ChatModelOption
+import dev.aragent.core.chatui.atToken
 import dev.aragent.core.chatui.effectiveThinkingLevels
 import dev.aragent.core.chatui.ChatStatusKind
 import dev.aragent.core.chatui.ChatTimelineItem
@@ -263,6 +264,8 @@ data class AgentChatUiState(
     /** Selected thinking effort for the next prompt; null = unset
      *  (send path falls back to the model's first effective level). */
     val thinkingLevel: String? = null,
+    /** `@` autocomplete suggestions for the current draft token. */
+    val fileSuggestions: List<String> = emptyList(),
     val modelsLoading: Boolean = false,
     val timeline: List<ChatTimelineItem> = emptyList(),
     val input: String = "",
@@ -595,6 +598,34 @@ class AgentChatViewModel(
 
     fun updateInput(text: String) {
         _state.update { it.copy(input = text) }
+        refreshFileSuggestions(text)
+    }
+
+    private val fileIndex = WorkspaceFileIndex()
+    private var fileSuggestionJob: Job? = null
+
+    /** Recomputes `@` suggestions for the trailing token of [text]
+     *  off the main thread; clears them when no token is present. */
+    private fun refreshFileSuggestions(text: String) {
+        val token = atToken(text)
+        if (token == null) {
+            if (_state.value.fileSuggestions.isNotEmpty()) {
+                _state.update { it.copy(fileSuggestions = emptyList()) }
+            }
+            return
+        }
+        val root = _state.value.sessionInfo.workspace
+        if (root.isBlank()) return
+        fileSuggestionJob?.cancel()
+        fileSuggestionJob = viewModelScope.launch {
+            val suggestions = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                fileIndex.suggestions(root, token.second)
+            }
+            // Drop stale results when the draft moved on meanwhile.
+            if (atToken(_state.value.input) == token) {
+                _state.update { it.copy(fileSuggestions = suggestions) }
+            }
+        }
     }
 
     /** Stage one picked image (bytes already read by the caller on IO).

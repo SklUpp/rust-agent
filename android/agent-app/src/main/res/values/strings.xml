@@ -62,6 +62,9 @@
 
     <string name="connecting_content_description">Connecting to router and server</string>
     <string name="connecting_text">Connecting to router and server…</string>
+    <string name="slash_new_description">Start a new session</string>
+    <string name="slash_model_description">Select or show the active model</string>
+    <string name="slash_thinking_description">Cycle the thinking level</string>
 
     <string name="connection_lost_title">Connection lost</string>
     <string name="server_unreachable">Server unreachable</string>

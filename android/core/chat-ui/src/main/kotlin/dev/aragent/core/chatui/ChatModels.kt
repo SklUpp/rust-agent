@@ -122,6 +122,12 @@ data class ChatModelOption(
         get() = inputModalities.any { it.equals("image", ignoreCase = true) }
 }
 
+/** One slash-menu entry offered by the composer (name without `/`). */
+data class ChatSlashCommand(
+    val name: String,
+    val description: String = "",
+)
+
 /** Fallback ladder for reasoning-capable models without declared levels. */
 val DEFAULT_THINKING_LEVELS: List<String> = listOf("none", "low", "medium", "high")
 
