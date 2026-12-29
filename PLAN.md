@@ -478,3 +478,101 @@ read-only `Reviewer` (ship/fix-first) + лёгкие Termux-гейты; тяжё
 Блоки A–E, Дополнение 1 (Этапы 1–5), Дополнение 2 (ATT-19) и Дополнение 3
 Фазы 0–1 (ATT-20) приземлены; гейт CI и фаза 2 (E.3) — в процессе; фаза 3 —
 по согласованию. Реестр по коммитам и остатки: `docs/status/plan-execution-state.md`.
+
+## Дополнение 4: развитие по волнам (ATT-21, 2026-12-30)
+
+База записи — `71362dd6`; фактически исполняется поверх `3c96eb2e`
+(thought_signature-фикс + консолидация доков запушены, CI идёт).
+Инварианты — как в Дополнениях 1–3 + запрет TUI-крейтов
+(`ratatui`/`crossterm`) и GPL/MPL-кода (Zed, nucleo, CodeSide).
+Один подпункт = один коммит + Reviewer + Termux-гейты; тяжёлый CI —
+после каждой волны. Пуш — только после зелёного гейта текущей волны.
+
+### Волна 1 — бюджеты, контекст, восстановление
+
+- **1.1** `feat(subagents): configurable soft step budget with hard
+  multiplier and wrap-up`: `SubagentConfig` в `EngineConfig`
+  (`max_spawn_depth=2`, `explorer_soft_steps=25`, `reviewer_soft_steps=35`,
+  `hard_step_multiplier=1.5` clamp ≥1.0, `max_concurrent`,
+  `semaphore_policy`); спавнер: `soft_cap = role.min(parent_cap)`,
+  `hard_cap = ceil(soft_cap * multiplier).min(parent_cap)`; ephemeral
+  wrap-up reminder в хвост `request.messages` на `step >= soft_cap`;
+  hard-stop в salvage на `step >= hard_cap`; CLI-флаги
+  `--max-spawn-depth/--explorer-steps/--reviewer-steps/--subagent-hard-multiplier`;
+  тесты ScriptedModel (soft 100%, hard salvage на 1.5×, override).
+- **1.2** `feat(compaction): add ModelInfo.input_limit, reserve math, and
+  manual session.compact RPC`: `input_limit: Option<u64>` в `ModelInfo`
+  (+парсинг в router при раздельном input/output); порог
+  `usable = input_limit - min(20_000, max_output)`,
+  `min(percent_trigger, usable_trigger)` в инварианте input+cache_read
+  (атрибуция opencode `overflow.ts`, MIT); RPC `session.compact`
+  single-flight + CLI `--compact`; тесты.
+- **1.3** `feat(compaction): KV-safe pre-pass collapse of superseded tool
+  results inside compact_history`: projection-only
+  `collapse_superseded_for_summary` строго внутри `compact_history`;
+  superseded read-выводы → маркер; хвост/todo/skill не трогать; журнал
+  не мутировать (fold parity); атрибуция omp-ts `pruning.ts` (MIT); тесты.
+- **1.4** `feat(engine): classify EmptyCompletion kinds and wire capped
+  exact-cycle recovery`: `EmptyCompletionKind::{NoContent, WhitespaceOnly,
+  ThinkingOnly, EmptyBlocks}` (порт omp2-src `empty.rs`, MIT); причина в
+  `finish_failed_pending` + логи, лимит 3 повтора; подключить
+  `observe_exact_cycle`/`finish_exact_cycle` capped ≤2 (TTSR выше,
+  user-cancel не перехватывать); тесты на 4 вида + кап + cancel.
+
+### Волна 2 — безопасность, Edit/AST, CLI
+
+- **2.1** `refactor(security): unify secret shape scanner in engine and
+  redact on session export`: единый `engine/secrets.rs` (0 std::fs;
+  паттерны memory_store/log + ~20 форм: PEM, `://user:pass@`, Slack/Discord
+  webhooks, GCP SA `private_key`; атрибуция gitleaks subset, MIT);
+  перевести router/memory_store/log; редакция строго на export-пути
+  (JSONL verbatim); тесты.
+- **2.2** `feat(edit): warn-only omission placeholder detector for write
+  and edit`: компактный детектор (`// ... rest of ...` и т.п.), только
+  code-расширения; warn в `warnings` write (перезапись)/edit; FP-тесты
+  (строки, комментарии, markdown); атрибуция THIRD-PARTY при порте.
+- **2.3** `feat(ast,find): improve outline signature fidelity via map_code
+  and clean-room fuzzy path scorer`: имена из `map_code` при сохранении
+  точных диапазонов outline; `score_path` — clean-room subsequence с
+  бонусами границ слов/camelCase (без nucleo/MPL); unit-тесты.
+- **2.4** `feat(cli): add --format json, --continue, session list, approval
+  diff-preview, and TTY AskPort`: JSONL через `protocol::encode_event`;
+  `--continue`; `--resume` без аргумента = таблица сессий (без TUI);
+  diff-превью апрувов (кап ~120 строк, через `redact_secrets`);
+  `StdinAskPort` при TTY (non-TTY — Unavailable); пустой `--api-key`
+  на loopback разрешён.
+
+### Волна 3 — Approval Scope, feedback, origin
+
+- **3.1** `feat(approval): add always-scope preview, reject-with-feedback,
+  origin, and approval tiers`: `ApprovalPrompt { always_patterns,
+  origin, tier Routine|ActionRequired }`;
+  `ApprovalDecision::{Allow, AllowAlways{patterns}, Deny,
+  DenyWithFeedback{reason}, Cancelled}`; in-memory кэш AllowAlways
+  (не обходит Deny/protected_write); причина DenyWithFeedback — в
+  ToolResult; UI/CLI: превью скоупа, ввод причины, бейдж origin,
+  различие tier; AskCoordinator: Dismiss/Esc — текущий запрос, Stop —
+  вся очередь (+тесты); атрибуции opencode permission.tsx (MIT),
+  codex approval_overlay.rs (Apache-2.0).
+
+### Волна 4 — Subagent drill-in
+
+- **4.1** `feat(subagents): persist child sessions with parent_session_id
+  for full drill-in`: поле в `SessionHeader`; дочерние сессии в основной
+  SessionLog; `session.list`/search скрывают child по умолчанию,
+  `session.open`/cancel/steer по id разрешены; каскадный delete;
+  `child_session_id` в details task-событий; тесты.
+- **4.2** `feat(ui): full subagent drill-in screen reusing main chat
+  interface and logic`: группировка по `child_session_id` в карточке
+  task; стек сессий в ViewModel с полным ChatContent (live, Stop,
+  steer); плашка «← Родитель · Explorer [shortId]»; unit-тесты стека.
+
+### Волна 5 — UI-полировка и E.3
+
+- **5.1** `feat(ui): manual compaction UX, 3-way rewind with compare diff,
+  and collapsed exec preview`: кнопка компактизации (≥85% ctx,
+  single-flight, «было N → стало M»); rewind 3-way (чат/файлы/оба) с
+  diff-превью; collapsed exec preview head+tail; тап по folded approval
+  скроллит к карточке по call_id.
+- **5.2** Контрольный прогон E.3 на отдельной ветке: `--format json`,
+  `--continue`, Reviewer-субагент, зелёный CI ветки.
