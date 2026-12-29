@@ -631,8 +631,16 @@ private fun ChatContent(
             }
         }
     }
-    val turnRows = remember(state.timeline, state.running, state.turnSummaries) {
-        buildTimelineRows(state.timeline, state.running, state.turnSummaries)
+    val turns = remember(state.timeline, state.running, state.turnSummaries) {
+        buildTurns(state.timeline, state.running, state.turnSummaries)
+    }
+    val turnRows = remember(turns, state.running) {
+        buildTimelineRows(turns, state.running)
+    }
+    // Turn boundary: every turn after the first opens with its user
+    // bubble, so those row keys get the larger top gap.
+    val turnStartRowKeys = remember(turns) {
+        turns.drop(1).mapNotNull { it.userMessage?.id }.toSet()
     }
     // Digest expansion hoisted here (flat rows): collapsed by
     // default, per session. [expandedDigestKeys] holds turnKeys
@@ -1196,6 +1204,8 @@ private fun ChatContent(
                                 },
                             )
                         }
+                        row is TimelineRow.Entry && row.key in turnStartRowKeys ->
+                            Modifier.padding(top = LocalAragentSpacingTokens.current.md)
                         else -> Modifier.padding(top = LocalAragentSpacingTokens.current.xs)
                     }
                     Box(modifier = rowModifier) {

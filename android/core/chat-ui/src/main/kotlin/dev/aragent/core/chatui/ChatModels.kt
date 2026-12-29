@@ -25,6 +25,9 @@ data class ChatMessage(
     /** Model that produced this message (assistant only); null on legacy rows without event model. */
     val model: String? = null,
     val attachments: List<ChatAttachment> = emptyList(),
+    /** Engine step ordinal inside the turn (1-based model request;
+     *  0 = legacy row without a step ordinal). */
+    val stepIndex: Int = 0,
 )
 
 /** One prompt attachment on a user bubble (`kind`: "image" renders a
@@ -81,9 +84,14 @@ data class ToolRun(
     val argsPreview: String = "",
     /** Engine-measured duration (`duration_ms` on the wire); null when
      *  the engine did not report one for this call. Authoritative over
-     *  the [startedAt]/[finishedAt] span when present. Kept last so
-     *  existing positional constructions are unaffected. */
+     *  the [startedAt]/[finishedAt] span when present. */
     val durationMs: Long? = null,
+    /** Turn that produced this call; empty on live rows whose wire
+     *  event carries no turn id. */
+    val turnId: String = "",
+    /** Engine step ordinal inside the turn (1-based model request;
+     *  0 = legacy row without a step ordinal). */
+    val stepIndex: Int = 0,
 )
 
 /** Upstream-declared cost rates for one token class, as sent (units are
@@ -249,4 +257,27 @@ sealed interface ChatTimelineItem {
     ) : ChatTimelineItem {
         override val key: String get() = "bash-$id"
     }
+}
+
+/** One turn of the chat feed: the user prompt, its ordered steps, and
+ *  the settled footer summary (null while the turn is active or has no
+ *  summary). Turn boundaries follow per-user-message segmentation. */
+@Immutable
+data class Turn(
+    val turnId: String,
+    val userMessage: ChatMessage? = null,
+    val steps: List<Step> = emptyList(),
+    val summary: ChatTurnSummary? = null,
+)
+
+/** One model request inside a [Turn]: [index] is the engine
+ *  `step_index` (1-based; 0 = legacy/unknown) and [items] are the
+ *  timeline entries belonging to it. [key] = `turnId#stepIndex`. */
+@Immutable
+data class Step(
+    val index: Int,
+    val items: List<ChatTimelineItem> = emptyList(),
+    val turnId: String = "",
+) {
+    val key: String get() = "$turnId#$index"
 }

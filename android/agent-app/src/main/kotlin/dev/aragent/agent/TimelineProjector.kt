@@ -5,7 +5,9 @@ import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ChatTurnOutcome
 import dev.aragent.core.chatui.ChatTurnSummary
+import dev.aragent.core.chatui.Step
 import dev.aragent.core.chatui.ToolRun
+import dev.aragent.core.chatui.Turn
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -287,8 +289,10 @@ internal fun toolArgsSummary(args: String, fallback: String): String {
     }
 }
 
-/** Maps one engine snapshot `tool` row; null when `call_id` is blank. */
-internal fun snapshotToolRun(item: TimelineItem.Tool): ToolRun? {
+/** Maps one engine snapshot `tool` row; null when `call_id` is blank.
+ *  [stepIndex] is threaded from the snapshot row once the generated DTO
+ *  carries `step_index` (absent at this base, so callers default to 0). */
+internal fun snapshotToolRun(item: TimelineItem.Tool, stepIndex: Int = 0): ToolRun? {
     val callId = item.callId.takeIf { it.isNotBlank() } ?: return null
     val name = item.name.takeIf { it.isNotBlank() } ?: "tool"
     val args = if (item.arguments is kotlinx.serialization.json.JsonNull) {
@@ -303,6 +307,7 @@ internal fun snapshotToolRun(item: TimelineItem.Tool): ToolRun? {
             name = name,
             args = args,
             argsSummary = toolArgsSummary(args, name),
+            turnId = item.turnId,
             output = toolResultText(item.ok, item.content, item.error),
             running = false,
             isError = !item.ok,
@@ -322,6 +327,7 @@ internal fun snapshotToolRun(item: TimelineItem.Tool): ToolRun? {
             editContextAfter = item.editContextAfter.orEmpty(),
             detailsJson = item.details?.takeIf { it !is JsonNull }?.toString().orEmpty(),
             errorCode = item.error?.code?.name.orEmpty(),
+            stepIndex = stepIndex,
         )
     } else {
         ToolRun(
@@ -329,6 +335,7 @@ internal fun snapshotToolRun(item: TimelineItem.Tool): ToolRun? {
             name = name,
             args = args,
             argsSummary = toolArgsSummary(args, name),
+            turnId = item.turnId,
             // Unfinished snapshot row: no invented
             // "interrupted: <callId>" output text.
             // finishedAt = call ts keeps span
@@ -343,6 +350,7 @@ internal fun snapshotToolRun(item: TimelineItem.Tool): ToolRun? {
             finishedAt = ts,
             durationMs = item.durationMs,
             errorCode = "Cancelled",
+            stepIndex = stepIndex,
         )
     }
 }
@@ -364,6 +372,8 @@ internal fun orphanToolResultRun(
     ts: Long?,
     fallbackTs: Long,
     durationMs: Long? = null,
+    stepIndex: Int = 0,
+    turnId: String = "",
 ): ToolRun {
     val name = knownName?.takeIf { it.isNotBlank() } ?: "tool"
     val finishedAt = ts ?: fallbackTs
@@ -385,6 +395,8 @@ internal fun orphanToolResultRun(
         editContextAfter = editContextAfter,
         detailsJson = detailsJson,
         errorCode = errorCode,
+        turnId = turnId,
+        stepIndex = stepIndex,
     )
 }
 
@@ -539,23 +551,33 @@ internal fun toolRunIndices(entries: List<ChatTimelineItem>): List<List<Int>> {
     return runs
 }
 
+/** Step ordinal carried by one projected entry (0 = legacy/synthetic). */
+private fun ChatTimelineItem.stepIndexOf(): Int = when (this) {
+    is ChatTimelineItem.Message -> message.stepIndex
+    is ChatTimelineItem.Tool -> tool.stepIndex
+    is ChatTimelineItem.BashResult -> 0
+}
+
 /**
  * Merges consecutive thinking-only assistant messages into one entry whose
  * [ChatMessage.thinking] joins the parts with a blank line; the parts list
  * is preserved per segment for per-part rendering (stripes). Non-thinking
  * entries keep their own single thinking part (if any) on their segment.
+ * Thinking never merges across a step boundary; entries without a step
+ * ordinal (0, synthetic/legacy) attach to the current step and never break it.
  */
 internal fun mergeConsecutiveThinking(entries: List<ChatTimelineItem>): List<ThinkingSegment> {
     val out = ArrayList<ThinkingSegment>(entries.size)
-    // Thinking-only entries merge into ONE segment per text-delimited
-    // phase: tool entries do not break the merge (a tool-heavy turn
-    // otherwise spawns a thinking block per step). The merged segment
-    // stays at the first thinking entry's position and keeps growing
-    // in place as later thinking-only entries arrive. Assistant or
-    // user text breaks the phase (reasoning after an answer is a new
-    // phase with its own block).
+    // Thinking-only entries merge into ONE segment per text-delimited,
+    // step-delimited phase: tool entries within the same step do not break
+    // the merge. The merged segment stays at the first thinking entry's
+    // position and keeps growing in place as later thinking-only entries
+    // arrive. Assistant or user text breaks the phase (reasoning after an
+    // answer is a new phase with its own block).
     val pendingMessages = ArrayList<ChatMessage>()
     var pendingIndex = -1
+    var pendingStep = 0
+    var currentStep = 0
     // The merged segment is materialized ONCE per phase (at the
     // phase break or the end): rebuilding the joined
     // thinking/parts/totals on every append was O(phase^2) per
@@ -569,24 +591,33 @@ internal fun mergeConsecutiveThinking(entries: List<ChatTimelineItem>): List<Thi
             ChatTimelineItem.Message(mergeThinkingMessages(pendingMessages)),
             pendingMessages.map { it.thinking },
         )
+        pendingMessages.clear()
+        pendingIndex = -1
+        pendingStep = 0
     }
-    fun addThinking(message: ChatMessage) {
+    fun addThinking(message: ChatMessage, step: Int) {
         if (pendingIndex < 0) {
             pendingIndex = out.size
+            pendingStep = step
             out += ThinkingSegment(ChatTimelineItem.Message(message), listOf(message.thinking))
         }
         pendingMessages += message
     }
     for (entry in entries) {
+        val ownStep = entry.stepIndexOf()
+        if (ownStep > 0) currentStep = ownStep
+        val effectiveStep = if (ownStep > 0) ownStep else currentStep
         when {
-            entry.isThinkingOnlyEntry() -> addThinking((entry as ChatTimelineItem.Message).message)
+            entry.isThinkingOnlyEntry() -> {
+                if (pendingIndex >= 0 && pendingStep != effectiveStep) flushThinkingSegment()
+                addThinking((entry as ChatTimelineItem.Message).message, effectiveStep)
+            }
             entry is ChatTimelineItem.Tool -> {
+                if (pendingIndex >= 0 && pendingStep != effectiveStep) flushThinkingSegment()
                 out += ThinkingSegment(entry, emptyList())
             }
             else -> {
                 flushThinkingSegment()
-                pendingMessages.clear()
-                pendingIndex = -1
                 val thinking = (entry as? ChatTimelineItem.Message)?.message?.thinking
                 out += ThinkingSegment(entry, if (!thinking.isNullOrBlank()) listOf(thinking) else emptyList())
             }
@@ -637,29 +668,19 @@ private fun mergeThinkingMessages(messages: List<ChatMessage>): ChatMessage {
         turnId = messages.firstOrNull { it.turnId.isNotBlank() }?.turnId.orEmpty(),
         model = messages.firstNotNullOfOrNull { it.model?.takeIf { model -> model.isNotBlank() } },
         attachments = messages.flatMap { it.attachments },
+        stepIndex = messages.firstOrNull { it.stepIndex > 0 }?.stepIndex ?: first.stepIndex,
     )
 }
 
-/**
- * Splits a flat timeline into turns beginning at each user message. A turn's
- * metadata footer is emitted after its last entry once the turn is inactive.
- * Leading non-user entries share a leading turn so replayed/legacy timelines
- * still show their metadata.
- */
-internal fun buildTimelineRows(
-    timeline: List<ChatTimelineItem>,
-    running: Boolean,
-    summaries: List<UiTurnSummary> = emptyList(),
-): List<TimelineRow> {
+/** Splits a flat timeline into per-user-message turn segments. An
+ *  absorbed steer journals its user.message into the running turn (same
+ *  turnId): it continues the segment instead of splitting a new footer.
+ *  Blank ids (legacy/optimistic) split as before. Leading non-user
+ *  entries share a leading turn so replayed/legacy timelines still show
+ *  their metadata. */
+private fun splitTimelineTurns(timeline: List<ChatTimelineItem>): List<List<ChatTimelineItem>> {
     if (timeline.isEmpty()) return emptyList()
-    // First summary per turn id wins (mirrors the former
-    // firstOrNull lookup); the map keeps per-turn lookup O(1)
-    // instead of rescanning summaries for every turn.
-    val summaryByTurnId = HashMap<String, UiTurnSummary>(summaries.size)
-    for (summary in summaries) {
-        if (summary.turnId !in summaryByTurnId) summaryByTurnId[summary.turnId] = summary
-    }
-    val turns = ArrayList<MutableList<ChatTimelineItem>>()
+    val turns = ArrayList<List<ChatTimelineItem>>()
     var current = ArrayList<ChatTimelineItem>()
     for (entry in timeline) {
         val startsTurn = entry is ChatTimelineItem.Message && entry.message.role == "user"
@@ -668,10 +689,6 @@ internal fun buildTimelineRows(
                 it is ChatTimelineItem.Message && it.message.role == "user"
             }?.let { (it as ChatTimelineItem.Message).message.turnId }.orEmpty()
             val entryTurnId = (entry as? ChatTimelineItem.Message)?.message?.turnId.orEmpty()
-            // An absorbed steer journals its user.message into the running
-            // turn (same turnId): it continues the segment instead of
-            // splitting a new footer. Blank ids (legacy/optimistic) split
-            // as before.
             if (
                 segmentTurnId.isBlank() ||
                 entryTurnId.isBlank() ||
@@ -684,68 +701,181 @@ internal fun buildTimelineRows(
         current += entry
     }
     if (current.isNotEmpty()) turns += current
-    val rows = ArrayList<TimelineRow>(timeline.size + turns.size)
-    turns.forEachIndexed { index, originalTurn ->
-        val active = running && index == turns.lastIndex
+    return turns
+}
+
+/**
+ * Splits a flat timeline into [Turn] objects beginning at each user
+ * message. A turn's metadata footer summary is populated after its last
+ * entry once the turn is inactive. Each turn's [Step]s group entries
+ * strictly by `stepIndex`; entries without an ordinal (0, synthetic or
+ * legacy) attach to the current step and never break it. Leading
+ * non-user entries share a leading turn so replayed/legacy timelines
+ * still show their metadata.
+ */
+internal fun buildTurns(
+    timeline: List<ChatTimelineItem>,
+    running: Boolean,
+    summaries: List<UiTurnSummary> = emptyList(),
+): List<Turn> {
+    val segments = splitTimelineTurns(timeline)
+    if (segments.isEmpty()) return emptyList()
+    // First summary per turn id wins (mirrors the former
+    // firstOrNull lookup); the map keeps per-turn lookup O(1)
+    // instead of rescanning summaries for every turn.
+    val summaryByTurnId = HashMap<String, UiTurnSummary>(summaries.size)
+    for (summary in summaries) {
+        if (summary.turnId !in summaryByTurnId) summaryByTurnId[summary.turnId] = summary
+    }
+    return segments.mapIndexed { index, originalTurn ->
+        val active = running && index == segments.lastIndex
         val turn = coalesceConsecutiveTodoTools(originalTurn)
-        val merged = mergeConsecutiveThinking(turn)
-        val entries = merged.map { it.entry }
-        val lastAssistantTextIndex = if (active) {
-            -1
-        } else {
-            entries.indices.lastOrNull { entryIndex ->
-                val candidate = entries[entryIndex] as? ChatTimelineItem.Message ?: return@lastOrNull false
-                candidate.message.isAssistantTurnMessage() &&
-                    candidate.message.text.isNotBlank() &&
-                    !candidate.message.streaming
-            } ?: -1
-        }
-        val backend = if (active) null else turn.firstOrNull {
+        val userEntryIndex = turn.indexOfFirst {
             it is ChatTimelineItem.Message && it.message.role == "user"
-        }?.let { (it as ChatTimelineItem.Message).message.turnId }
-            ?.takeIf { it.isNotBlank() }
-            ?.let { tid -> summaryByTurnId[tid] }
-        val segmentSummary = if (active) null else summarizeTurn(turn, backend)
-        val segmentTools = turn.filterIsInstance<ChatTimelineItem.Tool>().map { it.tool }
-        // Actions runs: consecutive tools (thinking-only entries do not
-        // break a run; assistant text does). Prototype rule
-        // (isList = count > 1): only runs of 2+ become a flat digest
-        // (header first, then one DigestTool row per tool). A single
-        // tool stays a standalone Entry row — its own card, no
-        // digest header, nothing to collapse.
-        val runs = toolRunIndices(entries).filter { it.size > 1 }
-        val digestByFirst = runs.associateBy { run -> run.first() }
-        val swallowed = runs.flatten().toSet()
-        entries.forEachIndexed { i, entry ->
-            digestByFirst[i]?.let { runIndices ->
-                val tools = runIndices.map { runIndex ->
-                    (entries[runIndex] as ChatTimelineItem.Tool).tool
+        }
+        val userMessage = (turn.getOrNull(userEntryIndex) as? ChatTimelineItem.Message)?.message
+        val stepEntries = if (userEntryIndex >= 0) {
+            turn.filterIndexed { entryIndex, _ -> entryIndex != userEntryIndex }
+        } else {
+            turn
+        }
+        val userTurnId = userMessage?.turnId.orEmpty()
+        val turnId = userTurnId.takeIf { it.isNotBlank() }
+            ?: turn.firstNotNullOfOrNull { entry ->
+                (entry as? ChatTimelineItem.Message)?.message?.turnId?.takeIf { it.isNotBlank() }
+            }.orEmpty()
+        val backend = if (active) {
+            null
+        } else {
+            userTurnId.takeIf { it.isNotBlank() }?.let { summaryByTurnId[it] }
+        }
+        val summary = if (active) null else summarizeTurn(turn, backend)
+        Turn(
+            turnId = turnId,
+            userMessage = userMessage,
+            steps = groupSteps(turnId, stepEntries),
+            summary = summary,
+        )
+    }
+}
+
+/** Strict step-key grouping within one turn: every positive `stepIndex`
+ *  is its own [Step]; entries without one attach to the current step. */
+private fun groupSteps(turnId: String, entries: List<ChatTimelineItem>): List<Step> {
+    if (entries.isEmpty()) return emptyList()
+    val byStep = LinkedHashMap<Int, MutableList<ChatTimelineItem>>()
+    var currentStep = 0
+    for (entry in entries) {
+        val ownStep = entry.stepIndexOf()
+        if (ownStep > 0) currentStep = ownStep
+        val effectiveStep = if (ownStep > 0) ownStep else currentStep
+        byStep.getOrPut(effectiveStep) { ArrayList() } += entry
+    }
+    return byStep.map { (stepIndex, items) ->
+        Step(index = stepIndex, items = items, turnId = turnId)
+    }
+}
+
+/**
+ * Derives flat feed rows from projected [turns]. Tools group strictly by
+ * step: a step with 2+ tools becomes one [TimelineRow.TurnDigestHeader]
+ * plus its [TimelineRow.DigestTool] rows placed at the step's first tool;
+ * a step with one tool keeps a standalone [TimelineRow.Entry]. Legacy
+ * entries without step ordinals (step 0) keep adjacency-run grouping.
+ * A turn's footer is emitted after its last entry once inactive.
+ */
+internal fun buildTimelineRows(
+    turns: List<Turn>,
+    running: Boolean,
+): List<TimelineRow> {
+    if (turns.isEmpty()) return emptyList()
+    val rows = ArrayList<TimelineRow>()
+    turns.forEachIndexed { turnIndex, turn ->
+        val active = running && turnIndex == turns.lastIndex
+        val mergedByStep = turn.steps.map { step ->
+            step to mergeConsecutiveThinking(step.items)
+        }
+        val lastAssistantTextKey = if (active) {
+            null
+        } else {
+            mergedByStep.asSequence()
+                .flatMap { (_, segments) -> segments.asSequence() }
+                .map { it.entry }
+                .lastOrNull { entry ->
+                    val candidate = entry as? ChatTimelineItem.Message ?: return@lastOrNull false
+                    candidate.message.isAssistantTurnMessage() &&
+                        candidate.message.text.isNotBlank() &&
+                        !candidate.message.streaming
+                }?.key
+        }
+        val segmentTools = turn.steps.flatMap { step ->
+            step.items.filterIsInstance<ChatTimelineItem.Tool>().map { it.tool }
+        }
+        turn.userMessage?.let { message ->
+            rows += TimelineRow.Entry(ChatTimelineItem.Message(message))
+        }
+        mergedByStep.forEach { (step, merged) ->
+            val entries = merged.map { it.entry }
+            val digestByFirst: Map<Int, List<ToolRun>>
+            val swallowed: Set<Int>
+            if (step.index > 0) {
+                val toolIndices = entries.indices.filter { entries[it] is ChatTimelineItem.Tool }
+                if (toolIndices.size > 1) {
+                    digestByFirst = mapOf(
+                        toolIndices.first() to toolIndices.map { index ->
+                            (entries[index] as ChatTimelineItem.Tool).tool
+                        },
+                    )
+                    swallowed = toolIndices.toSet()
+                } else {
+                    digestByFirst = emptyMap()
+                    swallowed = emptySet()
                 }
-                val turnKey = tools.first().id
-                rows += TimelineRow.TurnDigestHeader(
-                    turnKey = turnKey,
-                    summary = segmentSummary ?: ChatTurnSummary(),
-                    tools = tools,
-                )
-                tools.forEach { tool ->
-                    rows += TimelineRow.DigestTool(
+            } else {
+                // Legacy rows with no step ordinal: keep the adjacency-run
+                // grouping (thinking-only entries transparent, other entries
+                // break the run) so step-less snapshot/journal timelines
+                // still split digests at assistant text.
+                val runs = toolRunIndices(entries).filter { it.size > 1 }
+                digestByFirst = runs.associate { run ->
+                    run.first() to run.map { index ->
+                        (entries[index] as ChatTimelineItem.Tool).tool
+                    }
+                }
+                swallowed = runs.flatten().toSet()
+            }
+            entries.forEachIndexed { i, entry ->
+                digestByFirst[i]?.let { tools ->
+                    val turnKey = tools.first().id
+                    rows += TimelineRow.TurnDigestHeader(
                         turnKey = turnKey,
-                        tool = tool,
+                        summary = turn.summary ?: ChatTurnSummary(),
+                        tools = tools,
+                    )
+                    tools.forEach { tool ->
+                        rows += TimelineRow.DigestTool(
+                            turnKey = turnKey,
+                            tool = tool,
+                        )
+                    }
+                }
+                if (i !in swallowed && !entry.isBlankAssistantEmission(merged[i].thinkingParts)) {
+                    rows += TimelineRow.Entry(
+                        entry,
+                        isLastAssistantText = entry.key == lastAssistantTextKey,
+                        thinkingParts = merged[i].thinkingParts,
                     )
                 }
             }
-            if (i !in swallowed && !entry.isBlankAssistantEmission(merged[i].thinkingParts)) {
-                rows += TimelineRow.Entry(
-                    entry,
-                    isLastAssistantText = i == lastAssistantTextIndex,
-                    thinkingParts = merged[i].thinkingParts,
-                )
-            }
         }
         if (!active) {
-            segmentSummary?.let { summary ->
+            turn.summary?.let { summary ->
+                val lastEntryKey = turn.steps.lastOrNull()
+                    ?.items?.lastOrNull()?.key
+                    ?: turn.userMessage?.let { ChatTimelineItem.Message(it).key }
+                    ?: ""
                 rows += TimelineRow.TurnFooter(
-                    turn.last().key,
+                    lastEntryKey,
                     summary,
                     tools = segmentTools,
                 )
@@ -754,6 +884,19 @@ internal fun buildTimelineRows(
     }
     return rows
 }
+
+/**
+ * Flat-timeline entry point: projects [timeline] into turns and derives
+ * the rows from them (single grouping implementation for both).
+ */
+internal fun buildTimelineRows(
+    timeline: List<ChatTimelineItem>,
+    running: Boolean,
+    summaries: List<UiTurnSummary> = emptyList(),
+): List<TimelineRow> = buildTimelineRows(
+    buildTurns(timeline, running, summaries),
+    running,
+)
 
 /**
  * Assistant rows with no text, no thinking, no parts, no attachments,
@@ -776,17 +919,18 @@ private fun isTodoToolEntry(entry: ChatTimelineItem): Boolean =
     entry is ChatTimelineItem.Tool && entry.tool.name.equals("todo", ignoreCase = true)
 
 /**
- * Collapses consecutive todo tool rows within one turn to the
+ * Collapses consecutive todo tool rows within one step to the
  * latest state only: intermediate snapshots (0/3, 1/3, 2/3) must
  * not spam the feed/actions group. Thinking-only entries do not
  * break a tool run (see [toolRunIndices]), so they are transparent
- * here too; any other entry starts a new run. The kept entry carries
- * the LATEST todo's content/status but the FIRST todo's tool id:
- * expansion state is keyed by tool id (`expandedDigestKeys` holds
- * the standalone todo's id; a digest header's `turnKey` is its first
- * tool's id), so re-id-ing to the latest would collapse a group the
- * user already expanded the moment the next todo lands. Returns
- * [entries] itself when nothing is coalesced.
+ * here too; any other entry or a step boundary starts a new run. The
+ * kept entry carries the LATEST todo's content/status but the FIRST
+ * todo's tool id: expansion state is keyed by tool id
+ * (`expandedDigestKeys` holds the standalone todo's id; a digest
+ * header's `turnKey` is its first tool's id), so re-id-ing to the
+ * latest would collapse a group the user already expanded the moment
+ * the next todo lands. Returns [entries] itself when nothing is
+ * coalesced.
  */
 private fun coalesceConsecutiveTodoTools(
     entries: List<ChatTimelineItem>,
@@ -794,11 +938,20 @@ private fun coalesceConsecutiveTodoTools(
     val removed = BooleanArray(entries.size)
     val anchoredIdByKeptIndex = HashMap<Int, String>()
     var pendingTodoIndex = -1
+    var pendingTodoStep = -1
     var firstTodoId: String? = null
+    var currentStep = 0
     var anyRemoved = false
     entries.forEachIndexed { index, entry ->
+        val ownStep = entry.stepIndexOf()
+        if (ownStep > 0) currentStep = ownStep
+        val effectiveStep = if (ownStep > 0) ownStep else currentStep
         when {
             isTodoToolEntry(entry) -> {
+                if (pendingTodoIndex >= 0 && pendingTodoStep != effectiveStep) {
+                    pendingTodoIndex = -1
+                    firstTodoId = null
+                }
                 val toolId = (entry as ChatTimelineItem.Tool).tool.id
                 if (pendingTodoIndex >= 0) {
                     removed[pendingTodoIndex] = true
@@ -808,10 +961,18 @@ private fun coalesceConsecutiveTodoTools(
                     firstTodoId = toolId
                 }
                 pendingTodoIndex = index
+                pendingTodoStep = effectiveStep
             }
-            entry.isThinkingOnlyEntry() -> Unit
+            entry.isThinkingOnlyEntry() -> {
+                if (pendingTodoIndex >= 0 && pendingTodoStep != effectiveStep) {
+                    pendingTodoIndex = -1
+                    pendingTodoStep = -1
+                    firstTodoId = null
+                }
+            }
             else -> {
                 pendingTodoIndex = -1
+                pendingTodoStep = -1
                 firstTodoId = null
             }
         }

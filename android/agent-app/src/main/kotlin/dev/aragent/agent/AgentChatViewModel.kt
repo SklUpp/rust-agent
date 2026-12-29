@@ -204,6 +204,7 @@ internal fun assistantChatMessage(
     createdAt = decoded.ts.takeIf { it > 0L } ?: fallbackTs,
     seq = decoded.seq,
     turnId = decoded.turnId,
+    stepIndex = decoded.stepIndex,
 )
 
 /** Finalizes an existing (streaming) assistant bubble from a
@@ -228,6 +229,7 @@ internal fun ChatMessage.withFinalAssistantMessage(
     createdAt = decoded.ts.takeIf { it > 0L } ?: createdAt ?: fallbackTs,
     seq = decoded.seq,
     turnId = turnId.ifBlank { decoded.turnId },
+    stepIndex = decoded.stepIndex.takeIf { it > 0 } ?: stepIndex,
 )
 
 /** Per-turn summary folded by the engine into the snapshot (snapshot.turns). */
@@ -3052,6 +3054,8 @@ class AgentChatViewModel(
                                                     args = info.args,
                                                     argsSummary = toolArgsSummary(info.args, info.name),
                                                     argsPreview = "",
+                                                    stepIndex = decoded.stepIndex.takeIf { it > 0 }
+                                                        ?: tool.stepIndex,
                                                 ),
                                             )
                                         } else {
@@ -3139,6 +3143,7 @@ class AgentChatViewModel(
                         truncated = false,
                         createdAt = startedAt,
                         startedAt = startedAt,
+                        stepIndex = event.stepIndex,
                     )
                     state.copy(timeline = upsertTool(state.timeline, tool))
                 }
@@ -3356,6 +3361,8 @@ class AgentChatViewModel(
                             detailsJson = detailsJson.ifBlank { existing.detailsJson },
                             errorCode = errorCode.ifBlank { existing.errorCode },
                             argsPreview = "",
+                            stepIndex = decodedResult.stepIndex.takeIf { it > 0 }
+                                ?: existing.stepIndex,
                         )
                     } else {
                         orphanToolResultRun(
@@ -3372,6 +3379,7 @@ class AgentChatViewModel(
                             ts = ts,
                             durationMs = durationMs,
                             fallbackTs = nowMs(),
+                            stepIndex = decodedResult.stepIndex,
                         )
                     }
                     val effectiveApprovals = state.pendingApprovals.ifEmpty { listOfNotNull(state.approval) }

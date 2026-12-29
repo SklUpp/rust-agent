@@ -354,4 +354,139 @@ class TimelineProjectorTest {
         assertEquals(20L, summary.tokensOut)
         assertEquals(ChatTurnOutcome.Completed, summary.outcome)
     }
+
+    private fun stepUser(id: String = "u1", turnId: String = "turn-1") =
+        ChatTimelineItem.Message(
+            ChatMessage(id = id, role = "user", text = "hi", turnId = turnId),
+        )
+
+    private fun stepAssistant(id: String, text: String, stepIndex: Int, turnId: String = "turn-1") =
+        ChatTimelineItem.Message(
+            ChatMessage(
+                id = id, role = "assistant", text = text,
+                turnId = turnId, stepIndex = stepIndex,
+            ),
+        )
+
+    private fun stepTool(id: String, stepIndex: Int, name: String = "read", turnId: String = "turn-1") =
+        ChatTimelineItem.Tool(
+            ToolRun(
+                id = id, name = name, args = "{}", running = false,
+                turnId = turnId, stepIndex = stepIndex,
+            ),
+        )
+
+    private fun stepThinking(id: String, thinking: String, stepIndex: Int = 0) =
+        ChatTimelineItem.Message(
+            ChatMessage(
+                id = id, role = "assistant", text = "", thinking = thinking,
+                turnId = "turn-1", stepIndex = stepIndex,
+            ),
+        )
+
+    @Test
+    fun adjacentStepsWithSingleToolsStaySeparate() {
+        val timeline = listOf(
+            stepUser(),
+            stepAssistant("a1", "first step", stepIndex = 1),
+            stepTool("t1", stepIndex = 1),
+            stepAssistant("a2", "second step", stepIndex = 2),
+            stepTool("t2", stepIndex = 2),
+        )
+        val rows = buildTimelineRows(timeline, running = false)
+        assertTrue(rows.filterIsInstance<TimelineRow.TurnDigestHeader>().isEmpty())
+        assertTrue(rows.filterIsInstance<TimelineRow.DigestTool>().isEmpty())
+        assertEquals(
+            listOf("tool-t1", "tool-t2"),
+            rows.filterIsInstance<TimelineRow.Entry>()
+                .filter { it.entry is ChatTimelineItem.Tool }
+                .map { it.key },
+        )
+        val turn = buildTurns(timeline, running = false).single()
+        assertEquals("u1", turn.userMessage?.id)
+        assertEquals(listOf(1, 2), turn.steps.map { it.index })
+        assertEquals(listOf("turn-1#1", "turn-1#2"), turn.steps.map { it.key })
+    }
+
+    @Test
+    fun sameStepToolsDigestTogetherWithoutMergingAdjacentStep() {
+        val timeline = listOf(
+            stepUser(),
+            stepAssistant("a1", "step one", stepIndex = 1),
+            stepTool("t1", stepIndex = 1),
+            stepAssistant("a2", "step two", stepIndex = 2),
+            stepTool("t2", stepIndex = 2),
+            stepTool("t3", stepIndex = 2),
+        )
+        val rows = buildTimelineRows(timeline, running = false)
+        val headers = rows.filterIsInstance<TimelineRow.TurnDigestHeader>()
+        assertEquals(1, headers.size)
+        assertEquals(listOf("t2", "t3"), headers.single().tools.map { it.id })
+        assertEquals(
+            listOf("t2", "t3"),
+            rows.filterIsInstance<TimelineRow.DigestTool>().map { it.tool.id },
+        )
+        // Step 1's lone tool stays standalone; only step 2's pair groups.
+        assertEquals(
+            listOf("tool-t1"),
+            rows.filterIsInstance<TimelineRow.Entry>()
+                .filter { it.entry is ChatTimelineItem.Tool }
+                .map { it.key },
+        )
+
+        val sameStep = buildTimelineRows(
+            listOf(
+                stepUser(),
+                stepAssistant("a3", "both", stepIndex = 1),
+                stepTool("t4", stepIndex = 1),
+                stepTool("t5", stepIndex = 1),
+            ),
+            running = false,
+        )
+        val sameHeaders = sameStep.filterIsInstance<TimelineRow.TurnDigestHeader>()
+        assertEquals(1, sameHeaders.size)
+        assertEquals(listOf("t4", "t5"), sameHeaders.single().tools.map { it.id })
+    }
+
+    @Test
+    fun thinkingDoesNotMergeAcrossStepsAndSyntheticAttachesToCurrentStep() {
+        val segments = mergeConsecutiveThinking(
+            listOf(
+                stepThinking("th1", "part one", stepIndex = 1),
+                stepThinking("th2", "part two", stepIndex = 2),
+            ),
+        )
+        assertEquals(2, segments.size)
+        assertEquals(listOf("part one"), segments[0].thinkingParts)
+        assertEquals(listOf("part two"), segments[1].thinkingParts)
+
+        val turns = buildTurns(
+            listOf(
+                stepUser(),
+                stepTool("t1", stepIndex = 1),
+                stepThinking("th0", "synthetic", stepIndex = 0),
+                stepTool("t2", stepIndex = 2),
+            ),
+            running = false,
+        )
+        val steps = turns.single().steps
+        assertEquals(listOf(1, 2), steps.map { it.index })
+        assertEquals(listOf("tool-t1", "th0"), steps[0].items.map { it.key })
+        assertEquals(listOf("tool-t2"), steps[1].items.map { it.key })
+    }
+
+    @Test
+    fun todoCoalescingStaysWithinOneStep() {
+        val timeline = listOf(
+            stepUser(),
+            stepTool("todo1", stepIndex = 1, name = "todo"),
+            stepTool("todo2", stepIndex = 2, name = "todo"),
+        )
+        val turns = buildTurns(timeline, running = false)
+        assertEquals(listOf(1, 2), turns.single().steps.map { it.index })
+        val toolIds = buildTimelineRows(turns, running = false)
+            .filterIsInstance<TimelineRow.Entry>()
+            .mapNotNull { (it.entry as? ChatTimelineItem.Tool)?.tool?.id }
+        assertEquals(listOf("todo1", "todo2"), toolIds)
+    }
 }

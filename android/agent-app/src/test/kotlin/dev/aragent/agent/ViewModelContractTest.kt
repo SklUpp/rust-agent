@@ -41,6 +41,8 @@ class ViewModelContractTest {
         assertTrue(tool.isError)
         assertEquals("", tool.output)
         assertEquals("Cancelled", tool.errorCode)
+        assertEquals("t", tool.turnId)
+        assertEquals(0, tool.stepIndex)
         assertEquals(111L, tool.startedAt)
         assertEquals(111L, tool.finishedAt)
         assertEquals(111L, tool.createdAt)
@@ -336,6 +338,7 @@ class ViewModelContractTest {
     private fun assistantMessageDto(
         model: String?,
         usage: ModelUsage? = null,
+        stepIndex: Int = 0,
     ): AgentEvent.AssistantMessage = AgentEvent.AssistantMessage(
         sessionId = "s1",
         seq = 7L,
@@ -345,6 +348,7 @@ class ViewModelContractTest {
         reasoning = "think",
         usage = usage,
         model = model,
+        stepIndex = stepIndex,
     )
 
     @Test
@@ -358,7 +362,7 @@ class ViewModelContractTest {
         )
         val message = assistantChatMessage(
             id = "m1",
-            decoded = assistantMessageDto(model = "gpt-x", usage = usage),
+            decoded = assistantMessageDto(model = "gpt-x", usage = usage, stepIndex = 2),
             usage = usage.toAssistantUsage(),
             fallbackTs = 999L,
         )
@@ -375,6 +379,7 @@ class ViewModelContractTest {
         assertEquals(100L, message.createdAt)
         assertEquals(7L, message.seq)
         assertEquals("t1", message.turnId)
+        assertEquals(2, message.stepIndex)
         // Blank/absent event model creates a model-less bubble.
         val blank = assistantChatMessage(
             id = "m2",
@@ -403,7 +408,7 @@ class ViewModelContractTest {
         val usage = ModelUsage(outputTokens = 3L)
 
         val finalized = streaming.withFinalAssistantMessage(
-            decoded = assistantMessageDto(model = "new-model", usage = usage),
+            decoded = assistantMessageDto(model = "new-model", usage = usage, stepIndex = 3),
             usage = usage.toAssistantUsage(),
             fallbackTs = 999L,
         )
@@ -417,6 +422,27 @@ class ViewModelContractTest {
         assertEquals(99L, finalized.tokensIn)
         assertEquals(100L, finalized.createdAt)
         assertEquals(7L, finalized.seq)
+        assertEquals(3, finalized.stepIndex)
+    }
+
+    @Test
+    fun orphanToolResultCarriesStepIndex() {
+        val tool = orphanToolResultRun(
+            callId = "c1",
+            knownName = "read",
+            knownArgs = "{}",
+            ok = true,
+            truncated = false,
+            text = "ok",
+            errorCode = "",
+            detailsJson = "",
+            editContextBefore = "",
+            editContextAfter = "",
+            ts = 100L,
+            fallbackTs = 999L,
+            stepIndex = 3,
+        )
+        assertEquals(3, tool.stepIndex)
     }
 
     @Test

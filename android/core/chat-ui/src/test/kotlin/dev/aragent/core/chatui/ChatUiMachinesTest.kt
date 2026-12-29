@@ -533,5 +533,14 @@ class ChatUiMachinesTest {
         assertEquals("ls -la", collapsedContainerText("shell", manual))
     }
 
+    @Test
+    fun stepKeyComposesTurnIdAndStepIndex() {
+        val steps = listOf(
+            Step(index = 1, items = emptyList(), turnId = "turn-1"),
+            Step(index = 2, items = emptyList(), turnId = "turn-1"),
+        )
+        assertEquals(listOf("turn-1#1", "turn-1#2"), steps.map { it.key })
+    }
+
     private fun parseToolArgsForTest(raw: String): Map<String, JsonValue>? = parseToolJsonObject(raw)?.entries
 }
