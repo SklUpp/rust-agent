@@ -1239,8 +1239,17 @@ struct InMemorySessionWriter {
 #[async_trait]
 impl SessionWriter for InMemorySessionWriter {
 	async fn append(&mut self, kind: EventKind) -> Result<JournalEvent> {
+		self.append_prepared(Box::new(|_, _| kind)).await
+	}
+
+	async fn append_prepared(
+		&mut self,
+		prepare: Box<dyn FnOnce(u64, u64) -> EventKind + Send>,
+	) -> Result<JournalEvent> {
 		self.seq = self.seq.saturating_add(1);
-		let event = JournalEvent { seq: self.seq, event_id: unique_id("ev"), ts: now_ms(), kind };
+		let ts = now_ms();
+		let event =
+			JournalEvent { seq: self.seq, event_id: unique_id("ev"), ts, kind: prepare(self.seq, ts) };
 		self
 			.events
 			.lock()
