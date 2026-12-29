@@ -44,7 +44,7 @@ def test_emit_falls_back_when_elision_is_not_enough():
     assert len(out.encode("utf-8")) <= runner._FRAME_BYTE_CAP
     parsed = json.loads(out)
     assert parsed["id"] == "run-2"
-    assert parsed["kind"] == "stdout"
+    assert parsed["type"] == "stdout"
     assert "elided" in parsed["data"]
 
 

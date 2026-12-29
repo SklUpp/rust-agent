@@ -102,7 +102,7 @@ def _emit(frame: dict) -> None:
         rid = frame.get("id") if isinstance(frame, dict) else None
         fallback = {
             "id": rid,
-            "kind": "stdout",
+            "type": "stdout",
             "data": "[eval frame elided: exceeds 8 MiB cap]\n",
         }
         line = json.dumps(fallback, ensure_ascii=False, default=_json_default)

@@ -561,7 +561,11 @@ async fn execute_on(
 		},
 	};
 	if timed_out.load(Ordering::SeqCst) {
-		return Ok(timeout_outcome(collector.text(), persistent, collector.truncated()));
+		return Ok(timeout_outcome(
+			collector.text(),
+			persistent,
+			collector.truncated() || result.truncated,
+		));
 	}
 	if result.kernel_killed
 		&& let Some(error) = &result.error
@@ -569,7 +573,11 @@ async fn execute_on(
 		collector.push(&format!("{}\n", error.value));
 	}
 	if token.is_cancelled() {
-		return Ok(cancelled_outcome(collector.text(), persistent, collector.truncated()));
+		return Ok(cancelled_outcome(
+			collector.text(),
+			persistent,
+			collector.truncated() || result.truncated,
+		));
 	}
 	let exit_code = match result.status {
 		KernelStatus::Ok => Some(0),
@@ -580,7 +588,9 @@ async fn execute_on(
 		exit_code,
 		timed_out: false,
 		cancelled: false,
-		truncated: collector.truncated(),
+		// Wave 0 G1 review: a frame dropped by the kernel reader must
+		// surface in the structured outcome, not only in the note text.
+		truncated: collector.truncated() || result.truncated,
 		persistent,
 	})
 }

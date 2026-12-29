@@ -773,6 +773,7 @@ async fn read_frames(stdout: tokio::process::ChildStdout, sender: mpsc::Sender<K
 			// cap-sized buffer so the reader does not hold ~8 MiB for the
 			// kernel's whole life.
 			let approx_bytes = line_total.max(line.len());
+			line.clear();
 			line.shrink_to_fit();
 			if sender
 				.send(KernelEvent::OversizedFrame { approx_bytes })
