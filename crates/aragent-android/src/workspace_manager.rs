@@ -300,6 +300,17 @@ impl WorkspaceManager {
 
 #[async_trait]
 impl WorkspaceResolver for WorkspaceManager {
+	async fn peek_bundle(&self, workspace_id: &str) -> Option<WorkspaceBundle> {
+		let root = self.root_for(workspace_id).ok()?;
+		let root_id = root.to_string_lossy().into_owned();
+		let cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+		cache
+			.entries
+			.iter()
+			.find(|entry| entry.bundle.workspace_id == root_id)
+			.map(|entry| clone_bundle(&entry.bundle))
+	}
+
 	async fn resolve(&self, requested: &str) -> Result<WorkspaceBundle> {
 		let root = self.root_for(requested)?;
 		let (bundle, evicted) = self.bundle_for_root(&root)?;

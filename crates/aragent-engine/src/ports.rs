@@ -1988,6 +1988,14 @@ pub struct WorkspaceBundle {
 pub trait WorkspaceResolver: Send + Sync {
 	async fn resolve(&self, requested: &str) -> Result<WorkspaceBundle>;
 
+	/// Non-activating cached-bundle lookup by stored workspace id,
+	/// for best-effort side operations (inactive-rewind checkpoint
+	/// restore) that must not mark the bundle active, build a new
+	/// one, or evict others. Default: no peek (callers fall back).
+	async fn peek_bundle(&self, _workspace_id: &str) -> Option<WorkspaceBundle> {
+		None
+	}
+
 	/// Open semantics for a stored header workspace id: reject the
 	/// legacy empty/`"default"` literals, delegate the rest.
 	async fn resolve_open(&self, workspace_id: &str) -> Result<WorkspaceBundle> {

@@ -326,12 +326,6 @@ impl FsArtifactStore {
 		if validate_session_id(session_id).is_err() {
 			return;
 		}
-		self
-			.inner
-			.next_ids
-			.lock()
-			.unwrap_or_else(std::sync::PoisonError::into_inner)
-			.remove(session_id);
 		let Ok(root) = ContainedRoot::new(&self.artifacts_root()) else {
 			return;
 		};
@@ -350,7 +344,16 @@ impl FsArtifactStore {
 		}
 		if let Err(error) = fs::remove_dir_all(contained.root()) {
 			tracing::warn!(ev = "artifacts.dispose_failed", sid = %session_id, error = %error);
+			return;
 		}
+		// Counter cleared only after the directory is gone, so a
+		// refused/failed disposal leaves the store untouched.
+		self
+			.inner
+			.next_ids
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.remove(session_id);
 	}
 }
 

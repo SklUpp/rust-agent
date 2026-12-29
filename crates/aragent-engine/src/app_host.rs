@@ -786,10 +786,11 @@ impl AppHost {
 
 	/// Best-effort checkpoint restore for an inactive `session.rewind`:
 	/// mirror the actor rewind hook after the journal truncation committed.
-	/// The workspace comes from the stored session header (resolved open
-	/// through the resolver bundle when one is installed); without a
-	/// resolver the singleton git port is used. Any failure is logged and
-	/// never turns a successful rewind into an error.
+	/// The workspace comes from the stored session header; the resolver
+	/// bundle is peeked WITHOUT activation (resolve_open could evict the
+	/// live session's bundle), falling back to the singleton git port on
+	/// a peek miss. Any failure is logged and never turns a successful
+	/// rewind into an error.
 	async fn restore_inactive_rewind_checkpoint(&self, session_id: &str, seq: u64) {
 		let summary = match self.store.list().await {
 			Ok(summaries) => summaries
@@ -814,19 +815,15 @@ impl AppHost {
 			);
 			return;
 		};
+		// Non-activating peek only: resolve_open would mark the
+		// rewound workspace active and could evict/dispose the live
+		// session's bundle (and its eval kernel) at capacity.
 		let git = match self.workspace_resolver() {
-			Some(resolver) => match resolver.resolve_open(&summary.workspace).await {
-				Ok(bundle) => bundle.git,
-				Err(error) => {
-					tracing::warn!(
-						ev = "rewind.checkpoint_restore_skipped",
-						sid = %session_id,
-						seq = seq,
-						error = %error,
-					);
-					return;
-				},
-			},
+			Some(resolver) => resolver
+				.peek_bundle(&summary.workspace)
+				.await
+				.map(|bundle| bundle.git)
+				.unwrap_or_else(|| self.git_port()),
 			None => self.git_port(),
 		};
 		let checkpoint = CheckpointRef::new(session_id.to_owned(), seq);
@@ -1460,6 +1457,7 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<String> {
 	let opened = match store.open_writer(&child_id).await {
 		Ok(opened) => opened,
 		Err(error) => {
+			ports.artifact_store.dispose_session(&child_id).await;
 			let _ = store.delete(&child_id).await;
 			drop(permit);
 			return Err(error);
@@ -1557,6 +1555,7 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<String> {
 		},
 		Err(error) => Err(error),
 	};
+	ports.artifact_store.dispose_session(&child_id).await;
 	let _ = store.delete(&child_id).await;
 	drop(permit);
 	converted

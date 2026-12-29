@@ -973,6 +973,15 @@ pub(super) struct FakeResolver {
 
 #[async_trait::async_trait]
 impl WorkspaceResolver for FakeResolver {
+	async fn peek_bundle(&self, workspace_id: &str) -> Option<WorkspaceBundle> {
+		self
+			.resolve_calls
+			.lock()
+			.expect("resolve calls")
+			.push(workspace_id.to_string());
+		self.bundles.get(workspace_id).map(clone_fake_bundle)
+	}
+
 	async fn resolve(&self, requested: &str) -> Result<WorkspaceBundle> {
 		self
 			.resolve_calls
