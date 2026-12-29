@@ -1605,14 +1605,18 @@ fn wire_message(
 			.tool_calls
 			.iter()
 			.map(|call| {
-				json!({
+				let mut object = json!({
 					"id": call.id,
 					"type": "function",
 					"function": {
 						"name": call.name,
 						"arguments": serde_json::to_string(&call.arguments).unwrap_or_else(|_| "{}".to_string())
 					}
-				})
+				});
+				if let Some(signature) = &call.thought_signature {
+					object["extra_content"] = json!({"google": {"thought_signature": signature}});
+				}
+				object
 			})
 			.collect::<Vec<_>>();
 		value["tool_calls"] = Value::Array(calls);
@@ -2182,6 +2186,25 @@ mod tests {
 
 		message.attachments.clear();
 		assert_eq!(wire_message(&message, true, &decode_cache)["content"], "look");
+	}
+
+	#[test]
+	fn wire_message_echoes_gemini_thought_signature() {
+		use aragent_engine::{MessageRole, ToolCall};
+		let mut message = Message::user("create");
+		message.role = MessageRole::Assistant;
+		message.tool_calls = vec![ToolCall {
+			id:                "call-1".to_string(),
+			name:              "write".to_string(),
+			arguments:         json!({"path": "a.txt"}),
+			thought_signature: Some("sig-123".to_string()),
+		}];
+		let decode_cache = DecodedAttachmentCache::default();
+		let wire = wire_message(&message, true, &decode_cache);
+		assert_eq!(wire["tool_calls"][0]["extra_content"]["google"]["thought_signature"], "sig-123");
+		message.tool_calls[0].thought_signature = None;
+		let wire = wire_message(&message, true, &decode_cache);
+		assert!(wire["tool_calls"][0].get("extra_content").is_none(), "{wire}");
 	}
 
 	#[test]

@@ -129,9 +129,14 @@ pub enum MessageRole {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ToolCall {
-	pub id:        String,
-	pub name:      String,
-	pub arguments: Value,
+	pub id:                String,
+	pub name:              String,
+	pub arguments:         Value,
+	/// Provider replay metadata: Gemini requires its
+	/// `extra_content.google.thought_signature` echoed verbatim on the
+	/// replayed tool call or the follow-up request fails validation.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub thought_signature: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

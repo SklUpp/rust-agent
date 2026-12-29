@@ -206,7 +206,11 @@ data class ModelCost(
 data class ToolCall(
     val id: String,
     val name: String,
-    val arguments: JsonElement
+    val arguments: JsonElement,
+    // Provider replay metadata: Gemini requires its
+    // `extra_content.google.thought_signature` echoed verbatim on the
+    // replayed tool call or the follow-up request fails validation.
+    @SerialName("thought_signature") val thoughtSignature: String? = null
 )
 
 @Serializable

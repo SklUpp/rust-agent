@@ -323,6 +323,15 @@ fn parse_tool_call_deltas(value: Option<&Value>, streaming: bool) -> Result<Vec<
 			Some(parts) => parts,
 			None => arguments_fragment(call.get("arguments")),
 		};
+		let thought_signature = call
+			.get("extra_content")
+			.and_then(Value::as_object)
+			.and_then(|extra| extra.get("google"))
+			.and_then(Value::as_object)
+			.and_then(|google| google.get("thought_signature"))
+			.and_then(Value::as_str)
+			.filter(|signature| !signature.is_empty())
+			.map(str::to_string);
 		deltas.push(ToolCallDelta {
 			index,
 			fallback_index,
@@ -330,6 +339,7 @@ fn parse_tool_call_deltas(value: Option<&Value>, streaming: bool) -> Result<Vec<
 			name,
 			arguments_delta,
 			arguments_object,
+			thought_signature,
 		});
 	}
 	Ok(deltas)

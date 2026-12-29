@@ -16,23 +16,24 @@ use super::{
 
 #[derive(Debug, Default)]
 struct ToolCallAccumulator {
-	stream_index:    Option<usize>,
-	fallback_index:  Option<usize>,
-	id:              String,
-	name:            String,
-	arguments:       String,
+	stream_index:      Option<usize>,
+	fallback_index:    Option<usize>,
+	id:                String,
+	name:              String,
+	arguments:         String,
 	/// Deep-merged object-form argument fragments (OMP
 	/// `openai-completions.ts:389+` `mergeStreamingArgumentObjects`):
 	/// serialized once by `finish()`, never re-concatenated per chunk.
-	object_args:     Option<Value>,
+	object_args:       Option<Value>,
 	/// True once a string-form fragment landed on this slot; mixing
 	/// string fragments with object fragments on one slot is Protocol.
-	has_string_args: bool,
+	has_string_args:   bool,
 	/// Identity bytes already charged against the accumulated-size cap,
 	/// so repeated id/name deltas for one slot are charged once, not
 	/// once per delta.
-	charged_id:      usize,
-	charged_name:    usize,
+	charged_id:        usize,
+	charged_name:      usize,
+	thought_signature: Option<String>,
 }
 
 fn id_compatible(current: &str, incoming: Option<&str>) -> bool {
@@ -342,6 +343,9 @@ impl StreamAccumulator {
 			}
 			merge_identity(&mut entry.id, delta.id.as_deref());
 			merge_identity(&mut entry.name, delta.name.as_deref());
+			if let Some(signature) = delta.thought_signature.as_deref().filter(|s| !s.is_empty()) {
+				entry.thought_signature = Some(signature.to_string());
+			}
 			charged += entry.id.len().saturating_sub(entry.charged_id);
 			entry.charged_id = entry.id.len();
 			charged += entry.name.len().saturating_sub(entry.charged_name);
@@ -562,7 +566,12 @@ impl StreamAccumulator {
 				None => (1usize, ordinal, ordinal),
 			};
 			accumulator.arguments.clear();
-			calls.push((order, ToolCall { id: accumulator.id, name: accumulator.name, arguments }));
+			calls.push((order, ToolCall {
+				id: accumulator.id,
+				name: accumulator.name,
+				arguments,
+				thought_signature: accumulator.thought_signature,
+			}));
 		}
 		calls.sort_by_key(|(order, _)| *order);
 		let tool_calls = calls.into_iter().map(|(_, call)| call).collect::<Vec<_>>();

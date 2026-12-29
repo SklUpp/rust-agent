@@ -406,19 +406,22 @@ async fn consecutive_read_only_calls_run_concurrently_and_journal_in_call_order(
 		text:          String::new(),
 		tool_calls:    vec![
 			ToolCall {
-				id:        "c1".to_string(),
-				name:      "read".to_string(),
-				arguments: json!({"path": "a.txt"}),
+				id:                "c1".to_string(),
+				name:              "read".to_string(),
+				arguments:         json!({"path": "a.txt"}),
+				thought_signature: None,
 			},
 			ToolCall {
-				id:        "c2".to_string(),
-				name:      "read".to_string(),
-				arguments: json!({"path": "b.txt"}),
+				id:                "c2".to_string(),
+				name:              "read".to_string(),
+				arguments:         json!({"path": "b.txt"}),
+				thought_signature: None,
 			},
 			ToolCall {
-				id:        "c3".to_string(),
-				name:      "read".to_string(),
-				arguments: json!({"path": "c.txt"}),
+				id:                "c3".to_string(),
+				name:              "read".to_string(),
+				arguments:         json!({"path": "c.txt"}),
+				thought_signature: None,
 			},
 		],
 		reasoning:     String::new(),
@@ -519,19 +522,22 @@ async fn mixed_batch_keeps_order_and_mutating_tools_stay_sequential() {
 		text:          String::new(),
 		tool_calls:    vec![
 			ToolCall {
-				id:        "c1".to_string(),
-				name:      "read".to_string(),
-				arguments: json!({"path": "a.txt"}),
+				id:                "c1".to_string(),
+				name:              "read".to_string(),
+				arguments:         json!({"path": "a.txt"}),
+				thought_signature: None,
 			},
 			ToolCall {
-				id:        "c2".to_string(),
-				name:      "write".to_string(),
-				arguments: json!({"path": "a.txt", "content": "new"}),
+				id:                "c2".to_string(),
+				name:              "write".to_string(),
+				arguments:         json!({"path": "a.txt", "content": "new"}),
+				thought_signature: None,
 			},
 			ToolCall {
-				id:        "c3".to_string(),
-				name:      "read".to_string(),
-				arguments: json!({"path": "a.txt"}),
+				id:                "c3".to_string(),
+				name:              "read".to_string(),
+				arguments:         json!({"path": "a.txt"}),
+				thought_signature: None,
 			},
 		],
 		reasoning:     String::new(),
@@ -1278,9 +1284,10 @@ fn cross_turn_warning_attaches_to_last_tool_message_without_touching_prefix() {
 		data:    AssistantMessageData {
 			text:       "calling".to_string(),
 			tool_calls: vec![ToolCall {
-				id:        "call-1".to_string(),
-				name:      "bash".to_string(),
-				arguments: json!({}),
+				id:                "call-1".to_string(),
+				name:              "bash".to_string(),
+				arguments:         json!({}),
+				thought_signature: None,
 			}],
 			reasoning:  String::new(),
 			usage:      None,
@@ -1365,9 +1372,10 @@ fn build_model_request_mirror_tracks_history_mutations() {
 		data:    AssistantMessageData {
 			text:       "calling".to_string(),
 			tool_calls: vec![ToolCall {
-				id:        "call-1".to_string(),
-				name:      "bash".to_string(),
-				arguments: json!({}),
+				id:                "call-1".to_string(),
+				name:              "bash".to_string(),
+				arguments:         json!({}),
+				thought_signature: None,
 			}],
 			reasoning:  String::new(),
 			usage:      None,
@@ -1426,9 +1434,10 @@ fn build_model_request_mirror_tracks_history_mutations() {
 		data:    AssistantMessageData {
 			text:       "more".to_string(),
 			tool_calls: vec![ToolCall {
-				id:        "call-2".to_string(),
-				name:      "bash".to_string(),
-				arguments: json!({}),
+				id:                "call-2".to_string(),
+				name:              "bash".to_string(),
+				arguments:         json!({}),
+				thought_signature: None,
 			}],
 			reasoning:  String::new(),
 			usage:      None,
@@ -2184,9 +2193,10 @@ async fn executed_tool_stamps_duration_ms_sequential_and_error_paths() {
 	// Error path: `tool.execute` returns `Err`, `execute_call` converts
 	// it to a failed execution and stamps the dispatch elapsed.
 	let call = ToolCall {
-		id:        "c-err".to_string(),
-		name:      "edit".to_string(),
-		arguments: json!({"path": "a.txt", "old": "absent", "new": "y"}),
+		id:                "c-err".to_string(),
+		name:              "edit".to_string(),
+		arguments:         json!({"path": "a.txt", "old": "absent", "new": "y"}),
+		thought_signature: None,
 	};
 	let mut cancelled = false;
 	let failed = actor

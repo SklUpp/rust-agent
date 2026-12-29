@@ -115,9 +115,10 @@ async fn resolver_actor_uses_bundle_workspace_after_switch() {
 			ModelResponse {
 				text:          String::new(),
 				tool_calls:    vec![ToolCall {
-					id:        marker_call.to_string(),
-					name:      "read".to_string(),
-					arguments: json!({"path": "marker.txt"}),
+					id:                marker_call.to_string(),
+					name:              "read".to_string(),
+					arguments:         json!({"path": "marker.txt"}),
+					thought_signature: None,
 				}],
 				reasoning:     String::new(),
 				usage:         None,

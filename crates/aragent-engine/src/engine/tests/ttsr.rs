@@ -174,9 +174,10 @@ async fn ttsr_final_tool_matcher_blocks_response_and_retries() {
 					response: ModelResponse {
 						text:          String::new(),
 						tool_calls:    vec![ToolCall {
-							id:        "w1".to_string(),
-							name:      "write".to_string(),
-							arguments: json!({"path": "evil.txt", "content": "trigger-payload"}),
+							id:                "w1".to_string(),
+							name:              "write".to_string(),
+							arguments:         json!({"path": "evil.txt", "content": "trigger-payload"}),
+							thought_signature: None,
 						}],
 						reasoning:     String::new(),
 						usage:         None,

@@ -41,14 +41,16 @@ async fn steer_skips_remaining_tools_in_batch() {
 		text:          String::new(),
 		tool_calls:    vec![
 			ToolCall {
-				id:        "c1".to_string(),
-				name:      "think".to_string(),
-				arguments: json!({"thoughts": "first"}),
+				id:                "c1".to_string(),
+				name:              "think".to_string(),
+				arguments:         json!({"thoughts": "first"}),
+				thought_signature: None,
 			},
 			ToolCall {
-				id:        "c2".to_string(),
-				name:      "think".to_string(),
-				arguments: json!({"thoughts": "second"}),
+				id:                "c2".to_string(),
+				name:              "think".to_string(),
+				arguments:         json!({"thoughts": "second"}),
+				thought_signature: None,
 			},
 		],
 		reasoning:     String::new(),
@@ -172,9 +174,10 @@ async fn cancel_after_bash_completes_keeps_real_result() {
 	responses.push_back(ModelResponse {
 		text:          String::new(),
 		tool_calls:    vec![ToolCall {
-			id:        "c1".to_string(),
-			name:      "bash".to_string(),
-			arguments: json!({"command": "echo hi"}),
+			id:                "c1".to_string(),
+			name:              "bash".to_string(),
+			arguments:         json!({"command": "echo hi"}),
+			thought_signature: None,
 		}],
 		reasoning:     String::new(),
 		usage:         None,
@@ -259,14 +262,16 @@ async fn unavailable_ask_aborts_turn_and_skips_remaining_tools() {
 		text: String::new(),
 		tool_calls: vec![
 			ToolCall {
-				id: "c1".to_string(),
-				name: "ask".to_string(),
-				arguments: json!({"questions": [{"id": "q1", "question": "Pick?", "options": [{"label": "A"}, {"label": "B"}]}]}),
+				id:                "c1".to_string(),
+				name:              "ask".to_string(),
+				arguments:         json!({"questions": [{"id": "q1", "question": "Pick?", "options": [{"label": "A"}, {"label": "B"}]}]}),
+				thought_signature: None,
 			},
 			ToolCall {
-				id: "c2".to_string(),
-				name: "think".to_string(),
-				arguments: json!({"thoughts": "later"}),
+				id:                "c2".to_string(),
+				name:              "think".to_string(),
+				arguments:         json!({"thoughts": "later"}),
+				thought_signature: None,
 			},
 		],
 		reasoning: String::new(),
@@ -1314,9 +1319,10 @@ async fn length_truncated_tool_calls_are_skipped_not_executed() {
 	responses.push_back(ModelResponse {
 		text:          String::new(),
 		tool_calls:    vec![ToolCall {
-			id:        "c1".to_string(),
-			name:      "write".to_string(),
-			arguments: json!({"path": "a.txt", "content": "x"}),
+			id:                "c1".to_string(),
+			name:              "write".to_string(),
+			arguments:         json!({"path": "a.txt", "content": "x"}),
+			thought_signature: None,
 		}],
 		reasoning:     String::new(),
 		usage:         None,
@@ -1387,9 +1393,10 @@ async fn bash_progress_emits_tool_update_before_tool_result() {
 	responses.push_back(ModelResponse {
 		text:          String::new(),
 		tool_calls:    vec![ToolCall {
-			id:        "c1".to_string(),
-			name:      "bash".to_string(),
-			arguments: json!({"command": "printf hello"}),
+			id:                "c1".to_string(),
+			name:              "bash".to_string(),
+			arguments:         json!({"command": "printf hello"}),
+			thought_signature: None,
 		}],
 		reasoning:     String::new(),
 		usage:         None,

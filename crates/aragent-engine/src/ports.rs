@@ -2653,9 +2653,10 @@ mod tests {
 		use crate::domain::{AssistantMessageData, MessageRole, ToolCall, ToolResultData};
 
 		let call = ToolCall {
-			id:        "c1".to_string(),
-			name:      "read".to_string(),
-			arguments: serde_json::json!({}),
+			id:                "c1".to_string(),
+			name:              "read".to_string(),
+			arguments:         serde_json::json!({}),
+			thought_signature: None,
 		};
 		let events = vec![
 			event(1, EventKind::UserMessage {
@@ -3121,9 +3122,10 @@ mod tests {
 		use crate::domain::{MessageRole, ToolCall};
 
 		let call = ToolCall {
-			id:        "c1".to_string(),
-			name:      "read".to_string(),
-			arguments: serde_json::json!({}),
+			id:                "c1".to_string(),
+			name:              "read".to_string(),
+			arguments:         serde_json::json!({}),
+			thought_signature: None,
 		};
 		let history = vec![
 			Message::user("hello".to_string()),
@@ -3153,9 +3155,10 @@ mod tests {
 		use crate::domain::{MessageRole, ToolCall};
 
 		let call = |id: &str| ToolCall {
-			id:        id.to_string(),
-			name:      "read".to_string(),
-			arguments: serde_json::json!({}),
+			id:                id.to_string(),
+			name:              "read".to_string(),
+			arguments:         serde_json::json!({}),
+			thought_signature: None,
 		};
 		let history = vec![
 			Message::user("hi".to_string()),
@@ -3198,9 +3201,10 @@ mod tests {
 		use crate::domain::ToolCall;
 
 		let call = |id: &str| ToolCall {
-			id:        id.to_string(),
-			name:      "read".to_string(),
-			arguments: serde_json::json!({}),
+			id:                id.to_string(),
+			name:              "read".to_string(),
+			arguments:         serde_json::json!({}),
+			thought_signature: None,
 		};
 		let pair = |id: &str, result: &str| {
 			vec![
@@ -3267,9 +3271,10 @@ mod tests {
 		use crate::domain::{HistoryEntry, ToolCall};
 
 		let call = ToolCall {
-			id:        "c1".to_string(),
-			name:      "read".to_string(),
-			arguments: serde_json::json!({}),
+			id:                "c1".to_string(),
+			name:              "read".to_string(),
+			arguments:         serde_json::json!({}),
+			thought_signature: None,
 		};
 		let entries = vec![
 			HistoryEntry::new(1, None, Message::user("hi".to_string()), 0),
@@ -3426,9 +3431,10 @@ mod tests {
 				data:    AssistantMessageData {
 					text:       "ok".to_string(),
 					tool_calls: vec![crate::domain::ToolCall {
-						id:        "c1".to_string(),
-						name:      "read".to_string(),
-						arguments: serde_json::json!({"path": "a.txt"}),
+						id:                "c1".to_string(),
+						name:              "read".to_string(),
+						arguments:         serde_json::json!({"path": "a.txt"}),
+						thought_signature: None,
 					}],
 					reasoning:  String::new(),
 					usage:      Some(ModelUsage {
@@ -3561,14 +3567,16 @@ mod tests {
 					text:       String::new(),
 					tool_calls: vec![
 						ToolCall {
-							id:        "c1".to_string(),
-							name:      "read".to_string(),
-							arguments: serde_json::json!({"path": "a.txt"}),
+							id:                "c1".to_string(),
+							name:              "read".to_string(),
+							arguments:         serde_json::json!({"path": "a.txt"}),
+							thought_signature: None,
 						},
 						ToolCall {
-							id:        "c2".to_string(),
-							name:      "bash".to_string(),
-							arguments: serde_json::json!({"command": "ls"}),
+							id:                "c2".to_string(),
+							name:              "bash".to_string(),
+							arguments:         serde_json::json!({"command": "ls"}),
+							thought_signature: None,
 						},
 					],
 					reasoning:  "plan".to_string(),
@@ -3648,9 +3656,10 @@ mod tests {
 				data:    AssistantMessageData {
 					text:       String::new(),
 					tool_calls: vec![ToolCall {
-						id:        "c1".to_string(),
-						name:      "read".to_string(),
-						arguments: serde_json::json!({"path": "a.txt"}),
+						id:                "c1".to_string(),
+						name:              "read".to_string(),
+						arguments:         serde_json::json!({"path": "a.txt"}),
+						thought_signature: None,
 					}],
 					reasoning:  String::new(),
 					usage:      None,

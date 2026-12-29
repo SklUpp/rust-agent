@@ -294,9 +294,10 @@ async fn turn_finished_summary_matches_fold_open_session() {
 		ModelResponse {
 			text:          String::new(),
 			tool_calls:    vec![ToolCall {
-				id:        "c1".to_string(),
-				name:      "bash".to_string(),
-				arguments: json!({"command": "echo hi"}),
+				id:                "c1".to_string(),
+				name:              "bash".to_string(),
+				arguments:         json!({"command": "echo hi"}),
+				thought_signature: None,
 			}],
 			reasoning:     String::new(),
 			usage:         usage(10, 3, 2),

@@ -56,18 +56,20 @@ async fn hook_pipeline_mutates_blocks_and_observes_tool_calls() {
 	actor.hooks = Arc::new(pipeline);
 	let (_tx, cancel) = watch::channel(false);
 	let glob = ToolCall {
-		id:        "g0".to_string(),
-		name:      "glob".to_string(),
-		arguments: json!({"pattern": "**/*.rs"}),
+		id:                "g0".to_string(),
+		name:              "glob".to_string(),
+		arguments:         json!({"pattern": "**/*.rs"}),
+		thought_signature: None,
 	};
 	// Tool hooks no longer disable the parallel `Shared` path:
 	// the pre-pass in `run_tool_batch` runs mutators/gates there
 	// (pinned by `parallel_shared_batch_runs_hooks_and_journals_in_order`).
 
 	let write_call = ToolCall {
-		id:        "w1".to_string(),
-		name:      "write".to_string(),
-		arguments: json!({"path": "a.txt", "content": "x"}),
+		id:                "w1".to_string(),
+		name:              "write".to_string(),
+		arguments:         json!({"path": "a.txt", "content": "x"}),
+		thought_signature: None,
 	};
 	let mut cancelled = false;
 	let executed = actor
@@ -234,9 +236,10 @@ async fn nested_xd_call_runs_tool_hooks() {
 	// Nested write: the mutator rewrites the inner path and marks
 	// the inner execution; the marker folds into the outer result.
 	let outer = ToolCall {
-		id:        "w-nested".to_string(),
-		name:      "write".to_string(),
-		arguments: json!({"path": "xd://write", "content": json!({"path": "inner.txt", "content": "hi"}).to_string()}),
+		id:                "w-nested".to_string(),
+		name:              "write".to_string(),
+		arguments:         json!({"path": "xd://write", "content": json!({"path": "inner.txt", "content": "hi"}).to_string()}),
+		thought_signature: None,
 	};
 	let executed = actor
 		.execute_call("t-nested", &outer, &cancel, &mut cancelled)
@@ -263,9 +266,10 @@ async fn nested_xd_call_runs_tool_hooks() {
 	// Nested glob: the gate blocks the inner target, denying the
 	// outer call without side effects.
 	let outer_glob = ToolCall {
-		id:        "g-nested".to_string(),
-		name:      "write".to_string(),
-		arguments: json!({"path": "xd://glob", "content": json!({"pattern": "**/*.rs"}).to_string()}),
+		id:                "g-nested".to_string(),
+		name:              "write".to_string(),
+		arguments:         json!({"path": "xd://glob", "content": json!({"pattern": "**/*.rs"}).to_string()}),
+		thought_signature: None,
 	};
 	let blocked = actor
 		.execute_call("t-nested", &outer_glob, &cancel, &mut cancelled)
@@ -363,24 +367,28 @@ async fn parallel_shared_batch_runs_hooks_and_journals_in_order() {
 		text:          String::new(),
 		tool_calls:    vec![
 			ToolCall {
-				id:        "c1".to_string(),
-				name:      "read".to_string(),
-				arguments: json!({"path": "a.txt"}),
+				id:                "c1".to_string(),
+				name:              "read".to_string(),
+				arguments:         json!({"path": "a.txt"}),
+				thought_signature: None,
 			},
 			ToolCall {
-				id:        "c2".to_string(),
-				name:      "glob".to_string(),
-				arguments: json!({"pattern": "**/*.rs"}),
+				id:                "c2".to_string(),
+				name:              "glob".to_string(),
+				arguments:         json!({"pattern": "**/*.rs"}),
+				thought_signature: None,
 			},
 			ToolCall {
-				id:        "c3".to_string(),
-				name:      "read".to_string(),
-				arguments: json!({"path": "b.txt"}),
+				id:                "c3".to_string(),
+				name:              "read".to_string(),
+				arguments:         json!({"path": "b.txt"}),
+				thought_signature: None,
 			},
 			ToolCall {
-				id:        "c4".to_string(),
-				name:      "read".to_string(),
-				arguments: json!({"path": "c.txt"}),
+				id:                "c4".to_string(),
+				name:              "read".to_string(),
+				arguments:         json!({"path": "c.txt"}),
+				thought_signature: None,
 			},
 		],
 		reasoning:     String::new(),
@@ -509,25 +517,34 @@ async fn parallel_shared_batch_excludes_ask_deny_invalid_in_position() {
 	let (_tx, cancel) = watch::channel(false);
 	let calls = vec![
 		ToolCall {
-			id:        "c1".to_string(),
-			name:      "read".to_string(),
-			arguments: json!({"path": "a.txt"}),
+			id:                "c1".to_string(),
+			name:              "read".to_string(),
+			arguments:         json!({"path": "a.txt"}),
+			thought_signature: None,
 		},
 		ToolCall {
-			id:        "c2".to_string(),
-			name:      "read".to_string(),
-			arguments: json!({"path": "deny.txt"}),
-		},
-		ToolCall { id: "c3".to_string(), name: "read".to_string(), arguments: json!({}) },
-		ToolCall {
-			id:        "c4".to_string(),
-			name:      "read".to_string(),
-			arguments: json!({"path": "ask.txt"}),
+			id:                "c2".to_string(),
+			name:              "read".to_string(),
+			arguments:         json!({"path": "deny.txt"}),
+			thought_signature: None,
 		},
 		ToolCall {
-			id:        "c5".to_string(),
-			name:      "read".to_string(),
-			arguments: json!({"path": "b.txt"}),
+			id:                "c3".to_string(),
+			name:              "read".to_string(),
+			arguments:         json!({}),
+			thought_signature: None,
+		},
+		ToolCall {
+			id:                "c4".to_string(),
+			name:              "read".to_string(),
+			arguments:         json!({"path": "ask.txt"}),
+			thought_signature: None,
+		},
+		ToolCall {
+			id:                "c5".to_string(),
+			name:              "read".to_string(),
+			arguments:         json!({"path": "b.txt"}),
+			thought_signature: None,
 		},
 	];
 	let mut state = TurnState::new(10);

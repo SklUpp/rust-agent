@@ -1744,9 +1744,10 @@ mod tests {
 				data:    aragent_engine::AssistantMessageData {
 					text:       String::new(),
 					tool_calls: vec![aragent_engine::ToolCall {
-						id:        "call-1".to_string(),
-						name:      "inspect".to_string(),
-						arguments: arguments.clone(),
+						id:                "call-1".to_string(),
+						name:              "inspect".to_string(),
+						arguments:         arguments.clone(),
+						thought_signature: None,
 					}],
 					reasoning:  String::new(),
 					usage:      None,
@@ -1866,9 +1867,10 @@ mod tests {
 				data:    aragent_engine::AssistantMessageData {
 					text:       String::new(),
 					tool_calls: vec![aragent_engine::ToolCall {
-						id:        "call-1".to_string(),
-						name:      "inspect".to_string(),
-						arguments: arguments.clone(),
+						id:                "call-1".to_string(),
+						name:              "inspect".to_string(),
+						arguments:         arguments.clone(),
+						thought_signature: None,
 					}],
 					reasoning:  String::new(),
 					usage:      None,
@@ -1929,9 +1931,10 @@ mod tests {
 		// instead of writing an over-bound or unparsable line.
 		let tool_calls = vec![
 			aragent_engine::ToolCall {
-				id:        String::new(),
-				name:      String::new(),
-				arguments: serde_json::json!({}),
+				id:                String::new(),
+				name:              String::new(),
+				arguments:         serde_json::json!({}),
+				thought_signature: None,
 			};
 			1_000_000
 		];

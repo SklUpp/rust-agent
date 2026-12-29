@@ -5,7 +5,12 @@ use super::{builders::*, harness::*, *};
 fn subagent_tool_response(id: &str, name: &str, arguments: Value) -> ModelResponse {
 	ModelResponse {
 		text:          String::new(),
-		tool_calls:    vec![ToolCall { id: id.to_string(), name: name.to_string(), arguments }],
+		tool_calls:    vec![ToolCall {
+			id: id.to_string(),
+			name: name.to_string(),
+			arguments,
+			thought_signature: None,
+		}],
 		reasoning:     String::new(),
 		usage:         None,
 		finish_reason: Some("tool_calls".to_string()),
@@ -457,14 +462,16 @@ async fn app_host_task_child_usage_preserved_when_parent_batch_cancelled() {
 		text:          String::new(),
 		tool_calls:    vec![
 			ToolCall {
-				id:        "c1".to_string(),
-				name:      "task".to_string(),
-				arguments: json!({"agent_type": "explorer", "prompt": "gather facts"}),
+				id:                "c1".to_string(),
+				name:              "task".to_string(),
+				arguments:         json!({"agent_type": "explorer", "prompt": "gather facts"}),
+				thought_signature: None,
 			},
 			ToolCall {
-				id:        "c2".to_string(),
-				name:      "bash".to_string(),
-				arguments: json!({"command": "sleep 99"}),
+				id:                "c2".to_string(),
+				name:              "bash".to_string(),
+				arguments:         json!({"command": "sleep 99"}),
+				thought_signature: None,
 			},
 		],
 		reasoning:     String::new(),
@@ -544,14 +551,16 @@ async fn app_host_task_queue_policy_waits_for_cap_and_runs_both() {
 		text:          String::new(),
 		tool_calls:    vec![
 			ToolCall {
-				id:        "c1".to_string(),
-				name:      "task".to_string(),
-				arguments: json!({"agent_type": "explorer", "prompt": "first"}),
+				id:                "c1".to_string(),
+				name:              "task".to_string(),
+				arguments:         json!({"agent_type": "explorer", "prompt": "first"}),
+				thought_signature: None,
 			},
 			ToolCall {
-				id:        "c2".to_string(),
-				name:      "task".to_string(),
-				arguments: json!({"agent_type": "explorer", "prompt": "second"}),
+				id:                "c2".to_string(),
+				name:              "task".to_string(),
+				arguments:         json!({"agent_type": "explorer", "prompt": "second"}),
+				thought_signature: None,
 			},
 		],
 		reasoning:     String::new(),

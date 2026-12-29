@@ -666,9 +666,10 @@ mod tests {
 				tool_calls: calls
 					.iter()
 					.map(|id| ToolCall {
-						id:        (*id).to_string(),
-						name:      "probe".to_string(),
-						arguments: Value::Null,
+						id:                (*id).to_string(),
+						name:              "probe".to_string(),
+						arguments:         Value::Null,
+						thought_signature: None,
 					})
 					.collect(),
 				reasoning: String::new(),
@@ -1020,9 +1021,10 @@ mod tests {
 				data:    AssistantMessageData {
 					text:       String::new(),
 					tool_calls: vec![ToolCall {
-						id:        "call-1".to_string(),
-						name:      "probe".to_string(),
-						arguments: Value::Null,
+						id:                "call-1".to_string(),
+						name:              "probe".to_string(),
+						arguments:         Value::Null,
+						thought_signature: None,
 					}],
 					reasoning:  String::new(),
 					usage:      None,

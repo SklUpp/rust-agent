@@ -43,21 +43,25 @@ pub(crate) struct StreamChunk {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ToolCallDelta {
 	/// Explicit provider `tool_calls[].index`, when present.
-	pub index:            Option<usize>,
+	pub index:             Option<usize>,
 	/// Array offset for a multi-entry `tool_calls` delta whose entries omit
 	/// `index`, so sibling calls stay isolated.
-	pub fallback_index:   Option<usize>,
-	pub id:               Option<String>,
-	pub name:             Option<String>,
+	pub fallback_index:    Option<usize>,
+	pub id:                Option<String>,
+	pub name:              Option<String>,
 	/// String-form argument fragment (OpenAI contract), concatenated by
 	/// the accumulator exactly as streamed.
-	pub arguments_delta:  Option<String>,
+	pub arguments_delta:   Option<String>,
 	/// Non-string argument fragment (MiniMax-style hosts stream a formed
 	/// JSON value instead of a string fragment). Mutually exclusive with
 	/// `arguments_delta` per slot: object fragments deep-merge in the
 	/// accumulator (OMP `openai-completions.ts:1282-1305`), mixing the
 	/// two modes on one slot is a protocol error.
-	pub arguments_object: Option<Value>,
+	pub arguments_object:  Option<Value>,
+	/// Gemini `extra_content.google.thought_signature` carried by this
+	/// delta, when the provider sent one; replayed verbatim by the
+	/// router on the wire.
+	pub thought_signature: Option<String>,
 }
 
 /// Domain stop reason folded from an OpenAI-compatible `finish_reason`.
@@ -228,6 +232,23 @@ mod tests {
 		assert_eq!(response.tool_calls.len(), 1);
 		assert_eq!(response.tool_calls[0].name, "read");
 		assert_eq!(response.tool_calls[0].arguments["path"], "a");
+	}
+
+	#[test]
+	fn accumulator_captures_gemini_thought_signature() {
+		let delta = delta_sink();
+		let mut accumulator = StreamAccumulator::default();
+		accumulator
+			.push(
+				parse(r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"write","arguments":"{}"},"extra_content":{"google":{"thought_signature":"sig-123"}}}]}}]}"#),
+				&delta,
+			)
+			.expect("tool");
+		accumulator
+			.push(parse("data: [DONE]"), &delta)
+			.expect("done");
+		let response = accumulator.finish().expect("response");
+		assert_eq!(response.tool_calls[0].thought_signature.as_deref(), Some("sig-123"));
 	}
 
 	#[test]

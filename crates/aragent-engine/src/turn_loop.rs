@@ -1297,9 +1297,10 @@ impl SessionActor {
 							});
 						}
 						let final_call = ToolCall {
-							id:        run_call.id.clone(),
-							name:      run_call.name.clone(),
-							arguments: arguments.clone(),
+							id:                run_call.id.clone(),
+							name:              run_call.name.clone(),
+							arguments:         arguments.clone(),
+							thought_signature: run_call.thought_signature.clone(),
 						};
 						self.emit(AgentEvent::ToolStarted {
 							session_id:   self.session_id.clone(),
@@ -1526,9 +1527,10 @@ impl SessionActor {
 			// Journal the final (post-mutator) call so after-tool
 			// hooks and observers see the arguments that ran.
 			let final_call = ToolCall {
-				id:        call.id.clone(),
-				name:      call.name.clone(),
-				arguments: executed.arguments,
+				id:                call.id.clone(),
+				name:              call.name.clone(),
+				arguments:         executed.arguments,
+				thought_signature: call.thought_signature.clone(),
 			};
 			self
 				.append_step_tool_result(turn_id, model, &final_call, &executed.execution, state)
@@ -1734,9 +1736,10 @@ mod tests {
 	fn loop_warning_attaches_to_the_matching_tool_result_in_the_next_request() {
 		let mut state = TurnState::new(4);
 		let call = ToolCall {
-			id:        "c1".to_string(),
-			name:      "bash".to_string(),
-			arguments: serde_json::json!({"command": "ls"}),
+			id:                "c1".to_string(),
+			name:              "bash".to_string(),
+			arguments:         serde_json::json!({"command": "ls"}),
+			thought_signature: None,
 		};
 		for call_index in 0..4 {
 			SessionActor::note_tool_call_repetitions(std::slice::from_ref(&call), &mut state, 3, 7);
