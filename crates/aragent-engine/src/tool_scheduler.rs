@@ -19,7 +19,7 @@ use crate::{
 		ToolContext, ToolExecution, ToolInvoker, ToolProgress, ValidatedCall, is_cancelled,
 		wait_cancelled,
 	},
-	tools::{execute_todo_with_state, prepare_call},
+	tools::{execute_todo_with_state, prepare_call_with},
 };
 
 /// Buffered live-progress state for one bash call: the progress
