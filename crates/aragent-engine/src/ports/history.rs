@@ -135,9 +135,9 @@ pub fn estimate_message_tokens(message: &Message) -> u64 {
 /// `compacted_until_seq`), and sanitize-synthesized rows parent to
 /// their assistant — every other row keeps the parent this assigns,
 /// so a rewind that drops the tail leaves survivors' parents valid.
-fn push_entry(entries: &mut Vec<HistoryEntry>, seq: u64, message: Message) {
+fn push_entry(entries: &mut Vec<HistoryEntry>, seq: u64, message: Message, step_index: u32) {
 	let parent_seq = entries.last().map(|entry| entry.seq);
-	entries.push(HistoryEntry::new(seq, parent_seq, message));
+	entries.push(HistoryEntry::new(seq, parent_seq, message, step_index));
 }
 
 /// The single `EventKind` match behind every journal-to-history projection:
@@ -157,6 +157,7 @@ pub fn apply_history_event(
 				entries,
 				event.seq,
 				Message::user_with_attachments(data.text.clone(), data.attachments.clone()),
+				0,
 			);
 			if let Some(prompt_id) = &data.prompt_id {
 				prompt_records.insert(prompt_id.clone(), PromptRecord {
@@ -181,12 +182,13 @@ pub fn apply_history_event(
 						data.tool_calls.clone(),
 						data.reasoning.clone(),
 					),
+					data.step_index,
 				);
 			}
 		},
 		EventKind::ToolResult { data, .. } => {
 			let text = tool_result_text(data);
-			push_entry(entries, event.seq, Message::tool(data.call_id.clone(), text));
+			push_entry(entries, event.seq, Message::tool(data.call_id.clone(), text), data.step_index);
 		},
 		// Compaction (OMP TS `buildSessionContext` latest-compaction fold,
 		// ~/omp-work/packages/coding-agent/src/session/session-context.ts:413-483,
@@ -219,8 +221,10 @@ pub fn apply_history_event(
 			} else {
 				compaction_summary_message(summary)
 			};
-			entries
-				.insert(0, HistoryEntry::new(event.seq, Some(*compacted_until_seq), summary_message));
+			entries.insert(
+				0,
+				HistoryEntry::new(event.seq, Some(*compacted_until_seq), summary_message, 0),
+			);
 		},
 		EventKind::TurnFinished { .. } => {},
 		EventKind::TtsrInjection { injection, .. } => {
@@ -229,6 +233,7 @@ pub fn apply_history_event(
 					entries,
 					event.seq,
 					Message::user(format!("<system-reminder>\n{injection}\n</system-reminder>")),
+					0,
 				);
 			}
 		},

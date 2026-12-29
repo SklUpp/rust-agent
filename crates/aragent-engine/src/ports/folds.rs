@@ -155,6 +155,7 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 			None => event.ts,
 		});
 		apply_history_event(&mut history.entries, &mut history.prompt_records, event);
+		let entry_step_index = history.entries.last().map_or(0, |entry| entry.step_index);
 		match &event.kind {
 			EventKind::UserMessage { turn_id, data } => {
 				if insert_seen(&mut seen_user_turns, turn_id) {
@@ -171,6 +172,7 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 					seq:         event.seq,
 					ts:          event.ts,
 					turn_id:     turn_id.clone(),
+					step_index:  entry_step_index,
 					role:        "user".to_string(),
 					text:        data.text.clone(),
 					thinking:    String::new(),
@@ -220,6 +222,7 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 						seq:         event.seq,
 						ts:          event.ts,
 						turn_id:     turn_id.clone(),
+						step_index:  entry_step_index,
 						role:        "assistant".to_string(),
 						text:        data.text.clone(),
 						thinking:    data.reasoning.clone(),
@@ -234,6 +237,7 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 							seq:                 event.seq,
 							ts:                  event.ts,
 							turn_id:             turn_id.clone(),
+							step_index:          entry_step_index,
 							call_id:             call.id.clone(),
 							name:                call.name.clone(),
 							arguments:           call.arguments.clone(),
@@ -290,6 +294,7 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 							finished,
 							duration_ms,
 							finished_at,
+							step_index,
 							..
 						} = &mut timeline[index]
 						{
@@ -303,6 +308,9 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 							*finished = true;
 							*finished_at = Some(event.ts);
 							*duration_ms = data.duration_ms;
+							if entry_step_index != 0 {
+								*step_index = entry_step_index;
+							}
 						}
 					},
 					None => {
@@ -311,6 +319,7 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 							seq:                 event.seq,
 							ts:                  event.ts,
 							turn_id:             turn_id.clone(),
+							step_index:          entry_step_index,
 							call_id:             data.call_id.clone(),
 							name:                String::new(),
 							arguments:           Value::Null,
@@ -414,6 +423,7 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 						seq:         event.seq,
 						ts:          event.ts,
 						turn_id:     turn_id.clone(),
+						step_index:  entry_step_index,
 						role:        "user".to_string(),
 						text:        format!("<system-reminder>\n{injection}\n</system-reminder>"),
 						thinking:    String::new(),

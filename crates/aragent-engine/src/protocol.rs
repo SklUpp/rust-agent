@@ -700,7 +700,12 @@ mod tests {
 			r#"{"kind":"tool","seq":1,"ts":10,"turn_id":"t","call_id":"c","name":"read","ok":true,"finished":false}"#,
 		)
 		.expect("legacy timeline row");
-		assert!(matches!(row, TimelineItem::Tool { duration_ms: None, finished_at: None, .. }));
+		assert!(matches!(row, TimelineItem::Tool {
+			duration_ms: None,
+			finished_at: None,
+			step_index: 0,
+			..
+		}));
 
 		// Legacy journal user message without `attachments`: defaults to empty.
 		let user: UserMessageData =

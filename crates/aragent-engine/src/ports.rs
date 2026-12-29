@@ -2601,7 +2601,7 @@ mod tests {
 					usage:      None,
 					model:      None,
 					synthetic:  false,
-					step_index: 0,
+					step_index: 1,
 				},
 			}),
 			event(3, EventKind::ToolResult {
@@ -2617,7 +2617,7 @@ mod tests {
 					edit_context_after:  None,
 					details:             None,
 					duration_ms:         None,
-					step_index:          0,
+					step_index:          1,
 				},
 			}),
 			event(4, EventKind::ToolResult {
@@ -2633,7 +2633,7 @@ mod tests {
 					edit_context_after:  None,
 					details:             None,
 					duration_ms:         None,
-					step_index:          0,
+					step_index:          2,
 				},
 			}),
 			event(5, EventKind::TurnFinished {
@@ -2675,6 +2675,29 @@ mod tests {
 		assert_eq!(snapshot.entries[3].message.text, "boom");
 		assert_eq!(snapshot.entries[4].message.role, MessageRole::User);
 		assert_eq!(snapshot.entries[4].message.text, "hello v2");
+		// Steps ride on history entries and reopen timeline rows; users
+		// and non-step events stay at 0.
+		assert_eq!(
+			snapshot
+				.entries
+				.iter()
+				.map(|entry| entry.step_index)
+				.collect::<Vec<_>>(),
+			vec![0, 1, 1, 2, 0]
+		);
+		let fold = fold_open_session(&events, None);
+		assert_eq!(
+			fold
+				.timeline
+				.iter()
+				.filter_map(|item| match item {
+					TimelineItem::Message { step_index, .. } => Some(*step_index),
+					TimelineItem::Tool { step_index, .. } => Some(*step_index),
+					_ => None,
+				})
+				.collect::<Vec<_>>(),
+			vec![0, 1, 1, 2, 0]
+		);
 		// Linear prev-entry parent chain over the folded seqs.
 		assert_eq!(snapshot.seqs(), vec![1, 2, 3, 4, 7]);
 		assert_eq!(
@@ -3175,12 +3198,12 @@ mod tests {
 			arguments: serde_json::json!({}),
 		};
 		let entries = vec![
-			HistoryEntry::new(1, None, Message::user("hi".to_string())),
-			HistoryEntry::new(2, Some(1), Message::assistant(String::new(), vec![call])),
+			HistoryEntry::new(1, None, Message::user("hi".to_string()), 0),
+			HistoryEntry::new(2, Some(1), Message::assistant(String::new(), vec![call]), 0),
 			// Orphan result (no contiguous window): dropped, and its
 			// seq leaves with it; survivors keep their parents.
-			HistoryEntry::new(3, Some(2), Message::tool("zz".to_string(), "orphan".to_string())),
-			HistoryEntry::new(4, Some(3), Message::user("next".to_string())),
+			HistoryEntry::new(3, Some(2), Message::tool("zz".to_string(), "orphan".to_string()), 0),
+			HistoryEntry::new(4, Some(3), Message::user("next".to_string()), 0),
 		];
 		let sanitized = sanitize_history_entries(&entries);
 		assert_eq!(sanitized.len(), 4);

@@ -5340,7 +5340,7 @@ fn history_entries(messages: Vec<Message>, seqs: &[u64]) -> Vec<HistoryEntry> {
 		.into_iter()
 		.zip(seqs)
 		.map(|(message, seq)| {
-			let entry = HistoryEntry::new(*seq, parent_seq, message);
+			let entry = HistoryEntry::new(*seq, parent_seq, message, 0);
 			parent_seq = Some(*seq);
 			entry
 		})

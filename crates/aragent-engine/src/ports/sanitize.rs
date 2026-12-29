@@ -41,11 +41,12 @@ pub fn sanitize_history_entries(entries: &[HistoryEntry]) -> Vec<HistoryEntry> {
 		.into_iter()
 		.map(|(message, source, synthetic)| {
 			let source_entry = &entries[source];
-			if synthetic {
-				HistoryEntry::new(source_entry.seq, Some(source_entry.seq), message)
+			let parent_seq = if synthetic {
+				Some(source_entry.seq)
 			} else {
-				HistoryEntry::new(source_entry.seq, source_entry.parent_seq, message)
-			}
+				source_entry.parent_seq
+			};
+			HistoryEntry::new(source_entry.seq, parent_seq, message, source_entry.step_index)
 		})
 		.collect()
 }

@@ -442,19 +442,22 @@ impl Message {
 /// synthetic compaction summary carries its `session.compacted`
 /// event's seq; a sanitize-synthesized tool result reuses its
 /// assistant's seq), and `parent_seq` chains it to the previous
-/// entry in the linear fold (`None` for the first entry). Internal
-/// only: never serialized (journal events stay the wire shape).
-#[derive(Debug, Clone)]
+/// entry in the linear fold (`None` for the first entry). `step_index`
+/// is the 1-based LLM-request ordinal within the entry's turn (`0` for
+/// legacy rows and non-step entries).
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryEntry {
 	pub seq:        u64,
 	pub parent_seq: Option<u64>,
 	pub message:    Message,
+	#[serde(default, skip_serializing_if = "is_zero_u32")]
+	pub step_index: u32,
 }
 
 impl HistoryEntry {
 	#[must_use]
-	pub fn new(seq: u64, parent_seq: Option<u64>, message: Message) -> Self {
-		Self { seq, parent_seq, message }
+	pub fn new(seq: u64, parent_seq: Option<u64>, message: Message, step_index: u32) -> Self {
+		Self { seq, parent_seq, message, step_index }
 	}
 }
 
@@ -1312,6 +1315,9 @@ pub enum TimelineItem {
 		seq:         u64,
 		ts:          u64,
 		turn_id:     String,
+		/// 1-based LLM-request ordinal within the turn (0 = legacy/absent).
+		#[serde(default, skip_serializing_if = "is_zero_u32")]
+		step_index:  u32,
 		role:        String,
 		text:        String,
 		#[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1330,6 +1336,10 @@ pub enum TimelineItem {
 		seq:                 u64,
 		ts:                  u64,
 		turn_id:             String,
+		/// 1-based LLM-request ordinal within the turn that produced the
+		/// call (0 = legacy/absent).
+		#[serde(default, skip_serializing_if = "is_zero_u32")]
+		step_index:          u32,
 		call_id:             String,
 		name:                String,
 		#[serde(default)]
@@ -2356,6 +2366,7 @@ mod tests {
 			seq: 1,
 			ts: 0,
 			turn_id: "t-1".to_string(),
+			step_index: 0,
 			role: "user".to_string(),
 			text: text.to_string(),
 			thinking: String::new(),
@@ -2371,6 +2382,7 @@ mod tests {
 			seq,
 			ts: seq,
 			turn_id: format!("t-{seq}"),
+			step_index: 0,
 			role: "assistant".to_string(),
 			text: text.to_string(),
 			thinking: String::new(),
@@ -2422,6 +2434,7 @@ mod tests {
 				seq:                 2,
 				ts:                  0,
 				turn_id:             "t-1".to_string(),
+				step_index:          0,
 				call_id:             "c-1".to_string(),
 				name:                "read".to_string(),
 				arguments:           serde_json::json!({"path": "note.txt"}),
@@ -2591,6 +2604,7 @@ mod tests {
 			seq:                 7,
 			ts:                  70,
 			turn_id:             "t-7".to_string(),
+			step_index:          0,
 			call_id:             "c-7".to_string(),
 			name:                "write".to_string(),
 			arguments:           serde_json::json!({"path": "f.txt", "content": "x".repeat(600_000)}),
@@ -2728,6 +2742,7 @@ mod tests {
 			seq:                 2,
 			ts:                  1000,
 			turn_id:             "t-1".to_string(),
+			step_index:          3,
 			call_id:             "c1".to_string(),
 			name:                "read".to_string(),
 			arguments:           serde_json::json!({"path": "a.txt"}),
@@ -2747,10 +2762,12 @@ mod tests {
 		assert_eq!(value["kind"], "tool");
 		assert_eq!(value["duration_ms"], 123);
 		assert_eq!(value["finished_at"], 1123);
+		assert_eq!(value["step_index"], 3);
 		let back: TimelineItem = serde_json::from_value(value).expect("decode row");
 		assert!(matches!(&back, TimelineItem::Tool {
 			finished_at: Some(1123),
 			duration_ms: Some(123),
+			step_index: 3,
 			..
 		}));
 
