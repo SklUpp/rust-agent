@@ -670,6 +670,12 @@ internal fun fullTextTabs(
 /** Length of the ` in ` joiner (space + word + space) for italic preview spans. */
 private const val IN_JOINER_LEN = 4
 
+/** Tools whose collapsed preview carries the mockup italic `in`
+ *  connector (Glob/Grep/AST grep pattern-in-path previews). Bash and
+ *  other generic tools render their command preview plain. */
+private fun previewUsesItalicInJoiner(toolName: String): Boolean =
+    toolName in setOf("glob", "grep", "ast_grep")
+
 private const val PAIR_INPUT_LABEL = "Input"
 private const val PAIR_OUTPUT_LABEL = "Output"
 
@@ -1379,25 +1385,33 @@ internal fun UnifiedBlockCard(
 
 /** Collapsed one-line preview: exactly one line, ellipsized at the
  *  edge (never a glyph cut mid-character). Used for every header-row
- *  preview (tool input, think, thinking). */
+ *  preview (tool input, think, thinking). The italic `in` connector
+ *  is opt-in per tool ([italicInJoiner]); Bash and generic tools
+ *  render plain. */
 @Composable
+@Suppress("FunctionNaming")
 internal fun OneLinePreviewText(
     text: String,
     color: Color,
     modifier: Modifier = Modifier,
     style: TextStyle = AragentMono.label,
+    italicInJoiner: Boolean = false,
 ) {
-    val annotated = remember(text) {
-        buildAnnotatedString {
-            val inIndex = text.indexOf(" in ")
-            if (inIndex < 0) {
-                append(text)
-            } else {
-                append(text.substring(0, inIndex + 1))
-                withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                    append("in")
+    val annotated = remember(text, italicInJoiner) {
+        if (!italicInJoiner) {
+            AnnotatedString(text)
+        } else {
+            buildAnnotatedString {
+                val inIndex = text.indexOf(" in ")
+                if (inIndex < 0) {
+                    append(text)
+                } else {
+                    append(text.substring(0, inIndex + 1))
+                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                        append("in")
+                    }
+                    append(text.substring(inIndex + IN_JOINER_LEN))
                 }
-                append(text.substring(inIndex + IN_JOINER_LEN))
             }
         }
     }
@@ -2085,10 +2099,15 @@ fun ToolExecutionCard(
                         text = collapsedText,
                         color = containerColor,
                         modifier = Modifier.weight(1f),
+                        italicInJoiner = previewUsesItalicInJoiner(canonicalToolName),
                     )
                 }
             } else {
-                OneLinePreviewText(text = collapsedText, color = containerColor)
+                OneLinePreviewText(
+                    text = collapsedText,
+                    color = containerColor,
+                    italicInJoiner = previewUsesItalicInJoiner(canonicalToolName),
+                )
             }
         })
         else -> null
