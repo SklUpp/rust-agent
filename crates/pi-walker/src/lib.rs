@@ -554,6 +554,9 @@ pub struct WalkOptions {
 	pub skip_node_modules: bool,
 	/// Prune `.aragent-tmp` directories during traversal.
 	pub skip_aragent_tmp:  bool,
+	/// Prune `__pycache__` directories and `*.pyc`/`*.pyo` files during
+	/// traversal.
+	pub skip_pycache:      bool,
 	/// Symbolic-link traversal policy.
 	pub follow_links:      FollowLinks,
 	/// Metadata detail requested for each yielded entry.
@@ -583,7 +586,8 @@ impl Default for WalkOptions {
 			use_gitignore:     false,
 			skip_git:          false,
 			skip_node_modules: false,
-			skip_aragent_tmp:  false,
+			skip_aragent_tmp:  true,
+			skip_pycache:      true,
 			follow_links:      FollowLinks::Never,
 			detail:            WalkDetail::Minimal,
 			order:             WalkOrder::Path,
@@ -678,6 +682,13 @@ impl WalkRequest {
 	/// Enable or disable pruning `.aragent-tmp` directories during traversal.
 	pub const fn skip_aragent_tmp(mut self, skip_aragent_tmp: bool) -> Self {
 		self.options.skip_aragent_tmp = skip_aragent_tmp;
+		self
+	}
+
+	/// Enable or disable pruning `__pycache__` directories and `*.pyc`/`*.pyo`
+	/// files during traversal.
+	pub const fn skip_pycache(mut self, skip_pycache: bool) -> Self {
+		self.options.skip_pycache = skip_pycache;
 		self
 	}
 
@@ -1184,6 +1195,32 @@ impl WalkRequest {
 			&& self.filter.kind == WalkFilterKind::Files
 		{
 			return self.collect_ranked_streaming(rank, limit, options, heartbeat);
+		}
+		// Plain limited collection streams through the visitor adapter and
+		// stops as soon as the post-filter limit is reached, so work stays
+		// bounded by the limit instead of scanning the whole tree.
+		if rank.is_none()
+			&& let Some(limit) = limit
+			&& limit > 0
+		{
+			let mut collector = BoundedCollectVisitor { entries: Vec::new(), limit };
+			self.stream_with_heartbeat(&mut collector, || {
+				heartbeat().map_err(|error| error.to_string())
+			})?;
+			let entries = collector.entries;
+			let scanned_entries = entries.len();
+			return Ok(WalkOutcome {
+				entries,
+				backend: WalkBackend::Fresh,
+				// Traversal stops at the limit, so remaining entries and
+				// filtered counts beyond the stop point are not observed.
+				stats: WalkStats {
+					cache_age_ms: 0,
+					scanned_entries,
+					filtered_entries: 0,
+					limited_entries: 0,
+				},
+			});
 		}
 		let mut scan = self.collect_entries_with_options(options, &heartbeat)?;
 		let mut backend = if scan.cache_age_ms == 0 {
@@ -1718,6 +1755,7 @@ fn walk_parallel_dir<'scope, E, S, H>(
 		if (context.options.skip_git && is_git_name(name))
 			|| (context.options.skip_node_modules && is_node_modules_name(name))
 			|| (context.options.skip_aragent_tmp && is_aragent_tmp_name(name))
+			|| (context.options.skip_pycache && is_pycache_artifact(name))
 		{
 			continue;
 		}
@@ -2379,6 +2417,29 @@ impl<E> EntryVisitor for CollectVisitor<E> {
 	}
 }
 
+struct BoundedCollectVisitor {
+	entries: Vec<CollectedEntry>,
+	limit:   usize,
+}
+
+impl EntryVisitor for BoundedCollectVisitor {
+	type Error = String;
+
+	fn visit(&mut self, entry: Entry<'_>) -> std::result::Result<WalkControl, Self::Error> {
+		self.entries.push(CollectedEntry {
+			path:      entry.relative.to_string(),
+			file_type: entry.file_type,
+			mtime:     entry.mtime,
+			size:      entry.size,
+		});
+		if self.entries.len() >= self.limit {
+			Ok(WalkControl::Quit)
+		} else {
+			Ok(WalkControl::Continue)
+		}
+	}
+}
+
 fn root_device_for_options(root: &Path, options: WalkOptions) -> Option<u64> {
 	if options.same_file_system {
 		root_device_id(root, options.follow_links)
@@ -2862,6 +2923,7 @@ impl<H> WalkContext<'_, H> {
 			if (self.options.skip_git && is_git_name(name))
 				|| (self.options.skip_node_modules && is_node_modules_name(name))
 				|| (self.options.skip_aragent_tmp && is_aragent_tmp_name(name))
+				|| (self.options.skip_pycache && is_pycache_artifact(name))
 			{
 				continue;
 			}
@@ -3516,6 +3578,16 @@ fn is_node_modules_name(name: &OsStr) -> bool {
 
 fn is_aragent_tmp_name(name: &OsStr) -> bool {
 	name == OsStr::new(".aragent-tmp")
+}
+
+fn is_pycache_artifact(name: &OsStr) -> bool {
+	if name == OsStr::new("__pycache__") {
+		return true;
+	}
+	matches!(
+		Path::new(name).extension(),
+		Some(extension) if extension == OsStr::new("pyc") || extension == OsStr::new("pyo")
+	)
 }
 
 fn entry_name(name: &OsStr) -> Cow<'_, str> {
@@ -4464,7 +4536,8 @@ mod tests {
 			use_gitignore:     false,
 			skip_git:          true,
 			skip_node_modules: true,
-			skip_aragent_tmp:  false,
+			skip_aragent_tmp:  true,
+			skip_pycache:      true,
 			follow_links:      FollowLinks::Never,
 			detail:            WalkDetail::Minimal,
 			order:             WalkOrder::Path,
@@ -4947,6 +5020,10 @@ mod tests {
 		fs::create_dir_all(tree.path().join("node_modules")).expect("node_modules should be created");
 		fs::write(tree.path().join("node_modules").join("pkg.js"), "pkg")
 			.expect("node module file should be written");
+		fs::create_dir_all(tree.path().join("__pycache__")).expect("__pycache__ should be created");
+		fs::write(tree.path().join("__pycache__").join("mod.pyc"), "bytecode")
+			.expect("pycache artifact should be written");
+		fs::write(tree.path().join("stale.pyo"), "bytecode").expect("stale pyo should be written");
 
 		let scan = collect_entries(
 			tree.path(),
@@ -4960,6 +5037,94 @@ mod tests {
 			.map(|entry| entry.path)
 			.collect::<Vec<_>>();
 		assert_eq!(paths, vec!["visible.txt"]);
+	}
+
+	#[test]
+	fn walk_options_defaults_prune_pycache_and_aragent_tmp() {
+		let options = WalkOptions::default();
+		assert!(options.skip_pycache, "pycache pruning should be on by default");
+		assert!(options.skip_aragent_tmp, ".aragent-tmp pruning should be on by default");
+		assert!(!options.skip_git, "skip_git default must stay opt-in");
+		assert!(!options.skip_node_modules, "skip_node_modules default must stay opt-in");
+
+		let tree = temp_tree("default-pycache");
+		fs::write(tree.path().join("main.py"), "print(1)").expect("python source should be written");
+		fs::create_dir_all(tree.path().join("__pycache__")).expect("__pycache__ should be created");
+		fs::write(tree.path().join("__pycache__").join("main.cpython-312.pyc"), "pyc")
+			.expect("pycache file should be written");
+		fs::write(tree.path().join("stale.pyc"), "pyc").expect("pyc should be written");
+		fs::write(tree.path().join("stale.pyo"), "pyo").expect("pyo should be written");
+		fs::create_dir_all(tree.path().join(".aragent-tmp")).expect(".aragent-tmp should be created");
+		fs::write(tree.path().join(".aragent-tmp").join("scratch.txt"), "tmp")
+			.expect("aragent tmp file should be written");
+
+		let scan = collect_entries(tree.path(), WalkOptions::default(), || Ok::<(), Infallible>(()))
+			.expect("collection should not fail");
+		let paths: Vec<String> = scan.entries.into_iter().map(|entry| entry.path).collect();
+		assert_eq!(
+			paths,
+			vec!["main.py"],
+			"default options should prune __pycache__, bytecode files, and .aragent-tmp"
+		);
+
+		let unpruned = collect_entries(
+			tree.path(),
+			WalkOptions { skip_pycache: false, ..WalkOptions::default() },
+			|| Ok::<(), Infallible>(()),
+		)
+		.expect("collection should not fail");
+		let unpruned_paths: Vec<String> = unpruned
+			.entries
+			.into_iter()
+			.map(|entry| entry.path)
+			.collect();
+		for expected in ["__pycache__", "__pycache__/main.cpython-312.pyc", "stale.pyc", "stale.pyo"]
+		{
+			assert!(
+				unpruned_paths.iter().any(|path| path == expected),
+				"skip_pycache(false) should expose {expected}, got: {unpruned_paths:?}"
+			);
+		}
+	}
+
+	#[test]
+	fn collect_limit_streams_and_stops_after_post_filter_limit() {
+		let tree = temp_tree("bounded-collect");
+		fs::create_dir_all(tree.path().join("000-dir")).expect("directory should be created");
+		fs::write(tree.path().join("000-dir").join("child.txt"), "child")
+			.expect("child should be written");
+		for index in 0..300 {
+			fs::write(tree.path().join(format!("file-{index:03}.txt")), "x")
+				.expect("file should be written");
+		}
+
+		let heartbeats = std::sync::atomic::AtomicUsize::new(0);
+		let outcome = WalkRequest::from_options(tree.path(), test_options())
+			.filter(WalkFilter::files_only())
+			.limit(3)
+			.collect_with_heartbeat(|| {
+				heartbeats.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+				Ok::<(), Infallible>(())
+			})
+			.expect("bounded collection should not fail");
+		let paths: Vec<String> = outcome
+			.entries
+			.into_iter()
+			.map(|entry| entry.path)
+			.collect();
+		assert_eq!(
+			paths,
+			vec!["000-dir/child.txt", "file-000.txt", "file-001.txt"],
+			"bounded collect should stop after the first post-filter accepted entries"
+		);
+		assert_eq!(
+			outcome.stats.scanned_entries, 3,
+			"bounded collect should only count entries delivered before stopping"
+		);
+		assert!(
+			heartbeats.load(std::sync::atomic::Ordering::Relaxed) <= 2,
+			"bounded collect should stop before scanning the whole tree"
+		);
 	}
 
 	struct PruneVisitor {
