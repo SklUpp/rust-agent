@@ -186,6 +186,7 @@
     <string name="diagnostics_title">Diagnostics</string>
     <string name="appearance_title">Appearance</string>
     <string name="chat_status_context">ctx %1$d%%</string>
+    <string name="chat_status_context_under_one">ctx &lt;1%%</string>
     <string name="theme_dark">AMOLED</string>
     <string name="theme_light">Light</string>
     <string name="diagnostics_verbose">Detailed logs (30 min)</string>

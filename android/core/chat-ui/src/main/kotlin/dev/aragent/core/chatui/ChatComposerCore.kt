@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -334,7 +335,7 @@ fun ChatComposerCore(
             }
             }
             if (thinkingLevels.isNotEmpty() && onThinkingLevelChange != null) {
-                ThinkingLevelRow(
+                ThinkingLevelChip(
                     levels = thinkingLevels,
                     selected = thinkingLevel,
                     enabled = enabled,
@@ -464,39 +465,58 @@ private fun AtFileAutocompleteBar(
     }
 }
 
-/** Thinking-effort selector row: horizontally scrollable level chips. */
+/**
+ * Compact cycling thinking selector: one chip showing the current
+ * level; tapping advances to the next level (same cycle as the
+ * `/thinking` slash command). Replaces the full-width chip row,
+ * which cost a whole composer line (~48 dp) on every screen.
+ */
 @Composable
-private fun ThinkingLevelRow(
+@Suppress("FunctionNaming")
+private fun ThinkingLevelChip(
     levels: List<String>,
     selected: String?,
     enabled: Boolean,
     onSelect: (String?) -> Unit,
 ) {
+    val effective = selected?.takeIf { it in levels } ?: levels.firstOrNull().orEmpty()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
             .padding(
                 start = LocalAragentSpacingTokens.current.sm,
                 top = LocalAragentSpacingTokens.current.xs,
             ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
     ) {
-        Text(
-            text = stringResource(R.string.thinking_level_label),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
+        FilterChip(
+            selected = true,
+            onClick = {
+                val index = levels.indexOf(effective)
+                val next = if (levels.isEmpty()) {
+                    null
+                } else {
+                    levels[(index + 1).mod(levels.size)]
+                }
+                if (next != null) onSelect(next)
+            },
+            enabled = enabled && levels.size > 1,
+            label = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "${stringResource(R.string.thinking_level_label)}: $effective",
+                        style = MaterialTheme.typography.labelSmall.tnum,
+                        maxLines = 1,
+                    )
+                    Spacer(modifier = Modifier.size(LocalAragentSpacingTokens.current.xxs))
+                    Icon(
+                        imageVector = Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = null,
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                    )
+                }
+            },
         )
-        levels.forEach { level ->
-            FilterChip(
-                selected = level == (selected ?: levels.firstOrNull()),
-                onClick = { onSelect(level) },
-                enabled = enabled,
-                label = { Text(text = level, maxLines = 1) },
-            )
-        }
     }
 }
 

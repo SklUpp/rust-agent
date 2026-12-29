@@ -79,8 +79,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -975,8 +976,15 @@ private fun ChatContent(
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 }
                 val ctxDescription = stringResource(R.string.context_warn_info_description)
+                // Non-zero usage rounding down to an integer 0 reads
+                // as "ctx <1%", never a misleading 0%.
+                val ctxText = if (ctxPercent == 0 && state.contextUsedTokens > 0L) {
+                    stringResource(R.string.chat_status_context_under_one)
+                } else {
+                    stringResource(R.string.chat_status_context, ctxPercent.coerceAtLeast(0))
+                }
                 Text(
-                    text = stringResource(R.string.chat_status_context, ctxPercent.coerceAtLeast(0)),
+                    text = ctxText,
                     style = MaterialTheme.typography.labelSmall.tnum,
                     color = ctxColor,
                     maxLines = 1,
@@ -1128,13 +1136,19 @@ private fun ChatContent(
                     val sameDigestGroup = previousRow != null &&
                         groupKey != null &&
                         groupKey == previousRow.digestGroupKey()
+                    // Top inset keys only off the PREVIOUS row: keying
+                    // off this row's own expansion made its header jump
+                    // by (sm - xs) on every toggle. The air under an
+                    // expanded predecessor comes from its own body.
                     val rowModifier = when {
                         previousRow == null -> Modifier
                         sameDigestGroup -> {
-                            val expandedNeighbor = row.isExpandedDigestRow(openToolIds, expandedDigestKeys) ||
-                                previousRow.isExpandedDigestRow(openToolIds, expandedDigestKeys)
+                            val previousExpanded = previousRow.isExpandedDigestRow(
+                                openToolIds,
+                                expandedDigestKeys,
+                            )
                             Modifier.padding(
-                                top = if (expandedNeighbor) {
+                                top = if (previousExpanded) {
                                     LocalAragentSpacingTokens.current.sm
                                 } else {
                                     LocalAragentSpacingTokens.current.xs
@@ -1149,7 +1163,13 @@ private fun ChatContent(
                             is ChatTimelineItem.Message -> TimelineMessage(
                                 message = entry.message,
                                 menuActions = menuActions,
-                                showTurnMeta = row.isLastAssistantText,
+                                // Turn-meta model duplicates the status
+                                // bar pill when it is the active model;
+                                // show it only for historical turns.
+                                showTurnMeta = row.isLastAssistantText &&
+                                    entry.message.model != state.model &&
+                                    dev.aragent.core.ui.modelDisplayName(entry.message.model) !=
+                                        dev.aragent.core.ui.modelDisplayName(state.model),
                                 modelName = entry.message.model,
                                 thinkingParts = row.thinkingParts,
                             )
@@ -1245,6 +1265,15 @@ private fun ChatContent(
                 modifier = Modifier.padding(bottom = 8.dp),
             ) {
                 SmallFloatingActionButton(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .border(
+                            1.dp,
+                            MaterialTheme.colorScheme.outline,
+                            MaterialTheme.shapes.extraSmall,
+                        ),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     onClick = {
                         val pinned = resolveFollowState(followState, explicitPin = true)
                         if (pinned != followState) logFollowTransition(followState, pinned, "jump_to_latest")
@@ -1259,9 +1288,6 @@ private fun ChatContent(
                             }
                         }
                     },
-                    modifier = Modifier.size(32.dp),
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
                 ) {
                     Icon(
                         imageVector = AragentIcons.Outlined.ArrowDownToLine,

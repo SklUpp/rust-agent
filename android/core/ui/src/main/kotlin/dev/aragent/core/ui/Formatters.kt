@@ -83,7 +83,13 @@ fun formatPercent(fraction: Double): String {
  * (`tok/s` inline, `/s` via the metrics string resources).
  */
 fun formatRate(tokensPerSecond: Double): String =
-    String.format(Locale.US, "%.1f", tokensPerSecond)
+    // Whole numbers drop the decimal (61.0 -> 61) so wide footer
+    // values never clip at the right edge; fractions keep one digit.
+    if (tokensPerSecond == tokensPerSecond.toLong().toDouble()) {
+        tokensPerSecond.toLong().toString()
+    } else {
+        String.format(Locale.US, "%.1f", tokensPerSecond)
+    }
 
 // Patterns are compiled once; withLocale at call site keeps the current
 // default locale (a runtime language switch must not leave stale month names).

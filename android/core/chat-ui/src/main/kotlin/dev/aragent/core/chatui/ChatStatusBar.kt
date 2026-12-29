@@ -213,9 +213,10 @@ fun ChatStatusBar(
                     modifier = Modifier.widthIn(max = 200.dp),
                 )
             }
-            MetaDivider()
         }
         // Package 7: workspace/session segment removed; Auto follows model.
+        // No divider here: its right-hand neighbor was removed, so it
+        // read as a dangling dash before the Auto segment.
         Box(modifier = Modifier.weight(1f))
         // Package 7 (owner): model + Auto mode pair on the left; the
         // workspace/session middle segment is gone.

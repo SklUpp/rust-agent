@@ -574,6 +574,7 @@ private fun DigestHeaderSegmentsRow(
                     tint = color,
                     modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                 )
+                Spacer(modifier = Modifier.width(LocalAragentSpacingTokens.current.xxs))
             }
             Text(
                 text = segment.text,

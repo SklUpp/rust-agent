@@ -177,6 +177,7 @@
     <string name="diagnostics_title">Диагностика</string>
     <string name="appearance_title">Внешний вид</string>
     <string name="chat_status_context">ctx %1$d%%</string>
+    <string name="chat_status_context_under_one">ctx &lt;1%%</string>
     <string name="theme_dark">AMOLED</string>
     <string name="theme_light">Светлая</string>
     <string name="diagnostics_verbose">Подробные логи (30 мин)</string>

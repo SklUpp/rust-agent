@@ -2205,8 +2205,6 @@ fun ToolExecutionCard(
                 isAsk -> {
                     OutputBlockSlot(truncated = tool.truncated, failed = failed,
                         softFollow = tool.running,
-                        viewerContentDescription = viewerDescription,
-                        onViewerClick = { showOutputFull = true },
                         stateKey = tool.id,
                     ) {
                         Column(
@@ -2264,8 +2262,6 @@ fun ToolExecutionCard(
                             softFollow = tool.running,
                             previewOnly = previewLong,
                             onPreviewClick = { showOutputFull = true },
-                            viewerContentDescription = viewerDescription,
-                            onViewerClick = { showOutputFull = true },
                             stateKey = tool.id,
                         ) {
                             Text(
@@ -2323,8 +2319,6 @@ fun ToolExecutionCard(
                             if (!fileLines.isNullOrEmpty()) {
                                 OutputBlockSlot(truncated = tool.truncated, failed = failed,
                                     softFollow = tool.running,
-                                    viewerContentDescription = viewerDescription,
-                                    onViewerClick = { diffDialogPath = file.path },
                                 ) {
                                     DiffLinesView(
                                         lines = fileLines,
@@ -2352,8 +2346,6 @@ fun ToolExecutionCard(
                     val diffLines = presentation.diffLines.orEmpty()
                     OutputBlockSlot(truncated = tool.truncated, failed = failed,
                         softFollow = tool.running,
-                        viewerContentDescription = viewerDescription,
-                        onViewerClick = { diffDialogPath = singleEditPath },
                     ) {
                         DiffLinesView(
                             lines = diffLines,
@@ -2373,8 +2365,6 @@ fun ToolExecutionCard(
                         softFollow = tool.running,
                         previewOnly = previewLong,
                         onPreviewClick = { showOutputFull = true },
-                        viewerContentDescription = viewerDescription,
-                        onViewerClick = { showOutputFull = true },
                         stateKey = tool.id,
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
@@ -2480,8 +2470,6 @@ fun ToolExecutionCard(
                 }
                 isTodo -> {
                     OutputBlockSlot(truncated = tool.truncated, failed = failed,
-                        viewerContentDescription = viewerDescription,
-                        onViewerClick = { showOutputFull = true },
                         stateKey = tool.id,
                     ) {
                         TodoBodyView(
@@ -2532,8 +2520,6 @@ fun ToolExecutionCard(
                 webSources.isNotEmpty() -> {
                     OutputBlockSlot(truncated = tool.truncated, failed = failed,
                         softFollow = tool.running,
-                        viewerContentDescription = viewerDescription,
-                        onViewerClick = { showOutputFull = true },
                         stateKey = tool.id,
                     ) {
                         Column(
@@ -2645,6 +2631,8 @@ fun ToolExecutionCard(
             },
             factsColor = MaterialTheme.colorScheme.onSurface,
             warningBadge = presentation.warnings.badgeCount,
+            // Single external-open affordance lives in the header;
+            // output slots below carry no floating viewer button.
             headerExternalAction = if (expanded) {
                 { showOutputFull = true }
             } else {
