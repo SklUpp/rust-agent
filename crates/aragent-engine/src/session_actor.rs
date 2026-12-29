@@ -1783,7 +1783,7 @@ impl SessionActor {
 				AssistantOutcome::Continue => {
 					if !is_cancelled(&cancel) {
 						self
-							.observe_cross_turn_step(&mut state, step_textual_progress, turn_id, cancel)
+							.observe_cross_turn_step(&mut state, step_textual_progress, turn_id, &cancel)
 							.await;
 					}
 					continue;
@@ -1793,7 +1793,7 @@ impl SessionActor {
 						state.take_step_exchanges();
 					} else {
 						self
-							.observe_cross_turn_step(&mut state, step_textual_progress, turn_id, cancel)
+							.observe_cross_turn_step(&mut state, step_textual_progress, turn_id, &cancel)
 							.await;
 					}
 					return result;
@@ -1812,7 +1812,12 @@ impl SessionActor {
 					{
 						BatchOutcome::Continue => {
 							self
-								.observe_cross_turn_step(&mut state, step_textual_progress, turn_id, cancel)
+								.observe_cross_turn_step(
+									&mut state,
+									step_textual_progress,
+									turn_id,
+									&cancel,
+								)
 								.await;
 							continue;
 						},
