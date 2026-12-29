@@ -1145,7 +1145,7 @@ private fun FullTextPairSectionHeader(
         ) {
             Icon(
                 imageVector = AragentIcons.Outlined.ContentCopy,
-                contentDescription = stringResource(R.string.full_text_copy),
+                contentDescription = "$label ${stringResource(R.string.full_text_copy)}",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(dimens.iconMd),
             )
@@ -2145,7 +2145,6 @@ fun ToolExecutionCard(
                 OneLinePreviewText(
                     text = collapsedText,
                     color = containerColor,
-                    modifier = Modifier.weight(1f),
                     italicInJoiner = previewUsesItalicInJoiner(canonicalToolName),
                 )
             } else {
@@ -2980,7 +2979,7 @@ fun ToolExecutionCard(
                 markdown = inputMarkdown && !openedFromOutput,
                 pair = pair,
                 initialTab = if (openedFromOutput) 1 else 0,
-                stackedPair = false,
+                stackedPair = true,
             ) {
                 showInputFull = false
                 showOutputFull = false
