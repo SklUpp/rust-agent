@@ -841,7 +841,7 @@ mod tests {
 		let content = execution.content.expect("content");
 		assert!(!content.contains("NOT applied"), "content: {content}");
 		assert!(content.contains("NOT rolled back: a.txt"), "content: {content}");
-		assert!(content.contains("re-read the file before retrying"), "content: {content}");
+		assert!(content.contains("Re-read the file before retrying"), "content: {content}");
 
 		let rolled_back = CommitFailure {
 			error:       ApiError::internal("disk full"),
