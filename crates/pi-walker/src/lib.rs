@@ -997,6 +997,21 @@ impl WalkRequest {
 		&self,
 		visitor: &mut V,
 		predicate: P,
+		heartbeat: H,
+	) -> std::result::Result<WalkStatus, WalkError<V::Error>>
+	where
+		V: EntryVisitor,
+		P: WalkPredicate,
+		H: FnMut() -> std::result::Result<(), V::Error>,
+	{
+		self.stream_with_predicate_heartbeat_and_limit(visitor, predicate, self.limit, heartbeat)
+	}
+
+	fn stream_with_predicate_heartbeat_and_limit<V, P, H>(
+		&self,
+		visitor: &mut V,
+		predicate: P,
+		limit: Option<usize>,
 		mut heartbeat: H,
 	) -> std::result::Result<WalkStatus, WalkError<V::Error>>
 	where
@@ -1008,7 +1023,7 @@ impl WalkRequest {
 		let mut adapter = RequestVisitor {
 			root: &self.root,
 			filter: &self.filter,
-			limit: self.limit,
+			limit,
 			emitted: 0,
 			visitor,
 			predicate,
@@ -1204,9 +1219,15 @@ impl WalkRequest {
 			&& limit > 0
 		{
 			let mut collector = BoundedCollectVisitor { entries: Vec::new(), limit, overflow: false };
-			self.stream_with_heartbeat(&mut collector, || {
-				heartbeat().map_err(|error| error.to_string())
-			})?;
+			// Bypass the request's own limit here so the visitor receives the
+			// (limit+1)-th accepted entry and can observe overflow; the visitor
+			// itself quits right after probing that entry.
+			self.stream_with_predicate_heartbeat_and_limit(
+				&mut collector,
+				IncludeAllPredicate,
+				None,
+				|| heartbeat().map_err(|error| error.to_string()),
+			)?;
 			let entries = collector.entries;
 			let scanned_entries = entries.len() + usize::from(collector.overflow);
 			return Ok(WalkOutcome {
@@ -5124,8 +5145,12 @@ mod tests {
 			"bounded collect should stop after the first post-filter accepted entries"
 		);
 		assert_eq!(
-			outcome.stats.scanned_entries, 3,
-			"bounded collect should only count entries delivered before stopping"
+			outcome.stats.scanned_entries, 4,
+			"bounded collect should count the limit entries plus the overflow probe"
+		);
+		assert_eq!(
+			outcome.stats.limited_entries, 1,
+			"bounded collect should signal overflow from the probed extra entry"
 		);
 		assert!(
 			heartbeats.load(std::sync::atomic::Ordering::Relaxed) <= 2,
