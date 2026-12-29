@@ -64,8 +64,6 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.ui.input.pointer.PointerId
-import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -508,43 +506,32 @@ private fun Modifier.composerHandleGesture(
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
         down.consume()
-        composerDragY(down.id, down.position.y) { released ->
-            if (kotlin.math.abs(released) < viewConfiguration.touchSlop) {
-                onToggle()
-            } else if (released <= -dragThreshold && !isExpanded()) {
-                onExpand()
-            } else if (released >= dragThreshold && isExpanded()) {
-                onCollapse()
+        var dragY = 0f
+        var lastY = down.position.y
+        var released = false
+        while (!released) {
+            val event = awaitPointerEvent()
+            val change = event.changes.firstOrNull { it.id == down.id }
+            if (change == null) {
+                released = true
+            } else if (!change.pressed) {
+                dragY += change.position.y - lastY
+                change.consume()
+                released = true
+            } else {
+                dragY += change.position.y - lastY
+                lastY = change.position.y
+                change.consume()
             }
         }
-    }
-}
-
-@Suppress("FunctionNaming")
-private suspend fun PointerInputScope.composerDragY(
-    pointerId: PointerId,
-    startY: Float,
-    onReleased: (Float) -> Unit,
-) {
-    var dragY = 0f
-    var lastY = startY
-    var released = false
-    while (!released) {
-        val event = awaitPointerEvent()
-        val change = event.changes.firstOrNull { it.id == pointerId }
-        if (change == null) {
-            released = true
-        } else if (!change.pressed) {
-            dragY += change.position.y - lastY
-            change.consume()
-            released = true
-        } else {
-            dragY += change.position.y - lastY
-            lastY = change.position.y
-            change.consume()
+        if (kotlin.math.abs(dragY) < viewConfiguration.touchSlop) {
+            onToggle()
+        } else if (dragY <= -dragThreshold && !isExpanded()) {
+            onExpand()
+        } else if (dragY >= dragThreshold && isExpanded()) {
+            onCollapse()
         }
     }
-    onReleased(dragY)
 }
 
 /** Centered drag pill above the editor; click toggles, vertical drag
