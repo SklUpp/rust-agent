@@ -1438,9 +1438,9 @@ private fun collapsedInputLine(
         "read", "write", "glob", "grep", "ast_grep" -> toolTargetSummary(toolName, args)
             ?: partialStringField(tool.argsPreview, *pathKeys, "pattern", "pat", "query")
             ?: partialStringField(tool.args, *pathKeys, "pattern", "pat", "query")
-        "find" -> verbatimStringArg(args, "query")
-            ?: partialStringField(tool.args, "query")
-            ?: partialStringField(tool.argsPreview, "query")
+        "find" -> verbatimStringArg(args, "query", "pattern")
+            ?: partialStringField(tool.args, "query", "pattern")
+            ?: partialStringField(tool.argsPreview, "query", "pattern")
         "git" -> verbatimStringArg(args, "op")
             ?: partialStringField(tool.args, "op")
             ?: partialStringField(tool.argsPreview, "op")
@@ -1610,7 +1610,7 @@ private fun factsPresentation(
     return when (toolName) {
         // Read header carries only the bracketed file count; offset/
         // limit range digits belong to the body lines (user QA).
-        "read" -> emptyList()
+        "read", "find" -> emptyList()
         "grep" -> listOfNotNull(
             factIf("case") { it == "false" }?.let { "aa" },
             factIf("gitignore") { it == "false" }?.let { "!gi" },
