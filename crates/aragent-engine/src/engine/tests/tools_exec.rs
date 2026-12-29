@@ -1260,6 +1260,78 @@ fn merge_prompt_records_drains_shared_and_keeps_folded() {
 }
 
 #[test]
+fn cross_turn_warning_attaches_to_last_tool_message_without_touching_prefix() {
+	fn event(seq: u64, kind: EventKind) -> JournalEvent {
+		JournalEvent { seq, event_id: format!("ev-{seq}"), ts: seq, kind }
+	}
+	let mut actor = test_actor(&[]);
+	actor.apply_history(&event(1, EventKind::UserMessage {
+		turn_id: "t-1".to_string(),
+		data:    UserMessageData {
+			text:        "hello".to_string(),
+			prompt_id:   None,
+			attachments: Vec::new(),
+		},
+	}));
+	actor.apply_history(&event(2, EventKind::AssistantMessage {
+		turn_id: "t-1".to_string(),
+		data:    AssistantMessageData {
+			text:       "calling".to_string(),
+			tool_calls: vec![ToolCall {
+				id:        "call-1".to_string(),
+				name:      "bash".to_string(),
+				arguments: json!({}),
+			}],
+			reasoning:  String::new(),
+			usage:      None,
+			model:      None,
+			synthetic:  false,
+			step_index: 0,
+		},
+	}));
+	actor.apply_history(&event(3, EventKind::ToolResult {
+		turn_id: "t-1".to_string(),
+		data:    ToolResultData {
+			call_id:             "call-1".to_string(),
+			name:                Some("bash".to_string()),
+			ok:                  true,
+			content:             Some("ok".to_string()),
+			error:               None,
+			truncated:           false,
+			edit_context_before: None,
+			edit_context_after:  None,
+			details:             None,
+			duration_ms:         None,
+			step_index:          0,
+		},
+	}));
+	actor.cross_turn_warning_pending = true;
+	let request = actor.build_model_request("m", &["ctx".to_string()], None, None);
+	assert_eq!(request.system_messages.len(), 1, "redirect must not enter system_messages");
+	assert_eq!(request.system_messages[0].text, "ctx");
+	assert_eq!(request.messages[0].role, MessageRole::User);
+	assert!(
+		request.messages[0].text.contains("hello")
+			&& !request.messages[0].text.contains("tool_loop_detected"),
+		"messages[0] prefix must stay byte-stable: {}",
+		request.messages[0].text
+	);
+	assert!(request.messages[2].text.contains("ok"), "{}", request.messages[2].text);
+	assert!(
+		request.messages[2].text.contains("tool_loop_detected"),
+		"redirect attaches to the last Tool message: {}",
+		request.messages[2].text
+	);
+	assert!(!actor.cross_turn_warning_pending, "pending flag is consumed once");
+	let second = actor.build_model_request("m", &["ctx".to_string()], None, None);
+	assert!(
+		!second.messages[2].text.contains("tool_loop_detected"),
+		"history mirror must stay untouched by the attach-on-copy: {}",
+		second.messages[2].text
+	);
+}
+
+#[test]
 fn build_model_request_mirror_tracks_history_mutations() {
 	fn event(seq: u64, kind: EventKind) -> JournalEvent {
 		JournalEvent { seq, event_id: format!("ev-{seq}"), ts: seq, kind }

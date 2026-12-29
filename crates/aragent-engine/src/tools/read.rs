@@ -2335,6 +2335,15 @@ mod tests {
 		assert!(!content.contains("@Override"), "{content}");
 	}
 
+	#[test]
+	fn outline_linescan_fallback_ranges_for_unsupported_path() {
+		let source = "fun alpha() {\n    return 1 }\nclass Beta {\n    fun gamma() { return 2 } }\n";
+		let content = outline_source_linescan(source, "notes.txt");
+		assert!(content.contains("[lines 1-2] fun alpha() {"), "{content}");
+		assert!(content.contains("[lines 3-4] class Beta {"), "{content}");
+		assert!(content.contains("[lines 4-4] fun gamma() { return 2 } }"), "{content}");
+	}
+
 	#[tokio::test]
 	async fn outline_go_func_declarations() {
 		let source = "func short() int {\n    return 1\n}\n\nfunc long(a int) int {\n    x := a + \
