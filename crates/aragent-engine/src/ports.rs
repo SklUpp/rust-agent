@@ -1200,7 +1200,8 @@ pub enum ParsedArgs {
 		questions: Vec<crate::domain::AskQuestion>,
 	},
 	Read {
-		targets: Vec<crate::tools::ReadParsedTarget>,
+		targets:   Vec<crate::tools::ReadParsedTarget>,
+		summarize: bool,
 	},
 	Raw(Value),
 }

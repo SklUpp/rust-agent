@@ -262,8 +262,69 @@ fn literal_target(raw: &str) -> ParsedTarget {
 	}
 }
 
+/// Structural-summary mode (`summarize: true`): whole workspace files
+/// only — no offset/limit args, no inline selectors, no internal URLs.
+fn read_summarize_flag(args: &Value, targets: &[ParsedTarget]) -> Result<bool> {
+	let summarize = crate::args::optional_bool(args, "summarize")?.unwrap_or(false);
+	if !summarize {
+		return Ok(false);
+	}
+	if crate::args::optional_i64(args, "offset")?.is_some()
+		|| crate::args::optional_usize(args, "limit")?.is_some()
+	{
+		return Err(ApiError::invalid_request(
+			"summarize cannot be combined with offset/limit; read ranges instead",
+		));
+	}
+	if targets
+		.iter()
+		.any(|target| !matches!(&target.kind, TargetKind::Window { offset: None, limit: None }))
+	{
+		return Err(ApiError::invalid_request(
+			"summarize applies to whole workspace files only (no selectors or internal URLs)",
+		));
+	}
+	Ok(true)
+}
+
+/// Structural summary via tree-sitter (pi-ast): kept segments verbatim,
+/// elided spans replaced by a one-line marker. Unsupported language or
+/// parse failure falls back to the unchanged source text.
+fn summarize_source(code: &str, path: &str) -> String {
+	let options = pi_ast::summary::SummaryOptions {
+		code:               code.to_string(),
+		lang:               None,
+		path:               Some(path.to_string()),
+		min_body_lines:     None,
+		min_comment_lines:  None,
+		unfold_until_lines: None,
+		unfold_limit_lines: None,
+	};
+	match pi_ast::summary::summarize_code(options) {
+		Ok(result) if result.parsed => {
+			let mut out = String::new();
+			for segment in &result.segments {
+				match (segment.kind.as_str(), &segment.text) {
+					("kept", Some(text)) => out.push_str(text),
+					_ => {
+						if !out.is_empty() && !out.ends_with('\n') {
+							out.push('\n');
+						}
+						out.push_str(&format!(
+							"... [elided lines {}-{}]\n",
+							segment.start_line, segment.end_line
+						));
+					},
+				};
+			}
+			out
+		},
+		_ => code.to_string(),
+	}
+}
+
 fn parse_read_request(args: &Value) -> Result<Vec<ParsedTarget>> {
-	ensure_only_keys(args, &["path", "offset", "limit"])?;
+	ensure_only_keys(args, &["path", "offset", "limit", "summarize"])?;
 	let raw = required_nonempty_str(args, "path")?;
 	let offset = optional_i64(args, "offset")?;
 	let limit = optional_usize(args, "limit")?;
@@ -539,7 +600,11 @@ async fn read_internal(
 	})
 }
 
-async fn read_one(ctx: &ToolContext<'_>, target: &ParsedTarget) -> Result<OneRead> {
+async fn read_one(
+	ctx: &ToolContext<'_>,
+	target: &ParsedTarget,
+	summarize: bool,
+) -> Result<OneRead> {
 	if let TargetKind::Internal { href, url, sel } = &target.kind {
 		return read_internal(ctx, target, href, url, sel).await;
 	}
@@ -552,6 +617,20 @@ async fn read_one(ctx: &ToolContext<'_>, target: &ParsedTarget) -> Result<OneRea
 	{
 		let normalized = decoded.to_lf_string();
 		let tag = decoded.content_tag();
+		if summarize {
+			// Whole-file structural summary: no line map / snapshot —
+			// summarized lines do not correspond to source lines, so a
+			// later edit must re-read for a fresh tag.
+			let body = summarize_source(&normalized, &target.path);
+			let header = format_header(&target.path, &tag);
+			return Ok(OneRead {
+				content:  format!("{header}\n{body}"),
+				display:  target.display_spec(),
+				note:     None,
+				line_map: Vec::new(),
+				snapshot: None,
+			});
+		}
 		let (body, note, mut line_map) = match &target.kind {
 			TargetKind::Window { offset, limit } => {
 				let (text, line_map) = render_window(&raw, *offset, *limit)?;
@@ -584,6 +663,11 @@ async fn read_one(ctx: &ToolContext<'_>, target: &ParsedTarget) -> Result<OneRea
 				.workspace
 				.read_text_cancelled(&target.path, *offset, *limit, ctx.cancel.clone())
 				.await?;
+			let text = if summarize {
+				summarize_source(&text, &target.path)
+			} else {
+				text
+			};
 			Ok(OneRead {
 				content:  text,
 				display:  target.display_spec(),
@@ -625,7 +709,11 @@ impl Tool for ReadTool {
 					"type": "integer",
 					"description": "1-based first line to read (1 = first line, 0 is invalid). Negative without limit reads the last |offset| lines (tail)."
 				},
-				"limit": {"type": "integer", "minimum": 1}
+				"limit": {"type": "integer", "minimum": 1},
+				"summarize": {
+					"type": "boolean",
+					"description": "Return a structural summary (tree-sitter elision of large bodies) instead of the full text. Whole workspace files only; unsupported languages return the unchanged text."
+				}
 			},
 			"required": ["path"],
 			"additionalProperties": false
@@ -641,12 +729,15 @@ impl Tool for ReadTool {
 	}
 
 	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {
-		let _ = parse_read_request(args)?;
+		let targets = parse_read_request(args)?;
+		read_summarize_flag(args, &targets)?;
 		Ok(())
 	}
 
 	fn prepare(&self, args: &Value, _max_text_bytes: usize) -> Result<crate::ports::ParsedArgs> {
-		Ok(crate::ports::ParsedArgs::Read { targets: parse_read_request(args)? })
+		let targets = parse_read_request(args)?;
+		let summarize = read_summarize_flag(args, &targets)?;
+		Ok(crate::ports::ParsedArgs::Read { targets, summarize })
 	}
 
 	fn execute<'a>(
@@ -656,7 +747,8 @@ impl Tool for ReadTool {
 	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
 		Box::pin(async move {
 			let targets = parse_read_request(&args)?;
-			self.execute_targets(ctx, targets).await
+			let summarize = read_summarize_flag(&args, &targets)?;
+			self.execute_targets(ctx, targets, summarize).await
 		})
 	}
 
@@ -667,10 +759,10 @@ impl Tool for ReadTool {
 		_raw_args: Value,
 	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
 		Box::pin(async move {
-			let crate::ports::ParsedArgs::Read { targets } = parsed else {
+			let crate::ports::ParsedArgs::Read { targets, summarize } = parsed else {
 				return Err(ApiError::internal("mismatched parsed arguments for read"));
 			};
-			self.execute_targets(ctx, targets).await
+			self.execute_targets(ctx, targets, summarize).await
 		})
 	}
 }
@@ -680,12 +772,13 @@ impl ReadTool {
 		&self,
 		ctx: &ToolContext<'_>,
 		targets: Vec<ParsedTarget>,
+		summarize: bool,
 	) -> Result<ToolExecution> {
 		if is_cancelled(&ctx.cancel) {
 			return Err(ApiError::cancelled());
 		}
 		if targets.len() == 1 {
-			let one = read_one(ctx, &targets[0]).await?;
+			let one = read_one(ctx, &targets[0], summarize).await?;
 			let (content, truncated) = truncate_head(&one.content, ctx.limits.max_output_bytes);
 			let emitted = emitted_whole_lines(&one.content, &content, truncated);
 			if let Some(snapshot) = one.snapshot.as_ref() {
@@ -718,7 +811,7 @@ impl ReadTool {
 			if is_cancelled(&ctx.cancel) {
 				return Err(ApiError::cancelled());
 			}
-			match read_one(ctx, target).await {
+			match read_one(ctx, target, summarize).await {
 				Ok(one) => {
 					if let Some(note) = &one.note {
 						notes.push(note.clone());
@@ -796,6 +889,42 @@ mod tests {
 
 	fn valid(args: Value) -> bool {
 		ReadTool.validate(&args, 0).is_ok()
+	}
+
+	#[test]
+	fn summarize_flag_validation_rules() {
+		assert!(valid(json!({"path": "src/main.rs", "summarize": true})));
+		assert!(
+			invalid(json!({"path": "src/main.rs", "summarize": true, "limit": 5}))
+				.contains("summarize cannot be combined")
+		);
+		assert!(
+			invalid(json!({"path": "src/main.rs:10-20", "summarize": true}))
+				.contains("whole workspace files only")
+		);
+		assert!(
+			invalid(json!({"path": "artifact://0", "summarize": true}))
+				.contains("whole workspace files only")
+		);
+		assert!(valid(json!({"path": "src/main.rs", "summarize": false})));
+	}
+
+	#[test]
+	fn summarize_source_elides_large_bodies_and_falls_back() {
+		let mut code = String::from("fn big() {\n");
+		for index in 0..40 {
+			code.push_str(&format!("    let x{index} = compute({index});\n"));
+		}
+		code.push_str("    x39\n}\n");
+		let summarized = summarize_source(&code, "src/big.rs");
+		assert!(summarized.contains("fn big()"), "signature kept: {summarized}");
+		assert!(
+			summarized.contains("[elided lines") || !summarized.contains("let x20"),
+			"body elided: {summarized}"
+		);
+		// Unsupported language: unchanged text, never an error.
+		let plain = "just some prose\nwith lines\n";
+		assert_eq!(summarize_source(plain, "notes.txt"), plain);
 	}
 
 	fn invalid(args: Value) -> String {
