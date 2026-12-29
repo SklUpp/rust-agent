@@ -98,7 +98,13 @@ fn make_snippet(text: &str, query_lower: &str) -> Option<String> {
 			origin.push(index);
 		}
 	}
-	let query_chars: Vec<char> = query_lower.chars().collect();
+	// Whole-string lowercasing folds word-final `Σ` to `ς`, while the
+	// per-char text fold always yields `σ`; normalize so both sides
+	// compare equal.
+	let query_chars: Vec<char> = query_lower
+		.chars()
+		.map(|c| if c == 'ς' { 'σ' } else { c })
+		.collect();
 	if query_chars.is_empty() || query_chars.len() > folded.len() {
 		return None;
 	}
@@ -377,6 +383,11 @@ mod tests {
 		let text = format!("{}needle tail", "İ".repeat(200));
 		let snippet = make_snippet(&text, "needle").expect("match after expanding folds");
 		assert!(snippet.contains("needle"), "snippet: {snippet}");
-		assert!(snippet.ends_with('…'), "window clamped at tail: {snippet}");
+		// Window end clamps exactly at the text end (no trailing
+		// ellipsis past the last char).
+		assert!(snippet.ends_with("tail"), "window reaches text end: {snippet}");
+		// Word-final sigma folds align on both sides.
+		let snippet = make_snippet("ρξλόγος done", "ΛΟΓΟΣ").expect("final-sigma match");
+		assert!(snippet.contains("ΛΟΓΟΣ"), "snippet: {snippet}");
 	}
 }
