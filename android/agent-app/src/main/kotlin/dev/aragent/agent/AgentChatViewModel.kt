@@ -1401,9 +1401,9 @@ class AgentChatViewModel(
                         )
                     }
                     val restoredAttachments = (attachments + state.pendingAttachments)
-                        .take(MAX_PENDING_ATTACHMENTS)
-                    val restoreError = if (attachments.size + state.pendingAttachments.size > MAX_PENDING_ATTACHMENTS) {
-                        "${responseError(response)} (some attachments could not be restored: limit $MAX_PENDING_ATTACHMENTS)"
+                        .take(AttachmentLimitState.maxAttachments)
+                    val restoreError = if (attachments.size + state.pendingAttachments.size > AttachmentLimitState.maxAttachments) {
+                        "${responseError(response)} (some attachments could not be restored: limit ${AttachmentLimitState.maxAttachments})"
                     } else {
                         responseError(response)
                     }
@@ -1512,9 +1512,9 @@ class AgentChatViewModel(
                                 },
                                 input = restoredDraft(state.input, listOf(chip.text)),
                                 pendingAttachments = (chip.attachments + state.pendingAttachments)
-                                    .take(MAX_PENDING_ATTACHMENTS),
-                                error = if (chip.attachments.size + state.pendingAttachments.size > MAX_PENDING_ATTACHMENTS) {
-                                    "some attachments could not be restored: limit $MAX_PENDING_ATTACHMENTS"
+                                    .take(AttachmentLimitState.maxAttachments),
+                                error = if (chip.attachments.size + state.pendingAttachments.size > AttachmentLimitState.maxAttachments) {
+                                    "some attachments could not be restored: limit ${AttachmentLimitState.maxAttachments}"
                                 } else {
                                     state.error
                                 },

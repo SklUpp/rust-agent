@@ -255,9 +255,9 @@ internal data class ReplayTimelineResult(
 )
 
 /** Typed-attachment mapping (blank kind/mime/data skipped, elided
- *  sentinel kept shell-only), capped at MAX_PENDING_ATTACHMENTS. */
+ *  sentinel kept shell-only), capped at the effective attachment limit. */
 internal fun List<Attachment>.toUiAttachments(): List<UiAttachment> =
-    mapNotNull { it.toUiAttachmentOrNull() }.take(MAX_PENDING_ATTACHMENTS)
+    mapNotNull { it.toUiAttachmentOrNull() }.take(AttachmentLimitState.maxAttachments)
 
 internal fun Attachment.toUiAttachmentOrNull(): UiAttachment? {
     if (kind.isBlank() || mime.isBlank() || dataBase64.isEmpty()) return null

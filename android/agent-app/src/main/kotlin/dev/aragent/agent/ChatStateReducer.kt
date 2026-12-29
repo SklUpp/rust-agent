@@ -146,7 +146,8 @@ internal fun restoredDraft(current: String, restoredTexts: List<String>): String
 /** Abort-drop queue reconciliation transform: [serverQueue] (the
  *  `queue.list` snapshot) replaces the chips; texts/attachments of
  *  vanished chips return to the draft/composer staging, capped at
- *  [MAX_PENDING_ATTACHMENTS] with an error note when the cap bites. */
+ *  [AttachmentLimitState.maxAttachments] with an error note when the
+ *  cap bites. */
 internal fun reconciledQueueAfterCancel(
     state: AgentChatUiState,
     serverQueue: List<UiQueuedPrompt>,
@@ -159,9 +160,9 @@ internal fun reconciledQueueAfterCancel(
         queuedPrompts = serverQueue,
         input = restoredDraft(state.input, vanished.map { it.text }),
         pendingAttachments = (restoredAttachments + state.pendingAttachments)
-            .take(MAX_PENDING_ATTACHMENTS),
-        error = if (restoredAttachments.size + state.pendingAttachments.size > MAX_PENDING_ATTACHMENTS) {
-            "some attachments could not be restored: limit $MAX_PENDING_ATTACHMENTS"
+            .take(AttachmentLimitState.maxAttachments),
+        error = if (restoredAttachments.size + state.pendingAttachments.size > AttachmentLimitState.maxAttachments) {
+            "some attachments could not be restored: limit ${AttachmentLimitState.maxAttachments}"
         } else {
             state.error
         },
