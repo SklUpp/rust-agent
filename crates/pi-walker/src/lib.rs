@@ -1203,22 +1203,24 @@ impl WalkRequest {
 			&& let Some(limit) = limit
 			&& limit > 0
 		{
-			let mut collector = BoundedCollectVisitor { entries: Vec::new(), limit };
+			let mut collector = BoundedCollectVisitor { entries: Vec::new(), limit, overflow: false };
 			self.stream_with_heartbeat(&mut collector, || {
 				heartbeat().map_err(|error| error.to_string())
 			})?;
 			let entries = collector.entries;
-			let scanned_entries = entries.len();
+			let scanned_entries = entries.len() + usize::from(collector.overflow);
 			return Ok(WalkOutcome {
 				entries,
 				backend: WalkBackend::Fresh,
-				// Traversal stops at the limit, so remaining entries and
-				// filtered counts beyond the stop point are not observed.
+				// Traversal stops at the limit. The visitor probes one
+				// entry past the limit, so `limited_entries > 0` iff a
+				// matching entry existed beyond it; the exact tail
+				// count stays unobserved by design.
 				stats: WalkStats {
 					cache_age_ms: 0,
 					scanned_entries,
 					filtered_entries: 0,
-					limited_entries: 0,
+					limited_entries: usize::from(collector.overflow),
 				},
 			});
 		}
@@ -2418,25 +2420,29 @@ impl<E> EntryVisitor for CollectVisitor<E> {
 }
 
 struct BoundedCollectVisitor {
-	entries: Vec<CollectedEntry>,
-	limit:   usize,
+	entries:  Vec<CollectedEntry>,
+	limit:    usize,
+	/// A matching entry existed past the limit (probed, not pushed).
+	overflow: bool,
 }
 
 impl EntryVisitor for BoundedCollectVisitor {
 	type Error = String;
 
 	fn visit(&mut self, entry: Entry<'_>) -> std::result::Result<WalkControl, Self::Error> {
+		if self.entries.len() >= self.limit {
+			self.overflow = true;
+			return Ok(WalkControl::Quit);
+		}
 		self.entries.push(CollectedEntry {
 			path:      entry.relative.to_string(),
 			file_type: entry.file_type,
 			mtime:     entry.mtime,
 			size:      entry.size,
 		});
-		if self.entries.len() >= self.limit {
-			Ok(WalkControl::Quit)
-		} else {
-			Ok(WalkControl::Continue)
-		}
+		// Continue once at the limit so the next visit can probe for
+		// overflow instead of stopping blind.
+		Ok(WalkControl::Continue)
 	}
 }
 
