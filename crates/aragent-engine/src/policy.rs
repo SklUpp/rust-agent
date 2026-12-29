@@ -180,8 +180,7 @@ pub fn call_subjects(tool: &str, args: &Value) -> Vec<CallSubject> {
 				.collect::<Vec<_>>()
 				.join(" ");
 			let write = ["push", "commit", "checkout", "merge", "rebase", "reset", "add", "apply"]
-				.iter()
-				.any(|verb| verb == &verb.split([' ', ';']).next().unwrap_or_default());
+				.contains(&verb.split([' ', ';']).next().unwrap_or_default());
 			let capability = if write {
 				Capability::VcsWrite
 			} else {
@@ -450,6 +449,13 @@ mod tests {
 			"lexical normalization resolves . and .."
 		);
 		assert!(hooks_dir_write(&write));
+
+		let git_read = call_subjects("git", &json!({"command": "log --oneline"}));
+		assert_eq!(git_read[0].capability, Capability::VcsRead, "read verbs stay VcsRead");
+		let git_write = call_subjects("git", &json!({"command": "push origin main"}));
+		assert_eq!(git_write[0].capability, Capability::VcsWrite, "push is a write");
+		let git_op = call_subjects("git", &json!({"operation": "status"}));
+		assert_eq!(git_op[0].capability, Capability::VcsRead);
 
 		let exec = call_subjects("bash", &json!({"command": "ls"}));
 		assert_eq!(exec[0].capability, Capability::Exec);
