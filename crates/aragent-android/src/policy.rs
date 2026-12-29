@@ -288,7 +288,7 @@ fn bash_force_push_to_main(command: &str) -> bool {
 			};
 			let mut force = false;
 			let mut nonflags: Vec<&str> = Vec::new();
-			for token in &segment[start + 2..] {
+			for token in &segment[start + 1..] {
 				if token == "--force" || token == "--force-with-lease" {
 					force = true;
 				} else if let Some(spec) = token.strip_prefix("--force-with-lease=") {
@@ -360,10 +360,16 @@ fn bash_protected_write(command: &str) -> bool {
 		saw_sed = false;
 		prev_redirect = false;
 		for token in segment {
-			// Attached redirects: `>file`, `>>file`, `2>file`.
+			// Attached redirects: `>file`, `>>file`, `2>file`, and
+			// mid-token `word>file` (target after the first `>`).
 			if token.contains('>') {
 				let rest = token.trim_start_matches(|c: char| c == '>' || c.is_ascii_digit());
 				if shell_token_is_protected(rest) {
+					return true;
+				}
+				if let Some(idx) = token.find('>')
+					&& shell_token_is_protected(&token[idx + 1..])
+				{
 					return true;
 				}
 				prev_redirect = rest.is_empty() || token.ends_with('>');
@@ -1452,6 +1458,7 @@ mod tests {
 			"echo x >>.github/workflows/ci.yml",
 			"echo x 2>deny.toml",
 			"printf x > sub/../deny.toml",
+			"echo x>.github/workflows/ci.yml",
 		] {
 			assert_eq!(
 				policy.evaluate("bash", &json!({ "command": command })),
