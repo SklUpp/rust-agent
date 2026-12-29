@@ -399,9 +399,13 @@ pub fn call_subjects(tool: &str, args: &Value) -> Vec<CallSubject> {
 				.map(|raw| batch_subjects(tool, raw))
 				.unwrap_or_default();
 			if let Some(input) = path_str(args, "input") {
-				subjects.extend(hashline_header_paths(input).iter().map(|path| {
-					subject(tool, None, Some(normalize_subject_path(path)), Capability::FsWrite)
-				}));
+				for path in hashline_header_paths(input) {
+					let subject =
+						subject(tool, None, Some(normalize_subject_path(&path)), Capability::FsWrite);
+					if !subjects.contains(&subject) {
+						subjects.push(subject);
+					}
+				}
 			}
 			if subjects.is_empty() {
 				subjects.push(subject(tool, None, None, Capability::Meta));
@@ -1022,6 +1026,14 @@ mod tests {
 				.iter()
 				.any(|subject| subject.canonical_path.as_deref() == Some(".aragent/hooks/x")),
 			"hashline input subject: {subjects:?}"
+		);
+		assert_eq!(
+			subjects
+				.iter()
+				.filter(|subject| subject.canonical_path.as_deref() == Some("src/a.rs"))
+				.count(),
+			1,
+			"path and identical header dedupe across sources: {subjects:?}"
 		);
 		assert_eq!(policy.evaluate_subjects(&subjects, &args), PolicyAction::Ask);
 	}

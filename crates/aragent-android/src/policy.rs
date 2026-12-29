@@ -232,7 +232,9 @@ fn shell_segments(command: &str) -> Vec<Vec<String>> {
 		if let Some(active) = quote {
 			match ch {
 				'\\' if active == '"' => {
-					if let Some(escaped) = chars.next() {
+					if let Some(escaped) = chars.next()
+						&& escaped != '\n'
+					{
 						token.push(escaped);
 					}
 				},
@@ -244,7 +246,13 @@ fn shell_segments(command: &str) -> Vec<Vec<String>> {
 		match ch {
 			'\'' | '"' => quote = Some(ch),
 			'\\' => {
-				if let Some(escaped) = chars.next() {
+				// Backslash-newline is a line continuation: real
+				// shells delete both chars, so wrapped commands
+				// (`git push origin main \`⏎`--force`) keep their
+				// tokens instead of gluing `\n` into one.
+				if let Some(escaped) = chars.next()
+					&& escaped != '\n'
+				{
 					token.push(escaped);
 				}
 			},
@@ -1530,6 +1538,7 @@ mod tests {
 			"git push origin +main",
 			"git push --force-with-lease=refs/heads/main:x origin main",
 			"git push --force origin refs/heads/main",
+			"git push origin main \\\n--force",
 			"git -C repo reset --hard",
 			"git -c core.x=y reset --hard",
 		] {
